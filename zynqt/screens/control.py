@@ -10,7 +10,15 @@ import logging
 
 from PySide6.QtCore import QObject, QTimer, Property, Signal, Slot
 
+from zyngui import zynthian_audio_file_data as afd
+from zyngui import zynthian_widget_data as wd
+from zyngui.zynthian_midi_learn_data import (MIDI_LEARNING_CHAIN, MIDI_LEARNING_DISABLED, MIDI_LEARNING_GLOBAL,
+                                             binding, note_range_learn)
+from zynqt.models.audio_file import AudioFileView
+from zynqt.models.organelle import OrganelleView
+from zynqt.models.widgets import EnvelopeView, FilterView, PluginView, EuclidSeqView, SooperLooperView
 from zynqt.screens.base import EntryModel, entry, separator
+from zynqt.screens.controller_options import show_controller_options
 
 
 class ControllerProxy(QObject):
@@ -18,9 +26,10 @@ class ControllerProxy(QObject):
 
     changed = Signal()
 
-    def __init__(self, index, parent=None):
-        super().__init__(parent)
+    def __init__(self, index, control):
+        super().__init__(control)
         self.index = index
+        self.control = control      # the ChainControl (MIDI learn state)
         self.zctrl = None
 
     def set_zctrl(self, zctrl):
@@ -58,6 +67,12 @@ class ControllerProxy(QObject):
         z = self.zctrl
         if z is None:
             return 0.0
+        if isinstance(z.value, str):
+            # Text values (paths, names): the position of the value in the labels, if any
+            labels = getattr(z, "labels", None) or []
+            if z.value in labels and len(labels) > 1:
+                return labels.index(z.value) / (len(labels) - 1)
+            return 0.0
         try:
             return max(0.0, min(1.0, z.get_ctrl_midi_val() / 127))
         except Exception:
@@ -67,6 +82,44 @@ class ControllerProxy(QObject):
     @Property(bool, notify=changed)
     def isToggle(self):
         return bool(self.zctrl and self.zctrl.is_toggle)
+
+    def _binding(self):
+        """(text, kind) shown for the MIDI binding (zynthian_gui_controller.set_midi_bind): kind
+        "learn" / "learnGlobal" (learning it, or any while learning without one chosen), "xy"
+        (an X-Y touchpad axis), "abs", "chain", "zynstep" or "" (none)"""
+        z = self.zctrl
+        if z is None or z.is_path:
+            return "", ""
+        c = self.control
+        sm = c.ui.state_manager
+        if c.midi_learning and (c.learn_preselect or z == sm.get_midi_learn_zctrl()):
+            return "??#??", "learnGlobal" if c.midi_learning == MIDI_LEARNING_GLOBAL else "learn"
+        if z == sm.zctrl_x:
+            return "X", "xy"
+        if z == sm.zctrl_y:
+            return "Y", "xy"
+        return binding(c.chain_manager, z) or ("", "")
+
+    @Property(str, notify=changed)
+    def bindText(self):
+        return self._binding()[0]
+
+    @Property(str, notify=changed)
+    def bindKind(self):
+        return self._binding()[1]
+
+    @Slot()
+    def options(self):
+        """Long press: the controller's options (MIDI learn, ...)"""
+        if self.zctrl is not None:
+            show_controller_options(self.control, self.index)
+
+    @Slot()
+    def touched(self):
+        """Touched while MIDI learning: learn this one (zynthian_gui_control.zctrl_touch)"""
+        c = self.control
+        if c.midi_learning and self.zctrl is not None and self.zctrl != c.ui.state_manager.get_midi_learn_zctrl():
+            c.midi_learn(self.index, c.midi_learning)
 
     @Slot(int)
     def nudge(self, steps):
@@ -88,6 +141,7 @@ class ChainControl(QObject):
 
     processorsChanged = Signal()
     pageChanged = Signal()
+    learnChanged = Signal()
 
     def __init__(self, ui, parent=None):
         super().__init__(parent)
@@ -103,7 +157,24 @@ class ChainControl(QObject):
         self._timer = QTimer(self, interval=50)
         self._timer.timeout.connect(self._refresh)
         ui.bridge.processorControllersChanged.connect(self._rebuild_if_shown)
+        # Waveform of an audio file processor (audio player, clippy, samplv1), as Tk's widget
+        self.audio_view = AudioFileView(ui, self)
+        self.envelope_view = EnvelopeView(self)
+        self.filter_view = FilterView(self)
+        self.plugin_view = PluginView(self)
+        self.euclid_view = EuclidSeqView(self)
+        self.organelle_view = OrganelleView(self)
+        self.sl_view = SooperLooperView(ui, self)
+        self._widget_type = ""      # "audio_file", "envelope", "filter" or "" (none)
         ui.bridge.chainsChanged.connect(self._rebuild_if_shown)
+        # MIDI learn (zynthian_gui_control): MIDI_LEARNING_*; learn_preselect: learning without a
+        # controller chosen (all show "??#??", touching one chooses it); note_learn: the key range
+        # page learning its notes (zynthian_gui_midi_key_range: -1, then the first note)
+        self.midi_learning = MIDI_LEARNING_DISABLED
+        self.learn_preselect = False
+        self.note_learn = 0
+        ui.bridge.midiCc.connect(self._midi_cc)
+        ui.bridge.midiNoteOn.connect(self._midi_note_on)
 
     # Shown / hidden (ZynUI)
 
@@ -111,10 +182,17 @@ class ChainControl(QObject):
         self._build()
         self._shown = True
         self._timer.start()
+        if self._widget_type == "audio_file":
+            self.audio_view.start()
 
     def hide(self):
         self._shown = False
         self._timer.stop()
+        self.audio_view.stop()
+        self.exit_midi_learn()
+
+    def rebuild(self):
+        self._build()
 
     def _rebuild_if_shown(self):
         if self._shown:
@@ -123,6 +201,14 @@ class ChainControl(QObject):
     def _refresh(self):
         for c in self.controllers:
             c.refresh()
+        if self._widget_type == "envelope":
+            self.envelope_view.refresh()
+        elif self._widget_type == "filter":
+            self.filter_view.refresh()
+        elif self._widget_type == "plugin":
+            self.plugin_view.refresh()
+        elif self._widget_type == "sooperlooper":
+            self.sl_view.refresh()
 
     # Contents
 
@@ -166,6 +252,7 @@ class ChainControl(QObject):
             # No controller page (e.g. no audio levels on this device): empty slots
             for c in self.controllers:
                 c.set_zctrl(None)
+            self._set_widget(None)
             self.pageChanged.emit()
         else:
             self.setPage(page)
@@ -243,7 +330,76 @@ class ChainControl(QObject):
                 zctrls = []
         for i, c in enumerate(self.controllers):
             c.set_zctrl(zctrls[i] if i < len(zctrls) else None)
+        self._set_widget(proc if kind != "chain" else None, zctrls)
         self.pageChanged.emit()
+
+    def _set_widget(self, proc, zctrls=()):
+        """The page's widget, as zynthian_gui_control: from the page's controllers (envelope,
+        filter, audio file path), else the engine's own (audio player, clippy)"""
+        wtype, file_zctrl = wd.screen_type(zctrls) if proc else (None, None)
+        if wtype == "drawbar":
+            wtype = None  # No Qt drawbar widget (yet): the controllers are shown
+        plugin = wd.plugin_widget(proc) if wtype is None else None
+        if plugin == "euclidseq":
+            wtype = "euclid"
+            self.euclid_view.set_processor(proc)
+        elif plugin == "organelle":
+            wtype = "organelle"
+            self.organelle_view.set_processor(proc)
+        elif plugin == "sooperlooper":
+            wtype = "sooperlooper"
+            if self.sl_view.processor is not proc:
+                self.sl_view.set_processor(proc)
+        elif plugin:
+            wtype = "plugin"
+            if self.plugin_view.processor is not proc:
+                self.plugin_view.set_processor(proc, plugin)
+        if wtype is None and proc is not None:
+            gui = getattr(proc.engine, "custom_gui_fpath", None)
+            if afd.engine_type(proc) != afd.ENG_NONE or (gui and gui.endswith("zynthian_widget_audio_file.py")):
+                wtype = "audio_file"
+        if wtype in ("envelope", "filter"):
+            group = proc.get_group_zctrls(zctrls[0].group_symbol) if zctrls and zctrls[0] else list(zctrls)
+            (self.envelope_view if wtype == "envelope" else self.filter_view).set_group(group)
+        if wtype == "audio_file":
+            self.audio_view.set_processor(proc, file_zctrl)
+            if self._shown:
+                self.audio_view.start()
+        else:
+            self.audio_view.stop()
+        self._widget_type = wtype or ""
+
+    @Property(str, notify=pageChanged)
+    def widgetType(self):
+        return self._widget_type
+
+    @Property(QObject, constant=True)
+    def waveform(self):
+        return self.audio_view
+
+    @Property(QObject, constant=True)
+    def envelope(self):
+        return self.envelope_view
+
+    @Property(QObject, constant=True)
+    def filterView(self):
+        return self.filter_view
+
+    @Property(QObject, constant=True)
+    def pluginView(self):
+        return self.plugin_view
+
+    @Property(QObject, constant=True)
+    def euclidView(self):
+        return self.euclid_view
+
+    @Property(QObject, constant=True)
+    def organelleView(self):
+        return self.organelle_view
+
+    @Property(QObject, constant=True)
+    def sooperLooperView(self):
+        return self.sl_view
 
     @Slot(int)
     def selectProcessor(self, i):
@@ -271,4 +427,129 @@ class ChainControl(QObject):
             self.ui.cuia_bank_preset()
 
     def back(self):
+        if self.midi_learning or self.note_learn:
+            self.exit_midi_learn()
+            return True
         return False
+
+    # MIDI learn (zynthian_gui_control; the learning itself is in the state / chain managers)
+
+    def refresh_bindings(self):
+        for c in self.controllers:
+            c.changed.emit()
+
+    def _is_key_range(self):
+        return getattr(self.special_processor, "zmop_index", None) is not None and \
+            hasattr(self.special_processor, "low")
+
+    @Property(str, notify=learnChanged)
+    def learnText(self):
+        if self.note_learn:
+            return "Learning the note range: play the lowest and the highest note"
+        if not self.midi_learning:
+            return ""
+        how = "Global" if self.midi_learning == MIDI_LEARNING_GLOBAL else "Chain"
+        if self.learn_preselect or self.ui.state_manager.get_midi_learn_zctrl() is None:
+            return f"{how} MIDI learn: touch a control"
+        return f"{how} MIDI learn: move a control on your MIDI device"
+
+    def _set_learning(self, mode, preselect):
+        self.midi_learning = mode
+        self.learn_preselect = preselect
+        self.refresh_bindings()
+        self.learnChanged.emit()
+
+    def enter_midi_learn(self, mode=MIDI_LEARNING_CHAIN, preselect=True):
+        if mode > MIDI_LEARNING_DISABLED:
+            self._set_learning(mode, preselect)
+
+    @Slot()
+    def stopLearn(self):
+        self.exit_midi_learn()
+
+    @Slot()
+    def toggleLearn(self):
+        self.toggle_midi_learn()
+
+    def exit_midi_learn(self):
+        if self.note_learn:
+            self.note_learn = 0
+            self.ui.state_manager.set_midi_learn(False)
+            self.learnChanged.emit()
+        if self.midi_learning:
+            self.ui.state_manager.disable_learn_cc()
+            self._set_learning(MIDI_LEARNING_DISABLED, False)
+
+    def toggle_midi_learn(self, i=None):
+        """CUIA TOGGLE_MIDI_LEARN: off -> chain -> global -> off (the ALSA mixer starts global);
+        with a controller slot, learn that one. On the key range page: learn the note range"""
+        if self._is_key_range():
+            if self.note_learn:
+                self.exit_midi_learn()
+            else:
+                self.note_learn = -1
+                self.ui.state_manager.set_midi_learn(True)
+                self.learnChanged.emit()
+            return
+        default = MIDI_LEARNING_GLOBAL if getattr(self.special_processor, "eng_code", None) == "MX" \
+            else MIDI_LEARNING_CHAIN
+        if i is not None:
+            zctrl = self.controllers[i].zctrl if 0 <= i < 4 else None
+            if zctrl is None:
+                self.exit_midi_learn()
+                return
+            if zctrl != self.ui.state_manager.get_midi_learn_zctrl():
+                self.midi_learn(i, self.midi_learning or default)
+                return
+        if self.midi_learning == MIDI_LEARNING_CHAIN:
+            self._set_learning(MIDI_LEARNING_GLOBAL, i is None and self.learn_preselect)
+        elif self.midi_learning == MIDI_LEARNING_GLOBAL:
+            self.exit_midi_learn()
+        else:
+            self.enter_midi_learn(default, i is None)
+
+    def midi_learn(self, i, mode=MIDI_LEARNING_CHAIN):
+        zctrl = self.controllers[i].zctrl if 0 <= i < 4 else None
+        if zctrl is not None and mode > MIDI_LEARNING_DISABLED:
+            self.ui.state_manager.enable_learn_cc(zctrl)
+            self.enter_midi_learn(mode, False)
+
+    def _midi_cc(self, izmip, chan, num, val):
+        """A CC while learning a controller: bind it (zynthian_gui_control.midi_learn_bind)"""
+        zctrl = self.ui.state_manager.get_midi_learn_zctrl()
+        if not self.midi_learning or zctrl is None or num >= 120:
+            return
+        if self.midi_learning == MIDI_LEARNING_GLOBAL:
+            self.chain_manager.add_midi_learn(chan, num, zctrl, izmip)
+        else:
+            self.chain_manager.add_midi_learn(chan, num, zctrl)
+        self.exit_midi_learn()
+
+    def _midi_note_on(self, izmip, chan, note, vel):
+        """A note while learning the key range page's note range"""
+        if not self.note_learn or not self._is_key_range():
+            return
+        p = self.special_processor
+        self.note_learn, low, high, done = note_range_learn(self.note_learn, note, p.low.value, p.high.value)
+        if low != p.low.value:
+            p.low.set_value(low)
+        if high != p.high.value:
+            p.high.set_value(high)
+        for c in self.controllers:
+            c.refresh(True)
+        if done:
+            self.exit_midi_learn()
+
+    def midi_unlearn_action(self):
+        """Clean the MIDI learn of all controllers of the current processor (confirmed)"""
+        proc = self.ui.current_processor
+        if proc is None:
+            return
+        question = f"Do you want to clean MIDI-learn for ALL controls in {proc.get_name()}"
+        if proc.midi_chan is not None and 0 <= proc.midi_chan < 16:
+            question += f" on MIDI channel {proc.midi_chan + 1}"
+
+        def clean():
+            self.chain_manager.clean_midi_learn(proc)
+            self.refresh_bindings()
+        self.ui.confirm(question + "?", clean)

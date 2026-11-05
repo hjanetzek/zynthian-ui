@@ -25,6 +25,9 @@ from zynqt.bridge import SignalBridge
 from zynqt.chain_edit import ChainEdit
 from zynqt.screens.menus import AddChain, MainMenu
 from zynqt.screens.chain_screens import Bank, Engine, MidiChannel, Preset
+from zynqt.models.control_xy import ControlXY
+from zynqt.models.launcher import Launcher
+from zynqt.screens.pattern_editor import PatternEditor
 from zynqt.screens.chain_manager import ChainManager
 from zynqt.screens.control import ChainControl
 from zynqt.screens.snapshots import Options, Snapshots
@@ -38,7 +41,8 @@ from zynqt.screens.midi_chain import KeyRangeProcessor, MidiCC
 
 # Screens with their own QML (the others are selector screens, zynqt.screens); tempo and
 # alsa_mixer are chain control showing the state manager's tempo or ALSA mixer processor
-QML_SCREENS = ("mixer", "chain_manager", "chain_control", "tempo", "alsa_mixer", "audio_player", "midi_key_range")
+QML_SCREENS = ("mixer", "launcher", "pattern_editor", "chain_manager", "chain_control", "tempo", "alsa_mixer", "audio_player",
+               "midi_key_range", "control_xy")
 
 
 class ZynUI(QObject):
@@ -53,6 +57,7 @@ class ZynUI(QObject):
     movingChainChanged = Signal()
     movingProcessorChanged = Signal()
     mixerSettingsChanged = Signal()
+    valueEditorChanged = Signal()
     # SEL pressed while the keyboard is shown: QML answers with keyboardAccept(text)
     keyboardSubmit = Signal()
     # Navigation for the current screen: "up", "down", "left", "right", "select", "select_bold"
@@ -91,13 +96,19 @@ class ZynUI(QObject):
         self.list_screens = {}
         self.chain_control_screen = ChainControl(self, self)
         self.chain_manager_screen = ChainManager(self, self)
+        self.launcher = Launcher(self, self)
+        self.pattern_editor = PatternEditor(self, self)
+        self.control_xy = ControlXY(self, self)
         # Screens with their own QML and Python object (build when shown, hide when left)
-        self.qml_screen_objects = {"chain_manager": self.chain_manager_screen,
+        self.qml_screen_objects = {"launcher": self.launcher,
+                                   "pattern_editor": self.pattern_editor,
+                                   "chain_manager": self.chain_manager_screen,
                                    "chain_control": self.chain_control_screen,
                                    "tempo": self.chain_control_screen,
                                    "alsa_mixer": self.chain_control_screen,
                                    "audio_player": self.chain_control_screen,
-                                   "midi_key_range": self.chain_control_screen}
+                                   "midi_key_range": self.chain_control_screen,
+                                   "control_xy": self.control_xy}
         for cls in (MainMenu, AddChain, Engine, MidiChannel, Bank, Preset, Options, Snapshots,
                     ChainOptions, AudioIn, AudioOut, MidiIn, MidiOut, ProcessorOptions, MidiDevicesIn,
                     MidiDevicesOut, ZS3, Admin, MidiRecorder, MidiCC):
@@ -111,6 +122,7 @@ class ZynUI(QObject):
         self._keyboard_title = ""
         self._keyboard_text = ""
         self._keyboard_action = None
+        self._value_editor = None   # (title, value, min, max, step, decimals, action)
         self._moving_chain = False
         self._moving_processor = None
         self._backgroundDone.connect(lambda done, result: done(result))
@@ -254,6 +266,18 @@ class ZynUI(QObject):
         return list(self.list_screens.values())
 
     @Property(QObject, constant=True)
+    def patternEditor(self):
+        return self.pattern_editor
+
+    @Property(QObject, constant=True)
+    def controlXY(self):
+        return self.control_xy
+
+    @Property(QObject, constant=True)
+    def launcherModel(self):
+        return self.launcher
+
+    @Property(QObject, constant=True)
     def chainManager(self):
         return self.chain_manager_screen
 
@@ -273,8 +297,8 @@ class ZynUI(QObject):
             # manager)
             self.endMoveChain()
             self.endMoveProcessor()
-        old = self.qml_screen_objects.get(self.current_screen)
-        if old and name != self.current_screen:
+        old = self.qml_screen_objects.get(self.current_screen) or self.list_screens.get(self.current_screen)
+        if old and name != self.current_screen and callable(getattr(old, "hide", None)):
             old.hide()
         if name in ("tempo", "alsa_mixer", "audio_player"):
             # As zynthian_gui.show_screen: the control screen with a processor without chain;
@@ -298,6 +322,9 @@ class ZynUI(QObject):
             self.chain_control_screen.special_processor = KeyRangeProcessor(chain)
         elif name == "chain_control":
             self.chain_control_screen.special_processor = None
+        elif name == "control_xy" and not self.control_xy.available():
+            self.show_info("Choose the X and Y axis controllers first (long press on a controller).")
+            return
         screen = self.list_screens.get(name) or self.qml_screen_objects.get(name)
         if screen:
             screen.build()
@@ -403,6 +430,9 @@ class ZynUI(QObject):
         if self._moving_chain:
             self.endMoveChain()
             return
+        if self._value_editor:
+            self.valueEditorCancel()
+            return
         if self._keyboard_action:
             self.keyboardCancel()
             return
@@ -431,6 +461,14 @@ class ZynUI(QObject):
                 self.moveChain(1)
             elif what in ("select", "select_bold"):
                 self.endMoveChain()
+            return
+        if self._value_editor:
+            if what in ("up", "right"):
+                self.valueEditorStep(1)
+            elif what in ("down", "left"):
+                self.valueEditorStep(-1)
+            elif what == "select":
+                self.valueEditorAccept()
             return
         if self._keyboard_action:
             if what == "select":
@@ -521,6 +559,48 @@ class ZynUI(QObject):
         self._keyboard_action = None
         self.keyboardChanged.emit()
 
+    # Value editor (Tk's param editor, for numeric values): action(value) when accepted
+
+    def edit_value(self, title, value, vmin, vmax, action, step=1, decimals=0):
+        self._value_editor = [title, value, vmin, vmax, step, decimals, action]
+        self.valueEditorChanged.emit()
+
+    @Property(bool, notify=valueEditorChanged)
+    def valueEditorShown(self):
+        return self._value_editor is not None
+
+    @Property(str, notify=valueEditorChanged)
+    def valueEditorTitle(self):
+        return self._value_editor[0] if self._value_editor else ""
+
+    @Property(str, notify=valueEditorChanged)
+    def valueEditorText(self):
+        if not self._value_editor:
+            return ""
+        value, decimals = self._value_editor[1], self._value_editor[5]
+        return f"{value:.{decimals}f}"
+
+    @Slot(int)
+    def valueEditorStep(self, steps):
+        ed = self._value_editor
+        if ed:
+            ed[1] = round(max(ed[2], min(ed[3], ed[1] + steps * ed[4])), ed[5] if ed[5] else None)
+            if not ed[5]:
+                ed[1] = int(ed[1])
+            self.valueEditorChanged.emit()
+
+    @Slot()
+    def valueEditorAccept(self):
+        ed = self._value_editor
+        self.valueEditorCancel()
+        if ed:
+            ed[6](ed[1])
+
+    @Slot()
+    def valueEditorCancel(self):
+        self._value_editor = None
+        self.valueEditorChanged.emit()
+
     # Background work (loading and saving snapshots): keeps the GUI thread drawing the busy
     # overlay; done(result) runs in the GUI thread
 
@@ -581,7 +661,7 @@ class ZynUI(QObject):
                 if len(processor.preset_list) > 1:
                     screen = "preset"
         if processor and processor.eng_code == "CL":
-            screen = "mixer"   # launcher: not in the Qt UI yet
+            screen = "launcher"
         self.show_screen(screen)
 
     def get_current_screen(self):
@@ -741,7 +821,9 @@ class ZynUI(QObject):
         self.show_screen("admin")
 
     def cuia_screen_zs3(self, params=None):
+        # As zynthian_gui: program changes save ZS3s while the screen is shown
         self.show_screen("zs3")
+        self.list_screens["zs3"].enable_midi_learn()
 
     def cuia_zs3_save(self, params=None):
         if params:
@@ -749,6 +831,94 @@ class ZynUI(QObject):
                 self.state_manager.save_zs3_by_index(params[0])
             else:
                 self.state_manager.save_zs3(params[0])
+
+    # MIDI learn (zynthian_gui's MIDI learn CUIAs): the chain control screen (and the screens
+    # it shows: ALSA mixer, note range) learns controllers / notes, the ZS3 screen program changes
+
+    def _learn_screen(self):
+        if self.current_screen in ("chain_control", "alsa_mixer", "midi_key_range", "tempo", "audio_player"):
+            return self.chain_control_screen
+        if self.current_screen == "zs3":
+            return self.list_screens["zs3"]
+        return None
+
+    def cuia_toggle_midi_learn(self, params=None):
+        screen = self._learn_screen()
+        if screen is not None:
+            screen.toggle_midi_learn()
+        elif self.state_manager.midi_learn_state:
+            self.state_manager.set_midi_learn(False)
+        else:
+            self.state_manager.set_midi_learn(True)
+
+    def cuia_enable_midi_learn(self, params=None):
+        screen = self._learn_screen()
+        if screen is self.chain_control_screen:
+            if not (screen.midi_learning or screen.note_learn):
+                screen.toggle_midi_learn()
+        elif screen is not None:
+            screen.enable_midi_learn()
+        else:
+            self.state_manager.set_midi_learn(True)
+
+    def cuia_disable_midi_learn(self, params=None):
+        screen = self._learn_screen()
+        if screen is self.chain_control_screen:
+            screen.exit_midi_learn()
+        elif screen is not None:
+            screen.disable_midi_learn()
+        self.state_manager.set_midi_learn(False)
+
+    def cuia_midi_learn_control(self, params=None):
+        if self._learn_screen() is self.chain_control_screen and params:
+            self.chain_control_screen.midi_learn(int(params[0]))
+
+    def cuia_midi_learn_control_options(self, params=None):
+        if self._learn_screen() is self.chain_control_screen and params:
+            self.chain_control_screen.controllers[int(params[0])].options()
+
+    def cuia_midi_unlearn_control(self, params=None):
+        cc = self.chain_control_screen
+        if self._learn_screen() is not cc:
+            return
+        zctrl = cc.controllers[int(params[0])].zctrl if params else self.state_manager.get_midi_learn_zctrl()
+        if zctrl is not None:
+            cc.exit_midi_learn()
+            self.chain_manager.clean_midi_learn(zctrl)
+            cc.refresh_bindings()
+
+    def cuia_action_midi_unlearn(self, params=None):
+        if self._learn_screen() is self.chain_control_screen:
+            self.chain_control_screen.midi_unlearn_action()
+
+    def cuia_midi_unlearn_mixer(self, params=None):
+        for chain in self.chain_manager.chains.values():
+            if chain.zynmixer_proc:
+                self.chain_manager.clean_midi_learn(chain.zynmixer_proc)
+
+    def cuia_midi_unlearn_node(self, params=None):
+        """params: processor id, controller symbol (zynthian_gui passes both as one list, which
+        remove_midi_learn(proc, symbol) doesn't take)"""
+        if params and len(params) > 1:
+            proc = self.chain_manager.processors.get(int(params[0]))
+            if proc is not None:
+                self.chain_manager.remove_midi_learn(proc, str(params[1]))
+
+    def cuia_midi_unlearn_chain(self, params=None):
+        self.chain_manager.clean_midi_learn(params[0] if params else self.chain_manager.active_chain.chain_id)
+
+    def cuia_enable_midi_learn_pc(self, params=None):
+        self.state_manager.enable_learn_pc(params[0] if params else "")
+
+    def cuia_disable_midi_learn_pc(self, params=None):
+        self.state_manager.disable_learn_pc()
+
+    def cuia_disable_midi_learn_cc(self, params=None):
+        self.state_manager.disable_learn_cc()
+
+    def cuia_z2_zynpot_touch(self, params=None):
+        if self._learn_screen() is self.chain_control_screen and params:
+            self.chain_control_screen.controllers[int(params[0])].touched()
 
     def cuia_zs3_load(self, params=None):
         if params:
@@ -799,6 +969,36 @@ class ZynUI(QObject):
     def cuia_screen_mixer(self, params=None):
         self.showScreen("mixer")
 
+    def cuia_screen_launcher(self, params=None):
+        """PAD: the launcher; in the launcher, edit the selected pad (zynthian_gui)"""
+        if self.current_screen == "launcher":
+            self.launcher.edit_pad()
+        else:
+            self.show_screen_reset("launcher")
+
+    def cuia_screen_zynpad(self, params=None):
+        self.showScreen("launcher")
+
+    def cuia_screen_pattern_editor(self, params=None):
+        """The selected pad's pattern; outside the launcher the active chain's, or the first MIDI
+        chain's (zynthian_gui.cuia_screen_pattern_editor)"""
+        if self.current_screen == "launcher":
+            self.launcher.edit_pad()
+            return
+        cm = self.chain_manager
+        chain = cm.get_active_chain()
+        if chain is None or chain.midi_chan is None or chain.midi_chan > 15:
+            for chain_id in cm.get_chain_ids_filtered(["synth", "midi"]):
+                midi_chan = cm.chains[chain_id].midi_chan
+                if midi_chan is not None and midi_chan <= 15:
+                    cm.set_active_chain_by_id(chain_id)
+                    chain = cm.chains[chain_id]
+                    break
+            else:
+                self.show_info("No MIDI chain for the pattern editor.")
+                return
+        self.show_screen("pattern_editor")
+
     def cuia_screen_chain_manager(self, params=None):
         self.showScreen("chain_manager")
 
@@ -820,7 +1020,12 @@ class ZynUI(QObject):
     cuia_screen_control = cuia_chain_control
 
     def cuia_menu(self, params=None):
-        if self.current_screen == "main_menu":
+        """The current screen's own menu if it has one (pattern editor), else the main menu"""
+        screen = self.qml_screen_objects.get(self.current_screen)
+        show_menu = getattr(screen, "show_menu", None)
+        if callable(show_menu):
+            show_menu()
+        elif self.current_screen == "main_menu":
             self.back()
         else:
             self.showScreen("main_menu")

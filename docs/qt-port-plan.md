@@ -175,7 +175,14 @@ chains (type, engine, MIDI channel, bank, preset), snapshots, ZS3, tempo, audio 
 settings (all desktop entries except ZynVoice), MIDI devices and their options, recording and
 transport keys, audio and MIDI player, chain manager, moving chains and processors, MIDI CC and note
 range/transpose, on-screen keyboard, the V5 keypad with the wiring configuration's switch actions.
-Not ported yet: ZynVoice, launcher (M3).
+M3 started: the launcher (mixer in launcher mode) with its phrase menu, the pattern editor
+(notes with their settings: offset, stutter, play/stutter frequency and chance; CC view, chord
+entry; QML items, smooth on the Duet), the waveform view of audio file processors (QML Shape).
+Pattern files and MIDI file import/export with a file picker in the options screen. MIDI learn:
+controller options (chain/global learn, CC mode and range, unlearn), bindings on the controllers,
+ZS3 program change learning, note range learning (b67093b4). X-Y touchpad (f71915da).
+Not ported yet: ZynVoice. All engine widgets are ported (SooperLooper for its current engine; better as the LV2
+plugin, see nura-lv2-plugins.md).
 
 Measured on the Duet (performance governor, A73 cores), the UI as it is now:
 
@@ -198,9 +205,16 @@ images were recreated on every switch). `ZYNTHIAN_QT_TIMING=1` logs the switch t
    audio routing (hardware ports, main output, numbering; see docs/upstream-candidates.md) is
    only patched over so far. Move list logic out of the Tk screens into shared modules where it
    isn't trivial, as for snapshots and MIDI config.
-3. Touch: multitouch on faders, swipe vs. tap in lists, long-press timing, drag sensitivity.
-4. M3: the launcher (PAD key) first, then the audio file widget (waveform: QML `Shape` or a C++
-   Canvas Painter item) and the pattern editor.
+3. Touch (postponed; multitouch faders already work): swipe vs. tap in lists, long-press timing,
+   drag sensitivity.
+4. M3: launcher (9f3d00c8), phrase menu (ee070fcf), pattern editor notes (1b575e6a, plain QML
+   items: measure on the Duet before deciding on a C++ item), CC view and chords (3a6778ac).
+   Waveform view (9e603dc5), envelope and filter (786a9315), plugin widgets. Next:
+   Euclidean sequencer (af8f6395), Organelle and SooperLooper widgets done; pattern editor block
+   selection/copy/cut/paste (bf7af4d3), per-note settings (6e811e2b), pattern files and MIDI file import/export (2cb7bf28), MIDI learn (b67093b4), X-Y touchpad (f71915da);
+   launcher pads kept
+   instantiated (41c97752: creating them made the switch slow). The arranger is not ported: upstream has it switched off
+   (zynthian_gui.py creates no arranger screen; zynseq: "until arranger is reinstated").
 5. Upstream: split the shared modules into self-contained commits, fix the bugs noted in
    [upstream-candidates.md](upstream-candidates.md), pytest for the shared modules.
 
@@ -211,6 +225,46 @@ pattern editor, arranger, engine widgets (audio file, envelope, filter, …), MI
 hardware kits (encoders, switches, LEDs), small screens. Dense views (pattern editor, waveforms,
 meters if needed) as C++ items on Qt Canvas Painter, as in Zrythm, registered as a QML module the
 Python app imports.
+
+## Raspberry Pi kits with SPI displays
+
+Older kits drive small SPI displays (zynthian-sys overlays: `piscreen2r`, ILI9486 480×320;
+`pitft28-resistive`, ILI9341 320×240 at `speed=32000000,fps=20`). Research only, not measured yet.
+
+**The bottleneck is the SPI bus, not rendering.** A full 480×320 RGB565 frame is 300 KB; at 32 MHz
+(about 4 MB/s) that is at most ~13 full frames per second, ~26 at 64 MHz. Rendering such a small
+screen is cheap either way; what matters is how much of the screen goes over the bus per update.
+
+| Path | How | SPI traffic |
+|---|---|---|
+| GL on the SPI display | `eglfs_kms` on the display's DRM device; Mesa's `kmsro` pairs the display-only driver with the Pi's GPU (v3d), renders into a buffer the driver reads and sends | Qt Quick's GL renderer draws whole frames and reports no damage: every frame goes over the bus in full; with meters running the bus saturates (~13 fps) |
+| GL offscreen, own blit | `QQuickRenderControl` into an FBO, read back, compare with the last frame, write changed rectangles to the framebuffer | partial, but custom code for a screen that is cheap to render anyway |
+| Software renderer | `QT_QUICK_BACKEND=software`, `QT_QPA_PLATFORM=linuxfb:fb=/dev/fbN` (plain fbdev, **not** `QT_QPA_FB_DRM=1`) | Qt Quick repaints and writes only changed regions; fbtft and the DRM drivers' fbdev emulation track the written lines (deferred I/O) and send only those |
+
+- Qt's linuxfb in DRM mode double-buffers with full page flips and passes no damage
+  (`qlinuxfbdrmscreen.cpp` in Qt 6.12: `drmModePageFlip`, no `drmModeDirtyFB`): full frames again.
+- A compositor (cage) on the SPI display doesn't help with GL rendering (Qt reports the whole
+  window as damaged); only with the software renderer would partial damage reach the display, and
+  then the compositor is only an extra layer.
+
+**Recommendation:** the software renderer with linuxfb on `/dev/fbN` for SPI kits; GL (eglfs or
+Wayland) for HDMI/DSI kits and the Duet. Choose the backend at start by display type.
+
+**Limits of the software renderer** (keep the QML working with both, branch on `GraphicsInfo.api`):
+
+- no shader effects: no `MultiEffect` or `layer.effect`. The icon tinting of the themes
+  ([qt-theming.md](qt-theming.md), branch `qt-theme-galactica`) needs pre-tinted icons there
+  (tinted once in Python and cached);
+- no Qt Canvas Painter (it needs the RHI): the C++ items planned for dense views (waveform, pattern
+  editor) need a QPainter fallback (`QQuickPaintedItem`) on these kits;
+- Shapes work (clipped corners, arcs), drawn on the CPU.
+
+**The Tk UI stays as the fallback** for these kits until the software path is measured on one and
+the small screens have their own layouts (320×240 and 480×320 are far below the 960×600–1280×800
+the QML is laid out for). `ZYNTHIAN_UI=tk` keeps working as it does today.
+
+Test to settle it: the mixer with running meters on an SPI kit, software renderer vs GL
+(`kmsro`): frame rate, CPU, and the bytes the SPI driver sends.
 
 ## Packaging
 
@@ -256,3 +310,6 @@ Python app imports.
   and the clean backend boundary are useful upstream either way.
 - **Scale in cage**: solved: cage takes an output scale from `wlr-randr`, fractional values work
   (1.5 is the default; checked on the Duet).
+- **SPI display kits**: GL rendering sends full frames over the SPI bus; the software renderer
+  with partial updates fits better, but lacks shader effects and Canvas Painter. The Tk UI stays
+  the fallback there (see "Raspberry Pi kits with SPI displays").

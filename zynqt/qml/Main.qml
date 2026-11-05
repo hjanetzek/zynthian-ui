@@ -12,7 +12,8 @@ Window {
     readonly property var qmlTitles: ({ mixer: "Mixer", chain_control: "Chain", tempo: "Tempo",
                                         alsa_mixer: "Audio Levels", audio_player: "Audio Player",
                                         midi_key_range: "Note Range & Transpose",
-                                        chain_manager: "Chain Manager" })
+                                        chain_manager: "Chain Manager", launcher: "Launcher",
+                                        pattern_editor: "Pattern Editor", control_xy: "X-Y Touchpad" })
 
     width: 960
     height: 600
@@ -49,7 +50,10 @@ Window {
         anchors.bottom: parent.bottom
         anchors.bottomMargin: keypad.keyHeight
         currentIndex: zyn.currentList ? 2
-                      : zyn.currentScreen === "mixer" ? 0 : zyn.currentScreen === "chain_manager" ? 3 : 1
+                      : (zyn.currentScreen === "mixer" || zyn.currentScreen === "launcher") ? 0
+                      : zyn.currentScreen === "chain_manager" ? 3
+                      : zyn.currentScreen === "pattern_editor" ? 4
+                      : zyn.currentScreen === "control_xy" ? 5 : 1
 
         MixerScreen { shown: screens.currentIndex === 0 }
         ChainControlScreen {}
@@ -66,6 +70,8 @@ Window {
             }
         }
         ChainManagerScreen {}
+        PatternEditorScreen {}
+        ControlXYScreen {}
     }
 
     // Info message, as zynthian_gui.show_info
@@ -122,6 +128,47 @@ Window {
 
     Keyboard {
         anchors.fill: screens
+    }
+
+    // Value editor (zynthian param editor): steps, OK applies; arrows step, SEL OK, BACK cancels
+    Rectangle {
+        anchors.fill: screens
+        visible: zyn.valueEditorShown
+        color: "#d0000000"
+        MouseArea { anchors.fill: parent; onWheel: (wheel) => zyn.valueEditorStep(wheel.angleDelta.y > 0 ? 1 : -1) }
+
+        Column {
+            anchors.centerIn: parent
+            spacing: 24
+            Text {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: zyn.valueEditorTitle
+                color: Theme.textOff
+                font.pixelSize: 24
+                font.family: Theme.fontFamily
+            }
+            Text {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: zyn.valueEditorText
+                color: Theme.text
+                font.pixelSize: 56
+                font.family: Theme.fontFamily
+            }
+            Row {
+                anchors.horizontalCenter: parent.horizontalCenter
+                spacing: 16
+                DialogButton { text: "−10"; width: 110; color: Theme.keyBackground; onTapped: zyn.valueEditorStep(-10) }
+                DialogButton { text: "−1"; width: 110; color: Theme.keyBackground; onTapped: zyn.valueEditorStep(-1) }
+                DialogButton { text: "+1"; width: 110; color: Theme.keyBackground; onTapped: zyn.valueEditorStep(1) }
+                DialogButton { text: "+10"; width: 110; color: Theme.keyBackground; onTapped: zyn.valueEditorStep(10) }
+            }
+            Row {
+                anchors.horizontalCenter: parent.horizontalCenter
+                spacing: 40
+                DialogButton { text: "Cancel"; color: "#802020"; onTapped: zyn.valueEditorCancel() }
+                DialogButton { text: "OK"; color: "#208020"; onTapped: zyn.valueEditorAccept() }
+            }
+        }
     }
 
     // Busy: loading snapshots, starting engines

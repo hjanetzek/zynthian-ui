@@ -24,7 +24,9 @@
 
 from zynconf import zynthian_paths
 import os
+import sys
 import glob
+import types
 import logging
 import importlib
 import traceback
@@ -43,6 +45,86 @@ IDENTITY_RETRY_SECS = 5  # Least time between identity requests to a device that
 # TODO! GET TO WORK DYNAMIC MODULE LOADING
 DRIVER_DEVELOPMENT = False
 #DRIVER_DEVELOPMENT = True
+
+# ------------------------------------------------------------------------------
+# User drivers
+# ------------------------------------------------------------------------------
+# User drivers live in $ZYNTHIAN_MY_DATA_DIR/ctrldev and are imported as
+# zyngine.ctrldev_user.<module>. ZynthianOS links zyngine/ctrldev_user to that
+# directory. Where the code is read-only (installed package) there is no link:
+# register the package with its path pointing to the user directory instead.
+
+user_ctrldev_dir = f"{zynthian_paths.my_data_dir}/ctrldev"
+
+
+def setup_user_ctrldev_package():
+    if os.path.exists(f"{zynthian_paths.ui_dir}/zyngine/ctrldev_user") or "zyngine.ctrldev_user" in sys.modules:
+        return
+    package = types.ModuleType("zyngine.ctrldev_user")
+    package.__path__ = [user_ctrldev_dir]
+    package.__package__ = "zyngine.ctrldev_user"
+    sys.modules["zyngine.ctrldev_user"] = package
+    import zyngine
+    zyngine.ctrldev_user = package
+
+
+setup_user_ctrldev_package()
+
+# ------------------------------------------------------------------------------
+# More driver folders
+# ------------------------------------------------------------------------------
+# $ZYNTHIAN_CTRLDEV_PATH: folders (separated by ":") with drivers that are not in
+# zyngine/ctrldev, e.g. a driver package's own folder or a development checkout.
+# They become part of the package zyngine.ctrldev, so their modules (and helper
+# packages in them) import as if they were in zyngine/ctrldev. Scanned after
+# zyngine/ctrldev; a module name that exists there already is not loaded again.
+
+extra_ctrldev_dirs = [d for d in os.environ.get("ZYNTHIAN_CTRLDEV_PATH", "").split(":") if d]
+
+
+def setup_extra_ctrldev_dirs():
+    import zyngine.ctrldev
+    for dpath in extra_ctrldev_dirs:
+        if not os.path.isdir(dpath):
+            logging.warning(f"Driver folder '{dpath}' in ZYNTHIAN_CTRLDEV_PATH doesn't exist")
+        elif dpath not in zyngine.ctrldev.__path__:
+            zyngine.ctrldev.__path__.append(dpath)
+
+
+setup_extra_ctrldev_dirs()
+
+# ------------------------------------------------------------------------------
+# HID drivers
+# ------------------------------------------------------------------------------
+# A driver class with hid_ids = [(vendor_id, product_id), ...] drives a USB HID
+# device itself (over hidraw), without a MIDI port: it is loaded with
+# idev_in = idev_out = None when such a device is there (update_hid_drivers, on
+# the autoconnect thread's hardware check), kept in hid_drivers by the uid
+# "HID:vvvv:pppp" (for the state of the snapshots), and stays loaded when the
+# device goes away (it handles absence and replugs itself). E.g. the
+# DrivenByMoss Maschine drivers, which have no MIDI ports on Linux.
+
+hidraw_sysfs_root = "/sys/class/hidraw"
+
+
+def find_hid_ids(sysfs_root=None):
+    """The (vendor_id, product_id) of the hidraw devices (HID_ID of their uevent)"""
+    ids = set()
+    for uevent in glob.glob(f"{sysfs_root or hidraw_sysfs_root}/hidraw*/device/uevent"):
+        try:
+            with open(uevent) as f:
+                for line in f:
+                    if line.startswith("HID_ID="):
+                        _bus, vendor, product = line.strip()[7:].split(":")
+                        ids.add((int(vendor, 16), int(product, 16)))
+                        break
+        except (OSError, ValueError):
+            pass
+    return ids
+
+
+def hid_uid(vendor_id, product_id):
+    return f"HID:{vendor_id:04x}:{product_id:04x}"
 
 # ------------------------------------------------------------------------------
 # Zynthian Control Device Manager Class
@@ -65,6 +147,7 @@ class zynthian_ctrldev_manager():
         self.driver_classes = {}  # Dictionary of driver classes indexed by module name
         self.available_drivers = {}  # Dictionary of lists of available driver classes indexed by device ID
         self.drivers = {}  # Map of device driver instances indexed by zmip
+        self.hid_drivers = {}  # Map of HID driver instances (no zmip) indexed by uid ("HID:vvvv:pppp")
         self.disabled_devices = []  # List of device uid disabled from loading driver
         self.sysex_drivers = []  # List of (SysEx identity prefix, driver class)
         self.identities = {}  # SysEx identity of the device on each zmip (bytes from the manufacturer ID to the version), indexed by zmip
@@ -82,7 +165,14 @@ class zynthian_ctrldev_manager():
 
         # Find and load new driver modules
         for dirname in self.ctrldev_dirnames:
-            for module_path in glob.glob(f"{self.ctrldev_path_base}/{dirname}/*.py"):
+            if dirname == "ctrldev_user" and not os.path.exists(f"{self.ctrldev_path_base}/{dirname}"):
+                dpaths = [user_ctrldev_dir]
+            else:
+                dpaths = [f"{self.ctrldev_path_base}/{dirname}"]
+            if dirname == "ctrldev":
+                dpaths += extra_ctrldev_dirs
+            module_paths = [module_path for dpath in dpaths for module_path in glob.glob(f"{dpath}/*.py")]
+            for module_path in module_paths:
                 module_name = Path(module_path).stem
                 if not module_name.startswith("__") and not module_name.startswith("zynthian_ctrldev_base") and module_name not in self.driver_classes:
                     try:
@@ -355,6 +445,75 @@ class zynthian_ctrldev_manager():
     def unload_all_drivers(self):
         for izmip in list(self.drivers):
             self.unload_driver(izmip)
+        for uid in list(self.hid_drivers):
+            self.unload_hid_driver(uid)
+
+    def update_hid_drivers(self, sysfs_root=None):
+        """Load the autoload HID drivers of the HID devices which are there and have none yet
+        (nor a disabled one)
+
+        returns : List of uids of the loaded drivers
+        """
+        classes = [cls for cls in self.driver_classes.values() if getattr(cls, "hid_ids", None) and cls.get_autoload_flag()]
+        if not classes:
+            return []
+        present = find_hid_ids(sysfs_root)
+        loaded = []
+        for cls in classes:
+            for vendor_id, product_id in cls.hid_ids:
+                uid = hid_uid(vendor_id, product_id)
+                if (vendor_id, product_id) in present and uid not in self.hid_drivers and uid not in self.disabled_devices:
+                    if self.load_hid_driver(uid, cls):
+                        loaded.append(uid)
+        return loaded
+
+    def get_hid_claimed_midi_dev_ids(self):
+        """The device IDs of the MIDI ports which the loaded HID drivers keep away from zynthian
+        (their attribute hid_claimed_midi_dev_ids, e.g. the device's own USB MIDI port)"""
+
+        claimed = set()
+        for driver in self.hid_drivers.values():
+            claimed.update(getattr(driver, "hid_claimed_midi_dev_ids", None) or ())
+        return claimed
+
+    def load_hid_driver(self, uid, driver_class):
+        """Loads a HID driver (without zmip) for the device uid
+
+        returns : True if loaded
+        """
+        if uid in self.hid_drivers:
+            return False
+        try:
+            driver = driver_class(self.state_manager, None, None)
+            self.hid_drivers[uid] = driver
+            driver.init()
+            if uid in self.disabled_devices:
+                self.disabled_devices.remove(uid)
+            logging.info(f"Loaded ctrldev driver '{driver_class.get_driver_name()}' for '{uid}'.")
+            return True
+        except Exception as e:
+            self.hid_drivers.pop(uid, None)
+            logging.error(f"Can't load ctrldev driver '{driver_class.get_driver_name()}' for '{uid}' => {e}")
+            logging.exception(traceback.format_exc())
+            return False
+
+    def unload_hid_driver(self, uid, disable=False):
+        """Unloads a HID driver
+
+        disable : True to keep it from loading again (until load_hid_driver)
+        returns : True if unloaded
+        """
+        driver = self.hid_drivers.pop(uid, None)
+        if disable and uid not in self.disabled_devices:
+            self.disabled_devices.append(uid)
+        if driver is None:
+            return False
+        driver.end()
+        logging.info(f"Unloaded ctrldev driver '{driver.get_driver_name()}' for '{uid}'.")
+        return True
+
+    def is_hid_uid(self, uid):
+        return isinstance(uid, str) and uid.startswith("HID:")
 
     def get_disabled_driver(self, uid):
         return uid in self.disabled_devices
@@ -382,10 +541,26 @@ class zynthian_ctrldev_manager():
                     state[uid] = dstate
             except Exception as e:
                 logging.error(f"Driver error while getting state for '{uid}' => {e}")
+        for uid, driver in self.hid_drivers.items():
+            try:
+                dstate = driver.get_state()
+                if dstate:
+                    state[uid] = dstate
+            except Exception as e:
+                logging.error(f"Driver error while getting state for '{uid}' => {e}")
         return state
 
     def set_state_drivers(self, state):
         for uid, dstate in state.items():
+            if uid in self.hid_drivers:
+                try:
+                    self.hid_drivers[uid].set_state(dstate)
+                except Exception as e:
+                    logging.error(f"Driver error while restoring state for '{uid}' => {e}")
+                continue
+            if self.is_hid_uid(uid):
+                logging.warning(f"Can't restore state for '{uid}'. Device not connected or driver not loaded.")
+                continue
             izmip = zynautoconnect.get_midi_in_devid_by_uid(uid, zynthian_gui_config.midi_usb_by_port)
             if izmip is not None and izmip in self.drivers:
                 try:
@@ -397,7 +572,7 @@ class zynthian_ctrldev_manager():
 
     def need_wsled_state(self):
         """Return True if some driver needs the wsled state"""
-        for dev in self.drivers.values():
+        for dev in list(self.drivers.values()) + list(self.hid_drivers.values()):
             if dev.need_wsled_state:
                 return True
         return False
@@ -405,13 +580,13 @@ class zynthian_ctrldev_manager():
     def sleep_on(self):
         """Enable sleep state"""
 
-        for dev in list(self.drivers.values()):
+        for dev in list(self.drivers.values()) + list(self.hid_drivers.values()):
             dev.sleep_on()
 
     def sleep_off(self):
         """Disable sleep state"""
 
-        for dev in list(self.drivers.values()):
+        for dev in list(self.drivers.values()) + list(self.hid_drivers.values()):
             dev.sleep_off()
 
     def midi_event(self, idev, ev):

@@ -40,19 +40,32 @@ class Engine(SelectorScreen):
         self.show_all = False
         super().build()
 
+    def _set_path_title(self):
+        """Tk's breadcrumb (zynthian_gui_engine.set_select_path), e.g. MIDI Instrument/Synth"""
+        proc_type = self.ui.chain_edit.status.get("type", "")
+        if self.show_all:
+            self.set_title(f"Enable engines ({proc_type})")
+            return
+        from zyngine import zynthian_lv2
+        path = zynthian_lv2.engine_type_title.get(proc_type, proc_type)
+        if self.categories:
+            path += "/" + self.categories[self.categoryIndex]
+        self.set_title(path)
+
     def fill(self):
         proc_type = self.ui.chain_edit.status.get("type", "")
-        self.set_title(f"Enable engines ({proc_type})" if self.show_all else f"Engine ({proc_type})")
         self.chain_manager.get_engine_info()
         self.engines_by_cat = self.chain_manager.filtered_engines_by_cat(proc_type, all=self.show_all)
         for exclude in ("MI", "MR", "MX"):
             self.engines_by_cat.get("Other", {}).pop(exclude, None)
         cats = list(self.engines_by_cat.keys())
         self.set_categories(cats, self.category_by_type.get(proc_type, 0))
+        self._set_path_title()
         self._fill_category()
 
     def category_changed(self):
         self.category_by_type[self.ui.chain_edit.status.get("type", "")] = self.categoryIndex
+        self._set_path_title()
         self._fill_category()
 
     def _fill_category(self):
@@ -63,12 +76,15 @@ class Engine(SelectorScreen):
         cats = self.categories
         if cats:
             for code, info in self.engines_by_cat[cats[self.categoryIndex]].items():
-                stars = "★" * int(info.get("QUALITY", 0) or 0)
+                # zynthian_gui_engine.update_info: quality stars, complexity gears (the info
+                # pane draws them: currentQuality, currentComplexity), the description
                 title = info["TITLE"]
                 if self.show_all:
                     title = ("☒ " if info["ENABLED"] else "☐ ") + title
-                entries.append(entry(title, data=code,
-                                     info=f"{info['NAME']}\n{stars}\n\n{info.get('DESCR', '')}"))
+                e = entry(title, data=code, info=info.get("DESCR", "") or "")
+                e["quality"] = int(info.get("QUALITY", 0) or 0)
+                e["complexity"] = int(info.get("COMPLEX", 0) or 0)
+                entries.append(e)
         if not entries:
             entries.append(entry("No engines available", enabled=False,
                                  info="No engine of this type is installed or enabled.\n"
@@ -121,6 +137,7 @@ class MidiChannel(SelectorScreen):
     """MIDI channel of a new chain (mode "ADD") or of the active chain ("SET")"""
 
     name = "midi_chan"
+    default_icon = "midi_logo.png"   # Tk's selector_info default
 
     def __init__(self, ui, parent=None):
         super().__init__(ui, parent)
@@ -166,6 +183,8 @@ class MidiChannel(SelectorScreen):
 
 class Bank(SelectorScreen):
     name = "bank"
+    selcap = "Bank"
+    zsel_hidden = False
     default_icon = "presets_bank.png"
 
     def fill(self):
@@ -266,6 +285,8 @@ class Bank(SelectorScreen):
 
 class Preset(SelectorScreen):
     name = "preset"
+    selcap = "Preset"
+    zsel_hidden = False
     default_icon = "preset.png"
 
     def fill(self):
@@ -276,7 +297,14 @@ class Preset(SelectorScreen):
         proc.load_preset_list()
         title = f"{proc.get_basepath()} > Favorites" if proc.show_fav_presets else proc.get_bankpath()
         self.set_title(title)
-        self.set_entries(list_data_entries(proc.preset_list), proc.get_preset_index())
+        # zynthian_gui_preset.fill_list's default info (its "if self.allow_preset_preload:" tests the
+        # method, always true: never "Preload disabled.")
+        try:
+            preload = "Preload enabled." if proc.engine.allow_timer_preload(None) else "Preload on note."
+        except Exception:
+            preload = "Preload enabled."
+        self.set_entries(list_data_entries(proc.preset_list, preload + "\nBold to show options."),
+                         proc.get_preset_index())
 
     def select_action(self, index, t):
         if t == "B":

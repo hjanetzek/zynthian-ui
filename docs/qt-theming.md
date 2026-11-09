@@ -44,7 +44,8 @@ zynqt/qml/
   +enterprise/Theme.qml, KeyPlate.qml, Elbow.qml
   +tk/Theme.qml, MixerScreen.qml, TopBar.qml, InfoPane.qml, GridTile.qml, KeyFace.qml,
       ChainControlScreen.qml, Controller.qml, PatternEditorScreen.qml, PatternToolbar.qml,
-      LauncherPad.qml
+      LauncherPad.qml, ChainManagerMetrics.qml, SelectorControls.qml, PatternCcLane.qml,
+      KeyPlate.qml, SelectorCategories.qml
 ```
 
 Components split out so a theme can replace them: `KeyPlate`, `TopBarRule`, `Elbow`, `InfoPane`
@@ -53,7 +54,15 @@ around the shared `MixerView`; tk draws Tk's strips, also in launcher mode: the 
 the faders), `LauncherPad` (a launcher pad), `TopBar` (tk replaces it whole, with the same
 properties and signals), `KeyFace` (a keypad key's label; tk colours it with the LED of
 `zyn.keypadLeds`), `Controller` (a controller slot; tk: Tk's arc), `PatternToolbar` (the pattern
-editor's toolbar; tk: none).
+editor's toolbar; tk: none), `ChainManagerMetrics` (the chain manager's block sizes, spacings,
+margins, node text and selection outline; tk: Tk's formulas from the screen size),
+`SelectorControls` (controller widgets under a selector's info pane: none by default; tk: Tk's
+selector counter on the screens with `zsel_hidden = False`: bank, preset, MIDI recorder),
+`SelectorCategories` (the engine screen's category list; tk: Tk's listbox2). `InfoPane` gets
+`quality` / `complexity` on the engine screen (-1 elsewhere): classic writes stars and gears
+above the description, tk draws Tk's big stars and gears in place of the icon.
+Selector screens can also show a status line under the list (`set_status_line()`, token
+`statusLine`: the ZS3 screen's "Waiting for MIDI Program Change...").
 
 Shared parts that theme screens reuse: `ControlWidget` (chain control's page widget: waveform,
 envelope, filter, plugin widgets) and `ControlOverlays` (MIDI learn banner, processor move keys),
@@ -111,8 +120,19 @@ Tokens:
 | Widgets | `widgetBackground`, `widgetLine`, `widgetFill`, `widgetGrid`, `widgetWave`, `widgetOutside` | the controller page widgets: envelope and filter curves, waveform, plugin meters' background |
 
 Sizes (classic's values; tk derives them from F): `topBarHeight`, `titleSize`, `listRowHeight`,
-`listTextSize`, `listTextMargin`, `listPadding`, `infoWidth`, `infoTextSize`, `gridSpacing`
-(gaps between grid tiles as Tk's `zynthian_gui_selector_grid`), `gridBackground`.
+`listTextSize`, `listTextMargin`, `listPadding`, `infoWidth`, `categoryWidth`, `categoryInfoWidth`
+(the engine screen's category list and info pane), `infoTextSize`, `gridSpacing`
+(gaps between grid tiles as Tk's `zynthian_gui_selector_grid`), `gridBackground`,
+`gridPlaceholders` (grids padded with empty placeholder cells to a full 4x4: classic; tk false,
+as Tk). With `gridSpacing` the grid shows as many rows as columns (Tk's tile height); grids with
+more rows scroll (drag, wheel; the selection kept in view) in all themes. The grid reports its
+columns to the screen (`setGridLayout`), so up / down move by the columns shown.
+
+Shared behaviour that themes get for free: the top bar's title (`ScrollingTitle`) scrolls back
+and forth as Tk's when it doesn't fit (2 px every 50 ms, 1 s at each end); the pattern grids'
+two-finger pinch (`PatternPinch`: the zoom follows the fingers' distance, the cell under their
+centre stays under it; a theme's `PatternEditorScreen` declares it inside its grid Flickable and
+makes the Flickable non-interactive while it is active).
 
 Tk's configuration: `zynthian_qt_main.py` passes `zynConfig` (`fontSize`, `uiScale`,
 `mainMenuColumns`, `v5`, `colors`: the `color_*` values of `zynthian_gui_config`, so the
@@ -245,26 +265,47 @@ CUIA `RESTART_UI` (QML errors at load end up in `~/.local/state/tinydm.log`), CU
 ### QML hot reload (qmlpreview)
 
 For development only, QML changes can reach the running UI without `RESTART_UI`, with Qt 6's QML
-Preview:
+Preview (tested in the QEMU VM, 2026-11-09):
 
 - `export ZYNTHIAN_QT_QMLPREVIEW=1` in `~/.config/zynthian/zynthian_custom_config.sh`, then
-  `RESTART_UI` (`nura/tools/sync_ui.sh -V -R`). The launcher (`desktop/zynthian_desktop.sh`, which
-  `sync_ui.sh` copies too) then starts `/usr/lib/qt6/bin/qmlpreview --verbose ./zynthian_qt_main.py`,
-  and `zynthian_qt_main.py` enables QML debugging (`QQmlDebuggingEnabler`) before the application
-  is created. On success qmlpreview logs "Inplace updates configuration: enabled" (in
-  `~/.local/state/tinydm.log`). Exit codes (restart, power off) pass through as before.
-- `nura/tools/sync_ui.sh -V -q` copies only `zynqt/qml` (file by file, no restart); qmlpreview
-  sees the changed files and reloads them in the running UI.
-- Gotchas: the tool must be Qt 6's (`/usr/lib/qt6/bin/qmlpreview`, package
-  `qt6-qtdeclarative-dev`; `/usr/bin/qmlpreview` on a desktop may be Qt 5's, which silently does
-  nothing). qmlpreview inserts `-qmljsdebugger=...` after the program, so the script is started
-  directly (it is executable, `#!/usr/bin/python3`); `qmlpreview python3 script.py` breaks.
-- Limits: a change of a literal updates in place; a structural change rebuilds the component
-  (its state is lost); Python changes still need `RESTART_UI`. Never in production: the QML
-  debug server can control the UI. Without the variable nothing changes.
+  `RESTART_UI` (`nura/tools/sync_ui.sh -V -R`). `zynthian_qt_main.py` then runs itself again as a
+  child of `/usr/lib/qt6/bin/qmlpreview --verbose` (`run_under_qmlpreview()`) and waits for it;
+  the child enables QML debugging and loads the QML through the symlink
+  `$XDG_RUNTIME_DIR/zynthian-ui` (to `/usr/share/zynthian/zynthian-ui`). On success
+  `~/.local/state/tinydm.log` shows "Starting '...zynthian_qt_main.py -qmljsdebugger=...'" and
+  "Inplace updates setting confirmed as: enabled".
+- `nura/tools/sync_ui.sh -V -q` copies only `zynqt/qml` (file by file, no restart, 0.2 s);
+  qmlpreview sees the changed files and reloads them in the running UI within a second. Changed
+  literals (sizes, colours, texts) update in place, the current screen and the Python state stay:
+  that is the reliable use. Structural changes (a new item, a new file) are hit and miss: once a
+  new item in the top bar updated in place; once the whole UI was rebuilt (back on the mixer, and
+  QML defaults written into Python: the tempo went to 80 bpm, the active chain to main); once
+  (a new item in ChainManagerScreen.qml while it was shown) the UI crashed, and the launcher
+  started it again (exit 2). A new file isn't picked up: `RESTART_UI`. After a reload the log
+  shows a few "<Unknown File>: Unable to assign [undefined] to ..." (harmless). Python changes
+  still need `RESTART_UI`.
+- Why it is done this way (each one broke it once):
+  - qmlpreview always exits with 0, whatever the UI's exit code; the launcher would end the
+    session on `RESTART_UI` (102). The child writes its exit code to a file
+    (`ZYNTHIAN_QT_EXIT_FILE`) and the waiting parent returns it.
+  - The preview service never asks qmlpreview for files under Qt's prefix
+    (`QLibraryInfo::PrefixPath`, `/usr` with the system's Qt): from `/usr/share/zynthian` nothing
+    was watched or reloaded. Hence the symlink (to the whole tree: the QML uses `../../icons`).
+  - The launcher (`desktop/zynthian_desktop.sh`) is unchanged: a running launcher keeps the
+    script it started with (`sync_ui.sh` moves a new one over it), so a launcher change only
+    takes effect after a session restart.
+  - qmlpreview appends `-qmljsdebugger=...` after the program, so the script is started
+    directly (executable, `#!/usr/bin/python3`); `qmlpreview python3 script.py` breaks. The tool
+    must be Qt 6's (package `qt6-qtdeclarative-dev`); a Qt 5 `qmlpreview` silently does nothing.
+  - `zyninject.sh` and the other tools take the newest zynthian process (the child), not the
+    waiting parent.
+- The log gets a "Could not open file ...+tk/X.qml" line per file selector probe; harmless.
+- Never in production: the QML debug server can control the UI. Without the variable nothing
+  changes.
 - The component preview has a live mode for the same: `/usr/lib/qt6/bin/qmlpreview
   ./nura/tools/qml_preview.py SCENE.qml --live [-t THEME]` (a window instead of a PNG; zynqt/qml
-  files reload, the scene itself is a copy and doesn't).
+  files reload, the scene itself is a copy and doesn't). On the host this was flaky (Qt 6.12:
+  the child started once, later not).
 
 On the Duet: copy the changed files into `/usr/share/zynthian/zynthian-ui` (as in
 `docs/performance-measurement.md`), restart the session, `nura/tools/screenshot.sh`.

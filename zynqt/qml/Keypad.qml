@@ -7,6 +7,9 @@ Item {
     id: root
 
     property int keyHeight: 100
+    property bool translucent: false   // overlay: the (blurred) screen shows through
+
+    signal keyPressed      // any key (the overlay keypad stays while keys are used)
 
     // Labels by key index (zynthian_gui_touchkeypad_v5.buttons)
     readonly property var labels: ["OPT\nADMIN", "MIX\nLEVEL", "CTRL\nPRSET", "ZS3\nSHOT",
@@ -54,8 +57,11 @@ Item {
 
         property int key
 
-        color: tap.pressed ? Qt.lighter(Theme.keyBackground, 1.8) : Theme.keyBackground
-        border.color: Theme.background
+        color: {
+            const c = tap.pressed ? Qt.lighter(Theme.keyBackground, 1.8) : Theme.keyBackground
+            return root.translucent ? Qt.rgba(c.r, c.g, c.b, tap.pressed ? 0.85 : 0.55) : c
+        }
+        border.color: root.translucent ? Qt.rgba(1, 1, 1, 0.15) : Theme.background
         border.width: 1
 
         Text {
@@ -70,7 +76,7 @@ Item {
         TapHandler {
             id: tap
             gesturePolicy: TapHandler.ReleaseWithinBounds
-            onPressedChanged: zyn.pushSwitch(k.key, pressed)
+            onPressedChanged: { zyn.pushSwitch(k.key, pressed); root.keyPressed() }
         }
     }
 }

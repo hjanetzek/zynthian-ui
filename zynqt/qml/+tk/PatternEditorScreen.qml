@@ -31,6 +31,9 @@ Rectangle {
     readonly property int stepWidth: Math.max(minStepWidth, Math.min(maxStepWidth, baseStepWidth + pe.zoomValue))
     readonly property int selectThickness: 1 + Math.floor(width / 500)
     readonly property int gridFont: Math.min(20, Math.floor(rowHeight / 2))
+    // Rows shown (Tk's view_rows, for the cursor row of the next pattern loaded)
+    readonly property int viewRows: Math.max(1, Math.floor(gridHeight / rowHeight))
+    onViewRowsChanged: if (height > 0) pe.setViewRows(viewRows)
 
     function reportZoomLimits() {
         if (gridWidth > 0 && gridHeight > 0)
@@ -66,6 +69,12 @@ Rectangle {
     property real lastRowHeight: rowHeight
     property real lastStepWidth: stepWidth
     onRowHeightChanged: {
+        // Not while the screen gets its size (the bindings start from 0): showRefRow places it;
+        // a pinch places the grid itself (under the fingers)
+        if (lastRowHeight <= 0 || grid.height <= 0 || pinch.active) {
+            lastRowHeight = rowHeight
+            return
+        }
         const bottom = (grid.contentHeight - grid.contentY - grid.height) / lastRowHeight
         lastRowHeight = rowHeight
         Qt.callLater(() => {
@@ -77,6 +86,8 @@ Rectangle {
     onStepWidthChanged: {
         const left = grid.contentX / lastStepWidth
         lastStepWidth = stepWidth
+        if (pinch.active)
+            return
         Qt.callLater(() => {
             grid.contentX = Math.max(0, Math.min(grid.contentWidth - grid.width, left * stepWidth))
             showCursor()
@@ -84,14 +95,20 @@ Rectangle {
     }
     Connections {
         target: root.pe
-        function onPatternChanged() {
-            // Tk: the cursor's row in the middle of the view
-            Qt.callLater(() => {
-                grid.contentY = Math.max(0, Math.min(grid.contentHeight - grid.height,
-                                                     root.rowY(root.cursor[1]) - grid.height / 2))
-                root.showCursor()
-            })
-        }
+        function onPatternChanged() { Qt.callLater(root.showRefRow) }
+    }
+    // Tk (load_pattern, set_keymap_offset): the pattern's reference note as the bottom row, the
+    // cursor in the middle of the view rows above it. Also when this screen is created: the
+    // pattern was loaded before (the Loader creates the screen after the switch)
+    function showRefRow() {
+        grid.contentY = Math.max(0, Math.min(grid.contentHeight - grid.height,
+                                             grid.contentHeight - grid.height - pe.refRow * rowHeight))
+        showCursor()
+    }
+    Component.onCompleted: {
+        if (height > 0)
+            pe.setViewRows(viewRows)
+        Qt.callLater(showRefRow)
     }
 
     color: Theme.background
@@ -147,7 +164,7 @@ Rectangle {
         contentWidth: root.steps * root.stepWidth
         contentHeight: Math.max(root.nRows * root.rowHeight, height)
         clip: true
-        interactive: !root.pe.selectMode
+        interactive: !root.pe.selectMode && !pinch.active
         boundsBehavior: Flickable.StopAtBounds
         flickDeceleration: 3000
 
@@ -159,17 +176,12 @@ Rectangle {
             interval: 300
             onTriggered: root.pe.setRefNote(Math.max(0, Math.round((grid.contentHeight - grid.contentY - grid.height) / root.rowHeight)))
         }
-        PinchHandler {
-            target: null
-            property real last: 1
-            onActiveChanged: last = 1
-            onActiveScaleChanged: {
-                const d = Math.round(10 * (activeScale - last))
-                if (d !== 0) {
-                    root.pe.setZoom(root.pe.zoomValue + d)
-                    last = activeScale
-                }
-            }
+        PatternPinch {
+            id: pinch
+            grid: grid
+            view: root
+            // the bottom row kept as the reference note (as after a scroll)
+            onActiveChanged: if (!active) refNoteTimer.restart()
         }
 
         Item {
@@ -186,7 +198,7 @@ Rectangle {
                     y: content.rowsTop + root.rowY(index) + root.rowHeight
                     width: content.width
                     height: 1
-                    color: root.rows[index].note % 12 === root.pe.tonic ? "#a0a0a0" : "#505050"
+                    color: root.pe && root.rows[index].note % 12 === root.pe.tonic ? "#a0a0a0" : "#505050"
                 }
             }
             // Step lines: bars white, beats grey, steps dark
@@ -345,8 +357,9 @@ Rectangle {
         }
     }
 
-    // Velocity bar (under the piano roll)
+    // Velocity bar (under the piano roll; not in the CC view, as zynthian_gui_pated_cc)
     Rectangle {
+        visible: !root.pe.ccMode
         x: 0
         y: root.gridHeight
         width: root.keyWidth

@@ -58,6 +58,7 @@ QtObject {
     property color pinnedBackground: "#333333"
     property color divider: "#666666"
     property color connector: "#aaaaaa"
+    property color statusLine: "#f0f000"    // status text under a list (MIDI learn waiting)
 
     // Pattern editor: grid rows (black keys darker) and lines, notes (hue; lighter with
     // velocity), the selected block, CC bars; toolbar buttons switched on, recording
@@ -157,10 +158,13 @@ QtObject {
     property real listTextMargin: 10        // left of the entry's text
     property real listPadding: 0            // around the list, inside its background
     property real infoWidth: 0.28           // the selector's info pane, part of the width
+    property real categoryWidth: 0.2        // the engine screen's category list, part of the width
+    property real categoryInfoWidth: infoWidth   // the info pane beside a category list
     property real infoTextSize: 16
     property int mainMenuColumns: 0          // 0: the screen's (Python) columns
     property int addChainColumns: 0
     property real gridSpacing: 0            // gaps between grid tiles (part of the width per column)
+    property bool gridPlaceholders: true    // grids padded with empty placeholder cells
     property color gridBackground: background
 
     // Spacing and outlines that differ per theme (values only; structural differences are

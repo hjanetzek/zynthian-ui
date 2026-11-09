@@ -10,54 +10,27 @@ Item {
     readonly property bool isGrid: screen !== null && screen.viewKind === "grid"
     readonly property var entries: screen ? screen.entryModel : null
 
-    // Categories (engine groups) as a second list on the left, as the Tk engine screen's
-    // listbox2: the selected one inverted
-    Rectangle {
+    // Categories (engine groups) as a second list on the left (+<theme>/SelectorCategories.qml)
+    SelectorCategories {
         id: cats
 
         anchors.left: parent.left
         anchors.top: parent.top
         anchors.bottom: parent.bottom
-        width: visible ? Math.round(parent.width * 0.2) : 0
+        width: visible ? Math.round(parent.width * Theme.categoryWidth) : 0
         visible: !root.isGrid && root.screen !== null && root.screen.categories.length > 1
-        color: Theme.listBackground
-
-        ListView {
-            id: catList
-            anchors.fill: parent
-            clip: true
-            boundsBehavior: Flickable.StopAtBounds
-            model: root.screen ? root.screen.categories : []
-            currentIndex: root.screen ? root.screen.categoryIndex : 0
-            onCurrentIndexChanged: positionViewAtIndex(currentIndex, ListView.Contain)
-            delegate: Panel {
-                required property int index
-                required property string modelData
-                width: catList.width
-                height: 40
-                button: true
-                color: index === catList.currentIndex ? Theme.text : Theme.listBackground
-                borderColor: "transparent"
-                Label {
-                    anchors.verticalCenter: parent.verticalCenter
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.leftMargin: 10
-                    elide: Text.ElideRight
-                    text: modelData
-                    color: index === catList.currentIndex ? Theme.listBackground : Theme.text
-                    size: 20
-                    title: true
-                }
-                TapHandler { onTapped: root.screen.setCategory(index) }
-            }
-        }
+        screen: visible ? root.screen : null
     }
 
     // List background: grey also below the last entry
     Rectangle {
-        anchors.fill: list
-        anchors.margins: -Theme.listPadding
+        anchors.left: list.left
+        anchors.right: list.right
+        anchors.top: list.top
+        anchors.bottom: parent.bottom
+        anchors.leftMargin: -Theme.listPadding
+        anchors.rightMargin: -Theme.listPadding
+        anchors.topMargin: -Theme.listPadding
         visible: list.visible
         color: Theme.listBackground
     }
@@ -69,7 +42,7 @@ Item {
         anchors.leftMargin: (cats.visible ? 2 : 0) + Theme.listPadding
         anchors.top: parent.top
         anchors.topMargin: Theme.listPadding
-        anchors.bottom: parent.bottom
+        anchors.bottom: statusLine.visible ? statusLine.top : parent.bottom
         anchors.right: info.left
         anchors.rightMargin: 2 + Theme.listPadding
         visible: !root.isGrid
@@ -117,17 +90,45 @@ Item {
         }
     }
 
+    // Status under the list (zynthian_gui_zs3's waiting label: centred, 0.85 F, color_ml)
+    Label {
+        id: statusLine
+        anchors.left: list.left
+        anchors.right: list.right
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 2
+        visible: !root.isGrid && text !== ""
+        text: root.screen && root.screen.statusLine !== undefined ? root.screen.statusLine : ""
+        horizontalAlignment: Text.AlignHCenter
+        elide: Text.ElideRight
+        title: true
+        size: Theme.listTextSize * 0.85
+        color: Theme.statusLine
+    }
+
     // Info pane: text and icon of the selected entry (+<theme>/InfoPane.qml)
     InfoPane {
         id: info
 
         anchors.right: parent.right
         anchors.top: parent.top
-        anchors.bottom: parent.bottom
-        width: root.isGrid ? 0 : parent.width * Theme.infoWidth
+        anchors.bottom: controls.top
+        width: root.isGrid ? 0 : parent.width * (cats.visible ? Theme.categoryInfoWidth : Theme.infoWidth)
         visible: !root.isGrid
         icon: root.screen ? root.screen.currentIcon : ""
         info: root.screen ? root.screen.currentInfo : ""
+        // Engines: quality stars and complexity gears (-1: none)
+        quality: root.screen && root.screen.currentQuality !== undefined ? root.screen.currentQuality : -1
+        complexity: root.screen && root.screen.currentComplexity !== undefined ? root.screen.currentComplexity : -1
+    }
+    // Controller widgets under the info pane (+<theme>/SelectorControls.qml; none by default)
+    SelectorControls {
+        id: controls
+        screen: root.isGrid ? null : root.screen
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        width: info.width
+        height: implicitHeight
     }
 
     Rectangle {
@@ -144,7 +145,7 @@ Item {
         readonly property real sp: Theme.gridSpacing > 0 ? 2 * Math.floor(root.width * Theme.gridSpacing / columns) : 0
         anchors.fill: parent
         anchors.leftMargin: sp
-        anchors.topMargin: sp
+        topMargin: sp
         visible: root.isGrid
         clip: true
         model: root.isGrid ? root.entries : null
@@ -153,11 +154,36 @@ Item {
             const c = name === "main_menu" ? Theme.mainMenuColumns : (name === "add_chain" ? Theme.addChainColumns : 0)
             return c > 0 ? c : (root.screen ? root.screen.gridColumns : 4)
         }
+        function reportLayout() { if (root.isGrid) root.screen.setGridLayout(columns, Theme.gridPlaceholders) }
+        onColumnsChanged: reportLayout()
+        Connections {
+            target: root
+            function onScreenChanged() { grid.reportLayout() }
+        }
+        Component.onCompleted: { reportLayout(); Qt.callLater(showCurrent) }
         cellWidth: sp > 0 ? 2 * Math.floor((root.width - sp) / (columns * 2)) : Math.floor(width / columns)
         cellHeight: sp > 0 ? 2 * Math.floor((root.height - sp) / (columns * 2))
                            : Math.floor(height / Math.max(1, Math.ceil(count / columns)))
         currentIndex: root.screen ? root.screen.index : -1
-        interactive: false
+        // More rows than fit (tk: as many rows shown as columns, as Tk; other aspect ratios than
+        // 5:3): the grid scrolls as Tk's canvas (drag, wheel) and keeps the selection in view
+        interactive: contentHeight + topMargin > height
+        boundsBehavior: Flickable.StopAtBounds
+        // the selected tile into view (Tk's _draw_selection), the top spacing shown on the first row
+        function showCurrent() {
+            if (currentIndex < 0 || count === 0 || cellHeight <= 0)
+                return
+            forceLayout()
+            if (currentIndex < columns)
+                contentY = -topMargin
+            else
+                positionViewAtIndex(currentIndex, GridView.Contain)
+        }
+        onCurrentIndexChanged: showCurrent()
+        // also once the cells have their size and the entries are there (a screen shown again
+        // with a selection further down)
+        onCountChanged: Qt.callLater(showCurrent)
+        onCellHeightChanged: Qt.callLater(showCurrent)
 
         delegate: GridTile {
             required property int index

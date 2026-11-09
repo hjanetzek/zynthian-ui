@@ -44,8 +44,11 @@ def placeholder():
     return entry("", separator=True)
 
 
-def fill_grid(entries, cells=16):
-    """entries padded with placeholders to cells (a full 4x4 grid)"""
+def fill_grid(entries, cells=16, pad=True):
+    """entries padded with placeholders to cells (a full 4x4 grid); pad False: as they are (the
+    theme shows no placeholders)"""
+    if not pad:
+        return entries
     return entries + [placeholder() for _ in range(max(0, cells - len(entries)))]
 
 
@@ -119,10 +122,17 @@ class SelectorScreen(QObject):
     name = ""
     kind = "list"       # "list" (with info pane) or "grid"
     columns = 4         # grid only
+    # zynthian_gui_selector's zselector: a counter widget (selcap, position / count of the
+    # selectable entries) under the info pane, where Tk shows it (zsel_hidden=False); tiny_ctrls
+    # as Tk's (its height). Themes decide whether to draw it (SelectorControls.qml).
+    selcap = "Select"
+    zsel_hidden = True
+    tiny_ctrls = True
 
     titleChanged = Signal()
     indexChanged = Signal()
     categoriesChanged = Signal()
+    statusLineChanged = Signal()
 
     def __init__(self, ui, parent=None):
         super().__init__(parent)
@@ -131,6 +141,7 @@ class SelectorScreen(QObject):
         self.chain_manager = ui.chain_manager
         self.model = EntryModel(self)
         self._title = ""
+        self._status_line = ""
         self._index = 0
         self._categories = []
         self._category_index = 0
@@ -177,6 +188,19 @@ class SelectorScreen(QObject):
 
     viewKind = Property(str, _get_kind, constant=True)
     gridColumns = Property(int, _get_columns, constant=True)
+
+    grid_placeholders = True   # grids padded with placeholder cells (themes without: False)
+
+    @Slot(int, bool)
+    def setGridLayout(self, columns, placeholders):
+        """The theme's grid: its columns (up / down move by them) and whether it shows
+        placeholder cells (fill_grid pads with them; the theme without: no empty rows to
+        scroll to)"""
+        if columns > 0:
+            self.columns = columns
+        if placeholders != self.grid_placeholders:
+            self.grid_placeholders = placeholders
+            self.fill()
     # The screen's name (main_menu, add_chain, ...): themes size some grids by it
     screenName = Property(str, lambda self: self.name, constant=True)
 
@@ -192,6 +216,35 @@ class SelectorScreen(QObject):
         if title != self._title:
             self._title = title
             self.titleChanged.emit()
+
+    selectorShown = Property(bool, lambda self: not self.zsel_hidden, constant=True)
+    selectorCaption = Property(str, lambda self: self.selcap, constant=True)
+    selectorTiny = Property(bool, lambda self: self.tiny_ctrls, constant=True)
+
+    def _counter(self, index):
+        """zynthian_gui_selector.get_counter_from_index: the index without the separators above"""
+        entries = self.model.entries
+        index = max(0, min(index, len(entries) - 1))
+        return index - sum(1 for e in entries[:index] if e["separator"])
+
+    @Property(int, notify=indexChanged)
+    def selectorValue(self):
+        return self._counter(self._index) + 1 if self.model.entries else 0
+
+    @Property(int, notify=indexChanged)
+    def selectorMax(self):
+        return self._counter(len(self.model.entries) - 1) + 1 if self.model.entries else 0
+
+    @Property(str, notify=statusLineChanged)
+    def statusLine(self):
+        """A status text under the list (Tk: a label in the list's column, e.g. the ZS3 screen's
+        "Waiting for MIDI Program Change...")"""
+        return self._status_line
+
+    def set_status_line(self, text):
+        if text != self._status_line:
+            self._status_line = text
+            self.statusLineChanged.emit()
 
     @Property(int, notify=indexChanged)
     def index(self):
@@ -211,6 +264,18 @@ class SelectorScreen(QObject):
     def currentInfo(self):
         e = self._current()
         return e["info"] if e else ""
+
+    @Property(int, notify=indexChanged)
+    def currentQuality(self):
+        """The selected engine's quality stars (0-5; -1: not an engine entry)"""
+        e = self._current()
+        return e.get("quality", -1) if e else -1
+
+    @Property(int, notify=indexChanged)
+    def currentComplexity(self):
+        """The selected engine's complexity gears (0-5; -1: not an engine entry)"""
+        e = self._current()
+        return e.get("complexity", -1) if e else -1
 
     @Property(str, notify=indexChanged)
     def currentIcon(self):

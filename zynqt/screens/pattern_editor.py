@@ -71,7 +71,7 @@ class PatternEditor(QObject):
         self.cc_mode = False        # CC view instead of the notes
         self.cc_num = 1             # (zynthian_gui_pated_cc starts on CC1)
         self.cc_cursor = 0          # step
-        self.cc_row = 64            # the value row of the cursor (zynthian_gui_pated_cc.selected_cell)
+        self.cc_row = 60            # the value row of the cursor (zynthian_gui_pated_base: selected_cell [0, 60])
         self.cc_show_all = False    # the CC knob also offers CCs without a controller (V5 knob 0 bold)
         self.select_mode = False    # block edit mode: touch selects a block instead of adding notes
         self.edit_mode = EDIT_MODE_NONE
@@ -81,6 +81,7 @@ class PatternEditor(QObject):
         self._cp_offset = [0, 0]    # copied block moved by [steps, rows] (knobs)
         self.selected_events = None  # selected notes ({event key: True}, zynseq.get_pattern_selection)
         self.zoom = 0               # cell size change in pixels (knob 1), as Tk's set_grid_zoom
+        self._view_rows = 16        # rows the grid shows (QML), Tk's view_rows
         self._zoom_limits = (-1000, 1000)
         self._block = None           # selected block: [step1, row1, step2, row2] (inclusive)
         self.copied = None          # copied block (its [step1, row1, step2, row2]); taps paste it
@@ -198,12 +199,14 @@ class PatternEditor(QObject):
         self._events = note_events(self.libseq)
         # The cursor as zynthian_gui_pated_notes.load_pattern: the step kept (within the
         # pattern), the row in the middle of the view from the pattern's reference note (the
-        # bottom row shown, libseq's RefNote; 16 rows shown at zoom 0)
+        # bottom row shown, libseq's RefNote). As Tk, the rows shown before the pattern's zoom
+        # applies (Tk computes the row before set_grid_zoom)
         if self.cursor[0] >= self.steps:
             self.cursor[0] = self.steps - 1
-        view_rows = 16
+        view_rows = self._view_rows
         offset = int(self.libseq.getRefNote()) if len(self.keymap) > view_rows else 0
         offset = max(0, min(offset, len(self.keymap) - view_rows))
+        self.ref_row = offset
         self.cursor[1] = max(0, min(len(self.keymap) - 1, offset + view_rows // 2))
         self.libseq.isPatternModified()   # reset the flag
         self._pending = False
@@ -914,6 +917,13 @@ class PatternEditor(QObject):
                 self.libseq.setPatternZoom(zoom)
             self.zoomChanged.emit()
 
+    @Slot(int)
+    def setViewRows(self, rows):
+        """The rows the grid shows at the current zoom (QML), Tk's view_rows; not while hidden
+        (the screen's teardown and set-up pass through other sizes)"""
+        if self._shown and rows > 0:
+            self._view_rows = rows
+
     @Slot(int, int)
     def setZoomLimits(self, lo, hi):
         """The zoom range of the grid shown (QML: from its cell size limits, as Tk's
@@ -1122,6 +1132,11 @@ class PatternEditor(QObject):
         return ev.duration if ev else 1.0
 
     @Property(int, notify=patternChanged)
+    def refRow(self):
+        """The bottom row to show after loading the pattern (Tk's keymap_offset from RefNote)"""
+        return getattr(self, "ref_row", 0)
+
+    @Property(int, notify=patternChanged)
     def tonic(self):
         return self.libseq.getTonic() if self._shown else 0
 
@@ -1224,7 +1239,6 @@ class PatternEditor(QObject):
                 "Scale", list(zip(scales, range(len(scales)))), scale, self._set_scale))
             add(f"Tonic ({NOTE_NAMES[ls.getTonic() % 12]})", lambda: self._pick(
                 "Tonic", list(zip(NOTE_NAMES, range(12))), ls.getTonic(), self._set_tonic))
-        add(("\u2612" if ls.isMidiRecord() else "\u2610") + " Record MIDI", self.toggleRecording)
         # EDIT
         head("EDIT")
         if not self.cc_mode:
@@ -1261,6 +1275,8 @@ class PatternEditor(QObject):
             add("Save pattern", lambda: self._ask_file_name(PATTERNS_DIR, "zpat", self._save_pattern_file))
             add("Import from SMF", self._import_smf)
             add("Export to SMF", lambda: self._ask_file_name(SMF_EXPORT_DIR, "mid", self._export_smf))
+        # Qt only, after Tk's entries (Tk's list positions stay)
+        add(("\u2612" if ls.isMidiRecord() else "\u2610") + " Record MIDI", self.toggleRecording)
         add("New note values", self.entry_options)
         add("Undo all", self._undo_all)
         title = "Pattern options" + (f": {info['name']}" if info.get("name") else "")
@@ -1446,7 +1462,8 @@ class PatternEditor(QObject):
                 self.ui.confirm("Reducing beats in pattern will truncate pattern", do)
             else:
                 do()
-        self._pick("Length (beats)", [(str(b), b) for b in range(1, 65)],
+        # Tk's param editor 'Length' (menu_cb): the lengths as bars and beats
+        self._pick("Length", [(self._pattern_length_text(b, self.bpb), b) for b in range(1, 65)],
                    self.libseq.getBeatsInPattern(self.pattern), apply)
 
     def _pick_steps_per_beat(self):

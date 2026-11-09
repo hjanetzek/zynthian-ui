@@ -35,7 +35,14 @@ ThemeBase {
     midiActivity: tkColor("midi", "#19b1f7")
     bindChain: tkColor("hl", "#00c000")
     bindGlobal: tkColor("ml", "#f0f000")
+    statusLine: tkColor("ml", "#f0f000")
     marker: "#ffff00"
+    // Controller page widgets (zynthian_widget_filter / _envelope): the canvas in the background
+    // colour, the grid color_variant(hl, -60) drawn over the curve in Tk: here the curve's fill is
+    // translucent so the grid shows through (the curve stays blue)
+    widgetBackground: tkColor("bg", "#000000")
+    widgetGrid: "#008400"
+    widgetFill: Qt.rgba(0.30, 0.52, 0.85, 0.45)
     frameActive: "#ffff00"   // grid selection: a yellow outline
 
     // Shapes and type: square plates, Audiowide
@@ -54,10 +61,16 @@ ThemeBase {
     listTextMargin: 1
     listPadding: Math.round(f / 2)
     infoWidth: 0.25
+    // zynthian_gui_engine's layout: categories 0.21, list 0.5, info 0.29 of the width
+    categoryWidth: 0.21
+    categoryInfoWidth: 0.29
     gridSpacing: 1 / 20
+    gridPlaceholders: false
     // zynthian_gui_config.main_menu_columns: configured, else 3 on V5 / Z2 or below 800 px, else 4
     mainMenuColumns: _cfg && _cfg.mainMenuColumns > 0 ? _cfg.mainMenuColumns : (screenWidth < 800 || (_cfg && _cfg.v5) ? 3 : 4)
     addChainColumns: 3
     gridBackground: tkColor("panel_bg", "#3a424d")
-    infoTextSize: tkPx(f)
+    // zynthian_gui_selector_info.update_info: min(max(0.7 F, side width // 16), F) points
+    readonly property int _infoSideWidth: Math.floor(infoWidth * (screenWidth - (keypadShown ? keypadWidth : 0)))
+    infoTextSize: tkPx(Math.min(Math.max(Math.floor(0.7 * f), Math.floor(_infoSideWidth / 16)), f))
 }

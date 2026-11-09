@@ -25,9 +25,17 @@ Window {
     // Touch keypad: an overlay brought up from the top edge (tap or swipe down on the title),
     // hidden again 4 s after the last key or by another tap on the title; or docked (the screens
     // beside and above it). Tapping the status area (or Admin > Docked Touch Keypad) switches.
+    // The theme's sizes that follow the window (tk: as zynthian_gui_config)
+    Binding { target: Theme; property: "screenWidth"; value: root.width }
+    Binding { target: Theme; property: "screenHeight"; value: root.height }
+    Binding { target: Theme; property: "keypadShown"; value: root.keypadDocked }
+
     readonly property bool keypadDocked: zyn.keypadDocked
     property bool keypadOverlay: false
-    readonly property real screensLeft: keypadDocked ? keypad.width : 0
+    // The keypad on the right (ZYNTHIAN_UI_TOUCH_NAVIGATION v5_keypad_right)
+    readonly property bool keypadRight: typeof zynConfig !== "undefined" && zynConfig.keypadRight === true
+    readonly property real screensLeft: keypadDocked && !keypadRight ? keypad.width : 0
+    readonly property real screensRight: keypadDocked && keypadRight ? keypad.width : 0
     onKeypadDockedChanged: keypadOverlay = false
 
     Timer {
@@ -54,22 +62,30 @@ Window {
             item.source = screens
             item.sideWidth = Qt.binding(() => keypad.width)
             item.bottomHeight = Qt.binding(() => keypad.keyHeight)
+            item.sideRight = Qt.binding(() => root.keypadRight)
         }
     }
 
     Keypad {
         id: keypad
 
-        anchors.left: parent.left
+        x: root.keypadRight ? root.width - width : 0
+        rightHanded: root.keypadRight
         // The overlay leaves the top bar free: its title hides the keypad again
         anchors.top: root.keypadDocked ? parent.top : topBar.bottom
         anchors.bottom: parent.bottom
-        width: 192
+        width: Theme.keypadWidth
+        keyHeight: Theme.keypadKeyHeight
         z: 20
         visible: root.keypadDocked || root.keypadOverlay
         translucent: !root.keypadDocked
         onKeyPressed: if (root.keypadOverlay) keypadHide.restart()
     }
+
+    // Enterprise: the elbow frames the screens, its arm continues as the top bar's segments
+    // (not with the top bar hidden)
+    readonly property real elbowArm: 180
+    readonly property bool elbowShown: Theme.elbow && zyn.topBarShown
 
     TopBar {
         id: topBar
@@ -81,19 +97,32 @@ Window {
         onTitleSwipedDown: if (!root.keypadDocked) root.showKeypadOverlay(true)
         onStatusTapped: zyn.toggleKeypadDocked()
         anchors.right: parent.right
+        anchors.rightMargin: root.screensRight
         anchors.top: parent.top
-        // HIDE_TOPBAR: the screens get its height
-        height: zyn.topBarShown ? 50 : 0
+        // HIDE_TOPBAR: the screens get its height. Enterprise: taller, the segments below the status
+        height: zyn.topBarShown ? (Theme.elbow ? Theme.topBarHeight + Theme.elbowBar - 4 : Theme.topBarHeight) : 0
         visible: zyn.topBarShown
+        barStart: root.elbowShown ? root.elbowArm + 6 : 0
         title: zyn.currentList ? zyn.currentList.title : (root.qmlTitles[zyn.currentScreen] || zyn.currentScreen)
+    }
+
+    Elbow {
+        visible: root.elbowShown
+        x: root.screensLeft + (root.keypadDocked && Theme.keyFilled ? 3 : 0)
+        y: topBar.height - thickness
+        width: parent.width - x - root.screensRight
+        height: screens.y + screens.height - y
+        arm: root.elbowArm
     }
 
     StackLayout {
         id: screens
 
         anchors.left: parent.left
-        anchors.leftMargin: root.screensLeft
+        anchors.leftMargin: root.screensLeft + (root.elbowShown ? Theme.elbowBar * 1.6 + 8 : 0)
+        anchors.topMargin: root.elbowShown ? 6 : 0
         anchors.right: parent.right
+        anchors.rightMargin: root.screensRight
         anchors.top: topBar.bottom
         anchors.bottom: parent.bottom
         anchors.bottomMargin: root.keypadDocked ? keypad.keyHeight : 0
@@ -123,7 +152,7 @@ Window {
     }
 
     // Info message, as zynthian_gui.show_info
-    Rectangle {
+    Panel {
         anchors.horizontalCenter: screens.horizontalCenter
         anchors.bottom: screens.bottom
         anchors.bottomMargin: 16
@@ -131,9 +160,11 @@ Window {
         height: infoText.implicitHeight + 20
         radius: 6
         visible: zyn.info !== ""
-        color: "#e0202830"
-        border.color: Theme.keyText
-        Text {
+        color: Theme.overlay
+        borderColor: Theme.keyText
+        borderWidth: Math.max(1, Theme.frameWidth)
+        cut: Theme.cutLarge
+        Label {
             id: infoText
             anchors.centerIn: parent
             width: Math.min(implicitWidth, screens.width - 80)
@@ -141,7 +172,8 @@ Window {
             horizontalAlignment: Text.AlignHCenter
             text: zyn.info
             color: Theme.text
-            font.pixelSize: 20
+            body: true
+            size: 20
         }
     }
 
@@ -149,27 +181,28 @@ Window {
     Rectangle {
         anchors.fill: screens
         visible: zyn.confirmText !== ""
-        color: "#d0000000"
+        color: Theme.dim
         MouseArea { anchors.fill: parent; onWheel: (wheel) => wheel.accepted = true }   // modal: keeps touches from the screen below
 
         Column {
             anchors.centerIn: parent
             spacing: 30
-            Text {
+            Label {
                 anchors.horizontalCenter: parent.horizontalCenter
                 width: screens.width - 80
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.WordWrap
                 text: zyn.confirmText
                 color: Theme.text
-                font.pixelSize: 28
-                font.family: Theme.fontFamily
+                body: true
+                size: 28
+                title: true
             }
             Row {
                 anchors.horizontalCenter: parent.horizontalCenter
                 spacing: 40
-                DialogButton { text: "NO"; color: "#802020"; onTapped: zyn.confirmNo() }
-                DialogButton { text: "YES"; color: "#208020"; onTapped: zyn.confirmYes() }
+                DialogButton { text: "NO"; color: Theme.dialogNo; onTapped: zyn.confirmNo() }
+                DialogButton { text: "YES"; color: Theme.dialogYes; onTapped: zyn.confirmYes() }
             }
         }
     }
@@ -195,7 +228,7 @@ Window {
             contentHeight: helpText.implicitHeight
             clip: true
             boundsBehavior: Flickable.StopAtBounds
-            Text {
+            Label {
                 id: helpText
                 width: helpFlick.width
                 textFormat: Text.RichText
@@ -203,8 +236,9 @@ Window {
                 baseUrl: zyn.helpBaseUrl
                 text: zyn.helpHtml
                 color: Theme.text
-                linkColor: "#5ab4f0"
-                font.pixelSize: 20
+                linkColor: Theme.link
+                body: true
+                size: 20
                 onLinkActivated: (link) => zyn.helpLink(link)
                 onTextChanged: helpFlick.contentY = 0
             }
@@ -224,6 +258,7 @@ Window {
             height: 64
             text: "✕"
             color: Theme.keyBackground
+            textColor: Theme.text
             onTapped: zyn.helpClose()
         }
     }
@@ -232,39 +267,40 @@ Window {
     Rectangle {
         anchors.fill: screens
         visible: zyn.valueEditorShown
-        color: "#d0000000"
+        color: Theme.dim
         MouseArea { anchors.fill: parent; onWheel: (wheel) => zyn.valueEditorStep(wheel.angleDelta.y > 0 ? 1 : -1) }
 
         Column {
             anchors.centerIn: parent
             spacing: 24
-            Text {
+            Label {
                 anchors.horizontalCenter: parent.horizontalCenter
                 text: zyn.valueEditorTitle
                 color: Theme.textOff
-                font.pixelSize: 24
-                font.family: Theme.fontFamily
+                size: 24
+                title: true
             }
-            Text {
+            Label {
                 anchors.horizontalCenter: parent.horizontalCenter
                 text: zyn.valueEditorText
                 color: Theme.text
-                font.pixelSize: 56
-                font.family: Theme.fontFamily
+                body: true
+                size: 56
+                title: true
             }
             Row {
                 anchors.horizontalCenter: parent.horizontalCenter
                 spacing: 16
-                DialogButton { text: "−10"; width: 110; color: Theme.keyBackground; onTapped: zyn.valueEditorStep(-10) }
-                DialogButton { text: "−1"; width: 110; color: Theme.keyBackground; onTapped: zyn.valueEditorStep(-1) }
-                DialogButton { text: "+1"; width: 110; color: Theme.keyBackground; onTapped: zyn.valueEditorStep(1) }
-                DialogButton { text: "+10"; width: 110; color: Theme.keyBackground; onTapped: zyn.valueEditorStep(10) }
+                DialogButton { text: "−10"; width: 110; color: Theme.keyBackground; textColor: Theme.text; onTapped: zyn.valueEditorStep(-10) }
+                DialogButton { text: "−1"; width: 110; color: Theme.keyBackground; textColor: Theme.text; onTapped: zyn.valueEditorStep(-1) }
+                DialogButton { text: "+1"; width: 110; color: Theme.keyBackground; textColor: Theme.text; onTapped: zyn.valueEditorStep(1) }
+                DialogButton { text: "+10"; width: 110; color: Theme.keyBackground; textColor: Theme.text; onTapped: zyn.valueEditorStep(10) }
             }
             Row {
                 anchors.horizontalCenter: parent.horizontalCenter
                 spacing: 40
-                DialogButton { text: "Cancel"; color: "#802020"; onTapped: zyn.valueEditorCancel() }
-                DialogButton { text: "OK"; color: "#208020"; onTapped: zyn.valueEditorAccept() }
+                DialogButton { text: "Cancel"; color: Theme.dialogNo; onTapped: zyn.valueEditorCancel() }
+                DialogButton { text: "OK"; color: Theme.dialogYes; onTapped: zyn.valueEditorAccept() }
             }
         }
     }
@@ -273,19 +309,20 @@ Window {
     Rectangle {
         anchors.fill: screens
         visible: zyn.busy
-        color: "#c0000000"
+        color: Theme.dimBusy
         Column {
             anchors.centerIn: parent
             width: parent.width - 80
             spacing: 16
-            Text {
+            Label {
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.WordWrap
                 text: zyn.busyMessage || "Busy..."
                 color: Theme.text
-                font.pixelSize: 28
-                font.family: Theme.fontFamily
+                body: true
+                size: 28
+                title: true
             }
             // Tasks with counted steps (snapshot loading): a progress bar and the current step
             Rectangle {
@@ -303,14 +340,15 @@ Window {
                     Behavior on width { NumberAnimation { duration: 150 } }
                 }
             }
-            Text {
+            Label {
                 visible: zyn.busyProgress >= 0
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
                 elide: Text.ElideRight
                 text: zyn.busyDetails
                 color: Theme.textOff
-                font.pixelSize: 16
+                body: true
+                size: 16
             }
         }
         MouseArea { anchors.fill: parent; onWheel: (wheel) => wheel.accepted = true }   // swallow taps while busy
@@ -329,28 +367,32 @@ Window {
     component PlaceholderScreen: Rectangle {
         property alias text: label.text
         color: Theme.panel
-        Text {
+        Label {
             id: label
             anchors.centerIn: parent
             color: Theme.textOff
-            font.pixelSize: 24
-            font.family: Theme.fontFamily
+            size: 24
+            title: true
         }
     }
 
-    component DialogButton: Rectangle {
+    component DialogButton: Panel {
         id: button
         property alias text: label.text
+        property color textColor: Theme.dialogText   // on dialogNo / dialogYes
         signal tapped
         width: 160
         height: 70
         radius: 4
-        Text {
+        button: true
+        borderColor: Theme.dialogFrame
+        cut: Theme.cutLarge
+        Label {
             id: label
             anchors.centerIn: parent
-            color: Theme.text
-            font.pixelSize: 26
-            font.family: Theme.fontFamily
+            color: button.textColor
+            size: 26
+            title: true
         }
         TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: button.tapped() }
     }

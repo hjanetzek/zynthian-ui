@@ -1,6 +1,7 @@
 // A selector screen (zynqt.screens): a list with an info pane (and a category list on the left
 // if the screen has categories), or a grid of tiles. Tap selects and activates, long press is a bold press.
 import QtQuick
+import QtQuick.Effects
 
 Item {
     id: root
@@ -19,7 +20,7 @@ Item {
         anchors.bottom: parent.bottom
         width: visible ? Math.round(parent.width * 0.2) : 0
         visible: !root.isGrid && root.screen !== null && root.screen.categories.length > 1
-        color: Theme.panel
+        color: Theme.listBackground
 
         ListView {
             id: catList
@@ -29,22 +30,24 @@ Item {
             model: root.screen ? root.screen.categories : []
             currentIndex: root.screen ? root.screen.categoryIndex : 0
             onCurrentIndexChanged: positionViewAtIndex(currentIndex, ListView.Contain)
-            delegate: Rectangle {
+            delegate: Panel {
                 required property int index
                 required property string modelData
                 width: catList.width
                 height: 40
-                color: index === catList.currentIndex ? Theme.text : Theme.panel
-                Text {
+                button: true
+                color: index === catList.currentIndex ? Theme.text : Theme.listBackground
+                borderColor: "transparent"
+                Label {
                     anchors.verticalCenter: parent.verticalCenter
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.leftMargin: 10
                     elide: Text.ElideRight
                     text: modelData
-                    color: index === catList.currentIndex ? Theme.panel : Theme.text
-                    font.pixelSize: 20
-                    font.family: Theme.fontFamily
+                    color: index === catList.currentIndex ? Theme.listBackground : Theme.text
+                    size: 20
+                    title: true
                 }
                 TapHandler { onTapped: root.screen.setCategory(index) }
             }
@@ -54,49 +57,56 @@ Item {
     // List background: grey also below the last entry
     Rectangle {
         anchors.fill: list
+        anchors.margins: -Theme.listPadding
         visible: list.visible
-        color: Theme.panel
+        color: Theme.listBackground
     }
 
     ListView {
         id: list
 
         anchors.left: cats.right
-        anchors.leftMargin: cats.visible ? 2 : 0
+        anchors.leftMargin: (cats.visible ? 2 : 0) + Theme.listPadding
         anchors.top: parent.top
+        anchors.topMargin: Theme.listPadding
         anchors.bottom: parent.bottom
         anchors.right: info.left
-        anchors.rightMargin: 2
+        anchors.rightMargin: 2 + Theme.listPadding
         visible: !root.isGrid
         clip: true
         model: root.isGrid ? null : root.entries
         currentIndex: root.screen ? root.screen.index : -1
+        spacing: Theme.listSpacing
         boundsBehavior: Flickable.StopAtBounds
         highlightMoveDuration: 0
         onCurrentIndexChanged: positionViewAtIndex(currentIndex, ListView.Contain)
 
-        delegate: Rectangle {
+        delegate: Panel {
             id: row
 
             required property int index
             required property string title
             required property bool separator
             required property bool entryEnabled
+            readonly property bool current: index === list.currentIndex
 
             width: list.width
-            height: 44
-            color: separator ? Theme.panelHighlight : (index === list.currentIndex ? Theme.select : Theme.panel)
+            height: Theme.listRowHeight
+            color: separator ? Theme.separator : (current ? Theme.select : Theme.panel)
+            borderColor: separator ? "transparent" : Theme.frame
+            button: true
 
-            Text {
+            Label {
                 anchors.verticalCenter: parent.verticalCenter
                 anchors.left: parent.left
                 anchors.right: parent.right
-                anchors.leftMargin: 10
+                anchors.leftMargin: Theme.listTextMargin
                 elide: Text.ElideRight
                 text: row.title
-                color: row.separator ? Theme.textOff : (row.entryEnabled ? Theme.text : Theme.disabled)
-                font.pixelSize: 24
-                font.family: Theme.fontFamily
+                color: row.separator ? Theme.separatorText : (row.current ? Theme.selectText
+                                                        : (row.entryEnabled ? Theme.text : Theme.disabled))
+                size: Theme.listTextSize
+                title: true
             }
 
             TapHandler {
@@ -107,56 +117,49 @@ Item {
         }
     }
 
-    // Info pane: text and icon of the selected entry
-    Rectangle {
+    // Info pane: text and icon of the selected entry (+<theme>/InfoPane.qml)
+    InfoPane {
         id: info
 
         anchors.right: parent.right
         anchors.top: parent.top
         anchors.bottom: parent.bottom
-        width: root.isGrid ? 0 : parent.width * 0.28
+        width: root.isGrid ? 0 : parent.width * Theme.infoWidth
         visible: !root.isGrid
-        color: Theme.background
+        icon: root.screen ? root.screen.currentIcon : ""
+        info: root.screen ? root.screen.currentInfo : ""
+    }
 
-        Image {
-            id: infoIcon
-            anchors.top: parent.top
-            anchors.horizontalCenter: parent.horizontalCenter
-            anchors.topMargin: 6
-            width: Math.min(parent.width - 12, 160)
-            height: source != "" ? width : 0
-            fillMode: Image.PreserveAspectFit
-            asynchronous: true
-            source: root.screen ? root.screen.currentIcon : ""
-        }
-        Text {
-            anchors.top: infoIcon.bottom
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.margins: 6
-            wrapMode: Text.WordWrap
-            text: root.screen ? root.screen.currentInfo : ""
-            color: Theme.text
-            font.pixelSize: 16
-        }
+    Rectangle {
+        anchors.fill: parent
+        visible: root.isGrid
+        color: Theme.gridBackground
     }
 
     GridView {
         id: grid
 
+        // gridSpacing: tiles with gaps, as zynthian_gui_selector_grid.update_geometry (the
+        // spacing on the left and top, the cells tile + spacing); 0: cells fill the screen
+        readonly property real sp: Theme.gridSpacing > 0 ? 2 * Math.floor(root.width * Theme.gridSpacing / columns) : 0
         anchors.fill: parent
+        anchors.leftMargin: sp
+        anchors.topMargin: sp
         visible: root.isGrid
         clip: true
         model: root.isGrid ? root.entries : null
-        readonly property int columns: root.screen ? root.screen.gridColumns : 4
-        cellWidth: Math.floor(width / columns)
-        cellHeight: Math.floor(height / Math.max(1, Math.ceil(count / columns)))
+        readonly property int columns: {
+            const name = root.screen ? (root.screen.screenName || "") : ""
+            const c = name === "main_menu" ? Theme.mainMenuColumns : (name === "add_chain" ? Theme.addChainColumns : 0)
+            return c > 0 ? c : (root.screen ? root.screen.gridColumns : 4)
+        }
+        cellWidth: sp > 0 ? 2 * Math.floor((root.width - sp) / (columns * 2)) : Math.floor(width / columns)
+        cellHeight: sp > 0 ? 2 * Math.floor((root.height - sp) / (columns * 2))
+                           : Math.floor(height / Math.max(1, Math.ceil(count / columns)))
         currentIndex: root.screen ? root.screen.index : -1
         interactive: false
 
-        delegate: Item {
-            id: tile
-
+        delegate: GridTile {
             required property int index
             required property string title
             required property string icon
@@ -165,54 +168,14 @@ Item {
 
             width: grid.cellWidth
             height: grid.cellHeight
-
-            Rectangle {
-                anchors.fill: parent
-                anchors.margins: 1
-                visible: tile.separator
-                color: Theme.panelHighlight
-            }
-            Rectangle {
-                anchors.fill: parent
-                anchors.margins: 1
-                visible: !tile.separator
-                color: tile.index === grid.currentIndex ? Theme.select : Theme.panel
-                border.color: tap.pressed ? Theme.text : "transparent"
-                opacity: tile.entryEnabled ? 1 : 0.45
-
-                Image {
-                    id: tileIcon
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    anchors.top: parent.top
-                    anchors.topMargin: 8
-                    width: Math.min(parent.width, parent.height) * 0.5
-                    height: width
-                    fillMode: Image.PreserveAspectFit
-                    source: tile.icon
-                    sourceSize.width: width
-                    sourceSize.height: height
-                    asynchronous: true
-                }
-                Text {
-                    anchors.top: tileIcon.bottom
-                    anchors.bottom: parent.bottom
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.margins: 4
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
-                    wrapMode: Text.WordWrap
-                    text: tile.title
-                    color: Theme.text
-                    font.pixelSize: 18
-                    font.family: Theme.fontFamily
-                }
-                TapHandler {
-                    id: tap
-                    onTapped: root.screen.activate(tile.index, "S")
-                    onLongPressed: root.screen.activate(tile.index, "B")
-                }
-            }
+            tileIndex: index
+            tileTitle: title
+            tileIcon: icon
+            enabledEntry: entryEnabled
+            placeholder: separator
+            selected: index === grid.currentIndex
+            spacing: grid.sp
+            onActivated: (t) => root.screen.activate(index, t)
         }
     }
 }

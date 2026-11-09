@@ -11,6 +11,7 @@ import logging
 from PySide6.QtCore import QObject, QTimer, Property, Signal, Slot
 
 from zyngine.zynthian_signal_manager import zynsigman
+from zyngui import zynthian_gui_config
 from zyngui import zynthian_audio_file_data as afd
 from zyngui import zynthian_widget_data as wd
 from zyngui import zynthian_sooperlooper_data as sld
@@ -21,6 +22,85 @@ from zynqt.models.organelle import OrganelleView
 from zynqt.models.widgets import EnvelopeView, FilterView, PluginView, EuclidSeqView, SooperLooperView
 from zynqt.screens.base import EntryModel, entry, separator
 from zynqt.screens.controller_options import show_controller_options
+
+
+def tk_plot(z):
+    """The value as zynthian_gui_controller draws it (calculate_plot_values, plot_value_arc):
+    (value text, arc start, arc sweep, sample text for the font size). Angles in QML's sense
+    (degrees clockwise from 3 o'clock); the arc spans 300 degrees from the bottom left."""
+    import math
+    import os
+    import re
+    fmt = None
+    if z.is_path:
+        fmt = "{}"
+    elif not isinstance(z.ticks, list) and not z.is_integer and not z.is_logarithmic:
+        nf = getattr(z, "nudge_factor_fine", 0.1)
+        fmt = "{:.3f}" if nf < 0.01 else "{:.2f}" if nf < 0.1 else "{:.1f}"
+    labels = z.labels if isinstance(z.labels, list) else None
+    plot = 0.0
+    if z.ticks:
+        n = len(z.ticks)
+        try:
+            i = z.get_value2index()
+            text = str(z.labels[i])
+            plot = (i + 1) / n if n > 2 else i
+        except Exception:
+            text = "ERR"
+    elif z.is_path:
+        text = os.path.split(z.value)[1] if z.value else "None"
+    else:
+        rng = z.value_range
+        val = z.value
+        try:
+            if rng == 0:
+                plot = 0.0
+            elif z.is_logarithmic:
+                if z.value_min < 0:
+                    plot = math.log10((9 * val - (10 * z.value_min)) / rng)
+                else:
+                    plot = math.log10((9 * val - (10 * z.value_min - z.value_max)) / rng)
+            elif z.value_min < 0:
+                plot = val / rng
+            else:
+                plot = (val - z.value_min) / rng
+        except (ValueError, TypeError, ZeroDivisionError):
+            plot = 0.0
+        if z.is_logarithmic:
+            a = abs(val)
+            fmt = "{:.3f}" if a < 10 else "{:.2f}" if a < 100 else "{:.1f}" if a < 1000 else "{:.0f}"
+            text = fmt.format(val)
+        elif fmt and -1000 < val < 1000:
+            text = fmt.format(val)
+        else:
+            text = str(int(val))
+    # Arc (Tk: counter-clockwise degrees)
+    degmax = 300
+    degd = -degmax * plot
+    deg0 = 90 + degmax / 2
+    if labels:
+        n = len(labels)
+        if n > 2:
+            arc_len = max(5, degmax // n)
+            deg0 += degd + arc_len
+            degd = -arc_len
+    elif z.value_range and z.value_min <= 0 <= z.value_max:
+        deg0 += degmax * z.value_min / z.value_range
+    # Sample text (calculate_value_font_size)
+    if z.is_path or labels:
+        # plot_value: labels and paths fit their own text (long labels: the longest word)
+        sample = text
+        words = text.split()
+        if labels and len(text) > 10 and len(words) > 1:
+            sample = max(words, key=len) + "..."
+    elif fmt:
+        sample = max([fmt.format(z.value_min), fmt.format(z.value_max)], key=len)
+        sample = re.sub(r"[1-9]", "0", sample)
+    elif z.is_logarithmic:
+        sample = "00000" if z.value_max > 1000 else "000.0"
+    else:
+        sample = "0" * max(len(str(z.value_min)), len(str(z.value_max)))
+    return text, -deg0, -degd, sample
 
 
 class ControllerProxy(QObject):
@@ -84,6 +164,40 @@ class ControllerProxy(QObject):
     @Property(bool, notify=changed)
     def isToggle(self):
         return bool(self.zctrl and self.zctrl.is_toggle)
+
+    # Tk's look (the tk theme's Controller): value text, arc and font sample as
+    # zynthian_gui_controller
+
+    def _tk(self):
+        try:
+            return tk_plot(self.zctrl)
+        except Exception as e:
+            logging.debug(f"tk_plot: {e}")
+            return "", 0.0, 0.0, "0"
+
+    @Property(str, notify=changed)
+    def tkValueText(self):
+        return self._tk()[0] if self.zctrl is not None else ""
+
+    @Property(float, notify=changed)
+    def tkArcStart(self):
+        return self._tk()[1] if self.zctrl is not None else 0.0
+
+    @Property(float, notify=changed)
+    def tkArcSweep(self):
+        return self._tk()[2] if self.zctrl is not None else 0.0
+
+    @Property(str, notify=changed)
+    def tkValueSample(self):
+        return self._tk()[3] if self.zctrl is not None else ""
+
+    @Property(bool, notify=changed)
+    def isPath(self):
+        return bool(self.zctrl is not None and self.zctrl.is_path)
+
+    @Property(bool, notify=changed)
+    def readonly(self):
+        return bool(self.zctrl is not None and getattr(self.zctrl, "readonly", False))
 
     def _binding(self):
         """(text, kind) shown for the MIDI binding (zynthian_gui_controller.set_midi_bind): kind
@@ -154,6 +268,8 @@ class ChainControl(QObject):
     pageChanged = Signal()
     learnChanged = Signal()
     sidebarChanged = Signal()
+    modeChanged = Signal()
+    selectPathChanged = Signal()
 
     def __init__(self, ui, parent=None):
         super().__init__(parent)
@@ -165,6 +281,9 @@ class ChainControl(QObject):
         self.controllers = [ControllerProxy(i, self) for i in range(4)]
         self._shown = False
         self._sidebar_shown = True   # the processor list (Tk's chain sidebar)
+        # Tk's modes (zynthian_gui_control / chain_control): "control" (the knobs turn the
+        # controllers) or "select" (the chain is shown: knob 3 the page, knob 2 the processor)
+        self._mode = "control"
         # A processor without chain (tempo, ALSA mixer), shown instead of the active chain
         self.special_processor = None
         self._timer = QTimer(self, interval=50)
@@ -180,6 +299,8 @@ class ChainControl(QObject):
         self.sl_view = SooperLooperView(ui, self)
         self._widget_type = ""      # "audio_file", "envelope", "filter" or "" (none)
         ui.bridge.chainsChanged.connect(self._rebuild_if_shown)
+        # Another chain selected while shown (arrows, switch 0): show it (Tk's cb_set_active_chain)
+        ui.bridge.activeChainChanged.connect(self._active_chain_changed)
         # MIDI learn (zynthian_gui_control): MIDI_LEARNING_*; learn_preselect: learning without a
         # controller chosen (all show "??#??", touching one chooses it); note_learn: the key range
         # page learning its notes (zynthian_gui_midi_key_range: -1, then the first note)
@@ -188,6 +309,9 @@ class ChainControl(QObject):
         self.note_learn = 0
         ui.bridge.midiCc.connect(self._midi_cc)
         ui.bridge.midiNoteOn.connect(self._midi_note_on)
+        self.pageChanged.connect(self.selectPathChanged)
+        self.learnChanged.connect(self.selectPathChanged)
+        self.modeChanged.connect(self.selectPathChanged)
 
     # The processor list on the left (zynthian_gui_chain_control's sidebar): SHOW_SIDEBAR,
     # HIDE_SIDEBAR, TOGGLE_SIDEBAR
@@ -232,6 +356,15 @@ class ChainControl(QObject):
     def rebuild(self):
         self._build()
 
+    def _active_chain_changed(self):
+        if not self._shown or self.special_processor is not None:
+            return
+        chain = self.chain_manager.get_active_chain()
+        procs = chain.get_processors() if chain else []
+        if chain and self.ui.current_processor not in procs:
+            self.ui.set_current_processor(chain.current_processor)
+            self._build()
+
     def _rebuild_if_shown(self):
         if self._shown:
             self._build()
@@ -275,8 +408,7 @@ class ChainControl(QObject):
                 entries.append(entry(f"Controllers {j // 4 + 1}", data=("chain", None, zctrls[j:j + 4])))
         for proc in processors:
             screens = proc.get_ctrl_screens()
-            if not screens:
-                continue
+            # The processor's header also without pages (Tk: the audio player without a file)
             entries.append(separator(proc.engine.name.split("/")[-1]))
             for j, title in enumerate(screens):
                 if proc == curproc and j == proc.get_current_screen_index():
@@ -321,6 +453,145 @@ class ChainControl(QObject):
         current = self.ui.current_processor
         return [{"name": p.get_name() if hasattr(p, "get_name") else p.name,
                  "type": p.type or "", "current": p == current} for p in self._processors]
+
+    # The chain as Tk's side chain draws it (zynthian_side_chain.build_graph): chain options, MIDI
+    # input, chain controllers, the MIDI tools, the synth (or MIDI output), audio input, the audio
+    # effects, audio output; kind sets the colour, link the line to the next node
+
+    _NODE_SCREENS = {"chain_options": "chain_options", "midi_input": "midi_in", "midi_output": "midi_out",
+                     "audio_in": "audio_in", "audio_out": "audio_out"}
+
+    def _chain_nodes(self):
+        chain = None if self.special_processor else self.chain_manager.get_active_chain()
+        nodes = []
+        if chain is None:
+            return nodes
+
+        def add(title, proc, slot=None):
+            ptype = proc if isinstance(proc, str) else proc.type
+            nodes.append({"title": title, "proc": proc, "slot": slot,
+                          "dst": ptype in ("chain_controllers", "MIDI Synth", "Audio Effect", "MIDI Tool", "Special",
+                                           "midi_output", "audio_out"),
+                          "src": ptype in ("chain_controllers", "MIDI Synth", "Audio Effect", "MIDI Tool", "Special",
+                                           "Audio Generator", "midi_input", "audio_in")})
+
+        add("Chain Options" + (f"\n{chain.title}" if chain.title else ""), "chain_options")
+        if chain.is_midi():
+            ch = f"CH#{chain.midi_chan + 1:02}" if chain.midi_chan is not None and chain.midi_chan < 16 else "CH#ALL"
+            add(f"MIDI Input\n{ch}", "midi_input")
+        if chain.zctrls:
+            add("Chain\nControllers", "chain_controllers")
+        for i, slot in enumerate(chain.midi_slots):
+            for proc in slot:
+                add(proc.get_name(), proc, ("midi", i))
+        if chain.synth_slots:
+            for i, slot in enumerate(chain.synth_slots):
+                for proc in slot:
+                    add(proc.get_name(), proc, ("synth", i))
+        elif chain.is_midi():
+            add("MIDI Output", "midi_output")
+        if chain.audio_thru and chain.zynmixer_proc and chain.zynmixer_proc.eng_code != "MR":
+            add("Audio Input", "audio_in")
+        for i, slot in enumerate(chain.audio_slots):
+            for proc in slot:
+                add(proc.get_name(), proc, ("audio", i))
+        if chain.is_audio():
+            add("Audio Output", "audio_out")
+        return nodes
+
+    @Property("QVariantList", notify=processorsChanged)
+    def chainNodes(self):
+        nodes = self._chain_nodes()
+        self._nodes = nodes
+        out = []
+        for i, n in enumerate(nodes):
+            proc = n["proc"]
+            nxt = nodes[i + 1] if i + 1 < len(nodes) else None
+            if isinstance(proc, str):
+                kind = {"midi_input": "midi", "midi_output": "midi", "chain_controllers": "midi",
+                        "audio_in": "audio", "audio_out": "audio"}.get(proc, "other")
+                bypassed = False
+            else:
+                kind = {"MIDI Input": "midi", "MIDI Output": "midi", "MIDI Tool": "midi", "MIDI Synth": "synth",
+                        "Audio Generator": "synth", "Audio Input": "audio", "Audio Output": "audio",
+                        "Audio Effect": "audio", "Special": "special"}.get(proc.type, "other")
+                try:
+                    bypassed = bool(proc.is_bypassed())
+                except Exception:
+                    bypassed = False
+            # Line to the next node: two lines between parallel processors, one into a
+            # destination, half of one out of a source
+            if (nxt and not isinstance(proc, str) and not isinstance(nxt["proc"], str)
+                    and proc.type == nxt["proc"].type and n["slot"] == nxt["slot"]):
+                link = "parallel"
+            elif n["src"]:
+                link = "full" if nxt and nxt["dst"] else "half"
+            else:
+                link = ""
+            out.append({"title": n["title"], "kind": kind, "link": link, "bypassed": bypassed,
+                        "isProcessor": not isinstance(proc, str)})
+        return out
+
+    @Property(int, notify=pageChanged)
+    def chainNode(self):
+        """The selected side chain node: the chain controllers on a chain page, else the
+        current processor"""
+        nodes = getattr(self, "_nodes", None) or self._chain_nodes()
+        entries = self.pages.entries
+        on_chain_page = 0 <= self._page < len(entries) and entries[self._page]["data"] \
+            and entries[self._page]["data"][0] == "chain"
+        for i, n in enumerate(nodes):
+            if on_chain_page and n["proc"] == "chain_controllers":
+                return i
+            if not on_chain_page and n["proc"] is self.ui.current_processor:
+                return i
+        return -1
+
+    @Slot(int)
+    def nodeTapped(self, i):
+        """A tap on a side chain node (zynthian_side_chain.on_release): a processor's pages, a
+        second tap its options; the other nodes open their screen (Tk: a subscreen)"""
+        nodes = getattr(self, "_nodes", None) or self._chain_nodes()
+        if not 0 <= i < len(nodes):
+            return
+        proc = nodes[i]["proc"]
+        if self.ui.movingProcessor:
+            self.ui.endMoveProcessor()
+        if proc == "chain_controllers":
+            first = next((r for r, e in enumerate(self.pages.entries)
+                          if not e["separator"] and e["data"][0] == "chain"), None)
+            if first is not None:
+                self.setPage(first)
+        elif isinstance(proc, str):
+            self.ui.openChainScreen(self._NODE_SCREENS[proc])
+        elif i == self.chainNode:
+            self.ui.show_screen("processor_options")
+        else:
+            self.selectProcessor(self._processors.index(proc) if proc in self._processors else -1)
+
+    @Slot(int)
+    def nodeLongPressed(self, i):
+        """Long press on a processor node: move it (zynthian_side_chain.on_long_press)"""
+        nodes = getattr(self, "_nodes", None) or self._chain_nodes()
+        if 0 <= i < len(nodes) and not isinstance(nodes[i]["proc"], str):
+            proc = nodes[i]["proc"]
+            if proc in self._processors:
+                self.selectProcessor(self._processors.index(proc))
+            if self.chain_manager.can_move_processor(proc):
+                self.ui.start_move_processor(proc, stay=True)
+
+    @Property(str, notify=selectPathChanged)
+    def selectPath(self):
+        """The title as zynthian_gui_control.set_select_path: the processor's preset path (with
+        the MIDI learn mode while learning), else the chain's title"""
+        proc = self.ui.current_processor
+        if proc is not None:
+            if self._mode == "control" and self.midi_learning:
+                kind = "GLOBAL" if self.midi_learning == MIDI_LEARNING_GLOBAL else "CHAIN"
+                return f"{proc.get_basepath()}/{kind} Control MIDI-Learn"
+            return proc.get_presetpath()
+        chain = self.chain_manager.get_active_chain()
+        return chain.get_title() if chain else ""
 
     @Property(QObject, constant=True)
     def pageModel(self):
@@ -448,6 +719,163 @@ class ChainControl(QObject):
                     self.setPage(row + proc.get_current_screen_index())
                     return
 
+    def select_mixer_processor(self, page=1):
+        """The chain's mixer controls (zynthian_gui_control.select_mixer_processor): page
+        number page of its audio mixer processor"""
+        rows = [row for row, e in enumerate(self.pages.entries)
+                if not e["separator"] and e["data"][0] == "proc"
+                and getattr(e["data"][1], "eng_code", None) in ("MI", "MR")]
+        if rows:
+            self.setPage(rows[min(page, len(rows) - 1)])
+
+    # Knobs, switches and keys, as zynthian_gui_chain_control + zynthian_gui_control
+
+    @Property(bool, notify=modeChanged)
+    def selectMode(self):
+        return self._mode == "select"
+
+    def set_mode(self, mode):
+        if mode != self._mode:
+            if mode == "select":
+                self.exit_midi_learn()
+            self._mode = mode
+            self.modeChanged.emit()
+
+    def _knob_controller(self, i):
+        """The controller knob i turns (the layout's ctrl_order), or None"""
+        order = list(zynthian_gui_config.layout.get("ctrl_order", (0, 1, 2, 3)))
+        return self.controllers[order.index(i)] if i in order else None
+
+    def _processor_step(self, step):
+        """The chain's previous / next processor (Tk: the chain sidebar's cursor)"""
+        procs = self._processors
+        if not procs:
+            return
+        cur = self.ui.current_processor
+        i = procs.index(cur) if cur in procs else 0
+        i = max(0, min(len(procs) - 1, i + step))
+        self.selectProcessor(i)
+
+    def zynpot(self, i, d):
+        """zynthian_gui_chain_control.zynpot_cb: in select mode knob 2 the processor, knob 3 the
+        page; in control mode knob i its controller (learning it while MIDI learning)"""
+        if self._mode == "select":
+            if i == 2 and self.isChain:
+                self._processor_step(1 if d > 0 else -1)
+            elif i == zynthian_gui_config.select_ctrl:
+                self.move_page(1 if d > 0 else -1)
+            return True
+        c = self._knob_controller(i)
+        if c is not None and c.zctrl is not None:
+            c.nudge(d)
+            if self.midi_learning:
+                self.midi_learn(c.index, self.midi_learning)
+        return True
+
+    def switch(self, i, t):
+        """zynthian_gui_chain_control.switch (+ the control subscreen's): bold while MIDI
+        learning the controller's options; 3 bold bank / preset; 0 short rotate the chains; 1
+        bold the main menu; 2 in select mode the processor's select"""
+        if t == "B" and self.midi_learning:
+            c = self._knob_controller(i)
+            if c is not None:
+                c.options()
+            return True
+        if i == 3 and t == "B":
+            self.ui.cuia_bank_preset()
+            return True
+        if i == 0 and t == "S":
+            if self.isChain:
+                self.chain_manager.rotate_chain()
+            return True
+        if i == 1 and t == "B" and self.isChain:
+            # zynthian_gui_chain_control; the special processors' screens (Tk's plain control
+            # screen) take the default: the root
+            self.ui.show_screen("main_menu")
+            return True
+        if i == 2 and self._mode == "select":
+            self._processor_select(t)
+            return True
+        return False
+
+    def _processor_select(self, t):
+        """Select on the chain sidebar (zynthian_side_chain.switch_select): short the
+        processor's options, bold move it (select again ends the move)"""
+        proc = self.ui.current_processor
+        if self.ui.movingProcessor:
+            self.ui.endMoveProcessor()
+            if t == "S":
+                return
+        if proc is None:
+            return
+        if t == "S":
+            self.ui.show_screen("processor_options")
+        elif t == "B":
+            self.ui.start_move_processor(proc, stay=True)
+
+    def switch_select(self, t="S"):
+        """SELECT: short toggles control / select mode, bold the processor's options"""
+        if t == "S":
+            self.set_mode("select" if self._mode == "control" else "control")
+            return True
+        if t == "B":
+            self.show_menu_processor()
+            return True
+        return False
+
+    def show_menu_processor(self):
+        # Not for the special processors (audio player, tempo, ALSA mixer: Tk's processor
+        # options refuse them, build_view with id < -1)
+        proc = self.ui.current_processor
+        if proc is not None and getattr(proc, "id", 0) < -1:
+            return
+        self.ui.show_screen("processor_options")
+
+    def show_menu(self):
+        """MENU (zynthian_gui_chain_control.show_menu): in select mode the processor's options,
+        else select mode"""
+        if self._mode == "select" or not self.isChain:
+            # (the special processors' screens are Tk's plain control screen: its menu)
+            self.show_menu_processor()
+        else:
+            self.set_mode("select")
+
+    def cuia_v5_zynpot_switch(self, params):
+        """V5 knob pushes: in select mode 2 the processor's select, 3 SELECT; in control mode
+        short MIDI learn of that controller (a file path: open it), bold / long its options"""
+        try:
+            i, t = int(params[0]), str(params[1]).upper()
+        except (TypeError, ValueError, IndexError):
+            return False
+        if self._mode == "select":
+            if i == 2:
+                self._processor_select(t)
+                return True
+            if i == 3:
+                self.switch_select(t)
+                return True
+            return False
+        c = self._knob_controller(i)
+        if t == "S":
+            if c is not None and c.zctrl is not None and getattr(c.zctrl, "is_path", False):
+                c.zctrl.nudge(0)
+            else:
+                self.toggle_midi_learn(c.index if c is not None else None)
+            return True
+        if t in ("B", "L"):
+            if c is not None:
+                c.options()
+            return True
+        return False
+
+    def cuia_arrow_right(self, params=None):
+        self.navigate("right")
+        return True
+
+    def cuia_arrow_left(self, params=None):
+        self.navigate("left")
+        return True
+
     def move_page(self, step):
         entries = self.pages.entries
         i = self._page + step
@@ -457,16 +885,33 @@ class ChainControl(QObject):
             self.setPage(i)
 
     def navigate(self, what):
+        """Arrows: up / down the page; left / right the processor in select mode, else the
+        chain; SELECT as switch_select"""
         if what == "up":
             self.move_page(-1)
         elif what == "down":
             self.move_page(1)
+        elif what in ("left", "right"):
+            step = 1 if what == "right" else -1
+            if self._mode == "select":
+                self._processor_step(step)
+            elif self.isChain:
+                if step > 0:
+                    self.chain_manager.next_chain()
+                else:
+                    self.chain_manager.previous_chain()
+        elif what == "select":
+            self.switch_select("S")
         elif what == "select_bold":
-            self.ui.cuia_bank_preset()
+            self.switch_select("B")
 
     def back(self):
+        """BACK: leave MIDI learn, then select mode (zynthian_gui_chain_control.back_action)"""
         if self.midi_learning or self.note_learn:
             self.exit_midi_learn()
+            return True
+        if self._mode == "select":
+            self.set_mode("control")
             return True
         return False
 

@@ -39,31 +39,33 @@ Item {
             SideButton { text: "Audio Output"; screen: "audio_out"; visible: root.cc.isAudio }
         }
 
-        delegate: Rectangle {
+        delegate: Panel {
             required property int index
             required property var modelData
             width: procs.width
             height: 56
-            radius: 3
+            radius: Theme.radius
+            button: true
             color: modelData.current ? Theme.panel : Theme.panelHighlight
-            border.color: modelData.current ? Theme.text : "transparent"
+            borderColor: modelData.current ? Theme.frameActive : Theme.frame
+            borderWidth: modelData.current ? Math.max(1, Theme.frameWidth) : Theme.frameWidth
             Column {
                 anchors.centerIn: parent
                 width: parent.width - 8
-                Text {
+                Label {
                     width: parent.width
                     horizontalAlignment: Text.AlignHCenter
                     elide: Text.ElideRight
                     text: modelData.name
                     color: Theme.text
-                    font.pixelSize: 15
+                    size: 15
                 }
-                Text {
+                Label {
                     width: parent.width
                     horizontalAlignment: Text.AlignHCenter
                     text: modelData.type
                     color: Theme.textOff
-                    font.pixelSize: 11
+                    size: 11
                 }
             }
             TapHandler {
@@ -75,56 +77,21 @@ Item {
 
     // The page's widget above the pages (zynthian_gui_control's widgets): waveform of audio
     // file processors, envelope, filter
-    Item {
+    ControlWidget {
         id: waveform
-        visible: root.cc.widgetType !== ""
+        cc: root.cc
         anchors.left: procs.right
         anchors.leftMargin: 4
         anchors.right: controllers.left
         anchors.rightMargin: 2
         anchors.top: parent.top
         height: visible ? parent.height * 0.5 : 0
-        WaveformView {
-            anchors.fill: parent
-            visible: root.cc.widgetType === "audio_file"
-            view: root.cc.waveform
-        }
-        EnvelopeView {
-            anchors.fill: parent
-            visible: root.cc.widgetType === "envelope"
-            view: root.cc.envelope
-        }
-        FilterView {
-            anchors.fill: parent
-            visible: root.cc.widgetType === "filter"
-            view: root.cc.filterView
-        }
-        PluginWidgetView {
-            anchors.fill: parent
-            visible: root.cc.widgetType === "plugin"
-            view: root.cc.pluginView
-        }
-        EuclidSeqView {
-            anchors.fill: parent
-            visible: root.cc.widgetType === "euclid"
-            view: root.cc.euclidView
-        }
-        OrganelleView {
-            anchors.fill: parent
-            visible: root.cc.widgetType === "organelle"
-            view: root.cc.organelleView
-        }
-        SooperLooperView {
-            anchors.fill: parent
-            visible: root.cc.widgetType === "sooperlooper"
-            view: root.cc.sooperLooperView
-        }
     }
 
     // Controller pages (grey also below the last page, as the selector lists)
     Rectangle {
         anchors.fill: pages
-        color: Theme.panel
+        color: Theme.listBackground
     }
     ListView {
         id: pages
@@ -139,28 +106,32 @@ Item {
         clip: true
         model: root.cc.pageModel
         currentIndex: root.cc.page
+        spacing: Theme.listSpacing
         boundsBehavior: Flickable.StopAtBounds
         highlightMoveDuration: 0
         onCurrentIndexChanged: positionViewAtIndex(currentIndex, ListView.Contain)
 
-        delegate: Rectangle {
+        delegate: Panel {
             id: row
             required property int index
             required property string title
             required property bool separator
+            readonly property bool current: index === pages.currentIndex
             width: pages.width
             height: 44
-            color: separator ? Theme.panelHighlight : (index === pages.currentIndex ? Theme.select : Theme.panel)
-            Text {
+            color: separator ? Theme.separator : (current ? Theme.select : Theme.panel)
+            borderColor: separator ? "transparent" : Theme.frame
+            button: true
+            Label {
                 anchors.verticalCenter: parent.verticalCenter
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.leftMargin: 10
                 elide: Text.ElideRight
                 text: row.title
-                color: row.separator ? Theme.textOff : Theme.text
-                font.pixelSize: 22
-                font.family: Theme.fontFamily
+                color: row.separator ? Theme.separatorText : (row.current ? Theme.selectText : Theme.text)
+                size: 22
+                title: true
             }
             TapHandler {
                 enabled: !row.separator
@@ -177,6 +148,9 @@ Item {
         anchors.bottom: parent.bottom
         width: parent.width * 0.3
         spacing: 2
+        // Select mode (SELECT, MENU): the knobs choose page and processor, as Tk's disabled
+        // controllers
+        opacity: root.cc.selectMode ? 0.5 : 1.0
         Repeater {
             model: [root.cc.c0, root.cc.c1, root.cc.c2, root.cc.c3]
             Controller {
@@ -188,87 +162,26 @@ Item {
         }
     }
 
-    // MIDI learn in progress: what to do, and a button to stop (as BACK)
-    Rectangle {
-        anchors.horizontalCenter: pages.horizontalCenter
-        anchors.bottom: parent.bottom
-        anchors.bottomMargin: 20
-        width: Math.min(pages.width - 16, learnLabel.implicitWidth + stopLearn.width + 48)
-        height: 64
-        radius: 6
-        z: 10
-        visible: root.cc.learnText !== ""
-        color: Theme.keyBackground
-        border.color: "#f0f000"
-        border.width: 2
-        Text {
-            id: learnLabel
-            anchors.left: parent.left
-            anchors.right: stopLearn.left
-            anchors.verticalCenter: parent.verticalCenter
-            anchors.margins: 16
-            text: root.cc.learnText
-            color: Theme.text
-            wrapMode: Text.WordWrap
-            font.pixelSize: 18
-        }
-        MoveKey {
-            id: stopLearn
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            anchors.rightMargin: 8
-            text: "Stop"
-            height: 48
-            onTapped: root.cc.stopLearn()
-        }
+    ControlOverlays {
+        anchors.fill: parent
+        cc: root.cc
+        area: pages
     }
 
-    // Moving the current processor (processor options: Move)
-    Grid {
-        anchors.horizontalCenter: pages.horizontalCenter
-        anchors.bottom: parent.bottom
-        anchors.bottomMargin: 20
-        columns: 3
-        spacing: 8
-        visible: zyn.movingProcessor
-        z: 10
-        Item { width: 80; height: 56 }
-        MoveKey { text: "\u25b2"; onTapped: zyn.moveProcessor("up") }
-        Item { width: 80; height: 56 }
-        MoveKey { text: "\u25c0"; onTapped: zyn.moveProcessor("left") }
-        MoveKey { text: "Done"; onTapped: zyn.endMoveProcessor() }
-        MoveKey { text: "\u25b6"; onTapped: zyn.moveProcessor("right") }
-        Item { width: 80; height: 56 }
-        MoveKey { text: "\u25bc"; onTapped: zyn.moveProcessor("down") }
-    }
-
-    component MoveKey: Rectangle {
-        id: moveKey
-        property alias text: moveKeyLabel.text
-        signal tapped
-        width: 80
-        height: 56
-        radius: 4
-        color: moveKeyTap.pressed ? Theme.keyText : "#e0202830"
-        border.color: Theme.select
-        border.width: 2
-        Text { id: moveKeyLabel; anchors.centerIn: parent; color: Theme.text; font.pixelSize: 22 }
-        TapHandler { id: moveKeyTap; gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: moveKey.tapped() }
-    }
-
-    component SideButton: Rectangle {
+    component SideButton: Panel {
         id: button
         property alias text: label.text
         property string screen
         width: procs.width
         height: visible ? 44 : 0
-        radius: 3
+        radius: Theme.radius
+        button: true
         color: Theme.keyBackground
-        Text {
+        Label {
             id: label
             anchors.centerIn: parent
             color: Theme.keyText
-            font.pixelSize: 15
+            size: 15
         }
         TapHandler { onTapped: zyn.openChainScreen(button.screen) }
     }

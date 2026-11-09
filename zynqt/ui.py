@@ -31,6 +31,7 @@ from zynqt.screens.menus import AddChain, MainMenu
 from zynqt.screens.chain_screens import Bank, Engine, MidiChannel, Preset
 from zynqt.models.control_xy import ControlXY
 from zynqt.models.launcher import Launcher
+from zynqt.keypad_leds import KeypadLeds
 from zynqt.screens.pattern_editor import PatternEditor
 from zynqt.screens.chain_manager import ChainManager
 from zynqt.screens.control import ChainControl
@@ -151,6 +152,8 @@ class ZynUI(QObject):
         self._cuiaRequested.connect(self._run_cuia)
         self.bridge.recorderStateChanged.connect(self._recorder_state_changed)
         self._startFinished.connect(self._start_finished)
+        # The touch keypad's LEDs (zynthian_wsleds_v5)
+        self.keypad_leds = KeypadLeds(self, self)
         self._status_timer = QTimer(self, interval=200)
         self._status_timer.timeout.connect(self._poll_status)
         self._status_timer.start()
@@ -298,7 +301,12 @@ class ZynUI(QObject):
                   "undervoltage": bool(sm.status_undervoltage),
                   "updateAvailable": bool(sm.update_available),
                   "overtemp": bool(sm.status_overtemp),
-                  "powerSave": bool(sm.power_save_mode)}
+                  "powerSave": bool(sm.power_save_mode),
+                  # The Tk mixer's title and tempo (zynthian_gui_mixer set_title / status)
+                  "snapshotTitle": self._snapshot_title(),
+                  "tempo": float(zs.get_tempo()) if zs else 0.0,
+                  "beat": int(getattr(zs, "beat", 0) or 0) if zs else 0,
+                  "bpb": int(getattr(zs, "bpb", 4) or 4) if zs else 4}
         # Battery: read every 5 s (sysfs), shown while there is a system battery
         self._battery_ticks = getattr(self, "_battery_ticks", 0) - 1
         if self._battery_ticks <= 0:
@@ -344,6 +352,10 @@ class ZynUI(QObject):
     @Property(QObject, constant=True)
     def controlXY(self):
         return self.control_xy
+
+    @Property(QObject, constant=True)
+    def keypadLeds(self):
+        return self.keypad_leds
 
     @Property(QObject, constant=True)
     def launcherModel(self):
@@ -515,11 +527,36 @@ class ZynUI(QObject):
         if self._confirm_action:
             self.confirmNo()
             return
-        screen = self.list_screens.get(self.current_screen) or self.qml_screen_objects.get(self.current_screen)
+        screen = self._screen_obj()
         if screen and screen.back():
             return
+        # As zynthian_gui.close_screen: the previous screen, the mixer (root) without one
         if self.screen_history:
             self._set_current_screen(self.screen_history.pop())
+        elif self.current_screen not in ("mixer", "launcher"):
+            self._set_current_screen("mixer")
+
+    def _snapshot_title(self):
+        """The loaded snapshot's name and the ZS3's, as zynthian_gui_mixer.set_title"""
+        sm = self.state_manager
+        if not sm.last_snapshot_fpath:
+            return ""
+        title = os.path.splitext(sm.last_snapshot_fpath)[0].rsplit("/", 1)[-1].replace("last_state", "Last State")
+        zs3 = sm.get_zs3_title()
+        if zs3 and zs3 != "Last state":
+            title += f": {zs3}"
+        return title
+
+    def _screen_obj(self, name=None):
+        """The object behind screen name (default: the current one): a selector screen or the
+        Python side of a QML screen"""
+        name = name or self.current_screen
+        return self.list_screens.get(name) or self.qml_screen_objects.get(name)
+
+    def _overlay_shown(self):
+        """A dialog over the screens takes the keys (Tk: they are screens of their own)"""
+        return bool(self._help_html or self._value_editor or self._keyboard_action
+                    or self._confirm_action or self._moving_chain or self._moving_processor is not None)
 
     def _navigate(self, what):
         """Arrows and SELECT: the keyboard, the confirm dialog, the selector screen shown, or the
@@ -852,6 +889,8 @@ class ZynUI(QObject):
                     screen = "preset"
         if processor and processor.eng_code == "CL":
             screen = "launcher"
+        # As zynthian_gui_chain_control.set_chain(reset=True): control mode
+        self.chain_control_screen.set_mode("control")
         self.show_screen(screen)
 
     def get_current_screen(self):
@@ -966,14 +1005,9 @@ class ZynUI(QObject):
         screen's zynpot(i, d) if it has one; chain control turns its controllers (the layout's
         ctrl_order), elsewhere the select encoder moves the selection"""
         i, d = int(params[0]), int(params[1])
-        screen = self.list_screens.get(self.current_screen) or self.qml_screen_objects.get(self.current_screen)
+        screen = self._screen_obj()
         func = getattr(screen, "zynpot", None)
-        if callable(func) and func(i, d):
-            return
-        order = list(zynthian_gui_config.layout.get("ctrl_order", (0, 1, 2, 3)))
-        if screen is self.chain_control_screen:
-            if i in order:
-                self.chain_control_screen.controllers[order.index(i)].nudge(d)
+        if not self._overlay_shown() and callable(func) and func(i, d):
             return
         if i == zynthian_gui_config.select_ctrl:
             if self.current_screen in self.list_screens and screen is not None:
@@ -1004,11 +1038,21 @@ class ZynUI(QObject):
     def cuia__zynswitch(self, params):
         """Switch i pressed for t (S/B/L): the standard four switches, else the custom switch
         actions of the wiring configuration (as zynthian_gui.custom_switch_ui_action)"""
-        i, t = int(params[0]), params[1]
+        i, t = int(params[0]), str(params[1]).upper()
         if i < 4:
-            {0: lambda: self.cuia_menu(), 1: lambda: self.cuia_back(),
-             3: lambda: self._navigate("select" if t == "S" else "select_bold")}.get(i, lambda: None)()
+            self.zynswitch(i, t)
             return
+        # The screen's switch(i, t) first, as zynthian_gui.zynswitch_short / bold / long (the
+        # pattern editor's ALT clipboard, block and CC keys)
+        screen = self._screen_obj()
+        func = getattr(screen, "switch", None)
+        if t in ("S", "B", "L") and not self._overlay_shown() and callable(func):
+            try:
+                if func(i, t):
+                    return
+            except Exception as e:
+                logging.exception(f"switch {i},{t} of screen {self.current_screen} failed: {e}")
+                return
         try:
             config = zynthian_gui_config.custom_switch_ui_actions[i - 4]
         except IndexError:
@@ -1027,6 +1071,80 @@ class ZynUI(QObject):
             params = self.state_manager.parse_cuia_params(parts[1]) if len(parts) > 1 else []
             self._run_cuia(parts[0], list(params or []))
 
+    def zynswitch(self, i, t):
+        """One of the four standard switches (0-3) pushed (P), or released after a short (S),
+        bold (B) or long (L) press. As zynthian_gui.zynswitch_short/bold/long/push: the screen's
+        switch(i, t) first (True: handled), then the defaults:
+
+        | switch | short      | bold        | long           |
+        | 0      | -          | chain manager | help         |
+        | 1      | back       | root (mixer) | power          |
+        | 2      | MIDI learn | ZS3 (snapshot from ZS3) | snapshot |
+        | 3      | select     | bold select | all sounds off |
+        """
+        screen = self._screen_obj()
+        func = getattr(screen, "switch", None)
+        if not self._overlay_shown() and callable(func):
+            try:
+                if func(i, t):
+                    return True
+            except Exception as e:
+                logging.exception(f"switch {i},{t} of screen {self.current_screen} failed: {e}")
+                return True
+        if t == "P":
+            return False
+        if i == 0:
+            if t == "B":
+                self.show_screen("chain_manager")
+            elif t == "L":
+                self.cuia_help()
+        elif i == 1:
+            if t == "S":
+                self.back()
+            elif t == "B":
+                self._close_overlays()
+                self.show_screen_reset("mixer")
+            elif t == "L":
+                self.cuia_power()
+        elif i == 2:
+            if t == "S":
+                self.cuia_toggle_midi_learn()
+            elif t == "B":
+                if self.current_screen == "zs3":
+                    self.cuia_screen_snapshot()
+                else:
+                    self.cuia_screen_zs3()
+            elif t == "L":
+                self.cuia_screen_snapshot()
+        elif i == 3:
+            if t in ("S", "B"):
+                self.switch_select(t)
+            elif t == "L":
+                self.cuia_all_sounds_off()
+        return True
+
+    def switch_select(self, t="S"):
+        """The select switch (SEL key, switch 3): dialogs, then the screen's switch_select(t) if
+        it has one, else its navigate("select" / "select_bold")"""
+        screen = self._screen_obj()
+        func = getattr(screen, "switch_select", None)
+        if not self._overlay_shown() and callable(func):
+            if func(t):
+                return
+        self._navigate("select" if t == "S" else "select_bold")
+
+    def _close_overlays(self):
+        """Close the dialogs over the screens (BACK:B, switch 1 bold: to the root)"""
+        self.helpClose()
+        self.endMoveProcessor()
+        self.endMoveChain()
+        if self._value_editor:
+            self.valueEditorCancel()
+        if self._keyboard_action:
+            self.keyboardCancel()
+        if self._confirm_action:
+            self.confirmNo()
+
     def _is_current_screen_switch(self, config):
         """Short press on the key of the shown screen: its bold action (as zynthian_gui)"""
         short = (config.get("S") or "").lower()
@@ -1039,8 +1157,8 @@ class ZynUI(QObject):
         name = cuia.lower()
         # As zynthian_gui.callable_ui_action: the current screen first (transport keys in the
         # pattern editor, MIDI recorder, audio file widgets, ...); it returns True if it handled it
-        screen = self.list_screens.get(self.current_screen) or self.qml_screen_objects.get(self.current_screen)
-        screen_func = getattr(screen, "cuia_" + name, None) if screen is not None else None
+        screen = self._screen_obj()
+        screen_func = getattr(screen, "cuia_" + name, None) if screen is not None and not self._overlay_shown() else None
         if callable(screen_func):
             try:
                 if screen_func(params):
@@ -1086,8 +1204,10 @@ class ZynUI(QObject):
     # CUIA implementations (the subset the Qt UI has so far)
 
     def cuia_show_screen(self, params):
+        """As zynthian_gui: the screen with a new history ("root": the mixer)"""
         if params:
-            self.showScreen(str(params[0]))
+            name = str(params[0])
+            self.show_screen_reset("mixer" if name == "root" else name)
 
     def cuia_screen_admin(self, params=None):
         self.show_screen("admin")
@@ -1116,7 +1236,15 @@ class ZynUI(QObject):
 
     def cuia_toggle_midi_learn(self, params=None):
         screen = self._learn_screen()
-        if screen is not None:
+        if screen is self.chain_control_screen:
+            # As zynthian_gui: the state manager's learn state is the screen's learning mode
+            # (nothing in select mode)
+            if screen.selectMode:
+                self.state_manager.set_midi_learn(None)
+                return
+            screen.toggle_midi_learn()
+            self.state_manager.set_midi_learn(screen.midi_learning)
+        elif screen is not None:
             screen.toggle_midi_learn()
         elif self.state_manager.midi_learn_state:
             self.state_manager.set_midi_learn(False)
@@ -1292,18 +1420,39 @@ class ZynUI(QObject):
     cuia_screen_control = cuia_chain_control
 
     def cuia_menu(self, params=None):
-        """The current screen's own menu if it has one (pattern editor), else the main menu"""
-        screen = self.qml_screen_objects.get(self.current_screen)
-        show_menu = getattr(screen, "show_menu", None)
+        """As zynthian_gui.cuia_menu: the current screen's own menu (show_menu: its options) if it
+        has one, else the main menu"""
+        if self._overlay_shown():
+            return
+        show_menu = getattr(self._screen_obj(), "show_menu", None)
         if callable(show_menu):
             show_menu()
-        elif self.current_screen == "main_menu":
-            self.back()
-        else:
+        elif self.current_screen != "main_menu":
             self.showScreen("main_menu")
 
     def cuia_back(self, params=None):
-        self.back()
+        """BACK; BACK:B goes to the root (the mixer), as zynthian_gui.cuia_back (screens can take
+        it first with cuia_back: the mixer opens the chain manager)"""
+        if params and str(params[0]).upper() == "B":
+            self._close_overlays()
+            self.show_screen_reset("mixer")
+        else:
+            self.back()
+
+    def cuia_v5_zynpot_switch(self, params=None):
+        """A V5 knob pushed (params: knob, S/B/L). The screen's cuia_v5_zynpot_switch comes
+        first (_run_cuia); the defaults as zynthian_gui: long: the X-Y controller if both axes
+        are set; knob 3 short/bold: switch 3"""
+        try:
+            i, t = int(params[0]), str(params[1]).upper()
+        except (TypeError, ValueError, IndexError):
+            logging.error(f"V5_ZYNPOT_SWITCH: wrong parameters {params}")
+            return
+        if t == "L":
+            if self.state_manager.zctrl_x and self.state_manager.zctrl_y:
+                self.show_screen("control_xy")
+        elif i == 3 and t in ("S", "B"):
+            self.zynswitch(3, t)
 
     def cuia_select(self, params=None):
         """Select entry params[0] of the shown list (as zynthian_gui: an index, no action)"""
@@ -1317,10 +1466,10 @@ class ZynUI(QObject):
     def cuia_select_action(self, params=None):
         """The SEL key: params[0] "S" (short, default) or "B" (bold)"""
         t = str(params[0]).upper() if params else "S"
-        self._navigate("select_bold" if t in ("B", "L") else "select")
+        self.switch_select("B" if t in ("B", "L") else "S")
 
     def cuia_bold_select_action(self, params=None):
-        self._navigate("select_bold")
+        self.switch_select("B")
 
     def cuia_arrow_up(self, params=None):
         self._navigate("up")
@@ -1346,6 +1495,19 @@ class ZynUI(QObject):
         self.chain_control(chain_id)
 
     @Slot(int)
+    def selectChain(self, chain_id):
+        """A mixer strip touched: make its chain the active one (Tk's fader / strip press)"""
+        if chain_id >= 0:
+            self.chain_manager.set_active_chain_by_id(chain_id)
+
+    @Slot(int)
+    def openChainManagerOptions(self, chain_id):
+        """Long press on a mixer strip's legend (Tk): the chain manager at the chain's options"""
+        if chain_id >= 0:
+            self.chain_manager.set_active_chain_by_id(chain_id)
+        self.show_screen("chain_manager")
+
+    @Slot(int)
     def openChainOptions(self, chain_id):
         if chain_id >= 0:
             self.chain_manager.set_active_chain_by_id(chain_id)
@@ -1368,8 +1530,34 @@ class ZynUI(QObject):
         self.show_screen("chain_options")
 
     def cuia_bank_preset(self, params=None):
-        if self.current_processor:
-            self.show_screen("preset" if self.current_screen == "bank" else "bank")
+        """As zynthian_gui.cuia_bank_preset: from the bank list back; from the presets to the
+        banks (back with a single bank); elsewhere the presets of the current processor if it
+        has a preset list, else its banks"""
+        sm = self.state_manager
+        if self.current_screen == "alsa_mixer":
+            return
+        if self.current_processor is not sm.audio_player or self.current_screen != "audio_player":
+            chain = self.chain_manager.get_active_chain()
+            if chain is not None and chain.current_processor is not None:
+                self.current_processor = chain.current_processor
+        proc = self.current_processor
+        if proc is None:
+            return
+        if self.current_screen == "bank":
+            self.back()
+        elif self.current_screen == "preset":
+            if len(proc.get_bank_list()) > 1:
+                self.replace_screen("bank")
+            else:
+                self.back()
+        else:
+            bank_list = proc.get_bank_list()
+            if proc.preset_list and proc.preset_list[0][0] != "":
+                self.show_screen("preset")
+            elif bank_list and bank_list[0][0] != "":
+                self.show_screen("bank")
+            else:
+                self.show_screen("preset")
 
     def _recorder_state_changed(self):
         if self.current_screen in ("main_menu", "midi_recorder"):
@@ -1831,7 +2019,8 @@ class ZynUI(QObject):
         self.cuia_bank_preset(params)
 
     def cuia_preset_fav(self, params=None):
-        """The current processor's favourite presets (zynthian_gui.show_favorites)"""
+        """The current processor's favourite presets (zynthian_gui.show_favorites: its bank /
+        preset list, then the favourites, also when there are none yet)"""
         proc = self.current_processor
         if proc is None:
             chain = self.chain_manager.get_active_chain()
@@ -1839,14 +2028,14 @@ class ZynUI(QObject):
             if proc is None:
                 return
             self.set_current_processor(proc)
-        if not proc.get_preset_favs():
-            self.show_info(f"{proc.get_name()}: no favourite presets.")
-            return
-        proc.set_show_fav_presets(True)
-        if self.current_screen == "preset":
-            self.list_screens["preset"].fill()
-        else:
-            self.show_screen("preset")
+        self.cuia_bank_preset()
+        if self.current_screen in ("bank", "preset"):
+            proc = self.current_processor
+            proc.set_show_fav_presets(True)
+            if self.current_screen == "preset":
+                self.list_screens["preset"].fill()
+            else:
+                self.show_screen("preset")
 
     def cuia_mixer(self, params=None):
         """MIXER chain,param,value: set a mixer controller (zynthian_gui.cuia_mixer). chain: the

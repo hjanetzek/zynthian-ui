@@ -8,7 +8,7 @@ Rectangle {
     property bool shift: false
     readonly property var rows: ["1234567890", "qwertyuiop", "asdfghjkl'", "zxcvbnm-_."]
 
-    color: "#f0101418"
+    color: Theme.keyboardBackground
     visible: zyn.keyboardShown
 
     onVisibleChanged: if (visible) { field.text = zyn.keyboardText; field.selectAll(); field.forceActiveFocus() }
@@ -25,17 +25,18 @@ Rectangle {
         anchors.margins: 8
         spacing: 6
 
-        Text {
+        Label {
             text: zyn.keyboardTitle
             color: Theme.textOff
-            font.pixelSize: 18
-            font.family: Theme.fontFamily
+            size: 18
+            title: true
         }
 
-        Rectangle {
+        Panel {
             width: parent.width
             height: 48
             color: Theme.panel
+            borderColor: Theme.dialogFrame
             TextInput {
                 id: field
                 anchors.fill: parent
@@ -81,7 +82,7 @@ Rectangle {
         }
     }
 
-    component Key: Rectangle {
+    component Key: Panel {
         id: key
         property string label
         property bool highlighted: false
@@ -89,13 +90,16 @@ Rectangle {
         width: 70
         height: 52
         radius: 3
-        color: tap.pressed ? Theme.keyText : (highlighted ? "#205080" : Theme.keyBackground)
-        Text {
+        button: true
+        color: tap.pressed ? Theme.keyText : (highlighted ? Theme.keyboardHighlight
+                                                           : Theme.keyBackground)
+        Label {
             anchors.centerIn: parent
             text: key.label
-            color: Theme.text
-            font.pixelSize: 22
-            font.family: Theme.fontFamily
+            color: key.highlighted && !tap.pressed ? Theme.keyboardHighlightText : Theme.text
+            size: 22
+            body: true   // letter keys show their case
+            title: true
         }
         TapHandler { id: tap; gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: key.tapped() }
     }

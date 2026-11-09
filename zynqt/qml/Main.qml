@@ -22,33 +22,81 @@ Window {
     color: Theme.background
     title: "zynthian"
 
+    // Touch keypad: an overlay brought up from the top edge (tap or swipe down on the title),
+    // hidden again 4 s after the last key or by another tap on the title; or docked (the screens
+    // beside and above it). Tapping the status area (or Admin > Docked Touch Keypad) switches.
+    readonly property bool keypadDocked: zyn.keypadDocked
+    property bool keypadOverlay: false
+    readonly property real screensLeft: keypadDocked ? keypad.width : 0
+    onKeypadDockedChanged: keypadOverlay = false
+
+    Timer {
+        id: keypadHide
+        interval: 4000
+        onTriggered: root.keypadOverlay = false
+    }
+    function showKeypadOverlay(show) {
+        keypadOverlay = show
+        if (show)
+            keypadHide.restart()
+    }
+
+    // Overlay keypad: the screens under it blurred (KeypadBlur, only while shown), translucent keys
+    Loader {
+        x: screens.x
+        y: screens.y
+        width: screens.width
+        height: screens.height
+        z: 19
+        active: root.keypadOverlay
+        source: "KeypadBlur.qml"
+        onLoaded: {
+            item.source = screens
+            item.sideWidth = Qt.binding(() => keypad.width)
+            item.bottomHeight = Qt.binding(() => keypad.keyHeight)
+        }
+    }
+
     Keypad {
         id: keypad
 
         anchors.left: parent.left
-        anchors.top: parent.top
+        // The overlay leaves the top bar free: its title hides the keypad again
+        anchors.top: root.keypadDocked ? parent.top : topBar.bottom
         anchors.bottom: parent.bottom
         width: 192
+        z: 20
+        visible: root.keypadDocked || root.keypadOverlay
+        translucent: !root.keypadDocked
+        onKeyPressed: if (root.keypadOverlay) keypadHide.restart()
     }
 
     TopBar {
         id: topBar
 
-        anchors.left: keypad.right
+        anchors.left: parent.left
+        anchors.leftMargin: root.screensLeft
+        overlayHint: !root.keypadDocked
+        onTitleTapped: if (!root.keypadDocked) root.showKeypadOverlay(!root.keypadOverlay)
+        onTitleSwipedDown: if (!root.keypadDocked) root.showKeypadOverlay(true)
+        onStatusTapped: zyn.toggleKeypadDocked()
         anchors.right: parent.right
         anchors.top: parent.top
-        height: 50
+        // HIDE_TOPBAR: the screens get its height
+        height: zyn.topBarShown ? 50 : 0
+        visible: zyn.topBarShown
         title: zyn.currentList ? zyn.currentList.title : (root.qmlTitles[zyn.currentScreen] || zyn.currentScreen)
     }
 
     StackLayout {
         id: screens
 
-        anchors.left: keypad.right
+        anchors.left: parent.left
+        anchors.leftMargin: root.screensLeft
         anchors.right: parent.right
         anchors.top: topBar.bottom
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: keypad.keyHeight
+        anchors.bottomMargin: root.keypadDocked ? keypad.keyHeight : 0
         currentIndex: zyn.currentList ? 2
                       : (zyn.currentScreen === "mixer" || zyn.currentScreen === "launcher") ? 0
                       : zyn.currentScreen === "chain_manager" ? 3
@@ -130,6 +178,56 @@ Window {
         anchors.fill: screens
     }
 
+    // Help (zynthian_gui_help): the screen's zynthian-help page; links followed, arrows scroll,
+    // BACK or the close button closes it
+    Rectangle {
+        id: help
+        anchors.fill: screens
+        visible: zyn.helpShown
+        color: Theme.background
+        MouseArea { anchors.fill: parent; onWheel: (wheel) => wheel.accepted = false }
+
+        Flickable {
+            id: helpFlick
+            anchors.fill: parent
+            anchors.margins: 16
+            anchors.rightMargin: 80
+            contentHeight: helpText.implicitHeight
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            Text {
+                id: helpText
+                width: helpFlick.width
+                textFormat: Text.RichText
+                wrapMode: Text.WordWrap
+                baseUrl: zyn.helpBaseUrl
+                text: zyn.helpHtml
+                color: Theme.text
+                linkColor: "#5ab4f0"
+                font.pixelSize: 20
+                onLinkActivated: (link) => zyn.helpLink(link)
+                onTextChanged: helpFlick.contentY = 0
+            }
+        }
+        Connections {
+            target: zyn
+            function onHelpScroll(steps) {
+                helpFlick.contentY = Math.max(0, Math.min(helpFlick.contentHeight - helpFlick.height,
+                                                          helpFlick.contentY + steps * helpFlick.height * 0.8))
+            }
+        }
+        DialogButton {
+            anchors.top: parent.top
+            anchors.right: parent.right
+            anchors.margins: 8
+            width: 64
+            height: 64
+            text: "✕"
+            color: Theme.keyBackground
+            onTapped: zyn.helpClose()
+        }
+    }
+
     // Value editor (zynthian param editor): steps, OK applies; arrows step, SEL OK, BACK cancels
     Rectangle {
         anchors.fill: screens
@@ -176,17 +274,56 @@ Window {
         anchors.fill: screens
         visible: zyn.busy
         color: "#c0000000"
-        Text {
+        Column {
             anchors.centerIn: parent
-            width: parent.width - 40
-            horizontalAlignment: Text.AlignHCenter
-            wrapMode: Text.WordWrap
-            text: zyn.busyMessage || "Busy..."
-            color: Theme.text
-            font.pixelSize: 28
-            font.family: Theme.fontFamily
+            width: parent.width - 80
+            spacing: 16
+            Text {
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.WordWrap
+                text: zyn.busyMessage || "Busy..."
+                color: Theme.text
+                font.pixelSize: 28
+                font.family: Theme.fontFamily
+            }
+            // Tasks with counted steps (snapshot loading): a progress bar and the current step
+            Rectangle {
+                visible: zyn.busyProgress >= 0
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: Math.min(parent.width, 600)
+                height: 14
+                radius: 7
+                color: Theme.panel
+                Rectangle {
+                    width: parent.width * Math.max(0, zyn.busyProgress)
+                    height: parent.height
+                    radius: 7
+                    color: Theme.keyText
+                    Behavior on width { NumberAnimation { duration: 150 } }
+                }
+            }
+            Text {
+                visible: zyn.busyProgress >= 0
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                elide: Text.ElideRight
+                text: zyn.busyDetails
+                color: Theme.textOff
+                font.pixelSize: 16
+            }
         }
         MouseArea { anchors.fill: parent; onWheel: (wheel) => wheel.accepted = true }   // swallow taps while busy
+    }
+
+    // Power save (POWER_SAVE, or the configured time without input): the whole window black;
+    // the next touch or key wakes it (ZynUI.user_activity drops that touch)
+    Rectangle {
+        anchors.fill: parent
+        z: 100
+        visible: !!zyn.status.powerSave
+        color: "black"
+        MouseArea { anchors.fill: parent; onWheel: (wheel) => wheel.accepted = true }
     }
 
     component PlaceholderScreen: Rectangle {

@@ -7,21 +7,25 @@ GUI thread, where it is dispatched to a cuia_<name>() method.
 """
 
 import logging
+import os
 from queue import Empty
 from threading import Thread
-from time import monotonic
+from time import monotonic, sleep
 
 import pyliblo3 as liblo
-from PySide6.QtCore import QObject, QTimer, Property, Signal, Slot
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Property, Signal, Slot
+from PySide6.QtGui import QCursor, QGuiApplication, QWindow
 
 import zynautoconnect
+from zyncoder.zyncore import lib_zyncore
 import zynconf
 from zyngine.zynthian_signal_manager import zynsigman
 from zyngine.zynthian_state_manager import zynthian_state_manager
-from zyngui import zynthian_gui_config
+from zyngui import zynthian_gui_config, zynthian_admin_settings, zynthian_help, zynthian_power_control, zynthian_wiring
 
 from zynqt.bridge import SignalBridge
+from zynqt.power import battery_status
+from zynqt.keyboard import load_bindings
 from zynqt.chain_edit import ChainEdit
 from zynqt.screens.menus import AddChain, MainMenu
 from zynqt.screens.chain_screens import Bank, Engine, MidiChannel, Preset
@@ -38,6 +42,7 @@ from zynqt.screens.zs3 import ZS3
 from zynqt.screens.admin import Admin
 from zynqt.screens.midi_recorder import MidiRecorder
 from zynqt.screens.midi_chain import KeyRangeProcessor, MidiCC
+from zynqt.screens.mixer_nav import MixerNav
 
 # Screens with their own QML (the others are selector screens, zynqt.screens); tempo and
 # alsa_mixer are chain control showing the state manager's tempo or ALSA mixer processor
@@ -51,6 +56,7 @@ class ZynUI(QObject):
     busyChanged = Signal()
     startedChanged = Signal()
     altModeChanged = Signal()
+    keypadDockedChanged = Signal()
     infoChanged = Signal()
     confirmChanged = Signal()
     keyboardChanged = Signal()
@@ -58,6 +64,10 @@ class ZynUI(QObject):
     movingProcessorChanged = Signal()
     mixerSettingsChanged = Signal()
     valueEditorChanged = Signal()
+    helpChanged = Signal()
+    topBarChanged = Signal()
+    # Help view: scroll by n steps (arrows, encoder)
+    helpScroll = Signal(int)
     # SEL pressed while the keyboard is shown: QML answers with keyboardAccept(text)
     keyboardSubmit = Signal()
     # Navigation for the current screen: "up", "down", "left", "right", "select", "select_bold"
@@ -69,6 +79,10 @@ class ZynUI(QObject):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        # Touch keypad as an overlay brought up from the top edge (default), or docked beside the
+        # screens; saved as ZYNTHIAN_QT_KEYPAD ("overlay" / "docked"). Not Tk's ZYNTHIAN_TOUCH_SHOWN:
+        # the Tk UI saves that on every exit
+        self._keypad_docked = os.environ.get("ZYNTHIAN_QT_KEYPAD", "overlay") == "docked"
         self.state_manager = zynthian_state_manager()
         self.chain_manager = self.state_manager.chain_manager
         self.cuia_queue = self.state_manager.cuia_queue
@@ -88,6 +102,8 @@ class ZynUI(QObject):
         self._started = False
         self._busy = False
         self._busy_message = ""
+        self._busy_progress = None
+        self._busy_details = ""
         self._status = {}
         self._cuia_thread = None
         self._osc_server = None
@@ -100,7 +116,8 @@ class ZynUI(QObject):
         self.pattern_editor = PatternEditor(self, self)
         self.control_xy = ControlXY(self, self)
         # Screens with their own QML and Python object (build when shown, hide when left)
-        self.qml_screen_objects = {"launcher": self.launcher,
+        self.qml_screen_objects = {"mixer": MixerNav(self),
+                                   "launcher": self.launcher,
                                    "pattern_editor": self.pattern_editor,
                                    "chain_manager": self.chain_manager_screen,
                                    "chain_control": self.chain_control_screen,
@@ -123,6 +140,10 @@ class ZynUI(QObject):
         self._keyboard_text = ""
         self._keyboard_action = None
         self._value_editor = None   # (title, value, min, max, step, decimals, action)
+        self._help_html = ""
+        self._topbar_shown = True
+        self._cursor_hidden = False
+        self._help_path = ""        # the page shown ("" for the index)
         self._moving_chain = False
         self._moving_processor = None
         self._backgroundDone.connect(lambda done, result: done(result))
@@ -186,10 +207,7 @@ class ZynUI(QObject):
         # As the Tk admin's last_state_action, but on every exit (the kiosk session ends with
         # SIGTERM): the next start restores this state
         try:
-            if zynthian_gui_config.restore_last_state:
-                self.state_manager.save_last_state_snapshot()
-            else:
-                self.state_manager.delete_last_state_snapshot()
+            zynthian_admin_settings.last_state_action(self.state_manager)
         except Exception as e:
             logging.warning(f"last state: {e}")
         self.bridge.stop()
@@ -226,6 +244,16 @@ class ZynUI(QObject):
     def busyMessage(self):
         return self._busy_message
 
+    @Property(float, notify=busyChanged)
+    def busyProgress(self):
+        """0..1 while a task with counted steps runs, else -1"""
+        p = self._busy_progress
+        return p[1] / p[2] if p else -1.0
+
+    @Property(str, notify=busyChanged)
+    def busyDetails(self):
+        return self._busy_details if self._busy_progress else ""
+
     @Property("QVariantMap", notify=statusChanged)
     def status(self):
         return self._status
@@ -237,16 +265,47 @@ class ZynUI(QObject):
     def _poll_status(self):
         sm = self.state_manager
         busy = sm.is_busy()
-        message = (sm.get_busy_message() or "") if busy else ""
-        if busy != self._busy or message != self._busy_message:
+        # get_busy_message() returns a message once (then None): keep it while busy
+        message = (sm.get_busy_message() or self._busy_message) if busy else ""
+        progress = getattr(sm, "busy_progress", None) if busy else None
+        details = (sm.busy_details or "") if busy else ""
+        if progress:
+            # A task with counted steps (snapshot loading): its title instead of the messages of
+            # the single steps (adding chain, processor, ...), which changed back and forth
+            message = progress[0]
+        if busy != self._busy or message != self._busy_message or progress != self._busy_progress \
+                or details != self._busy_details:
             self._busy = busy
             self._busy_message = message
+            self._busy_progress = progress
+            self._busy_details = details
             self.busyChanged.emit()
-        status = {"xrun": bool(sm.status_xrun), "cpuLoad": int(sm.status_cpu_load or 0),
+        self._power_save_tick()
+        zs = sm.zynseq
+        try:
+            main_mute = bool(sm.zynmixer_bus.get_mute(0))
+        except Exception:
+            main_mute = False
+        status = {"xrun": bool(sm.status_xrun), "xrunLevel": int(sm.status_xrun or 0),
+                  "cpuLoad": int(sm.status_cpu_load or 0),
                   "audioRecorder": bool(sm.audio_recorder.status),
                   "midi": bool(sm.status_midi), "midiRecorder": bool(sm.status_midi_recorder),
+                  "midiPlayer": bool(sm.status_midi_player), "midiClock": bool(sm.status_midi_clock),
                   "audioPlayer": bool(sm.status_audio_player),
-                  "overtemp": bool(sm.status_overtemp)}
+                  "seqPlay": bool(zs and zs.playing_sequences > 0),
+                  "seqRecord": bool(zs and zs.libseq and zs.libseq.isMidiRecord()),
+                  "mainMute": main_mute,
+                  "undervoltage": bool(sm.status_undervoltage),
+                  "updateAvailable": bool(sm.update_available),
+                  "overtemp": bool(sm.status_overtemp),
+                  "powerSave": bool(sm.power_save_mode)}
+        # Battery: read every 5 s (sysfs), shown while there is a system battery
+        self._battery_ticks = getattr(self, "_battery_ticks", 0) - 1
+        if self._battery_ticks <= 0:
+            self._battery_ticks = 25
+            self._battery = battery_status()
+        if self._battery is not None:
+            status["battery"], status["batteryAc"] = self._battery
         if status != self._status:
             self._status = status
             self.statusChanged.emit()
@@ -268,6 +327,19 @@ class ZynUI(QObject):
     @Property(QObject, constant=True)
     def patternEditor(self):
         return self.pattern_editor
+
+    @Property(bool, notify=keypadDockedChanged)
+    def keypadDocked(self):
+        return self._keypad_docked
+
+    @Slot()
+    def toggleKeypadDocked(self):
+        self._keypad_docked = not self._keypad_docked
+        self.keypadDockedChanged.emit()
+        try:
+            zynconf.save_config({"ZYNTHIAN_QT_KEYPAD": "docked" if self._keypad_docked else "overlay"})
+        except Exception as e:
+            logging.warning(f"Can't save the keypad setting: {e}")
 
     @Property(QObject, constant=True)
     def controlXY(self):
@@ -292,6 +364,7 @@ class ZynUI(QObject):
     def _set_current_screen(self, name, params=None):
         """Switch to name: hide the old screen object, build the new one"""
         self.switch_t0 = monotonic()   # for ZYNTHIAN_QT_TIMING (zynthian_qt_main)
+        self.helpClose()
         if name != self.current_screen:
             # Move modes belong to the screen they were started in (mixer, chain control, chain
             # manager)
@@ -424,6 +497,9 @@ class ZynUI(QObject):
 
     @Slot()
     def back(self):
+        if self._help_html:
+            self.helpClose()
+            return
         if self._moving_processor is not None:
             self.endMoveProcessor()
             return
@@ -448,6 +524,12 @@ class ZynUI(QObject):
     def _navigate(self, what):
         """Arrows and SELECT: the keyboard, the confirm dialog, the selector screen shown, or the
         QML screen"""
+        if self._help_html:
+            if what in ("up", "down"):
+                self.helpScroll.emit(-1 if what == "up" else 1)
+            elif what in ("select", "select_bold"):
+                self.helpClose()
+            return
         if self._moving_processor is not None:
             if what in ("up", "down", "left", "right"):
                 self.moveProcessor(what)
@@ -601,6 +683,114 @@ class ZynUI(QObject):
         self._value_editor = None
         self.valueEditorChanged.emit()
 
+    # Help view (zynthian_gui_help): the zynthian-help page of the screen shown, links followed
+
+    # The help pages' style sheet is for a browser; Qt's rich text gets the basics
+    HELP_STYLE = ("<style>a { color: #5ab4f0; } h1 { font-size: x-large; } h2, h3 { color: #c0c0c0; }"
+                  " .note-block { color: #f0d080; }</style>")
+
+    @Property(bool, notify=helpChanged)
+    def helpShown(self):
+        return bool(self._help_html)
+
+    @Property(str, notify=helpChanged)
+    def helpHtml(self):
+        return self._help_html
+
+    @Property(str, notify=helpChanged)
+    def helpBaseUrl(self):
+        return "file://" + os.path.dirname(self._help_path or zynthian_help.help_dir + "/") + "/"
+
+    def _help_topic(self):
+        """The help file name for the screen shown (as the Tk screens' get_help_fpath)"""
+        name = self.current_screen
+        if name in ("chain_control", "tempo", "alsa_mixer", "audio_player", "midi_key_range"):
+            proc = self.current_processor
+            if name == "chain_control" and proc is not None and getattr(proc, "name", None):
+                return [f"{proc.name.lower()}.html", "chain_control.html"]
+            return [f"{name}.html", "chain_control.html"]
+        screen = self.list_screens.get(name)
+        if screen is not None:
+            return [f"{name}.html", "selector_grid.html" if screen.kind == "grid" else "selector.html"]
+        return [f"{name}.html"]
+
+    def show_help(self, fpath=None):
+        """Show the help page fpath (a path, a file name or "index:"), else the screen's page"""
+        layout = zynthian_gui_config.layout["name"]
+        if fpath == "index:":
+            self._show_help_index()
+            return
+        names = [fpath] if fpath else self._help_topic()
+        for name in names:
+            path = zynthian_help.find_file(name, layout)
+            if path:
+                self._show_help_page(path)
+                return
+        logging.warning(f"No help for '{names[0]}'")
+        self._show_help_index()
+
+    def _show_help_page(self, path):
+        proc = self.current_processor
+        proc_info = None
+        try:
+            info = self.chain_manager.engine_info[proc.eng_code]
+            proc_info = f"{info['NAME']}: {info['DESCR']}"
+        except Exception:
+            pass
+        try:
+            html = zynthian_help.page_html(path, proc_info, drop_classes=("knob_action",))
+        except Exception as e:
+            logging.error(f"help page {path}: {e}")
+            self.show_info("Can't read the help page.")
+            return
+        self._set_help(html, path)
+
+    def _show_help_index(self):
+        items = zynthian_help.index(zynthian_gui_config.layout["name"])
+        if not items:
+            self.show_info("No help pages installed.")
+            return
+        links = "".join(f'<li><a href="{path}">{title}</a></li>' for title, path in items)
+        self._set_help(f"<html><body><h1>Help Index</h1><ul>{links}</ul></body></html>", "")
+
+    def _set_help(self, html, path):
+        nav = "<p><a href=\"index:\">Index</a></p>"
+        if "<body" in html:
+            head, _, body = html.partition("<body")
+            body_tag, _, rest = body.partition(">")
+            html = f"{head}<body{body_tag}>{nav}{rest}"
+        else:
+            html = nav + html
+        self._help_html = self.HELP_STYLE + html
+        self._help_path = path
+        self.helpChanged.emit()
+
+    @Slot(str)
+    def helpLink(self, href):
+        if href == "index:":
+            self._show_help_index()
+        elif href.startswith(("http:", "https:", "mailto:")):
+            self.show_info(href)
+        else:
+            href = href.split("#")[0]
+            if href.startswith("file://"):
+                href = href[7:]
+            if not href:
+                return
+            path = href if os.path.isabs(href) else os.path.join(os.path.dirname(self._help_path or
+                                                                            zynthian_help.help_dir + "/"), href)
+            if os.path.exists(path):
+                self._show_help_page(path)
+            else:
+                self.show_help(os.path.basename(path))
+
+    @Slot()
+    def helpClose(self):
+        if self._help_html:
+            self._help_html = ""
+            self._help_path = ""
+            self.helpChanged.emit()
+
     # Background work (loading and saving snapshots): keeps the GUI thread drawing the busy
     # overlay; done(result) runs in the GUI thread
 
@@ -695,7 +885,11 @@ class ZynUI(QObject):
         """Reads cuia_queue (as zynthian_gui.task_cuia_thread) and hands the CUIAs to the GUI
         thread. Switch events (zynswitch i,P / i,R) are timed here: short, bold or long, long
         also while still held."""
-        pressed = {}  # switch index -> press time
+        pressed = {}    # switch index -> press time
+        repeating = {}  # switch index -> repeat intervals left before the next push action
+        pot_repeating = {}  # zynpot index -> [intervals left, delta] while a key turns it
+        repeat_delay = 3        # as zynthian_gui: intervals before auto repeat starts
+        repeat_interval = 0.15  # seconds
         while not self.exit_flag:
             long_ts = monotonic() - zynthian_gui_config.zynswitch_long_seconds
             for i, ts in list(pressed.items()):
@@ -703,8 +897,22 @@ class ZynUI(QObject):
                     del pressed[i]
                     self._cuiaRequested.emit("_zynswitch", [i, "L"])
             try:
-                event = self.cuia_queue.get(True, 0.1)
+                event = self.cuia_queue.get(True, repeat_interval)
             except Empty:
+                event = None
+            # Held switches with a push action (arrows): repeat it
+            for i in list(repeating):
+                if repeating[i]:
+                    repeating[i] -= 1
+                else:
+                    self._cuiaRequested.emit("_zynswitch", [i, "P"])
+            # Encoders turned by held keys (key bindings ZYNPOT i,d): repeat
+            for i, r in list(pot_repeating.items()):
+                if r[0]:
+                    r[0] -= 1
+                else:
+                    self._cuiaRequested.emit("_zynpot", [i, r[1]])
+            if event is None:
                 continue
             params = []
             if isinstance(event, str):
@@ -718,12 +926,33 @@ class ZynUI(QObject):
                 cuia = event[0]
                 if len(event) > 1 and event[1]:
                     params = list(event[1])
+            # As zynthian_gui's CUIA thread: user activity (wakes the screen from power save)
+            if str(cuia).lower() != "power_save":
+                self.state_manager.set_event_flag()
+            if cuia.lower() == "zynpot" and len(params) >= 2:
+                # ZYNPOT i,d (as zynthian_gui: from key bindings with P / R: repeat while held)
+                i, d = int(params[0]), int(params[1])
+                t = str(params[2]).upper() if len(params) > 2 else ""
+                if t == "R":
+                    pot_repeating.pop(i, None)
+                    continue
+                if t == "P":
+                    pot_repeating[i] = [repeat_delay, d]
+                self._cuiaRequested.emit("_zynpot", [i, d])
+                continue
             if cuia.lower() == "zynswitch" and len(params) >= 2:
                 i, t = int(params[0]), str(params[1]).upper()
                 if t == "P":
-                    pressed[i] = monotonic()
+                    if self._push_action(i):
+                        # A push action (zynthian_gui.zynswitch_push): now, repeated while held
+                        self._cuiaRequested.emit("_zynswitch", [i, "P"])
+                        repeating[i] = repeat_delay
+                    else:
+                        pressed[i] = monotonic()
                     continue
                 if t == "R":
+                    if repeating.pop(i, None) is not None:
+                        continue
                     ts = pressed.pop(i, None)
                     if ts is None:
                         continue  # long press already handled
@@ -731,6 +960,38 @@ class ZynUI(QObject):
                 self._cuiaRequested.emit("_zynswitch", [i, t])
                 continue
             self._cuiaRequested.emit(str(cuia), params)
+
+    def cuia__zynpot(self, params):
+        """Encoder i turned by d (key bindings; the Qt UI has no encoder input yet): the current
+        screen's zynpot(i, d) if it has one; chain control turns its controllers (the layout's
+        ctrl_order), elsewhere the select encoder moves the selection"""
+        i, d = int(params[0]), int(params[1])
+        screen = self.list_screens.get(self.current_screen) or self.qml_screen_objects.get(self.current_screen)
+        func = getattr(screen, "zynpot", None)
+        if callable(func) and func(i, d):
+            return
+        order = list(zynthian_gui_config.layout.get("ctrl_order", (0, 1, 2, 3)))
+        if screen is self.chain_control_screen:
+            if i in order:
+                self.chain_control_screen.controllers[order.index(i)].nudge(d)
+            return
+        if i == zynthian_gui_config.select_ctrl:
+            if self.current_screen in self.list_screens and screen is not None:
+                screen.move(d)
+            else:
+                self._navigate("down" if d > 0 else "up")
+
+    def _push_action(self, i):
+        """The custom switch's push action (wiring configuration UI_ACTION_PUSH), or None"""
+        if i < 4:
+            return None
+        try:
+            config = zynthian_gui_config.custom_switch_ui_actions[i - 4]
+        except IndexError:
+            return None
+        if not config:
+            return None
+        return (self.alt_mode and config.get("AP")) or config.get("P")
 
     @staticmethod
     def _switch_timing(seconds):
@@ -776,6 +1037,17 @@ class ZynUI(QObject):
     @Slot(str, list)
     def _run_cuia(self, cuia, params):
         name = cuia.lower()
+        # As zynthian_gui.callable_ui_action: the current screen first (transport keys in the
+        # pattern editor, MIDI recorder, audio file widgets, ...); it returns True if it handled it
+        screen = self.list_screens.get(self.current_screen) or self.qml_screen_objects.get(self.current_screen)
+        screen_func = getattr(screen, "cuia_" + name, None) if screen is not None else None
+        if callable(screen_func):
+            try:
+                if screen_func(params):
+                    return
+            except Exception as e:
+                logging.exception(f"CUIA '{name}' of screen {self.current_screen} failed with {params}: {e}")
+                return
         func = getattr(self, "cuia_" + name, None)
         if not callable(func):
             logging.info(f"CUIA '{name}' not available in the Qt UI (yet) => {params}")
@@ -1159,6 +1431,52 @@ class ZynUI(QObject):
         else:
             self.cuia_toggle_audio_play()
 
+    def cuia_program_change(self, params=None):
+        """PROGRAM_CHANGE n[,chan] (F1-F4 on the V5 keypad), n also "+" / "-": a program change on
+        the active chain's channel, as if from a MIDI device (zynthian_gui.cuia_program_change)"""
+        if not params:
+            return
+        if len(params) > 1:
+            chan = int(params[1])
+        else:
+            chain = self.chain_manager.get_active_chain()
+            chan = chain.midi_chan if chain is not None and isinstance(chain.midi_chan, int) else 0
+            if not 0 <= chan < 16:
+                chan = 0
+        if not hasattr(self, "_prog_change"):
+            self._prog_change = [0] * 16
+        if params[0] == "+":
+            pgm = self._prog_change[chan] + 1
+        elif params[0] == "-":
+            pgm = self._prog_change[chan] - 1
+        else:
+            pgm = int(params[0])
+        if 0 <= chan < 16 and 0 <= pgm < 128:
+            lib_zyncore.write_zynmidi_program_change(chan, pgm)
+            self._prog_change[chan] = pgm
+
+    def cuia_reload_key_binding(self, params=None):
+        """Re-read the computer keyboard bindings (webconf saves them)"""
+        load_bindings()
+
+    # Speech (ZynVoice): not in the Qt UI yet. Keys show it; TTS_ANNOUNCE / TTS_REGISTER (from
+    # code and OSC clients, not keys) do nothing
+
+    def _no_tts(self, params=None):
+        self.show_info("Speech (ZynVoice) is not available yet.")
+
+    def _no_tts_quiet(self, params=None):
+        logging.debug(f"no speech (ZynVoice) in the Qt UI: ignored {params}")
+
+    cuia_tts_toggle_enable = _no_tts
+    cuia_tts_toggle_playback = _no_tts
+    cuia_tts_toggle_pause = _no_tts
+    cuia_tts_pause = _no_tts
+    cuia_tts_resume = _no_tts
+    cuia_tts_stop = _no_tts
+    cuia_tts_announce = _no_tts_quiet
+    cuia_tts_register = _no_tts_quiet
+
     def cuia_nop(self, params=None):
         pass
 
@@ -1177,3 +1495,402 @@ class ZynUI(QObject):
 
     def cuia_all_sounds_off(self, params=None):
         self.state_manager.all_sounds_off()
+
+    # Backend actions (zynthian_gui's system, ZS3, MIDI and Zynaptik CUIAs)
+
+    def cuia_reload_midi_config(self, params=None):
+        """Re-read the MIDI profile (webconf sends it after saving)"""
+        self.state_manager.reload_midi_config()
+
+    def cuia_reload_wiring_layout(self, params=None):
+        """Re-read the wiring configuration: custom switches, Zynaptik, Zyntof (webconf)"""
+        chain = self.chain_manager.get_active_chain()
+        zynthian_wiring.reload_wiring_layout(chain.midi_chan if chain is not None else None)
+
+    def cuia_last_state_action(self, params=None):
+        """Save the state for the next start, or delete it (admin: restore last state)"""
+        zynthian_admin_settings.last_state_action(self.state_manager)
+
+    def cuia_zs3_next(self, params=None):
+        """The next ZS3; params[0] true: from the last back to the first"""
+        self.state_manager.load_next_zs3(bool(params[0]) if params else False)
+
+    def cuia_zs3_prev(self, params=None):
+        self.state_manager.load_prev_zs3(bool(params[0]) if params else False)
+
+    def cuia_clean_all(self, params=None):
+        """Remove all chains and sequences: confirmed, or params[0] "CONFIRM" (as zynthian_gui)"""
+        def clean_all():
+            sm = self.state_manager
+            if self.chain_manager.get_chain_count() > 1:
+                sm.save_last_state_snapshot()
+            sm.clean_all()
+            self.show_screen_reset("mixer")
+        if params and str(params[0]).upper() == "CONFIRM":
+            clean_all()
+        else:
+            self.confirm("Remove all chains and sequences?", clean_all)
+
+    def cuia_zyn_cc(self, params=None):
+        """ZYN_CC chan,cc,value[,R,release value]: a CC as if from a MIDI device (switches)"""
+        if params and len(params) > 2:
+            chan, cc = int(params[0]), int(params[1])
+            if str(params[-1]).upper() == "R":
+                if len(params) > 3:
+                    lib_zyncore.write_zynmidi_ccontrol_change(chan, cc, int(params[3]))
+            else:
+                lib_zyncore.write_zynmidi_ccontrol_change(chan, cc, int(params[2]))
+
+    def cuia_enable_midi_learn_cc(self, params=None):
+        """Learn a CC for a controller: params processor id, controller symbol (as
+        MIDI_UNLEARN_NODE); in chain control also the controller's position (0-3)"""
+        zctrl = None
+        if params and len(params) > 1:
+            proc = self.chain_manager.processors.get(int(params[0]))
+            if proc is not None:
+                zctrl = proc.controllers_dict.get(str(params[1]))
+        elif params and self._learn_screen() is self.chain_control_screen:
+            zctrl = self.chain_control_screen.controllers[int(params[0])].zctrl
+        if zctrl is None:
+            self.show_info("No such controller to learn.")
+            return
+        self.state_manager.enable_learn_cc(zctrl)
+
+    def cuia_toggle_seq(self, params=None):
+        """TOGGLE_SEQ phrase,sequence: start / stop a sequence of the current scene"""
+        try:
+            zs = self.state_manager.zynseq
+            zs.libseq.togglePlayState(zs.scene, int(params[0]), int(params[1]))
+        except (AttributeError, TypeError, IndexError, ValueError) as e:
+            logging.warning(f"TOGGLE_SEQ {params}: {e}")
+
+    def cuia_zynaptik_cvin_set_volts_octave(self, params=None):
+        try:
+            lib_zyncore.zynaptik_cvin_set_volts_octave(float(params[0]))
+        except Exception as e:
+            logging.debug(e)
+
+    def cuia_zynaptik_cvin_set_note0(self, params=None):
+        try:
+            lib_zyncore.zynaptik_cvin_set_note0(int(params[0]))
+        except Exception as e:
+            logging.debug(e)
+
+    def cuia_zynaptik_cvout_set_volts_octave(self, params=None):
+        try:
+            lib_zyncore.zynaptik_cvout_set_volts_octave(float(params[0]))
+        except Exception as e:
+            logging.debug(e)
+
+    def cuia_zynaptik_cvout_set_note0(self, params=None):
+        try:
+            lib_zyncore.zynaptik_cvout_set_note0(int(params[0]))
+        except Exception as e:
+            logging.debug(e)
+
+    def cuia_zynpot_abs(self, params=None):
+        """ZYNPOT_ABS i,value (value 0..1): the screen's zynpot_abs(i, value) if it has one, else in
+        chain control encoder i's controller (the layout's ctrl_order) to that part of its range"""
+        if not params or len(params) < 2:
+            return
+        i, val = int(params[0]), max(0.0, min(1.0, float(params[1])))
+        screen = self.list_screens.get(self.current_screen) or self.qml_screen_objects.get(self.current_screen)
+        func = getattr(screen, "zynpot_abs", None)
+        if callable(func):
+            func(i, val)
+        elif screen is self.chain_control_screen:
+            order = list(zynthian_gui_config.layout.get("ctrl_order", (0, 1, 2, 3)))
+            if i in order:
+                self.chain_control_screen.controllers[order.index(i)].set_abs(val)
+
+    def cuia_v5_zynpot_switch(self, params=None):
+        """V5 encoder push (the screen's cuia_v5_zynpot_switch first): long press the X-Y touchpad
+        if both axes are set; the select encoder as SELECT"""
+        try:
+            i, t = int(params[0]), str(params[1]).upper()
+        except (TypeError, ValueError, IndexError):
+            logging.error(f"V5_ZYNPOT_SWITCH: wrong parameters {params}")
+            return
+        if t == "L":
+            if self.control_xy.available():
+                self.show_screen("control_xy")
+        elif i == 3 and t in ("S", "B"):
+            self._navigate("select" if t == "S" else "select_bold")
+
+    def cuia_api(self, params=None):
+        """API sm|cm,method,params...: call a state manager / chain manager method"""
+        try:
+            api, method, *args = params
+            obj = {"sm": self.state_manager, "cm": self.chain_manager}.get(api)
+            if obj is not None:
+                getattr(obj, method)(*args)
+        except Exception as e:
+            logging.debug(e)
+
+    # System: power, power save, workflow capture
+
+    def cuia_power(self, params=None):
+        """Power off: asks first (Shutdown / Reboot / Cancel, as zynthian_gui_admin.power) unless
+        params[0] is CONFIRM"""
+        if params and str(params[0]).upper() == "CONFIRM":
+            self._power(zynthian_power_control.POWEROFF)
+        else:
+            self._power_menu(1)
+
+    def cuia_reboot(self, params=None):
+        """Reboot: asks first unless params[0] is CONFIRM"""
+        if params and str(params[0]).upper() == "CONFIRM":
+            self._power(zynthian_power_control.REBOOT)
+        else:
+            self._power_menu(2)
+
+    def _power_menu(self, selected):
+        pc = zynthian_power_control
+        self.show_options("Power", [
+            ("Cancel", lambda: None, None, "cancel.png"),
+            ("Shutdown", lambda: self._power(pc.POWEROFF), "Save the state and power off.", "poweroff.png"),
+            ("Reboot", lambda: self._power(pc.REBOOT), "Save the state and reboot.", "reboot.png"),
+        ], selected)
+
+    def _power(self, action):
+        """Save the state, then power off / reboot the way the system does it"""
+        pc = zynthian_power_control
+        method = pc.power_method()
+        verb = "Shutting down" if action == pc.POWEROFF else "Rebooting"
+        logging.info(f"{action.upper()} ({method})")
+        if method == "desktop":
+            self.show_info("On the desktop, power off and reboot are left to the desktop.")
+        elif method == "exit_code":
+            # zynthian.sh: exit code 0 powers off, 100 reboots; _do_exit saves the state
+            self.show_info(f"{verb}...")
+            self.exit(pc.EXIT_CODES[action])
+        else:
+            sm = self.state_manager
+            sm.start_busy("power", f"{verb}...")
+
+            def task():
+                zynthian_admin_settings.last_state_action(sm)
+                return pc.logind_power(action)
+
+            def done(error):
+                if error:
+                    sm.end_busy("power")
+                    logging.error(f"{action}: {error}")
+                    self.show_info(f"Can't {action}: {error}", 5000)
+                # else the system stops the session (and zynthian, SIGTERM) soon
+            self.run_background(task, done)
+
+    def cuia_power_save(self, params=None):
+        """Blank the screen (power save mode, as zynthian_gui); the next input wakes it, as does
+        POWER_SAVE 0"""
+        sm = self.state_manager
+        if params and str(params[0]) == "0":
+            sm.set_event_flag()
+            return
+        sm.reset_event_flag()
+        sm.last_event_ts = monotonic() - zynthian_gui_config.power_save_secs
+        if zynthian_gui_config.power_save_secs <= 0 and not sm.power_save_mode:
+            # Automatic power save off (power_save_check does nothing): on request only
+            sm.set_power_save_mode(True)
+        self._poll_status()
+
+    def _power_save_tick(self):
+        """As zynthian_gui's control thread: power save after the configured time without input or
+        sound, off again on input"""
+        sm = self.state_manager
+        try:
+            sm.power_save_check()
+            if sm.power_save_mode and zynthian_gui_config.power_save_secs <= 0 and sm.last_event_flag:
+                sm.reset_event_flag()
+                sm.set_power_save_mode(False)
+        except Exception as e:
+            logging.debug(f"power save check: {e}")
+
+    def user_activity(self, pointer):
+        """Input on the window (UserActivityFilter): wakes the screen; True if the event is to be
+        dropped (a touch that only wakes it, as zynthian_gui.cb_touch)"""
+        sm = self.state_manager
+        sm.set_event_flag()
+        if sm.power_save_mode:
+            self._power_save_tick()
+            self._poll_status()
+            return pointer
+        return False
+
+    def _no_capture(self, params=None):
+        """The Tk UI's workflow capture records the X11 screen (ffmpeg x11grab) with its own input
+        log: not in the Qt UI"""
+        self.show_info("Workflow capture is not available in the Qt UI.")
+
+    cuia_workflow_capture_start = _no_capture
+    cuia_workflow_capture_stop = _no_capture
+    cuia_workflow_capture_text = _no_capture
+
+    # Display (zynthian_gui's layout CUIAs)
+
+    @Property(bool, notify=topBarChanged)
+    def topBarShown(self):
+        return self._topbar_shown
+
+    def _show_topbar(self, show):
+        if show != self._topbar_shown:
+            self._topbar_shown = show
+            self.topBarChanged.emit()
+
+    def cuia_show_topbar(self, params=None):
+        self._show_topbar(True)
+
+    def cuia_hide_topbar(self, params=None):
+        self._show_topbar(False)
+
+    def _show_cursor(self, show):
+        """The mouse pointer over the window (hidden for touch-only devices)"""
+        if show and self._cursor_hidden:
+            QGuiApplication.restoreOverrideCursor()
+        elif not show and not self._cursor_hidden:
+            QGuiApplication.setOverrideCursor(QCursor(Qt.BlankCursor))
+        self._cursor_hidden = not show
+
+    def cuia_show_cursor(self, params=None):
+        self._show_cursor(True)
+
+    def cuia_hide_cursor(self, params=None):
+        self._show_cursor(False)
+
+    # The chain control screen shows and hides its processor list (ChainControl.cuia_*_sidebar);
+    # the other screens have no sidebar, as in Tk nothing happens there
+
+    def cuia_show_sidebar(self, params=None):
+        pass
+
+    def cuia_hide_sidebar(self, params=None):
+        pass
+
+    def cuia_toggle_sidebar(self, params=None):
+        pass
+
+    def cuia_toggle_screen(self, params=None):
+        """TOGGLE_SCREEN name: show the screen, or close it if shown (zynthian_gui.toggle_screen)"""
+        if not params:
+            return
+        if self.current_screen != str(params[0]):
+            self.show_screen(str(params[0]))
+        else:
+            self.back()
+
+    def cuia_refresh_screen(self, params=None):
+        """Rebuild the screen shown (params: only if it is one of these)"""
+        if params and self.current_screen not in [str(p) for p in params]:
+            return
+        screen = self.list_screens.get(self.current_screen) or self.qml_screen_objects.get(self.current_screen)
+        if screen is not None:
+            screen.build()
+
+    def cuia_screen_calibrate(self, params=None):
+        """Tk's touchscreen calibration (X11 transformation matrix): under Wayland the compositor
+        maps the touchscreen (output rotation, udev calibration rules)"""
+        self.show_info("Touchscreen calibration is done by the system (compositor) in the Qt UI.")
+
+    def cuia_screen_clean(self, params=None):
+        """10 s with the touches swallowed by the busy overlay, to clean the screen (as Tk)"""
+        sm = self.state_manager
+
+        def task():
+            for i in range(10, 0, -1):
+                sm.start_busy("clean_screen", f"Clean screen: closing in {i} s")
+                sleep(1)
+        # done runs also if the task fails
+        self.run_background(task, lambda result: sm.end_busy("clean_screen"))
+
+    def cuia_show_navigation_grid(self, params=None):
+        """SHOW_NAVIGATION_GRID title,buttons (zynthian_gui: the grid selector with a list of
+        {"title", "icon", "action"}): as options; only from code, OSC can't pass the buttons"""
+        if not params or len(params) < 2 or not isinstance(params[1], (list, tuple)):
+            self.show_info("SHOW_NAVIGATION_GRID needs a list of buttons.")
+            return
+        options = []
+        for button in params[1]:
+            try:
+                options.append((button["title"], button["action"], None, button.get("icon")))
+            except (TypeError, KeyError):
+                logging.warning(f"SHOW_NAVIGATION_GRID: bad button {button}")
+        self.show_options(str(params[0]), options)
+
+    # Navigation and screens
+
+    cuia_arrow_next = cuia_arrow_right
+    cuia_arrow_prev = cuia_arrow_left
+    cuia_layer_options = cuia_chain_options
+
+    def cuia_preset(self, params=None):
+        """The current processor's presets (zynthian_gui: an alias of BANK_PRESET)"""
+        if self.current_processor is None:
+            chain = self.chain_manager.get_active_chain()
+            if chain is not None and chain.current_processor is not None:
+                self.set_current_processor(chain.current_processor)
+        self.cuia_bank_preset(params)
+
+    def cuia_preset_fav(self, params=None):
+        """The current processor's favourite presets (zynthian_gui.show_favorites)"""
+        proc = self.current_processor
+        if proc is None:
+            chain = self.chain_manager.get_active_chain()
+            proc = chain.current_processor if chain is not None else None
+            if proc is None:
+                return
+            self.set_current_processor(proc)
+        if not proc.get_preset_favs():
+            self.show_info(f"{proc.get_name()}: no favourite presets.")
+            return
+        proc.set_show_fav_presets(True)
+        if self.current_screen == "preset":
+            self.list_screens["preset"].fill()
+        else:
+            self.show_screen("preset")
+
+    def cuia_mixer(self, params=None):
+        """MIXER chain,param,value: set a mixer controller (zynthian_gui.cuia_mixer). chain: the
+        position in the mixer (0-based), -1 the main chain, None the active chain; param: level,
+        balance, mute, solo, mono, ..."""
+        try:
+            index = params[0]
+            if index is None or index == "" or str(index).lower() == "none":
+                chain = self.chain_manager.active_chain
+            elif int(index) == -1:
+                chain = self.chain_manager.chains[0]
+            else:
+                chain = self.chain_manager.chains[list(self.chain_manager.chains)[int(index)]]
+            value = params[2]
+            if isinstance(value, str):
+                value = float(value)
+            chain.zynmixer_proc.controllers_dict[str(params[1])].set_value(value)
+        except Exception as e:
+            logging.warning(f"MIXER: can't set {params} => {e}")
+
+    def cuia_copy(self, params=None):
+        """Screens with something to copy handle it (pattern editor); nothing elsewhere"""
+
+    def cuia_paste(self, params=None):
+        """Screens with something to paste handle it (pattern editor); nothing elsewhere"""
+
+    def cuia_help(self, params=None):
+        """Show the help page of the screen shown (params[0]: a page, or "index:")"""
+        self.show_help(str(params[0]) if params else None)
+
+
+class UserActivityFilter(QObject):
+    """On the window: touches, clicks, wheel and keys count as user activity (power save); while
+    the screen is blank, a touch only wakes it"""
+
+    POINTER = (QEvent.MouseButtonPress, QEvent.TouchBegin, QEvent.Wheel)
+
+    def __init__(self, ui, parent=None):
+        super().__init__(parent)
+        self.ui = ui
+
+    def eventFilter(self, obj, event):
+        kind = event.type()
+        if kind in self.POINTER or kind == QEvent.KeyPress:
+            if isinstance(obj, QWindow):
+                return self.ui.user_activity(kind in self.POINTER)
+        return False

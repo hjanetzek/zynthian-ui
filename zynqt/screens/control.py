@@ -10,8 +10,10 @@ import logging
 
 from PySide6.QtCore import QObject, QTimer, Property, Signal, Slot
 
+from zyngine.zynthian_signal_manager import zynsigman
 from zyngui import zynthian_audio_file_data as afd
 from zyngui import zynthian_widget_data as wd
+from zyngui import zynthian_sooperlooper_data as sld
 from zyngui.zynthian_midi_learn_data import (MIDI_LEARNING_CHAIN, MIDI_LEARNING_DISABLED, MIDI_LEARNING_GLOBAL,
                                              binding, note_range_learn)
 from zynqt.models.audio_file import AudioFileView
@@ -128,6 +130,15 @@ class ControllerProxy(QObject):
             self.zctrl.is_dirty = False
             self.changed.emit()
 
+    def set_abs(self, val):
+        """Set to a part of the range (val 0..1): ZYNPOT_ABS, as zynthian_gui_controller.zynpot_abs
+        without pick-up"""
+        z = self.zctrl
+        if z is not None:
+            z.set_value(z.value_min + val * z.value_range)
+            z.is_dirty = False
+            self.changed.emit()
+
     @Slot()
     def toggle(self):
         if self.zctrl is not None:
@@ -142,6 +153,7 @@ class ChainControl(QObject):
     processorsChanged = Signal()
     pageChanged = Signal()
     learnChanged = Signal()
+    sidebarChanged = Signal()
 
     def __init__(self, ui, parent=None):
         super().__init__(parent)
@@ -152,6 +164,7 @@ class ChainControl(QObject):
         self._processors = []
         self.controllers = [ControllerProxy(i, self) for i in range(4)]
         self._shown = False
+        self._sidebar_shown = True   # the processor list (Tk's chain sidebar)
         # A processor without chain (tempo, ALSA mixer), shown instead of the active chain
         self.special_processor = None
         self._timer = QTimer(self, interval=50)
@@ -175,6 +188,31 @@ class ChainControl(QObject):
         self.note_learn = 0
         ui.bridge.midiCc.connect(self._midi_cc)
         ui.bridge.midiNoteOn.connect(self._midi_note_on)
+
+    # The processor list on the left (zynthian_gui_chain_control's sidebar): SHOW_SIDEBAR,
+    # HIDE_SIDEBAR, TOGGLE_SIDEBAR
+
+    @Property(bool, notify=sidebarChanged)
+    def sidebarShown(self):
+        return self._sidebar_shown
+
+    def show_sidebar(self, show):
+        if show != self._sidebar_shown:
+            self._sidebar_shown = show
+            self.sidebarChanged.emit()
+        zynsigman.send_queued(zynsigman.S_GUI, zynsigman.SS_GUI_SHOW_SIDEBAR, shown=show)
+
+    def cuia_show_sidebar(self, params=None):
+        self.show_sidebar(True)
+        return True
+
+    def cuia_hide_sidebar(self, params=None):
+        self.show_sidebar(False)
+        return True
+
+    def cuia_toggle_sidebar(self, params=None):
+        self.show_sidebar(not self._sidebar_shown)
+        return True
 
     # Shown / hidden (ZynUI)
 
@@ -431,6 +469,30 @@ class ChainControl(QObject):
             self.exit_midi_learn()
             return True
         return False
+
+    # Transport keys (zynthian_gui_control passes them to its widget): the audio player / clippy
+    # widget plays its file or clip; SooperLooper in ALT mode. Else the global transport.
+
+    def _transport(self, action):
+        if self._widget_type == "audio_file" and self.audio_view.processor is not None:
+            v = self.audio_view
+            return afd.transport(action, v.processor, v.eng_type, v.clip_info, self.ui.state_manager)
+        if self._widget_type == "sooperlooper" and self.ui.alt_mode and self.sl_view.processor is not None:
+            proc = self.sl_view.processor
+            return sld.alt_transport(action, proc, proc.engine.get_monitors_dict() or {})
+        return False
+
+    def cuia_toggle_record(self, params=None):
+        return self._transport("record")
+
+    def cuia_stop(self, params=None):
+        return self._transport("stop")
+
+    def cuia_play(self, params=None):
+        return self._transport("play")
+
+    def cuia_toggle_play(self, params=None):
+        return self._transport("toggle_play")
 
     # MIDI learn (zynthian_gui_control; the learning itself is in the state / chain managers)
 

@@ -20,7 +20,7 @@ import signal
 import sys
 
 from PySide6.QtCore import Qt, QTimer, QUrl
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QFontDatabase, QGuiApplication
 from PySide6.QtQml import QQmlApplicationEngine, qmlRegisterType
 
 # zynthian's settings; Tk is only set up there for zynthian_main.py
@@ -28,7 +28,8 @@ from zyngui import zynthian_gui_config
 # Before the engine modules are imported: zynthian_chain_manager queries zyncore at import
 zynthian_gui_config.init_zyncore()
 
-from zynqt.ui import ZynUI
+from zynqt.keyboard import KeyBindingFilter, load_bindings
+from zynqt.ui import UserActivityFilter, ZynUI
 from zynqt.models.mixer import MixerModel, MixerMeters
 from zynqt.models.organelle import OledDisplay
 
@@ -64,10 +65,19 @@ def main():
     logging.info("STARTING ZYNTHIAN-UI (Qt) ...")
     app = QGuiApplication(sys.argv)
     app.setApplicationName("zynthian")
+    # The Wayland app_id: compositors match windows by it (zynthian-niri's window rules)
+    app.setDesktopFileName("zynthian")
     app.setOrganizationName("zynthian")
+    # Icon font of the status bar (as the Tk UI), shipped with zynthian-ui
+    QFontDatabase.addApplicationFont(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                  "fonts/ForkAwesome/forkawesome-webfont.ttf"))
 
     ui = ZynUI()
     zynthian_gui_config.zyngui = ui
+    # Computer keyboard bindings (webconf: UI > Keyboard Binding): read now, the filter goes on
+    # the window below (an application-wide filter would also be called for events of objects in
+    # Qt's other threads, e.g. the render thread: crashes)
+    load_bindings()
 
     mixer = MixerModel(ui.chain_manager, ui.bridge)
     main_bus = MixerModel(ui.chain_manager, ui.bridge, main_only=True)
@@ -87,6 +97,12 @@ def main():
     ctx.setContextProperty("mainMeters", main_meters)
     ctx.setContextProperty("startFullScreen", os.environ.get("ZYNTHIAN_FULLSCREEN") == "1")
     engine.load(QUrl.fromLocalFile(os.path.join(QML_DIR, "Main.qml")))
+    if engine.rootObjects():
+        key_filter = KeyBindingFilter(ui, engine.rootObjects()[0])
+        engine.rootObjects()[0].installEventFilter(key_filter)
+        # Installed last, so it sees the keys first: user activity for power save
+        activity_filter = UserActivityFilter(ui, engine.rootObjects()[0])
+        engine.rootObjects()[0].installEventFilter(activity_filter)
     if not engine.rootObjects():
         logging.error("Can't load the QML UI")
         return 1

@@ -63,6 +63,13 @@ def add_switch_timing(ui, window):
 
 def main():
     logging.info("STARTING ZYNTHIAN-UI (Qt) ...")
+    # QML hot reload for development (docs/qt-theming.md): ZYNTHIAN_QT_QMLPREVIEW=1 and the
+    # launcher starts this script through Qt 6's qmlpreview, which passes -qmljsdebugger=... (Qt
+    # reads it from sys.argv). Never without the variable: the debug server is a remote control.
+    if os.environ.get("ZYNTHIAN_QT_QMLPREVIEW") == "1":
+        from PySide6.QtQml import QQmlDebuggingEnabler
+        QQmlDebuggingEnabler.enableDebugging(True)
+        logging.warning("QML debugging enabled (ZYNTHIAN_QT_QMLPREVIEW=1)")
     app = QGuiApplication(sys.argv)
     app.setApplicationName("zynthian")
     # The Wayland app_id: compositors match windows by it (zynthian-niri's window rules)
@@ -96,6 +103,24 @@ def main():
     ctx.setContextProperty("mixerMeters", meters)
     ctx.setContextProperty("mainMeters", main_meters)
     ctx.setContextProperty("startFullScreen", os.environ.get("ZYNTHIAN_FULLSCREEN") == "1")
+    # UI theme: the theme's name is a file selector, so zynqt/qml/+<theme>/X.qml replaces X.qml
+    # (its Theme.qml, the components it draws differently); classic is zynqt/qml/ itself
+    theme = os.environ.get("ZYNTHIAN_QT_THEME", "classic") or "classic"
+    # What the Tk UI sizes and colours itself by (zynthian_gui_config), for themes that follow it
+    # (tk): the font size before scaling, the scale ("auto": screen height / 600), the colours
+    cfg = zynthian_gui_config
+    ctx.setContextProperty("zynConfig", {
+        "fontSize": zynthian_gui_config.get_env_int("ZYNTHIAN_UI_FONT_SIZE", 16),
+        "uiScale": os.environ.get("ZYNTHIAN_UI_SCALE", "").strip(),
+        "mainMenuColumns": zynthian_gui_config.get_env_int("ZYNTHIAN_UI_MAIN_MENU_COLUMNS", 0),
+        "v5": bool(cfg.check_wiring_layout(("V5", "Z2"))),
+        # The touch keypad on the right (ZYNTHIAN_UI_TOUCH_NAVIGATION v5_keypad_right)
+        "keypadRight": cfg.touch_navigation == "v5_keypad_right",
+        "colors": {k[6:]: getattr(cfg, k) for k in dir(cfg) if k.startswith("color_") and isinstance(getattr(cfg, k), str)},
+    })
+    ctx.setContextProperty("zynThemeName", theme)
+    if theme != "classic":
+        engine.setExtraFileSelectors([theme])
     engine.load(QUrl.fromLocalFile(os.path.join(QML_DIR, "Main.qml")))
     if engine.rootObjects():
         key_filter = KeyBindingFilter(ui, engine.rootObjects()[0])
@@ -104,8 +129,15 @@ def main():
         activity_filter = UserActivityFilter(ui, engine.rootObjects()[0])
         engine.rootObjects()[0].installEventFilter(activity_filter)
     if not engine.rootObjects():
+        # A QML error (the messages above). Leave at once: returning ran the interpreter's
+        # shutdown with the JACK clients (zynmixer, engines) still calling into Python from
+        # PipeWire's data thread, which segfaulted (core dumps filled the disk in a restart
+        # loop). Not status 1: the launcher would drop the last state, which isn't the cause.
         logging.error("Can't load the QML UI")
-        return 1
+        logging.shutdown()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(2)
 
     if os.environ.get("ZYNTHIAN_QT_TIMING") == "1":
         add_switch_timing(ui, engine.rootObjects()[0])

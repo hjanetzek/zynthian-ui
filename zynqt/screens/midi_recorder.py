@@ -57,11 +57,15 @@ class MidiRecorder(SelectorScreen):
         zynconf.save_config({"ZYNTHIAN_MIDI_PLAY_LOOP": str(int(zynthian_gui_config.midi_play_loop))})
         self.fill()
 
+    def show_menu(self):
+        """MENU: the selected entry's options (Tk's show_menu: bold select)"""
+        self.activate(self._index, "B")
+
     def select_action(self, index, t):
         e = self.entries[index]
         if callable(e["action"]):
-            if t == "S":
-                e["action"](e)
+            # (Tk: short and bold alike on the recording / playback rows)
+            e["action"](e)
             return
         fpath = e["data"][0] if e["data"] else None
         if not fpath:

@@ -1,13 +1,11 @@
+// v4: tk's mixer (MixerScreen.qml of zynqt/qml; keep the two in step) between the knob hints
+// (+v4/MixerScreen.qml): 8 strips and the main strip by default (the admin's visible mixer strips,
+// which count the main strip as Tk's, set another number), scrolling with the selection.
+// Launcher mode: 4 chains x 4 phrases and the main strip's phrase column; the view moves by 4
+// chains / 4 phrases when the selection leaves it.
 import QtQuick
 import ".."
 
-// tk: the Tk mixer (zynthian_gui_mixer): fixed-width strips (W / (visible + 0.2)), from the top a
-// toggle button, a mute button (speaker icon), a flags row, the balance bar, the fader (a fill
-// from the bottom, no handle) with two peak meters and a vertical two-line label, and the legend
-// (chain kind and MIDI channel; red when selected, dark red main, dark blue mixbus). The main
-// strip on the right, the others scroll. Launcher mode (zynthian_gui_mixer.set_launcher_mode):
-// the same strips, the fader replaced by the level as a horizontal bar and a column of pads (the
-// main strip: the phrases).
 Item {
     id: root
 
@@ -18,8 +16,11 @@ Item {
     property real launcherScroll: 0
 
     // Geometry as zynthian_gui_mixer.update_layout
-    readonly property int visibleChains: zyn.visibleChains > 0 ? zyn.visibleChains
-        : (width <= 400 ? 6 : width <= 600 ? 8 : width <= 800 ? 10 : width <= 1024 ? 12 : width <= 1280 ? 14 : 16)
+    // Strips in the width, the main strip (1.2 strips wide) included, as Tk's
+    readonly property int visibleChains: launcherMode ? 5 : zyn.visibleChains > 0 ? zyn.visibleChains : 9
+    readonly property int pageChains: visibleChains - 1
+    // The launcher's grid: 4 x 4 pads
+    readonly property int visiblePads: 4
     readonly property int stripWidth: Math.floor(width / (visibleChains + 0.2))
     readonly property int mainWidth: stripWidth + Math.floor(0.2 * stripWidth)
     readonly property int buttonHeight: Math.floor(height * 0.07)
@@ -31,16 +32,20 @@ Item {
     readonly property int legendY: height - legendHeight
     readonly property int faderHeight: legendY - faderY
     readonly property int launcherY: faderY + balanceHeight
-    readonly property int padHeight: Math.floor((legendY - launcherY) / (launcher.visiblePads + 0.2))
+    readonly property int padHeight: Math.floor((legendY - launcherY) / visiblePads)
     readonly property real padAreaHeight: padHeight * launcher.phrases
+    // The pads' font size (Tk points) from the pad size: the 4 x 4 pads are about twice tk's,
+    // their icons, title and length scale with them (tk: the mixer's fontPt)
+    readonly property int padFontPt: Math.floor(0.4 * padHeight)
+    // The phrases in pages of 4: the page of the selected one
     function showPhrase(phrase) {
-        const top = phrase * padHeight
-        const view = legendY - launcherY
-        if (top < launcherScroll)
+        const top = Math.floor(phrase / visiblePads) * visiblePads * padHeight
+        const view = visiblePads * padHeight
+        if (phrase * padHeight < launcherScroll || (phrase + 1) * padHeight > launcherScroll + view)
             launcherScroll = Math.max(0, top)
-        else if (top + padHeight > launcherScroll + view)
-            launcherScroll = Math.max(0, top + padHeight - view)
     }
+    // Another strip width: from the start, then to the active strip
+    onLauncherModeChanged: Qt.callLater(() => { root.showPhrase(root.launcher.phrase); strips.contentX = 0; strips.showActive() })
     Connections {
         target: root.launcher
         function onPhraseChanged() { root.showPhrase(root.launcher.phrase) }
@@ -68,12 +73,13 @@ Item {
         anchors.left: parent.left
         anchors.top: parent.top
         anchors.bottom: parent.bottom
-        width: Math.min(count, root.visibleChains) * root.stripWidth
+        width: Math.min(count, root.pageChains) * root.stripWidth
         orientation: ListView.Horizontal
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         interactive: false   // Tk: swipe on the legend scrolls (below)
         highlightMoveDuration: 0
+        cacheBuffer: 100000   // all strips: showActive finds the active one
         model: mixerStrips
         delegate: TkStrip {
             width: root.stripWidth
@@ -82,15 +88,28 @@ Item {
             levels: root.stripLevels
             meters: mixerMeters
         }
+        // The active strip into view; the launcher by pages of 4 chains (the last page ends with
+        // the last chain). The main chain active: the view stays, within the strips.
         function showActive() {
+            const maxX = Math.max(0, count - root.pageChains) * root.stripWidth
             for (let i = 0; i < count; i++) {
                 const it = itemAtIndex(i)
-                if (it && it.isActive) { positionViewAtIndex(i, ListView.Contain); return }
+                if (it && it.isActive) {
+                    if (!root.launcherMode) {
+                        positionViewAtIndex(i, ListView.Contain)
+                    } else if (i * root.stripWidth < contentX || (i + 1) * root.stripWidth > contentX + width + 1) {
+                        const page = Math.floor(i / root.pageChains) * root.pageChains
+                        contentX = Math.min(page * root.stripWidth, maxX)
+                    }
+                    return
+                }
             }
+            contentX = Math.min(contentX, maxX)
         }
         Connections {
             target: mixerStrips
-            function onDataChanged() { strips.showActive() }
+            // After the delegates took the new roles (their isActive)
+            function onDataChanged() { Qt.callLater(strips.showActive) }
         }
         // Swipe on the legend row scrolls the strips
         DragHandler {
@@ -249,7 +268,7 @@ Item {
                         phrase: index
                         isMain: strip.isMain
                         selected: strip.active && index === root.launcher.phrase
-                        fontPt: root.fontPt
+                        fontPt: root.padFontPt
                         width: strip.width
                         height: root.padHeight
                     }

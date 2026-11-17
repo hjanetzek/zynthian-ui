@@ -1,264 +1,208 @@
-// Top bar: screen title, status (xrun, CPU load, MIDI, recorder) and the main mixbus meters
 import QtQuick
 
+// tk: the Tk top bar (zynthian_gui_base): the title on the left in 1.5F points (the mixer: the
+// snapshot and ZS3, with beat | bpb/4 and the tempo), the status area (27 % of the width) on the
+// right: the main meters, the heart, the recorder / player / sequencer flags. Title: tap the
+// root (on the mixer and launcher: switch between them), bold or long press the main menu.
+// Status: tap shows / hides the keypad, long press all sounds off.
 Rectangle {
     id: root
 
-    property string title
-    property bool overlayHint: false   // undocked keypad: the title brings it up
-    property real barStart: 0   // enterprise: where the segments start (after the elbow's arm)
-    // Enterprise: title and status above the segment bar
-    readonly property real _shift: Theme.elbow ? -Theme.elbowBar / 2 : 0
-
+    property string title: ""
+    property bool overlayHint: false   // not used: Tk has no overlay keypad
+    property real barStart: 0
     signal titleTapped
     signal titleSwipedDown
     signal statusTapped
 
     readonly property var status: zyn.status
     readonly property var mainLevels: mainMeters.levels
+    readonly property bool onMixer: zyn.currentScreen === "mixer" || zyn.currentScreen === "launcher"
+    readonly property real statusWidth: Math.round(0.27 * width)
+    readonly property int statusFontPt: Math.floor(0.25 * height)
 
     color: Theme.background
 
-    // Decoration along the bottom edge (galactica: a rule; +<theme>/TopBarRule.qml)
-    TopBarRule {
+    // The pattern editor's edit modes (set_edit_mode): their title inverted (color_header_bg on
+    // color_panel_tx)
+    readonly property bool onPatternEditor: zyn.currentScreen === "pattern_editor"
+    readonly property bool inverted: onPatternEditor && zyn.patternEditor.modeTitle !== ""
+    Rectangle {
         anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.bottom: parent.bottom
-    }
-
-    // The title brings up the overlay keypad, the status area docks / undocks it
-    Item {
-        id: titleArea
-        anchors.left: parent.left
-        anchors.top: parent.top
-        anchors.bottom: parent.bottom
-        anchors.right: statusRow.left
-        z: 1
-        TapHandler { onTapped: root.titleTapped() }
-        DragHandler {
-            target: null
-            xAxis.enabled: false
-            onTranslationChanged: if (active && translation.y > 20) root.titleSwipedDown()
-        }
-    }
-
-    // Enterprise: segments continuing the elbow's arm, the last one with a rounded end
-    Row {
-        visible: Theme.elbow
-        anchors.left: parent.left
-        anchors.leftMargin: root.barStart
-        anchors.right: parent.right
-        anchors.bottom: parent.bottom
-        height: Theme.elbowBar
-        spacing: 5
-        readonly property var c: Theme.barColors.length ? Theme.barColors : ["transparent"]
-        Rectangle { width: parent.width - 3 * parent.spacing - 70 - 34 - 56; height: parent.height; color: parent.c[0 % parent.c.length] }
-        Rectangle { width: 70; height: parent.height; color: parent.c[1 % parent.c.length] }
-        Rectangle { width: 34; height: parent.height; color: parent.c[2 % parent.c.length] }
-        Item {
-            width: 56; height: parent.height
-            clip: true
-            Rectangle {   // rounded on the right only
-                x: -parent.height; width: parent.width + parent.height; height: parent.height
-                radius: parent.height / 2
-                color: parent.parent.c[3 % parent.parent.c.length]
-            }
-        }
+        anchors.right: statusArea.left
+        anchors.rightMargin: Math.floor(0.36 * root.height)   // Tk's title canvas
+        height: parent.height
+        visible: root.inverted
+        color: Theme.text
     }
 
     ScrollingTitle {
+        anchors.left: parent.left
+        anchors.leftMargin: 2
+        anchors.right: statusArea.left
+        // Tk's title canvas ends status_lpad (0.36 of the top bar's height) before the status area
+        anchors.rightMargin: Math.floor(0.36 * root.height)
         anchors.top: parent.top
         anchors.bottom: parent.bottom
-        verticalOffset: root._shift
-        anchors.left: parent.left
-        anchors.leftMargin: 8
-        anchors.right: statusRow.left
-        text: (root.overlayHint ? "☰ " : "") + root.title
-        color: Theme.text
+        // Chain control (and the special processors' control screens): Tk's select path, the
+        // processor's preset path; the pattern editor: its title or the edit mode's
+        text: root.onMixer && root.status.snapshotTitle ? root.status.snapshotTitle
+            : ["chain_control", "audio_player", "tempo", "alsa_mixer"].indexOf(zyn.currentScreen) >= 0
+              ? zyn.chainControl.selectPath
+            : root.onPatternEditor ? (root.inverted ? zyn.patternEditor.modeTitle : zyn.patternEditor.tkTitle)
+            : root.title
+        color: root.inverted ? Theme.background : Theme.text
         size: Theme.titleSize
     }
 
-    // Status area as the Tk UI's: top row the main meters, the mute flag and the heart (its
-    // colour the CPU load; a warning sign on xruns, undervoltage, overtemperature; an arrow
-    // when updates are available); bottom row the recorder / player / sequencer flags in fixed
-    // slots (record \uf111, play \uf04b: audio, MIDI file, sequencer), battery, CPU and MIDI
-    // activity ("m", underlined with MIDI clock). Nothing moves when flags come and go.
+    // Zynthian's tap timing on the title (zynthian_gui_base.cb_topbar_*): short, bold, long
     Item {
-        id: statusRow
-
-        readonly property string iconFont: "forkawesome"
-        readonly property var st: root.status
-
-        anchors.right: parent.right
-        anchors.rightMargin: 6
+        anchors.left: parent.left
         anchors.top: parent.top
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: Theme.elbow ? Theme.elbowBar : 0
-        width: 300
+        anchors.right: statusArea.left
+        TapHandler {
+            property real t0: 0
+            longPressThreshold: 0.8
+            onPressedChanged: if (pressed) t0 = Date.now()
+            onTapped: {
+                if (Date.now() - t0 > 300)   // bold (zynswitch_bold_seconds)
+                    zyn.cuia("main_menu", [])
+                else if (root.onMixer)
+                    zyn.cuia("back", [])
+                else
+                    zyn.cuia("show_screen", ["root"])
+            }
+            onLongPressed: zyn.cuia("main_menu", [])
+        }
+    }
 
-        TapHandler { onTapped: root.statusTapped() }
+    // Tempo on the mixer: beat | bpb/4 and the bpm, right-aligned left of the status area
+    Text {
+        visible: root.onMixer
+        anchors.right: parent.right
+        anchors.rightMargin: Math.round(0.065 * root.width)
+        y: 2
+        z: 2
+        text: root.status.beat + "|" + root.status.bpb + "/4 " + (root.status.tempo || 0).toFixed(1) + "bpm"
+        color: Theme.text
+        font.family: Theme.textFamily
+        font.pixelSize: Theme.tkPx(root.statusFontPt)
+    }
 
-        // Main mixbus meters
-        Column {
-            x: 0
-            y: 6
-            width: parent.width - 52
-            spacing: 3
-            Repeater {
-                model: 2
+    Item {
+        id: statusArea
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        width: root.statusWidth
+        z: 1
+
+        // Main meters (init_dpmeter): two horizontal zynthian_gui_dpm along the top, H/4 - 2 high,
+        // the status width - 2 rows - 1 wide: the tri-colour scale covered by #222222 above the
+        // level, the -10 dB line, the peak hold. Tk's mixer shows the tempo there instead.
+        Repeater {
+            model: 2
+            Item {
+                id: dpm
+                required property int index
+                readonly property int rh: Math.max(2, Math.floor(root.height / 4))
+                readonly property real level: root.mainLevels[index] || 0
+                readonly property real hold: root.mainLevels[2 + index] || 0
+                visible: !root.onMixer
+                x: 0
+                y: index * (height + 2)
+                width: Math.floor(root.statusWidth) - 2 * rh - 1
+                height: Math.floor(root.height / 4 - 2)
+                clip: true
+                // get_bg: dark to light green to 73 %, to yellow at 80 %, yellow to 90 %, to red at 97 %
                 Rectangle {
-                    required property int index
-                    width: parent.width
-                    height: 7
-                    color: Theme.panel
-                    Rectangle {
-                        height: parent.height
-                        width: parent.width * (root.mainLevels[parent.index] || 0)
-                        color: (root.mainLevels[parent.index] || 0) > 0.94 ? Theme.meterHigh : Theme.meterLow
+                    width: dpm.height
+                    height: dpm.width
+                    anchors.centerIn: parent
+                    rotation: -90
+                    gradient: Gradient {
+                        GradientStop { position: 0.0; color: "#009600" }
+                        GradientStop { position: 0.73; color: "#00ff00" }
+                        GradientStop { position: 0.80; color: "#ffff00" }
+                        GradientStop { position: 0.90; color: "#ffff00" }
+                        GradientStop { position: 0.97; color: "#c80000" }
+                        GradientStop { position: 1.0; color: "#c80000" }
                     }
                 }
+                Rectangle {   // the overlay above the level
+                    x: Math.floor(dpm.width * dpm.level)
+                    width: dpm.width - x
+                    height: dpm.height
+                    color: "#222222"
+                }
+                Rectangle {   // peak hold
+                    visible: dpm.hold > 0
+                    x: Math.floor(dpm.width * dpm.hold)
+                    width: 1
+                    height: dpm.height
+                    color: dpm.hold >= 0.94 ? "#ff0000" : (dpm.hold >= 0.8 ? "#ffff00" : "#00ff00")
+                }
+                Rectangle {   // zerodB (-10 dB) line
+                    x: Math.floor(dpm.width * 0.8)
+                    width: 1
+                    height: dpm.height
+                    color: "#999999"
+                }
             }
         }
+        // The main meters run on every screen (Tk refreshes the status on all of them)
+        Binding { target: mainMeters; property: "active"; value: true }
+        // Heart: CPU load colour, warning sign on xruns, undervoltage, overtemperature
         Text {
-            id: muteFlag
-            anchors.right: heart.left
-            anchors.rightMargin: 4
-            y: 1
-            visible: !!statusRow.st.mainMute
-            text: "\uf32f"
-            font.family: statusRow.iconFont
-            font.pixelSize: 20
-            color: Theme.alert
-        }
-        Text {
-            id: heart
             anchors.right: parent.right
-            y: 1
-            font.family: statusRow.iconFont
-            font.pixelSize: 22
-            text: {
-                const s = statusRow.st
-                if (s.xrunLevel > 0) return "\uf071"
-                if (s.undervoltage) return "\uf0e7"
-                if (s.overtemp) return "\uf769"
-                return s.updateAvailable ? "\u21bb" : "\u2665"
-            }
-            color: {
-                const s = statusRow.st
-                if (s.xrunLevel === 2 || s.overtemp) return Theme.alert
-                if (s.xrunLevel === 1) return Theme.warning
-                if (s.undervoltage) return Theme.alert
-                // As zynthian_gui_base: green below 50 %, to yellow at 75 %, to red at 100 %
-                const load = Math.max(0, Math.min(100, s.cpuLoad || 0))
-                const cr = load < 50 ? 0 : (load < 75 ? Math.round((load - 50) * 0xcc / 25) : 0xcc)
-                const cg = load < 75 ? 0xcc : Math.round((100 - load) * 0xcc / 25)
-                return Qt.rgba(cr / 255, cg / 255, 0, 1)
-            }
+            anchors.rightMargin: 2
+            y: 0
+            font.family: "forkawesome"
+            font.pixelSize: Math.floor(0.36 * root.height)
+            text: root.status.xrun || root.status.undervoltage || root.status.overtemp ? "" : ""
+            color: root.status.xrun || root.status.undervoltage || root.status.overtemp ? Theme.warning
+                 : Qt.rgba(Math.min(1, (root.status.cpuLoad || 0) / 50), Math.min(1, (100 - (root.status.cpuLoad || 0)) / 50), 0, 1)
         }
-
-        // Bottom row
+        // Flags: audio recorder, audio / MIDI player, MIDI recorder, sequencer
         Row {
             x: 0
-            anchors.bottom: parent.bottom
-            anchors.bottomMargin: 3
-            spacing: 4
-            FlagIcon { glyph: "\uf111"; on: !!statusRow.st.audioRecorder; color: Theme.flagRecord }
-            FlagIcon { glyph: "\uf04b"; on: !!statusRow.st.audioPlayer; color: Theme.flagPlay }
-            FlagIcon { glyph: "\uf111"; on: !!statusRow.st.midiRecorder; color: Theme.flagMidi }
-            FlagIcon { glyph: "\uf04b"; on: !!statusRow.st.midiPlayer; color: Theme.flagMidi }
-            FlagIcon { glyph: "\uf111"; on: !!statusRow.st.seqRecord; color: Theme.flagSeq }
-            FlagIcon { glyph: "\uf04b"; on: !!statusRow.st.seqPlay; color: Theme.flagSeq }
-        }
-        Row {
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            anchors.bottomMargin: 3
-            spacing: 8
-            // Battery (battery powered devices): AC when on external power
-            StatusSlot {
-                anchors.bottom: parent.bottom
-                visible: statusRow.st.battery !== undefined
-                sample: "BAT 100%"
-                label: statusRow.st.batteryAc ? "AC" : "BAT"
-                text: (statusRow.st.battery || 0) + "%"
-                color: !statusRow.st.batteryAc && (statusRow.st.battery || 0) <= 15 ? Theme.meterHigh : Theme.textOff
-            }
-            StatusSlot {
-                anchors.bottom: parent.bottom
-                sample: "CPU 100%"
-                label: "CPU"
-                text: (statusRow.st.cpuLoad || 0) + "%"
-                color: (statusRow.st.cpuLoad || 0) > 80 ? Theme.meterHigh : Theme.textOff
-            }
-            Item {
-                width: 18
-                height: 20
+            y: Math.round(root.height * 0.45)
+            spacing: 6
+            Repeater {
+                model: [
+                    { on: !!root.status.audioRecorder, glyph: "", color: Theme.flagRecord },
+                    { on: !!root.status.audioPlayer, glyph: "", color: Theme.flagPlay },
+                    { on: !!root.status.midiRecorder, glyph: "", color: Theme.flagRecord },
+                    { on: !!root.status.midiPlayer, glyph: "", color: Theme.flagMidi },
+                    { on: !!root.status.seqRecord, glyph: "", color: Theme.flagSeq },
+                    { on: !!root.status.seqPlay, glyph: "", color: Theme.flagSeq }
+                ]
                 Text {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    anchors.bottom: parent.bottom
-                    anchors.bottomMargin: 2
-                    visible: !!statusRow.st.midi
-                    text: "m"
-                    font.family: statusRow.iconFont
-                    font.pixelSize: 20
-                    color: Theme.midiActivity
-                }
-                Rectangle {
-                    anchors.bottom: parent.bottom
-                    width: parent.width
-                    height: 2
-                    visible: !!statusRow.st.midiClock
-                    color: Theme.midiActivity
+                    required property var modelData
+                    visible: modelData.on
+                    text: modelData.glyph
+                    color: modelData.color
+                    font.family: "forkawesome"
+                    font.pixelSize: Math.floor(0.36 * root.height)
                 }
             }
         }
-    }
-
-    // A flag icon in a fixed slot: shown when on, blank otherwise
-    component FlagIcon: Item {
-        id: flag
-        property string glyph
-        property bool on
-        property color color
-        width: 18
-        height: 18
         Text {
-            anchors.centerIn: parent
-            visible: flag.on
-            text: flag.glyph
-            font.family: "forkawesome"
-            font.pixelSize: 16
-            color: flag.color
-        }
-    }
-
-    // A status text in a slot as wide as `sample`: an optional label at the left, the text
-    // right-aligned after it, so neither moves with the text's length
-    component StatusSlot: Item {
-        id: slot
-        property string sample
-        property string label
-        property string text
-        property color color: Theme.textOff
-        width: metrics.width
-        height: metrics.height
-        // In the font of the Labels below
-        TextMetrics {
-            id: metrics
-            text: slot.sample
-            font.pixelSize: Math.round(12 * Theme.fontScale)
-            font.family: Theme.textFamily
-            font.capitalization: Theme.caps ? Font.AllUppercase : Font.MixedCase
-            font.letterSpacing: Theme.letterSpacing
-        }
-        Label {
-            visible: slot.label !== ""
-            anchors.left: parent.left
-            text: slot.label; color: slot.color; size: 12
-        }
-        Label {
+            visible: !!root.status.midi
             anchors.right: parent.right
-            text: slot.text; color: slot.color; size: 12
+            anchors.rightMargin: 2
+            anchors.bottom: parent.bottom
+            text: "m"
+            color: Theme.midiActivity
+            font.family: Theme.textFamily
+            font.pixelSize: Theme.tkPx(root.statusFontPt)
+            font.underline: !!root.status.midiClock
+        }
+
+        TapHandler {
+            onTapped: root.statusTapped()
+            onLongPressed: zyn.cuia("all_sounds_off", [])
         }
     }
 }

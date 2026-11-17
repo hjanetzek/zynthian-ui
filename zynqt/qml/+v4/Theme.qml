@@ -2,11 +2,20 @@ pragma Singleton
 import QtQuick
 import ".."
 
-// tk: upstream zynthian's Tk UI. Colours from the ZYNTHIAN_UI_COLOR_* environment (defaults as
-// zynthian_gui_config), sizes from its font size F (ZYNTHIAN_UI_FONT_SIZE x ZYNTHIAN_UI_SCALE),
-// Audiowide. Values measured in the Tk UI: zynthian-stuff ui-parity/REPORT.md, section 5.
+// v4: the zynthian V4 kits (3.5" ZynScreen, 480x320, two knobs on each side of the screen), on
+// top of tk (a copy of zynqt/qml/Theme.qml, Theme.qml files don't extend each other; keep the
+// two in step). docs/qt-theme-v4.md has the design.
 ThemeBase {
     id: t
+    // F as Tk on a V4 kit: ZYNTHIAN_UI_FONT_SIZE (14 in zynthian_envars_V4.sh) unscaled. Nura's
+    // session sets ZYNTHIAN_UI_SCALE=auto (the height / 600, for HDMI screens and desktops), which
+    // would halve it at 320 px; a number given as the scale still applies.
+    tkAutoScale: false
+    // No on-screen keypad: the kit has four knobs with switches (ZYNTHIAN_UI_TOUCH_NAVIGATION "")
+    keypadEnabled: false
+    // The dialogs over the screens (Main.qml: confirm, value editor, help, busy, info; the keyboard) are sized for
+    // 800 px and more
+    dialogScale: 0.6
     readonly property int f: tkFontSize
 
     // Colours
@@ -60,7 +69,7 @@ ThemeBase {
     listTextSize: tkPx(f)
     listTextMargin: 1
     listPadding: Math.round(f / 2)
-    infoWidth: 0.25
+    infoWidth: 0.23           // Tk's V4 ctrl_width
     // zynthian_gui_engine's layout: categories 0.21, list 0.5, info 0.29 of the width
     categoryWidth: 0.21
     categoryInfoWidth: 0.29

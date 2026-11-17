@@ -1,8 +1,8 @@
 import QtQuick
 import ".."
 
-// tk: zynthian_gui_engine's listbox2: a Tk listbox (7 px border, list font and rows), the
-// selected category inverted (panel text colour as background)
+// The engine screen's categories as a second list on the left of the selector, as the Tk engine
+// screen's listbox2: the selected one inverted. Themes replace it (+<theme>/SelectorCategories.qml).
 Rectangle {
     id: cats
 
@@ -13,31 +13,31 @@ Rectangle {
     ListView {
         id: catList
         anchors.fill: parent
-        anchors.margins: Theme.listPadding
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         model: cats.screen ? cats.screen.categories : []
         currentIndex: cats.screen ? cats.screen.categoryIndex : 0
         onCurrentIndexChanged: positionViewAtIndex(currentIndex, ListView.Contain)
-        delegate: Rectangle {
+        delegate: Panel {
             required property int index
             required property string modelData
-            readonly property bool current: index === catList.currentIndex
             width: catList.width
-            height: Theme.listRowHeight
-            color: current ? Theme.text : Theme.listBackground
+            height: 40
+            button: true
+            color: index === catList.currentIndex ? Theme.text : Theme.listBackground
+            borderColor: "transparent"
             Label {
                 anchors.verticalCenter: parent.verticalCenter
                 anchors.left: parent.left
                 anchors.right: parent.right
-                anchors.leftMargin: Theme.listTextMargin
+                anchors.leftMargin: 10
                 elide: Text.ElideRight
-                text: parent.modelData
-                color: parent.current ? Theme.listBackground : Theme.text
-                size: Theme.listTextSize
+                text: modelData
+                color: index === catList.currentIndex ? Theme.listBackground : Theme.text
+                size: 20
                 title: true
             }
-            TapHandler { onTapped: cats.screen.setCategory(parent.index) }
+            TapHandler { onTapped: cats.screen.setCategory(index) }
         }
     }
 }

@@ -1,8 +1,8 @@
 import QtQuick
-import QtQuick.Effects
 
-// A tile of the main menu / add chain grid: icon above, title below, the selected one in the
-// selection colour; placeholder cells darkened and empty. Themes replace it (+<theme>/).
+// Tk's grid node (zynthian_gui_selector_grid._draw_node): a grey block, the icon at its left
+// edge (block height - spacing / 2), the title centred at 2/3 of the width in 0.06 x the block
+// width points; the selected one outlined yellow. No placeholder cells.
 Item {
     id: tile
 
@@ -12,67 +12,45 @@ Item {
     property bool enabledEntry: true
     property bool placeholder: false
     property bool selected: false
-    property real spacing: 0     // the gap right and below (themes with gridSpacing)
+    property real spacing: 0
     signal activated(string t)
 
-    Panel {
-        anchors.fill: parent
-        anchors.margins: Theme.tileMargin
-        visible: tile.placeholder
-        color: Theme.panelHighlight
-        cut: Theme.cutLarge
-    }
-    Panel {
-        anchors.fill: parent
-        anchors.margins: Theme.tileMargin
+    readonly property real bw: width - spacing
+    readonly property real bh: height - spacing
+
+    Rectangle {
         visible: !tile.placeholder
-        color: tile.selected ? Theme.select : Theme.panel
-        borderColor: tap.pressed ? Theme.frameActive : Theme.frame
-        borderWidth: tap.pressed ? Math.max(1, Theme.frameWidth) : Theme.frameWidth
-        cut: Theme.cutLarge
-        opacity: tile.enabledEntry ? 1 : 0.45
+        width: tile.bw
+        height: tile.bh
+        color: tile.enabledEntry ? "#666666" : "#444444"
+        border.color: tile.selected ? "#ffff00" : "transparent"
+        border.width: tile.selected ? 2 : 0
 
         Image {
-            id: icon
-            anchors.horizontalCenter: parent.horizontalCenter
-            anchors.top: parent.top
-            anchors.topMargin: 8
-            // half the tile, but room for two title lines below it in low tiles
-            width: Math.max(Math.min(parent.width, parent.height) * 0.3,
-                            Math.min(Math.min(parent.width, parent.height) * 0.5,
-                                     parent.height - 16 - 2.4 * Math.round(18 * Theme.fontScale)))
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            width: tile.bh - Math.floor(0.5 * tile.spacing)
             height: width
             fillMode: Image.PreserveAspectFit
             source: tile.tileIcon
             sourceSize.width: width
             sourceSize.height: height
             asynchronous: true
-            layer.enabled: Theme.tintIcons
-            layer.effect: MultiEffect {
-                colorization: 1.0
-                colorizationColor: tile.selected ? Theme.selectText : Theme.text
-            }
         }
         Label {
-            anchors.top: icon.bottom
-            anchors.bottom: parent.bottom
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.margins: 4
+            x: 2 * tile.bw / 3 - width / 2
+            anchors.verticalCenter: parent.verticalCenter
+            // Tk wraps at BLOCK_WIDTH // 2; Qt's Audiowide lines run a few px wider at the same
+            // size, so a little slack keeps Tk's line breaks ("Start Audio / Recording")
+            width: Math.floor(tile.bw / 2) + 6
             horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
             wrapMode: Text.WordWrap
-            // two-line titles in low tiles (4 rows at 480 px) shrink instead of running into
-            // the next row
-            fontSizeMode: Text.Fit
-            minimumPixelSize: 9
             text: tile.tileTitle
-            color: tile.selected ? Theme.selectText : Theme.text
-            size: 18
+            color: tile.enabledEntry ? "#ffffff" : "#aaaaaa"
+            size: Theme.tkPx(Math.floor(0.06 * tile.bw))
             title: true
         }
         TapHandler {
-            id: tap
             onTapped: tile.activated("S")
             onLongPressed: tile.activated("B")
         }

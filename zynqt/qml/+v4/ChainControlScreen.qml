@@ -1,9 +1,9 @@
-// tk: chain control as zynthian_gui_chain_control + zynthian_gui_control. The page list (a Tk
-// selector list) and the four controllers in a column of a quarter of the screen width at the
-// right; the side chain (zynthian_side_chain, a fifth of the width) only in select mode. The
-// page's widget below the list (audio file, envelope, filter: half of it) or instead of it
-// (the other widgets). The side chain's nodes other than processors open their screens (Tk shows
-// them as subscreens in place).
+// v4: chain control as tk's (zynthian_gui_chain_control + zynthian_gui_control), in Tk's V4
+// layout: the four controllers next to their knobs, two in a column on each side (23 % of the
+// screen width each, half the height each: slot i at ctrl_pos[i], knob i turns it: 0 top left,
+// 1 bottom left, 2 top right, 3 bottom right), the page list in the middle column; the side chain
+// (a fifth of the width) left of them only in select mode. The page's widget below the list
+// (audio file, envelope, filter: half of it) or instead of it, in the middle column.
 import QtQuick
 import ".."
 
@@ -112,35 +112,29 @@ Rectangle {
         width: root.width - x
         height: root.height
 
-        // Controllers (zynthian_gui_control's sidebar: SHOW/HIDE_SIDEBAR)
-        Column {
-            id: controllers
-            anchors.right: parent.right
-            width: root.cc.sidebarShown ? Math.floor(0.25 * root.width) : 0
-            visible: root.cc.sidebarShown
-            height: parent.height
-            spacing: 0
-            Repeater {
-                model: [root.cc.c0, root.cc.c1, root.cc.c2, root.cc.c3]
-                Item {
-                    required property var modelData
-                    width: controllers.width
-                    height: Math.floor(controllers.height / 4)
-                    Controller {
-                        width: parent.width
-                        height: parent.height - 1
-                        ctrl: parent.modelData
-                        dimmed: root.cc.selectMode
-                    }
-                }
+        // Controllers (zynthian_gui_control's sidebar: SHOW/HIDE_SIDEBAR): Tk's ctrl_width 0.23 of
+        // the screen width, a 1 px gap below each and beside the list
+        readonly property int ctrlWidth: root.cc.sidebarShown ? Math.floor(0.23 * Theme.screenWidth - 1) : 0
+        Repeater {
+            model: [root.cc.c0, root.cc.c1, root.cc.c2, root.cc.c3]
+            Controller {
+                required property var modelData
+                required property int index
+                visible: root.cc.sidebarShown
+                x: index < 2 ? 0 : sub.width - sub.ctrlWidth
+                y: index % 2 === 0 ? 0 : Math.floor(sub.height / 2)
+                width: sub.ctrlWidth
+                height: Math.floor(sub.height / 2) - 1
+                ctrl: modelData
+                dimmed: root.cc.selectMode
             }
         }
 
         // Page list (a Tk selector list)
         Rectangle {
             id: listArea
-            x: 0
-            width: parent.width - controllers.width - (controllers.visible ? 1 : 0)
+            x: sub.ctrlWidth > 0 ? sub.ctrlWidth + 1 : 0
+            width: parent.width - 2 * x
             height: root.widgetHalf ? Math.floor(parent.height / 2) : parent.height
             visible: root.cc.widgetType === "" || root.widgetHalf
             color: Theme.listBackground
@@ -189,7 +183,7 @@ Rectangle {
             id: widget
             cc: root.cc
             // Tk grids the widget's canvas over the list's full width (the curve's grid 10 px in)
-            x: 0
+            x: listArea.x
             y: root.widgetHalf ? listArea.height : 0
             width: listArea.width
             height: parent.height - y

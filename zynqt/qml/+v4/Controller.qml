@@ -1,7 +1,6 @@
-// tk: one controller slot as zynthian_gui_controller draws it (horizontal layout, arc graph):
-// the title at the top left, a 300 degree arc at the right in color_ctrl_bg_on (color_off when
-// disabled in select mode or read-only), the value in the arc, the MIDI binding under it. Touch
-// as the default Controller.
+// v4: one controller slot as zynthian_gui_controller draws it in Tk's V4 layout (vertical, arc
+// graph): the title at the top left over the whole width, the 300 degree arc centred below it
+// at the bottom, the value in the arc, the MIDI binding under it. Otherwise as tk's Controller.
 import QtQuick
 import QtQuick.Shapes
 import ".."
@@ -21,18 +20,20 @@ Rectangle {
         return r > 4 ? r - 4 : r
     }
     readonly property int arcWidth: Math.floor(radius_ / 4)
-    readonly property real x0: width - radius_ - 2
-    readonly property real y0: Math.floor(height / 2)
+    // on_size_arc, vertical
+    readonly property real x0: Math.floor(width / 2)
+    readonly property real y0: height - radius_ + arcWidth - 4
     readonly property int valueWidth: 2 * (radius_ - arcWidth - 1)
-    readonly property int titleWidth: Math.floor(width - radius_ * 2)
+    readonly property int titleWidth: width - 4
+    readonly property int titleHeight: Math.max(1, y0 - radius_)
     readonly property int fontPx: Theme.tkPx(Theme.tkFontSize)
 
     // Title (set_title: the font size reduced until the wrapped text fits)
     Text {
         x: 4
-        y: 4
+        y: 2
         width: root.titleWidth
-        height: root.titleWidth
+        height: root.titleHeight
         visible: root.active
         // Tk wraps at spaces only (a word too wide gets a smaller font): no break after "/"
         text: root.active ? root.ctrl.name.replace(/_/g, " ").replace(/\//g, "/\u2060") : ""

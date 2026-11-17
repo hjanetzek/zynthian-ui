@@ -1,30 +1,29 @@
-// The chain manager's geometry and node look (split out of ChainManagerScreen: a theme overrides
-// it, e.g. +tk/ChainManagerMetrics.qml). screenWidth / screenHeight: the screen's area.
+// tk: zynthian_gui_chain_manager's geometry (update_layout, _draw_graph): blocks 2·(W//12) ×
+// 2·(H//16), spacings from the block size, the first node H_SPACING//2 down (sic), the canvas'
+// scroll region as margins, columns as high as the longest chain, text in the display
+// font at 0.026·H points (wrapped, not shrunk), a white 2 px selection outline.
 import QtQuick
 
 QtObject {
     property real screenWidth: 800
     property real screenHeight: 480
-    property color background: "transparent"
+    property color background: Theme.panel      // the canvas: color_panel_bg
 
-    property int blockWidth: 150
-    property int blockHeight: 56
-    property int hSpacing: 16
-    property int vSpacing: 20
-    // The view's margins, and the first node's position in its chain's column
-    property int marginLeft: 8
-    property int marginTop: 8
+    property int blockWidth: 2 * Math.floor(screenWidth / 12)
+    property int blockHeight: 2 * Math.floor(screenHeight / 16)
+    property int hSpacing: 2 * Math.floor(blockWidth / 28)
+    property int vSpacing: 2 * Math.floor(blockHeight / 8)
+    // The scroll region starts at the canvas' bbox (Tk adds ~2 px to it) minus 5 above
+    property int marginLeft: 2
+    property int marginTop: 7
     property int nodeX: hSpacing / 2
-    property int nodeY: vSpacing / 2
-    // Columns (dividers, the pinned chains' background) down to the bottom of the view; else as
-    // high as the longest chain
-    property bool fullHeight: true
-    // Node text: Label sizes, shrunk to fit the block (fitText), the active chain's title bold
-    property real textSize: 15
-    property real chainTextSize: 18
-    property bool fitText: true
-    property bool boldActiveChain: true
-    property bool displayFont: false     // Theme.fontFamily (Label title) instead of the text face
-    property color selectColor: Theme.select
-    property int selectWidth: 3
+    property int nodeY: Math.floor(hSpacing / 2)
+    property bool fullHeight: false
+    property real textSize: Theme.tkPx(Math.floor(0.026 * screenHeight))
+    property real chainTextSize: textSize
+    property bool fitText: false
+    property bool boldActiveChain: false
+    property bool displayFont: true
+    property color selectColor: "#ffffff"
+    property int selectWidth: 2
 }

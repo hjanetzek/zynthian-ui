@@ -17,6 +17,7 @@ from zyngui import zynthian_widget_data as wd
 from zyngui import zynthian_sooperlooper_data as sld
 from zyngui.zynthian_midi_learn_data import (MIDI_LEARNING_CHAIN, MIDI_LEARNING_DISABLED, MIDI_LEARNING_GLOBAL,
                                              binding, note_range_learn)
+from zynqt.hw_input import STEP_FIXED, list_step, zctrl_step
 from zynqt.models.audio_file import AudioFileView
 from zynqt.models.organelle import OrganelleView
 from zynqt.models.widgets import EnvelopeView, FilterView, PluginView, EuclidSeqView, SooperLooperView
@@ -202,7 +203,7 @@ class ControllerProxy(QObject):
     def _binding(self):
         """(text, kind) shown for the MIDI binding (zynthian_gui_controller.set_midi_bind): kind
         "learn" / "learnGlobal" (learning it, or any while learning without one chosen), "xy"
-        (an X-Y touchpad axis), "abs", "chain", "zynstep" or "" (none)"""
+        (an X-Y touchpad axis), "abs" (global), "chain", "automate" or "" (none)"""
         z = self.zctrl
         if z is None or z.is_path:
             return "", ""
@@ -239,8 +240,11 @@ class ControllerProxy(QObject):
 
     @Slot(int)
     def nudge(self, steps):
+        self.nudge_fine(steps, False)
+
+    def nudge_fine(self, steps, fine):
         if self.zctrl is not None and steps:
-            self.zctrl.nudge(steps)
+            self.zctrl.nudge(steps, fine=fine)
             self.zctrl.is_dirty = False
             self.changed.emit()
 
@@ -641,6 +645,7 @@ class ChainControl(QObject):
             c.set_zctrl(zctrls[i] if i < len(zctrls) else None)
         self._set_widget(proc if kind != "chain" else None, zctrls)
         self.pageChanged.emit()
+        self.ui.setup_zynpots(self)
 
     def _set_widget(self, proc, zctrls=()):
         """The page's widget, as zynthian_gui_control: from the page's controllers (envelope,
@@ -740,11 +745,20 @@ class ChainControl(QObject):
                 self.exit_midi_learn()
             self._mode = mode
             self.modeChanged.emit()
+            self.ui.setup_zynpots(self)
+
+    def zynpot_steps(self):
+        """The kit's encoder behaviour (ZynUI.setup_zynpots): in control mode by each knob's
+        controller (zynthian_gui_controller.config), in select mode the page list (the select
+        knob) and the processors (knob 2) one per detent"""
+        if self._mode == "select":
+            return {zynthian_gui_config.select_ctrl: list_step(len(self.pages.entries)), 2: STEP_FIXED}
+        return {i: zctrl_step(c.zctrl) for i, c in enumerate(self.controllers[:4])}
 
     def _knob_controller(self, i):
-        """The controller knob i turns (the layout's ctrl_order), or None"""
-        order = list(zynthian_gui_config.layout.get("ctrl_order", (0, 1, 2, 3)))
-        return self.controllers[order.index(i)] if i in order else None
+        """The controller knob i turns, or None: slot i, as zynthian_gui_control (which draws it
+        at the layout's ctrl_pos[i]; ctrl_order is not used there)"""
+        return self.controllers[i] if 0 <= i < len(self.controllers) else None
 
     def _processor_step(self, step):
         """The chain's previous / next processor (Tk: the chain sidebar's cursor)"""
@@ -767,7 +781,8 @@ class ChainControl(QObject):
             return True
         c = self._knob_controller(i)
         if c is not None and c.zctrl is not None:
-            c.nudge(d)
+            # Fine while the knob is pushed (push-rotate, kits: zynthian_gui_controller.zynpot_cb)
+            c.nudge_fine(d, self.ui.zynpot_push_rotate(i))
             if self.midi_learning:
                 self.midi_learn(c.index, self.midi_learning)
         return True
@@ -1026,10 +1041,15 @@ class ChainControl(QObject):
         zctrl = self.ui.state_manager.get_midi_learn_zctrl()
         if not self.midi_learning or zctrl is None or num >= 120:
             return
+        proc = zctrl.processor
+        if proc is not None:
+            self.chain_manager.clear_midi_binding(proc, zctrl.symbol)
         if self.midi_learning == MIDI_LEARNING_GLOBAL:
-            self.chain_manager.add_midi_learn(chan, num, zctrl, izmip)
-        else:
-            self.chain_manager.add_midi_learn(chan, num, zctrl)
+            self.chain_manager.add_midi_binding(zctrl, num, chan, izmip)
+            self.chain_manager.enable_automate_zctrl(zctrl)
+        elif proc is not None and proc.chain_id is not None:
+            self.chain_manager.add_midi_binding(zctrl, num, chan, izmip, proc.chain_id)
+            self.chain_manager.enable_automate_zctrl(zctrl)
         self.exit_midi_learn()
 
     def _midi_note_on(self, izmip, chan, note, vel):
@@ -1057,6 +1077,6 @@ class ChainControl(QObject):
             question += f" on MIDI channel {proc.midi_chan + 1}"
 
         def clean():
-            self.chain_manager.clean_midi_learn(proc)
+            self.chain_manager.clean_midi_binding(proc)
             self.refresh_bindings()
         self.ui.confirm(question + "?", clean)

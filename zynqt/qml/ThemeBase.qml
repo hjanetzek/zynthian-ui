@@ -67,6 +67,8 @@ QtObject {
     property color gridRow: "#323a45"
     property color gridRowDark: "#262c34"
     property color gridRowLine: "#1c2128"
+    property color gridRowLineTonic: gridRowLine   // the row line of the scale's tonic
+    property real gridBarWidth: 2                  // the step line at a bar
     property color gridBar: "#8090a0"
     property color gridBeat: "#566270"
     property color gridStep: "#2a3038"
@@ -104,6 +106,10 @@ QtObject {
     // Rounded themes: corner radius of plates (0: as each component draws it), buttons as pills
     property real panelRadius: 0
     property bool pillButtons: false
+    // The keypad keys' corner radius, as a part of the smallest key side of the whole keypad (side
+    // and bottom keys alike, so all keys get one radius whatever the screen's aspect ratio; 0.5:
+    // the smallest key is a pill; enterprise 0.25). 0: as the theme's KeyPlate draws them.
+    property real keyRadius: 0
 
     // Keypad: filled keys (keyFills by key, BACK in keyBack, SEL and CTRL in keyYes) with dark
     // labels (keyFilledText) at the bottom right
@@ -132,7 +138,6 @@ QtObject {
     property real screenWidth: 800
     property real screenHeight: 480
     property bool keypadShown: false        // the keypad docked beside / below the screens
-    property bool keypadEnabled: true       // false: no on-screen keypad (docked or overlay)
     readonly property var _cfg: typeof zynConfig !== "undefined" ? zynConfig : null
     // false: ZYNTHIAN_UI_SCALE=auto counts as 1 (v4: the font size is made for its small panel)
     property bool tkAutoScale: true
@@ -166,15 +171,25 @@ QtObject {
     property real categoryWidth: 0.2        // the engine screen's category list, part of the width
     property real categoryInfoWidth: infoWidth   // the info pane beside a category list
     property real infoTextSize: 16
-    property int mainMenuColumns: 0          // 0: the screen's (Python) columns
+    // The configured main_menu_columns (ZYNTHIAN_UI_MAIN_MENU_COLUMNS) in every theme; 0: the
+    // screen's (Python) columns
+    property int mainMenuColumns: _cfg && _cfg.mainMenuColumns > 0 ? _cfg.mainMenuColumns : 0
     property int addChainColumns: 0
     property real gridSpacing: 0            // gaps between grid tiles (part of the width per column)
     property bool gridPlaceholders: true    // grids padded with empty placeholder cells
+    // The preset list shows all banks, each under a section title, with their presets (engines
+    // with cheap preset lists: sfizz, LV2); a knob moves from bank to bank (v4)
+    property bool flatPresetList: false
     property color gridBackground: background
 
     // Spacing and outlines that differ per theme (values only; structural differences are
     // components in the theme's directory)
     property real listSpacing: 0                    // between list rows and controller pages
+    // Chain control (ChainControlScreen): the controller column's part of the width, the gap
+    // below each controller, the side chain's background (select mode)
+    property real controllerColumn: 0.3
+    property real controllerGap: 2
+    property color sideChainBackground: background
     property real tileMargin: 1                     // around grid tiles and list rows
     property color infoBackground: background       // the selector's info pane
     property color dialogFrame: "transparent"       // around dialog buttons and the keyboard

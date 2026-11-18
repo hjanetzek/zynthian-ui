@@ -1,6 +1,7 @@
 # Developing a theme for the Qt UI: workflow
 
-Status 2026-11-15 (branch `qt-tk-base`: tk is the base, classic an override). For people who design or change a theme of zynthian's Qt
+Status 2026-11-18 (branch `theme-behaviour`: overrides are looks, behaviour is tk's in every theme;
+tk is the base, classic an override). For people who design or change a theme of zynthian's Qt
 Quick UI. How themes are built (tokens, directories, components) is in
 [qt-theming.md](qt-theming.md); this guide is about the edit → look → compare loop: which setup to
 use for what, how to see changes instantly, how to compare with the Tk UI, and what to check before
@@ -34,7 +35,9 @@ in the VM or on the device, compare with Tk in the VM, finish on the device.
   `~/.config/zynthian/zynthian_custom_config.sh` (`export ZYNTHIAN_QT_THEME=classic`): the launcher re-reads
   that file on every UI start, so switching only needs `RESTART_UI` (`nura/tools/sync_ui.sh -R`, or
   the Admin menu's "Restart UI"), not a session restart. `/etc/default/zynthian` is read only when
-  the session starts.
+  the session starts. Admin > Theme switches without a restart and saves the choice in zynthian's
+  config ([qt-theming.md](qt-theming.md), "Admin > Theme": where and the precedence); a QML change
+  still needs `RESTART_UI` or `sync_ui.sh -R` (the files are cached per process).
 
 ## 1. Offscreen preview (host)
 
@@ -111,6 +114,10 @@ nura/tools/sync_ui.sh -R        # device from the pmbootstrap config; add -V (an
 nura/tools/sync_ui.sh -q        # copy only zynqt/qml, no restart: the UI reloads it
 ```
 
+`-R` waits until zynthian is idle and checks that a new zynthian process is up and ready; it exits
+non-zero when the restart didn't happen (details: [qemu-testing.md](qemu-testing.md)). `-q`
+restarts nothing.
+
 - On success `~/.local/state/tinydm.log` on the target shows
   "Inplace updates setting confirmed as: enabled".
 - Literals (sizes, colours, texts) update in place: that is the reliable use (tested in the QEMU
@@ -129,13 +136,25 @@ nura/tools/sync_ui.sh -q        # copy only zynqt/qml, no restart: the UI reload
 - How it works and why (each detail broke it once): [qt-theming.md](qt-theming.md), "Previewing" →
   "QML hot reload (qmlpreview)".
 
+## What a theme may change
+
+Only the look: tokens in its `Theme.qml`, and components in its directory that draw the same
+data with the same properties. Behaviour (what taps, swipes, keys and knobs do; which screens and
+actions are reachable; what is shown: titles, values, labels, indicators, LEDs; the Python calls)
+is tk's in every theme and lives in shared files (`ChainControlScreen`, `PatternEditorScreen`,
+`TopBarState`, `TopBarTitleTouch`, `ControllerTouch`, `SelectorControls`, `Keypad`, ...). The
+list of look-only overrides and the two copies that are kept in step with tk (classic's
+`TopBar.qml` and `MixerView.qml`) is in [qt-theming.md](qt-theming.md), "Behaviour is tk's in
+every theme". A theme may add an extra (a toolbar, a gesture tk doesn't use); it must not change
+what tk's gestures do. Check a new override against tk: same handlers, same `zyn.*` calls.
+
 ## Before you commit
 
 1. Every theme loads without QML warnings: switch through them with `RESTART_UI` and read
    `~/.local/state/tinydm.log` on the target (or the preview's output). `ui-parity/tools/qttour.sh`
    tours the screens of the Qt VM and prints the QML errors.
 2. Your theme on the main screens at the target size (800x480 for the V5 kit, the Duet's 1280x800
-   logical): mixer, main menu, a list (admin), chain control, the keypad (docked and overlay),
+   logical): mixer, main menu, a list (admin), chain control, the keypad (docked and off),
    the pattern editor.
 3. Changes to shared components: tk and classic before/after with an exact pixel diff, or a note on
    what changed on purpose.
@@ -156,5 +175,9 @@ nura/tools/sync_ui.sh -q        # copy only zynqt/qml, no restart: the UI reload
   `python -m compileall -q zynqt zyngui zyngine zynthian_qt_main.py`.
 - Translucent fills (`Qt.rgba(..., a)`) on a shape show what is under it: tk's controller widgets
   use that to let the grid show through the curve, as Tk draws its grid over the curve.
+- Hidden parts (screens, widget views, the keypad, the launcher pads) are created in a `Deferred`
+  (when shown, or after the first frame): an item inside one may not exist yet, so don't reach it
+  by id from outside, and a new hidden part goes into a `Deferred` too ([qt-theming.md](qt-theming.md),
+  "Performance").
 - Fixed pixel sizes in a component make it unthemable: use or add tokens in `ThemeBase.qml`
   (sizes derive from Tk's font size F there, as `zynthian_gui_config` does).

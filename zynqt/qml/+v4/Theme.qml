@@ -11,8 +11,6 @@ ThemeBase {
     // session sets ZYNTHIAN_UI_SCALE=auto (the height / 600, for HDMI screens and desktops), which
     // would halve it at 320 px; a number given as the scale still applies.
     tkAutoScale: false
-    // No on-screen keypad: the kit has four knobs with switches (ZYNTHIAN_UI_TOUCH_NAVIGATION "")
-    keypadEnabled: false
     // The dialogs over the screens (Main.qml: confirm, value editor, help, busy, info; the keyboard) are sized for
     // 800 px and more
     dialogScale: 0.6
@@ -75,6 +73,9 @@ ThemeBase {
     categoryInfoWidth: 0.29
     gridSpacing: 1 / 20
     gridPlaceholders: false
+    // One preset list with all banks under section titles; the BACK knob moves from bank to
+    // bank (docs/qt-theme-v4.md)
+    flatPresetList: true
     // zynthian_gui_config.main_menu_columns: configured, else 3 on V5 / Z2 or below 800 px, else 4
     mainMenuColumns: _cfg && _cfg.mainMenuColumns > 0 ? _cfg.mainMenuColumns : (screenWidth < 800 || (_cfg && _cfg.v5) ? 3 : 4)
     addChainColumns: 3
@@ -82,4 +83,18 @@ ThemeBase {
     // zynthian_gui_selector_info.update_info: min(max(0.7 F, side width // 16), F) points
     readonly property int _infoSideWidth: Math.floor(infoWidth * (screenWidth - (keypadShown ? keypadWidth : 0)))
     infoTextSize: tkPx(Math.min(Math.max(Math.floor(0.7 * f), Math.floor(_infoSideWidth / 16)), f))
+    // Pattern editor (zynthian_gui_pated_notes): no row bands, row lines GRID_LINE_WEAK, the tonic's
+    // GRID_LINE_STRONG; step lines: bars white, beats grey, steps dark; notes grey by velocity
+    // (noteHue -1), the block a red frame
+    gridRow: "transparent"
+    gridRowDark: "transparent"
+    gridRowLine: "#505050"
+    gridRowLineTonic: "#a0a0a0"
+    gridBar: "#ffffff"
+    gridBeat: "#a0a0a0"
+    gridStep: "#505050"
+    gridBarWidth: 1
+    noteHue: -1
+    selectionFill: "transparent"
+    selectionFrame: select
 }

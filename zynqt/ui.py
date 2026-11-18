@@ -19,6 +19,7 @@ from PySide6.QtGui import QCursor, QGuiApplication, QWindow
 import zynautoconnect
 from zyncoder.zyncore import lib_zyncore
 import zynconf
+from zyngine import zynthian_lv2
 from zyngine.zynthian_signal_manager import zynsigman
 from zyngine.zynthian_state_manager import zynthian_state_manager
 from zyngui import zynthian_gui_config, zynthian_admin_settings, zynthian_help, zynthian_power_control, zynthian_wiring
@@ -28,7 +29,7 @@ from zynqt.power import battery_status
 from zynqt.keyboard import load_bindings
 from zynqt.chain_edit import ChainEdit
 from zynqt.screens.menus import AddChain, MainMenu
-from zynqt.screens.chain_screens import Bank, Engine, MidiChannel, Preset
+from zynqt.screens.chain_screens import Bank, Engine, MidiChannel, Preset, has_bank_dirs
 from zynqt.models.control_xy import ControlXY
 from zynqt.models.launcher import Launcher
 from zynqt.keypad_leds import KeypadLeds
@@ -83,10 +84,10 @@ class ZynUI(QObject):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        # Touch keypad as an overlay brought up from the top edge (default), or docked beside the
-        # screens; saved as ZYNTHIAN_QT_KEYPAD ("overlay" / "docked"). Not Tk's ZYNTHIAN_TOUCH_SHOWN:
-        # the Tk UI saves that on every exit
-        self._keypad_docked = os.environ.get("ZYNTHIAN_QT_KEYPAD", "overlay") == "docked"
+        # Touch keypad docked beside the screens, or not shown (default); saved as ZYNTHIAN_QT_KEYPAD
+        # ("docked" / "off"; any other value, e.g. the former "overlay", is off). Not Tk's
+        # ZYNTHIAN_TOUCH_SHOWN: the Tk UI saves that on every exit
+        self._keypad_docked = os.environ.get("ZYNTHIAN_QT_KEYPAD", "off").strip() == "docked"
         self.state_manager = zynthian_state_manager()
         self.chain_manager = self.state_manager.chain_manager
         self.cuia_queue = self.state_manager.cuia_queue
@@ -103,6 +104,7 @@ class ZynUI(QObject):
 
         self.exit_code = 0
         self.exit_flag = False
+        self._shut_down = False
         self._started = False
         self._busy = False
         self._busy_message = ""
@@ -140,6 +142,9 @@ class ZynUI(QObject):
         self._info_timer.timeout.connect(lambda: self._set_info(""))
         self._confirm_text = ""
         self._confirm_action = None
+        # The QML side (zynthian_qt_main.QmlFrontend) and its theme, set when it loads
+        self.frontend = None
+        self.theme_name = None
         self._keyboard_title = ""
         self._keyboard_text = ""
         self._keyboard_action = None
@@ -203,6 +208,10 @@ class ZynUI(QObject):
             logging.exception(f"start-up failed: {e}")
         finally:
             sm.end_busy("ui startup")
+        # The LV2 data (lilv world), unless the snapshot's plugins loaded it already: in the
+        # background once zynthian is idle (a snapshot load builds it itself), so the first
+        # plugin added doesn't wait for it (zynthian_lv2.get_world)
+        zynthian_lv2.preload_world(busy=lambda: bool(sm.busy))
         self._startFinished.emit(bool(loaded))
 
     @Slot(bool)
@@ -228,15 +237,38 @@ class ZynUI(QObject):
         logging.info(f"STOPPING ZYNTHIAN-UI (Qt), exit code {code} ...")
         QTimer.singleShot(0, self._do_exit)
 
+    def switch_theme(self, name, done=None):
+        """Show the UI in theme name ("" / None: the default), then call done(), without
+        restarting zynthian: the
+        QML engine is replaced (QmlFrontend.switch_theme), after the current event (a QML handler
+        may have called this). Under qmlpreview (hot reload) the UI restarts instead: the preview
+        service is attached to the first engine."""
+        if self.frontend is None or os.environ.get("ZYNTHIAN_QT_EXIT_FILE"):
+            self.exit(102)
+            return
+        QTimer.singleShot(0, lambda: self.frontend.switch_theme(name, done))
+
     def _do_exit(self):
+        self.shutdown(save_state=True)
+        QGuiApplication.quit()
+
+    def shutdown(self, save_state=True):
+        """Stop the backend: hardware input, OSC, the state manager (its engines and JACK
+        clients). From _do_exit, and from zynthian_qt_main.py when the UI fails (save_state
+        False: the state may be the cause). Only once."""
+        if self._shut_down:
+            return
+        self._shut_down = True
+        self.exit_flag = True
         # First: no zyncore callbacks into Python while shutting down
         self.hw_input.stop()
         # As the Tk admin's last_state_action, but on every exit (the kiosk session ends with
         # SIGTERM): the next start restores this state
-        try:
-            zynthian_admin_settings.last_state_action(self.state_manager)
-        except Exception as e:
-            logging.warning(f"last state: {e}")
+        if save_state:
+            try:
+                zynthian_admin_settings.last_state_action(self.state_manager)
+            except Exception as e:
+                logging.warning(f"last state: {e}")
         self.bridge.stop()
         if self._osc_server:
             self._osc_server.stop()
@@ -249,7 +281,6 @@ class ZynUI(QObject):
         self.cuia_queue.put_nowait("__EXIT__")
         if self._cuia_thread:
             self._cuia_thread.join(2)
-        QGuiApplication.quit()
 
     # --------------------------------------------------------------------------
     # Properties for QML
@@ -369,7 +400,7 @@ class ZynUI(QObject):
         self._keypad_docked = not self._keypad_docked
         self.keypadDockedChanged.emit()
         try:
-            zynconf.save_config({"ZYNTHIAN_QT_KEYPAD": "docked" if self._keypad_docked else "overlay"})
+            zynconf.save_config({"ZYNTHIAN_QT_KEYPAD": "docked" if self._keypad_docked else "off"})
         except Exception as e:
             logging.warning(f"Can't save the keypad setting: {e}")
 
@@ -451,6 +482,10 @@ class ZynUI(QObject):
         if history and name != self.current_screen:
             self.screen_history.append(self.current_screen)
             del self.screen_history[:-20]
+        # As zynthian_gui.prune_screen_history: a screen shown again ends the history where it
+        # was (BACK from it doesn't come back to itself: chain control after a preset was chosen)
+        if name in self.screen_history:
+            del self.screen_history[self.screen_history.index(name):]
         self._set_current_screen(name, params)
 
     def replace_screen(self, name):
@@ -905,18 +940,29 @@ class ZynUI(QObject):
         self.set_current_processor(processor)
         screen = "chain_control"
         if processor and force_bank_preset and not processor.get_preset_name():
-            if len(processor.get_bank_list()) > 1:
+            if self.list_screens["preset"].is_flat(processor):
+                screen = "preset"   # the flat list: all banks with their presets
+            elif len(processor.get_bank_list()) > 1:
                 screen = "bank"
             else:
                 processor.set_bank(0)
                 processor.load_preset_list()
                 if len(processor.preset_list) > 1:
                     screen = "preset"
+                elif not processor.bank_list and has_bank_dirs(processor):
+                    # Nothing installed yet (no soundfonts, ...): the bank list says how to add
+                    # some; BACK leads to the processor (not out of the new chain)
+                    screen = "bank_hint"
         if processor and processor.eng_code == "CL":
             screen = "launcher"
         # As zynthian_gui_chain_control.set_chain(reset=True): control mode
         self.chain_control_screen.set_mode("control")
-        self.show_screen(screen)
+        if screen == "bank_hint":
+            self.show_screen("bank")
+            if self.screen_history[-1:] != ["chain_control"]:
+                self.screen_history.append("chain_control")
+        else:
+            self.show_screen(screen)
 
     def get_current_screen(self):
         return self.current_screen
@@ -1298,6 +1344,10 @@ class ZynUI(QObject):
     def _osc_cb(self, path, args, types, src):
         """OSC thread: /cuia/<name> args -> cuia_queue, as zynthian_gui.osc_cb_all"""
         parts = path.upper().split("/", 2)
+        if len(parts) == 3 and parts[1] == "STATUS":
+            # A query (/STATUS/BUSY), answered also while busy
+            self.state_manager.osc_status_reply(self._osc_server, src, parts[2])
+            return
         if len(parts) < 3 or parts[1] != "CUIA":
             logging.debug(f"OSC '{path}' not handled by the Qt UI (yet)")
             return
@@ -1641,7 +1691,9 @@ class ZynUI(QObject):
     def cuia_bank_preset(self, params=None):
         """As zynthian_gui.cuia_bank_preset: from the bank list back; from the presets to the
         banks (back with a single bank); elsewhere the presets of the current processor if it
-        has a preset list, else its banks"""
+        has a preset list, else its banks. Neither: the bank list's hint for an engine that
+        reads its banks from directories (no soundfonts installed, ...), else (Tk) the empty
+        preset list and its options"""
         sm = self.state_manager
         if self.current_screen == "alsa_mixer":
             return
@@ -1661,12 +1713,15 @@ class ZynUI(QObject):
                 self.back()
         else:
             bank_list = proc.get_bank_list()
-            if proc.preset_list and proc.preset_list[0][0] != "":
+            if proc.preset_list and proc.preset_list[0][0] != "" or self.list_screens["preset"].is_flat(proc):
                 self.show_screen("preset")
             elif bank_list and bank_list[0][0] != "":
                 self.show_screen("bank")
+            elif not bank_list and has_bank_dirs(proc):
+                self.show_screen("bank")
             else:
                 self.show_screen("preset")
+                self.list_screens["preset"].show_preset_options()
 
     def _recorder_state_changed(self):
         if self.current_screen in ("main_menu", "midi_recorder"):

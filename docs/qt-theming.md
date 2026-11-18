@@ -1,7 +1,8 @@
 # Theming the Qt Quick UI
 
-Status: 2026-11-15, branch `qt-tk-base` (tk is the base, `zynqt/qml/` itself; classic is an
-override directory like the other themes). How the look of the Qt Quick UI (`zynqt/qml/`) is defined, how to choose a theme, and how to change or
+Status: 2026-11-18, branch `theme-behaviour` (every theme behaves as tk: overrides are looks,
+see "Behaviour is tk's in every theme"); Admin > Theme switches at run time; tk is the
+base, `zynqt/qml/` itself, since 2026-11-15; classic is an override directory like the other themes. How the look of the Qt Quick UI (`zynqt/qml/`) is defined, how to choose a theme, and how to change or
 add one.
 
 ## Choosing a theme
@@ -15,19 +16,81 @@ QML engine's extra file selectors (`zynqt/theme.py`) and passes the name as the 
 | `tk` (default: unset, empty or `tk`) | none: `zynqt/qml/` itself | upstream zynthian's Tk UI: its colours (`ZYNTHIAN_UI_COLOR_*`), sizes from its font size F (`ZYNTHIAN_UI_FONT_SIZE` x `ZYNTHIAN_UI_SCALE`), Tk's mixer and launcher, top bar, list rows, info pane, grid tiles, chain control, pattern editor and keypad LEDs |
 | `classic` | `classic` | the Qt port's first look, zynthian's colours (as `zynthian_gui_config`): black, slate-blue plates, red selection, blue keys, Audiowide |
 | `galactica` | `galactica`, `classic` | builds on classic: a battlestar CIC console: gun-metal plates with clipped corners and steel outlines, amber console text in Khand (upper case), an amber selection bar, red alerts |
-| `enterprise` | `enterprise`, `classic` | builds on classic: a starship console: filled pill keys in orange, blue-gray, mauve and violet with dark labels, pill rows, mauve section headers, a curved frame (elbow) around the screens |
-| `v4` | `v4` | builds on tk: the V4 kits' 3.5" 480x320 screen with two knobs on each side: Tk's V4 layout (chain control's controllers next to their knobs), the mixer with 8 strips + main, the launcher with 4 x 4 pads + main, knob hints at the edges, no on-screen keypad, F unscaled ([qt-theme-v4.md](qt-theme-v4.md)) |
+| `enterprise` | `enterprise`, `classic` | builds on classic: a starship console: filled keys with one corner radius (a quarter of the smallest key side) in orange, blue-gray, mauve and violet with dark labels, pill rows, mauve section headers, a curved frame (elbow) around the screens |
+| `v4` | `v4` | builds on tk: the V4 kits' 3.5" 480x320 screen with two knobs on each side: Tk's V4 layout (chain control's controllers next to their knobs), the mixer with 8 strips + main, the launcher with 4 x 4 pads + main, knob hints at the edges, the keypad only when docked, F unscaled ([qt-theme-v4.md](qt-theme-v4.md)) |
 
 A name without a directory `zynqt/qml/+<name>/` falls back to tk, with a warning in the log.
 
-On the Duet (or in the QEMU VM): `export ZYNTHIAN_QT_THEME=enterprise` in
-`~/.config/zynthian/zynthian_custom_config.sh`, which the launcher (`desktop/zynthian_desktop.sh`)
-reads at each start, then restart zynthian only: the CUIA `RESTART_UI` (the launcher starts it
-again on exit code 102, without restarting the session). `/etc/default/zynthian` is read only at
-session start (`sudo systemctl restart tinydm`); keep the theme in one of the two. On the desktop: set the
-variable before `desktop/zynthian_desktop.sh` (with `ZYNTHIAN_UI=qt`) or `desktop/preview_qt.sh`.
+### Admin > Theme
 
-The theme is fixed for a run: switching means restarting the UI.
+Admin > SCREEN > **Theme (<running theme>)** opens the list of themes: Default, then every
+directory `zynqt/qml/+<name>/` with a `Theme.qml` beside the base tk (`available_themes()` in
+`zynqt/theme.py`, so a new theme shows up by itself; its info text is in `DESCRIPTIONS` there).
+The user's choice is checked. Choosing another one asks "Switch to theme X?", saves it and
+switches **at run time**: zynthian keeps running (engines, chains, audio, the sequencer, the
+current screen and selection); only the QML is loaded again (below). The Admin entry and this
+list work in every theme, v4 at 480x320 included.
+
+Where the choice is stored (`save_theme()` in `zynqt/theme.py`):
+
+- `export ZYNTHIAN_QT_THEME="<name>"` in `~/.config/zynthian/zynthian_envars.sh`
+  (`zynconf.save_config`, as the other Admin settings and webconf), or in
+  `zynthian_custom_config.sh` if that file exports the variable itself: it is sourced last, a
+  value in `zynthian_envars.sh` would have no effect then.
+- **Default** removes the user's value from both files, so the system's theme applies again: the
+  one in `/etc/default/zynthian` (the kit's: `zynthian-kit` writes `v4` there on V4 kits), else
+  tk. The launcher keeps a variable it once exported (it sources the config files in its own
+  shell), so removing the line alone would keep the old theme at the next start: Default also
+  writes one line, marked `# zynthian: Admin > Theme > Default, for one start`, into
+  `zynthian_envars.sh`, `export ZYNTHIAN_QT_THEME="<the system's>"` or
+  `unset ZYNTHIAN_QT_THEME`; the UI removes that line when it starts (`drop_once_lines()`), and
+  the launcher's variable then holds the system's value.
+
+Precedence at each UI start (the launcher `desktop/zynthian_desktop.sh` sources these in order,
+the last one wins):
+
+1. the session's environment: the kiosk sessions export `ZYNTHIAN_QT_THEME` from
+   `/etc/default/zynthian` when the session starts (`zynthian-session.sh`); on the desktop, what
+   the launcher was started with;
+2. `~/.config/zynthian/zynthian_envars.sh` (Admin > Theme, webconf);
+3. the MIDI profile;
+4. `~/.config/zynthian/zynthian_custom_config.sh` (by hand; Admin > Theme updates the line there
+   if it exists).
+
+By hand: `export ZYNTHIAN_QT_THEME=enterprise` in `zynthian_custom_config.sh`, then restart
+zynthian only: the CUIA `RESTART_UI` (Admin > Restart UI; the launcher starts it again on exit
+code 102, without restarting the session). `/etc/default/zynthian` is read only at session start
+(`sudo systemctl restart tinydm`). On the desktop: set the variable before
+`desktop/zynthian_desktop.sh` (with `ZYNTHIAN_UI=qt`) or `desktop/preview_qt.sh`.
+
+### Runtime switch
+
+The theme only matters when the QML loads (file selectors); all state is in Python (`ZynUI`,
+the models). `QmlFrontend` in `zynthian_qt_main.py` holds the QML side: the engine (a
+`QQmlApplicationEngine` with the theme's selectors and the context properties), its window and
+the window's event filters (key bindings, user activity). `ZynUI.switch_theme(name, done)` (after
+the current event: a QML handler may be the caller) makes it:
+
+1. delete the window and the engine with `deleteLater()` and wait for the engine's `destroyed`:
+   the old window is gone before the new one exists (eglfs and linuxfb allow one window; a short
+   black frame). Not deleted synchronously from Python: destroying a window waits for its render
+   thread, which may wait for the GIL the caller holds (Python slots on `frameSwapped`, painted
+   items); `QWindow.hide()` from Python hung that way. The engine is a child of the application
+   so that dropping its Python wrapper never deletes it synchronously either;
+2. create a new engine with the new selectors (a new engine, not `clearComponentCache()`: the
+   `Theme` singleton has to be created again), load `Main.qml`, install the filters again. QML
+   shows the current screen and selection from `ZynUI`'s state;
+3. on a QML error (no root object) fall back to `RESTART_UI`: the choice is saved by then, so the
+   next start loads it (or the user picks another theme).
+
+Under qmlpreview (`ZYNTHIAN_QT_QMLPREVIEW=1`, hot reload) the switch is a `RESTART_UI`: the preview
+service is attached to the first engine.
+
+Tested in the QEMU VM (cage, v4 at 480x320, 2026-11-17): 30+ switches through all themes with
+chains and the MIDI test file playing; same process, tempo, active chain and mixer levels kept,
+the PipeWire nodes kept running, key bindings and touch work in the new window, no QML warnings.
+Each switch leaves about 0.35 MB of resident memory behind (Qt's caches, the allocator), which
+doesn't matter for a setting changed now and then. Not tested on eglfs or linuxfb.
 
 ## How it is built
 
@@ -42,35 +105,76 @@ zynqt/qml/
   ThemeBase.qml        all tokens, with classic's values (the list below)
   Theme.qml            the Theme singleton: tk = ThemeBase { tk's values }
   Panel.qml, Label.qml, TopBarRule.qml, Elbow.qml, ...                 default components
+  ChainControlScreen.qml, PatternEditorScreen.qml (+ PatternEditorView.qml, PatternCcLane.qml),
+      SelectorControls.qml, TopBarState.qml, TopBarTitleTouch.qml, ControllerTouch.qml
+                                                    shared behaviour and content (all themes)
   MixerScreen.qml, TopBar.qml, InfoPane.qml, GridTile.qml, KeyFace.qml, KeyPlate.qml,
-      ChainControlScreen.qml, Controller.qml, PatternEditorScreen.qml (a frame around
-      PatternEditorView.qml), PatternToolbar.qml,
-      LauncherPad.qml, ChainManagerMetrics.qml, SelectorControls.qml, PatternCcLane.qml,
-      SelectorCategories.qml                                             tk's versions
+      Controller.qml, ChainNode.qml, ControlPageRow.qml, PatternToolbar.qml (none),
+      LauncherPad.qml, ChainManagerMetrics.qml, SelectorCategories.qml   tk's looks
   SelectorScreen.qml, MixerView.qml, ...                               shared screens
   +classic/Theme.qml   classic = ThemeBase {}
-  +classic/MixerScreen.qml, TopBar.qml, ... (the 15 files above)       classic's versions
+  +classic/TopBar.qml, MixerScreen.qml (MixerView), InfoPane.qml, GridTile.qml, KeyFace.qml,
+      KeyPlate.qml, Controller.qml, ChainNode.qml, ControlPageRow.qml, PatternToolbar.qml,
+      LauncherPad.qml, ChainManagerMetrics.qml, SelectorCategories.qml   classic's looks
   +galactica/Theme.qml    ThemeBase { only the tokens galactica changes from classic }
   +galactica/KeyPlate.qml, TopBarRule.qml                               its own components
   +enterprise/Theme.qml, KeyPlate.qml, Elbow.qml
   +v4/Theme.qml (tk's values for 480x320), ChainControlScreen.qml, Controller.qml, MixerScreen.qml,
-      PatternEditorScreen.qml, and its own V4Mixer.qml, KnobHints.qml
+      PatternEditorScreen.qml, SelectorHints.qml, and its own V4Mixer.qml, KnobHints.qml
 ```
 
 Until 2026-11-15 classic was the base and tk the directory `+tk/`; the files were swapped with
 `git mv` (`git log --follow` finds their history).
 
+### Behaviour is tk's in every theme
+
+Since 2026-11-18 (branch `theme-behaviour`; the inventory is in zynthian-stuff
+`ui-parity/theme-behaviour.md`) every theme behaves as tk: what taps, swipes, keys and knobs do,
+which screens and actions are reachable, what is shown (titles, values, labels, indicators, LEDs)
+and the Python calls are the same. A theme changes only the look. So:
+
+- **Shared, not overridden** (one file for all themes): `ChainControlScreen` (layout, content,
+  touch; looks from `ChainNode`, `ControlPageRow`, `Controller` and the tokens
+  `controllerColumn`, `controllerGap`, `sideChainBackground`), `PatternEditorScreen` (the theme's
+  `PatternToolbar` above the shared `PatternEditorView` and `PatternCcLane`, colours from the
+  grid tokens), `SelectorControls` (the selector counter), `TopBarState` (what the top bar shows:
+  the title per screen, the inverted edit mode title, the tempo on the mixer),
+  `TopBarTitleTouch` (the title's tap: root / mixer <-> launcher, bold or long press: main menu;
+  no other gestures), `ControllerTouch` (a controller's drag, tap, long press, wheel). v4
+  keeps its own `ChainControlScreen` and `PatternEditorScreen` (frames, the knob hints) and uses
+  the shared touch.
+- **Look-only overrides** (same properties, same data, no handlers of their own): `InfoPane`,
+  `GridTile`, `SelectorCategories`, `KeyPlate`, `KeyFace` (classic draws the key's LED,
+  `zyn.keypadLeds.lit` / `colors`, as a light; tk colours the label with it), `Controller` (the
+  touch is `ControllerTouch`; the content tk's: `tkValueText`, names with spaces, no arc on path
+  controllers, read-only and select mode dimmed), `ChainNode`, `ControlPageRow`, `LauncherPad`,
+  `ChainManagerMetrics`, `TopBarRule`, `Elbow`, `Theme`.
+- **Full copies kept, with tk's behaviour ported** (keep them in step with tk's): `+classic/TopBar.qml`
+  (uses `TopBarState` and `TopBarTitleTouch`; only the status area's long press, all sounds off,
+  is its own) and `MixerView.qml` (classic's mixer: tk's touch and content from
+  `MixerScreen.qml`, listed in its header comment).
+- **Extras** a theme may have where tk has nothing (they must not change what tk's gestures do):
+  classic's pattern toolbar, the mixer's move buttons, balance drag and double tap, the CPU /
+  battery / mute slots.
+
+A change to behaviour goes into the shared file (or into tk's file and the copies above).
+
 Components split out so a theme can replace them: `KeyPlate`, `TopBarRule`, `Elbow`, `InfoPane`
 (the selector's info pane), `GridTile` (main menu / add chain tiles), `MixerScreen` (a wrapper
 around the shared `MixerView`; tk draws Tk's strips, also in launcher mode: the pads in place of
-the faders), `LauncherPad` (a launcher pad), `TopBar` (tk replaces it whole, with the same
-properties and signals), `KeyFace` (a keypad key's label; tk colours it with the LED of
-`zyn.keypadLeds`), `Controller` (a controller slot; tk: Tk's arc), `PatternToolbar` (the pattern
-editor's toolbar; tk: none), `ChainManagerMetrics` (the chain manager's block sizes, spacings,
+the faders), `LauncherPad` (a launcher pad), `TopBar` (a theme replaces it whole, with the same
+properties and signals, and shows `TopBarState`'s content with `TopBarTitleTouch` on the title), `KeyFace` (a keypad key's label; tk colours it with the LED of
+`zyn.keypadLeds`, classic draws it as a light; properties `key`, `label`, `subLabel`, `radius`),
+`Controller` (a controller slot; tk: Tk's arc; with `ControllerTouch` and property `dimmed`),
+`ChainNode` (a node of chain control's side chain), `ControlPageRow` (a row of its page list),
+`PatternToolbar` (the pattern editor's toolbar; tk: none), `ChainManagerMetrics` (the chain manager's block sizes, spacings,
 margins, node text and selection outline; tk: Tk's formulas from the screen size),
-`SelectorControls` (controller widgets under a selector's info pane: none by default; tk: Tk's
-selector counter on the screens with `zsel_hidden = False`: bank, preset, MIDI recorder),
-`SelectorCategories` (the engine screen's category list; tk: Tk's listbox2). `InfoPane` gets
+`SelectorControls` (Tk's selector counter under a selector's info pane, all themes, on the
+screens with `zsel_hidden = False`: bank, preset, MIDI recorder),
+`SelectorCategories` (the engine screen's category list; tk: Tk's listbox2), `SelectorHints`
+(what the knobs do on a list screen, from the screen's `knobHints`, by knob index: none by
+default, with `leftInset` / `rightInset` 0; v4: `KnobHints` at the edges, the list and the info
+pane moved in by a hint column). `InfoPane` gets
 `quality` / `complexity` on the engine screen (-1 elsewhere): classic writes stars and gears
 above the description, tk draws Tk's big stars and gears in place of the icon.
 Selector screens can also show a status line under the list (`set_status_line()`, token
@@ -79,9 +183,9 @@ Selector screens can also show a status line under the list (`set_status_line()`
 Shared parts that theme screens reuse: `ControlWidget` (chain control's page widget: waveform,
 envelope, filter, plugin widgets) and `ControlOverlays` (MIDI learn banner, processor move keys),
 `PatternNote` (a note of the pattern grid, its fill a property) and `PatternCcLane` (the CC
-view). tk replaces `ChainControlScreen` (Tk's page list, a quarter-width controller column, the
-side chain only in select mode) and `PatternEditorScreen` (Tk's grid, piano roll and play ruler)
-whole with these.
+view). `ChainControlScreen` (Tk's page list, the controller column, the side chain only in select
+mode) and `PatternEditorScreen` (Tk's grid, piano roll and play ruler) are shared by all themes;
+v4 frames them in its own copies.
 
 With the theme's selectors (`QQmlApplicationEngine.setExtraFileSelectors`, in
 `zynthian_qt_main.py`; `zynqt/theme.py` makes the list), QML loads `+<theme>/X.qml` wherever
@@ -128,7 +232,7 @@ Tokens:
 | Text | `text`, `textOff`, `disabled` | normal text, secondary text, disabled entries |
 | Selection | `select`, `selectText` | the current list entry, tab or tile, and the text on it |
 | Section headers | `separator`, `separatorText` | list rows like "> MIDI" |
-| Keypad | `keyBackground`, `keyText`, `keyBack`, `keyYes`, `keyFilled`, `keyFills`, `keyFilledText` | the V5 touch keypad: outlined keys with coloured labels, or filled keys (`keyFilled`) in `keyFills` (by key index), BACK in `keyBack`, SEL and CTRL in `keyYes`, labels in `keyFilledText` |
+| Keypad | `keyBackground`, `keyText`, `keyBack`, `keyYes`, `keyFilled`, `keyFills`, `keyFilledText`, `keyRadius` | the V5 touch keypad: outlined keys with coloured labels, or filled keys (`keyFilled`) in `keyFills` (by key index), BACK in `keyBack`, SEL and CTRL in `keyYes`, labels in `keyFilledText`; `keyRadius`: one corner radius for all keys, as a part of the keypad's smallest key side (`Keypad.keyMinSide`, side and bottom keys; 0.5 would make the smallest keys pills; enterprise 0.25: rounded plates, all with the same corners, whatever the aspect ratio; 0: the theme's KeyPlate decides). Layout: the bottom row's two keys below the side columns (left-handed ◀ ▼, right-handed ▼ ▶) are as wide as the columns, the other eight share the rest (at least 3/4 of a tenth of the width each; below that the two get what is left) |
 | Status | `meterLow`, `meterMid`, `meterHigh`, `mute`, `solo` | meters, mute and solo buttons |
 | Dialogs | `dialogNo`, `dialogYes`, `dialogText` | the NO/YES buttons of confirmations |
 | Outlines | `frame`, `frameActive`, `frameWidth` | the edge of plates, of the current/active one |
@@ -141,7 +245,8 @@ Tokens:
 | MIDI binding | `bindChain`, `bindGlobal`, `bindXy` | a controller's binding text (chain, global or learning, X-Y axis), the MIDI learn banner |
 | Markers | `marker`, `textBypassed` | the selected launcher pad, the chain or processor being moved in the chain manager; bypassed processors |
 | Chain manager | `nodeMidi`, `nodeSynth`, `nodeAudio`, `nodeSpecial`, `nodeOther`, `pinnedBackground`, `divider`, `connector` | blocks by kind, the pinned (main) chains, lines between chains and nodes |
-| Pattern editor | `gridRow`, `gridRowDark`, `gridRowLine`, `gridBar`, `gridBeat`, `gridStep`, `noteHue`, `noteFrame`, `selectionFill`, `selectionFrame`, `ccBar`, `ccBarCurrent`, `buttonOn`, `buttonRecord` | grid rows (black keys darker) and lines, notes (a hue, lighter with velocity), the selected block, CC bars, toolbar buttons |
+| Pattern editor | `gridRow`, `gridRowDark`, `gridRowLine`, `gridRowLineTonic`, `gridBar`, `gridBeat`, `gridStep`, `gridBarWidth`, `noteHue`, `noteFrame`, `selectionFill`, `selectionFrame`, `ccBar`, `ccBarCurrent`, `buttonOn`, `buttonRecord` | row bands (black keys darker; tk transparent: none) and lines (the tonic's), step lines (bars, beats, steps; the bar's width), notes (a hue, lighter with velocity; tk -1: Tk's grey by velocity, selected blue, the moving copy green), the selected block, CC bars, toolbar buttons |
+| Chain control | `controllerColumn`, `controllerGap`, `sideChainBackground` | the controller column's part of the width (tk 0.25), the gap below each controller, the side chain's background |
 | Widgets | `widgetBackground`, `widgetLine`, `widgetFill`, `widgetGrid`, `widgetWave`, `widgetOutside` | the controller page widgets: envelope and filter curves, waveform, plugin meters' background |
 
 Sizes (classic's values; tk derives them from F): `topBarHeight`, `titleSize`, `listRowHeight`,
@@ -165,9 +270,30 @@ Tk's configuration: `zynthian_qt_main.py` passes `zynConfig` (`fontSize`, `uiSca
 (`screenWidth`, `screenHeight`, set by `Main.qml`) as `zynthian_gui_config` does, `tkPx(points)`
 converts Tk's point sizes to pixels (96 dpi), `tkColor(name, fallback)` reads a colour.
 
-Theme-wide switches: `tkAutoScale` (false: `ZYNTHIAN_UI_SCALE=auto` counts as 1), `keypadEnabled`
-(false: no on-screen keypad, docked or overlay), `dialogScale` (sizes of Main.qml's dialogs and
-the keyboard).
+Theme-wide switches: `tkAutoScale` (false: `ZYNTHIAN_UI_SCALE=auto` counts as 1), `dialogScale` (sizes of Main.qml's dialogs and
+the keyboard), `flatPresetList` (true: the preset list shows all banks, each under a section
+title, with their presets, and the BACK knob (knob 1) moves from bank to bank; false, the
+default: Tk's bank list, then the bank's presets. On in v4, off in tk and classic).
+
+`flatPresetList` in detail (`zynqt/screens/chain_screens.py`, `Preset`): `SelectorScreen.qml`
+reports the token to its screen (`setFlatPresetList`); Python decides the content. The flat list
+applies to engines whose preset lists are cheap to read for every bank (`FLAT_PRESET_ENGINES`:
+sfizz, which scans its bank directories, and LV2 plugins, whose presets are in memory), with more
+than one bank, outside the favourites view and sub-folder browsing; other engines (FluidSynth,
+whose preset list loads the SoundFont into the synth, ZynAddSubFX, LinuxSampler, ...) keep Tk's
+two levels. Section titles are separators (not selectable, drawn as the other section titles);
+the current preset is selected (else the first preset of the current bank) with its section
+title in view (the screen's `sectionIndex`; a jump to a group puts its title at the top:
+`showSection`). Choosing a preset of another bank sets that bank first, as the bank list does.
+Knob 1 (`GROUP_KNOB`) turns to the next / previous group's first preset (back from inside a
+group: its first preset first), ARROW_LEFT / RIGHT do the same; knob 3 still moves entry by
+entry. Switch 1 short (BACK) leaves the list as BACK leaves any list: there is no bank level (Tk
+goes to the bank list); the BANK_PRESET CUIA still opens the bank list (bank options), and a bank
+chosen there shows the flat list at that bank. A new chain opens the flat list instead of the
+bank list. Cost: sfizz ~30 us per preset to scan (1200 presets in 40 banks: 45 ms in the QEMU
+VM); the presets of directory banks are cached while the directory's mtime stays the same (the
+current bank is always read again), so the list opens again in ~5 ms; LV2 (Dexed, 1600 presets
+in 51 banks) ~5 ms; the QML view creates only the visible rows.
 
 Values that used to be theme conditions in the components: `tintIcons`, `listSpacing`,
 `tileMargin`, `infoBackground`, `dialogFrame`, `xyFrame`, `keyboardBackground`,
@@ -185,6 +311,8 @@ The background of everything that is a key, row, tab, tile, strip, controller, d
 - `button: true` marks keys and buttons: in themes with `pillButtons` they become pills (radius half
   the shorter side)
 - rounded themes (`panelRadius` > 0) round every plate
+- `cornerRadius` (default -1): from 0, this radius (at most half the shorter side) over all of the
+  above; the keypad keys of themes with `keyRadius` use it
 
 ### `Label.qml`: text
 
@@ -200,12 +328,32 @@ the screens by a rounded outer and inner corner, the bar ending in a half circle
 when `Theme.elbow` and the top bar is shown (`HIDE_TOPBAR` hides both), and moves the screens right
 by the bar; the top bar is taller then (50 + `elbowBar` - 4), with title and status above the
 segments in `barColors` that continue the arm. It starts at the screens' left edge: right of the
-docked keypad, at the window's edge with the overlay keypad (which covers it while shown).
+docked keypad, else at the window's edge.
 
 ### Layout parts that follow the theme
 
-- Touch keypad: docked (beside and below the screens) or an overlay over the blurred screens
-  (`KeypadBlur.qml`); the overlay keys are the docked ones with an alpha (0.55, filled keys 0.7).
+- Touch keypad: docked (beside and below the screens) or not shown; nothing else (the overlay
+  keypad was removed 2026-11-18). `ZYNTHIAN_QT_KEYPAD="docked"` shows it, any other value (`off`,
+  the former `overlay`) doesn't; a tap on the top bar's status area (as Tk's) and Admin > Docked
+  Touch Keypad switch it at run time and save it. `KeyPlate` has the properties `fill`,
+  `pressed`, `minSide`; `KeyFace` `key`, `label`, `subLabel`, `radius`. In the classic themes
+  (fixed sizes) the docked keypad leaves too little room at 480x320; tk and v4 scale with it.
+- Keypad labels are shrunk to fit their key (`Text.Fit`), for narrow keys and large font sizes.
+- F-key labels: F1-F4 show what they do now as their `label` and their name ("F1", with the ALT
+  LED "F5") as a small `subLabel` (tk: top left in the LED colour; classic and galactica: top left,
+  the key's LED a light at its top centre; enterprise: top right, clear of the corner, the LED a
+  dot at the top left). The text comes from Python,
+  `zyn.keypadLeds.functionLabels` (`zynqt/keypad_leds.py`, a list by key index, "" for none),
+  updated with the LEDs (100 ms) when the wiring, ALT or the screen changes: the screen's own
+  action for the key first (a screen's `fkey_labels()` {zynswitch: label}, as its `switch()` takes
+  the key; the pattern editor with ALT: "CLIP 1", "CLIP 2", "BLOCK", "CC" / "NOTES"; not under a
+  dialog), else the custom switch's UI action of the wiring configuration
+  (`ZYNTHIAN_WIRING_CUSTOM_SWITCH_08/12/16/20`: push, else short, else bold action; with ALT the
+  ALT ones; a short press on the shown screen's own key: its bold action), shortened by
+  `cuia_label()`: "PROGRAM_CHANGE 1" "PROG 1" (the V5 profile: PROG 1-4, with ALT PROG 5-8),
+  "ZS3_LOAD 3" "ZS3 3", "TOGGLE_AUDIO_RECORD" "AUD REC", longer ones on two lines of at most 8
+  characters. MIDI custom switches get no label: the touch keys only send switch CUIAs. Themes only
+  place and style the two texts.
 - Top bar: Tk-like fixed status slots; texts are `Label`s, the icons stay ForkAwesome glyphs in
   status colours; `StatusSlot` measures its sample text in the `Label` font.
 - Selector: the category pane (engine groups) on `listBackground`, the selected group inverted
@@ -333,6 +481,10 @@ Preview (tested in the QEMU VM, 2026-11-09):
     must be Qt 6's (package `qt6-qtdeclarative-dev`); a Qt 5 `qmlpreview` silently does nothing.
   - `zyninject.sh` and the other tools take the newest zynthian process (the child), not the
     waiting parent.
+  - qmlpreview reads commands from stdin and quits (terminating the UI: "Terminating process
+    ...", exit 2) when it ends. The launcher runs zynthian as a background job that gets EIO
+    from the tty at once, so qmlpreview gets a pipe that stays open (2026-11-18: without it the
+    UI was killed at each start until tinydm restarted the session).
 - The log gets a "Could not open file ...+<theme>/X.qml" line per file selector probe; harmless.
 - Never in production: the QML debug server can control the UI. Without the variable nothing
   changes.
@@ -355,6 +507,30 @@ Measured on the Duet for the meters and lists (`docs/performance-measurement.md`
   things that animate;
 - colours bound to state (selection, pressed) are cheap; prefer them to extra items.
 
+Start-up: only what the first frame shows is created when the QML loads; the other screens, the
+controller widget views, the docked touch keypad, the on-screen keyboard and the launcher pads are `Deferred` (`Deferred.qml`, a `Loader`):
+created at once when they are needed (shown), else after the first frame in the background
+(`Startup.ready`, set on the window's first `frameSwapped`), and then kept as before. A part that
+is hidden at first goes into a `Deferred` with an inline `Component`, so the theme's file
+selectors pick its type as everywhere else:
+
+```qml
+Deferred {
+    anchors.fill: parent
+    visible: zyn.someCondition
+    needed: zyn.someCondition       // the same condition: shown means created at once
+    sourceComponent: Component { SomeView { view: zyn.someView } }
+}
+```
+
+Set the visibility on the `Deferred` (the item inside follows it), give the item no size of its
+own (it takes the `Deferred`'s), and refer to ids outside the `Deferred` (the inline component
+sees them), not to the item inside from outside: it may not exist yet. Code that ran on
+`onVisibleChanged` also needs `Component.onCompleted` (an item created while shown never sees the
+change; `Keyboard.qml`). Without `needed`, the part appears only after the background creation,
+which on a slow board takes a few seconds after the first frame. Measuring: performance-measurement.md, "Start-up,
+Qt UI".
+
 ## Open
 
 - Only the screens of `zynqt/qml/` are themed; new screens should use `Panel`/`Label` from the start.
@@ -363,4 +539,4 @@ Measured on the Duet for the meters and lists (`docs/performance-measurement.md`
 - The mixer's meters use `meterLow`/`Mid`/`High` only; a segmented (LED) meter style would be a token
   and a variant of `Meter.qml`.
 - The kiosk sessions export `ZYNTHIAN_QT_THEME` from `/etc/default/zynthian`; on the zynthian kits
-  zynthian-kit sets it (v4 for 480x320 panels), elsewhere it is set by hand.
+  zynthian-kit sets it (v4 for 480x320 panels); the user's choice is Admin > Theme (above).

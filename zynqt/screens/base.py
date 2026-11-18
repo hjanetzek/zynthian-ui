@@ -30,9 +30,11 @@ def icon_url(icon):
     return QUrl.fromLocalFile(path).toString() if os.path.isfile(path) else ""
 
 
-def entry(title, action=None, info="", icon="", separator=False, enabled=True, data=None):
+def entry(title, action=None, info="", icon="", separator=False, enabled=True, data=None, header=False):
+    """header: a selectable row drawn as a section title (chain control: a processor without
+    controller pages)"""
     return {"title": title, "action": action, "info": info, "icon": icon, "separator": separator,
-            "enabled": enabled, "data": data}
+            "enabled": enabled, "data": data, "header": header}
 
 
 def separator(title):
@@ -53,9 +55,9 @@ def fill_grid(entries, cells=16, pad=True):
 
 
 class EntryModel(QAbstractListModel):
-    TitleRole, InfoRole, IconRole, SeparatorRole, EnabledRole = range(Qt.UserRole + 1, Qt.UserRole + 6)
+    TitleRole, InfoRole, IconRole, SeparatorRole, EnabledRole, HeaderRole = range(Qt.UserRole + 1, Qt.UserRole + 7)
     _ROLES = {TitleRole: b"title", InfoRole: b"info", IconRole: b"icon",
-              SeparatorRole: b"separator", EnabledRole: b"entryEnabled"}
+              SeparatorRole: b"separator", EnabledRole: b"entryEnabled", HeaderRole: b"header"}
 
     countChanged = Signal()
 
@@ -65,7 +67,7 @@ class EntryModel(QAbstractListModel):
 
     @staticmethod
     def _shown_fields(e):
-        return (e["title"], e["info"], e["icon"], e["separator"], e["enabled"])
+        return (e["title"], e["info"], e["icon"], e["separator"], e["enabled"], e.get("header", False))
 
     def set_entries(self, entries):
         entries = list(entries)
@@ -113,6 +115,8 @@ class EntryModel(QAbstractListModel):
             return e["separator"]
         if role == self.EnabledRole:
             return e["enabled"]
+        if role == self.HeaderRole:
+            return e.get("header", False)
         return None
 
 
@@ -133,6 +137,9 @@ class SelectorScreen(QObject):
     indexChanged = Signal()
     categoriesChanged = Signal()
     statusLineChanged = Signal()
+    knobHintsChanged = Signal()
+    # A section title to show at the top of the list (a jump to a group: the flat preset list)
+    showSection = Signal(int)
 
     def __init__(self, ui, parent=None):
         super().__init__(parent)
@@ -145,6 +152,10 @@ class SelectorScreen(QObject):
         self._index = 0
         self._categories = []
         self._category_index = 0
+        self._knob_hints = []
+        # The theme's flatPresetList token (SelectorScreen.qml reports it): the preset list
+        # shows all banks with their presets under section titles
+        self.flat_preset_list = False
 
     # Building (when shown)
 
@@ -177,6 +188,17 @@ class SelectorScreen(QObject):
             if not entries[i]["separator"]:
                 return i
         return 0
+
+    # Theme options (reported by SelectorScreen.qml)
+
+    @Slot(bool)
+    def setFlatPresetList(self, on):
+        if on != self.flat_preset_list:
+            self.flat_preset_list = on
+            self.theme_options_changed()
+
+    def theme_options_changed(self):
+        """A theme option changed (override to refill)"""
 
     # Properties for QML
 
@@ -234,6 +256,34 @@ class SelectorScreen(QObject):
     @Property(int, notify=indexChanged)
     def selectorMax(self):
         return self._counter(len(self.model.entries) - 1) + 1 if self.model.entries else 0
+
+    @Property("QStringList", notify=knobHintsChanged)
+    def knobHints(self):
+        """What the knobs do here, by knob index (empty: nothing to show): themes that show
+        knob hints (v4) draw them beside the list"""
+        return self._knob_hints
+
+    def set_knob_hints(self, hints):
+        hints = list(hints or [])
+        if hints != self._knob_hints:
+            self._knob_hints = hints
+            self.knobHintsChanged.emit()
+
+    # The list keeps the section title of the selected entry in view where it can (lists whose
+    # sections are groups to browse: the flat preset list)
+    section_titles_in_view = False
+
+    @Property(int, notify=indexChanged)
+    def sectionIndex(self):
+        """The section title above the selected entry (-1: none, or the screen doesn't keep its
+        section titles in view)"""
+        if not self.section_titles_in_view:
+            return -1
+        entries = self.model.entries
+        for i in range(min(self._index, len(entries)) - 1, -1, -1):
+            if entries[i]["separator"]:
+                return i
+        return -1
 
     @Property(str, notify=statusLineChanged)
     def statusLine(self):

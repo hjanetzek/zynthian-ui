@@ -35,38 +35,33 @@ Window {
     color: Theme.background
     title: "zynthian"
 
-    // Touch keypad: an overlay brought up from the top edge (tap or swipe down on the title),
-    // hidden again 4 s after the last key or by another tap on the title; or docked (the screens
-    // beside and above it). Tapping the status area (or Admin > Docked Touch Keypad) switches.
+    // Touch keypad: docked (the screens beside and above it) or not shown. A tap on the status
+    // area (as Tk's) or Admin > Docked Touch Keypad shows / hides it (ZYNTHIAN_QT_KEYPAD).
     // The theme's sizes that follow the window (tk: as zynthian_gui_config)
     Binding { target: Theme; property: "screenWidth"; value: ui.width }
     Binding { target: Theme; property: "screenHeight"; value: ui.height }
     Binding { target: Theme; property: "keypadShown"; value: root.keypadDocked }
 
-    // Themes without an on-screen keypad (keypadEnabled false, v4: the kit's knobs and switches)
-    readonly property bool keypadDocked: zyn.keypadDocked && Theme.keypadEnabled
-    property bool keypadOverlay: false
+    readonly property bool keypadDocked: zyn.keypadDocked
     // The keypad on the right (ZYNTHIAN_UI_TOUCH_NAVIGATION v5_keypad_right)
     readonly property bool keypadRight: typeof zynConfig !== "undefined" && zynConfig.keypadRight === true
-    readonly property real screensLeft: keypadDocked && !keypadRight ? keypad.width : 0
-    readonly property real screensRight: keypadDocked && keypadRight ? keypad.width : 0
-    onKeypadDockedChanged: keypadOverlay = false
-
-    Timer {
-        id: keypadHide
-        interval: 4000
-        onTriggered: root.keypadOverlay = false
-    }
-    function showKeypadOverlay(show) {
-        keypadOverlay = show && Theme.keypadEnabled
-        if (show)
-            keypadHide.restart()
-    }
+    readonly property real screensLeft: keypadDocked && !keypadRight ? Theme.keypadWidth : 0
+    readonly property real screensRight: keypadDocked && keypadRight ? Theme.keypadWidth : 0
 
     readonly property real elbowArm: 180
     readonly property bool elbowShown: Theme.elbow && zyn.topBarShown
 
     Binding { target: Theme; property: "uiSideways"; value: ui.sideways }
+
+    // The first frame is on screen: the deferred parts of the UI (Deferred.qml) are created now,
+    // in the background. (frameSwapped comes from the render thread: queued to this one.)
+    onFrameSwapped: if (!Startup.ready) Startup.ready = true
+    Timer {
+        // in case no frame comes (a window not exposed)
+        interval: 5000
+        running: !Startup.ready
+        onTriggered: Startup.ready = true
+    }
 
     // Everything visible, rotated by uiRotation (ZYNTHIAN_UI_ROTATION: 0, 90, 180, 270) for
     // displays without output rotation (Qt's eglfs on KMS: no compositor to rotate, and Qt Quick
@@ -80,37 +75,21 @@ Window {
         height: sideways ? root.width : root.height
         rotation: root.uiRotation
 
-        // Overlay keypad: the screens under it blurred (KeypadBlur, only while shown), translucent keys
-        Loader {
-            x: screens.x
-            y: screens.y
-            width: screens.width
-            height: screens.height
-            z: 19
-            active: root.keypadOverlay
-            source: "KeypadBlur.qml"
-            onLoaded: {
-                item.source = screens
-                item.sideWidth = Qt.binding(() => keypad.width)
-                item.bottomHeight = Qt.binding(() => keypad.keyHeight)
-                item.sideRight = Qt.binding(() => root.keypadRight)
-            }
-        }
-
-        Keypad {
-            id: keypad
-
+        // The docked keypad, created when first shown (or after the first frame)
+        Deferred {
             x: root.keypadRight ? ui.width - width : 0
-            rightHanded: root.keypadRight
-            // The overlay leaves the top bar free: its title hides the keypad again
-            anchors.top: root.keypadDocked ? parent.top : topBar.bottom
+            anchors.top: parent.top
             anchors.bottom: parent.bottom
             width: Theme.keypadWidth
-            keyHeight: Theme.keypadKeyHeight
             z: 20
-            visible: root.keypadDocked || root.keypadOverlay
-            translucent: !root.keypadDocked
-            onKeyPressed: if (root.keypadOverlay) keypadHide.restart()
+            visible: root.keypadDocked
+            needed: root.keypadDocked
+            sourceComponent: Component {
+                Keypad {
+                    rightHanded: root.keypadRight
+                    keyHeight: Theme.keypadKeyHeight
+                }
+            }
         }
 
         // Enterprise: the elbow frames the screens, its arm continues as the top bar's segments
@@ -121,10 +100,7 @@ Window {
 
             anchors.left: parent.left
             anchors.leftMargin: root.screensLeft
-            overlayHint: !root.keypadDocked
-            onTitleTapped: if (!root.keypadDocked) root.showKeypadOverlay(!root.keypadOverlay)
-            onTitleSwipedDown: if (!root.keypadDocked) root.showKeypadOverlay(true)
-            onStatusTapped: if (Theme.keypadEnabled) zyn.toggleKeypadDocked()
+            onStatusTapped: zyn.toggleKeypadDocked()
             anchors.right: parent.right
             anchors.rightMargin: root.screensRight
             anchors.top: parent.top
@@ -154,30 +130,48 @@ Window {
             anchors.rightMargin: root.screensRight
             anchors.top: topBar.bottom
             anchors.bottom: parent.bottom
-            anchors.bottomMargin: root.keypadDocked ? keypad.keyHeight : 0
+            anchors.bottomMargin: root.keypadDocked ? Theme.keypadKeyHeight : 0
             currentIndex: zyn.currentList ? 2
                           : (zyn.currentScreen === "mixer" || zyn.currentScreen === "launcher") ? 0
                           : zyn.currentScreen === "chain_manager" ? 3
                           : zyn.currentScreen === "pattern_editor" ? 4
                           : zyn.currentScreen === "control_xy" ? 5 : 1
 
-            MixerScreen { shown: screens.currentIndex === 0 }
-            ChainControlScreen {}
+            // Each screen created when first shown, or after the first frame (Deferred), then kept
+            Deferred {
+                needed: screens.currentIndex === 0
+                sourceComponent: Component { MixerScreen { shown: screens.currentIndex === 0 } }
+            }
+            Deferred {
+                needed: screens.currentIndex === 1
+                sourceComponent: Component { ChainControlScreen {} }
+            }
             // One view per selector screen, kept: switching only changes which one is visible
             Item {
                 Repeater {
                     model: zyn.listScreenObjects
-                    SelectorScreen {
+                    Deferred {
+                        id: selector
                         required property var modelData
                         anchors.fill: parent
-                        screen: modelData
                         visible: modelData === zyn.currentList
+                        needed: modelData === zyn.currentList
+                        sourceComponent: Component { SelectorScreen { screen: selector.modelData } }
                     }
                 }
             }
-            ChainManagerScreen {}
-            PatternEditorScreen {}
-            ControlXYScreen {}
+            Deferred {
+                needed: screens.currentIndex === 3
+                sourceComponent: Component { ChainManagerScreen {} }
+            }
+            Deferred {
+                needed: screens.currentIndex === 4
+                sourceComponent: Component { PatternEditorScreen {} }
+            }
+            Deferred {
+                needed: screens.currentIndex === 5
+                sourceComponent: Component { ControlXYScreen {} }
+            }
         }
 
         // Info message, as zynthian_gui.show_info
@@ -236,8 +230,10 @@ Window {
             }
         }
 
-        Keyboard {
+        Deferred {
             anchors.fill: screens
+            needed: zyn.keyboardShown
+            sourceComponent: Component { Keyboard {} }
         }
 
         // Help (zynthian_gui_help): the screen's zynthian-help page; links followed, arrows scroll,

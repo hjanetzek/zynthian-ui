@@ -190,8 +190,8 @@ class zynthian_signal_manager:
     def unregister_all(self, callback):
         n = 0
         with self.register_lock:
-            for i in range(self.last_signal):
-                for j in range(self.last_subsignal):
+            for i in range(self.last_signal + 1):
+                for j in range(self.last_subsignal + 1):
                     rlist = self.signal_register[i][j]
                     new_rlist = [rdata for rdata in rlist if rdata[0] != callback]
                     if len(new_rlist) != len(rlist):

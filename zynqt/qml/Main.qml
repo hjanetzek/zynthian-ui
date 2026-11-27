@@ -6,11 +6,12 @@ import QtQuick.Layouts
 Window {
     id: root
 
-    // Screens with their own QML; tempo and alsa_mixer are chain control with a special processor
-    readonly property var qmlScreens: ["mixer", "chain_control", "tempo", "alsa_mixer", "audio_player",
+    // Screens with their own QML; tempo, alsa_mixer and audio2midi are chain control with a special processor
+    readonly property var qmlScreens: ["mixer", "chain_control", "tempo", "alsa_mixer", "audio2midi", "audio_player",
                                        "midi_key_range"]
     readonly property var qmlTitles: ({ mixer: "Mixer", chain_control: "Chain", tempo: "Tempo",
-                                        alsa_mixer: "Audio Levels", audio_player: "Audio Player",
+                                        alsa_mixer: "Audio Levels", audio2midi: "Audio \u2794 MIDI",
+                                        audio_player: "Audio Player",
                                         midi_key_range: "Note Range & Transpose",
                                         chain_manager: "Chain Manager", launcher: "Launcher",
                                         pattern_editor: "Pattern Editor", control_xy: "X-Y Touchpad" })
@@ -52,6 +53,14 @@ Window {
     readonly property bool elbowShown: Theme.elbow && zyn.topBarShown
 
     Binding { target: Theme; property: "uiSideways"; value: ui.sideways }
+
+    // Chain control's layout: the theme's default and whether it has the grid layouts
+    // (docs/qt-control-grid.md)
+    Component.onCompleted: {
+        zyn.chainControl.setThemeLayout(Theme.controlLayout, Theme.controlGrid)
+        zyn.chainControl.setThemeGridColors(Theme.controlGridColors)
+        zyn.chainControl.setThemeChainColor(Theme.controlGridChainColor)
+    }
 
     // The first frame is on screen: the deferred parts of the UI (Deferred.qml) are created now,
     // in the background. (frameSwapped comes from the render thread: queued to this one.)

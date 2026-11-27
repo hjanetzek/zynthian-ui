@@ -34,13 +34,15 @@ Rectangle {
             width: 18; height: 18; radius: 9
             color: root.view && root.view.led ? "#00e000" : "#204020"
         }
-        HoldButton { text: "AUX"; path: "/aux" }
+        // Lit while the kit's AUX switch (V5 F4, V4 S4) is held
+        HoldButton { text: "AUX"; path: "/aux"; lit: root.view ? root.view.aux : false }
         HoldButton { text: "FS"; path: "/fs"; visible: root.view ? root.view.fsButton : true }
         Row {
             spacing: 4
             visible: root.view ? root.view.selector : true
             PressButton { text: "▲"; onTapped: root.view.encoder(-1) }
-            PressButton { text: "SEL"; onTapped: root.view.encoderPress() }
+            // Lit in the kit's menu select mode (knob 4 scrolls the menu, its switch selects)
+            PressButton { text: "SEL"; lit: root.view ? root.view.selectMode : false; onTapped: root.view.encoderPress() }
             PressButton { text: "▼"; onTapped: root.view.encoder(1) }
         }
     }
@@ -49,8 +51,9 @@ Rectangle {
         id: hb
         property alias text: hbl.text
         property string path
+        property bool lit: false
         width: 70; height: 56; radius: 28
-        color: hbTap.pressed ? "#00a000" : "#b07000"
+        color: hbTap.pressed || lit ? "#00a000" : "#b07000"
         Text { id: hbl; anchors.centerIn: parent; color: "white"; font.pixelSize: 16; font.bold: true }
         TapHandler {
             id: hbTap
@@ -62,9 +65,10 @@ Rectangle {
     component PressButton: Rectangle {
         id: pb
         property alias text: pbl.text
+        property bool lit: false
         signal tapped
         width: 60; height: 56; radius: 6
-        color: pbTap.pressed ? Theme.keyText : Theme.keyBackground
+        color: pbTap.pressed || lit ? Theme.keyText : Theme.keyBackground
         Text { id: pbl; anchors.centerIn: parent; color: "white"; font.pixelSize: 18 }
         TapHandler { id: pbTap; gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: pb.tapped() }
     }

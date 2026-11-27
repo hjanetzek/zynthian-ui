@@ -46,6 +46,7 @@ class PatternEditor(QObject):
     recordChanged = Signal()        # recording from MIDI
     modeChanged = Signal()          # edit mode, its parameter, the title
     zoomChanged = Signal()
+    windowChanged = Signal()        # the controller's window to show (show_window)
 
     def __init__(self, ui, parent=None):
         super().__init__(parent)
@@ -62,6 +63,14 @@ class PatternEditor(QObject):
         self._events = []
         self._playhead = -1
         self._playing = False
+        # Smooth playhead (QML extrapolates between the polls): the position in steps (fraction
+        # included), the speed in steps per second (0 while it doesn't move: stopped, starting,
+        # paused), the loop length in steps (the sequence's)
+        self._play_pos = -1.0
+        self._step_rate = 0.0
+        self._play_len = 16.0
+        self._play_ticks = -1
+        self._play_still = 0         # polls without a position change while playing
         self.cursor = [0, 60]      # step, keymap row
         self.velocity = 100
         self.duration = 1.0
@@ -83,6 +92,7 @@ class PatternEditor(QObject):
         self.selected_events = None  # selected notes ({event key: True}, zynseq.get_pattern_selection)
         self.zoom = 0               # cell size change in pixels (knob 1), as Tk's set_grid_zoom
         self._view_rows = 16        # rows the grid shows (QML), Tk's view_rows
+        self._grid_height = 0       # the grid's height in pixels (QML)
         self._zoom_limits = (-1000, 1000)
         self._block = None           # selected block: [step1, row1, step2, row2] (inclusive)
         self.copied = None          # copied block (its [step1, row1, step2, row2]); taps paste it
@@ -91,6 +101,9 @@ class PatternEditor(QObject):
         # Whole patterns copied by COPY i / pasted by PASTE i (zynthian_gui_mixer's clipboard):
         # (phrase, sequence, pattern) per slot
         self.clipboard = 4 * [None]
+        # The window a controller shows (DrivenByMoss' ClipEditWindow, docs/controller-view-sync.md):
+        # (pattern, start, length in beats, lowest, highest MIDI note), shown when that pattern is
+        self._window = None
         self._timer = QTimer(self, interval=40)
         self._timer.timeout.connect(self._poll)
         # libseq's selected pattern is only valid while the screen is shown (load() selects it):
@@ -195,20 +208,23 @@ class PatternEditor(QObject):
         self.pattern = self.libseq.getPattern(zs.scene, self.phrase, self.sequence, 0, 0)
         self.libseq.setChannel(zs.scene, self.phrase, self.sequence, 0, self.channel)
         self.libseq.selectPattern(self.pattern)
+        # as zynthian_gui_pated_base.build_view: libseq's MIDI recording (and getPatternPlayhead)
+        # work on the selected sequence
+        self.libseq.selectSequence(zs.scene, self.phrase, self.sequence)
         self.keymap_name, self.keymap = load_keymap(self.ui.chain_manager, self.channel, self.libseq.getScale(),
                                                     self.libseq.getTonic())
         self._events = note_events(self.libseq)
         # The cursor as zynthian_gui_pated_notes.load_pattern: the step kept (within the
         # pattern), the row in the middle of the view from the pattern's reference note (the
-        # bottom row shown, libseq's RefNote). As Tk, the rows shown before the pattern's zoom
-        # applies (Tk computes the row before set_grid_zoom)
+        # bottom row shown, libseq's RefNote; clamped with the rows shown before the pattern's
+        # zoom applies, as Tk). The row is centred in the rows shown at the pattern's zoom (Tk
+        # centres it again after set_grid_zoom, upstream f4c0f2061)
         if self.cursor[0] >= self.steps:
             self.cursor[0] = self.steps - 1
         view_rows = self._view_rows
         offset = int(self.libseq.getRefNote()) if len(self.keymap) > view_rows else 0
         offset = max(0, min(offset, len(self.keymap) - view_rows))
         self.ref_row = offset
-        self.cursor[1] = max(0, min(len(self.keymap) - 1, offset + view_rows // 2))
         self.libseq.isPatternModified()   # reset the flag
         self._pending = False
         self.selected_events = None
@@ -217,18 +233,101 @@ class PatternEditor(QObject):
         # pattern without one gives garbage)
         z = self.libseq.getPatternZoom()
         self.zoom = max(self._zoom_limits[0], min(self._zoom_limits[1], z)) if -1000 < z < 1000 else 0
+        view_rows = self._view_rows_at(self.zoom) or view_rows
+        self.cursor[1] = max(0, min(len(self.keymap) - 1, offset + view_rows // 2))
+        window = self._window_cells() is not None
+        if window:
+            self._cursor_into_window()
         self.zoomChanged.emit()
         self.patternChanged.emit()
         self.eventsChanged.emit()
         self.cursorChanged.emit()
         self.ccChanged.emit()
+        if window:
+            self.windowChanged.emit()
+
+    # A controller's window (docs/controller-view-sync.md)
+
+    def show_window(self, start, length, low, high, pattern=None):
+        """Show the steps from start for length (beats) and the notes low..high (MIDI notes,
+        inclusive): the window of a controller's step sequencer on this pattern. Kept for the
+        pattern (the shown one if None) and shown when it is (now or when it is loaded next); the
+        cursor moves into the window. The pattern itself doesn't change (its zoom and reference
+        note as the user's zooming and scrolling)."""
+        if pattern is None:
+            if not self._shown:
+                return
+            pattern = self.pattern
+        if length <= 0 or high < low:
+            return
+        self._window = (int(pattern), float(start), float(length), int(low), int(high))
+        if self._shown and int(pattern) == self.pattern and self._window_cells() is not None:
+            self._cursor_into_window()
+            self.cursorChanged.emit()
+            self.windowChanged.emit()
+
+    def _window_cells(self):
+        """The window of the shown pattern as [first step, steps, lowest row, highest row], None
+        without one"""
+        w = self._window
+        if w is None or not self._shown or w[0] != self.pattern or not self.keymap:
+            return None
+        _, start, length, low, high = w
+        spb = max(1, int(self.libseq.getStepsPerBeat()))
+        steps = max(1, self.steps)
+        first = max(0, min(steps - 1, int(round(start * spb))))
+        count = max(1, min(steps - first, int(round(length * spb))))
+        notes = [k["note"] for k in self.keymap]
+        rows = [i for i, n in enumerate(notes) if low <= n <= high]
+        if not rows:
+            # No row in the range (a drum map): the row nearest to it
+            nearest = min(range(len(notes)), key=lambda i: min(abs(notes[i] - low), abs(notes[i] - high)))
+            rows = [nearest]
+        return [first, count, min(rows), max(rows)]
+
+    def _cursor_into_window(self):
+        cells = self._window_cells()
+        if cells is None:
+            return
+        first, count, low_row, high_row = cells
+        step, row = self.cursor
+        if not first <= step < first + count:
+            step = first
+        if not low_row <= row <= high_row:
+            row = low_row
+        self.cursor = [step, row]
+
+    @Property("QVariantList", notify=windowChanged)
+    def viewWindow(self):
+        """The controller's window on the shown pattern for the grid (PatternEditorView.qml's
+        applyWindow): [first step, steps, lowest row, highest row], [] without one"""
+        return self._window_cells() or []
 
     def _poll(self):
-        step = self.libseq.getPatternPlayhead()
-        playing = self.libseq.getPlayState(self.zynseq.scene, self.phrase, self.sequence) != zynseq.SEQ_STOPPED
-        if step != self._playhead or playing != self._playing:
+        # The position as getPatternPlayhead computes it (sequence clock / clocks per step), but
+        # with the fraction and from this screen's sequence. Cheap: a few ctypes calls per poll.
+        zs = self.zynseq
+        state = self.libseq.getPlayState(zs.scene, self.phrase, self.sequence)
+        playing = state != zynseq.SEQ_STOPPED
+        ticks = self.libseq.getSequencePlayPosition(zs.scene, self.phrase, self.sequence)
+        cps = max(1, self.libseq.getClocksPerStep(self.pattern))
+        step = ticks // cps
+        moved = ticks != self._play_ticks
+        self._play_still = 0 if moved else self._play_still + 1
+        self._play_ticks = ticks
+        rate = 0.0
+        if state in (zynseq.SEQ_PLAYING, zynseq.SEQ_STOPPING) and self._play_still < 2:
+            # steps per second from the current tempo (the sequence's tempo map drives it);
+            # one poll without a change is tolerated (a long JACK period), two mean paused
+            rate = self.libseq.getTempo() * self.libseq.getStepsPerBeat() / 60.0
+        length = self.libseq.getSequenceLength(zs.scene, self.phrase, self.sequence) / cps
+        if step != self._playhead or playing != self._playing or moved or rate != self._step_rate \
+                or length != self._play_len:
             self._playhead = step
             self._playing = playing
+            self._play_pos = ticks / cps
+            self._step_rate = rate
+            self._play_len = length or float(self.steps)
             self.playheadChanged.emit()
         if self.libseq.isPatternModified():
             # Changed elsewhere (MIDI recording): an undo step before the next change
@@ -281,6 +380,22 @@ class PatternEditor(QObject):
     @Property(bool, notify=playheadChanged)
     def playing(self):
         return self._playing
+
+    @Property(float, notify=playheadChanged)
+    def playPosition(self):
+        """The playhead in steps with its fraction (as of the last poll)"""
+        return self._play_pos
+
+    @Property(float, notify=playheadChanged)
+    def stepRate(self):
+        """Steps per second while the playhead moves, else 0"""
+        return self._step_rate
+
+    @Property(float, notify=playheadChanged)
+    def playLength(self):
+        """Where the playhead wraps, in steps (the sequence's length: the pattern's when it is the
+        only one)"""
+        return self._play_len
 
     @Property("QVariantList", notify=cursorChanged)
     def cursorCell(self):
@@ -337,6 +452,8 @@ class PatternEditor(QObject):
             self._cc_select()
         self.ccChanged.emit()
         self.patternChanged.emit()   # the title
+        # Tk's CC view is a screen of its own (pated_cc): the drivers learn of it
+        self.ui.notify_screen()
 
     @Slot(int, int)
     def setCc(self, step, value):
@@ -949,6 +1066,21 @@ class PatternEditor(QObject):
         (the screen's teardown and set-up pass through other sizes)"""
         if self._shown and rows > 0:
             self._view_rows = rows
+
+    @Slot(int)
+    def setGridHeight(self, height):
+        """The grid's height (QML), for the rows shown at a zoom before QML applies it"""
+        if self._shown and height > 0:
+            self._grid_height = height
+
+    def _view_rows_at(self, zoom):
+        """The rows the grid shows at zoom (PatternEditorView.qml's rowHeight and viewRows,
+        Tk's set_grid_zoom limits); 0 while the grid's height isn't known"""
+        gh = self._grid_height
+        if gh <= 0:
+            return 0
+        row_height = max(gh // min(36, max(6, len(self.keymap))), min(gh // 6, gh // 16 + zoom))
+        return max(1, gh // max(1, row_height))
 
     @Slot(int, int)
     def setZoomLimits(self, lo, hi):

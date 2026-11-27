@@ -39,12 +39,13 @@ Where the choice is stored (`save_theme()` in `zynqt/theme.py`):
   value in `zynthian_envars.sh` would have no effect then.
 - **Default** removes the user's value from both files, so the system's theme applies again: the
   one in `/etc/default/zynthian` (the kit's: `zynthian-kit` writes `v4` there on V4 kits), else
-  tk. The launcher keeps a variable it once exported (it sources the config files in its own
-  shell), so removing the line alone would keep the old theme at the next start: Default also
-  writes one line, marked `# zynthian: Admin > Theme > Default, for one start`, into
-  `zynthian_envars.sh`, `export ZYNTHIAN_QT_THEME="<the system's>"` or
-  `unset ZYNTHIAN_QT_THEME`; the UI removes that line when it starts (`drop_once_lines()`), and
-  the launcher's variable then holds the system's value.
+  tk. That is all it does: the launcher sources the config files only in each start's subshell, so
+  the next start (RESTART_UI included) has the session's value again.
+- Until 2026-11-25 the launcher kept a variable it had once exported, and Default wrote a line
+  marked `# zynthian: Admin > Theme > Default, for one start` into `zynthian_envars.sh` that the UI
+  removed at its next start. `drop_once_lines()` still removes such a line when the UI starts (and
+  when a theme is saved): one chosen before an upgrade, without a start since, would else set that
+  day's session theme for good. It goes in a later cycle.
 
 Precedence at each UI start (the launcher `desktop/zynthian_desktop.sh` sources these in order,
 the last one wins):
@@ -133,7 +134,9 @@ Since 2026-11-18 (branch `theme-behaviour`; the inventory is in zynthian-stuff
 which screens and actions are reachable, what is shown (titles, values, labels, indicators, LEDs)
 and the Python calls are the same. A theme changes only the look. So:
 
-- **Shared, not overridden** (one file for all themes): `ChainControlScreen` (layout, content,
+- **Shared, not overridden** (one file for all themes): `ControlGrid` and `ControlCellTouch` (chain
+  control's grid layouts and a cell's touch, [qt-control-grid.md](qt-control-grid.md)),
+  `ChainControlScreen` (layout, content,
   touch; looks from `ChainNode`, `ControlPageRow`, `Controller` and the tokens
   `controllerColumn`, `controllerGap`, `sideChainBackground`), `PatternEditorScreen` (the theme's
   `PatternToolbar` above the shared `PatternEditorView` and `PatternCcLane`, colours from the
@@ -143,7 +146,9 @@ and the Python calls are the same. A theme changes only the look. So:
   no other gestures), `ControllerTouch` (a controller's drag, tap, long press, wheel). v4
   keeps its own `ChainControlScreen` and `PatternEditorScreen` (frames, the knob hints) and uses
   the shared touch.
-- **Look-only overrides** (same properties, same data, no handlers of their own): `InfoPane`,
+- **Look-only overrides** (same properties, same data, no handlers of their own): `ControlCell`
+  and `ControlGridPage` (a cell and a page header of the grid layouts: tk Tk's arc, classic a
+  bar, used by galactica and enterprise with their tokens), `InfoPane`,
   `GridTile`, `SelectorCategories`, `KeyPlate`, `KeyFace` (classic draws the key's LED,
   `zyn.keypadLeds.lit` / `colors`, as a light; tk colours the label with it), `Controller` (the
   touch is `ControllerTouch`; the content tk's: `tkValueText`, names with spaces, no arc on path
@@ -246,7 +251,9 @@ Tokens:
 | Markers | `marker`, `textBypassed` | the selected launcher pad, the chain or processor being moved in the chain manager; bypassed processors |
 | Chain manager | `nodeMidi`, `nodeSynth`, `nodeAudio`, `nodeSpecial`, `nodeOther`, `pinnedBackground`, `divider`, `connector` | blocks by kind, the pinned (main) chains, lines between chains and nodes |
 | Pattern editor | `gridRow`, `gridRowDark`, `gridRowLine`, `gridRowLineTonic`, `gridBar`, `gridBeat`, `gridStep`, `gridBarWidth`, `noteHue`, `noteFrame`, `selectionFill`, `selectionFrame`, `ccBar`, `ccBarCurrent`, `buttonOn`, `buttonRecord` | row bands (black keys darker; tk transparent: none) and lines (the tonic's), step lines (bars, beats, steps; the bar's width), notes (a hue, lighter with velocity; tk -1: Tk's grey by velocity, selected blue, the moving copy green), the selected block, CC bars, toolbar buttons |
+| Pattern playhead | `playheadLineWidth`, `playheadColor`, `playheadTailColor`, `playheadTailSteps`, `playheadTailOpacity`, `playheadTailCurve`, `playheadLineOnTop`, `playheadFps` | the playhead line across the grid and the CC view (width, colour; default `select`), its gradient tail (colour, length in steps, alpha at the line, fade curve: alpha = opacity x t^curve), the line over the notes (the tail is always behind them), updates per second (0: every frame). See "Pattern editor playhead" below |
 | Chain control | `controllerColumn`, `controllerGap`, `sideChainBackground` | the controller column's part of the width (tk 0.25), the gap below each controller, the side chain's background |
+| Chain control grid | `controlLayout`, `controlGrid`, `controlGridList`, `controlCellMinWidth`, `controlGridGap`, `controlGridColors`, `controlGridHeaderFilled`, `controlCellSegments`, `controlGridWidgetMs`, `controlGridCurrent`, `controlGridCurrentWidth` | the grid layouts ([qt-control-grid.md](qt-control-grid.md)): the layout when the user chose none (`v5` in every theme), whether the theme has them (v4 false), the page list's part of the width, the narrowest cell that leaves room for it, the gap between cells, the colours by section (tk: Tk's on, midi, hl, alt2, alt; galactica amber and status colours; enterprise the keys' palette), page headers filled in the section colour (enterprise), the bar in segments (galactica 12), how long a widget page's widget shows over its cells after a change (1800 ms), the selected cell's thin frame (shared with controller drivers) |
 | Widgets | `widgetBackground`, `widgetLine`, `widgetFill`, `widgetGrid`, `widgetWave`, `widgetOutside` | the controller page widgets: envelope and filter curves, waveform, plugin meters' background |
 
 Sizes (classic's values; tk derives them from F): `topBarHeight`, `titleSize`, `listRowHeight`,
@@ -286,10 +293,11 @@ the current preset is selected (else the first preset of the current bank) with 
 title in view (the screen's `sectionIndex`; a jump to a group puts its title at the top:
 `showSection`). Choosing a preset of another bank sets that bank first, as the bank list does.
 Knob 1 (`GROUP_KNOB`) turns to the next / previous group's first preset (back from inside a
-group: its first preset first), ARROW_LEFT / RIGHT do the same; knob 3 still moves entry by
-entry. Switch 1 short (BACK) leaves the list as BACK leaves any list: there is no bank level (Tk
-goes to the bank list); the BANK_PRESET CUIA still opens the bank list (bank options), and a bank
-chosen there shows the flat list at that bank. A new chain opens the flat list instead of the
+group: its first preset first); knob 3 still moves entry by entry. Switch 1 short (BACK on the
+kits, the keyboard's Escape) and ARROW_LEFT open the bank list, as Tk's switch 1 does
+(zynthian_gui_preset.switch; the BACK CUIA, the V5's BACK key, leaves the list as in Tk);
+ARROW_RIGHT does nothing on a preset ([qt-navigation.md](qt-navigation.md), "Arrows"); the
+BANK_PRESET CUIA (the V5's CTRL key, short in the list) too (bank options), and a bank chosen there shows the flat list at that bank. A new chain opens the flat list instead of the
 bank list. Cost: sfizz ~30 us per preset to scan (1200 presets in 40 banks: 45 ms in the QEMU
 VM); the presets of directory banks are cached while the directory's mtime stays the same (the
 current bank is always read again), so the list opens again in ~5 ms; LV2 (Dexed, 1600 presets
@@ -361,6 +369,40 @@ docked keypad, else at the window's edge.
   cells are `panelHighlight` plates (invisible on black in enterprise: empty).
 - Launcher pads keep the colours of the sequences (zynseq data), only the selection uses `marker`;
   piano keys of the pattern editor stay black and white.
+
+### Pattern editor playhead
+
+A deliberate deviation from Tk in every theme (the user's request, 2026-11-21): Tk moves a
+step-wide block in the selection colour along the play ruler, step by step. The Qt UI draws a thin
+vertical line across the grid (and the CC view) that moves smoothly, with a gradient tail behind it
+(to the left, the direction of travel); the ruler keeps a small marker in the line's colour (it
+moves with the line and stays at the position when stopped, where the line is hidden).
+
+- **Position:** `PatternEditor._poll` (every 40 ms, as before) reads the sequence clock
+  (`getSequencePlayPosition`) and divides it by the pattern's clocks per step, as
+  `getPatternPlayhead` does but with the fraction and for this screen's sequence: `playPosition`
+  (steps), `stepRate` (steps per second: tempo x steps per beat / 60, 0 while starting, stopped or
+  when the clock hasn't moved for two polls: a paused transport), `playLength` (the sequence's
+  length in steps: where it wraps).
+- **Interpolation** (`PatternEditorView`, `clock`): every frame (`FrameAnimation`) or
+  `playheadFps` times a second (`Timer`) the line is extrapolated from the last poll. A new poll
+  doesn't move it: the difference to the extrapolation fades out over 150 ms (no jump, no drift);
+  the extrapolation stops 120 ms after the last poll; it wraps at `playLength`; a difference over
+  max(1 step, 150 ms) snaps (start, a jump). Tempo changes show as a short catch-up, a pause as a
+  stop (with a fade back of up to 120 ms of motion).
+- **Drawing:** `PatternPlayhead.qml`, plain `Rectangle`s with a horizontal `Gradient` (five stops),
+  no shaders (the software renderer draws it). In the grid the tail is behind the notes and the
+  line above them, so dense patterns stay readable. Near step 0 the tail continues at the pattern's
+  end. Positions are rounded to whole pixels; only the line, the tail and the ruler marker change
+  per frame, the grid isn't laid out again.
+- **Values:** tk, classic and v4 a short, subtle tail (0.75 steps, alpha 0.22 at the line, linear);
+  galactica and enterprise a radar sweep (3 steps, alpha 0.5 / 0.45, curve 2.2: bright at the line,
+  a long faint afterglow) in their colours (galactica amber `#ffd27a` / `#f0ad3c`, enterprise
+  blue-gray `#d9e0e3` / `#bbc6cb`); v4 updates 20 times a second.
+- **Cost** (QEMU VM, zynthian pinned to one core with `taskset`, the editor playing at 120 BPM,
+  60 notes): v4 at 480x320 with the software renderer, GUI thread / compositor: before 2.3 % /
+  0.8 %, every frame 9.8 % / 3.8 %, 30 a second 6.3 % / 2.5 %, 20 a second 5.2 % / 1.9 %. tk at
+  1280x800 with OpenGL (GUI + render thread + compositor): before 3.6 %, every frame 10 %.
 
 ## Adding a theme
 

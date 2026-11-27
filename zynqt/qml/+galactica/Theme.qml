@@ -66,6 +66,12 @@ ThemeBase {
     gridBeat: "#5f5b50"
     gridStep: "#333436"
     noteHue: 0.105                  // amber
+    // playhead: a radar sweep, a bright line and a long amber afterglow
+    playheadColor: "#ffd27a"
+    playheadTailColor: "#f0ad3c"
+    playheadTailSteps: 3
+    playheadTailOpacity: 0.5
+    playheadTailCurve: 2.2
     noteFrame: "#ffe2a8"
     selectionFill: "#30f0ad3c"
     selectionFrame: "#f0ad3c"
@@ -94,4 +100,7 @@ ThemeBase {
     caps: true
     letterSpacing: 1.2
     fontScale: 1.15             // Khand is condensed, with a small x-height
+    // Chain control's grid: console bars in segments, amber and the status colours by section
+    controlCellSegments: 12
+    controlGridColors: ["#f0ad3c", "#4f9cc8", "#8fc46a", "#e8432e", "#c890c0"]
 }

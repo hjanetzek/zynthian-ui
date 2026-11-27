@@ -80,6 +80,20 @@ QtObject {
     property color ccBarCurrent: "#4080c0"
     property color buttonOn: "#206030"
     property color buttonRecord: "#a02020"
+    // Pattern editor playhead: a vertical line across the grid (and the CC view) moving smoothly,
+    // a gradient tail behind it (left, the direction of travel; plain Rectangle + Gradient, no
+    // shaders: the software renderer draws it too), a marker in the ruler below. The tail's alpha
+    // is playheadTailOpacity * t^playheadTailCurve (t = 0 at its end, 1 at the line): curve 1 a
+    // straight fade, higher ones a short bright glow and a long faint afterglow (radar).
+    // playheadFps: updates per second (0: every frame)
+    property real playheadLineWidth: 2
+    property color playheadColor: select
+    property color playheadTailColor: playheadColor
+    property real playheadTailSteps: 0.75          // tail length in steps (follows the zoom)
+    property real playheadTailOpacity: 0.22
+    property real playheadTailCurve: 1
+    property bool playheadLineOnTop: true          // the line over the notes (the tail is behind them)
+    property int playheadFps: 0
 
     // Controller page widgets (envelope, filter, waveform, plugin meters): background, curve
     // line and fill, grid, waveform fill and the part outside the crop range
@@ -89,6 +103,36 @@ QtObject {
     property color widgetGrid: "#2e4a2e"
     property color widgetWave: "#4a90d0"
     property color widgetOutside: "#181e24"
+    property color widgetBar: "#3a78c0"          // spectrum / graphic EQ level bars
+    property color widgetPeak: "#5ad05a"         // spectrum peak ticks, graphic EQ gain ticks
+    property real widgetBarInset: 2              // space left and right of each bar
+    property color widgetZero: "#808080"         // graphic EQ 0 dB line
+    property color widgetLabel: textOff          // band labels
+    property color widgetAxis: "#606060"         // tuner scale
+    property color widgetAxisCentre: "#a0a0a0"   // its centre line
+    property color widgetHighlight: text         // the chord analyzer's chord
+    property color widgetCursor: "#ff4040"       // waveform: play cursor
+    property color widgetCrop: "#e0c000"         // crop markers
+    property color widgetLoop: "#40c040"         // loop markers
+    property color widgetBeat: "#707070"         // beat / cue markers
+    property color widgetBeatStrong: "#e0e0e0"   // bar / selected cue markers
+    property bool widgetGridOnTop: false         // filter grid drawn over the curve (Tk)
+    // AIDA-X level meters: a bar in low / mid / high colour by the level, or (widgetMeterZones,
+    // Tk) the three zones up to the level (low to 70 %, mid to 90 %) and widgetMeterOff beyond
+    property bool widgetMeterZones: false
+    property color widgetMeterLow: "#40b040"
+    property color widgetMeterMid: "#e0c040"
+    property color widgetMeterHigh: "#e04040"
+    property color widgetMeterOff: "#202830"
+    // Drawbars (zynthian_widget_drawbar's colours): the bars' faces, their outline, the slot
+    // around each, the numbers (the drawbar's setting brighter)
+    property color drawbarBrown: "#8b0000"
+    property color drawbarWhite: "#ffffff"
+    property color drawbarBlack: "#000000"
+    property color drawbarOutline: "#f5deb3"
+    property color drawbarTrack: "#333333"
+    property color drawbarNumber: "#bebebe"
+    property color drawbarNumberOn: "#ffffff"
     property color dialogText: "#ffffff"
     // List section headers ("> MIDI")
     property color separator: "#2a323d"
@@ -157,6 +201,14 @@ QtObject {
     function tkColor(name, fallback) {
         return _cfg && _cfg.colors && _cfg.colors[name] ? _cfg.colors[name] : fallback
     }
+    // zynthian_gui_config.color_variant: offset added to each channel of a "#rrggbb" colour
+    function tkVariant(hex, offset) {
+        const s = String(hex)
+        if (s.length !== 7 || s[0] !== "#")
+            return hex
+        const c = i => Math.max(0, Math.min(255, parseInt(s.substr(i, 2), 16) + offset)) / 255
+        return Qt.rgba(c(1), c(3), c(5), 1)
+    }
 
     // Sizes (classic's values)
     property real topBarHeight: 50          // without the enterprise frame
@@ -190,6 +242,28 @@ QtObject {
     property real controllerColumn: 0.3
     property real controllerGap: 2
     property color sideChainBackground: background
+    // Chain control's grid layouts (ControlGrid, docs/qt-control-grid.md): the layout when the user
+    // chose none ("v5", "grid4x6", "grid8x6"), whether the theme has them (v4: false), the page
+    // list's part of the width beside the grid, the narrowest cell for which the list is shown,
+    // the gap between cells and pages, the sections' colours (by section: the chain's
+    // controllers, then each processor; empty: the selection colour), the page headers filled in
+    // the section's colour (dark text), the bar of continuous values in segments (0: one bar)
+    property string controlLayout: "v5"
+    property bool controlGrid: true
+    property real controlGridList: 0.18
+    property real controlCellMinWidth: 96
+    property real controlGridGap: 3
+    property var controlGridColors: ["#5a9ef0", "#f49500", "#03a598", "#c44795", "#f45c51"]
+    // The chain controllers' section: a fixed colour of its own (the processors keep theirs)
+    property color controlGridChainColor: "#d8d8d8"
+    property bool controlGridHeaderFilled: false
+    property int controlCellSegments: 0
+    // how long a page's widget shows over its cells after a change (ms)
+    property int controlGridWidgetMs: 1800
+    // the selected cell (the selected page's last touched or turned controller, shared with
+    // controller drivers): a thin frame, subtle next to the page's frameActive
+    property color controlGridCurrent: Qt.rgba(textOff.r, textOff.g, textOff.b, 0.5)
+    property real controlGridCurrentWidth: 1
     property real tileMargin: 1                     // around grid tiles and list rows
     property color infoBackground: background       // the selector's info pane
     property color dialogFrame: "transparent"       // around dialog buttons and the keyboard

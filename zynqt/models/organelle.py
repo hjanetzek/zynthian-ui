@@ -29,6 +29,9 @@ class OrganelleView(QObject):
         self.osc_target = None
         self.in_parameter_view = False
         self._led = False
+        self._select_mode = False
+        self._aux = False          # AUX held (the on-screen button or the kit's AUX switch)
+        self.select_hook = None    # the SEL button in the kit's select mode (OrganelleKeys.select)
         self._osc.connect(self._handle)
 
     def set_processor(self, processor):
@@ -82,12 +85,33 @@ class OrganelleView(QObject):
     # To the patch
 
     def send(self, path, value):
+        if path == "/aux" and bool(value) != self._aux:
+            self._aux = bool(value)
+            self.stateChanged.emit()
         if self.osc_target:
             liblo.send(self.osc_target, path, value)
 
     def _sequence(self, seq):
         for delay, path, value in seq:
             threading.Timer(delay / 1000, self.send, (path, value)).start()
+
+    def pulse(self, path, ms):
+        """path 1 now, 0 after ms (a hardware encoder step or push)"""
+        self._sequence([(0, path, 1), (ms, path, 0)])
+
+    def set_select_mode(self, on):
+        """The kit's menu select mode (OrganelleKeys): shown on the SEL button"""
+        if on != self._select_mode:
+            self._select_mode = on
+            self.stateChanged.emit()
+
+    @Property(bool, notify=stateChanged)
+    def selectMode(self):
+        return self._select_mode
+
+    @Property(bool, notify=stateChanged)
+    def aux(self):
+        return self._aux
 
     @Slot(str, bool)
     def button(self, path, pressed):
@@ -102,6 +126,9 @@ class OrganelleView(QObject):
 
     @Slot()
     def encoderPress(self):
+        """SEL: in the kit's menu select mode it selects and ends the mode (OrganelleKeys)"""
+        if self._select_mode and self.select_hook and self.select_hook():
+            return
         self._sequence([(0, "/enc_sel", 1), (100, "/enc_sel", 0)])
 
     @Slot(float)
@@ -174,8 +201,6 @@ class OledDisplay(QQuickPaintedItem):
         white, black = QColor("#ffffff"), QColor("#000000")
         hl_bg = QColor(zynthian_gui_config.color_ctrl_bg_on)
         hl_tx = QColor(zynthian_gui_config.color_ctrl_tx)
-        if scene.inverted is not None:
-            painter.fillRect(QRectF(0, scene.inverted - 1, OLED_WIDTH, 10), hl_bg)
         font = QFont("FreeMono")
         font.setStyleHint(QFont.Monospace)
         for item in scene.items:
@@ -186,6 +211,9 @@ class OledDisplay(QQuickPaintedItem):
                 font.setBold(item["size"] > 16)
                 painter.setFont(font)
                 if item["x"] <= 10 and item["y"] == scene.inverted:
+                    # The highlight right under the selected menu line (as the Tk widget lowers
+                    # it under the text only): over the line's clearing fill the patch draws first
+                    painter.fillRect(QRectF(0, scene.inverted - 1, OLED_WIDTH, 10), hl_bg)
                     painter.setPen(hl_tx)
                 else:
                     painter.setPen(color)

@@ -15,6 +15,8 @@ from PySide6.QtCore import QObject, QTimer, Property, Signal
 
 from zyngui import zynthian_gui_config
 
+from zynqt.screen_names import tk_name
+
 # LED index -> keypad key (zynthian_wsleds_v5touch.LED2BUTTON)
 LED2BUTTON = [0, 1, 2, 3, 7, 6, 5, 4, 8, 9, 10, 11, 15, 14, 13, 12, 16, 17, 18, 19]
 
@@ -30,6 +32,7 @@ WORKFLOWS = {
     "audio_player": (("audio_player",), ("midi_cc_range", "midi_cc_single")),
     "alsa_mixer": (("alsa_mixer",), ("midi_cc_range", "midi_cc_single")),
     "tempo": (("tempo",), ("midi_cc_range", "midi_cc_single")),
+    "audio2midi": (("audio2midi",), ("midi_cc_range", "midi_cc_single")),
     "pated": (("pattern_editor", "pated_cc"), ("midi_prog",)),
     "snapshot": (("snapshot",), ()),
     "zs3": (("zs3",), ()),
@@ -117,6 +120,27 @@ def switch_cuia(config, alt):
     return ""
 
 
+def current_screen_switch(config, screen):
+    """zynthian_gui.check_current_screen_switch ("BIG ÑAPA"): a short press on this custom switch
+    runs its bold action instead, on screen (the Tk name: ZynUI.get_current_screen). True when the
+    bold action is BANK_PRESET in the bank or preset list or the audio player (the V5's CTRL key:
+    chain control -> presets -> banks -> back), when the short action ends with the screen's name
+    (CHAIN_CONTROL in chain control, SCREEN_ZS3 in the ZS3 list, SCREEN_AUDIO_MIXER in the mixer),
+    or when it is MENU in the main menu or the chain manager"""
+    if not config or not screen:
+        return False
+    bold = (config.get("B") or "").lower()
+    if bold == "bank_preset" and screen in ("bank", "preset", "audio_player"):
+        return True
+    short = (config.get("S") or "").lower()
+    if short:
+        if short.endswith(screen):
+            return True
+        if short == "menu" and screen in ("main_menu", "chain_manager"):
+            return True
+    return False
+
+
 def _env(name, default):
     return os.environ.get(f"ZYNTHIAN_TOUCH_KEYPAD_COLOR_{name}", default)
 
@@ -148,6 +172,13 @@ class KeypadLeds(QObject):
         self._alt = [False] * 20
         self._lit = [False] * 20
         self._fn = [""] * 20
+        # The websocket's "wsled_state" (zynthian_wsleds_base.update): the LED colours by LED
+        # index as letters, while websocket clients are connected
+        self.wscolors_dict = {str(self.wscolor_off): "0", str(self.wscolor_blue): "B", str(self.wscolor_green): "G",
+                              str(self.wscolor_red): "R", str(self.wscolor_orange): "O",
+                              str(self.wscolor_yellow): "Y", str(self.wscolor_purple): "P"}
+        self.last_wsled_state = ""
+        self.wsled_state_changed = False
         self._timer = QTimer(self, interval=100)
         self._timer.timeout.connect(self._update)
         self._timer.start()
@@ -220,6 +251,11 @@ class KeypadLeds(QObject):
             colors[LED2BUTTON[i]] = c
             alts[LED2BUTTON[i]] = c == self.wscolor_alt
             lit[LED2BUTTON[i]] = c not in (self.wscolor_default, self.wscolor_off)
+        if getattr(ui, "websocket_clients", None):
+            state = ",".join(self.wscolors_dict.get(str(c), "0") for c in w)
+            if state != self.last_wsled_state:
+                self.last_wsled_state = state
+                self.wsled_state_changed = True
         fn = self._function_labels(screen, cur, alt)
         if colors != self._colors or alts != self._alt or fn != self._fn:
             self._colors = colors
@@ -249,10 +285,9 @@ class KeypadLeds(QObject):
                 continue
             config = actions[key] if key < len(actions) else None
             cuia = switch_cuia(config, alt)
-            # Short press on the shown screen's key: its bold action (zynthian_gui)
-            short = (config or {}).get("S") or ""
-            if cuia == short and short and cur and (short.lower().endswith(cur)
-                                                     or (short.lower() == "menu" and cur == "main_menu")):
+            # Short press on the shown screen's key: its bold action (zynthian_gui, before ALT's)
+            push = config and ((alt and config.get("AP")) or config.get("P"))
+            if not push and current_screen_switch(config, tk_name(cur)):
                 cuia = config.get("B") or cuia
             labels[key] = cuia_label(cuia)
         return labels

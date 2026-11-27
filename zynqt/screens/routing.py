@@ -32,17 +32,29 @@ class AudioOut(SelectorScreen):
 
 class AudioIn(SelectorScreen):
     """Audio inputs of the active chain (zynthian_gui_audio_in): tap toggles, long press shows the
-    input's ALSA levels"""
+    input's ALSA levels. With a target (show_for): its inputs instead (as Tk's set_chain), until
+    the screen is left."""
 
     name = "audio_in"
     default_icon = "zynthian_logo.png"   # Tk's selector_info default
+    target = None
+
+    def show_for(self, target):
+        self.target = target
+        self.ui.show_screen(self.name)
+
+    def hide(self):
+        self.target = None
+
+    def _chain(self):
+        return self.target or self.chain_manager.get_active_chain()
 
     def build(self):
         self.capture_ports = zynautoconnect.get_audio_capture_ports()
         super().build()
 
     def fill(self):
-        chain = self.chain_manager.get_active_chain()
+        chain = self._chain()
         self.set_title(f"{chain.get_name()}/Capture Audio from ...")
         self.set_entries(list_data_entries(audio_in_list(chain, self.capture_ports)))
 
@@ -51,7 +63,7 @@ class AudioIn(SelectorScreen):
         if not row:
             return
         if t == "S":
-            self.chain_manager.get_active_chain().toggle_audio_in(row[0])
+            self._chain().toggle_audio_in(row[0])
             self.fill()
         else:
             ctrls = alsa_input_controls(self.state_manager, row[1])
@@ -117,6 +129,11 @@ class MidiDevices(SelectorScreen):
 
     def select_action(self, index, t):
         row = self.entries[index]["data"]
+        if t != "S" and row and row[0] in zynautoconnect.AUDIO2MIDI_UIDS and self.midi_input:
+            # An audio to MIDI converter output: long press (Tk: bold select) shows the controls
+            # of its channel (tap: its options, as any device)
+            self.ui.cuia_screen_audio2midi([zynautoconnect.AUDIO2MIDI_UIDS.index(row[0]) + 1])
+            return
         what = midi_config_action(self.state_manager, None, self.midi_input, row)
         if what == "options" and isinstance(row[1], int):
             show_device_options(self.ui, self.midi_input, row[1], self.fill)
@@ -156,6 +173,13 @@ def show_device_options(ui, midi_input, idev, refresh):
         return run
 
     opts = []
+    if midi_input and port.aliases[0] in zynautoconnect.AUDIO2MIDI_UIDS:
+        # An audio to MIDI converter output (zynthian_gui_midi_config.get_options): the controls
+        # of its channel
+        channel = zynautoconnect.AUDIO2MIDI_UIDS.index(port.aliases[0]) + 1
+        opts.append(("Audio \u2794 MIDI controls", lambda: ui.cuia_screen_audio2midi([channel]),
+                     f"Audio input of channel {channel}, onset & release thresholds, noise filter and the"
+                     f" mode of output {channel}.", "midi_audio.png"))
     if midi_input:
         if zynautoconnect.get_midi_in_dev_mode(idev):
             opts.append(("Input mode (Active chain)", act(lambda: (lib_zyncore.zmip_set_flag_active_chain(idev, False),
@@ -192,7 +216,7 @@ def show_device_options(ui, midi_input, idev, refresh):
             else:
                 action = act(lambda c=driver_class: cdm.load_driver(idev, c.__name__))
             opts.append((("☒ " if loaded else "☐ ") + driver_class.get_driver_name(), action,
-                         driver_description(driver_class), "midi_input.png"))
+                         driver_description(driver_class, ui.state_manager, idev), "midi_input.png"))
         if drivers:
             opts.append(("Advanced", None, None, None))
 

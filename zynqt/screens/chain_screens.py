@@ -323,6 +323,11 @@ class Bank(SelectorScreen):
         self.ui.current_processor.engine.delete_user_bank(bank)
         self.fill()
 
+    def enters(self, index):
+        """A bank (or the favourites, a sub-folder) opens the presets; not the empty list's hint"""
+        e = self._entry_at(index)
+        return bool(e and e["data"] is not None)
+
     def switch(self, i, t):
         """Switch 2 short: the favourite presets (zynthian_gui_bank.switch)"""
         if i == 2 and t == "S":
@@ -330,12 +335,17 @@ class Bank(SelectorScreen):
             return True
         return False
 
-    def back(self):
+    def up_level(self):
+        """Up one bank sub-folder (zynthian_gui_bank.browse_back): the parent's (bank_subdir_info
+        [3]), the folder left selected (its index, [1]). BANK_PRESET and ARROW_LEFT; BACK leaves
+        the list, as Tk's (zynthian_gui_bank has no back_action)"""
         proc = self.ui.current_processor
-        if proc and proc.bank_subdir_info:
-            proc.bank_subdir_info = None
+        sdi = proc.bank_subdir_info if proc else None
+        if sdi:
+            proc.bank_subdir_info = sdi[3]
             proc.preset_subdir_info = None
             self.fill()
+            self.setIndex(sdi[1])
             return True
         return False
 
@@ -483,13 +493,6 @@ class Preset(SelectorScreen):
             self.move_group(d)
             return True
         return False
-
-    def navigate(self, what):
-        # Left / right (keys): from group to group in the flat list
-        if self.flat and what in ("left", "right"):
-            self.move_group(-1 if what == "left" else 1)
-            return
-        super().navigate(what)
 
     def fill(self, keep=False):
         """keep: the flat list keeps the selected preset (filled again after a preset option)"""
@@ -777,14 +780,23 @@ class Preset(SelectorScreen):
             sm.end_busy("Save Preset")
         self.fill()
 
+    def enters(self, index):
+        """Only a preset sub-folder (the audio player's folders) is a level: a preset is loaded
+        (ARROW_RIGHT does nothing there)"""
+        e = self._entry_at(index)
+        row = e["data"] if e and not self.flat else None
+        return bool(row) and isinstance(row[0], str) and os.path.isdir(row[0])
+
     def switch(self, i, t):
-        """Switch 1 short: the banks (more than one); 2 short: favourites on / off
-        (zynthian_gui_preset.switch)"""
+        """Switch 1 short (BACK on the kits, the keyboard's Escape): the banks (more than one);
+        2 short: favourites on / off (zynthian_gui_preset.switch). The BACK CUIA (the V5's BACK
+        key) goes back, as in Tk."""
         proc = self.ui.current_processor
         if proc is None:
             return False
-        # The flat list has no bank level: BACK leaves it, as any list (the defaults)
-        if i == 1 and t == "S" and not self.flat and len(proc.get_bank_list()) > 1:
+        # Also from the flat list: it is the only way to the bank list without a BANK_PRESET
+        # key (a V4 kit), as BANK_PRESET and chain control open the flat list directly
+        if i == 1 and t == "S" and len(proc.get_bank_list()) > 1:
             self.ui.replace_screen("bank")
             return True
         if i == 2 and t == "S":
@@ -793,10 +805,16 @@ class Preset(SelectorScreen):
             return True
         return False
 
-    def back(self):
+    def up_level(self):
+        """Up one preset sub-folder (zynthian_gui_preset.browse_back; the audio player's folders):
+        the parent's (preset_subdir_info[3]), the folder left selected (its index, [1]).
+        BANK_PRESET and ARROW_LEFT; BACK leaves the list and switch 1 shows the banks, as Tk's
+        (zynthian_gui_preset has no back_action)"""
         proc = self.ui.current_processor
-        if proc and proc.preset_subdir_info:
-            proc.preset_subdir_info = None
+        sdi = proc.preset_subdir_info if proc else None
+        if sdi:
+            proc.preset_subdir_info = sdi[3]
             self.fill()
+            self.setIndex(sdi[1])
             return True
         return False

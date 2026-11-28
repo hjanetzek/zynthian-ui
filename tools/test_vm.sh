@@ -27,7 +27,7 @@ Usage: test_vm.sh [options] COMMAND [ARGS...]
   -i IMAGE    the image for new disks (default: the user'"'"'s download,
               ~/.cache/nura-builds/zynthian-qemu-amd64.img.zst)
   -d DIR      the VM'"'"'s directory (disk, logs, PID; NURA_TEST_VM_DIR). Default: nura-builds-test on
-              the VM drive, /mnt/ssd860/qemu (NURA_QEMU_DRIVE: its qemu directory), when it is
+              the VM drive, $ZYN_VM_BASE or /mnt/ssd860/qemu (NURA_QEMU_DRIVE, older name), when it is
               mounted, else ~/.cache/nura-builds-test. When the drive isn'"'"'t mounted and ~/.cache
               has no disk either, the script stops instead of creating a
               new disk there (mount the drive, or pass -d)
@@ -44,9 +44,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 usage() { printf '%s\n' "$usage_text"; exit "${1:-0}"; }
 
 dir=${NURA_TEST_VM_DIR:-}
-drive=${NURA_QEMU_DRIVE:-/mnt/ssd860/qemu}
+drive=${ZYN_VM_BASE:-${NURA_QEMU_DRIVE:-/mnt/ssd860/qemu}}
 port=${NURA_TEST_VM_PORT:-2262} mem=4G cpus=8 reset=0 build=1 name=
-image=${XDG_CACHE_HOME:-$HOME/.cache}/nura-builds/zynthian-qemu-amd64.img.zst
+image=${ZYN_VM_BASE:-${XDG_CACHE_HOME:-$HOME/.cache}}/nura-builds/zynthian-qemu-amd64.img.zst
 while getopts t:rBi:d:p:m:c:h opt; do
 	case $opt in
 		t) name=$OPTARG ;;

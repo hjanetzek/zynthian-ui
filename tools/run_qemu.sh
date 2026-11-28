@@ -37,7 +37,7 @@
 #   -S PORT     host port for the UI's websocket (8370 in the VM; default 8370, or the next free one:
 #               ws://localhost:PORT, e.g. the zynthian-operator skill's zynctl.py --host localhost --port
 #               PORT). The image's sshd doesn't allow port forwarding (ssh -L)
-#   -d DIR      cache directory (default ~/.cache/nura-builds)
+#   -d DIR      cache directory (default $ZYN_VM_BASE/nura-builds; ZYN_VM_BASE defaults to ~/.cache)
 #   -l          list this user's running QEMU VMs (PID, disk, forwarded host ports) and exit
 #   -L MAC      a second NIC on a VM-to-VM LAN (no root needed): QEMU's socket multicast netdev,
 #               shared by every VM started with -L on this machine (and the same group). MAC must be
@@ -55,7 +55,7 @@ set -eu
 usage() { sed -n '2,/^set -eu/{/^set -eu/d;s/^# \{0,1\}//;p}' "$0"; exit "${1:-0}"; }
 
 url=https://github.com/hjanetzek/nura-builds/releases/download/zynthian-latest/zynthian-qemu-amd64.img.zst
-cache=${XDG_CACHE_HOME:-$HOME/.cache}/nura-builds
+cache=${ZYN_VM_BASE:-${XDG_CACHE_HOME:-$HOME/.cache}}/nura-builds
 update=0 reset=0 size=8G mem=4G cpus= res=800x480 display=gtk gl=on audio=virtio usb= ssh_port= web_port= ws_port= lan_mac= list=0 size_given=0
 while getopts urs:m:c:R:D:nA:U:p:w:S:d:lL:h opt; do
 	case $opt in

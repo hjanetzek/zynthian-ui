@@ -45,6 +45,14 @@ upstream-facing summary). New commits for strand 10 go below both.
   changelog commit, when everything below it is final).
 - Upstream commits (ancestors of origin/tomita) may be named too; they are never remapped.
 
+## Strand PRs
+
+`tools/push-strands.sh` (in this repository) pushes the markers to the fork as draft pull requests,
+one per strand onto the strand below it, and sets each PR's body from the strand's changelog file
+plus its commit list ([rebasing-onto-upstream.md](../rebasing-onto-upstream.md), "Strand PRs").
+The header line `# Changelog: NN-name, what` gives the PR title "strand NN-name: what"; relative
+links in the file become links to the fork.
+
 ## Tools
 
 In zynthian-stuff `tools/history-reorder/` (not in this repository):

@@ -603,6 +603,8 @@ class zynthian_engine_jalv_base(zynthian_engine):
                         'drawbar': info['drawbar']
                     })
 
+                zctrls[symbol].not_automatic = info.get('not_automatic', False)
+
                 if info['is_bypass']:
                     if self.bypass_zctrl is None:
                         self.bypass_zctrl = zctrls[symbol]

@@ -1253,6 +1253,9 @@ def get_plugin_ports(plugin_url):
                     designation = None
 
             not_on_gui = control.has_property(world.ns.portprops.notOnGUI)
+            # pprops:notAutomatic: not to be automated, so not saved / restored by the host either
+            # (snapshots, ZS3s): e.g. a sequencer's edit ports (the selected step, its fields)
+            not_automatic = control.has_property(world.ns.portprops.notAutomatic)
             display_priority = control.get(world.ns.lv2.displayPriority)
             if display_priority is None:
                 display_priority = 0
@@ -1344,6 +1347,7 @@ def get_plugin_ports(plugin_url):
                 'is_bypass': is_bypass,
                 'bypass_value': bypass_value,
                 'not_on_gui': not_on_gui,
+                'not_automatic': not_automatic,
                 'display_priority': display_priority,
                 'scale_points': sp
             })

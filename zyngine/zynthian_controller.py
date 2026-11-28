@@ -92,6 +92,7 @@ class zynthian_controller:
             self.path_dir_names = None  # List of directory names to look for files
             self.path_preload = False  # Flag for enable/disable file preload
         self.not_on_gui = False  # True to hint to GUI to show control
+        self.not_automatic = False  # True: no value saved / restored in snapshots and ZS3s (LV2 pprops:notAutomatic)
         self.display_priority = float("inf")  # Hint of order in which to display control (higher comes first)
         self.is_dirty = True  # True if control value changed since last UI update
         self.ignore_engine_fb_ts = None  # Ignore next feedback value from the engine until this timestamp is over
@@ -210,6 +211,8 @@ class zynthian_controller:
             self.graph_path = options['graph_path']
         if 'not_on_gui' in options:
             self.not_on_gui = options['not_on_gui']
+        if 'not_automatic' in options:
+            self.not_automatic = options['not_automatic']
         if 'display_priority' in options:
             self.display_priority = options['display_priority']
         if 'envelope' in options and options['envelope'] is not None:
@@ -655,6 +658,9 @@ class zynthian_controller:
         try:
             if self.is_trigger:
                 # A trigger has no value to keep: it rests at its default between firings
+                pass
+            elif self.not_automatic:
+                # Not saved (LV2 pprops:notAutomatic), only the MIDI learn options below
                 pass
             elif full:
                 if math.isnan(self.value):

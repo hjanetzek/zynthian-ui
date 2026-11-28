@@ -165,6 +165,13 @@ setup_vm() {
 	# No firewall in the VM (as qemu_setup.sh, for disks set up before it did): the image's nftables
 	# drops the forwarded ports but SSH, e.g. the websocket (docs/qemu-testing.md)
 	vm_ssh "$v" 'sudo systemctl disable -q --now nftables 2>/dev/null; sudo systemctl mask -q nftables && sudo nft flush ruleset'
+	# The ALSA sequencer's queues on the 1 ms system timer (as qemu_setup.sh, for older disks): PipeWire's
+	# MIDI bridge keeps one running on the 160 us HR timer, a host CPU at 100 % in a VM (docs/qemu-testing.md)
+	vm_ssh "$v" 'f=/etc/modprobe.d/snd-seq-timer.conf; if ! grep -qs "seq_default_timer_device=0" $f; then
+		printf "%s\n" "# ALSA sequencer queues on the 1 ms system timer, not the HR timer (VM exits)" "options snd-seq seq_default_timer_device=0" | sudo tee $f >/dev/null
+		echo 0 | sudo tee /sys/module/snd_seq/parameters/seq_default_timer_device >/dev/null 2>&1
+		if systemctl is-active -q tinydm; then systemctl --user restart pipewire 2>/dev/null; sudo systemctl restart tinydm; fi
+	fi; true'
 	# grim for screenshots; font-dejavu: the Tk UI's mixer loads DejaVuSans.ttf and dies without it
 	# (a dependency of zynthian-ui since 2026-11-09, missing in older images and packages)
 	vm_ssh "$v" 'sudo apk add -q grim font-dejavu 2>/dev/null

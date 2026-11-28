@@ -55,12 +55,13 @@ to `run.log`.) The first boot of a fresh disk takes about a minute (it grows the
 
 - `-r`: a fresh disk from the downloaded image (discards everything in the VM); `-u`: download a
   newer image (the user may have that one already: copy it from `~/.cache/nura-builds`).
-- `-R WxH`: the screen, default 1280x800 (16:10 as the Duet; the kiosk uses scale 1 in a VM, so
-  the layout is the Duet's). Other sizes for layout checks: `-R 1024x600`, `-R 800x480`. Headless
+- `-R WxH`: the screen, default **800x480** (the V5 kit's display; all VM tools default to it).
+  Other sizes for layout checks: `-R 1280x800` (16:10 as the Duet, whose 1920x1200 at scale 1.5
+  is the same logical size), `-R 1024x600`, and `-R 480x320` only for the v4 theme. Headless
   QEMU makes it the guest's preferred mode; a GTK window reports its own first size (640x480)
   instead, so `run_qemu.sh` also passes the size as SMBIOS SKU `nura-screen=WxH` and the kiosk
   (postmarketos-ui-zynthian r21 or newer) sets it. Older disks in a window: `wlr-randr --output
-  Virtual-1 --custom-mode 1280x800` in the guest (with the session's `WAYLAND_DISPLAY`).
+  Virtual-1 --custom-mode 800x480` in the guest (with the session's `WAYLAND_DISPLAY`).
 - `-D` takes QEMU display options after a comma, e.g. `-D gtk,zoom-to-fit=off`.
 - OpenGL: headless through QEMU's `egl-headless` display (`qemu-ui-egl-headless` on Arch; ask the
   user to install it), in a window through `gtk,gl=on`. Both need the host's GPU: before starting,

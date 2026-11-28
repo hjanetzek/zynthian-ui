@@ -34,7 +34,7 @@ Usage: zynthianos_vm.sh [options] COMMAND [ARGS...]
   log [N]            the last N (default 50) lines of the UI'"'"'s journal
   versions           branch and commit of the zynthian repositories
 
-  -d DIR      the VM'"'"'s directory (ZOSVM_DIR, default /mnt/ssd860/qemu/zynthianos-x86)
+  -d DIR      the VM'"'"'s directory (ZOSVM_DIR, default $ZYN_VM_BASE/zynthianos-x86)
   -p PORT     SSH port (default 2272); webconf PORT - 2272 + 8172, KasmVNC (https)
               PORT - 2272 + 8472, OSC PORT - 2272 + 1372 (udp)
   -m MEM      memory (default 6G)
@@ -48,7 +48,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 
 usage() { printf '%s\n' "$usage_text"; exit "${1:-0}"; }
 
-dir=${ZOSVM_DIR:-/mnt/ssd860/qemu/zynthianos-x86}
+dir=${ZOSVM_DIR:-${ZYN_VM_BASE:-/mnt/ssd860/qemu}/zynthianos-x86}
 port=2272 mem=6G cpus=8 branch=tomita
 while getopts d:p:m:c:b:h opt; do
 	case $opt in

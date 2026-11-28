@@ -327,7 +327,12 @@ while true; do
 
 	# Start Zynthian GUI & Synth Engine
 	cd $ZYNTHIAN_UI_DIR
-	./zynthian_main.py
+	# ZYNTHIAN_UI=qt (zynthian_envars.sh): the Qt Quick UI, on the whole X screen, if this tree has it
+	if [[ "$ZYNTHIAN_UI" == "qt" && -f ./zynthian_qt_main.py ]]; then
+		ZYNTHIAN_FULLSCREEN=1 python3 ./zynthian_qt_main.py
+	else
+		./zynthian_main.py
+	fi
 	status=$?
 
 	echo -e "\n*******************\nEXIT STATUS => $status\n*******************\n"

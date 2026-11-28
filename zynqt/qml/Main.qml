@@ -29,8 +29,9 @@ Window {
     // Rotation of the whole UI (zynthian_qt_main.py: ZYNTHIAN_UI_ROTATION), see the item ui below
     readonly property int uiRotation: typeof zynUiRotation !== "undefined" ? zynUiRotation : 0
 
-    width: 960
-    height: 600
+    // 960x600, or ZYNTHIAN_QT_WINDOW_SIZE (zynthian_qt_main.py: window_size)
+    width: typeof startSize !== "undefined" ? startSize[0] : 960
+    height: typeof startSize !== "undefined" ? startSize[1] : 600
     visible: true
     visibility: startFullScreen ? Window.FullScreen : Window.Windowed
     color: Theme.background

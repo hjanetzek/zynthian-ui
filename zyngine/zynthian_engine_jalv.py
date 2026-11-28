@@ -27,13 +27,15 @@ import os
 import re
 import sys
 import copy
+import base64
 import shutil
+import tempfile
 import signal
 import logging
 import traceback
 from time import sleep
 #from datetime import datetime
-from threading import Thread, Condition, Timer
+from threading import Condition, Event, Thread, Timer
 from collections import deque
 from time import monotonic
 from subprocess import Popen, check_output, run, STDOUT, PIPE, DEVNULL, TimeoutExpired
@@ -333,14 +335,26 @@ class zynthian_engine_jalv_base(zynthian_engine):
                 self.proc_parse_mon_value(line[6:])
             case "#PRS>":
                 self.proc_parse_preset(line[6:])
+            case "#STA>":
+                # Feedback of "save state" / "load state"
+                self.state_cmd_feedback(line[6:])
             case "#GUI>":
                 # jalv.gtk3 -H (zynthian-jalv-gtk): the plugin GUI window was shown or hidden
                 self.native_gui_shown = line[6:].strip() == "shown"
             case _:
-                if line == self.command_prompt:
+                if line.startswith("error: invalid command"):
+                    # A jalv without "save state" / "load state"?
+                    self.state_cmd_feedback(None)
+                elif line == self.command_prompt:
                     logging.debug(f"PROMPT {self.jackname} >")
                 elif line:
                     logging.debug(f"LOG {self.jackname} > " + line)
+
+    def state_cmd_feedback(self, result):
+        done = getattr(self, "state_cmd_done", None)
+        if done and not done.is_set():
+            self.state_cmd_result = result
+            done.set()
 
     def proc_parse_ctrl_value(self, line):
         parts = line.split("=")
@@ -1044,6 +1058,12 @@ class zynthian_engine_jalv(zynthian_engine_jalv_base):
         self.save_bank = None
         self.save_preset_uri = None
 
+        # Plugin state (snapshots): see get_plugin_state()
+        self.has_lv2_state = False
+        self.state_cmd_done = Event()
+        self.state_cmd_done.set()
+        self.state_cmd_result = None
+
         if state_manager:
             self.eng_info = self.chain_manager.engine_info[eng_code]
         else:
@@ -1172,6 +1192,7 @@ class zynthian_engine_jalv(zynthian_engine_jalv_base):
             self.lv2_zctrl_dict = self.get_lv2_controllers_dict()
             self.dyn_range_find()
             self.generate_ctrl_screens(self.lv2_zctrl_dict)
+            self.has_lv2_state = zynthian_lv2.plugin_has_state(self.plugin_url)
 
             # Look for a custom GUI
             self.custom_gui_fpath = self.get_custom_gui_fpath()
@@ -1494,6 +1515,112 @@ class zynthian_engine_jalv(zynthian_engine_jalv_base):
             sleep(0.1)
             i += 1
         return self.save_preset_uri
+
+    # ---------------------------------------------------------------------------
+    # Plugin state in snapshots (docs/snapshot-plugin-state.md)
+    # ---------------------------------------------------------------------------
+
+    STATE_CMD_TIMEOUT = 10
+    STATE_FILES_MAX_SIZE = 16 * 1024 * 1024  # Larger states (e.g. samples) aren't saved
+    jalv_state_support = {}  # False for a jalv binary without "save state" / "load state"
+
+    def state_cmd(self, cmd):
+        """Run jalv's "save state" / "load state" and wait for its feedback
+
+        Returns : the feedback ("saved DIR", "loaded FILE", "error ...") or None
+        """
+        if self.jalv_state_support.get(self.command[0], True) is False or not self.proc:
+            return None
+        self.state_cmd_result = None
+        self.state_cmd_done.clear()
+        self.proc_cmd(cmd)
+        if not self.state_cmd_done.wait(self.STATE_CMD_TIMEOUT):
+            self.state_cmd_done.set()
+            logging.error(f"jalv {self.jackname}: no feedback from '{cmd}'")
+            return None
+        if self.state_cmd_result is None:
+            logging.warning(f"'{self.command[0]}' has no state commands => plugin state not saved in snapshots")
+            self.jalv_state_support[self.command[0]] = False
+        return self.state_cmd_result
+
+    def get_plugin_state(self, processor):
+        """The plugin's LV2 state (state:interface) for a snapshot: the bundle jalv's "save state"
+        writes (manifest.ttl, state.ttl, files the plugin adds), its files' contents embedded.
+
+        Returns : {"plugin": URI, "files": {name: text or {"base64": data}}} or None (no state)
+        """
+        if not self.has_lv2_state:
+            return None
+        tmp = tempfile.mkdtemp(prefix="zynthian-lv2state-")
+        try:
+            res = self.state_cmd(f"save state {tmp}")
+            if not res or not res.startswith("saved "):
+                if res:
+                    logging.error(f"jalv {self.jackname}: can't save the plugin state => {res}")
+                return None
+            files = {}
+            size = 0
+            for root, dirs, fnames in os.walk(tmp):
+                for fname in sorted(fnames):
+                    fpath = os.path.join(root, fname)
+                    rpath = os.path.relpath(fpath, tmp)
+                    size += os.path.getsize(fpath)
+                    if size > self.STATE_FILES_MAX_SIZE:
+                        logging.error(f"{processor.get_basepath()}: plugin state larger than"
+                                      f" {self.STATE_FILES_MAX_SIZE} bytes => not saved")
+                        return None
+                    with open(fpath, "rb") as fh:
+                        data = fh.read()
+                    try:
+                        files[rpath] = data.decode("utf-8")
+                    except UnicodeDecodeError:
+                        files[rpath] = {"base64": base64.b64encode(data).decode("ascii")}
+            if "state.ttl" not in files:
+                return None
+            return {"plugin": self.plugin_url, "files": files}
+        except Exception as e:
+            logging.error(f"{processor.get_basepath()}: can't get the plugin state => {e}")
+            return None
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def set_plugin_state(self, processor, lv2_state):
+        """Restore a plugin state saved by get_plugin_state()
+
+        Returns : True if restored
+        """
+        try:
+            if lv2_state.get("plugin") != self.plugin_url:
+                logging.warning(f"{processor.get_basepath()}: plugin state of another plugin"
+                                f" ({lv2_state.get('plugin')}) => ignored")
+                return False
+            files = lv2_state["files"]
+            if "state.ttl" not in files:
+                return False
+            # One directory per jalv instance, kept until the next restore: plugins may refer to
+            # their files in it
+            dpath = os.path.join(tempfile.gettempdir(), "zynthian-lv2state", self.jackname)
+            shutil.rmtree(dpath, ignore_errors=True)
+            for rpath, data in files.items():
+                fpath = os.path.normpath(os.path.join(dpath, rpath))
+                if not fpath.startswith(dpath + os.sep):
+                    logging.warning(f"{processor.get_basepath()}: plugin state file '{rpath}' outside its bundle => ignored")
+                    continue
+                os.makedirs(os.path.dirname(fpath), exist_ok=True)
+                if isinstance(data, dict):
+                    data = base64.b64decode(data["base64"])
+                else:
+                    data = data.encode("utf-8")
+                with open(fpath, "wb") as fh:
+                    fh.write(data)
+            res = self.state_cmd(f"load state {dpath}")
+            if res and res.startswith("loaded "):
+                return True
+            if res:
+                logging.error(f"jalv {self.jackname}: can't load the plugin state => {res}")
+        except Exception as e:
+            logging.error(f"{processor.get_basepath()}: can't restore the plugin state => {e}")
+        return False
 
     # Currently not used
     def add_preset(self, preset_uri, preset_name):

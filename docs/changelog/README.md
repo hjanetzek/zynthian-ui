@@ -8,15 +8,14 @@ developer-visible, as dated entries, newest first.
 | File | Strand |
 |---|---|
 | [01-upstream.md](01-upstream.md) | fixes for upstream (pull request zynthian/zynthian-ui#617) |
-| [02-tkfix.md](02-tkfix.md) | Tk UI improvements |
 | [03-port.md](03-port.md) | zynthian outside ZynthianOS: paths, desktop mode, PipeWire |
-| [04-ctrldev.md](04-ctrldev.md) | controller drivers, incl. the DrivenByMoss drivers |
 | [05-tkabs.md](05-tkabs.md) | toolkit-independent UI logic |
 | [06-loadopt.md](06-loadopt.md) | load and start-up time |
 | [07-qt.md](07-qt.md) | the Qt Quick UI |
-| [08-dbm.md](08-dbm.md) | the DrivenByMoss drivers' grid and Qt parts |
+| [08-ctrldev.md](08-ctrldev.md) | controller drivers, the DrivenByMoss drivers and their grid and Qt parts |
 | [09-devtools.md](09-devtools.md) | developer tools |
 | [10-docs.md](10-docs.md) | shared docs and plans |
+| [02-tkfix.md](02-tkfix.md) | retired strand: Tk UI improvements (branch `archive/tkfix-2026-11-28`) |
 
 ## One living commit per file
 
@@ -27,7 +26,8 @@ New entries are added by amending that commit, not by new commits.
 
 Exception: strand 01 is offered upstream as it is, so its changelog commit isn't in strand 01: it
 sits in strand 10, right below 10's own changelog commit (the pull request's description is the
-upstream-facing summary). New commits for strand 10 go below both.
+upstream-facing summary). A retired strand's file (02-tkfix.md) sits there too, next to 01's. New
+commits for strand 10 go below these.
 
 ## Entries
 

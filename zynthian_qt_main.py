@@ -1,4 +1,4 @@
-#!/usr/bin/python3
+#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 # ******************************************************************************
 # ZYNTHIAN PROJECT: Zynthian GUI
@@ -37,8 +37,9 @@ def run_under_qmlpreview():
     fd, exit_file = tempfile.mkstemp(prefix="zynthian-exit-")
     os.close(fd)
     env = dict(os.environ, ZYNTHIAN_QT_EXIT_FILE=exit_file)
-    # The script itself (executable, #!/usr/bin/python3): qmlpreview appends its option after
-    # the program, "python3 script" would get it as the interpreter's
+    # The script itself (executable, #!/usr/bin/env python3: on ZynthianOS the venv's python3,
+    # first in PATH): qmlpreview appends its option after the program, "python3 script" would
+    # get it as the interpreter's
     # stdin a pipe that stays open (nothing is written): qmlpreview reads commands from stdin and
     # quits, terminating the UI, at its end; the launcher's background job gets EOF (EIO) from the tty
     proc = subprocess.Popen([qmlpreview, "--verbose", os.path.abspath(__file__)] + sys.argv[1:], env=env,
@@ -57,6 +58,18 @@ def run_under_qmlpreview():
         code = 2  # the child crashed: restart (not 1, that drops the last state)
     os.unlink(exit_file)
     sys.exit(code)
+
+
+def window_size():
+    """The window's size when not full screen: ZYNTHIAN_QT_WINDOW_SIZE (WIDTHxHEIGHT, e.g. the
+    display's on ZynthianOS' virtual zynthian, whose X screen is larger), else 960x600"""
+    try:
+        w, h = (int(v) for v in os.environ.get("ZYNTHIAN_QT_WINDOW_SIZE", "").lower().split("x"))
+        if w > 0 and h > 0:
+            return [w, h]
+    except ValueError:
+        pass
+    return [960, 600]
 
 
 def report_exit(code):
@@ -371,6 +384,7 @@ def main():
         "mixerMeters": meters,
         "mainMeters": main_meters,
         "startFullScreen": os.environ.get("ZYNTHIAN_FULLSCREEN") == "1",
+        "startSize": window_size(),
         "zynUiRotation": ui_rotation if ui_rotation in (0, 90, 180, 270) else 0,
     })
     ui.frontend = frontend

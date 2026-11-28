@@ -124,6 +124,20 @@ upgrades (no package script loads rules itself). `test_vm.sh setup` and `qemu_co
 do the same on disks set up before (2026-11-21). Only the VMs: the devices and the packages keep
 their firewall. Check: `systemctl is-enabled nftables` = `masked`, `sudo nft list ruleset` empty.
 
+It also moves the ALSA sequencer's queues to the 1 ms system timer (2026-11-28):
+`/etc/modprobe.d/snd-seq-timer.conf` with `options snd-seq seq_default_timer_device=0`, also set at
+runtime with PipeWire and the session restarted. PipeWire's ALSA MIDI bridge (client
+`PipeWire-RT-Event`) keeps a sequencer queue running all the time, even without chains or MIDI
+traffic, by default on the kernel's high-resolution timer with a 160 µs period: about 6,250 timer
+interrupts a second. In the guest each one costs next to nothing (the guest looks 98 % idle, no busy
+process), but in a VM every interrupt is a VM exit, so the host's thread for that vCPU spins at
+99 %. With the system timer the busiest QEMU thread of an idle compare VM is at about 3 %. 1 ms
+doesn't matter for zynthian: MIDI clock and the step sequencer run in zynseq through JACK, not
+through this queue. `test_vm.sh setup`, `qemu_compare.sh start` and zynwidgets' `qt_vm.sh` (first
+start) do the same on existing disks. Check: `/proc/asound/seq/timer` shows `system timer` and a
+period of `0.001000000`; on the host, `top -H -p $(cat DIR/qemu.pid)` has no thread near 100 %.
+The devices run the same queue at 6.25 kHz; on real hardware that's much cheaper, not measured yet.
+
 ## Test your changes
 
 This repository's `tools` take `-V` for the VM (user@127.0.0.1, port `NURA_VM_PORT`, default
@@ -223,7 +237,7 @@ tools/qemu_compare.sh stop
   (`-p PORT` moves them; check: `tools/zynctl.sh --host 127.0.0.1 --port 8390 state`): its own VMs, not the
   user's or another agent's. The other tools reach them with `-V` and `NURA_VM_PORT=2242` / `2243`.
 - A new disk (first start, `-r`) links the user's downloaded image (`-i` for another), and is set up
-  once: SSH key, sudo and no firewall (`qemu_setup.sh`), nura-builds' package repository (the image has none),
+  once: SSH key, sudo, no firewall and the sequencer's 1 ms timer (`qemu_setup.sh`), nura-builds' package repository (the image has none),
   `apk upgrade`, grim and font-dejavu, and
   `ZYNTHIAN_OUTPUT_SCALE=1` in `/etc/default/zynthian` (the image's kiosk package before r21 uses the
   Duet's scale 1.5 in a VM). Then `switch_ui.sh` installs each VM's zynthian-ui package.

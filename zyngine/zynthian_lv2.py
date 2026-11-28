@@ -1403,6 +1403,20 @@ def get_node_value(node):
 
 plugin_ports_cache = {}  # Port descriptions indexed by plugin URI, cleared when LV2 data is reloaded
 
+LV2_STATE_INTERFACE = "http://lv2plug.in/ns/ext/state#interface"
+
+
+def plugin_has_state(plugin_url):
+    """Whether a plugin keeps state beyond its port values (it provides state:interface): the
+    host saves it with snapshots (zynthian_engine_jalv.get_plugin_state)"""
+    try:
+        world = get_world()
+        plugin = world.get_all_plugins()[plugin_url]
+        return plugin.has_extension_data(world.new_uri(LV2_STATE_INTERFACE))
+    except Exception as e:
+        logging.warning(f"Can't check the LV2 state support of '{plugin_url}' => {e}")
+        return False
+
 
 def get_plugin_ports(plugin_url):
     """Describe the control ports and property parameters of a plugin.

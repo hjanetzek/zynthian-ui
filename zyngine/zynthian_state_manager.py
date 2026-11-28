@@ -1040,6 +1040,7 @@ class zynthian_state_manager:
 
         self.save_zs3("zs3-0", "Last state")
         self.purge_zs3()
+        self.add_plugin_states(self.zs3["zs3-0"])
         state = {
             'schema_version': SNAPSHOT_SCHEMA_VERSION,
             'last_snapshot_fpath': self.last_snapshot_fpath,
@@ -1065,6 +1066,24 @@ class zynthian_state_manager:
         state['zynseq'] = self.zynseq.state
 
         return state
+
+    def add_plugin_states(self, zs3_state):
+        """Add the plugins' own state (LV2 state of jalv processors whose plugin has one) to a
+        ZS3's processor states, as "lv2_state" (docs/snapshot-plugin-state.md). Only for the
+        snapshot's initial state (zs3-0): ZS3s are recalled live, and restoring a plugin state
+        pauses the plugin.
+
+        zs3_state : ZS3 state, as from save_zs3()
+        """
+        for proc_id, proc_state in zs3_state.get("processors", {}).items():
+            processor = self.chain_manager.processors.get(proc_id)
+            get_plugin_state = getattr(getattr(processor, "engine", None), "get_plugin_state", None)
+            if not get_plugin_state:
+                continue
+            self.set_busy_details(f"saving {processor.get_basepath()} plugin state")
+            lv2_state = get_plugin_state(processor)
+            if lv2_state:
+                proc_state["lv2_state"] = lv2_state
 
     def export_chain(self, fpath, chain_id):
         """Save just a single chain to a snapshot file

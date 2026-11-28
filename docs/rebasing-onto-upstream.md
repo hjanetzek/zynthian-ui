@@ -77,7 +77,7 @@ and tkabs, qt needs everything below it, dbm needs qt and below.
 
 Rules:
 
-- The markers stay local (or are pushed only for review links) and are **never checked out** in a
+- The markers are pushed only with `tools/push-strands.sh` ([Strand PRs](#strand-prs)) and are **never checked out** in a
   worktree: `git rebase --update-refs` doesn't move branches that are checked out elsewhere.
 - Keep **exactly one set** of markers and no other branch at a commit inside `origin/tomita..main`:
   `--update-refs` moves every local branch that points into the rebased range (backup branches,
@@ -147,3 +147,30 @@ Other tasks:
   (already upstream) or conflicts at the bottom; a strand upstream took whole keeps only its
   changelog commit: give it a last entry, then drop the commit and delete the marker (or keep the
   file, moved into 10-docs' changelog block like 01's).
+
+### Strand PRs
+
+Each strand is a **draft pull request in the fork** (hjanetzek/zynthian-ui) onto the strand below
+it, for review links, a per-strand diff and CI at each strand's top. They are never merged.
+
+- `upstream-tomita` in the fork mirrors main's base (`git merge-base main origin/tomita`);
+  strand 01's PR targets it, 02's targets `strand/01-upstream`, and so on.
+- `tools/push-strands.sh [-n] [STRAND...]` (default all markers, `-n` dry run) pushes the mirror
+  and the markers with `--force-with-lease` against the fork's current value, creates missing
+  draft PRs, corrects a PR's base when the stack changed (a strand added or removed; PRs of
+  markers that are gone are only reported), and sets each PR's title ("strand 03-port: zynthian
+  outside ZynthianOS", from the changelog's header line) and body: a "draft, not for merging"
+  header, the strand's changelog (from its own tree, 01's from the top marker) and the commit
+  list. Links in the body point to the fork; issue references (`#123`, `owner/repo#123`),
+  upstream issue URLs and @mentions are put in code spans, so the PRs never show up in upstream
+  issues. Edits to the body on GitHub are overwritten by the next push.
+- It refuses while Actions runs are active in the fork or in nura-builds (no pushes while CI
+  runs; `-f` overrides), except runs of `strand/*` and `upstream-tomita`, which it cancels with
+  the push (concurrency per strand). It never pushes `main` or `testing`.
+- **CI:** no extra workflow. `.github/workflows/tests.yml` (in every strand, from the base on:
+  `on: push` and `pull_request`) runs the default suite on each pushed strand branch, i.e. at the
+  strand's top, and its check is on the head commit, so the PR shows it. The `pull_request`
+  event runs it a second time (the merge ref; same tree, as the base is an ancestor of the head).
+  The `upstream-tomita` push runs it at the base: the baseline for failures upstream already has.
+- When to run it: after placing commits or a rebase, once `strand-check.sh` passes and nothing
+  else runs in CI. Push `main` separately (its own force-push rules).

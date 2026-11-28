@@ -26,6 +26,13 @@ one command starts both at the V5 kit's screen size.
 - **Your own VM**: its own cache directory (`-d`) and ports (`-p`, `-w`). The user's VM uses the
   defaults (`~/.cache/nura-builds`, SSH 2222, webconf 8080 or the next free port): never start,
   reset or log into that one.
+- **Disk location**: VM directories (sparse disks of several GB each) go on the external drive,
+  `/mnt/ssd860/qemu/<name>/`, never directly into `~/.cache` (the home partition is nearly
+  full; 17 forgotten agent VMs once took 100 GB there). A symlink `~/.cache/<name>` pointing
+  there is fine, as the existing VMs have.
+- **Reuse, don't multiply**: use the existing pairs instead of a new pair per task: compare
+  (`nura-builds-compare-*`, SSH 2242/2243), compare2 (2252/2253), widgetshim (2332/2333),
+  widgetports (2342/2343). If you need a one-off VM, delete its directory when done.
 - **Headless, no audio**: `-D none -A none`. A window or sound on the user's desktop disturbs them.
 - **Stop it when done** (`kill $(cat DIR/qemu.pid)`); the disk stays for the next run.
 - No USB passthrough (`-U`) without asking: the controllers belong to the user's sessions.
@@ -36,7 +43,7 @@ one command starts both at the V5 kit's screen size.
 
 ```sh
 cd ~/bastel/github/zynthian-ui
-VM=$HOME/.cache/nura-builds-agent      # your directory
+VM=/mnt/ssd860/qemu/nura-builds-agent      # your directory
 mkdir -p "$VM"
 # first time: copy the user's downloaded image instead of downloading it again
 [ -f "$VM/zynthian-qemu-amd64.img.zst" ] || cp ~/.cache/nura-builds/zynthian-qemu-amd64.img.zst "$VM/"
@@ -81,10 +88,10 @@ emulated Intel HDA card). Keep the ports, so agents can still reach it:
 
 ```sh
 cd ~/bastel/github/zynthian-ui
-ssh -p 2232 user@127.0.0.1 sudo poweroff        # or: kill $(cat ~/.cache/nura-builds-agent/qemu.pid)
-tools/run_qemu.sh -d ~/.cache/nura-builds-agent -p 2232 -w 8092
+ssh -p 2232 user@127.0.0.1 sudo poweroff        # or: kill $(cat /mnt/ssd860/qemu/nura-builds-agent/qemu.pid)
+tools/run_qemu.sh -d /mnt/ssd860/qemu/nura-builds-agent -p 2232 -w 8092
 # a VM started from a copied disk: the image path as last argument (see "A second VM")
-tools/run_qemu.sh -d ~/.cache/nura-builds-agent-tk -p 2233 -w 8093 ~/.cache/nura-builds-agent-tk/zynthian-qemu-amd64.img
+tools/run_qemu.sh -d /mnt/ssd860/qemu/nura-builds-agent-tk -p 2233 -w 8093 /mnt/ssd860/qemu/nura-builds-agent-tk/zynthian-qemu-amd64.img
 ```
 
 Turn the volume down: snapshots start playing when they load. Ctrl+Alt+G releases the mouse;
@@ -182,10 +189,10 @@ start the copy **with the image path as argument**: without it, `run_qemu.sh` fi
 in that directory, downloads the latest image and unpacks it over the copy.
 
 ```sh
-mkdir -p ~/.cache/nura-builds-agent-tk
-cp --sparse=always ~/.cache/nura-builds-agent/zynthian-qemu-amd64.img ~/.cache/nura-builds-agent-tk/
-tools/run_qemu.sh -d ~/.cache/nura-builds-agent-tk -D none -A silent -p 2233 -w 8093 \
-    ~/.cache/nura-builds-agent-tk/zynthian-qemu-amd64.img
+mkdir -p /mnt/ssd860/qemu/nura-builds-agent-tk
+cp --sparse=always /mnt/ssd860/qemu/nura-builds-agent/zynthian-qemu-amd64.img /mnt/ssd860/qemu/nura-builds-agent-tk/
+tools/run_qemu.sh -d /mnt/ssd860/qemu/nura-builds-agent-tk -D none -A silent -p 2233 -w 8093 \
+    /mnt/ssd860/qemu/nura-builds-agent-tk/zynthian-qemu-amd64.img
 ssh -p 2233 user@127.0.0.1 'sudo sed -i "s/^ZYNTHIAN_UI=.*/ZYNTHIAN_UI=tk/" /etc/default/zynthian; sudo systemctl restart tinydm'
 ```
 

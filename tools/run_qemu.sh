@@ -17,8 +17,8 @@
 #               filesystem then once in the guest: sudo resize2fs /dev/vda2 (docs/qemu-testing.md)
 #   -m MEM      memory (default 4G)
 #   -c CPUS     virtual CPUs (default: half of this machine's)
-#   -R WxH      the screen's resolution (default 1280x800: 16:10 as the Duet, whose 1920x1200 at
-#               the kiosk's scale 1.5 is the same 1280x800 logical pixels), e.g. 1024x600, 800x480.
+#   -R WxH      the screen's resolution (default 800x480: the V5 kit's display), e.g. 1280x800
+#               (16:10 as the Duet: 1920x1200 at the kiosk's scale 1.5), 1024x600, 480x320 (v4).
 #               With a window the image's kiosk sets it (postmarketos-ui-zynthian r21 or newer)
 #   -D DISPLAY  gtk (default), sdl, or none: no window (agents, tests; screenshots with grim in the
 #               guest): OpenGL through egl-headless (qemu-ui-egl-headless). Headless (or without a
@@ -56,7 +56,7 @@ usage() { sed -n '2,/^set -eu/{/^set -eu/d;s/^# \{0,1\}//;p}' "$0"; exit "${1:-0
 
 url=https://github.com/hjanetzek/nura-builds/releases/download/zynthian-latest/zynthian-qemu-amd64.img.zst
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/nura-builds
-update=0 reset=0 size=8G mem=4G cpus= res=1280x800 display=gtk gl=on audio=virtio usb= ssh_port= web_port= ws_port= lan_mac= list=0 size_given=0
+update=0 reset=0 size=8G mem=4G cpus= res=800x480 display=gtk gl=on audio=virtio usb= ssh_port= web_port= ws_port= lan_mac= list=0 size_given=0
 while getopts urs:m:c:R:D:nA:U:p:w:S:d:lL:h opt; do
 	case $opt in
 		u) update=1 ;;

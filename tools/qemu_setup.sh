@@ -17,6 +17,14 @@ set -eu
 
 # (the same line in test_vm.sh and qemu_compare.sh setup)
 firewall_off='sudo systemctl disable -q --now nftables 2>/dev/null; sudo systemctl mask -q nftables && sudo nft flush ruleset'
+# (the same line in test_vm.sh, qemu_compare.sh and zynwidgets' qt_vm.sh setup) The ALSA sequencer's
+# queues on the 1 ms system timer instead of the HR timer (160 us): PipeWire's MIDI bridge keeps a
+# queue running, and in a VM every HR timer tick is a VM exit, a host CPU at 100 % (docs/qemu-testing.md)
+seq_timer='f=/etc/modprobe.d/snd-seq-timer.conf; if ! grep -qs "seq_default_timer_device=0" $f; then
+	printf "%s\n" "# tools/qemu_setup.sh: ALSA sequencer queues on the 1 ms system timer, not the HR timer (VM exits)" "options snd-seq seq_default_timer_device=0" | sudo tee $f >/dev/null
+	echo 0 | sudo tee /sys/module/snd_seq/parameters/seq_default_timer_device >/dev/null 2>&1
+	if systemctl is-active -q tinydm; then systemctl --user restart pipewire 2>/dev/null; sudo systemctl restart tinydm; fi
+fi; true'
 
 usage() { sed -n '2,/^set -eu/{/^set -eu/d;s/^# \{0,1\}//;p}' "$0"; exit "${1:-0}"; }
 port=2222 user=user key= password=147147
@@ -69,6 +77,8 @@ SSH_ASKPASS=$askpass SSH_ASKPASS_REQUIRE=force DISPLAY=${DISPLAY:-:0} ssh $opts 
 # for older disks.
 # shellcheck disable=SC2086
 ssh $opts -o BatchMode=yes "$user@127.0.0.1" "$firewall_off"
+# shellcheck disable=SC2086
+ssh $opts -o BatchMode=yes "$user@127.0.0.1" "$seq_timer"
 
 # shellcheck disable=SC2086
 ssh $opts -o BatchMode=yes "$user@127.0.0.1" 'sudo -n true' && echo "ready: ssh -p $port $user@127.0.0.1 (key login, passwordless sudo)"

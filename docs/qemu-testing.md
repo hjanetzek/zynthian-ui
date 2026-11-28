@@ -28,8 +28,10 @@ one command starts both at the V5 kit's screen size.
   reset or log into that one.
 - **Disk location**: VM directories (sparse disks of several GB each) go on the external drive,
   `/mnt/ssd860/qemu/<name>/`, never directly into `~/.cache` (the home partition is nearly
-  full; 17 forgotten agent VMs once took 100 GB there). A symlink `~/.cache/<name>` pointing
-  there is fine, as the existing VMs have.
+  full; 17 forgotten agent VMs once took 100 GB there). The VM scripts (run_qemu.sh,
+  qemu_compare.sh, test_vm.sh, zynthianos_vm.sh, and zynwidgets' tools/vm) take their default
+  directories from **`ZYN_VM_BASE`** (here `/mnt/ssd860/qemu`, set in the shell profile;
+  unset: `~/.cache`). No symlinks in `~/.cache`; pass `-d $ZYN_VM_BASE/<name>` for your own VM.
 - **Reuse, don't multiply**: use the existing pairs instead of a new pair per task: compare
   (`nura-builds-compare-*`, SSH 2242/2243), compare2 (2252/2253), widgetshim (2332/2333),
   widgetports (2342/2343). If you need a one-off VM, delete its directory when done.
@@ -43,7 +45,7 @@ one command starts both at the V5 kit's screen size.
 
 ```sh
 cd ~/bastel/github/zynthian-ui
-VM=/mnt/ssd860/qemu/nura-builds-agent      # your directory
+VM=$ZYN_VM_BASE/nura-builds-agent      # your directory (ZYN_VM_BASE: /mnt/ssd860/qemu here)
 mkdir -p "$VM"
 # first time: copy the user's downloaded image instead of downloading it again
 [ -f "$VM/zynthian-qemu-amd64.img.zst" ] || cp ~/.cache/nura-builds/zynthian-qemu-amd64.img.zst "$VM/"

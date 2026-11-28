@@ -21,7 +21,7 @@ Usage: qemu_compare.sh [options] [start | stop | status | shot [DIR] | ssh qt|tk
   -r          fresh disks from the image (discards both VMs'"'"' changes)
   -i IMAGE    the image (.img.zst) for new disks (default: the user'"'"'s downloaded one,
               ~/.cache/nura-builds/zynthian-qemu-amd64.img.zst, else run_qemu.sh downloads it)
-  -d BASE     directories BASE-qt and BASE-tk (default ~/.cache/nura-builds-compare)
+  -d BASE     directories BASE-qt and BASE-tk (default $ZYN_VM_BASE/nura-builds-compare, ZYN_VM_BASE defaults to ~/.cache)
   -p PORT     SSH ports PORT (Qt) and PORT+1 (Tk), webconf 8080 + the same offset
               (default 2242: 2242/2243, webconf 8100/8101)
   -W PORT     webconf ports PORT (Qt) and PORT+1 (Tk), when the default ones are taken (a taken
@@ -42,8 +42,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 
 usage() { printf '%s\n' "$usage_text"; exit "${1:-0}"; }
 
-gui=0 tk=tomita res=800x480 reset=0 base=$HOME/.cache/nura-builds-compare port=2242 web= mem=3G lan=0
-image=${XDG_CACHE_HOME:-$HOME/.cache}/nura-builds/zynthian-qemu-amd64.img.zst
+gui=0 tk=tomita res=800x480 reset=0 base=${ZYN_VM_BASE:-${XDG_CACHE_HOME:-$HOME/.cache}}/nura-builds-compare port=2242 web= mem=3G lan=0
+image=${ZYN_VM_BASE:-${XDG_CACHE_HOME:-$HOME/.cache}}/nura-builds/zynthian-qemu-amd64.img.zst
 while getopts gT:R:ri:d:p:W:m:lh opt; do
 	case $opt in
 		g) gui=1 ;;

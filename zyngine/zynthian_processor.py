@@ -906,6 +906,12 @@ class zynthian_processor:
         else:
             res = False
 
+        # Restore the plugin's own state saved with a snapshot (LV2 state), over the preset
+        if state.get("lv2_state"):
+            set_plugin_state = getattr(self.engine, "set_plugin_state", None)
+            if set_plugin_state and set_plugin_state(self, state["lv2_state"]):
+                res = True
+
         # Set controller values
         if "controllers" in state:
             # Flag controllers to avoid collisions from preset feedback values

@@ -59,21 +59,24 @@ The check, after every rebase:
 | Marker | What |
 |---|---|
 | `strand/01-upstream` | self-contained fixes for upstream (zynmixer, zynseq, snapshots, engines, xfail drops); applies directly on tomita |
-| `strand/02-tkfix` | Tk UI improvements that aren't abstraction; applies directly on tomita |
 | `strand/03-port` | the non-ZynthianOS port: `zynthian_paths`, desktop mode, `desktop/`, PipeWire, read-only data, OSC status query |
-| `strand/04-ctrldev` | controller drivers: user driver folders, `ZYNTHIAN_CTRLDEV_PATH`, HID drivers; the DrivenByMoss (DBM) drivers (`zyngine/ctrldev/dbm_zynthian/`, `zynthian_ctrldev_*dbm*`, `tests/dbm/`, `docs/dbm/`; need DrivenByMoss) |
 | `strand/05-tkabs` | the toolkit-independent UI-logic modules (`zyngui/zynthian_*_data.py`, …) and the Tk screens using them |
-| `strand/06-loadopt` | load and start-up time: jalv -B, lazy imports and lilv, LV2 caches, stop timeouts, engine output drain |
+| `strand/06-loadopt` | load and start-up time: jalv -B, lazy imports and lilv, LV2 caches, stop timeouts, engine output drain; LV2 plugin state in snapshots (built on its lazy lilv world and jalv changes) |
 | `strand/07-qt` | the Qt Quick UI: `zynqt/`, `zynthian_qt_main.py`, Qt tests, the Qt docs (`qt-*.md`, `qt-port-plan.md`) |
-| `strand/08-dbm` | the DrivenByMoss drivers' parts on chain control's grid and the Qt UI (host pages, controller views); needs 05 and 07 (number 08 was the Nura packaging, now in nura-builds) |
+| `strand/08-ctrldev` | controller drivers: user driver folders, `ZYNTHIAN_CTRLDEV_PATH`, HID drivers; the DrivenByMoss (DBM) drivers (`zyngine/ctrldev/dbm_zynthian/`, `zynthian_ctrldev_*dbm*`, `tests/dbm/`, `docs/dbm/`; need DrivenByMoss) and their parts on chain control's grid and the Qt UI (host pages, controller views); needs 05 and 07 |
 | `strand/09-devtools` | `tools/` (test VM, QEMU, sync, profiling, screenshots) and its docs (qemu-testing, test-vm, performance-measurement) |
 | `strand/10-docs` | the shared logs and plans: upstream-candidates, rebase notes, architecture, plans |
+
+Numbers 02 and 04 are free: `02-tkfix` (Tk UI improvements) was retired on 2026-11-29, its
+commits kept on branch `archive/tkfix-2026-11-28` (on tomita, outside main), its fixes moved to
+01, its changelog file kept in 10-docs' changelog block; `04-ctrldev` was merged into
+`08-ctrldev` the same day (the controller drivers moved above 07).
 
 Which strand a commit belongs to: by file first (`zynqt/` → qt, `tools/` → devtools, `desktop/` →
 port, strand-specific docs with their strand, other `docs/` → docs); code by what it does. A commit
 touching several strands' files is split by file. Nura packaging (recipes, sessions, `deploy.sh`)
 goes to nura-builds, not here. Dependencies run upwards only: tkabs needs port, loadopt needs port
-and tkabs, qt needs everything below it, dbm needs qt and below.
+and tkabs, qt needs everything below it, ctrldev needs qt and below.
 
 Rules:
 
@@ -137,9 +140,9 @@ Other tasks:
   `tools/test_vm.sh sync ../zr-06 && (cd ../zr-06 && <main>/tools/test_vm.sh run default)`
   (the VM keys trees by directory name; the worktree must sit next to `zyncoder` and
   `zynthian-data`). Test the tops of the strands that changed.
-- **Offer a strand upstream:** upstream, tkfix and port apply directly on tomita:
+- **Offer a strand upstream:** upstream and port apply directly on tomita:
   `git format-patch origin/tomita..strand/01-upstream`, or for one strand alone on a copy:
-  `git switch -c offer/tkfix strand/02-tkfix~1 && git rebase --onto origin/tomita strand/01-upstream`
+  `git switch -c offer/port strand/03-port~1 && git rebase --onto origin/tomita strand/01-upstream`
   (`~1`: without the strand's changelog commit; never rebase a marker itself; the copy leaves
   main's range with the rebase). The curated
   `tk-ui-abstraction` branch stays the upstream offer of tkabs.
@@ -154,7 +157,7 @@ Each strand is a **draft pull request in the fork** (hjanetzek/zynthian-ui) onto
 it, for review links, a per-strand diff and CI at each strand's top. They are never merged.
 
 - `upstream-tomita` in the fork mirrors main's base (`git merge-base main origin/tomita`);
-  strand 01's PR targets it, 02's targets `strand/01-upstream`, and so on.
+  strand 01's PR targets it, 03's targets `strand/01-upstream`, and so on.
 - `tools/push-strands.sh [-n] [STRAND...]` (default all markers, `-n` dry run) pushes the mirror
   and the markers with `--force-with-lease` against the fork's current value, creates missing
   draft PRs, corrects a PR's base when the stack changed (a strand added or removed; PRs of

@@ -146,6 +146,7 @@ Window {
             visible: zyn.topBarShown
             barStart: root.elbowShown ? root.elbowArm + 6 : 0
             frameColor: frame.color
+            frameLearning: frame.learning
             title: zyn.currentList ? zyn.currentList.title : root.screenTitle(zyn.currentScreen)
         }
 

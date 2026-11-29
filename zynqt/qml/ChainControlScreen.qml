@@ -24,6 +24,12 @@ Rectangle {
     readonly property bool tkShown: tkWidget && !tkView.collapsed && !(cc.selectMode && tkView.hideOnSelect)
     readonly property string tkPlacement: tkView && tkView.placement !== "" ? tkView.placement : Theme.thirdPartyWidgetPlacement
     readonly property real tkReserve: !tkShown ? 0 : tkPlacement === "lowerHalf" ? 0.5 : tkPlacement === "lowerThird" ? 1 / 3 : 0
+    // The widget over the whole content area (placement "overlay"): the page list and the grid
+    // below get no input. Stacking isn't enough: Qt delivers a press to the pointer handlers of
+    // the items below too (passive grabs), and the grid's DragHandlers take a drag over from
+    // the widget's touch area past the drag threshold (the widget's slider stops, the controller
+    // under the finger moves); the list's TapHandlers select a page on a tap between controls
+    readonly property bool tkCovers: tkShown && tkReserve === 0
 
     color: Theme.background
 
@@ -118,6 +124,7 @@ Rectangle {
             width: parent.width - controllers.width - (controllers.visible ? 1 : 0)
             height: root.widgetHalf ? Math.floor(parent.height / 2) : Math.floor(parent.height * (1 - root.tkReserve))
             visible: (root.cc.widgetType === "" || root.widgetHalf || root.tkWidget) && !root.gridShown
+            enabled: !root.tkCovers
             color: Theme.listBackground
 
             ListView {
@@ -177,6 +184,7 @@ Rectangle {
             width: parent.width
             height: Math.floor(parent.height * (1 - root.tkReserve))
             active: root.cc.gridLayout
+            enabled: !root.tkCovers
             visible: root.gridShown
             sourceComponent: Component { ControlGrid { cc: root.cc } }
         }

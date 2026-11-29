@@ -169,3 +169,20 @@ def test_inherited_zynthian_environment_is_ignored(tmp_path):
     for f, text in files.items():
         assert f.read_text() == text, f"{f} was modified"
     assert sorted(p.name for p in config.iterdir()) == ["jalv", "wiring-profiles", "zynthian_envars.sh"]
+
+
+# --- no processes from multiprocessing ---------------------------------------
+def test_controller_driver_midiproc_is_not_forked(state_manager, fake_subprocess):
+    """A driver's midiproc task is a real JACK client in a forked process: libjack, killed by the driver's
+    end() while it creates JACK2's metadata database in /dev/shm, leaves it broken for every later jackd."""
+    import multiprocessing
+    from zyngine.ctrldev.zynthian_ctrldev_behringer_motor import zynthian_ctrldev_behringer_motor as cls
+    driver = cls(state_manager, 3, 7)
+    driver.init()
+    try:
+        assert [p.args for p in fake_subprocess.processes] == [(driver.midiproc_jackname,)]
+        assert multiprocessing.active_children() == []
+    finally:
+        driver.end()
+    with pytest.raises(RuntimeError, match="must not start processes"):
+        multiprocessing.context.Process(target=print).start()  # The real class, e.g. subclassed by a driver

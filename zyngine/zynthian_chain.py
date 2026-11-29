@@ -433,10 +433,15 @@ class zynthian_chain:
             self.midi_routes[output] = sources
         # Feed output of MIDI chain to all audio processors - ideally this should only feed processors with
         # MIDI inputs but it is probably as simple to let autoconnect deal with that.
+        # Audio processors get what the synth gets: the last MIDI tool's output, else (no MIDI tools)
+        # the chain's MIDI input, as autoconnect feeds the synth (vocoders, pitch-tracking effects, ...)
+        fx_sources = sources
+        if not fx_sources and len(self.midi_slots) == 0:
+            fx_sources = self.midi_in
         for slot in self.audio_slots:
             for proc in slot:
                 if proc.eng_code not in ["MI", "MR"] and proc.engine is not None:
-                    self.midi_routes[proc.engine.jackname] = sources
+                    self.midi_routes[proc.engine.jackname] = fx_sources
 
     def rebuild_graph(self):
         """Build dictionary of lists of destinations mapped by source"""

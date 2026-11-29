@@ -1496,8 +1496,10 @@ class ChainControl(QObject):
             self._set_learning(MIDI_LEARNING_DISABLED, False)
 
     def toggle_midi_learn(self, i=None):
-        """CUIA TOGGLE_MIDI_LEARN: off -> chain -> global -> off (the ALSA mixer starts global);
-        with a controller slot, learn that one. On the key range page: learn the note range"""
+        """CUIA TOGGLE_MIDI_LEARN: off -> chain -> global -> off (processors without a chain, e.g.
+        the ALSA mixer, tempo, audio2midi and the audio player, start global, as
+        zynthian_gui_control since upstream 8a24339c); with a controller slot, learn that one. On
+        the key range page: learn the note range"""
         if self._is_key_range():
             if self.note_learn:
                 self.exit_midi_learn()
@@ -1506,7 +1508,9 @@ class ChainControl(QObject):
                 self.ui.state_manager.set_midi_learn(True)
                 self.learnChanged.emit()
             return
-        default = MIDI_LEARNING_GLOBAL if getattr(self.special_processor, "eng_code", None) in ("MX", "AM") \
+        # A chain binding needs a chain: _midi_cc binds nothing in chain mode without one
+        proc = self.special_processor
+        default = MIDI_LEARNING_GLOBAL if proc is not None and getattr(proc, "chain_id", None) is None \
             else MIDI_LEARNING_CHAIN
         if i is not None:
             zctrl = self.controllers[i].zctrl if 0 <= i < 4 else None

@@ -2417,6 +2417,7 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         sm = self.state_manager
         try:
             sm.power_save_check()
+            self.power_save_feedback()  # "power_save" websocket feedback (zynthian_websocket), as zynthian_gui
             if sm.power_save_mode and zynthian_gui_config.power_save_secs <= 0 and sm.last_event_flag:
                 sm.reset_event_flag()
                 sm.set_power_save_mode(False)

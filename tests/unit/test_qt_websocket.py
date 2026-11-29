@@ -485,3 +485,15 @@ def test_malformed_zynpot_and_zynswitch_cuias_are_dropped():
     ZynUI.websocket_cuia(host, "ZYNPOT", [3, 1], "WS#1")
     ZynUI.websocket_cuia(host, "SELECT", 4, "WS#1")
     assert drain(host.cuia_queue) == [("ZYNPOT", [3, 1], "WS#1"), ("SELECT", [4], "WS#1")]
+
+
+def test_power_save_tick_sends_the_power_save_feedback():
+    """As zynthian_gui's control loop: the power save check is followed by the "power_save" feedback
+    (upstream 533cbae3), which the mixin sends only on a change"""
+    calls = []
+    sm = SimpleNamespace(power_save_check=lambda: None, power_save_mode=False, last_event_flag=False)
+    fake = SimpleNamespace(state_manager=sm, power_save_feedback=lambda: calls.append(sm.power_save_mode))
+    ZynUI._power_save_tick(fake)
+    sm.power_save_mode = True
+    ZynUI._power_save_tick(fake)
+    assert calls == [False, True]

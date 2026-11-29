@@ -1458,6 +1458,14 @@ class ChainControl(QObject):
             hasattr(self.special_processor, "low")
 
     @Property(str, notify=learnChanged)
+    def learnMode(self):
+        """MIDI learn as a mode for the theme (the enterprise frame's colour): "chain", "global"
+        or "" (not learning; the note range learning counts as chain)"""
+        if self.note_learn or self.midi_learning == MIDI_LEARNING_CHAIN:
+            return "chain"
+        return "global" if self.midi_learning == MIDI_LEARNING_GLOBAL else ""
+
+    @Property(str, notify=learnChanged)
     def learnText(self):
         if self.note_learn:
             return "Learning the note range: play the lowest and the highest note"

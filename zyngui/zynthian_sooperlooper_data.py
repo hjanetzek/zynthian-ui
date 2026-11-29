@@ -6,6 +6,8 @@
 # button states from the engine's monitors, the actions sent to SooperLooper), used by the Tk
 # and Qt UIs.
 #
+# Copyright (C) 2022-2026 Brian Walton <riban@zynthian.org>
+#
 # This program is free software; you can redistribute it and/or
 # modify it under the terms of the GNU General Public License as
 # published by the Free Software Foundation; either version 2 of

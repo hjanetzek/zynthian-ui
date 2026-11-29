@@ -6,6 +6,8 @@
 # position 0..1 along an axis and back, logarithmic controllers on a log scale), used by the Tk
 # and Qt UIs. The two controllers are state_manager.zctrl_x / zctrl_y.
 #
+# Copyright (C) 2015-2026 Fernando Moyano <jofemodo@zynthian.org>
+#
 # This program is free software; you can redistribute it and/or
 # modify it under the terms of the GNU General Public License as
 # published by the Free Software Foundation; either version 2 of

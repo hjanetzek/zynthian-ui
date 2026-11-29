@@ -6,6 +6,9 @@ testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-ra --strict-markers --strict-config"
 timeout = 60
+# A test blocked in a C call (a JACK client waiting for its server) never gets the signal method's SIGALRM
+# handled: the thread method dumps every stack and ends the run instead of hanging it until CI kills the job.
+timeout_method = "thread"
 markers = [
     "unit: pure-Python unit test, no hardware (default)",
     "integration: several real core objects wired together, native layer faked",

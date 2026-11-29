@@ -22,7 +22,7 @@ Panel {
     readonly property bool continuous: kind === "float" || kind === "integer"
     readonly property int pad: Math.max(3, Math.round(Math.min(width, height) * 0.07) + Math.round(root._c / 3))
     readonly property real nameSize: Math.max(9, Math.min(18, height * 0.15)) / Theme.fontScale
-    readonly property real valueSize: Math.max(10, Math.min(24, height * 0.2)) / Theme.fontScale
+    readonly property real valueSize: Math.max(10, Math.min(24, height * 0.2)) * Theme.controlCellValueScale / Theme.fontScale
     readonly property int barHeight: Math.max(4, Math.round(height * 0.09))
 
     visible: ctrl !== null && ctrl.valid
@@ -70,8 +70,10 @@ Panel {
             color: Theme.text
             size: root.nameSize
             title: true
-            wrapMode: Text.Wrap
-            maximumLineCount: 2
+            wrapMode: Theme.controlCellNameLines > 1 ? Text.Wrap : Text.NoWrap
+            maximumLineCount: Theme.controlCellNameLines
+            fontSizeMode: Theme.controlCellNameLines > 1 ? Text.FixedSize : Text.HorizontalFit
+            minimumPixelSize: 8
             elide: Text.ElideRight
             lineHeight: 0.9
         }
@@ -84,7 +86,7 @@ Panel {
             height: Math.round(root.valueSize * Theme.fontScale * 1.25)
             verticalAlignment: Text.AlignBottom
             text: root.active ? root.ctrl.valueText : ""
-            color: Theme.text
+            color: Theme.valueText
             size: root.valueSize
             body: true      // values keep their units' case (dB, Hz)
             title: true

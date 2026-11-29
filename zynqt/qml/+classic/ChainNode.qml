@@ -36,12 +36,15 @@ Item {
         }
         borderColor: cn.selected ? (zyn.movingProcessor ? Theme.marker : Theme.frameActive) : Theme.frame
         borderWidth: cn.selected ? Math.max(2, Theme.frameWidth) : Theme.frameWidth
+        opacity: cn.node.bypassed ? Theme.nodeBypassedOpacity : 1
         Label {
             anchors.centerIn: parent
             width: parent.width - 8
             height: parent.height - 4
             text: cn.node.title || ""
-            color: cn.node.bypassed ? Theme.textBypassed : Theme.text
+            color: cn.node.bypassed && Theme.nodeBypassedOpacity >= 1 ? Theme.textBypassed
+                   : (cn.node.kind === "midi" || cn.node.kind === "synth" || cn.node.kind === "audio"
+                      || cn.node.kind === "special" ? Theme.nodeText : Theme.text)
             size: 14
             fontSizeMode: Text.Fit
             minimumPixelSize: 8

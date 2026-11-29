@@ -36,6 +36,11 @@ QtObject {
     property color dim: "#d0000000"                         // behind dialogs (confirm, value editor)
     property color dimBusy: "#c0000000"                 // behind the busy message
     property color link: "#5ab4f0"                       // links in the help pages
+    // Values and reading text (controller values, the info pane's and help's body text): text in
+    // most themes; enterprise sets values apart from labels (pale blue-gray on orange labels)
+    property color valueText: text
+    property color helpHeading: "#c0c0c0"                // help pages: h2, h3
+    property color helpNote: "#f0d080"                   // help pages: note blocks
 
     // Status colours: top bar flags and alerts, MIDI binding of controllers, launcher pads
     property color alert: "#ff0000"
@@ -61,6 +66,8 @@ QtObject {
     property color divider: "#666666"
     property color connector: "#aaaaaa"
     property color statusLine: "#f0f000"    // status text under a list (MIDI learn waiting)
+    property color nodeText: text            // the label on a processor block
+    property real nodeBypassedOpacity: 1     // a bypassed block (1: its label in textBypassed)
 
     // Pattern editor: grid rows (black keys darker) and lines, notes (hue; lighter with
     // velocity), the selected block, CC bars; toolbar buttons switched on, recording
@@ -79,7 +86,18 @@ QtObject {
     property color ccBar: "#305070"
     property color ccBarCurrent: "#4080c0"
     property color buttonOn: "#206030"
+    property color buttonOnText: text        // the label on a lit button
     property color buttonRecord: "#a02020"
+    // Piano keys left of the grid (white / black, their note names), the velocity bar under them,
+    // the ruler under the grid (its beat numbers), the CC view's value scale (Tk's colours)
+    property color patternKeyWhite: "#ffffff"
+    property color patternKeyBlack: "#000000"
+    property color patternKeyWhiteText: background
+    property color patternKeyBlackText: "#ffffff"
+    property color velocityBar: "#ffff00"
+    property color patternRuler: "#282828"
+    property color patternRulerText: "#a0a0a0"
+    property color ccLaneText: "#ffffff"
     // Pattern editor playhead: a vertical line across the grid (and the CC view) moving smoothly,
     // a gradient tail behind it (left, the direction of travel; plain Rectangle + Gradient, no
     // shaders: the software renderer draws it too), a marker in the ruler below. The tail's alpha
@@ -137,6 +155,10 @@ QtObject {
     // List section headers ("> MIDI")
     property color separator: "#2a323d"
     property color separatorText: "#e0e0e0"
+    // "pill": a row like the entries, filled in separator, its text as is; "bar": an LCARS header
+    // (a short block in separator, the label in separator on the background after it, Tk's text
+    // markers "> " and "XX> " left out): structure, not a button
+    property string separatorStyle: "pill"
 
     // Outlines: frame around panels, frameActive around the current/active one
     property color frame: "transparent"
@@ -156,9 +178,11 @@ QtObject {
     property real keyRadius: 0
 
     // Keypad: filled keys (keyFills by key, BACK in keyBack, SEL and CTRL in keyYes) with dark
-    // labels (keyFilledText) at the bottom right
+    // labels (keyFilledText) at the bottom right; keyGroupFills (key index -> colour, the keys of
+    // zynthian_gui_touchkeypad_v5) over all of these: keys coloured by function
     property bool keyFilled: false
     property var keyFills: []
+    property var keyGroupFills: ({})
     property color keyFilledText: "#000000"
 
     // Frame: an elbow from the top bar down the left of the screens, bar colours of the top bar
@@ -166,6 +190,32 @@ QtObject {
     property real elbowBar: 0
     property color elbowColor: "transparent"
     property var barColors: []
+    // The frame's colour by screen family and mode (keys: control, mixer, sequencer, menu,
+    // learnChain, learnGlobal; a missing key: elbowColor). Learning pulses (with animate)
+    property var elbowColors: ({})
+    // The vertical bar below the elbow's corner in blocks with black gaps, the top one a number
+    // block (the chain's MIDI channel on chain screens)
+    property bool elbowBlocks: false
+    property var elbowBlockColors: []
+    // The top bar's segments (barColors) show status: tempo in the long one, MIDI activity, CPU
+    // load / xruns, recording in the end cap (dim when idle)
+    property bool barStatus: false
+    // The heart's colour by CPU load (low, mid, high; empty: Tk's green to yellow to red)
+    property var cpuColors: []
+    // Optional LCARS touch column (Admin > LCARS Touch Column, ZYNTHIAN_QT_TOUCH_COLUMN): the
+    // elbow's vertical bar as a column of screen keys this wide (themes with an elbow)
+    property real touchColumnWidth: 64
+    // its keys, top to bottom: label, CUIA, colour
+    property var touchColumnKeys: []
+
+    // Motion: the theme animates (frame colour changes, the learn pulse, press feedback, screen
+    // cross-fades). Only colour / opacity animations, no shaders or layers. animationsEnabled is
+    // the user's setting (Admin > Animations, ZYNTHIAN_QT_ANIMATIONS; Main.qml binds it); animate
+    // is what components test
+    property bool motion: false
+    property bool animationsEnabled: true
+    readonly property bool animate: motion && animationsEnabled
+    property int motionMs: 200
 
     // Type: fontFamily for titles, list entries and keys; textFamily for small and body text
     // ("" in a palette: Qt's default font); caps puts titles and labels in upper case
@@ -241,6 +291,11 @@ QtObject {
     // below each controller, the side chain's background (select mode)
     property real controllerColumn: 0.3
     property real controllerGap: 2
+    // classic's controller slots without a controller: a plate (false) or negative space, the
+    // background with a dim dash (true)
+    property bool controllerEmptyOpen: false
+    // their names shrink down to this size (classic size) before they are elided; 0: they don't
+    property real controllerNameMinSize: 0
     property color sideChainBackground: background
     // Chain control's grid layouts (ControlGrid, docs/qt-control-grid.md): the layout when the user
     // chose none ("v5", "grid4x6", "grid8x6"), whether the theme has them (v4: false), the page
@@ -257,7 +312,14 @@ QtObject {
     // The chain controllers' section: a fixed colour of its own (the processors keep theirs)
     property color controlGridChainColor: "#d8d8d8"
     property bool controlGridHeaderFilled: false
+    // A single-processor chain's voices / parts (pages grouped by their titles' first word,
+    // control_grid.page_groups) in these colours after the section's own (empty: one colour)
+    property var controlGridGroupColors: []
     property int controlCellSegments: 0
+    // classic's cells: the value's size (times the classic size), the name's lines (1: shrunk
+    // to fit one line, then elided)
+    property real controlCellValueScale: 1.0
+    property int controlCellNameLines: 2
     // how long a page's widget shows over its cells after a change (ms)
     property int controlGridWidgetMs: 1800
     // Third-party widgets (Tk code on the widget shim, zynqt/widget_shim.py) on chain control, in
@@ -270,14 +332,21 @@ QtObject {
     // controller drivers): a thin frame, subtle next to the page's frameActive
     property color controlGridCurrent: Qt.rgba(textOff.r, textOff.g, textOff.b, 0.5)
     property real controlGridCurrentWidth: 1
+    // the selected cell also gets a cap (a bar at its left edge) in controlGridCurrent: width, 0 none
+    property real controlGridCurrentCap: 0
+    // a page header's right side: the processor's name ("name") or the page's number ("number")
+    property string controlGridPageTag: "name"
     property real tileMargin: 1                     // around grid tiles and list rows
     property color infoBackground: background       // the selector's info pane
+    property color infoBracket: "transparent"       // a bracket on its left and top (LCARS data panel)
     property color dialogFrame: "transparent"       // around dialog buttons and the keyboard
     property color xyFrame: panel                   // around the X-Y pad
     property color keyboardBackground: "#f0101418"  // the on-screen keyboard
     property color keyboardHighlight: "#205080"     // its highlighted key ...
     property color keyboardHighlightText: text      // ... and the label on it
     property real keyLineHeight: 1.0                // keypad labels on two lines
+    // The smallest text plugin widgets (zynwidgets, PortTheme.minLabelPx) shrink labels to
+    property real minLabelPx: 7
     property real dialogScale: 1.0                  // sizes of the dialogs over the screens (confirm, value editor, help, busy, info)
 
     // UI rotated by 90/270 in QML (Main.qml, ZYNTHIAN_UI_ROTATION): DragHandlers without a target

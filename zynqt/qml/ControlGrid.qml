@@ -32,6 +32,12 @@ Item {
         const c = Theme.controlGridColors
         return c.length ? c[colorIndex % c.length] : Theme.select
     }
+    // A page's colour: its section's, a single-processor chain's later voices in
+    // Theme.controlGridGroupColors (group: the page's, control_grid.page_groups)
+    function pageAccent(colorIndex, group) {
+        const g = Theme.controlGridGroupColors
+        return group > 0 && colorIndex >= 0 && g.length ? g[(group - 1) % g.length] : accent(colorIndex)
+    }
 
     // Page list (as the v5 layout's), the grid's rows marked at the left
     Rectangle {
@@ -108,6 +114,7 @@ Item {
                 readonly property int row: Math.floor(index / grid.perRow)
                 readonly property int part: index % grid.perRow
                 readonly property var info: grid.blocks[index] || ({})
+                readonly property color accent: grid.pageAccent(info.colorIndex || 0, info.group || 0)
                 x: part * area.pageWidth
                 y: row * area.rowHeight
                 width: area.pageWidth - grid.gap
@@ -118,12 +125,13 @@ Item {
                     z: 1
                     visible: page.info.valid === true
                     title: page.info.title || ""
-                    section: page.info.section || ""
+                    section: Theme.controlGridPageTag === "number" && page.info.number
+                             ? String(page.info.number).padStart(2, "0") : (page.info.section || "")
                     sectionIndex: page.info.sectionIndex || 0
                     selected: page.info.selected === true
                     first: page.info.first === true
                     empty: page.info.empty === true
-                    accent: grid.accent(page.info.colorIndex || 0)
+                    accent: page.accent
                     headerHeight: area.headerHeight
                 }
                 Item {
@@ -145,15 +153,25 @@ Item {
                             anchors.fill: parent
                             ctrl: slot.ctrl
                             dimmed: grid.cc.selectMode
-                            accent: grid.accent(slot.ctrl ? slot.ctrl.colorIndex : 0)
+                            accent: page.accent
                         }
                         // The selected cell (ChainControl.cell, shared with controller drivers)
                         Rectangle {
                             anchors.fill: parent
                             visible: slot.ctrl !== null && slot.ctrl.current && !grid.cc.selectMode
                             color: "transparent"
+                            radius: Theme.panelRadius > 0 ? Math.min(Theme.panelRadius, width / 2, height / 2) : 0
                             border.color: Theme.controlGridCurrent
                             border.width: Theme.controlGridCurrentWidth
+                            // the cap: a bar at the left edge (enterprise)
+                            Rectangle {
+                                visible: Theme.controlGridCurrentCap > 0
+                                width: Theme.controlGridCurrentCap
+                                height: parent.height
+                                topLeftRadius: parent.radius
+                                bottomLeftRadius: parent.radius
+                                color: Theme.controlGridCurrent
+                            }
                         }
                         ControlCellTouch { ctrl: slot.ctrl }
                     }

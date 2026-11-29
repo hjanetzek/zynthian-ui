@@ -76,8 +76,10 @@ Item {
         id: k
 
         property int key
-        // Enterprise: filled keys, BACK red, SEL and CTRL green, the others in shades of amber
-        readonly property color fill: k.key === 12 ? Theme.keyBack
+        // Filled keys: by function (Theme.keyGroupFills, enterprise), else BACK in keyBack, SEL
+        // and CTRL in keyYes, the others from keyFills
+        readonly property color fill: Theme.keyGroupFills[k.key] !== undefined ? Theme.keyGroupFills[k.key]
+                                      : k.key === 12 ? Theme.keyBack
                                       : (k.key === 14 || k.key === 2 ? Theme.keyYes
                                          : (Theme.keyFills.length ? Theme.keyFills[k.key % Theme.keyFills.length] : Theme.keyBackground))
 

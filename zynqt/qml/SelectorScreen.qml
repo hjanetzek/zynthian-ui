@@ -108,23 +108,39 @@ Item {
             required property bool separator
             required property bool entryEnabled
             readonly property bool current: index === list.currentIndex
+            // Section headers as LCARS bars (Theme.separatorStyle "bar"): a short block, the label
+            // on the background after it, without Tk's text markers ("> MIDI", "SD> ...")
+            readonly property bool headerBar: separator && Theme.separatorStyle === "bar"
 
             width: list.width
             height: Theme.listRowHeight
-            color: separator ? Theme.separator : (current ? Theme.select : Theme.panel)
+            color: headerBar ? "transparent" : (separator ? Theme.separator : (current ? Theme.select : Theme.panel))
             borderColor: separator ? "transparent" : Theme.frame
             button: true
+            Behavior on color { enabled: Theme.animate; ColorAnimation { duration: Theme.motionMs / 2 } }
+
+            Rectangle {
+                id: headerBlock
+                visible: row.headerBar
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.round(Theme.listRowHeight * 1.1)
+                height: Math.round(parent.height * 0.62)
+                topRightRadius: height / 2
+                bottomRightRadius: height / 2
+                color: Theme.separator
+            }
 
             Label {
                 anchors.verticalCenter: parent.verticalCenter
-                anchors.left: parent.left
+                anchors.left: row.headerBar ? headerBlock.right : parent.left
                 anchors.right: parent.right
-                anchors.leftMargin: Theme.listTextMargin
+                anchors.leftMargin: row.headerBar ? 8 : Theme.listTextMargin
                 elide: Text.ElideRight
-                text: row.title
-                color: row.separator ? Theme.separatorText : (row.current ? Theme.selectText
+                text: row.headerBar ? row.title.replace(/^\S{0,4}>\s*/, "") : row.title
+                color: row.headerBar ? Theme.separator
+                                     : row.separator ? Theme.separatorText : (row.current ? Theme.selectText
                                                         : (row.entryEnabled ? Theme.text : Theme.disabled))
-                size: Theme.listTextSize
+                size: Theme.listTextSize * (row.headerBar ? 0.85 : 1)
                 title: true
             }
 

@@ -43,6 +43,8 @@ Window {
     Binding { target: Theme; property: "screenWidth"; value: ui.width }
     Binding { target: Theme; property: "screenHeight"; value: ui.height }
     Binding { target: Theme; property: "keypadShown"; value: root.keypadDocked }
+    // The user's animation setting (Admin > Animations, ZYNTHIAN_QT_ANIMATIONS)
+    Binding { target: Theme; property: "animationsEnabled"; value: zyn.animations }
 
     readonly property bool keypadDocked: zyn.keypadDocked
     // The keypad on the right (ZYNTHIAN_UI_TOUCH_NAVIGATION v5_keypad_right)
@@ -52,6 +54,31 @@ Window {
 
     readonly property real elbowArm: 180
     readonly property bool elbowShown: Theme.elbow && zyn.topBarShown
+    // The optional LCARS touch column (Admin > LCARS Touch Column, ZYNTHIAN_QT_TOUCH_COLUMN): the
+    // elbow's vertical bar as screen keys, in themes with the elbow
+    readonly property bool touchColumnShown: elbowShown && zyn.touchColumn
+    readonly property real elbowBarWidth: touchColumnShown ? Theme.touchColumnWidth : Theme.elbowBar * 1.6
+
+    // The frame's colour (Theme.elbowColors) by the screen's family and the mode: MIDI learn
+    // (chain control's) wins
+    readonly property string screenFamily: {
+        if (zyn.currentList) {
+            const n = zyn.currentList.screenName || ""
+            return ["bank", "preset", "engine", "processor_options", "controller_settings", "midi_cc"].indexOf(n) >= 0
+                   ? "control" : "menu"
+        }
+        const s = zyn.currentScreen
+        if (s === "mixer" || s === "launcher")
+            return "mixer"
+        if (s === "pattern_editor" || s === "arranger")
+            return "sequencer"
+        if (s === "chain_manager")
+            return "menu"
+        return "control"
+    }
+    readonly property string learnMode: screens.currentIndex === 1 && zyn.chainControl ? zyn.chainControl.learnMode : ""
+    readonly property string frameKey: learnMode === "chain" ? "learnChain" : (learnMode === "global" ? "learnGlobal" : screenFamily)
+    readonly property color frameColor: Theme.elbowColors[frameKey] !== undefined ? Theme.elbowColors[frameKey] : Theme.elbowColor
 
     Binding { target: Theme; property: "uiSideways"; value: ui.sideways }
 
@@ -118,29 +145,48 @@ Window {
             height: zyn.topBarShown ? (Theme.elbow ? Theme.topBarHeight + Theme.elbowBar - 4 : Theme.topBarHeight) : 0
             visible: zyn.topBarShown
             barStart: root.elbowShown ? root.elbowArm + 6 : 0
+            frameColor: frame.color
             title: zyn.currentList ? zyn.currentList.title : root.screenTitle(zyn.currentScreen)
         }
 
         Elbow {
+            id: frame
             visible: root.elbowShown
             x: root.screensLeft + (root.keypadDocked && Theme.keyFilled ? 3 : 0)
             y: topBar.height - thickness
             width: parent.width - x - root.screensRight
             height: screens.y + screens.height - y
             arm: root.elbowArm
+            barWidth: root.elbowBarWidth
+            color: root.frameColor
+            Behavior on color { enabled: Theme.animate; ColorAnimation { duration: Theme.motionMs } }
+            // MIDI learn changes what every touch does: the frame pulses (opacity only, the
+            // render thread animates it; stopped when not learning)
+            learning: root.learnMode !== ""
+            // The number block: the active chain's MIDI channel on the chain screens
+            number: root.screenFamily === "control" ? zyn.activeChainChannel : ""
+            touchColumn: root.touchColumnShown
+            currentKey: root.touchKey
+            onKeyTapped: (cuia) => zyn.cuia(cuia, [])
         }
 
         StackLayout {
             id: screens
 
             anchors.left: parent.left
-            anchors.leftMargin: root.screensLeft + (root.elbowShown ? Theme.elbowBar * 1.6 + 8 : 0)
+            anchors.leftMargin: root.screensLeft + (root.elbowShown ? root.elbowBarWidth + 8 : 0)
             anchors.topMargin: root.elbowShown ? 6 : 0
             anchors.right: parent.right
             anchors.rightMargin: root.screensRight
             anchors.top: topBar.bottom
             anchors.bottom: parent.bottom
             anchors.bottomMargin: root.keypadDocked ? Theme.keypadKeyHeight : 0
+            // Screen changes: a short fade-in (Theme.animate; the render thread animates opacity)
+            readonly property var shownList: zyn.currentList
+            onShownListChanged: if (Theme.animate) screenFade.restart()
+            onCurrentIndexChanged: if (Theme.animate) screenFade.restart()
+            OpacityAnimator { id: screenFade; target: screens; from: 0.3; to: 1; duration: 160 }
+
             currentIndex: zyn.currentList ? 2
                           : (zyn.currentScreen === "mixer" || zyn.currentScreen === "launcher") ? 0
                           : zyn.currentScreen === "chain_manager" ? 3
@@ -265,12 +311,17 @@ Window {
                 boundsBehavior: Flickable.StopAtBounds
                 Label {
                     id: helpText
+                    // The help pages' style sheet is for a browser; Qt's rich text gets the basics,
+                    // in the theme's colours
+                    readonly property string css: "<style>a { color: " + Theme.link + "; } h1 { font-size: x-large; }"
+                                                  + " h2, h3 { color: " + Theme.helpHeading + "; }"
+                                                  + " .note-block { color: " + Theme.helpNote + "; }</style>"
                     width: helpFlick.width
                     textFormat: Text.RichText
                     wrapMode: Text.WordWrap
                     baseUrl: zyn.helpBaseUrl
-                    text: zyn.helpHtml
-                    color: Theme.text
+                    text: css + zyn.helpHtml
+                    color: Theme.valueText
                     linkColor: Theme.link
                     body: true
                     size: Math.round(20 * Theme.dialogScale)
@@ -399,6 +450,13 @@ Window {
             MouseArea { anchors.fill: parent; onWheel: (wheel) => wheel.accepted = true }
         }
     }
+
+    // The touch column's key of the screen shown
+    readonly property string touchKey: zyn.currentList ? (zyn.currentList.screenName === "main_menu" ? "main_menu" : "")
+                                       : zyn.currentScreen === "mixer" ? "screen_mixer"
+                                       : zyn.currentScreen === "launcher" ? "screen_zynpad"
+                                       : zyn.currentScreen === "pattern_editor" ? "screen_pattern_editor"
+                                       : screens.currentIndex === 1 ? "chain_control" : ""
 
     component PlaceholderScreen: Rectangle {
         property alias text: label.text

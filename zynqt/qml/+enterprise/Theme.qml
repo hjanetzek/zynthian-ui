@@ -28,7 +28,7 @@ ThemeBase {
     mute: "#cf6660"
     solo: "#7e5edb"            // violet
     overlay: "#f0000000"
-    dialogNo: "#cf6660"
+    dialogNo: "#bbc6cb"        // the safe answer neutral (never red; no destructive flag yet)
     dialogYes: "#99ccff"
     dialogText: "#000000"
     separator: "#8e6790"       // mauve header bar
@@ -165,6 +165,12 @@ ThemeBase {
     listSpacing: 3
     separatorStyle: "bar"
     infoBracket: "#bbc6cb"
+    // Launcher pads: dark plates, the play states in the console's colours (playing sky blue,
+    // starting amber, stopping coral), texts orange; the user's group colours stay
+    launcherColors: ({ "#505050": "#0d0c10", "#707070": "#24222c", "#a0a0a0": "#5b5866",
+                       "#ffbb00": "#e5af46", "#00ff00": "#99ccff", "#ff0000": "#cf6660",
+                       "#e0e0e0": "#9aa4a9", "#ffffff": "#fe972c" })
+    launcherPadRadius: 6
     // The on-screen keyboard opaque, its OK key blue-gray with black text
     keyboardBackground: "#000000"
     keyboardHighlight: "#bbc6cb"

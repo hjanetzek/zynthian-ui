@@ -31,24 +31,27 @@ def _group_key(title):
 
 def page_groups(pages):
     """The pages' groups within their section (0, 1, ...: a new one where the title's group key
-    changes), for themes colouring a single-processor chain's voices apart
-    (Theme.controlGridGroupColors); all 0 when the chain has several processors (their section
-    colours tell them apart) or the chain controllers' pages (color_index -1)"""
-    if len({p.color_index for p in pages if p.color_index >= 0}) != 1:
-        return [0] * len(pages)
+    changes), for themes colouring a processor's voices apart (Theme.controlGridGroupColors).
+    Only sections where some key spans several pages (voices: "Bass Drum Mix", "Bass Drum
+    Osc", ...) are grouped; others (pages "level", "toggles", ...) and the chain controllers'
+    (color_index -1) are all group 0"""
+    keys = [_group_key(p.title) for p in pages]
+    voiced = set()
+    for i in range(1, len(pages)):
+        if pages[i].color_index >= 0 and pages[i].section_index == pages[i - 1].section_index \
+                and keys[i] == keys[i - 1]:
+            voiced.add(pages[i].section_index)
     out = []
     prev_section, prev_key, group = None, None, 0
-    for page in pages:
-        key = _group_key(page.title)
-        if page.color_index < 0:
+    for page, key in zip(pages, keys):
+        if page.color_index < 0 or page.section_index not in voiced:
             out.append(0)
-            prev_section, prev_key = None, None
-            continue
-        if page.section_index != prev_section:
-            group = 0
-        elif key != prev_key:
-            group += 1
-        out.append(group)
+        else:
+            if page.section_index != prev_section:
+                group = 0
+            elif key != prev_key:
+                group += 1
+            out.append(group)
         prev_section, prev_key = page.section_index, key
     return out
 

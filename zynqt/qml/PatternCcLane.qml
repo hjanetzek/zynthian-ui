@@ -28,7 +28,7 @@ Item {
                 x: -6 - width
                 y: -0.5 * lane.rh - height / 2
                 text: parent.v
-                color: "#ffffff"
+                color: Theme.ccLaneText
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.tkPx(lane.rh * 4)
             }
@@ -64,7 +64,7 @@ Item {
                 y: parent.y1 - 1
                 width: Math.hypot(parent.x2 - parent.x1, parent.y2 - parent.y1)
                 height: 2
-                color: "#ffffff"
+                color: Theme.ccLaneText
                 transformOrigin: Item.Left
                 rotation: Math.atan2(parent.y2 - parent.y1, parent.x2 - parent.x1) * 180 / Math.PI
             }
@@ -74,7 +74,7 @@ Item {
                 y: parent.y1 - lane.markerWidth
                 width: 2 * lane.markerWidth
                 height: width
-                color: "#ffffff"
+                color: Theme.ccLaneText
             }
         }
     }

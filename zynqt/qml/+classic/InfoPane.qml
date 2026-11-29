@@ -14,6 +14,22 @@ Panel {
     color: Theme.infoBackground
     cut: Theme.cutLarge
 
+    // Theme.infoBracket: a thin bar down the left, joined to a short one along the top
+    Rectangle {
+        id: bracketLeft
+        visible: Theme.infoBracket.a > 0
+        x: 0; y: 0
+        width: 3; height: parent.height
+        color: Theme.infoBracket
+    }
+    Rectangle {
+        visible: bracketLeft.visible
+        x: 0; y: 0
+        width: Math.round(parent.width * 0.35); height: 3
+        topRightRadius: 1.5; bottomRightRadius: 1.5
+        color: Theme.infoBracket
+    }
+
     Image {
         id: infoIcon
         anchors.top: parent.top
@@ -33,11 +49,12 @@ Panel {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.margins: 6
+        anchors.leftMargin: bracketLeft.visible ? 12 : 6
         wrapMode: Text.WordWrap
         text: pane.quality < 0 ? pane.info
               : "★".repeat(pane.quality) + "☆".repeat(Math.max(0, 5 - pane.quality)) + "\n"
                 + "⚙".repeat(Math.max(0, pane.complexity)) + "\n\n" + pane.info
-        color: Theme.text
+        color: Theme.valueText
         body: true
         size: Theme.infoTextSize
     }

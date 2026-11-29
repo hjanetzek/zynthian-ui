@@ -10,6 +10,7 @@ Rectangle {
 
     property string title: ""
     property real barStart: 0
+    property color frameColor: "transparent"   // the frame's colour (themes with the elbow)
     signal statusTapped
 
     readonly property var status: zyn.status

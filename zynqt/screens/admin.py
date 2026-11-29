@@ -160,6 +160,13 @@ class Admin(SelectorScreen):
         e.append(separator("> SCREEN"))
         e.append(entry(f"Theme ({self.running_theme()})", lambda x: self.theme_menu(), icon="settings.png",
                        info="The look of the user interface. Saved for the next start."))
+        e.append(entry(_check(self.ui.animations) + "Animations", toggle(self.ui.toggleAnimations),
+                       icon="settings.png", info="Colour transitions, the MIDI learn pulse and press feedback "
+                       "in themes that animate (enterprise). Off: everything changes at once. Saved."))
+        if self.running_theme() == "enterprise":
+            e.append(entry(_check(self.ui.touchColumn) + "LCARS Touch Column", toggle(self.ui.toggleTouchColumn),
+                           icon="settings.png", info="The frame's left bar as a column of screen keys (mixer, "
+                           "launcher, chain control, sequencer, menu, back) for devices without keys. Saved."))
         e.append(entry("Calibrate Touchscreen", lambda x: self.ui.cuia_screen_calibrate(), icon="settings.png",
                        info="Show touchscreen calibration.\nTouch each crosshair until it changes color.\n"
                             "Screen closes after 15s of inactivity."))

@@ -20,6 +20,39 @@ LAYOUTS = (LAYOUT_V5,) + tuple(gd.LAYOUTS)
 MAX_CELLS = max(lay.columns * lay.rows for lay in gd.LAYOUTS.values())
 
 
+def _group_key(title):
+    """A page's voice / part by its title: the first word, with the second if it is a number
+    ("Bass Drum Osc" -> "BASS", "Tom 2 Mix" -> "TOM 2", "Osc 1 Wave" -> "OSC 1")"""
+    words = (title or "").upper().split()
+    if not words:
+        return ""
+    return " ".join(words[:2]) if len(words) > 1 and words[1].isdigit() else words[0]
+
+
+def page_groups(pages):
+    """The pages' groups within their section (0, 1, ...: a new one where the title's group key
+    changes), for themes colouring a single-processor chain's voices apart
+    (Theme.controlGridGroupColors); all 0 when the chain has several processors (their section
+    colours tell them apart) or the chain controllers' pages (color_index -1)"""
+    if len({p.color_index for p in pages if p.color_index >= 0}) != 1:
+        return [0] * len(pages)
+    out = []
+    prev_section, prev_key, group = None, None, 0
+    for page in pages:
+        key = _group_key(page.title)
+        if page.color_index < 0:
+            out.append(0)
+            prev_section, prev_key = None, None
+            continue
+        if page.section_index != prev_section:
+            group = 0
+        elif key != prev_key:
+            group += 1
+        out.append(group)
+        prev_section, prev_key = page.section_index, key
+    return out
+
+
 class GridCellProxy(ControllerProxy):
     """A cell: the controller of its page at its slot (or none). Touch: a drag changes it, a tap
     selects its page (and switches a toggle, presses a trigger, steps a list), a long press selects
@@ -233,22 +266,25 @@ class ControlGridModel(QObject):
     def blocks(self):
         """The window's pages, row by row (pagesPerRow a row): title, section, sectionIndex,
         colorIndex (-1: the chain controllers' colour), selected, empty, valid (false: no page
-        there), first (the first page of its section)"""
+        there), first (the first page of its section), number (the page's, from 1), group (its
+        voice in the section, page_groups)"""
         g = self.grid
+        groups = page_groups(g.pages)
         out = []
         for r in range(g.rows):
             for part in range(g.pages_per_row):
                 p = g.page_at(r, part)
                 if p < 0:
                     out.append({"valid": False, "title": "", "section": "", "sectionIndex": 0, "colorIndex": 0,
-                                "selected": False, "empty": False, "first": False})
+                                "selected": False, "empty": False, "first": False, "number": 0, "group": 0})
                     continue
                 page = g.pages[p]
                 out.append({"valid": True, "title": page.title, "section": page.section,
                             "sectionIndex": page.section_index, "colorIndex": page.color_index,
                             "selected": p == g.selected,
                             "empty": page.empty,
-                            "first": p == 0 or g.pages[p - 1].section_index != page.section_index})
+                            "first": p == 0 or g.pages[p - 1].section_index != page.section_index,
+                            "number": p + 1, "group": groups[p]})
         return out
 
     @Property(int, notify=layoutChanged)

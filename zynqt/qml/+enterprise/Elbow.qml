@@ -105,24 +105,26 @@ Item {
                 readonly property bool current: modelData.cuia === root.currentKey
                 width: keys.width
                 height: Math.max(0, keys.keyHeight)
-                color: current ? modelData.color : Qt.darker(modelData.color, 1.45)
-                // the current screen's key: a black bar at its inner edge
+                // all keys in their colours (LCARS), the current screen's lighter with a bar
+                color: current ? Qt.lighter(modelData.color, 1.18) : modelData.color
+                // the current screen's key: a black stripe near its inner edge
                 Rectangle {
                     visible: key.current
                     anchors.right: parent.right
+                    anchors.rightMargin: 5
                     width: 4; height: parent.height
                     color: Theme.keyFilledText
                 }
                 BlockLabel {
                     text: key.modelData.label
-                    anchors.rightMargin: key.current ? 10 : 6
+                    anchors.rightMargin: key.current ? 13 : 6
                     font.pixelSize: Math.min(18, root.barWidth * 0.3)
                 }
                 // a press lights the key at once, it fades back on release (Theme.animate)
                 states: State {
                     name: "down"
                     when: tap.pressed
-                    PropertyChanges { key.color: Qt.lighter(key.modelData.color, 1.25) }
+                    PropertyChanges { key.color: Qt.lighter(key.modelData.color, 1.4) }
                 }
                 transitions: Transition {
                     from: "down"

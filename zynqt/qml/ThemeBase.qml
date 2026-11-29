@@ -343,6 +343,32 @@ QtObject {
     // Launcher pads: no lower than this, nor than launcherPadAspect x the pad's width (fewer pads
     // shown than the admin's Visible Launchers then; the rest scroll)
     property real launcherPadMinHeight: 40
+    // Launcher pads: idle pads dimmed towards the panel (0: the full group colour, as Tk), the
+    // playing ones lit in the full colour with a frame; starting / stopping pulse (animations on)
+    property real launcherPadDim: 0.55
+    // The launcher groups' colours (16; the sequence's group: its pad colour and its mutually
+    // exclusive play group); empty: Tk's (zynthian_gui_config.LAUNCHER_COLOUR), capped below
+    property var launcherGroupColors: []
+    // User colours (launcher groups, ...): saturation and lightness capped (1: unchanged)
+    property real maxSaturation: 1
+    property real maxLightness: 1
+    // c with its saturation / lightness capped (maxSaturation, maxLightness)
+    function tame(c) {
+        const q = Qt.color(c)
+        if (maxSaturation >= 1 && maxLightness >= 1) return q
+        return Qt.hsla(q.hslHue < 0 ? 0 : q.hslHue, Math.min(q.hslSaturation, maxSaturation),
+                       Math.min(q.hslLightness, maxLightness), q.a)
+    }
+    // a mixed towards b by t (0..1)
+    function mix(a, b, t) {
+        const p = Qt.color(a), q = Qt.color(b)
+        return Qt.rgba(p.r + (q.r - p.r) * t, p.g + (q.g - p.g) * t, p.b + (q.b - p.b) * t, 1)
+    }
+    // black or the theme's text colour on a fill, whichever reads
+    function textOnFill(c) {
+        const q = Qt.color(c)
+        return 0.299 * q.r + 0.587 * q.g + 0.114 * q.b > 0.55 ? "#000000" : text
+    }
     property real launcherPadAspect: 0.35
     property real launcherPadRadius: 0
     property color infoBackground: background       // the selector's info pane

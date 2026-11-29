@@ -39,12 +39,39 @@ Rectangle {
 
     // Chains without a sequencer: no pads (as tk)
     visible: info.hasSequence !== false || isMain
-    color: info.color ? tc(info.color) : Theme.panelHighlight
+    // The group colour (capped by the theme: Theme.tame); idle pads dimmed towards the panel
+    // (Theme.launcherPadDim), playing / starting ones lit in the full colour
+    readonly property string play: info.play || ""
+    readonly property bool lit: play === "playing" || play === "starting"
+    readonly property int group: info.group !== undefined ? info.group : -1
+    readonly property color groupColor: group >= 0 && group < Theme.launcherGroupColors.length
+                                        ? Theme.launcherGroupColors[group]
+                                        : (info.color ? Theme.tame(tc(info.color)) : Theme.panelHighlight)
+    readonly property bool litLook: lit && Theme.launcherPadDim > 0
+    readonly property color textColor: litLook ? Theme.textOnFill(groupColor)
+                                               : (info.text_color ? tc(info.text_color) : Theme.text)
+    color: lit || Theme.launcherPadDim <= 0 ? groupColor : Theme.mix(groupColor, Theme.panel, Theme.launcherPadDim)
+    Behavior on color { enabled: Theme.animate; ColorAnimation { duration: 150 } }
     radius: Theme.launcherPadRadius
     // Every text stays on the pad
     clip: true
-    border.color: selected ? Theme.marker : Theme.panel
-    border.width: selected ? 2 : 1
+    border.color: selected ? Theme.marker : (litLook ? Theme.text : Theme.panel)
+    border.width: selected || litLook ? 2 : 1
+    // Starting / stopping: the frame pulses (animations on)
+    Rectangle {
+        anchors.fill: parent
+        radius: parent.radius
+        color: "transparent"
+        border.color: pad.play === "stopping" ? Theme.textOff : Theme.text
+        border.width: 2
+        visible: pad.play === "starting" || pad.play === "stopping"
+        SequentialAnimation on opacity {
+            running: parent.visible && Theme.animate
+            loops: Animation.Infinite
+            NumberAnimation { from: 1; to: 0.15; duration: 300 }
+            NumberAnimation { from: 0.15; to: 1; duration: 300 }
+        }
+    }
 
     // Phrase loops (main strip)
     Repeater {
@@ -83,7 +110,7 @@ Rectangle {
         id: tempoText
         anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 3
         visible: pad.isMain   // the phrases' tempo (as tk)
-        text: pad.info.tempo_text || ""; color: pad.info.text_color ? pad.tc(pad.info.text_color) : Theme.text; font.pixelSize: 11
+        text: pad.info.tempo_text || ""; color: pad.textColor; font.pixelSize: 11
     }
     // The title between the icons on the left (state, play mode; the main pads' loops) and the
     // numbers on the right (length, tempo): shrunk a little, then elided, as tk's (small font for
@@ -101,19 +128,19 @@ Rectangle {
         fontSizeMode: Text.HorizontalFit
         minimumPixelSize: 9
         text: pad.info.title || ""
-        color: pad.info.text_color ? pad.tc(pad.info.text_color) : Theme.text
+        color: pad.textColor
         font.pixelSize: (pad.info.title || "").length > 3 ? 14 : 18
         font.family: Theme.fontFamily
     }
     Text {
         id: modeIcon
         anchors.left: parent.left; anchors.bottom: parent.bottom; anchors.margins: 3
-        text: pad.info.mode_text || ""; color: pad.info.mode_color ? pad.tc(pad.info.mode_color) : Theme.text; font.pixelSize: 12
+        text: pad.info.mode_text || ""; color: pad.litLook ? pad.textColor : (pad.info.mode_color ? pad.tc(pad.info.mode_color) : Theme.text); font.pixelSize: 12
     }
     Text {
         id: timesigText
         anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.margins: 3
-        text: pad.info.timesig_text || ""; color: pad.info.text_color ? pad.tc(pad.info.text_color) : Theme.text; font.pixelSize: 12
+        text: pad.info.timesig_text || ""; color: pad.textColor; font.pixelSize: 12
     }
     TapHandler {
         onTapped: pad.launcher.tapPad(pad.chainId, pad.phrase)

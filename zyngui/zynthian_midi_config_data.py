@@ -5,6 +5,8 @@
 # MIDI configuration lists (devices, services, chain routing): UI-independent part of
 # zynthian_gui_midi_config, used by the Tk and Qt UIs.
 #
+# Copyright (C) 2015-2026 Fernando Moyano <jofemodo@zynthian.org>
+#
 # This program is free software; you can redistribute it and/or
 # modify it under the terms of the GNU General Public License as
 # published by the Free Software Foundation; either version 2 of

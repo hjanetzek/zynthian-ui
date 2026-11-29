@@ -7,6 +7,8 @@
 # learning steps), used by the Tk and Qt UIs. The learning itself is in the state and chain
 # managers (enable_learn_cc, add_midi_binding, ...).
 #
+# Copyright (C) 2015-2026 Fernando Moyano <jofemodo@zynthian.org>
+#
 # This program is free software; you can redistribute it and/or
 # modify it under the terms of the GNU General Public License as
 # published by the Free Software Foundation; either version 2 of

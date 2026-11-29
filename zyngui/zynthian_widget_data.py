@@ -6,6 +6,9 @@
 # envelope, filter and drawbar widgets (their geometry and drag behaviour), used by the Tk and Qt
 # UIs.
 #
+# Copyright (C) 2015-2026 Fernando Moyano <jofemodo@zynthian.org>
+# Copyright (C) 2025 Ronald Summers <ronfsum@gmail.com>
+#
 # This program is free software; you can redistribute it and/or
 # modify it under the terms of the GNU General Public License as
 # published by the Free Software Foundation; either version 2 of

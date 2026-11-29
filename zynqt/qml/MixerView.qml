@@ -202,12 +202,15 @@ Item {
             size: 16
             title: true
         }
-        // Clip progress (Tk: the clip's, the main strip's the phrase's, position): a bar on top
+        // Clip progress (Tk: the clip's, the main strip's the phrase's, position): a bar inside the
+        // frame, clear of its corners; in launcher mode in the gap between the level bar and the pads
         Rectangle {
+            readonly property real inset: Math.max(strip.borderWidth + 2, Theme.cutLarge)
             visible: width > 0
-            x: 2; y: 1
-            width: Math.floor(strip.clipProgress * (strip.width - 4) / 100)
-            height: 3
+            x: root.launcherMode && levelBar.visible ? levelBar.x : inset
+            y: root.launcherMode && levelBar.visible ? levelBar.y + levelBar.height + 1 : strip.borderWidth + 1
+            width: Math.floor(strip.clipProgress * (root.launcherMode && levelBar.visible ? levelBar.width : strip.width - 2 * inset) / 100)
+            height: root.launcherMode && levelBar.visible ? 2 : 3
             color: Theme.text
         }
         // MIDI activity (Tk's midi_indicator)
@@ -329,10 +332,24 @@ Item {
             // Room for two buttons in every strip, so the pad rows line up (MIDI strips have one)
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 2 * 36 + buttons.spacing + 8
+            // (inside the strip's frame: the active strip's outline stays visible)
             anchors.left: parent.left
             anchors.right: parent.right
+            anchors.leftMargin: strip.borderWidth + 2
+            anchors.rightMargin: strip.borderWidth + 2
             clip: true
-            onHeightChanged: if (strip.isMain && height > 0) root.padHeight = height / root.launcher.visiblePads
+            // The pads' height: the admin's Visible Launchers fill the area, but a pad is no lower
+            // than Theme.launcherPadMinHeight and launcherPadAspect x its width (then fewer show
+            // at once, a whole number of them; the rest scroll)
+            function fitPads() {
+                if (!strip.isMain || height <= 0) return
+                const minH = Math.max(Theme.launcherPadMinHeight, width * Theme.launcherPadAspect)
+                const n = Math.max(1, Math.min(root.launcher.visiblePads, Math.floor(height / minH)))
+                root.padHeight = height / n
+            }
+            onHeightChanged: fitPads()
+            onWidthChanged: fitPads()
+            Connections { target: root.launcher; function onPadsChanged() { pads.fitPads() } }
 
             // The pads (created when the launcher is first shown, or after the first frame)
             Deferred {

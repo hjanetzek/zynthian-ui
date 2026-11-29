@@ -171,6 +171,16 @@ ThemeBase {
                        "#ffbb00": "#e5af46", "#00ff00": "#99ccff", "#ff0000": "#cf6660",
                        "#e0e0e0": "#9aa4a9", "#ffffff": "#fe972c" })
     launcherPadRadius: 6
+    // The launcher groups in the console's colours (Tk's order: group 1 blue, 2 yellow, ...
+    // mapped to their nearest LCARS family); other user colours tamed: saturation and lightness
+    // capped. Idle pads darker plates, the playing ones lit
+    //  blue, yellow, magenta, lime, orange, deep purple, hot pink, cyan,
+    //  grey, light brown, turquoise, pink, light purple, green-blue, teal, light orange
+    launcherGroupColors: ["#9999ff", "#ffcc66", "#cc99cc", "#99ccff", "#ff9900", "#9977cc", "#cc6699", "#88bbdd",
+                          "#bbc6cb", "#ccaa77", "#77aabb", "#dd8888", "#bbaaee", "#66aacc", "#6688aa", "#ffcc99"]
+    maxSaturation: 0.6
+    maxLightness: 0.68
+    launcherPadDim: 0.65
     // The on-screen keyboard opaque, its OK key blue-gray with black text
     keyboardBackground: "#000000"
     keyboardHighlight: "#bbc6cb"

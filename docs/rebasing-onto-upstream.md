@@ -72,6 +72,23 @@ commits kept on branch `archive/tkfix-2026-11-28` (on tomita, outside main), its
 01, its changelog file kept in 10-docs' changelog block; `04-ctrldev` was merged into
 `08-ctrldev` the same day (the controller drivers moved above 07).
 
+**Order inside 01** (since 2026-11-29). Strand 01 is ordered by the age of the upstream code each
+commit fixes, newest first: the commit right on tomita fixes the most recently added or changed
+upstream code. Upstream is most likely to fix or rework recent code first; a rebase then drops
+those commits without touching the rest, and the per-fix PRs are offered in that order. A commit's
+date is the upstream commit date of the lines the fix replaces (`git blame -w origin/tomita`,
+ignoring style commits and incidental touches; for pure additions the code it relies on); a
+tests-only commit takes the date of the upstream code or test it covers. Ties keep their order. A
+commit that only applies after another 01 commit (mostly tests appended to the same test file)
+keeps that order, and its prerequisite moves down with it. Features and new APIs (SS_ZS3_LIST,
+busy progress, LV2 notAutomatic, ...) form a block at the top of 01. **Placing a new 01 commit:**
+date it by the rule, then put it above the 01 commits with a newer date and below those with an
+older one (in `git rebase -i --update-refs origin/tomita`, move its `pick` line there, above
+`update-ref refs/heads/strand/01-upstream`); a fix for code upstream changed in the last days goes
+right on tomita. Check that it applies there alone (`git merge-tree --write-tree --merge-base C^
+origin/tomita C`); if it needs another 01 commit, it goes right after that one. The dated table of
+2026-11-29 and its todo editor are in zynthian-stuff `history/strand01-order-2026-11-29.md`.
+
 Which strand a commit belongs to: by file first (`zynqt/` → qt, `tools/` → devtools, `desktop/` →
 port, strand-specific docs with their strand, other `docs/` → docs); code by what it does. A commit
 touching several strands' files is split by file. Nura packaging (recipes, sessions, `deploy.sh`)

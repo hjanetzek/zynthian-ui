@@ -340,6 +340,10 @@ QtObject {
     // Launcher pads (classic's): Tk's fixed pad colours mapped to the theme's ("#rrggbb" lower
     // case -> colour; empty: as Tk), their corner radius
     property var launcherColors: ({})
+    // Launcher pads: no lower than this, nor than launcherPadAspect x the pad's width (fewer pads
+    // shown than the admin's Visible Launchers then; the rest scroll)
+    property real launcherPadMinHeight: 40
+    property real launcherPadAspect: 0.35
     property real launcherPadRadius: 0
     property color infoBackground: background       // the selector's info pane
     property color infoBracket: "transparent"       // a bracket on its left and top (LCARS data panel)

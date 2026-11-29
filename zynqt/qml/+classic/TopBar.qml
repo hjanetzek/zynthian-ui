@@ -8,6 +8,7 @@ Rectangle {
     property string title
     property real barStart: 0   // enterprise: where the segments start (after the elbow's arm)
     property color frameColor: Theme.elbowColor   // the frame's colour now: the first segment's
+    property bool frameLearning: false            // MIDI learn: the first segment pulses with the frame
     // Enterprise: title and status above the segment bar
     readonly property real _shift: Theme.elbow ? -Theme.elbowBar / 2 : 0
 
@@ -63,8 +64,17 @@ Rectangle {
             return st.xrunLevel === 1 || (st.cpuLoad || 0) > 80 ? 1 : 0
         }
         Rectangle {
+            id: firstSegment
             width: parent.width - 3 * parent.spacing - 70 - segments.cpuWidth - 56; height: parent.height
             color: segments.status ? root.frameColor : parent.c[0 % parent.c.length]
+            // the same pulse as the elbow's (+enterprise/Elbow.qml), started by the same change
+            SequentialAnimation on opacity {
+                running: segments.status && root.frameLearning && Theme.animate && root.visible
+                loops: Animation.Infinite
+                onRunningChanged: if (!running) firstSegment.opacity = 1
+                OpacityAnimator { from: 1; to: 0.55; duration: 500; easing.type: Easing.InOutSine }
+                OpacityAnimator { from: 0.55; to: 1; duration: 500; easing.type: Easing.InOutSine }
+            }
             SegmentText {
                 anchors.right: parent.right
                 visible: segments.status

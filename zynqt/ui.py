@@ -143,6 +143,9 @@ class ZynUI(QObject, zynthian_websocket_feedback):
     startedChanged = Signal()
     altModeChanged = Signal()
     keypadDockedChanged = Signal()
+    animationsChanged = Signal()
+    touchColumnChanged = Signal()
+    activeChainChannelChanged = Signal()
     infoChanged = Signal()
     confirmChanged = Signal()
     keyboardChanged = Signal()
@@ -173,10 +176,16 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         # ("docked" / "off"; any other value, e.g. the former "overlay", is off). Not Tk's
         # ZYNTHIAN_TOUCH_SHOWN: the Tk UI saves that on every exit
         self._keypad_docked = os.environ.get("ZYNTHIAN_QT_KEYPAD", "off").strip() == "docked"
+        # The theme's animations (themes with motion, enterprise): on unless ZYNTHIAN_QT_ANIMATIONS
+        # is "off"; the LCARS touch column (themes with the elbow frame): off unless
+        # ZYNTHIAN_QT_TOUCH_COLUMN is "on". Admin > Screen toggles and saves both
+        self._animations = os.environ.get("ZYNTHIAN_QT_ANIMATIONS", "on").strip().lower() != "off"
+        self._touch_column = os.environ.get("ZYNTHIAN_QT_TOUCH_COLUMN", "off").strip().lower() == "on"
         self.state_manager = zynthian_state_manager()
         self.chain_manager = self.state_manager.chain_manager
         self.cuia_queue = self.state_manager.cuia_queue
         self.bridge = SignalBridge(self)
+        self.bridge.activeChainChanged.connect(self.activeChainChannelChanged)
 
         # What the engine side expects of zynthian_gui
         self.current_screen = "mixer"
@@ -511,6 +520,40 @@ class ZynUI(QObject, zynthian_websocket_feedback):
             zynconf.save_config({"ZYNTHIAN_QT_KEYPAD": "docked" if self._keypad_docked else "off"})
         except Exception as e:
             logging.warning(f"Can't save the keypad setting: {e}")
+
+    @Property(bool, notify=animationsChanged)
+    def animations(self):
+        return self._animations
+
+    @Slot()
+    def toggleAnimations(self):
+        self._animations = not self._animations
+        self.animationsChanged.emit()
+        try:
+            zynconf.save_config({"ZYNTHIAN_QT_ANIMATIONS": "on" if self._animations else "off"})
+        except Exception as e:
+            logging.warning(f"Can't save the animations setting: {e}")
+
+    @Property(bool, notify=touchColumnChanged)
+    def touchColumn(self):
+        return self._touch_column
+
+    @Slot()
+    def toggleTouchColumn(self):
+        self._touch_column = not self._touch_column
+        self.touchColumnChanged.emit()
+        try:
+            zynconf.save_config({"ZYNTHIAN_QT_TOUCH_COLUMN": "on" if self._touch_column else "off"})
+        except Exception as e:
+            logging.warning(f"Can't save the touch column setting: {e}")
+
+    @Property(str, notify=activeChainChannelChanged)
+    def activeChainChannel(self):
+        """The active chain's MIDI channel (1-16) as text, "" for none or all (the enterprise
+        frame's number block)"""
+        chain = self.chain_manager.get_active_chain()
+        chan = getattr(chain, "midi_chan", None)
+        return f"{chan + 1:02d}" if isinstance(chan, int) and 0 <= chan < 16 else ""
 
     @Property(QObject, constant=True)
     def controlXY(self):
@@ -959,10 +1002,6 @@ class ZynUI(QObject, zynthian_websocket_feedback):
 
     # Help view (zynthian_gui_help): the zynthian-help page of the screen shown, links followed
 
-    # The help pages' style sheet is for a browser; Qt's rich text gets the basics
-    HELP_STYLE = ("<style>a { color: #5ab4f0; } h1 { font-size: x-large; } h2, h3 { color: #c0c0c0; }"
-                  " .note-block { color: #f0d080; }</style>")
-
     @Property(bool, notify=helpChanged)
     def helpShown(self):
         return bool(self._help_html)
@@ -1058,7 +1097,8 @@ class ZynUI(QObject, zynthian_websocket_feedback):
             html = f"{head}<body{body_tag}>{nav}{rest}"
         else:
             html = nav + html
-        self._help_html = self.HELP_STYLE + html
+        # The style sheet (the theme's colours) is Main.qml's
+        self._help_html = html
         self._help_path = path
         self.helpChanged.emit()
 

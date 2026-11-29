@@ -8,6 +8,8 @@
 # sent as notes (/euclid/note/<ch>). Used by the Tk and Qt UIs, which draw from the geometry
 # functions (unit coordinates, centre 0,0, radius 1, y down).
 #
+# Copyright (C) 2025 Ronald Summers <ronfsum@gmail.com>
+#
 # This program is free software; you can redistribute it and/or
 # modify it under the terms of the GNU General Public License as
 # published by the Free Software Foundation; either version 2 of

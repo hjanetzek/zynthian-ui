@@ -102,6 +102,7 @@ Item {
                                         color: root.kindColor(modelData.kind)
                                         borderColor: selected ? (zyn.movingProcessor ? Theme.marker : m.selectColor) : color
                                         borderWidth: selected ? m.selectWidth : 1
+                                        opacity: node.modelData.bypassed ? Theme.nodeBypassedOpacity : 1
 
                                         // Connection from the row above (into processors and outputs)
                                         Rectangle {
@@ -132,7 +133,9 @@ Item {
                                             fontSizeMode: m.fitText ? Text.Fit : Text.FixedSize
                                             minimumPixelSize: 10
                                             text: node.modelData.title
-                                            color: node.modelData.bypassed ? Theme.textBypassed : Theme.text
+                                            color: node.modelData.bypassed && Theme.nodeBypassedOpacity >= 1 ? Theme.textBypassed
+                                                   : (["midi", "synth", "audio", "special"].indexOf(node.modelData.kind) >= 0
+                                                      ? Theme.nodeText : Theme.text)
                                             title: m.displayFont
                                             size: node.modelData.kind === "chain" ? m.chainTextSize : m.textSize
                                             font.weight: m.boldActiveChain && node.modelData.kind === "chain" && column.modelData.active ? Font.Bold : Font.Normal

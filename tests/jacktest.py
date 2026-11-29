@@ -28,10 +28,12 @@
 import os
 import re
 import glob
+import shutil
 import time
 import struct
 import threading
 import subprocess
+import tempfile
 from collections import deque
 
 import jack
@@ -94,6 +96,31 @@ def reclaim_dead_test_servers(prefix="zyntest", registry=JACK_SHM_REGISTRY, shm_
     return reclaimed
 
 
+def remove_stale_metadata_db(shm_dir=JACK_SHM_DIR):
+    """Remove JACK2's metadata database environment (<shm_dir>/jack_db-<uid>) when no living process uses it.
+
+    Every JACK2 process (jackd and each libjack client, even one that finds no server) opens this Berkeley DB
+    environment. A process killed while it creates the environment leaves it half built, and every later
+    jackd fails to start ("BDB1546 unable to join the environment", "Cannot open metadata DB ... File exists")
+    or blocks on its lock. The users of the environment map its region files (__db.*), so a directory that
+    no process of this user maps is left over and is removed: jackd creates it again.
+
+    Returns True if it was removed.
+    """
+    path = f"{shm_dir}/jack_db-{os.getuid()}"
+    if not os.path.isdir(path):
+        return False
+    for maps in glob.glob("/proc/[0-9]*/maps"):
+        try:
+            with open(maps) as f:
+                if path + "/" in f.read():
+                    return False
+        except OSError:
+            continue  # Ended meanwhile, or another user's process
+    shutil.rmtree(path, ignore_errors=True)
+    return True
+
+
 def _terminate_with_parent():
     """In the jackd child (Linux): ask the kernel to send SIGTERM when the parent process dies."""
     import ctypes
@@ -115,14 +142,26 @@ class JackTestServer:
         self.rate = rate
         self.period = period
         self.proc = None
+        self.log = None
+
+    def output(self, limit=4000):
+        """The last output of jackd (at most limit characters)"""
+        if not self.log:
+            return ""
+        self.log.flush()
+        self.log.seek(0)
+        return self.log.read().decode(errors="replace")[-limit:]
 
     def start(self, timeout=10):
         if self.proc:
             return
         reclaim_dead_test_servers()
+        remove_stale_metadata_db()
+        # jackd's output, for the error when it doesn't start
+        self.log = tempfile.TemporaryFile()
         self.proc = subprocess.Popen(["jackd", "--no-realtime", "-n", self.name, "-d", "dummy",
                                       "-r", str(self.rate), "-p", str(self.period)],
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                     stdout=self.log, stderr=subprocess.STDOUT,
                                      preexec_fn=_terminate_with_parent if self.die_with_parent else None)
         os.environ["JACK_DEFAULT_SERVER"] = self.name
         # Wait for server, silencing libjack errors while it is starting
@@ -136,7 +175,7 @@ class JackTestServer:
                 except jack.JackError:
                     if self.proc.poll() is not None or time.monotonic() > tend:
                         self.stop()
-                        raise RuntimeError(f"Can't start jackd server '{self.name}'")
+                        raise RuntimeError(f"Can't start jackd server '{self.name}':\n{self.output()}")
                     time.sleep(0.05)
         finally:
             jack.set_error_function()

@@ -36,6 +36,30 @@ CC_MODES = (
     ("Learn Relative Mode", -1, False, "Auto-detected from user's actions"),
 )
 
+# Help pages (zynthian-help) of the control options and of the CC mode choice
+CONTROL_OPTIONS_HELP = "control_options.html"
+CC_MODE_HELP = "midi_cc_relative_learn.html"
+
+# The control options' info texts and icons ([text, icon], zynthian_gui_selector_info's form), by
+# option (zynthian_gui_control.controller_options, upstream #1819)
+CONTROL_OPTION_INFO = {
+    "chain_ctrl": ["Add this parameter to the chain controllers: the first control pages of the chain, a kind of favourite parameters.", "favorite_add.png"],
+    "clear": ["Clear the path (file or directory) of this parameter.", None],
+    "touchpad": ["Show the X-Y touchpad, to control the X-axis and Y-axis parameters at the same time.", "move_left_right.png"],
+    "x_axis": ["Use this parameter for the X-axis (horizontal) of the X-Y touchpad.", "move_left_right.png"],
+    "y_axis": ["Use this parameter for the Y-axis (vertical) of the X-Y touchpad.", "move_up_down.png"],
+    "automate": ["Allow the step sequencer to record & play automation of this parameter.", "midi_settings.png"],
+    "latch": ["Momentary => Latch: a momentary button on your MIDI controller toggles this parameter on each press, instead of switching it on while pressed.", "midi_settings.png"],
+    "debounce": ["Ignore fast repeated changes (bounces) of the MIDI CC: only the last value within 20ms is applied.", "midi_settings.png"],
+    "cc_mode": ["How the MIDI CC values are interpreted: absolute (knobs, faders), absolute reversed, or relative (endless encoders). Select to change it.", "midi_settings.png"],
+    "cc_range": ["Set how the MIDI CC values (0-127) are mapped to the parameter values.", "midi_settings.png"],
+    "chain_learn": ["Learn a MIDI CC for this parameter, bound to this chain. It only reacts while this chain is selected.\n\nMove a knob/fader on your MIDI controller after selecting this.", "midi_learn.png"],
+    "global_learn": ["Learn a MIDI CC for this parameter, bound globally. It reacts whatever chain is selected.\n\nMove a knob/fader on your MIDI controller after selecting this.", "midi_learn.png"],
+    "learned_inputs": ["Select the MIDI input devices the bound CC react to.", "midi_input.png"],
+    "unlearn": ["Remove the MIDI CC binding of this parameter.", "midi_learn.png"],
+    "unlearn_all": ["Remove the MIDI CC bindings of all the parameters of this processor (asks for confirmation).", "midi_learn.png"],
+}
+
 
 def binding(chain_manager, zctrl):
     """How a controller's MIDI bindings are shown: (text, kind) or None. kind: "abs" (global

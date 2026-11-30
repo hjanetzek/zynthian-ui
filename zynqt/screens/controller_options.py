@@ -120,8 +120,8 @@ def show_controller_options(cc, i, selected=0, select_text=None):
 
     if ml:
         def unlearn():
-            if zctrl.processor is not None:
-                cm.clear_midi_binding(zctrl.processor, zctrl.symbol)
+            # Also a global controller without processor (upstream bff98251)
+            cm.clear_zctrl_midi_binding(zctrl)
             cc.refresh_bindings()
         opts.append((unlearn_label(cm, ml), unlearn, *_info("unlearn")))
     opts.append(("Unlearn all controls", cc.midi_unlearn_action, *_info("unlearn_all")))

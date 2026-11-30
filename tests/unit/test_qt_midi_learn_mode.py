@@ -38,9 +38,10 @@ class StateManager:
 class ChainManager:
     def __init__(self):
         self.bindings = []
+        self.cleared = []
 
-    def clear_midi_binding(self, proc, symbol):
-        pass
+    def clear_zctrl_midi_binding(self, zctrl):
+        self.cleared.append(zctrl)
 
     def add_midi_binding(self, zctrl, cc, chan, zmip, chain_id=None):
         self.bindings.append((zctrl, cc, chain_id))
@@ -86,3 +87,38 @@ def test_a_chain_starts_with_chain_learning():
     cc.toggle_midi_learn(1)
     cc._midi_cc(0, 0, 22, 64)
     assert cc.chain_manager.bindings == [(cc.controllers[1].zctrl, 22, 1)]
+
+
+def test_learning_clears_the_old_binding_also_without_processor():
+    """A global controller without processor (zynmixer's, ...): its old binding goes before the new
+    one is added (upstream bff98251: clear_zctrl_midi_binding, not clear_midi_binding(proc, ...))"""
+    cc = screen(SimpleNamespace(chain_id=None, eng_code="MX"))
+    zctrl = cc.controllers[1].zctrl
+    zctrl.processor = None
+    cc.toggle_midi_learn(1)
+    cc._midi_cc(0, 0, 22, 64)
+    assert cc.chain_manager.cleared == [zctrl]
+    assert cc.chain_manager.bindings == [(zctrl, 22, None)]
+
+
+def test_unlearn_option_without_processor():
+    """The control options' Unlearn entry removes the binding of a controller without processor"""
+    from zynqt.screens import controller_options as co
+
+    removed = []
+    zctrl = SimpleNamespace(name="Level", is_path=False, is_toggle=False, midi_cc_mode=0, range_reversed=False,
+                            processor=None)
+    menus = []
+    cm = SimpleNamespace(get_midi_binding_from_zctrl=lambda z, *a, **kw: [] if a else [(0x16, "global")],
+                         unpack_midi_bind_key=lambda key: (22, 0, 0, 0),
+                         clear_zctrl_midi_binding=removed.append)
+    cc = SimpleNamespace(controllers=[SimpleNamespace(zctrl=zctrl)], chain_manager=cm, special_processor=object(),
+                         ui=SimpleNamespace(state_manager=SimpleNamespace(zctrl_x=None, zctrl_y=None),
+                                            show_options=lambda title, opts, selected=0, help_fpath=None:
+                                            menus.append(opts)),
+                         exit_midi_learn=lambda: None, _is_key_range=lambda: False, refresh_bindings=lambda: None,
+                         midi_learn=lambda *a: None, midi_unlearn_action=lambda: None)
+    co.show_controller_options(cc, 0)
+    unlearn = next(action for label, action, *_ in menus[-1] if label == "Unlearn [CH1, CC22]")
+    unlearn()
+    assert removed == [zctrl]

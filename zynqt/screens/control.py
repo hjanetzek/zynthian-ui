@@ -1547,8 +1547,8 @@ class ChainControl(QObject):
         if not self.midi_learning or zctrl is None or num >= 120:
             return
         proc = zctrl.processor
-        if proc is not None:
-            self.chain_manager.clear_midi_binding(proc, zctrl.symbol)
+        # Also a global controller without processor (upstream bff98251)
+        self.chain_manager.clear_zctrl_midi_binding(zctrl)
         if self.midi_learning == MIDI_LEARNING_GLOBAL:
             self.chain_manager.add_midi_binding(zctrl, num, chan, izmip)
             self.chain_manager.enable_automate_zctrl(zctrl)

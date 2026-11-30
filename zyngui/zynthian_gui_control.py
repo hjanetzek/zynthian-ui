@@ -37,7 +37,8 @@ from zyngui.zynthian_widget_data import screen_type as widget_screen_type
 from zyngui.zynthian_gui_controller import zynthian_gui_controller
 from zyngine.zynthian_chain_manager import ZMIP_STEP_INDEX
 from zyngui.zynthian_midi_learn_data import (MIDI_LEARNING_DISABLED, MIDI_LEARNING_CHAIN, MIDI_LEARNING_GLOBAL,
-                                             CC_MODES, cc_mode_label, set_cc_mode, unlearn_label)
+                                             CC_MODES, CC_MODE_HELP, CONTROL_OPTION_INFO, CONTROL_OPTIONS_HELP,
+                                             cc_mode_label, set_cc_mode, unlearn_label)
 
 # ------------------------------------------------------------------------------
 # Zynthian Instrument Controller GUI Class
@@ -829,16 +830,7 @@ class zynthian_gui_control(zynthian_gui_selector):
         else:
             #logging.debug("No GUI zctrl#{i}!")
             return
-        info = {
-            "chain_ctrl": ["Add this parameter to the chain controllers: the first control pages of the chain, a kind of favourite parameters.", "favorite_add.png"],
-            "x_axis": ["Use this parameter for the X-axis (horizontal) of the X-Y touchpad.", "move_left_right.png"],
-            "y_axis": ["Use this parameter for the Y-axis (vertical) of the X-Y touchpad.", "move_up_down.png"],
-            "automate": ["Allow the step sequencer to record & play automation of this parameter.", "midi_settings.png"],
-            "latch": ["Momentary => Latch: a momentary button on your MIDI controller toggles this parameter on each press, instead of switching it on while pressed.", "midi_settings.png"],
-            "debounce": ["Ignore fast repeated changes (bounces) of the MIDI CC: only the last value within 20ms is applied.", "midi_settings.png"],
-            "cc_mode": ["How the MIDI CC values are interpreted: absolute (knobs, faders), absolute reversed, or relative (endless encoders). Select to change it.", "midi_settings.png"],
-            "cc_range": ["Set how the MIDI CC values (0-127) are mapped to the parameter values.", "midi_settings.png"],
-        }
+        info = CONTROL_OPTION_INFO
         try:
             options = {}
             if zctrl.is_path:
@@ -849,9 +841,9 @@ class zynthian_gui_control(zynthian_gui_selector):
                     else:
                         options["\u2610 Chain Controller"] = [zctrl, info["chain_ctrl"]]
 
-                options["Clear"] = [zctrl, ["Clear the path (file or directory) of this parameter.", None]]
+                options["Clear"] = [zctrl, info["clear"]]
 
-                self.zyngui.screens['option'].config(title, options, self.controller_options_cb, help_fpath="control_options.html")
+                self.zyngui.screens['option'].config(title, options, self.controller_options_cb, help_fpath=CONTROL_OPTIONS_HELP)
                 self.zyngui.show_screen('option')
                 return
 
@@ -869,7 +861,7 @@ class zynthian_gui_control(zynthian_gui_selector):
                     options["X-Y touchpad"] = None
                     # Only show X-Y if both zctrl are valid
                     if self.zyngui.state_manager.zctrl_x and self.zyngui.state_manager.zctrl_y:
-                        options["Show touchpad"] = [True, ["Show the X-Y touchpad, to control the X-axis and Y-axis parameters at the same time.", "move_left_right.png"]]
+                        options["Show touchpad"] = [True, info["touchpad"]]
                     if self.zyngui.state_manager.zctrl_x:
                         xinfo = f" => {self.zyngui.state_manager.zctrl_x.name}"
                     else:
@@ -906,23 +898,23 @@ class zynthian_gui_control(zynthian_gui_selector):
                     if zctrl.midi_cc_mode <= 0:
                         options["CC Value Range"] = [i, info["cc_range"]]
                 if zctrl.processor:
-                    options["Chain learn..."] = [i, ["Learn a MIDI CC for this parameter, bound to this chain. It only reacts while this chain is selected.\n\nMove a knob/fader on your MIDI controller after selecting this.", "midi_learn.png"]]
-                options["Global learn..."] = [i, ["Learn a MIDI CC for this parameter, bound globally. It reacts whatever chain is selected.\n\nMove a knob/fader on your MIDI controller after selecting this.", "midi_learn.png"]]
+                    options["Chain learn..."] = [i, info["chain_learn"]]
+                options["Global learn..."] = [i, info["global_learn"]]
                 if ml:
-                    options["Learned MIDI Inputs"] = [zctrl, ["Select the MIDI input devices the bound CC react to.", "midi_input.png"]]
+                    options["Learned MIDI Inputs"] = [zctrl, info["learned_inputs"]]
             else:
                 title = "Control unlearn"
 
             ml = self.chain_manager.get_midi_binding_from_zctrl(zctrl, filter_automate=False)
             if ml:
-                options[unlearn_label(self.chain_manager, ml)] = [zctrl, ["Remove the MIDI CC binding of this parameter.", "midi_learn.png"]]
-            options["Unlearn all controls"] = ["", ["Remove the MIDI CC bindings of all the parameters of this processor (asks for confirmation).", "midi_learn.png"]]
+                options[unlearn_label(self.chain_manager, ml)] = [zctrl, info["unlearn"]]
+            options["Unlearn all controls"] = ["", info["unlearn_all"]]
 
             if keep_selection:
                 index = None
             else:
                 index = 0
-            self.zyngui.screens['option'].config(title, options, self.controller_options_cb, index=index, help_fpath="control_options.html")
+            self.zyngui.screens['option'].config(title, options, self.controller_options_cb, index=index, help_fpath=CONTROL_OPTIONS_HELP)
             self.zyngui.show_screen('option')
         except Exception as e:
             logging.error(f"Can't show control options for GUI zctrl#{i} => {e}")
@@ -1023,7 +1015,7 @@ class zynthian_gui_control(zynthian_gui_selector):
                 self.controller_options(param, keep_selection=True)
             elif parts[0] in ["Relative", "Absolute"]:
                 options = {label: [(param, mode), [info, None]] for label, mode, _, info in CC_MODES}
-                self.zyngui.screens['option'].config("Select CC mode", options, self.set_cc_mode, help_fpath="midi_cc_relative_learn.html")
+                self.zyngui.screens['option'].config("Select CC mode", options, self.set_cc_mode, help_fpath=CC_MODE_HELP)
                 self.zyngui.show_screen('option')
 
     def do_disable_automate(self, params):

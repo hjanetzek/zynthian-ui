@@ -1,0 +1,20 @@
+# Upstream tomita changes, 93399851 → 1132870f (seen 2026-11-30)
+
+What changed in zynthian upstream `tomita` between our previous base (`93399851b`, see
+`docs/upstream-tomita-changes-2026-11-29b.md`) and `origin/tomita` at `1132870f6`, the base of the
+rebase described in `docs/rebase-onto-tomita-2026-11-30.md`: 9 commits (2 of them merges), all of
+2026-11-29, 12 files, +258/−59. The last column says what a change means for this repository.
+
+| Commit | Change | Impact here |
+|---|---|---|
+| 2620c85d, 863eb26e, 16dc9641 (merges 4322eed7, f0488e8a) | issue 1819: the control options (`zynthian_gui_control.controller_options`) get info texts and icons for every entry (`[param, [info, icon]]` values) and a help page: `zynthian_gui_option.config(help_fpath=...)`, `get_help_fpath()` puts it before the generic pages (not while the param editor is shown); `control_options.html` for the options, `midi_cc_relative_learn.html` for the CC mode choice (pages in zynthian-help tomita 13648f7, e6f0305) | conflict in 05's MIDI learn module commit (the CC mode labels, the unlearn label and the CC mode list moved to `zyngui/zynthian_midi_learn_data.py`): the module's helpers with upstream's info texts and help page. Follow-ups on top: the texts as `CONTROL_OPTION_INFO` (+ `CONTROL_OPTIONS_HELP`, `CC_MODE_HELP`) in the module, the Tk screen using them; the Qt control options with the same texts, icons and help pages (`show_options(help_fpath=)`, `ZynUI._help_topic`). nura-builds: the zynthian-help pin (510e768) predates the two pages |
+| ea87ef52 | issue 1579: sfizz's polyphony as a `voices` controller (1–64, on the first page; `set_voices` on the sfizz prompt) | merged cleanly (no strand touches `zynthian_engine_sfizz.py`'s controllers). Qt: shown like any controller, nothing to do |
+| bff98251 | MIDI CC unbind of global controllers (without processor): `chain_manager.clear_zctrl_midi_binding(zctrl)`, split out of `clear_midi_binding(proc, symbol)` (which now tolerates a processor without `controllers_dict`); `clean_midi_binding(zctrl)` and the Tk control screen's learn/unlearn use it | merged cleanly. Qt: `ChainControl._midi_cc` and the control options' Unlearn called `clear_midi_binding(proc, symbol)` only when the controller had a processor: now `clear_zctrl_midi_binding(zctrl)` (follow-up on top, tests in `test_qt_midi_learn_mode.py`); the Qt `cuia_midi_unlearn_control` goes through `clean_midi_binding(zctrl)`, fixed by upstream's change itself |
+| 54c1acd3 | issue 1831: the audio levels of a soundcard input/output (bold press in the audio in/out lists) chose the controls by `graph_path`'s channel (always 0 for enums, no group check): new `zynthian_engine_alsa_mixer.get_ctrl_chan()` / `get_io_ctrl_list(chans, group)`; the alsa_mixer view starts on its first page when shown with a subset; tests `test_alsa_mixer_io_ctrls.py` | conflict in 05's "Audio input list, ALSA input controls ..." commit (the input lookup moved to `zynthian_audio_out_data.alsa_input_controls()`): ported there (`get_io_ctrl_list([chan], "input")`, the error logged), so both UIs have it; the audio out list's change merged (Tk only). Qt: the alsa_mixer view's first page for a subset (follow-up on top, `test_qt_alsa_mixer_subset.py`); the Qt audio output list has no long press for its levels (pre-existing gap, issues log) |
+| 1132870f | issue 1838: the admin menu shows Audio Levels when no custom switch runs `SCREEN_ALSA_MIXER` (`zynthian_gui_config.is_cuia_on_switch()`); tests `test_cuia_on_switch.py` | merged cleanly. Qt: the admin's AUDIO section the same (follow-up on top, `test_qt_admin_audio_levels.py`); the Qt main menu has its Audio Levels entry anyway |
+
+New dependencies: none. The nura-builds recipes: zynthian-ui needs no change (Python only; the
+`fonts/Antonio` of the unplaced enterprise commits is installed with `fonts/` by
+`desktop/install.sh`); zynthian-data's zynthian-help pin (`_help_commit` 510e768) should move to
+zynthian-help tomita e6f0305 or later for the two new help pages (without them HELP on the control
+options shows the generic selector.html).

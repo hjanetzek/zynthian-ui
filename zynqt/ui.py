@@ -603,6 +603,9 @@ class ZynUI(QObject, zynthian_websocket_feedback):
                 return
             if name in ("tempo", "alsa_mixer"):
                 proc.refresh_controllers(params)
+                if name == "alsa_mixer" and params:
+                    # A subset of the controls (a soundcard input's): its first page (upstream 54c1acd3)
+                    proc.current_screen_index = 0
             self.chain_control_screen.special_processor = proc
             self.current_processor = proc
         elif name == "midi_key_range":

@@ -918,9 +918,10 @@ class ZynUI(QObject, zynthian_websocket_feedback):
             self.chain_control_screen.set_mode(mode)
 
     @gui_thread
-    def show_options(self, title, options, selected=0):
-        """options: list of (label, action, info, icon); selected: the entry selected first"""
-        self.list_screens["option"].config(title, options, selected)
+    def show_options(self, title, options, selected=0, help_fpath=None):
+        """options: list of (label, action, info, icon); selected: the entry selected first;
+        help_fpath: the menu's help page (zynthian_gui_option.config's), else the generic one"""
+        self.list_screens["option"].config(title, options, selected, help_fpath)
         self.show_screen("option")
 
     # On-screen keyboard (zynthian_gui_keyboard)
@@ -1042,6 +1043,9 @@ class ZynUI(QObject, zynthian_websocket_feedback):
             return [f"{name}.html", "chain_control.html"]
         screen = self.list_screens.get(name)
         if screen is not None:
+            if getattr(screen, "help_fpath", None):
+                # A menu with its own page (zynthian_gui_option.get_help_fpath, upstream #1819)
+                return [screen.help_fpath, f"{name}.html", "selector.html"]
             if name == "bank":
                 # Banks are described in the preset view's page
                 return [f"{name}.html", "preset.html", "selector.html"]

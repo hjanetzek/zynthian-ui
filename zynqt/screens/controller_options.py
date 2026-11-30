@@ -11,8 +11,14 @@ import logging
 import zynautoconnect
 from zyngine.zynthian_zctrl_pages import SLOTS, zctrl_ref
 from zyngui import zynthian_control_grid_data as gd
-from zyngui.zynthian_midi_learn_data import (CC_MODES, MIDI_LEARNING_CHAIN, MIDI_LEARNING_GLOBAL, automate_cc,
-                                             cc_mode_label, set_cc_mode, unlearn_label)
+from zyngui.zynthian_midi_learn_data import (CC_MODE_HELP, CC_MODES, CONTROL_OPTION_INFO, CONTROL_OPTIONS_HELP,
+                                             MIDI_LEARNING_CHAIN, MIDI_LEARNING_GLOBAL, automate_cc, cc_mode_label,
+                                             set_cc_mode, unlearn_label)
+
+
+def _info(key):
+    """(info, icon) of an option (zynthian_gui_control's texts, upstream #1819)"""
+    return tuple(CONTROL_OPTION_INFO[key])
 
 
 def show_controller_options(cc, i, selected=0, select_text=None):
@@ -44,7 +50,7 @@ def show_controller_options(cc, i, selected=0, select_text=None):
             again(0)()
         zpages = gd.chain_zctrl_pages(chain)
         on = zpages.contains(zctrl) if zpages is not None else zctrl in chain.zctrls
-        opts.append((f"{'☒' if on else '☐'} Chain Controller", toggle_chain_ctrl, None, None))
+        opts.append((f"{'☒' if on else '☐'} Chain Controller", toggle_chain_ctrl, *_info("chain_ctrl")))
         if zpages is not None and zctrl.processor is not None:
             opts.append((zctrl_slot_label(zpages, zctrl), lambda: show_zctrl_slot_options(cc, chain, zctrl), None, None))
 
@@ -52,15 +58,15 @@ def show_controller_options(cc, i, selected=0, select_text=None):
         def clear():
             zctrl.set_value("")
             cc.controllers[i].refresh(True)
-        opts.append(("Clear", clear, None, None))
-        ui.show_options(f"Control options: {zctrl.name}", opts, selected)
+        opts.append(("Clear", clear, *_info("clear")))
+        ui.show_options(f"Control options: {zctrl.name}", opts, selected, help_fpath=CONTROL_OPTIONS_HELP)
         return
 
     if not zctrl.is_toggle:
         # X-Y touchpad axes (state_manager.zctrl_x / zctrl_y; an axis takes one controller)
         sm = ui.state_manager
         if sm.zctrl_x and sm.zctrl_y:
-            opts.append(("Show touchpad", lambda: ui.show_screen("control_xy"), None, None))
+            opts.append(("Show touchpad", lambda: ui.show_screen("control_xy"), *_info("touchpad")))
         for axis in ("x", "y"):
             current = getattr(sm, f"zctrl_{axis}")
             other = "y" if axis == "x" else "x"
@@ -72,13 +78,14 @@ def show_controller_options(cc, i, selected=0, select_text=None):
                 cc.refresh_bindings()
                 show_controller_options(cc, i, select_text=f"{axis.upper()}-axis")
             info = f" => {current.name}" if current else ""
-            opts.append((f"{'☒' if current == zctrl else '☐'} {axis.upper()}-axis{info}", toggle_axis, None, None))
+            opts.append((f"{'☒' if current == zctrl else '☐'} {axis.upper()}-axis{info}", toggle_axis,
+                         *_info(f"{axis}_axis")))
 
     ml = cm.get_midi_binding_from_zctrl(zctrl, filter_automate=False)
     opts.append(("MIDI learn", None, None, None))
     automate_index = len(opts)
     opts.append((f"{'☒' if automate_cc(cm, zctrl) is not None else '☐'} Automate",
-                 lambda: _toggle_automate(cc, zctrl, again(automate_index)), None, None))
+                 lambda: _toggle_automate(cc, zctrl, again(automate_index)), *_info("automate")))
     if zctrl.is_toggle:
         def flip(attr, index):
             def run():
@@ -86,9 +93,9 @@ def show_controller_options(cc, i, selected=0, select_text=None):
                 again(index)()
             return run
         opts.append((f"{'☒' if zctrl.midi_cc_momentary_switch else '☐'} Momentary => Latch",
-                     flip("midi_cc_momentary_switch", len(opts)), None, None))
+                     flip("midi_cc_momentary_switch", len(opts)), *_info("latch")))
         opts.append((f"{'☒' if zctrl.midi_cc_debounce else '☐'} Debounce",
-                     flip("midi_cc_debounce", len(opts)), None, None))
+                     flip("midi_cc_debounce", len(opts)), *_info("debounce")))
     elif ml:
         index = len(opts)
 
@@ -98,28 +105,29 @@ def show_controller_options(cc, i, selected=0, select_text=None):
                 again(index)()
             current = next((k for k, (label, _, _, _) in enumerate(CC_MODES) if label == cc_mode_label(zctrl)), 0)
             ui.show_options("CC mode", [(label, lambda m=mode, r=rev: choose(m, r), info, None)
-                                        for label, mode, rev, info in CC_MODES], current)
-        opts.append((cc_mode_label(zctrl), pick_mode, None, None))
+                                        for label, mode, rev, info in CC_MODES], current, help_fpath=CC_MODE_HELP)
+        opts.append((cc_mode_label(zctrl), pick_mode, *_info("cc_mode")))
         if zctrl.midi_cc_mode <= 0:
-            opts.append(("CC Value Range", lambda: _edit_cc_range(cc, i, zctrl, again(index + 1)), None, None))
+            opts.append(("CC Value Range", lambda: _edit_cc_range(cc, i, zctrl, again(index + 1)), *_info("cc_range")))
     if zctrl.processor:
-        opts.append(("Chain learn...", lambda: cc.midi_learn(i, MIDI_LEARNING_CHAIN), None, None))
-    opts.append(("Global learn...", lambda: cc.midi_learn(i, MIDI_LEARNING_GLOBAL), None, None))
+        opts.append(("Chain learn...", lambda: cc.midi_learn(i, MIDI_LEARNING_CHAIN), *_info("chain_learn")))
+    opts.append(("Global learn...", lambda: cc.midi_learn(i, MIDI_LEARNING_GLOBAL), *_info("global_learn")))
 
     if ml:
         inputs_index = len(opts)
-        opts.append(("Learned MIDI Inputs", lambda: _learned_inputs(cc, zctrl, again(inputs_index)), None, None))
+        opts.append(("Learned MIDI Inputs", lambda: _learned_inputs(cc, zctrl, again(inputs_index)),
+                     *_info("learned_inputs")))
 
     if ml:
         def unlearn():
             if zctrl.processor is not None:
                 cm.clear_midi_binding(zctrl.processor, zctrl.symbol)
             cc.refresh_bindings()
-        opts.append((unlearn_label(cm, ml), unlearn, None, None))
-    opts.append(("Unlearn all controls", cc.midi_unlearn_action, None, None))
+        opts.append((unlearn_label(cm, ml), unlearn, *_info("unlearn")))
+    opts.append(("Unlearn all controls", cc.midi_unlearn_action, *_info("unlearn_all")))
     if select_text:
         selected = next((k for k, o in enumerate(opts) if select_text in o[0]), selected)
-    ui.show_options(f"Control options: {zctrl.name}", opts, selected)
+    ui.show_options(f"Control options: {zctrl.name}", opts, selected, help_fpath=CONTROL_OPTIONS_HELP)
 
 
 def _toggle_automate(cc, zctrl, done):

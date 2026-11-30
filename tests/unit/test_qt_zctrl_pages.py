@@ -51,7 +51,7 @@ class UI(base.UI):
         self.keyboard = None
         self.confirmed = None
 
-    def show_options(self, title, options, selected=0):
+    def show_options(self, title, options, selected=0, help_fpath=None):
         self.menus.append((title, options, selected))
 
     def show_keyboard(self, action, text="", title=""):

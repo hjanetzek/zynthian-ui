@@ -23,10 +23,12 @@ class Options(SelectorScreen):
         self._options_title = ""
         self._options = []
         self._options_selected = 0
+        self.help_fpath = None
 
-    def config(self, title, options, selected=0):
+    def config(self, title, options, selected=0, help_fpath=None):
         """options: list of (label, action, info, icon), action None for a heading; the screen closes
-        before the action runs"""
+        before the action runs. help_fpath: the menu's help page (the generic one if None)"""
+        self.help_fpath = help_fpath
         self._options_title = title
         self._options = options
         self._options_selected = selected

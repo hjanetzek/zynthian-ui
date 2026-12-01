@@ -3,7 +3,8 @@
 # this user's SSH public key for the VM's user, and passwordless sudo for that user in the VM, using
 # the image's password once. Then ssh/scp work with BatchMode (the other tools with -V). And turns
 # the image's firewall off (nftables, masked): the host reaches every forwarded port, e.g. the Qt
-# UI's websocket (docs/qemu-testing.md). Only the VM: devices and packages keep theirs.
+# UI's websocket (docs/qemu-testing.md), which it lets listen on every address of the VM
+# (ZYNTHIAN_UI_WS_BIND=0.0.0.0). Only the VM: devices and packages keep theirs.
 #
 #   tools/qemu_setup.sh [-p PORT] [-u USER] [-k PUBKEY] [-w PASSWORD]
 #
@@ -24,6 +25,16 @@ seq_timer='f=/etc/modprobe.d/snd-seq-timer.conf; if ! grep -qs "seq_default_time
 	printf "%s\n" "# tools/qemu_setup.sh: ALSA sequencer queues on the 1 ms system timer, not the HR timer (VM exits)" "options snd-seq seq_default_timer_device=0" | sudo tee $f >/dev/null
 	echo 0 | sudo tee /sys/module/snd_seq/parameters/seq_default_timer_device >/dev/null 2>&1
 	if systemctl is-active -q tinydm; then systemctl --user restart pipewire 2>/dev/null; sudo systemctl restart tinydm; fi
+fi; true'
+
+# (the same line in qemu_compare.sh setup) The UI websocket on every address of the VM: zynthian-ui listens on
+# 127.0.0.1 only (upstream d108c4a4a), QEMU's port forward connects to the guest's 10.0.2.15. The forwards
+# listen on this machine's 127.0.0.1 only, so nothing outside reaches it (docs/qemu-testing.md).
+# zynthian_custom_config.sh is sourced at each UI start (also RESTART_UI); restart a running UI once.
+ws_bind='f=~/.config/zynthian/zynthian_custom_config.sh; if ! grep -qsx "export ZYNTHIAN_UI_WS_BIND=0.0.0.0" $f; then
+	mkdir -p ~/.config/zynthian
+	printf "%s\n" "# tools/qemu_setup.sh: the UI websocket on all addresses, for the host'"'"'s port forward (VM only)" "export ZYNTHIAN_UI_WS_BIND=0.0.0.0" >> $f
+	if systemctl is-active -q tinydm; then sudo systemctl restart tinydm; fi
 fi; true'
 
 usage() { sed -n '2,/^set -eu/{/^set -eu/d;s/^# \{0,1\}//;p}' "$0"; exit "${1:-0}"; }
@@ -79,6 +90,9 @@ SSH_ASKPASS=$askpass SSH_ASKPASS_REQUIRE=force DISPLAY=${DISPLAY:-:0} ssh $opts 
 ssh $opts -o BatchMode=yes "$user@127.0.0.1" "$firewall_off"
 # shellcheck disable=SC2086
 ssh $opts -o BatchMode=yes "$user@127.0.0.1" "$seq_timer"
+
+# shellcheck disable=SC2086
+ssh $opts -o BatchMode=yes "$user@127.0.0.1" "$ws_bind"
 
 # shellcheck disable=SC2086
 ssh $opts -o BatchMode=yes "$user@127.0.0.1" 'sudo -n true' && echo "ready: ssh -p $port $user@127.0.0.1 (key login, passwordless sudo)"

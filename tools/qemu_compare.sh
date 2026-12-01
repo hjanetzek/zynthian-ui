@@ -28,6 +28,9 @@ Usage: qemu_compare.sh [options] [start | stop | status | shot [DIR] | ssh qt|tk
               port stops start with its holder; tools/run_qemu.sh -l lists the running VMs)
               The UI websocket (8370 in the VMs) is forwarded to 8370 + the SSH port - 2222
               (default 8390/8391): ws://localhost:PORT, e.g. for the zynthian-operator skill
+              (setup sets ZYNTHIAN_UI_WS_BIND=0.0.0.0 in the VMs: zynthian-ui listens on localhost
+              only, the forward connects to the guest'"'"'s network address; upstream'"'"'s Tk UI in the
+              Tk VM ignores it: ws://localhost:WEBCONF/zynws, webconf'"'"'s bridge, see qemu-testing.md)
   -m MEM      memory per VM (default 3G)
   -l          a LAN between the two VMs (run_qemu.sh -L: QEMU socket multicast, no root), static
               addresses 192.168.77.1 (Qt VM) and 192.168.77.2 (Tk VM) on its NIC (NetworkManager
@@ -171,6 +174,13 @@ setup_vm() {
 		printf "%s\n" "# ALSA sequencer queues on the 1 ms system timer, not the HR timer (VM exits)" "options snd-seq seq_default_timer_device=0" | sudo tee $f >/dev/null
 		echo 0 | sudo tee /sys/module/snd_seq/parameters/seq_default_timer_device >/dev/null 2>&1
 		if systemctl is-active -q tinydm; then systemctl --user restart pipewire 2>/dev/null; sudo systemctl restart tinydm; fi
+	fi; true'
+	# The UI websocket on every address of the VM (as qemu_setup.sh): zynthian-ui listens on 127.0.0.1
+	# only, QEMU's forward (8390/8391 on this machine's 127.0.0.1) connects to the guest's 10.0.2.15
+	vm_ssh "$v" 'f=~/.config/zynthian/zynthian_custom_config.sh; if ! grep -qsx "export ZYNTHIAN_UI_WS_BIND=0.0.0.0" $f; then
+		mkdir -p ~/.config/zynthian
+		printf "%s\n" "# tools/qemu_compare.sh: the UI websocket on all addresses, for the host'"'"'s port forward (VM only)" "export ZYNTHIAN_UI_WS_BIND=0.0.0.0" >> $f
+		if systemctl is-active -q tinydm; then sudo systemctl restart tinydm; fi
 	fi; true'
 	# grim for screenshots; font-dejavu: the Tk UI's mixer loads DejaVuSans.ttf and dies without it
 	# (a dependency of zynthian-ui since 2026-11-09, missing in older images and packages)

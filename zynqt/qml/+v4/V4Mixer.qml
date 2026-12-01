@@ -174,6 +174,7 @@ Item {
         required property int index
         required property int chainId
         required property string description
+        required property string descriptionShort
         required property string legend
         required property real level
         required property real balance
@@ -430,14 +431,23 @@ Item {
                     font.pixelSize: Math.max(8, Math.round(root.fontPt * 0.55))
                 }
             }
-            // Label: engine and preset, vertical, bottom to top
+            // Label: title and bank/preset (or preset), vertical, bottom to top; the preset alone when
+            // "bank/preset" doesn't fit (as Tk's draw_fader_text)
             Text {
+                id: faderLabel
+                readonly property var lines: strip.description.split("\n")
                 x: 0
                 y: fader.height - 6
                 width: fader.height * 0.95
                 transformOrigin: Item.TopLeft
                 rotation: -90
-                text: strip.description
+                text: lines.length > 1 && strip.descriptionShort && line2Metrics.advanceWidth > width
+                      ? lines[0] + "\n" + strip.descriptionShort : strip.description
+                TextMetrics {
+                    id: line2Metrics
+                    font: faderLabel.font
+                    text: faderLabel.lines.length > 1 ? faderLabel.lines[1] : ""
+                }
                 color: Theme.text
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.tkPx(Math.floor(0.9 * root.fontPt))

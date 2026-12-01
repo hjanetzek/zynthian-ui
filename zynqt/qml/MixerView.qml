@@ -152,6 +152,7 @@ Item {
         required property int meterIndex
         required property bool active
         required property string description
+        required property string descriptionShort
         required property string legend
         required property bool hasMixer
         required property bool activeMidi
@@ -223,7 +224,8 @@ Item {
             color: Theme.midiActivity
         }
 
-        // Engine and preset (Tk's strip label, two lines): exactly two rows, each elided to the strip
+        // Title and bank/preset (Tk's strip label, two lines): exactly two rows, each elided to the
+        // strip; the second one's short form (the preset alone) when "bank/preset" doesn't fit
         Column {
             id: nameText
             anchors.left: parent.left
@@ -234,15 +236,23 @@ Item {
             Repeater {
                 model: 2
                 Label {
+                    id: line
                     required property int index
+                    readonly property string full: nameText.lines[index] || ""
+                    readonly property string short: index === 1 ? (strip.descriptionShort || "") : ""
                     width: nameText.width
                     horizontalAlignment: Text.AlignHCenter
                     elide: Text.ElideRight
                     maximumLineCount: 1
                     wrapMode: Text.NoWrap
-                    text: nameText.lines[index] || ""
+                    text: short && fullMetrics.advanceWidth > width ? short : full
                     color: Theme.textOff
                     size: 11
+                    TextMetrics {
+                        id: fullMetrics
+                        font: line.font
+                        text: line.full
+                    }
                 }
             }
         }

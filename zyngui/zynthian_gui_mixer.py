@@ -884,7 +884,8 @@ class zynthian_gui_mixer_strip():
                 self.canvas.coords(self.fader_horizontal, self.x, self.fader_y, self.x + self.wwidth * level, self.fader_y + self.balance_height)
 
     def draw_fader_text(self):
-        desc_parts = self.chain.get_description_parts(basepath=False, preset=True)
+        # Without a processor (main chain, audio input without effects) only the title: no bank and preset parts
+        desc_parts = self.chain.get_description_parts(basepath=False, preset=True) + ["", ""]
         line1 = desc_parts[0]
         line2 = None
         if len(desc_parts) >= 2:

@@ -195,6 +195,22 @@ tools/switch_ui.sh -V tomita    # upstream zynthian-ui (Tk) instead of the Qt UI
   bridge over SSH: `socat TCP-LISTEN:PORT,bind=127.0.0.1,reuseaddr,fork EXEC:"ssh -p SSHPORT
   user@127.0.0.1 nc 127.0.0.1 8370"`. The Qt UI needs the `websocket_server` module: the
   zynthian-ui package bundles it in `/usr/share/zynthian/python` (on the UI's PYTHONPATH).
+- **The websocket listens on localhost only** (upstream d108c4a4a, 2026-11-30; both UIs): remote
+  clients go through webconf's bridge, `ws://HOST/zynws`, behind its login. QEMU's port forward
+  connects to the guest's network address (10.0.2.15), not to its localhost, so in our VMs
+  `qemu_setup.sh` and `qemu_compare.sh` (at every start, also for older disks) put
+  `export ZYNTHIAN_UI_WS_BIND=0.0.0.0` into the VM's `~/.config/zynthian/zynthian_custom_config.sh`
+  (read at each UI start, also RESTART_UI; a running UI is restarted once when the line is added).
+  `ZYNTHIAN_UI_WS_BIND` is our setting (`zyngui/zynthian_websocket.py`), unset = `127.0.0.1`; it is
+  safe in the VMs because their forwards listen on this machine's 127.0.0.1 only. Never set it on a
+  device in a LAN. A VM set up by hand: add the line yourself and restart the UI
+  (`tools/sync_ui.sh -V -R`).
+- Without it (upstream's code, e.g. the Tk VM's `zynthian-ui-tomita`, which ignores the variable;
+  or a device): webconf's bridge, `tools/zynctl.sh --url ws://localhost:WEBCONF/zynws state`
+  (WEBCONF: the VM's forwarded webconf port; on a Nura device `ws://HOST.local:8080/zynws`, webconf
+  listens on 8080 there). Nura's webconf (zynthian-webconf `nura` branch) has the bridge without a
+  login; upstream's webconf (tomita) asks for its login unless the root password is the default one
+  (`--password`, see the zynthian-operator skill).
 
 ## A second VM from the same disk
 

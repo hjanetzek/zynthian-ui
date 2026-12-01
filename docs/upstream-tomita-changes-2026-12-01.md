@@ -1,0 +1,26 @@
+# Upstream tomita changes, 1132870f → 314e5a05 (seen 2026-12-01)
+
+What changed in zynthian upstream `tomita` between our previous base (`1132870f6`, see
+`docs/upstream-tomita-changes-2026-11-30.md`) and `origin/tomita` at `314e5a050`, the base of the
+rebase described in `docs/rebase-onto-tomita-2026-12-01.md`: 14 commits (3 of them merges), of
+2026-11-30 and 2026-12-01, 13 files, +643/−211. The last column says what a change means for this
+repository.
+
+| Commit | Change | Impact here |
+|---|---|---|
+| a785b571 | deadlock fix: `zynthian_gui.show_screen()` and the `show_*` overlays take `screen_lock` with `with` (the early returns of `show_screen` left it locked); `zynthian_engine.get_preset_list()` returns `[]`, `zynthian_processor` tolerates `None` | conflict in 01's "an options list shown again doesn't end the screen history at an older one" (`show_screen`, re-indented): reapplied inside the `with` block. Qt: its `show_screen` has no such lock, nothing to do |
+| d108c4a4 | the UI websocket listens on 127.0.0.1 only; remote clients go through webconf's bridge `ws(s)://HOST/zynws`, behind its login. The zynthian-operator skill's `zynctl.py`: default `ws://HOST/zynws`, `--url`, `--password` (webconf login), `--ca`/`--insecure`; `--port` still connects straight | conflict in 05's websocket mixin commit (the server moved to `zyngui/zynthian_websocket.py`): ported there, both UIs listen on localhost. Follow-ups: `ZYNTHIAN_UI_WS_BIND` (our setting, default 127.0.0.1) and the VM tooling setting it to 0.0.0.0 in the VMs (QEMU's forward connects to the guest's 10.0.2.15); `tools/zynctl.sh --url` for devices and upstream's code. The skill files merged cleanly |
+| 3939683b | wrong screen state: the websocket's `screen_state` reads `state_key` with `getattr` (views that aren't `zynthian_gui_base`, e.g. help); the Tk mixer signals `SS_GUI_SHOW_SCREEN` when it switches between mixer and launcher (`set_current_screen`) | the `getattr` part conflicted in the same 05 commit: ported into the mixin (both UIs). The mixer part merged (Tk only). Qt: mixer and launcher are separate screens shown through `show_screen`, which signals already |
+| 25bc6c01, bae21ad5 | tests: `FreewheelRunner.run(nframes)` counts the frames processed instead of a frame time target (JACK2 skips frame time on an xrun); `run_until(frame)` for scenarios in frame time (`test_ext_clock.py`) | conflict in 01's "tests: FreewheelRunner counts a run from the server's current cycle" (our fix of the same target, from `jack_last_frame_time`): upstream's version taken, our regression test (`tests/native/test_jacktest.py`) kept, the commit reworded. The jackd metadata DB change of 01 merged cleanly |
+| d272934e, 00a84384, ccc2d58b (merges 3613dbf5, 6980c895, 560185fc) | issue 1864: Pianoteq's instrument in the mixer: `zynthian_engine_pianoteq.get_name()` = "PT: <instrument>" (twice defined, the second wins: ruff F811); `zynthian_chain.get_description_parts(preset=True)` = [title, bank (or ""), preset (or "")], `get_title()` from it; the Tk strip label (`draw_fader_text`): the title, then "bank/preset" (several banks, title not ending with the bank) or the preset, the preset alone when too wide; `font_fader` a `tkinter.font.Font` | merged cleanly. Follow-ups: the Qt strips used `chain.get_description(2)`, now title and bank (the preset gone): `fader_label_lines()` as Tk's, a `descriptionShort` role for the narrow fallback (MixerView, MixerScreen, V4Mixer). Upstream's Tk label raises an IndexError for a chain without processor (Main, audio input without effects): fixed (01 candidate) |
+| 69c8344a | issue 1863: the Tk selector keeps the previous and next entries in view also after the listbox is resized (`see_listbox()`, `<Configure>`) | merged cleanly. Qt: re-positions the current entry on a resize already (`SelectorScreen.showCurrent`); it never kept the neighbours in view (pre-existing difference, issues log) |
+| 44edc3bf | `test_audio2midi.py::test_help_page` no longer checks the zynthian-help page itself | merged cleanly (our harness doesn't check out zynthian-help) |
+| 314e5a05 | `zynagent/zynagent_tools.py`: the CUIA tools for an agent (OpenAI tool schemas) from the `cuia_*` docstrings of `zyngui/zynthian_gui.py` (parsed with `ast`, not imported), with categories and parameters; `execute_zynthian_cuia()` over OSC (`pyliblo3`, imported at module level); the skill's `zynctl cuias` uses it | merged cleanly. `tools/zynctl.sh` points the client's `ZYNTHIAN_UI_DIR` at the checkout, so `cuias` works from any worktree. Overlap with 05's `zyngui/zynthian_cuia_list.py`: see the rebase notes |
+
+New dependencies: none. The nura-builds recipes: zynthian-ui needs no change (Python only;
+`zynagent/` isn't installed and isn't needed by the UI; the devices' nftables never opened 8370,
+so the websocket was reachable remotely only through webconf already). zynthian-webconf (`nura`
+branch) has the `/zynws` bridge without a login; upstream's webconf (tomita) puts it behind its
+login (`lib/auth.py`, root password unless it is the default "opensynth"), which upstream's
+`zynctl --password` posts to `/login`. When the nura webconf is rebased onto tomita, check that
+login against Nura's user password (the client posts only `PASSWORD`).

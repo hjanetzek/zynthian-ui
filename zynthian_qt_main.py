@@ -60,9 +60,16 @@ def run_under_qmlpreview():
     sys.exit(code)
 
 
-def window_size():
-    """The window's size when not full screen: ZYNTHIAN_QT_WINDOW_SIZE (WIDTHxHEIGHT, e.g. the
-    display's on ZynthianOS' virtual zynthian, whose X screen is larger), else 960x600"""
+def window_size(full_screen=False):
+    """The window's size: full screen the primary screen's (an X server without a window manager,
+    ZynthianOS' startx session, ignores Window.FullScreen: the window kept 960x600 on an 800x480
+    display); else ZYNTHIAN_QT_WINDOW_SIZE (WIDTHxHEIGHT, e.g. the display's on ZynthianOS'
+    virtual zynthian, whose X screen is larger), else 960x600"""
+    if full_screen:
+        from PySide6.QtGui import QGuiApplication
+        screen = QGuiApplication.primaryScreen()
+        if screen is not None and not screen.geometry().isEmpty():
+            return [screen.geometry().width(), screen.geometry().height()]
     try:
         w, h = (int(v) for v in os.environ.get("ZYNTHIAN_QT_WINDOW_SIZE", "").lower().split("x"))
         if w > 0 and h > 0:
@@ -384,7 +391,7 @@ def main():
         "mixerMeters": meters,
         "mainMeters": main_meters,
         "startFullScreen": os.environ.get("ZYNTHIAN_FULLSCREEN") == "1",
-        "startSize": window_size(),
+        "startSize": window_size(os.environ.get("ZYNTHIAN_FULLSCREEN") == "1"),
         "zynUiRotation": ui_rotation if ui_rotation in (0, 90, 180, 270) else 0,
     })
     ui.frontend = frontend

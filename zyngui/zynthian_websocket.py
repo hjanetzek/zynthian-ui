@@ -51,6 +51,7 @@ the state is then compared with the one sent and only the differences go out.
 
 import json
 import logging
+import os
 import sys
 import threading
 from queue import SimpleQueue
@@ -84,6 +85,22 @@ if WebsocketServer is not None:
 
 else:
     zynthian_websocket_server = None
+
+
+# Address the websocket server listens on by default: localhost only (upstream d108c4a4a). Remote clients
+# go through webconf's bridge (ws(s)://<host>/zynws), behind its login.
+WEBSOCKET_BIND_DEFAULT = "127.0.0.1"
+
+
+def websocket_bind_address():
+    """Address for the websocket server: ZYNTHIAN_UI_WS_BIND if set, else localhost only.
+
+    The variable is for setups where the network around the UI is private already, e.g. a QEMU VM whose
+    forwarded ports only the host reaches (tools/qemu_setup.sh sets ZYNTHIAN_UI_WS_BIND=0.0.0.0 there): the
+    forward connects to the guest's network address, not to its localhost. Don't set it on a device in a LAN:
+    every client there could send CUIAs, keys and MIDI without login.
+    """
+    return os.environ.get("ZYNTHIAN_UI_WS_BIND", "").strip() or WEBSOCKET_BIND_DEFAULT
 
 
 class zynthian_websocket_feedback:
@@ -664,8 +681,12 @@ class zynthian_websocket_feedback:
                 else:
                     self.websocket_broadcast_payload(*item)
 
-        # Localhost only: remote clients go through webconf (wss://<host>/zynws), behind its login
-        self.websocket_server = zynthian_websocket_server(host="127.0.0.1", port=self.websocket_port)
+        # Localhost only (unless ZYNTHIAN_UI_WS_BIND): remote clients go through webconf (wss://<host>/zynws),
+        # behind its login
+        host = websocket_bind_address()
+        if host != WEBSOCKET_BIND_DEFAULT:
+            logging.warning(f"Websocket server listening on {host} (ZYNTHIAN_UI_WS_BIND), not only on localhost")
+        self.websocket_server = zynthian_websocket_server(host=host, port=self.websocket_port)
         self.websocket_server.set_fn_client_left(client_left)
         self.websocket_server.set_fn_new_client(new_client)
         self.websocket_server.set_fn_message_received(message_received)

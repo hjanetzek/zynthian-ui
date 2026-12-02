@@ -247,16 +247,18 @@ Item {
                 readonly property var ctrl: root.em.cellList[index]
                 readonly property int row: Math.floor(index / root.columns)
                 readonly property int column: index % root.columns
+                readonly property bool isWidget: ctrl !== null && ctrl.isWidget
                 x: page.gridX + column * page.cellWidth
                 y: row * page.rowHeight + page.labelHeight + 1
                 width: (ctrl ? ctrl.span : 1) * page.cellWidth - root.gap
-                height: page.rowHeight - root.gap - page.labelHeight - 1
+                // (a widget may span rows: its label band is the first row's)
+                height: (ctrl ? ctrl.rowSpan : 1) * page.rowHeight - root.gap - page.labelHeight - 1
                 visible: ctrl !== null && ctrl.valid
                 z: 1
 
                 ControlCell {
                     anchors.fill: parent
-                    visible: slot.ctrl !== null && slot.ctrl.valid && slot.ctrl.kind !== "envelope"
+                    visible: slot.ctrl !== null && slot.ctrl.valid && slot.ctrl.kind !== "envelope" && !slot.isWidget
                     ctrl: slot.ctrl
                     dimmed: root.cc.selectMode
                     accent: root.accent(slot.ctrl ? slot.ctrl.colorIndex : 0)
@@ -267,6 +269,18 @@ Item {
                     ctrl: slot.ctrl
                     dimmed: root.cc.selectMode
                     accent: root.accent(slot.ctrl ? slot.ctrl.colorIndex : 0)
+                }
+                // An Electra preset's Lua widget (its own touch and knobs)
+                Loader {
+                    anchors.fill: parent
+                    active: slot.isWidget
+                    sourceComponent: Component {
+                        ElectraWidgetCell {
+                            ctrl: slot.ctrl
+                            dimmed: root.cc.selectMode
+                            accent: root.accent(slot.ctrl ? slot.ctrl.colorIndex : 0)
+                        }
+                    }
                 }
                 ModulationMarker {
                     ctrl: slot.ctrl
@@ -283,7 +297,7 @@ Item {
                     border.color: Theme.controlGridCurrent
                     border.width: Theme.controlGridCurrentWidth
                 }
-                ElectraCellTouch { ctrl: slot.ctrl }
+                ElectraCellTouch { ctrl: slot.ctrl; enabled: !slot.isWidget }
             }
         }
 

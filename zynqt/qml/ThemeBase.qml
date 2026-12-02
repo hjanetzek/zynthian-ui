@@ -340,6 +340,17 @@ QtObject {
     // on a strip at the cell's bottom, ModulationMarker), the depth faders and live source values
     // of the detail view; the theme's MIDI activity colour unless a theme sets its own
     property color controlGridModulation: midiActivity
+    // Lua widgets of Electra presets (ElectraWidgetCell, docs/qt-electra-layout.md "Widget
+    // cells"): the colours their scripts name by Electra's palette (WHITE the text, the five
+    // named colours, the control's background the cell's) as the theme's; by default the
+    // Electra's own named colours
+    property color electraWhite: text
+    property color electraRed: "#f45c51"
+    property color electraOrange: "#f49500"
+    property color electraBlue: "#529dec"
+    property color electraGreen: "#03a598"
+    property color electraPurple: "#c44795"
+    property color electraBackground: panel
     property real tileMargin: 1                     // around grid tiles and list rows
     // Launcher pads (classic's): Tk's fixed pad colours mapped to the theme's ("#rrggbb" lower
     // case -> colour; empty: as Tk), their corner radius

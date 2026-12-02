@@ -15,7 +15,10 @@ hold the active row's window: zynthian's 4 encoders turn columns 0-3 of a row of
 and 5 directly (an encoder row of 6).
 """
 
-from PySide6.QtCore import QObject, Property, Signal, Slot
+import importlib
+import logging
+
+from PySide6.QtCore import QByteArray, QObject, QTimer, Property, Signal, Slot
 
 from zyngui import zynthian_control_grid_data as gd
 from zyngui import zynthian_electra_model as em
@@ -28,6 +31,27 @@ LAYOUTS = {
 }
 ENCODERS = 4                    # zynthian's (V5): chain control's controller slots
 MAX_CELLS = max(c * r for c, r in LAYOUTS.values())
+POT_TOUCH_MS = 600              # an encoder on a widget is "touched" until this long after its last turn
+# ZE_TOUCH_* / ZE_POT_* (electra-one include/zynelectra.h)
+TOUCH_DOWN, TOUCH_MOVE, TOUCH_UP, TOUCH_CLICK, TOUCH_DOUBLECLICK = 1, 2, 3, 5, 6
+POT_TOUCH_DOWN, POT_CHANGE, POT_TOUCH_UP = 1, 2, 3
+
+
+def _electra_engine_module():
+    """zyngine.zynthian_engine_electra, the module (zyngine's star import shadows its name)"""
+    try:
+        return importlib.import_module("zyngine.zynthian_engine_electra")
+    except Exception as e:
+        logging.debug(f"no Electra engine module: {e}")
+        return None
+
+
+class _FrameRelay(QObject):
+    """Widget frames from the Electra runtime's poller thread to the UI thread (a queued signal)"""
+    frame = Signal(object, int)
+
+    def __call__(self, engine, control):
+        self.frame.emit(engine, control)
 
 
 class ElectraCellProxy(ControllerProxy):
@@ -38,6 +62,7 @@ class ElectraCellProxy(ControllerProxy):
 
     stateChanged = Signal()
     cellChanged = Signal()
+    frameChanged = Signal()     # a widget cell's new frame
 
     def __init__(self, index, control, owner):
         super().__init__(0, control)
@@ -45,13 +70,19 @@ class ElectraCellProxy(ControllerProxy):
         self.pos = index
         self.owner = owner      # ElectraLayoutModel
         self.cell = None        # the model's ElectraCell starting here, None
+        self._frame = QByteArray()
+        self._generation = 0
 
     @property
     def model(self):
         return self.owner.model
 
     def set_cell(self, cell):
+        was = self.cell
         self.cell = cell
+        if cell is None or not cell.is_widget or was is None or not was.is_widget \
+                or (was.engine, was.widget["control"]) != (cell.engine, cell.widget["control"]):
+            self.set_frame(b"", 0)
         zctrl = cell.zctrl if cell is not None else None
         self.stateChanged.emit()
         if zctrl is not self.zctrl:
@@ -78,6 +109,56 @@ class ElectraCellProxy(ControllerProxy):
     @Property(int, notify=stateChanged)
     def span(self):
         return self.cell.span if self.cell is not None else 1
+
+    @Property(int, notify=stateChanged)
+    def rowSpan(self):
+        return self.cell.rows if self.cell is not None else 1
+
+    # A widget cell (kind "widget"): its frame for the ElectraWidget item, touch and knobs
+
+    @property
+    def widget_key(self):
+        c = self.cell
+        return (c.engine, c.widget["control"]) if c is not None and c.is_widget and c.engine is not None else None
+
+    def set_frame(self, data, generation):
+        if generation == self._generation and len(data) == self._frame.size() and \
+                (not data or bytes(self._frame.data()) == data):
+            return
+        self._frame = QByteArray(data)
+        self._generation = generation
+        self.frameChanged.emit()
+
+    @Property(bool, notify=stateChanged)
+    def isWidget(self):
+        return self.cell is not None and self.cell.is_widget
+
+    @Property(QByteArray, notify=frameChanged)
+    def widgetFrame(self):
+        return self._frame
+
+    @Property(int, notify=frameChanged)
+    def widgetGeneration(self):
+        return self._generation
+
+    @Slot(int, float, float, int)
+    def widgetTouched(self, event, x, y, touch_id):
+        """A touch point on the widget (its logical coordinates, as the ElectraWidget item maps
+        them): to the widget's touch callback (ze_touch_control, queued)"""
+        key = self.widget_key
+        if key is not None:
+            key[0].widget_touch(key[1], event, x, y, touch_id)
+
+    @Slot(float, float)
+    def widgetPressed(self, fx, fy):
+        """A widget touched first at (fx, fy) of the cell (0..1): the row under the finger becomes
+        the active row, so the encoders turn its knobs there"""
+        c = self.cell
+        if c is None:
+            return
+        row = c.row + max(0, min(c.rows - 1, int(fy * c.rows)))
+        column = c.column + max(0, min(c.span - 1, int(fx * c.span)))
+        self.model.select(row * self.model.columns + column)
 
     @Property(int, notify=stateChanged)
     def colorIndex(self):
@@ -139,7 +220,7 @@ class ElectraCellProxy(ControllerProxy):
 
     @Property(str, notify=cellChanged)
     def valueText(self):
-        if self.cell is not None and self.cell.kind == em.KIND_ENVELOPE:
+        if self.cell is not None and self.cell.kind in (em.KIND_ENVELOPE, em.KIND_WIDGET):
             return ""
         return gd.cell_value_text(self.zctrl)
 
@@ -240,6 +321,13 @@ class ElectraLayoutModel(QObject):
         self.model.add_listener(self._event)
         self._cells = [ElectraCellProxy(i, control, self) for i in range(MAX_CELLS)]
         self._following = False
+        self._watched = set()       # (engine, control) of the widgets in the runtime's visible set
+        self._pot_touch = {}        # (engine, control, pot) => QTimer: an encoder touching a widget
+        self._relay = _FrameRelay(self)
+        self._relay.frame.connect(self._on_frame)
+        module = _electra_engine_module()
+        if module is not None:
+            module.frame_listeners.append(self._relay)
 
     # The owner (ChainControl)
 
@@ -269,6 +357,76 @@ class ElectraLayoutModel(QObject):
 
     def encoder_zctrls(self):
         return self.model.encoder_zctrls()
+
+    # Widget cells: the visible set, frames, knobs
+
+    def sync_watch(self):
+        """The runtime's visible set: the widgets of the page shown (while chain control shows the
+        layout), ze_widget_watch 1 for the new ones, 0 for those gone"""
+        shown = self.control.shown and self.control._is_electra()
+        want = set()
+        if shown:
+            for c in self.model.widget_cells():
+                if c.engine is not None and hasattr(c.engine, "widget_watch"):
+                    want.add((c.engine, c.widget["control"]))
+        for engine, control in self._watched - want:
+            engine.widget_watch(control, False)
+        for engine, control in want - self._watched:
+            engine.widget_watch(control, True)
+        self._watched = want
+        for p in self._cells:
+            key = p.widget_key
+            if key is not None:
+                p.set_frame(*key[0].widget_frame(key[1]))
+
+    def _on_frame(self, engine, control):
+        """A widget's new frame (UI thread): the latest one into its cell"""
+        if (engine, control) not in self._watched:
+            return
+        for p in self._cells:
+            if p.widget_key == (engine, control):
+                p.set_frame(*engine.widget_frame(control))
+
+    def pot_turn(self, pos, delta, fine=False):
+        """An encoder's detents on a place: a widget's knob there gets them (ze_pot_control, the
+        encoder touched before and let go POT_TOUCH_MS after its last turn). False: no widget
+        knob at pos"""
+        cell, pot = self.model.pot_at(pos)
+        if cell is None or cell.engine is None or not delta:
+            return False
+        self._pot_touch_on(cell, pot)
+        cell.engine.widget_pot(cell.widget["control"], pot, POT_CHANGE, int(delta), fine)
+        if pos != self.model.selected:
+            self.model.select(pos)
+        return True
+
+    def encoder_turn(self, i, delta, fine=False):
+        """Encoder i of the active row's window on a widget's knob (False: none there)"""
+        return self.pot_turn(self.model.encoder_pos(i), delta, fine)
+
+    def encoder_touch(self, i):
+        """Encoder i touched (Z2): the widget's knob touched (False: none there)"""
+        cell, pot = self.model.encoder_widget(i)
+        if cell is None or cell.engine is None:
+            return False
+        self._pot_touch_on(cell, pot)
+        return True
+
+    def _pot_touch_on(self, cell, pot):
+        key = (cell.engine, cell.widget["control"], pot)
+        timer = self._pot_touch.get(key)
+        if timer is None:
+            cell.engine.widget_pot(key[1], pot, POT_TOUCH_DOWN, 0)
+            timer = QTimer(self, singleShot=True, interval=POT_TOUCH_MS)
+            timer.timeout.connect(lambda k=key: self._pot_touch_off(k))
+            self._pot_touch[key] = timer
+        timer.start()
+
+    def _pot_touch_off(self, key):
+        timer = self._pot_touch.pop(key, None)
+        if timer is not None:
+            timer.deleteLater()
+        key[0].widget_pot(key[1], key[2], POT_TOUCH_UP, 0)
 
     def poll(self):
         if self.control.mod.lanes_poll():
@@ -305,6 +463,7 @@ class ElectraLayoutModel(QObject):
     def _event(self, event, data):
         if event == "structure":
             self._sync()
+            self.sync_watch()
             self._sync_lanes()
             self.layoutChanged.emit()
             self.stateChanged.emit()

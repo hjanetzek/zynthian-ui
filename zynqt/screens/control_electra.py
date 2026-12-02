@@ -1,0 +1,408 @@
+"""Chain control's "electra" layouts (ZYNTHIAN_QT_CONTROL_LAYOUT electra / electra4x2): the
+Electra-like page model (zyngui.zynthian_electra_model) for QML. docs/qt-electra-layout.md
+
+ElectraLayoutModel is the model as QML sees it: the group bar (chains), the slot tiles (the chain
+controllers, the processors, the mixer strip), the page tabs of the current slot, the grid's
+cells (ElectraCellProxy, a controller slot like the four of the controller column, so the grid
+layouts' themed ControlCell draws them) and the active row with the encoders' window.
+
+The selection is chain control's: a tap on a group activates its chain, a tap on a slot, page or
+row selects the zynthian controller screen of its first controller (ChainControl.setPage), and
+chain control's page changes move the model there (ElectraModel.follow). Chain control's four
+controller slots (ChainControl.controllers: the encoders, MIDI learn by knob push, the options)
+hold the active row's window: zynthian's 4 encoders turn columns 0-3 of a row of 6, then 4-5
+(ARROW_UP / ARROW_DOWN walk the windows, rows, pages and slots); ZYNPOT 4 and 5 turn columns 4
+and 5 directly (an encoder row of 6).
+"""
+
+from PySide6.QtCore import QObject, Property, Signal, Slot
+
+from zyngui import zynthian_control_grid_data as gd
+from zyngui import zynthian_electra_model as em
+from zynqt.screens.control import ControllerProxy
+
+# The layouts: name -> (columns, rows)
+LAYOUTS = {
+    "electra": (6, 6),          # the Electra One mk2's grid
+    "electra4x2": (4, 2),       # the Mini's (experimental: its encoder mapping comes later)
+}
+ENCODERS = 4                    # zynthian's (V5): chain control's controller slots
+MAX_CELLS = max(c * r for c, r in LAYOUTS.values())
+
+
+class ElectraCellProxy(ControllerProxy):
+    """A place of the grid (row * columns + column): the cell starting there (its first
+    controller; an envelope's stages in `fractions`), or none (`covered` by a wider cell to its
+    left, or empty). Touch as the grid layouts' cells: a drag or the wheel turns it, a tap selects
+    its row (and presses a toggle, trigger, list or file), a long press its options"""
+
+    stateChanged = Signal()
+    cellChanged = Signal()
+
+    def __init__(self, index, control, owner):
+        super().__init__(0, control)
+        self.changed.connect(self.cellChanged)
+        self.pos = index
+        self.owner = owner      # ElectraLayoutModel
+        self.cell = None        # the model's ElectraCell starting here, None
+
+    @property
+    def model(self):
+        return self.owner.model
+
+    def set_cell(self, cell):
+        self.cell = cell
+        zctrl = cell.zctrl if cell is not None else None
+        self.stateChanged.emit()
+        if zctrl is not self.zctrl:
+            self.set_zctrl(zctrl)
+        else:
+            self.changed.emit()
+
+    def _column(self, dx=0):
+        """The column a touch at dx (0..1 of the cell's width) is in"""
+        c = self.cell
+        if c is None:
+            return self.pos % self.model.columns
+        return c.column + max(0, min(c.span - 1, int(dx * c.span)))
+
+    @Property(bool, notify=stateChanged)
+    def valid(self):
+        return self.cell is not None
+
+    @Property(bool, notify=stateChanged)
+    def covered(self):
+        """Part of a wider cell to its left (not drawn)"""
+        return self.cell is None and self.model.cell_at(self.pos) is not None
+
+    @Property(int, notify=stateChanged)
+    def span(self):
+        return self.cell.span if self.cell is not None else 1
+
+    @Property(int, notify=stateChanged)
+    def colorIndex(self):
+        return self.cell.color_index if self.cell is not None else 0
+
+    @Property(bool, notify=stateChanged)
+    def selected(self):
+        """In the active row's encoder window"""
+        m = self.model
+        c = self.cell
+        if c is None or c.row != m.row:
+            return False
+        cols = m.window_columns()
+        return any(c.column <= col < c.column + c.span for col in cols)
+
+    @Property(bool, notify=stateChanged)
+    def current(self):
+        """It is the selected cell"""
+        c = self.cell
+        sel = self.model.cell_at(self.model.selected)
+        return c is not None and c is sel
+
+    @Property(str, notify=cellChanged)
+    def kind(self):
+        return self.cell.kind if self.cell is not None else "empty"
+
+    @Property(str, notify=cellChanged)
+    def envelope(self):
+        return (self.cell.envelope or "") if self.cell is not None else ""
+
+    @Property("QVariantList", notify=cellChanged)
+    def fractions(self):
+        return self.cell.fractions if self.cell is not None else []
+
+    @Property("QVariantList", notify=cellChanged)
+    def stageTexts(self):
+        """An envelope's stages: their value texts"""
+        return [gd.cell_value_text(z) for z in self.cell.zctrls] if self.cell is not None else []
+
+    @Property(bool, notify=cellChanged)
+    def enabled(self):
+        return self.cell is not None and self.cell.enabled
+
+    @Property(float, notify=cellChanged)
+    def origin(self):
+        return gd.cell_origin(self.zctrl)
+
+    @Property(int, notify=cellChanged)
+    def listIndex(self):
+        return gd.cell_list_index(self.zctrl)[0]
+
+    @Property(int, notify=cellChanged)
+    def listCount(self):
+        return gd.cell_list_index(self.zctrl)[1]
+
+    @Property(str, notify=cellChanged)
+    def gridName(self):
+        return self.cell.name if self.cell is not None else ""
+
+    @Property(str, notify=cellChanged)
+    def valueText(self):
+        if self.cell is not None and self.cell.kind == em.KIND_ENVELOPE:
+            return ""
+        return gd.cell_value_text(self.zctrl)
+
+    # Touch
+
+    def _place(self, column):
+        return self.cell.row * self.model.columns + column
+
+    def _encoder(self, column):
+        """The controller slot (encoder) of a column of the active row's window, -1"""
+        cols = self.model.window_columns()
+        return cols.index(column) if column in cols else -1
+
+    def _select(self, column):
+        """Select the cell's column (its row active, its window shown): chain control's
+        controller slot of it, -1"""
+        if self.cell is None:
+            return -1
+        self.model.select(self._place(column))
+        return self._encoder(column)
+
+    @Slot()
+    def tapped(self):
+        self.tappedAt(0.0)
+
+    @Slot(float)
+    def tappedAt(self, dx):
+        """Select its row; then a press (toggle, trigger, list step, file selector), or while MIDI
+        learning: learn it"""
+        column = self._column(dx)
+        i = self._select(column)
+        if i < 0:
+            return
+        c = self.control
+        if c.midi_learning or c.note_learn:
+            c.controllers[i].touched()
+            return
+        z = self.model.press(self._place(column))
+        if z is not None:
+            c.zctrl_changed(z)
+
+    @Slot(int)
+    def nudge(self, steps):
+        self.nudgeAt(steps, 0.0)
+
+    @Slot(int, float)
+    def nudgeAt(self, steps, dx):
+        """A drag or the wheel: zctrl.nudge, without moving the active row (as the grid's cells)"""
+        if self.cell is None:
+            return
+        column = self._column(dx)
+        z = self.model.turn(self._place(column), steps)
+        if z is not None:
+            self.control.zctrl_changed(z)
+
+    @Slot()
+    def options(self):
+        self.optionsAt(0.0)
+
+    @Slot(float)
+    def optionsAt(self, dx):
+        i = self._select(self._column(dx))
+        if i >= 0 and self.control.controllers[i].zctrl is not None:
+            self.control.controllers[i].options()
+
+    @Slot()
+    def touched(self):
+        self.touchedAt(0.0)
+
+    @Slot(float)
+    def touchedAt(self, dx):
+        """A drag started: while MIDI learning, learn it (its row selected first)"""
+        c = self.control
+        if c.midi_learning and self.cell is not None:
+            i = self._select(self._column(dx))
+            if i >= 0:
+                c.controllers[i].touched()
+
+
+class ElectraLayoutModel(QObject):
+    """The electra layouts for QML; owned by ChainControl"""
+
+    layoutChanged = Signal()    # groups, slots, pages, the page shown
+    stateChanged = Signal()     # the active row, window, selected cell
+
+    def __init__(self, control):
+        super().__init__(control)
+        self.control = control
+        self.name = "electra"
+        columns, rows = LAYOUTS[self.name]
+        self.model = em.ElectraModel(control.chain_manager, columns, rows, ENCODERS)
+        self.model.on_group = self._on_group
+        self.model.on_screen = self._on_screen
+        self.model.add_listener(self._event)
+        self._cells = [ElectraCellProxy(i, control, self) for i in range(MAX_CELLS)]
+        self._following = False
+
+    # The owner (ChainControl)
+
+    def set_layout(self, name):
+        if name in LAYOUTS and name != self.name:
+            self.name = name
+            columns, rows = LAYOUTS[name]
+            self.model.set_size(columns, rows, ENCODERS)
+            self._sync()
+            self.layoutChanged.emit()
+
+    def build(self, chain, processors, special):
+        self.model.build(chain, processors, special)
+
+    def follow_entry(self, data):
+        """chain control shows a page list entry (data: ("proc", proc, screen), ("chain", None,
+        (page, zctrls)), ("empty", proc, 0)): the model follows"""
+        kind, proc, arg = data
+        self._following = True
+        try:
+            if kind == "chain":
+                self.model.follow(chain_page=arg[0])
+            else:
+                self.model.follow(proc, arg if kind == "proc" else 0)
+        finally:
+            self._following = False
+
+    def encoder_zctrls(self):
+        return self.model.encoder_zctrls()
+
+    def poll(self):
+        return self.model.poll()
+
+    def proxies_of(self, zctrl):
+        return [p for p in self._cells if p.cell is not None and zctrl in p.cell.zctrls]
+
+    @property
+    def cells(self):
+        return self._cells
+
+    # The model's hooks: zynthian selects, then follows
+
+    def _on_group(self, chain_id):
+        self.control.chain_manager.set_active_chain_by_id(chain_id)
+
+    def _on_screen(self, slot, screen):
+        self.control.electra_show_screen(slot, screen)
+
+    def _event(self, event, data):
+        if event == "structure":
+            self._sync()
+            self.layoutChanged.emit()
+            self.stateChanged.emit()
+            self.control.electra_state_changed()
+        elif event == "state":
+            for p in self._cells:
+                p.stateChanged.emit()
+            self.stateChanged.emit()
+            self.control.electra_state_changed()
+        elif event == "values":
+            for z in {z for cell in data for z in cell.zctrls}:
+                self.control.zctrl_changed(z)
+
+    def _sync(self):
+        m = self.model
+        starts = {}
+        for c in m.cells:
+            starts[c.row * m.columns + c.column] = c
+        for i, p in enumerate(self._cells):
+            p.set_cell(starts.get(i) if i < m.columns * m.rows else None)
+
+    # QML
+
+    @Property(int, notify=layoutChanged)
+    def columns(self):
+        return self.model.columns
+
+    @Property(int, notify=layoutChanged)
+    def rows(self):
+        return self.model.rows
+
+    @Property("QVariantList", constant=True)
+    def cellList(self):
+        return self._cells
+
+    @Property("QVariantList", notify=layoutChanged)
+    def groups(self):
+        """The group bar: name, colorIndex, current, midi (the MIDI channel from 1, 0: none)"""
+        m = self.model
+        return [{"name": g.name, "colorIndex": g.color_index, "current": i == m.group,
+                 "midi": (g.midi_chan + 1) if g.midi_chan is not None else 0} for i, g in enumerate(m.groups)]
+
+    @Property("QVariantList", notify=layoutChanged)
+    def slots(self):
+        """The slot tiles: name, kind ("chain", "proc", "mixer"), current, pages (how many)"""
+        m = self.model
+        return [{"name": s.name, "kind": s.kind, "current": i == m.slot, "pages": len(m.pages_of(i))}
+                for i, s in enumerate(m.slots)]
+
+    @Property("QVariantList", notify=layoutChanged)
+    def pages(self):
+        """The current slot's page tabs: name, current"""
+        m = self.model
+        return [{"name": p.name, "current": i == m.page} for i, p in enumerate(m.pages)]
+
+    @Property(str, notify=layoutChanged)
+    def pageName(self):
+        p = self.model.current_page
+        return p.name if p is not None else ""
+
+    @Property(bool, notify=layoutChanged)
+    def pageEmpty(self):
+        p = self.model.current_page
+        return p is None or p.empty
+
+    @Property(int, notify=layoutChanged)
+    def pageRows(self):
+        p = self.model.current_page
+        return p.rows if p is not None else 0
+
+    @Property("QVariantList", notify=layoutChanged)
+    def labels(self):
+        """The page's labels: row, first, last (columns), text, colorIndex (the section's)"""
+        m = self.model
+        p = m.current_page
+        if p is None:
+            return []
+        out = []
+        for row, first, last, text in p.labels:
+            c = m.cell_at(row * m.columns + first)
+            out.append({"row": row, "first": first, "last": last, "text": text,
+                        "colorIndex": c.color_index if c is not None else 0})
+        return out
+
+    @Property(int, notify=stateChanged)
+    def activeRow(self):
+        return self.model.row
+
+    @Property(int, notify=stateChanged)
+    def windowFirst(self):
+        cols = self.model.window_columns()
+        return cols[0] if cols else 0
+
+    @Property(int, notify=stateChanged)
+    def windowCount(self):
+        return len(self.model.window_columns())
+
+    @Property(int, notify=layoutChanged)
+    def windows(self):
+        return self.model.windows
+
+    @Slot(int)
+    def tapGroup(self, i):
+        self.model.group_select(i)
+
+    @Slot(int)
+    def tapSlot(self, i):
+        if i == self.model.slot and self.model.current_page is not None and self.model.current_page.empty:
+            # the selected processor without controllers: its banks / presets (as the page list)
+            self.control.ui.cuia_bank_preset()
+            return
+        self.model.slot_select(i)
+
+    @Slot(int)
+    def tapPage(self, i):
+        self.model.page_select(i)
+
+    @Slot(int)
+    def tapRow(self, r):
+        self.model.row_select(r)

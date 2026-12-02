@@ -153,7 +153,7 @@ class GridCellProxy(ControllerProxy):
             return
         self._note_cell()
         c = self.control
-        if c.midi_learning or c.note_learn:
+        if c.midi_learning or c.note_learn or c.mod_learning:
             c.controllers[self.index].touched()
             return
         z = self.grid.grid.press(self.cell_index)
@@ -179,7 +179,7 @@ class GridCellProxy(ControllerProxy):
         """A drag started on it: while MIDI learning, learn it (its page selected first)"""
         self._note_cell()
         c = self.control
-        if c.midi_learning and self.zctrl is not None and self._select_page():
+        if (c.midi_learning or c.mod_learning) and self.zctrl is not None and self._select_page():
             c.controllers[self.index].touched()
 
 
@@ -246,6 +246,10 @@ class ControlGridModel(QObject):
 
     def proxies_of(self, zctrl):
         return [p for p in self._cells if p.zctrl is zctrl]
+
+    def cells_shown(self):
+        """The cells with a controller (the modulation indicator polls them)"""
+        return [p for p in self._cells if p.zctrl is not None]
 
     # QML
 

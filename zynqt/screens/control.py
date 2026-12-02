@@ -117,12 +117,32 @@ class ControllerProxy(QObject):
     """One of the four controller slots"""
 
     changed = Signal()
+    modChanged = Signal()       # the modulation indicator (poll_modulation)
 
     def __init__(self, index, control):
         super().__init__(control)
         self.index = index
         self.control = control      # the ChainControl (MIDI learn state)
         self.zctrl = None
+        self._mod = (False, -1.0)   # (bound, effective fraction or -1): zynthian_modulation_ui.indicator
+
+    def poll_modulation(self, manager):
+        """The modulation indicator, at chain control's tick: modChanged when it changed"""
+        from zyngui.zynthian_modulation_ui import indicator
+        mod = indicator(manager, self.zctrl)
+        if mod != self._mod:
+            self._mod = mod
+            self.modChanged.emit()
+
+    @Property(bool, notify=modChanged)
+    def modBound(self):
+        """It has modulation bindings"""
+        return self._mod[0]
+
+    @Property(float, notify=modChanged)
+    def modFraction(self):
+        """The effective value's position (0..1) while it is modulated, else -1"""
+        return self._mod[1]
 
     def set_zctrl(self, zctrl):
         self.zctrl = zctrl
@@ -250,6 +270,9 @@ class ControllerProxy(QObject):
         """Touched while MIDI learning: learn this one (zynthian_gui_control.zctrl_touch)"""
         self._note_cell()
         c = self.control
+        if c.mod_learning and self.zctrl is not None:
+            c.mod.target(self.zctrl)
+            return
         if c.midi_learning and self.zctrl is not None and self.zctrl != c.ui.state_manager.get_midi_learn_zctrl():
             c.midi_learn(self.index, c.midi_learning)
 
@@ -361,6 +384,10 @@ class ChainControl(QObject):
         self.note_learn = 0
         ui.bridge.midiCc.connect(self._midi_cc)
         ui.bridge.midiNoteOn.connect(self._midi_note_on)
+        # Modulation bindings (zynqt/screens/modulation.py): indicators, the detail view, the
+        # learn modulation mode, the lanes of source processors
+        from zynqt.screens.modulation import ModulationView
+        self.mod = ModulationView(self)
         self.pageChanged.connect(self.selectPathChanged)
         self.learnChanged.connect(self.selectPathChanged)
         self.modeChanged.connect(self.selectPathChanged)
@@ -563,6 +590,7 @@ class ChainControl(QObject):
         self.audio_view.stop()
         self.organelle_keys.reset()
         self.exit_midi_learn()
+        self.mod.stopLearn()
 
     def rebuild(self):
         self._build()
@@ -570,6 +598,7 @@ class ChainControl(QObject):
     def _active_chain_changed(self):
         if not self._shown or self.special_processor is not None:
             return
+        self.mod.close()
         chain = self.chain_manager.get_active_chain()
         procs = chain.get_processors() if chain else []
         if chain and self.ui.current_processor not in procs:
@@ -584,8 +613,13 @@ class ChainControl(QObject):
         if self._is_grid():
             # The grid's cells, by comparing values (the slots below keep zctrl.is_dirty)
             self.grid.poll()
+            proxies = self.grid.cells_shown()
         elif self._is_electra():
             self.electra.poll()
+            proxies = self.electra.cells_shown()
+        else:
+            proxies = []
+        self.mod.poll(self.controllers + proxies)
         for c in self.controllers:
             c.refresh()
         if self._widget_type == "envelope":
@@ -1249,6 +1283,14 @@ class ChainControl(QObject):
         """zynthian_gui_chain_control.zynpot_cb: in select mode knob 2 the processor, knob 3 the
         page; in control mode knob i its controller (learning it while MIDI learning). The
         widget first (the Organelle's menu select mode)"""
+        if self.mod.zynpot(i, d):
+            # the modulation detail view
+            return True
+        if self.mod_learning and self._mode == "control":
+            # learning modulation: the knob's controller is the target
+            c = self._knob_controller(i)
+            if c is not None and c.zctrl is not None and self.mod.target(c.zctrl):
+                return True
         if self._widget_type == "organelle" and self.organelle_keys.zynpot(i, d):
             return True
         if self._widget_type == "tk" and self.tk_view.zynpot(i, d):
@@ -1444,6 +1486,12 @@ class ChainControl(QObject):
         if self.midi_learning or self.note_learn:
             self.exit_midi_learn()
             return True
+        if self.mod_learning:
+            self.mod.stopLearn()
+            return True
+        if self.mod.shown:
+            self.mod.close()
+            return True
         if self._mode == "select":
             self.set_mode("control")
             return True
@@ -1555,12 +1603,16 @@ class ChainControl(QObject):
     def learnMode(self):
         """MIDI learn as a mode for the theme (the enterprise frame's colour): "chain", "global"
         or "" (not learning; the note range learning counts as chain)"""
+        if self.mod_learning:
+            return "modulation"
         if self.note_learn or self.midi_learning == MIDI_LEARNING_CHAIN:
             return "chain"
         return "global" if self.midi_learning == MIDI_LEARNING_GLOBAL else ""
 
     @Property(str, notify=learnChanged)
     def learnText(self):
+        if self.mod_learning:
+            return self.mod.learnText
         if self.note_learn:
             return "Learning the note range: play the lowest and the highest note"
         if not self.midi_learning:
@@ -1578,11 +1630,13 @@ class ChainControl(QObject):
 
     def enter_midi_learn(self, mode=MIDI_LEARNING_CHAIN, preselect=True):
         if mode > MIDI_LEARNING_DISABLED:
+            self.mod.stopLearn()
             self._set_learning(mode, preselect)
 
     @Slot()
     def stopLearn(self):
         self.exit_midi_learn()
+        self.mod.stopLearn()
 
     @Slot()
     def toggleLearn(self):
@@ -1637,6 +1691,10 @@ class ChainControl(QObject):
 
     def _midi_cc(self, izmip, chan, num, val):
         """A CC while learning a controller: bind it (zynthian_gui_control.midi_learn_bind)"""
+        if self.mod_learning:
+            # learning modulation: the CC as source
+            self.mod.midi_cc(izmip, chan, num, val)
+            return
         zctrl = self.ui.state_manager.get_midi_learn_zctrl()
         if not self.midi_learning or zctrl is None or num >= 120:
             return
@@ -1665,6 +1723,36 @@ class ChainControl(QObject):
             c.refresh(True)
         if done:
             self.exit_midi_learn()
+
+    # Modulation (zynqt/screens/modulation.py): the learn modulation mode, the detail view
+
+    @property
+    def mod_learning(self):
+        return self.mod.learn.active
+
+    @Property(QObject, constant=True)
+    def modulation(self):
+        return self.mod
+
+    @Slot()
+    def learnModulation(self):
+        """Learn modulation (from the MIDI learn banner, LEARN_MODULATION): touch a control, then
+        move a source or pick one; again: stop"""
+        if self.mod_learning:
+            self.mod.stopLearn()
+        else:
+            self.mod.start_learn()
+
+    def cuia_learn_modulation(self, params=None):
+        if self._mode == "select":
+            self.set_mode("control")
+        self.learnModulation()
+        return True
+
+    def show_modulation(self, zctrl):
+        """The detail view of a controller (its modulation, MIDI learn)"""
+        self.exit_midi_learn()
+        self.mod.open(zctrl)
 
     def midi_unlearn_action(self):
         """Clean the MIDI learn of all controllers of the current processor (confirmed)"""

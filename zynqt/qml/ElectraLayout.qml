@@ -120,6 +120,73 @@ Item {
             font.pixelSize: root.textSize
         }
 
+        // A source processor's lanes page (pageKind "lanes"): a tile per lane with its live value
+        // (a bar from the middle for a bipolar lane), its bindings; a tap: "bind to..."
+        Grid {
+            id: lanes
+            visible: root.em.pageKind === "lanes"
+            x: page.gridX
+            columns: Math.max(1, Math.floor(root.columns / 2))
+            spacing: root.gap
+            Text {
+                visible: root.em.lanes.length === 0
+                text: "No lanes yet (a preset's data pipes show here once they send)"
+                color: Theme.textOff
+                font.family: Theme.fontFamily
+                font.pixelSize: root.textSize
+            }
+            Repeater {
+                model: root.em.lanes
+                Rectangle {
+                    id: lane
+                    required property int index
+                    required property var modelData
+                    readonly property real v: root.em.lanesValues[index] !== undefined ? root.em.lanesValues[index] : 0
+                    readonly property bool bip: modelData.bipolar
+                    width: 2 * page.cellWidth - root.gap
+                    height: 2 * page.rowHeight - root.gap
+                    color: Theme.panel
+                    radius: Theme.panelRadius > 0 ? Math.min(Theme.panelRadius, height / 4) : 0
+                    Text {
+                        x: 6; y: 4
+                        width: parent.width - 12
+                        text: lane.modelData.name
+                        elide: Text.ElideRight
+                        color: Theme.text
+                        font.family: Theme.fontFamily
+                        font.pixelSize: root.textSize
+                    }
+                    Text {
+                        x: 6
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: parent.width - 12
+                        text: (lane.modelData.bindings ? lane.modelData.bindings + " bound · " : "") + "bind to..."
+                        color: Theme.textOff
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Math.round(root.textSize * 0.8)
+                    }
+                    Rectangle {
+                        id: bar
+                        x: 6
+                        width: parent.width - 12
+                        height: Math.max(4, Math.round(parent.height * 0.12))
+                        anchors.bottom: parent.bottom
+                        anchors.bottomMargin: 6
+                        color: Theme.panelHighlight
+                        Rectangle {
+                            readonly property real zero: lane.bip ? 0.5 : 0
+                            readonly property real pos: lane.bip ? (lane.v + 1) / 2 : lane.v
+                            x: parent.width * Math.min(zero, pos)
+                            width: Math.max(2, parent.width * Math.abs(pos - zero))
+                            height: parent.height
+                            color: Theme.controlGridModulation
+                        }
+                    }
+                    TapHandler { onTapped: root.em.tapLane(lane.index) }
+                }
+            }
+        }
+
         // The row numbers: the active row lit, control sets (two rows) as alternating shades
         Repeater {
             model: root.rows
@@ -201,6 +268,12 @@ Item {
                     dimmed: root.cc.selectMode
                     accent: root.accent(slot.ctrl ? slot.ctrl.colorIndex : 0)
                 }
+                ModulationMarker {
+                    ctrl: slot.ctrl
+                    width: slot.ctrl && slot.ctrl.kind === "envelope" ? parent.width / Math.max(1, slot.ctrl.span) : parent.width
+                    anchors.fill: undefined
+                    height: parent.height
+                }
                 // The selected cell
                 Rectangle {
                     anchors.fill: parent
@@ -216,7 +289,7 @@ Item {
 
         // The active row's encoder window
         Rectangle {
-            visible: !root.em.pageEmpty && !root.cc.selectMode
+            visible: !root.em.pageEmpty && !root.cc.selectMode && root.em.pageKind !== "lanes"
             x: page.gridX + root.em.windowFirst * page.cellWidth - 2
             y: root.em.activeRow * page.rowHeight - 2
             width: root.em.windowCount * page.cellWidth - root.gap + 4

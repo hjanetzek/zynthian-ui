@@ -8,7 +8,8 @@
 // their screens (Tk shows them as subscreens in place). In a grid layout (ZYNTHIAN_QT_CONTROL_LAYOUT
 // grid4x6 / grid8x6: ControlGrid, docs/qt-control-grid.md) the grid takes the page list's and the
 // controllers' place, except on pages with a widget; so do the Electra-like pages (electra,
-// electra4x2: ElectraLayout, docs/qt-electra-layout.md).
+// electra4x2: ElectraLayout, docs/qt-electra-layout.md). A controller's detail view (ModulationDetail:
+// its modulation bindings and MIDI learn) covers it all while shown.
 import QtQuick
 
 Rectangle {
@@ -109,11 +110,13 @@ Rectangle {
                     width: controllers.width
                     height: Math.floor(controllers.height / 4)
                     Controller {
+                        id: controller
                         width: parent.width
                         height: parent.height - Theme.controllerGap
                         ctrl: parent.modelData
                         dimmed: root.cc.selectMode
                     }
+                    ModulationMarker { ctrl: parent.modelData; anchors.fill: controller }
                 }
             }
         }
@@ -185,7 +188,7 @@ Rectangle {
             width: parent.width
             height: Math.floor(parent.height * (1 - root.tkReserve))
             active: root.cc.gridLayout
-            enabled: !root.tkCovers
+            enabled: !root.tkCovers && !root.cc.modulation.shown
             visible: root.gridShown
             sourceComponent: Component { ControlGrid { cc: root.cc } }
         }
@@ -196,7 +199,7 @@ Rectangle {
             width: parent.width
             height: Math.floor(parent.height * (1 - root.tkReserve))
             active: root.cc.electraLayout
-            enabled: !root.tkCovers
+            enabled: !root.tkCovers && !root.cc.modulation.shown
             visible: root.gridShown && root.cc.electraLayout
             sourceComponent: Component { ElectraLayout { cc: root.cc } }
         }
@@ -230,6 +233,12 @@ Rectangle {
             anchors.fill: parent
             cc: root.cc
             area: root.cc.electraLayout ? electraView : root.gridShown ? gridView : listArea
+        }
+
+        // A controller's detail view (its modulation and MIDI learn): over everything here
+        ModulationDetail {
+            anchors.fill: parent
+            cc: root.cc
         }
     }
 }

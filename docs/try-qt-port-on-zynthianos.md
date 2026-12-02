@@ -1,17 +1,17 @@
 # Trying the Qt UI on ZynthianOS (Raspberry Pi)
 
 `tools/zynthianos-try-qt.sh` switches a ZynthianOS install to the Qt Quick UI port
-(https://github.com/hjanetzek/zynthian-ui) and back. The port's tree runs **both UIs**: the Qt UI and
+(https://github.com/hjanetzek/zynthian-ui). The port's tree runs **both UIs**: the Qt UI and
 upstream's Tk UI, chosen with `ZYNTHIAN_UI=qt` or `tk` in zynthian's config. It is work in progress:
 expect rough edges.
 
 ## Before you start
 
-- **Make a copy of your SD card first**: an image of the card (Raspberry Pi Imager's or `dd`'s
-  "read", Win32 Disk Imager) or a clone on a second card, plus webconf's Backup for your
-  snapshots and presets. The script can't copy the card it runs from; it asks you to confirm the
-  copy before it changes anything. Its own `revert` puts upstream's code back, but the copy is
-  what gets you back for sure.
+- **Make a copy of your SD card first: there is no undo.** An image of the card (Raspberry Pi
+  Imager's or `dd`'s "read", Win32 Disk Imager) or a clone on a second card, plus webconf's Backup
+  for your snapshots and presets. **To go back, write the copy back** to the card (or flash
+  upstream's image and restore webconf's Backup). The script can't copy the card it runs from; it
+  asks you to confirm the copy before it changes anything.
 - **64-bit ZynthianOS only** (arm64, Debian trixie based; a Raspberry Pi 4, 5 or another 64-bit
   board). PySide6, the Qt for Python the UI is written with, has no 32-bit ARM builds: on a 32-bit
   image the script stops and changes nothing.
@@ -20,10 +20,9 @@ expect rough edges.
   zyncoder and zynthian-sys are current and stops otherwise (`--force` skips the check).
 - **Snapshots you save with the port** (the last state too) use upstream's newest snapshot format.
   Upstream's stable release can be a format behind (2026-12: release `vangelis-2612.1` reads
-  format 5, the port writes 6), and then it can't load them after a `revert`. The script warns at
-  `switch`; `revert` moves such a last state aside (`last_state.zss.qtport`) and lists the other
-  snapshots; they load again once upstream's release catches up. Keep copies of snapshots that
-  matter from before the switch.
+  format 5, the port writes 6): such snapshots may not load in upstream's release until it
+  catches up. The script warns at `switch`. Keep copies of snapshots that matter from before the
+  switch.
 - About 800 MB free on the card, a network connection, and time: on a Pi 4 the switch takes a few
   minutes (the PySide6 download is about 85 MB, the native libraries are rebuilt).
 
@@ -49,20 +48,18 @@ curl -fsSL https://raw.githubusercontent.com/hjanetzek/zynthian-ui/testing/tools
 
 | Command | What it does |
 |---|---|
-| `status` | which code (upstream or the port, which branch), which UI, PySide6, what `revert` would go back to |
+| `status` | which code (upstream or the port, which branch), which UI, PySide6, the branch it switched from |
 | `switch` | the port's `testing` branch (the newest work); `--stable` its `main` branch; `--ref REF` any branch, tag or commit of the fork |
 | `ui qt` / `ui tk` | which UI the next start runs, with the same code; restarts zynthian |
-| `revert` | back to upstream's code as it was before the first switch |
 
-Options: `--dry-run` prints the steps only; `--yes` skips the backup question (scripted use);
-`--no-restart`; `--keep-packages` (revert: leave PySide6 installed, for switching again soon).
+Options: `--dry-run` prints the steps only; `--yes` skips the SD card copy question (scripted
+use); `--no-restart`; `--force` (switch even if zyncoder or zynthian-sys lag behind upstream).
 Everything it does goes to `/var/log/zynthian-try-qt.log`.
 
 ## What `switch` changes
 
-1. Records, once (the first switch): zynthian-ui's branch and commit and its git remotes, copies
-   of `/zynthian/config/zynthian_envars.sh` (and `zynthian_custom_config.sh`), the venv's package
-   list and which of the Debian packages below were missing. In `/var/lib/zynthian-try-qt/`.
+1. Records, once (the first switch), zynthian-ui's branch and commit, for `status`
+   (`/var/lib/zynthian-try-qt/state.env`).
 2. `/zynthian/zynthian-ui`: fetches the branch from the fork (by URL, no git remote) and checks it
    out as the local branch `qtport` (no upstream tracking, see "webconf's update" below).
    Local changes in the tree stop the script (it tells you how to keep or drop them).
@@ -70,10 +67,15 @@ Everything it does goes to `/var/log/zynthian-try-qt.log`.
    Python modules need the matching `libzynseq`, `libzynmixer` ...
 4. Installs the X11 libraries Qt needs that ZynthianOS lacks (`libxcb-cursor0` and a few other
    `libxcb-*`/`libxkbcommon-x11-0` packages, from Debian) and PySide6 (`pyside6-essentials` 6.12
-   from PyPI, into `/zynthian/venv`).
+   from PyPI, into `/zynthian/venv`). Also `websocket-server` (PyPI, into the venv) if it's
+   missing: zynthian-ui's websocket API needs it, and upstream's update doesn't install it on
+   every system (2026-12: a fresh 2610 image after webconf's update lacked it, and upstream's own
+   Tk UI then stopped at the start with `No module named 'websocket_server'`).
 5. Adds `/etc/systemd/system/zynthian.service.d/zynthian-try-qt.conf`: a second stop command for
    zynthian.service. Upstream's `zynthian_stop.sh` asks only the Tk UI (`zynthian_main.py`) to exit
-   before X is stopped; without the drop-in the Qt UI dies with X and its last state is lost.
+   before X is stopped; without the drop-in the Qt UI dies with X and its last state is lost. The
+   drop-in asks the Qt UI to exit (`send_osc 1370 /CUIA/EXIT_UI`, as `zynthian_stop.sh`) and waits
+   up to 15 s for it.
 6. Sets `ZYNTHIAN_UI="qt"` in `zynthian_envars.sh` (and `ZYNTHIAN_QT_THEME="v4"` on a 480x320
    display, if no theme is set), restarts zynthian.
 
@@ -87,22 +89,6 @@ newest state (the fork's history is rebased often; the local branch is simply re
 again. (By hand: `ZYNTHIAN_UI` in `zynthian_envars.sh`, then `systemctl restart zynthian`.) Both
 use the same snapshots, config and engines; the Qt UI has a theme menu in Admin > Theme.
 
-## `revert`
-
-Stops zynthian (the UI saves its last state), checks out the branch (or commit) recorded before
-the first switch, removes the `qtport` branch and the systemd drop-in, rebuilds the
-native libraries for upstream's code, removes `ZYNTHIAN_UI` and the `ZYNTHIAN_QT_*` settings from `zynthian_envars.sh` (your other settings, also those changed since,
-stay), uninstalls PySide6 and the Debian packages it installed (unless `--keep-packages`) and
-starts zynthian: upstream's Tk UI. A last state in a snapshot format upstream's checkout can't read
-is moved to `last_state.zss.qtport` (else upstream's UI would stay busy on it), other such
-snapshots saved during the trial are listed. The recorded files move to
-`/var/lib/zynthian-try-qt.reverted-<date>/` (the config as it was before the first switch is
-there, should you want it back as a whole).
-
-If upstream's update has moved zynthian-ui away from the port already (see below), `revert` leaves
-the checkout as it is and only cleans up. If the recorded branch was deleted meanwhile (upstream's
-update does that when it moves to a release tag), it is made again at the recorded commit.
-
 ## webconf's update and branch settings
 
 The script never updates anything by itself, and upstream's update doesn't know the port:
@@ -112,7 +98,7 @@ The script never updates anything by itself, and upstream's update doesn't know 
   repository to its newest release tag (a branch like `vangelis-2612.1`, made by
   `set_last_stable_tag.sh`) and deletes the branch it was on, `qtport` too. Afterwards zynthian runs
   upstream's newest release with the Tk UI (`ZYNTHIAN_UI=qt` is ignored by upstream's launcher). Run
-  `switch` again to get the port back (on top of the updated system), or `revert` to clean up.
+  `switch` again to get the port back (on top of the updated system).
 - **Software update on a branch** (`ZYNTHIAN_STABLE_TAG` not `last`): the update pulls each
   repository's current branch; `qtport` has no upstream branch, so the pull does nothing, the port
   stays and its native libraries are rebuilt. Run `switch` again for the port's newest state.
@@ -123,15 +109,15 @@ The script never updates anything by itself, and upstream's update doesn't know 
   every remote with `--prune-tags`, and a fork remote without upstream's newest release tags made it
   pick an old release for zynthian-ui.
 - Upstream has no support for this: when you report a problem on the zynthian forum, say that you
-  run the Qt port, or switch back first.
+  run the Qt port, or go back to your SD card copy first.
 
 ## Notes
 
 - The Qt UI runs on ZynthianOS' X server (zynthian.service's session), full screen, with the
   bundled Qt's xcb platform plugin and the Pi's OpenGL (Mesa v3d).
 - Small displays: the `v4` theme is made for 480x320; other themes are in Admin > Theme.
-- Tested in a QEMU VM with the official ZynthianOS Pi image (see "Tested" below), not yet on every
-  kit.
+- Tested in a QEMU VM with the official ZynthianOS Pi image and on a Raspberry Pi 4 V4 kit (see
+  "Tested" below), not yet on every kit.
 
 ## Tested
 
@@ -144,15 +130,25 @@ the emulated CPU's; a Pi 4 is several times faster.
 |---|---|---|
 | `switch` on the unupdated 2610 image (`--force`) | 8.5 min (zynlibs 7 min, PySide6 45 s) | Qt UI up about 1 min after the restart; 003-FluidR3 GM loaded |
 | `ui tk` | 10 s + Tk's start | Tk UI from the port's tree, the same last state |
-| `revert` | 6 min (zynlibs 5 min) | upstream's Tk UI; config without the Qt lines; PySide6 removed |
 | upstream update (webconf's Update) of the 2610 image | about 20 min | branches at upstream's newest commits |
 | `switch` on the updated system | 6-9 min | Qt UI; parity-test snapshot (Dexed, MiniOPL3, Fabla) loaded; `ui tk` shows it in Tk; format warning on the release branch |
 | `switch` again (idempotent) | 1 min | state kept, nothing rebuilt, PySide6 kept |
 | `systemctl restart zynthian` with the Qt UI | stop 7 s | last state saved and restored |
-| webconf's update with the port checked out | about 20 min | moved every repository to its release-tag branch (`vangelis-2612.1`, see above); `status` says so, `revert` (40 s) cleans up |
-| `revert` | 4.5-5 min | back to `vangelis-2612.1`, Tk UI, no snapshot errors |
+| webconf's update with the port checked out | about 20 min | moved every repository to its release-tag branch (`vangelis-2612.1`, see above); `status` says so |
+
+2026-12-02 on a Raspberry Pi 4 with the V4 kit (ZynScreen 3.5 v1, 480x320, MCP23017 encoders and
+switches, HifiBerry DAC+ ADC Pro): a fresh ZynthianOS 2610 image, updated with webconf's update
+(vangelis, 2026-12-02), then `switch`. Encoders, switches and chains work in the Qt UI.
+
+| Step | Time | Result |
+|---|---|---|
+| `switch` again (installed: `websocket-server`, missing after the update; the new stop drop-in) | 19 s | Qt UI, the last state (12 LV2 engines) restored |
+| `systemctl restart zynthian` with the Qt UI, 12 LV2 engines loaded (three times) | 6.3-7.2 s | last state saved within 1 s, EXIT 101, no stop timeout |
+
+Found on the way and fixed: the Qt UI's process stays a zombie for a while after it ended, and the
+first stop drop-in waited on it with `kill -0` until systemd's stop timeout (every restart took
+20 s); it waits with `pgrep` now.
 
 Found on the way and fixed: the Qt window kept 960x600 on the 800x480 X screen (no window manager
 on ZynthianOS; the full-screen window now takes the screen's size), the lost last state (the stop
-drop-in), the old release after an update (no fork remote), upstream's release UI busy on the
-port's last state (moved aside).
+drop-in), the old release after an update (no fork remote).

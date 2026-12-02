@@ -1,20 +1,21 @@
 #!/bin/bash
 #******************************************************************************
-# Try the Qt Quick UI port (hjanetzek/zynthian-ui) on ZynthianOS, and go back
+# Try the Qt Quick UI port (hjanetzek/zynthian-ui) on ZynthianOS
 #
 #   zynthianos-try-qt.sh status            what is installed, which UI, which ref
 #   zynthianos-try-qt.sh switch            the fork's "testing" branch, the Qt UI
 #   zynthianos-try-qt.sh switch --stable   the fork's "main" branch instead
 #   zynthianos-try-qt.sh switch --ref REF  any branch, tag or commit of the fork
 #   zynthianos-try-qt.sh ui qt|tk          which UI the next start runs (same checkout)
-#   zynthianos-try-qt.sh revert            back to the recorded upstream checkout
 #
-# Options: --yes (no questions: you have a backup), --dry-run (print the steps only),
-# --keep-packages (revert: leave PySide6 and the X libraries installed), --no-restart,
+# There is no undo: copy your SD card first; to go back, write the copy back (or flash
+# upstream's image).
+#
+# Options: --yes (no questions: you have a copy), --dry-run (print the steps only), --no-restart,
 # --force (switch even if zyncoder or zynthian-sys lag behind upstream).
 #
 # Run as root on a 64-bit ZynthianOS (Raspberry Pi). Docs: docs/try-qt-port-on-zynthianos.md
-# Log: /var/log/zynthian-try-qt.log; state (what revert undoes): /var/lib/zynthian-try-qt
+# Log: /var/log/zynthian-try-qt.log; the branch it switched from: /var/lib/zynthian-try-qt
 #******************************************************************************
 
 set -euo pipefail
@@ -25,6 +26,10 @@ DEFAULT_REF="testing"
 STABLE_REF="main"
 # PySide6 for the venv: the core modules (QtQuick, Shapes, Effects, Layouts) bundle their Qt
 PYSIDE_SPEC="pyside6-essentials==6.12.*"
+# The websocket API's server (zyngui/zynthian_websocket.py, webconf's /zynws): in upstream's
+# requirements.txt (unpinned), but upstream's update doesn't install it on every system (its Tk UI
+# then stops at the start with "No module named 'websocket_server'")
+WEBSOCKET_SPEC="websocket-server"
 # Debian packages Qt's X11 (xcb) platform plugin needs beyond what ZynthianOS has
 APT_PACKAGES=(libxcb-cursor0 libxkbcommon-x11-0 libxcb-icccm4 libxcb-keysyms1 libxcb-image0
 	libxcb-render-util0 libxcb-shape0 libxcb-xkb1)
@@ -39,9 +44,9 @@ LOG=/var/log/zynthian-try-qt.log
 # zynthian.service's stop: upstream's zynthian_stop.sh asks only zynthian_main.py (Tk) to exit
 DROPIN=/etc/systemd/system/zynthian.service.d/zynthian-try-qt.conf
 
-yes=0 dry=0 force=0 keep_packages=0 restart=1 ref=""
+yes=0 dry=0 force=0 restart=1 ref=""
 
-usage() { sed -n '3,17s/^# \{0,1\}//p' "$0"; exit "${1:-0}"; }
+usage() { sed -n '3,19s/^# \{0,1\}//p' "$0"; exit "${1:-0}"; }
 
 say() { echo "==> $*"; [ $dry = 1 ] || echo "$(date '+%F %T') $*" >> "$LOG"; }
 warn() { echo "warning: $*" >&2; [ $dry = 1 ] || echo "$(date '+%F %T') warning: $*" >> "$LOG"; }
@@ -121,21 +126,21 @@ then run this again (--force skips this check)"
 
 confirm_backup() {
 	[ $yes = 1 ] && return 0
-	[ $dry = 1 ] && { echo "(would ask to confirm a backup of the SD card)"; return 0; }
+	[ $dry = 1 ] && { echo "(would ask to confirm a copy of the SD card)"; return 0; }
 	cat <<EOF
 
 This replaces zynthian's UI code ($UI_DIR) with the Qt port from
 $FORK_URL and installs PySide6 into $VENV.
-"$0 revert" goes back, but have a copy of your SD card before you go on:
-an image of the card (Raspberry Pi Imager, dd, Win32 Disk Imager) or a clone on a second card,
-and webconf's Backup (snapshots, presets, config) for your data.
+There is no undo: make a copy of your SD card before you go on, an image of the card
+(Raspberry Pi Imager, dd, Win32 Disk Imager) or a clone on a second card. To go back, write
+the copy back (or flash upstream's image and restore webconf's Backup of your data).
 
 EOF
 	local answer=""
 	# from a terminal also when the script came in on a pipe (curl ... | bash)
-	(: < /dev/tty) 2> /dev/null || die "no terminal to ask on: make the backup, then run it again with --yes"
-	read -r -p "Do you have a backup or a copy of this SD card? Type yes to go on: " answer < /dev/tty || true
-	[ "$answer" = yes ] || die "stopped: no backup confirmed (nothing was changed)"
+	(: < /dev/tty) 2> /dev/null || die "no terminal to ask on: copy the SD card, then run it again with --yes"
+	read -r -p "Do you have a copy of this SD card? Type yes to go on: " answer < /dev/tty || true
+	[ "$answer" = yes ] || die "stopped: no copy confirmed (nothing was changed)"
 }
 
 #------------------------------------------------------------------------------
@@ -156,56 +161,28 @@ set_var() {
 	echo "$(date '+%F %T') $CONFIG: $1=$2" >> "$LOG"
 }
 
-# The Qt port's variables out of the config again (ZYNTHIAN_UI, ZYNTHIAN_QT_*, e.g. the theme
-# Admin > Theme saved)
-drop_qt_vars() {
-	if [ $dry = 1 ]; then echo "    $CONFIG: remove the ZYNTHIAN_UI and ZYNTHIAN_QT_* lines"; return 0; fi
-	sed -i -E '/^[[:space:]]*export (ZYNTHIAN_UI|ZYNTHIAN_QT_[A-Z_]+)=/d' "$CONFIG"
-	echo "$(date '+%F %T') $CONFIG: ZYNTHIAN_UI and ZYNTHIAN_QT_* removed" >> "$LOG"
-}
-
 #------------------------------------------------------------------------------
-# State: what the first switch found and added (revert undoes it)
+# State: the branch the first switch found (for status)
 #------------------------------------------------------------------------------
 
 load_state() { [ -f "$STATE" ] && . "$STATE"; }
 
-# Once, before the first change: the checkout's branch/commit and remotes, the config files,
-# the venv's packages and which of the Debian packages were missing
 record_state() {
-	if [ -f "$STATE" ]; then
-		say "keeping the state recorded on $(sed -n 's/^RECORDED="\(.*\)"/\1/p' "$STATE") ($STATE)"
-		return 0
-	fi
+	[ -f "$STATE" ] && return 0
 	local branch commit stamp
 	branch=$(branch_of "$UI_DIR" || true)
+	# switched before without a record: nothing to record
+	[ "$branch" != "$LOCAL_BRANCH" ] || return 0
 	commit=$(git_ui rev-parse HEAD)
-	if [ "$branch" = "$LOCAL_BRANCH" ]; then
-		die "$UI_DIR is on '$LOCAL_BRANCH' but $STATE is missing: check out your upstream branch
-(git -C $UI_DIR checkout vangelis) or restore your SD card copy"
-	fi
 	stamp=$(date '+%F %T')
-	say "recording the current state in $STATE_DIR"
-	if [ $dry = 1 ]; then
-		echo "    zynthian-ui ${branch:-detached} $commit, remotes, config files, venv packages"
-		return 0
-	fi
+	say "recording the current branch in $STATE: zynthian-ui ${branch:-detached} ${commit:0:9}"
+	[ $dry = 1 ] && return 0
 	mkdir -p "$STATE_DIR"
-	git_ui remote -v > "$STATE_DIR/remotes.txt"
-	cp -a "$CONFIG" "$STATE_DIR/zynthian_envars.sh"
-	[ ! -f $ZDIR/config/zynthian_custom_config.sh ] || cp -a $ZDIR/config/zynthian_custom_config.sh "$STATE_DIR/"
-	"$VENV/bin/python3" -m pip freeze --all 2> /dev/null | sort > "$STATE_DIR/pip-before.txt"
-	local missing=() p
-	for p in "${APT_PACKAGES[@]}"; do
-		dpkg-query -W -f '${Status}' "$p" 2> /dev/null | grep -q 'install ok installed' || missing+=("$p")
-	done
 	cat > "$STATE" <<EOF
 RECORDED="$stamp"
 ORIG_BRANCH="$branch"
 ORIG_COMMIT="$commit"
-APT_ADDED="${missing[*]}"
 EOF
-	echo "$stamp state: zynthian-ui ${branch:-detached} $commit; missing Debian packages: ${missing[*]:-none}" >> "$LOG"
 }
 
 #------------------------------------------------------------------------------
@@ -227,27 +204,20 @@ build_zynlibs() {
 # "pgrep -f zynthian_main.py" and asks it to exit over OSC (EXIT_UI), so it saves the last state
 # while X still runs. It doesn't find zynthian_qt_main.py: systemd then stopped X and the Qt UI
 # together, the Qt UI died with X ("X11 connection broke") and the last state was lost. This
-# does the same for the Qt UI; it is a no-op for Tk.
+# does the same for the Qt UI; it is a no-op for Tk. It waits with pgrep, not kill -0: the UI's
+# process stays a zombie for a while after it ended, and kill -0 succeeds on a zombie. At most
+# 15 s, below the unit's TimeoutStopSec (20 s).
 install_stop_dropin() {
 	say "zynthian.service: a clean stop for the Qt UI too ($DROPIN)"
 	[ $dry = 1 ] && return 0
 	mkdir -p "$(dirname "$DROPIN")"
 	cat > "$DROPIN" <<'EOF'
-# Added by zynthian-ui's tools/zynthianos-try-qt.sh, removed by its revert: zynthian_stop.sh's
-# clean exit (EXIT_UI, the UI saves the last state) for the Qt UI, zynthian_qt_main.py, too
+# Added by zynthian-ui's tools/zynthianos-try-qt.sh: zynthian_stop.sh's clean exit (EXIT_UI, the
+# UI saves the last state) for the Qt UI, zynthian_qt_main.py, too
 [Service]
-# ([z]: the pattern must not match this command line itself)
-ExecStop=-/bin/bash -c 'pid=$$(pgrep -o -f "[z]ynthian_qt_main[.]py") || exit 0; oscsend localhost 1370 /cuia/exit_ui; for i in $$(seq 600); do kill -0 $$pid 2>/dev/null || exit 0; sleep 0.1; done'
+# ([z]: the pattern must not match this command line itself; send_osc as zynthian_stop.sh)
+ExecStop=-/bin/bash -c 'q="[z]ynthian_qt_main[.]py"; pgrep -f "$$q" > /dev/null || exit 0; if [ -x /zynthian/venv/bin/send_osc ]; then /zynthian/venv/bin/send_osc 1370 /CUIA/EXIT_UI; elif command -v send_osc > /dev/null; then send_osc 1370 /CUIA/EXIT_UI; else oscsend localhost 1370 /CUIA/EXIT_UI; fi; for i in $$(seq 150); do pgrep -f "$$q" > /dev/null || exit 0; sleep 0.1; done'
 EOF
-	systemctl daemon-reload
-}
-
-remove_stop_dropin() {
-	[ -f "$DROPIN" ] || return 0
-	say "zynthian.service: removing $DROPIN"
-	[ $dry = 1 ] && return 0
-	rm -f -- "$DROPIN"
-	rmdir --ignore-fail-on-non-empty "$(dirname "$DROPIN")"
 	systemctl daemon-reload
 }
 
@@ -257,73 +227,14 @@ schema_of() {
 		sed -n 's/^SNAPSHOT_SCHEMA_VERSION = \([0-9]*\).*/\1/p'
 }
 
-# After revert: snapshots saved with the port in a newer format than upstream's checkout reads.
-# Its last state is moved aside (upstream's UI stays busy on it: "Invalid snapshot"), the others
-# are only listed.
-check_snapshots() {
-	local schema dir=$ZDIR/zynthian-my-data/snapshots newer
-	schema=$(schema_of HEAD)
-	[ -n "$schema" ] && [ -d "$dir" ] && [ $dry = 0 ] || return 0
-	# only those saved since the first switch (newer than the state file), and the last state
-	newer=$("$VENV/bin/python3" - "$dir" "$schema" "$STATE" <<'EOF'
-import json, os, sys
-top, schema, since = sys.argv[1], int(sys.argv[2]), os.path.getmtime(sys.argv[3])
-for root, dirs, files in os.walk(top):
-    for f in files:
-        if f.endswith(".zss"):
-            p = os.path.join(root, f)
-            try:
-                if f != "last_state.zss" and os.path.getmtime(p) < since:
-                    continue
-                with open(p) as fh:
-                    if int(json.load(fh).get("schema_version", 0)) > schema:
-                        print(p)
-            except (OSError, ValueError, AttributeError):
-                pass
-EOF
-)
-	[ -n "$newer" ] || return 0
-	local f
-	while IFS= read -r f; do
-		if [ "$(basename "$f")" = last_state.zss ]; then
-			mv -f "$f" "$f.qtport"
-			warn "the last state is in a newer snapshot format than upstream's zynthian-ui reads: moved to $f.qtport"
-		else
-			warn "newer snapshot format than upstream's zynthian-ui reads (loads after a ZynthianOS update): $f"
-		fi
-	done <<< "$newer"
-}
-
 restart_zynthian() {
 	if [ $restart = 0 ]; then
-		if [ $stopped = 1 ]; then
-			say "not starting zynthian (--no-restart): systemctl start zynthian"
-			stopped=0
-		else
-			say "not restarting (--no-restart): systemctl restart zynthian"
-		fi
+		say "not restarting (--no-restart): systemctl restart zynthian"
 		return 0
 	fi
-	if [ $stopped = 1 ]; then
-		say "starting zynthian"
-		run systemctl start zynthian
-		stopped=0
-	else
-		say "restarting zynthian"
-		run systemctl restart zynthian
-	fi
+	say "restarting zynthian"
+	run systemctl restart zynthian
 }
-
-# Stop zynthian while the drop-in can still stop the Qt UI cleanly (it saves the last state);
-# started again at the end, or on an error (trap)
-stopped=0
-stop_zynthian() {
-	systemctl -q is-active zynthian || return 0
-	say "stopping zynthian (the UI saves its last state)"
-	run systemctl stop zynthian
-	[ $dry = 1 ] || stopped=1
-}
-trap 'if [ $stopped = 1 ]; then echo "starting zynthian again" >&2; systemctl start zynthian; fi' EXIT
 
 check_clean_tree() {
 	local changes
@@ -355,8 +266,8 @@ do_switch() {
 	old_schema=$(schema_of HEAD)
 	new_schema=$(schema_of FETCH_HEAD)
 	if [ -n "$old_schema" ] && [ -n "$new_schema" ] && [ "$new_schema" -gt "$old_schema" ]; then
-		warn "the port saves snapshots in format $new_schema, your zynthian-ui reads up to $old_schema: snapshots
-saved while you try the port (also the last state) won't load after a revert until you update ZynthianOS"
+		warn "the port saves snapshots in format $new_schema, upstream's zynthian-ui here reads up to $old_schema:
+snapshots saved with the port (also the last state) may not load in upstream's release"
 	fi
 	run git -C "$UI_DIR" checkout -q --no-track -B "$LOCAL_BRANCH" FETCH_HEAD
 	[ $dry = 1 ] || { echo "QTPORT_REF=\"$target\"" > "$STATE_DIR/ref.env"; say "zynthian-ui now: $(git_ui log -1 --format='%h %cd %s' --date=short)"; }
@@ -371,6 +282,11 @@ saved while you try the port (also the last state) won't load after a revert unt
 		say "installing X libraries for Qt: ${missing[*]}"
 		run apt-get update -q
 		run env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends "${missing[@]}"
+	fi
+	if ! "$VENV/bin/python3" -c 'import websocket_server' 2> /dev/null; then
+		say "installing $WEBSOCKET_SPEC into $VENV (the websocket API; upstream's update can miss it)"
+		run "$VENV/bin/python3" -m pip install --no-cache-dir "$WEBSOCKET_SPEC"
+		[ $dry = 1 ] || "$VENV/bin/python3" -c 'import websocket_server' || die "websocket_server doesn't import (see $LOG)"
 	fi
 	if "$VENV/bin/python3" -c 'import PySide6.QtQuick' 2> /dev/null; then
 		say "PySide6 is installed: $("$VENV/bin/python3" -c 'import PySide6; print(PySide6.__version__)')"
@@ -387,7 +303,7 @@ saved while you try the port (also the last state) won't load after a revert unt
 		set_var ZYNTHIAN_QT_THEME v4
 	fi
 	restart_zynthian
-	say "done: the Qt UI starts now. Tk UI with the same code: $0 ui tk. Back to upstream: $0 revert"
+	say "done: the Qt UI starts now. Tk UI with the same code: $0 ui tk"
 }
 
 do_ui() {
@@ -404,64 +320,6 @@ do_ui() {
 	if [ "$1" = qt ]; then install_stop_dropin; fi
 	set_var ZYNTHIAN_UI "$1"
 	restart_zynthian
-}
-
-do_revert() {
-	check_zynthianos
-	load_state || die "nothing to revert: no $STATE (this script hasn't switched this system, or it was reverted)"
-	[ $dry = 1 ] || touch "$LOG"
-	say "revert to zynthian-ui ${ORIG_BRANCH:-$ORIG_COMMIT} (recorded $RECORDED) ($(date))"
-	stop_zynthian
-	local cur now
-	cur=$(branch_of "$UI_DIR" || echo detached)
-	if [ "$cur" != "$LOCAL_BRANCH" ]; then
-		say "zynthian-ui is on '$cur', not the port's branch (webconf's update or a branch change moved it): left as it is"
-	else
-		# the fork's files only: drop local changes in its tree (webconf's update does the same)
-		run git -C "$UI_DIR" checkout -q -f .
-		if [ -z "$ORIG_BRANCH" ]; then
-			run git -C "$UI_DIR" checkout -q "$ORIG_COMMIT"
-		elif now=$(git_ui rev-parse -q --verify "refs/heads/$ORIG_BRANCH"); then
-			run git -C "$UI_DIR" switch -q "$ORIG_BRANCH"
-			[ "$now" = "$ORIG_COMMIT" ] || warn "$ORIG_BRANCH is at ${now:0:9} now, not the recorded ${ORIG_COMMIT:0:9} (updated since): kept"
-		else
-			# deleted since (upstream's update replaces the branch by one for its newest release tag)
-			run git -C "$UI_DIR" switch -q -c "$ORIG_BRANCH" "$ORIG_COMMIT"
-		fi
-	fi
-	! git_ui rev-parse -q --verify "refs/heads/$LOCAL_BRANCH" > /dev/null || run git -C "$UI_DIR" branch -q -D "$LOCAL_BRANCH"
-
-	# (moved by upstream's update: it built them for its checkout already)
-	[ "$cur" != "$LOCAL_BRANCH" ] || build_zynlibs
-	check_snapshots
-	drop_qt_vars
-	remove_stop_dropin
-
-	if [ $keep_packages = 1 ]; then
-		say "keeping PySide6 and the X libraries (--keep-packages)"
-	else
-		local added
-		added=$(comm -13 "$STATE_DIR/pip-before.txt" <("$VENV/bin/python3" -m pip freeze --all 2> /dev/null | sort) |
-			sed 's/[=@ ].*//' | grep -i -E '^(pyside6|shiboken6)' || true)
-		if [ -n "$added" ]; then
-			say "removing from $VENV: $(echo "$added" | tr "\n" " ")"
-			# shellcheck disable=SC2086 # one word per package
-			run "$VENV/bin/python3" -m pip uninstall -y $added
-		fi
-		if [ -n "${APT_ADDED:-}" ]; then
-			say "removing the Debian packages it installed: $APT_ADDED"
-			# shellcheck disable=SC2086
-			run env DEBIAN_FRONTEND=noninteractive apt-get remove -y -q $APT_ADDED
-		fi
-	fi
-	restart_zynthian
-	if [ $dry = 0 ]; then
-		local keep
-		keep=$STATE_DIR.reverted-$(date +%Y%m%d-%H%M%S)
-		mv "$STATE_DIR" "$keep"
-		say "done: upstream's zynthian-ui $(git_ui log -1 --format='%h %s'). The recorded files are in $keep"
-		say "(your config as it was before the first switch: $keep/zynthian_envars.sh)"
-	fi
 }
 
 do_status() {
@@ -483,10 +341,10 @@ do_status() {
 	echo "PySide6:     $py ($VENV)"
 	echo "zynthian:    $(systemctl is-active zynthian 2> /dev/null || true)$( [ -f "$DROPIN" ] && echo ", Qt stop drop-in $DROPIN")"
 	if load_state 2> /dev/null; then
-		echo "recorded:    $RECORDED: zynthian-ui ${ORIG_BRANCH:-detached} ${ORIG_COMMIT:0:9} ($STATE; revert goes back to it)"
+		echo "switched:    $RECORDED from zynthian-ui ${ORIG_BRANCH:-detached} ${ORIG_COMMIT:0:9} ($STATE)"
 		if [ "$branch" != "$LOCAL_BRANCH" ]; then
 			echo "note:        the checkout isn't on '$LOCAL_BRANCH' any more (webconf's update or a branch change"
-			echo "             moved it): '$0 switch' applies the Qt port again, '$0 revert' cleans up"
+			echo "             moved it): '$0 switch' applies the Qt port again"
 		fi
 		[ "$ui" != qt ] || [ -f "$UI_DIR/zynthian_qt_main.py" ] || echo "note:        ZYNTHIAN_UI=qt, but this code has no Qt UI: the Tk UI runs"
 		if [ "$(get_var ZYNTHIAN_STABLE_TAG)" = last ]; then
@@ -494,7 +352,7 @@ do_status() {
 			echo "             release (the Tk UI); '$0 switch' applies the Qt port again afterwards"
 		fi
 	else
-		echo "recorded:    nothing (not switched by this script)"
+		echo "switched:    no record (not switched by this script)"
 	fi
 	echo "log:         $LOG"
 }
@@ -510,7 +368,6 @@ while [ $# -gt 0 ]; do
 		--stable) ref=$STABLE_REF ;;
 		--ref) [ $# -ge 2 ] || usage 1; ref=$2; shift ;;
 		--ref=*) ref=${1#--ref=} ;;
-		--keep-packages) keep_packages=1 ;;
 		--no-restart) restart=0 ;;
 		--force) force=1 ;;
 		-h | --help) usage ;;
@@ -525,6 +382,5 @@ case ${cmd:-status} in
 	status) do_status ;;
 	switch) do_switch ;;
 	ui) do_ui "${args[@]:-}" ;;
-	revert) do_revert ;;
 	*) usage 1 ;;
 esac

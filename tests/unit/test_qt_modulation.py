@@ -170,7 +170,8 @@ def test_indicator_on_the_cells(world):
 
 def test_learn_modulation_touch_then_moving_lane(world, monkeypatch):
     cc, mv = world.cc, world.cc.modulation
-    clock = [1000.0]
+    import time
+    clock = [time.monotonic()]     # (the tracker may have sampled with the real clock already)
     monkeypatch.setattr(mui, "monotonic", lambda: clock[0])
     assert cc.cuia_learn_modulation()
     assert mv.learning and cc.learnText.startswith("Modulation learn") and cc.learnMode == "modulation"

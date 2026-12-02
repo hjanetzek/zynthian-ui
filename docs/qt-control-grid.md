@@ -236,10 +236,11 @@ Texts stay inside the cells: names wrap on at most two lines and elide; values s
 
 ## Choosing the layout
 
-- `ZYNTHIAN_QT_CONTROL_LAYOUT` = `v5` | `grid4x6` | `grid8x6`; unset or empty: the theme's
-  default (`Theme.controlLayout`, `v5` everywhere). Read at start (`ChainControl.__init__`).
+- `ZYNTHIAN_QT_CONTROL_LAYOUT` = `v5` | `grid4x6` | `grid8x6` (or `electra` | `electra4x2`, the
+  Electra-like pages: docs/qt-electra-layout.md); unset or empty: the theme's default
+  (`Theme.controlLayout`, `v5` everywhere). Read at start (`ChainControl.__init__`).
 - Admin > User Interface > **Chain Control Layout (...)**: Default (theme's), 4 controllers,
-  Grid 4x6, Grid 8x6. Applied at once and saved in zynthian's config (`zynconf.save_config`).
+  Grid 4x6, Grid 8x6, Electra 6x6, Electra Mini 4x2. Applied at once and saved in zynthian's config (`zynconf.save_config`).
   Not shown in themes without the grid (v4).
 - Theme switches (Admin > Theme) keep the choice; `Main.qml` passes the new theme's default and
   `controlGrid` on every QML load.

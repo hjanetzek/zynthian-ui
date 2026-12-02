@@ -1,0 +1,261 @@
+"""Chain control's electra layout (zynqt.screens.control_electra, docs/qt-electra-layout.md): the
+Electra-like pages follow chain control's page, the four controller slots (encoders, MIDI learn,
+options) hold the active row's window, arrows walk the rows, touch selects rows, ZYNPOT 4/5 turn
+the row's last columns; the other layouts are unchanged."""
+
+from types import SimpleNamespace
+
+import pytest
+
+QtCore = pytest.importorskip("PySide6.QtCore")
+pytest.importorskip("zynqt.ui")
+
+from zyngine.zynthian_controller import zynthian_controller as Controller  # noqa: E402
+from zyngui import zynthian_control_grid_data as gd  # noqa: E402
+from zynqt.gui_thread import GuiCaller  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def app():
+    return QtCore.QCoreApplication.instance() or QtCore.QCoreApplication([])
+
+
+def ctrl(symbol, **o):
+    c = Controller(None, symbol, o or {"value_min": 0, "value_max": 127, "value": 64})
+    c.is_dirty = False
+    return c
+
+
+class Proc:
+    type = "MIDI Synth"
+    id = 1
+
+    def __init__(self, name, screens, chain, eng_code="XX"):
+        self.engine = SimpleNamespace(name=name, custom_gui_fpath=None, refresh_custom_gui=lambda: None)
+        self.eng_code = eng_code
+        self.screens = dict(screens)
+        self.screen = 0
+        self.chain = chain
+        self.controllers_dict = {z.symbol: z for zs in self.screens.values() for z in zs}
+        for z in self.controllers_dict.values():
+            z.processor = self
+
+    def get_ctrl_screens(self):
+        return self.screens
+
+    def get_ctrl_screen(self, title):
+        return self.screens[title]
+
+    def get_current_screen_index(self):
+        return self.screen
+
+    def set_current_screen_index(self, i):
+        self.screen = i
+
+    def get_name(self):
+        return self.engine.name
+
+
+class Chain:
+    title = ""
+    audio_thru = False
+    zynmixer_proc = None
+    zctrl_pages = None
+
+    def __init__(self, chain_id, name, n_screens):
+        self.chain_id = chain_id
+        self.name = name
+        self.midi_chan = chain_id
+        # screens of 4 named "Osc 1".."Osc n": one section, filling rows of 6
+        self.procs = [Proc(name, [(f"Osc {i}", [ctrl(f"c{chain_id}_{i}_{j}") for j in range(4)])
+                                  for i in range(n_screens)], self),
+                      Proc("Mixer", [("level", [ctrl(f"m{chain_id}_gain"), ctrl(f"m{chain_id}_level")])], self, "MI")]
+        self.procs[1].id = 2
+        self.current_processor = self.procs[0]
+
+    def get_processors(self):
+        return self.procs
+
+    def set_current_processor(self, p):
+        self.current_processor = p
+
+    def get_title(self):
+        return self.name
+
+    def get_name(self):
+        return self.name
+
+    def is_midi(self):
+        return True
+
+    def is_audio(self):
+        return False
+
+
+class Bridge(QtCore.QObject):
+    processorControllersChanged = QtCore.Signal()
+    chainsChanged = QtCore.Signal()
+    activeChainChanged = QtCore.Signal()
+    midiCc = QtCore.Signal(int, int, int, int)
+    midiNoteOn = QtCore.Signal(int, int, int, int)
+
+
+class ChainManager:
+    def __init__(self, chains):
+        self.chains = {c.chain_id: c for c in chains}
+        self.active = chains[0]
+
+    def get_active_chain(self):
+        return self.active
+
+    def set_active_chain_by_id(self, chain_id):
+        self.active = self.chains[chain_id]
+
+
+class UI(QtCore.QObject):
+    def __init__(self, cm):
+        super().__init__()
+        self._gui = GuiCaller(self)
+        self.bridge = Bridge(self)
+        self.chain_manager = cm
+        self.current_processor = None
+        self.state_manager = SimpleNamespace(get_midi_learn_zctrl=lambda: None)
+        self.zynpots = 0
+        self.bank_preset = 0
+
+    def set_current_processor(self, p):
+        self.current_processor = p
+        if p is not None:
+            p.chain.set_current_processor(p)
+
+    def setup_zynpots(self, screen=None):
+        self.zynpots += 1
+
+    def zynpot_push_rotate(self, i):
+        return False
+
+    def cuia_bank_preset(self):
+        self.bank_preset += 1
+
+
+@pytest.fixture
+def screen(app, monkeypatch):
+    from zynqt.screens import control
+    monkeypatch.setenv(control.LAYOUT_VAR, "electra")
+    a, b = Chain(1, "Lead", 5), Chain(2, "Pad", 1)
+    cm = ChainManager([a, b])
+    ui = UI(cm)
+    cc = control.ChainControl(ui)
+    cc.build()
+    yield cc, a, b, cm
+    gd.shared_selection.clear_owner(cc)
+    cc._timer.stop()
+
+
+def syms(cc):
+    return [c.zctrl.symbol if c.zctrl else None for c in cc.controllers]
+
+
+def test_layout_and_header(screen):
+    cc, a, b, cm = screen
+    assert cc.controlLayout == "electra" and cc.electraLayout and not cc.gridLayout and cc.gridShown
+    em = cc.electra
+    assert [g["name"] for g in em.groups] == ["Lead", "Pad"] and em.groups[0]["current"]
+    assert [(s["name"], s["kind"]) for s in em.slots] == [("Lead", "proc"), ("Mixer", "mixer")]
+    assert em.columns == 6 and em.rows == 6 and em.pageRows == 4    # 20 controls: rows of 6, 6, 6, 2
+    # the four controllers: the active row's first window
+    assert syms(cc) == ["c1_0_0", "c1_0_1", "c1_0_2", "c1_0_3"]
+
+
+def test_encoders_turn_the_window_and_zynpot_4_5_the_rest(screen):
+    cc, a, b, cm = screen
+    z = a.procs[0].screens["Osc 0"][2]
+    v = z.value
+    cc.zynpot(2, 3)
+    assert z.value > v and cc.electra.model.selected == 2
+    z5 = a.procs[0].screens["Osc 1"][1]     # row 0, column 5
+    v = z5.value
+    cc.zynpot(5, 1)
+    assert z5.value > v and cc.electra.model.selected == 5
+
+
+def test_arrows_walk_windows_rows_and_slots(screen):
+    cc, a, b, cm = screen
+    cc.navigate("down")                     # row 0, columns 4-5
+    m = cc.electra.model
+    assert (m.row, m.window) == (0, 1)
+    assert syms(cc) == ["c1_1_0", "c1_1_1", None, None]
+    # chain control's page follows: the window's first controller's screen (Osc 1)
+    assert cc.pages.entries[cc.page]["title"] == "Osc 1"
+    cc.navigate("down")
+    assert (m.row, m.window) == (1, 0) and syms(cc) == ["c1_1_2", "c1_1_3", "c1_2_0", "c1_2_1"]
+    assert cc.pages.entries[cc.page]["title"] == "Osc 1"    # row 1 starts with Osc 1's controllers
+    for _ in range(10):
+        cc.navigate("down")
+    assert m.slot == 1 and syms(cc) == ["m1_gain", "m1_level", None, None]
+    assert cc.ui.current_processor is a.procs[1]
+    cc.navigate("up")
+    assert m.slot == 0 and m.row == 3
+
+
+def test_page_list_moves_the_model(screen):
+    cc, a, b, cm = screen
+    m = cc.electra.model
+    rows = [r for r, e in enumerate(cc.pages.entries) if not e["separator"]]
+    cc.setPage(rows[3])                     # Osc 3: starts at row 2, column 0
+    assert (m.row, m.window) == (2, 0) and syms(cc)[0] == "c1_3_0"
+    cc.setPage(rows[2])                     # Osc 2: row 1 column 2 (window 0)
+    assert (m.row, m.window) == (1, 0)
+
+
+def test_touch_selects_the_row_and_presses(screen):
+    cc, a, b, cm = screen
+    proxies = cc.electra.cells
+    m = cc.electra.model
+    proxies[3 * 6 + 1].tappedAt(0.0)        # row 3, column 1
+    assert m.row == 3 and syms(cc)[1] == "c1_4_3"
+    assert proxies[3 * 6 + 1].current and proxies[3 * 6 + 1].selected
+    z = proxies[0].zctrl
+    v = z.value
+    proxies[0].nudgeAt(2, 0.0)              # a drag on another row: the active row stays
+    assert z.value > v and m.row == 3
+
+
+def test_group_and_slot_taps(screen):
+    cc, a, b, cm = screen
+    em = cc.electra
+    em.tapSlot(1)
+    assert em.model.slot == 1 and cc.ui.current_processor is a.procs[1]
+    em.tapGroup(1)
+    assert cm.active is b
+    cc._active_chain_changed()              # (the bridge's signal in the UI)
+    assert em.groups[1]["current"] and em.slots[0]["name"] == "Pad"
+
+
+def test_poll_by_value(screen):
+    cc, a, b, cm = screen
+    em = cc.electra
+    em.poll()
+    z = a.procs[0].screens["Osc 0"][0]
+    seen = []
+    proxy = em.cells[0]
+    proxy.cellChanged.connect(lambda: seen.append(1))
+    z.set_value(10)
+    z.is_dirty = False                      # the controller slot consumed it
+    em.poll()
+    assert seen
+
+
+def test_switch_layouts_back(screen):
+    cc, a, b, cm = screen
+    cc.navigate("down")
+    cc.navigate("down")
+    cc.set_layout_setting("grid4x6")
+    assert cc.gridLayout and not cc.electraLayout
+    # the four controllers are the page's again
+    assert syms(cc) == [z.symbol for z in a.procs[0].screens["Osc 1"]]
+    cc.set_layout_setting("v5")
+    assert cc.controlLayout == "v5"
+    cc.set_layout_setting("electra4x2")
+    assert cc.electraLayout and cc.electra.columns == 4 and cc.electra.rows == 2
+    assert all(c.span <= 4 for c in cc.electra.model.cells)

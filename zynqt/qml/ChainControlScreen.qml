@@ -7,7 +7,8 @@
 // it) or instead of it (the other widgets). The side chain's nodes other than processors open
 // their screens (Tk shows them as subscreens in place). In a grid layout (ZYNTHIAN_QT_CONTROL_LAYOUT
 // grid4x6 / grid8x6: ControlGrid, docs/qt-control-grid.md) the grid takes the page list's and the
-// controllers' place, except on pages with a widget.
+// controllers' place, except on pages with a widget; so do the Electra-like pages (electra,
+// electra4x2: ElectraLayout, docs/qt-electra-layout.md).
 import QtQuick
 
 Rectangle {
@@ -189,6 +190,17 @@ Rectangle {
             sourceComponent: Component { ControlGrid { cc: root.cc } }
         }
 
+        // The electra layouts: created when chosen
+        Loader {
+            id: electraView
+            width: parent.width
+            height: Math.floor(parent.height * (1 - root.tkReserve))
+            active: root.cc.electraLayout
+            enabled: !root.tkCovers
+            visible: root.gridShown && root.cc.electraLayout
+            sourceComponent: Component { ElectraLayout { cc: root.cc } }
+        }
+
         // The widget shim's area (its QML: the widget, a bar to collapse it); created when a
         // third-party widget is first shown
         Loader {
@@ -217,7 +229,7 @@ Rectangle {
         ControlOverlays {
             anchors.fill: parent
             cc: root.cc
-            area: root.gridShown ? gridView : listArea
+            area: root.cc.electraLayout ? electraView : root.gridShown ? gridView : listArea
         }
     }
 }

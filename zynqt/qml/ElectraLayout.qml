@@ -1,0 +1,275 @@
+// Chain control's Electra-like layouts (ZYNTHIAN_QT_CONTROL_LAYOUT electra / electra4x2,
+// docs/qt-electra-layout.md), shared by every theme with the grid (looks: ControlCell,
+// ElectraEnvelopeCell and the controlGrid* tokens). At the top the group bar (the chains), the
+// slot tiles of the current group (chain controllers, processors, the mixer strip) and the page
+// tabs of the current slot; below them the page: rows x columns cells, a label band over each
+// row (its groups), the row numbers at the left (rows in control sets of two), the active row's
+// encoder window framed. Cells are created once per layout: only their content changes.
+import QtQuick
+
+Item {
+    id: root
+
+    property var cc: zyn.chainControl
+    readonly property var em: cc.electraModel
+    readonly property int columns: em.columns
+    readonly property int rows: em.rows
+    readonly property real gap: Theme.controlGridGap
+    readonly property real barHeight: Math.max(18, Math.min(40, Math.round(height * 0.075)))
+    readonly property real textSize: Math.max(Theme.tkPx(7), Math.round(barHeight * 0.5))
+
+    // A colour index's colour (sections, groups): the theme's controlGridColors
+    function accent(colorIndex) {
+        const c = Theme.controlGridColors
+        return c.length ? c[Math.max(0, colorIndex) % c.length] : Theme.select
+    }
+
+    // A bar of tabs: the group bar, the slot tiles, the page tabs
+    component TabBar: ListView {
+        id: bar
+        property var tapAction: null
+        property real fill: 0       // >0: the tabs share the width, else as wide as their text
+        property bool colored: false
+        orientation: ListView.Horizontal
+        spacing: root.gap
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        height: root.barHeight
+        onCountChanged: Qt.callLater(scrollToCurrent)
+        onModelChanged: Qt.callLater(scrollToCurrent)
+        function scrollToCurrent() {
+            for (let i = 0; i < count; i++)
+                if (model[i] && model[i].current) { positionViewAtIndex(i, ListView.Contain); return }
+        }
+        delegate: Rectangle {
+            id: tab
+            required property int index
+            required property var modelData
+            readonly property bool current: modelData.current === true
+            readonly property color tint: bar.colored ? root.accent(modelData.colorIndex || 0) : Theme.select
+            width: bar.fill > 0 ? Math.max(tabText.implicitWidth + 16, (bar.width - (bar.count - 1) * bar.spacing) / Math.max(1, bar.count))
+                                : tabText.implicitWidth + 20
+            height: bar.height
+            color: current ? Theme.select : Theme.separator
+            radius: Theme.panelRadius > 0 ? Math.min(Theme.panelRadius, height / 2) : 0
+            Rectangle {
+                visible: bar.colored
+                width: parent.width
+                height: Math.max(2, Math.round(parent.height / 8))
+                anchors.bottom: parent.bottom
+                color: tab.tint
+            }
+            Text {
+                id: tabText
+                anchors.centerIn: parent
+                width: Math.min(implicitWidth, tab.width - 8)
+                elide: Text.ElideRight
+                text: tab.modelData.name + (tab.modelData.midi ? "  " + tab.modelData.midi : "")
+                color: tab.current ? Theme.selectText : Theme.text
+                font.family: Theme.fontFamily
+                font.pixelSize: root.textSize
+            }
+            TapHandler { onTapped: if (bar.tapAction) bar.tapAction(tab.index) }
+        }
+    }
+
+    Column {
+        id: header
+        width: parent.width
+        spacing: root.gap
+        TabBar {
+            width: parent.width
+            model: root.em.groups
+            colored: true
+            tapAction: i => root.em.tapGroup(i)
+        }
+        TabBar {
+            width: parent.width
+            model: root.em.slots
+            fill: 1
+            tapAction: i => root.em.tapSlot(i)
+        }
+        TabBar {
+            width: parent.width
+            height: Math.round(root.barHeight * 0.8)
+            model: root.em.pages
+            visible: count > 1
+            tapAction: i => root.em.tapPage(i)
+        }
+    }
+
+    // The page
+    Item {
+        id: page
+        y: header.height + root.gap
+        width: parent.width
+        height: parent.height - y
+
+        readonly property real indexWidth: Math.max(14, Math.round(root.barHeight * 0.7))
+        readonly property real cellWidth: Math.floor((width - indexWidth - root.gap + root.gap) / root.columns)
+        readonly property real rowHeight: Math.floor((height + root.gap) / root.rows)
+        readonly property real labelHeight: Math.max(10, Math.min(20, Math.round(rowHeight * 0.17)))
+        readonly property real gridX: indexWidth + root.gap
+
+        Text {
+            visible: root.em.pageEmpty
+            anchors.centerIn: parent
+            text: "No controllers"
+            color: Theme.textOff
+            font.family: Theme.fontFamily
+            font.pixelSize: root.textSize
+        }
+
+        // The row numbers: the active row lit, control sets (two rows) as alternating shades
+        Repeater {
+            model: root.rows
+            Rectangle {
+                id: rowIndex
+                required property int index
+                readonly property bool active: index === root.em.activeRow && !root.em.pageEmpty
+                y: index * page.rowHeight
+                width: page.indexWidth
+                height: page.rowHeight - root.gap
+                visible: index < root.em.pageRows
+                color: active ? Theme.select : (Math.floor(index / 2) % 2 ? Theme.panelHighlight : Theme.separator)
+                Text {
+                    anchors.centerIn: parent
+                    text: rowIndex.index + 1
+                    color: rowIndex.active ? Theme.selectText : Theme.textOff
+                    font.family: Theme.fontFamily
+                    font.pixelSize: root.textSize
+                }
+                TapHandler { onTapped: root.em.tapRow(rowIndex.index) }
+            }
+        }
+
+        // The labels over the rows: a group's run of cells
+        Repeater {
+            model: root.em.labels
+            Item {
+                required property var modelData
+                x: page.gridX + modelData.first * page.cellWidth
+                y: modelData.row * page.rowHeight
+                width: (modelData.last - modelData.first + 1) * page.cellWidth - root.gap
+                height: page.labelHeight
+                Rectangle {
+                    width: parent.width
+                    height: Math.max(2, Math.round(page.labelHeight / 6))
+                    anchors.bottom: parent.bottom
+                    color: root.accent(parent.modelData.colorIndex)
+                }
+                Text {
+                    width: parent.width
+                    anchors.bottom: parent.bottom
+                    anchors.bottomMargin: Math.max(2, Math.round(page.labelHeight / 6)) + 1
+                    text: parent.modelData.text
+                    elide: Text.ElideRight
+                    color: Theme.textOff
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Math.max(Theme.tkPx(6), Math.round(page.labelHeight * 0.75))
+                }
+            }
+        }
+
+        // The cells: one item a place, a wide cell (an envelope) from its first place
+        Repeater {
+            model: root.columns * root.rows
+            Item {
+                id: slot
+                required property int index
+                readonly property var ctrl: root.em.cellList[index]
+                readonly property int row: Math.floor(index / root.columns)
+                readonly property int column: index % root.columns
+                x: page.gridX + column * page.cellWidth
+                y: row * page.rowHeight + page.labelHeight + 1
+                width: (ctrl ? ctrl.span : 1) * page.cellWidth - root.gap
+                height: page.rowHeight - root.gap - page.labelHeight - 1
+                visible: ctrl !== null && ctrl.valid
+                z: 1
+
+                ControlCell {
+                    anchors.fill: parent
+                    visible: slot.ctrl !== null && slot.ctrl.valid && slot.ctrl.kind !== "envelope"
+                    ctrl: slot.ctrl
+                    dimmed: root.cc.selectMode
+                    accent: root.accent(slot.ctrl ? slot.ctrl.colorIndex : 0)
+                }
+                ElectraEnvelopeCell {
+                    anchors.fill: parent
+                    visible: slot.ctrl !== null && slot.ctrl.kind === "envelope"
+                    ctrl: slot.ctrl
+                    dimmed: root.cc.selectMode
+                    accent: root.accent(slot.ctrl ? slot.ctrl.colorIndex : 0)
+                }
+                // The selected cell
+                Rectangle {
+                    anchors.fill: parent
+                    visible: slot.ctrl !== null && slot.ctrl.current && !root.cc.selectMode
+                    color: "transparent"
+                    radius: Theme.panelRadius > 0 ? Math.min(Theme.panelRadius, width / 2, height / 2) : 0
+                    border.color: Theme.controlGridCurrent
+                    border.width: Theme.controlGridCurrentWidth
+                }
+                ElectraCellTouch { ctrl: slot.ctrl }
+            }
+        }
+
+        // The active row's encoder window
+        Rectangle {
+            visible: !root.em.pageEmpty && !root.cc.selectMode
+            x: page.gridX + root.em.windowFirst * page.cellWidth - 2
+            y: root.em.activeRow * page.rowHeight - 2
+            width: root.em.windowCount * page.cellWidth - root.gap + 4
+            height: page.rowHeight - root.gap + 4
+            z: 3
+            color: "transparent"
+            border.color: Theme.frameActive
+            border.width: 2
+        }
+
+        // The page's widget (envelope, filter, plugin widgets, ...) over the active row for
+        // controlGridWidgetMs after a change of its values or the screen (gridWidgetPoke), as the
+        // grid layouts; not interactive (touch goes to the cells beneath)
+        Item {
+            id: widgetOverlay
+            property bool used: false
+            x: page.gridX
+            y: root.em.activeRow * page.rowHeight
+            width: root.columns * page.cellWidth - root.gap
+            height: page.rowHeight - root.gap
+            z: 5
+            enabled: false
+            opacity: 0
+            visible: opacity > 0 && root.cc.widgetType !== "" && root.cc.widgetType !== "tk"
+            Behavior on opacity { NumberAnimation { duration: 200 } }
+            Timer {
+                id: hideTimer
+                interval: Theme.controlGridWidgetMs
+                onTriggered: widgetOverlay.opacity = 0
+            }
+            Connections {
+                target: root.cc
+                function onGridWidgetPoke(n, v) {
+                    // (an envelope's own cell shows it: no overlay for the envelope widget)
+                    if (root.cc.widgetType === "envelope")
+                        return
+                    widgetOverlay.used = true
+                    widgetOverlay.opacity = 1
+                    hideTimer.restart()
+                }
+            }
+            Rectangle {
+                anchors.fill: parent
+                color: Theme.widgetBackground
+                border.color: Theme.frameActive
+                border.width: 2
+            }
+            Loader {
+                anchors.fill: parent
+                anchors.margins: 2
+                active: widgetOverlay.used
+                sourceComponent: Component { ControlWidget { cc: root.cc; lazy: true } }
+            }
+        }
+    }
+}

@@ -336,6 +336,10 @@ QtObject {
     property real controlGridCurrentCap: 0
     // a page header's right side: the processor's name ("name") or the page's number ("number")
     property string controlGridPageTag: "name"
+    // Modulation (docs/modulation.md "UX"): a modulated controller's marker (the effective value
+    // on a strip at the cell's bottom, ModulationMarker), the depth faders and live source values
+    // of the detail view; the theme's MIDI activity colour unless a theme sets its own
+    property color controlGridModulation: midiActivity
     property real tileMargin: 1                     // around grid tiles and list rows
     // Launcher pads (classic's): Tk's fixed pad colours mapped to the theme's ("#rrggbb" lower
     // case -> colour; empty: as Tk), their corner radius

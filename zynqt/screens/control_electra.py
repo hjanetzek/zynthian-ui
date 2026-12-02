@@ -174,7 +174,7 @@ class ElectraCellProxy(ControllerProxy):
         if i < 0:
             return
         c = self.control
-        if c.midi_learning or c.note_learn:
+        if c.midi_learning or c.note_learn or c.mod_learning:
             c.controllers[i].touched()
             return
         z = self.model.press(self._place(column))
@@ -201,9 +201,11 @@ class ElectraCellProxy(ControllerProxy):
 
     @Slot(float)
     def optionsAt(self, dx):
+        """A long press: the controller's detail view (its modulation, its MIDI learn and the
+        options; docs/qt-electra-layout.md "Modulation")"""
         i = self._select(self._column(dx))
         if i >= 0 and self.control.controllers[i].zctrl is not None:
-            self.control.controllers[i].options()
+            self.control.show_modulation(self.control.controllers[i].zctrl)
 
     @Slot()
     def touched(self):
@@ -213,7 +215,7 @@ class ElectraCellProxy(ControllerProxy):
     def touchedAt(self, dx):
         """A drag started: while MIDI learning, learn it (its row selected first)"""
         c = self.control
-        if c.midi_learning and self.cell is not None:
+        if (c.midi_learning or c.mod_learning) and self.cell is not None:
             i = self._select(self._column(dx))
             if i >= 0:
                 c.controllers[i].touched()
@@ -224,6 +226,8 @@ class ElectraLayoutModel(QObject):
 
     layoutChanged = Signal()    # groups, slots, pages, the page shown
     stateChanged = Signal()     # the active row, window, selected cell
+    lanesChanged = Signal()     # the lanes page's lanes (and their bindings)
+    lanesValuesChanged = Signal()   # their live values
 
     def __init__(self, control):
         super().__init__(control)
@@ -267,10 +271,24 @@ class ElectraLayoutModel(QObject):
         return self.model.encoder_zctrls()
 
     def poll(self):
+        if self.control.mod.lanes_poll():
+            self.lanesChanged.emit()
         return self.model.poll()
 
     def proxies_of(self, zctrl):
         return [p for p in self._cells if p.cell is not None and zctrl in p.cell.zctrls]
+
+    def cells_shown(self):
+        """The cells with a controller (the modulation indicator polls them)"""
+        return [p for p in self._cells if p.zctrl is not None]
+
+    def _sync_lanes(self):
+        """The lanes page shown: the modulation view lists the processor's lanes"""
+        page = self.model.current_page
+        proc = page.processor if page is not None and page.kind == em.PAGE_LANES else None
+        self.control.mod.set_lanes(proc)
+        self.lanesChanged.emit()
+        self.lanesValuesChanged.emit()
 
     @property
     def cells(self):
@@ -287,6 +305,7 @@ class ElectraLayoutModel(QObject):
     def _event(self, event, data):
         if event == "structure":
             self._sync()
+            self._sync_lanes()
             self.layoutChanged.emit()
             self.stateChanged.emit()
             self.control.electra_state_changed()
@@ -349,7 +368,30 @@ class ElectraLayoutModel(QObject):
     @Property(bool, notify=layoutChanged)
     def pageEmpty(self):
         p = self.model.current_page
-        return p is None or p.empty
+        return p is None or (p.empty and p.kind != em.PAGE_LANES)
+
+    @Property(str, notify=layoutChanged)
+    def pageKind(self):
+        """"controls", or "lanes" (a source processor's lanes)"""
+        p = self.model.current_page
+        return p.kind if p is not None else em.PAGE_CONTROLS
+
+    @Property("QVariantList", notify=lanesChanged)
+    def lanes(self):
+        """The lanes page: id, name, bipolar, bindings (how many)"""
+        return self.control.mod.lane_entries()
+
+    @Property("QVariantList", notify=lanesValuesChanged)
+    def lanesValues(self):
+        """Their live values (-1..1 / 0..1)"""
+        return self.control.mod.lane_values()
+
+    @Slot(int)
+    def tapLane(self, i):
+        """A lane: "bind to..." (touch a control, or one of the chain's controllers)"""
+        lanes = self.control.mod.lane_entries()
+        if 0 <= i < len(lanes):
+            self.control.mod.bind_from(lanes[i]["id"])
 
     @Property(int, notify=layoutChanged)
     def pageRows(self):

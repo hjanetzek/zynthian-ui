@@ -34,6 +34,7 @@ from zyncoder.zyncore import lib_zyncore
 from zyngine import *
 import zynconf
 from zyngine import zynthian_lv2
+from zyngine import zynthian_electra_runtime
 from zyngine.zynthian_chain import *
 from zyngine.zynthian_engine_jalv import *
 from zyngine.zynthian_engine_pianoteq import *
@@ -80,6 +81,7 @@ engine2class = {
     "AP": zynthian_engine_audioplayer,
     "SL": zynthian_engine_sooperlooper,
     "SX": zynthian_engine_sysex,
+    "EL": zynthian_engine_electra,
     "MC": zynthian_engine_midi_control,
     "PD": zynthian_engine_puredata,
     "MD": zynthian_engine_modui,
@@ -275,6 +277,10 @@ class zynthian_chain_manager:
                 program = engine2program.get(key[0:2])
                 if info['ENGINE'] and program and not shutil.which(program):
                     logging.info(f"Engine {key} not available: '{program}' is not installed")
+                    info['ENGINE'] = None
+                elif info['ENGINE'] and key[0:2] == "EL" and not zynthian_electra_runtime.library_found():
+                    # The Electra runtime is a library (libzynelectra.so), not a program
+                    logging.info(f"Engine {key} not available: libzynelectra.so is not installed")
                     info['ENGINE'] = None
                 elif key[0:2] == "MD":
                     # MOD-UI runs as a ZynthianOS system service
@@ -1672,7 +1678,7 @@ class zynthian_chain_manager:
                 if eng_code[0:3] == "JV/":
                     eng_key = f"JV/{self.zyngine_counter}"
                     zyngine = zynthian_engine_class(eng_code, self.state_manager, False)
-                elif eng_code in ("SF", "PD"):
+                elif eng_code in ("SF", "PD", "EL"):
                     eng_key = f"{eng_code}/{self.zyngine_counter}"
                     zyngine = zynthian_engine_class(self.state_manager)
                 else:
@@ -1736,7 +1742,7 @@ class zynthian_chain_manager:
         before set_state loads the new chains: otherwise the old sfizz and Pure Data processes (and
         their samples) stayed until stop_unused_engines after the load."""
         self.stop_engines([eng_key for eng_key, engine in self.zyngines.items()
-                           if not engine.processors and (eng_key.startswith(("JV/", "SF/", "PD/"))
+                           if not engine.processors and (eng_key.startswith(("JV/", "SF/", "PD/", "EL/"))
                                                          or eng_key in self.single_processor_engines)])
 
     def filtered_engines_by_cat(self, etype, all=False):

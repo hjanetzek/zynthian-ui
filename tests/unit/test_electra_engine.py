@@ -1,0 +1,708 @@
+"""The Electra source engine (zyngine/zynthian_engine_electra.py, zyngine/zynthian_electra_runtime.py,
+docs/electra-engine.md) against a fake of zynlibs/zynelectra's wrapper: zctrls from recorded page
+views (tests/unit/data/electra, recorded with electra-one ff9bc02: Send LFO's two pages,
+Euclidean's Patterns and Ch 1-3), lane ranges, a library that can't be used, the one worker
+(loads never overlap, never on the caller's thread), zctrls from ze_pages/ze_page_view, ze_set_value
+from any thread, value events and their feedback rules, CONTROLS_CHANGED, ring overflow, lanes,
+the state round trip, ZE_EDEAD, the log ring."""
+
+import json
+import logging
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+import zyngine.zynthian_engine_electra  # noqa: F401 (the module)
+import sys
+from zyngine import zynthian_electra_runtime as rtmod
+from zyngine.zynthian_engine import zynthian_engine
+from zyngine.zynthian_processor import zynthian_processor
+from zyngine.zynthian_modulation import ModulationManager
+from zynlibs.zynelectra.zynelectra import ZynElectraError, ZE_EBUSY, ZE_EDEAD, ZE_ENOSOURCE
+
+
+def el():
+    return sys.modules["zyngine.zynthian_engine_electra"]
+
+
+DATA = Path(__file__).parent / "data" / "electra"
+PAGES = {
+    "Send LFO": json.loads((DATA / "sendlfo-pages.json").read_text()),
+    "Euclidean": json.loads((DATA / "euclidean-pages.json").read_text()),
+    # recorded with electra-one ccda557 (L3: custom, hasPaint, bounds): Patterns and Ch 1-3
+    "Euclidean L3": json.loads((DATA / "euclidean-pages-l3.json").read_text()),
+}
+FRAMES = DATA / "frames"
+
+
+def wait_for(cond, timeout=3.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if cond():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+class FakeZe:
+    """zynelectra.zynelectra's calls, the firmware replaced by recorded page views"""
+
+    def __init__(self, path):
+        self.path = path
+        self.created = None
+        self.sources = {}           # slot => {"preset", "jackname", "jack_out", "views"}
+        self.busy = threading.Lock()
+        self.calls = []             # (call, thread name, args)
+        self.load_delay = 0.0
+        self.values = []
+        self.views = []
+        self.lanes_ring = []
+        self.log = []
+        self.overflow = {"values": False, "view": False, "lanes": False}
+        self.lane_info = []
+        self.set_values = []
+        self.dead = False
+        self.destroyed = False
+        self.states = {}
+        self.watches = []           # (slot, control, on, timeout)
+        self.frames = {}            # (slot, control) => (bytes, generation)
+        self.frame_reads = []
+        self.touches = []
+        self.pots = []              # (slot, control, pot, event, delta, timeout)
+        self.no_callbacks = set()   # widgets whose scripts set no knob / touch callbacks (API 4 flags)
+
+    def _call(self, name, *args):
+        self.calls.append((name, threading.current_thread().name, args))
+        if self.dead:
+            raise ZynElectraError(name, ZE_EDEAD, "the runtime has stopped")
+
+    def version(self):
+        return "0.1.0 fake"
+
+    def alive(self):
+        return not self.dead
+
+    def create(self, directory, **options):
+        self._call("create", directory)
+        self.created = dict(options, directory=directory)
+        return self
+
+    def destroy(self):
+        self.destroyed = True
+
+    def _exclusive(self, name, slot, work):
+        """Loads, unloads and restores may not overlap (ZE_EBUSY)"""
+        if not self.busy.acquire(blocking=False):
+            raise ZynElectraError(name, ZE_EBUSY, "another load is under way")
+        try:
+            time.sleep(self.load_delay)
+            work()
+        finally:
+            self.busy.release()
+
+    def source_load(self, slot, preset, lua=None, jackname=None, jack_out=0, timeout_ms=30000):
+        self._call("source_load", slot, preset, jackname, jack_out, timeout_ms)
+        name = Path(preset).stem.replace("_", " ")
+        views = PAGES.get(name, PAGES["Send LFO"])
+        self._exclusive("ze_source_load", slot, lambda: self.sources.__setitem__(
+            slot, {"preset": preset, "jackname": jackname, "jack_out": jack_out,
+                   "views": json.loads(json.dumps(views))}))
+        self.views.append((slot, 3, 0, 0))     # CONTROLS_CHANGED after every load
+        return 0
+
+    def source_unload(self, slot, timeout_ms=10000):
+        self._call("source_unload", slot)
+        self._exclusive("ze_source_unload", slot, lambda: self.sources.pop(slot, None))
+        return 0
+
+    def _source(self, name, slot):
+        if slot not in self.sources:
+            raise ZynElectraError(name, ZE_ENOSOURCE, "no source in that slot")
+        return self.sources[slot]
+
+    def pages(self, slot, timeout_ms=2000):
+        self._call("pages", slot)
+        views = self._source("ze_pages", slot)["views"]
+        recorded = {v["page"]["id"] for v in views}     # the recordings have some pages only
+        return {"current": views[0]["page"]["id"], "pages": [p for p in views[0]["pages"] if p["id"] in recorded]}
+
+    def page_view(self, slot, page=0, timeout_ms=2000):
+        self._call("page_view", slot, page)
+        for view in self._source("ze_page_view", slot)["views"]:
+            if view["page"]["id"] == page:
+                for c in view.get("controls", []):     # API 4's flags (the L3 recording has none)
+                    widget = bool(c.get("custom")) and bool(c.get("hasPaint")) and c.get("id") not in self.no_callbacks
+                    c.setdefault("hasPotCallback", widget)
+                    c.setdefault("hasTouchCallback", widget)
+                return view
+        raise ZynElectraError("ze_page_view", -6, "no such page")
+
+    def set_value(self, slot, control, value, value_id=None, timeout_ms=1000):
+        self._call("set_value", slot, control, value, value_id, timeout_ms)
+        self.set_values.append((slot, control, value_id, value, timeout_ms))
+        return 0
+
+    def _ring(self, attr, key):
+        """API 4: a dead runtime's rings hand out what is left, then ZE_EDEAD"""
+        entries, items = getattr(self, attr), list(getattr(self, attr))
+        del entries[:len(items)]
+        overflow, self.overflow[key] = self.overflow[key], False
+        if self.dead and not items:
+            raise ZynElectraError("ze_read_" + key, ZE_EDEAD, "the runtime has stopped")
+        return items, overflow
+
+    def read_values(self):
+        return self._ring("values", "values")
+
+    def read_view(self):
+        return self._ring("views", "view")
+
+    def read_lanes(self):
+        return self._ring("lanes_ring", "lanes")
+
+    def stats(self):
+        self._call("stats")
+        return {"api": 4}
+
+    def read_log(self):
+        lines, self.log = self.log, []
+        return lines, False
+
+    def lanes(self, slot=-1, timeout_ms=2000):
+        self._call("lanes", slot)
+        return [lane for lane in self.lane_info if slot < 0 or lane["slot"] == slot]
+
+    def state_get(self, slot, path, timeout_ms=10000):
+        self._call("state_get", slot, path, timeout_ms)
+        source = self._source("ze_state_get", slot)
+        state = {"format": "electra-state", "version": 1, "foreground": 72, "presets": [
+            {"slot": slot + 1, "name": Path(source["preset"]).stem, "pinned": True, "foreground": False,
+             "suspended": False, "epr": '{"version":2,"name":"x"}', "lua": "print('hi')", "values": {"v": 1}}]}
+        Path(path).write_text(json.dumps(state))
+        return 0
+
+    def widget_watch(self, slot, control, on=True, timeout_ms=2000):
+        self._call("widget_watch", slot, control, on, timeout_ms)
+        self._source("ze_widget_watch", slot)
+        self.watches.append((slot, control, bool(on), timeout_ms))
+        return 0
+
+    def widget_frame(self, slot, control):
+        self._call("widget_frame", slot, control)
+        self.frame_reads.append((slot, control))
+        return self.frames.get((slot, control), (b"", 0))
+
+    def touch_control(self, slot, control, event, x, y, touch_id=0, timeout_ms=1000):
+        self._call("touch_control", slot, control, event, x, y, touch_id, timeout_ms)
+        self.touches.append((slot, control, event, x, y, touch_id, timeout_ms))
+        return 0
+
+    def pot_control(self, slot, control, pot, event, delta=0, timeout_ms=1000):
+        self._call("pot_control", slot, control, pot, event, delta, timeout_ms)
+        self.pots.append((slot, control, pot, event, delta, timeout_ms))
+        if control in self.pot_refused and timeout_ms:
+            raise ZynElectraError("ze_pot_control", -6, "no callback takes the event")
+        return 0
+
+    def state_set(self, slot, path, timeout_ms=30000):
+        self._call("state_set", slot, path, timeout_ms)
+        state = json.loads(Path(path).read_text())
+        self._exclusive("ze_state_set", slot, lambda: self.states.__setitem__(slot, state))
+        self.views.append((slot, 3, 0, 0))
+        return 0
+
+
+class FakeChainManager:
+    def clear_midi_binding(self, processor, symbol):
+        pass
+
+
+class FakeStateManager:
+    def __init__(self):
+        self.chain_manager = FakeChainManager()
+        self.modulation = ModulationManager(self)
+
+
+@pytest.fixture
+def lib(monkeypatch, tmp_path):
+    """The library backend with a fake wrapper; the runtime made anew for each test"""
+    monkeypatch.setattr(zynthian_engine, "my_data_dir", str(tmp_path / "my-data"))
+    monkeypatch.setattr(rtmod.zynthian_paths, "my_data_dir", str(tmp_path / "my-data"))
+    monkeypatch.setattr(el(), "LANE_RELIST", (0.05,))
+    monkeypatch.setattr(rtmod, "POLL_PERIOD", 3600)     # the tests poll themselves
+    notices = []
+    monkeypatch.setattr(rtmod, "notify", notices.append)
+    state = {"ze": None, "fail": None, "notices": notices, "engines": []}
+
+    def load(path):
+        if state["fail"]:
+            raise state["fail"]
+        state["ze"] = FakeZe(path)
+        return state["ze"]
+
+    monkeypatch.setattr(rtmod, "load_wrapper", load)
+    rtmod._reset_for_tests()
+
+    def make(jackname="electra-01"):
+        engine = el().zynthian_engine_electra(FakeStateManager(), jackname=jackname)
+        state["engines"].append(engine)
+        return engine
+
+    state["make"] = make
+    yield state
+    for engine in state["engines"]:
+        engine.stop()
+    rtmod._reset_for_tests()
+
+
+def add_processor(engine, proc_id=7):
+    processor = zynthian_processor("EL", {"TYPE": "MIDI Tool", "NAME": "Electra"}, proc_id)
+    processor.set_engine(engine)
+    return processor
+
+
+def preset(tmp_path, name):
+    fpath = tmp_path / f"{name}.eproj"
+    fpath.write_text("{}")
+    return [str(fpath), 0, name, "eproj", fpath.name]
+
+
+def poll():
+    rtmod.current_runtime().poll()
+
+
+def drain_worker():
+    rtmod.current_runtime().worker.submit(lambda: None).result()
+
+
+# ---------------------------------------------------------------------------
+# Page views and lanes
+# ---------------------------------------------------------------------------
+
+def test_send_lfo_pages_become_zctrls_and_screens():
+    params, screens = el().params_from_pages(PAGES["Send LFO"])
+    by_symbol = {p.symbol: p for p in params}
+    # The text box (PIPE NAME) is no controller
+    assert "e20" not in by_symbol
+    # A list: its items as labels, the zctrl's value is the item's index
+    output = by_symbol["e21"]
+    assert output.kind == "list" and output.options["labels"][0] == "USB Dev 1"
+    assert output.options["ticks"] == list(range(len(output.options["labels"])))
+    assert output.to_electra(2) == output.items[2]
+    # A momentary pad is a trigger
+    assert by_symbol["e27"].kind == "trigger"
+    # Screens of at most 4, named after the page, in page order
+    assert screens[0][0] == "LFO" and all(len(s[1]) <= 4 for s in screens)
+    assert [s[0] for s in screens if s[0].startswith("Config")][0] == "Config"
+    assert all(p.options["group_name"] in ("LFO", "Config") for p in params)
+
+
+def test_euclidean_multi_value_controls_get_one_zctrl_per_value():
+    params, screens = el().params_from_pages(PAGES["Euclidean"])
+    by_symbol = {p.symbol: p for p in params}
+    patterns = [p for p in params if p.cid == 1]
+    assert len(patterns) == 16 and by_symbol["e1_quick1"].name == "PATTERNS quick1"
+    assert by_symbol["e1_quick1"].options["value_min"] == -100
+    tempo = by_symbol["e3"]
+    assert tempo.kind == "number" and (tempo.options["value_min"], tempo.options["value_max"]) == (20, 300)
+    assert by_symbol["e3"].to_electra(400) == 300
+    symbols = [s for screen in screens for s in screen[1]]
+    assert len(symbols) == len(set(symbols))
+
+
+def test_lane_ranges_follow_what_is_observed():
+    lane = el().Lane(1, 1, "lfo")
+    lane.observe(0.3)
+    assert lane.range == "0..1"
+    lane.observe(-0.4)
+    assert lane.range == "-1..1" and lane.normalise(-2) == -1.0
+    lane.observe(3.0)
+    assert lane.range == "raw" and lane.normalise(3.0) == 1.0 and lane.normalise(-0.4) == 0.0
+
+
+# ---------------------------------------------------------------------------
+# The library
+# ---------------------------------------------------------------------------
+
+def test_the_library_path(monkeypatch, tmp_path):
+    monkeypatch.setenv("ZYNTHIAN_ELECTRA_LIB", "/dev/libzynelectra.so")
+    assert rtmod.library_path() == "/dev/libzynelectra.so"
+    monkeypatch.delenv("ZYNTHIAN_ELECTRA_LIB")
+    (tmp_path / "libzynelectra.so").write_text("")
+    monkeypatch.setattr(rtmod.zynthian_paths, "lib_dir", str(tmp_path))
+    assert rtmod.library_path() == str(tmp_path / "libzynelectra.so")
+    monkeypatch.setattr(rtmod.zynthian_paths, "lib_dir", str(tmp_path / "none"))
+    monkeypatch.setattr(rtmod.zynthian_paths, "ui_dir", str(tmp_path / "none"))
+    assert rtmod.library_path() == "libzynelectra.so"    # the dynamic linker's search
+
+
+def test_one_runtime_created_on_the_worker_with_the_options(lib):
+    engine = lib["make"]()
+    ze = lib["ze"]
+    assert ze.created["transport"] == 1 and ze.created["clock_port"] == 3 and ze.created["lane_rate"] == 200
+    assert ze.created["directory"].endswith("my-data/electra/runtime")
+    assert [c[1] for c in ze.calls if c[0] == "create"] == ["electra worker_0"]
+    engine2 = lib["make"]("electra-02")
+    assert lib["ze"] is ze and engine.lib is engine2.lib
+    assert (engine.lib_slot, engine2.lib_slot) == (0, 1)    # electra-NN: slot NN - 1
+
+
+@pytest.mark.parametrize("error", [OSError("libzynelectra.so: cannot open shared object file"),
+                                   RuntimeError("libzynelectra API 3, the wrapper speaks 4"),
+                                   ZynElectraError("ze_create", -7, "the firmware did not boot")])
+def test_a_library_that_cant_be_used_makes_no_processor_and_says_so_once(lib, error):
+    lib["fail"] = error
+    with pytest.raises(rtmod.ElectraUnavailable, match="Electra engine unavailable"):
+        lib["make"]()
+    with pytest.raises(rtmod.ElectraUnavailable, match="Electra engine unavailable"):
+        lib["make"]("electra-02")
+    assert len(lib["notices"]) == 1 and lib["notices"][0].startswith("Electra engine unavailable: ")
+    assert str(error).split(":")[0] in lib["notices"][0] or "firmware" in lib["notices"][0]
+
+
+# ---------------------------------------------------------------------------
+# Loads on the worker
+# ---------------------------------------------------------------------------
+
+def test_loads_run_on_the_one_worker_and_never_overlap(lib, tmp_path):
+    engines = [lib["make"](f"electra-0{i}") for i in (1, 2, 3)]
+    processors = [add_processor(e, 7 + i) for i, e in enumerate(engines)]
+    lib["ze"].load_delay = 0.05
+    results = []
+    threads = [threading.Thread(target=lambda e=e, p=p: results.append(e.set_preset(p, preset(tmp_path, "Euclidean"))))
+               for e, p in zip(engines, processors)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert results == [True, True, True]     # no ZE_EBUSY: serialised
+    loads = [c for c in lib["ze"].calls if c[0] == "source_load"]
+    assert len(loads) == 3 and {c[1] for c in loads} == {"electra worker_0"}
+    assert sorted(c[2][2] for c in loads) == ["electra-01", "electra-02", "electra-03"]
+    assert all(c[2][3] == 3 for c in loads)  # jack_out din1
+
+
+def test_a_preset_load_gives_regenerates_the_zctrls_from_every_page(lib, tmp_path):
+    engine = lib["make"]()
+    processor = add_processor(engine)
+    assert engine.set_preset(processor, preset(tmp_path, "Euclidean"))
+    params, screens = el().params_from_pages(PAGES["Euclidean"])
+    assert [p.symbol for p in engine.params] == [p.symbol for p in params]
+    assert engine._ctrl_screens == screens
+    assert "e1_quick1" in processor.controllers_dict
+    # Every page read by its id, no paging
+    assert [c[2][1] for c in lib["ze"].calls if c[0] == "page_view"] == [v["page"]["id"] for v in PAGES["Euclidean"]]
+    assert engine.set_preset(processor, preset(tmp_path, "Send LFO"))
+    assert "e21" in processor.controllers_dict and "e1_quick1" not in processor.controllers_dict
+
+
+def test_zctrl_changes_queue_ze_set_value_with_the_send_value(lib, tmp_path):
+    engine = lib["make"]()
+    processor = add_processor(engine)
+    engine.set_preset(processor, preset(tmp_path, "Euclidean"))
+    tempo = processor.controllers_dict["e3"]
+    tempo.set_value(140)
+    assert (0, 3, "value", 140, 0) in lib["ze"].set_values      # timeout 0, on the caller's thread
+    assert [c[1] for c in lib["ze"].calls if c[0] == "set_value"] == [threading.current_thread().name]
+    humanize = processor.controllers_dict["e281"]
+    humanize.set_value(50)
+    humanize.mod_offset = 0.2
+    humanize.send_effective()
+    assert lib["ze"].set_values[-1][3] == 70
+    # Lists send the item's value, triggers press and release
+    engine.set_preset(processor, preset(tmp_path, "Send LFO"))
+    processor.controllers_dict["e21"].set_value(4)
+    assert lib["ze"].set_values[-1][3] == engine.params_by_symbol["e21"].items[4]
+    processor.controllers_dict["e27"].set_value(1)
+    assert [v[3] for v in lib["ze"].set_values[-2:]] == [1, 0]
+
+
+def test_value_events_follow_m4s_feedback_rules(lib, tmp_path, monkeypatch):
+    engine = lib["make"]()
+    processor = add_processor(engine)
+    engine.set_preset(processor, preset(tmp_path, "Euclidean"))
+    tempo = processor.controllers_dict["e3"]
+    tempo.set_value(140)
+    ze = lib["ze"]
+    ze.values.append((0, 3, "value", 99.0, 99, 0, "99"))     # its echo (origin internal)
+    poll()
+    assert tempo.value == 140
+    ze.values.append((0, 3, "value", 98.0, 98, 2, "98"))     # Lua, within FB_HOLD of the change
+    poll()
+    assert tempo.value == 140
+    monkeypatch.setattr(el(), "FB_HOLD", 0.0)
+    ze.values.append((0, 3, "value", 97.0, 97, 2, "97"))
+    ze.values.append((5, 3, "value", 11.0, 11, 2, "11"))     # another slot's: not this engine's
+    poll()
+    assert tempo.value == 97
+    humanize = processor.controllers_dict["e281"]
+    humanize.set_value(50)
+    humanize.mod_offset = 0.2
+    ze.values.append((0, 281, "value", 10.0, 10, 2, "10"))   # modulated: ignored
+    poll()
+    assert humanize.value == 50
+
+
+def test_controls_changed_regenerates_only_when_the_controls_changed(lib, tmp_path):
+    engine = lib["make"]()
+    processor = add_processor(engine)
+    engine.set_preset(processor, preset(tmp_path, "Send LFO"))
+    refreshed = []
+    real = processor.refresh_controllers
+    processor.refresh_controllers = lambda *a, **k: refreshed.append(1) or real(*a, **k)
+    poll()                       # the load's CONTROLS_CHANGED: nothing new
+    drain_worker()
+    assert refreshed == []
+    # Lua renames a control
+    ze = lib["ze"]
+    ze.sources[0]["views"][0]["controls"][0]["name"] = "SPEED"
+    ze.views.append((0, 3, 0, 0))
+    poll()
+    drain_worker()
+    assert refreshed == [1] and processor.controllers_dict["e1"].name == "SPEED"
+    # Read on the worker
+    assert [c for c in ze.calls if c[0] == "page_view"][-1][1] == "electra worker_0"
+
+
+def test_a_ring_overflow_rereads_the_page_views(lib, tmp_path, monkeypatch):
+    monkeypatch.setattr(el(), "FB_HOLD", 0.0)
+    engine = lib["make"]()
+    processor = add_processor(engine)
+    engine.set_preset(processor, preset(tmp_path, "Euclidean"))
+    tempo = processor.controllers_dict["e3"]
+    ze = lib["ze"]
+    for view in ze.sources[0]["views"]:
+        for c in view["controls"]:
+            if c["id"] == 3:
+                c["values"][0]["value"] = 133
+    ze.overflow["values"] = True
+    poll()
+    drain_worker()
+    assert tempo.value == 133
+    assert rtmod.current_runtime().stats["resyncs"] == 1
+
+
+def test_lanes_become_modulation_sources_with_m4s_ids(lib, tmp_path):
+    engine = lib["make"]("electra-03")
+    processor = add_processor(engine)
+    ze = lib["ze"]
+    ze.lane_info = [{"slot": 2, "bank": 1, "bankSlot": 3, "name": "output", "samples": 9, "min": -0.9, "max": 0.95,
+                     "range": "-1..1"},
+                    {"slot": 0, "bank": 1, "bankSlot": 1, "name": "other", "samples": 1, "min": 0, "max": 1,
+                     "range": "0..1"}]
+    engine.set_preset(processor, preset(tmp_path, "Send LFO"))
+    modulation = engine.state_manager.modulation
+    sid = "proc:7:1.1.output"       # M4's id: bank 1 slot 1 whatever the runtime slot
+    assert wait_for(lambda: modulation.get_source(sid) is not None)
+    assert modulation.get_source(sid).bipolar
+    assert modulation.get_source("proc:7:1.1.other") is None     # another slot's
+    ze.lanes_ring.append((2, "output", 0.5, 10))
+    ze.lanes_ring.append((2, "ramp", 0.25, 1))
+    poll()
+    assert modulation.get_source(sid).get_value(0) == pytest.approx(0.5)
+    assert modulation.get_source("proc:7:1.1.ramp").get_value(0) == pytest.approx(0.25)
+    engine.stop()
+    assert modulation.get_source(sid) is None
+    assert ("source_unload", "electra worker_0", (2,)) in ze.calls
+
+
+def test_state_round_trip_in_the_portable_form(lib, tmp_path):
+    engine = lib["make"]("electra-04")
+    processor = add_processor(engine)
+    assert engine.get_plugin_state(processor) is None       # no source yet
+    engine.set_preset(processor, preset(tmp_path, "Send LFO"))
+    state = engine.get_plugin_state(processor)
+    # The runtime's slot 4 (pinned, off screen) saved as M4 saved: slot 1, shown
+    assert state["presets"][0]["slot"] == 1 and state["presets"][0]["foreground"] and not state["presets"][0]["pinned"]
+    assert state["foreground"] == 1
+    get = [c for c in lib["ze"].calls if c[0] == "state_get"][0]
+    assert get[1] == "electra worker_0" and get[2][2] > 0      # never timeout 0
+
+    # A new processor (a snapshot load, no preset first): the state's preset loaded (its JACK
+    # client), then the state restored into the same slot
+    engine2 = lib["make"]("electra-05")
+    processor2 = add_processor(engine2, 8)
+    processor2.set_state({"preset_info": None, "controllers": {}, "lv2_state": state})
+    calls = [c for c in lib["ze"].calls if c[0] in ("source_load", "state_set") and c[2][0] == 4]
+    assert [c[0] for c in calls] == ["source_load", "state_set"]
+    assert calls[0][2][1].endswith("state-preset.epr") and calls[0][2][2] == "electra-05"
+    assert Path(calls[0][2][1]).with_suffix(".lua").read_text() == "print('hi')"
+    assert lib["ze"].states[4]["presets"][0]["slot"] == 1
+    assert "e21" in processor2.controllers_dict
+    # With a source already there: only the restore (the client stays)
+    n = len(lib["ze"].calls)
+    assert engine2.set_plugin_state(processor2, state)
+    assert [c[0] for c in lib["ze"].calls[n:] if c[0] in ("source_load", "state_set")] == ["state_set"]
+    assert not engine2.set_plugin_state(processor2, {"plugin": "http://lv2/other"})
+
+
+def test_an_m4_state_restores_unchanged():
+    state = {"format": "electra-state", "version": 1, "presets": [
+        {"slot": 1, "name": "Euclidean 1.2", "foreground": True, "pinned": False, "suspended": False, "epr": "{}"}]}
+    assert el().portable_state(state)["presets"] == state["presets"]
+
+
+def test_edead_stops_the_runtime_for_the_session_and_says_so_once(lib, tmp_path):
+    engine = lib["make"]()
+    processor = add_processor(engine)
+    lib["ze"].lane_info = [{"slot": 0, "name": "output", "min": 0, "max": 1}]
+    engine.set_preset(processor, preset(tmp_path, "Send LFO"))
+    modulation = engine.state_manager.modulation
+    assert wait_for(lambda: modulation.get_source("proc:7:1.1.output") is not None)
+    ze = lib["ze"]
+    ze.dead = True
+    ze.values.append((0, 3, "value", 5.0, 5, 0, "5"))     # still in the ring: handed out first
+    ze.log.append((0, 99, "reset requested"))
+    runtime = rtmod.current_runtime()
+    with pytest.raises(ZynElectraError):
+        runtime.poll()     # alive() says dead: the log first, what is left in the rings, then ZE_EDEAD
+    assert not ze.values and not ze.log
+    assert not any(c[0] == "stats" for c in ze.calls)
+    runtime.on_dead()   # the poller's reaction to the error
+    assert runtime.dead and lib["notices"] == [rtmod.MSG_DEAD]
+    assert modulation.get_source("proc:7:1.1.output") is None
+    # Calls fail at once, nothing is recreated, a new processor isn't made
+    assert not engine.set_preset(processor, preset(tmp_path, "Euclidean"))
+    processor.controllers_dict["e1"].set_value(3)
+    with pytest.raises(rtmod.ElectraUnavailable, match="stopped"):
+        lib["make"]("electra-02")
+    assert lib["notices"] == [rtmod.MSG_DEAD]
+    assert sum(1 for c in lib["ze"].calls if c[0] == "create") == 1
+
+
+def test_edead_from_a_call_stops_the_runtime(lib, tmp_path):
+    engine = lib["make"]()
+    processor = add_processor(engine)
+    engine.set_preset(processor, preset(tmp_path, "Send LFO"))
+    lib["ze"].dead = True
+    assert not engine.set_preset(processor, preset(tmp_path, "Euclidean"))
+    assert rtmod.current_runtime().dead and lib["notices"] == [rtmod.MSG_DEAD]
+
+
+def test_the_log_ring_goes_to_zynthians_log(lib, caplog):
+    lib["make"]()
+    lib["ze"].log = [(6, 10, "getControl: control does not exist"), (4, 11, "lua: hello"), (3, 12, "trace"),
+                     (0, 13, "host: load_preset.py exited with 1"), (1, 14, "Electra SysEx on Port 1 in ignored"),
+                     (0, 15, "error running function 'onReady'")]
+    with caplog.at_level(logging.DEBUG):
+        rtmod.current_runtime().forward_log()
+    levels = {r.getMessage(): r.levelno for r in caplog.records if r.getMessage().startswith("Electra: ")}
+    # the wrapper's LOG_SEVERITY as it is: the library sorts its lines (a failed tool: error,
+    # ignored SysEx: warning; routine, Lua's and trace lines: debug)
+    assert levels == {"Electra: getControl: control does not exist": logging.DEBUG, "Electra: lua: hello": logging.DEBUG,
+                      "Electra: trace": logging.DEBUG, "Electra: host: load_preset.py exited with 1": logging.ERROR,
+                      "Electra: Electra SysEx on Port 1 in ignored": logging.WARNING,
+                      "Electra: error running function 'onReady'": logging.ERROR}
+
+
+def test_shutdown_destroys_the_runtime(lib):
+    lib["make"]()
+    ze = lib["ze"]
+    rtmod.shutdown()
+    assert ze.destroyed and rtmod.current_runtime() is None
+
+
+# ---------------------------------------------------------------------------
+# Lua widgets (L4 part 2): descriptions, the visible set, frames, touch and knobs
+# ---------------------------------------------------------------------------
+
+def test_widgets_from_l3_page_views():
+    params, screens = el().params_from_pages(PAGES["Euclidean L3"])
+    widgets = el().widgets_from_pages(PAGES["Euclidean L3"], params)
+    by_name = {}
+    for w in widgets:
+        by_name.setdefault(w["name"], w)
+    patterns = by_name["PATTERNS"]
+    assert (patterns["control"], patterns["bounds"], patterns["page_name"]) == (1, [20, 28, 981, 416], "Patterns")
+    assert [i["potId"] for i in patterns["inputs"]] == list(range(1, 9))
+    assert len(patterns["symbols"]) == 16 and "e1_quick1" in patterns["symbols"]
+    # its place in the page's order: first on Patterns (nothing before it), TEMPO after it
+    assert patterns["after"] is None and patterns["before"] == "e3"
+    # QUICK MODE (row 6, column 4): after HUMANIZE, before RUN... which is a widget too: RESET
+    quick = by_name["QUICK MODE"]
+    assert quick["after"] == "e281" and quick["before"] == "e7"
+    # the plain controls aren't widgets; Ch 1-3's MESSAGE is (one row, one column)
+    assert "TEMPO" not in by_name and by_name["MESSAGE"]["page_name"] == "Ch 1-3"
+
+
+def test_the_visible_set_frames_once_a_tick_and_their_listeners(lib, tmp_path, monkeypatch):
+    engine = lib["make"]()
+    processor = add_processor(engine)
+    engine.set_preset(processor, preset(tmp_path, "Euclidean L3"))
+    assert [w["name"] for w in engine.get_electra_widgets()][:3] == ["PATTERNS", "QUICK MODE", "RUN"]
+    ze = lib["ze"]
+    assert engine.widget_watch(1, True) and engine.widget_watch(264, True)
+    assert ze.watches == [(0, 1, True, 0), (0, 264, True, 0)]    # queued: timeout 0
+    heard = []
+    monkeypatch.setattr(el(), "frame_listeners", [lambda eng, control: heard.append((eng, control,
+                                                                                     threading.current_thread().name))])
+    data = (FRAMES / "euclidean-1-patterns.ed").read_bytes()
+    ze.frames[(0, 1)] = (data, 3)
+    # three FRAME_READYs of one widget between two ticks: one read
+    ze.views += [(0, 6, 1, 1), (0, 6, 1, 1), (0, 6, 1, 1), (9, 6, 1, 1)]
+    poll()
+    assert ze.frame_reads == [(0, 1)]
+    assert heard == [(engine, 1, threading.current_thread().name)]
+    assert engine.widget_frame(1) == (data, 3) and engine.widget_frame(264) == (b"", 0)
+    # the same generation again: not news
+    ze.views.append((0, 6, 1, 1))
+    poll()
+    assert len(heard) == 1
+    assert engine.widget_watch(264, False) and ze.watches[-1] == (0, 264, False, 0)
+    assert engine.watched == {1}
+    engine.widget_watch(0, False)
+    assert engine.watched == set() and ze.watches[-1] == (0, 0, False, 0)
+
+
+def test_touch_and_knobs_go_to_the_widget_and_a_widget_without_knob_callbacks_steps_its_value(lib, tmp_path):
+    engine = lib["make"]()
+    processor = add_processor(engine)
+    engine.set_preset(processor, preset(tmp_path, "Euclidean L3"))
+    ze = lib["ze"]
+    assert engine.widget_touch(1, 1, 30.4, 40.6, 2)
+    assert ze.touches == [(0, 1, 1, 30.4, 40.6, 2, 0)]
+    # PATTERNS has knob callbacks (hasPotCallback): everything queued on the caller's thread, a
+    # detent as ZE_POT_TURN of POT_STEPS_PER_DETENT knob steps (fine: ZE_POT_TURN_FINE, as many)
+    engine.widget_pot(1, 3, el().ZE_POT_TOUCH_DOWN, 0)
+    engine.widget_pot(1, 3, el().ZE_POT_CHANGE, 2)
+    assert ze.pots == [(0, 1, 3, 1, 0, 0), (0, 1, 3, el().ZE_POT_TURN, 6, 0)]
+    engine.widget_pot(1, 3, el().ZE_POT_CHANGE, -1, fine=True)
+    assert ze.pots[-1] == (0, 1, 3, el().ZE_POT_TURN_FINE, -3, 0)
+    engine.widget_pot(1, 3, el().ZE_POT_TOUCH_UP, 0)
+    assert ze.pots[-1] == (0, 1, 3, 3, 0, 0)
+    assert all(c[1] == threading.current_thread().name for c in ze.calls if c[0] == "pot_control")
+    assert (el().ZE_POT_TURN, el().ZE_POT_TURN_FINE) == (4, 5)
+
+
+def test_a_widget_without_callbacks_steps_its_value_and_takes_no_touch(lib, tmp_path):
+    engine = lib["make"]()
+    processor = add_processor(engine)
+    ze = lib["ze"]
+    ze.no_callbacks.add(19)    # MESSAGE (Ch 1-3, control 19)
+    engine.set_preset(processor, preset(tmp_path, "Euclidean L3"))
+    zctrl = processor.controllers_dict["e19_number"]
+    v = zctrl.value
+    assert engine.widget_pot(19, 5, el().ZE_POT_TOUCH_DOWN, 0)
+    assert engine.widget_pot(19, 5, el().ZE_POT_CHANGE, 1)
+    assert zctrl.value != v and ze.pots == []
+    assert not engine.widget_touch(19, 1, 3.0, 4.0) and ze.touches == []
+
+
+def test_a_new_preset_forgets_the_widgets_frames_and_knob_answers(lib, tmp_path):
+    engine = lib["make"]()
+    processor = add_processor(engine)
+    engine.set_preset(processor, preset(tmp_path, "Euclidean L3"))
+    engine.on_lib_frame(1, b"ED...", 1)
+    assert engine.widgets_by_control[1]["pot_callback"]
+    engine.set_preset(processor, preset(tmp_path, "Send LFO"))
+    assert engine.get_electra_widgets() == [] and engine.widget_frame(1) == (b"", 0)
+    assert not engine.widget_pot(1, 3, el().ZE_POT_CHANGE, 1) and lib["ze"].pots == []
+
+
+def test_the_runtime_is_created_with_api_3s_widget_options(lib):
+    lib["make"]()
+    created = lib["ze"].created
+    assert (created["widget_op_cap"], created["widget_rate"]) == (4096, 30)
+    assert rtmod.MSG_DEAD == "Electra runtime stopped, restart the UI"

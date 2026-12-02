@@ -1,0 +1,491 @@
+"""Lua widget cells in chain control's electra layout (zyngui.zynthian_electra_model,
+zynqt.screens.control_electra, zynqt.electra_widget; docs/qt-electra-layout.md "Widget cells"):
+the span from an Electra control's bounds (6 x 6, 4 x 2), the placement (the shared rules' row
+packing with spans: a wide widget on a row with room, a tall one from column 0 with its rows
+reserved), the knob of each place
+and the encoder windows; in the Qt layout the visible set (ze_widget_watch as cells come and go),
+the frames handed from the poller thread to the cells, touch and encoder forwarding; the Python
+fallback's rendering. Page views and frames recorded with electra-one ccda557
+(tests/unit/data/electra/*-l3.json, frames/)."""
+
+import json
+import os
+import subprocess
+import sys
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from zyngine.zynthian_controller import zynthian_controller as Controller
+import zyngine.zynthian_engine_electra  # noqa: F401 (the module)
+from zyngui import zynthian_electra_model as em
+
+DATA = Path(__file__).parent / "data" / "electra"
+FRAMES = DATA / "frames"
+REPO = Path(__file__).resolve().parents[2]
+
+
+def ee():
+    return sys.modules["zyngine.zynthian_engine_electra"]
+
+
+def views(name):
+    return json.loads((DATA / f"{name}-pages-l3.json").read_text())
+
+
+class FakeEngine:
+    """An Electra engine as the layout sees it: the widgets of recorded page views, the calls
+    recorded"""
+
+    def __init__(self, name):
+        pages = views(name)
+        self.params, self.screens = ee().params_from_pages(pages)
+        self.widgets = ee().widgets_from_pages(pages, self.params)
+        self.name = name
+        self.watches = []
+        self.touches = []
+        self.pots = []
+        self.frames = {}
+
+    def get_electra_widgets(self):
+        return self.widgets
+
+    def widget_watch(self, control, on=True):
+        self.watches.append((control, bool(on)))
+        return True
+
+    def widget_frame(self, control):
+        return self.frames.get(control, (b"", 0))
+
+    def widget_touch(self, control, event, x, y, touch_id=0):
+        self.touches.append((control, event, round(x, 1), round(y, 1), touch_id))
+
+    def widget_pot(self, control, pot, event, delta=0, fine=False):
+        self.pots.append((control, pot, event, delta))
+
+
+class Proc:
+    type = "MIDI Tool"
+    eng_code = "EL"
+
+    def __init__(self, name, chain=None, pid=1):
+        self.engine = FakeEngine(name)
+        self.engine.custom_gui_fpath = None
+        self.engine.refresh_custom_gui = lambda: None
+        self.id = pid
+        self.chain = chain
+        self.screen = 0
+        self.controllers_dict = {p.symbol: Controller(None, p.symbol, dict(p.options)) for p in self.engine.params}
+        for z in self.controllers_dict.values():
+            z.processor = self
+
+    def get_ctrl_screens(self):
+        return {t: [self.controllers_dict[s] for s in syms] for t, syms in self.engine.screens}
+
+    def get_ctrl_screen(self, title):
+        return self.get_ctrl_screens()[title]
+
+    def get_current_screen_index(self):
+        return self.screen
+
+    def set_current_screen_index(self, i):
+        self.screen = i
+
+    def get_name(self):
+        return self.engine.name
+
+
+def pages_of(name, columns=6, rows=6):
+    proc = Proc(name)
+    return em.build_pages(em.ElectraSlot(em.SLOT_PROC, proc, name), None, columns, rows), proc
+
+
+def cell(page, name):
+    return next(c for c in page.cells if c.name == name)
+
+
+# --- the span -----------------------------------------------------------------
+
+@pytest.mark.parametrize("bounds,mk2,mini", [
+    ([20, 28, 981, 416], (6, 4), (4, 1)),       # Euclidean's PATTERNS
+    ([20, 28, 146, 56], (1, 1), (1, 1)),        # a one-cell control
+    ([354, 118, 647, 56], (4, 1), (3, 1)),      # Cartesian's A GROOVE
+    ([0, 0, 1024, 600], (6, 6), (4, 2)),
+    ([0, 0, 5000, 5000], (6, 6), (4, 2)),       # held to the grid
+    ([0, 0, 10, 10], (1, 1), (1, 1)),           # at least 1 x 1
+    ([0, 0, 255, 150], (1, 2), (1, 1)),         # 1.49 / 1.5 rounded
+])
+def test_span_from_bounds(bounds, mk2, mini):
+    assert em.widget_span(bounds, 6, 6) == mk2
+    assert em.widget_span(bounds, 4, 2) == mini
+
+
+def test_span_of_bad_bounds():
+    assert em.widget_span(None) == (1, 1) and em.widget_span([0, 0]) == (1, 1)
+
+
+# --- placement ----------------------------------------------------------------
+
+def test_euclidean_patterns_spans_rows_and_its_values_arent_cells():
+    pages, proc = pages_of("euclidean")
+    patterns = pages[0]
+    assert patterns.name == "Patterns" and patterns.rows == 5
+    w = cell(patterns, "PATTERNS")
+    assert (w.kind, w.row, w.column, w.span, w.rows) == (em.KIND_WIDGET, 0, 0, 6, 4)
+    assert w.widget["control"] == 1 and w.zctrls == [] and w.engine is proc.engine
+    # a section of its own: the rest of the page starts below it, in the Electra page's order
+    assert [(c.row, c.column, c.name, c.kind) for c in patterns.cells[1:]] == [
+        (4, 0, "TEMPO", "integer"), (4, 1, "LOOP", "trigger"), (4, 2, "HUMANIZE", "integer"),
+        (4, 3, "QUICK MODE", em.KIND_WIDGET), (4, 4, "RUN", em.KIND_WIDGET), (4, 5, "RESET", "trigger")]
+    shown = {z.symbol for p in pages for c in p.cells for z in c.zctrls if z is not None}
+    assert not any(s.startswith("e1_") for s in shown)       # PATTERNS' 16 values
+    assert (0, 0, 5, "PATTERNS") in patterns.labels
+    # Ch 1-3: one-cell widgets in the flow
+    ch = pages[1]
+    assert ch.name == "Ch 1-3" and (cell(ch, "MESSAGE").row, cell(ch, "MESSAGE").column) == (0, 4)
+
+
+def test_cartesian_steps_and_a_one_row_widget_in_the_flow():
+    pages, _ = pages_of("cartesian")
+    seq = pages[0]
+    assert seq.name == "SEQ A"
+    steps = [c for c in seq.cells if c.name.startswith("STEP")]
+    assert len(steps) == 16 and all((c.span, c.rows, c.kind) == (1, 1, em.KIND_WIDGET) for c in steps)
+    assert [(c.row, c.column) for c in steps[:5]] == [(0, 0), (0, 1), (0, 2), (0, 3), (1, 0)]
+    groove = next(p for p in pages if p.name == "GROOVE")
+    a = cell(groove, "A GROOVE")
+    assert (a.row, a.column, a.span, a.rows) == (1, 2, 4, 1)    # after RND, LENGTH: as on the Electra
+
+
+def test_a_wide_widget_that_doesnt_fit_moves_to_the_next_row_whole():
+    widget = {"control": 9, "name": "WIDE", "page_name": "P", "group_symbol": "page1", "bounds": [0, 0, 650, 56],
+              "cell": {"row": 1, "column": 1}, "span": {"columns": 4, "rows": 1},
+              "inputs": [{"potId": 1, "valueId": "value"}], "symbols": [], "before": None, "after": "c4"}
+    zs = [Controller(None, f"c{i}", {"value_min": 0, "value_max": 127, "value": 1}) for i in range(8)]
+    for z in zs:
+        z.group_symbol, z.group_name = "page1", "P"
+
+    class P:
+        engine = SimpleNamespace(get_electra_widgets=lambda: [widget])
+        eng_code = "EL"
+
+        def get_ctrl_screens(self):
+            return {"P": zs[:4], "P 2": zs[4:]}
+
+        def get_ctrl_screen(self, t):
+            return self.get_ctrl_screens()[t]
+
+    pages = em.build_pages(em.ElectraSlot(em.SLOT_PROC, P(), "P"), None, 6, 6)
+    page = pages[0]
+    w = cell(page, "WIDE")
+    # c0..c4 fill row 0 (5 columns): WIDE (4) doesn't fit beside them, so it moves to row 1
+    # whole (never wraps), and the flow goes on beside it (the shared rules: like an envelope)
+    assert (w.row, w.column, w.span, w.rows) == (1, 0, 4, 1)
+    assert [(c.row, c.column, c.name) for c in page.cells if not c.is_widget][4:8] == [
+        (0, 4, "c4"), (1, 4, "c5"), (1, 5, "c6"), (2, 0, "c7")]
+
+
+def test_the_mini_grid():
+    pages, _ = pages_of("euclidean", 4, 2)
+    w = cell(pages[0], "PATTERNS")
+    assert (w.row, w.column, w.span, w.rows) == (0, 0, 4, 1)
+    # the first four knobs, one for one
+    assert [w.pot_at(0, c) for c in range(4)] == [1, 2, 3, 4]
+
+
+def test_a_widget_too_tall_for_the_rest_of_the_page_starts_a_new_one():
+    widgets = [{"control": 1, "name": "BIG", "page_name": "P", "group_symbol": "page1", "bounds": [0, 0, 1000, 400],
+                "cell": {"row": 1, "column": 1}, "span": {"columns": 6, "rows": 4}, "inputs": [], "symbols": [],
+                "before": None, "after": "c9"}]
+    zs = [Controller(None, f"c{i}", {"value_min": 0, "value_max": 127, "value": 1}) for i in range(12)]
+    for z in zs:
+        z.group_symbol, z.group_name = "page1", "P"
+
+    class P:
+        engine = SimpleNamespace(get_electra_widgets=lambda: widgets)
+        eng_code = "EL"
+
+        def get_ctrl_screens(self):
+            return {"P": zs[:4], "P 2": zs[4:8], "P 3": zs[8:]}
+
+        def get_ctrl_screen(self, t):
+            return self.get_ctrl_screens()[t]
+
+    pages = em.build_pages(em.ElectraSlot(em.SLOT_PROC, P(), "P"), None, 6, 3)
+    assert [p.name for p in pages] == ["P", "P 2"]
+    # c0..c9 on two rows of three; BIG (2 rows of this grid's 200 px) doesn't fit the one left:
+    # a new page, c10, c11 below it
+    assert pages[0].rows == 2
+    big = cell(pages[1], "BIG")
+    assert (big.row, big.rows, pages[1].rows) == (0, 2, 3)
+    assert [(c.row, c.name) for c in pages[1].cells[1:]] == [(2, "c10"), (2, "c11")]
+
+
+# --- knobs and encoder windows --------------------------------------------------
+
+def test_the_knobs_of_a_tall_widget_and_one_cell_widgets():
+    pages, _ = pages_of("euclidean")
+    w = cell(pages[0], "PATTERNS")
+    assert [[w.pot_at(r, c) for c in range(6)] for r in range(4)] == [
+        [1, 2, 3, 4, 5, 6], [7, 8, None, None, None, None], [None] * 6, [None] * 6]
+    assert cell(pages[0], "QUICK MODE").pot_at(4, 3) == 10
+    seq = pages_of("cartesian")[0][0]
+    # STEP 5 (Electra row 2: the control set's lower row) has pot 7
+    assert cell(seq, "STEP 5").pot_at(1, 0) == 7
+    groove = next(p for p in pages_of("cartesian")[0] if p.name == "GROOVE")
+    a = cell(groove, "A GROOVE")
+    assert [a.pot_at(1, c) for c in range(2, 6)] == [9, None, None, None]
+
+
+def model_of(name, columns=6, rows=6):
+    proc = Proc(name)
+    chain = SimpleNamespace(chain_id=1, get_processors=lambda: [proc], get_title=lambda: "Seq", midi_chan=0,
+                            zctrl_pages=None)
+    proc.chain = chain
+    m = em.ElectraModel(None, columns, rows, 4)
+    m.build(chain, [proc])
+    return m, proc
+
+
+def test_encoder_windows_on_a_widget_and_the_rows_they_stop_at():
+    m, proc = model_of("euclidean")
+    assert m.cell_at(2 * 6 + 3).name == "PATTERNS"          # rows 0-3 are the widget's
+    assert m.encoder_zctrls() == [None, None, None, None]
+    assert [m.encoder_widget(i)[1] for i in range(4)] == [1, 2, 3, 4]
+    assert m._first_pos() == 0      # the default selected place: its first knob's
+    # zynthian showing a screen of the widget's values (PATTERNS quick1-4) shows the widget
+    assert 0 in m.cell_at(0).screens
+    m.row_step(1)
+    assert (m.row, m.window) == (0, 1) and [m.encoder_widget(i)[1] for i in range(4)] == [5, 6, None, None]
+    m.row_step(1)
+    assert (m.row, m.window) == (1, 0) and [m.encoder_widget(i)[1] for i in range(4)] == [7, 8, None, None]
+    m.row_step(1)               # rows 2 and 3 have no knobs: on to TEMPO's row
+    assert (m.row, m.window) == (4, 0) and m.encoder_zctrls()[0].symbol == "e3"
+    assert m.encoder_widget(3)[1] == 10      # QUICK MODE
+    # a place inside the widget below its first row selects that row
+    m.select(1 * 6 + 2)
+    assert (m.row, m.window, m.selected) == (1, 0, 8)
+    assert m.cell_at(m.selected).name == "PATTERNS"
+
+
+# --- the Qt layout ----------------------------------------------------------------
+
+QtCore = pytest.importorskip("PySide6.QtCore")
+
+
+@pytest.fixture(scope="module")
+def app():
+    return QtCore.QCoreApplication.instance() or QtCore.QCoreApplication([])
+
+
+def screen_for(app, monkeypatch, names):
+    pytest.importorskip("zynqt.ui")
+    from tests.unit.test_qt_electra_layout import UI, ChainManager
+    from zynqt.screens import control
+    from zynqt.screens import control_electra
+    monkeypatch.setenv(control.LAYOUT_VAR, "electra")
+    monkeypatch.setattr(control_electra, "POT_TOUCH_MS", 20)
+
+    class Chain:
+        title = ""
+        audio_thru = False
+        zynmixer_proc = None
+        zctrl_pages = None
+        midi_chan = 0
+
+        def __init__(self, chain_id, procs):
+            self.chain_id = chain_id
+            self.name = f"Chain {chain_id}"
+            self.procs = procs
+            for i, p in enumerate(procs):
+                p.chain = self
+                p.id = chain_id * 10 + i
+            self.current_processor = procs[0]
+
+        def get_processors(self):
+            return self.procs
+
+        def set_current_processor(self, p):
+            self.current_processor = p
+
+        def get_title(self):
+            return self.name
+
+        def get_name(self):
+            return self.name
+
+        def is_midi(self):
+            return True
+
+        def is_audio(self):
+            return False
+
+    chains = [Chain(i + 1, [Proc(n)]) for i, n in enumerate(names)]
+    cm = ChainManager(chains)
+    ui = UI(cm)
+    cc = control.ChainControl(ui)
+    cc.build()
+    return cc, chains
+
+
+@pytest.fixture
+def screen(app, monkeypatch):
+    from zyngui import zynthian_control_grid_data as gd
+    cc, chains = screen_for(app, monkeypatch, ["euclidean"])
+    yield cc, chains[0].procs[0]
+    gd.shared_selection.clear_owner(cc)
+    cc._timer.stop()
+    cc.hide()
+
+
+def proxy(cc, name):
+    return next(p for p in cc.electra.cells if p.cell is not None and p.cell.name == name)
+
+
+def test_widget_cells_and_the_visible_set(screen):
+    cc, proc = screen
+    eng = proc.engine
+    p = proxy(cc, "PATTERNS")
+    assert p.isWidget and (p.span, p.rowSpan, p.kind) == (6, 4, "widget") and p.valueText == ""
+    # the page's three widgets watched, once
+    assert sorted(eng.watches) == [(1, True), (6, True), (264, True)]
+    # the next page: those out, Ch 1-3's in
+    eng.watches.clear()
+    cc.electra.tapPage(1)
+    out = sorted(c for c, on in eng.watches if not on)
+    ins = sorted(c for c, on in eng.watches if on)
+    assert out == [1, 6, 264] and ins == sorted(w.widget["control"] for w in cc.electra.model.widget_cells())
+    assert 19 in ins
+    # chain control hidden: all out
+    eng.watches.clear()
+    cc.hide()
+    assert eng.watches and all(not on for _, on in eng.watches)
+    assert cc.electra._watched == set()
+
+
+def test_frames_from_the_poller_thread_reach_the_cell(screen):
+    cc, proc = screen
+    eng = proc.engine
+    data = (FRAMES / "euclidean-1-patterns.ed").read_bytes()
+    eng.frames[1] = (data, 7)
+    relay = cc.electra._relay
+    t = threading.Thread(target=lambda: relay(eng, 1), name="electra poller")
+    t.start()
+    t.join()
+    p = proxy(cc, "PATTERNS")
+    assert p.widgetGeneration == 0          # queued to the UI thread
+    QtCore.QCoreApplication.processEvents()
+    assert p.widgetGeneration == 7 and bytes(p.widgetFrame.data()) == data
+    # another widget's frame doesn't touch this cell
+    eng.frames[264] = ((FRAMES / "euclidean-264-quick-mode.ed").read_bytes(), 2)
+    relay(eng, 264)
+    QtCore.QCoreApplication.processEvents()
+    assert p.widgetGeneration == 7 and proxy(cc, "QUICK MODE").widgetGeneration == 2
+
+
+def test_touch_points_and_encoders_go_to_the_widget(screen):
+    cc, proc = screen
+    eng = proc.engine
+    p = proxy(cc, "PATTERNS")
+    p.widgetTouched(1, 30.4, 40.6, 0)
+    p.widgetTouched(1, 500.0, 200.0, 1)      # a second finger
+    p.widgetTouched(3, 500.0, 200.0, 1)
+    assert eng.touches == [(1, 1, 30.4, 40.6, 0), (1, 1, 500.0, 200.0, 1), (1, 3, 500.0, 200.0, 1)]
+    # the first finger's row (0..1 of the cell): its row becomes the active row
+    p.widgetPressed(0.1, 0.3)
+    assert cc.electra.model.row == 1
+    p.widgetPressed(0.1, 0.1)
+    assert cc.electra.model.row == 0
+    # encoder 2 of the active row's window: PATTERNS' pot 3, touched first, let go after a pause
+    cc.zynpot(2, 3)
+    assert eng.pots == [(1, 3, 1, 0), (1, 3, 2, 3)]
+    cc.zynpot(2, -1)
+    assert eng.pots[-1] == (1, 3, 2, -1) and len(eng.pots) == 3
+    assert cc.electra.model.selected == 2
+    loop = QtCore.QEventLoop()
+    QtCore.QTimer.singleShot(80, loop.quit)
+    loop.exec()
+    assert eng.pots[-1] == (1, 3, 3, 0)      # TOUCH_UP
+    # ZYNPOT 5 (an encoder row of 6): column 5, pot 6
+    cc.zynpot(5, 1)
+    assert eng.pots[-1] == (1, 6, 2, 1)
+    # (that selected column 5: the window of columns 4-5) a Z2 encoder touch on a widget's knob
+    assert cc.electra.model.window == 1
+    n = len(eng.pots)
+    cc.controllers[0].touched()
+    assert eng.pots[n] == (1, 5, 1, 0)
+
+
+# --- the Python fallback ------------------------------------------------------------
+
+def test_fallback_mapping_and_palette():
+    from zynqt import electra_widget as ew
+    from PySide6.QtGui import QColor
+    assert ew.mapping(300, 120, 981, 416, False)[:2] == (300 / 981, 120 / 416)
+    sx, sy, ox, oy = ew.mapping(300, 300, 100, 50, True)
+    assert sx == sy == 3.0 and (ox, oy) == (0.0, 75.0)
+    palette = ew.palette_of({"16": QColor("#123456"), "3": "#ff0000", "x": "#000000"})
+    assert set(palette) == {16, 3} and palette[3].name() == "#ff0000"
+
+
+def test_qml_dir_follows_the_setting(tmp_path, monkeypatch):
+    from zynqt import electra_widget as ew
+    (tmp_path / "qml" / "ElectraWidget").mkdir(parents=True)
+    (tmp_path / "qml" / "ElectraWidget" / "qmldir").write_text("module ElectraWidget\n")
+    monkeypatch.setenv("ZYNTHIAN_ELECTRA_QML", str(tmp_path / "qml"))
+    assert ew.qml_dir() == str(tmp_path / "qml")
+    monkeypatch.setenv("ZYNTHIAN_ELECTRA_QML", str(tmp_path / "empty"))
+    assert ew.qml_dir() is None     # set: only it
+    monkeypatch.delenv("ZYNTHIAN_ELECTRA_QML")
+    monkeypatch.setenv("ZYNTHIAN_ELECTRA_LIB", str(tmp_path / "libzynelectra.so"))
+    assert ew.qml_dir() == str(tmp_path / "qml")    # beside the library
+
+
+RENDER = r"""
+import sys
+from PySide6 import QtGui
+app = QtGui.QGuiApplication([])
+sys.path.insert(0, sys.argv[1])
+from zynlibs.zynelectra import zynelectra_widget as zw
+from zynqt.electra_widget import ElectraWidgetPy
+data = open(sys.argv[2], "rb").read()
+dl = zw.decode(data)
+img = zw.render(data, 300, 120, 2.0, background="black")
+themed = zw.render(data, 300, 120, 2.0, palette={3: QtGui.QColor("#ff00ff")}, background="black")
+def count(image, rgb):
+    n = 0
+    for y in range(0, image.height(), 2):
+        for x in range(0, image.width(), 2):
+            c = image.pixelColor(x, y)
+            if abs(c.red() - rgb[0]) < 8 and abs(c.green() - rgb[1]) < 8 and abs(c.blue() - rgb[2]) < 8:
+                n += 1
+    return n
+item = ElectraWidgetPy()
+item.setFrame(data)
+item.setWidth(300)
+item.setHeight(120)
+item.setPreserveAspect(True)
+p = item.toLogical(150, 60)
+print(dl.width, dl.height, len(dl.ops), img.width(), img.height(),
+      count(img, (0x52, 0x9d, 0xec)), count(themed, (0x52, 0x9d, 0xec)), count(themed, (255, 0, 255)),
+      item.logicalWidth, item.logicalHeight, item.valid, round(p.x()), round(p.y()))
+"""
+
+
+def test_the_python_fallback_renders_a_recorded_frame(tmp_path):
+    pytest.importorskip("PySide6.QtGui")
+    script = tmp_path / "render.py"
+    script.write_text(RENDER)
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
+    out = subprocess.run([sys.executable, str(script), str(REPO), str(FRAMES / "euclidean-1-patterns.ed")],
+                         capture_output=True, text=True, env=env, timeout=60)
+    assert out.returncode == 0, out.stderr[-2000:]
+    w, h, ops, iw, ih, blue, blue_themed, magenta, lw, lh, valid, lx, ly = out.stdout.split()[-13:]
+    assert (int(w), int(h)) == (981, 416) and int(ops) > 20
+    assert (int(iw), int(ih)) == (600, 240)                  # 300 x 120 at DPR 2
+    assert int(blue) > 50                                    # Electra's BLUE in the frame
+    assert int(blue_themed) < int(blue) // 4 and int(magenta) > 50   # the theme replaced it
+    assert (int(lw), int(lh), valid) == (981, 416, "True")
+    assert abs(int(lx) - 490) <= 1 and int(ly) == 208       # the middle, aspect kept

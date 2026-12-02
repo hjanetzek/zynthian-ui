@@ -299,9 +299,13 @@ class ControllerProxy(QObject):
 
     @Slot()
     def touched(self):
-        """Touched while MIDI learning: learn this one (zynthian_gui_control.zctrl_touch)"""
+        """Touched while MIDI learning: learn this one (zynthian_gui_control.zctrl_touch); on a
+        widget's knob (electra layouts): the knob touched"""
         self._note_cell()
         c = self.control
+        if self.zctrl is None and getattr(c, "_is_electra", lambda: False)() and self.index < 4:
+            c.electra.encoder_touch(self.index)
+            return
         if _mod(c).learn.active and self.zctrl is not None:
             _mod(c).target(self.zctrl)
             return
@@ -464,6 +468,7 @@ class ChainControl(QObject):
             self.electra.set_layout(layout)
             if self._shown:
                 self._build()
+        self.electra.sync_watch()
         if not self._is_electra() and 0 <= self._page < len(self.pages.entries):
             # the four controllers are the page's again
             for i, c in enumerate(self.controllers):
@@ -609,6 +614,7 @@ class ChainControl(QObject):
         self._build()
         self._shown = True
         self._timer.start()
+        self.electra.sync_watch()
         if self._widget_type == "audio_file":
             self.audio_view.start()
         if self.tk_view is not None:
@@ -617,6 +623,7 @@ class ChainControl(QObject):
     def hide(self):
         self._shown = False
         self._timer.stop()
+        self.electra.sync_watch()
         if self.tk_view is not None:
             self.tk_view.screen_shown(False)
         self.audio_view.stop()
@@ -1336,6 +1343,9 @@ class ChainControl(QObject):
         if i >= len(self.controllers) and self._is_electra():
             # An encoder row of 6 (ZYNPOT 4, 5): the active row's column i
             m = self.electra.model
+            if i < m.columns and self.electra.pot_turn(m.row * m.columns + i, d, self.ui.zynpot_push_rotate(i)):
+                # a widget's knob
+                return True
             if i < m.columns:
                 z = m.turn(m.row * m.columns + i, d, self.ui.zynpot_push_rotate(i))
                 if z is not None:
@@ -1343,6 +1353,10 @@ class ChainControl(QObject):
                     self.zctrl_changed(z)
             return True
         c = self._knob_controller(i)
+        if (c is None or c.zctrl is None) and self._is_electra() and \
+                self.electra.encoder_turn(i, d, self.ui.zynpot_push_rotate(i)):
+            # a widget's knob (an Electra preset's Lua widget in the active row's window)
+            return True
         if c is not None and c.zctrl is not None:
             # (the slot's nudge makes it the selected cell)
             # Fine while the knob is pushed (push-rotate, kits: zynthian_gui_controller.zynpot_cb)

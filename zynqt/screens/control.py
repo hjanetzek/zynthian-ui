@@ -113,6 +113,38 @@ def tk_plot(z):
     return text, -deg0, -degd, sample
 
 
+class _NoModulation:
+    """Chain control's modulation view where there is none (test doubles of chain control)"""
+    learn = type("NoLearn", (), {"active": False})()
+    shown = False
+
+    def zynpot(self, i, d):
+        return False
+
+    def target(self, zctrl):
+        return False
+
+    def stopLearn(self):
+        pass
+
+    def close(self):
+        pass
+
+    def midi_cc(self, *args):
+        pass
+
+    def poll(self, proxies):
+        pass
+
+
+_NO_MODULATION = _NoModulation()
+
+
+def _mod(cc):
+    """cc's ModulationView (zynqt/screens/modulation.py), a do-nothing one without"""
+    return getattr(cc, "mod", None) or _NO_MODULATION
+
+
 class ControllerProxy(QObject):
     """One of the four controller slots"""
 
@@ -270,8 +302,8 @@ class ControllerProxy(QObject):
         """Touched while MIDI learning: learn this one (zynthian_gui_control.zctrl_touch)"""
         self._note_cell()
         c = self.control
-        if c.mod_learning and self.zctrl is not None:
-            c.mod.target(self.zctrl)
+        if _mod(c).learn.active and self.zctrl is not None:
+            _mod(c).target(self.zctrl)
             return
         if c.midi_learning and self.zctrl is not None and self.zctrl != c.ui.state_manager.get_midi_learn_zctrl():
             c.midi_learn(self.index, c.midi_learning)
@@ -590,7 +622,7 @@ class ChainControl(QObject):
         self.audio_view.stop()
         self.organelle_keys.reset()
         self.exit_midi_learn()
-        self.mod.stopLearn()
+        _mod(self).stopLearn()
 
     def rebuild(self):
         self._build()
@@ -598,7 +630,7 @@ class ChainControl(QObject):
     def _active_chain_changed(self):
         if not self._shown or self.special_processor is not None:
             return
-        self.mod.close()
+        _mod(self).close()
         chain = self.chain_manager.get_active_chain()
         procs = chain.get_processors() if chain else []
         if chain and self.ui.current_processor not in procs:
@@ -619,7 +651,7 @@ class ChainControl(QObject):
             proxies = self.electra.cells_shown()
         else:
             proxies = []
-        self.mod.poll(self.controllers + proxies)
+        _mod(self).poll(self.controllers + proxies)
         for c in self.controllers:
             c.refresh()
         if self._widget_type == "envelope":
@@ -1283,13 +1315,13 @@ class ChainControl(QObject):
         """zynthian_gui_chain_control.zynpot_cb: in select mode knob 2 the processor, knob 3 the
         page; in control mode knob i its controller (learning it while MIDI learning). The
         widget first (the Organelle's menu select mode)"""
-        if self.mod.zynpot(i, d):
+        if _mod(self).zynpot(i, d):
             # the modulation detail view
             return True
-        if self.mod_learning and self._mode == "control":
+        if _mod(self).learn.active and self._mode == "control":
             # learning modulation: the knob's controller is the target
             c = self._knob_controller(i)
-            if c is not None and c.zctrl is not None and self.mod.target(c.zctrl):
+            if c is not None and c.zctrl is not None and _mod(self).target(c.zctrl):
                 return True
         if self._widget_type == "organelle" and self.organelle_keys.zynpot(i, d):
             return True
@@ -1486,11 +1518,11 @@ class ChainControl(QObject):
         if self.midi_learning or self.note_learn:
             self.exit_midi_learn()
             return True
-        if self.mod_learning:
-            self.mod.stopLearn()
+        if _mod(self).learn.active:
+            _mod(self).stopLearn()
             return True
-        if self.mod.shown:
-            self.mod.close()
+        if _mod(self).shown:
+            _mod(self).close()
             return True
         if self._mode == "select":
             self.set_mode("control")
@@ -1603,7 +1635,7 @@ class ChainControl(QObject):
     def learnMode(self):
         """MIDI learn as a mode for the theme (the enterprise frame's colour): "chain", "global"
         or "" (not learning; the note range learning counts as chain)"""
-        if self.mod_learning:
+        if _mod(self).learn.active:
             return "modulation"
         if self.note_learn or self.midi_learning == MIDI_LEARNING_CHAIN:
             return "chain"
@@ -1611,8 +1643,8 @@ class ChainControl(QObject):
 
     @Property(str, notify=learnChanged)
     def learnText(self):
-        if self.mod_learning:
-            return self.mod.learnText
+        if _mod(self).learn.active:
+            return _mod(self).learnText
         if self.note_learn:
             return "Learning the note range: play the lowest and the highest note"
         if not self.midi_learning:
@@ -1630,13 +1662,13 @@ class ChainControl(QObject):
 
     def enter_midi_learn(self, mode=MIDI_LEARNING_CHAIN, preselect=True):
         if mode > MIDI_LEARNING_DISABLED:
-            self.mod.stopLearn()
+            _mod(self).stopLearn()
             self._set_learning(mode, preselect)
 
     @Slot()
     def stopLearn(self):
         self.exit_midi_learn()
-        self.mod.stopLearn()
+        _mod(self).stopLearn()
 
     @Slot()
     def toggleLearn(self):
@@ -1691,9 +1723,9 @@ class ChainControl(QObject):
 
     def _midi_cc(self, izmip, chan, num, val):
         """A CC while learning a controller: bind it (zynthian_gui_control.midi_learn_bind)"""
-        if self.mod_learning:
+        if _mod(self).learn.active:
             # learning modulation: the CC as source
-            self.mod.midi_cc(izmip, chan, num, val)
+            _mod(self).midi_cc(izmip, chan, num, val)
             return
         zctrl = self.ui.state_manager.get_midi_learn_zctrl()
         if not self.midi_learning or zctrl is None or num >= 120:
@@ -1738,10 +1770,10 @@ class ChainControl(QObject):
     def learnModulation(self):
         """Learn modulation (from the MIDI learn banner, LEARN_MODULATION): touch a control, then
         move a source or pick one; again: stop"""
-        if self.mod_learning:
-            self.mod.stopLearn()
+        if _mod(self).learn.active:
+            _mod(self).stopLearn()
         else:
-            self.mod.start_learn()
+            _mod(self).start_learn()
 
     def cuia_learn_modulation(self, params=None):
         if self._mode == "select":
@@ -1752,7 +1784,7 @@ class ChainControl(QObject):
     def show_modulation(self, zctrl):
         """The detail view of a controller (its modulation, MIDI learn)"""
         self.exit_midi_learn()
-        self.mod.open(zctrl)
+        _mod(self).open(zctrl)
 
     def midi_unlearn_action(self):
         """Clean the MIDI learn of all controllers of the current processor (confirmed)"""

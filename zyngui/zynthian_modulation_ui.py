@@ -100,8 +100,10 @@ class SourceTracker:
     def sample(self, now=None):
         if now is None:
             now = monotonic()
-        if self.started is None:
+        if self.started is None or now < self.started:
+            # (a clock that went back: start over)
             self.started = now
+            self.history.clear()
         sources = self.manager.sources if self.manager is not None else {}
         for sid in list(self.history):
             if sid not in sources:

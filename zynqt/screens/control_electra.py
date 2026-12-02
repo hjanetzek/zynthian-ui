@@ -174,7 +174,7 @@ class ElectraCellProxy(ControllerProxy):
         if i < 0:
             return
         c = self.control
-        if c.midi_learning or c.note_learn or c.mod_learning:
+        if c.midi_learning or c.note_learn or getattr(c, "mod_learning", False):
             c.controllers[i].touched()
             return
         z = self.model.press(self._place(column))
@@ -215,7 +215,7 @@ class ElectraCellProxy(ControllerProxy):
     def touchedAt(self, dx):
         """A drag started: while MIDI learning, learn it (its row selected first)"""
         c = self.control
-        if (c.midi_learning or c.mod_learning) and self.cell is not None:
+        if (c.midi_learning or getattr(c, "mod_learning", False)) and self.cell is not None:
             i = self._select(self._column(dx))
             if i >= 0:
                 c.controllers[i].touched()

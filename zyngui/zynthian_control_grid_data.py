@@ -765,6 +765,11 @@ class ControlGrid:
                 i = -1
             z.set_value(z.ticks[0] if kind == KIND_TRIGGER else z.ticks[(i + 1) % n])
             return z
+        if kind == KIND_TRIGGER:
+            # A trigger without ticks (LV2 pprops:trigger since upstream 4a774b18: a one-shot
+            # or a nudge, e.g. -1/0/+1) fires its maximum, as Tk's controller widget does
+            z.set_value(z.value_max)
+            return z
         if kind == KIND_PATH:
             z.nudge(1)
         return None

@@ -136,6 +136,27 @@ def test_press_steps_float_lists_and_wraps():
     assert z.get_value2label() == "b"
 
 
+
+def test_press_fires_triggers_without_ticks():
+    # LV2 pprops:trigger ports since upstream 4a774b18: no labels, so no ticks; a nudge trigger
+    # rests between its minimum and maximum
+    grid = g.ControlGrid("grid4x6")
+    pp = pages(1)
+    pp[0].zctrls[0] = nudge = ctrl("n", value_min=-1, value_max=1, value=0, value_default=0, is_trigger=True)
+    # a one-shot as the jalv engine makes it (labels ["trig"], resting at its minimum)
+    pp[0].zctrls[1] = shot = ctrl("s", labels=["trig"], value_min=0, value_max=1, value=0, value_default=0,
+                                  is_trigger=True)
+    grid.set_pages(pp, 0)
+    sent = []
+    for z in (nudge, shot):
+        z.send_value = lambda send=True, z=z: sent.append((z.symbol, z.value))
+    assert nudge.ticks is None and nudge.is_nudge_trigger()
+    assert grid.press(0) is nudge
+    assert grid.press(1) is shot
+    assert sent == [("n", 1), ("s", 1)]
+    assert nudge.value == 0     # rests again
+
+
 # The page list without Qt
 
 class FakeEngine:

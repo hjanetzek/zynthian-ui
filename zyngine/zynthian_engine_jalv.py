@@ -44,7 +44,7 @@ import zynautoconnect
 from zyncoder.zyncore import lib_zyncore
 import zyngine.zynthian_lv2 as zynthian_lv2
 from zyngine.zynthian_engine import zynthian_engine, PROC_KILL_TIMEOUT
-from zyngine.zynthian_controller import zynthian_controller
+from zyngine.zynthian_controller import zynthian_controller, MODULATION_FB_HOLD
 from zyngine.ctrlinfo import *
 
 
@@ -387,7 +387,10 @@ class zynthian_engine_jalv_base(zynthian_engine):
                         logging.warning(f"Wrong controller value when parsing jalv output => {line}")
                         return
                 #logging.debug(f"#CTR> {symparts[1]} ({symparts[0]}) = {val}")
-                if zctrl.get_ignore_engine_fb():
+                if zctrl.ignore_engine_fb_modulated():
+                    # Modulated (or just was): the echo of an effective value must not become the base
+                    pass
+                elif zctrl.get_ignore_engine_fb():
                     #logging.debug(f"Ignoring feedback value for {zctrl.symbol} from {self.name} => {val}")
                     pass
                 elif zctrl.is_trigger:
@@ -881,6 +884,10 @@ class zynthian_engine_jalv_base(zynthian_engine):
             logging.debug(f"Dynamic range '{symbol}' => none")
             zctrl.set_engine_range(None, None, None)
 
+    # Modulation: values go as jalv commands (get_send_value()), batched per tick
+    supports_modulation = True
+    modulation_max_sends_per_tick = 16
+
     def send_controller_value(self, zctrl):
         if zctrl.engine_range and zctrl.symbol in self.dyn_range_ctrls:
             # An absolute value, through the plugin's <sym>_set trigger (only the last of a fast turn matters)
@@ -893,38 +900,49 @@ class zynthian_engine_jalv_base(zynthian_engine):
             self.send_controller_value_now(zctrl)
 
     def send_controller_value_now(self, zctrl, value=None):
-        if value is None:
-            value = zctrl.value
         if zctrl.midi_cc:
-            try:
-                lib_zyncore.zmop_send_ccontrol_change(zctrl.processor.chain.zmop_index,
-                                                      zctrl.processor.midi_chan_engine,
-                                                      zctrl.midi_cc,
-                                                      zctrl.get_ctrl_midi_val())
-            except Exception as e:
-                logging.error(f"Can't send controller '{zctrl.symbol}' with CC{zctrl.midi_cc} to zmop {zctrl.processor.chain.zmop_index} => {e}")
-        elif zctrl.graph_path is not None:
-            if zctrl.is_path:
-                if zctrl.value:
-                    val = zctrl.value
-                else:
-                    # Some engines (Ratatouille, Neuralrack) doesn't reset the path property when sending the null string
-                    val = '_'
-                #logging.debug(f"set {zctrl.graph_path} {val}")
-                self.proc_cmd(f"set {zctrl.graph_path} {val}")
-            else:
-                self.proc_cmd("set %d %.6f" % (zctrl.graph_path, value))
+            self.send_controller_midi_cc(zctrl)
         else:
-            if zctrl.is_path:
-                if zctrl.value:
-                    val = zctrl.value
-                else:
-                    # Some engines (Ratatouille, Neuralrack) doesn't reset the path property when sending the null string
-                    val = '_'
-                #logging.debug(f"{zctrl.symbol}={val}")
-                self.proc_cmd(f"{zctrl.symbol}={val}")
+            self.proc_cmd(self.controller_cmd(zctrl, value))
+
+    def send_controller_midi_cc(self, zctrl):
+        try:
+            lib_zyncore.zmop_send_ccontrol_change(zctrl.processor.chain.zmop_index,
+                                                  zctrl.processor.midi_chan_engine,
+                                                  zctrl.midi_cc,
+                                                  zctrl.get_ctrl_midi_send_val())
+        except Exception as e:
+            logging.error(f"Can't send controller '{zctrl.symbol}' with CC{zctrl.midi_cc} to zmop {zctrl.processor.chain.zmop_index} => {e}")
+
+    def controller_cmd(self, zctrl, value=None):
+        """The jalv command setting zctrl's value: value (a trigger's firing or rest value), else
+        get_send_value() (the base, or modulated the effective value)"""
+        if zctrl.is_path:
+            if zctrl.value:
+                val = zctrl.value
             else:
-                self.proc_cmd("%s=%.6f" % (zctrl.symbol, value))
+                # Some engines (Ratatouille, Neuralrack) doesn't reset the path property when sending the null string
+                val = '_'
+            if zctrl.graph_path is not None:
+                return f"set {zctrl.graph_path} {val}"
+            return f"{zctrl.symbol}={val}"
+        if value is None:
+            value = zctrl.get_send_value()
+        if zctrl.graph_path is not None:
+            return "set %d %.6f" % (zctrl.graph_path, value)
+        return "%s=%.6f" % (zctrl.symbol, value)
+
+    def send_modulated_values(self, zctrls):
+        """One write to jalv's stdin for a modulation tick's values"""
+        cmds = []
+        for zctrl in zctrls:
+            zctrl.mod_fb_hold_ts = monotonic() + MODULATION_FB_HOLD
+            if zctrl.midi_cc:
+                self.send_controller_midi_cc(zctrl)
+            else:
+                cmds.append(self.controller_cmd(zctrl))
+        if cmds:
+            self.proc_cmd("\n".join(cmds))
 
 
 # ------------------------------------------------------------------------------

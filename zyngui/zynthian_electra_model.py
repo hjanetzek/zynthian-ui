@@ -15,6 +15,10 @@ docs/zynthian-page-model.md §2, §9, §10; zynthian-ui docs/qt-electra-layout.m
   rules (zyngine.electra_layout.pack_rows: controls fill rows in zynthian's order, a section
   starts a new row, an envelope screen is one cell spanning its stages); a slot without
   controllers has one empty page.
+- **Native pages**: an Electra source's slot (its engine's get_electra_pages()) on the 6 x 6 grid
+  has the Electra's own pages instead (build_native_pages): each control at its page view cell
+  and span, empty places empty, its colour (ElectraCell.color), the preset's groups
+  (ElectraPage.groups). Other grids keep the packing.
 - **Lanes**: a source processor's slot (its engine's provides_modulation_sources: the Electra
   source engine) ends with a "Lanes" page (PAGE_LANES, no cells): the UI lists its lanes
   (zyngui.zynthian_modulation_ui.lanes_of) with their live values and "bind to...".
@@ -136,23 +140,34 @@ def chain_screens(zpages):
 
 # Widgets (Lua widgets of an Electra preset)
 
-ELECTRA_SCREEN = (1024, 600)    # the mk2's screen: a 6 x 6 grid over it
 ELECTRA_GRID = (6, 6)
 POT_COLUMNS = 6                 # the mk2's knobs: pots 1-6 the upper row of a control set, 7-12 the lower
 
 
-def widget_span(bounds, columns=6, rows=6):
-    """(columns, rows) a widget of Electra bounds [x, y, w, h] spans in a grid of columns x rows:
-    the mk2's 6 x 6 cells over 1024 x 600 (about 170 x 100 pixels a cell) scaled to the grid,
-    rounded, at least 1 x 1, at most the grid"""
-    try:
-        w, h = float(bounds[2]), float(bounds[3])
-    except (TypeError, ValueError, IndexError):
-        return 1, 1
-    cw = ELECTRA_SCREEN[0] / columns
-    ch = ELECTRA_SCREEN[1] / rows
-    return (max(1, min(columns, int(math.floor(w / cw + 0.5)))),
-            max(1, min(rows, int(math.floor(h / ch + 0.5)))))
+# The mk2's control grid: 6 x 6 cells, a column every 167 pixels, a row every 90 (rows at
+# y = 28, 118, ..., 478; electra-one eproj_convert.py)
+MK2_GRID = 6
+MK2_PITCH = (167.0, 90.0)
+
+
+def widget_span(bounds, columns=6, rows=6, span=None):
+    """(columns, rows) a widget spans in a grid of columns x rows: the page view's span (the
+    firmware's own, on the mk2's 6 x 6; authoritative) or, without one, its bounds [x, y, w, h] at
+    the mk2's pitch; scaled from 6 x 6 to the grid, rounded, at least 1 x 1, at most the grid"""
+    c = r = None
+    if isinstance(span, dict):
+        try:
+            c, r = float(span.get("columns", 1)), float(span.get("rows", 1))
+        except (TypeError, ValueError):
+            c = r = None
+    if c is None:
+        try:
+            c, r = float(bounds[2]) / MK2_PITCH[0], float(bounds[3]) / MK2_PITCH[1]
+        except (TypeError, ValueError, IndexError):
+            return 1, 1
+        c, r = math.floor(c + 0.5), math.floor(r + 0.5)
+    return (max(1, min(columns, int(math.floor(c * columns / MK2_GRID + 0.5)))),
+            max(1, min(rows, int(math.floor(r * rows / MK2_GRID + 0.5)))))
 
 
 def widget_pot(widget, span, rows, row_offset, column_offset):
@@ -184,7 +199,7 @@ def widget_pot(widget, span, rows, row_offset, column_offset):
 def widget_control(widget, screen, group_key, group_name, columns, rows):
     """A widget as a Control of the layout rules' flow: span its widget_span(), group its page's"""
     control = el.Control(widget.get("name") or "Widget", f"widget{widget['control']}", KIND_WIDGET,
-                         group_name=group_name, span=widget_span(widget.get("bounds"), columns, rows))
+                         group_name=group_name, span=widget_span(widget.get("bounds"), columns, rows, widget.get("span")))
     control.zctrl = None
     control.screen = screen
     control.group_key = group_key
@@ -256,10 +271,11 @@ class ElectraCell:
     controllers of its columns (one; an envelope one per stage; a widget none), kind (gd's cell
     kinds, "envelope" with `envelope` "adsr" / "adr", or "widget" with `widget` (the engine's
     description) and `engine`), name, its group's and section's names, color_index (its
-    section's, from 0), the screen each controller came from (screens, for state following)"""
+    section's, from 0), the screen each controller came from (screens, for state following),
+    color (an Electra source's control colour, hex "RRGGBB", on its native pages; None)"""
 
     def __init__(self, page, row, column, span, zctrls, kind, name, group_name, section_name, color_index,
-                 screens, envelope=None, rows=1, widget=None, engine=None):
+                 screens, envelope=None, rows=1, widget=None, engine=None, color=None):
         self.page = page
         self.row = row
         self.column = column
@@ -275,6 +291,7 @@ class ElectraCell:
         self.rows = rows
         self.widget = widget
         self.engine = engine
+        self.color = color      # the Electra control's colour (hex "RRGGBB"; native pages), None
 
     @property
     def is_widget(self):
@@ -323,9 +340,11 @@ class ElectraCell:
 class ElectraPage:
     """A page: name, rows (the number with cells), cells (in reading order), labels ([(row,
     first column, last column, text)]), sections (names); kind PAGE_CONTROLS, or PAGE_LANES (a
-    source processor's lanes: no cells, the UI lists the processor's modulation sources)"""
+    source processor's lanes: no cells, the UI lists the processor's modulation sources); groups:
+    a native page's Electra group labels (None: a packed page)"""
 
-    def __init__(self, name, cells=(), rows=0, labels=(), sections=(), kind=PAGE_CONTROLS, processor=None):
+    def __init__(self, name, cells=(), rows=0, labels=(), sections=(), kind=PAGE_CONTROLS, processor=None,
+                 groups=None):
         self.name = name
         self.cells = list(cells)
         self.rows = rows
@@ -333,6 +352,12 @@ class ElectraPage:
         self.sections = list(sections)
         self.kind = kind
         self.processor = processor
+        self.groups = groups    # a native page's Electra groups ({name, color, row, column, columns, rows}), None
+
+    @property
+    def native(self):
+        """An Electra source's page in the Electra's own placement (build_native_pages)"""
+        return self.groups is not None
 
     @property
     def empty(self):
@@ -433,6 +458,90 @@ def _label(label, cells):
     return (r, first, last, text)
 
 
+def slot_native_pages(engine):
+    """An Electra source's pages as the Electra shows them (its engine's get_electra_pages()), []"""
+    getter = getattr(engine, "get_electra_pages", None)
+    if not callable(getter):
+        return []
+    try:
+        return list(getter() or [])
+    except Exception as e:
+        logging.error(f"electra pages of {engine}: {e}")
+        return []
+
+
+ENVELOPE_TYPES = {"adsr": "adsr", "adr": "adr"}     # Electra control types drawn as envelope cells
+
+
+def build_native_pages(native, screens, widgets, engine, columns, rows):
+    """An Electra source's pages in the Electra's own placement (the mk2's 6 x 6 grid): one page a
+    page of the preset, each control at its cell with its span (the page view's), empty places
+    left empty, its colour; the preset's group labels as the page's groups. A control with
+    several values has the value its knob turns (an envelope type with a column per value: a
+    column per stage); a Lua widget is its widget cell. No repacking: a cell that would overlap
+    an earlier one is left out (logged)."""
+    by_symbol = {}      # symbol => (zctrl, its zynthian screen)
+    for _title, _gkey, _gname, controls in screens:
+        for c in controls:
+            by_symbol.setdefault(c.symbol, (c.zctrl, c.screen))
+    widgets_by_control = {w.get("control"): w for w in widgets}
+    pages = []
+    for np in native:
+        page = ElectraPage(np.get("name") or "", groups=[])
+        taken = set()
+        bottom = 0
+        for c in np.get("controls") or ():
+            row, column = c.get("row", 0), c.get("column", 0)
+            if not (0 <= row < rows and 0 <= column < columns):
+                continue
+            span = max(1, min(columns - column, c.get("columns", 1)))
+            nrows = max(1, min(rows - row, c.get("rows", 1)))
+            places = {(r, k) for r in range(row, row + nrows) for k in range(column, column + span)}
+            if places & taken:
+                logging.warning(f"electra page {page.name}: {c.get('name')} overlaps an earlier control, left out")
+                continue
+            color = c.get("color") or None
+            name = c.get("name") or ""
+            w = widgets_by_control.get(c.get("control")) if c.get("widget") else None
+            if w is not None:
+                w["_screens"] = sorted({by_symbol[s][1] for s in w.get("symbols") or () if s in by_symbol}) or [0]
+                cell = ElectraCell(page, row, column, span, [], KIND_WIDGET, w.get("name") or name, page.name,
+                                   page.name, 0, list(w["_screens"]), rows=nrows, widget=w, engine=engine,
+                                   color=color)
+            else:
+                symbols = [s for s in c.get("symbols") or () if s in by_symbol]
+                if not symbols:
+                    continue
+                envelope = ENVELOPE_TYPES.get(c.get("type"))
+                if envelope and len(symbols) == span:
+                    zctrls = [by_symbol[s][0] for s in symbols]
+                    kind = KIND_ENVELOPE
+                else:
+                    knob = c.get("knob") if c.get("knob") in symbols else symbols[0]
+                    zctrls, symbols, envelope = [by_symbol[knob][0]], [knob], None
+                    kind = gd.cell_kind(zctrls[0])
+                cell = ElectraCell(page, row, column, span, zctrls, kind, name, page.name, page.name, 0,
+                                   [by_symbol[s][1] for s in symbols], envelope, rows=nrows, color=color)
+            taken |= places
+            bottom = max(bottom, row + nrows)
+            page.cells.append(cell)
+        for g in np.get("groups") or ():
+            row, column = g.get("row", 0), g.get("column", 0)
+            if not (0 <= row < rows and 0 <= column < columns):
+                continue
+            page.groups.append({"name": g.get("name") or "", "color": g.get("color") or "FFFFFF", "row": row,
+                                "column": column, "columns": max(1, min(columns - column, g.get("columns", 1))),
+                                "rows": max(1, min(rows - row, g.get("rows", 1)))})
+            bottom = max(bottom, row + 1)
+        page.cells.sort(key=lambda c: (c.row, c.column))
+        page.rows = bottom
+        page.labels = [(g["row"], g["column"], g["column"] + g["columns"] - 1, g["name"]) for g in page.groups]
+        pages.append(page)
+    if not pages:
+        pages.append(ElectraPage("No controllers"))
+    return pages
+
+
 def build_pages(slot, chain, columns, rows):
     """A slot's pages: its screens row-packed by the shared rules (zyngine.electra_layout.pack_rows),
     an Electra preset's widgets placed in as controls with a span (place_widgets); one empty page
@@ -444,6 +553,13 @@ def build_pages(slot, chain, columns, rows):
     else:
         screens = processor_screens(slot.processor)
         engine, widgets = slot_widgets(slot)
+        if (columns, rows) == ELECTRA_GRID:
+            native = slot_native_pages(engine)
+            if native:
+                pages = build_native_pages(native, screens, widgets, engine, columns, rows)
+                if provides_lanes(slot.processor):
+                    pages.append(ElectraPage("Lanes", kind=PAGE_LANES, processor=slot.processor))
+                return pages
     if widgets:
         screens = place_widgets(screens, widgets, columns, rows)
     try:
@@ -625,8 +741,11 @@ class ElectraModel:
         return None
 
     def zctrl_at(self, pos):
+        """The controller of a place (a cell taller than a row: on its first row, where its knob is)"""
         c = self.cell_at(pos)
-        return c.zctrl_at(pos % self.columns) if c is not None else None
+        if c is None or pos // self.columns != c.row:
+            return None
+        return c.zctrl_at(pos % self.columns)
 
     def pos_of(self, cell, column=None):
         return cell.row * self.columns + (cell.column if column is None else column)
@@ -669,7 +788,7 @@ class ElectraModel:
             return False
         if cell.is_widget:
             return cell.pot_at(row, col) is not None
-        return True
+        return row == cell.row and cell.zctrl_at(col) is not None
 
     def _window_used(self, page, row, window):
         cols = self.window_columns(window)

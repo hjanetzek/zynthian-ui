@@ -351,6 +351,21 @@ QtObject {
     property color electraGreen: "#03a598"
     property color electraPurple: "#c44795"
     property color electraBackground: panel
+    // The colours of Electra sources' controls and groups on their native pages (ElectraLayout,
+    // docs/qt-electra-layout.md "Native placement"): the Electra's palette (the editor's six
+    // colours, "RRGGBB" upper case) -> the tokens above; any other colour as it is. A theme
+    // overrides the table (or the tokens) for its own look
+    property var electraColors: ({
+        "FFFFFF": electraWhite, "F45C51": electraRed, "F49500": electraOrange,
+        "529DEC": electraBlue, "03A598": electraGreen, "C44795": electraPurple
+    })
+    function electraColor(hex) {
+        const k = String(hex || "").replace("#", "").toUpperCase()
+        if (k === "")
+            return electraWhite
+        const c = electraColors[k]
+        return c !== undefined ? c : "#" + k
+    }
     property real tileMargin: 1                     // around grid tiles and list rows
     // Launcher pads (classic's): Tk's fixed pad colours mapped to the theme's ("#rrggbb" lower
     // case -> colour; empty: as Tk), their corner radius

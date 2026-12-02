@@ -164,6 +164,12 @@ class ElectraCellProxy(ControllerProxy):
     def colorIndex(self):
         return self.cell.color_index if self.cell is not None else 0
 
+    @Property(str, notify=stateChanged)
+    def electraColor(self):
+        """An Electra source's control colour on its native pages ("RRGGBB"), "": the section's
+        (Theme.electraColor maps it)"""
+        return (self.cell.color or "") if self.cell is not None else ""
+
     @Property(bool, notify=stateChanged)
     def selected(self):
         """In the active row's encoder window"""
@@ -559,11 +565,17 @@ class ElectraLayoutModel(QObject):
 
     @Property("QVariantList", notify=layoutChanged)
     def labels(self):
-        """The page's labels: row, first, last (columns), text, colorIndex (the section's)"""
+        """The page's labels: row, first, last (columns), text, colorIndex (the section's); on an
+        Electra source's native page its groups: also color (the group's, "RRGGBB") and rows (> 1:
+        a frame over that many rows)"""
         m = self.model
         p = m.current_page
         if p is None:
             return []
+        if p.groups is not None:
+            return [{"row": g["row"], "first": g["column"], "last": g["column"] + g["columns"] - 1,
+                     "text": g["name"], "colorIndex": 0, "color": g["color"], "rows": g["rows"]}
+                    for g in p.groups]
         out = []
         for row, first, last, text in p.labels:
             c = m.cell_at(row * m.columns + first)

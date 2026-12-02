@@ -1,0 +1,269 @@
+{
+"name": "Euclidean 1.2",
+"groups": [
+{
+"id": 85,
+"pageId": 2,
+"name": "CLOCK IN",
+"color": "ffffff",
+"bounds": [
+181,
+6,
+325,
+16
+]
+},
+{
+"id": 86,
+"pageId": 2,
+"name": "MIDI OUT",
+"color": "ffffff",
+"bounds": [
+682,
+6,
+325,
+16
+]
+},
+{
+"id": 84,
+"pageId": 2,
+"name": "GLOABL MIDI CHANNEL",
+"color": "ffffff",
+"bounds": [
+14,
+96,
+325,
+16
+]
+},
+{
+"id": 91,
+"pageId": 2,
+"name": "Auto Reset",
+"color": "ffffff",
+"bounds": [
+348,
+96,
+158,
+16
+]
+},
+{
+"id": 83,
+"pageId": 2,
+"name": "GLOBAL GATE",
+"color": "ffffff",
+"bounds": [
+515,
+96,
+492,
+16
+]
+},
+{
+"id": 62,
+"pageId": 2,
+"name": "PATTERN MIDI CHANNELS",
+"color": "ffffff",
+"bounds": [
+14,
+186,
+659,
+171
+]
+},
+{
+"id": 95,
+"pageId": 2,
+"name": "PATTERN CONTROLS",
+"color": "ffffff",
+"bounds": [
+682,
+186,
+325,
+171
+]
+},
+{
+"id": 229,
+"pageId": 2,
+"name": "SNAPSHOTS",
+"color": "ffffff",
+"bounds": [
+14,
+366,
+826,
+16
+]
+},
+{
+"id": 34,
+"pageId": 2,
+"name": "GLOBAL DIVISOR",
+"color": "ffffff",
+"bounds": [
+14,
+456,
+158,
+16
+]
+},
+{
+"id": 75,
+"pageId": 3,
+"name": "CHANNEL 1",
+"color": "ffffff",
+"bounds": [
+14,
+6,
+993,
+171
+]
+},
+{
+"id": 76,
+"pageId": 3,
+"name": "CHANNEL 2",
+"color": "ffffff",
+"bounds": [
+14,
+186,
+993,
+171
+]
+},
+{
+"id": 77,
+"pageId": 3,
+"name": "CHANNEL 3",
+"color": "ffffff",
+"bounds": [
+14,
+366,
+993,
+171
+]
+},
+{
+"id": 78,
+"pageId": 4,
+"name": "CHANNEL 4",
+"color": "ffffff",
+"bounds": [
+14,
+6,
+993,
+171
+]
+},
+{
+"id": 79,
+"pageId": 4,
+"name": "CHANNEL 5",
+"color": "ffffff",
+"bounds": [
+14,
+186,
+993,
+171
+]
+},
+{
+"id": 80,
+"pageId": 4,
+"name": "CHANNEL 6",
+"color": "ffffff",
+"bounds": [
+14,
+366,
+993,
+171
+]
+},
+{
+"id": 81,
+"pageId": 5,
+"name": "CHANNEL 7",
+"color": "ffffff",
+"bounds": [
+14,
+6,
+993,
+171
+]
+},
+{
+"id": 82,
+"pageId": 5,
+"name": "CHANNEL 8",
+"color": "ffffff",
+"bounds": [
+14,
+186,
+993,
+171
+]
+},
+{
+"id": 149,
+"pageId": 6,
+"name": "MODULATION SOURCE",
+"color": "FFFFFF",
+"bounds": [
+14,
+6,
+659,
+81
+]
+},
+{
+"id": 20,
+"pageId": 6,
+"name": "MOD SOURCE LOCATION",
+"color": "FFFFFF",
+"bounds": [
+682,
+6,
+325,
+16
+]
+},
+{
+"id": 621,
+"pageId": 6,
+"name": "MODULATION DEST / DEPTH",
+"color": "FFFFFF",
+"bounds": [
+14,
+96,
+659,
+81
+]
+},
+{
+"id": 150,
+"pageId": 6,
+"name": "MODULATION SOURCE",
+"color": "FFFFFF",
+"bounds": [
+14,
+186,
+659,
+81
+]
+},
+{
+"id": 148,
+"pageId": 6,
+"name": "MODULATION DEST / DEPTH",
+"color": "FFFFFF",
+"bounds": [
+14,
+276,
+659,
+81
+]
+}
+]
+}

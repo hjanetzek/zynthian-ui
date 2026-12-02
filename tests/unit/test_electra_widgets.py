@@ -109,17 +109,24 @@ def cell(page, name):
 # --- the span -----------------------------------------------------------------
 
 @pytest.mark.parametrize("bounds,mk2,mini", [
-    ([20, 28, 981, 416], (6, 4), (4, 1)),       # Euclidean's PATTERNS
+    ([20, 28, 981, 416], (6, 5), (4, 2)),       # Euclidean's PATTERNS: rows 1-5 (90 px pitch)
     ([20, 28, 146, 56], (1, 1), (1, 1)),        # a one-cell control
     ([354, 118, 647, 56], (4, 1), (3, 1)),      # Cartesian's A GROOVE
     ([0, 0, 1024, 600], (6, 6), (4, 2)),
     ([0, 0, 5000, 5000], (6, 6), (4, 2)),       # held to the grid
     ([0, 0, 10, 10], (1, 1), (1, 1)),           # at least 1 x 1
-    ([0, 0, 255, 150], (1, 2), (1, 1)),         # 1.49 / 1.5 rounded
+    ([0, 0, 255, 150], (2, 2), (1, 1)),         # 1.53 / 1.67 rounded
 ])
 def test_span_from_bounds(bounds, mk2, mini):
     assert em.widget_span(bounds, 6, 6) == mk2
     assert em.widget_span(bounds, 4, 2) == mini
+
+
+def test_span_from_the_page_view_wins():
+    # the firmware's own span (electra-one: authoritative), scaled to the grid
+    assert em.widget_span([0, 0, 10, 10], 6, 6, {"columns": 6, "rows": 5}) == (6, 5)
+    assert em.widget_span([0, 0, 10, 10], 4, 2, {"columns": 6, "rows": 5}) == (4, 2)
+    assert em.widget_span(None, 6, 6, {"columns": 2, "rows": 1}) == (2, 1)
 
 
 def test_span_of_bad_bounds():
@@ -131,14 +138,15 @@ def test_span_of_bad_bounds():
 def test_euclidean_patterns_spans_rows_and_its_values_arent_cells():
     pages, proc = pages_of("euclidean")
     patterns = pages[0]
-    assert patterns.name == "Patterns" and patterns.rows == 5
+    assert patterns.name == "Patterns" and patterns.rows == 6
     w = cell(patterns, "PATTERNS")
-    assert (w.kind, w.row, w.column, w.span, w.rows) == (em.KIND_WIDGET, 0, 0, 6, 4)
+    # the page view's span: rows 1-5 of the Electra (90 px pitch)
+    assert (w.kind, w.row, w.column, w.span, w.rows) == (em.KIND_WIDGET, 0, 0, 6, 5)
     assert w.widget["control"] == 1 and w.zctrls == [] and w.engine is proc.engine
     # a section of its own: the rest of the page starts below it, in the Electra page's order
     assert [(c.row, c.column, c.name, c.kind) for c in patterns.cells[1:]] == [
-        (4, 0, "TEMPO", "integer"), (4, 1, "LOOP", "trigger"), (4, 2, "HUMANIZE", "integer"),
-        (4, 3, "QUICK MODE", em.KIND_WIDGET), (4, 4, "RUN", em.KIND_WIDGET), (4, 5, "RESET", "trigger")]
+        (5, 0, "TEMPO", "integer"), (5, 1, "LOOP", "trigger"), (5, 2, "HUMANIZE", "integer"),
+        (5, 3, "QUICK MODE", em.KIND_WIDGET), (5, 4, "RUN", em.KIND_WIDGET), (5, 5, "RESET", "trigger")]
     shown = {z.symbol for p in pages for c in p.cells for z in c.zctrls if z is not None}
     assert not any(s.startswith("e1_") for s in shown)       # PATTERNS' 16 values
     assert (0, 0, 5, "PATTERNS") in patterns.labels
@@ -190,7 +198,7 @@ def test_a_wide_widget_that_doesnt_fit_moves_to_the_next_row_whole():
 def test_the_mini_grid():
     pages, _ = pages_of("euclidean", 4, 2)
     w = cell(pages[0], "PATTERNS")
-    assert (w.row, w.column, w.span, w.rows) == (0, 0, 4, 1)
+    assert (w.row, w.column, w.span, w.rows) == (0, 0, 4, 2)    # 6 x 5 scaled to 4 x 2
     # the first four knobs, one for one
     assert [w.pot_at(0, c) for c in range(4)] == [1, 2, 3, 4]
 
@@ -228,9 +236,9 @@ def test_a_widget_too_tall_for_the_rest_of_the_page_starts_a_new_one():
 def test_the_knobs_of_a_tall_widget_and_one_cell_widgets():
     pages, _ = pages_of("euclidean")
     w = cell(pages[0], "PATTERNS")
-    assert [[w.pot_at(r, c) for c in range(6)] for r in range(4)] == [
-        [1, 2, 3, 4, 5, 6], [7, 8, None, None, None, None], [None] * 6, [None] * 6]
-    assert cell(pages[0], "QUICK MODE").pot_at(4, 3) == 10
+    assert [[w.pot_at(r, c) for c in range(6)] for r in range(5)] == [
+        [1, 2, 3, 4, 5, 6], [7, 8, None, None, None, None], [None] * 6, [None] * 6, [None] * 6]
+    assert cell(pages[0], "QUICK MODE").pot_at(5, 3) == 10
     seq = pages_of("cartesian")[0][0]
     # STEP 5 (Electra row 2: the control set's lower row) has pot 7
     assert cell(seq, "STEP 5").pot_at(1, 0) == 7
@@ -251,7 +259,7 @@ def model_of(name, columns=6, rows=6):
 
 def test_encoder_windows_on_a_widget_and_the_rows_they_stop_at():
     m, proc = model_of("euclidean")
-    assert m.cell_at(2 * 6 + 3).name == "PATTERNS"          # rows 0-3 are the widget's
+    assert m.cell_at(2 * 6 + 3).name == "PATTERNS"          # rows 0-4 are the widget's
     assert m.encoder_zctrls() == [None, None, None, None]
     assert [m.encoder_widget(i)[1] for i in range(4)] == [1, 2, 3, 4]
     assert m._first_pos() == 0      # the default selected place: its first knob's
@@ -261,8 +269,8 @@ def test_encoder_windows_on_a_widget_and_the_rows_they_stop_at():
     assert (m.row, m.window) == (0, 1) and [m.encoder_widget(i)[1] for i in range(4)] == [5, 6, None, None]
     m.row_step(1)
     assert (m.row, m.window) == (1, 0) and [m.encoder_widget(i)[1] for i in range(4)] == [7, 8, None, None]
-    m.row_step(1)               # rows 2 and 3 have no knobs: on to TEMPO's row
-    assert (m.row, m.window) == (4, 0) and m.encoder_zctrls()[0].symbol == "e3"
+    m.row_step(1)               # rows 2-4 have no knobs: on to TEMPO's row
+    assert (m.row, m.window) == (5, 0) and m.encoder_zctrls()[0].symbol == "e3"
     assert m.encoder_widget(3)[1] == 10      # QUICK MODE
     # a place inside the widget below its first row selects that row
     m.select(1 * 6 + 2)
@@ -348,7 +356,7 @@ def test_widget_cells_and_the_visible_set(screen):
     cc, proc = screen
     eng = proc.engine
     p = proxy(cc, "PATTERNS")
-    assert p.isWidget and (p.span, p.rowSpan, p.kind) == (6, 4, "widget") and p.valueText == ""
+    assert p.isWidget and (p.span, p.rowSpan, p.kind) == (6, 5, "widget") and p.valueText == ""
     # the page's three widgets watched, once
     assert sorted(eng.watches) == [(1, True), (6, True), (264, True)]
     # the next page: those out, Ch 1-3's in

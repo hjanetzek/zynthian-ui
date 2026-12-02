@@ -177,7 +177,8 @@ Structural (refactoring targets):
 7. Absolute paths (`/zynthian/zynthian-ui/zynlibs/zynmixer/build/*.so`, `/zynthian/...`).
 8. `zynthian_headless.py` imports `autoconnect` (should be `zynautoconnect`). Not tested.
 9. Runtime packages missing from `requirements.txt` (OS-provided on a Zynthian). Not tested.
-10. Python 3.12 `SyntaxWarning: invalid escape sequence` in several modules (hidden in `pyproject.toml`).
+10. ~~Python 3.12 `SyntaxWarning: invalid escape sequence` in several modules (hidden in `pyproject.toml`).~~
+    **Fixed** (upstream 066ba51f/001ee44d and the sfz engine's disabled block); `test_syntax_warnings.py` guards it.
 
 Python:
 

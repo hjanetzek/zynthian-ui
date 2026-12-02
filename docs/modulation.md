@@ -151,7 +151,45 @@ Every ZS3 (and so a snapshot's `zs3-0`) gets a `"modulation"` key, next to its M
 | `zctrl.supports_modulation()` | offer modulation only where it works |
 | `stats` | ticks, sends, deferred sends, tick time |
 
-No UI yet (M5). Tests drive it through `tools/zyninject.sh`.
+The Qt UI's learn UX is below ("UX"); scripts can drive the manager through `tools/zyninject.sh`.
+
+## UX (M5, Qt UI)
+
+Plan: electra-one `docs/zynthian-page-model.md` §5 "Learn UX", §7 M5. As built (details, the
+exact three-touch path and screenshots' context: docs/qt-electra-layout.md "Modulation"):
+
+- **Indicator** on every chain control layout's cells: a strip at the bottom with the effective
+  value's marker while a controller is modulated (polled at 50 ms).
+- **Detail view** of one controller (long press in the electra layout, the controller options'
+  "Modulation..." anywhere): its bindings with depth (bipolar fader), mode (modulate / set) and
+  remove; the sources to add, the chain's lanes first, then other chains' lanes, the LFOs (and a
+  new one), the MIDI CC sources, "Learn source..."; its MIDI learn; why not, for controllers that
+  can't be modulated (`zctrl.supports_modulation()`).
+- **Learn modulation** (`LEARN_MODULATION`, or the MIDI learn banner's "Modulation"): touch /
+  turn the target, then move a source (picked by itself when exactly one moves) or pick it from a
+  list, or move a MIDI CC (a CC source is made); depth +0.50, then the detail view.
+- **Lanes** of a source processor on its slot's "Lanes" page, with "bind to..." (a list of the
+  chains' controllers, or touch one).
+
+The model, UI independent (`zyngui/zynthian_modulation_ui.py`, tests
+`tests/unit/test_modulation_ui.py`; the Qt part `tests/unit/test_qt_modulation.py`):
+
+| API | Use |
+|---|---|
+| `indicator(manager, zctrl)` | `(bound, fraction)`: the effective value's position 0..1 while modulated, else -1 |
+| `unsupported_reason(zctrl)` | "" or why a controller can't be modulated |
+| `SourceTracker(manager, window=0.6, threshold=0.04)` | `sample(now)`, `latest(id)`, `is_moving(id)`, `moving()`, `ready` |
+| `list_sources(manager, chain_id, tracker, chain_manager)` | picker entries in order: `chain`, `other` (by chain order), `lfo`, `midi_cc`, `external`; each id, name, kind, group, groupName, chainId, bipolar, value, moving |
+| `lanes_of(manager, processor)`, `provides_lanes(processor)` | a source processor's lanes (its sources by `owner`) |
+| `target_choices(processors)` | `[(processor, [zctrl])]`: the controllers that take modulation |
+| `ControllerModulation(manager, zctrl)` | `supported`, `reason`, `bindings()`, `infos(tracker)`, `add(source_id, depth=0.5, mode)`, `set_depth(i, d)`, `nudge_depth(i, steps)`, `set_mode(i, mode)` / `toggle_mode(i)` (keeps its place), `remove(i)`, `new_lfo(rate, shape)` |
+| `LearnModulation(manager, tracker, depth=0.5, on_bound, on_change)` | states `idle` / `target` / `source`: `start(target=None, source_id=None, chain_id=None)`, `set_target(zctrl)`, `pick_source(id)`, `midi_cc(chan, cc, val)`, `poll(now)` (the auto-pick), `candidates()`, `stop()`, `text()` |
+
+Auto-pick: once the tracker's history covers its window in the source stage, the sources moving
+then are the baseline; if exactly one moves, it is picked; later the one source that starts moving
+(not in the baseline, exactly one) is; baseline sources that stop moving count again when they
+start. So with a single running lane it is picked at once, with an LFO running too the list
+decides unless the user moves another source.
 
 ## For the Electra source engine (M4)
 

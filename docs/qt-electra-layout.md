@@ -4,7 +4,8 @@ Status: M1 of electra-one's `docs/zynthian-page-model.md` (2026-12-02): the page
 `electra` layout of chain control, processors, the mixer strip and the chain controllers; checked
 in the QEMU VM (800x480, tk theme) with the KR-106 (LV2), ZynAddSubFX, the mixer strip and a
 chain controller page.
-Not yet: Electra sources (M4), modulation bindings (M2), the detail view and learn UX (M5).
+M5 (2026-12-02): the modulation learn UX (below, "Modulation"), checked in the compare Qt VM with
+the Electra source engine (Send LFO's lane on Nekobi).
 
 A layout of chain control next to `v5`, `grid4x6` and `grid8x6` (docs/qt-control-grid.md), not a
 screen of its own: navigation, encoder pushes, MIDI learn, the controller options, the side chain
@@ -113,8 +114,76 @@ Electra itself). `ElectraModel(chain_manager, columns=6, rows=6, encoders=None)`
   number: that row;
 - cells as the grid layouts' (`ElectraCellTouch`): drag or wheel turns it (the active row stays),
   a tap selects its row and presses toggles / triggers / lists / files (MIDI learning: learns
-  it), a long press selects its row and opens the controller's options. On an envelope the
-  stage under the finger.
+  it; learning modulation: the target), a long press selects its row and opens the controller's
+  **detail view** (below; the options are a button there). On an envelope the stage under the
+  finger.
+
+## Modulation (M5)
+
+The learn UX of modulation bindings (docs/modulation.md "UX"): the logic in
+`zyngui/zynthian_modulation_ui.py` (UI independent), its Qt face `zynqt/screens/modulation.py`
+(`ChainControl.modulation`), QML `ModulationMarker`, `ModulationDetail`, the lanes page in
+`ElectraLayout` and the source picker in `ControlOverlays`.
+
+**Bind a lane to a parameter in three touches** (the plan's M5 "done when"), from the electra
+layout showing the target's page:
+
+1. **long press** the target cell: its detail view opens; the sources to add are listed at the
+   right, the chain's own lanes first, then the other chains' lanes (under the chain's name), the
+   LFOs, the MIDI CC sources, each with its live value (moving ones framed);
+2. **tap the lane**: bound at depth +0.50 (mode modulate), the binding listed above the sources;
+3. **Close** (or BACK).
+
+Checked in the compare Qt VM (electra-m4 snapshot, enterprise theme): Nekobi's Cutoff, Send LFO's
+`output` lane (in a chain of its own) - 3 touches, the binding `proc:14:1.1.output -> 13/cutoff
++0.50`, the cell's marker moving.
+
+**The indicator**: a controller with bindings gets a strip along its cell's bottom edge
+(`ModulationMarker`, colour `Theme.controlGridModulation`: the theme's `midiActivity` unless a
+theme sets it): dim track, the part between the base (what the cell shows) and the effective value,
+a marker at the effective value. Polled at chain control's 50 ms tick (`ControllerProxy.modBound` /
+`modFraction`, changed values only), in every layout: electra, grid4x6/8x6 and the controller
+column. Envelope cells: the first stage's controller only.
+
+**The detail view** (`ModulationDetail`, over chain control; also from the controller options'
+"Modulation..." in every layout):
+- left: the controller as a big `ControlCell` (the theme's look; drag or wheel: the base), its MIDI
+  learn binding, "Chain learn" / "Global learn" (the existing learn of its controller slot) and
+  "Options..." (the controller options); shown when the controller is in one of chain control's
+  four slots (a long press puts it there; a "bind to..." from a lanes page doesn't);
+- right: its bindings, each a row: the source's name and live value (a tap: an LFO's rate and
+  shape), the depth as a bipolar fader (drag; the middle is 0, snaps there within ±0.03; wheel:
+  ±0.01), "Mod" / "Set" (mode), "✕" (remove); under them the sources not bound yet (a tap binds
+  at +0.50), "+ New LFO" (a built-in LFO, 1 Hz sine, bound), "Learn source..." (the learn mode's
+  source stage for this controller: move a lane or a MIDI CC);
+- a controller that can't be modulated says why (`unsupported_reason`: file, trigger, no range,
+  "<engine> doesn't take modulation ...");
+- encoders while shown: 0 the base, 1 the selected binding's depth (0.01 per detent), 2 the
+  selected binding; BACK closes.
+
+**Learn modulation** (in zynthian's learn flow): the CUIA `LEARN_MODULATION` (chain control's
+`cuia_learn_modulation`), or "Modulation" on the MIDI learn banner while MIDI learning. The banner
+says "Modulation learn: touch a control"; touching a cell, tapping it or turning its encoder makes
+it the target (a controller without modulation: the banner says why). Then "Modulate <name>: move
+a source or pick one", with the sources in a picker over the banner (moving ones framed):
+- a source is picked by itself when exactly one moves once the movement history covers 0.6 s
+  (`SourceTracker`: a span over 4 % of the source's range); with several moving, the one that
+  starts moving next (exactly one) is picked;
+- a tap on a source in the picker;
+- a MIDI CC moved: a MIDI CC source (any device, its channel) is created (or reused) and bound.
+The binding gets depth +0.50 and the detail view opens to adjust it. BACK or "Stop" end the mode.
+
+**Lanes as slots**: a source processor's slot (the Electra source engine:
+`provides_modulation_sources`) ends with a "Lanes" page: a tile per lane with its name, how many
+bindings it has, its live value (a bar from the middle for a bipolar lane). A tap: "Bind <lane>
+to" - "Touch a control..." (learn modulation the other way round: the next control touched is the
+target), the controllers of the lane's chain by processor, then the other chains' (under their
+names), and "Remove => <target>" per existing binding. A target from the list opens its detail
+view.
+
+Not yet: the indicator on each stage of an envelope cell; the detail view's MIDI learn for a
+controller outside chain control's slots; curve and range limits of a binding (the manager has
+them, the UI doesn't set them); the Tk UI.
 
 ## Choosing it
 
@@ -125,6 +194,5 @@ Layout > Electra 6x6 / Electra Mini 4x2.
 
 - The Mini's own mapping for the V5 (§10: the 4 encoders on a row of 4); the 4x2 layout is there
   but not tuned (texts, header height).
-- Long press detail view, modulation bindings and lane picker (M5); sources as slots (M4).
 - Sections of one small screen each take a row of their own (ZynAddSubFX: 11 screens of 2-4
   controllers on 10 rows); packing short sections together is a rule change for electra-one.

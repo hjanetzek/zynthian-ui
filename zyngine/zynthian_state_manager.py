@@ -55,6 +55,7 @@ from zyngine.zynthian_chain_manager import *
 from zyngine.zynthian_signal_manager import zynsigman
 from zyngine.zynthian_ctrldev_manager import zynthian_ctrldev_manager
 from zyngine.zynthian_audio_recorder import zynthian_audio_recorder
+from zyngine.zynthian_modulation import ModulationManager
 from zyngine.zynthian_legacy_snapshot import zynthian_legacy_snapshot, SNAPSHOT_SCHEMA_VERSION
 from zyngine import zynthian_midi_filter
 
@@ -167,6 +168,8 @@ class zynthian_state_manager:
         for mixer in (self.zynmixer_chan, self.zynmixer_bus):
             mixer.set_meter_config(zynthian_gui_config.dpm_range_db, zynthian_gui_config.dpm_decay_db_per_s,
                                    zynthian_gui_config.dpm_hold_s, zynthian_gui_config.fader_zero_db)
+        # Modulation bindings on controllers (docs/modulation.md)
+        self.modulation = ModulationManager(self)
         self.chain_manager = zynthian_chain_manager(self)
         self.reset_zs3()
 
@@ -287,6 +290,7 @@ class zynthian_state_manager:
         self.zynseq.transport_stop("ALL")
         zynautoconnect.pause()
         self.chain_manager.remove_all_chains(True)
+        self.modulation.reset()
         self.reset_zs3()
         self.zynseq.reset()
         self.ctrldev_manager.unload_all_drivers()
@@ -929,6 +933,9 @@ class zynthian_state_manager:
                     ccval = ev[2] & 0x7F
                     # logging.debug("MIDI CONTROL CHANGE: CH{}, CC{} => {}".format(chan, ccnum, ccval))
                     if ccnum < 120:
+                        if self.modulation.cc_sources:
+                            # MIDI CCs as modulation sources
+                            self.modulation.midi_cc(izmip, chan, ccnum, ccval)
                         if not self.midi_learn_zctrl:
                             self.chain_manager.midi_control_change(izmip, chan, ccnum, ccval)
                         zynsigman.send_queued(zynsigman.S_MIDI, zynsigman.SS_MIDI_CC,
@@ -1122,6 +1129,9 @@ class zynthian_state_manager:
                     for id in list(state["zs3"][zs3]["chains"]):
                         if id != chain_id:
                             del state["zs3"][zs3]["chains"][id]
+                    if "modulation" in state["zs3"][zs3]:
+                        state["zs3"][zs3]["modulation"]["bindings"] = [
+                            b for b in state["zs3"][zs3]["modulation"]["bindings"] if b["target"][0] in procs]
                     for key in ["global", "midi_capture", "active_chain"]:
                         try:
                             del state["zs3"][zs3][key]
@@ -1305,12 +1315,19 @@ class zynthian_state_manager:
                                         if str(ctrl_cfg[0]) in proc_map:
                                             ctrl_cfg[0] = proc_map[str(ctrl_cfg[0])]
                         state["zs3"]["zs3-0"]["chains"] = chains
+                        # Modulation bindings: their targets' processor ids
+                        if "modulation" in state["zs3"]["zs3-0"]:
+                            state["zs3"]["zs3-0"]["modulation"] = self.modulation.remap_state(
+                                state["zs3"]["zs3-0"]["modulation"], proc_map)
                         # We don't want to merge MIDI capture
                         try:
                             del state["zs3"]["zs3-0"]["midi_capture"]
                         except:
                             pass
 
+                    if not merge:
+                        # The snapshot's modulation (in its ZS3s) replaces the current one
+                        self.modulation.reset()
                     self.chain_manager.set_state(state['chains'], engine_config, merge)
                 self.chain_manager.stop_unused_engines()
                 zynautoconnect.resume()
@@ -1647,6 +1664,19 @@ class zynthian_state_manager:
                 except Exception as e:
                     logging.error(f"Failed to restore processor {proc_id} state => {e}")
 
+        if "modulation" in zs3_state:
+            # Bindings of the restored chains' processors (and of the chainless ones) are replaced
+            # by the ZS3's; built-in sources are updated. A ZS3 without "modulation" (older) keeps them.
+            self.set_busy_details("restoring modulation")
+            omitted = {int(pid) for pid, ps in zs3_state.get("processors", {}).items()
+                       if isinstance(ps, dict) and not ps.get("restore", True)}
+
+            def restored(proc_id):
+                processor = self.chain_manager.processors.get(proc_id)
+                return processor is not None and proc_id not in omitted and \
+                    (proc_id < 0 or processor.chain_id in restored_chains)
+            self.modulation.set_state(zs3_state["modulation"], restored)
+
         if "active_chain" in zs3_state:
             self.chain_manager.set_active_chain_by_id(zs3_state["active_chain"])
         if "active_phrase" in zs3_state:
@@ -1837,6 +1867,9 @@ class zynthian_state_manager:
             processor_states[id] = processor_state
         if processor_states:
             self.zs3[zs3_id]["processors"] = processor_states
+
+        # Add modulation bindings and built-in sources (always, so recalling the ZS3 restores none too)
+        self.zs3[zs3_id]["modulation"] = self.modulation.get_state()
 
         # Add MIDI capture state
         mcstate = self.get_midi_capture_state()
@@ -2047,6 +2080,9 @@ class zynthian_state_manager:
                         logging.debug(
                             f"Purging chain {chain_id} from ZS3 {key}")
                         del state["chains"][chain_id]
+            if "modulation" in state:
+                state["modulation"]["bindings"] = [b for b in state["modulation"].get("bindings", [])
+                                                   if int(b["target"][0]) in self.chain_manager.processors]
 
     def get_last_zs3_index(self):
         return list(self.zs3.keys()).index(self.last_zs3_id)

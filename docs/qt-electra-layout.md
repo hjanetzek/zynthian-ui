@@ -4,6 +4,8 @@ Status: M1 of electra-one's `docs/zynthian-page-model.md` (2026-12-02): the page
 `electra` layout of chain control, processors, the mixer strip and the chain controllers; checked
 in the QEMU VM (800x480, tk theme) with the KR-106 (LV2), ZynAddSubFX, the mixer strip and a
 chain controller page.
+L4 part 2 (2026-12-02): Lua widget cells (below, "Widget cells"), checked in the compare Qt VM with
+Euclidean 1.2 and CARTESIAN 1.0 (electra-one ccda557, the native module and the Python fallback).
 M5 (2026-12-02): the modulation learn UX (below, "Modulation"), checked in the compare Qt VM with
 the Electra source engine (Send LFO's lane on Nekobi).
 Native placement (2026-12-03): Electra sources in their own grid places, colours and groups (below).
@@ -55,6 +57,159 @@ screen of its own: navigation, encoder pushes, MIDI learn, the controller option
   `controlGridWidgetMs` after a change, as in the grid layouts (not for the envelope widget: the
   envelope cell shows it). Third-party widgets of the widget shim keep their placement (an
   "overlay" one covers the layout, as it covers the grid).
+
+## Native placement (Electra sources)
+
+An Electra source (engine EL, `zyngine/zynthian_engine_electra.py`) shows its pages **as the Electra
+shows them** in the `electra` layout (6 x 6, the mk2's grid); every other processor keeps the
+packing below. Checked in the compare Qt VM against the emulator (electra-one fd44042, Euclidean
+1.2: Patterns, Config, Ch 1-3; zynthian-stuff `screenshots/electra-native/`).
+
+- **One zynthian page = one Electra page** (the page tabs: the preset's shown pages, then "Lanes").
+- **Cells at the Electra's places**: each control at its page view's `cell` (row, column) with its
+  `span` (columns, rows), the firmware's own grid from the bounds (electra-one
+  `docs/surface-link.md` §6c); **empty places stay empty**, nothing is repacked or moved up.
+  Invisible controls and controls without shown values (text boxes) leave their place empty; a
+  control overlapping an earlier one is left out (logged).
+- A control with several values shows the value its knob turns (its first input's, else the
+  active value): the Electra's single knob. An envelope type (`adsr`, `adr`) with a column per
+  value is an envelope cell. A Lua widget is its widget cell at its place (PATTERNS: 6 x 5, as
+  the firmware gives its span).
+- **Encoders**: the active row's columns drive the controls at those places; empty places have no
+  knob; a cell taller than a row has its controller on its first row only (its knob's row), so
+  row stepping skips rows (and encoder windows) without controllers. Widgets: their knobs as
+  below.
+- **Groups**: the page view's (electra-one 6d0fe2e: `groups` after `controls`, every group of
+  the page in id order, `{id, name, color, variant, visible, bounds, cell, span}`, live: Lua's
+  `setLabel`, `setColor`, `setVisible`, `setBounds`, `setSlot`, spans and `setVariant` show up;
+  `page_groups`). Hidden groups and groups without a name aren't drawn. Their place is the
+  firmware's cell and span (the controls' grid functions: a frame lands in the row of its
+  controls, a 16 px label bar in the row of the controls under it), else from the bounds
+  (`group_place`: row (y - 6) / 90, column (x - 14) / 167, columns (w + 9) / 167, rows (h + 9) /
+  90). A one-row group is a label over its columns in the row's label band (its text centred on
+  a thin line in its colour); a group spanning rows ("PATTERN MIDI CHANNELS", "CHANNEL 1") is a
+  frame around them, its text on the top edge. `variant` highlighted / buttonlike: the label as a
+  bar filled in its colour (buttonlike rounded), the text in `electraBackground`. A group change
+  raises CONTROLS_CHANGED: the pages differ (`native` is part of the engine's signature), so the
+  layout is rebuilt even when the zctrls are the same. (Until 2026-12-03 the groups came from the
+  preset file, `.epr` groups / `.eproj` label tiles, and stayed static.)
+- Data: the engine's `native_pages` (`get_electra_pages()`: per page its controls with cell,
+  span, colour, symbols, knob, and its groups); the model's `build_native_pages` (ElectraPage
+  `groups`, `native`; ElectraCell `color`); the shared rules (`zyngine/electra_layout.py`) are not
+  involved.
+- Other grids (`electra4x2`): still packed (the Mini's own placement comes later).
+
+**Colours**: each cell's accent (value bar, arc, toggle and button frames) is its Electra
+control's colour, the groups' lines, frames and texts their group's (QML `ElectraCellProxy.
+electraColor`, `labels[].color`). The theme maps them (`Theme.electraColor(hex)`, the table
+`Theme.electraColors`), 1:1 by default:
+
+| Electra (editor palette) | Token | Default |
+|---|---|---|
+| `FFFFFF` | `electraWhite` | the theme's text |
+| `F45C51` | `electraRed` | `#f45c51` |
+| `F49500` | `electraOrange` | `#f49500` |
+| `529DEC` | `electraBlue` | `#529dec` |
+| `03A598` | `electraGreen` | `#03a598` |
+| `C44795` | `electraPurple` | `#c44795` |
+| any other RGB (`8BC34A`, `FFC107`, `808080`, ...) | - | as it is (not the nearest entry) |
+
+The tk theme sets the five named tokens to Tk's nearest colours (on, alt2, midi, hl, alt), so
+there the palette colours follow Tk's; a theme may override the tokens or the whole table.
+
+Tests: `tests/unit/test_electra_native.py` (all six Euclidean pages recorded with electra-one
+fd44042: the Config page's places and gaps, colours, groups from the .epr and the .eproj, group
+places, the PATTERNS widget, the Ch page, encoders and row stepping, Send LFO's tall controls,
+the packing kept for 4 x 2 and engines without native pages).
+
+## Widget cells (L4 part 2)
+
+An Electra preset's **Lua widgets** (Custom controls with a paint callback: Euclidean's PATTERNS
+grid, QUICK MODE and RUN, Cartesian's STEP cells and grooves) are cells of their own, drawn from
+the display lists the Electra runtime records (docs/electra-engine.md "Lua widgets"; electra-one
+`docs/electra-display-list.md`).
+
+**Span** (`widget_span`): from the control's Electra bounds, the mk2's 6 x 6 grid over 1024 x 600
+scaled to the layout's grid: columns = round(w / (1024 / columns)), rows = round(h / (600 / rows)),
+at least 1 x 1, at most the grid. mk2: PATTERNS (981 x 416) 6 x 4, a 146 x 56 control 1 x 1,
+Cartesian's groove (647 x 56) 4 x 1; Mini (4 x 2): PATTERNS 4 x 1.
+
+**Placement**: the shared rules place widgets (`zyngine/electra_layout.py`, electra-one 9ba1eb0:
+`Control.span`, electra-one `docs/zynthian-page-model.md` §10 rule 8); the model only puts them
+into the flow (`place_widgets`) and turns the packed cells into ElectraCells:
+- a widget is one `Control(kind "widget", span=widget_span(...))` of its Electra page's group, where
+  it is in that page's order: before the next shown controller of its page, else after the last
+  shown one before it; `pack_rows(screens, columns, rows, keep_paths=True)` packs it with the rest;
+- **wider than a column**: on a row with room, else on the next row whole (never wrapped, like an
+  envelope); the flow goes on beside it;
+- **taller than a row**: starts a row at column 0, its rows taken whole: the rows under it are
+  `ReservedRow`s (empty; nothing joins them, no labels); a page break never falls inside them;
+  spans are clamped to the grid (a one-row grid makes a tall widget wide);
+- labels: the shared rules' (the group's label over its cells); over a widget alone whose group
+  is named after it, the widget's own name ("PATTERNS" over page "Patterns");
+- the widget's own values are no cells (the widget is their face; they stay zctrls for MIDI learn,
+  modulation and the other layouts); zynthian showing a screen of those values shows the widget;
+- the model has **row spans** (`ElectraCell.rows` = `RowCell.rows`): `cell_at`, encoder windows,
+  row stepping, selection and following count them; reserved rows have no cells and no knobs.
+
+**Encoders**: a widget gets the encoders of the columns it spans in the active row. Each place has
+the knob (potId) of the control's input in that column (column for column from the control's left
+on the Electra) and in that row of its control set (pots 1-6 the upper row, 7-12 the lower; a tall
+widget's third row on has none, so row stepping skips it); a 1 x 1 widget with one input: that
+input. PATTERNS: row 1 quick1-6 (windows 0-3, 4-5), row 2 quick7-8. A turn is `ze_pot_control`
+ZE_POT_TURN (3 knob steps a detent; push-rotate ZE_POT_TURN_FINE, 3 fine steps), touched before and let go 600 ms after the last turn; a Z2
+encoder touch touches the knob. A widget whose script has no knob callbacks (page view `hasPotCallback`) steps its input's zctrl.
+
+**Touch** (`ElectraWidgetCell` -> `ElectraCellProxy.widgetPoint` -> `WidgetGestures`, all in
+logical px, Qt's device-independent pixels, so the device pixel ratio is applied): each touch point
+(MultiPointTouchArea, ids 0-9) on its own; the first finger down makes its row the active row.
+- **The stream**: Down, Move, Up go to the widget's touch callback (`ze_touch_control`) in its
+  logical coordinates (`toLogical`) as they come, taps and drags alike (a preset may use Move).
+- **Tap vs drag**: a press that moves less than `TAP_SLOP_PX` (8) and is released within 500 ms
+  is a tap: Click after the Up, or DoubleClick for a second tap within 400 ms and 24 px. Once past
+  the slop it is a drag: no Click (nor after a canceled point or a press held longer).
+- **A drag as a virtual knob** on a widget whose script has knob callbacks (page view
+  `hasPotCallback`): the knob of the place it was pressed at (row and column, `pot_at`, as the
+  encoders; a place without a knob turns nothing): `ZE_POT_TOUCH_DOWN` when it passes the slop
+  (counting from there: no jump), `ZE_POT_TURN` knob steps while it moves, `ZE_POT_TOUCH_UP` at
+  its end. Steps: `DRAG_STEPS_PER_TURN / DRAG_PX_PER_TURN`, 72 (an encoder turn: 24 detents x 3
+  steps) per 150 px, 0.48 a px (`widget_pot(..., steps=n)`); up = more; on a cell wider than tall
+  also right = more, whichever of the two movements is larger. **Fine** (`ZE_POT_TURN_FINE`,
+  1/512 turn a step): while another finger rests on the cell (pressed, not past the slop);
+  fingers that all drag turn their own knobs, coarse. A knob held by fingers and an encoder at
+  once is touched once (one Down, one Up when the last lets go).
+- **Flags**: `hasPotCallback`: drags turn knobs (and a small grip, two triangles in the cell's
+  bottom right corner in `electraWhite`, marks the cell); `hasTouchCallback` only: taps (and the
+  stream); neither: display only (the engine drops the touches).
+No wheel or long press on widget cells.
+
+**Drawing**: electra-one's `ElectraWidget` QML item (`import ElectraWidget`), its module found once
+at start next to `libzynelectra.so` (`qml/` beside the library: electra-one's `build/qml`),
+`ZYNTHIAN_LIB_DIR/qml`, `/usr/lib/zynthian/qml`, `/usr/lib/electra-one/qml`, or only
+`$ZYNTHIAN_ELECTRA_QML` when set, and added to each QML engine's import path; an item is created
+once to check it. Otherwise (logged once) `ElectraWidgetPy` (zynqt/electra_widget.py) draws the
+frame with `zynelectra_widget.render()` into an image at the cell's size and device pixel ratio
+(QML context `zynElectraWidget`: "native" / "python"). The frame keeps its proportions when the
+cell's differ from the control's by more than 30 % (PATTERNS letterboxed), else it is stretched.
+
+**Theme**: Electra's palette as tokens (`ThemeBase`): WHITE `electraWhite` (the text), RED, ORANGE,
+BLUE, GREEN, PURPLE `electraRed` ... `electraPurple` (Electra's own colours; tk: Tk's on, alt2,
+midi, hl, alt), the control's background `electraBackground` (the cell's panel). Palette 16
+(BACKGROUND) is exactly the cell's background (`ElectraWidgetCell.background`: `electraBackground`,
+the active set's `electraActiveBackground` in the "background" style), in the native item and the
+Python fallback alike, so a widget's literal black fill (`0x000000`, which electra-one tags as 16)
+takes the cell's grey.
+
+**Visible set and frames**: the page's widgets are watched (`ze_widget_watch`) while chain control
+shows the layout, and unwatched when they leave (page, slot, layout change, chain control hidden).
+New frames come from the runtime's poller thread through a queued signal; the cell takes the
+engine's latest frame (`widgetFrame`, `widgetGeneration`).
+
+Tests: `tests/unit/test_electra_widgets.py` (span 6 x 6 / 4 x 2, placement with recorded ccda557 page
+views of Euclidean and Cartesian, wide and too tall widgets, knobs and encoder windows; in
+ChainControl the visible set, frames from another thread, touch points and encoders, taps vs
+drags, a drag's knob steps, fine, TOUCH_DOWN / UP pairing with an encoder, the flags; the Python
+fallback rendering a recorded frame, its theme and mapping).
 
 ## The packing (`zyngine/electra_layout.py`)
 
@@ -215,6 +370,8 @@ Layout > Electra 6x6 / Electra Mini 4x2.
 
 ## Left for later
 
+- Widget cells: a long press (Electra's LONG_HOLD) and MIDI learn of a widget's values from the
+  cell; the Tk UI.
 - The Mini's own mapping for the V5 (§10: the 4 encoders on a row of 4); the 4x2 layout is there
   but not tuned (texts, header height).
 - Sections of one small screen each take a row of their own (ZynAddSubFX: 11 screens of 2-4

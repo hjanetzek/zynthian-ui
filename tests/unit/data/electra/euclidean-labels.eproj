@@ -1,0 +1,433 @@
+{
+"schemaVersion": 3,
+"presetVersion": 3,
+"name": "Euclidean 1.2",
+"tiles": [
+{
+"id": "01424e4d-f3d3-4496-9a47-08b46792b51e",
+"reference": 20,
+"type": "label",
+"name": "MOD SOURCE LOCATION",
+"span": 2,
+"vspan": 0
+},
+{
+"id": "4f20cc89-8e56-4de2-8aef-85e328cde0e7",
+"reference": 76,
+"type": "label",
+"name": "CHANNEL 2",
+"color": "ffffff",
+"span": 6,
+"vspan": 2
+},
+{
+"id": "6c949627-dc29-4cb7-8b2b-c64b038d44fb",
+"reference": 85,
+"type": "label",
+"name": "CLOCK IN",
+"color": "ffffff",
+"span": 2,
+"vspan": 0
+},
+{
+"id": "6e5481f5-296f-4352-b07c-67157fb6643d",
+"reference": 82,
+"type": "label",
+"name": "CHANNEL 8",
+"color": "ffffff",
+"span": 6,
+"vspan": 2
+},
+{
+"id": "7025d8fd-942c-44be-8b9d-8a0654f99091",
+"reference": 149,
+"type": "label",
+"name": "MODULATION SOURCE",
+"span": 4,
+"vspan": 1
+},
+{
+"id": "71c96e3d-0318-4b18-a0f3-4bc99b8b0372",
+"reference": 78,
+"type": "label",
+"name": "CHANNEL 4",
+"color": "ffffff",
+"span": 6,
+"vspan": 2
+},
+{
+"id": "7a848cd6-ddc2-4b79-b70f-34a843d50cb3",
+"reference": 34,
+"type": "label",
+"name": "GLOBAL DIVISOR",
+"color": "ffffff",
+"span": 1,
+"vspan": 0
+},
+{
+"id": "7c0444bd-8440-4988-9fcd-1046f4cf1d63",
+"reference": 77,
+"type": "label",
+"name": "CHANNEL 3",
+"color": "ffffff",
+"span": 6,
+"vspan": 2
+},
+{
+"id": "7e28dc16-0e1b-426a-93d4-87f446248ca1",
+"reference": 86,
+"type": "label",
+"name": "MIDI OUT",
+"color": "ffffff",
+"span": 2,
+"vspan": 0
+},
+{
+"id": "8ab839db-bcdc-494a-83de-d121fb6262fc",
+"reference": 91,
+"type": "label",
+"name": "Auto Reset",
+"color": "ffffff",
+"span": 1,
+"vspan": 0
+},
+{
+"id": "90fe4f4f-daa0-4d26-b9d0-04026432e27d",
+"reference": 62,
+"type": "label",
+"name": "PATTERN MIDI CHANNELS",
+"color": "ffffff",
+"span": 4,
+"vspan": 2
+},
+{
+"id": "93f917ed-290b-4854-b0af-67409f946471",
+"reference": 75,
+"type": "label",
+"name": "CHANNEL 1",
+"color": "ffffff",
+"span": 6,
+"vspan": 2
+},
+{
+"id": "96916415-5995-407f-a7c9-cc69837ab957",
+"reference": 80,
+"type": "label",
+"name": "CHANNEL 6",
+"color": "ffffff",
+"span": 6,
+"vspan": 2
+},
+{
+"id": "a222281f-9a51-4e52-b7dd-9be7a9138cc2",
+"reference": 229,
+"type": "label",
+"name": "SNAPSHOTS",
+"color": "ffffff",
+"span": 5,
+"vspan": 0
+},
+{
+"id": "ab7506ec-dbf6-473e-acf9-35471f2cdea5",
+"reference": 83,
+"type": "label",
+"name": "GLOBAL GATE",
+"color": "ffffff",
+"span": 3,
+"vspan": 0
+},
+{
+"id": "ac380b4e-9674-46b0-81a1-7249b6295e80",
+"reference": 81,
+"type": "label",
+"name": "CHANNEL 7",
+"color": "ffffff",
+"span": 6,
+"vspan": 2
+},
+{
+"id": "af75a2cc-2174-4f5d-8793-1b3bb821c492",
+"reference": 621,
+"type": "label",
+"name": "MODULATION DEST / DEPTH",
+"span": 4,
+"vspan": 1
+},
+{
+"id": "e25c6f8b-bc1d-4b0e-aaae-41dede6a1c74",
+"reference": 150,
+"type": "label",
+"name": "MODULATION SOURCE",
+"span": 4,
+"vspan": 1
+},
+{
+"id": "e6315a91-d744-44bf-8e74-bb1a37b771e5",
+"reference": 79,
+"type": "label",
+"name": "CHANNEL 5",
+"color": "ffffff",
+"span": 6,
+"vspan": 2
+},
+{
+"id": "e856fdcc-e59f-4d7e-bb6e-fcfa86bafb75",
+"reference": 148,
+"type": "label",
+"name": "MODULATION DEST / DEPTH",
+"span": 4,
+"vspan": 1
+},
+{
+"id": "e87674be-50cd-4612-a37b-44d9a164d413",
+"reference": 95,
+"type": "label",
+"name": "PATTERN CONTROLS",
+"color": "ffffff",
+"span": 2,
+"vspan": 2
+},
+{
+"id": "ed9e0c46-8248-4454-984d-b19e053718bb",
+"reference": 84,
+"type": "label",
+"name": "GLOABL MIDI CHANNEL",
+"color": "ffffff",
+"span": 2,
+"vspan": 0
+}
+],
+"layouts": [
+{
+"id": "mk2-6x6",
+"targetDevice": "mk2",
+"name": "Electra One Mk2 6x6",
+"slots": [
+{
+"id": 73,
+"tile": {
+"id": "cd5a9d7d-fe3a-4d6b-bc6c-64a87538ab42",
+"slotId": 73,
+"type": "ref",
+"tileId": "6c949627-dc29-4cb7-8b2b-c64b038d44fb"
+}
+},
+{
+"id": 76,
+"tile": {
+"id": "d2868c9d-fe76-43f2-bd6b-7a6482105ba9",
+"slotId": 76,
+"type": "ref",
+"tileId": "7e28dc16-0e1b-426a-93d4-87f446248ca1"
+}
+},
+{
+"id": 84,
+"tile": {
+"id": "6f41b19b-217d-4ba4-9d9b-bbb7d0414393",
+"slotId": 84,
+"type": "ref",
+"tileId": "ed9e0c46-8248-4454-984d-b19e053718bb"
+}
+},
+{
+"id": 86,
+"tile": {
+"id": "0d8eb8e4-22f1-4fa8-b269-fc7f08a56697",
+"slotId": 86,
+"type": "ref",
+"tileId": "8ab839db-bcdc-494a-83de-d121fb6262fc"
+}
+},
+{
+"id": 87,
+"tile": {
+"id": "1af6f1a7-5d29-474e-bea1-a45989d851fd",
+"slotId": 87,
+"type": "ref",
+"tileId": "ab7506ec-dbf6-473e-acf9-35471f2cdea5"
+}
+},
+{
+"id": 96,
+"tile": {
+"id": "5cb1cab2-ac14-4c7c-b6c0-4c28c10f3596",
+"slotId": 96,
+"type": "ref",
+"tileId": "90fe4f4f-daa0-4d26-b9d0-04026432e27d"
+}
+},
+{
+"id": 100,
+"tile": {
+"id": "4c4994f0-aefb-46c9-80bf-4ba99654a688",
+"slotId": 100,
+"type": "ref",
+"tileId": "e87674be-50cd-4612-a37b-44d9a164d413"
+}
+},
+{
+"id": 120,
+"tile": {
+"id": "cdfcd448-136d-4e7d-a403-b8e6b7d8bf58",
+"slotId": 120,
+"type": "ref",
+"tileId": "a222281f-9a51-4e52-b7dd-9be7a9138cc2"
+}
+},
+{
+"id": 132,
+"tile": {
+"id": "26eed9e4-563c-48c5-970f-25c86cbd18b4",
+"slotId": 132,
+"type": "ref",
+"tileId": "7a848cd6-ddc2-4b79-b70f-34a843d50cb3"
+}
+},
+{
+"id": 144,
+"tile": {
+"id": "7a9bced0-19b6-4cda-996b-eb5863581b2b",
+"slotId": 144,
+"type": "ref",
+"tileId": "93f917ed-290b-4854-b0af-67409f946471"
+}
+},
+{
+"id": 168,
+"tile": {
+"id": "1af3b74f-64b3-4a89-8001-df35e0eba339",
+"slotId": 168,
+"type": "ref",
+"tileId": "4f20cc89-8e56-4de2-8aef-85e328cde0e7"
+}
+},
+{
+"id": 192,
+"tile": {
+"id": "895401c4-4c76-4c7b-acb5-9c0bb8262fbb",
+"slotId": 192,
+"type": "ref",
+"tileId": "7c0444bd-8440-4988-9fcd-1046f4cf1d63"
+}
+},
+{
+"id": 216,
+"tile": {
+"id": "1c3ca436-8a85-4d17-9c13-db181c1c8f78",
+"slotId": 216,
+"type": "ref",
+"tileId": "71c96e3d-0318-4b18-a0f3-4bc99b8b0372"
+}
+},
+{
+"id": 240,
+"tile": {
+"id": "2adb9f8c-8180-474a-8420-f12ed231dcfe",
+"slotId": 240,
+"type": "ref",
+"tileId": "e6315a91-d744-44bf-8e74-bb1a37b771e5"
+}
+},
+{
+"id": 264,
+"tile": {
+"id": "9cbe9ed6-6cbb-450b-897f-44ad0aa60c32",
+"slotId": 264,
+"type": "ref",
+"tileId": "96916415-5995-407f-a7c9-cc69837ab957"
+}
+},
+{
+"id": 288,
+"tile": {
+"id": "b60096cd-59cc-496a-a85c-3612811a14fc",
+"slotId": 288,
+"type": "ref",
+"tileId": "ac380b4e-9674-46b0-81a1-7249b6295e80"
+}
+},
+{
+"id": 312,
+"tile": {
+"id": "14097e1c-f0d2-4676-9baa-af1c5e01d575",
+"slotId": 312,
+"type": "ref",
+"tileId": "6e5481f5-296f-4352-b07c-67157fb6643d"
+}
+},
+{
+"id": 360,
+"tile": {
+"id": "1b276c24-5055-44d5-9beb-6092f164a022",
+"slotId": 360,
+"type": "ref",
+"tileId": "7025d8fd-942c-44be-8b9d-8a0654f99091"
+}
+},
+{
+"id": 364,
+"tile": {
+"id": "51c5692f-7ef0-43b6-a6e2-7719e3aaba4c",
+"slotId": 364,
+"type": "ref",
+"tileId": "01424e4d-f3d3-4496-9a47-08b46792b51e"
+}
+},
+{
+"id": 372,
+"tile": {
+"id": "aa1abf48-4a46-4e72-a6f2-5f1d6c6ae7b0",
+"slotId": 372,
+"type": "ref",
+"tileId": "af75a2cc-2174-4f5d-8793-1b3bb821c492"
+}
+},
+{
+"id": 384,
+"tile": {
+"id": "b4f13f16-1f4c-4868-ae4e-c17182e97102",
+"slotId": 384,
+"type": "ref",
+"tileId": "e25c6f8b-bc1d-4b0e-aaae-41dede6a1c74"
+}
+},
+{
+"id": 396,
+"tile": {
+"id": "f378eb03-9caa-4def-9af8-262d67ef83c1",
+"slotId": 396,
+"type": "ref",
+"tileId": "e856fdcc-e59f-4d7e-bb6e-fcfa86bafb75"
+}
+}
+],
+"pages": {
+"1": {
+"id": "1",
+"name": "Patterns"
+},
+"2": {
+"id": "2",
+"name": "Config"
+},
+"3": {
+"id": "3",
+"name": "Ch 1-3"
+},
+"4": {
+"id": "4",
+"name": "Ch 4-6"
+},
+"5": {
+"id": "5",
+"name": "Ch 7-8"
+},
+"6": {
+"id": "6",
+"name": "Modulation"
+}
+}
+}
+]
+}

@@ -23,6 +23,13 @@ Item {
         const c = Theme.controlGridColors
         return c.length ? c[Math.max(0, colorIndex) % c.length] : Theme.select
     }
+    // A cell's accent: an Electra source's control colour on its native pages (the theme's
+    // mapping of the Electra palette), else its section's
+    function cellAccent(ctrl) {
+        if (!ctrl)
+            return accent(0)
+        return ctrl.electraColor !== "" ? Theme.electraColor(ctrl.electraColor) : accent(ctrl.colorIndex)
+    }
 
     // A bar of tabs: the group bar, the slot tiles, the page tabs
     component TabBar: ListView {
@@ -210,28 +217,59 @@ Item {
             }
         }
 
-        // The labels over the rows: a group's run of cells
+        // The labels over the rows: a group's run of cells. On an Electra source's native page its
+        // groups, in their colours: a label over its columns, or a frame around its rows (rows > 1)
         Repeater {
             model: root.em.labels
             Item {
+                id: label
                 required property var modelData
+                readonly property bool electra: modelData.color !== undefined
+                readonly property color tint: electra ? Theme.electraColor(modelData.color) : root.accent(modelData.colorIndex)
+                readonly property int frameRows: electra && modelData.rows > 1 ? modelData.rows : 0
                 x: page.gridX + modelData.first * page.cellWidth
                 y: modelData.row * page.rowHeight
                 width: (modelData.last - modelData.first + 1) * page.cellWidth - root.gap
                 height: page.labelHeight
                 Rectangle {
+                    visible: label.frameRows === 0
                     width: parent.width
-                    height: Math.max(2, Math.round(page.labelHeight / 6))
+                    height: label.electra ? 1 : Math.max(2, Math.round(page.labelHeight / 6))
                     anchors.bottom: parent.bottom
-                    color: root.accent(parent.modelData.colorIndex)
+                    anchors.bottomMargin: label.electra ? Math.round(page.labelHeight / 2) - 1 : 0
+                    color: label.tint
+                    opacity: label.electra ? 0.6 : 1
+                }
+                // a frame: around the rows it spans, its text on the top edge
+                Rectangle {
+                    visible: label.frameRows > 0
+                    y: Math.round(page.labelHeight / 2)
+                    x: -Math.round(root.gap / 2) - 1
+                    width: parent.width + 2 * (Math.round(root.gap / 2) + 1)
+                    height: label.frameRows * page.rowHeight - root.gap / 2 - y
+                    color: "transparent"
+                    border.color: label.tint
+                    border.width: 1
+                    opacity: 0.6
+                }
+                Rectangle {
+                    // (the text's background over the line or the frame's top edge)
+                    visible: label.electra
+                    anchors.horizontalCenter: labelText.horizontalCenter
+                    anchors.verticalCenter: labelText.verticalCenter
+                    width: labelText.paintedWidth + 8
+                    height: labelText.paintedHeight
+                    color: Theme.background
                 }
                 Text {
+                    id: labelText
                     width: parent.width
                     anchors.bottom: parent.bottom
-                    anchors.bottomMargin: Math.max(2, Math.round(page.labelHeight / 6)) + 1
-                    text: parent.modelData.text
+                    anchors.bottomMargin: label.electra ? 0 : Math.max(2, Math.round(page.labelHeight / 6)) + 1
+                    horizontalAlignment: label.electra ? Text.AlignHCenter : Text.AlignLeft
+                    text: label.modelData.text
                     elide: Text.ElideRight
-                    color: Theme.textOff
+                    color: label.electra ? label.tint : Theme.textOff
                     font.family: Theme.fontFamily
                     font.pixelSize: Math.max(Theme.tkPx(6), Math.round(page.labelHeight * 0.75))
                 }
@@ -261,14 +299,14 @@ Item {
                     visible: slot.ctrl !== null && slot.ctrl.valid && slot.ctrl.kind !== "envelope" && !slot.isWidget
                     ctrl: slot.ctrl
                     dimmed: root.cc.selectMode
-                    accent: root.accent(slot.ctrl ? slot.ctrl.colorIndex : 0)
+                    accent: root.cellAccent(slot.ctrl)
                 }
                 ElectraEnvelopeCell {
                     anchors.fill: parent
                     visible: slot.ctrl !== null && slot.ctrl.kind === "envelope"
                     ctrl: slot.ctrl
                     dimmed: root.cc.selectMode
-                    accent: root.accent(slot.ctrl ? slot.ctrl.colorIndex : 0)
+                    accent: root.cellAccent(slot.ctrl)
                 }
                 // An Electra preset's Lua widget (its own touch and knobs)
                 Loader {
@@ -278,7 +316,7 @@ Item {
                         ElectraWidgetCell {
                             ctrl: slot.ctrl
                             dimmed: root.cc.selectMode
-                            accent: root.accent(slot.ctrl ? slot.ctrl.colorIndex : 0)
+                            accent: root.cellAccent(slot.ctrl)
                         }
                     }
                 }

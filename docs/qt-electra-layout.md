@@ -6,6 +6,7 @@ in the QEMU VM (800x480, tk theme) with the KR-106 (LV2), ZynAddSubFX, the mixer
 chain controller page.
 M5 (2026-12-02): the modulation learn UX (below, "Modulation"), checked in the compare Qt VM with
 the Electra source engine (Send LFO's lane on Nekobi).
+Native placement (2026-12-03): Electra sources in their own grid places, colours and groups (below).
 
 A layout of chain control next to `v5`, `grid4x6` and `grid8x6` (docs/qt-control-grid.md), not a
 screen of its own: navigation, encoder pushes, MIDI learn, the controller options, the side chain
@@ -28,7 +29,7 @@ screen of its own: navigation, encoder pushes, MIDI learn, the controller option
   name, a line in its section's colour); at the left the row numbers (control sets of two rows
   shaded alike, the active row lit); the active row's encoder window framed (`frameActive`); the
   selected cell with the grid's `controlGridCurrent` frame.
-- **Cells**: the grid layouts' `ControlCell` (themed: every theme's cell look applies), and
+- **Cells** (Electra sources: in the Electra's own places, below "Native placement"): the grid layouts' `ControlCell` (themed: every theme's cell look applies), and
   `ElectraEnvelopeCell` for an envelope: one cell over a column per stage (A, D, S, R or A, D, R),
   the curve across the top, each stage's name and value in its column, so each stage stays under
   its encoder.

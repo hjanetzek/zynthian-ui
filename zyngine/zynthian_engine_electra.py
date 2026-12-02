@@ -340,6 +340,8 @@ class zynthian_engine_electra(zynthian_engine):
     # Value changes go out with get_send_value(): modulation works on every controller
     supports_modulation = True
     modulation_max_sends_per_tick = 16
+    # Its lanes are modulation sources (owner: the processor): UIs show them with the processor
+    provides_modulation_sources = True
 
     _ctrls = []
     _ctrl_screens = []

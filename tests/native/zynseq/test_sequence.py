@@ -280,3 +280,26 @@ def test_a_sequence_started_while_another_plays_waits_for_the_sync_point(song, r
     first = [f for f, d in rig.events() if d[:2] == bytes([0x93, 60])]
     second = [f for f, d in rig.events() if d[:2] == bytes([0x94, 60])]
     assert second and first[1] == pytest.approx(second[0], abs=40)  # both start their pattern on the bar line
+
+
+def test_jack_position_moves_within_the_beat_and_counts_bars(song, rig):
+    """zynseq is the JACK timebase master: BBT followers (the Electra emulator, tempo-synced plugins)
+    need the tick within the beat and a bar that counts on, not a position in beat steps that
+    jumps back a bar at every bar line"""
+    song.setSequenceRepeat(*SEQ0, REPEAT_ENDLESS)
+    song.setPlayState(*SEQ0, STARTING)
+    rig.run(0.3)
+    positions = []
+    for _ in range(6):
+        rig.run(0.1)                                                # a fifth of a beat at 120 BPM
+        positions.append(rig.jack.transport_query()[1])
+    assert all(0 <= p["tick"] < p["ticks_per_beat"] for p in positions)
+    beats = [(p["bar"] - 1) * p["beats_per_bar"] + p["beat"] - 1 + p["tick"] / p["ticks_per_beat"] for p in positions]
+    for p0, p1, b0, b1 in zip(positions, positions[1:], beats, beats[1:]):
+        # the position moves with the frames at the tempo (the runner runs whole periods)
+        expected = (p1["frame"] - p0["frame"]) / p1["frame_rate"] * p1["beats_per_minute"] / 60
+        assert expected > 0 and b1 - b0 == pytest.approx(expected, abs=0.05), (beats, positions)
+    rig.run(2.5)                                                    # past the bar line
+    assert rig.jack.transport_query()[1]["bar"] >= 2
+    song.setPlayState(*SEQ0, STOPPED)
+    rig.run(2.5)

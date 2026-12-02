@@ -112,6 +112,7 @@ Timebase* g_pTimebase                 = NULL;      // Pointer to the timebase ob
 uint32_t g_nBar                       = 1;         // Current bar
 uint32_t g_nBeat                      = 1;         // Current beat within bar
 uint32_t g_nTick                      = 0;         // Current tick within bar
+uint32_t g_nBeatTick                  = 0;         // Ticks since the current beat began (the JACK position's tick)
 uint32_t g_nBarStartTick              = 0;         // Quantity of ticks from start of song to start of current bar
 uint32_t g_nExtClockPPQN              = PPQN_MIDI; // Quantity of PPQN of the external clock
 
@@ -329,11 +330,12 @@ void onJackConnect(jack_port_id_t source, jack_port_id_t dest, int connect, void
 }
 
 // Handle timebase change
-void onJackTimebase(jack_transport_state_t /*nState*/, jack_nframes_t /*nFramesInPeriod*/, jack_position_t* pPosition, int bUpdate, void* /*pArgs*/) {
-    if (bUpdate) return;
+void onJackTimebase(jack_transport_state_t /*nState*/, jack_nframes_t /*nFramesInPeriod*/, jack_position_t* pPosition, int /*bUpdate*/, void* /*pArgs*/) {
+    // Also for a new position (bUpdate: a locate, e.g. to 0 at stop, or updateJackPosition's
+    // reposition): returning without BBT left the cycle after it without a valid position
     pPosition->bar = g_nBar;
     pPosition->beat = g_nBeat;
-    pPosition->tick = g_nTick;
+    pPosition->tick = g_nBeatTick;
     pPosition->bar_start_tick = g_nBarStartTick;
     pPosition->beats_per_minute = g_dTempo;
     pPosition->beats_per_bar = g_nBeatsPerBar;
@@ -346,7 +348,7 @@ void updateJackPosition() {
     jack_position_t *pPosition = &position;
     pPosition->bar = g_nBar;
     pPosition->beat = g_nBeat;
-    pPosition->tick = g_nTick;
+    pPosition->tick = g_nBeatTick;
     pPosition->bar_start_tick = g_nBarStartTick;
     pPosition->beats_per_minute = g_dTempo;
     pPosition->beats_per_bar = g_nBeatsPerBar;
@@ -682,6 +684,8 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
             g_nTransportState = PLAYING;
             nNextBeatTime = nTickTime + PPQN_INTERNAL;
             g_nBeat = 1;
+            if (!g_bTransportRolling)
+                g_nBar = 1;
             bSync = true;
             bBeat = true;
             jack_transport_start(g_pJackClient);
@@ -694,6 +698,8 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
                 g_nTransportState = STOPPED;
                 jack_transport_stop(g_pJackClient);
                 jack_transport_locate(g_pJackClient, 0);
+                if (!g_bTransportRolling)
+                    g_nBar = 1; // Located at the start: followers see bar 1 there, not the last bar played
                 g_seqMan.resetFollowRepeat();
                 g_mSchedule.map.emplace(
                     nTickTime,
@@ -713,9 +719,9 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
                     // Bar
                     g_nBeat = 1;
                     bSync = true;
-                    if (g_bTransportRolling) {
-                        ++g_nBar;
-                    }
+                    // The JACK position's bar counts on (it was only for the arranger's rolling
+                    // transport: followers saw the position jump back a bar at each bar line)
+                    ++g_nBar;
                 }
             }
 
@@ -780,6 +786,15 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
         }
 
         ++nTickTime;
+    }
+
+    // The JACK position's tick (the timebase callback runs after this, for the next period): ticks
+    // since the beat began, so followers see the position move within a beat, not in beat steps
+    if (g_nTransportState == PLAYING) {
+        int64_t nBeatTick = int64_t(nTickTime) + PPQN_INTERNAL - int64_t(nNextBeatTime);
+        g_nBeatTick = nBeatTick < 0 ? 0 : (nBeatTick >= PPQN_INTERNAL ? PPQN_INTERNAL - 1 : uint32_t(nBeatTick));
+    } else {
+        g_nBeatTick = 0;
     }
 
     // Play metronome sound

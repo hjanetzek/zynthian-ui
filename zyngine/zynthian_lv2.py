@@ -508,6 +508,9 @@ def load_engines():
     if not os.path.exists(ENGINE_CONFIG_FILE) or 'AE' in engines and "ID" not in engines['AE']:
         generate_engines_config_file(reset_rankings=1)
 
+    # Standalone engines added after the config was generated (e.g. "EL", the Electra source engine)
+    add_missing_standalone_engines()
+
     # Remove not supported engines
     for key in list(engines.keys()):
         if rbpi_version_number < 5 and 'URL' in engines[key] and engines[key]['URL'] in rpi5_plugins:
@@ -585,6 +588,33 @@ def update_engine_defaults(refresh=True):
 
         engines = current_engines
         generate_engines_config_file(refresh=refresh)
+
+
+def add_missing_standalone_engines():
+    """Add the standalone engines that the loaded engine config doesn't list (engines added to
+    zynthian after the config was generated), with their default info, in memory only: a new
+    standalone engine shows up without regenerating the config (which needs the LV2 data)"""
+    if not engines:
+        return
+    for key, info in standalone_engine_info.items():
+        if key in engines:
+            continue
+        engines[key] = {
+            'ID': hashlib.sha1(key.encode()).hexdigest()[:10],
+            'NAME': info[0],
+            'TITLE': info[1],
+            'TYPE': info[2],
+            'CAT': info[3],
+            'ENABLED': info[4],
+            'INDEX': len(engines),
+            'URL': "",
+            'UI': "",
+            'DESCR': get_engine_description(key),
+            "QUALITY": 0,
+            "COMPLEX": 0,
+            "EDIT": 0
+        }
+        logging.info(f"Standalone engine '{key}' isn't in the engine config: added")
 
 
 def is_engine_enabled(key, default=False):

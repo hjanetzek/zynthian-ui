@@ -1,0 +1,599 @@
+"""Modulation bindings on controllers (docs/modulation.md): base vs effective value per controller
+kind, the engines' send paths, the echo trap, the scheduler's coalescing and per-engine cap, the
+sources and the manager's state."""
+
+import sys
+import time
+import types
+
+import pytest
+
+from zyngine.zynthian_controller import zynthian_controller as Controller
+
+
+def mod():
+    import zyngine.zynthian_modulation  # noqa: F401
+    return sys.modules["zyngine.zynthian_modulation"]
+
+
+class FakeEngine:
+    """Sends get_send_value(), like a migrated engine; records (symbol, value) per send"""
+
+    supports_modulation = True
+    modulation_max_sends_per_tick = 8
+    name = "fake"
+
+    def __init__(self, cap=8):
+        self.sent = []
+        self.batches = []
+        self.modulation_max_sends_per_tick = cap
+
+    def zctrl_supports_modulation(self, zctrl):
+        return self.supports_modulation
+
+    def send_controller_value(self, zctrl):
+        self.sent.append((zctrl.symbol, zctrl.get_send_value()))
+
+    def send_modulated_values(self, zctrls):
+        self.batches.append([z.symbol for z in zctrls])
+        for z in zctrls:
+            z.send_effective()
+
+
+def make(options=None, engine=None, symbol="ctl"):
+    return Controller(engine, symbol, options)
+
+
+# ---------------------------------------------------------------------------
+# Base vs effective, per controller kind
+# ---------------------------------------------------------------------------
+
+def test_unmodulated_send_value_is_the_base():
+    c = make({"value_min": 0.0, "value_max": 1.0, "value": 0.3})
+    assert not c.is_modulated()
+    assert c.get_send_value() == 0.3
+
+
+def test_float_offset_moves_the_effective_value_not_the_base():
+    c = make({"value_min": 0.0, "value_max": 2.0, "value": 0.5})
+    c.mod_offset = 0.25
+    assert c.get_send_value() == pytest.approx(1.0)
+    assert c.value == 0.5
+
+
+@pytest.mark.parametrize("offset,expected", [(1.0, 2.0), (-1.0, 0.0), (0.9, 2.0), (-0.3, 0.0)])
+def test_effective_value_is_clamped_to_the_range(offset, expected):
+    c = make({"value_min": 0.0, "value_max": 2.0, "value": 0.5})
+    c.mod_offset = offset
+    assert c.get_send_value() == pytest.approx(expected)
+
+
+def test_limits_restrict_the_effective_value():
+    c = make({"value_min": 0.0, "value_max": 100.0, "value": 50.0})
+    c.mod_offset = 0.5
+    c.mod_limits = (0.2, 0.7)
+    assert c.get_send_value() == pytest.approx(70.0)
+    c.mod_offset = -0.5
+    assert c.get_send_value() == pytest.approx(20.0)
+
+
+def test_integer_effective_value_is_rounded():
+    c = make({"value_min": 0, "value_max": 10, "value": 5})
+    c.mod_offset = 0.14
+    assert c.get_send_value() == 6
+    assert isinstance(c.get_send_value(), int)
+
+
+def test_logarithmic_moves_in_log_scale():
+    c = make({"value_min": 20.0, "value_max": 20000.0, "value": 20.0, "is_logarithmic": True})
+    assert c.value2pos(20.0) == pytest.approx(0.0)
+    assert c.value2pos(20000.0) == pytest.approx(1.0)
+    c.mod_offset = 0.0
+    assert c.get_send_value() == pytest.approx(20.0)
+    c.mod_offset = 1.0
+    assert c.get_send_value() == pytest.approx(20000.0)
+    # Round trip in the middle
+    pos = c.value2pos(1000.0)
+    assert c.pos2value(pos) == pytest.approx(1000.0)
+    c.value = 1000.0
+    c.mod_offset = 0.1
+    assert c.get_send_value() > 1000.0
+    c.mod_offset = -0.1
+    assert c.get_send_value() < 1000.0
+
+
+def test_enum_moves_by_positions():
+    c = make({"labels": ["a", "b", "c", "d"], "value": 0})
+    c.set_value("b", False)
+    c.mod_offset = 1 / 3
+    assert c.get_value2label(c.get_send_value()) == "c"
+    c.mod_offset = 1.0
+    assert c.get_value2label(c.get_send_value()) == "d"
+    c.mod_offset = -0.1  # less than half a step: stays
+    assert c.get_value2label(c.get_send_value()) == "b"
+
+
+def test_enum_with_reversed_ticks_moves_in_value_order():
+    c = make({"labels": ["hi", "mid", "lo"], "ticks": [100, 50, 0], "value": 50})
+    c.mod_offset = 0.5
+    assert c.get_send_value() == 100
+    c.mod_offset = -0.5
+    assert c.get_send_value() == 0
+
+
+def test_toggle_flips_past_half():
+    c = make({"value_min": 0, "value_max": 1, "is_toggle": True, "value": 0})
+    c.mod_offset = 0.4
+    assert c.get_send_value() == 0
+    c.mod_offset = 0.6
+    assert c.get_send_value() == 1
+
+
+def test_supports_modulation_per_kind():
+    e = FakeEngine()
+    assert make({"value_min": 0.0, "value_max": 1.0}, e).supports_modulation()
+    assert not make({"value_min": 0.0, "value_max": 1.0}).supports_modulation()  # no engine
+    assert not make({"is_path": True}, e).supports_modulation()
+    assert not make({"labels": ["go"]}, e).supports_modulation()  # trigger
+    e.supports_modulation = False
+    assert not make({"value_min": 0.0, "value_max": 1.0}, e).supports_modulation()
+
+
+# ---------------------------------------------------------------------------
+# Send paths
+# ---------------------------------------------------------------------------
+
+def test_set_value_while_modulated_sends_base_plus_offset():
+    e = FakeEngine()
+    c = make({"value_min": 0.0, "value_max": 1.0, "value": 0.2}, e)
+    c.mod_offset = 0.3
+    c.set_value(0.4)
+    assert c.value == 0.4
+    assert e.sent[-1] == ("ctl", pytest.approx(0.7))
+
+
+def test_send_effective_keeps_base_and_skips_device_feedback():
+    e = FakeEngine()
+    c = make({"value_min": 0.0, "value_max": 1.0, "value": 0.2}, e)
+    fb = []
+    c.feedback = types.SimpleNamespace(value_changed=lambda z: fb.append(z.value))
+    c.mod_offset = 0.5
+    c.send_effective()
+    assert e.sent == [("ctl", pytest.approx(0.7))]
+    assert c.value == 0.2 and fb == []
+    assert c.mod_last_sent == pytest.approx(0.7)
+
+
+def test_midi_cc_value_shown_is_the_base_the_sent_one_effective():
+    c = make({"value_min": 0, "value_max": 127, "value": 10})
+    c.mod_offset = 0.5
+    assert c.get_ctrl_midi_val() == 10
+    assert c.get_ctrl_midi_send_val() == 74  # 10 + 63.5, rounded
+
+
+def test_osc_send_value_is_effective():
+    c = make({"value_min": 0.0, "value_max": 1.0, "value": 0.25})
+    c.mod_offset = 0.25
+    assert c.get_ctrl_osc_val() == 0.25
+    assert c.get_ctrl_osc_send_val() == pytest.approx(0.5)
+
+
+def test_generic_fallback_engine_supports_osc_and_midi_cc_controllers(zyncore):
+    """An engine without its own send_controller_value uses the controller's OSC/MIDI CC path:
+    migrated, so modulation is offered there; engines with their own send path aren't, unless
+    they say so"""
+    from zyngine.zynthian_engine import zynthian_engine
+
+    class Generic(zynthian_engine):
+        def __init__(self):
+            pass
+
+    class Own(zynthian_engine):
+        def __init__(self):
+            pass
+
+        def send_controller_value(self, zctrl):
+            pass
+
+    g, o = Generic(), Own()
+    assert make({"midi_cc": 7, "value_max": 127}, g).supports_modulation()
+    assert not make({"value_max": 127}, g).supports_modulation()  # nothing to send with
+    assert not make({"midi_cc": 7, "value_max": 127}, o).supports_modulation()
+    o.supports_modulation = True
+    assert make({"midi_cc": 7, "value_max": 127}, o).supports_modulation()
+
+
+def test_generic_midi_cc_fallback_sends_the_effective_value(zyncore):
+    from zyngine.zynthian_engine import zynthian_engine
+
+    class Generic(zynthian_engine):
+        def __init__(self):
+            pass
+
+    c = make({"midi_cc": 7, "midi_chan": 0, "value_min": 0, "value_max": 127, "value": 20}, Generic())
+    sent = []
+    c.send_midi_cc = lambda mval=None: sent.append(mval)
+    c.mod_offset = 0.5
+    c.send_effective()
+    assert sent == [83]
+
+
+def test_migrated_engines_declare_support():
+    from zyngine import zynthian_engine_jalv as _  # noqa: F401
+    jalv = sys.modules["zyngine.zynthian_engine_jalv"]
+    from zyngine import zynthian_engine_fluidsynth as _f  # noqa: F401
+    from zyngine import zynthian_engine_zynaddsubfx as _z  # noqa: F401
+    from zyngine import zynthian_engine_setbfree as _s  # noqa: F401
+    from zyngine import zynthian_engine_aeolus as _a  # noqa: F401
+    assert jalv.zynthian_engine_jalv.supports_modulation is True
+    assert sys.modules["zyngine.zynthian_engine_fluidsynth"].zynthian_engine_fluidsynth.supports_modulation is True
+    assert sys.modules["zyngine.zynthian_engine_zynaddsubfx"].zynthian_engine_zynaddsubfx.supports_modulation is True
+    assert sys.modules["zyngine.zynthian_engine_setbfree"].zynthian_engine_setbfree.supports_modulation is True
+    # Not migrated: its own send path reads zctrl.value
+    aeolus = sys.modules["zyngine.zynthian_engine_aeolus"].zynthian_engine_aeolus
+    assert not aeolus.zctrl_supports_modulation(aeolus.__new__(aeolus), make({"midi_cc": 1}))
+
+
+# ---------------------------------------------------------------------------
+# jalv: commands and the echo trap
+# ---------------------------------------------------------------------------
+
+class StdinRecorder:
+    def __init__(self):
+        self.lines = []
+
+    def writelines(self, lines):
+        for chunk in lines:
+            self.lines.extend(chunk.rstrip("\n").split("\n"))
+
+
+@pytest.fixture
+def jalv_engine():
+    import zyngine.zynthian_engine_jalv  # noqa: F401
+    jalv = sys.modules["zyngine.zynthian_engine_jalv"]
+    engine = jalv.zynthian_engine_jalv.__new__(jalv.zynthian_engine_jalv)
+    engine.proc = types.SimpleNamespace(stdin=StdinRecorder())
+    engine.name = engine.jackname = "jalv-test"
+    zctrl = Controller(engine, "cutoff", {"value_min": 0.0, "value_max": 1.0, "value": 0.5})
+    zctrl.graph_path = 3
+    engine.lv2_zctrl_dict = {"cutoff": zctrl}
+    return engine, zctrl
+
+
+def test_jalv_sends_the_effective_value(jalv_engine):
+    engine, zctrl = jalv_engine
+    zctrl.mod_offset = 0.25
+    engine.send_controller_value(zctrl)
+    assert engine.proc.stdin.lines == ["set 3 0.750000"]
+    assert zctrl.value == 0.5
+
+
+def test_jalv_batches_a_ticks_values_in_one_write(jalv_engine):
+    engine, zctrl = jalv_engine
+    other = Controller(engine, "res", {"value_min": 0.0, "value_max": 1.0, "value": 0.1})
+    zctrl.mod_offset = 0.1
+    other.mod_offset = 0.2
+    writes = []
+    engine.proc.stdin.writelines = lambda lines: writes.append(list(lines))
+    engine.send_modulated_values([zctrl, other])
+    assert writes == [["set 3 0.600000\nres=0.300000\n"]]
+
+
+def test_jalv_echo_of_a_modulated_value_keeps_the_base(jalv_engine):
+    engine, zctrl = jalv_engine
+    zctrl.mod_offset = 0.25
+    zctrl.send_effective()
+    engine.proc_parse_ctrl_value("3#cutoff=0.750000")
+    assert zctrl.value == 0.5
+    # An echo arriving late (another value sent meanwhile) is ignored too: modulated, no #CTR is the base
+    engine.proc_parse_ctrl_value("3#cutoff=0.612345")
+    assert zctrl.value == 0.5
+
+
+def test_jalv_echo_in_flight_after_unbinding_keeps_the_base(jalv_engine):
+    engine, zctrl = jalv_engine
+    zctrl.mod_offset = 0.25
+    zctrl.send_effective()
+    zctrl.mod_offset = None
+    zctrl.send_effective()  # back to the base
+    engine.proc_parse_ctrl_value("3#cutoff=0.750000")
+    assert zctrl.value == 0.5
+
+
+def test_jalv_feedback_of_an_unmodulated_controller_still_sets_the_value(jalv_engine):
+    engine, zctrl = jalv_engine
+    engine.proc_parse_ctrl_value("3#cutoff=0.25")
+    assert zctrl.value == 0.25
+    # After the hold time a modulation leaves, plugin feedback works again
+    zctrl.mod_offset = 0.1
+    zctrl.send_effective()
+    zctrl.mod_offset = None
+    zctrl.mod_fb_hold_ts = time.monotonic() - 1
+    engine.proc_parse_ctrl_value("3#cutoff=0.8")
+    assert zctrl.value == 0.8
+
+
+# ---------------------------------------------------------------------------
+# The manager: sources, bindings, the tick
+# ---------------------------------------------------------------------------
+
+class World:
+    """A state manager stand-in: processors with controllers"""
+
+    def __init__(self):
+        self.chain_manager = types.SimpleNamespace(processors={})
+
+    def add(self, proc_id, engine, chain_id=1, **zctrls):
+        proc = types.SimpleNamespace(id=proc_id, chain_id=chain_id, controllers_dict={})
+        for symbol, options in zctrls.items():
+            z = Controller(engine, symbol, dict(options))
+            z.processor = proc
+            proc.controllers_dict[symbol] = z
+        self.chain_manager.processors[proc_id] = proc
+        return proc
+
+
+@pytest.fixture
+def world():
+    return World()
+
+
+@pytest.fixture
+def manager(world):
+    m = mod().ModulationManager(world)
+    m._start = lambda: None   # tick by hand
+    return m
+
+
+def fixed_source(m, sid, value, bipolar=True):
+    s = mod().ModulationSource(sid, bipolar=bipolar)
+    s.push(value)
+    m.register_source(s)
+    return s
+
+
+def test_binding_modulates_around_the_base(world, manager):
+    e = FakeEngine()
+    p = world.add(1, e, cutoff={"value_min": 0.0, "value_max": 1.0, "value": 0.5})
+    z = p.controllers_dict["cutoff"]
+    src = fixed_source(manager, "s", 0.5)
+    assert manager.add_binding("s", z, depth=0.4) is not None
+    manager.tick()
+    assert z.value == 0.5 and z.is_modulated()
+    assert e.sent == [("cutoff", pytest.approx(0.7))]
+    assert manager.get_effective_value(z) == pytest.approx(0.7)
+    src.push(-1.0)
+    manager.tick()
+    assert e.sent[-1] == ("cutoff", pytest.approx(0.1))
+    # Unchanged source: nothing sent
+    manager.tick()
+    assert len(e.sent) == 2
+
+
+def test_bindings_on_one_target_add_up_and_limits_intersect(world, manager):
+    e = FakeEngine()
+    p = world.add(1, e, cutoff={"value_min": 0.0, "value_max": 100.0, "value": 50.0})
+    fixed_source(manager, "a", 1.0)
+    fixed_source(manager, "b", 1.0)
+    manager.add_binding("a", (1, "cutoff"), depth=0.2)
+    manager.add_binding("b", (1, "cutoff"), depth=0.2, hi=0.8)
+    manager.tick()
+    assert e.sent[-1] == ("cutoff", pytest.approx(80.0))
+    assert p.controllers_dict["cutoff"].value == 50.0
+
+
+def test_removing_the_binding_sends_the_base_again(world, manager):
+    e = FakeEngine()
+    p = world.add(1, e, cutoff={"value_min": 0.0, "value_max": 1.0, "value": 0.5})
+    fixed_source(manager, "s", 1.0)
+    b = manager.add_binding("s", (1, "cutoff"), depth=0.25)
+    manager.tick()
+    manager.remove_binding(b)
+    manager.tick()
+    z = p.controllers_dict["cutoff"]
+    assert not z.is_modulated()
+    assert e.sent == [("cutoff", pytest.approx(0.75)), ("cutoff", 0.5)]
+
+
+def test_set_mode_sets_the_base_like_a_learned_cc(world, manager):
+    e = FakeEngine()
+    p = world.add(1, e, level={"value_min": 0, "value_max": 100, "value": 0})
+    src = fixed_source(manager, "cc", 0.5, bipolar=False)
+    manager.add_binding("cc", (1, "level"), mode="set", lo=0.0, hi=0.5)
+    manager.tick()
+    z = p.controllers_dict["level"]
+    assert z.value == 25 and not z.is_modulated()
+    src.push(1.0)
+    manager.tick()
+    assert z.value == 50
+
+
+def test_unsupported_target_is_refused(world, manager):
+    e = FakeEngine()
+    e.supports_modulation = False
+    world.add(1, e, cutoff={"value_min": 0.0, "value_max": 1.0})
+    fixed_source(manager, "s", 1.0)
+    assert manager.add_binding("s", (1, "cutoff")) is None
+    assert manager.get_bindings() == []
+
+
+def test_integer_target_sends_only_when_the_effective_value_changes(world, manager):
+    e = FakeEngine()
+    world.add(1, e, steps={"value_min": 0, "value_max": 10, "value": 5})
+    src = fixed_source(manager, "s", 0.0)
+    manager.add_binding("s", (1, "steps"), depth=1.0)
+    for v in (0.01, 0.02, 0.03, 0.04):
+        src.push(v)
+        manager.tick()
+    assert e.sent == []          # still 5: nothing to send
+    src.push(0.1)
+    manager.tick()
+    assert e.sent == [("steps", 6)]
+
+
+def test_fast_source_is_coalesced_to_one_send_per_tick(world, manager):
+    e = FakeEngine()
+    world.add(1, e, cutoff={"value_min": 0.0, "value_max": 1.0, "value": 0.5})
+    src = fixed_source(manager, "s", 0.0)
+    manager.add_binding("s", (1, "cutoff"), depth=0.5)
+    for i in range(10):          # a lane at 1 kHz between two ticks
+        src.push(i / 10)
+    manager.tick()
+    assert e.sent == [("cutoff", pytest.approx(0.5 + 0.5 * 0.9))]
+
+
+def test_sends_are_capped_per_engine_and_all_targets_get_their_turn(world, manager):
+    e = FakeEngine(cap=4)
+    other = FakeEngine(cap=4)
+    world.add(1, e, **{f"p{i}": {"value_min": 0.0, "value_max": 1.0, "value": 0.0} for i in range(10)})
+    world.add(2, other, q={"value_min": 0.0, "value_max": 1.0, "value": 0.0})
+    src = fixed_source(manager, "s", 1.0)
+    for i in range(10):
+        manager.add_binding("s", (1, f"p{i}"), depth=0.5)
+    manager.add_binding("s", (2, "q"), depth=0.5)
+    manager.tick()
+    assert [len(b) for b in e.batches] == [4]
+    assert other.batches == [["q"]]          # its own budget
+    src.push(0.5)                            # changes meanwhile: the waiting ones get the latest value
+    manager.tick()
+    manager.tick()
+    manager.tick()
+    sent = {}
+    for sym, val in e.sent:
+        sent[sym] = val
+    assert set(sent) == {f"p{i}" for i in range(10)}
+    assert all(len(b) <= 4 for b in e.batches)
+    # p8, p9 waited past the source change: they went with 0.25, not 0.5
+    assert sent["p9"] == pytest.approx(0.25)
+
+
+def test_binding_follows_a_regenerated_controller(world, manager):
+    """Engines that rebuild their controllers (sfizz on preset load) get a new zctrl object: the
+    binding resolves it by (processor id, symbol)"""
+    e = FakeEngine()
+    p = world.add(1, e, cutoff={"value_min": 0.0, "value_max": 1.0, "value": 0.5})
+    fixed_source(manager, "s", 1.0)
+    manager.add_binding("s", (1, "cutoff"), depth=0.25)
+    manager.tick()
+    new = Controller(e, "cutoff", {"value_min": 0.0, "value_max": 1.0, "value": 0.4})
+    new.processor = p
+    p.controllers_dict["cutoff"] = new
+    manager.tick()
+    assert new.is_modulated()
+    assert e.sent[-1] == ("cutoff", pytest.approx(0.65))
+
+
+def test_remove_processor_drops_its_bindings_and_sources(world, manager):
+    e = FakeEngine()
+    p = world.add(1, e, cutoff={"value_min": 0.0, "value_max": 1.0})
+    world.add(2, e, cutoff={"value_min": 0.0, "value_max": 1.0})
+    lane = mod().ModulationSource("proc:1:lane1", owner=p)
+    manager.register_source(lane)
+    manager.add_binding("proc:1:lane1", (2, "cutoff"))
+    manager.add_binding("proc:1:lane1", (1, "cutoff"))
+    manager.remove_processor(1)
+    assert [(b.proc_id, b.symbol) for b in manager.get_bindings()] == [(2, "cutoff")]
+    assert manager.get_source("proc:1:lane1") is None
+
+
+def test_lfo_shapes():
+    lfo = mod().LFOSource("l", rate=1.0, shape="sine")
+    t0 = lfo.t0
+    assert lfo.get_value(t0) == pytest.approx(0.0)
+    assert lfo.get_value(t0 + 0.25) == pytest.approx(1.0)
+    lfo.configure(shape="square")
+    assert lfo.get_value(t0 + 0.1) == 1.0 and lfo.get_value(t0 + 0.6) == -1.0
+    lfo.configure(shape="triangle")
+    assert lfo.get_value(t0 + 0.5) == pytest.approx(1.0)
+    lfo.configure(shape="ramp", phase=0.5)
+    assert lfo.get_value(t0) == pytest.approx(0.0)
+    lfo.configure(shape="random")
+    v = lfo.get_value(t0 + 0.1)
+    assert -1.0 <= v <= 1.0 and lfo.get_value(t0 + 0.2) == v
+    with pytest.raises(ValueError):
+        lfo.configure(shape="wobble")
+
+
+def test_midi_cc_source_drives_its_value(manager):
+    sid = manager.add_midi_cc_source(74, chan=2)
+    assert manager.add_midi_cc_source(74, chan=2) == sid    # the same CC: the same source
+    src = manager.get_source(sid)
+    manager.midi_cc(0, 3, 74, 127)      # another channel
+    assert src.get_value(0) is None
+    manager.midi_cc(0, 2, 74, 127)
+    assert src.get_value(0) == 1.0
+    any_chan = manager.get_source(manager.add_midi_cc_source(1))
+    manager.midi_cc(5, 9, 1, 0)
+    assert any_chan.get_value(0) == 0.0
+
+
+def test_state_round_trip(world, manager):
+    e = FakeEngine()
+    world.add(1, e, cutoff={"value_min": 0.0, "value_max": 1.0})
+    world.add(2, e, cutoff={"value_min": 0.0, "value_max": 1.0})
+    lfo = manager.add_lfo(rate=2.0, shape="triangle")
+    cc = manager.add_midi_cc_source(11, chan=0)
+    manager.add_binding(lfo, (1, "cutoff"), depth=-0.3, curve="exp", lo=0.1, hi=0.9)
+    manager.add_binding(cc, (2, "cutoff"), mode="set")
+    state = manager.get_state()
+    assert state["sources"][lfo] == {"type": "lfo", "name": "LFO lfo1", "rate": 2.0, "shape": "triangle", "phase": 0.0}
+    assert state["bindings"][0] == {"source": lfo, "target": [1, "cutoff"], "depth": -0.3, "curve": "exp",
+                                    "range": [0.1, 0.9]}
+    assert state["bindings"][1] == {"source": cc, "target": [2, "cutoff"], "depth": 0.5, "mode": "set"}
+    manager.reset()
+    assert manager.get_bindings() == [] and manager.get_sources() == []
+    manager.set_state(state)
+    assert manager.get_state() == state
+
+
+def test_set_state_replaces_only_the_restored_processors_bindings(world, manager):
+    e = FakeEngine()
+    world.add(1, e, cutoff={"value_min": 0.0, "value_max": 1.0})
+    world.add(2, e, cutoff={"value_min": 0.0, "value_max": 1.0})
+    lfo = manager.add_lfo()
+    manager.add_binding(lfo, (1, "cutoff"), depth=0.1)
+    manager.add_binding(lfo, (2, "cutoff"), depth=0.2)
+    state = {"sources": {}, "bindings": [{"source": lfo, "target": [1, "cutoff"], "depth": 0.9},
+                                         {"source": lfo, "target": [2, "cutoff"], "depth": 0.9}]}
+    manager.set_state(state, restored=lambda pid: pid == 1)
+    depths = {b.proc_id: b.depth for b in manager.get_bindings()}
+    assert depths == {1: 0.9, 2: 0.2}
+
+
+def test_lfo_keeps_running_when_its_state_is_restored(manager):
+    lfo = manager.add_lfo(rate=1.0)
+    t0 = manager.get_source(lfo).t0
+    manager.set_state({"sources": {lfo: {"type": "lfo", "rate": 1.0, "shape": "saw", "phase": 0.0}}})
+    src = manager.get_source(lfo)
+    assert src.t0 == t0 and src.shape == "saw"
+
+
+def test_remap_state_for_a_merged_snapshot():
+    state = {"sources": {"lfo1": {"type": "lfo"}},
+             "bindings": [{"source": "lfo1", "target": [3, "a"], "depth": 0.1},
+                          {"source": "proc:3:out", "target": [4, "b"], "depth": 0.1},
+                          {"source": "lfo1", "target": [9, "c"], "depth": 0.1}]}
+    new = mod().ModulationManager.remap_state(state, {"3": 13, "4": 14})
+    assert [b["target"] for b in new["bindings"]] == [[13, "a"], [14, "b"]]
+    assert new["bindings"][1]["source"] == "proc:13:out"
+
+
+def test_scheduler_thread_ticks_at_its_rate_and_idles_without_bindings(world):
+    m = mod().ModulationManager(world, tick_rate=100)
+    e = FakeEngine()
+    world.add(1, e, cutoff={"value_min": 0.0, "value_max": 1.0, "value": 0.5})
+    lfo = m.add_lfo(rate=5.0)
+    try:
+        m.add_binding(lfo, (1, "cutoff"), depth=0.5)
+        time.sleep(0.5)
+        ticks = m.stats["ticks"]
+        assert 25 <= ticks <= 60, ticks
+        assert len(e.sent) >= 20
+        m.remove_bindings(target=(1, "cutoff"))
+        time.sleep(0.1)
+        idle = m.stats["ticks"]
+        time.sleep(0.2)
+        assert m.stats["ticks"] == idle      # idle: no ticks
+        assert e.sent[-1] == ("cutoff", 0.5)  # back at the base
+    finally:
+        m.stop()

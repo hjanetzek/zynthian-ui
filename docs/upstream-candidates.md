@@ -212,6 +212,16 @@ format: docs/modulation.md. Stock zynthian ignores the new ZS3 key (checked with
 | [df274f4f](https://github.com/hjanetzek/zynthian-ui/commit/df274f4f) | ready (same) | **`ModulationManager`** (`zyngine/zynthian_modulation.py`): LFO and MIDI CC sources, a registry for engine sources (`push()`), bindings (depth, modulate/set, curve, range), one 100 Hz scheduler thread while bindings exist, sends coalesced per target and capped per engine per tick. |
 | [69c7a719](https://github.com/hjanetzek/zynthian-ui/commit/69c7a719) | ready (same; tests/integration/test_modulation_state.py) | **Bindings in ZS3s and snapshots** (`"modulation"` per ZS3, next to MIDI learn): recall per restored chain, older ZS3s keep the bindings, snapshot load resets, merge remaps, export filters, removed processors take their bindings. CC sources fed from `zynmidi_read()`. |
 
+## Features: the learn UX of modulation (branch electra-ui, M5)
+
+electra-one's docs/zynthian-page-model.md M5; docs/modulation.md "UX", docs/qt-electra-layout.md
+"Modulation". Needs the modulation branch; the lanes page needs the Electra source engine.
+
+| Commit | Status | Change |
+|---|---|---|
+| [da2b9475](https://github.com/hjanetzek/zynthian-ui/commit/da2b9475) | ready with the modulation branch (tests/unit/test_modulation_ui.py) | **`zyngui/zynthian_modulation_ui.py`**, UI independent: the cells' indicator, a source tracker (live values, moving), sources per chain (its lanes first), one controller's bindings (add / depth / mode / remove / new LFO / why not), the learn modulation state machine (target then source or the reverse; auto-pick of the one moving source; MIDI CC as source); `ElectraModel`'s "Lanes" page of a source processor. A Tk learn flow could use it as is. |
+| [1ca72785](https://github.com/hjanetzek/zynthian-ui/commit/1ca72785) | port-specific (Qt UI; tests/unit/test_qt_modulation.py; compare Qt VM: three touches, depth, removal, learn, snapshot) | The Qt UI's indicator (`ModulationMarker`), detail view (`ModulationDetail`), learn modulation mode (`LEARN_MODULATION`, the MIDI learn banner's "Modulation"), lanes page and "bind to...", the controller options' "Modulation...". |
+
 ## Noticed, not fixed yet
 
 | Where | Status | Problem |

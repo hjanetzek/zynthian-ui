@@ -1,0 +1,173 @@
+# Modulation bindings on controllers
+
+A modulation source (a built-in LFO, a MIDI CC, later the Electra source engine's lanes) moves a
+controller's value **around its base**, at up to 100 Hz, without changing the base. Learned MIDI
+CCs set a controller absolutely; a binding in `modulate` mode adds to it. Plan: electra-one
+`docs/zynthian-page-model.md` §5, §9 (milestone M2).
+
+## Base and effective value
+
+- `zctrl.value` stays the **base**: what the user, MIDI learn, zynseq CC automation, presets and
+  ZS3 recall set, what the UI shows, what CC feedback to devices sends, what snapshots and ZS3s save.
+- `zctrl.mod_offset`: the sum of the target's `modulate` bindings, `depth × curve(source)`, in
+  normalised range units (1.0 = the whole range); `None` when not modulated. `zctrl.mod_limits`:
+  the normalised range the effective value stays in (the intersection of the bindings' ranges).
+- `zctrl.get_send_value()`: what engines send. The base, or modulated
+  `pos2value(clamp(value2pos(base) + offset))`:
+  - linear controllers move linearly, logarithmic ones in their log scale (the formula `nudge()` uses);
+  - discrete ones (labels/ticks, also reversed ticks) by positions in value order;
+  - toggles flip past the middle;
+  - integers are rounded;
+  - paths and triggers are never modulated.
+- `zctrl.send_effective()`: sends `get_send_value()` to the engine without touching the base and
+  without device feedback. `send_value()` (any base change) also sends `get_send_value()`, so a
+  base change while modulated sends base + current modulation.
+- `get_ctrl_midi_val()` / `get_ctrl_osc_val()` stay the base (the UI and CC feedback use them);
+  engines call `get_ctrl_midi_send_val()` / `get_ctrl_osc_send_val()`.
+
+## Engines
+
+An engine supports modulation when its send path reads `get_send_value()` (or the `*_send_val()`
+helpers): `engine.zctrl_supports_modulation(zctrl)`, from the class attribute
+`supports_modulation`:
+
+| Engine | Send path | Support |
+|---|---|---|
+| jalv (LV2) | jalv stdin `set N v` / `sym=v`; MIDI CC controllers by CC | yes; a tick's values in one write |
+| generic fallback (engines without their own `send_controller_value`: Pianoteq, Pure Data, SooperLooper...) | the controller's OSC path or MIDI CC | yes, for controllers with an OSC path or a CC (`supports_modulation = None`: automatic) |
+| ZynAddSubFX | OSC (and MIDI CC) | yes |
+| FluidSynth, setBfree | MIDI CC | yes |
+| sfizz, LinuxSampler (sfz) | MIDI CC | the CC controllers (not keyswitches, not sfizz's voices) |
+| Aeolus, mixers, audio player, ALSA mixer, MOD-UI, others with their own send path | reads `zctrl.value` | no (not offered) |
+
+`zctrl.supports_modulation()` combines the engine's answer with the controller's kind; the
+manager refuses bindings to controllers that don't support it.
+
+## The echo trap
+
+jalv reports control values as `#CTR>` lines (the `controls` command, plugin-initiated changes,
+presets; plain `set` commands aren't echoed by zynthian-jalv 1.12.1). The parser wrote them into
+`zctrl.value`: an effective value echoed back would become the base. Now
+`zctrl.ignore_engine_fb_modulated()` drops engine feedback for a modulated controller, and for
+0.5 s (`MODULATION_FB_HOLD`) after the last effective send, for echoes still in flight when a
+binding is removed. Chosen over "ignore values equal to the last sent value": with sends every
+10 ms the echo of send N arrives after send N+1 and wouldn't match; plugins may also quantise.
+While modulated, zynthian owns the base: a plugin GUI change of that parameter isn't taken over.
+
+## Sources
+
+- `ModulationSource`: an id, a name, `bipolar` (-1..1) or unipolar (0..1), `push(value)` (any
+  thread, any rate: only the latest value counts), an optional `owner` (the processor providing it).
+- `LFOSource` (`add_lfo(rate, shape, phase)`): free running, shapes sine, triangle, saw, ramp,
+  square, random (sample and hold per cycle); a new rate continues from the current position.
+- `MidiCCSource` (`add_midi_cc_source(cc, chan=None, device=None)`): a CC (any channel / any
+  device when None, device by its uid) drives the source, 0..1, from the state manager's MIDI
+  thread (`zynmidi_read()`); the CC still does whatever else it did (MIDI learn, chains).
+- External sources: `register_source(source)` / `unregister_source(id)`. The manager doesn't
+  store them; their bindings stay while the source is away (dormant).
+
+## Bindings
+
+`add_binding(source_id, target, depth=0.5, mode="modulate", curve="linear", lo=0.0, hi=1.0)`,
+target a zctrl or `(processor id, symbol)`; one binding per source and target (adding again
+replaces it).
+
+- **`modulate`:** base + depth × curve(source), limited to [lo, hi] of the range. Several bindings
+  on one target add up.
+- **`set`:** the source sets the base like a learned CC: `lo + (hi - lo) × source` (a bipolar source
+  mapped from -1..1; a negative depth inverts it).
+- **curve:** `linear`, `exp` (x·|x|), `log` (sign·√|x|), on the source value.
+
+Bindings are resolved by (processor id, symbol) at every tick, so engines that rebuild their
+controllers (sfizz on preset load) keep them. Removing a processor removes its bindings (its id
+may be reused) and the sources it owns.
+
+## Rates
+
+- One thread ("Modulation") ticks at 100 Hz while bindings exist; without bindings it waits on an
+  event (no ticks).
+- Each tick:
+  - reads every bound source once;
+  - sums each target's offset;
+  - queues the targets whose effective value changed (an unchanged integer, enum or clamped
+    value isn't sent).
+- Per target that is at most 100 sends/s, however fast a source pushes.
+- Per engine at most `modulation_max_sends_per_tick` sends per tick (default 8, jalv 16: one
+  stdin, one parser per jalv process; ZynAddSubFX's parts share one OSC socket).
+- Targets over the cap stay queued in order and go in the next ticks with their latest value.
+- jalv gets each tick's values in one write.
+
+Measured in the Qt QEMU VM (x86-64, 8 vCPUs):
+- 10 bindings (6 Nekobi parameters on jalv, 4 ZynAddSubFX parameters), two LFOs: 100 ticks/s,
+  880 sends/s.
+- The Modulation thread 2.5 % of a core; zynthian 6.6 % → 10.6 %; jalv 0.5 % → 0.8 %;
+  ZynAddSubFX 1.7 % → 4.2 %.
+- A tick with two bindings takes 0.11 ms.
+
+## Storage
+
+Every ZS3 (and so a snapshot's `zs3-0`) gets a `"modulation"` key, next to its MIDI learn
+(`midi_capture`):
+
+```json
+"modulation": {
+  "sources": {"lfo1": {"type": "lfo", "name": "LFO lfo1", "rate": 1.0, "shape": "sine", "phase": 0.0},
+              "cc1": {"type": "midi_cc", "name": "CC1 ch1", "cc": 1, "chan": 0, "device": null}},
+  "bindings": [{"source": "lfo1", "target": [1, "cutoff"], "depth": 0.3},
+               {"source": "cc1", "target": [3, "panning"], "depth": 0.5, "mode": "set", "curve": "exp", "range": [0.2, 0.8]}]
+}
+```
+
+- Saved always, also empty, so recalling a ZS3 saved without bindings removes them.
+- Bases are the controllers' saved values, as before.
+- Only the manager's built-in sources are stored; engine sources are restored by their engine.
+- The plan said "in the chain state". MIDI learn actually lives at ZS3 level (`midi_capture`),
+  and bindings may target chainless processors, so they are stored at ZS3 level. Recall still
+  respects the chain and processor restore flags.
+- **ZS3 recall:**
+  - replaces the bindings of the processors that are restored (restored chains' processors and
+    chainless ones; not those with `"restore": false`) by the ZS3's;
+  - updates or adds its sources (a running LFO keeps its phase);
+  - a ZS3 without the key (older zynthian) leaves the bindings as they are.
+- **Snapshot load:** resets all bindings and built-in sources, then recalls `zs3-0`.
+- **Merge:** the bindings' processor ids follow the merge's new ids; sources named
+  `proc:<id>:...` too; bindings of processors not in the snapshot are dropped.
+- **Export chain:** keeps only the chain's bindings.
+- `purge_zs3()` drops bindings of removed processors from the stored ZS3s.
+- **Stock zynthian** ignores the key: checked with upstream tomita's Tk UI in the compare VM (the
+  snapshot loads with the bases, ZS3s recall), and in `tests/integration/test_modulation_state.py`.
+
+## API for UIs
+
+`state_manager.modulation` (`zyngine/zynthian_modulation.py`, `ModulationManager`):
+
+| Method | Use |
+|---|---|
+| `get_sources()` | info dicts (id, name, kind, bipolar, parameters) for a source list |
+| `add_lfo(...)`, `add_midi_cc_source(...)`, `get_source(id)`, `unregister_source(id, remove_bindings)` | built-in sources (`LFOSource.configure(rate, shape, phase, name)`) |
+| `register_source(source)` | an engine's lanes |
+| `add_binding(...)`, `remove_binding(b)`, `remove_bindings(target, source_id)`, `get_bindings(target=None, chain_id=None)` | bindings |
+| `is_modulated(zctrl)`, `get_effective_value(zctrl)`, `get_info(zctrl)` | a UI indicator: base, effective value, bindings |
+| `zctrl.supports_modulation()` | offer modulation only where it works |
+| `stats` | ticks, sends, deferred sends, tick time |
+
+No UI yet (M5). Tests drive it through `tools/zyninject.sh`.
+
+## For the Electra source engine (M4)
+
+Per lane, when the emulator reports it:
+
+```python
+src = ModulationSource(f"proc:{processor.id}:{lane}", name=lane, bipolar=False, owner=processor)
+state_manager.modulation.register_source(src)
+# on each UDP lane sample (any thread, e.g. 200 Hz):
+src.push(value)          # 0..1 (bipolar=True: -1..1)
+```
+
+- On processor removal the manager drops the processor's sources (by `owner`) and the bindings
+  targeting it; bindings *from* its lanes to other processors stay dormant (an engine restart
+  re-registers the same ids). Remove them with `remove_bindings(source_id=...)` if the lane is gone
+  for good.
+- Use the `proc:<id>:<lane>` id form: snapshot merges remap it.
+- The engine stores its lanes in its own state (`get_extended_config`); the bindings are stored
+  by the manager.

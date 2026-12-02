@@ -62,8 +62,11 @@ class FakeEngine:
     def widget_touch(self, control, event, x, y, touch_id=0):
         self.touches.append((control, event, round(x, 1), round(y, 1), touch_id))
 
-    def widget_pot(self, control, pot, event, delta=0, fine=False):
-        self.pots.append((control, pot, event, delta))
+    def widget_pot(self, control, pot, event, delta=0, fine=False, steps=None):
+        if steps is not None:
+            self.pots.append((control, pot, event, "steps", steps, fine))
+        else:
+            self.pots.append((control, pot, event, delta))
 
 
 class Proc:
@@ -424,6 +427,138 @@ def test_touch_points_and_encoders_go_to_the_widget(screen):
     n = len(eng.pots)
     cc.controllers[0].touched()
     assert eng.pots[n] == (1, 5, 1, 0)
+
+
+def gestures(p, t):
+    """p's touch points at clock t[0] (ms): send(event, id, x, y) in px of a 600 x 500 cell, the
+    logical coordinates half of that"""
+    p.gestures.clock = lambda: t[0]
+    return lambda event, tid, x, y: p.widgetPoint(event, tid, x, y, x / 2, y / 2, 600.0, 500.0)
+
+
+def test_a_tap_on_a_widget_is_a_click_and_a_drag_none(screen):
+    cc, proc = screen
+    eng = proc.engine
+    p = proxy(cc, "PATTERNS")
+    p.cell.widget["pot_callback"] = False       # taps only: a drag turns nothing
+    t = [1000.0]
+    send = gestures(p, t)
+    send(1, 0, 100.0, 100.0)
+    send(2, 0, 104.0, 103.0)                    # under the slop (8 px): still a tap
+    t[0] += 100
+    send(3, 0, 104.0, 103.0)
+    assert [e for _, e, *_ in eng.touches] == [1, 2, 3, 5]      # Down Move Up Click
+    assert eng.touches[-1] == (1, 5, 52.0, 51.5, 0)
+    t[0] += 200                                 # a second tap there: DoubleClick
+    send(1, 0, 105.0, 104.0)
+    send(3, 0, 105.0, 104.0)
+    assert eng.touches[-1][1] == 6
+    # a drag: the Move stream still goes to the widget, no Click, no knob without callbacks
+    eng.touches.clear()
+    t[0] += 1000
+    send(1, 0, 100.0, 100.0)
+    for y in range(95, 40, -5):
+        send(2, 0, 100.0, float(y))
+    send(3, 0, 100.0, 45.0)
+    assert [e for _, e, *_ in eng.touches] == [1] + [2] * 11 + [3]
+    assert eng.pots == []
+    # a long press isn't a tap; a canceled one neither
+    eng.touches.clear()
+    send(1, 0, 100.0, 100.0)
+    t[0] += 600
+    send(3, 0, 100.0, 100.0)
+    send(1, 1, 100.0, 100.0)
+    send(103, 1, 100.0, 100.0)
+    assert [e for _, e, *_ in eng.touches] == [1, 3, 1, 3]
+
+
+def test_a_drag_on_a_widget_with_knob_callbacks_turns_its_knob(screen):
+    cc, proc = screen
+    eng = proc.engine
+    p = proxy(cc, "PATTERNS")
+    p.cell.widget["pot_callback"] = True
+    assert p.widgetKnob
+    t = [1000.0]
+    send = gestures(p, t)
+    # pressed at column 1 of row 0 (pot 2): under the slop nothing, past it touched (no steps
+    # yet), then 150 px up = one encoder turn, 72 knob steps
+    send(1, 0, 150.0, 50.0)
+    send(2, 0, 150.0, 46.0)
+    assert eng.pots == []
+    send(2, 0, 150.0, 40.0)
+    assert eng.pots == [(1, 2, 1, 0)]
+    for y in range(40, -111, -10):              # 150 px up
+        send(2, 0, 150.0, float(y))
+    turned = [x for x in eng.pots if x[2] == 2]
+    assert sum(x[4] for x in turned) == 72 and all(not x[5] for x in turned)
+    assert cc.electra.model.selected == 1
+    send(2, 0, 150.0, -60.0)                    # down = less
+    assert eng.pots[-1][4] == -24
+    send(3, 0, 150.0, -60.0)
+    assert eng.pots[-1] == (1, 2, 3, 0)         # TOUCH_UP
+    assert 5 not in [e for _, e, *_ in eng.touches] and eng.touches[-1][1] == 3
+    # a row of the widget without knobs (its third row on): nothing to turn
+    eng.pots.clear()
+    send(1, 0, 150.0, 350.0)
+    send(2, 0, 150.0, 300.0)
+    send(3, 0, 150.0, 300.0)
+    assert eng.pots == []
+    # wider than tall: right counts when it's the larger movement
+    eng.pots.clear()
+    send(1, 0, 450.0, 50.0)                     # column 4: pot 5
+    send(2, 0, 460.0, 50.0)
+    send(2, 0, 485.0, 52.0)
+    assert eng.pots == [(1, 5, 1, 0), (1, 5, 2, "steps", 12, False)]
+    send(3, 0, 485.0, 52.0)
+    # fine while another finger rests on the cell; two dragging fingers turn their own knobs
+    eng.pots.clear()
+    send(1, 1, 50.0, 50.0)                      # resting on column 0
+    send(1, 0, 250.0, 50.0)                     # column 2: pot 3
+    send(2, 0, 250.0, 40.0)
+    send(2, 0, 250.0, 15.0)
+    assert eng.pots[-1] == (1, 3, 2, "steps", 12, True)
+    send(2, 1, 50.0, 30.0)                      # the other one drags too: pot 1, both coarse
+    send(2, 1, 50.0, 5.0)
+    send(2, 0, 250.0, -10.0)
+    assert (1, 1, 2, "steps", 12, False) in eng.pots and eng.pots[-1] == (1, 3, 2, "steps", 12, False)
+    send(3, 0, 250.0, -10.0)
+    send(3, 1, 50.0, 5.0)
+    assert eng.pots[-2:] == [(1, 3, 3, 0), (1, 1, 3, 0)]
+    # a tap still taps
+    eng.touches.clear()
+    t[0] += 1000
+    send(1, 0, 250.0, 50.0)
+    send(3, 0, 250.0, 50.0)
+    assert [e for _, e, *_ in eng.touches] == [1, 3, 5]
+
+
+def test_a_drag_and_an_encoder_on_one_knob_touch_it_once(screen):
+    cc, proc = screen
+    eng = proc.engine
+    p = proxy(cc, "PATTERNS")
+    p.cell.widget["pot_callback"] = True
+    send = gestures(p, [0.0])
+    p.widgetPressed(0.1, 0.1)
+    send(1, 0, 450.0, 50.0)                     # column 4 (pot 5)
+    send(2, 0, 450.0, 30.0)
+    cc.zynpot(4, 1)                             # ZYNPOT 4: column 4, the same knob
+    loop = QtCore.QEventLoop()
+    QtCore.QTimer.singleShot(80, loop.quit)
+    loop.exec()
+    send(3, 0, 450.0, 30.0)
+    assert [x for x in eng.pots if x[2] != 2] == [(1, 5, 1, 0), (1, 5, 3, 0)]
+
+
+def test_a_widget_without_callbacks_shows_no_grip_and_takes_no_drag(screen):
+    cc, proc = screen
+    p = proxy(cc, "QUICK MODE")
+    p.cell.widget["pot_callback"] = False
+    assert not p.widgetKnob
+    send = gestures(p, [0.0])
+    send(1, 0, 10.0, 10.0)
+    send(2, 0, 10.0, 60.0)
+    send(3, 0, 10.0, 60.0)
+    assert proc.engine.pots == []
 
 
 # --- the Python fallback ------------------------------------------------------------

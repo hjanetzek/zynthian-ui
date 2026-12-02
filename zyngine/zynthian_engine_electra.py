@@ -965,13 +965,14 @@ class zynthian_engine_electra(zynthian_engine):
             logging.debug(f"Electra {self.jackname}: touch on widget {control} => {e}")
             return False
 
-    def widget_pot(self, control, pot, event, delta=0, fine=False):
+    def widget_pot(self, control, pot, event, delta=0, fine=False, steps=None):
         """Knob pot (1-12, one of the widget's inputs) turned by delta encoder detents (event
         ZE_POT_CHANGE) or touched (ZE_POT_TOUCH_DOWN / _UP, which ends the library's banked
         remainder). A widget whose script has knob callbacks (hasPotCallback) gets them queued
         (ze_pot_control): a turn as ZE_POT_TURN (fine: ZE_POT_TURN_FINE), POT_STEPS_PER_DETENT
-        knob steps a detent, scaled by the library as the unit scales its knob. Otherwise a turn
-        steps the input's value as the unit does (its zctrl)."""
+        knob steps a detent, scaled by the library as the unit scales its knob; steps (a drag on
+        the cell, a virtual knob) gives the knob steps (1/64 turn) instead of detents. Otherwise a
+        turn steps the input's value as the unit does (its zctrl)."""
         if not self.lib or not self.lib_loaded:
             return False
         with self.widget_lock:
@@ -981,12 +982,13 @@ class zynthian_engine_electra(zynthian_engine):
         if not w.get("pot_callback"):
             self._pot_fallback(control, pot, event, delta)
             return True
-        steps = 0
         if event == ZE_POT_CHANGE:
-            if not delta:
+            steps = int(steps) if steps is not None else int(delta) * POT_STEPS_PER_DETENT
+            if not steps:
                 return True
             event = ZE_POT_TURN_FINE if fine else ZE_POT_TURN
-            steps = int(delta) * POT_STEPS_PER_DETENT
+        else:
+            steps = 0
         slot = self.lib_slot
         try:
             self.lib.now(lambda ze: ze.pot_control(slot, control, pot, event, steps, timeout_ms=0))

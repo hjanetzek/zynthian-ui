@@ -7,6 +7,8 @@ chain controller page.
 M5 (2026-12-02): the modulation learn UX (below, "Modulation"), checked in the compare Qt VM with
 the Electra source engine (Send LFO's lane on Nekobi).
 Native placement (2026-12-03): Electra sources in their own grid places, colours and groups (below).
+Widget drags (2026-12-03): a drag on a widget cell with knob callbacks as a virtual knob (below,
+"Widget cells", Touch).
 
 A layout of chain control next to `v5`, `grid4x6` and `grid8x6` (docs/qt-control-grid.md), not a
 screen of its own: navigation, encoder pushes, MIDI learn, the controller options, the side chain

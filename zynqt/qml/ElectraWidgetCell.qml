@@ -3,10 +3,12 @@
 // engine hands over (ctrl.widgetFrame) by electra-one's ElectraWidget item, or by the Python
 // fallback when that module can't be loaded (zynElectraWidget "python"). Electra's palette maps
 // to the theme (Theme.electra*); the frame keeps its proportions when the cell's shape is far
-// from the control's. Touch: every touch point goes to the widget's touch callback with its id
-// (0-9) in the widget's logical coordinates, Down, Move, Up, then Click after a tap (released
-// within 500 ms, moved under 12 px) or DoubleClick for a second tap; the first finger down also
-// makes its row the active row (the encoders then turn the widget's knobs there).
+// from the control's. Touch (ElectraCellProxy.widgetPoint, WidgetGestures): every touch point goes
+// to the widget's touch callback with its id (0-9) in the widget's logical coordinates, Down,
+// Move, Up, then Click after a tap (released within 500 ms, moved under 8 px) or DoubleClick for a
+// second tap; a drag past 8 px on a widget with knob callbacks turns the knob of the place it
+// started at (a virtual knob; fine while another finger rests on the cell), marked by a grip; the
+// first finger down also makes its row the active row (the encoders then turn its knobs there).
 import QtQuick
 
 Item {
@@ -48,7 +50,33 @@ Item {
         }
     }
 
-    // Touch: each point with its id, in the widget's coordinates
+    // A drag turns a knob here (hasPotCallback): a small grip in the bottom right corner
+    Canvas {
+        id: grip
+        visible: cell.ctrl !== null && cell.ctrl.widgetKnob
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.margins: 3
+        width: Math.max(6, Math.round(Theme.tkFontSize * 0.5))
+        height: width * 1.6
+        opacity: cell.dimmed ? 0.2 : 0.45
+        property color color: Theme.electraWhite
+        onColorChanged: requestPaint()
+        onWidthChanged: requestPaint()
+        onPaint: {
+            const ctx = getContext("2d")
+            ctx.reset()
+            ctx.fillStyle = color
+            const w = width, h = height, g = h * 0.12
+            ctx.beginPath()     // up and down triangles
+            ctx.moveTo(w / 2, 0); ctx.lineTo(w, h / 2 - g); ctx.lineTo(0, h / 2 - g); ctx.closePath()
+            ctx.moveTo(w / 2, h); ctx.lineTo(w, h / 2 + g); ctx.lineTo(0, h / 2 + g); ctx.closePath()
+            ctx.fill()
+        }
+    }
+
+    // Touch: each point with its id to ElectraCellProxy.widgetPoint (WidgetGestures: taps,
+    // drags as a virtual knob, the Down / Move / Up stream in the widget's coordinates)
     MultiPointTouchArea {
         id: touchArea
         anchors.fill: face
@@ -56,16 +84,10 @@ Item {
         mouseEnabled: true
         maximumTouchPoints: 10
         property var ids: ({})        // pointId -> touch id 0-9
-        property var downs: ({})      // touch id -> {x, y, t, moved}
-        property real lastTapTime: 0
-        property point lastTap: Qt.point(-100, -100)
 
-        function logical(p) {
-            return face.item ? face.item.toLogical(p.x, p.y) : Qt.point(p.x, p.y)
-        }
         function send(event, p, id) {
-            const l = logical(p)
-            cell.ctrl.widgetTouched(event, l.x, l.y, id)
+            const l = face.item ? face.item.toLogical(p.x, p.y) : Qt.point(p.x, p.y)
+            cell.ctrl.widgetPoint(event, id, p.x, p.y, l.x, l.y, width, height)
         }
         function allocate(pointId) {
             const used = Object.values(ids)
@@ -82,7 +104,6 @@ Item {
                 const id = allocate(p.pointId)
                 if (id < 0)
                     continue
-                downs[id] = { x: p.x, y: p.y, t: Date.now(), moved: false }
                 if (first && width > 0 && height > 0)
                     cell.ctrl.widgetPressed(p.x / width, p.y / height)
                 send(1, p, id)      // DOWN
@@ -91,12 +112,8 @@ Item {
         onUpdated: (points) => {
             for (const p of points) {
                 const id = ids[p.pointId]
-                if (id === undefined || !p.pressed)
-                    continue
-                const d = downs[id]
-                if (d && Math.hypot(p.x - d.x, p.y - d.y) >= 12)
-                    d.moved = true
-                send(2, p, id)      // MOVE
+                if (id !== undefined && p.pressed)
+                    send(2, p, id)  // MOVE
             }
         }
         function end(points, canceled) {
@@ -105,16 +122,7 @@ Item {
                 if (id === undefined)
                     continue
                 delete ids[p.pointId]
-                send(3, p, id)      // UP
-                const d = downs[id]
-                delete downs[id]
-                if (canceled || !d || d.moved || Date.now() - d.t > 500)
-                    continue
-                const now = Date.now()
-                const second = now - lastTapTime < 400 && Math.hypot(p.x - lastTap.x, p.y - lastTap.y) < 24
-                send(second ? 6 : 5, p, id)     // DOUBLECLICK / CLICK
-                lastTapTime = second ? 0 : now
-                lastTap = Qt.point(p.x, p.y)
+                send(canceled ? 103 : 3, p, id)     // UP (103: canceled, no Click)
             }
         }
         onReleased: (points) => end(points, false)

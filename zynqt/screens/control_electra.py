@@ -17,6 +17,8 @@ and 5 directly (an encoder row of 6).
 
 import importlib
 import logging
+import math
+import time
 
 from PySide6.QtCore import QByteArray, QObject, QTimer, Property, Signal, Slot
 
@@ -35,6 +37,106 @@ POT_TOUCH_MS = 600              # an encoder on a widget is "touched" until this
 # ZE_TOUCH_* / ZE_POT_* (electra-one include/zynelectra.h)
 TOUCH_DOWN, TOUCH_MOVE, TOUCH_UP, TOUCH_CLICK, TOUCH_DOUBLECLICK = 1, 2, 3, 5, 6
 POT_TOUCH_DOWN, POT_CHANGE, POT_TOUCH_UP = 1, 2, 3
+# A widget cell's touch points (WidgetGestures; docs/qt-electra-layout.md "Widget cells"), in
+# logical px (Qt's device-independent pixels: the device pixel ratio is applied)
+TAP_SLOP_PX = 8                 # a press moving less than this before its release is a tap
+TAP_MS = 500                    # ... released within this
+DOUBLE_TAP_MS = 400             # a second tap this soon after the first, ...
+DOUBLE_TAP_PX = 24              # ... this near it: DoubleClick
+DRAG_PX_PER_TURN = 150          # a drag this long turns a widget's knob one encoder turn:
+DRAG_STEPS_PER_TURN = 72        # 24 detents x 3 knob steps (1/64 turn each)
+DRAG_STEPS_PER_PX = DRAG_STEPS_PER_TURN / DRAG_PX_PER_TURN
+
+
+class _Point:
+    __slots__ = ("x", "y", "t", "dragging", "moved", "pot", "pos", "rest", "lx", "ly")
+
+    def __init__(self, x, y, t):
+        self.x, self.y, self.t = x, y, t
+        self.dragging = False   # past TAP_SLOP_PX
+        self.moved = False      # it moved since its press (a resting finger hasn't)
+        self.pot = None         # (cell, potId) it turns (a drag on a widget with knob callbacks)
+        self.pos = -1           # the place it was pressed at
+        self.rest = 0.0         # px not yet turned into steps
+        self.lx = self.ly = 0.0
+
+
+class WidgetGestures:
+    """The touch points of a widget cell, each on its own (ids 0-9): Down, Move and Up go to the
+    widget's touch callback as they come (ze_touch_control); a press released within TAP_MS that
+    moved less than TAP_SLOP_PX is a tap: Click, or DoubleClick for a second tap within
+    DOUBLE_TAP_MS and DOUBLE_TAP_PX. Past TAP_SLOP_PX it's a drag (no Click): on a widget whose
+    script has knob callbacks (hasPotCallback) a virtual knob, the knob of the place it was
+    pressed at (ElectraModel.pot_at): ZE_POT_TOUCH_DOWN, ZE_POT_TURN steps (DRAG_STEPS_PER_PX;
+    up = more, and right = more on a cell wider than tall: the larger of the two movements), then
+    ZE_POT_TOUCH_UP. Fine (ZE_POT_TURN_FINE) while another finger rests on the cell (pressed, not
+    moved past TAP_SLOP_PX)."""
+
+    def __init__(self, proxy, clock=None):
+        self.proxy = proxy      # ElectraCellProxy
+        self.clock = clock or (lambda: time.monotonic() * 1000.0)
+        self.points = {}        # touch id -> _Point
+        self.last_tap = (-1e9, 0.0, 0.0)    # (t, x, y)
+
+    def point(self, event, tid, x, y, lx, ly, w, h):
+        """A touch point (TOUCH_DOWN / MOVE / UP, or UP with cancel = TOUCH_UP + 100) at x, y px
+        of the cell (w x h px), lx, ly in the widget's logical coordinates"""
+        proxy = self.proxy
+        cancel = event == TOUCH_UP + 100
+        if cancel:
+            event = TOUCH_UP
+        now = self.clock()
+        p = self.points.get(tid)
+        if event == TOUCH_DOWN:
+            if p is not None:
+                self._end(tid, p)
+            p = self.points[tid] = _Point(x, y, now)
+            p.pos = proxy.place_at(x / w if w > 0 else 0, y / h if h > 0 else 0)
+            proxy.widgetTouched(TOUCH_DOWN, lx, ly, tid)
+            return
+        if p is None:
+            return
+        proxy.widgetTouched(event, lx, ly, tid)
+        if event == TOUCH_MOVE:
+            if not p.dragging:
+                if math.hypot(x - p.x, y - p.y) < TAP_SLOP_PX:
+                    return
+                p.dragging = p.moved = True
+                p.pot = proxy.knob_down(p.pos)
+                p.x, p.y = x, y         # turning from here: no jump at the threshold
+                return
+            if p.pot is None:
+                return
+            up, right = p.y - y, x - p.x
+            p.x, p.y = x, y
+            d = right if w > h and abs(right) > abs(up) else up
+            p.rest += d * DRAG_STEPS_PER_PX
+            steps = math.trunc(round(p.rest, 6))
+            if steps:
+                p.rest -= steps
+                fine = any(o is not p and not o.dragging for o in self.points.values())
+                proxy.knob_turn(p.pos, p.pot, steps, fine)
+            return
+        if event != TOUCH_UP:
+            return
+        self._end(tid, p)
+        if cancel or p.dragging or now - p.t > TAP_MS:
+            return
+        t0, x0, y0 = self.last_tap
+        second = now - t0 < DOUBLE_TAP_MS and math.hypot(x - x0, y - y0) < DOUBLE_TAP_PX
+        proxy.widgetTouched(TOUCH_DOUBLECLICK if second else TOUCH_CLICK, lx, ly, tid)
+        self.last_tap = (-1e9, 0.0, 0.0) if second else (now, x, y)
+
+    def _end(self, tid, p):
+        self.points.pop(tid, None)
+        if p.pot is not None:
+            self.proxy.knob_up(p.pot)
+            p.pot = None
+
+    def reset(self):
+        """The cell changed (another widget): the knobs held let go"""
+        for tid, p in list(self.points.items()):
+            self._end(tid, p)
 
 
 def _electra_engine_module():
@@ -72,6 +174,7 @@ class ElectraCellProxy(ControllerProxy):
         self.cell = None        # the model's ElectraCell starting here, None
         self._frame = QByteArray()
         self._generation = 0
+        self.gestures = WidgetGestures(self)
 
     @property
     def model(self):
@@ -82,6 +185,7 @@ class ElectraCellProxy(ControllerProxy):
         self.cell = cell
         if cell is None or not cell.is_widget or was is None or not was.is_widget \
                 or (was.engine, was.widget["control"]) != (cell.engine, cell.widget["control"]):
+            self.gestures.reset()
             self.set_frame(b"", 0)
         zctrl = cell.zctrl if cell is not None else None
         self.stateChanged.emit()
@@ -149,16 +253,54 @@ class ElectraCellProxy(ControllerProxy):
         if key is not None:
             key[0].widget_touch(key[1], event, x, y, touch_id)
 
+    @Slot(int, int, float, float, float, float, float, float)
+    def widgetPoint(self, event, touch_id, x, y, lx, ly, w, h):
+        """A touch point on the widget cell (WidgetGestures): x, y px of the cell (w x h px), lx,
+        ly in the widget's logical coordinates (as the ElectraWidget item maps them)"""
+        self.gestures.point(event, touch_id, x, y, lx, ly, w, h)
+
+    @Property(bool, notify=stateChanged)
+    def widgetKnob(self):
+        """A drag on it turns a knob (its script has knob callbacks: page view hasPotCallback)"""
+        c = self.cell
+        return c is not None and c.is_widget and c.engine is not None and bool(c.widget.get("pot_callback"))
+
+    def place_at(self, fx, fy):
+        """The place (row * columns + column) at (fx, fy) of the cell (0..1), -1"""
+        c = self.cell
+        if c is None:
+            return -1
+        row = c.row + max(0, min(c.rows - 1, int(fy * c.rows)))
+        column = c.column + max(0, min(c.span - 1, int(fx * c.span)))
+        return row * self.model.columns + column
+
+    def knob_down(self, pos):
+        """A drag starting at a place: its widget knob touched (ZE_POT_TOUCH_DOWN), (cell,
+        potId); None: no knob there (or the script has no knob callbacks)"""
+        if not self.widgetKnob:
+            return None
+        cell, pot = self.model.pot_at(pos)
+        if cell is not self.cell or pot is None:
+            return None
+        self.owner.pot_hold(cell, pot, True)
+        return cell, pot
+
+    def knob_turn(self, pos, held, steps, fine):
+        cell, pot = held
+        cell.engine.widget_pot(cell.widget["control"], pot, POT_CHANGE, 0, fine, steps=steps)
+        if cell is self.cell and pos != self.model.selected:
+            self.model.select(pos)
+
+    def knob_up(self, held):
+        self.owner.pot_hold(held[0], held[1], False)
+
     @Slot(float, float)
     def widgetPressed(self, fx, fy):
         """A widget touched first at (fx, fy) of the cell (0..1): the row under the finger becomes
         the active row, so the encoders turn its knobs there"""
-        c = self.cell
-        if c is None:
-            return
-        row = c.row + max(0, min(c.rows - 1, int(fy * c.rows)))
-        column = c.column + max(0, min(c.span - 1, int(fx * c.span)))
-        self.model.select(row * self.model.columns + column)
+        pos = self.place_at(fx, fy)
+        if pos >= 0:
+            self.model.select(pos)
 
     @Property(int, notify=stateChanged)
     def colorIndex(self):
@@ -329,6 +471,7 @@ class ElectraLayoutModel(QObject):
         self._following = False
         self._watched = set()       # (engine, control) of the widgets in the runtime's visible set
         self._pot_touch = {}        # (engine, control, pot) => QTimer: an encoder touching a widget
+        self._pot_holds = {}        # (engine, control, pot) => fingers dragging it (WidgetGestures)
         self._relay = _FrameRelay(self)
         self._relay.frame.connect(self._on_frame)
         module = _electra_engine_module()
@@ -418,11 +561,29 @@ class ElectraLayoutModel(QObject):
         self._pot_touch_on(cell, pot)
         return True
 
+    def pot_hold(self, cell, pot, on):
+        """A finger's drag on a widget's knob begins (on) or ends: the knob touched while any
+        finger or encoder holds it (one ZE_POT_TOUCH_DOWN, one ZE_POT_TOUCH_UP)"""
+        key = (cell.engine, cell.widget["control"], pot)
+        n = self._pot_holds.get(key, 0)
+        if on:
+            self._pot_holds[key] = n + 1
+            if n == 0 and key not in self._pot_touch:
+                cell.engine.widget_pot(key[1], pot, POT_TOUCH_DOWN, 0)
+        elif n > 0:
+            if n > 1:
+                self._pot_holds[key] = n - 1
+                return
+            del self._pot_holds[key]
+            if key not in self._pot_touch:
+                cell.engine.widget_pot(key[1], pot, POT_TOUCH_UP, 0)
+
     def _pot_touch_on(self, cell, pot):
         key = (cell.engine, cell.widget["control"], pot)
         timer = self._pot_touch.get(key)
         if timer is None:
-            cell.engine.widget_pot(key[1], pot, POT_TOUCH_DOWN, 0)
+            if key not in self._pot_holds:
+                cell.engine.widget_pot(key[1], pot, POT_TOUCH_DOWN, 0)
             timer = QTimer(self, singleShot=True, interval=POT_TOUCH_MS)
             timer.timeout.connect(lambda k=key: self._pot_touch_off(k))
             self._pot_touch[key] = timer
@@ -432,7 +593,8 @@ class ElectraLayoutModel(QObject):
         timer = self._pot_touch.pop(key, None)
         if timer is not None:
             timer.deleteLater()
-        key[0].widget_pot(key[1], key[2], POT_TOUCH_UP, 0)
+        if key not in self._pot_holds:
+            key[0].widget_pot(key[1], key[2], POT_TOUCH_UP, 0)
 
     def poll(self):
         if self.control.mod.lanes_poll():

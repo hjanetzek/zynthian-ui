@@ -1,0 +1,759 @@
+"""The Electra-like page model of chain control (ElectraModel): chains as groups, their
+processors (and chain controllers) as slots, each slot's controllers on pages of a grid of
+`rows` x `columns` cells (6 x 6 as the Electra One mk2, 4 x 2 as the Mini), and a row of
+encoders driving the active row. UI independent (no Qt, no Tk): the Qt UI's "electra" layout of
+chain control draws it, a later surface-link provider can wrap it. electra-one
+docs/zynthian-page-model.md §2, §9, §10; zynthian-ui docs/qt-electra-layout.md.
+
+- **Groups** (ElectraGroup): one per chain, in zynthian's chain order (name, colour index, MIDI
+  channel). Rebuilt by build() (the owner calls it on chain changes).
+- **Slots** (ElectraSlot) of the current group: the chain controllers' pages (when the chain
+  has any, docs/chain-controller-pages.md), then the chain's processors in chain order
+  (chain.get_processors(): MIDI tools, the synth, audio effects, the mixer strip). Built for the
+  current group only, kept until build().
+- **Pages** (ElectraPage) of a slot: its controller screens, row-packed by the shared layout
+  rules (zyngine.electra_layout.pack_rows: controls fill rows in zynthian's order, a section
+  starts a new row, an envelope screen is one cell spanning its stages); a slot without
+  controllers has one empty page.
+- **Cells** (ElectraCell): the page's cells; each column of a cell has one controller (an
+  envelope cell one per stage). Input addresses a place: `pos` = row * columns + column.
+- **State** follows zynthian: the current group is the active chain, the current slot the
+  current processor (or the chain controllers), the current page and the active row the ones
+  holding the controller screen chain control shows (follow()). The model's own selections
+  (group_select, slot_select, page_select, row_select, row_step) go through the owner's hooks
+  (on_group(chain_id), on_screen(slot, screen)), which select in zynthian and call follow();
+  without hooks the model applies them itself (chain manager, processor screen index).
+- **Encoders**: `encoders` of them (default: columns) drive the active row; with fewer encoders
+  than columns the row has windows of `encoders` columns (zynthian's 4 V5 encoders on a row of
+  6: columns 0-3, then 4-5), row_step() walks the windows, then the rows, pages and slots.
+- **Change notification**: listeners get ("structure", None) (groups, slots, pages, the page
+  shown), ("state", None) (the active row, window or selected cell), ("values", [ElectraCell])
+  from poll(). Values are compared with a snapshot of the shown cells (never zctrl.is_dirty,
+  which chain control's controller slots consume).
+
+Not thread safe: use it from the GUI thread.
+"""
+
+import logging
+import math
+from collections import namedtuple
+
+from zyngine import electra_layout as el
+from zyngui import zynthian_control_grid_data as gd
+
+GridSize = namedtuple("GridSize", "name columns rows")
+
+# The grids: the Electra One mk2's (6 x 6, 3 control sets of 2 rows) and the Mini's (4 x 2)
+SIZES = {
+    "mk2": GridSize("mk2", 6, 6),
+    "mini": GridSize("mini", 4, 2),
+}
+
+KIND_ENVELOPE = "envelope"
+SLOT_CHAIN = "chain"        # the chain controllers' pages
+SLOT_PROC = "proc"
+SLOT_MIXER = "mixer"        # the chain's mixer strip (zynmixer MI / MR)
+
+
+# Controllers as the layout rules' neutral Controls
+
+def _number(x, default):
+    return x if isinstance(x, (int, float)) and not isinstance(x, bool) else default
+
+
+def zctrl_control(zctrl, screen_title, screen):
+    """A zctrl as an electra_layout.Control (its zctrl and screen index attached): its kind
+    (gd.cell_kind), range, list points; the group: the zctrl's own (LV2 port groups), else the
+    screen's title (engines without groups: ZynAddSubFX's "portamento time", ...)"""
+    kind = gd.cell_kind(zctrl)
+    points = []
+    if kind == gd.KIND_LIST:
+        points = [(v, label) for label, v in gd.cell_items(zctrl)]
+    lo, hi = _number(zctrl.value_min, 0.0), _number(zctrl.value_max, 1.0)
+    gsym = getattr(zctrl, "group_symbol", None)
+    gname = getattr(zctrl, "group_name", None)
+    if gsym in (None, "", "params") or not gname:
+        gkey = gname = screen_title
+    else:
+        gkey = gsym
+    control = el.Control(gd.cell_name(zctrl) or zctrl.symbol, zctrl.symbol, kind, lo, hi,
+                         points=points, logarithmic=bool(getattr(zctrl, "is_logarithmic", False)),
+                         envelope=getattr(zctrl, "envelope", None) or None, group_name=gname)
+    control.zctrl = zctrl
+    control.screen = screen
+    control.group_key = gkey
+    return control
+
+
+def processor_screens(proc):
+    """A processor's controller screens as the layout rules take them: [(title, group key, group
+    name, [Control])]; a screen's group: its first controller's"""
+    out = []
+    try:
+        screens = proc.get_ctrl_screens()
+    except Exception as e:
+        logging.error(f"controller screens of {proc}: {e}")
+        return out
+    for j, title in enumerate(screens):
+        try:
+            zctrls = proc.get_ctrl_screen(title)
+        except Exception:
+            zctrls = []
+        controls = [zctrl_control(z, title, j) for z in zctrls if z is not None]
+        if controls:
+            out.append((title, controls[0].group_key, controls[0].group_name, controls))
+    return out
+
+
+def chain_screens(zpages):
+    """The chain controllers' named pages as screens (gaps left out)"""
+    out = []
+    for i, page in enumerate(list(zpages.pages)):
+        controls = [zctrl_control(z, page.name, i) for z in zpages.zctrls(i) if z is not None]
+        for c in controls:
+            c.group_key = c.group_name = page.name
+        if controls:
+            out.append((page.name, page.name, page.name, controls))
+    return out
+
+
+class ElectraCell:
+    """A cell of a page: its place (row, column, span), the controllers of its columns (one; an
+    envelope one per stage), kind (gd's cell kinds, or "envelope" with `envelope` "adsr" /
+    "adr"), name, its group's and section's names, color_index (its section's, from 0), the
+    screen each controller came from (screens, for state following)"""
+
+    def __init__(self, page, row, column, span, zctrls, kind, name, group_name, section_name, color_index,
+                 screens, envelope=None):
+        self.page = page
+        self.row = row
+        self.column = column
+        self.span = span
+        self.zctrls = zctrls
+        self.kind = kind
+        self.name = name
+        self.group_name = group_name
+        self.section_name = section_name
+        self.color_index = color_index
+        self.screens = screens
+        self.envelope = envelope
+
+    @property
+    def zctrl(self):
+        return self.zctrls[0] if self.zctrls else None
+
+    def zctrl_at(self, column):
+        i = column - self.column
+        return self.zctrls[i] if 0 <= i < len(self.zctrls) else None
+
+    @property
+    def enabled(self):
+        return any(z is not None and not getattr(z, "readonly", False) for z in self.zctrls)
+
+    @property
+    def value_text(self):
+        return gd.cell_value_text(self.zctrl) if self.kind != KIND_ENVELOPE else ""
+
+    @property
+    def fraction(self):
+        return gd.cell_fraction(self.zctrl)
+
+    @property
+    def fractions(self):
+        return [gd.cell_fraction(z) for z in self.zctrls]
+
+    def __repr__(self):
+        return f"ElectraCell({self.row},{self.column}+{self.span} {self.kind} {self.name})"
+
+
+class ElectraPage:
+    """A page: name, rows (the number with cells), cells (in reading order), labels ([(row,
+    first column, last column, text)]), sections (names)"""
+
+    def __init__(self, name, cells=(), rows=0, labels=(), sections=()):
+        self.name = name
+        self.cells = list(cells)
+        self.rows = rows
+        self.labels = list(labels)
+        self.sections = list(sections)
+
+    @property
+    def empty(self):
+        return not self.cells
+
+    def __repr__(self):
+        return f"ElectraPage({self.name}, {len(self.cells)} cells)"
+
+
+class ElectraSlot:
+    """A slot of a group: kind (SLOT_CHAIN, SLOT_PROC, SLOT_MIXER), its processor (None for the
+    chain controllers), name, and its pages (built by the model when first needed)"""
+
+    def __init__(self, kind, processor, name):
+        self.kind = kind
+        self.processor = processor
+        self.name = name
+        self.pages = None
+
+    def screen_count(self):
+        if self.processor is None:
+            return 0
+        try:
+            return len(self.processor.get_ctrl_screens())
+        except Exception:
+            return 0
+
+    def __repr__(self):
+        return f"ElectraSlot({self.kind} {self.name})"
+
+
+class ElectraGroup:
+    """A group: a chain (chain_id, name, color_index, midi_chan) and, for the current group, its
+    slots"""
+
+    def __init__(self, chain, index):
+        self.chain = chain
+        self.chain_id = chain.chain_id
+        self.name = ""
+        for getter in ("get_title", "get_name"):
+            try:
+                self.name = getattr(chain, getter)() or ""
+            except Exception:
+                pass
+            if self.name:
+                break
+        self.name = self.name or f"Chain {chain.chain_id}"
+        self.color_index = index
+        chan = getattr(chain, "midi_chan", None)
+        self.midi_chan = chan if isinstance(chan, int) and chan < 16 else None
+        self.slots = None
+
+    def __repr__(self):
+        return f"ElectraGroup({self.chain_id} {self.name})"
+
+
+def build_slots(chain, processors=None):
+    """A chain's slots: the chain controllers (when it has pages), then its processors"""
+    slots = []
+    zpages = gd.chain_zctrl_pages(chain)
+    if zpages is not None and zpages.pages:
+        slots.append(ElectraSlot(SLOT_CHAIN, None, "Chain"))
+    if processors is None:
+        processors = chain.get_processors() if chain is not None else []
+    for proc in processors:
+        kind = SLOT_MIXER if getattr(proc, "eng_code", None) in ("MI", "MR") else SLOT_PROC
+        try:
+            name = proc.get_name() if kind == SLOT_PROC else "Mixer"
+        except Exception:
+            name = ""
+        if not name:
+            name = getattr(getattr(proc, "engine", None), "name", "") or "?"
+        slots.append(ElectraSlot(kind, proc, name.split("/")[-1]))
+    return slots
+
+
+def build_pages(slot, chain, columns, rows):
+    """A slot's pages: its screens row-packed (zyngine.electra_layout.pack_rows); one empty page
+    without controllers"""
+    if slot.kind == SLOT_CHAIN:
+        zpages = gd.chain_zctrl_pages(chain)
+        screens = chain_screens(zpages) if zpages is not None else []
+    else:
+        screens = processor_screens(slot.processor)
+    pages = []
+    try:
+        packed = el.pack_rows(screens, columns, rows, keep_paths=True)
+    except Exception as e:
+        logging.exception(f"electra pages of {slot}: {e}")
+        packed = []
+    for rp in packed:
+        page = ElectraPage(rp.name, rows=len(rp.rows), labels=[lab[:4] for lab in rp.labels], sections=rp.sections)
+        for r, row in enumerate(rp.rows):
+            for rc in row:
+                zctrls = [c.zctrl for c in rc.controls]
+                if rc.kind in el.ENVELOPES.values():
+                    kind, envelope = KIND_ENVELOPE, rc.kind
+                else:
+                    kind, envelope = gd.cell_kind(zctrls[0]), None
+                page.cells.append(ElectraCell(page, r, rc.column, rc.span, zctrls, kind, rc.name, rc.group_name,
+                                              rc.section_name, rc.section, [c.screen for c in rc.controls],
+                                              envelope))
+        pages.append(page)
+    if not pages:
+        pages.append(ElectraPage("No controllers"))
+    return pages
+
+
+class ElectraModel:
+    """The page model (see the module's doc). columns x rows: the grid (SIZES); encoders: how
+    many drive the active row (None: columns)"""
+
+    def __init__(self, chain_manager=None, columns=6, rows=6, encoders=None):
+        self.chain_manager = chain_manager
+        self.groups = []
+        self.group = -1
+        self.slot = -1
+        self.page = -1
+        self.row = 0
+        self.window = 0
+        self.selected = -1          # the selected cell's place (pos), -1: none
+        self.special = None         # a processor shown without chain (one slot, no groups)
+        self._listeners = []
+        self._seen = {}             # pos -> (zctrl, value): the value snapshot of the shown cells
+        self.on_group = None        # f(chain_id): the owner activates the chain (and calls follow)
+        self.on_screen = None       # f(slot, screen): the owner shows the screen (and calls follow)
+        self.columns = columns
+        self.rows = rows
+        self.encoders = encoders
+        self.set_size(columns, rows, encoders)
+
+    # Notification
+
+    def add_listener(self, cb):
+        """cb(event, data): ("structure", None), ("state", None), ("values", [ElectraCell])"""
+        self._listeners.append(cb)
+
+    def remove_listener(self, cb):
+        if cb in self._listeners:
+            self._listeners.remove(cb)
+
+    def _notify(self, event, data=None):
+        for cb in list(self._listeners):
+            try:
+                cb(event, data)
+            except Exception as e:
+                logging.exception(f"electra model listener: {e}")
+
+    # Size
+
+    def set_size(self, columns, rows, encoders=None):
+        """The grid (columns x rows) and the encoders (None: columns); pages are built again"""
+        if columns < 1 or rows < 1:
+            raise ValueError(f"electra grid {columns} x {rows}")
+        self.columns = columns
+        self.rows = rows
+        self.encoders = max(1, min(columns, encoders or columns))
+        for g in self.groups:
+            for s in g.slots or ():
+                s.pages = None
+        self._seen.clear()
+
+    @property
+    def windows(self):
+        """Encoder windows per row (1 with an encoder per column)"""
+        return math.ceil(self.columns / self.encoders)
+
+    # Structure
+
+    def build(self, chain=None, processors=None, special=None):
+        """Groups from the chain manager (every chain), slots of the active chain (chain /
+        processors: the owner's, else the chain manager's active chain and its processors);
+        special: a processor shown without a chain (one group-less slot). The state stays where
+        it was if it still exists; call follow() after it"""
+        self.special = special
+        groups = []
+        if self.chain_manager is not None and special is None:
+            for i, ch in enumerate(list(self.chain_manager.chains.values())):
+                groups.append(ElectraGroup(ch, i))
+        self.groups = groups
+        if special is not None:
+            self.group = -1
+            slots = build_slots(None, [special])
+        else:
+            if chain is None and self.chain_manager is not None:
+                chain = self.chain_manager.get_active_chain()
+            self.group = next((i for i, g in enumerate(groups) if g.chain is chain), -1)
+            slots = build_slots(chain, processors) if chain is not None else []
+            if 0 <= self.group < len(groups):
+                groups[self.group].slots = slots
+        self._slots = slots
+        self._chain = chain
+        self.slot = min(self.slot, len(slots) - 1) if slots else -1
+        if self.slot < 0 and slots:
+            self.slot = 0
+        self.page = 0 if self.slot >= 0 else -1
+        self.row = 0
+        self.window = 0
+        self.selected = -1
+        self._seen.clear()
+        self._notify("structure")
+
+    @property
+    def slots(self):
+        return getattr(self, "_slots", [])
+
+    @property
+    def current_group(self):
+        return self.groups[self.group] if 0 <= self.group < len(self.groups) else None
+
+    @property
+    def current_slot(self):
+        slots = self.slots
+        return slots[self.slot] if 0 <= self.slot < len(slots) else None
+
+    def pages_of(self, slot_index):
+        slots = self.slots
+        if not 0 <= slot_index < len(slots):
+            return []
+        slot = slots[slot_index]
+        if slot.pages is None:
+            slot.pages = build_pages(slot, getattr(self, "_chain", None), self.columns, self.rows)
+        return slot.pages
+
+    @property
+    def pages(self):
+        return self.pages_of(self.slot)
+
+    @property
+    def current_page(self):
+        pages = self.pages
+        return pages[self.page] if 0 <= self.page < len(pages) else None
+
+    @property
+    def cells(self):
+        """The current page's cells"""
+        page = self.current_page
+        return page.cells if page is not None else []
+
+    def cell_at(self, pos):
+        """The cell at a place (row * columns + column) of the current page, None"""
+        if pos is None or pos < 0:
+            return None
+        row, column = divmod(pos, self.columns)
+        for c in self.cells:
+            if c.row == row and c.column <= column < c.column + c.span:
+                return c
+        return None
+
+    def zctrl_at(self, pos):
+        c = self.cell_at(pos)
+        return c.zctrl_at(pos % self.columns) if c is not None else None
+
+    def pos_of(self, cell, column=None):
+        return cell.row * self.columns + (cell.column if column is None else column)
+
+    # The active row and the encoders
+
+    def window_columns(self, window=None):
+        w = self.window if window is None else window
+        first = w * self.encoders
+        return list(range(first, min(first + self.encoders, self.columns)))
+
+    def encoder_pos(self, i):
+        """The place encoder i turns (-1: none)"""
+        cols = self.window_columns()
+        return self.row * self.columns + cols[i] if 0 <= i < len(cols) else -1
+
+    def encoder_zctrls(self):
+        """The controllers of the encoders (None where a column is empty), `encoders` long"""
+        return [self.zctrl_at(self.encoder_pos(i)) for i in range(self.encoders)]
+
+    def _window_used(self, page, row, window):
+        cols = self.window_columns(window)
+        return any(c.row == row and any(c.column <= col < c.column + c.span for col in cols) for c in page.cells)
+
+    def _stops(self):
+        """Every (slot, page, row, window) row_step() visits, in order: rows and windows with
+        cells; a page without cells its row 0"""
+        stops = []
+        for s in range(len(self.slots)):
+            for p, page in enumerate(self.pages_of(s)):
+                if page.empty:
+                    stops.append((s, p, 0, 0))
+                    continue
+                for r in range(page.rows):
+                    for w in range(self.windows):
+                        if self._window_used(page, r, w):
+                            stops.append((s, p, r, w))
+        return stops
+
+    # State following zynthian (the owner's reports)
+
+    def _set(self, slot, page, row, window, selected=None):
+        """The state; "structure" when the page shown changed, else "state" when anything did"""
+        structure = (slot, page) != (self.slot, self.page)
+        changed = structure or (row, window) != (self.row, self.window)
+        self.slot, self.page, self.row, self.window = slot, page, row, window
+        if selected is None:
+            if changed:
+                selected = self._first_pos()
+            else:
+                selected = self.selected
+        changed = changed or selected != self.selected
+        self.selected = selected
+        if structure:
+            self._seen.clear()
+            self._notify("structure")
+        elif changed:
+            self._notify("state")
+        return changed
+
+    def _first_pos(self):
+        """The active row's first controller in the window (the default selected cell)"""
+        for i in range(self.encoders):
+            pos = self.encoder_pos(i)
+            if self.zctrl_at(pos) is not None:
+                return pos
+        return -1
+
+    def slot_of(self, proc=None, chain_page=False):
+        """The index of a processor's slot (chain_page: the chain controllers'), -1"""
+        for i, s in enumerate(self.slots):
+            if (chain_page and s.kind == SLOT_CHAIN) or (not chain_page and proc is not None and s.processor is proc):
+                return i
+        return -1
+
+    def follow(self, proc=None, screen=0, chain_page=None):
+        """zynthian shows a screen: processor proc's screen index `screen`, or the chain
+        controllers' page chain_page. The model shows the page and row holding the screen's
+        first controller, unless the active row already holds one of the screen's controllers
+        (a row the model chose, whose first controller is from that screen). True if the state
+        changed"""
+        is_chain = chain_page is not None
+        s = self.slot_of(proc, is_chain)
+        if s < 0:
+            return False
+        screen = chain_page if is_chain else screen
+        pages = self.pages_of(s)
+        if s == self.slot and 0 <= self.page < len(pages):
+            page = pages[self.page]
+            if any(c.row == self.row and screen in c.screens for c in page.cells):
+                return False
+        for p, page in enumerate(pages):
+            for c in page.cells:
+                if screen in c.screens:
+                    column = c.column + c.screens.index(screen)
+                    return self._set(s, p, c.row, min(self.windows - 1, column // self.encoders))
+        return self._set(s, 0, 0, 0)
+
+    # Selection as input (through the owner's hooks)
+
+    def _screen_of(self, slot, page, row, window):
+        """The zynthian screen of a row's window (its first controller's), None"""
+        pages = self.pages_of(slot)
+        if not 0 <= page < len(pages):
+            return None
+        cols = self.window_columns(window)
+        best = None
+        for c in pages[page].cells:
+            if c.row != row:
+                continue
+            for i, scr in enumerate(c.screens):
+                col = c.column + i
+                if col in cols and (best is None or col < best[0]):
+                    best = (col, scr)
+        if best is None:
+            # an empty page: the slot's first screen
+            return 0
+        return best[1]
+
+    def _go(self, slot, page, row, window, selected=None):
+        """Show a slot's page and row: the model's state, then the owner's screen (which calls
+        follow(): the row holds a controller of the screen, so it stays)"""
+        changed = self._set(slot, page, row, window, selected)
+        screen = self._screen_of(slot, page, row, window)
+        s = self.slots[slot] if 0 <= slot < len(self.slots) else None
+        if s is not None and screen is not None:
+            if self.on_screen is not None:
+                self.on_screen(s, screen)
+            elif s.processor is not None:
+                try:
+                    s.processor.set_current_screen_index(screen)
+                except Exception:
+                    pass
+        return changed
+
+    def group_select(self, i):
+        """Activate group i's chain (the owner builds and follows)"""
+        if not 0 <= i < len(self.groups) or i == self.group:
+            return False
+        chain_id = self.groups[i].chain_id
+        if self.on_group is not None:
+            self.on_group(chain_id)
+        elif self.chain_manager is not None:
+            self.chain_manager.set_active_chain_by_id(chain_id)
+            self.build(self.groups[i].chain)
+        return True
+
+    def group_step(self, step):
+        return self.group_select(max(0, min(len(self.groups) - 1, self.group + step)))
+
+    def slot_select(self, i):
+        """Show slot i where zynthian last was (a processor's current screen), else its first page"""
+        slots = self.slots
+        if not 0 <= i < len(slots):
+            return False
+        slot = slots[i]
+        if slot.kind == SLOT_PROC or slot.kind == SLOT_MIXER:
+            try:
+                screen = max(0, slot.processor.get_current_screen_index())
+            except Exception:
+                screen = 0
+            pages = self.pages_of(i)
+            for p, page in enumerate(pages):
+                for c in page.cells:
+                    if screen in c.screens:
+                        column = c.column + c.screens.index(screen)
+                        return self._go(i, p, c.row, min(self.windows - 1, column // self.encoders))
+        return self._go(i, 0, 0, 0)
+
+    def page_select(self, n):
+        """Show page n of the current slot (its first row)"""
+        if not 0 <= n < len(self.pages):
+            return False
+        return self._go(self.slot, n, 0, 0)
+
+    def row_select(self, r, window=0):
+        """Make row r of the current page the active row (window: the encoders' part of it)"""
+        page = self.current_page
+        if page is None or not 0 <= r < max(1, page.rows) or not 0 <= window < self.windows:
+            return False
+        return self._go(self.slot, self.page, r, window)
+
+    def row_step(self, step):
+        """The next / previous row (window by window with fewer encoders than columns), on to the
+        next page and slot; the ends don't wrap"""
+        stops = self._stops()
+        if not stops:
+            return False
+        here = (self.slot, self.page, self.row, self.window)
+        if here in stops:
+            i = stops.index(here) + (1 if step > 0 else -1)
+        else:
+            i = next((k for k, st in enumerate(stops) if st[:2] == here[:2]), 0)
+        i = max(0, min(len(stops) - 1, i))
+        if stops[i] == here:
+            return False
+        return self._go(*stops[i])
+
+    def select(self, pos):
+        """Select a cell (its place): its row becomes the active row (the window holding it)"""
+        c = self.cell_at(pos)
+        if c is None:
+            return False
+        window = min(self.windows - 1, (pos % self.columns) // self.encoders)
+        if (c.row, window) == (self.row, self.window):
+            if pos != self.selected:
+                self.selected = pos
+                self._notify("state")
+                return True
+            return False
+        return self._go(self.slot, self.page, c.row, window, selected=pos)
+
+    def select_encoder(self, i):
+        """Encoder i touched or turned: its cell is the selected one"""
+        pos = self.encoder_pos(i)
+        if pos >= 0 and self.zctrl_at(pos) is not None and pos != self.selected:
+            self.selected = pos
+            self._notify("state")
+
+    # Values as input
+
+    def _writable(self, pos):
+        z = self.zctrl_at(pos)
+        return z if z is not None and not getattr(z, "readonly", False) else None
+
+    def turn(self, pos, delta, fine=False):
+        """An encoder's detents on a place: zctrl.nudge (zynthian's own steps: log, enum, integer);
+        the changed controller, or None"""
+        z = self._writable(pos)
+        if z is None or not delta or getattr(z, "is_path", False):
+            return None
+        z.nudge(delta, fine=fine)
+        return z
+
+    def encoder_turn(self, i, delta, fine=False):
+        """Encoder i of the active row's window"""
+        z = self.turn(self.encoder_pos(i), delta, fine)
+        if z is not None:
+            self.select_encoder(i)
+        return z
+
+    def set(self, pos, value):
+        """Set absolutely: value 0..1 of the range (a touch fader; logarithmic controllers as their
+        MIDI mapping), stepped controllers to the nearest step"""
+        z = self._writable(pos)
+        if z is None or getattr(z, "is_path", False) or z.is_trigger:
+            return None
+        value = max(0.0, min(1.0, float(value)))
+        steps = gd.cell_steps(z)
+        if steps is not None:
+            z.set_value(steps[round(value * (len(steps) - 1))])
+        elif getattr(z, "is_logarithmic", False):
+            # (the inverse of get_ctrl_midi_val's curve)
+            z.set_value(z.value_min + z.value_range * (math.pow(10, value) - 1) / 9)
+        else:
+            z.set_value(z.value_min + value * z.value_range)
+        return z
+
+    def press(self, pos):
+        """Press a cell: a toggle switches, a trigger fires, a list steps to its next label
+        (wrapping), a file controller opens its selector; the changed controller, or None"""
+        z = self._writable(pos)
+        if z is None:
+            return None
+        kind = gd.cell_kind(z)
+        if kind == gd.KIND_TOGGLE:
+            z.toggle()
+            return z
+        if kind in (gd.KIND_TRIGGER, gd.KIND_LIST) and z.ticks:
+            n = len(z.ticks)
+            try:
+                i = z.get_value2index()
+            except Exception:
+                i = -1
+            z.set_value(z.ticks[0] if kind == gd.KIND_TRIGGER else z.ticks[(i + 1) % n])
+            return z
+        if kind == gd.KIND_PATH:
+            z.nudge(1)
+        return None
+
+    def release(self, pos):
+        """A press ended (momentary controls: nothing yet)"""
+        return None
+
+    def touch(self, pos, on=True):
+        """A cell touched (on) or let go: touching selects it"""
+        if on:
+            self.select(pos)
+        return self.cell_at(pos)
+
+    def selected_turn(self, delta, fine=False):
+        return self.turn(self.selected, delta, fine)
+
+    def selected_reset(self):
+        """The selected controller to its default"""
+        z = self._writable(self.selected)
+        if z is None:
+            return None
+        z.reset_value()
+        return z
+
+    # Values
+
+    def shown_positions(self):
+        """(pos, zctrl) of every controller on the current page"""
+        out = []
+        for c in self.cells:
+            for i, z in enumerate(c.zctrls):
+                out.append((c.row * self.columns + c.column + i, z))
+        return out
+
+    def poll(self):
+        """The cells whose values changed since the last poll (a snapshot of the shown values, not
+        zctrl.is_dirty); notifies ("values", cells) when there are"""
+        seen = self._seen
+        changed = []
+        for pos, z in self.shown_positions():
+            v = None if z is None else z.value
+            old = seen.get(pos)
+            if old is None or old[0] is not z:
+                seen[pos] = (z, v)
+            elif old[1] != v:
+                seen[pos] = (z, v)
+                c = self.cell_at(pos)
+                if c is not None and c not in changed:
+                    changed.append(c)
+        if changed:
+            self._notify("values", changed)
+        return changed

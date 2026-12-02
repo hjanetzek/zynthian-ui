@@ -108,21 +108,24 @@ def cell_value_text(zctrl):
     return str(label)
 
 
-def cell_fraction(zctrl):
-    """The value's position, 0..1 (logarithmic controllers as their MIDI mapping)"""
+def cell_fraction(zctrl, value=None):
+    """The value's position, 0..1 (logarithmic controllers as their MIDI mapping); value: another
+    value of the controller (the effective value of a modulated one), default its value"""
     if zctrl is None:
         return 0.0
-    if isinstance(zctrl.value, str):
+    if value is None:
+        value = zctrl.value
+    if isinstance(value, str):
         labels = getattr(zctrl, "labels", None) or []
-        if zctrl.value in labels and len(labels) > 1:
-            return labels.index(zctrl.value) / (len(labels) - 1)
+        if value in labels and len(labels) > 1:
+            return labels.index(value) / (len(labels) - 1)
         return 0.0
     try:
-        return max(0.0, min(1.0, zctrl.get_ctrl_midi_val() / 127))
+        return max(0.0, min(1.0, zctrl.get_ctrl_midi_val(value) / 127))
     except Exception:
         rng = zctrl.value_range or 1
         try:
-            return max(0.0, min(1.0, (zctrl.value - zctrl.value_min) / rng))
+            return max(0.0, min(1.0, (value - zctrl.value_min) / rng))
         except TypeError:
             return 0.0
 

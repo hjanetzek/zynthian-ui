@@ -15,6 +15,9 @@ docs/zynthian-page-model.md §2, §9, §10; zynthian-ui docs/qt-electra-layout.m
   rules (zyngine.electra_layout.pack_rows: controls fill rows in zynthian's order, a section
   starts a new row, an envelope screen is one cell spanning its stages); a slot without
   controllers has one empty page.
+- **Lanes**: a source processor's slot (its engine's provides_modulation_sources: the Electra
+  source engine) ends with a "Lanes" page (PAGE_LANES, no cells): the UI lists its lanes
+  (zyngui.zynthian_modulation_ui.lanes_of) with their live values and "bind to...".
 - **Cells** (ElectraCell): the page's cells; each column of a cell has one controller (an
   envelope cell one per stage). Input addresses a place: `pos` = row * columns + column.
 - **State** follows zynthian: the current group is the active chain, the current slot the
@@ -40,6 +43,7 @@ from collections import namedtuple
 
 from zyngine import electra_layout as el
 from zyngui import zynthian_control_grid_data as gd
+from zyngui.zynthian_modulation_ui import provides_lanes
 
 GridSize = namedtuple("GridSize", "name columns rows")
 
@@ -50,6 +54,8 @@ SIZES = {
 }
 
 KIND_ENVELOPE = "envelope"
+PAGE_CONTROLS = "controls"
+PAGE_LANES = "lanes"        # a source processor's lanes (its modulation sources), live values
 SLOT_CHAIN = "chain"        # the chain controllers' pages
 SLOT_PROC = "proc"
 SLOT_MIXER = "mixer"        # the chain's mixer strip (zynmixer MI / MR)
@@ -168,14 +174,17 @@ class ElectraCell:
 
 class ElectraPage:
     """A page: name, rows (the number with cells), cells (in reading order), labels ([(row,
-    first column, last column, text)]), sections (names)"""
+    first column, last column, text)]), sections (names); kind PAGE_CONTROLS, or PAGE_LANES (a
+    source processor's lanes: no cells, the UI lists the processor's modulation sources)"""
 
-    def __init__(self, name, cells=(), rows=0, labels=(), sections=()):
+    def __init__(self, name, cells=(), rows=0, labels=(), sections=(), kind=PAGE_CONTROLS, processor=None):
         self.name = name
         self.cells = list(cells)
         self.rows = rows
         self.labels = list(labels)
         self.sections = list(sections)
+        self.kind = kind
+        self.processor = processor
 
     @property
     def empty(self):
@@ -281,6 +290,9 @@ def build_pages(slot, chain, columns, rows):
         pages.append(page)
     if not pages:
         pages.append(ElectraPage("No controllers"))
+    if slot.processor is not None and provides_lanes(slot.processor):
+        # a source processor (the Electra source engine): its lanes on a page of their own
+        pages.append(ElectraPage("Lanes", kind=PAGE_LANES, processor=slot.processor))
     return pages
 
 

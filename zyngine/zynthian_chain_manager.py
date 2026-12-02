@@ -1467,6 +1467,11 @@ class zynthian_chain_manager:
                 id = i
                 break
 
+        # Its modulation bindings go with it (its id may be reused)
+        modulation = getattr(self.state_manager, "modulation", None)
+        if modulation is not None and id is not None:
+            modulation.remove_processor(id)
+
         if chain_id is None:
             # A processor without chain (audio player, tempo, ALSA mixer): remove it from its
             # engine, as zynthian_chain.remove_processor does, so the engine is stopped when unused.

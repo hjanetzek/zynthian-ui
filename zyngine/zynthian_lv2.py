@@ -218,6 +218,7 @@ _world_lock = threading.RLock()
 _world_loader = None  # Name of the thread that loads (loaded) the world, for the log
 lv2_signature = None   # Modification times of LV2_PATH folders & stamp file when LV2 data was loaded
 lv2_generation = 0     # Incremented each time LV2 data is (re)loaded
+lv2_load_time_ns = None  # Wall clock time (ns) when the current LV2 data started loading
 zyngui_widget_cache = {}  # Widget lookups indexed by plugin URI, cleared when LV2 data is reloaded
 
 # ------------------------------------------------------------------------------
@@ -338,12 +339,13 @@ def init_lilv():
 
 def _init_lilv(reason):
     """Called with _world_lock held"""
-    global _world, _world_loader, lv2_signature, lv2_generation
+    global _world, _world_loader, lv2_signature, lv2_generation, lv2_load_time_ns
     _world_loader = threading.current_thread().name
     logging.info(f"LV2 data: loading ({reason}, thread '{_world_loader}')")
     start = time.monotonic()
     # Get signature before loading, so changes done while loading are detected next time
     signature = get_lv2_signature()
+    load_time_ns = time.time_ns()
     world = lilv.World()
     # Disable language filtering
     # world.set_option(lilv.OPTION_FILTER_LANG, world.new_bool(False))
@@ -360,6 +362,7 @@ def _init_lilv(reason):
     world.ns.mod = lilv.Namespace(world, "http://moddevices.com/ns/mod#")
     world.ns.zyngui = lilv.Namespace(world, ZYNGUI_NS)
     lv2_signature = signature
+    lv2_load_time_ns = load_time_ns
     _world = world
     lv2_generation += 1
     zyngui_widget_cache.clear()
@@ -1332,13 +1335,35 @@ def get_plugin_presets(plugin_name):
     return get_plugin_presets_cache(plugin_name)
 
 
+def get_plugin_presets_data_signature(plugin):
+    """Like get_plugin_data_signature, for the data files of the plugin's presets (their rdfs:seeAlso in the
+    manifests, e.g. presets.ttl): preset files are often no data file of the plugin itself."""
+    world = get_world()
+    fpaths = set()
+    for preset in plugin.get_related(world.ns.presets.Preset):
+        # Collection's Iter is not iterable in comprehensions => use a plain for loop
+        for fnode in world.find_nodes(preset, world.ns.rdfs.seeAlso, None):
+            if str(fnode).startswith("file://"):
+                fpaths.add(urllib.parse.unquote(str(fnode)[7:]))
+    sig = []
+    for fpath in sorted(fpaths):
+        try:
+            st = os.stat(fpath)
+            sig.append([fpath, st.st_mtime_ns, st.st_size])
+        except OSError:
+            sig.append([fpath, None, None])
+    return sig
+
+
 def refresh_plugin_presets_cache(plugin_url, plugin_name):
-    """Regenerate a plugin's presets cache if any of its RDF data files (e.g. presets.ttl) is newer than the cache.
+    """Regenerate a plugin's presets cache if any of its or its presets' RDF data files (e.g. presets.ttl) is newer
+    than the cache.
     A plugin may rewrite its own presets when it is instantiated (e.g. banks following the content it finds), and that
     changes no LV2_PATH folder, so check_lv2_changes() doesn't see it. Cheap when nothing changed (a few stat calls).
+    The LV2 data is reloaded only when a file changed after it was loaded (lilv keeps the data it has parsed);
+    a missing cache is generated from the loaded data.
     Returns True if the cache was regenerated."""
-    if world is None:
-        init_lilv()
+    world = get_world()
     try:
         plugin = world.get_all_plugins()[plugin_url]
     except Exception:
@@ -1347,13 +1372,17 @@ def refresh_plugin_presets_cache(plugin_url, plugin_name):
         cache_mtime = os.stat(_get_plugin_preset_cache_fpath(plugin_name)).st_mtime_ns
     except OSError:
         cache_mtime = None
+    signature = get_plugin_data_signature(plugin) + get_plugin_presets_data_signature(plugin)
     if cache_mtime is not None:
-        newer = [fpath for fpath, mtime, size in get_plugin_data_signature(plugin) if mtime is not None and mtime > cache_mtime]
+        newer = [fpath for fpath, mtime, size in signature if mtime is not None and mtime > cache_mtime]
         if not newer:
             return False
         logging.info(f"LV2 data of '{plugin_name}' changed ({', '.join(newer)}) => regenerating its presets cache")
-    # Reload LV2 data, as lilv keeps the data it has already parsed
-    init_lilv()
+    # 2 s margin: file systems with coarse time stamps
+    load_time_ns = lv2_load_time_ns
+    if load_time_ns is None or any(mtime is not None and mtime > load_time_ns - 2_000_000_000
+                                   for fpath, mtime, size in signature):
+        init_lilv()
     return generate_plugin_presets_cache(plugin_url, False) is not None
 
 

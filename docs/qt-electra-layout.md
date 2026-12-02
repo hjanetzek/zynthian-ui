@@ -39,9 +39,8 @@ screen of its own: navigation, encoder pushes, MIDI learn, the controller option
 
 ## The packing (`zyngine/electra_layout.py`)
 
-A copy of electra-one's `tools/lv2/electra_layout.py` (the LV2 -> Electra converter's rules) with
-a **row-packing** section (`pack_rows`), zynthian's until electra-one has the mode (§10 of the
-plan):
+A byte-identical copy of electra-one's `tools/lv2/electra_layout.py` (9ba1eb0; the LV2 -> Electra
+converter's rules and the row packing, `pack_rows`, §10 of the plan) under an origin note:
 
 - controls fill rows of `columns` in zynthian's order (its screens of 4 are no blocks);
 - a section (consecutive screens whose group names share a prefix before `" - "`, `": "`,
@@ -52,6 +51,10 @@ plan):
   release; by the zctrl's `envelope` or by name in a group named "...env...", "ADSR", "EG") is
   one cell spanning a column per stage; it starts the next row when the row hasn't room, and
   stays plain controls on a row narrower than its stages;
+- a control with a span (`Control.span`, a Lua widget, see "Widget cells") is that many columns
+  wide on a row with room; a tall one starts a row at column 0 and the rows under it are
+  `ReservedRow`s (`RowCell.rows`, `Cell.rows`, "rows" in `layout_json`; the 2 x 2 blocks ignore
+  spans);
 - file controllers (`path`) are kept (a press opens the file selector);
 - a group is the zctrl's own (LV2 port groups), else the screen's title (engines without groups:
   ZynAddSubFX's "portamento time", the mixer's "level").
@@ -60,8 +63,9 @@ plan):
 `tests/unit/data/electra_layout_fixture.json`, made by `tools/electra_layout_fixture.py`: real
 controller screens (ZynAddSubFX, FluidSynth, setBfree, the mixer from zynthian's engine
 definitions, dumped in the test VM; Helm, Obxd, amsynth, Nekobi, padthv1 from their TTL through
-electra-one's `lv2model`) and the pages electra-one's tool makes of them (the 2 x 2 pages; the
-row pages from this copy until electra-one has `pack_rows`: then regenerate). The fixture also
+electra-one's `lv2model`), electra-one's `tests/fixtures/layout-zynthian/` screens and widgets
+(Euclidean-like, Cartesian-like, with spans) and the pages electra-one's tool makes of them (the
+2 x 2 pages and the row pages on 6 x 6 and 4 x 2, with each cell's `rows`). The fixture also
 records the hash of electra-one's file: the copy's shared part must be that file.
 
 ## The model (`zyngui/zynthian_electra_model.py`)

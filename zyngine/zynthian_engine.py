@@ -907,6 +907,26 @@ class zynthian_engine(zynthian_basic_engine):
     def send_controller_value(self, zctrl):
         raise Exception("NOT IMPLEMENTED!")
 
+    # Modulation (docs/modulation.md): engines whose send_controller_value() sends
+    # zctrl.get_send_value() (or get_ctrl_midi_send_val() / get_ctrl_osc_send_val()) set True.
+    # None: automatic, True for engines using the controller's generic OSC / MIDI CC send path.
+    supports_modulation = None
+    # Most effective values sent to this engine per modulation tick (one control channel per
+    # engine: jalv's stdin, an OSC socket, the chain's MIDI)
+    modulation_max_sends_per_tick = 8
+
+    def zctrl_supports_modulation(self, zctrl):
+        """True if zctrl's sends use get_send_value(), so a modulation binding can drive it"""
+        if self.supports_modulation is None:
+            return type(self).send_controller_value is zynthian_engine.send_controller_value and \
+                (bool(zctrl.osc_path) or zctrl.midi_cc is not None)
+        return bool(self.supports_modulation)
+
+    def send_modulated_values(self, zctrls):
+        """Send the effective values of modulated controllers (one modulation tick's batch)"""
+        for zctrl in zctrls:
+            zctrl.send_effective()
+
     # ---------------------------------------------------------------------------
     # Options and Extended Config
     # ---------------------------------------------------------------------------

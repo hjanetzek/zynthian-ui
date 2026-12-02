@@ -368,12 +368,15 @@ class zynthian_engine_fluidsynth(zynthian_engine):
                 logging.error(f"Generating custom controllers config: {err}")
         return zctrls
 
+    # Modulation: MIDI CC sends use get_send_value() (docs/modulation.md)
+    supports_modulation = True
+
     def send_controller_value(self, zctrl):
         try:
             izmop = zctrl.processor.chain.zmop_index
             if izmop is not None and izmop >= 0:
                 mchan = zctrl.processor.part_i
-                mval = zctrl.get_ctrl_midi_val()
+                mval = zctrl.get_ctrl_midi_send_val()
                 lib_zyncore.zmop_send_ccontrol_change(
                     izmop, mchan, zctrl.midi_cc, mval)
         except Exception as err:

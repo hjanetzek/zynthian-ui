@@ -298,15 +298,18 @@ class zynthian_engine_zynaddsubfx(zynthian_engine):
 
         return options
 
+    # Modulation: OSC and MIDI CC sends use get_send_value() (docs/modulation.md)
+    supports_modulation = True
+
     def send_controller_value(self, zctrl):
         try:
             if self.osc_server and zctrl.osc_path:
-                self.osc_server.send(self.osc_target, zctrl.osc_path, zctrl.get_ctrl_osc_val())
+                self.osc_server.send(self.osc_target, zctrl.osc_path, zctrl.get_ctrl_osc_send_val())
             else:
                 izmop = zctrl.processor.chain.zmop_index
                 if izmop is not None and izmop >= 0:
                     mchan = zctrl.processor.part_i
-                    mval = zctrl.get_ctrl_midi_val()
+                    mval = zctrl.get_ctrl_midi_send_val()
                     lib_zyncore.zmop_send_ccontrol_change(izmop, mchan, zctrl.midi_cc, mval)
         except Exception as err:
             logging.error(err)

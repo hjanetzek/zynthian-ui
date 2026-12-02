@@ -670,6 +670,11 @@ def test_touch_and_knobs_go_to_the_widget_and_a_widget_without_knob_callbacks_st
     assert ze.pots == [(0, 1, 3, 1, 0, 0), (0, 1, 3, el().ZE_POT_TURN, 6, 0)]
     engine.widget_pot(1, 3, el().ZE_POT_CHANGE, -1, fine=True)
     assert ze.pots[-1] == (0, 1, 3, el().ZE_POT_TURN_FINE, -3, 0)
+    # a drag on the cell (a virtual knob) gives knob steps, not detents
+    engine.widget_pot(1, 3, el().ZE_POT_CHANGE, 0, steps=5)
+    assert ze.pots[-1] == (0, 1, 3, el().ZE_POT_TURN, 5, 0)
+    engine.widget_pot(1, 3, el().ZE_POT_CHANGE, 0, True, steps=-2)
+    assert ze.pots[-1] == (0, 1, 3, el().ZE_POT_TURN_FINE, -2, 0)
     engine.widget_pot(1, 3, el().ZE_POT_TOUCH_UP, 0)
     assert ze.pots[-1] == (0, 1, 3, 3, 0, 0)
     assert all(c[1] == threading.current_thread().name for c in ze.calls if c[0] == "pot_control")

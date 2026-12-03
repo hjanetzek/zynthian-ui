@@ -1,0 +1,359 @@
+#!/bin/sh
+# Run a Nura amd64 image (nura-builds' qemu-amd64 device) on this desktop in QEMU: KVM, OpenGL through virgl
+# (virtio-vga-gl: the guest's Mesa renders on the desktop's GPU), PipeWire audio, SSH and webconf
+# forwarded, USB devices (MIDI controllers) passed through.
+#
+#   tools/run_qemu.sh [options] [IMAGE]
+#
+# IMAGE: an .img or .img.zst. Default: the latest build of nura-builds (release
+# "zynthian-latest", zynthian-qemu-amd64.img.zst), downloaded to the cache directory and
+# unpacked once; later runs boot the same disk (state kept) until -r or -u.
+#
+#   -u          download the newest image (if the release has a newer one) and start from it
+#   -r          start from a fresh copy of the downloaded image (discards the VM's changes)
+#   -s SIZE     disk size of a fresh copy (default 8G). Given for an existing disk that is smaller,
+#               it grows that one (raw: the file only grows, the data stays). postmarketOS grows its
+#               root partition to the disk at each boot (pmos.force-partition-resize); the root
+#               filesystem then once in the guest: sudo resize2fs /dev/vda2 (docs/qemu-testing.md)
+#   -m MEM      memory (default 4G)
+#   -c CPUS     virtual CPUs (default: half of this machine's)
+#   -R WxH      the screen's resolution (default 800x480: the V5 kit's display), e.g. 1280x800
+#               (16:10 as the Duet: 1920x1200 at the kiosk's scale 1.5), 1024x600, 480x320 (v4).
+#               With a window the image's kiosk sets it (postmarketos-ui-zynthian r21 or newer)
+#   -D DISPLAY  gtk (default), sdl, or none: no window (agents, tests; screenshots with grim in the
+#               guest): OpenGL through egl-headless (qemu-ui-egl-headless). Headless (or without a
+#               terminal) the serial console goes to serial.log in the cache directory, QEMU's PID
+#               to qemu.pid. With QEMU display options after a comma, e.g. -D gtk,zoom-to-fit=off
+#   -n          no OpenGL (software rendering in the guest: slow, for checking a GL problem). Only
+#               on request: without OpenGL on this machine (no DRM render node, EGL failing, QEMU
+#               without its GL modules) the script stops with the cause instead of falling back
+#   -A AUDIO    virtio (default: virtio-sound, QEMU 8.2+) or hda (emulated Intel HDA), none, or
+#               silent (Intel HDA without host output: the guest's audio clock runs, nothing is
+#               heard; for long unattended zynthian tests, where -A none can stall PipeWire's graph)
+#   -U VID:PID  pass a USB device through (repeatable), e.g. -U 17cc:1140 (Maschine Mk2). Needs
+#               write access to its /dev/bus/usb node (a udev rule, or run as root)
+#   -p PORT     host port for the VM's SSH (default 2222, or the next free one: ssh -p PORT user@localhost)
+#   -w PORT     host port for the VM's webconf (default 8080, or the next free one: http://localhost:PORT)
+#   -S PORT     host port for the UI's websocket (8370 in the VM; default 8370, or the next free one:
+#               ws://localhost:PORT, e.g. the zynthian-operator skill's zynctl.py --host localhost --port
+#               PORT). The image's sshd doesn't allow port forwarding (ssh -L)
+#   -d DIR      cache directory (default $ZYN_VM_BASE/nura-builds; ZYN_VM_BASE defaults to ~/.cache)
+#   -l          list this user's running QEMU VMs (PID, disk, forwarded host ports) and exit
+#   -L MAC      a second NIC on a VM-to-VM LAN (no root needed): QEMU's socket multicast netdev,
+#               shared by every VM started with -L on this machine (and the same group). MAC must be
+#               unique per VM, e.g. 52:54:00:77:00:01. The group: NURA_QEMU_LAN (default
+#               230.0.0.1:12345). The guests get their addresses on it themselves (qemu_compare.sh -l
+#               sets static ones with NetworkManager)
+#
+# Given ports (-p, -w, -S) that are taken stop the script, naming the holder (NURA_QEMU_PORT_HINT:
+# the wrapper's own options for other ports, e.g. test_vm.sh's -p).
+#
+# Needs qemu-system-x86_64 (with the virtio-vga-gl device: QEMU's GL/virglrenderer support),
+# OVMF (edk2-ovmf / ovmf), zstd, curl; /dev/kvm for full speed (without it QEMU emulates, slowly).
+set -eu
+
+usage() { sed -n '2,/^set -eu/{/^set -eu/d;s/^# \{0,1\}//;p}' "$0"; exit "${1:-0}"; }
+
+url=https://github.com/hjanetzek/nura-builds/releases/download/zynthian-latest/zynthian-qemu-amd64.img.zst
+cache=${ZYN_VM_BASE:-${XDG_CACHE_HOME:-$HOME/.cache}}/nura-builds
+update=0 reset=0 size=8G mem=4G cpus= res=800x480 display=gtk gl=on audio=virtio usb= ssh_port= web_port= ws_port= lan_mac= list=0 size_given=0
+while getopts urs:m:c:R:D:nA:U:p:w:S:d:lL:h opt; do
+	case $opt in
+		u) update=1 ;;
+		r) reset=1 ;;
+		s) size=$OPTARG size_given=1 ;;
+		m) mem=$OPTARG ;;
+		c) cpus=$OPTARG ;;
+		R) res=$OPTARG ;;
+		D) display=$OPTARG ;;
+		n) gl=off ;;
+		A) audio=$OPTARG ;;
+		U) usb="$usb $OPTARG" ;;
+		p) ssh_port=$OPTARG ;;
+		w) web_port=$OPTARG ;;
+		S) ws_port=$OPTARG ;;
+		d) cache=$OPTARG ;;
+		l) list=1 ;;
+		L) lan_mac=$OPTARG ;;
+		h) usage ;;
+		*) usage 1 ;;
+	esac
+done
+shift $((OPTIND - 1))
+[ $# -le 1 ] || usage 1
+
+# This user's QEMU processes: their disk (the first -drive with if=none: run_qemu.sh's, also other
+# scripts' virtio disks) and forwarded host ports (hostfwd=tcp:ADDR:HOSTPORT-:GUESTPORT)
+qemu_disk() { tr '\0' '\n' < "/proc/$1/cmdline" 2>/dev/null | sed -n 's/^file=\([^,]*\),.*if=none.*/\1/p; s/^.*if=virtio.*file=\([^,]*\).*/\1/p' | head -n 1; }
+qemu_ports() {
+	tr '\0' '\n' < "/proc/$1/cmdline" 2>/dev/null | tr ',' '\n' |
+		sed -n 's/^hostfwd=[a-z]*:[0-9.]*:\([0-9]*\)-[0-9.]*:\([0-9]*\)$/\1->\2/p' | paste -sd ' ' -
+}
+if [ $list = 1 ]; then
+	found=0
+	for pid in $(pgrep -u "$(id -u)" -f '^qemu-system' || true); do
+		found=1
+		echo "PID $pid: disk $(qemu_disk "$pid"), ports (host->guest) $(qemu_ports "$pid")"
+	done
+	[ $found = 1 ] || echo "no QEMU VMs running"
+	exit 0
+fi
+
+for cmd in qemu-system-x86_64 zstd; do
+	command -v "$cmd" >/dev/null || { echo "$cmd not found" >&2; exit 1; }
+done
+
+# The release file through GitHub's API (when the download URL fails: seen with HTTP 504 for
+# release downloads while the API's asset URL worked); without authentication (60 API calls/hour)
+download_api() {
+	echo "retrying through the GitHub API" >&2
+	api=https://api.github.com/repos/hjanetzek/nura-builds/releases/tags/zynthian-latest
+	asset=$(curl -fsL "$api" | tr '{},' '\n\n\n' | grep -B8 '"name": *"zynthian-qemu-amd64.img.zst"' |
+		sed -n 's|.*"url": *"\(https://api.github.com/[^"]*/assets/[0-9]*\)".*|\1|p' | tail -n 1)
+	[ -n "$asset" ] || { echo "no zynthian-qemu-amd64.img.zst in the release" >&2; return 1; }
+	curl -fLR --progress-bar "$@" -H "Accept: application/octet-stream" -o "$zst.part" "$asset"
+}
+
+# UEFI firmware (the image boots with systemd-boot)
+ovmf=
+for f in /usr/share/edk2/x64/OVMF.4m.fd /usr/share/edk2/x64/OVMF.fd /usr/share/OVMF/OVMF.fd \
+	/usr/share/edk2/ovmf/OVMF.fd /usr/share/qemu/ovmf-x86_64.bin /usr/share/ovmf/OVMF.fd; do
+	[ -f "$f" ] && { ovmf=$f; break; }
+done
+[ -n "$ovmf" ] || { echo "no OVMF firmware found: install edk2-ovmf (or ovmf)" >&2; exit 1; }
+
+# QEMU's optional modules (distributions package them separately: on Arch qemu-hw-display-*,
+# qemu-ui-*, qemu-audio-*, qemu-hw-usb-host; Debian/Ubuntu: qemu-system-gui, qemu-system-modules-*)
+devices=$(qemu-system-x86_64 -device help 2>/dev/null)
+audiodevs=$(qemu-system-x86_64 -audiodev help 2>/dev/null)
+displays=$(qemu-system-x86_64 -display help 2>/dev/null)
+missing=
+has_device() { echo "$devices" | grep -q "name \"$1\""; }
+if [ "$gl" = on ]; then
+	# (the -gl modules need the plain virtio-gpu/-vga ones too: without them QEMU lists none)
+	has_device virtio-vga-gl || missing="$missing qemu-hw-display-virtio-gpu qemu-hw-display-virtio-gpu-gl qemu-hw-display-virtio-gpu-pci qemu-hw-display-virtio-gpu-pci-gl qemu-hw-display-virtio-vga qemu-hw-display-virtio-vga-gl qemu-ui-opengl"
+else
+	has_device virtio-vga || missing="$missing qemu-hw-display-virtio-vga qemu-hw-display-virtio-gpu"
+fi
+if [ "$display" = none ]; then
+	# Headless: OpenGL through egl-headless
+	[ "$gl" = off ] || echo "$displays" | grep -qx egl-headless || missing="$missing qemu-ui-egl-headless"
+else
+	echo "$displays" | grep -qx "${display%%,*}" || missing="$missing qemu-ui-${display%%,*}"
+fi
+if [ "$audio" != none ] && [ "$audio" != silent ]; then
+	echo "$audiodevs" | grep -qx -e pipewire -e pa || missing="$missing qemu-audio-pipewire"
+fi
+if [ -n "$usb" ]; then
+	has_device usb-host || missing="$missing qemu-hw-usb-host"
+fi
+if [ -n "$missing" ]; then
+	echo "QEMU lacks modules this needs; on Arch: sudo pacman -S$missing" >&2
+	echo "(or -n for no OpenGL, -A none for no audio)" >&2
+	exit 1
+fi
+
+# OpenGL on this machine: QEMU renders through a DRM render node (egl-headless opens the first
+# /dev/dri/renderD*). Missing, it fails late ("egl: render node init failed", "eglInitialize
+# failed: EGL_NOT_INITIALIZED"), e.g. after a kernel update without a reboot. A clear error then,
+# no silent fallback to software rendering: -n is that, on request
+gl_error() {
+	echo "no OpenGL for QEMU: $1" >&2
+	echo "fixes: reboot (after a kernel update the running kernel's GPU modules can be gone), or" >&2
+	echo "recreate the DRM device nodes: sudo udevadm trigger --subsystem-match=drm --action=add" >&2
+	echo "(-n starts without OpenGL: software rendering in the guest, slow)" >&2
+	exit 1
+}
+if [ "$gl" = on ]; then
+	node=
+	for n in /dev/dri/renderD*; do
+		[ -e "$n" ] && { node=$n; break; }
+	done
+	[ -n "$node" ] || gl_error "no DRM render node (/dev/dri/renderD*)"
+	[ -r "$node" ] && [ -w "$node" ] ||
+		gl_error "no access to $node (owner $(stat -c %U:%G "$node"), mode $(stat -c %A "$node"); the render group?)"
+	# Headless: does egl-headless initialise? (a QEMU without a machine, quit at once over QMP:
+	# a fraction of a second)
+	if [ "$display" = none ]; then
+		probe=$(printf '%s\n' '{"execute":"qmp_capabilities"}' '{"execute":"quit"}' |
+			timeout 20 qemu-system-x86_64 -nodefaults -machine none -display egl-headless -qmp stdio 2>&1 >/dev/null) ||
+			gl_error "egl-headless doesn't initialise on $node: $(echo "$probe" | grep -v '^$' | tail -n 2 | tr '\n' ' ')"
+	fi
+fi
+
+[ -n "$cpus" ] || cpus=$(( $(nproc) / 2 ))
+[ "$cpus" -ge 1 ] || cpus=1
+
+# Host ports: the given ones, else the first free one from the default on
+port_free() { ! ss -Hltn "sport = :$1" 2>/dev/null | grep -q .; }
+free_port() {
+	p=$1
+	while ! port_free "$p"; do p=$((p + 1)); done
+	echo "$p"
+}
+# A given port that is taken: stop, naming the holder (ss shows this user's processes; QEMU's disk
+# from /proc), else QEMU fails late with "Could not set up host forwarding rule"
+port_check() {
+	port_free "$2" && return 0
+	holder=$(ss -Hltnp "sport = :$2" 2>/dev/null | sed -n 's/.*users:(("\([^"]*\)",pid=\([0-9]*\),.*/\2 \1/p' | head -n 1)
+	pid=${holder%% *}
+	if [ -z "$holder" ]; then
+		holder="another user's process (sudo ss -ltnp 'sport = :$2' names it)"
+	elif d=$(qemu_disk "$pid") && [ -n "$d" ]; then
+		holder="PID $pid (${holder#* }, disk $d, ports $(qemu_ports "$pid"))"
+	else
+		holder="PID $pid (${holder#* }: $(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | cut -c1-120))"
+	fi
+	echo "host port $2 ($1) is taken by $holder" >&2
+	echo "choose other ports: ${NURA_QEMU_PORT_HINT:-run_qemu.sh -p (SSH), -w (webconf), -S (websocket)}; running VMs: run_qemu.sh -l" >&2
+	exit 1
+}
+[ -z "$ssh_port" ] || port_check SSH "$ssh_port"
+[ -z "$web_port" ] || port_check webconf "$web_port"
+[ -z "$ws_port" ] || port_check websocket "$ws_port"
+[ -n "$ssh_port" ] || ssh_port=$(free_port 2222)
+[ -n "$web_port" ] || web_port=$(free_port 8080)
+[ "$web_port" != "$ssh_port" ] || web_port=$(free_port $((web_port + 1)))
+[ -n "$ws_port" ] || ws_port=$(free_port 8370)
+
+# The disk (after the checks: no download or unpacking for a VM that can't start): a given .img
+# as it is; a .img.zst (given or downloaded) unpacked to the cache
+mkdir -p "$cache"
+if [ $# -eq 1 ] && [ "${1%.zst}" = "$1" ]; then
+	disk=$1
+else
+	if [ $# -eq 1 ]; then
+		zst=$1
+	else
+		zst=$cache/zynthian-qemu-amd64.img.zst
+		if [ ! -f "$zst" ] || [ $update = 1 ]; then
+			echo "downloading $url"
+			old=$(stat -c %Y "$zst" 2>/dev/null || echo 0)
+			# -z: only if the release's file is newer than the local copy; -R: keep its time
+			if [ -f "$zst" ]; then
+				set -- -z "$zst"
+			else
+				set --
+			fi
+			if ! curl -fLR --progress-bar "$@" -o "$zst.part" "$url" && ! download_api "$@"; then
+				rm -f "$zst.part"
+				echo "can't download the image: is it published yet? (the release zynthian-latest gets it" >&2
+				echo "from Run workflow > architecture x86_64 with images)" >&2
+				[ -f "$zst" ] || exit 1
+				echo "using the downloaded $zst" >&2
+			fi
+			set --
+			if [ -s "$zst.part" ]; then
+				mv "$zst.part" "$zst"
+			else
+				rm -f "$zst.part"
+			fi
+			[ "$(stat -c %Y "$zst")" = "$old" ] || reset=1
+		fi
+	fi
+	disk=$cache/$(basename "${zst%.zst}")
+	if [ ! -f "$disk" ] || [ $reset = 1 ]; then
+		echo "unpacking $zst"
+		zstd -d -q -f "$zst" -o "$disk"
+		truncate -s ">$size" "$disk"
+	fi
+fi
+# -s for an existing disk: grow it (">": never shrinks). The initramfs grows the root partition at
+# the next boot; its offline resize2fs refuses a filesystem without a recent full fsck, so the
+# filesystem is grown online in the guest
+old_size=$(stat -c %s "$disk")
+if [ $size_given = 1 ]; then
+	truncate -s ">$size" "$disk"
+	if [ "$(stat -c %s "$disk")" != "$old_size" ]; then
+		echo "disk grown to $size: after the boot grow the root filesystem in the guest: sudo resize2fs /dev/vda2"
+	fi
+fi
+
+set -- -nodefaults -machine q35 -smp "$cpus" -m "$mem" \
+	-drive "if=pflash,format=raw,readonly=on,file=$ovmf" \
+	-drive "file=$disk,format=raw,if=none,id=disk" -device virtio-blk-pci,drive=disk,bootindex=0 \
+	-device virtio-tablet-pci -device virtio-keyboard-pci \
+	-netdev "user,id=net,hostfwd=tcp:127.0.0.1:$ssh_port-:22,hostfwd=tcp:127.0.0.1:$web_port-:8080,hostfwd=tcp:127.0.0.1:$ws_port-:8370" \
+	-device virtio-net-pci,netdev=net,romfile= \
+	-fw_cfg name=opt/org.tianocore/IPv4PXESupport,string=n \
+	-fw_cfg name=opt/org.tianocore/IPv6PXESupport,string=n
+
+# The VM-to-VM LAN: UDP multicast on the host, every VM in the group sees the others' frames.
+# On the loopback interface (localaddr): multicast through the default interface didn't come back
+# to the host's own sockets here (and would put the VMs' frames on the real LAN). No ROM: the
+# firmware must not try PXE on it
+if [ -n "$lan_mac" ]; then
+	set -- "$@" -netdev "socket,id=lan,mcast=${NURA_QEMU_LAN:-230.0.0.1:12345},localaddr=127.0.0.1" \
+		-device "virtio-net-pci,netdev=lan,mac=$lan_mac,romfile="
+fi
+
+if [ -w /dev/kvm ]; then
+	set -- "$@" -enable-kvm -cpu host
+else
+	echo "warning: no access to /dev/kvm, QEMU emulates the CPU (slow)" >&2
+fi
+
+# The screen: the guest's preferred mode (virtio-gpu's EDID). A GTK/SDL window reports its own
+# size instead (the firmware's 640x480 at first), so the size also goes to the guest as SMBIOS SKU
+# "nura-screen=WxH" (/sys/class/dmi/id/product_sku): the zynthian kiosk sets that mode
+xres=${res%x*} yres=${res#*x}
+set -- "$@" -smbios "type=1,sku=nura-screen=${xres}x${yres}"
+if [ "$display" = none ]; then
+	if [ "$gl" = on ]; then
+		set -- "$@" -device "virtio-vga-gl,xres=$xres,yres=$yres" -display egl-headless
+	else
+		set -- "$@" -device "virtio-vga,xres=$xres,yres=$yres" -display none
+	fi
+elif [ "$gl" = on ]; then
+	set -- "$@" -device "virtio-vga-gl,xres=$xres,yres=$yres" -display "$display,gl=on,show-cursor=on"
+else
+	set -- "$@" -device "virtio-vga,xres=$xres,yres=$yres" -display "$display,show-cursor=on"
+fi
+
+# Serial console: here, or (headless, no terminal) in a file; the PID for stopping a background VM
+serial_log=
+if [ "$display" = none ] || [ ! -t 0 ]; then
+	serial_log=$cache/serial.log
+	set -- "$@" -serial "file:$serial_log"
+else
+	set -- "$@" -serial mon:stdio
+fi
+set -- "$@" -pidfile "$cache/qemu.pid"
+
+# Audio through the desktop's PipeWire (or PulseAudio)
+if [ "$audio" = silent ]; then
+	set -- "$@" -audiodev none,id=snd -device intel-hda -device hda-duplex,audiodev=snd
+elif [ "$audio" != none ]; then
+	if command -v pw-cli >/dev/null; then
+		set -- "$@" -audiodev pipewire,id=snd
+	else
+		set -- "$@" -audiodev pa,id=snd
+	fi
+	case $audio in
+		virtio) set -- "$@" -device virtio-sound-pci,audiodev=snd ;;
+		hda) set -- "$@" -device intel-hda -device hda-duplex,audiodev=snd ;;
+		*) echo "unknown audio $audio" >&2; exit 1 ;;
+	esac
+fi
+
+# USB passthrough (xHCI)
+if [ -n "$usb" ]; then
+	set -- "$@" -device qemu-xhci,id=xhci
+	for dev in $usb; do
+		set -- "$@" -device "usb-host,bus=xhci.0,vendorid=0x${dev%%:*},productid=0x${dev#*:}"
+	done
+fi
+
+echo "disk:    $disk"
+echo "screen:  ${xres}x${yres}"
+echo "ssh:     ssh -p $ssh_port <user>@localhost"
+echo "webconf: http://localhost:$web_port"
+echo "ws:      ws://localhost:$ws_port"
+echo "opengl:  $gl"
+[ -z "$lan_mac" ] || echo "lan:     $lan_mac on ${NURA_QEMU_LAN:-230.0.0.1:12345}"
+if [ -n "$serial_log" ]; then
+	echo "serial:  $serial_log; stop: kill \$(cat $cache/qemu.pid)"
+else
+	echo "serial console here (Ctrl-A x quits QEMU, Ctrl-A c the monitor)"
+fi
+exec qemu-system-x86_64 "$@"

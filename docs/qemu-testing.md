@@ -1,0 +1,375 @@
+# Testing in a QEMU VM (for agents)
+
+Test zynthian on Nura in a virtual machine on this desktop instead of in desktop mode on the
+user's session, headless on the host, or on the Duet: the VM runs the same Nura image and
+packages as the devices (kiosk session, PipeWire, the packaged engines and plugins), is isolated
+from the user's desktop, can be reset at any time, and several can run side by side.
+
+The image is nura-builds' amd64 build (`zynthian-qemu-amd64.img.zst` in its release
+`zynthian-latest`, from Run workflow > architecture `x86_64` with images); the scripts are this
+repository's `tools`: `run_qemu.sh` (start a VM), `qemu_setup.sh` (SSH key and sudo),
+`qemu_compare.sh` (upstream zynthian and the Qt port side by side), and the other tools with `-V`.
+Checked 2026-11-08 (headless VM, sync, session restart, screenshot); side by side 2026-11-09.
+
+**The test suite** (`run_tests.sh`) runs in a VM of its own, `tools/test_vm.sh` (SSH 2262):
+see [test-vm.md](test-vm.md).
+
+**Upstream's own environment** (no Nura, no port changes: upstream's x86_64 "virtual zynthian"
+setup on tomita, for testing upstream behaviour and upstream fixes) is a VM of its own,
+`tools/zynthianos_vm.sh` (SSH 2272): see [zynthianos-vm.md](zynthianos-vm.md).
+
+**To compare upstream zynthian (Tk UI) with the Qt port**, see [Side by side](#side-by-side-upstream-zynthian-and-the-qt-port):
+one command starts both at the V5 kit's screen size.
+
+## Rules
+
+- **Your own VM**: its own cache directory (`-d`) and ports (`-p`, `-w`). The user's VM uses the
+  defaults (`~/.cache/nura-builds`, SSH 2222, webconf 8080 or the next free port): never start,
+  reset or log into that one.
+- **Disk location**: VM directories (sparse disks of several GB each) go on the external drive,
+  `/mnt/ssd860/qemu/<name>/`, never directly into `~/.cache` (the home partition is nearly
+  full; 17 forgotten agent VMs once took 100 GB there). The VM scripts (run_qemu.sh,
+  qemu_compare.sh, test_vm.sh, zynthianos_vm.sh, and zynwidgets' tools/vm) take their default
+  directories from **`ZYN_VM_BASE`** (here `/mnt/ssd860/qemu`, set in the shell profile;
+  unset: `~/.cache`). No symlinks in `~/.cache`; pass `-d $ZYN_VM_BASE/<name>` for your own VM.
+- **Reuse, don't multiply**: use the existing pairs instead of a new pair per task: compare
+  (`nura-builds-compare-*`, SSH 2242/2243), compare2 (2252/2253), widgetshim (2332/2333),
+  widgetports (2342/2343). If you need a one-off VM, delete its directory when done.
+- **Headless, no audio**: `-D none -A none`. A window or sound on the user's desktop disturbs them.
+- **Stop it when done** (`kill $(cat DIR/qemu.pid)`); the disk stays for the next run.
+- No USB passthrough (`-U`) without asking: the controllers belong to the user's sessions.
+- Performance numbers (CPU per thread, latency) from the VM are not the Duet's: x86-64 with KVM
+  against an ARM tablet. Measure on the Duet.
+
+## Start a VM
+
+```sh
+cd ~/bastel/github/zynthian-ui
+VM=$ZYN_VM_BASE/nura-builds-agent      # your directory (ZYN_VM_BASE: /mnt/ssd860/qemu here)
+mkdir -p "$VM"
+# first time: copy the user's downloaded image instead of downloading it again
+[ -f "$VM/zynthian-qemu-amd64.img.zst" ] || cp ~/.cache/nura-builds/zynthian-qemu-amd64.img.zst "$VM/"
+tools/run_qemu.sh -d "$VM" -D none -A silent -p 2232 -w 8092 < /dev/null > "$VM/run.log" 2>&1 &
+```
+
+(As a background command of your tool runner; it prints the ports, the serial log and how to stop it
+to `run.log`.) The first boot of a fresh disk takes about a minute (it grows the root partition).
+
+- `-r`: a fresh disk from the downloaded image (discards everything in the VM); `-u`: download a
+  newer image (the user may have that one already: copy it from `~/.cache/nura-builds`).
+- `-R WxH`: the screen, default **800x480** (the V5 kit's display; all VM tools default to it).
+  Other sizes for layout checks: `-R 1280x800` (16:10 as the Duet, whose 1920x1200 at scale 1.5
+  is the same logical size), `-R 1024x600`, and `-R 480x320` only for the v4 theme. Headless
+  QEMU makes it the guest's preferred mode; a GTK window reports its own first size (640x480)
+  instead, so `run_qemu.sh` also passes the size as SMBIOS SKU `nura-screen=WxH` and the kiosk
+  (postmarketos-ui-zynthian r21 or newer) sets it. Older disks in a window: `wlr-randr --output
+  Virtual-1 --custom-mode 800x480` in the guest (with the session's `WAYLAND_DISPLAY`).
+- `-D` takes QEMU display options after a comma, e.g. `-D gtk,zoom-to-fit=off`.
+- OpenGL: headless through QEMU's `egl-headless` display (`qemu-ui-egl-headless` on Arch; ask the
+  user to install it), in a window through `gtk,gl=on`. Both need the host's GPU: before starting,
+  `run_qemu.sh` checks that a DRM render node (`/dev/dri/renderD*`) exists and is read- and writable,
+  and headless that `egl-headless` initialises (a QEMU without a machine, quit at once). Missing
+  OpenGL is an error that names the cause (see Troubleshooting), not a silent fallback: `-n` (the
+  guest renders with llvmpipe: slower, fine for functional tests) only on request.
+- Ports: ports given with `-p`/`-w`/`-S` that are taken stop the script with their holder (this
+  user's process from `ss -ltnp`; a QEMU with its disk image and forwarded ports from `/proc`), e.g.
+  `host port 2262 (SSH) is taken by PID 1234 (qemu-system-x86, disk .../zynthian-qemu-amd64.img,
+  ports 2262->22 8162->8080)`. Other sessions start VM pairs on ports these tools use by default.
+  Ports not given: the first free one from the default on. `tools/run_qemu.sh -l` lists this
+  user's running VMs (PID, disk, host->guest ports). The checks run before the download and
+  unpacking of the image. `test_vm.sh` and `qemu_compare.sh` show QEMU's error from `run.log` when it
+  doesn't start or exits while they wait for SSH.
+- Serial console: `$VM/serial.log`.
+- `-A silent`: a sound card without host output (the audio clock runs, nothing is heard); `-A none`
+  can stall PipeWire's graph in long tests (see Troubleshooting).
+
+### Manual inspection: window and sound
+
+To look at an agent's VM yourself, stop it and start the same disk with the defaults: a GTK
+window (`-D gtk`) and virtio-sound through the desktop's PipeWire (`-A virtio`; `-A hda` for the
+emulated Intel HDA card). Keep the ports, so agents can still reach it:
+
+```sh
+cd ~/bastel/github/zynthian-ui
+ssh -p 2232 user@127.0.0.1 sudo poweroff        # or: kill $(cat /mnt/ssd860/qemu/nura-builds-agent/qemu.pid)
+tools/run_qemu.sh -d /mnt/ssd860/qemu/nura-builds-agent -p 2232 -w 8092
+# a VM started from a copied disk: the image path as last argument (see "A second VM")
+tools/run_qemu.sh -d /mnt/ssd860/qemu/nura-builds-agent-tk -p 2233 -w 8093 /mnt/ssd860/qemu/nura-builds-agent-tk/zynthian-qemu-amd64.img
+```
+
+Turn the volume down: snapshots start playing when they load. Ctrl+Alt+G releases the mouse;
+closing the window stops the VM.
+
+## One-time setup per disk
+
+```sh
+tools/qemu_setup.sh -p 2232
+```
+
+Installs your SSH key for the VM's user and passwordless sudo (with the image's password once:
+user `user`, password `147147`). Needed again after `-r`/`-u`. Then ssh works with BatchMode:
+
+```sh
+ssh -p 2232 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null user@127.0.0.1
+```
+
+(The host key changes with every fresh disk; don't record it in known_hosts.)
+
+It also turns the VM's firewall off: the image's nftables (postmarketOS' ruleset plus
+`/etc/nftables.d/`, e.g. zynthian-ui's `50_zynthian-multi.nft`) drops every incoming connection
+but SSH and a few listed ports, QEMU's port forwards too, e.g. the Qt UI's websocket (8370 in the
+VM). `systemctl disable --now nftables` (which flushes the ruleset) and `systemctl mask nftables`:
+the image's systemd preset enables the unit, a mask keeps it off through reboots and package
+upgrades (no package script loads rules itself). `test_vm.sh setup` and `qemu_compare.sh start`
+do the same on disks set up before (2026-11-21). Only the VMs: the devices and the packages keep
+their firewall. Check: `systemctl is-enabled nftables` = `masked`, `sudo nft list ruleset` empty.
+
+It also moves the ALSA sequencer's queues to the 1 ms system timer (2026-11-28):
+`/etc/modprobe.d/snd-seq-timer.conf` with `options snd-seq seq_default_timer_device=0`, also set at
+runtime with PipeWire and the session restarted. PipeWire's ALSA MIDI bridge (client
+`PipeWire-RT-Event`) keeps a sequencer queue running all the time, even without chains or MIDI
+traffic, by default on the kernel's high-resolution timer with a 160 µs period: about 6,250 timer
+interrupts a second. In the guest each one costs next to nothing (the guest looks 98 % idle, no busy
+process), but in a VM every interrupt is a VM exit, so the host's thread for that vCPU spins at
+99 %. With the system timer the busiest QEMU thread of an idle compare VM is at about 3 %. 1 ms
+doesn't matter for zynthian: MIDI clock and the step sequencer run in zynseq through JACK, not
+through this queue. `test_vm.sh setup`, `qemu_compare.sh start` and zynwidgets' `qt_vm.sh` (first
+start) do the same on existing disks. Check: `/proc/asound/seq/timer` shows `system timer` and a
+period of `0.001000000`; on the host, `top -H -p $(cat DIR/qemu.pid)` has no thread near 100 %.
+The devices run the same queue at 6.25 kHz; on real hardware that's much cheaper, not measured yet.
+
+## Test your changes
+
+This repository's `tools` take `-V` for the VM (user@127.0.0.1, port `NURA_VM_PORT`, default
+2222: set it to yours):
+
+```sh
+cd ~/bastel/github/zynthian-ui
+export NURA_VM_PORT=2232
+tools/sync_ui.sh -V -r          # copy this checkout's Python code into the VM, restart the session
+tools/sync_ui.sh -V -R          # ... and restart only zynthian (RESTART_UI), not the session
+tools/screenshot.sh -V out.png  # the kiosk screen (once: ssh ... sudo apk add grim)
+tools/zyninject.sh -V ...       # run code inside the running zynthian (see the script)
+tools/thread_cpu.sh -V          # CPU per thread (not the Duet's numbers)
+tools/switch_ui.sh -V tomita    # upstream zynthian-ui (Tk) instead of the Qt UI, and back: qt
+```
+
+- Prefer `-R` over `-r`: `systemctl restart tinydm` restarts the compositor too (the window goes
+  black and the screen reinitialises, which looks like a reboot to the user watching). `-R` sends
+  the CUIA RESTART_UI over OSC; the launcher starts zynthian again in the running compositor and
+  re-reads `~/.config/zynthian/zynthian_envars.sh` and `zynthian_custom_config.sh` (so set
+  `ZYNTHIAN_QT_THEME` there to switch themes without a session restart). `/etc/default/zynthian`
+  is only read at session start: changes there need `-r`.
+- `-R` checks the restart (`tools/restart_ui.py`, run on the target): zynthian ignores
+  RESTART_UI while it is busy (a snapshot loading, an engine starting, or stuck busy), so it waits
+  until zynthian is idle (the OSC query `/STATUS/BUSY` to UDP 1370, answered by the state manager
+  of either UI; it prints what zynthian is busy with), sends RESTART_UI, and waits until that
+  process has ended and a new one answers idle (started, snapshot loaded). Each step waits up to
+  60 s (`-t SECONDS`). Otherwise it exits non-zero with the reason: 2 still busy (RESTART_UI not
+  sent), 3 no restart (the process still runs: the UI hangs, it may restart later), 4 no new
+  process, 5 the new one isn't ready. Nothing is killed. A zynthian older than the query (the
+  first sync onto older code) doesn't answer it: RESTART_UI then goes out unchecked after 10 s,
+  the restart itself is still checked.
+- `sync_ui.sh` copies what `desktop/install.sh` installs as Python (zyngui, zyngine, zynconf,
+  zynautoconnect, zynqt, the zynlibs modules, fonts, icons, img, the main scripts) into
+  `/usr/share/zynthian/zynthian-ui`. Native code (zynlibs `.so`, zyncoder) isn't copied.
+- Native changes: the package, built locally for x86_64 with nura-builds'
+  `aports/zynthian/deploy.sh` and installed:
+  `deploy.sh -a x86_64 -H 127.0.0.1 -P 2232 -u user -r zynthian-ui` (pmbootstrap builds missing
+  x86_64 dependencies locally, which can take long; or let nura-builds CI build it and
+  `sudo apk upgrade` in the VM). The image doesn't have nura-builds' repository: add it once
+  (`qemu_compare.sh` does this for its VMs):
+  `sudo wget -O /etc/apk/keys/nura-builds-ci.rsa.pub https://raw.githubusercontent.com/hjanetzek/nura-builds/main/keys/nura-builds-ci.rsa.pub`,
+  `echo https://github.com/hjanetzek/nura-builds/releases/download | sudo tee -a /etc/apk/repositories`
+  (apk appends the architecture: release `x86_64`), then `sudo apk update`.
+- Other packages (drivenbymoss, zynthian-webconf, ...): `deploy.sh -a x86_64 -H 127.0.0.1 -P 2232
+  -u user <package>`, or from the CI repository with `sudo apk add`/`upgrade`.
+- zynthian's state and config in the VM: `~user/.config/zynthian`,
+  `~user/.local/share/zynthian/my-data`; logs with `journalctl -b` in the VM.
+- webconf: `http://localhost:8092` (your `-w` port), login user `user`, password `147147`.
+- The UI's websocket (port 8370 in the VM: CUIAs in, `screen_state` and the other feedback out):
+  `ws://localhost:8370` or the next free port (`-S PORT`; run_qemu.sh prints it), e.g. for the
+  zynthian-operator skill: `tools/zynctl.sh --host localhost --port PORT state` (the skill's
+  `zynctl.py` through uv with websocket-client; no venv needed). The image's sshd doesn't
+  allow `ssh -L`; a VM started before the forward existed (2026-11-20) needs a restart for it, or a
+  bridge over SSH: `socat TCP-LISTEN:PORT,bind=127.0.0.1,reuseaddr,fork EXEC:"ssh -p SSHPORT
+  user@127.0.0.1 nc 127.0.0.1 8370"`. The Qt UI needs the `websocket_server` module: the
+  zynthian-ui package bundles it in `/usr/share/zynthian/python` (on the UI's PYTHONPATH).
+- **The websocket listens on localhost only** (upstream d108c4a4a, 2026-11-30; both UIs): remote
+  clients go through webconf's bridge, `ws://HOST/zynws`, behind its login. QEMU's port forward
+  connects to the guest's network address (10.0.2.15), not to its localhost, so in our VMs
+  `qemu_setup.sh` and `qemu_compare.sh` (at every start, also for older disks) put
+  `export ZYNTHIAN_UI_WS_BIND=0.0.0.0` into the VM's `~/.config/zynthian/zynthian_custom_config.sh`
+  (read at each UI start, also RESTART_UI; a running UI is restarted once when the line is added).
+  `ZYNTHIAN_UI_WS_BIND` is our setting (`zyngui/zynthian_websocket.py`), unset = `127.0.0.1`; it is
+  safe in the VMs because their forwards listen on this machine's 127.0.0.1 only. Never set it on a
+  device in a LAN. A VM set up by hand: add the line yourself and restart the UI
+  (`tools/sync_ui.sh -V -R`).
+- Without it (upstream's code, e.g. the Tk VM's `zynthian-ui-tomita`, which ignores the variable;
+  or a device): webconf's bridge, `tools/zynctl.sh --url ws://localhost:WEBCONF/zynws state`
+  (WEBCONF: the VM's forwarded webconf port; on a Nura device `ws://HOST.local:8080/zynws`, webconf
+  listens on 8080 there). Nura's webconf (zynthian-webconf `nura` branch) has the bridge without a
+  login; upstream's webconf (tomita) asks for its login unless the root password is the default one
+  (`--password`, see the zynthian-operator skill).
+
+## A second VM from the same disk
+
+(For upstream zynthian and the Qt port side by side use `qemu_compare.sh`, see below; this is the
+manual way, e.g. for a copy of a VM you have changed.)
+
+Stop the first VM cleanly (`sudo poweroff` in it), copy its disk to a directory of its own and
+start the copy **with the image path as argument**: without it, `run_qemu.sh` finds no `.img.zst`
+in that directory, downloads the latest image and unpacks it over the copy.
+
+```sh
+mkdir -p /mnt/ssd860/qemu/nura-builds-agent-tk
+cp --sparse=always /mnt/ssd860/qemu/nura-builds-agent/zynthian-qemu-amd64.img /mnt/ssd860/qemu/nura-builds-agent-tk/
+tools/run_qemu.sh -d /mnt/ssd860/qemu/nura-builds-agent-tk -D none -A silent -p 2233 -w 8093 \
+    /mnt/ssd860/qemu/nura-builds-agent-tk/zynthian-qemu-amd64.img
+ssh -p 2233 user@127.0.0.1 'sudo sed -i "s/^ZYNTHIAN_UI=.*/ZYNTHIAN_UI=tk/" /etc/default/zynthian; sudo systemctl restart tinydm'
+```
+
+The tools take the port from `NURA_VM_PORT` with `-V` (`NURA_VM_PORT=2233 tools/screenshot.sh -V out.png`).
+
+## Side by side: upstream zynthian and the Qt port
+
+`tools/qemu_compare.sh` runs two VMs from the same image at the V5 kit's screen size
+(800x480, its MIPI DSI panel; scale 1 in both): one with the Qt port (the image's `zynthian-ui`),
+one with upstream zynthian-ui, the Tk UI (`zynthian-ui-tomita` from nura-builds: upstream's
+tomita branch, which the Qt port is based on, with the port patches; `-T vangelis` for the stable
+branch).
+
+```sh
+cd ~/bastel/github/zynthian-ui
+tools/qemu_compare.sh start          # headless, silent: for agents (-g: windows and sound)
+tools/qemu_compare.sh shot DIR       # DIR/qt.png, DIR/tk.png, DIR/side-by-side.png (Tk left)
+tools/qemu_compare.sh ssh tk 'journalctl -b --no-pager | tail'
+tools/qemu_compare.sh status
+tools/qemu_compare.sh stop
+```
+
+- Directories `~/.cache/nura-builds-compare-qt` and `-tk` (`-d BASE`), SSH ports 2242 (Qt) and 2243
+  (Tk), webconf 8100 and 8101 (taken by the builder VM 2240: `-W 8104`), websocket 8390 and 8391
+  (`-p PORT` moves them; check: `tools/zynctl.sh --host 127.0.0.1 --port 8390 state`): its own VMs, not the
+  user's or another agent's. The other tools reach them with `-V` and `NURA_VM_PORT=2242` / `2243`.
+- A new disk (first start, `-r`) links the user's downloaded image (`-i` for another), and is set up
+  once: SSH key, sudo, no firewall and the sequencer's 1 ms timer (`qemu_setup.sh`), nura-builds' package repository (the image has none),
+  `apk upgrade`, grim and font-dejavu, and
+  `ZYNTHIAN_OUTPUT_SCALE=1` in `/etc/default/zynthian` (the image's kiosk package before r21 uses the
+  Duet's scale 1.5 in a VM). Then `switch_ui.sh` installs each VM's zynthian-ui package.
+- The Tk VM needs `zynthian-ui-tomita` (or `-vangelis`) in nura-builds' **x86_64** release (its
+  `upstream` stage, published by Run workflow > architecture `x86_64`). Until then `-T port` runs
+  this repository's own Tk UI (`ZYNTHIAN_UI=tk`) in the Tk VM instead: not upstream's code.
+- Test your changes of the Qt port in the Qt VM: `NURA_VM_PORT=2242 tools/sync_ui.sh -V -r`.
+- Both VMs together: about 6 GB of memory (`-m` per VM, default 3G) and half of this machine's
+  CPUs each.
+- Black Tk screen, the session restarting every few seconds (`journalctl -b | grep -c "Started
+  Tiny"` grows): the Tk UI dies at start; its log is `~/.local/state/tinydm.log` in the VM. Seen
+  with images before 2026-11-09: zynthian-ui didn't depend on font-dejavu yet (`OSError: cannot open
+  resource` from the mixer's `DejaVuSans.ttf`); the script installs it.
+
+## Several zynthians: a LAN between the VMs
+
+QEMU's user-mode network (`-netdev user`, SSH and webconf forwarded) lets a VM reach the host
+(10.0.2.2) but not another VM. For master/slave tests ([multi-zynthian-protocol.md](multi-zynthian-protocol.md))
+`run_qemu.sh -L MAC` adds a second NIC on a VM-to-VM LAN, without root: QEMU's socket multicast
+netdev (`-netdev socket,mcast=230.0.0.1:12345,localaddr=127.0.0.1`); every VM started with `-L`
+on this machine is on it (another group: `NURA_QEMU_LAN=230.0.0.2:12346`). The MAC must be unique
+per VM.
+
+`qemu_compare.sh -l` does it for its two VMs and gives them static addresses on that NIC
+(NetworkManager connection `zynlan`, kept on the disk): **192.168.77.1** (Qt VM, SSH 2242) and
+**192.168.77.2** (the other VM, SSH 2243). Start (or restart) them with it:
+
+```sh
+tools/qemu_compare.sh stop                # VMs running without the LAN
+tools/qemu_compare.sh -g -l start         # windows; without -g headless
+tools/qemu_compare.sh ssh qt ping -c1 192.168.77.2
+```
+
+- `localaddr=127.0.0.1`: multicast on the loopback interface. Through the default interface the
+  host's own sockets didn't get the looped frames on this machine (a plain Python multicast test
+  showed the same), and the VMs' frames would go out to the real LAN.
+- The guest's NIC has a NetworkManager "stable" cloned MAC: `qemu_compare.sh` finds the NIC by its
+  permanent address (`ip -o link`, `permaddr`).
+- The VMs have no firewall (see "One-time setup per disk"). On the devices postmarketOS' firewall
+  drops incoming UDP: the master/slave ports and mDNS need `/etc/nftables.d/50_zynthian-multi.nft`
+  (from nura-builds' `aports/zynthian/zynthian-ui/`, installed by the zynthian-ui package).
+  Checked 2026-11-11: ping both ways, OSC request round trip 0.3 ms.
+- mDNS: both VMs are called `nura-zynthian` (the image's host name), so `.local` names don't tell
+  them apart; the master/slave set-up finds slaves by broadcast or by address
+  (`ZYNTHIAN_MULTI_SLAVES=192.168.77.2`), not by name.
+
+Master/slave set-up of the two VMs (the second runs this branch headless instead of upstream's Tk
+UI; back to that: `NURA_VM_PORT=2243 tools/switch_ui.sh -V tomita` and `ZYNTHIAN_UI=tk` in its
+`/etc/default/zynthian`):
+
+```sh
+NURA_VM_PORT=2243 tools/switch_ui.sh -V -n qt     # this repository's package (has the headless mode)
+NURA_VM_PORT=2243 tools/sync_ui.sh -V             # this branch's code
+tools/qemu_compare.sh ssh tk 'sudo sed -i "s/^ZYNTHIAN_UI=.*/ZYNTHIAN_UI=headless/" /etc/default/zynthian
+    echo "export ZYNTHIAN_MULTI_NAME=slave-vm" | sudo tee -a /etc/default/zynthian'
+tools/qemu_compare.sh ssh tk sudo reboot          # /etc/default/zynthian is read at session start
+NURA_VM_PORT=2242 tools/sync_ui.sh -V             # the master
+tools/qemu_compare.sh ssh qt 'echo "export ZYNTHIAN_MULTI_MODE=master" >> ~/.config/zynthian/zynthian_custom_config.sh'
+NURA_VM_PORT=2242 tools/sync_ui.sh -V -R          # restart the Qt UI (RESTART_UI)
+```
+
+Afterwards code changes go to the slave with `NURA_VM_PORT=2243 tools/sync_ui.sh -V -R` (the
+headless slave handles RESTART_UI on port 1370 too).
+
+## Grow a disk
+
+New disks get 8 GB (`-s SIZE`, the test VM 12 GB), a root filesystem of 7.2 GB: a Qt VM with
+plugins and a few apk upgrades fills it (2026-11-25: the compare pairs' Qt VMs at 89-93 %, an apk
+upgrade ran out of space). The image is raw, GPT, root last (`vda2`, ext4), and its kernel command
+line has `pmos.force-partition-resize`: the initramfs grows the root partition to the disk at
+each boot. Its offline `resize2fs` refuses a filesystem without a recent full fsck, though, so the
+filesystem is grown online in the guest. With the VM stopped:
+
+```sh
+tools/run_qemu.sh -s 16G -d "$VM" -D none -A silent -p 2232 -w 8092 < /dev/null > "$VM/run.log" 2>&1 &
+# (-s for an existing, smaller disk grows the file: truncate, the data stays; run.log says so)
+ssh -p 2232 user@127.0.0.1 'sudo resize2fs /dev/vda2 && df -h /'
+```
+
+The same by hand: `truncate -s 16G "$VM/zynthian-qemu-amd64.img"`, boot, `sudo resize2fs /dev/vda2`.
+`qemu_compare.sh` and `test_vm.sh` pass no size for existing disks (test_vm.sh's `-s 12G` grows only
+smaller ones); for them start `run_qemu.sh -s` once on their directory as above (ports of the
+pair: qemu_compare.sh's), then use them as usual. Done 2026-11-25 for the compare pairs
+(2242/2243, 2252/2253): 16 GB, root 15 GB.
+
+## Stop
+
+```sh
+kill $(cat "$VM/qemu.pid")
+```
+
+## Troubleshooting
+
+- `QEMU lacks modules ...`: the user has to install them (the message names the packages).
+- `no OpenGL for QEMU: no DRM render node (/dev/dri/renderD*)` (or `egl-headless doesn't
+  initialise`; QEMU's own words: `egl: render node init failed`, `eglInitialize failed:
+  EGL_NOT_INITIALIZED`): seen after a kernel update without a reboot. Fixes: reboot, or recreate the
+  DRM device nodes with `sudo udevadm trigger --subsystem-match=drm --action=add`. `-n` starts without
+  OpenGL (software rendering in the guest) when that is what you want.
+- `host port N (...) is taken by ...`: another VM (often another session's pair) holds it; choose
+  other ports (`run_qemu.sh -p/-w/-S`, `test_vm.sh -p` or `NURA_TEST_VM_PORT`, `qemu_compare.sh
+  -p/-W`), see `tools/run_qemu.sh -l`.
+- `can't download the image`: GitHub's release downloads fail at times (HTTP 503/504; the script
+  retries through the API); copy the user's image from `~/.cache/nura-builds` instead.
+- No SSH after a minute: `tail $VM/serial.log` (a login prompt there means the system is up).
+- zynthian hangs removing chains (a snapshot load that never finishes; a thread dump shows
+  `zynmixer.remove_strip` → `removeStrip`): the VM has no sound card with `-A none`, and its PipeWire
+  graph can stop (pw-top: every node at quantum 0, zynthian's nodes driven by `Midi-Bridge`). zynmixer
+  waits for a JACK period that never comes (upstream log: `removeStrip()`). Restart the session
+  (`sudo systemctl restart tinydm`); for long runs use `-A silent` (an Intel HDA card on QEMU's
+  `none` backend: the guest's audio clock runs, nothing reaches the host). Seen 2026-11-08, cause
+  of the stop not known yet.
+- SSH times out "during banner exchange" after a reboot of the VM: the guest got 10.0.2.16, the
+  port forward goes to 10.0.2.15. Before 2026-11-09 the firmware tried PXE on the virtio NIC before
+  the disk, with the NIC's own MAC, and took .15 from QEMU's DHCP; NetworkManager (cloned "stable"
+  MAC) then got .16 and asks for it again at every boot. `run_qemu.sh` now boots the disk first
+  (`bootindex=0`, no NIC ROM, OVMF's PXE off). A disk that has the .16 lease: start it fresh (`-r`),
+  or delete `/var/lib/NetworkManager/internal-*-eth0.lease` in the guest. Not with `debugfs -w` on
+  a VM that was killed: the ext4 journal replay at the next boot brings the file back.

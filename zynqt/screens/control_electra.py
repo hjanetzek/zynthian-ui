@@ -728,15 +728,16 @@ class ElectraLayoutModel(QObject):
     @Property("QVariantList", notify=layoutChanged)
     def labels(self):
         """The page's labels: row, first, last (columns), text, colorIndex (the section's); on an
-        Electra source's native page its groups: also color (the group's, "RRGGBB") and rows (> 1:
-        a frame over that many rows)"""
+        Electra source's native page its groups: also color (the group's, "RRGGBB"), rows (> 1:
+        a frame over that many rows) and variant (default, highlighted, buttonlike)"""
         m = self.model
         p = m.current_page
         if p is None:
             return []
         if p.groups is not None:
             return [{"row": g["row"], "first": g["column"], "last": g["column"] + g["columns"] - 1,
-                     "text": g["name"], "colorIndex": 0, "color": g["color"], "rows": g["rows"]}
+                     "text": g["name"], "colorIndex": 0, "color": g["color"], "rows": g["rows"],
+                     "variant": g.get("variant", "default")}
                     for g in p.groups]
         out = []
         for row, first, last, text in p.labels:

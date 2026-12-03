@@ -18,7 +18,12 @@ Usage: qemu_compare.sh [options] [start | stop | status | shot [DIR] | ssh qt|tk
               Qt port is based on) or vangelis (stable); "port" for this repository'"'"'s own Tk UI
               (ZYNTHIAN_UI=tk) instead
   -R WxH      screen size (default 800x480: the V5 kit'"'"'s display)
-  -r          fresh disks from the image (discards both VMs'"'"' changes)
+  -r          fresh disks from the image (discards both VMs'"'"' changes; overlays: new ones of the
+              current base)
+  -b          disks: overlays of the base VM (tools/vm_new.sh, docs/qemu-testing.md "The base VM")
+              instead of raw copies of the image: new in seconds, packages current. Default -d
+              then $ZYN_VM_BASE/compare-base (pass -p/-W when a pair runs on the default ports).
+              Directories with an overlay (disk.qcow2) are used as ones without -b too
   -i IMAGE    the image (.img.zst) for new disks (default: the user'"'"'s downloaded one,
               ~/.cache/nura-builds/zynthian-qemu-amd64.img.zst, else run_qemu.sh downloads it)
   -d BASE     directories BASE-qt and BASE-tk (default $ZYN_VM_BASE/nura-builds-compare, ZYN_VM_BASE defaults to ~/.cache)
@@ -45,14 +50,15 @@ here=$(cd "$(dirname "$0")" && pwd)
 
 usage() { printf '%s\n' "$usage_text"; exit "${1:-0}"; }
 
-gui=0 tk=tomita res=800x480 reset=0 base=${ZYN_VM_BASE:-${XDG_CACHE_HOME:-$HOME/.cache}}/nura-builds-compare port=2242 web= mem=3G lan=0
+gui=0 tk=tomita res=800x480 reset=0 base= port=2242 web= mem=3G lan=0 use_base=0
 image=${ZYN_VM_BASE:-${XDG_CACHE_HOME:-$HOME/.cache}}/nura-builds/zynthian-qemu-amd64.img.zst
-while getopts gT:R:ri:d:p:W:m:lh opt; do
+while getopts gT:R:rbi:d:p:W:m:lh opt; do
 	case $opt in
 		g) gui=1 ;;
 		T) tk=$OPTARG ;;
 		R) res=$OPTARG ;;
 		r) reset=1 ;;
+		b) use_base=1 ;;
 		i) image=$OPTARG ;;
 		d) base=$OPTARG ;;
 		p) port=$OPTARG ;;
@@ -64,6 +70,13 @@ while getopts gT:R:ri:d:p:W:m:lh opt; do
 	esac
 done
 shift $((OPTIND - 1))
+if [ -z "$base" ]; then
+	if [ $use_base = 1 ]; then
+		base=${ZYN_VM_BASE:-/mnt/ssd860/qemu}/compare-base
+	else
+		base=${ZYN_VM_BASE:-${XDG_CACHE_HOME:-$HOME/.cache}}/nura-builds-compare
+	fi
+fi
 cmd=${1:-start}
 [ $# -eq 0 ] || shift
 case $tk in vangelis | tomita | port) ;; *) usage 1 ;; esac
@@ -96,25 +109,36 @@ start_vm() {
 		return
 	fi
 	mkdir -p "$dir"
-	# A new disk from the image: run_qemu.sh unpacks the .img.zst it finds in its directory (a link
-	# to the user's download, so it isn't downloaded again)
-	if [ ! -e "$dir/zynthian-qemu-amd64.img.zst" ] && [ -f "$image" ]; then
-		ln -sf "$image" "$dir/zynthian-qemu-amd64.img.zst"
-	fi
 	set -- -d "$dir" -R "$res" -m "$mem" -p "$(vm_port "$v")" -w "$(vm_web "$v")" -S "$(vm_ws "$v")"
-	[ $reset = 0 ] || set -- "$@" -r
+	if [ $use_base = 1 ] || [ -f "$dir/disk.qcow2" ]; then
+		# An overlay of the base VM (vm_new.sh; -r: a new one of the current base)
+		[ ! -f "$dir/zynthian-qemu-amd64.img" ] || { echo "$v: $dir has a raw disk: another -d for -b" >&2; exit 1; }
+		[ $reset = 0 ] || rm -f "$dir/disk.qcow2"
+		[ -f "$dir/disk.qcow2" ] ||
+			"$here/vm_new.sh" --no-start -p "$(vm_port "$v")" -w "$(vm_web "$v")" -S "$(vm_ws "$v")" "$dir"
+		disk=$dir/disk.qcow2
+	else
+		# A new disk from the image: run_qemu.sh unpacks the .img.zst it finds in its directory (a link
+		# to the user's download, so it isn't downloaded again)
+		if [ ! -e "$dir/zynthian-qemu-amd64.img.zst" ] && [ -f "$image" ]; then
+			ln -sf "$image" "$dir/zynthian-qemu-amd64.img.zst"
+		fi
+		[ $reset = 0 ] || set -- "$@" -r
+		disk=$dir/zynthian-qemu-amd64.img
+	fi
 	[ $lan = 0 ] || set -- "$@" -L "$(vm_lan_mac "$v")"
 	if [ $gui = 1 ]; then
 		set -- "$@" -D gtk
 	else
 		set -- "$@" -D none -A silent
 	fi
+	[ "$disk" = "$dir/zynthian-qemu-amd64.img" ] || set -- "$@" "$disk"
 	echo "$v: starting (SSH $(vm_port "$v"), webconf $(vm_web "$v"), websocket $(vm_ws "$v"), log $dir/run.log)"
 	NURA_QEMU_PORT_HINT="qemu_compare.sh -p PORT (SSH PORT/PORT+1, websocket 8370 + PORT - 2222 and +1), -W PORT (webconf PORT/PORT+1)" \
 		setsid "$here/run_qemu.sh" "$@" < /dev/null > "$dir/run.log" 2>&1 &
 	# the next VM uses the image this one may be downloading: wait until its disk exists
 	i=0
-	while [ ! -f "$dir/zynthian-qemu-amd64.img" ] || [ -z "$(vm_pid "$v")" ]; do
+	while [ ! -f "$disk" ] || [ -z "$(vm_pid "$v")" ]; do
 		i=$((i + 1))
 		if [ $i -gt 600 ] || ! kill -0 $! 2>/dev/null; then
 			echo "$v: QEMU didn't start:" >&2

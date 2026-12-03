@@ -1,0 +1,163 @@
+# Shared by tools/vm_new.sh and tools/vm_base.sh (sourced): the base VM's directory, overlay
+# directories, ports, starting and stopping a VM (docs/qemu-testing.md, "The base VM").
+#
+# Layout under $ZYN_VM_BASE (default /mnt/ssd860/qemu):
+#   base/zynthian-base-YYYYMMDD[-N].qcow2   a base version (read-only), with .info (metadata)
+#   base/base-current                       symlink to the newest version
+#   NAME/disk.qcow2                         an overlay (vm_new.sh), its backing file a base version
+#   NAME/vm.env                             the overlay's base version and host ports
+
+vm_root=${ZYN_VM_BASE:-${NURA_QEMU_DRIVE:-/mnt/ssd860/qemu}}
+base_dir=$vm_root/base
+current=$base_dir/base-current
+
+vm_ssh_opts="-o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=10 -o ServerAliveInterval=30"
+
+die() { echo "$*" >&2; exit 1; }
+
+need_qemu_img() {
+	command -v qemu-img >/dev/null || die "qemu-img not found (Arch: sudo pacman -S qemu-img; Debian: qemu-utils)"
+}
+
+check_root() {
+	[ -d "$vm_root" ] || die "$vm_root doesn't exist (the VM drive not mounted? ZYN_VM_BASE)"
+}
+
+# NAME (a directory under $vm_root) or a path (with a /)
+vm_dir_of() {
+	case $1 in
+		*/*) echo "$1" ;;
+		*) echo "$vm_root/$1" ;;
+	esac
+}
+
+# The PID of the VM in DIR (run_qemu.sh's qemu.pid), if it runs
+vm_pid() { [ -f "$1/qemu.pid" ] && kill -0 "$(cat "$1/qemu.pid")" 2>/dev/null && cat "$1/qemu.pid"; }
+
+# vm_ssh PORT [CMD...]
+vm_ssh() {
+	p=$1
+	shift
+	# shellcheck disable=SC2086 # several options
+	ssh $vm_ssh_opts -p "$p" user@127.0.0.1 "$@"
+}
+
+# The file a qcow2's backing file resolves to (empty: none)
+backing_of() {
+	qemu-img info -U --output=json "$1" 2>/dev/null |
+		sed -n 's/^ *"full-backing-filename": *"\(.*\)",*$/\1/p' | head -n 1
+}
+
+# Allocated size of a file, human readable
+alloc_of() { du -h "$1" 2>/dev/null | cut -f 1; }
+
+port_free() { ! ss -Hltn "sport = :$1" 2>/dev/null | grep -q .; }
+
+# Free host ports for a VM in DIR: SSH 2400+N, webconf 8200+N, websocket 8600+N with the first N
+# where all three are free and no other overlay's vm.env has them (stopped overlays keep theirs).
+# (Below 2400 and the websocket ports 8370-8499 are the fixed VMs': the user's 2222/8080, the
+# builder 2240, the compare pairs 2242/2243, 2252/2253, the test VM 2262, ZynthianOS 2272, ...)
+# Sets SSH_PORT WEB_PORT WS_PORT
+pick_ports() {
+	own=$1
+	reserved=$(for f in "$vm_root"/*/vm.env; do
+		[ -f "$f" ] && [ "$(dirname "$f")" != "$own" ] || continue
+		sed -n 's/^\(SSH\|WEB\|WS\)_PORT=//p' "$f"
+	done)
+	n=0
+	while :; do
+		ok=1
+		for p in $((2400 + n)) $((8200 + n)) $((8600 + n)); do
+			if ! port_free "$p" || echo "$reserved" | grep -qx "$p"; then
+				ok=0
+				break
+			fi
+		done
+		[ $ok = 0 ] || break
+		n=$((n + 1))
+		[ $n -lt 200 ] || die "no free ports in 2400-2599 / 8200-8399 / 8600-8799"
+	done
+	SSH_PORT=$((2400 + n)) WEB_PORT=$((8200 + n)) WS_PORT=$((8600 + n))
+}
+
+# vm_env_write DIR: vm.env from BASE, SSH_PORT, WEB_PORT, WS_PORT
+vm_env_write() {
+	cat > "$1/vm.env.tmp" <<EOF
+# tools/vm_new.sh: an overlay of the base VM (docs/qemu-testing.md, "The base VM")
+BASE=$BASE
+SSH_PORT=$SSH_PORT
+WEB_PORT=$WEB_PORT
+WS_PORT=$WS_PORT
+CREATED=${CREATED:-$(date -Iseconds)}
+EOF
+	mv "$1/vm.env.tmp" "$1/vm.env"
+}
+
+# start_vm DIR DISK [run_qemu.sh options...]: start it in the background (run.log in DIR) with
+# SSH_PORT/WEB_PORT/WS_PORT and wait until its sshd answers. Default headless, a silent sound card
+# (the guest's audio clock runs), 4G, 4 CPUs; later options win
+start_vm() {
+	dir=$1 disk=$2
+	shift 2
+	[ -z "$(vm_pid "$dir")" ] || die "$dir: already running (PID $(vm_pid "$dir"))"
+	rm -f "$dir/qemu.pid"
+	NURA_QEMU_PORT_HINT="vm_new.sh -p (SSH), -w (webconf), -S (websocket)" \
+		setsid "$tools_dir/run_qemu.sh" -d "$dir" -D none -A silent -m 4G -c 4 \
+		-p "$SSH_PORT" -w "$WEB_PORT" -S "$WS_PORT" "$@" "$disk" < /dev/null > "$dir/run.log" 2>&1 &
+	runner=$!
+	i=0
+	while [ -z "$(vm_pid "$dir")" ]; do
+		i=$((i + 1))
+		if [ $i -gt 600 ] || ! kill -0 $runner 2>/dev/null; then
+			echo "QEMU didn't start:" >&2
+			tail -n 20 "$dir/run.log" >&2
+			exit 1
+		fi
+		sleep 0.2
+	done
+	wait_ssh "$dir" "$SSH_PORT"
+}
+
+# wait_ssh DIR PORT: until the VM's sshd answers (QEMU can still fail after writing its PID file,
+# e.g. "eglInitialize failed": then its error from run.log)
+wait_ssh() {
+	i=0
+	until ssh-keyscan -T 2 -p "$2" 127.0.0.1 >/dev/null 2>&1; do
+		if [ -z "$(vm_pid "$1")" ]; then
+			echo "QEMU exited:" >&2
+			tail -n 20 "$1/run.log" >&2
+			exit 1
+		fi
+		i=$((i + 1))
+		[ $i -lt 300 ] || die "no SSH on port $2 after 5 minutes (see $1/serial.log)"
+		sleep 1
+	done
+}
+
+# kill_pid PID: SIGTERM, SIGKILL after 10 s; returns when it is gone
+kill_pid() {
+	kill "$1" 2>/dev/null || return 0
+	i=0
+	while kill -0 "$1" 2>/dev/null; do
+		i=$((i + 1))
+		[ $i -ne 50 ] || kill -9 "$1" 2>/dev/null || true
+		sleep 0.2
+	done
+}
+
+# stop_vm DIR PORT: sudo poweroff, then kill after 90 s (systemd's default stop timeout)
+stop_vm() {
+	pid=$(vm_pid "$1") || { echo "$1: not running"; return 0; }
+	vm_ssh "$2" 'sudo poweroff' 2>/dev/null || true
+	i=0
+	while kill -0 "$pid" 2>/dev/null; do
+		i=$((i + 1))
+		if [ $i -ge 180 ]; then
+			echo "no clean shutdown in 90 s: killing QEMU" >&2
+			kill_pid "$pid"
+			break
+		fi
+		sleep 0.5
+	done
+	rm -f "$1/qemu.pid"
+}

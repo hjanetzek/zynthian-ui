@@ -21,6 +21,7 @@
 #
 # ********************************************************************
 
+from zynconf import zynthian_paths
 import ctypes
 import logging
 from os.path import dirname, realpath
@@ -191,10 +192,10 @@ class zynseq(zynthian_engine):
     def __init__(self, state_manager=None, proc=None):
         self.state_manager = state_manager
         self.proc = proc
-        self.custom_gui_fpath = "/zynthian/zynthian-ui/zyngui/zynthian_widget_tempo.py"
+        self.custom_gui_fpath = f"{zynthian_paths.ui_dir}/zyngui/zynthian_widget_tempo.py"
 
         try:
-            self.libseq = ctypes.cdll.LoadLibrary(dirname(realpath(__file__))+"/build/libzynseq.so")
+            self.libseq = ctypes.cdll.LoadLibrary(zynthian_paths.native_lib("libzynseq.so", dirname(realpath(__file__)) + "/build"))
             self.libseq.getSequenceName.restype = ctypes.c_char_p
 
             self.libseq.addNote.argtypes = [ctypes.c_uint32, ctypes.c_uint8, ctypes.c_uint8, ctypes.c_float, ctypes.c_float]

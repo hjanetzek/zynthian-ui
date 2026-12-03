@@ -21,12 +21,26 @@
 #
 # ******************************************************************************
 
+from zynconf import zynthian_paths
 import os
 import logging
 import tkinter
 from pathlib import Path
-from bs4 import BeautifulSoup
-from tkinterweb import HtmlFrame
+
+# The help viewer needs tkinterweb (with its Tkhtml library) and bs4. Without
+# them (e.g. not packaged for the system) the help screen is unavailable.
+# get_index() (also used by zynthian-webconf) needs bs4 only.
+try:
+    from bs4 import BeautifulSoup
+except ImportError as e:
+    logging.warning(f"Help index not available => {e}")
+try:
+    from tkinterweb import HtmlFrame
+    help_available = "BeautifulSoup" in globals()
+except ImportError as e:
+    logging.warning(f"Help viewer not available => {e}")
+    help_available = False
+    HtmlFrame = tkinter.Frame  # Placeholder, so the class below can be defined
 
 
 # Zynthian specific modules
@@ -77,7 +91,7 @@ def is_in_dir(fpath, dpath):
 
 class zynthian_gui_help(HtmlFrame):
 
-    help_dir = os.environ.get('ZYNTHIAN_HELP_DIR', "/zynthian/zynthian-help")
+    help_dir = zynthian_paths.help_dir
 
     # Scale for touch swipe action after-roll
     touch_swipe_roll_scale = [1, 0, 1, 1, 2, 2, 2, 4, 4, 4, 4, 4]  # 1, 0, 1, 0, 1, 0, 1, 0,
@@ -465,3 +479,68 @@ class zynthian_gui_help(HtmlFrame):
             self.zyngui.tts.announce(tts, False, False, False)
 
 # -------------------------------------------------------------------------------
+
+
+# ------------------------------------------------------------------------------
+# Stand-in without the help viewer
+# ------------------------------------------------------------------------------
+
+if not help_available:
+    _help_viewer = zynthian_gui_help
+
+    class zynthian_gui_help(tkinter.Frame):
+        """Same interface as the help viewer, shows nothing. The index (webconf's help page)
+        still works with bs4."""
+
+        help_dir = zynthian_paths.help_dir
+        get_index = _help_viewer.__dict__["get_index"]
+
+        def __init__(self):
+            self.shown = False
+            self.zyngui = zynthian_gui_config.zyngui
+            super().__init__(zynthian_gui_config.top)
+
+        def load_file(self, fpath):
+            logging.warning(f"Help viewer not available, can't show {fpath}")
+
+        def set_html(self, html):
+            logging.warning("Help viewer not available")
+
+        def build_view(self):
+            return True
+
+        def hide(self):
+            self.shown = False
+
+        def show(self):
+            self.shown = True
+
+        def back_action(self):
+            return False
+
+        def zynpot_cb(self, i, dval):
+            return True
+
+        def switch(self, i, t):
+            return False
+
+        def switch_select(self, t='S'):
+            pass
+
+        def arrow_up(self):
+            pass
+
+        def arrow_down(self):
+            pass
+
+        def arrow_left(self):
+            pass
+
+        def arrow_right(self):
+            pass
+
+        def refresh_loading(self):
+            pass
+
+        def plot_zctrls(self):
+            pass

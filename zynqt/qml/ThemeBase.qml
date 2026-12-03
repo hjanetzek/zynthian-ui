@@ -351,6 +351,15 @@ QtObject {
     property color electraGreen: "#03a598"
     property color electraPurple: "#c44795"
     property color electraBackground: panel
+    // The active set of the electra layouts (ElectraLayout, docs/qt-electra-layout.md "Active
+    // row"): what the active row's encoders drive as it is, the rest dimmed to electraDimOpacity
+    // ("dim", the Electra's default), or nothing dimmed and the active cells on
+    // electraActiveBackground ("background", the Electra's alternative style); the change
+    // fades in electraDimMs (animations on), else at once
+    property string electraActiveStyle: "dim"
+    property real electraDimOpacity: 0.45
+    property color electraActiveBackground: Qt.tint(panel, Qt.rgba(1, 1, 1, 0.12))
+    property int electraDimMs: 80
     // The colours of Electra sources' controls and groups on their native pages (ElectraLayout,
     // docs/qt-electra-layout.md "Native placement"): the Electra's palette (the editor's six
     // colours, "RRGGBB" upper case) -> the tokens above; any other colour as it is. A theme

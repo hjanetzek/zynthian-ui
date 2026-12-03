@@ -3,8 +3,11 @@
 // ElectraEnvelopeCell and the controlGrid* tokens). At the top the group bar (the chains), the
 // slot tiles of the current group (chain controllers, processors, the mixer strip) and the page
 // tabs of the current slot; below them the page: rows x columns cells, a label band over each
-// row (its groups), the row numbers at the left (rows in control sets of two), the active row's
-// encoder window framed. Cells are created once per layout: only their content changes.
+// row (its groups), the row numbers at the left (rows in control sets of two, the active row's
+// lit). As on the Electra, what the active row's encoders drive is the active set: the other
+// cells and the groups not framing an active cell are dimmed (Theme.electraActiveStyle "dim"), or
+// the active cells get a lighter background ("background"). Cells are created once per layout:
+// only their content changes.
 import QtQuick
 
 Item {
@@ -17,6 +20,9 @@ Item {
     readonly property real gap: Theme.controlGridGap
     readonly property real barHeight: Math.max(18, Math.min(40, Math.round(height * 0.075)))
     readonly property real textSize: Math.max(Theme.tkPx(7), Math.round(barHeight * 0.5))
+    // The active set shown (a page with cells, not in select mode); dimming, or the background
+    readonly property bool showActive: !em.pageEmpty && !cc.selectMode && em.pageKind !== "lanes"
+    readonly property bool dimStyle: Theme.electraActiveStyle !== "background"
 
     // A colour index's colour (sections, groups): the theme's controlGridColors
     function accent(colorIndex) {
@@ -225,6 +231,7 @@ Item {
             Item {
                 id: label
                 required property var modelData
+                required property int index
                 readonly property bool electra: modelData.color !== undefined
                 readonly property color tint: electra ? Theme.electraColor(modelData.color) : root.accent(modelData.colorIndex)
                 readonly property int frameRows: electra && modelData.rows > 1 ? modelData.rows : 0
@@ -233,6 +240,8 @@ Item {
                 y: modelData.row * page.rowHeight
                 width: (modelData.last - modelData.first + 1) * page.cellWidth - root.gap
                 height: page.labelHeight
+                opacity: root.dimStyle && root.showActive && root.em.labelsActive[index] !== true ? Theme.electraDimOpacity : 1
+                Behavior on opacity { enabled: Theme.animationsEnabled; NumberAnimation { duration: Theme.electraDimMs } }
                 Rectangle {
                     visible: label.frameRows === 0
                     width: parent.width
@@ -290,6 +299,11 @@ Item {
                 readonly property int row: Math.floor(index / root.columns)
                 readonly property int column: index % root.columns
                 readonly property bool isWidget: ctrl !== null && ctrl.isWidget
+                // in the active set (the active row's encoders drive it)
+                readonly property bool lit: ctrl !== null && ctrl.selected
+                readonly property bool litBackground: !root.dimStyle && root.showActive && lit
+                opacity: root.dimStyle && root.showActive && !lit ? Theme.electraDimOpacity : 1
+                Behavior on opacity { enabled: Theme.animationsEnabled; NumberAnimation { duration: Theme.electraDimMs } }
                 x: page.gridX + column * page.cellWidth
                 y: row * page.rowHeight + page.labelHeight + 1
                 width: (ctrl ? ctrl.span : 1) * page.cellWidth - root.gap
@@ -304,6 +318,8 @@ Item {
                     ctrl: slot.ctrl
                     dimmed: root.cc.selectMode
                     accent: root.cellAccent(slot.ctrl)
+                    color: slot.litBackground ? Theme.electraActiveBackground
+                                              : slot.ctrl !== null && slot.ctrl.active ? Theme.panel : Theme.panelHighlight
                 }
                 ElectraEnvelopeCell {
                     anchors.fill: parent
@@ -311,6 +327,7 @@ Item {
                     ctrl: slot.ctrl
                     dimmed: root.cc.selectMode
                     accent: root.cellAccent(slot.ctrl)
+                    color: slot.litBackground ? Theme.electraActiveBackground : Theme.panel
                 }
                 // An Electra preset's Lua widget (its own touch and knobs)
                 Loader {
@@ -321,6 +338,7 @@ Item {
                             ctrl: slot.ctrl
                             dimmed: root.cc.selectMode
                             accent: root.cellAccent(slot.ctrl)
+                            background: slot.litBackground ? Theme.electraActiveBackground : Theme.electraBackground
                         }
                     }
                 }
@@ -341,19 +359,6 @@ Item {
                 }
                 ElectraCellTouch { ctrl: slot.ctrl; enabled: !slot.isWidget }
             }
-        }
-
-        // The active row's encoder window
-        Rectangle {
-            visible: !root.em.pageEmpty && !root.cc.selectMode && root.em.pageKind !== "lanes"
-            x: page.gridX + root.em.windowFirst * page.cellWidth - 2
-            y: root.em.activeRow * page.rowHeight - 2
-            width: root.em.windowCount * page.cellWidth - root.gap + 4
-            height: page.rowHeight - root.gap + 4
-            z: 3
-            color: "transparent"
-            border.color: Theme.frameActive
-            border.width: 2
         }
 
         // The page's widget (envelope, filter, plugin widgets, ...) over the active row for

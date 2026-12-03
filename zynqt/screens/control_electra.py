@@ -314,13 +314,9 @@ class ElectraCellProxy(ControllerProxy):
 
     @Property(bool, notify=stateChanged)
     def selected(self):
-        """In the active row's encoder window"""
-        m = self.model
-        c = self.cell
-        if c is None or c.row != m.row:
-            return False
-        cols = m.window_columns()
-        return any(c.column <= col < c.column + c.span for col in cols)
+        """In the active set: the active row's encoders drive it (a widget spanning rows as a
+        whole); ElectraLayout dims the others"""
+        return self.model.cell_active(self.cell)
 
     @Property(bool, notify=stateChanged)
     def current(self):
@@ -745,6 +741,11 @@ class ElectraLayoutModel(QObject):
             out.append({"row": row, "first": first, "last": last, "text": text,
                         "colorIndex": c.color_index if c is not None else 0})
         return out
+
+    @Property("QVariantList", notify=stateChanged)
+    def labelsActive(self):
+        """Per label (labels): it frames a cell of the active set (else dimmed)"""
+        return self.model.labels_active()
 
     @Property(int, notify=stateChanged)
     def activeRow(self):

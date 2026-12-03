@@ -31,12 +31,26 @@ screen of its own: navigation, encoder pushes, MIDI learn, the controller option
 - **The page tabs** of the current slot (only with more than one page).
 - **The page**: rows of cells; above each row a label band (runs of a group's cells: the group's
   name, a line in its section's colour); at the left the row numbers (control sets of two rows
-  shaded alike, the active row lit); the active row's encoder window framed (`frameActive`); the
-  selected cell with the grid's `controlGridCurrent` frame.
+  shaded alike, the active row lit in `select`); the active set undimmed, the rest dimmed (below
+  "Active row"); the selected cell with the grid's `controlGridCurrent` frame.
 - **Cells** (Electra sources: in the Electra's own places, below "Native placement"): the grid layouts' `ControlCell` (themed: every theme's cell look applies), and
   `ElectraEnvelopeCell` for an envelope: one cell over a column per stage (A, D, S, R or A, D, R),
   the curve across the top, each stage's name and value in its column, so each stage stays under
   its encoder.
+- **Active row** (the Electra's dim / highlight of the active control set, firmware
+  `PageView`): what the active row's encoders drive is the active set, everything else is dimmed.
+  A control is active when one of the active row's encoder places (the encoder window's columns
+  on the active row) is one of its places: on native pages the page view's knobs, on packed pages
+  the window's cells; a widget spanning rows (PATTERNS, Send LFO's scope) is active as a whole
+  when the active row is one of its rows. A group (a native page's group label or frame, a packed
+  page's label) is active when it frames an active cell, by geometry (model `cell_active`,
+  `active_cells`, `area_active`, `labels_active`; QML `ElectraCellProxy.selected`,
+  `labelsActive`). Inactive cells (their content, Lua widgets included) and groups are drawn at
+  `electraDimOpacity` (0.45); the row number keeps its accent, there is no window frame. Tokens:
+  `electraActiveStyle` "dim" (default) or "background" (the Electra's alternative: nothing dimmed,
+  the active cells on `electraActiveBackground`, the panel tinted lighter), `electraDimMs` (80 ms
+  fade with animations on, else at once). Touch selection, row stepping and row taps move the
+  active row; the set follows. Not shown in select mode or on an empty or lanes page.
 - **Widgets**: a page's widget (filter, plugin widgets, ...) shows over the active row for
   `controlGridWidgetMs` after a change, as in the grid layouts (not for the envelope widget: the
   envelope cell shows it). Third-party widgets of the widget shim keep their placement (an

@@ -190,3 +190,50 @@ def test_other_grids_and_engines_keep_the_packing():
     assert not any(p.native for p in pages)
     pages, _ = pages_of(native=False)
     assert not any(p.native for p in pages)
+
+
+def model_on(page, row, window=0, encoders=4, views_file="euclidean-pages-native.json", name="Euclidean"):
+    pages, proc = pages_of(views_file=views_file)
+    m = em.ElectraModel(None, 6, 6, encoders=encoders)
+    slot = em.ElectraSlot(em.SLOT_PROC, proc, name)
+    slot.pages = pages
+    m._slots, m._chain = [slot], None
+    m.slot, m.page, m.row, m.window = 0, page, row, window
+    return m
+
+
+def test_active_set_on_a_native_page():
+    m = model_on(1, 0)                      # Config, row 1, columns 0-3
+    assert {c.name for c in m.active_cells()} == {c.name for c in m.cells if c.row == 0 and c.column < 4}
+    groups = dict(zip([g["name"] for g in m.current_page.groups], m.labels_active()))
+    assert groups["CLOCK IN"] and not groups["MIDI OUT"] and not groups["SNAPSHOTS"]
+    # the frame over rows 3-4: active on either row, not elsewhere
+    assert not groups["PATTERN MIDI CHANNELS"]
+    for row in (2, 3):
+        m.row = row
+        assert dict(zip([g["name"] for g in m.current_page.groups], m.labels_active()))["PATTERN MIDI CHANNELS"]
+    m.row, m.window = 0, 1
+    groups = dict(zip([g["name"] for g in m.current_page.groups], m.labels_active()))
+    assert groups["MIDI OUT"] and not groups["CLOCK IN"]
+
+
+def test_tall_widget_is_active_as_a_whole_on_its_rows():
+    m = model_on(0, 0)                      # Patterns: PATTERNS spans rows 0-4
+    patterns = next(c for c in m.cells if c.is_widget and c.name == "PATTERNS")
+    for row in range(5):
+        for window in (0, 1):
+            m.row, m.window = row, window
+            assert m.cell_active(patterns)
+            assert m.active_cells() == [patterns]
+    m.row, m.window = 5, 0
+    assert not m.cell_active(patterns)
+    assert [c.name for c in m.active_cells()] == ["TEMPO", "LOOP", "HUMANIZE", "QUICK MODE"]
+
+
+def test_tall_controls_of_send_lfo():
+    m = model_on(0, 0, encoders=6, views_file="sendlfo-pages.json", name="Send LFO")
+    rate = next(c for c in m.cells if c.name == "RATE Hz")
+    m.row = 1                               # the tall cells' second row: still lit as a whole
+    assert m.cell_active(rate)
+    m.row = 3
+    assert not m.cell_active(rate)

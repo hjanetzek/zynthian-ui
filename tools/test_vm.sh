@@ -9,6 +9,8 @@ Usage: test_vm.sh [options] COMMAND [ARGS...]
   status             PID, ports, disk, the synced trees
   setup              start it if needed and install everything the suite needs (idempotent: run it
                      on a fresh disk, -r setup builds one from the image)
+  setup-deps         only the packages, jackd'"'"'s files and the venv, nothing that changes the
+                     session (what tools/vm_base.sh puts into the base VM)
   sync [DIR]         copy the checkout DIR (default: the one of the current directory, else this
                      script'"'"'s) into the VM as ~/zynthian-ui-test/NAME (NAME: DIR'"'"'s directory name),
                      with zyncoder and zynthian-data/snapshots next to it; .git, venvs, build
@@ -23,6 +25,12 @@ Usage: test_vm.sh [options] COMMAND [ARGS...]
 
   -t NAME     the tree'"'"'s name in the VM (default: the checkout'"'"'s directory name)
   -r          start from a fresh disk (discards the VM'"'"'s changes; then run setup)
+  -b          the disk: an overlay of the base VM (tools/vm_new.sh, docs/qemu-testing.md "The base
+              VM") instead of a raw copy of the image: new in seconds, the packages and test
+              dependencies already in it (setup then takes about half a minute). Default
+              directory then $ZYN_VM_BASE/test-base, ports from its vm.env (picked free, -p
+              overrides). A directory with an overlay (disk.qcow2) is used as one without -b too;
+              -r makes a new overlay of the current base
   -B          run: don'"'"'t build the native libraries first
   -i IMAGE    the image for new disks (default: the user'"'"'s download,
               ~/.cache/nura-builds/zynthian-qemu-amd64.img.zst)
@@ -45,12 +53,13 @@ usage() { printf '%s\n' "$usage_text"; exit "${1:-0}"; }
 
 dir=${NURA_TEST_VM_DIR:-}
 drive=${ZYN_VM_BASE:-${NURA_QEMU_DRIVE:-/mnt/ssd860/qemu}}
-port=${NURA_TEST_VM_PORT:-2262} mem=4G cpus=8 reset=0 build=1 name=
+port=${NURA_TEST_VM_PORT:-} mem=4G cpus=8 reset=0 build=1 name= use_base=0
 image=${ZYN_VM_BASE:-${XDG_CACHE_HOME:-$HOME/.cache}}/nura-builds/zynthian-qemu-amd64.img.zst
-while getopts t:rBi:d:p:m:c:h opt; do
+while getopts t:rbBi:d:p:m:c:h opt; do
 	case $opt in
 		t) name=$OPTARG ;;
 		r) reset=1 ;;
+		b) use_base=1 ;;
 		B) build=0 ;;
 		i) image=$OPTARG ;;
 		d) dir=$OPTARG ;;
@@ -65,7 +74,8 @@ shift $((OPTIND - 1))
 [ $# -ge 1 ] || usage 1
 cmd=$1
 shift
-web=$((port - 2262 + 8162))
+port_given=$port
+[ $use_base = 0 ] || [ -n "$dir" ] || dir=$drive/test-base
 
 # The VM's directory: given (-d, NURA_TEST_VM_DIR), on the VM drive, or in ~/.cache, but not a new
 # disk in ~/.cache only because the drive isn't there right now
@@ -84,6 +94,17 @@ if [ -z "$dir" ]; then
 		fi
 	fi
 fi
+# An overlay of the base VM (-b, or a directory vm_new.sh made): its ports from vm.env
+overlay=0
+if [ $use_base = 1 ] || [ -f "$dir/disk.qcow2" ]; then
+	overlay=1
+	[ ! -f "$dir/zynthian-qemu-amd64.img" ] || { echo "$dir has a raw disk (not an overlay): another -d for -b" >&2; exit 1; }
+	if [ -z "$port" ] && [ -f "$dir/vm.env" ]; then
+		port=$(sed -n 's/^SSH_PORT=//p' "$dir/vm.env")
+	fi
+fi
+port=${port:-2262}
+web=$((port - 2262 + 8162))
 base=zynthian-ui-test   # in the VM's home: NAME/, zyncoder/, zynthian-data/snapshots/
 
 ssh_opts="-o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=10 -o ServerAliveInterval=30"
@@ -110,6 +131,15 @@ start_vm() {
 	if [ -n "$(vm_pid)" ]; then
 		[ $reset = 0 ] || { echo "the VM is running: stop it before -r" >&2; exit 1; }
 		echo "running (PID $(vm_pid), SSH $port)"
+	elif [ $overlay = 1 ]; then
+		# vm_new.sh: a new overlay of the current base (-r: instead of the old one), started headless
+		# with this script's memory and CPUs, ports from vm.env (-p: that SSH port)
+		[ $reset = 0 ] || rm -f "$dir/disk.qcow2"
+		set -- -m "$mem" -c "$cpus" -A none
+		[ -z "$port_given" ] || set -- "$@" -p "$port"
+		[ -f "$dir/disk.qcow2" ] || "$here/vm_new.sh" --no-start "$@" "$dir"
+		"$here/vm_new.sh" start "$@" "$dir"
+		port=$(sed -n 's/^SSH_PORT=//p' "$dir/vm.env")
 	else
 		mkdir -p "$dir"
 		# run_qemu.sh unpacks the .img.zst it finds in its directory: a link to the user's download
@@ -175,18 +205,9 @@ apk_packages="build-base cmake pkgconf python3-dev py3-pip py3-pytest py3-pytest
 # Not in Alpine and not vendored by the zynthian-ui package: what zyngui/zynthian_widget_audio_file.py
 # (the Tk UI's audio file widget) imports, from PyPI into the venv
 pip_packages="moderngl-window pyopengltk"
-setup_vm() {
-	start_vm
-	# No firewall in the VM (as qemu_setup.sh, for disks set up before it did): the image's nftables
-	# drops the forwarded ports but SSH (docs/qemu-testing.md)
-	vm_ssh 'sudo systemctl disable -q --now nftables 2>/dev/null; sudo systemctl mask -q nftables && sudo nft flush ruleset'
-	# The ALSA sequencer's queues on the 1 ms system timer (as qemu_setup.sh, for older disks): PipeWire's
-	# MIDI bridge keeps one running on the 160 us HR timer, a host CPU at 100 % in a VM (docs/qemu-testing.md)
-	vm_ssh 'f=/etc/modprobe.d/snd-seq-timer.conf; if ! grep -qs "seq_default_timer_device=0" $f; then
-		printf "%s\n" "# ALSA sequencer queues on the 1 ms system timer, not the HR timer (VM exits)" "options snd-seq seq_default_timer_device=0" | sudo tee $f >/dev/null
-		echo 0 | sudo tee /sys/module/snd_seq/parameters/seq_default_timer_device >/dev/null 2>&1
-		if systemctl is-active -q tinydm; then systemctl --user restart pipewire 2>/dev/null; sudo systemctl restart tinydm; fi
-	fi; true'
+# The packages, jackd's files and the venv: nothing that changes the session (the base VM has them,
+# tools/vm_base.sh; setup adds the rest)
+setup_deps() {
 	echo "installing the packages"
 	# shellcheck disable=SC2086
 	vm_ssh "set -e
@@ -215,8 +236,34 @@ setup_vm() {
 		test -x /opt/jack/usr/bin/jackd
 		# (the libjack.so link of jack-dev: JACK-Client dlopen()s libjack.so, which musl would else
 		# find as pipewire-jack-dev'"'"'s /usr/lib/libjack.so)
-		sudo ln -sf libjack.so.0 /opt/jack/usr/lib/libjack.so
-		printf "%s\\n" /opt/jack/usr/lib /lib /usr/local/lib /usr/lib | sudo tee /etc/ld-musl-x86_64.path >/dev/null'
+		sudo ln -sf libjack.so.0 /opt/jack/usr/lib/libjack.so'
+	# The Python modules the zynthian-ui package vendors (not packaged in Alpine: JACK-Client,
+	# pyliblo3, oyaml, soundfile, wavio, ...; nura-builds: aports/zynthian/zynthian-ui/APKBUILD) are
+	# in /usr/share/zynthian/python, which zynthian'"'"'s launcher puts on its path. The test venv
+	# gets them through a .pth file
+	echo "venv ~/zyntest-venv (system modules + /usr/share/zynthian/python)"
+	vm_ssh "set -e
+		[ -x ~/zyntest-venv/bin/python3 ] || python3 -m venv --system-site-packages ~/zyntest-venv
+		echo /usr/share/zynthian/python > \$(~/zyntest-venv/bin/python3 -c 'import sysconfig; print(sysconfig.get_path(\"purelib\"))')/zynthian.pth
+		~/zyntest-venv/bin/pip install -q --disable-pip-version-check $pip_packages
+		~/zyntest-venv/bin/python3 -c 'import jack, pyliblo3, oyaml, lilv, numpy, PySide6, tkinter, pytest, moderngl_window'"
+}
+
+setup_vm() {
+	start_vm
+	# No firewall in the VM (as qemu_setup.sh, for disks set up before it did): the image's nftables
+	# drops the forwarded ports but SSH (docs/qemu-testing.md)
+	vm_ssh 'sudo systemctl disable -q --now nftables 2>/dev/null; sudo systemctl mask -q nftables && sudo nft flush ruleset'
+	# The ALSA sequencer's queues on the 1 ms system timer (as qemu_setup.sh, for older disks): PipeWire's
+	# MIDI bridge keeps one running on the 160 us HR timer, a host CPU at 100 % in a VM (docs/qemu-testing.md)
+	vm_ssh 'f=/etc/modprobe.d/snd-seq-timer.conf; if ! grep -qs "seq_default_timer_device=0" $f; then
+		printf "%s\n" "# ALSA sequencer queues on the 1 ms system timer, not the HR timer (VM exits)" "options snd-seq seq_default_timer_device=0" | sudo tee $f >/dev/null
+		echo 0 | sudo tee /sys/module/snd_seq/parameters/seq_default_timer_device >/dev/null 2>&1
+		if systemctl is-active -q tinydm; then systemctl --user restart pipewire 2>/dev/null; sudo systemctl restart tinydm; fi
+	fi; true'
+	setup_deps
+	# jack's libjack first in musl's library path (see setup_deps)
+	vm_ssh 'printf "%s\\n" /opt/jack/usr/lib /lib /usr/local/lib /usr/lib | sudo tee /etc/ld-musl-x86_64.path >/dev/null'
 	# The jackd wrapper on PATH (the tests find jackd with shutil.which). musl'"'"'s getopt misparses
 	# separate driver option values (-d dummy -r 48000 -p 256 gives a period of 8192, not 256):
 	# the wrapper attaches them (-r48000 -p256)
@@ -257,16 +304,6 @@ EOF
 export VIRTUAL_ENV=$HOME/zyntest-venv
 export PATH=$VIRTUAL_ENV/bin:$PATH
 EOF
-	# The Python modules the zynthian-ui package vendors (not packaged in Alpine: JACK-Client,
-	# pyliblo3, oyaml, soundfile, wavio, ...; nura-builds: aports/zynthian/zynthian-ui/APKBUILD) are
-	# in /usr/share/zynthian/python, which zynthian'"'"'s launcher puts on its path. The test venv
-	# gets them through a .pth file
-	echo "venv ~/zyntest-venv (system modules + /usr/share/zynthian/python)"
-	vm_ssh "set -e
-		[ -x ~/zyntest-venv/bin/python3 ] || python3 -m venv --system-site-packages ~/zyntest-venv
-		echo /usr/share/zynthian/python > \$(~/zyntest-venv/bin/python3 -c 'import sysconfig; print(sysconfig.get_path(\"purelib\"))')/zynthian.pth
-		~/zyntest-venv/bin/pip install -q --disable-pip-version-check $pip_packages
-		~/zyntest-venv/bin/python3 -c 'import jack, pyliblo3, oyaml, lilv, numpy, PySide6, tkinter, pytest, moderngl_window'"
 	# A test machine: no kiosk session (zynthian, PipeWire) running beside the tests
 	vm_ssh 'if systemctl is-enabled -q tinydm 2>/dev/null; then sudo systemctl disable -q --now tinydm; fi'
 	echo "checking: a private dummy jackd and a client"
@@ -383,6 +420,7 @@ case $cmd in
 		fi
 		;;
 	setup) setup_vm ;;
+	setup-deps) start_vm; setup_deps ;;
 	sync) sync_tree "$@" ;;
 	run) run_tests "$@" ;;
 	shell)

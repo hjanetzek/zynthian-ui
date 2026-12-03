@@ -335,3 +335,22 @@ def test_zctrl_control_groups_and_kinds():
     assert em.zctrl_control(z, "Filter 1", 0).group_name == "Filter"
     lst = em.zctrl_control(ctrl("w", labels=["saw", "sqr", "tri"], value=0), "Osc", 0)
     assert lst.kind == "list" and [p[1] for p in lst.points] == ["saw", "sqr", "tri"]
+
+
+def test_active_set_is_the_encoder_window(setup):
+    """The Electra's dim / highlight: the cells the active row's encoders drive, the labels framing
+    one of them"""
+    cm, a, b = setup
+    m = model_of(cm, encoders=4)
+    m.follow(a.procs[0], 0)
+    assert symbols(m.active_cells()) == [["o1_wave"], ["o1_tune"], ["o1_fine"], ["o1_level"]]
+    m.row_step(1)                           # the second window: columns 4-5
+    assert symbols(m.active_cells()) == [["o2_wave"], ["o2_tune"]]
+    page = m.current_page
+    active = m.labels_active()
+    assert len(active) == len(page.labels)
+    for (row, first, last, _text), on in zip(page.labels, active):
+        assert on == (row == 0 and first <= 5 and last >= 4)
+    m.row_select(2)
+    assert all(c.row == 2 for c in m.active_cells())
+    assert not m.cell_active(None)

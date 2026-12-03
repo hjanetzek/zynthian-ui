@@ -784,6 +784,35 @@ class ElectraModel:
         """The current page's widget cells"""
         return [c for c in self.cells if c.is_widget]
 
+    # The active set: what the active row's encoders drive (the Electra's dim / highlight of the
+    # active control set; docs/qt-electra-layout.md "Active row")
+
+    def cell_active(self, cell):
+        """A place of the active row's encoder window is the cell's: a control the encoders turn,
+        a widget spanning rows as a whole when the active row is one of its rows"""
+        if cell is None:
+            return False
+        return any(cell.covers(self.row, col) for col in self.window_columns())
+
+    def active_cells(self):
+        return [c for c in self.cells if self.cell_active(c)]
+
+    def area_active(self, row, first, last, rows=1):
+        """A group over rows row .. row + rows - 1 and columns first .. last frames an active cell
+        (by geometry, as the Electra judges groups)"""
+        return any(c.row < row + rows and row < c.row + c.rows and c.column <= last and first < c.column + c.span
+                   for c in self.active_cells())
+
+    def labels_active(self):
+        """Per label of the current page (a native page's groups, else its labels): active"""
+        page = self.current_page
+        if page is None:
+            return []
+        if page.groups is not None:
+            return [self.area_active(g["row"], g["column"], g["column"] + g["columns"] - 1, g["rows"])
+                    for g in page.groups]
+        return [self.area_active(row, first, last) for row, first, last, _text in page.labels]
+
     def _place_used(self, cell, row, col):
         if not cell.covers(row, col):
             return False

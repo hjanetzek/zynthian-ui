@@ -16,16 +16,19 @@ Item {
     property var ctrl: null           // ElectraCellProxy, kind "widget"
     property bool dimmed: false
     property color accent: Theme.select
+    // the cell's background (the active set's in the "background" style); palette 16
+    // (BACKGROUND, also a widget's literal black fill) is exactly this colour
+    property color background: Theme.electraBackground
 
     readonly property var theme: ({
         "0": Theme.electraWhite, "1": Theme.electraRed, "2": Theme.electraOrange,
         "3": Theme.electraBlue, "4": Theme.electraGreen, "5": Theme.electraPurple,
-        "16": Theme.electraBackground
+        "16": cell.background
     })
 
     Rectangle {
         anchors.fill: parent
-        color: Theme.electraBackground
+        color: cell.background
         radius: Theme.panelRadius > 0 ? Math.min(Theme.panelRadius, width / 2, height / 2) : 0
     }
 

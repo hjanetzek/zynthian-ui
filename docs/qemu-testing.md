@@ -11,6 +11,10 @@ repository's `tools`: `run_qemu.sh` (start a VM), `qemu_setup.sh` (SSH key and s
 `qemu_compare.sh` (upstream zynthian and the Qt port side by side), and the other tools with `-V`.
 Checked 2026-11-08 (headless VM, sync, session restart, screenshot); side by side 2026-11-09.
 
+**A fresh test VM in seconds**: `tools/vm_new.sh NAME` (an overlay of the prepared base VM, SSH up
+in about 10 s): see [The base VM](#the-base-vm-fresh-test-vms-in-seconds). Agents use this for
+their own VMs.
+
 **The test suite** (`run_tests.sh`) runs in a VM of its own, `tools/test_vm.sh` (SSH 2262):
 see [test-vm.md](test-vm.md).
 
@@ -23,6 +27,9 @@ one command starts both at the V5 kit's screen size.
 
 ## Rules
 
+- **Agents: your test VM from the base.** Create it with `tools/vm_new.sh NAME` (free ports picked
+  and printed), remove it with `tools/vm_new.sh rm NAME` when done. A raw copy of the image
+  (`run_qemu.sh -d`, below) only for what the base can't do (an old image, a first-boot test).
 - **Your own VM**: its own cache directory (`-d`) and ports (`-p`, `-w`). The user's VM uses the
   defaults (`~/.cache/nura-builds`, SSH 2222, webconf 8080 or the next free port): never start,
   reset or log into that one.
@@ -40,6 +47,102 @@ one command starts both at the V5 kit's screen size.
 - No USB passthrough (`-U`) without asking: the controllers belong to the user's sessions.
 - Performance numbers (CPU per thread, latency) from the VM are not the Duet's: x86-64 with KVM
   against an ARM tablet. Measure on the Duet.
+
+## The base VM: fresh test VMs in seconds
+
+A prepared, read-only disk that test VMs start from as copy-on-write overlays (qcow2): a new VM is
+a small file next to it, ready (SSH up, key login, passwordless sudo, the kiosk session running)
+about 10 s after `vm_new.sh`, with the packages current, the test suite's dependencies installed and
+the VM settings in place. Without it every new VM directory unpacked an 8 GB raw copy of the
+release image, did its first boot and caught up on its own (apk upgrade, test packages, settings).
+
+Needs `qemu-img` on the host (Arch: `qemu-img`, not pulled in by the QEMU packages).
+
+### The base
+
+`$ZYN_VM_BASE/base/` (`/mnt/ssd860/qemu/base/`):
+
+| File | |
+|---|---|
+| `zynthian-base-YYYYMMDD[-N].qcow2` | a version, read-only (`chmod a-w`), 16 GB virtual, about 3.8 GB allocated |
+| `zynthian-base-….info` | its metadata: source image (path, date, sha256), previous version, OS, kernel, apk repositories, jack, pytest, the zynthian packages, which local zynthian-ui commit the package's `.py` files match (`packaged=… main=…`: git blob ids, count/total) |
+| `zynthian-base-….packages` | `apk info -v` of the version (diff two versions with it) |
+| `base-current` | symlink to the newest version |
+
+A version has: the first boot done; nura-builds' package repository added (as on the devices) and
+`apk upgrade`; grim and font-dejavu; the test dependencies (`test_vm.sh setup-deps`: pytest stack,
+native build tools and headers, xvfb, jackd's files in `/opt/jack`, the venv `~/zyntest-venv`); the
+VM settings and your SSH key (`qemu_setup.sh`: passwordless sudo, no firewall, the 1 ms ALSA
+sequencer timer, `ZYNTHIAN_UI_WS_BIND=0.0.0.0`); then a clean poweroff. Nothing that changes the
+session: the kiosk session runs in every overlay (`test_vm.sh setup` turns it off in a test VM).
+
+```sh
+tools/vm_base.sh list            # versions: size, zynthian-ui package, overlays using each, * current
+tools/vm_base.sh info [VERSION]  # the metadata
+tools/vm_base.sh create          # a new version from the newest release image (about 3.5 min)
+tools/vm_base.sh refresh         # a new version from base-current: apk upgrade, setup again (-C: as an overlay of it)
+tools/vm_base.sh gc              # versions nothing references: listed (-f gc deletes them)
+```
+
+`create` downloads the release's image when it is newer than `$ZYN_VM_BASE/nura-builds/`'s (as
+`run_qemu.sh -u`; `run_qemu.sh -F` only downloads), converts it to qcow2, boots it as
+`$ZYN_VM_BASE/base-work` (headless, free ports) and prepares it, then boots it once more as an
+overlay of that (the upgraded kernel, the setup checked after a reboot) and flattens the two into
+the version (3.8 GB: the guest's trims free clusters in an overlay, not in the first standalone
+file, which stays at 5.1 GB), and points `base-current` at it.
+`refresh` boots an overlay of `base-current`, upgrades and re-runs the setup, then flattens it into
+a standalone file (so the old version can go with `gc`; `-C` keeps the new one as an overlay of the
+old: faster, but the old one stays referenced). Existing overlays keep the version they were made
+from (`vm_new.sh` records the resolved file, not the link), so a refresh never breaks a running VM.
+`gc` reads the backing chains of every qcow2 under `$ZYN_VM_BASE` (and of the versions themselves).
+
+**When to refresh** (the protocol):
+
+- nura-builds published new zynthian-ui packages for main (the local branch `packaged` moved), or
+  after a rebase build: `vm_base.sh refresh`. `vm_base.sh info` shows which commit the base
+  carries (`zynthian_ui_files_matching=packaged=<hash>:N/N`).
+- the release image changed (a new `zynthian-latest` image: new kiosk, kernel, base system):
+  `vm_base.sh create`.
+- then `vm_base.sh gc` (and `-f gc` once nothing uses the old versions); stop your own overlays of
+  old versions when done with them, they keep the old version referenced.
+
+Only one `create`/`refresh` runs at a time (a lock); agents don't refresh the base on their own
+unless their brief says so: overlays of a new version only start after it.
+
+### Overlays: `vm_new.sh`
+
+```sh
+tools/vm_new.sh NAME                 # $ZYN_VM_BASE/NAME: overlay of base-current, started headless
+tools/vm_new.sh list                 # overlays: base version, allocated size, running, ports
+tools/vm_new.sh ssh NAME [CMD...]    # a shell or command in it
+tools/vm_new.sh port NAME            # its SSH port (for the other tools: NURA_VM_PORT=$(...))
+tools/vm_new.sh stop NAME            # poweroff (the disk stays: vm_new.sh start NAME)
+tools/vm_new.sh rm NAME              # kill it (no shutdown: the disk goes) + delete the directory
+```
+
+Options: `--no-start`, `-p/-w/-S PORT` (SSH, webconf, websocket; default the first free set of
+2400+N, 8200+N, 8600+N, above the fixed VMs' ports; kept in `NAME/vm.env` for the next start while
+free), `-m MEM` (4G), `-c CPUS` (4), `-R WxH`, `-A AUDIO` (default silent), `-g` (a GTK window),
+`-B FILE` (another base version). `NAME/vm.env` has the base version and the ports; `run.log`,
+`serial.log` and `qemu.pid` are in `NAME/` as with `run_qemu.sh`. `stop`, `rm` and `start` only
+act on directories `vm_new.sh` made (`disk.qcow2` + `vm.env`): the fixed VMs (builder, test,
+compare pairs, ZynthianOS) are never touched.
+
+```sh
+tools/vm_new.sh myvm                  # prints: ready in 10 s, ssh -p 2400 ..., webconf, ws
+NURA_VM_PORT=$(tools/vm_new.sh port myvm) tools/sync_ui.sh -V -r
+tools/vm_new.sh rm myvm
+```
+
+Measured 2026-12-03 (8 vCPUs, KVM, the VM drive): `vm_base.sh create` 214 s (the first apk
+upgrade about 110 s of it, the second boot 40 s), `refresh` 39 s without new packages, `vm_new.sh NAME` to SSH up 8-13 s
+(two at once), `test_vm.sh -b setup` on a new overlay 40 s, `qemu_compare.sh -b start` (a new pair,
+the Tk VM switched to zynthian-ui-tomita) 31 s. An overlay starts at a few hundred KB and grows with
+what the VM writes: 2 MB after the boot, 40-120 MB after a compare start or a full `run all`. The test suite in an overlay: `tools/test_vm.sh -b` (or `-d` a directory
+`vm_new.sh` made; [test-vm.md](test-vm.md#a-test-vm-from-the-base)); a compare pair:
+`tools/qemu_compare.sh -b -d $ZYN_VM_BASE/<name> -p PORT -W PORT`. `run_qemu.sh` boots any `.qcow2`
+given as the image in place (format from its header, `discard=unmap`: the guest's `fstrim` frees
+space in the file; `-s` grows it with `qemu-img resize`); raw disks work as before.
 
 ## Start a VM
 

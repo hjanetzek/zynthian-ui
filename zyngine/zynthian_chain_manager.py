@@ -36,7 +36,6 @@ from zyngine.zynthian_engine_pianoteq import *
 from zyngine.zynthian_signal_manager import zynsigman
 from zyngine.zynthian_processor import zynthian_processor
 from zyngine.zynthian_cc_feedback import zynthian_cc_feedback
-from zyngine import zynthian_state_manager
 from zyngui import zynthian_gui_config
 
 # ----------------------------------------------------------------------------
@@ -59,6 +58,9 @@ ZMIP_SEQ_INDEX = lib_zyncore.zmip_get_seq_index()
 ZMIP_STEP_INDEX = lib_zyncore.zmip_get_step_index()
 ZMIP_INT_INDEX = lib_zyncore.zmip_get_int_index()
 ZMIP_CTRL_INDEX = lib_zyncore.zmip_get_ctrl_index()
+# MIDI sent by the UI (ui_send_*: ctrldev drivers, websocket keyboard): zyncore has no getter for
+# it, ZMIP_FAKE_UI follows ZMIP_CTRL (zynmidirouter.h)
+ZMIP_UI_INDEX = ZMIP_CTRL_INDEX + 1
 ZMOP_MOD_INDEX = lib_zyncore.zmop_get_mod_index()
 ZMOP_STEP_INDEX = lib_zyncore.zmop_get_step_index()
 
@@ -1168,8 +1170,12 @@ class zynthian_chain_manager:
 
         engine = self.start_engine(processor, eng_code, eng_config)
         if not engine:
-            # Failed!! => Remove processor from list
+            # Failed!! => Remove processor from chain and list
+            if chain_id is not None:
+                chain.remove_processor(processor)
             del self.processors[proc_id]
+            self.state_manager.set_busy_error(f"Can't start {processor.name}")
+            sleep(2)
             self.state_manager.end_busy("add_processor")
             return None
 
@@ -1385,6 +1391,11 @@ class zynthian_chain_manager:
                 break
 
         if chain_id is None:
+            # A processor without chain (audio player, tempo, ALSA mixer): remove it from its
+            # engine, as zynthian_chain.remove_processor does, so the engine is stopped when unused.
+            # Otherwise the audio player's file thread outlived the interpreter and crashed at exit.
+            if processor.engine:
+                processor.engine.remove_processor(processor)
             success = True
         else:
             success = self.chains[chain_id].remove_processor(processor)
@@ -1570,15 +1581,19 @@ class zynthian_chain_manager:
             # Start new engine instance
             info = self.engine_info[eng_code]
             zynthian_engine_class = info["ENGINE"]
-            if eng_code[0:3] == "JV/":
-                eng_key = f"JV/{self.zyngine_counter}"
-                zyngine = zynthian_engine_class(eng_code, self.state_manager, False)
-            elif eng_code in ("SF", "PD"):
-                eng_key = f"{eng_code}/{self.zyngine_counter}"
-                zyngine = zynthian_engine_class(self.state_manager)
-            else:
-                eng_key = eng_code
-                zyngine = zynthian_engine_class(self.state_manager)
+            try:
+                if eng_code[0:3] == "JV/":
+                    eng_key = f"JV/{self.zyngine_counter}"
+                    zyngine = zynthian_engine_class(eng_code, self.state_manager, False)
+                elif eng_code in ("SF", "PD"):
+                    eng_key = f"{eng_code}/{self.zyngine_counter}"
+                    zyngine = zynthian_engine_class(self.state_manager)
+                else:
+                    eng_key = eng_code
+                    zyngine = zynthian_engine_class(self.state_manager)
+            except Exception as e:
+                logging.error(f"Can't start engine '{eng_code}' => {e}")
+                return None
 
             self.zyngines[eng_key] = zyngine
             self.zyngine_counter += 1
@@ -1702,6 +1717,10 @@ class zynthian_chain_manager:
         Returns : True on success
         """
 
+        # Not at the top: zynthian_state_manager imports this module, and an import cycle breaks
+        # importing this module first (zynthian-webconf's presets page)
+        from zyngine.zynthian_state_manager import MAIN_MIXBUS_ID
+
         self.state_manager.start_busy("set_chain_state", None, "loading chains")
 
 
@@ -1716,12 +1735,14 @@ class zynthian_chain_manager:
             if merge:
                 chain_id = None
             chain_id = self.add_chain_from_state(chain_id, chain_state)
+            self.state_manager.step_busy_progress()
             if "slots" in chain_state:
                 slot = 0
                 for slot_state in chain_state["slots"]:
                     # slot_state is a dict of proc_id:proc_type for procs in this slot
                     for proc_id, eng_code in slot_state.items():
-                        if proc_id == str(zynthian_state_manager.MAIN_MIXBUS_ID):
+                        self.state_manager.step_busy_progress()
+                        if proc_id == str(MAIN_MIXBUS_ID):
                             continue  # Do not replace main mixbus audio mixer processor
                         try:
                             eng_config = engine_config[eng_code]

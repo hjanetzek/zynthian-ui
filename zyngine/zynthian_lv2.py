@@ -783,7 +783,38 @@ def get_engines_by_type():
 # ------------------------------------------------------------------------------
 
 
+# UI classes zynthian knows, in order of preference (see zynthian_engine_jalv)
+UI_CLASSES = ("Qt5UI", "Qt4UI", "GtkUI", "X11UI")
+
+
 def get_plugin_ui(plugin):
+    # The UIs the plugin declares whose binary is installed (packagers may build a plugin without
+    # its GUI and leave the UI in the TTL)
+    try:
+        uis = plugin.get_uis()
+        declared = False
+        installed = set()
+        for ui in uis:
+            declared = True
+            binary = ui.get_binary_uri()
+            path = urllib.parse.unquote(str(binary)[7:]) if binary is not None else ""
+            if not path or not os.path.isfile(path):
+                continue
+            for cls in ui.get_classes():
+                installed.add(str(cls).rsplit("#", 1)[-1])
+        if declared:
+            for res in UI_CLASSES:
+                if res in installed:
+                    logging.debug(f"Plugin '{plugin.get_name()}' => Detected UI type: {res}")
+                    return res
+            logging.debug(f"Plugin '{plugin.get_name()}' declares no installed UI of a known type")
+            return None
+    except Exception as e:
+        logging.debug(f"Can't get the UIs of plugin {plugin.get_name()} from lilv => {e}")
+    return get_plugin_ui_from_ttl(plugin)
+
+
+def get_plugin_ui_from_ttl(plugin):
     for uri in plugin.get_data_uris():
         try:
             with open(urllib.parse.unquote(str(uri)[7:])) as f:
@@ -1222,6 +1253,9 @@ def get_plugin_ports(plugin_url):
                     designation = None
 
             not_on_gui = control.has_property(world.ns.portprops.notOnGUI)
+            # pprops:notAutomatic: not to be automated, so not saved / restored by the host either
+            # (snapshots, ZS3s): e.g. a sequencer's edit ports (the selected step, its fields)
+            not_automatic = control.has_property(world.ns.portprops.notAutomatic)
             display_priority = control.get(world.ns.lv2.displayPriority)
             if display_priority is None:
                 display_priority = 0
@@ -1313,6 +1347,7 @@ def get_plugin_ports(plugin_url):
                 'is_bypass': is_bypass,
                 'bypass_value': bypass_value,
                 'not_on_gui': not_on_gui,
+                'not_automatic': not_automatic,
                 'display_priority': display_priority,
                 'scale_points': sp
             })
@@ -1493,7 +1528,9 @@ def test_lv2_plugin(plugin_info):
         else:
             command_env['DISPLAY'] = "X"
         command_prompt = ">"
-        proc = Popen(command, env=command_env, shell=False, text=True, bufsize=1, stdout=PIPE, stderr=STDOUT, stdin=PIPE)
+        # errors="replace": a plugin printing a non-UTF-8 byte doesn't fail the test
+        proc = Popen(command, env=command_env, shell=False, text=True, errors="replace", bufsize=1,
+                     stdout=PIPE, stderr=STDOUT, stdin=PIPE)
     except Exception as e:
         logging.error(f"\tCan't start jalv => {e}")
         return False
@@ -1502,7 +1539,13 @@ def test_lv2_plugin(plugin_info):
     try:
         res = ""
         while proc.returncode is None:
-            line = proc.stdout.readline().strip()
+            line = proc.stdout.readline()
+            if not line:
+                # End of output before the prompt: jalv has ended (e.g. the plugin crashed)
+                proc.wait()
+                logging.error(f"\tjalv ended before its prompt with exit code {proc.returncode}")
+                return False
+            line = line.strip()
             if line == command_prompt:
                 break
             elif line:

@@ -396,7 +396,13 @@ class zynthian_chain:
 
         if not zynautoconnect.acquire_lock():
             return
+        try:
+            self._rebuild_midi_routes()
+        finally:
+            zynautoconnect.release_lock()
+        zynautoconnect.request_midi_connect()
 
+    def _rebuild_midi_routes(self):
         self.midi_routes = {}
         for i, slot in enumerate(self.midi_slots):
             if i == 0:
@@ -413,6 +419,8 @@ class zynthian_chain:
                 sources.append(prev_proc.get_jackname())
         if self.synth_slots:
             for proc in self.synth_slots[0]:
+                if proc.engine is None:
+                    continue  # Engine not started (yet) or failed
                 # TODO: Should always use engine's get_jackname? => proc.get_jackname(True)
                 dst_jackname = proc.engine.get_jackname()
                 self.midi_routes[dst_jackname] = sources
@@ -425,12 +433,15 @@ class zynthian_chain:
             self.midi_routes[output] = sources
         # Feed output of MIDI chain to all audio processors - ideally this should only feed processors with
         # MIDI inputs but it is probably as simple to let autoconnect deal with that.
+        # Audio processors get what the synth gets: the last MIDI tool's output, else (no MIDI tools)
+        # the chain's MIDI input, as autoconnect feeds the synth (vocoders, pitch-tracking effects, ...)
+        fx_sources = sources
+        if not fx_sources and len(self.midi_slots) == 0:
+            fx_sources = self.midi_in
         for slot in self.audio_slots:
             for proc in slot:
-                if proc.eng_code not in ["MI", "MR"]:
-                    self.midi_routes[proc.engine.jackname] = sources
-        zynautoconnect.release_lock()
-        zynautoconnect.request_midi_connect()
+                if proc.eng_code not in ["MI", "MR"] and proc.engine is not None:
+                    self.midi_routes[proc.engine.jackname] = fx_sources
 
     def rebuild_graph(self):
         """Build dictionary of lists of destinations mapped by source"""
@@ -870,7 +881,7 @@ class zynthian_chain:
         purged_zctrls = []
         procs_by_id = self.get_processors_by_id()
         for zctrl in self.zctrls:
-            if zctrl.processor in procs_by_id:
+            if zctrl.processor.id in procs_by_id:
                 purged_zctrls.append(zctrl)
         self.zctrls = purged_zctrls
 

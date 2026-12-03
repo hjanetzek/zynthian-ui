@@ -300,6 +300,13 @@ class zynthian_engine_aeolus(zynthian_engine):
 
     def start(self):
         self.state_manager.start_busy("start_aeolus")
+        try:
+            self._start()
+        finally:
+            # also when Aeolus fails to start: busy forever blocks the UI (and RESTART_UI)
+            self.state_manager.end_busy("start_aeolus")
+
+    def _start(self):
         chain_manager = self.state_manager.chain_manager
         midi_chan = self.processors[0].midi_chan
         proc_i = 0
@@ -335,6 +342,8 @@ class zynthian_engine_aeolus(zynthian_engine):
         chain_manager.set_active_chain_by_id(self.processors[0].chain_id)
 
         self.get_current_config()
+        # The OSC server first: its port is Aeolus' feedback target (-O)
+        self.osc_init()
         # self.command = ["aeolus", f"-o {self.osc_target_port}", f"-O localhost:{self.osc_server_port}", f"-S {self.stops_fpath}"]
         self.command = f"aeolus -o {self.osc_target_port} -O localhost:{self.osc_server_port} -S {self.stops_fpath}"
         if not self.config_remote_display():
@@ -342,7 +351,6 @@ class zynthian_engine_aeolus(zynthian_engine):
             self.command += " -t"
         self.command_prompt = "\nReady"
         self.ready = False
-        self.osc_init()
         # self.proc = Popen(self.command, stdout=DEVNULL, stderr=DEVNULL, env=self.command_env)
         self.proc = pexpect.spawn(self.command, timeout=self.proc_timeout, env=self.command_env, cwd=self.command_cwd)
         self.proc.delaybeforesend = 0
@@ -353,7 +361,6 @@ class zynthian_engine_aeolus(zynthian_engine):
         # Need to call autoconnect because engine starts later than chain/processor autorouting
         zynautoconnect.request_midi_connect(True)
         zynautoconnect.request_audio_connect(True)
-        self.state_manager.end_busy("start_aeolus")
 
     def stop(self):
         if self.proc:

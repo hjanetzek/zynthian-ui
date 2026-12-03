@@ -8,9 +8,11 @@ the core has no abstraction for them yet - both are refactoring targets (see tes
 * ``zynautoconnect`` (JACK client + port scanning): every public function is replaced by a mock;
 * ``subprocess``: the state manager shells out (``powersave_control.sh``, systemctl, ...). All
   process creation is blocked and recorded in ``fake_subprocess.commands`` so a test run can never
-  touch the host system.
+  touch the host system. The same for ``multiprocessing``: controller drivers fork their midiproc
+  task, a real JACK client (recorded in ``fake_subprocess.processes``, not started).
 """
 
+import multiprocessing.process
 import subprocess
 import sys
 import types
@@ -73,12 +75,51 @@ class FakeSubprocess:
         return proc
 
 
+class FakeProcess:
+    """Stands in for multiprocessing.Process: records the target, starts nothing."""
+
+    def __init__(self, fake, target=None, args=(), kwargs=None, **_):
+        self.target, self.args = target, args
+        fake.processes.append(self)
+
+    def start(self):
+        pass
+
+    def is_alive(self):
+        return False
+
+    def terminate(self):
+        pass
+
+    kill = terminate
+
+    def join(self, *args):
+        pass
+
+
+def refuse_to_start(self):
+    raise RuntimeError(f"tests must not start processes ({type(self).__name__})")
+
+
 @pytest.fixture
 def fake_subprocess(monkeypatch):
-    """Block process creation everywhere in the core. Inspect ``fake_subprocess.commands``."""
+    """Block process creation everywhere in the core. Inspect ``fake_subprocess.commands`` / ``.processes``.
+
+    multiprocessing too: a forked controller driver midiproc opens a real JACK client, and libjack creates
+    JACK2's metadata database in /dev/shm first; killed by the driver's end() while doing so, the process
+    leaves it half built, and the native tests' jackd can't start afterwards (or hangs).
+    """
     fake = FakeSubprocess()
+    fake.processes = []
     for name in SUBPROCESS_NAMES:
         monkeypatch.setattr(subprocess, name, getattr(fake, name))
+    # The drivers' midiproc (zynthian_ctrldev_base.init_midiproc(): mp.Process). Not multiprocessing.Process
+    # itself: a driver module imported meanwhile would subclass the fake (the APC Key25 mk2 StepSyncProvider).
+    from zyngine.ctrldev import zynthian_ctrldev_base
+    monkeypatch.setattr(zynthian_ctrldev_base, "mp", types.SimpleNamespace(
+        Process=lambda *args, **kwargs: FakeProcess(fake, *args, **kwargs)))
+    # Any other process, e.g. a subclass of the real Process, is refused
+    monkeypatch.setattr(multiprocessing.process.BaseProcess, "start", refuse_to_start)
     # Modules that did `from subprocess import check_output, Popen` hold their own references.
     for modname, mod in list(sys.modules.items()):
         if mod is None or not modname.startswith(CORE_PREFIXES):

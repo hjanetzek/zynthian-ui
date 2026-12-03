@@ -5,14 +5,17 @@
 #
 #   tools/run_qemu.sh [options] [IMAGE]
 #
-# IMAGE: an .img or .img.zst. Default: the latest build of nura-builds (release
-# "zynthian-latest", zynthian-qemu-amd64.img.zst), downloaded to the cache directory and
+# IMAGE: an .img or .img.zst, or a .qcow2 disk (booted in place, e.g. an overlay of the base VM:
+# tools/vm_new.sh, docs/qemu-testing.md "The base VM"). Default: the latest build of nura-builds
+# (release "zynthian-latest", zynthian-qemu-amd64.img.zst), downloaded to the cache directory and
 # unpacked once; later runs boot the same disk (state kept) until -r or -u.
 #
 #   -u          download the newest image (if the release has a newer one) and start from it
+#   -F          only download the newest image (as -u) to the cache directory, print its path and
+#               exit: no unpacking, no VM (tools/vm_base.sh create)
 #   -r          start from a fresh copy of the downloaded image (discards the VM's changes)
 #   -s SIZE     disk size of a fresh copy (default 8G). Given for an existing disk that is smaller,
-#               it grows that one (raw: the file only grows, the data stays). postmarketOS grows its
+#               it grows that one (raw: the file only grows, the data stays; qcow2: qemu-img resize). postmarketOS grows its
 #               root partition to the disk at each boot (pmos.force-partition-resize); the root
 #               filesystem then once in the guest: sudo resize2fs /dev/vda2 (docs/qemu-testing.md)
 #   -m MEM      memory (default 4G)
@@ -56,10 +59,11 @@ usage() { sed -n '2,/^set -eu/{/^set -eu/d;s/^# \{0,1\}//;p}' "$0"; exit "${1:-0
 
 url=https://github.com/hjanetzek/nura-builds/releases/download/zynthian-latest/zynthian-qemu-amd64.img.zst
 cache=${ZYN_VM_BASE:-${XDG_CACHE_HOME:-$HOME/.cache}}/nura-builds
-update=0 reset=0 size=8G mem=4G cpus= res=800x480 display=gtk gl=on audio=virtio usb= ssh_port= web_port= ws_port= lan_mac= list=0 size_given=0
-while getopts urs:m:c:R:D:nA:U:p:w:S:d:lL:h opt; do
+update=0 fetch=0 reset=0 size=8G mem=4G cpus= res=800x480 display=gtk gl=on audio=virtio usb= ssh_port= web_port= ws_port= lan_mac= list=0 size_given=0
+while getopts uFrs:m:c:R:D:nA:U:p:w:S:d:lL:h opt; do
 	case $opt in
 		u) update=1 ;;
+		F) fetch=1 update=1 ;;
 		r) reset=1 ;;
 		s) size=$OPTARG size_given=1 ;;
 		m) mem=$OPTARG ;;
@@ -113,6 +117,44 @@ download_api() {
 	[ -n "$asset" ] || { echo "no zynthian-qemu-amd64.img.zst in the release" >&2; return 1; }
 	curl -fLR --progress-bar "$@" -H "Accept: application/octet-stream" -o "$zst.part" "$asset"
 }
+
+# The release's image to $zst: downloaded when missing or (-u) when the release has a newer one
+# (then reset=1: a fresh disk from it)
+fetch_image() {
+	if [ ! -f "$zst" ] || [ $update = 1 ]; then
+		echo "downloading $url"
+		old=$(stat -c %Y "$zst" 2>/dev/null || echo 0)
+		# -z: only if the release's file is newer than the local copy; -R: keep its time
+		if [ -f "$zst" ]; then
+			set -- -z "$zst"
+		else
+			set --
+		fi
+		if ! curl -fLR --progress-bar "$@" -o "$zst.part" "$url" && ! download_api "$@"; then
+			rm -f "$zst.part"
+			echo "can't download the image: is it published yet? (the release zynthian-latest gets it" >&2
+			echo "from Run workflow > architecture x86_64 with images)" >&2
+			[ -f "$zst" ] || exit 1
+			echo "using the downloaded $zst" >&2
+		fi
+		set --
+		if [ -s "$zst.part" ]; then
+			mv "$zst.part" "$zst"
+		else
+			rm -f "$zst.part"
+		fi
+		[ "$(stat -c %Y "$zst")" = "$old" ] || reset=1
+	fi
+}
+
+# -F: only the download
+if [ $fetch = 1 ]; then
+	mkdir -p "$cache"
+	zst=$cache/zynthian-qemu-amd64.img.zst
+	fetch_image
+	echo "$zst"
+	exit 0
+fi
 
 # UEFI firmware (the image boots with systemd-boot)
 ovmf=
@@ -226,30 +268,7 @@ else
 		zst=$1
 	else
 		zst=$cache/zynthian-qemu-amd64.img.zst
-		if [ ! -f "$zst" ] || [ $update = 1 ]; then
-			echo "downloading $url"
-			old=$(stat -c %Y "$zst" 2>/dev/null || echo 0)
-			# -z: only if the release's file is newer than the local copy; -R: keep its time
-			if [ -f "$zst" ]; then
-				set -- -z "$zst"
-			else
-				set --
-			fi
-			if ! curl -fLR --progress-bar "$@" -o "$zst.part" "$url" && ! download_api "$@"; then
-				rm -f "$zst.part"
-				echo "can't download the image: is it published yet? (the release zynthian-latest gets it" >&2
-				echo "from Run workflow > architecture x86_64 with images)" >&2
-				[ -f "$zst" ] || exit 1
-				echo "using the downloaded $zst" >&2
-			fi
-			set --
-			if [ -s "$zst.part" ]; then
-				mv "$zst.part" "$zst"
-			else
-				rm -f "$zst.part"
-			fi
-			[ "$(stat -c %Y "$zst")" = "$old" ] || reset=1
-		fi
+		fetch_image
 	fi
 	disk=$cache/$(basename "${zst%.zst}")
 	if [ ! -f "$disk" ] || [ $reset = 1 ]; then
@@ -261,17 +280,33 @@ fi
 # -s for an existing disk: grow it (">": never shrinks). The initramfs grows the root partition at
 # the next boot; its offline resize2fs refuses a filesystem without a recent full fsck, so the
 # filesystem is grown online in the guest
-old_size=$(stat -c %s "$disk")
+# The disk's format: qcow2 (its magic "QFI\xfb"), else raw
+fmt=raw
+[ "$(head -c 3 "$disk" 2>/dev/null)" != QFI ] || fmt=qcow2
 if [ $size_given = 1 ]; then
-	truncate -s ">$size" "$disk"
-	if [ "$(stat -c %s "$disk")" != "$old_size" ]; then
-		echo "disk grown to $size: after the boot grow the root filesystem in the guest: sudo resize2fs /dev/vda2"
+	if [ $fmt = qcow2 ]; then
+		command -v qemu-img >/dev/null || { echo "qemu-img not found (Arch: sudo pacman -S qemu-img)" >&2; exit 1; }
+		old_size=$(qemu-img info -U "$disk" | sed -n 's/^virtual size: .*(\([0-9]*\) bytes)/\1/p')
+		new_size=$(numfmt --from=iec "$size")
+		if [ "$new_size" -gt "$old_size" ]; then
+			qemu-img resize -q "$disk" "$size"
+			echo "disk grown to $size: after the boot grow the root filesystem in the guest: sudo resize2fs /dev/vda2"
+		fi
+	else
+		old_size=$(stat -c %s "$disk")
+		truncate -s ">$size" "$disk"
+		if [ "$(stat -c %s "$disk")" != "$old_size" ]; then
+			echo "disk grown to $size: after the boot grow the root filesystem in the guest: sudo resize2fs /dev/vda2"
+		fi
 	fi
 fi
+# qcow2: the guest's discards (fstrim) free the space in the file
+drive_opts=
+[ $fmt = raw ] || drive_opts=,discard=unmap
 
 set -- -nodefaults -machine q35 -smp "$cpus" -m "$mem" \
 	-drive "if=pflash,format=raw,readonly=on,file=$ovmf" \
-	-drive "file=$disk,format=raw,if=none,id=disk" -device virtio-blk-pci,drive=disk,bootindex=0 \
+	-drive "file=$disk,format=$fmt,if=none,id=disk$drive_opts" -device virtio-blk-pci,drive=disk,bootindex=0 \
 	-device virtio-tablet-pci -device virtio-keyboard-pci \
 	-netdev "user,id=net,hostfwd=tcp:127.0.0.1:$ssh_port-:22,hostfwd=tcp:127.0.0.1:$web_port-:8080,hostfwd=tcp:127.0.0.1:$ws_port-:8370" \
 	-device virtio-net-pci,netdev=net,romfile= \

@@ -464,6 +464,20 @@ def test_controls_changed_regenerates_only_when_the_controls_changed(lib, tmp_pa
     assert refreshed == [1] and processor.controllers_dict["e1"].name == "SPEED"
     # Read on the worker
     assert [c for c in ze.calls if c[0] == "page_view"][-1][1] == "electra worker_0"
+    # only a group changes (Lua's setLabel / setVisible: electra-one 6d0fe2e): the pages again,
+    # the zctrls as they were
+    group = {"id": 7, "name": "LFO", "color": "F45C51", "variant": "highlighted", "visible": True,
+             "bounds": [14, 6, 158, 16], "cell": {"row": 1, "column": 1}, "span": {"columns": 1, "rows": 1}}
+    ze.sources[0]["views"][0]["groups"] = [group]
+    ze.views.append((0, 3, 0, 0))
+    poll()
+    drain_worker()
+    assert len(refreshed) == 2 and [g["name"] for g in engine.get_electra_pages()[0]["groups"]] == ["LFO"]
+    group["visible"] = False
+    ze.views.append((0, 3, 0, 0))
+    poll()
+    drain_worker()
+    assert len(refreshed) == 3 and engine.get_electra_pages()[0]["groups"] == []
 
 
 def test_a_ring_overflow_rereads_the_page_views(lib, tmp_path, monkeypatch):

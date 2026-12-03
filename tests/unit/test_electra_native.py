@@ -1,9 +1,8 @@
 """Electra sources in their own placement (docs/qt-electra-layout.md "Native placement"): the
 electra layout shows an Electra source's pages as the Electra does: each control at its mk2 grid
 cell with its span, empty places empty, one zynthian page an Electra page, the controls' colours
-and the preset's group labels. Page views recorded with electra-one fd44042 (Euclidean 1.2, every
-page: tests/unit/data/electra/euclidean-pages-native.json); the groups from the editor's mk2 .epr
-(euclidean-groups.epr) and the project's mk2 layout (euclidean-labels.eproj, the label tiles)."""
+and the page views' groups. Page views recorded with electra-one 6d0fe2e (Euclidean 1.2, every
+page, with their groups: tests/unit/data/electra/euclidean-pages-native.json)."""
 
 import json
 import sys
@@ -23,12 +22,11 @@ def ee():
 
 
 class FakeEngine:
-    def __init__(self, views_file="euclidean-pages-native.json", groups_file="euclidean-groups.epr", native=True):
+    def __init__(self, views_file="euclidean-pages-native.json", native=True):
         pages = json.loads((DATA / views_file).read_text())
         self.params, self.screens = ee().params_from_pages(pages)
         self.widgets = ee().widgets_from_pages(pages, self.params)
-        groups = ee().preset_groups(str(DATA / groups_file)) if groups_file else []
-        self.native = ee().native_pages(pages, self.params, self.widgets, groups) if native else []
+        self.native = ee().native_pages(pages, self.params, self.widgets) if native else []
         self.name = "Euclidean"
 
     def get_electra_widgets(self):
@@ -103,12 +101,18 @@ def test_colours_from_the_page_view():
         ["529DEC", "03A598", "F49500", "C44795", "F45C51", "8BC34A", "FFC107", "9C27B0"]
 
 
-def test_groups_from_the_epr_and_the_eproj_agree():
-    epr = ee().preset_groups(str(DATA / "euclidean-groups.epr"))
-    eproj = ee().preset_groups(str(DATA / "euclidean-labels.eproj"))
-    key = lambda g: (g["page_id"], g["name"], tuple(g["bounds"]))  # noqa: E731
-    assert sorted(map(key, epr)) == sorted(map(key, eproj))
-    assert ee().preset_groups(str(DATA / "missing.epr")) == []
+def test_page_groups_from_the_page_view():
+    view = {"groups": [
+        {"id": 1, "name": "SHOWN", "color": "f45c51", "variant": "highlighted", "visible": True,
+         "bounds": [181, 6, 325, 16], "cell": {"row": 1, "column": 2}, "span": {"columns": 2, "rows": 1}},
+        {"id": 2, "name": "HIDDEN", "visible": False, "cell": {"row": 1, "column": 1}, "span": {"columns": 1, "rows": 1}},
+        {"id": 3, "name": " ", "visible": True, "cell": {"row": 2, "column": 1}, "span": {"columns": 1, "rows": 1}},
+        {"id": 4, "name": "FRAME", "variant": "odd", "bounds": [14, 186, 659, 171]},   # no cell: from the bounds
+    ]}
+    assert ee().page_groups(view) == [
+        {"name": "SHOWN", "color": "F45C51", "variant": "highlighted", "row": 0, "column": 1, "columns": 2, "rows": 1},
+        {"name": "FRAME", "color": "FFFFFF", "variant": "default", "row": 2, "column": 0, "columns": 4, "rows": 2}]
+    assert ee().page_groups({}) == []
 
 
 def test_groups_on_the_config_page():
@@ -168,7 +172,7 @@ def test_encoders_skip_empty_places_and_rows():
 
 
 def test_tall_cells_have_their_knob_on_the_first_row():
-    pages, proc = pages_of(views_file="sendlfo-pages.json", groups_file=None)
+    pages, proc = pages_of(views_file="sendlfo-pages.json")
     m = em.ElectraModel(None, 6, 6)
     slot = em.ElectraSlot(em.SLOT_PROC, proc, "Send LFO")
     slot.pages = pages

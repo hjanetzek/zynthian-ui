@@ -29,13 +29,12 @@ import re
 import shutil
 import struct
 import logging
-import requests
 from time import sleep
 from xml.etree import ElementTree
 from subprocess import Popen, PIPE, check_output, run
 
 from zynconf import ServerPort
-from zyngine.zynthian_engine import zynthian_engine
+from zyngine.zynthian_engine import zynthian_engine, end_process, PROC_STOP_TIMEOUT
 from zyngine.zynthian_controller import zynthian_controller
 
 
@@ -175,6 +174,19 @@ pt_ctrl_map = {
     "effect_3_param_7": ["Eff[3].Param[7]", "FX3 Param7", "FX3-2", 849, None, None],
     "effect_3_param_8": ["Eff[3].Param[8]", "FX3 Param8", "FX3-2", 849, None, None]
 }
+
+
+# requests is imported when the engine is created, not with zyngine (it takes ~0.7 s to import on a
+# slow device, and most starts never use this engine), and not lazily in rpc(): it also runs on
+# other threads (CUIA, MIDI), where a first import would stall them
+requests = None
+
+
+def _import_requests():
+    global requests
+    if requests is None:
+        import requests as _requests
+        requests = _requests
 
 
 # ------------------------------------------------------------------------------
@@ -554,6 +566,7 @@ class zynthian_engine_pianoteq(zynthian_engine):
 
     def __init__(self, zyngui=None, update_presets_cache=False):
         super().__init__(zyngui)
+        _import_requests()
         self.info = get_pianoteq_binary_info()
         self.name = 'Pianoteq'
         self.nickname = "PT"
@@ -597,9 +610,9 @@ class zynthian_engine_pianoteq(zynthian_engine):
     def stop(self):
         if not self.proc:
             return
+        self.proc_exit = True  # its output ending isn't unexpected now
         self.rpc('quit')
-        if self.proc.isalive():
-            self.proc.close(True)
+        end_process(self.proc, self.name, grace=2.0)
         self.proc = None
 
     # ---------------------------------------------------------------------------

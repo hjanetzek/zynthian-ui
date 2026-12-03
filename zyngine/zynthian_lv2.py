@@ -40,6 +40,7 @@ import logging
 import urllib.parse
 import shutil
 import platform
+import threading
 from subprocess import run, Popen, STDOUT, PIPE
 
 from enum import Enum
@@ -208,9 +209,16 @@ engines = None
 engines_by_type = None
 engines_mtime = None
 
-world = None
+# The lilv world with all LV2 data: built on first use (get_world), not at import. Building it reads
+# every bundle's TTL (~2.5 s on a slow device with ~500 plugins), and a start needs only the engine
+# list (engine_config.json) until a plugin's ports, presets or UIs are asked for. Also as
+# zynthian_lv2.world (module __getattr__).
+_world = None
+_world_lock = threading.RLock()
+_world_loader = None  # Name of the thread that loads (loaded) the world, for the log
 lv2_signature = None   # Modification times of LV2_PATH folders & stamp file when LV2 data was loaded
 lv2_generation = 0     # Incremented each time LV2 data is (re)loaded
+lv2_load_time_ns = None  # Wall clock time (ns) when the current LV2 data started loading
 zyngui_widget_cache = {}  # Widget lookups indexed by plugin URI, cleared when LV2 data is reloaded
 
 # ------------------------------------------------------------------------------
@@ -245,18 +253,99 @@ def get_lv2_signature():
 def check_lv2_changes():
     """Reload LV2 data if bundles were added, removed or updated since last load.
     Cheap (a few stat calls), so it can be called when the UI needs LV2 info.
+    Nothing to do while the LV2 data isn't loaded yet (its first use loads the current data), and
+    never waits for a load in progress in another thread (that one reads the current data).
     Returns True if LV2 data was reloaded."""
-    if world is not None and get_lv2_signature() == lv2_signature:
+    if _world is None:
         return False
-    logging.info("LV2 data changed => reloading")
-    init_lilv()
-    return True
+    signature = get_lv2_signature()
+    if signature == lv2_signature:
+        return False
+    if not _world_lock.acquire(blocking=False):
+        return False
+    try:
+        old = lv2_signature
+        signature = get_lv2_signature()
+        if signature == old:
+            return False
+        paths = os.environ.get('LV2_PATH', "/usr/lib/lv2:/usr/local/lib/lv2").split(":") + [LV2_STAMP_FILE]
+        changed = [p for p, a, b in zip(paths, old or (), signature) if a != b]
+        logging.info(f"LV2 data changed ({', '.join(changed)}) => reloading")
+        _init_lilv("changed")
+        return True
+    finally:
+        _world_lock.release()
+
+
+def get_world():
+    """The lilv world, built on first use. Thread-safe: built once, also when several threads ask
+    at the same time (a snapshot starts its engines in parallel threads)."""
+    world = _world
+    if world is None:
+        start = time.monotonic()
+        with _world_lock:
+            if _world is None:
+                _init_lilv("first use")
+            else:
+                waited = time.monotonic() - start
+                if waited > 0.05:
+                    logging.info(f"LV2 data: waited {waited:.2f} s for the load in thread '{_world_loader}'")
+            world = _world
+    return world
+
+
+def is_world_loaded():
+    return _world is not None
+
+
+def preload_world(busy=None, idle_time=1.0):
+    """Build the lilv world in a background thread (after the start-up), so the first chain added
+    or snapshot loaded doesn't wait for it. busy: a function returning True while zynthian is busy
+    (a snapshot loading): the preload starts only after idle_time seconds without, so it doesn't
+    compete with a load (which builds the world itself when it needs it).
+    Returns the thread, or None if already built."""
+    if _world is not None:
+        return None
+
+    def preload():
+        idle_since = time.monotonic()
+        while _world is None:
+            if busy is not None and busy():
+                idle_since = time.monotonic()
+            elif time.monotonic() - idle_since >= (idle_time if busy is not None else 0):
+                with _world_lock:
+                    if _world is None:
+                        _init_lilv("preload")
+                return
+            time.sleep(0.1)
+
+    thread = threading.Thread(target=preload, name="lv2_world", daemon=True)
+    thread.start()
+    return thread
+
+
+def __getattr__(name):
+    # zynthian_lv2.world for code outside this module (inside, functions call get_world())
+    if name == "world":
+        return get_world()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def init_lilv():
-    global world, lv2_signature, lv2_generation
+    """(Re)load all LV2 data into a new lilv world"""
+    with _world_lock:
+        _init_lilv("reload")
+
+
+def _init_lilv(reason):
+    """Called with _world_lock held"""
+    global _world, _world_loader, lv2_signature, lv2_generation, lv2_load_time_ns
+    _world_loader = threading.current_thread().name
+    logging.info(f"LV2 data: loading ({reason}, thread '{_world_loader}')")
+    start = time.monotonic()
     # Get signature before loading, so changes done while loading are detected next time
-    lv2_signature = get_lv2_signature()
+    signature = get_lv2_signature()
+    load_time_ns = time.time_ns()
     world = lilv.World()
     # Disable language filtering
     # world.set_option(lilv.OPTION_FILTER_LANG, world.new_bool(False))
@@ -272,8 +361,110 @@ def init_lilv():
     world.ns.doap = lilv.Namespace(world, "http://usefulinc.com/ns/doap#")
     world.ns.mod = lilv.Namespace(world, "http://moddevices.com/ns/mod#")
     world.ns.zyngui = lilv.Namespace(world, ZYNGUI_NS)
+    lv2_signature = signature
+    lv2_load_time_ns = load_time_ns
+    _world = world
     lv2_generation += 1
     zyngui_widget_cache.clear()
+    plugin_bundles_cache.clear()
+    plugin_ports_cache.clear()
+    logging.info(f"LV2 data loaded in {time.monotonic() - start:.2f} s ({reason}, thread '{_world_loader}',"
+                 f" generation {lv2_generation})")
+
+
+# ------------------------------------------------------------------------------
+# Bundles of a plugin, for starting jalv with a small LV2 world (jalv -B)
+# ------------------------------------------------------------------------------
+
+plugin_bundles_cache = {}  # Bundle lists indexed by plugin URI, cleared when LV2 data is reloaded
+
+
+def _get_bundle_dir(path, lv2_dirs):
+    """The bundle directory of a file below one of the LV2_PATH directories, as lilv names it
+    (LV2_PATH directory + '/' + bundle name), or None"""
+    for d in lv2_dirs:
+        if path.startswith(d + "/"):
+            name = path[len(d) + 1:].split("/", 1)[0]
+            if name:
+                return d + "/" + name
+    return None
+
+
+def _node_path(node):
+    if node is None or not node.is_uri() or not str(node).startswith("file://"):
+        return None
+    return node.get_path()
+
+
+def get_plugin_bundles(plugin_url):
+    """Get the LV2 bundle directories jalv needs to run a plugin with the same data it gets
+    from the whole LV2_PATH: the plugin's bundle, the bundles of its data files (extension
+    bundles), of its presets and banks, of its UIs, the specification bundles (lv2core & co.,
+    small) and the user preset bundles in my-data (also those saved after the LV2 data was
+    loaded). The paths are lilv's own (not resolved), so preset URIs stay the same.
+
+    plugin_url : plugin URI
+    Returns a list of bundle directories, or None if the plugin isn't known
+    """
+    lv2_dirs = [os.path.expanduser(d) for d in os.environ.get('LV2_PATH', "/usr/lib/lv2:/usr/local/lib/lv2").split(":") if d]
+
+    def add_bundles(bundles, paths):
+        for path in paths:
+            bundle = _get_bundle_dir(path, lv2_dirs) if path else None
+            if bundle and bundle not in bundles:
+                bundles.append(bundle)
+        return bundles
+
+    try:
+        bundles = plugin_bundles_cache[plugin_url]
+    except KeyError:
+        world = get_world()
+        try:
+            plugin = world.get_all_plugins()[world.new_uri(plugin_url)]
+        except Exception:
+            return None
+        paths = [_node_path(plugin.get_bundle_uri())]
+        paths += [_node_path(uri) for uri in plugin.get_data_uris()]
+        for res in list(plugin.get_related(world.ns.presets.Preset)) + list(plugin.get_related(world.ns.presets.Bank)):
+            paths.append(_node_path(res))
+            for see_also in world.find_nodes(res, world.ns.rdfs.seeAlso, None):
+                paths.append(_node_path(see_also))
+        for ui in get_plugin_uis(plugin):
+            paths.append(_node_path(ui.get_bundle_uri()))
+        bundles = add_bundles([], paths)
+        if not bundles:
+            return None
+        # Specifications (lilv_world_load_all loads their data for every jalv)
+        try:
+            specs = plugin_bundles_cache[None]
+        except KeyError:
+            paths = []
+            for spec in world.find_nodes(None, world.ns.rdf.type, world.ns.lv2.Specification):
+                paths += [_node_path(f) for f in world.find_nodes(spec, world.ns.rdfs.seeAlso, None)]
+            specs = plugin_bundles_cache[None] = add_bundles([], paths)
+        bundles = add_bundles(bundles, specs)
+        plugin_bundles_cache[plugin_url] = bundles
+
+    # User presets & banks (jalv saves them in my-data), read now: the LV2 data may be older
+    bundles = list(bundles)
+    user_dir = os.path.realpath(zynthian_paths.my_data_dir + "/presets/lv2")
+    user_dir = next((d for d in lv2_dirs if os.path.realpath(d) == user_dir), None)
+    uri_ref = f"<{plugin_url}>".encode()
+    try:
+        names = sorted(os.listdir(user_dir)) if user_dir else []
+    except OSError:
+        names = []
+    for name in names:
+        bundle = user_dir + "/" + name
+        if bundle in bundles:
+            continue
+        try:
+            with open(bundle + "/manifest.ttl", "rb") as f:
+                if uri_ref in f.read():
+                    bundles.append(bundle)
+        except OSError:
+            pass
+    return bundles
 
 
 # ------------------------------------------------------------------------------
@@ -294,8 +485,10 @@ def get_engines():
 
 
 def load_engines():
+    """Load the engine list from the engine config (no LV2 data needed, unless the config has to be
+    generated). LV2 data already loaded is reloaded if it changed (check_lv2_changes)."""
     global engines, engines_mtime
-    init_lilv()
+    check_lv2_changes()
     engines = {}
 
     if os.path.exists(ENGINE_CONFIG_FILE):
@@ -529,6 +722,7 @@ def add_engine(path, enable=True, force=False):
                     if not force and f"JV/{info['name']}" in engines:
                         existing_version = new_version = ""
                         try:
+                            world = get_world()
                             plugin = world.get_all_plugins()[uri]
                             existing_minor_ver = str(plugin.get_value(world.ns.lv2.minorVersion)[0])
                             existing_micro_ver = str(plugin.get_value(world.ns.lv2.microVersion)[0])
@@ -546,6 +740,7 @@ def add_engine(path, enable=True, force=False):
 
                 try:
                     init_lilv()
+                    world = get_world()
                     plugin = world.get_all_plugins()[uri]
                     engine_name = str(plugin.get_name())
                 except Exception as e:
@@ -587,7 +782,7 @@ def remove_engine(id):
 
     try:
         uri = engines[id]["URL"]
-        plugin = world.get_all_plugins().get_by_uri(uri)
+        plugin = get_world().get_all_plugins().get_by_uri(uri)
         bundle_uri=plugin.get_bundle_uri()
         path = urllib.parse.unquote(urllib.parse.urlparse(str(bundle_uri)).path)
         logging.warning(f"Deleting LV2 plugin {str(plugin.get_name())} ({path})")
@@ -611,6 +806,7 @@ def generate_engines_config_file(refresh=True, reset_rankings=None):
     start = int(round(time.time()))
     if refresh:
         init_lilv()
+    world = get_world()
 
     # Add standalone engines
     i = 0
@@ -889,6 +1085,7 @@ def get_plugin_uis(plugin):
 
 
 def _find_plugin_zyngui_widget(plugin_url):
+    world = get_world()
     try:
         plugin = world.get_all_plugins()[world.new_uri(plugin_url)]
     except Exception:
@@ -930,6 +1127,7 @@ def _find_plugin_zyngui_widget(plugin_url):
 
 
 def get_plugin_type(plugin):
+    world = get_world()
     # Try to determine the plugin type from the LV2 class ...
     try:
         plugin_class = re.sub(' Plugin', '', str(plugin.get_class().get_label()))
@@ -976,6 +1174,7 @@ def get_plugin_cat(plugin):
 
 
 def get_plugin_description(plugin):
+    world = get_world()
     # Get plugin description from rdfs:comment
     try:
         res = str(plugin.get_value(world.ns.rdfs.comment)[0]).strip()
@@ -995,7 +1194,7 @@ def generate_all_presets_cache(refresh=True):
     if refresh:
         init_lilv()
 
-    for plugin in world.get_all_plugins():
+    for plugin in get_world().get_all_plugins():
         if is_plugin_supported(str(plugin.get_uri())):
             _generate_plugin_presets_cache(plugin)
 
@@ -1003,7 +1202,7 @@ def generate_all_presets_cache(refresh=True):
 def generate_plugin_presets_cache(plugin_url, refresh=True):
     if refresh:
         init_lilv()
-    wplugins = world.get_all_plugins()
+    wplugins = get_world().get_all_plugins()
     try:
         plugin = wplugins[plugin_url]
     except:
@@ -1017,6 +1216,7 @@ def _get_plugin_preset_cache_fpath(plugin_name):
 
 
 def _generate_plugin_presets_cache(plugin):
+    world = get_world()
     plugin_name = str(plugin.get_name())
     plugin_url = str(plugin.get_uri())
     logging.debug(
@@ -1135,13 +1335,35 @@ def get_plugin_presets(plugin_name):
     return get_plugin_presets_cache(plugin_name)
 
 
+def get_plugin_presets_data_signature(plugin):
+    """Like get_plugin_data_signature, for the data files of the plugin's presets (their rdfs:seeAlso in the
+    manifests, e.g. presets.ttl): preset files are often no data file of the plugin itself."""
+    world = get_world()
+    fpaths = set()
+    for preset in plugin.get_related(world.ns.presets.Preset):
+        # Collection's Iter is not iterable in comprehensions => use a plain for loop
+        for fnode in world.find_nodes(preset, world.ns.rdfs.seeAlso, None):
+            if str(fnode).startswith("file://"):
+                fpaths.add(urllib.parse.unquote(str(fnode)[7:]))
+    sig = []
+    for fpath in sorted(fpaths):
+        try:
+            st = os.stat(fpath)
+            sig.append([fpath, st.st_mtime_ns, st.st_size])
+        except OSError:
+            sig.append([fpath, None, None])
+    return sig
+
+
 def refresh_plugin_presets_cache(plugin_url, plugin_name):
-    """Regenerate a plugin's presets cache if any of its RDF data files (e.g. presets.ttl) is newer than the cache.
+    """Regenerate a plugin's presets cache if any of its or its presets' RDF data files (e.g. presets.ttl) is newer
+    than the cache.
     A plugin may rewrite its own presets when it is instantiated (e.g. banks following the content it finds), and that
     changes no LV2_PATH folder, so check_lv2_changes() doesn't see it. Cheap when nothing changed (a few stat calls).
+    The LV2 data is reloaded only when a file changed after it was loaded (lilv keeps the data it has parsed);
+    a missing cache is generated from the loaded data.
     Returns True if the cache was regenerated."""
-    if world is None:
-        init_lilv()
+    world = get_world()
     try:
         plugin = world.get_all_plugins()[plugin_url]
     except Exception:
@@ -1150,13 +1372,17 @@ def refresh_plugin_presets_cache(plugin_url, plugin_name):
         cache_mtime = os.stat(_get_plugin_preset_cache_fpath(plugin_name)).st_mtime_ns
     except OSError:
         cache_mtime = None
+    signature = get_plugin_data_signature(plugin) + get_plugin_presets_data_signature(plugin)
     if cache_mtime is not None:
-        newer = [fpath for fpath, mtime, size in get_plugin_data_signature(plugin) if mtime is not None and mtime > cache_mtime]
+        newer = [fpath for fpath, mtime, size in signature if mtime is not None and mtime > cache_mtime]
         if not newer:
             return False
         logging.info(f"LV2 data of '{plugin_name}' changed ({', '.join(newer)}) => regenerating its presets cache")
-    # Reload LV2 data, as lilv keeps the data it has already parsed
-    init_lilv()
+    # 2 s margin: file systems with coarse time stamps
+    load_time_ns = lv2_load_time_ns
+    if load_time_ns is None or any(mtime is not None and mtime > load_time_ns - 2_000_000_000
+                                   for fpath, mtime, size in signature):
+        init_lilv()
     return generate_plugin_presets_cache(plugin_url, False) is not None
 
 
@@ -1204,7 +1430,37 @@ def get_node_value(node):
         return str(node)
 
 
+plugin_ports_cache = {}  # Port descriptions indexed by plugin URI, cleared when LV2 data is reloaded
+
+LV2_STATE_INTERFACE = "http://lv2plug.in/ns/ext/state#interface"
+
+
+def plugin_has_state(plugin_url):
+    """Whether a plugin keeps state beyond its port values (it provides state:interface): the
+    host saves it with snapshots (zynthian_engine_jalv.get_plugin_state)"""
+    try:
+        world = get_world()
+        plugin = world.get_all_plugins()[plugin_url]
+        return plugin.has_extension_data(world.new_uri(LV2_STATE_INTERFACE))
+    except Exception as e:
+        logging.warning(f"Can't check the LV2 state support of '{plugin_url}' => {e}")
+        return False
+
+
 def get_plugin_ports(plugin_url):
+    """Describe the control ports and property parameters of a plugin.
+    Querying lilv is slow for plugins with many controls (Fabla's 517: >1 s on a Pi 4), and every
+    jalv instance asks, so the description is cached per plugin URI until the LV2 data is reloaded
+    (init_lilv). Callers get their own deep copy: they may modify it."""
+    try:
+        ports_info = plugin_ports_cache[plugin_url]
+    except KeyError:
+        ports_info = plugin_ports_cache[plugin_url] = _get_plugin_ports(plugin_url)
+    return copy.deepcopy(ports_info)
+
+
+def _get_plugin_ports(plugin_url):
+    world = get_world()
     wplugins = world.get_all_plugins()
     plugin = wplugins[plugin_url]
 
@@ -1588,7 +1844,7 @@ def test_lv2_plugin(plugin_info):
 # ------------------------------------------------------------------------------
 
 
-# Load engine info from cache
+# Load the engine list (engine_config.json). The LV2 data is loaded on first use (get_world).
 load_engines()
 
 if __name__ == '__main__':

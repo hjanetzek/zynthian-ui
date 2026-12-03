@@ -17,6 +17,16 @@ tools/test_vm.sh shell               # a shell in the VM, in the synced tree
 `test_vm.sh -h` has all options. It works from any checkout or worktree of zynthian-ui (the script
 of one checkout can sync another: `test_vm.sh sync DIR`).
 
+**Your own test VM from the base** (agents: preferred over the shared VM on 2262), see
+[below](#a-test-vm-from-the-base):
+
+```sh
+D=$ZYN_VM_BASE/<name>-test
+tools/test_vm.sh -b -d $D setup      # overlay of the base VM, free ports: about 40 s to ready
+tools/test_vm.sh -d $D sync && tools/test_vm.sh -d $D run all
+tools/vm_new.sh rm $D                # done: kill it and delete the directory
+```
+
 ## The VM
 
 | | |
@@ -159,6 +169,26 @@ Known issues (also in the issues log):
   import of `numpy.testing` (scipy.signal → array_api_compat); it passed in the other modes and alone.
   Not reproduced so far; Alpine's py3-numpy-pyc has no byte code for `numpy/testing`, so that import
   compiles at every run.
+
+## A test VM from the base
+
+`test_vm.sh -b` makes the VM's disk an overlay of the base VM (`tools/vm_new.sh`,
+[qemu-testing.md](qemu-testing.md#the-base-vm-fresh-test-vms-in-seconds)) instead of a raw copy of
+the image: the base has the current packages and everything `setup-deps` installs, so a new test VM
+is ready in seconds and `setup` only adds what changes the session (the library path for jack's
+libjack, the jackd wrapper, the profile, the kiosk session off; about 25 s). With `-b` the default
+directory is `$ZYN_VM_BASE/test-base`; give each agent its own with `-d`. The ports come from the
+directory's `vm.env` (free ones picked at creation; `-p` takes another SSH port), so later commands
+need only the same `-d`. A directory with `disk.qcow2` is an overlay for every command, also
+without `-b`. `-r` replaces the overlay with a new one of the current base. Without `-b` nothing
+changes (the shared VM on 2262, a raw disk).
+
+`setup-deps` installs only the packages, jackd's files (`/opt/jack`) and the venv: what
+`tools/vm_base.sh` puts into the base. Measured 2026-12-03 (base zynthian-base-20261203-4, 8
+vCPUs): `test_vm.sh -b setup` on a new directory 40 s (overlay to SSH up about 10 s, `setup` 25 s),
+`run all` on the vm-base branch (main ebad56eb5 + the base VM tools) 427 s with the first native
+build: default 1720 passed, 4 skipped, 30 xfailed; gui 1724 passed, 30 xfailed; native 375 passed,
+17 xfailed; no failures. The overlay was 84 MB after that.
 
 ## Rebuild from scratch
 

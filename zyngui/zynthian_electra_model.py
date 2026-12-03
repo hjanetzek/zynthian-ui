@@ -476,7 +476,7 @@ ENVELOPE_TYPES = {"adsr": "adsr", "adr": "adr"}     # Electra control types draw
 def build_native_pages(native, screens, widgets, engine, columns, rows):
     """An Electra source's pages in the Electra's own placement (the mk2's 6 x 6 grid): one page a
     page of the preset, each control at its cell with its span (the page view's), empty places
-    left empty, its colour; the preset's group labels as the page's groups. A control with
+    left empty, its colour; the page view's groups as the page's groups. A control with
     several values has the value its knob turns (an envelope type with a column per value: a
     column per stage); a Lua widget is its widget cell. No repacking: a cell that would overlap
     an earlier one is left out (logged)."""
@@ -529,7 +529,8 @@ def build_native_pages(native, screens, widgets, engine, columns, rows):
             row, column = g.get("row", 0), g.get("column", 0)
             if not (0 <= row < rows and 0 <= column < columns):
                 continue
-            page.groups.append({"name": g.get("name") or "", "color": g.get("color") or "FFFFFF", "row": row,
+            page.groups.append({"name": g.get("name") or "", "color": g.get("color") or "FFFFFF",
+                                "variant": g.get("variant") or "default", "row": row,
                                 "column": column, "columns": max(1, min(columns - column, g.get("columns", 1))),
                                 "rows": max(1, min(rows - row, g.get("rows", 1)))})
             bottom = max(bottom, row + 1)

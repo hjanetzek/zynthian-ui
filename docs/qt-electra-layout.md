@@ -7,6 +7,8 @@ chain controller page.
 M5 (2026-12-02): the modulation learn UX (below, "Modulation"), checked in the compare Qt VM with
 the Electra source engine (Send LFO's lane on Nekobi).
 Native placement (2026-12-03): Electra sources in their own grid places, colours and groups (below).
+Page view groups (2026-12-03): the groups from the page view (electra-one 6d0fe2e), live, with
+their variant (below, "Native placement").
 Widget drags (2026-12-03): a drag on a widget cell with knob callbacks as a virtual knob (below,
 "Widget cells", Touch).
 

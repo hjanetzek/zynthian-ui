@@ -218,7 +218,8 @@ Item {
         }
 
         // The labels over the rows: a group's run of cells. On an Electra source's native page its
-        // groups, in their colours: a label over its columns, or a frame around its rows (rows > 1)
+        // groups, in their colours: a label over its columns, or a frame around its rows (rows > 1);
+        // highlighted / buttonlike: the label as a filled bar
         Repeater {
             model: root.em.labels
             Item {
@@ -227,6 +228,7 @@ Item {
                 readonly property bool electra: modelData.color !== undefined
                 readonly property color tint: electra ? Theme.electraColor(modelData.color) : root.accent(modelData.colorIndex)
                 readonly property int frameRows: electra && modelData.rows > 1 ? modelData.rows : 0
+                readonly property bool filled: electra && (modelData.variant === "highlighted" || modelData.variant === "buttonlike")
                 x: page.gridX + modelData.first * page.cellWidth
                 y: modelData.row * page.rowHeight
                 width: (modelData.last - modelData.first + 1) * page.cellWidth - root.gap
@@ -253,13 +255,15 @@ Item {
                     opacity: 0.6
                 }
                 Rectangle {
-                    // (the text's background over the line or the frame's top edge)
+                    // (the text's background over the line or the frame's top edge; a highlighted
+                    // or buttonlike group: a bar filled in its colour, buttonlike rounded)
                     visible: label.electra
                     anchors.horizontalCenter: labelText.horizontalCenter
                     anchors.verticalCenter: labelText.verticalCenter
-                    width: labelText.paintedWidth + 8
+                    width: label.filled ? label.width : labelText.paintedWidth + 8
                     height: labelText.paintedHeight
-                    color: Theme.background
+                    color: label.filled ? label.tint : Theme.background
+                    radius: label.modelData.variant === "buttonlike" ? height / 2 : 0
                 }
                 Text {
                     id: labelText
@@ -269,7 +273,7 @@ Item {
                     horizontalAlignment: label.electra ? Text.AlignHCenter : Text.AlignLeft
                     text: label.modelData.text
                     elide: Text.ElideRight
-                    color: label.electra ? label.tint : Theme.textOff
+                    color: label.filled ? Theme.electraBackground : label.electra ? label.tint : Theme.textOff
                     font.family: Theme.fontFamily
                     font.pixelSize: Math.max(Theme.tkPx(6), Math.round(page.labelHeight * 0.75))
                 }

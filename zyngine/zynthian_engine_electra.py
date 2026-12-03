@@ -306,58 +306,42 @@ def group_place(bounds):
     return row, column, columns, nrows
 
 
-def preset_groups(path):
-    """The group labels of a preset file (the page view has none): an .epr's "groups", or an
-    .eproj's mk2 layout's label tiles placed as the editor places them (eproj_convert.py's
-    mk2_place). [{id, page_id, name, color, bounds}]; [] for anything else. The file's: names and
-    visibility a script changes later aren't seen."""
-    try:
-        with open(path) as f:
-            data = json.load(f)
-    except Exception:
-        return []
-    if not isinstance(data, dict):
-        return []
+GROUP_VARIANTS = ("default", "highlighted", "buttonlike")
+
+
+def page_groups(view):
+    """A page view's groups (electra-one 6d0fe2e: "groups", every group of the page, hidden ones
+    included, live: Lua's changes too) as the layout draws them: [{name, color, variant, row,
+    column, columns, rows}] from 0, the shown ones with a name; their cell and span are the
+    firmware's (a label bar in the row of the controls under it, a frame in the row of its
+    controls; rows > 1: a frame over that many rows), else from the bounds (group_place)"""
     out = []
-    if isinstance(data.get("groups"), list):
-        for g in data["groups"]:
-            if isinstance(g, dict) and isinstance(g.get("bounds"), list):
-                out.append({"id": g.get("id"), "page_id": _int(g.get("pageId"), 1), "name": str(g.get("name") or ""),
-                            "color": str(g.get("color") or "FFFFFF"), "bounds": list(g["bounds"])})
-        return out
-    layout = next((lay for lay in data.get("layouts") or [] if isinstance(lay, dict)
-                   and lay.get("targetDevice") == "mk2" and lay.get("slots")), None)
-    if layout is None:
-        return []
-    upper = "presetVersion" not in data     # (older projects: names upper-cased, as the editor's download)
-    tiles = {t.get("id"): t for t in data.get("tiles") or [] if isinstance(t, dict)}
-    for slot in layout["slots"]:
-        ref = slot.get("tile") or {}
-        tile = tiles.get(ref.get("tileId"), ref) if ref.get("type") == "ref" else ref
-        if not isinstance(tile, dict) or tile.get("type") != "label":
+    for g in view.get("groups") or ():
+        if not isinstance(g, dict) or not g.get("visible", True) or not str(g.get("name") or "").strip():
             continue
-        page, index = divmod(_int(slot.get("id")), 72)
-        band, column = divmod(index, 6)
-        span, vspan = max(1, _int(tile.get("span"), 1)), max(0, _int(tile.get("vspan"), 0))
-        bounds = [MK2_LABEL_X + MK2_COLUMN_PITCH * column, MK2_LABEL_Y + MK2_ROW_PITCH * (band // 2),
-                  158 + MK2_COLUMN_PITCH * (span - 1), 16 if vspan == 0 else MK2_ROW_PITCH * vspan - 9]
-        own = (tile.get("placement") or {}).get("bounds")
-        if isinstance(own, list) and len(own) == 4:
-            bounds = list(own)
-        name = str(tile.get("name") or "")
-        out.append({"id": tile.get("reference"), "page_id": page + 1, "name": name.upper() if upper else name,
-                    "color": str(tile.get("color") or "FFFFFF"), "bounds": bounds})
+        cell, span = g.get("cell"), g.get("span")
+        if isinstance(cell, dict) and isinstance(span, dict):
+            row, column = max(0, _int(cell.get("row"), 1) - 1), max(0, _int(cell.get("column"), 1) - 1)
+            columns, rows = max(1, _int(span.get("columns"), 1)), max(1, _int(span.get("rows"), 1))
+        else:
+            place = group_place(g.get("bounds"))
+            if place is None:
+                continue
+            row, column, columns, rows = place
+        variant = g.get("variant") if g.get("variant") in GROUP_VARIANTS else "default"
+        out.append({"name": str(g["name"]).strip(), "color": str(g.get("color") or "FFFFFF").upper(),
+                    "variant": variant, "row": row, "column": column, "columns": columns, "rows": rows})
     return out
 
 
-def native_pages(pages, params, widgets, groups=()):
+def native_pages(pages, params, widgets):
     """The pages as the Electra shows them, for the layout's native placement (zyngui.
     zynthian_electra_model): [{page_id, name, controls, groups}], one per page view. A control:
     {control, name, type, color (hex as the page view gives it), row, column, columns, rows (its
     cell and span on the mk2 grid, from 0), symbols (its shown values' zctrls, in value order),
     knob (the symbol its knob turns: its first input's value, else the active one, else the
     first), widget (a Lua widget)}; invisible controls and controls without shown values (text
-    boxes) are left out. A group: {name, color, row, column, columns, rows} (group_place)."""
+    boxes) are left out. Groups: the page view's (page_groups)."""
     by_id = {(p.cid, p.vid): p for p in params}
     widget_ids = {w["control"] for w in widgets}
     out = []
@@ -393,16 +377,7 @@ def native_pages(pages, params, widgets, groups=()):
                              "columns": max(1, _int(span.get("columns"), 1)), "rows": max(1, _int(span.get("rows"), 1)),
                              "symbols": symbols, "knob": knob or (symbols[0] if symbols else None),
                              "widget": widget})
-        page_groups = []
-        for g in groups:
-            if g.get("page_id") != page_id or not g.get("name"):
-                continue
-            place = group_place(g.get("bounds"))
-            if place is not None:
-                row, column, columns, rows = place
-                page_groups.append({"name": g["name"], "color": str(g.get("color") or "FFFFFF").upper(),
-                                    "row": row, "column": column, "columns": columns, "rows": rows})
-        out.append({"page_id": page_id, "name": page_name, "controls": controls, "groups": page_groups})
+        out.append({"page_id": page_id, "name": page_name, "controls": controls, "groups": page_groups(view)})
     return out
 
 
@@ -521,7 +496,6 @@ class zynthian_engine_electra(zynthian_engine):
         self.widgets = []               # the preset's Lua widgets (widgets_from_pages)
         self.widgets_by_control = {}
         self.native = []                # the pages as the Electra shows them (native_pages)
-        self._groups_of = (None, [])    # (preset file, its group labels)
         self.widget_frames = {}         # control => (display list bytes, generation): the latest
         self.widget_lock = Lock()
         self.watched = set()            # controls in the runtime's visible set (ze_widget_watch)
@@ -825,7 +799,7 @@ class zynthian_engine_electra(zynthian_engine):
             return
         params, screens = params_from_pages(pages)
         widgets = widgets_from_pages(pages, params)
-        native = native_pages(pages, params, widgets, self._preset_groups())
+        native = native_pages(pages, params, widgets)
         sig = (self.params_signature(params, screens), repr(widgets), repr(native))
         if not force and sig == self.params_sig:
             if take_values and processor:
@@ -889,15 +863,6 @@ class zynthian_engine_electra(zynthian_engine):
     # ---------------------------------------------------------------------------
     # Lua widgets (L3/L4 part 2: zynthian's Electra layout shows them as cells)
     # ---------------------------------------------------------------------------
-
-    def _preset_groups(self):
-        """The loaded preset file's group labels (preset_groups), read once a file"""
-        path = self.loaded_preset
-        if not path:
-            return []
-        if self._groups_of[0] != path:
-            self._groups_of = (path, preset_groups(path))
-        return self._groups_of[1]
 
     def get_electra_pages(self):
         """The pages as the Electra shows them (native_pages), for zyngui.zynthian_electra_model"""

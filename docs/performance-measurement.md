@@ -209,8 +209,9 @@ and after the deferred loading (zynthian-stuff `results/2026-11-18-s3neo-zynthia
 
 ## On the desktop
 
-`desktop/preview_qt.sh` runs the Qt UI with zynthian's real backend in a headless labwc at the
-Duet's 1920×1200 and scale 2, with `ZYNTHIAN_QT_TIMING=1`; `-s CUIA` sends CUIAs and takes
+`desktop/preview_qt.sh` runs the Qt UI with zynthian's real backend (this checkout on the packaged
+runtime, `desktop/run_checkout.sh --headless`, docs/desktop.md) in a headless labwc at the
+Duet's 1920×1200 and scale 1.5 (`-r WxH@SCALE`), with `ZYNTHIAN_QT_TIMING=1`; `-s CUIA` sends CUIAs and takes
 screenshots. The times are in `/tmp/zynthian-qt.log`:
 
 ```sh

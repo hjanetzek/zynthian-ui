@@ -39,6 +39,7 @@ import zynconf
 from zyncoder.zyncore import lib_zyncore
 from zyngui import zynthian_gui_config
 from zyngine.zynthian_mainloop_lock import MainLoopLock
+from zynautoconnect import zynthian_pipewire_ports
 
 # -------------------------------------------------------------------------------
 # Configure logging
@@ -278,7 +279,8 @@ def dev_in_2_dev_out(zmip):
         if name == "ttymidi:MIDI_in":
             name = "ttymidi:MIDI_out"
         else:
-            name = name.replace("IN", "OUT")
+            # Only the direction of the device ID, not every "IN" of the name
+            name = zynthian_pipewire_ports.dev_out_uid(name) or name
         for i, port in enumerate(devices_out):
             if port.aliases[0] == name:
                 return i
@@ -312,6 +314,16 @@ def get_port_aliases(midi_port):
         return midi_port.aliases[0], midi_port.aliases[1]
     except:
         return midi_port.name, midi_port.name
+
+
+def get_port_dev_id(midi_port):
+    """The device ID of a MIDI port (its uid without the client part, e.g. "Maschine Controller
+    MK2 IN 1"), or None"""
+
+    try:
+        return midi_port.aliases[0].split('/', 1)[1]
+    except:
+        return None
 
 
 def get_port_from_name(name):
@@ -833,9 +845,15 @@ def _midi_autoconnect():
     for dst in all_midi_dst:
         required_routes[dst.name] = set()
 
+    # The MIDI ports which loaded HID drivers keep away from zynthian (e.g. the Maschine Mk2's
+    # own USB MIDI port: using it disturbs the HID connection which its driver uses)
+    claimed = state_manager.ctrldev_manager.get_hid_claimed_midi_dev_ids()
+
     # Connect MIDI Input Devices to ZynMidiRouter ports (zmips)
     busy_idevs = []
     for hwsp in hw_midi_src_ports:
+        if claimed and get_port_dev_id(hwsp) in claimed:
+            continue
         devnum = None
         # logger.debug("Connecting MIDI Input {}".format(hwsp))
         try:
@@ -872,7 +890,12 @@ def _midi_autoconnect():
                 except:
                     pass
             # else => Connect input device to zmip directly
-            required_routes[f"ZynMidiRouter:dev{devnum}_in"].add(hwsp.name)
+            zmip_port = f"ZynMidiRouter:dev{devnum}_in"
+            if zmip_port not in required_routes:
+                # ZynMidiRouter's ports are not there yet (startup): connect at the next run
+                deferred_midi_connect = True
+                continue
+            required_routes[zmip_port].add(hwsp.name)
 
     for i in range(0, max_num_devs):
         # Delete disconnected input devices from list and unload driver
@@ -891,6 +914,8 @@ def _midi_autoconnect():
     # Connect MIDI Output Devices
     busy_odevs = []
     for hwdp in hw_midi_dst_ports:
+        if claimed and get_port_dev_id(hwdp) in claimed:
+            continue
         devnum = None
         # logger.debug("Connecting MIDI Output {}".format(hwdp))
         try:
@@ -1650,6 +1675,16 @@ def build_midi_port_name(port):
         return AUDIO2MIDI_UIDS[output], f"Audio \u2794 MIDI {output + 1}"
     elif port.name.startswith("BLE_MIDI:"):
         return port.aliases[0], port.aliases[1]
+    elif zynthian_pipewire_ports.is_pipewire_midi_port(port.name):
+        # PipeWire (pipewire-jack): no ALSA aliases, uid and device ID from the port name
+        try:
+            siblings = [p.name for p in jclient.get_ports("Midi-Bridge:", is_midi=True,
+                                                          is_output=port.is_output, is_input=port.is_input)]
+        except Exception:
+            siblings = []
+        names = zynthian_pipewire_ports.pipewire_midi_port_name(port.name, siblings)
+        if names:
+            return names
 
     idx = 0
 
@@ -1743,6 +1778,29 @@ def update_midi_port_aliases(port):
     return True
 
 
+def update_hid_drivers():
+    """Load the drivers of the HID devices which are there (drivers without MIDI port, see
+    zynthian_ctrldev_manager), with the state the last ZS3 has for them, as midi_autoconnect
+    does for new MIDI devices"""
+    global deferred_midi_connect
+    try:
+        manager = state_manager.ctrldev_manager
+    except AttributeError:
+        return
+    for uid in manager.update_hid_drivers():
+        # The driver may claim MIDI ports (get_hid_claimed_midi_dev_ids): connect again
+        deferred_midi_connect = True
+        try:
+            state = state_manager.zs3['zs3-0']['midi_capture'][uid]
+            try:
+                state = state_manager.zs3[state_manager.last_zs3_id]['midi_capture'][uid]
+            except:
+                pass
+            state_manager.set_midi_capture_state({uid: state})
+        except:
+            pass
+
+
 def autoconnect():
     """Connect expected routes and disconnect unexpected routes"""
     update_hw_midi_ports()
@@ -1774,6 +1832,8 @@ def auto_connect_thread():
                     # Check if hardware MIDI ports changed, e.g. USB inserted/removed
                     if update_hw_midi_ports():
                         do_midi = True
+                    # Load the drivers of HID devices which were plugged in
+                    update_hid_drivers()
                     # Check if requested to run midi connect (slow)
                     if deferred_midi_connect:
                         do_midi = True

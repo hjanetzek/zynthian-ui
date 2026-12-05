@@ -425,11 +425,33 @@ class zynthian_engine(zynthian_basic_engine):
     # ---------------------------------------------------------------------------
 
     @staticmethod
-    def find_some_preset_file(path, fexts, recursion=1):
+    def _preset_rule(fexts):
         rules = []
         for ext in fexts:
             rules.append(fnmatch.translate("*." + ext))
-        rerule = re.compile("(" + "|".join(rules) + ")", re.IGNORECASE)
+        return re.compile("(" + "|".join(rules) + ")", re.IGNORECASE)
+
+    @staticmethod
+    def _walk_files(path, depth):
+        """The files in path and in its subdirectories down to depth levels (0: path only)"""
+        base = path.rstrip(os.sep).count(os.sep)
+        for dpath, dnames, fnames in os.walk(path):
+            if dpath.rstrip(os.sep).count(os.sep) - base >= depth:
+                dnames[:] = []
+            for fname in fnames:
+                yield os.path.join(dpath, fname)
+
+    @staticmethod
+    def find_some_preset_file(path, fexts, recursion=1, depth=None):
+        """Whether path holds a file with one of the extensions fexts: in path itself (recursion
+        0), in all its subdirectories (recursion), or down to depth levels of subdirectories
+        (depth given: external storage, which may be a whole disk)"""
+        rerule = zynthian_engine._preset_rule(fexts)
+        if depth is not None:
+            for item in zynthian_engine._walk_files(path, depth):
+                if rerule.match(item):
+                    return True
+            return False
         # TODO: Support levels of recrsions instead boolean
         if recursion:
             for item in glob.iglob(os.path.join(path, "**"), recursive=True):
@@ -442,14 +464,14 @@ class zynthian_engine(zynthian_basic_engine):
         return False
 
     @staticmethod
-    def find_all_preset_files(path, fexts, recursion=1):
-        rules = []
-        for ext in fexts:
-            rules.append(fnmatch.translate("*." + ext))
-        rerule = re.compile("(" + "|".join(rules) + ")", re.IGNORECASE)
+    def find_all_preset_files(path, fexts, recursion=1, depth=None):
+        """The files in path with one of the extensions fexts, sorted: see find_some_preset_file"""
+        rerule = zynthian_engine._preset_rule(fexts)
         res = []
+        if depth is not None:
+            res = [item for item in zynthian_engine._walk_files(path, depth) if rerule.match(item)]
         # TODO: Support levels of recrsions instead boolean
-        if recursion:
+        elif recursion:
             for item in glob.iglob(os.path.join(path, "**"), recursive=True):
                 if rerule.match(item):
                     res.append(item)
@@ -554,13 +576,18 @@ class zynthian_engine(zynthian_basic_engine):
         # Add source marker (SD)
         for i, rd in enumerate(root_dirs):
             root_dirs[i] = ("SD> " + rd[0], rd[1])
-        # Add external storage to root_dirs
+        # Add external storage to root_dirs. Searched down to the levels a bank list shows (bank
+        # directories and their files, recursion levels below them), not through the whole
+        # medium: on a desktop it is any disk mounted in /run/media/$USER (a full walk of a
+        # 1 TB disk took 3 s, at every bank list)
+        ex_dirs = set()
         for exd in zynconf.get_external_storage_dirs(cls.ex_data_dir):
             if not os.path.isdir(exd):
                 continue
-            if not exclude_empty or cls.find_some_preset_file(exd, fexts, recursion + 1):
+            if not exclude_empty or cls.find_some_preset_file(exd, fexts, depth=recursion + 1):
                 title = f"USB> {os.path.basename(exd)}"
                 root_dirs.insert(0, (title, exd))
+                ex_dirs.add(exd)
 
         # Generate list
         res = []
@@ -572,7 +599,11 @@ class zynthian_engine(zynthian_basic_engine):
             walk[1].sort()
             for dir in walk[1]:
                 dpath = walk[0] + "/" + dir
-                if (not exclude_empty or internal_include_empty) or cls.find_some_preset_file(dpath, fexts, recursion):
+                if root_dir[1] in ex_dirs:
+                    found = not exclude_empty or cls.find_some_preset_file(dpath, fexts, depth=recursion)
+                else:
+                    found = (not exclude_empty or internal_include_empty) or cls.find_some_preset_file(dpath, fexts, recursion)
+                if found:
                     title = dir_marker + dir
                     row = [dpath, None, title, None, dir]
                     if info:

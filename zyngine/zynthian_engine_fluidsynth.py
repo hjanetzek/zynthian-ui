@@ -179,9 +179,10 @@ class zynthian_engine_fluidsynth(zynthian_engine):
         banks = []
         logging.debug(f"Loading Bank Files ...")
 
-        # External storage banks
+        # External storage banks: down to recursion levels of subdirectories, not through the
+        # whole medium (zynthian_engine.get_dir_file_list)
         for exd in zynconf.get_external_storage_dirs(cls.ex_data_dir):
-            flist = cls.find_all_preset_files(exd, cls.preset_fexts, recursion=recursion)
+            flist = cls.find_all_preset_files(exd, cls.preset_fexts, depth=recursion)
             if not exclude_empty or len(flist) > 0:
                 banks.append([None, None, f"USB> {os.path.basename(exd)}", None, None])
             for fpath in flist:

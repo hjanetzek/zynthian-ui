@@ -133,8 +133,12 @@ wait_gone() {
 
 # The UI the configuration asks for (in run_zynthian's subshell, after load_config_env).
 # ZYNTHIAN_UI=qt: the Qt Quick UI (docs/qt-port-plan.md) instead of the Tk UI (if this tree has
-# it: upstream zynthian-ui hasn't)
+# it: upstream zynthian-ui hasn't). ZYNTHIAN_DESKTOP_FORCE_UI (qt|tk: zynthian-desktop --ui,
+# run_checkout.sh --ui) and ZYNTHIAN_DESKTOP_FORCE_QT_THEME (run_checkout.sh --theme) win over the
+# configuration's ZYNTHIAN_UI and ZYNTHIAN_QT_THEME, which load_config_env just sourced
 start_ui() {
+	[ -z "$ZYNTHIAN_DESKTOP_FORCE_UI" ] || ZYNTHIAN_UI=$ZYNTHIAN_DESKTOP_FORCE_UI
+	[ -z "$ZYNTHIAN_DESKTOP_FORCE_QT_THEME" ] || export ZYNTHIAN_QT_THEME=$ZYNTHIAN_DESKTOP_FORCE_QT_THEME
 	if [ "$ZYNTHIAN_UI" == "qt" ] && [ -f ./zynthian_qt_main.py ]; then
 		exec python3 ./zynthian_qt_main.py
 	fi

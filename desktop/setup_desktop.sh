@@ -14,7 +14,7 @@
 # ZYNTHIAN_TK_WIDGETS=1 adds the Python packages of the Tk OpenGL widgets (audio file
 # waveform), which the Qt UI doesn't need.
 #
-# Needs uv. System packages are not installed here; see desktop/README.md.
+# Needs uv. System packages are not installed here; see docs/desktop.md.
 #******************************************************************************
 
 set -e
@@ -74,7 +74,7 @@ check_dirs() {
 	local missing=0
 	for d in "$@"; do
 		if [ ! -d "$d" ]; then
-			echo "Missing: $d (clone it next to zynthian-ui, see desktop/README.md)"
+			echo "Missing: $d (clone it next to zynthian-ui, see docs/desktop.md)"
 			missing=1
 		fi
 	done

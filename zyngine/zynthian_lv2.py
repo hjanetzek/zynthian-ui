@@ -25,6 +25,11 @@
 import os
 import re
 import sys
+
+# Also run as a script from zyngine/ (first boot, plugin cache regeneration)
+if __name__ == "__main__":
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+from zynconf import zynthian_paths
 import json
 import lilv
 import copy
@@ -189,15 +194,15 @@ try:
 except:
     rbpi_version_number = 4
 
-ENGINE_DEFAULT_CONFIG_FILE = "{}/config/engine_config.json".format(os.environ.get('ZYNTHIAN_SYS_DIR'))
-ENGINE_CONFIG_FILE = "{}/engine_config.json".format(os.environ.get('ZYNTHIAN_CONFIG_DIR'))
-JALV_LV2_CONFIG_FILE = "{}/jalv/plugins.json".format(os.environ.get('ZYNTHIAN_CONFIG_DIR'))
+ENGINE_DEFAULT_CONFIG_FILE = "{}/config/engine_config.json".format(zynthian_paths.sys_dir)
+ENGINE_CONFIG_FILE = "{}/engine_config.json".format(zynthian_paths.config_dir)
+JALV_LV2_CONFIG_FILE = "{}/jalv/plugins.json".format(zynthian_paths.config_dir)
 # Cache of plugin info extracted from LV2 data, so plugins whose data files didn't change are not parsed by lilv
-LV2_PLUGIN_INFO_CACHE_FILE = "{}/jalv/plugin_info_cache.json".format(os.environ.get('ZYNTHIAN_CONFIG_DIR'))
+LV2_PLUGIN_INFO_CACHE_FILE = "{}/jalv/plugin_info_cache.json".format(zynthian_paths.config_dir)
 # Touch this file after updating files inside an existing LV2 bundle (e.g. a widget's manifest),
 # so the UI reloads the LV2 data. Adding or removing bundles is detected without it.
-LV2_STAMP_FILE = "{}/lv2.stamp".format(os.environ.get('ZYNTHIAN_CONFIG_DIR'))
-LV2_DIR = "/zynthian/zynthian-plugins/lv2"
+LV2_STAMP_FILE = "{}/lv2.stamp".format(zynthian_paths.config_dir)
+LV2_DIR = zynthian_paths.lv2_dir
 
 engines = None
 engines_by_type = None
@@ -217,7 +222,7 @@ ZYNGUI_WIDGET_UI = ZYNGUI_NS + "widget"
 ZYNGUI_WIDGET_API_VERSION = 1
 # Built-in widgets live inside zynthian-ui (bundles in lv2/, shared widgets in zyngui/).
 # Widgets from anywhere else (user widgets) take precedence.
-ZYNGUI_BUILTIN_WIDGETS_DIR = os.path.realpath(os.environ.get('ZYNTHIAN_UI_DIR', "/zynthian/zynthian-ui"))
+ZYNGUI_BUILTIN_WIDGETS_DIR = os.path.realpath(zynthian_paths.ui_dir)
 
 # ------------------------------------------------------------------------------
 # Lilv LV2 library initialization
@@ -1008,7 +1013,7 @@ def generate_plugin_presets_cache(plugin_url, refresh=True):
 
 
 def _get_plugin_preset_cache_fpath(plugin_name):
-    return "{}/jalv/presets_{}.json".format(os.environ.get('ZYNTHIAN_CONFIG_DIR'), sanitize_fname(plugin_name))
+    return "{}/jalv/presets_{}.json".format(zynthian_paths.config_dir, sanitize_fname(plugin_name))
 
 
 def _generate_plugin_presets_cache(plugin):

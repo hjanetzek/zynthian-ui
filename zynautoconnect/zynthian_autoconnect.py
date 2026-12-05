@@ -74,55 +74,56 @@ class fake_port:
             pass
 
 # -------------------------------------------------------------------------------
-# Patch the jack library when running under pipewire
+# Port aliases for JACK servers that refuse them
 # -------------------------------------------------------------------------------
-
-def patch_jack_library():
-    # 1. Capture the original, official read-only property logic
-    original_aliases_getter = jack.Port.aliases
-
-    # 2. Define a custom getter that checks for our injected fallback aliases
-    def patched_aliases_getter(self):
-        # Check if we manually force-injected aliases onto this specific port instance
-        if hasattr(self, '_forced_aliases'):
-            return self._forced_aliases
-
-        # Otherwise, fallback cleanly to standard library behavior
-        return original_aliases_getter.__get__(self, jack.Port)
-
-    # 3. Define a custom setter to gracefully consume `port.aliases = [...]` calls
-    def patched_aliases_setter(self, value):
-        if isinstance(value, list):
-            self._forced_aliases = value
-        else:
-            raise TypeError("Aliases must be provided as a list of strings.")
-
-    # 4. Inject the new writable property directly into the base library
-    jack.Port.aliases = property(patched_aliases_getter, patched_aliases_setter)
-
-    # 5. Patch the set_alias/unset_alias methods to avoid pw-jack failure loops
-    def patched_set_alias(self, alias):
-        if not hasattr(self, '_forced_aliases'):
-            # Initialize with current system ones if empty
-            self._forced_aliases = original_aliases_getter.__get__(self, jack.Port)
-        if alias not in self._forced_aliases and len(self._forced_aliases) < 2:
-            self._forced_aliases.append(alias)
-        return 0  # Return success code
-
-    def patched_unset_alias(self, alias):
-        if hasattr(self, '_forced_aliases') and alias in self._forced_aliases:
-            self._forced_aliases.remove(alias)
-        return 0  # Return success code
-
-    jack.Port.set_alias = patched_set_alias
-    jack.Port.unset_alias = patched_unset_alias
+# zynthian keeps a port's uid and friendly name in its JACK aliases 0 & 1.
+# jackd lets any client set aliases on any port. PipeWire (pipewire-jack) only
+# lets the client that owns a port set its aliases and returns EINVAL for the
+# hardware ports, which are owned by PipeWire. For those, keep the aliases in
+# this process, indexed by port name. jack.Port.aliases returns them in place of
+# the server's, so the rest of the code doesn't need to know.
 
 
-# Patch jack library when running under PipeWire
-if "pipewire" in jack.version_string().lower():
-    logging.info("[*] Detected PipeWire backend. Patching jack library ...")
-    patch_jack_library()
+local_port_aliases = {}  # Aliases the server refused, indexed by port name
 
+_jack_port_aliases = jack.Port.aliases
+_jack_port_set_alias = jack.Port.set_alias
+_jack_port_unset_alias = jack.Port.unset_alias
+
+
+def _port_get_aliases(port):
+    try:
+        return list(local_port_aliases[port.name])
+    except KeyError:
+        return _jack_port_aliases.fget(port)
+
+
+def _port_set_alias(port, alias):
+    if port.name not in local_port_aliases:
+        try:
+            _jack_port_set_alias(port, alias)
+            return
+        except jack.JackError:
+            local_port_aliases[port.name] = []
+    aliases = local_port_aliases[port.name]
+    if len(aliases) >= 2:
+        raise jack.JackError(f"Port {port.name} already has two aliases")
+    aliases.append(alias)
+
+
+def _port_unset_alias(port, alias):
+    aliases = local_port_aliases.get(port.name)
+    if aliases is None:
+        _jack_port_unset_alias(port, alias)
+    elif alias in aliases:
+        aliases.remove(alias)
+        if not aliases:
+            del local_port_aliases[port.name]
+
+
+jack.Port.aliases = property(_port_get_aliases, doc=_jack_port_aliases.__doc__)
+jack.Port.set_alias = _port_set_alias
+jack.Port.unset_alias = _port_unset_alias
 
 # -------------------------------------------------------------------------------
 # Define some Constants and Global Variables
@@ -1212,7 +1213,11 @@ def _audio_autoconnect():
                                 jackname += f":input_{proc.mixer_chan:02d}"
                             routes[jackname] = route
         for dst in routes:
-            if dst in sidechain_ports:
+            mapped = map_hw_audio_dst(dst)
+            if mapped is not None:
+                # The main output setting, or system:playback_N without "system" ports (PipeWire)
+                dst_ports = mapped
+            elif dst in sidechain_ports:
                 # This is an exact match so we do want to route exactly this
                 dst_ports = jclient.get_ports(f"^{dst}$", is_input=True, is_audio=True)
             else:
@@ -1284,9 +1289,10 @@ def _audio_autoconnect():
 
     # Replicate main output to headphones
     hp_ports = jclient.get_ports("Headphones:playback", is_input=True, is_audio=True)
-    if len(hp_ports) >= 2:
-        required_routes[hp_ports[0].name] = required_routes[hw_audio_dst_ports[0].name]
-        required_routes[hp_ports[1].name] = required_routes[hw_audio_dst_ports[1].name]
+    main_ports = get_main_output_ports()
+    if len(hp_ports) >= 2 and main_ports:
+        required_routes[hp_ports[0].name] = required_routes[main_ports[0].name]
+        required_routes[hp_ports[1].name] = required_routes[main_ports[-1].name]
 
     # Enable zynmixer internal normalised routes and remove corresponding jack graph connections
     if "zynmixer_bus:input_00a" in required_routes and "zynmixer_bus:input_00b" in required_routes:
@@ -1328,8 +1334,51 @@ def _audio_autoconnect():
                 pass
 
 
+# The main mix bus's default output (zynthian_chain.reset): the first two hardware outputs
+MAIN_OUTPUT_DEFAULT = "^system:playback_1$|^system:playback_2$"
+
+
+def _port_regex(name):
+    """A jack port name as an exact-match regular expression"""
+    return "^" + "".join("\\" + c if c in ".^$*+?()[]{}|\\" else c for c in name) + "$"
+
+
+def get_main_output_ports():
+    """The main mix bus's output ports: the configured ones (ZYNTHIAN_AUDIO_MAIN_OUTPUT: port names
+    separated by "|") when present, else the first two hardware outputs"""
+    names = [n for n in zynthian_gui_config.main_output.split("|") if n]
+    if names:
+        ports = []
+        for name in names:
+            ports += jclient.get_ports(_port_regex(name), is_input=True, is_audio=True)
+        if len(ports) == len(names):
+            return ports
+    return get_hw_audio_dst_ports()[:2]
+
+
+def map_hw_audio_dst(dst):
+    """The ports of a chain output that names hardware outputs by zynthian's conventions, or None
+    to resolve dst as it is: the main default output -> the main output setting;
+    "system:playback_N" when there are no "system" ports (PipeWire names them after the device)
+    -> the N-th hardware output"""
+    if dst == MAIN_OUTPUT_DEFAULT:
+        return get_main_output_ports()
+    if "system:playback_" not in dst or jclient.get_ports("system:playback", is_input=True, is_audio=True):
+        return None
+    hw_ports = get_hw_audio_dst_ports()
+    ports = []
+    for n in re.findall(r"system:playback_(\d+)", dst):
+        i = int(n) - 1
+        if 0 <= i < len(hw_ports) and hw_ports[i] not in ports:
+            ports.append(hw_ports[i])
+    return ports
+
+
 def get_hw_audio_dst_ports():
     ports = jclient.get_ports("system:playback", is_input=True, is_audio=True, is_physical=True)
+    if not ports:
+        # PipeWire (pipewire-jack) names the hardware ports after their device, not "system"
+        ports = jclient.get_ports(is_input=True, is_audio=True, is_physical=True)
     if jack_audio_device == "Dummy":
         # Remove first two ports
         for port in list(ports):
@@ -1532,6 +1581,9 @@ def get_audio_capture_ports():
     """Get list of hardware audio inputs"""
 
     ports = jclient.get_ports("system", is_output=True, is_audio=True, is_physical=True)
+    if not ports:
+        # PipeWire (pipewire-jack) names the hardware ports after their device, not "system"
+        ports = jclient.get_ports(is_output=True, is_audio=True, is_physical=True)
     if jack_audio_device == "Dummy":
         # Remove first two ports
         for port in list(ports):

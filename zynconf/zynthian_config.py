@@ -21,6 +21,7 @@
 #
 # ********************************************************************
 
+from zynconf import zynthian_paths
 import os
 import re
 import socket
@@ -166,10 +167,15 @@ ServerPort = {
 # Global variables
 # -------------------------------------------------------------------------------
 
-sys_dir = os.environ.get('ZYNTHIAN_SYS_DIR', "/zynthian/zynthian-sys")
-config_dir = os.environ.get('ZYNTHIAN_CONFIG_DIR', '/zynthian/config')
-my_data_dir = os.environ.get("ZYNTHIAN_MY_DATA_DIR", "/zynthian/zynthian-my-data")
+sys_dir = zynthian_paths.sys_dir
+config_dir = zynthian_paths.config_dir
+my_data_dir = zynthian_paths.my_data_dir
 config_fpath = config_dir + "/zynthian_envars.sh"
+
+# Running as an application on a desktop (or Nura) system instead of ZynthianOS:
+# zynthian doesn't own the system there, so it must not start or stop system
+# services, change power, display or network settings, or update the system.
+desktop_mode = os.environ.get("ZYNTHIAN_DESKTOP", "0") == "1"
 
 # -------------------------------------------------------------------------------
 # Config management
@@ -306,9 +312,12 @@ def load_plain_envars(fpath, set_env=True):
 
 
 def update_sys():
+    if desktop_mode:
+        # update_zynthian_sys.sh reconfigures the whole system (boot, services, ...) as root
+        return
     try:
         os.environ['ZYNTHIAN_FLAG_MASTER'] = "NONE"
-        check_output([os.environ.get('ZYNTHIAN_SYS_DIR') + "/scripts/update_zynthian_sys.sh"])
+        check_output([zynthian_paths.sys_dir + "/scripts/update_zynthian_sys.sh"])
     except Exception as e:
         logging.error(f"Updating Sytem Config: {e}")
 
@@ -358,9 +367,11 @@ def get_wifi_list():
 
     # Check if access point connection does exist,
     # and create it if needed
-    if "zynthian-ap" not in configured_wifi:
+    # (with zynthian-sys' script: ZynthianOS; elsewhere, e.g. Nura, there is no zynthian hotspot)
+    create_ap = f"{sys_dir}/sbin/create_wifi_access_point.sh"
+    if "zynthian-ap" not in configured_wifi and os.path.isfile(create_ap):
         logging.info("Creating Wi-Fi Access Point connection 'zynthian'...")
-        check_output(f"{sys_dir}/sbin/create_wifi_access_point.sh", encoding='utf-8')
+        check_output(create_ap, encoding='utf-8')
 
     # Get list of available networks, use a dict to avoid repeating APs with same SSID
     wifi_data = {}
@@ -535,6 +546,9 @@ def is_process_running(procname):
 
 
 def is_service_active(service):
+    if desktop_mode:
+        # The system's services are not zynthian's
+        return False
     try:
         result = check_output(["systemctl", "is-active", service]).decode('utf-8', 'ignore')
     except Exception as e:

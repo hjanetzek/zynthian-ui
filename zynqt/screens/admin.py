@@ -48,6 +48,14 @@ class Admin(SelectorScreen):
         self.ui.show_options(title, [(label, lambda v=value: chosen(v), None, None) for label, value in choices],
                              selected)
 
+    def audio_levels_entry(self):
+        """Audio Levels, only when no switch shows them (SCREEN_ALSA_MIXER; e.g. V4 classic
+        wiring), as zynthian_gui_admin since upstream 1132870f (#1838); else None"""
+        if cfg.is_cuia_on_switch("SCREEN_ALSA_MIXER"):
+            return None
+        return entry("Audio Levels", lambda x: self.ui.cuia_screen_alsa_mixer(), icon="meters.png",
+                     info="Show audio levels view: soundcard input & output levels and other mixer controls.")
+
     def fill(self):
         self.set_title("Admin")
         s = zynthian_admin_settings
@@ -96,6 +104,9 @@ class Admin(SelectorScreen):
                        info="Play a MIDI track to test MIDI output.\n\nThis will play the MIDI through any loaded chains."))
 
         e.append(separator("> AUDIO"))
+        levels = self.audio_levels_entry()
+        if levels:
+            e.append(levels)
         e.append(entry(f"Main Output ({s.main_output_label()})",
                        lambda x: self.pick("Main Output", s.main_output_choices(), cfg.main_output,
                                            s.set_main_output),
@@ -160,6 +171,13 @@ class Admin(SelectorScreen):
         e.append(separator("> SCREEN"))
         e.append(entry(f"Theme ({self.running_theme()})", lambda x: self.theme_menu(), icon="settings.png",
                        info="The look of the user interface. Saved for the next start."))
+        e.append(entry(_check(self.ui.animations) + "Animations", toggle(self.ui.toggleAnimations),
+                       icon="settings.png", info="Colour transitions, the MIDI learn pulse and press feedback "
+                       "in themes that animate (enterprise). Off: everything changes at once. Saved."))
+        if self.running_theme() == "enterprise":
+            e.append(entry(_check(self.ui.touchColumn) + "LCARS Touch Column", toggle(self.ui.toggleTouchColumn),
+                           icon="settings.png", info="The frame's left bar as a column of screen keys (mixer, "
+                           "launcher, chain control, sequencer, menu, back) for devices without keys. Saved."))
         e.append(entry("Calibrate Touchscreen", lambda x: self.ui.cuia_screen_calibrate(), icon="settings.png",
                        info="Show touchscreen calibration.\nTouch each crosshair until it changes color.\n"
                             "Screen closes after 15s of inactivity."))

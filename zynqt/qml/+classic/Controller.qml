@@ -13,8 +13,20 @@ Panel {
     readonly property bool active: ctrl !== null && ctrl.active
     readonly property bool greyed: dimmed || (active && ctrl.readonly)
 
-    color: Theme.panel
+    color: !root.active && Theme.controllerEmptyOpen ? Theme.background : Theme.panel
+    borderColor: !root.active && Theme.controllerEmptyOpen ? Theme.panelHighlight : Theme.frame
+    borderWidth: !root.active && Theme.controllerEmptyOpen ? 1 : Theme.frameWidth
     cut: Theme.cutLarge
+
+    // An empty slot as negative space (Theme.controllerEmptyOpen): a dim dash
+    Label {
+        anchors.centerIn: parent
+        visible: !root.active && Theme.controllerEmptyOpen
+        text: "\u2014"
+        color: Theme.disabled
+        size: 24
+        title: true
+    }
 
     // MIDI binding (as zynthian_gui_controller.plot_midi_bind): "??#??" while learning, else
     // channel#CC; colours as color_hl (chain) / color_ml (global, learning globally)
@@ -50,6 +62,9 @@ Panel {
         anchors.top: parent.top
         anchors.margins: 6
         elide: Text.ElideRight
+        // shrunk to fit a narrow column (Theme.controllerNameMinSize: enterprise's) before it is elided
+        fontSizeMode: Theme.controllerNameMinSize > 0 ? Text.HorizontalFit : Text.FixedSize
+        minimumPixelSize: Math.round(Theme.controllerNameMinSize * Theme.fontScale)
         text: root.active ? root.ctrl.name.replace(/_/g, " ") : ""
         opacity: root.greyed ? 0.5 : 1
         color: Theme.text
@@ -85,6 +100,7 @@ Panel {
             }
             ShapePath {   // value
                 strokeColor: root.active && root.ctrl.isToggle && dial.f > 0.5 ? Theme.meterLow : Theme.keyText
+                Behavior on strokeColor { enabled: Theme.animate; ColorAnimation { duration: Theme.motionMs } }
                 strokeWidth: 6
                 fillColor: "transparent"
                 capStyle: ShapePath.RoundCap
@@ -106,7 +122,7 @@ Panel {
         elide: Text.ElideRight
         text: root.active ? root.ctrl.tkValueText : ""
         opacity: root.greyed ? 0.5 : 1
-        color: Theme.text
+        color: Theme.valueText
         body: true   // values keep their units' case (dB, Hz)
         size: 26
         title: true

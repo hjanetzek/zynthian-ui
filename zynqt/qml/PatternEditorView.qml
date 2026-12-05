@@ -268,14 +268,14 @@ Rectangle {
                         y: 1
                         width: parent.width
                         height: parent.height - 1
-                        color: key.k.black ? "#000000" : "#ffffff"
+                        color: key.k.black ? Theme.patternKeyBlack : Theme.patternKeyWhite
                     }
                     Text {
                         x: 2
                         anchors.verticalCenter: parent.verticalCenter
                         visible: text !== ""
                         text: key.k.name
-                        color: key.k.black ? "#ffffff" : Theme.background
+                        color: key.k.black ? Theme.patternKeyBlackText : Theme.patternKeyWhiteText
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.tkPx(root.gridFont)
                     }
@@ -525,11 +525,11 @@ Rectangle {
         y: root.gridHeight
         width: root.keyWidth
         height: root.playheadHeight
-        color: "#282828"
+        color: Theme.patternRuler
         Rectangle {
             width: parent.width * root.pe.cursorVelocity / 127
             height: parent.height
-            color: "#ffff00"
+            color: Theme.velocityBar
         }
     }
 
@@ -540,7 +540,7 @@ Rectangle {
         width: root.gridWidth
         height: root.playheadHeight
         clip: true
-        Rectangle { anchors.fill: parent; color: "#282828" }
+        Rectangle { anchors.fill: parent; color: Theme.patternRuler }
         Item {
             x: -grid.contentX
             height: parent.height
@@ -571,7 +571,7 @@ Rectangle {
                         x: parent.index === 0 ? 0 : -width / 2
                         y: -2
                         text: Math.floor(parent.index / parent.spb) + 1
-                        color: "#a0a0a0"
+                        color: Theme.patternRulerText
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.tkPx(root.playheadHeight - 2)
                     }

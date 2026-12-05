@@ -63,7 +63,15 @@ class Launcher(QObject):
         if chain is None:
             return {}
         info = pad_info(self.zynseq, chain, phrase, zynthian_gui_config.color_tx, self.moving_phrase)
-        info.pop("state", None)
+        state = info.pop("state", None) or {}
+        # The group, when the pad shows its colour (themes have their own: Theme.launcherGroupColors)
+        g = state.get("group", 16) if isinstance(state, dict) else 16
+        info["group"] = g if g < 16 and info.get("color") == zynthian_gui_config.LAUNCHER_COLOUR[g]["rgb"] else -1
+        # The play state by name, for the pads' look (lit while playing)
+        sc = info.get("state_color")
+        cfg = zynthian_gui_config
+        info["play"] = ("playing" if sc == cfg.PAD_COLOUR_PLAYING else "starting" if sc == cfg.PAD_COLOUR_STARTING
+                        else "stopping" if sc == cfg.PAD_COLOUR_STOPPING else "")
         info["loops"] = [{"part": part, "top": c1, "bottom": c2, "text": text}
                          for part, c1, c2, text in info["loops"]]
         info["hasSequence"] = pad_channel(chain) is not None

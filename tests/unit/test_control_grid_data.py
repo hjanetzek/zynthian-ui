@@ -91,6 +91,29 @@ def test_watcher_compares_values_and_leaves_is_dirty():
     assert [c.id for c in grid.poll(w)] == [0] and [c.id for c in grid.poll(w2)] == [0]
 
 
+
+def test_watcher_sees_an_engine_range_change_at_the_same_value():
+    # upstream b7bf1201 / c615f57d: the jalv engine sets a dynamic range controller's range and
+    # labels (zynthian_controller.set_engine_range); the value can stay while the cell's labels,
+    # arc and text change
+    grid = g.ControlGrid("grid4x6")
+    pp = pages(1)
+    pp[0].zctrls[0] = z = ctrl("dyn", value_min=-1, value_max=1, value=0, value_default=0, is_trigger=True)
+    z.send_feedback = lambda: None
+    grid.set_pages(pp, 0)
+    w = g.ValueWatcher()
+    assert grid.poll(w) == []
+    z.set_engine_range(0, 3, 0)                         # a range, the value stays 0
+    assert [c.id for c in grid.poll(w)] == [0]
+    assert grid.poll(w) == []
+    z.set_engine_range(0, 3, 0, {0: "Sine", 1: "Saw", 2: "Square", 3: "Noise"})   # labelled now
+    assert z.labels == ["Sine", "Saw", "Square", "Noise"]
+    assert [c.id for c in grid.poll(w)] == [0]
+    z.set_engine_range(0, 3, 0, {0: "Sine", 1: "Saw", 2: "Square", 3: "Noise"})   # the same again
+    assert grid.poll(w) == []
+    z.set_engine_range(None, None, None)                # a nudge again: value 0, trigger
+    assert [c.id for c in grid.poll(w)] == [0]
+
 def test_events_structure_and_state():
     grid = g.ControlGrid("grid4x6")
     grid.set_pages(pages(10), 0)

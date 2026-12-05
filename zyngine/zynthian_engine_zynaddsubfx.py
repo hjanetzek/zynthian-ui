@@ -152,6 +152,14 @@ class zynthian_engine_zynaddsubfx(zynthian_engine):
             logging.error(e)
             self.bs = 256
 
+        # PipeWire's JACK: a new client gets the period it asks for (PIPEWIRE_LATENCY, the
+        # desktop launcher's 256) as its buffer size, not the graph's, which a driver may hold at
+        # another one (a USB card at 1024); zynaddsubfx then quits ("jack must have the same
+        # buffer size") and every wait for it in a snapshot load times out (10 s each). It asks
+        # for the period it gets with -b: the graph's, as zynthian's client sees it
+        if os.environ.get("PIPEWIRE_LATENCY"):
+            self.command_env["PIPEWIRE_LATENCY"] = f"{self.bs}/{self.sr}"
+
         if self.config_remote_display():
             self.command = "zynaddsubfx -r {} -b {} -O jack-multi -I jack -P {} -a".format(
                 self.sr, self.bs, self.osc_target_port)

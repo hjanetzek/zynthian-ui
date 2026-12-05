@@ -1,4 +1,4 @@
-#!/usr/bin/python3
+#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 # ******************************************************************************
 # ZYNTHIAN PROJECT: Zynthian GUI
@@ -37,8 +37,9 @@ def run_under_qmlpreview():
     fd, exit_file = tempfile.mkstemp(prefix="zynthian-exit-")
     os.close(fd)
     env = dict(os.environ, ZYNTHIAN_QT_EXIT_FILE=exit_file)
-    # The script itself (executable, #!/usr/bin/python3): qmlpreview appends its option after
-    # the program, "python3 script" would get it as the interpreter's
+    # The script itself (executable, #!/usr/bin/env python3: on ZynthianOS the venv's python3,
+    # first in PATH): qmlpreview appends its option after the program, "python3 script" would
+    # get it as the interpreter's
     # stdin a pipe that stays open (nothing is written): qmlpreview reads commands from stdin and
     # quits, terminating the UI, at its end; the launcher's background job gets EOF (EIO) from the tty
     proc = subprocess.Popen([qmlpreview, "--verbose", os.path.abspath(__file__)] + sys.argv[1:], env=env,
@@ -57,6 +58,25 @@ def run_under_qmlpreview():
         code = 2  # the child crashed: restart (not 1, that drops the last state)
     os.unlink(exit_file)
     sys.exit(code)
+
+
+def window_size(full_screen=False):
+    """The window's size: full screen the primary screen's (an X server without a window manager,
+    ZynthianOS' startx session, ignores Window.FullScreen: the window kept 960x600 on an 800x480
+    display); else ZYNTHIAN_QT_WINDOW_SIZE (WIDTHxHEIGHT, e.g. the display's on ZynthianOS'
+    virtual zynthian, whose X screen is larger), else 960x600"""
+    if full_screen:
+        from PySide6.QtGui import QGuiApplication
+        screen = QGuiApplication.primaryScreen()
+        if screen is not None and not screen.geometry().isEmpty():
+            return [screen.geometry().width(), screen.geometry().height()]
+    try:
+        w, h = (int(v) for v in os.environ.get("ZYNTHIAN_QT_WINDOW_SIZE", "").lower().split("x"))
+        if w > 0 and h > 0:
+            return [w, h]
+    except ValueError:
+        pass
+    return [960, 600]
 
 
 def report_exit(code):
@@ -356,6 +376,9 @@ def main():
 
     # QML types implemented in Python
     qmlRegisterType(OledDisplay, "Zynthian", 1, 0, "OledDisplay")
+    # Third-party (Tk) widgets through the external widget shim, if configured (zynqt/widget_shim.py)
+    from zynqt import widget_shim
+    widget_shim.register_qml()
     # Rotation of the whole UI in QML (Main.qml), for displays nobody rotates (eglfs on KMS)
     try:
         ui_rotation = int(os.environ.get("ZYNTHIAN_UI_ROTATION", "0") or 0) % 360
@@ -368,6 +391,7 @@ def main():
         "mixerMeters": meters,
         "mainMeters": main_meters,
         "startFullScreen": os.environ.get("ZYNTHIAN_FULLSCREEN") == "1",
+        "startSize": window_size(os.environ.get("ZYNTHIAN_FULLSCREEN") == "1"),
         "zynUiRotation": ui_rotation if ui_rotation in (0, 90, 180, 270) else 0,
     })
     ui.frontend = frontend

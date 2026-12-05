@@ -100,6 +100,22 @@ class zynthian_gui_main_menu(zynthian_gui_selector_grid):
                 "icon": "poweroff.png",
                 "action": self.zyngui.cuia_power
             }]
+            # V5 and Z2 have buttons for these. Other kits (V4, small screens) get a fourth row,
+            # reached by scrolling the grid.
+            if not zynthian_gui_config.check_wiring_layout(("V5", "Z2")):
+                config += [{
+                    "title": "Snapshots",
+                    "icon": "snapshot.png",
+                    "action": self.zyngui.cuia_screen_snapshot
+                }, {
+                    "title": "ZS3s",
+                    "icon": "zs3.png",
+                    "action": self.zyngui.cuia_screen_zs3
+                }, {
+                    "title": "Tempo",
+                    "icon": "metronome.png",
+                    "action": self.zyngui.cuia_tempo
+                }]
         elif self.columns == 4:
             config = [{
                 "title": "Add\nChain",
@@ -125,7 +141,7 @@ class zynthian_gui_main_menu(zynthian_gui_selector_grid):
             }, {
                 "title": "MIDI\nOutput",
                 "icon": "midi_output.png",
-                "action": self.zyngui.midi_in_config
+                "action": self.zyngui.midi_out_config
             }, {
                 "title": "Tempo",
                 "icon": "metronome.png",

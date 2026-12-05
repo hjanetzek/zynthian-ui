@@ -169,6 +169,10 @@ class zynthian_gui:
     SCREEN_HMODE_REPLACE = 2
     SCREEN_HMODE_RESET = 3
 
+    # Screens which every caller configures anew (the options list): shown again, an older entry is
+    # another list, so it is dropped from the history instead of ending the history there
+    SHARED_SCREENS = ("option",)
+
     def __init__(self):
         self.capture_dir_sdc = os.environ.get('ZYNTHIAN_MY_DATA_DIR', "/zynthian/zynthian-my-data") + "/capture"
         self.ex_data_dir = os.environ.get('ZYNTHIAN_EX_DATA_DIR', "/media/root")
@@ -254,7 +258,7 @@ class zynthian_gui:
         self.websocket_clients = {}
         # Feedback streams clients can subscribe to: {name: function returning the current value (None if no value yet)}
         self.websocket_feedback_streams = {
-            "wsled_state": lambda: self.wsleds.last_wsled_state,
+            "wsled_state": lambda: self.wsleds.last_wsled_state if self.wsleds else None,
             "screen_state": lambda: None,  # The full state is sent by the main thread after subscribing
             "dpm_global": lambda: None,  # Sent by the DPM sampling task after subscribing
             "dpm_state": lambda: None,
@@ -807,7 +811,10 @@ class zynthian_gui:
 
             if hmode == zynthian_gui.SCREEN_HMODE_ADD:
                 if len(self.screen_history) == 0 or self.screen_history[-1] != screen:
-                    self.prune_screen_history(screen)
+                    if screen in self.SHARED_SCREENS:
+                        self.purge_screen_history(screen)
+                    else:
+                        self.prune_screen_history(screen)
                     self.screen_history.append(screen)
             elif hmode == zynthian_gui.SCREEN_HMODE_REPLACE:
                 self.screen_history.pop()
@@ -1182,11 +1189,19 @@ class zynthian_gui:
                         fast_refresh=True
                     )
                     if chain_id is None:
+                        self.state_manager.end_busy("modify_chain")
                         self.show_screen_reset("root")
                         self.show_info("Failed to create chain", 1500)
                         return
                     chain = self.chain_manager.get_chain(chain_id)
                     processor = self.chain_manager.add_processor(chain_id, self.modify_chain_status["engine"])
+                    if processor is None and self.modify_chain_status["engine"] != "None":
+                        # The engine failed to start => don't leave an empty chain behind
+                        self.chain_manager.remove_chain(chain_id)
+                        self.state_manager.end_busy("modify_chain")
+                        self.show_screen_reset("root")
+                        self.show_info("Failed to create chain", 1500)
+                        return
                     if self.chain_manager.chains[chain_id].synth_slots or self.modify_chain_status["audio_thru"]:
                         if self.modify_chain_status["mixbus"]:
                             am_proc = self.chain_manager.add_processor(chain_id, "MR")
@@ -2028,7 +2043,8 @@ class zynthian_gui:
         """
 
         try:
-            self.get_current_screen_obj().zynpot_abs(*params)
+            # Parameters sent as strings (CUIA strings, untyped OSC arguments)
+            self.get_current_screen_obj().zynpot_abs(int(params[0]), float(params[1]))
         except AttributeError:
             pass
         except Exception as e:
@@ -2192,9 +2208,11 @@ class zynthian_gui:
             index (int) [REQUIRED]: Index of the item to highlight.
         """
 
+        if not params:
+            return
         try:
-            self.get_current_screen_obj().select(params[0])
-        except (AttributeError, TypeError):
+            self.get_current_screen_obj().select(int(params[0]))
+        except (AttributeError, TypeError, ValueError):
             pass
 
     def cuia_mixer(self, params):
@@ -2213,15 +2231,24 @@ class zynthian_gui:
             param_value (number or bool) [REQUIRED]: The parameter value. 'level' ranges from 0.0 to 1.0. 'balance' ranges from -1.0 to 1.0. 'gain' ranges from -40 to 40. All the rest are booleans.
         """
         try:
-            if params[0] is None:
-                chain = self.chain_manager.active_chain
-            elif params[0] == -1:
-                chain = self.chain_manager.chains[0]
-            else:
-                chain_id = list(self.chain_manager.chains)[params[0]]
-                chain = self.chain_manager.chains[chain_id]
+            chain_index = params[0]
             action = params[1]
             value = params[2]
+            # Parameters sent as strings (CUIA strings, untyped OSC arguments)
+            if isinstance(chain_index, str):
+                chain_index = None if chain_index.strip().lower() in ("", "none") else int(chain_index)
+            if isinstance(value, str):
+                try:
+                    value = float(value)
+                except ValueError:
+                    pass
+            if chain_index is None:
+                chain = self.chain_manager.active_chain
+            elif chain_index == -1:
+                chain = self.chain_manager.chains[0]
+            else:
+                chain_id = list(self.chain_manager.chains)[chain_index]
+                chain = self.chain_manager.chains[chain_id]
             chain.zynmixer_proc.controllers_dict[action].set_value(value)
         except Exception as e:
             logging.warning(f"Failed to set mixer - bad params? {params} => {e}")
@@ -2497,9 +2524,10 @@ class zynthian_gui:
         Category: screens
         """
 
-        if self.is_shown_alsa_mixer() or self.is_shown_audio2midi():
+        # current_processor stays on the special processor after leaving its view: check the screen
+        if self.current_screen in ("alsa_mixer", "audio2midi"):
             return
-        if self.is_shown_audio_player():
+        if self.current_screen == "audio_player":
             self.cuia_bank_preset()
             self.cuia_menu()
             return
@@ -2611,6 +2639,21 @@ class zynthian_gui:
             else:
                 self.state_manager.save_zs3(params[0])
 
+    def cuia_zs3_delete(self, params=None):
+        """Delete a subsnapshot (ZS3), without confirmation.
+
+        Category: zs3
+
+        AI Context:
+            This deletes the ZS3 at once. Only call it when the user explicitly asks to delete it.
+
+        Params:
+            zs3 (str) [REQUIRED]: ZS3 id. The default state (zs3-0) can't be deleted.
+        """
+
+        if params and isinstance(params[0], str) and params[0] != "zs3-0":
+            self.state_manager.delete_zs3(params[0])
+
     def cuia_zs3_load(self, params=None):
         """Load a subsnapshot (ZS3).
 
@@ -2667,9 +2710,31 @@ class zynthian_gui:
             return self.screens[self.current_screen]
 
     def cuia_enable_midi_learn_cc(self, params=None):
-        # TODO: Find zctrl
-        if params and len(params) > 1:
-            self.state_manager.enable_learn_cc(params[0], params[1])
+        """Enable the MIDI CC learning for a controller: the next CC received is bound to it.
+
+        Category: midi
+
+        Params:
+            processor_id (int) [REQUIRED]: Processor id.
+            symbol (str) [REQUIRED]: Controller symbol.
+        """
+        proc, zctrl = self.get_cuia_zctrl(params)
+        if zctrl:
+            self.state_manager.enable_learn_cc(zctrl)
+
+    def get_cuia_zctrl(self, params):
+        """Find a controller from CUIA params: processor id, controller symbol
+
+        Returns : (processor, zctrl), None for those not found
+        """
+        try:
+            proc = self.chain_manager.processors.get(int(params[0]))
+            zctrl = proc.controllers_dict.get(str(params[1]))
+        except (AttributeError, IndexError, TypeError, ValueError):
+            proc = zctrl = None
+        if zctrl is None:
+            logging.warning(f"No controller for processor id, symbol {params}")
+        return proc, zctrl
 
     def cuia_disable_midi_learn_cc(self, params=None):
         """Disable the MIDI CC learning.
@@ -2818,8 +2883,17 @@ class zynthian_gui:
                 self.chain_manager.clean_midi_binding(chain.zynmixer_proc)
 
     def cuia_midi_unlearn_node(self, params=None):
-        if params and len(params) > 1:
-            self.chain_manager.clear_midi_binding([params[0], params[1]])
+        """Remove the MIDI bindings of a controller.
+
+        Category: midi
+
+        Params:
+            processor_id (int) [REQUIRED]: Processor id.
+            symbol (str) [REQUIRED]: Controller symbol.
+        """
+        proc, zctrl = self.get_cuia_zctrl(params)
+        if zctrl:
+            self.chain_manager.clear_midi_binding(proc, zctrl.symbol)
 
     def cuia_midi_unlearn_chain(self, params=None):
         """Remove all the MIDI bindings of a chain.
@@ -4495,7 +4569,7 @@ class zynthian_gui:
         def worker_thread():
             # Loop watching wsled state changes, ...
             while not self.exit_flag:
-                if self.wsleds.wsled_state_changed:
+                if self.wsleds and self.wsleds.wsled_state_changed:
                     self.wsleds.wsled_state_changed = False
                     self.websocket_broadcast("wsled_state", self.wsleds.last_wsled_state)
                 # 50ms sleep keeps CPU overhead at near 0%

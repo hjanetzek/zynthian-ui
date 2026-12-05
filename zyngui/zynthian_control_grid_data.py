@@ -801,21 +801,30 @@ class ControlGrid:
         return changed
 
 
+def _shown_state(z):
+    """What a cell shows of its controller: the value and what labels and places it (an engine can
+    change a controller's range and labels while the value stays, e.g. the jalv engine's dynamic
+    range controllers, zynthian_controller.set_engine_range)"""
+    if z is None:
+        return None
+    return (z.value,) + tuple(getattr(z, a, None) for a in ("value_min", "value_max", "labels", "is_toggle", "is_trigger"))
+
+
 class ValueWatcher:
     """One consumer's view of the cells' values: changed(cells) compares each cell's controller
-    and value with what it saw last (never zctrl.is_dirty) and returns the changed cells; a cell
-    that now shows another controller counts as seen, not changed (its consumer redraws it with
-    the structure)"""
+    and value (with its range and labels) with what it saw last (never zctrl.is_dirty) and
+    returns the changed cells; a cell that now shows another controller counts as seen, not
+    changed (its consumer redraws it with the structure)"""
 
     def __init__(self):
-        self._seen = {}     # cell id -> (zctrl, value)
+        self._seen = {}     # cell id -> (zctrl, _shown_state(zctrl))
 
     def changed(self, cells):
         out = []
         seen = self._seen
         for c in cells:
             z = c.zctrl
-            v = None if z is None else z.value
+            v = _shown_state(z)
             old = seen.get(c.id)
             if old is None or old[0] is not z:
                 seen[c.id] = (z, v)

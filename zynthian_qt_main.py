@@ -104,6 +104,10 @@ TK_SIZING = {
     "uiScale": os.environ.get("ZYNTHIAN_UI_SCALE", "").strip(),
     "mainMenuColumns": zynthian_gui_config.get_env_int("ZYNTHIAN_UI_MAIN_MENU_COLUMNS", 0),
 }
+# The Qt theme as the launcher gave it, read now for the same reason: zynthian_custom_config.sh
+# (sourced last, it wins over zynthian_envars.sh) or run_checkout.sh --theme would be overwritten
+# by zynthian_envars.sh's value before the QML is loaded
+LAUNCH_THEME = os.environ.get("ZYNTHIAN_QT_THEME")
 # Before the engine modules are imported: zynthian_chain_manager queries zyncore at import
 zynthian_gui_config.init_zyncore()
 
@@ -399,7 +403,7 @@ def main():
     zyntheme.drop_once_lines()
     if os.environ.get("ZYNTHIAN_QT_TIMING") == "1":
         logging.warning(f"QML TIMING QML load starts at process +{since_start():.2f} s")
-    root = frontend.load(os.environ.get("ZYNTHIAN_QT_THEME"))
+    root = frontend.load(LAUNCH_THEME)
     if root is None:
         # A QML error (the messages above). Leave at once: returning ran the interpreter's
         # shutdown with the JACK clients (zynmixer, engines) still calling into Python from

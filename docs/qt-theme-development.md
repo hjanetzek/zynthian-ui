@@ -63,10 +63,11 @@ python3 tools/qml_preview.py SCENE.qml --live -t tk --mixer
 ## 2. Desktop preview (host)
 
 `desktop/preview_qt.sh` runs the whole UI with the zynthian backend in a headless labwc at the
-Duet's logical size (read its header: `-k` keeps it running, CUIAs over OSC). The theme reaches
-the UI through the environment (`ZYNTHIAN_QT_THEME=tk desktop/preview_qt.sh ...`) or the desktop
-config's `zynthian_custom_config.sh`. It needs OSC port 1370 free (no
-other zynthian running). It uses your desktop zynthian's config and data: back up
+Duet's logical size (this checkout on the installed packages: `desktop/run_checkout.sh --headless`;
+read its header: `-k` keeps it running, `-s` sends CUIAs over the websocket, `-r` sets the output).
+`-t THEME` picks the theme whatever the config says (`desktop/preview_qt.sh -t tk ...`). For a
+window instead: `desktop/run_checkout.sh --size kiosk --theme tk` (docs/desktop.md). Both refuse
+to start while another zynthian runs. They use your desktop zynthian's config and data: back up
 `~/.local/share/zynthian/my-data/snapshots/last_state.zss` first, and don't leave test settings in
 `~/.config/zynthian/zynthian_envars.sh`.
 

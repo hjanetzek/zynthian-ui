@@ -164,6 +164,12 @@ lv2class2engcat = {
     "Plugin": "Other"
 }
 
+# The Electra source engine's generic entry ("EL", any preset): its visible title and description, in
+# one place. Each preset has an own entry too ("EL/<preset>", add_electra_preset_engines).
+ELECTRA_TITLE = "Lua Sources"
+ELECTRA_DESCR = "Lua MIDI scripts (plays Electra One presets)"
+ELECTRA_PRESET_DESCR = "Lua MIDI script"
+
 standalone_engine_info = {
     "ZY": ["ZynAddSubFX", "ZynAddSubFX", "MIDI Synth", "Synth", True],
     "FS": ["FluidSynth", "FluidSynth: SF2, SF3", "MIDI Synth", "Sampler", True],
@@ -177,7 +183,7 @@ standalone_engine_info = {
     "SL": ["SooperLooper", "SooperLooper", "Audio Effect", "Delay", True],
     'SX': ["SysEx", "SysEx Manager", "MIDI Tool", "Other", True],
     'MC': ["MIDI Control", "MIDI Control External", "MIDI Tool", "Other", True],
-    'EL': ["Electra", "Electra One sources (emulator)", "MIDI Tool", "Sequencer", True],
+    'EL': ["Electra", ELECTRA_TITLE, "MIDI Tool", "Sequencer", True],
     'IR': ["InternetRadio", "Internet Radio", "Audio Generator", "Other", True],
     'PD': ["PureData", "PureData - Visual Programming", "Special", "Language", True],
     'MD': ["MOD-UI", "MOD-UI - Plugin Host", "Special", "Language", True]
@@ -511,6 +517,8 @@ def load_engines():
 
     # Standalone engines added after the config was generated (e.g. "EL", the Electra source engine)
     add_missing_standalone_engines()
+    # The Electra presets as engines of their own
+    add_electra_preset_engines()
 
     # Remove not supported engines
     for key in list(engines.keys()):
@@ -533,7 +541,8 @@ def save_engines():
     global engines_mtime
 
     # Make a deep copy and remove not serializable objects (ENGINE)
-    sengines = copy.deepcopy(engines)
+    # without the entries made at startup (the Electra presets', add_electra_preset_engines)
+    sengines = copy.deepcopy({key: info for key, info in engines.items() if "PRESET" not in info})
     for key, info in sengines.items():
         try:
             del info['ENGINE']
@@ -616,6 +625,50 @@ def add_missing_standalone_engines():
             "EDIT": 0
         }
         logging.info(f"Standalone engine '{key}' isn't in the engine config: added")
+
+
+def add_electra_preset_engines():
+    """An entry for each Electra preset of the engine's User and System banks, "EL/<preset>" (as
+    jalv's "JV/<plugin>"), served by the Electra engine ("EL") with the preset (info "PRESET")
+    loaded at start. Made at each load, in memory only (save_engines leaves them out), listed just
+    before the generic entry "EL", whose title and description are ELECTRA_TITLE/ELECTRA_DESCR.
+    docs/electra-engine.md "One entry per preset"."""
+    global engines
+    if not engines or "EL" not in engines:
+        return
+    generic = engines["EL"]
+    generic["TITLE"] = ELECTRA_TITLE
+    generic["DESCR"] = ELECTRA_DESCR
+    try:
+        from zyngine.zynthian_engine_electra import zynthian_engine_electra
+        cats = (generic["CAT"],) + tuple(c for c in engine_categories["MIDI Tool"] if c != generic["CAT"])
+        entries = zynthian_engine_electra.get_preset_entries(cats)
+    except Exception as e:
+        logging.warning(f"Can't list the Electra presets => {e}")
+        return
+    result = {}
+    for key, info in engines.items():
+        if key == "EL":
+            for eng_code, title, cat, fpath in entries:
+                result[eng_code] = {
+                    'ID': hashlib.sha1(eng_code.encode()).hexdigest()[:10],
+                    'NAME': title,
+                    'TITLE': title,
+                    'TYPE': generic["TYPE"],
+                    'CAT': cat,
+                    'ENABLED': True,
+                    'INDEX': generic.get("INDEX", 0),
+                    'URL': "",
+                    'UI': "",
+                    'DESCR': ELECTRA_PRESET_DESCR,
+                    "QUALITY": 0,
+                    "COMPLEX": 0,
+                    "EDIT": 0,
+                    "PRESET": fpath
+                }
+        if "PRESET" not in info:
+            result[key] = info
+    engines = result
 
 
 def is_engine_enabled(key, default=False):

@@ -1215,7 +1215,10 @@ class zynthian_chain_manager:
             return None
 
         if eng_code not in self.engine_info:
-            if eng_code != 'None':
+            if eng_code.startswith("EL/"):
+                # an Electra preset's entry (zynthian_lv2.add_electra_preset_engines): its file is gone
+                logging.error(f"Engine '{eng_code}' not found: no Electra preset '{eng_code[3:]}'!")
+            elif eng_code != 'None':
                 logging.error(f"Engine '{eng_code}' not found!")
             return None
         if proc_id is None:
@@ -1667,8 +1670,9 @@ class zynthian_chain_manager:
             logging.error(f"Engine '{eng_code}' is not available!")
             return None
 
-        if eng_code in self.zyngines:
-            # Engine already started
+        if eng_code in self.zyngines and eng_code[0:2] != "EL":
+            # Engine already started (an Electra preset's entry "EL/<preset>" is no engine key,
+            # even when the preset is called e.g. "3")
             zyngine = self.zyngines[eng_code]
         else:
             # Start new engine instance
@@ -1678,8 +1682,10 @@ class zynthian_chain_manager:
                 if eng_code[0:3] == "JV/":
                     eng_key = f"JV/{self.zyngine_counter}"
                     zyngine = zynthian_engine_class(eng_code, self.state_manager, False)
-                elif eng_code in ("SF", "PD", "EL"):
-                    eng_key = f"{eng_code}/{self.zyngine_counter}"
+                elif eng_code in ("SF", "PD") or eng_code[0:2] == "EL":
+                    # an Electra preset's entry "EL/<preset>" (zynthian_lv2.add_electra_preset_engines)
+                    # too: one engine per processor, "EL/<n>"
+                    eng_key = f"{eng_code[0:2]}/{self.zyngine_counter}"
                     zyngine = zynthian_engine_class(self.state_manager)
                 else:
                     eng_key = eng_code

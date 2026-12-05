@@ -33,16 +33,17 @@ from zyngine.zynthian_signal_manager import zynsigman
 from zyngui import zynthian_gui_config
 from zyngui.zynthian_gui_base import zynthian_gui_base
 from zyngui.zynthian_gui_selector import zynthian_gui_selector
+from zyngui.zynthian_widget_data import screen_type as widget_screen_type
 from zyngui.zynthian_gui_controller import zynthian_gui_controller
 from zyngine.zynthian_chain_manager import ZMIP_STEP_INDEX
+from zyngui.zynthian_midi_learn_data import (MIDI_LEARNING_DISABLED, MIDI_LEARNING_CHAIN, MIDI_LEARNING_GLOBAL,
+                                             CC_MODES, CC_MODE_HELP, CONTROL_OPTION_INFO, CONTROL_OPTIONS_HELP,
+                                             cc_mode_label, set_cc_mode, unlearn_label)
 
 # ------------------------------------------------------------------------------
 # Zynthian Instrument Controller GUI Class
 # ------------------------------------------------------------------------------
 
-MIDI_LEARNING_DISABLED = 0
-MIDI_LEARNING_CHAIN = 1
-MIDI_LEARNING_GLOBAL = 2
 
 
 class zynthian_gui_control(zynthian_gui_selector):
@@ -178,27 +179,18 @@ class zynthian_gui_control(zynthian_gui_selector):
             self.list_data.append((None, None, "NO PROCESSORS!"))
         else:
             i = 0
-            # Chain controllers => favorite processor controllers
+            # Chain controllers => favorite processor controllers, in named pages of 4 slots
+            # (zynthian_zctrl_pages; gaps are empty slots)
             # Some processors have no chain => I.e. global audio player
             if self.processors[0].chain:
-                chain_zctrls = self.processors[0].chain.zctrls
-                if chain_zctrls:
+                ctrl_pages = self.processors[0].chain.zctrl_pages
+                if ctrl_pages.pages:
                     self.list_data.append((None, None, "> CHAIN", None))
-                    j = 0
                     i += 1
-                    page_zctrls = []
-                    for zctrl in chain_zctrls:
-                        page_zctrls.append(zctrl)
-                        if len(page_zctrls) == 4:
-                            self.list_data.append((f"CHAIN_{j}", -1, f"Controllers {j + 1}", self.processors[0], j, page_zctrls))
-                            page_zctrls = []
-                            j += 1
-                            i += 1
-                    if len(page_zctrls) > 0:
-                        self.list_data.append((f"CHAIN_{j}", -1, f"Controllers {j + 1}", self.processors[0], j, page_zctrls))
-                        j += 1
+                    for j, page in enumerate(list(ctrl_pages.pages)):
+                        self.list_data.append((f"CHAIN_{j}", -1, page.name, self.processors[0], j, ctrl_pages.zctrls(j)))
                         i += 1
-                    self.n_screens_chain_ctrls = j
+                    self.n_screens_chain_ctrls = len(ctrl_pages.pages)
             # Processor Controllers
             for processor in self.processors:
                 j = 0
@@ -240,21 +232,7 @@ class zynthian_gui_control(zynthian_gui_selector):
         return False
 
     def get_screen_type(self):
-        self.widget_zctrl = None
-        for zctrl in self.zcontrollers:
-            if hasattr(zctrl, "envelope"):
-                self.screen_type = "envelope"
-                break
-            elif hasattr(zctrl, "filter"):
-                self.screen_type = "filter"
-                break
-            elif hasattr(zctrl, "drawbar"):
-                self.screen_type = "drawbar"
-                break
-            elif zctrl.is_path and zctrl.path_file_types and (set(zctrl.path_file_types) & {"wav", "aiff", "flac", "mp3", "ogg"}):
-                self.screen_type = "audio_file"
-                self.widget_zctrl = zctrl
-                break
+        self.screen_type, self.widget_zctrl = widget_screen_type(self.zcontrollers)
         return self.screen_type
 
     def fill_listbox(self):
@@ -529,7 +507,7 @@ class zynthian_gui_control(zynthian_gui_selector):
         if not self.processors:
             return
         # Chain controllers
-        if not proc and self.processors[0].chain.zctrls:
+        if not proc and self.processors[0].chain.zctrl_pages.pages:
             if self.index != 1:
                 self.select(1)
         # Processor controllers
@@ -852,16 +830,7 @@ class zynthian_gui_control(zynthian_gui_selector):
         else:
             #logging.debug("No GUI zctrl#{i}!")
             return
-        info = {
-            "chain_ctrl": ["Add this parameter to the chain controllers: the first control pages of the chain, a kind of favourite parameters.", "favorite_add.png"],
-            "x_axis": ["Use this parameter for the X-axis (horizontal) of the X-Y touchpad.", "move_left_right.png"],
-            "y_axis": ["Use this parameter for the Y-axis (vertical) of the X-Y touchpad.", "move_up_down.png"],
-            "automate": ["Allow the step sequencer to record & play automation of this parameter.", "midi_settings.png"],
-            "latch": ["Momentary => Latch: a momentary button on your MIDI controller toggles this parameter on each press, instead of switching it on while pressed.", "midi_settings.png"],
-            "debounce": ["Ignore fast repeated changes (bounces) of the MIDI CC: only the last value within 20ms is applied.", "midi_settings.png"],
-            "cc_mode": ["How the MIDI CC values are interpreted: absolute (knobs, faders), absolute reversed, or relative (endless encoders). Select to change it.", "midi_settings.png"],
-            "cc_range": ["Set how the MIDI CC values (0-127) are mapped to the parameter values.", "midi_settings.png"],
-        }
+        info = CONTROL_OPTION_INFO
         try:
             options = {}
             if zctrl.is_path:
@@ -872,9 +841,9 @@ class zynthian_gui_control(zynthian_gui_selector):
                     else:
                         options["\u2610 Chain Controller"] = [zctrl, info["chain_ctrl"]]
 
-                options["Clear"] = [zctrl, ["Clear the path (file or directory) of this parameter.", None]]
+                options["Clear"] = [zctrl, info["clear"]]
 
-                self.zyngui.screens['option'].config(title, options, self.controller_options_cb, help_fpath="control_options.html")
+                self.zyngui.screens['option'].config(title, options, self.controller_options_cb, help_fpath=CONTROL_OPTIONS_HELP)
                 self.zyngui.show_screen('option')
                 return
 
@@ -892,7 +861,7 @@ class zynthian_gui_control(zynthian_gui_selector):
                     options["X-Y touchpad"] = None
                     # Only show X-Y if both zctrl are valid
                     if self.zyngui.state_manager.zctrl_x and self.zyngui.state_manager.zctrl_y:
-                        options["Show touchpad"] = [True, ["Show the X-Y touchpad, to control the X-axis and Y-axis parameters at the same time.", "move_left_right.png"]]
+                        options["Show touchpad"] = [True, info["touchpad"]]
                     if self.zyngui.state_manager.zctrl_x:
                         xinfo = f" => {self.zyngui.state_manager.zctrl_x.name}"
                     else:
@@ -925,41 +894,27 @@ class zynthian_gui_control(zynthian_gui_selector):
                     else:
                         options["\u2610 Debounce"] = [i, info["debounce"]]
                 elif ml and ml[0][1] != "automate":
-                    match zctrl.midi_cc_mode:
-                        case -1:
-                            options["Relative Mode learning..."] = [i, info["cc_mode"]]
-                            options["CC Value Range"] = [i, info["cc_range"]]
-                        case 0:
-                            if zctrl.range_reversed:
-                                options["Absolute Reverse"] = [i, info["cc_mode"]]
-                            else:
-                                options["Absolute Mode"] = [i, info["cc_mode"]]
-                            options["CC Value Range"] = [i, info["cc_range"]]
-                        case _:
-                            options[f"Relative Mode {zctrl.midi_cc_mode}"] = [i, info["cc_mode"]]
+                    options[cc_mode_label(zctrl)] = [i, info["cc_mode"]]
+                    if zctrl.midi_cc_mode <= 0:
+                        options["CC Value Range"] = [i, info["cc_range"]]
                 if zctrl.processor:
-                    options["Chain learn..."] = [i, ["Learn a MIDI CC for this parameter, bound to this chain. It only reacts while this chain is selected.\n\nMove a knob/fader on your MIDI controller after selecting this.", "midi_learn.png"]]
-                options["Global learn..."] = [i, ["Learn a MIDI CC for this parameter, bound globally. It reacts whatever chain is selected.\n\nMove a knob/fader on your MIDI controller after selecting this.", "midi_learn.png"]]
+                    options["Chain learn..."] = [i, info["chain_learn"]]
+                options["Global learn..."] = [i, info["global_learn"]]
                 if ml:
-                    options["Learned MIDI Inputs"] = [zctrl, ["Select the MIDI input devices the bound CC react to.", "midi_input.png"]]
+                    options["Learned MIDI Inputs"] = [zctrl, info["learned_inputs"]]
             else:
                 title = "Control unlearn"
 
             ml = self.chain_manager.get_midi_binding_from_zctrl(zctrl, filter_automate=False)
             if ml:
-                cc, chan, zmip, chain_id = self.chain_manager.unpack_midi_bind_key(ml[0][0])
-                if chan < 16:
-                    ml_text = f"CH{chan + 1}, CC{cc}"
-                else:
-                    ml_text = f"CC{cc}"
-                options[f"Unlearn [{ml_text}]"] = [zctrl, ["Remove the MIDI CC binding of this parameter.", "midi_learn.png"]]
-            options["Unlearn all controls"] = ["", ["Remove the MIDI CC bindings of all the parameters of this processor (asks for confirmation).", "midi_learn.png"]]
+                options[unlearn_label(self.chain_manager, ml)] = [zctrl, info["unlearn"]]
+            options["Unlearn all controls"] = ["", info["unlearn_all"]]
 
             if keep_selection:
                 index = None
             else:
                 index = 0
-            self.zyngui.screens['option'].config(title, options, self.controller_options_cb, index=index, help_fpath="control_options.html")
+            self.zyngui.screens['option'].config(title, options, self.controller_options_cb, index=index, help_fpath=CONTROL_OPTIONS_HELP)
             self.zyngui.show_screen('option')
         except Exception as e:
             logging.error(f"Can't show control options for GUI zctrl#{i} => {e}")
@@ -1059,16 +1014,8 @@ class zynthian_gui_control(zynthian_gui_selector):
                     self.zgui_controllers[param].zctrl.midi_cc_debounce = 1
                 self.controller_options(param, keep_selection=True)
             elif parts[0] in ["Relative", "Absolute"]:
-                options = {
-                    "Absolute Mode": [(param, 0), ["Controller sends absolute value:\n0—127", None]],
-                    "Absolute Reverse": [(param, 0), ["Controller sends reversed absolute value:\n127—0", None]],
-                    "Relative Mode 1 (55—63, 64—73)": [(param, 1),  ["Down: 55—63\nUp:65—73\nWITH speed-up", None]],
-                    "Relative Mode 2 (118—127, 1—9)": [(param, 2), ["Down: 118—127\nUp:1—9\nWITH speed-up", None]],
-                    "Relative Mode 3 (7—15, 17—24)": [(param, 3), ["Down:7—15\nUp:17—24\nWITH speed-up", None]],
-                    "Relative Mode 4 (0—63, 64—127)": [(param, 4), ["Down:0—63\nUp:64—127\nNO speed-up", None]],
-                    "Learn Relative Mode": [(param, -1), ["Auto-detected from user's actions", None]]
-                }
-                self.zyngui.screens['option'].config("Select CC mode", options, self.set_cc_mode, help_fpath="midi_cc_relative_learn.html")
+                options = {label: [(param, mode), [info, None]] for label, mode, _, info in CC_MODES}
+                self.zyngui.screens['option'].config("Select CC mode", options, self.set_cc_mode, help_fpath=CC_MODE_HELP)
                 self.zyngui.show_screen('option')
 
     def do_disable_automate(self, params):
@@ -1092,8 +1039,7 @@ class zynthian_gui_control(zynthian_gui_selector):
         self.controller_options_cb("Learned MIDI Inputs", zctrl)
 
     def set_cc_mode(self, option, param):
-        self.zgui_controllers[param[0]].zctrl.midi_cc_mode_set(param[1])
-        self.zgui_controllers[param[0]].zctrl.range_reversed = "Reverse" in option
+        set_cc_mode(self.zgui_controllers[param[0]].zctrl, param[1], "Reverse" in option)
         self.controller_options(param[0], keep_selection=True)
 
     def show_xy(self, params=None):

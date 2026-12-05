@@ -2,6 +2,8 @@ name: tests
 
 on:
   push:
+    # packaged: moved by nura-builds-release below (marks the commit of the published packages)
+    branches-ignore: [packaged]
   pull_request:
 
 jobs:
@@ -68,3 +70,45 @@ jobs:
       # run the real router on a private `jackd -d dummy` started by the tests themselves.
       - name: Tests
         run: xvfb-run -a python -m pytest -ra
+
+  # The Qt port's packages: after the tests, nura-builds builds this commit (tools/nura-dispatch.sh;
+  # the secret ZYNTHIAN_NURA_DISPATCH_TOKEN, a fine-grained PAT on hjanetzek/nura-builds).
+  # testing: the zynthian-ui-testing package; a newer push cancels the build of the older one.
+  nura-builds-testing:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/testing' && github.repository == 'hjanetzek/zynthian-ui'
+    needs: tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    concurrency:
+      group: nura-builds-testing
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v5
+      - name: nura-builds zynthian-ui-testing
+        env:
+          TOKEN: ${{ secrets.ZYNTHIAN_NURA_DISPATCH_TOKEN }}
+          NURA_CANCELLED_OK: "1"
+        run: tools/nura-dispatch.sh zynthian-ui-testing zynthian-testing.yml all
+
+  # main: the zynthian-ui package from this commit (all arches; nura-builds queues release builds,
+  # never cancels them); on success the branch `packaged` is moved to this commit.
+  nura-builds-release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'hjanetzek/zynthian-ui'
+    needs: tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    permissions:
+      contents: write
+    concurrency:
+      group: nura-builds-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v5
+      - name: nura-builds zynthian-ui-release
+        env:
+          TOKEN: ${{ secrets.ZYNTHIAN_NURA_DISPATCH_TOKEN }}
+        run: tools/nura-dispatch.sh zynthian-ui-release zynthian-release.yml all
+      - name: move packaged to this commit
+        run: |
+          git push --force origin "$GITHUB_SHA:refs/heads/packaged"
+          echo "packaged → $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"

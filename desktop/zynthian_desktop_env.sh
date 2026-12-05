@@ -42,14 +42,19 @@ export ZYNTHIAN_PLUGINS_SRC_DIR="${ZYNTHIAN_PLUGINS_SRC_DIR:-$ZYNTHIAN_SW_DIR/pl
 export ZYNTHIAN_VENV_DIR="${ZYNTHIAN_VENV_DIR:-$_zd_data_home/zynthian/venv}"
 # zynthian's own programs (its jalv) before the system's: the jalv engine talks to the
 # asyncli fork's command line, a distribution's jalv makes it hang. Built by
-# setup_desktop.sh into ZYNTHIAN_SW_DIR, or packaged in ZYNTHIAN_LIB_DIR/bin (Nura)
-for _zd_bin in "${ZYNTHIAN_LIB_DIR:-/usr/lib/zynthian}/bin" "$ZYNTHIAN_SW_DIR/bin"; do
+# setup_desktop.sh into ZYNTHIAN_SW_DIR, or packaged in ZYNTHIAN_LIB_DIR/bin (Nura, Arch). A
+# package (ZYNTHIAN_LIB_DIR set) uses its own only: a jalv a source checkout once built into
+# ZYNTHIAN_SW_DIR (the user's data directory) would come first and stay, without the
+# package's newer options (jalv -B: every jalv then loads all LV2 plugins)
+_zd_bins=("${ZYNTHIAN_LIB_DIR:-/usr/lib/zynthian}/bin")
+[ -n "$ZYNTHIAN_LIB_DIR" ] || _zd_bins+=("$ZYNTHIAN_SW_DIR/bin")
+for _zd_bin in "${_zd_bins[@]}"; do
 	case ":$PATH:" in
 		*":$_zd_bin:"*) ;;
 		*) [ -d "$_zd_bin" ] && export PATH="$_zd_bin:$PATH" ;;
 	esac
 done
-unset _zd_bin
+unset _zd_bin _zd_bins
 # Removable media, as mounted by udisks
 export ZYNTHIAN_EX_DATA_DIR="${ZYNTHIAN_EX_DATA_DIR:-/run/media/$USER}"
 

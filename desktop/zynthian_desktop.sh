@@ -82,8 +82,10 @@ if [ ! -e "$ZYNTHIAN_UI_DIR/zyncoder" ]; then
 	exit 1
 fi
 
-# The venv, if there is one (source checkout); a package uses the system Python
-if [ -f "$ZYNTHIAN_VENV_DIR/bin/activate" ]; then
+# The venv, if there is one (source checkout); a package uses the system Python, also when a
+# source checkout's venv is left in the user's data directory (its Python packages, PySide6
+# among them, would stay at the versions of the day it was made)
+if [ -z "$ZYNTHIAN_LIB_DIR" ] && [ -f "$ZYNTHIAN_VENV_DIR/bin/activate" ]; then
 	source "$ZYNTHIAN_VENV_DIR/bin/activate"
 fi
 

@@ -2,6 +2,8 @@ name: tests
 
 on:
   push:
+    # packaged: moved by nura-builds-release below (marks the commit of the published packages)
+    branches-ignore: [packaged]
   pull_request:
 
 jobs:
@@ -87,3 +89,26 @@ jobs:
           TOKEN: ${{ secrets.ZYNTHIAN_NURA_DISPATCH_TOKEN }}
           NURA_CANCELLED_OK: "1"
         run: tools/nura-dispatch.sh zynthian-ui-testing zynthian-testing.yml all
+
+  # main: the zynthian-ui package from this commit (all arches; nura-builds queues release builds,
+  # never cancels them); on success the branch `packaged` is moved to this commit.
+  nura-builds-release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'hjanetzek/zynthian-ui'
+    needs: tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    permissions:
+      contents: write
+    concurrency:
+      group: nura-builds-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v5
+      - name: nura-builds zynthian-ui-release
+        env:
+          TOKEN: ${{ secrets.ZYNTHIAN_NURA_DISPATCH_TOKEN }}
+        run: tools/nura-dispatch.sh zynthian-ui-release zynthian-release.yml all
+      - name: move packaged to this commit
+        run: |
+          git push --force origin "$GITHUB_SHA:refs/heads/packaged"
+          echo "packaged → $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"

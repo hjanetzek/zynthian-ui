@@ -31,8 +31,8 @@ import pexpect
 import logging
 import alsaaudio
 import traceback
-from time import sleep
-from threading import Thread
+from time import sleep, monotonic
+from threading import Thread, Event
 
 # Zynthian specific modules
 import zynconf
@@ -133,6 +133,7 @@ jclient = None					# JACK client
 thread = None					# Thread to check for changed MIDI ports
 lock = None						# Manage concurrence
 exit_flag = False				# True to exit thread
+wake_event = Event()			# Set to wake the thread before its next port check (stop)
 paused_flag = False				# True id autoconnect task is paused
 state_manager = None			# State Manager object
 chain_manager = None			# Chain Manager object
@@ -189,10 +190,12 @@ zynseq_input_exclude_ports = []
 
 # Get the main jack audio device
 jack_audio_device = ""
-for proc in psutil.process_iter(['pid', 'name', 'cmdline']):
+# Names only (the command line of jackd alone): reading every process's command line took half the
+# scan's time, which runs at import
+for proc in psutil.process_iter(['name']):
     try:
         if 'jackd' in proc.info['name']:
-            cmdline = proc.info['cmdline']
+            cmdline = proc.cmdline()
             for param in cmdline:
                 if param.startswith("hw:"):
                     jack_audio_device = param[3:]
@@ -1499,6 +1502,23 @@ def get_alsa_audio_devices(playback, filter):
             devices.append(device)
     return devices
 
+def _drain_output(proc, name):
+    """Read alsa_in/alsa_out's output (it prints on xruns): a full pty would block it"""
+    # Imported here: zyngine imports zynautoconnect
+    from zyngine.zynthian_pty_drain import pty_drain
+    pty_drain(proc, name)
+
+
+def _end_alsa_proc(proc):
+    from zyngine.zynthian_pty_drain import stop_pty_drain
+    stop_pty_drain(proc)
+    try:
+        proc.terminate(force=True)
+        proc.close(force=True)
+    except Exception as e:
+        logger.debug(f"Can't end {proc.args} => {e}")
+
+
 def start_alsa_in(device):
     global alsa_audio_srcs
     if device in alsa_audio_srcs:
@@ -1506,6 +1526,7 @@ def start_alsa_in(device):
     proc = pexpect.spawn(f"alsa_in -d hw:{device} -j zynain_{device}", encoding="utf-8", timeout=0.1)
     if proc.exitstatus:
         return False
+    _drain_output(proc, f"alsa_in {device}")
     alsa_audio_srcs[device] = proc
     for i in range(10):
         ports = jclient.get_ports(f"zynain_{device}")
@@ -1522,8 +1543,7 @@ def stop_alsa_in(device):
     global alsa_audio_srcs
     if device not in alsa_audio_srcs:
         return False
-    alsa_audio_srcs[device].terminate()
-    alsa_audio_srcs.pop(device)
+    _end_alsa_proc(alsa_audio_srcs.pop(device))
     return True
 
 
@@ -1534,6 +1554,7 @@ def start_alsa_out(device):
     proc = pexpect.spawn(f"alsa_out -d hw:{device} -j zynaout_{device}", encoding="utf-8", timeout=0.1)
     if proc.exitstatus:
         return False
+    _drain_output(proc, f"alsa_out {device}")
     alsa_audio_dests[device] = proc
     for i in range(10):
         ports = jclient.get_ports(f"zynaout_{device}")
@@ -1550,8 +1571,7 @@ def stop_alsa_out(device):
     global alsa_audio_dests
     if device not in alsa_audio_dests:
         return False
-    alsa_audio_dests[device].terminate()
-    alsa_audio_dests.pop(device)
+    _end_alsa_proc(alsa_audio_dests.pop(device))
     return True
 
 
@@ -1742,17 +1762,15 @@ def auto_connect_thread():
     """Thread to run autoconnect, checking if physical (hardware) interfaces have changed, e.g. USB plug"""
 
     deferred_timeout = 2  # Period to run deferred connect (in seconds)
-    # Delay between loop cycles (in seconds) - allows faster exit from thread
-    deferred_inc = 0.1
-    deferred_count = 5  # Run at startup
+    next_check = monotonic()  # Run at startup
     do_audio = False
     do_midi = False
 
     while not exit_flag:
         if not paused_flag:
             try:
-                if deferred_count > deferred_timeout:
-                    deferred_count = 0
+                if monotonic() >= next_check:
+                    next_check = monotonic() + deferred_timeout
                     # Check if hardware MIDI ports changed, e.g. USB inserted/removed
                     if update_hw_midi_ports():
                         do_midi = True
@@ -1778,8 +1796,9 @@ def auto_connect_thread():
                 #logger.error(err)
                 logging.exception(traceback.format_exc())
 
-        sleep(deferred_inc)
-        deferred_count += deferred_inc
+        # Sleep until the next port check instead of polling (stop() wakes the thread)
+        wake_event.wait(max(0.0, next_check - monotonic()) if not paused_flag else deferred_timeout)
+        wake_event.clear()
 
 
 def acquire_lock():
@@ -1883,6 +1902,7 @@ def stop():
 
     global exit_flag, jclient, thread, lock, hw_audio_dst_ports
     exit_flag = True
+    wake_event.set()
     if thread:
         thread.join()
         thread = None

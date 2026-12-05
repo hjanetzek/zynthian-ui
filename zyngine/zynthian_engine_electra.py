@@ -516,6 +516,30 @@ class zynthian_engine_electra(zynthian_engine):
     def add_processor(self, processor):
         self.processor = processor
         super().add_processor(processor)
+        # A processor made from a preset's own entry ("EL/<preset>"): that preset, right away
+        fpath = (processor.eng_info or {}).get("PRESET")
+        if fpath and not processor.preset_info:
+            self.load_entry_preset(processor, fpath)
+
+    def load_entry_preset(self, processor, fpath):
+        """Select the bank and preset of fpath in the processor (the bank and preset lists stay
+        usable for another preset) and load it. False when the file is gone."""
+        if not os.path.isfile(fpath):
+            logging.error(f"Electra {self.jackname}: no preset file {fpath}")
+            return False
+        processor.get_bank_list()
+        bank_dir = os.path.dirname(fpath)
+        for bank in processor.bank_list:
+            if bank[0] == bank_dir:
+                processor.set_bank_by_info(bank)
+                break
+        processor.load_preset_list()
+        for preset in processor.preset_list:
+            if preset[0] == fpath:
+                return processor.set_preset(preset)
+        title, ext = os.path.splitext(os.path.basename(fpath))
+        return processor.set_preset([fpath, 0, title.replace("_", " "), ext[1:].lower(),
+                                     os.path.basename(fpath)])
 
     def remove_processor(self, processor):
         self._unregister_lanes()
@@ -551,6 +575,29 @@ class zynthian_engine_electra(zynthian_engine):
 
     def get_preset_list(self, bank, processor=None):
         return self._get_preset_list(bank)
+
+    @classmethod
+    def get_preset_entries(cls, categories=("Sequencer",)):
+        """One engine list entry per preset of the User and System banks ("EL/<preset>", see
+        zynthian_lv2.add_electra_preset_engines): (key, title, category, path), in bank order.
+        The title is the preset's (as _get_preset_list makes it), the category the bank folder's
+        when it is one of categories, else the first of them. A title found again (the System
+        bank's after the User bank's) is left out: the first one wins."""
+        entries = []
+        seen = set()
+        for _, root in cls.root_bank_dirs:
+            try:
+                banks = sorted(e.name for e in os.scandir(root) if e.is_dir() and not e.name.startswith("."))
+            except OSError:
+                continue
+            for bank in banks:
+                cat = bank if bank in categories else categories[0]
+                for fpath, _, title, _, _ in cls._get_preset_list([os.path.join(root, bank)]):
+                    if title in seen:
+                        continue
+                    seen.add(title)
+                    entries.append((f"EL/{title}", title, cat, fpath))
+        return entries
 
     def cmp_presets(self, preset1, preset2):
         try:

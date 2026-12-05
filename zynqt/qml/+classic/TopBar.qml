@@ -7,6 +7,8 @@ Rectangle {
 
     property string title
     property real barStart: 0   // enterprise: where the segments start (after the elbow's arm)
+    property color frameColor: Theme.elbowColor   // the frame's colour now: the first segment's
+    property bool frameLearning: false            // MIDI learn: the first segment pulses with the frame
     // Enterprise: title and status above the segment bar
     readonly property real _shift: Theme.elbow ? -Theme.elbowBar / 2 : 0
 
@@ -38,8 +40,13 @@ Rectangle {
         z: 1
     }
 
-    // Enterprise: segments continuing the elbow's arm, the last one with a rounded end
+    // Enterprise: segments continuing the elbow's arm, the last one with a rounded end. With
+    // Theme.barStatus they carry status, LCARS-style, at no extra height: the long one in the
+    // frame's colour with the tempo, MIDI activity (lit on MIDI), the CPU load (dim; lit at
+    // 80 %, coral on xruns, overtemperature, undervoltage), recording (the end cap lit while the
+    // audio / MIDI recorder or the sequencer records)
     Row {
+        id: segments
         visible: Theme.elbow
         anchors.left: parent.left
         anchors.leftMargin: root.barStart
@@ -48,16 +55,57 @@ Rectangle {
         height: Theme.elbowBar
         spacing: 5
         readonly property var c: Theme.barColors.length ? Theme.barColors : ["transparent"]
-        Rectangle { width: parent.width - 3 * parent.spacing - 70 - 34 - 56; height: parent.height; color: parent.c[0 % parent.c.length] }
-        Rectangle { width: 70; height: parent.height; color: parent.c[1 % parent.c.length] }
-        Rectangle { width: 34; height: parent.height; color: parent.c[2 % parent.c.length] }
+        readonly property var st: root.status
+        readonly property bool status: Theme.barStatus
+        readonly property real cpuWidth: status ? 44 : 34
+        readonly property bool recording: !!st.audioRecorder || !!st.midiRecorder || !!st.seqRecord
+        readonly property int cpuState: {
+            if (st.xrunLevel === 2 || st.overtemp || st.undervoltage) return 2
+            return st.xrunLevel === 1 || (st.cpuLoad || 0) > 80 ? 1 : 0
+        }
+        Rectangle {
+            id: firstSegment
+            width: parent.width - 3 * parent.spacing - 70 - segments.cpuWidth - 56; height: parent.height
+            color: segments.status ? root.frameColor : parent.c[0 % parent.c.length]
+            // the same pulse as the elbow's (+enterprise/Elbow.qml), started by the same change
+            SequentialAnimation on opacity {
+                running: segments.status && root.frameLearning && Theme.animate && root.visible
+                loops: Animation.Infinite
+                onRunningChanged: if (!running) firstSegment.opacity = 1
+                OpacityAnimator { from: 1; to: 0.55; duration: 500; easing.type: Easing.InOutSine }
+                OpacityAnimator { from: 0.55; to: 1; duration: 500; easing.type: Easing.InOutSine }
+            }
+            SegmentText {
+                anchors.right: parent.right
+                visible: segments.status
+                text: (segments.st.tempo || 0).toFixed(1) + " BPM  " + segments.st.beat + "|" + segments.st.bpb + "/4"
+            }
+        }
+        Rectangle {
+            width: 70; height: parent.height
+            color: parent.c[1 % parent.c.length]
+            opacity: !segments.status || segments.st.midi ? 1 : 0.4
+            SegmentText { anchors.right: parent.right; visible: segments.status; text: segments.st.midiClock ? "MIDI CLK" : "MIDI" }
+        }
+        Rectangle {
+            width: segments.cpuWidth; height: parent.height
+            color: segments.status && segments.cpuState === 2 ? Theme.alert : parent.c[2 % parent.c.length]
+            opacity: !segments.status || segments.cpuState > 0 ? 1 : 0.55
+            Behavior on color { enabled: Theme.animate; ColorAnimation { duration: Theme.motionMs } }
+            SegmentText { anchors.right: parent.right; visible: segments.status; text: (segments.st.cpuLoad || 0) + "%" }
+        }
         Item {
             width: 56; height: parent.height
             clip: true
+            opacity: !segments.status || segments.recording ? 1 : 0.3
             Rectangle {   // rounded on the right only
                 x: -parent.height; width: parent.width + parent.height; height: parent.height
                 radius: parent.height / 2
                 color: parent.parent.c[3 % parent.parent.c.length]
+            }
+            SegmentText {
+                anchors.right: parent.right; anchors.rightMargin: parent.height / 2
+                visible: segments.status && segments.recording; text: "REC"
             }
         }
     }
@@ -112,9 +160,9 @@ Rectangle {
         }
 
         // Tempo on the mixer and launcher (beat | bpb/4 and the bpm) in place of the meters (as tk:
-        // the mixer shows the main strip's)
+        // the mixer shows the main strip's); with Theme.barStatus the long segment shows it
         Label {
-            visible: root.barState.tempoShown
+            visible: root.barState.tempoShown && !Theme.barStatus
             x: 0
             y: 1
             width: parent.width - 52
@@ -126,7 +174,7 @@ Rectangle {
         }
         // Main mixbus meters
         Column {
-            visible: !root.barState.tempoShown
+            visible: !root.barState.tempoShown || Theme.barStatus
             x: 0
             y: 6
             width: parent.width - 52
@@ -175,8 +223,12 @@ Rectangle {
                 if (s.xrunLevel === 2 || s.overtemp) return Theme.alert
                 if (s.xrunLevel === 1) return Theme.warning
                 if (s.undervoltage) return Theme.alert
-                // As zynthian_gui_base: green below 50 %, to yellow at 75 %, to red at 100 %
                 const load = Math.max(0, Math.min(100, s.cpuLoad || 0))
+                // The theme's colours (low below 50 %, mid to 75 %, high above)
+                const cc = Theme.cpuColors
+                if (cc.length >= 3)
+                    return load < 50 ? cc[0] : (load < 75 ? cc[1] : cc[2])
+                // As zynthian_gui_base: green below 50 %, to yellow at 75 %, to red at 100 %
                 const cr = load < 50 ? 0 : (load < 75 ? Math.round((load - 50) * 0xcc / 25) : 0xcc)
                 const cg = load < 75 ? 0xcc : Math.round((100 - load) * 0xcc / 25)
                 return Qt.rgba(cr / 255, cg / 255, 0, 1)
@@ -212,6 +264,7 @@ Rectangle {
             }
             StatusSlot {
                 anchors.bottom: parent.bottom
+                visible: !Theme.barStatus   // the CPU segment shows it
                 sample: "CPU 100%"
                 label: "CPU"
                 text: (statusRow.st.cpuLoad || 0) + "%"
@@ -239,6 +292,17 @@ Rectangle {
                 }
             }
         }
+    }
+
+    // A label inside a segment: black caps, flush right (LCARS)
+    component SegmentText: Text {
+        anchors.verticalCenter: parent.verticalCenter
+        anchors.rightMargin: 4
+        font.family: Theme.fontFamily
+        font.weight: Theme.fontWeight
+        font.pixelSize: Math.max(8, Theme.elbowBar - 1)
+        font.capitalization: Font.AllUppercase
+        color: Theme.keyFilledText
     }
 
     // A flag icon in a fixed slot: shown when on, blank otherwise

@@ -22,10 +22,31 @@ def meter_fraction(pos):
     return 1.0 - max(0.0, min(1.0, pos))
 
 
+def fader_label_lines(chain):
+    """The strip label, as the Tk mixer's draw_fader_text (upstream #1864, ccc2d58b): (lines, short).
+
+    lines: the chain's title (its name, "Main", the audio input or effect return), then "bank/preset" when
+    the processor has several banks and the title doesn't end with the bank (Pianoteq: "PT: <instrument>"),
+    else the preset; empty lines left out. short: the second line's shorter form (the preset alone), shown
+    when "bank/preset" doesn't fit the strip (Tk measures it against the strip's width), or ""."""
+    parts = list(chain.get_description_parts(basepath=False, preset=True)) + ["", "", ""]
+    line1 = parts[0] or ""
+    bank, preset = parts[1] or "", parts[2] or ""
+    short = ""
+    if bank and not line1.endswith(bank):
+        line2 = bank
+        if preset:
+            line2 += "/" + preset
+            short = preset
+    else:
+        line2 = preset
+    return [line for line in (line1, line2) if line], short
+
+
 class MixerModel(QAbstractListModel):
     ChainIdRole, NameRole, MidiChanRole, LevelRole, BalanceRole, MuteRole, SoloRole, RecordRole, \
         IsMixbusRole, MeterIndexRole, ActiveRole, ToggleRole, ToggleLabelRole, DescriptionRole, \
-        LegendRole, HasMixerRole, ActiveMidiRole = range(Qt.UserRole + 1, Qt.UserRole + 18)
+        LegendRole, HasMixerRole, ActiveMidiRole, DescriptionShortRole = range(Qt.UserRole + 1, Qt.UserRole + 19)
 
     _ROLE_NAMES = {ChainIdRole: b"chainId", NameRole: b"name", MidiChanRole: b"midiChan",
                    LevelRole: b"level", BalanceRole: b"balance", MuteRole: b"mute",
@@ -33,7 +54,7 @@ class MixerModel(QAbstractListModel):
                    MeterIndexRole: b"meterIndex", ActiveRole: b"active",
                    ToggleRole: b"toggle", ToggleLabelRole: b"toggleLabel",
                    DescriptionRole: b"description", LegendRole: b"legend", HasMixerRole: b"hasMixer",
-                   ActiveMidiRole: b"activeMidi"}
+                   ActiveMidiRole: b"activeMidi", DescriptionShortRole: b"descriptionShort"}
     _SYMBOL_ROLES = {"level": LevelRole, "balance": BalanceRole, "mute": MuteRole,
                      "solo": SoloRole, "record": RecordRole}
 
@@ -173,12 +194,14 @@ class MixerModel(QAbstractListModel):
             if role == self.ToggleLabelRole:
                 return zctrl.name if zctrl else ""
             return bool(zctrl and zctrl.value)
-        if role == self.DescriptionRole:
-            # Two lines (engine, preset), as the Tk mixer's vertical strip label
+        if role in (self.DescriptionRole, self.DescriptionShortRole):
+            # Two lines (title, bank/preset or preset), as the Tk mixer's vertical strip label, and the
+            # second line's short form for strips too narrow for it (fader_label_lines)
             try:
-                return chain.get_description(2)
+                lines, short = fader_label_lines(chain)
             except Exception:
-                return chain.get_name() or ""
+                lines, short = [chain.get_name() or ""], ""
+            return "\n".join(lines) if role == self.DescriptionRole else short
         if role == self.LegendRole:
             return self._legend(chain)
         if role == self.HasMixerRole:

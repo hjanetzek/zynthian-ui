@@ -143,6 +143,9 @@ class ZynUI(QObject, zynthian_websocket_feedback):
     startedChanged = Signal()
     altModeChanged = Signal()
     keypadDockedChanged = Signal()
+    animationsChanged = Signal()
+    touchColumnChanged = Signal()
+    activeChainChannelChanged = Signal()
     infoChanged = Signal()
     confirmChanged = Signal()
     keyboardChanged = Signal()
@@ -173,10 +176,16 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         # ("docked" / "off"; any other value, e.g. the former "overlay", is off). Not Tk's
         # ZYNTHIAN_TOUCH_SHOWN: the Tk UI saves that on every exit
         self._keypad_docked = os.environ.get("ZYNTHIAN_QT_KEYPAD", "off").strip() == "docked"
+        # The theme's animations (themes with motion, enterprise): on unless ZYNTHIAN_QT_ANIMATIONS
+        # is "off"; the LCARS touch column (themes with the elbow frame): off unless
+        # ZYNTHIAN_QT_TOUCH_COLUMN is "on". Admin > Screen toggles and saves both
+        self._animations = os.environ.get("ZYNTHIAN_QT_ANIMATIONS", "on").strip().lower() != "off"
+        self._touch_column = os.environ.get("ZYNTHIAN_QT_TOUCH_COLUMN", "off").strip().lower() == "on"
         self.state_manager = zynthian_state_manager()
         self.chain_manager = self.state_manager.chain_manager
         self.cuia_queue = self.state_manager.cuia_queue
         self.bridge = SignalBridge(self)
+        self.bridge.activeChainChanged.connect(self.activeChainChannelChanged)
 
         # What the engine side expects of zynthian_gui
         self.current_screen = "mixer"
@@ -512,6 +521,40 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         except Exception as e:
             logging.warning(f"Can't save the keypad setting: {e}")
 
+    @Property(bool, notify=animationsChanged)
+    def animations(self):
+        return self._animations
+
+    @Slot()
+    def toggleAnimations(self):
+        self._animations = not self._animations
+        self.animationsChanged.emit()
+        try:
+            zynconf.save_config({"ZYNTHIAN_QT_ANIMATIONS": "on" if self._animations else "off"})
+        except Exception as e:
+            logging.warning(f"Can't save the animations setting: {e}")
+
+    @Property(bool, notify=touchColumnChanged)
+    def touchColumn(self):
+        return self._touch_column
+
+    @Slot()
+    def toggleTouchColumn(self):
+        self._touch_column = not self._touch_column
+        self.touchColumnChanged.emit()
+        try:
+            zynconf.save_config({"ZYNTHIAN_QT_TOUCH_COLUMN": "on" if self._touch_column else "off"})
+        except Exception as e:
+            logging.warning(f"Can't save the touch column setting: {e}")
+
+    @Property(str, notify=activeChainChannelChanged)
+    def activeChainChannel(self):
+        """The active chain's MIDI channel (1-16) as text, "" for none or all (the enterprise
+        frame's number block)"""
+        chain = self.chain_manager.get_active_chain()
+        chan = getattr(chain, "midi_chan", None)
+        return f"{chan + 1:02d}" if isinstance(chan, int) and 0 <= chan < 16 else ""
+
     @Property(QObject, constant=True)
     def controlXY(self):
         return self.control_xy
@@ -560,6 +603,9 @@ class ZynUI(QObject, zynthian_websocket_feedback):
                 return
             if name in ("tempo", "alsa_mixer"):
                 proc.refresh_controllers(params)
+                if name == "alsa_mixer" and params:
+                    # A subset of the controls (a soundcard input's): its first page (upstream 54c1acd3)
+                    proc.current_screen_index = 0
             self.chain_control_screen.special_processor = proc
             self.current_processor = proc
         elif name == "midi_key_range":
@@ -875,9 +921,10 @@ class ZynUI(QObject, zynthian_websocket_feedback):
             self.chain_control_screen.set_mode(mode)
 
     @gui_thread
-    def show_options(self, title, options, selected=0):
-        """options: list of (label, action, info, icon); selected: the entry selected first"""
-        self.list_screens["option"].config(title, options, selected)
+    def show_options(self, title, options, selected=0, help_fpath=None):
+        """options: list of (label, action, info, icon); selected: the entry selected first;
+        help_fpath: the menu's help page (zynthian_gui_option.config's), else the generic one"""
+        self.list_screens["option"].config(title, options, selected, help_fpath)
         self.show_screen("option")
 
     # On-screen keyboard (zynthian_gui_keyboard)
@@ -959,10 +1006,6 @@ class ZynUI(QObject, zynthian_websocket_feedback):
 
     # Help view (zynthian_gui_help): the zynthian-help page of the screen shown, links followed
 
-    # The help pages' style sheet is for a browser; Qt's rich text gets the basics
-    HELP_STYLE = ("<style>a { color: #5ab4f0; } h1 { font-size: x-large; } h2, h3 { color: #c0c0c0; }"
-                  " .note-block { color: #f0d080; }</style>")
-
     @Property(bool, notify=helpChanged)
     def helpShown(self):
         return bool(self._help_html)
@@ -975,16 +1018,40 @@ class ZynUI(QObject, zynthian_websocket_feedback):
     def helpBaseUrl(self):
         return "file://" + os.path.dirname(self._help_path or zynthian_help.help_dir + "/") + "/"
 
+    def _widget_help_paths(self):
+        """The current processor's widget help page (custom_gui_help_fpath), if the file is there"""
+        proc = self.current_processor
+        fpath = getattr(getattr(proc, "engine", None), "custom_gui_help_fpath", None)
+        return (fpath,) if fpath and os.path.isfile(fpath) else ()
+
+    def _processor_help_paths(self):
+        """The current processor's help pages: its widget's (custom_gui_help_fpath, if the file is
+        there) and the one named after it, as zynthian_gui_control.get_processor_help_fpaths"""
+        proc = self.current_processor
+        if proc is None or not getattr(proc, "name", None):
+            return []
+        return list(self._widget_help_paths()) + [proc.name.lower().replace(" ", "_") + ".html"]
+
     def _help_topic(self):
-        """The help file name for the screen shown (as the Tk screens' get_help_fpath)"""
+        """The candidate help files for the screen shown, the most specific first (as the Tk
+        screens' get_help_fpath, upstream #1779)"""
         name = self.current_screen
-        if name in ("chain_control", "tempo", "alsa_mixer", "audio2midi", "audio_player", "midi_key_range"):
-            proc = self.current_processor
-            if name == "chain_control" and proc is not None and getattr(proc, "name", None):
-                return [f"{proc.name.lower()}.html", "chain_control.html"]
+        if name == "chain_control":
+            # The processor's own page (its widget's, then the one named after it)
+            return self._processor_help_paths() + ["chain_control.html"]
+        if name in ("tempo", "alsa_mixer", "audio2midi", "audio_player"):
+            # The views sharing the control screen: their own page, then the processor's
+            return [f"{name}.html"] + self._processor_help_paths() + ["chain_control.html"]
+        if name == "midi_key_range":
             return [f"{name}.html", "chain_control.html"]
         screen = self.list_screens.get(name)
         if screen is not None:
+            if getattr(screen, "help_fpath", None):
+                # A menu with its own page (zynthian_gui_option.get_help_fpath, upstream #1819)
+                return [screen.help_fpath, f"{name}.html", "selector.html"]
+            if name == "bank":
+                # Banks are described in the preset view's page
+                return [f"{name}.html", "preset.html", "selector.html"]
             return [f"{name}.html", "selector_grid.html" if screen.kind == "grid" else "selector.html"]
         return [f"{name}.html"]
 
@@ -997,7 +1064,8 @@ class ZynUI(QObject, zynthian_websocket_feedback):
             return
         names = [fpath] if fpath else self._help_topic()
         for name in names:
-            path = zynthian_help.find_file(name, layout)
+            # (a widget's own page is an absolute path: find_file takes "/" as the help directory)
+            path = name if name in self._widget_help_paths() else zynthian_help.find_file(name, layout)
             if path:
                 self._show_help_page(path)
                 return
@@ -1036,7 +1104,8 @@ class ZynUI(QObject, zynthian_websocket_feedback):
             html = f"{head}<body{body_tag}>{nav}{rest}"
         else:
             html = nav + html
-        self._help_html = self.HELP_STYLE + html
+        # The style sheet (the theme's colours) is Main.qml's
+        self._help_html = html
         self._help_path = path
         self.helpChanged.emit()
 
@@ -1571,6 +1640,14 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         # As zynthian_gui.callable_ui_action: the current screen first (transport keys in the
         # pattern editor, MIDI recorder, audio file widgets, ...); it returns True if it handled it
         screen = self._screen_obj()
+        # A widget on the widget shim (Tk code) before its screen, as in Tk
+        widget_cuia = getattr(screen, "widget_cuia", None) if screen is not None and not self._overlay_shown() else None
+        if widget_cuia is not None:
+            try:
+                if widget_cuia(name, params):
+                    return
+            except Exception as e:
+                logging.exception(f"CUIA '{name}' of the widget failed with {params}: {e}")
         screen_func = getattr(screen, "cuia_" + name, None) if screen is not None and not self._overlay_shown() else None
         if callable(screen_func):
             try:
@@ -2387,6 +2464,7 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         sm = self.state_manager
         try:
             sm.power_save_check()
+            self.power_save_feedback()  # "power_save" websocket feedback (zynthian_websocket), as zynthian_gui
             if sm.power_save_mode and zynthian_gui_config.power_save_secs <= 0 and sm.last_event_flag:
                 sm.reset_event_flag()
                 sm.set_power_save_mode(False)

@@ -155,7 +155,7 @@ class MidiDevicesOut(MidiDevices):
 
 def show_device_options(ui, midi_input, idev, refresh):
     """Options of MIDI device idev (as zynthian_gui_midi_config.show_options/menu_cb): input mode,
-    sequencer capture, MIDI clock, controller drivers (ctrldev), port name."""
+    sequencer capture, MIDI clock, SysEx to chains, controller drivers (ctrldev), port name."""
     try:
         port = (zynautoconnect.devices_in if midi_input else zynautoconnect.devices_out)[idev]
     except (IndexError, TypeError):
@@ -199,6 +199,11 @@ def show_device_options(ui, midi_input, idev, refresh):
         opts.append((("☒" if clock else "☐") + " MIDI Clock Source",
                      act(lambda: zynautoconnect.set_ext_clock_zmip(-1 if clock else idev)),
                      "Sync to MIDI clock from this device (only one device at a time).", "midi_input.png"))
+        sysex = bool(lib_zyncore.zmip_get_flag_sysex(idev))
+        opts.append((("☒" if sysex else "☐") + " SysEx to chains",
+                     act(lambda: lib_zyncore.zmip_set_flag_sysex(idev, not sysex)),
+                     "Send System Exclusive messages from this device to chains, e.g. to load patches from an"
+                     " editor. Follows input mode: active chain or all routed chains.", "midi_input.png"))
     else:
         sending = port.aliases[0] in zynautoconnect.get_midi_clock_output_ports()
         opts.append((("☒" if sending else "☐") + " Send MIDI Clock",

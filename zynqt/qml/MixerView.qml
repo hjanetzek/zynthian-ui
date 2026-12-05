@@ -152,6 +152,7 @@ Item {
         required property int meterIndex
         required property bool active
         required property string description
+        required property string descriptionShort
         required property string legend
         required property bool hasMixer
         required property bool activeMidi
@@ -202,12 +203,15 @@ Item {
             size: 16
             title: true
         }
-        // Clip progress (Tk: the clip's, the main strip's the phrase's, position): a bar on top
+        // Clip progress (Tk: the clip's, the main strip's the phrase's, position): a bar inside the
+        // frame, clear of its corners; in launcher mode in the gap between the level bar and the pads
         Rectangle {
+            readonly property real inset: Math.max(strip.borderWidth + 2, Theme.cutLarge)
             visible: width > 0
-            x: 2; y: 1
-            width: Math.floor(strip.clipProgress * (strip.width - 4) / 100)
-            height: 3
+            x: root.launcherMode && levelBar.visible ? levelBar.x : inset
+            y: root.launcherMode && levelBar.visible ? levelBar.y + levelBar.height + 1 : strip.borderWidth + 1
+            width: Math.floor(strip.clipProgress * (root.launcherMode && levelBar.visible ? levelBar.width : strip.width - 2 * inset) / 100)
+            height: root.launcherMode && levelBar.visible ? 2 : 3
             color: Theme.text
         }
         // MIDI activity (Tk's midi_indicator)
@@ -220,7 +224,8 @@ Item {
             color: Theme.midiActivity
         }
 
-        // Engine and preset (Tk's strip label, two lines): exactly two rows, each elided to the strip
+        // Title and bank/preset (Tk's strip label, two lines): exactly two rows, each elided to the
+        // strip; the second one's short form (the preset alone) when "bank/preset" doesn't fit
         Column {
             id: nameText
             anchors.left: parent.left
@@ -231,15 +236,23 @@ Item {
             Repeater {
                 model: 2
                 Label {
+                    id: line
                     required property int index
+                    readonly property string full: nameText.lines[index] || ""
+                    readonly property string short: index === 1 ? (strip.descriptionShort || "") : ""
                     width: nameText.width
                     horizontalAlignment: Text.AlignHCenter
                     elide: Text.ElideRight
                     maximumLineCount: 1
                     wrapMode: Text.NoWrap
-                    text: nameText.lines[index] || ""
+                    text: short && fullMetrics.advanceWidth > width ? short : full
                     color: Theme.textOff
                     size: 11
+                    TextMetrics {
+                        id: fullMetrics
+                        font: line.font
+                        text: line.full
+                    }
                 }
             }
         }
@@ -329,10 +342,24 @@ Item {
             // Room for two buttons in every strip, so the pad rows line up (MIDI strips have one)
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 2 * 36 + buttons.spacing + 8
+            // (inside the strip's frame: the active strip's outline stays visible)
             anchors.left: parent.left
             anchors.right: parent.right
+            anchors.leftMargin: strip.borderWidth + 2
+            anchors.rightMargin: strip.borderWidth + 2
             clip: true
-            onHeightChanged: if (strip.isMain && height > 0) root.padHeight = height / root.launcher.visiblePads
+            // The pads' height: the admin's Visible Launchers fill the area, but a pad is no lower
+            // than Theme.launcherPadMinHeight and launcherPadAspect x its width (then fewer show
+            // at once, a whole number of them; the rest scroll)
+            function fitPads() {
+                if (!strip.isMain || height <= 0) return
+                const minH = Math.max(Theme.launcherPadMinHeight, width * Theme.launcherPadAspect)
+                const n = Math.max(1, Math.min(root.launcher.visiblePads, Math.floor(height / minH)))
+                root.padHeight = height / n
+            }
+            onHeightChanged: fitPads()
+            onWidthChanged: fitPads()
+            Connections { target: root.launcher; function onPadsChanged() { pads.fitPads() } }
 
             // The pads (created when the launcher is first shown, or after the first frame)
             Deferred {

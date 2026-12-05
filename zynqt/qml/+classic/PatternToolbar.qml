@@ -24,6 +24,7 @@ Row {
     ToolButton { text: root.pe.ccMode ? "Notes" : "CC"; baseWidth: 80; onTapped: root.pe.toggleCcMode() }
     ToolButton {
         text: root.pe.ccMode ? root.pe.ccTitle : root.pe.entryText
+        keepCase: true
         baseWidth: 230
         onTapped: root.pe.ccMode ? root.pe.pickCc() : root.pe.entryOptions()
     }
@@ -48,6 +49,7 @@ Row {
         property bool on: false
         property color onColor: Theme.buttonOn
         property real baseWidth: 100
+        property bool keepCase: false   // the entry and CC titles keep their case (else Theme.caps)
         signal tapped
         width: baseWidth * root.k
         height: parent.height
@@ -57,8 +59,8 @@ Row {
         Label {
             id: label
             anchors.centerIn: parent
-            color: Theme.text
-            body: true   // the entry and CC titles keep their case
+            color: button.on && !tap.pressed ? Theme.buttonOnText : Theme.text
+            body: button.keepCase
             size: 16 * Math.max(0.8, root.k)
             width: Math.min(implicitWidth, button.width - 6)
             elide: Text.ElideRight

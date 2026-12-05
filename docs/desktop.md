@@ -1,0 +1,160 @@
+# zynthian on a Linux desktop
+
+zynthian runs as an application on a desktop (Arch, Alpine/postmarketOS, Debian, ...): no splash
+screens, no system management, JACK from the desktop (PipeWire with pipewire-jack, or jackd).
+The launcher is `desktop/zynthian_desktop.sh`; the directory layout is in
+`desktop/zynthian_desktop_env.sh`. Everything zynthian writes is the user's:
+
+| What | Where |
+|---|---|
+| configuration | `~/.config/zynthian` (`zynthian_envars.sh`, `engine_config.json`, MIDI profiles, ...) |
+| my-data (snapshots, presets, captures) | `~/.local/share/zynthian/my-data` |
+| user plugins, widget bundles | `~/.local/share/zynthian/plugins` |
+| source mode only: venv, jalv | `~/.local/share/zynthian/venv`, `~/.local/share/zynthian/sw` |
+
+There are four ways to run it. All of them use the same configuration and data, so only one
+zynthian runs at a time (the second launcher waits, `run_checkout.sh` refuses).
+
+## 1. The packaged zynthian
+
+With the packages installed (Arch: arch-builds' `zynthian-ui`, `zyncoder`, `zynthian-jalv`,
+`zynthian-data`, `zynthian-help`, `zynthian-sys-config`, `zynthian-desktop`; Nura: `zynthian-ui`):
+
+```sh
+zynthian-desktop-qt        # the menu entry "zynthian (Qt)": the Qt UI in a window
+zynthian-desktop           # the menu entry "zynthian": the UI the configuration chooses
+zynthian                   # the bare launcher (/usr/bin/zynthian), no JACK check or LV2 rescan
+```
+
+`/usr/bin/zynthian` sets `ZYNTHIAN_DIR=/usr/share/zynthian`, `ZYNTHIAN_LIB_DIR=/usr/lib/zynthian`
+and `PYTHONPATH=/usr/share/zynthian/python` and runs the packaged
+`/usr/share/zynthian/zynthian-ui/desktop/zynthian_desktop.sh`. `zynthian-desktop` adds what a
+desktop needs: a check for a JACK server, `PIPEWIRE_LATENCY` (see below), a rescan of the engine
+list after LV2 plugins changed, and with `--ui qt` a window with the desktop's decorations.
+
+## 2. A checkout on the packaged runtime (everyday development)
+
+`desktop/run_checkout.sh` runs this checkout's Python (`zynthian_qt_main.py`, zyngine, zyngui,
+zynqt, zynconf, ..., and the zyncoder Python of the `zyncoder` link) on everything else from the
+packages. Nothing to build or set up:
+
+```sh
+cd ~/src/zynthian-ui                         # with zyncoder cloned next to it (the zyncoder link)
+desktop/run_checkout.sh                      # the Qt UI in a window, 960x600
+desktop/run_checkout.sh --size kiosk         # 1280x800, the Duet's logical size
+desktop/run_checkout.sh --fullscreen         # the kiosk: full screen, no decorations
+desktop/run_checkout.sh --theme tk           # a theme, whatever Admin > Theme says
+desktop/run_checkout.sh --headless           # no window: headless labwc, 1920x1200 at scale 1.5
+desktop/run_checkout.sh --native checkout    # the libraries this checkout built, see below
+desktop/run_checkout.sh --help
+```
+
+Stop it with Ctrl+C or the UI's Power > Exit: zynthian saves its state (last_state) and stops its
+engines.
+
+What comes from where:
+
+| | `--runtime package` (default when installed) |
+|---|---|
+| zynthian-ui Python, QML, `lv2/` widget bundles | the checkout |
+| zyncoder Python (`zyncore.py`) | the checkout's `zyncoder` link (`../zyncoder`) |
+| native libraries (libzyncore, libzynseq, libzynmixer, libzynaudioplayer, libzynsmf, libzynclippy, libzynaudio2midi) | `/usr/lib/zynthian` (`--native package`, the default) |
+| jalv (zynthian's, with `-B`) | `/usr/lib/zynthian/bin` |
+| Python modules | the system's (PySide6, numpy, ...) + `/usr/share/zynthian/python` (bundled ones) |
+| zynthian-data, zynthian-help, zynthian-sys | `/usr/share/zynthian` |
+| configuration, my-data | the user's (as the package) |
+
+It prints this table at start. `ZYNTHIAN_PACKAGE_PREFIX` points it at another prefix (default
+`/usr`; e.g. `/usr/local` after `desktop/install.sh PREFIX=/usr/local`).
+
+**Native libraries.** zynthian loads each library from `ZYNTHIAN_LIB_DIR` if it is there, else
+from its build directory in the tree (`zynconf/zynthian_paths.native_lib`, `zyncoder/zyncore.py`).
+`--native package` (default) sets `ZYNTHIAN_LIB_DIR=/usr/lib/zynthian`: the packaged libraries win,
+also when the checkout has builds of its own (they are often stale; the start says so).
+`--native checkout` points `ZYNTHIAN_LIB_DIR` at `$XDG_RUNTIME_DIR/zynthian-checkout/lib`, links to
+the checkout's builds (`zynlibs/*/build/*.so`, `zyncoder/build/libzyncore.so`) and, for the
+libraries it hasn't built, to the packaged ones; build them with `zynlibs/build.sh` and zyncoder's
+`build.sh` first. Use it when the change is in C.
+
+**The mismatch check.** When the checkout calls a native function the libraries don't have yet
+(the checkout is newer than the package: e.g. zynseq's `getPatternState`, zyncore's
+`zmip_set_flag_sysex`), Python fails late, with an `AttributeError: ... undefined symbol` when
+the call first runs: at start for the functions an `__init__` calls, much later for the others.
+`desktop/native_check.py` runs at each start: it collects the calls (`libseq.NAME`,
+`lib_zyncore.NAME`, ...) from the checkout's Python, keeps those the checkout's C sources define
+(zynlibs/, zyncoder's files of the desktop build), and looks for them in the library's symbols
+(`nm -D`). Missing ones are a warning with the place of the call:
+
+```
+WARNING: /home/me/src/zyncoder/build/libzyncore.so is older than this zynthian-ui: it lacks 3 function(s) the Python calls (AttributeError when they are used):
+  zmip_set_flag_sysex  (zynautoconnect/zynthian_autoconnect.py:437)
+  zmip_set_cc_ui_only  (zyngine/zynthian_chain_manager.py:1978)
+  zmip_get_flag_sysex  (zynqt/screens/routing.py:202)
+  => rebuild them in the checkout (zyncoder/build.sh, zynlibs/build.sh), or use --native package
+```
+
+zynthian still starts (much of it works); update the packages, or build the libraries and use
+`--native checkout`. On its own: `desktop/native_check.py . [LIB...]`.
+
+**Window and headless.** The window is the one `zynthian-desktop-qt` makes: Qt's Wayland platform
+in a Wayland session (else X11), the desktop's decorations and scaling, `ZYNTHIAN_FULLSCREEN`
+off unless `--fullscreen`. `--ui` and `--theme` win over the configuration (the launcher applies
+`ZYNTHIAN_DESKTOP_FORCE_UI` / `ZYNTHIAN_DESKTOP_FORCE_QT_THEME` after sourcing it). `--headless`
+starts a labwc with wlroots' headless backend in its own runtime directory (PipeWire stays the
+session's) and runs zynthian full screen there; it prints `WAYLAND_DISPLAY=<socket path>`, so
+`WAYLAND_DISPLAY=<it> grim shot.png` takes a screenshot. It needs labwc and wlr-randr.
+
+**Another zynthian.** It refuses to start while one runs (OSC port 1370 or websocket port 8370
+in use, or a `zynthian_qt_main.py`/`zynthian_main.py` of the user): both would share the
+configuration, last_state and the ports.
+
+**PipeWire.** As `zynthian-desktop`, it sets `PIPEWIRE_LATENCY` to 256 frames (what zynthian's
+engines are tuned for), or PipeWire's forced or minimum quantum when that is set or larger: the
+period zynthian starts ZynAddSubFX with must be the one its JACK client gets.
+
+## 3. Headless previews: `desktop/preview_qt.sh`
+
+`run_checkout.sh --headless` with screenshots and CUIAs, for theme work and regressions:
+
+```sh
+desktop/preview_qt.sh                                     # /tmp/zynthian-qt.png after 20 s
+desktop/preview_qt.sh -o /tmp/p.png -w 25 -s screen_mixer -s "show_screen main_menu" -s screen_admin
+desktop/preview_qt.sh -r 800x480@1 -t tk                  # the V5's screen, Tk look
+desktop/preview_qt.sh -k                                  # keep it running (Ctrl+C stops)
+desktop/preview_qt.sh -- --native checkout                # more run_checkout.sh options
+```
+
+- `-r WxH@SCALE`: the headless output, default `1920x1200@1.5` (the Duet: 1280x800 logical);
+  `PREVIEW_SCALE` still sets the scale.
+- `-s CUIA`: name and arguments separated by spaces; sent over the UI websocket with
+  `tools/zynctl.sh` (port 8370, `NAME:arg,...`), with OSC (`oscsend`, port 1370) when the
+  websocket isn't up or uv is missing; a screenshot 2 s after each (`FILE-1.png`, ...).
+- zynthian's output: `/tmp/zynthian-qt.log` (`ZYNTHIAN_QT_TIMING=1`: the screens' timings).
+- Without packages it runs a source setup (4.); with neither it says what is missing.
+
+It uses your configuration and data: a test leaves its last_state (and whatever it changes in the
+Admin menu) behind. Back up `~/.local/share/zynthian/my-data/snapshots/last_state.zss` (or the
+whole `~/.local/share/zynthian` and `~/.config/zynthian`) first when that matters.
+
+## 4. Source mode: no packages
+
+On a system without zynthian packages the checkouts next to this one provide everything:
+
+```
+<dir>/zynthian-ui    this checkout
+<dir>/zyncoder       github.com/zynthian/zyncoder (zynthian-ui's zyncoder link points here)
+<dir>/zynthian-sys, zynthian-data, zynthian-help
+<dir>/jalv           github.com/zynthian/jalv, branch asyncli (the LV2 engine needs it)
+```
+
+```sh
+desktop/setup_desktop.sh           # builds zyncore, the zynlibs and jalv; venv; config and data dirs
+desktop/zynthian_desktop.sh        # run it (or desktop/run_checkout.sh --runtime source)
+```
+
+`setup_desktop.sh` needs uv, a C/C++ toolchain with CMake, meson (jalv), and the development
+packages the native parts link: JACK, liblo, libsndfile, libsamplerate, rubberband (zynlibs,
+zyncore), lilv and its LV2 stack (jalv; lilv's Python binding is fetched into the venv). The venv
+(`~/.local/share/zynthian/venv`) holds the Python packages at the versions `setup_desktop.sh`
+lists; jalv goes to `~/.local/share/zynthian/sw/bin`. `setup_desktop.sh build` rebuilds the native
+parts after a pull, `setup_desktop.sh venv` updates the venv. A packaged run (1., 2.) ignores both.

@@ -111,7 +111,7 @@ Item {
             yAxis.enabled: false
             property real startX: 0
             onActiveChanged: startX = strips.contentX
-            onTranslationChanged: strips.contentX = Math.max(0, Math.min(strips.contentWidth - strips.width, startX - translation.x))
+            onTranslationChanged: strips.contentX = Math.max(0, Math.min(strips.contentWidth - strips.width, startX - Theme.localDrag(parent, centroid).x))
         }
     }
 
@@ -327,7 +327,7 @@ Item {
                 property real startScroll: 0
                 onActiveChanged: if (active) startScroll = root.launcherScroll
                 onTranslationChanged: root.launcherScroll = Math.max(0, Math.min(
-                    root.padAreaHeight - parent.height, startScroll - translation.y))
+                    root.padAreaHeight - parent.height, startScroll - Theme.localDrag(parent, centroid).y))
             }
             WheelHandler {
                 onWheel: (event) => root.launcherScroll = Math.max(0, Math.min(
@@ -536,7 +536,7 @@ Item {
                     fader.pressLevel = strip.level
                 }
                 onTranslationChanged: if (active && strip.hasMixer)
-                    strip.stripModel.setLevel(strip.index, Math.max(0, Math.min(1, fader.pressLevel - translation.y / root.faderHeight)))
+                    strip.stripModel.setLevel(strip.index, Math.max(0, Math.min(1, fader.pressLevel - Theme.localDrag(parent, centroid).y / root.faderHeight)))
             }
             TapHandler { onTapped: zyn.selectChain(strip.chainId) }
             WheelHandler {

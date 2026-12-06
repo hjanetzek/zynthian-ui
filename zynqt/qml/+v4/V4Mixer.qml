@@ -134,7 +134,7 @@ Item {
             property int start: 0
             onActiveChanged: if (active) start = root.chainOffset
             onTranslationChanged: if (active) {
-                root.chainOffset = start - Math.round(translation.x / root.stripWidth)
+                root.chainOffset = start - Math.round(Theme.localDrag(parent, centroid).x / root.stripWidth)
                 root.clampOffsets()
                 strips.applyOffset()
             }
@@ -307,7 +307,7 @@ Item {
                 property int start: 0
                 onActiveChanged: if (active) start = root.phraseOffset
                 onTranslationChanged: if (active) {
-                    root.phraseOffset = start - Math.round(translation.y / root.padHeight)
+                    root.phraseOffset = start - Math.round(Theme.localDrag(parent, centroid).y / root.padHeight)
                     root.clampOffsets()
                 }
             }
@@ -465,7 +465,7 @@ Item {
                     fader.pressLevel = strip.level
                 }
                 onTranslationChanged: if (active && strip.hasMixer)
-                    strip.stripModel.setLevel(strip.index, Math.max(0, Math.min(1, fader.pressLevel - translation.y / root.faderHeight)))
+                    strip.stripModel.setLevel(strip.index, Math.max(0, Math.min(1, fader.pressLevel - Theme.localDrag(parent, centroid).y / root.faderHeight)))
             }
             TapHandler { onTapped: zyn.selectChain(strip.chainId) }
             WheelHandler {

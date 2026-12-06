@@ -43,14 +43,16 @@ Item {
         height: Theme.barHeight
         color: Theme.barBackground
 
-        // The buttons in bar order; prio: 0 always, then left out from the highest when the bar is
-        // too narrow for all at barButtonMinWidth
+        // The buttons in bar order; key: the keypad key whose LED colours the label (transport,
+        // ALT, OPT, BACK), fillKey: whose plate it takes (the panel switches: lit by the panel
+        // shown, not by the keys' LEDs, which follow the V5's key functions); prio: 0 always, then
+        // left out from the highest when the bar is too narrow for all at barButtonMinWidth
         readonly property var buttons: [
             { id: "back", glyph: "", key: 12, prio: 0 },
-            { id: "mixer", label: "MIXER", key: 1, prio: 0 },
-            { id: "chain", label: "CHAIN", key: 2, prio: 0 },
-            { id: "step", label: "STEP", key: 6, prio: 1 },
-            { id: "zs3", label: "ZS3", key: 3, prio: 1 },
+            { id: "mixer", label: "MIXER", key: -1, fillKey: 1, prio: 0 },
+            { id: "chain", label: "CHAIN", key: -1, fillKey: 2, prio: 0 },
+            { id: "step", label: "STEP", key: -1, fillKey: 6, prio: 1 },
+            { id: "zs3", label: "ZS3", key: -1, fillKey: 3, prio: 1 },
             { id: "context", spacer: true, prio: 0 },
             { id: "options", glyph: "", key: 0, prio: 0 },
             { id: "alt", label: "ALT", key: 4, prio: 4 },

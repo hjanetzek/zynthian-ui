@@ -185,6 +185,9 @@ has one (Tk's first). Regenerate with the script in the comment at the end.
 | `TTS_TOGGLE_ENABLE` | ✓ | ✓ | Toggle the TTS enabled state |
 | `TTS_TOGGLE_PAUSE` | ✓ | ✓ | Toggle TTS pause |
 | `TTS_TOGGLE_PLAYBACK` | ✓ | ✓ | Stop TTS if playing, else announce context info |
+| `UI_SCALE_DOWN` | ✓ | ✓ | The whole UI one step smaller (screen scaling) until `UI_SCALE_RESET` or a restart; Tk: a message (its scaling applies at start). |
+| `UI_SCALE_RESET` | ✓ | ✓ | Back to the screen scaling Admin > Screen Scaling sets. |
+| `UI_SCALE_UP` | ✓ | ✓ | The whole UI one step larger (screen scaling) until `UI_SCALE_RESET` or a restart; Tk: a message. |
 | `V5_ZYNPOT_SWITCH` | ✓ | ✓ | Push an encoder's switch (V5 hardware). |
 | `WORKFLOW_CAPTURE_START` | ✓ | ✓ | Starts capturing workflow. |
 | `WORKFLOW_CAPTURE_STOP` | ✓ | ✓ | Stops capturing workflow. |

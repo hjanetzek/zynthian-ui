@@ -51,6 +51,7 @@ Setup > LED Brightness: BACK went to the step sequencer").
 | switch 1 bold | screen `switch` first (chain control, chain manager, mixer: main menu; pattern editor: edit history), else `show_screen_reset("root")` | the same (`MixerNav.switch`, `ChainManager.switch`, chain control, pattern editor) |
 | switch 1 long | power menu | power menu |
 | title bar tap on the options list | `back_screen()` | (not checked) |
+| daw layout: the options sheet's scrim, ✕, swipe; the bar's ← | – | `BACK S` (`zyn.dismissSheet`, the bar's ←: `zyn.cuia("BACK", ["S"])`), as the V5 BACK key; long press on ← `BACK B` ([qt-layout-modes.md](qt-layout-modes.md)) |
 
 So in Tk the kit's BACK switch and the V5's BACK key differ where a screen overrides
 `switch(1, "S")`: only the **preset list** does (below).
@@ -191,5 +192,7 @@ the top bar) returns to the screen below; the options list closes before its act
   the V5's CTRL key),
 - `tests/unit/test_qt_list_arrows.py` (Qt: left / right in lists, grids, category lists; what
   ▶ enters),
+- `tests/unit/test_qt_layout_modes.py` (Qt: the daw layout's options sheet leaves the history,
+  the drivers' screens and screen_state as they are; its dismissals are BACK),
 - `tests/unit/test_qt_preset_subdirs.py` (Qt: the bank / preset sub-folders: BANK_PRESET and
   ARROW_LEFT up one folder, BACK and switch 1 as Tk).

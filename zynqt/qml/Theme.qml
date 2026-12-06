@@ -112,6 +112,8 @@ ThemeBase {
     // Keypad: W / 5 wide, the bottom row the rest below 5/6 of the height
     keypadWidth: Math.floor(screenWidth / 5)
     keypadKeyHeight: screenHeight - Math.floor(5 * screenHeight / 6)
+    // The daw layout's bar buttons: labels in the keypad's LED colours, as its keys
+    barLedLabels: true
     titleSize: tkPx(screenWidth >= 800 ? Math.floor(1.5 * f) : Math.floor(1.1 * f))
     listRowHeight: Math.ceil(1.8 * f)
     listTextSize: tkPx(f)

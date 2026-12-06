@@ -7,6 +7,8 @@ Item {
     id: root
 
     property var screen: null
+    // Shown in a narrow sheet (Main.qml, layouts with sheets): the list without the info pane
+    property bool compact: false
     readonly property bool isGrid: screen !== null && screen.viewKind === "grid"
     readonly property var entries: screen ? screen.entryModel : null
 
@@ -177,8 +179,8 @@ Item {
         anchors.rightMargin: hints.rightInset
         anchors.top: parent.top
         anchors.bottom: controls.top
-        width: root.isGrid ? 0 : parent.width * (cats.visible ? Theme.categoryInfoWidth : Theme.infoWidth)
-        visible: !root.isGrid
+        width: root.isGrid || root.compact ? 0 : parent.width * (cats.visible ? Theme.categoryInfoWidth : Theme.infoWidth)
+        visible: !root.isGrid && !root.compact
         icon: root.screen ? root.screen.currentIcon : ""
         info: root.screen ? root.screen.currentInfo : ""
         // Engines: quality stars and complexity gears (-1: none)

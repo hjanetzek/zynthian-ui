@@ -1,5 +1,7 @@
-// zynthian Qt Quick UI: window with the touch keypad, the top bar and the screens, in logical
-// pixels for 960x600 (the Duet's 1920x1200 at output scale 2).
+// zynthian Qt Quick UI: the window with the screens and their overlays, in logical pixels for
+// 960x600 (the Duet's 1920x1200 at output scale 2), inside the layout's frame (zyn.layoutMode,
+// docs/qt-layout-modes.md): LayoutKeypad.qml (the top bar, the docked touch keypad) or
+// LayoutDaw.qml (the touch bar, the options list as a side sheet).
 import QtQuick
 import QtQuick.Layouts
 
@@ -46,17 +48,28 @@ Window {
     Binding { target: Theme; property: "screenWidth"; value: ui.width }
     Binding { target: Theme; property: "screenHeight"; value: ui.height }
     Binding { target: Theme; property: "keypadShown"; value: root.keypadDocked }
+    Binding { target: Theme; property: "layoutMode"; value: root.layoutMode }
     // The user's animation setting (Admin > Animations, ZYNTHIAN_QT_ANIMATIONS)
     Binding { target: Theme; property: "animationsEnabled"; value: zyn.animations }
 
-    readonly property bool keypadDocked: zyn.keypadDocked
+    // The layout mode (Admin > Layout, ZYNTHIAN_QT_LAYOUT): the frame loaded below. The keypad
+    // belongs to the keypad layout
+    readonly property string layoutMode: zyn.layoutMode
+    readonly property bool keypadDocked: zyn.keypadDocked && layoutMode === "keypad"
+    // In layouts with sheets (daw) the current screen may be drawn as a sheet over the screen
+    // that opened it (zyn.baseScreen, zyn.baseList: the options list's opener). The keypad layout's
+    // bindings stay as they were (zyn.currentScreen, zyn.currentList), in the same order
+    readonly property bool sheetShown: layoutMode === "daw" && zyn.sheetShown
+    // For the layouts: the screens (their geometry) and the layer above them and their dialogs
+    readonly property Item screensItem: screens
+    readonly property Item topLayerItem: topLayer
     // The keypad on the right (ZYNTHIAN_UI_TOUCH_NAVIGATION v5_keypad_right)
     readonly property bool keypadRight: typeof zynConfig !== "undefined" && zynConfig.keypadRight === true
     readonly property real screensLeft: keypadDocked && !keypadRight ? Theme.keypadWidth : 0
     readonly property real screensRight: keypadDocked && keypadRight ? Theme.keypadWidth : 0
 
     readonly property real elbowArm: 180
-    readonly property bool elbowShown: Theme.elbow && zyn.topBarShown
+    readonly property bool elbowShown: Theme.elbow && zyn.topBarShown && layoutMode === "keypad"
     // The optional LCARS touch column (Admin > LCARS Touch Column, ZYNTHIAN_QT_TOUCH_COLUMN): the
     // elbow's vertical bar as screen keys, in themes with the elbow
     readonly property bool touchColumnShown: elbowShown && zyn.touchColumn
@@ -123,87 +136,43 @@ Window {
         rotation: root.uiRotation
         scale: root.uiScale
 
-        // The docked keypad, created when first shown (or after the first frame)
-        Deferred {
-            x: root.keypadRight ? ui.width - width : 0
-            anchors.top: parent.top
-            anchors.bottom: parent.bottom
-            width: Theme.keypadWidth
-            z: 20
-            visible: root.keypadDocked
-            needed: root.keypadDocked
-            sourceComponent: Component {
-                Keypad {
-                    rightHanded: root.keypadRight
-                    keyHeight: Theme.keypadKeyHeight
-                }
-            }
-        }
-
-        // Enterprise: the elbow frames the screens, its arm continues as the top bar's segments
-        // (not with the top bar hidden)
-
-        TopBar {
-            id: topBar
-
-            anchors.left: parent.left
-            anchors.leftMargin: root.screensLeft
-            onStatusTapped: zyn.toggleKeypadDocked()
-            anchors.right: parent.right
-            anchors.rightMargin: root.screensRight
-            anchors.top: parent.top
-            // HIDE_TOPBAR: the screens get its height. Enterprise: taller, the segments below the status
-            height: zyn.topBarShown ? (Theme.elbow ? Theme.topBarHeight + Theme.elbowBar - 4 : Theme.topBarHeight) : 0
-            visible: zyn.topBarShown
-            barStart: root.elbowShown ? root.elbowArm + 6 : 0
-            frameColor: frame.color
-            frameLearning: frame.learning
-            title: zyn.currentList ? zyn.currentList.title : root.screenTitle(zyn.currentScreen)
-        }
-
-        Elbow {
+        // The layout's frame (the bars around the screens): below the screens, which it places by
+        // its screensLeft / Top / Right / Bottom; changed at run time (Admin > Layout) without a
+        // new engine
+        Loader {
             id: frame
-            visible: root.elbowShown
-            x: root.screensLeft + (root.keypadDocked && Theme.keyFilled ? 3 : 0)
-            y: topBar.height - thickness
-            width: parent.width - x - root.screensRight
-            height: screens.y + screens.height - y
-            arm: root.elbowArm
-            barWidth: root.elbowBarWidth
-            color: root.frameColor
-            Behavior on color { enabled: Theme.animate; ColorAnimation { duration: Theme.motionMs } }
-            // MIDI learn changes what every touch does: the frame pulses (opacity only, the
-            // render thread animates it; stopped when not learning)
-            learning: root.learnMode !== ""
-            // The number block: the active chain's MIDI channel on the chain screens
-            number: root.screenFamily === "control" ? zyn.activeChainChannel : ""
-            touchColumn: root.touchColumnShown
-            currentKey: root.touchKey
-            onKeyTapped: (cuia) => zyn.cuia(cuia, [])
+            anchors.fill: parent
+            sourceComponent: root.layoutMode === "daw" ? dawFrame : keypadFrame
         }
+        Component { id: keypadFrame; LayoutKeypad { shell: root } }
+        Component { id: dawFrame; LayoutDaw { shell: root } }
 
         StackLayout {
             id: screens
 
-            anchors.left: parent.left
-            anchors.leftMargin: root.screensLeft + (root.elbowShown ? root.elbowBarWidth + 8 : 0)
-            anchors.topMargin: root.elbowShown ? 6 : 0
-            anchors.right: parent.right
-            anchors.rightMargin: root.screensRight
-            anchors.top: topBar.bottom
-            anchors.bottom: parent.bottom
-            anchors.bottomMargin: root.keypadDocked ? Theme.keypadKeyHeight : 0
+            anchors.fill: parent
+            anchors.leftMargin: frame.item ? frame.item.screensLeft : 0
+            anchors.topMargin: frame.item ? frame.item.screensTop : 0
+            anchors.rightMargin: frame.item ? frame.item.screensRight : 0
+            anchors.bottomMargin: frame.item ? frame.item.screensBottom : 0
             // Screen changes: a short fade-in (Theme.animate; the render thread animates opacity)
-            readonly property var shownList: zyn.currentList
+            readonly property var shownList: root.sheetShown ? zyn.baseList : zyn.currentList
             onShownListChanged: if (Theme.animate) screenFade.restart()
             onCurrentIndexChanged: if (Theme.animate) screenFade.restart()
             OpacityAnimator { id: screenFade; target: screens; from: 0.3; to: 1; duration: 160 }
+            // Under a sheet the screen keeps drawing (meters, playhead) but takes no input: Qt
+            // still gives presses to pointer handlers below an item that accepted them (passive
+            // grabs), so a tap on the sheet or its scrim would tap the screen too
+            enabled: !root.sheetShown
 
-            currentIndex: zyn.currentList ? 2
-                          : (zyn.currentScreen === "mixer" || zyn.currentScreen === "launcher") ? 0
-                          : zyn.currentScreen === "chain_manager" ? 3
-                          : zyn.currentScreen === "pattern_editor" ? 4
-                          : zyn.currentScreen === "control_xy" ? 5 : 1
+            currentIndex: root.sheetShown ? indexOf(zyn.baseList, zyn.baseScreen) : indexOf(zyn.currentList, zyn.currentScreen)
+            function indexOf(list, screen) {
+                return list ? 2
+                       : (screen === "mixer" || screen === "launcher") ? 0
+                       : screen === "chain_manager" ? 3
+                       : screen === "pattern_editor" ? 4
+                       : screen === "control_xy" ? 5 : 1
+            }
 
             // Each screen created when first shown, or after the first frame (Deferred), then kept
             Deferred {
@@ -214,17 +183,21 @@ Window {
                 needed: screens.currentIndex === 1
                 sourceComponent: Component { ChainControlScreen {} }
             }
-            // One view per selector screen, kept: switching only changes which one is visible
+            // One view per selector screen, kept: switching only changes which one is visible. The
+            // current screen's view moves into the sheet when the layout shows it as one
             Item {
+                id: selectorPage
                 Repeater {
                     model: zyn.listScreenObjects
                     Deferred {
                         id: selector
                         required property var modelData
+                        readonly property bool inSheet: root.sheetShown && modelData === zyn.currentList
+                        parent: inSheet ? sheet.body : selectorPage
                         anchors.fill: parent
-                        visible: modelData === zyn.currentList
-                        needed: modelData === zyn.currentList
-                        sourceComponent: Component { SelectorScreen { screen: selector.modelData } }
+                        visible: (root.sheetShown ? modelData === zyn.baseList : modelData === zyn.currentList) || inSheet
+                        needed: (root.sheetShown ? modelData === zyn.baseList : modelData === zyn.currentList) || inSheet
+                        sourceComponent: Component { SelectorScreen { screen: selector.modelData; compact: selector.inSheet } }
                     }
                 }
             }
@@ -240,6 +213,16 @@ Window {
                 needed: screens.currentIndex === 5
                 sourceComponent: Component { ControlXYScreen {} }
             }
+        }
+
+        // The current screen as a side sheet over the screen that opened it (layouts with sheets:
+        // the options list). Its scrim, close button and swipe are BACK
+        Sheet {
+            id: sheet
+            anchors.fill: screens
+            open: root.sheetShown
+            title: open && zyn.currentList ? zyn.currentList.title : ""
+            onDismissed: zyn.dismissSheet()
         }
 
         // Info message, as zynthian_gui.show_info
@@ -450,6 +433,13 @@ Window {
                 }
             }
             MouseArea { anchors.fill: parent; onWheel: (wheel) => wheel.accepted = true }   // swallow taps while busy
+        }
+
+        // Above the screens and their dialogs: the keypad layout's docked keypad
+        Item {
+            id: topLayer
+            anchors.fill: parent
+            z: 20
         }
 
         // Power save (POWER_SAVE, or the configured time without input): the whole window black;

@@ -2,8 +2,8 @@ name: tests
 
 on:
   push:
-    # packaged: moved by nura-builds-release below (marks the commit of the published packages)
-    branches-ignore: [packaged]
+    # packaged / packaged-arch: moved by the release jobs below (the commit of the published packages)
+    branches-ignore: [packaged, packaged-arch]
   pull_request:
 
 jobs:
@@ -112,3 +112,44 @@ jobs:
         run: |
           git push --force origin "$GITHUB_SHA:refs/heads/packaged"
           echo "packaged → $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+  # The Arch Linux packages (hjanetzek/arch-builds: x86_64 and aarch64, with a snapshot test), in
+  # parallel to nura-builds and independent of it; secret ZYNTHIAN_ARCH_DISPATCH_TOKEN.
+  arch-builds-testing:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/testing' && github.repository == 'hjanetzek/zynthian-ui'
+    needs: tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    concurrency:
+      group: arch-builds-testing
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v5
+      - name: arch-builds zynthian-ui-testing
+        env:
+          TOKEN: ${{ secrets.ZYNTHIAN_ARCH_DISPATCH_TOKEN }}
+          DISPATCH_REPO: hjanetzek/arch-builds
+          NURA_CANCELLED_OK: "1"
+        run: tools/nura-dispatch.sh zynthian-ui-testing zynthian-testing.yml all
+
+  arch-builds-release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'hjanetzek/zynthian-ui'
+    needs: tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    permissions:
+      contents: write
+    concurrency:
+      group: arch-builds-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v5
+      - name: arch-builds zynthian-ui-release
+        env:
+          TOKEN: ${{ secrets.ZYNTHIAN_ARCH_DISPATCH_TOKEN }}
+          DISPATCH_REPO: hjanetzek/arch-builds
+        run: tools/nura-dispatch.sh zynthian-ui-release zynthian-release.yml all
+      - name: move packaged-arch to this commit
+        run: |
+          git push --force origin "$GITHUB_SHA:refs/heads/packaged-arch"
+          echo "packaged-arch → $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"

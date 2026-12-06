@@ -114,8 +114,9 @@ Item {
 
             width: list.width
             height: Theme.listRowHeight
-            color: headerBar ? "transparent" : (separator ? Theme.separator : (current ? Theme.select : Theme.panel))
-            borderColor: separator ? "transparent" : Theme.frame
+            color: headerBar ? "transparent" : (separator ? Theme.separator : (current ? Theme.select : Theme.listRowFill))
+            borderColor: separator ? (headerBar ? "transparent" : Theme.listHeaderFrame) : Theme.listRowFrame
+            borderWidth: Math.max(Theme.frameWidth, separator && !headerBar && Theme.listHeaderFrame.a > 0 ? 1 : 0)
             button: true
             Behavior on color { enabled: Theme.animate; ColorAnimation { duration: Theme.motionMs / 2 } }
 

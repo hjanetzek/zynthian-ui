@@ -159,6 +159,26 @@ QtObject {
     // (a short block in separator, the label in separator on the background after it, Tk's text
     // markers "> " and "XX> " left out): structure, not a button
     property string separatorStyle: "pill"
+    // List outlines: around the entries (frame), around the section headers (none)
+    property color listRowFrame: frame
+    // the entries' fill when not selected (transparent: plain rows on listBackground)
+    property color listRowFill: panel
+    property color listHeaderFrame: "transparent"
+    // The electra layouts' tabs (groups, slots, pages) that aren't selected: fill and a 1 px
+    // outline (transparent: none)
+    property color tabFill: separator
+    property color tabFrame: "transparent"
+    // The electra layouts' frame: the tab bars' height and text size (0: the layout's, from its
+    // height), their text's weight and caps, the slot bar's height (times the bars'), the row
+    // numbers plain text when not active (false: alternating tiles), the group titles centred
+    // in caps in their section colour (false: left, textOff)
+    property real electraBarHeight: 0
+    property real electraBarTextSize: 0
+    property int electraBarWeight: Font.Normal
+    property bool electraBarCaps: false
+    property real electraSlotBarScale: 1
+    property bool electraRowPlain: false
+    property bool electraGroupTitleCentred: false
 
     // Outlines: frame around panels, frameActive around the current/active one
     property color frame: "transparent"

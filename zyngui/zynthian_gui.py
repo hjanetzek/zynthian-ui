@@ -2353,6 +2353,33 @@ class zynthian_gui(zynthian_websocket_feedback):
             with self.screen_lock:
                 self.screens[self.current_screen].show()
 
+    def cuia_ui_scale_up(self, params=None):
+        """Make the whole UI larger by one step (screen scaling) until UI_SCALE_RESET or a restart.
+
+        Category: display
+        """
+        self.ui_scale_not_at_runtime()
+
+    def cuia_ui_scale_down(self, params=None):
+        """Make the whole UI smaller by one step (screen scaling) until UI_SCALE_RESET or a restart.
+
+        Category: display
+        """
+        self.ui_scale_not_at_runtime()
+
+    def cuia_ui_scale_reset(self, params=None):
+        """Back to the screen scaling Admin > Screen Scaling sets.
+
+        Category: display
+        """
+        self.ui_scale_not_at_runtime()
+
+    def ui_scale_not_at_runtime(self):
+        """The UI_SCALE_* CUIAs change the scale at run time in the Qt UI only; Tk sizes its
+        fonts once, at its start (ZYNTHIAN_UI_SCREEN_SCALE, zynthian_gui_config)"""
+        logging.info("Screen scaling changes at run time only in the Qt UI")
+        self.show_info("Screen scaling: Admin setting, applied at start", 2000)
+
     # -------------------------------------------------------------------
     # Menu, Chain Control & Options, Bank/Presets:
     # -------------------------------------------------------------------

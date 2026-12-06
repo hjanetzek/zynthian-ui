@@ -964,7 +964,14 @@ if "zynthian_main.py" in sys.argv[0]:
                 ui_scale = float(ui_scale)
             except ValueError:
                 ui_scale = 1.0
-        if ui_scale > 0 and ui_scale != 1.0:
+        if ui_scale <= 0:
+            ui_scale = 1.0
+        # Admin > Screen Scaling (ZYNTHIAN_UI_SCREEN_SCALE, percent; zynthian_ui_scale): the Qt UI
+        # scales everything by it at run time; Tk, which sizes from the font size, scales that
+        # at its start
+        from zyngui import zynthian_ui_scale
+        ui_scale *= zynthian_ui_scale.factor(zynthian_ui_scale.configured())
+        if ui_scale != 1.0:
             font_size = max(1, round(font_size * ui_scale))
             logging.info(f"UI scale {ui_scale:.2f} => font size {font_size}")
 

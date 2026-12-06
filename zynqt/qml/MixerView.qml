@@ -440,11 +440,11 @@ Item {
                 }
             }
 
-            Rectangle {   // fader handle
+            Rectangle {   // fader handle (9 px: 1.5x the first 6)
                 visible: strip.hasMixer
                 anchors.horizontalCenter: parent.horizontalCenter
                 width: parent.width - 4
-                height: 6
+                height: 9
                 y: parent.height * (1 - strip.level) - height / 2
                 color: Theme.text
             }

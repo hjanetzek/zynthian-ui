@@ -52,6 +52,14 @@ desktop/run_checkout.sh --help
 Stop it with Ctrl+C or the UI's Power > Exit: zynthian saves its state (last_state) and stops its
 engines.
 
+**Screen scaling keys** (Qt UI): Ctrl+Plus (or Ctrl+=, the keypad's +) and Ctrl+Minus make the
+whole UI a step larger or smaller, laid out again as on a screen with larger or smaller pixels;
+Ctrl+0 goes back to Admin > Screen > Screen Scaling's value. Use it to see how a change looks on
+another screen without restarting: `--size 800x480` at 75 % is laid out as a 1067x640 screen, the
+kiosk size at 150 % as the Duet at output scale 2.25. The keys' changes aren't saved (the Admin
+entry is); the CUIAs are `UI_SCALE_UP`, `UI_SCALE_DOWN`, `UI_SCALE_RESET` (e.g. `tools/zynctl.sh
+ui_scale_up` for a headless preview). docs/qt-theming.md, "Screen scaling".
+
 What comes from where:
 
 | | `--runtime package` (default when installed) |
@@ -129,6 +137,8 @@ desktop/preview_qt.sh -- --native checkout                # more run_checkout.sh
 - `-s CUIA`: name and arguments separated by spaces; sent over the UI websocket with
   `tools/zynctl.sh` (port 8370, `NAME:arg,...`), with OSC (`oscsend`, port 1370) when the
   websocket isn't up or uv is missing; a screenshot 2 s after each (`FILE-1.png`, ...).
+- Screen scaling: `ZYNTHIAN_UI_SCREEN_SCALE=150 desktop/preview_qt.sh ...` starts at 150 % (when
+  zynthian_envars.sh doesn't set it), `-s ui_scale_up` / `-s ui_scale_down` step it at run time.
 - zynthian's output: `/tmp/zynthian-qt.log` (`ZYNTHIAN_QT_TIMING=1`: the screens' timings).
 - Without packages it runs a source setup (4.); with neither it says what is missing.
 

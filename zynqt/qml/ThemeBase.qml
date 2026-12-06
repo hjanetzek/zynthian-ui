@@ -251,14 +251,22 @@ QtObject {
     // height / 600). Tk gives font sizes in points (96 dpi: 4/3 px); tkPx(n) converts.
     property real screenWidth: 800
     property real screenHeight: 480
+    // Screen scaling (docs/qt-theming.md "Screen scaling"; Main.qml sets both): the user's factor
+    // (Admin > Screen Scaling, Ctrl +/-) and the screen's own scale (device pixel ratio). Sizes
+    // are in logical pixels as always: screenWidth / screenHeight are already divided by uiScale
+    // and everything is drawn uiScale times larger, so a theme needn't multiply anything by it
+    property real uiScale: 1.0
+    property real screenPixelRatio: 1.0
     property bool keypadShown: false        // the keypad docked beside / below the screens
     readonly property var _cfg: typeof zynConfig !== "undefined" ? zynConfig : null
-    // false: ZYNTHIAN_UI_SCALE=auto counts as 1 (v4: the font size is made for its small panel)
+    // false: ZYNTHIAN_UI_SCALE=auto counts as 1 (v4: the font size is made for its small panel).
+    // "auto" goes by the height before screen scaling (screenHeight x uiScale): by the scaled one
+    // it would undo the screen scaling (F would shrink as much as everything is drawn larger)
     property bool tkAutoScale: true
     readonly property real _uiScale: {
         const s = _cfg ? _cfg.uiScale : ""
         if (s === "auto")
-            return tkAutoScale ? screenHeight / 600 : 1.0
+            return tkAutoScale ? screenHeight * uiScale / 600 : 1.0
         const f = parseFloat(s)
         return f > 0 ? f : 1.0
     }

@@ -284,7 +284,7 @@ Tk's configuration: `zynthian_qt_main.py` passes `zynConfig` (`fontSize`, `uiSca
 (`screenWidth`, `screenHeight`, set by `Main.qml`) as `zynthian_gui_config` does, `tkPx(points)`
 converts Tk's point sizes to pixels (96 dpi), `tkColor(name, fallback)` reads a colour.
 
-Theme-wide switches: `tkAutoScale` (false: `ZYNTHIAN_UI_SCALE=auto` counts as 1), `dialogScale` (sizes of Main.qml's dialogs and
+Theme-wide switches: `tkAutoScale` (false: `ZYNTHIAN_UI_SCALE=auto` counts as 1; see "Screen scaling"), `dialogScale` (sizes of Main.qml's dialogs and
 the keyboard), `flatPresetList` (true: the preset list shows all banks, each under a section
 title, with their presets, and the BACK knob (knob 1) moves from bank to bank; false, the
 default: Tk's bank list, then the bank's presets. On in v4, off in tk and classic).
@@ -313,6 +313,54 @@ in 51 banks) ~5 ms; the QML view creates only the visible rows.
 Values that used to be theme conditions in the components: `tintIcons`, `listSpacing`,
 `tileMargin`, `infoBackground`, `dialogFrame`, `xyFrame`, `keyboardBackground`,
 `keyboardHighlight`, `keyboardHighlightText`, `keyLineHeight`.
+
+### Screen scaling
+
+Admin > Screen > **Screen Scaling** sets the size of everything on the screen, on top of the
+screen's own scale (the compositor's output scale, e.g. the Duet's 1.5, or `QT_SCALE_FACTOR`: Qt's
+device pixel ratio, fixed when zynthian starts): 50 % to 200 % in the steps 50, 67, 75, 80, 90, 100,
+110, 125, 133, 150, 175, 200 (67 and 133 are the Duet at scale 1 and 2 while it runs at 1.5). The
+default, 100 %, is the screen's own scale. The choice is applied at once and saved
+(`ZYNTHIAN_UI_SCREEN_SCALE` in `zynthian_envars.sh`: the percentage, empty for 100; a factor such
+as `1.25` is read too; `zyngui/zynthian_ui_scale.py`). The entry's text shows the effective
+scale, e.g. "125% × screen 1.5 = 1.88".
+
+To try a size for a while: **Ctrl+Plus** (also Ctrl+= and the keypad's +), **Ctrl+Minus** and
+**Ctrl+0**, or the CUIAs `UI_SCALE_UP`, `UI_SCALE_DOWN` and `UI_SCALE_RESET` (kit switches, MIDI,
+OSC, the websocket: `tools/zynctl.sh ui_scale_up`). They go one step up or down and back to the
+configured value; a short message shows the new scale ("Scale 125% × screen 1.5 = 1.88", and how
+to get back). These changes are not saved: they last until `UI_SCALE_RESET` or a restart, so a
+key pressed by mistake on a kiosk can't leave the UI too small to use after the next start, and
+the setting stays the one chosen on purpose in Admin.
+
+How it works: `Main.qml` lays the UI out in an item (`ui`, the one that also rotates the UI)
+whose size is the window's divided by the factor (`zyn.uiScale`), and draws it that many times
+larger (`scale`). The UI is laid out again, not just magnified: at 150 % the Duet's 1280x800
+logical pixels become 853x533, and every layout decision (columns, what fits, the keypad, Tk's
+sizes from the screen size) is made for 853x533, exactly as on a screen with a 1.5 times larger
+output scale. Text, rectangles and shapes are drawn sharp at the final size (Qt Quick's distance
+field text, vector geometry).
+
+What themes must do: nothing, as long as sizes are in logical pixels of the window, i.e. from
+`Theme.screenWidth` / `Theme.screenHeight` (already divided by the factor), the item sizes or
+fixed pixel values; never from `Screen.width`, `Screen.devicePixelRatio` or the window. Two
+tokens tell themes about the scaling, for the rare case they need it: `uiScale` (the factor) and
+`screenPixelRatio` (the screen's own scale). Tk's `ZYNTHIAN_UI_SCALE=auto` (the font size F from
+the screen height / 600) goes by the height before screen scaling (`screenHeight * uiScale`):
+by the scaled height it would shrink F by as much as everything is drawn larger, and the
+scaling would undo itself. So in the tk theme F-based sizes (fonts, list rows, paddings) grow
+with the scaling, while the sizes Tk takes from the screen size (top bar height / 12, the keypad
+a fifth of the width) stay a part of the screen, as in Tk.
+
+Touch: `DragHandler.translation` is in window (scene) coordinates, so drags with `target: null`
+read the drag through `Theme.localDrag(item, centroid)` (the drag mapped into their item, as for
+the rotated UI): otherwise a fader would move 1.5 times as fast at 150 %.
+
+Known limits: what is drawn into an image at the item's size is magnified, not drawn again: the
+PNG icons, `Canvas` items (Electra widget cells), painted items (the Organelle display, the
+AntonWidget replayer) look softer above 100 %. Plugins' native windows and the Tk UI aren't
+affected: Tk applies the setting at its start, to its font size (`zynthian_gui_config`), and has
+no runtime scaling (its `UI_SCALE_*` CUIAs show a message).
 
 ### `Panel.qml`: plates
 

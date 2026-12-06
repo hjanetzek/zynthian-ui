@@ -28,6 +28,9 @@ Window {
 
     // Rotation of the whole UI (zynthian_qt_main.py: ZYNTHIAN_UI_ROTATION), see the item ui below
     readonly property int uiRotation: typeof zynUiRotation !== "undefined" ? zynUiRotation : 0
+    // Screen scaling (Admin > Screen Scaling, UI_SCALE_UP / DOWN / RESET, Ctrl +/-/0): a factor on
+    // top of the screen's own (Screen.devicePixelRatio, fixed at start), see the item ui below
+    readonly property real uiScale: zyn.uiScale > 0 ? zyn.uiScale : 1
 
     // full screen the screen's size, else 960x600 or ZYNTHIAN_QT_WINDOW_SIZE (zynthian_qt_main.py: window_size)
     width: typeof startSize !== "undefined" ? startSize[0] : 960
@@ -81,6 +84,10 @@ Window {
     readonly property color frameColor: Theme.elbowColors[frameKey] !== undefined ? Theme.elbowColors[frameKey] : Theme.elbowColor
 
     Binding { target: Theme; property: "uiSideways"; value: ui.sideways }
+    // Screen scaling, for themes that need to know it (docs/qt-theming.md "Screen scaling"): the
+    // runtime factor and the screen's own scale
+    Binding { target: Theme; property: "uiScale"; value: root.uiScale }
+    Binding { target: Theme; property: "screenPixelRatio"; value: Screen.devicePixelRatio }
 
     // Chain control's layout: the theme's default and whether it has the grid layouts
     // (docs/qt-control-grid.md)
@@ -104,13 +111,17 @@ Window {
     // displays without output rotation (Qt's eglfs on KMS: no compositor to rotate, and Qt Quick
     // ignores QT_QPA_EGLFS_ROTATION); the layout follows this item's size, not the window's.
     // Touch follows the item transform (raw panel coordinates: evdevtouch, no calibration matrix).
+    // Screen scaling: the item is the window's size / uiScale and drawn uiScale times larger, so
+    // the UI is laid out again as on a screen with that much larger (smaller) pixels: everything
+    // follows (theme tokens, sizes in pixels, the keypad), as with a compositor's output scale.
     Item {
         id: ui
         readonly property bool sideways: root.uiRotation === 90 || root.uiRotation === 270
         anchors.centerIn: parent
-        width: sideways ? root.height : root.width
-        height: sideways ? root.width : root.height
+        width: (sideways ? root.height : root.width) / root.uiScale
+        height: (sideways ? root.width : root.height) / root.uiScale
         rotation: root.uiRotation
+        scale: root.uiScale
 
         // The docked keypad, created when first shown (or after the first frame)
         Deferred {

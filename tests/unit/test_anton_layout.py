@@ -146,3 +146,15 @@ def test_same_page_names_numbered():
 def test_bad_size():
     with pytest.raises(ValueError):
         el.pack_rows([], 0, 6)
+
+
+def test_zynthians_layout_keeps_the_names():
+    """The Electra's controls show 14 characters ("Pitc Range"); zynthian's cells fit the text,
+    so its layout (zynthian_grid_model.pack_rows_full_names) keeps the names, and the limit is
+    back afterwards"""
+    from zyngui import zynthian_grid_model as em
+    screens = [screen("Control", [C("Pitchbend Range"), C("Breathctrl Assign")])]
+    assert [c.name for c in el.pack_rows(screens)[0].rows[0]] == ["Pitc Range", "Brea Assign"]
+    assert [c.name for c in em.pack_rows_full_names(screens, 6, 6)[0].rows[0]] == \
+        ["Pitchbend Range", "Breathctrl Assign"]
+    assert el.CONTROL_NAME == 14

@@ -18,8 +18,10 @@ Item {
     readonly property int columns: em.columns
     readonly property int rows: em.rows
     readonly property real gap: Theme.controlGridGap
-    readonly property real barHeight: Math.max(18, Math.min(40, Math.round(height * 0.075)))
-    readonly property real textSize: Math.max(Theme.tkPx(7), Math.round(barHeight * 0.5))
+    readonly property real barHeight: Theme.electraBarHeight > 0 ? Theme.electraBarHeight
+                                                                 : Math.max(18, Math.min(40, Math.round(height * 0.075)))
+    readonly property real textSize: Theme.electraBarTextSize > 0 ? Theme.electraBarTextSize
+                                                                  : Math.max(Theme.tkPx(7), Math.round(barHeight * 0.5))
     // The active set shown (a page with cells, not in select mode); dimming, or the background
     readonly property bool showActive: !em.pageEmpty && !cc.selectMode && em.pageKind !== "lanes"
     readonly property bool dimStyle: Theme.electraActiveStyle !== "background"
@@ -63,7 +65,9 @@ Item {
             width: bar.fill > 0 ? Math.max(tabText.implicitWidth + 16, (bar.width - (bar.count - 1) * bar.spacing) / Math.max(1, bar.count))
                                 : tabText.implicitWidth + 20
             height: bar.height
-            color: current ? Theme.select : Theme.separator
+            color: current ? Theme.select : Theme.tabFill
+            border.color: current ? "transparent" : Theme.tabFrame
+            border.width: !current && Theme.tabFrame.a > 0 ? 1 : 0
             radius: Theme.panelRadius > 0 ? Math.min(Theme.panelRadius, height / 2) : 0
             Rectangle {
                 visible: bar.colored
@@ -80,6 +84,8 @@ Item {
                 text: tab.modelData.name + (tab.modelData.midi ? "  " + tab.modelData.midi : "")
                 color: tab.current ? Theme.selectText : Theme.text
                 font.family: Theme.fontFamily
+                font.weight: Theme.electraBarWeight
+                font.capitalization: Theme.electraBarCaps ? Font.AllUppercase : Font.MixedCase
                 font.pixelSize: root.textSize
             }
             TapHandler { onTapped: if (bar.tapAction) bar.tapAction(tab.index) }
@@ -99,6 +105,7 @@ Item {
         TabBar {
             width: parent.width
             model: root.em.slots
+            height: Math.round(root.barHeight * Theme.electraSlotBarScale)
             fill: 1
             tapAction: i => root.em.tapSlot(i)
         }
@@ -211,7 +218,8 @@ Item {
                 width: page.indexWidth
                 height: page.rowHeight - root.gap
                 visible: index < root.em.pageRows
-                color: active ? Theme.select : (Math.floor(index / 2) % 2 ? Theme.panelHighlight : Theme.separator)
+                color: active ? Theme.select : Theme.electraRowPlain ? "transparent"
+                     : (Math.floor(index / 2) % 2 ? Theme.panelHighlight : Theme.separator)
                 Text {
                     anchors.centerIn: parent
                     text: rowIndex.index + 1
@@ -279,11 +287,14 @@ Item {
                     width: parent.width
                     anchors.bottom: parent.bottom
                     anchors.bottomMargin: label.electra ? 0 : Math.max(2, Math.round(page.labelHeight / 6)) + 1
-                    horizontalAlignment: label.electra ? Text.AlignHCenter : Text.AlignLeft
+                    horizontalAlignment: label.electra || Theme.electraGroupTitleCentred ? Text.AlignHCenter : Text.AlignLeft
                     text: label.modelData.text
                     elide: Text.ElideRight
-                    color: label.filled ? Theme.electraBackground : label.electra ? label.tint : Theme.textOff
+                    color: label.filled ? Theme.electraBackground
+                         : label.electra || Theme.electraGroupTitleCentred ? label.tint : Theme.textOff
                     font.family: Theme.fontFamily
+                    font.weight: Theme.electraGroupTitleCentred ? Theme.fontWeight : Font.Normal
+                    font.capitalization: Theme.electraGroupTitleCentred ? Font.AllUppercase : Font.MixedCase
                     font.pixelSize: Math.max(Theme.tkPx(6), Math.round(page.labelHeight * 0.75))
                 }
             }

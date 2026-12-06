@@ -128,7 +128,7 @@ Item {
                                             anchors.margins: 4
                                             horizontalAlignment: Text.AlignHCenter
                                             verticalAlignment: Text.AlignVCenter
-                                            wrapMode: Text.Wrap
+                                            wrapMode: node.modelData.kind === "chain" && !m.wrapChainTitles ? Text.NoWrap : Text.Wrap
                                             elide: Text.ElideRight
                                             fontSizeMode: m.fitText ? Text.Fit : Text.FixedSize
                                             minimumPixelSize: 10

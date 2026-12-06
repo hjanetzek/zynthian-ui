@@ -25,5 +25,7 @@ QtObject {
     property bool boldActiveChain: false
     property bool displayFont: true
     property color selectColor: "#ffffff"
+    // the chains' titles wrapped onto two lines (false: one line, shrunk to fit with fitText)
+    property bool wrapChainTitles: true
     property int selectWidth: 2
 }

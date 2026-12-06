@@ -1,10 +1,10 @@
 """Lua widgets of Electra presets in the Qt UI (docs/qt-electra-layout.md "Widget cells"): the
-QML module ElectraWidget (electra-one's native QQuickPaintedItem that replays a widget's display
-list, host/widget/), found next to libzynelectra.so and added to each QML engine's import path,
+QML module AntonWidget (Anton's native QQuickPaintedItem that replays a widget's display
+list, host/widget/), found next to libanton.so and added to each QML engine's import path,
 and ElectraWidgetPy, the Python fallback with the same properties, which draws the frame with
-zynlibs/zynelectra/zynelectra_widget.render() into an image when the module can't be loaded.
+zynlibs/anton/anton_widget.render() into an image when the module can't be loaded.
 
-The module is checked once per process (an `import ElectraWidget` item created in the first
+The module is checked once per process (an `import AntonWidget` item created in the first
 engine); a failure is logged once and the cells use the fallback (QML: zynElectraWidget is
 "native" or "python").
 """
@@ -17,34 +17,34 @@ from PySide6.QtGui import QColor
 from PySide6.QtQml import QQmlComponent, qmlRegisterType
 from PySide6.QtQuick import QQuickPaintedItem
 
-MODULE = "ElectraWidget"
-TEST_QML = b"import QtQuick\nimport ElectraWidget\nElectraWidget {}\n"
+MODULE = "AntonWidget"
+TEST_QML = b"import QtQuick\nimport AntonWidget\nAntonWidget {}\n"
 
 _mode = None        # "native" / "python", after the first check
 _reason = ""
 
 
 def qml_dir():
-    """The directory holding the ElectraWidget module (ElectraWidget/qmldir), None:
-    $ZYNTHIAN_ELECTRA_QML (only it, when set: an empty one forces the fallback), else qml/ next to
-    the library (electra-one's build: build/libzynelectra.so, build/qml), ZYNTHIAN_LIB_DIR's qml/,
-    /usr/lib/zynthian/qml, /usr/lib/electra-one/qml"""
-    env = os.environ.get("ZYNTHIAN_ELECTRA_QML")
+    """The directory holding the AntonWidget module (AntonWidget/qmldir), None:
+    $ZYNTHIAN_ANTON_QML (only it, when set: an empty one forces the fallback), else qml/ next to
+    the library (anton-ctrl's build: build/libanton.so, build/qml), ZYNTHIAN_LIB_DIR's qml/,
+    /usr/lib/zynthian/qml (where the anton-ctrl package puts it)"""
+    env = os.environ.get("ZYNTHIAN_ANTON_QML")
     if env is not None:
         return env if os.path.isfile(os.path.join(env, MODULE, "qmldir")) else None
     candidates = []
     try:
-        from zyngine.zynthian_electra_runtime import library_path
+        from zyngine.zynthian_anton_runtime import library_path
         lib = library_path()
         if os.path.isabs(lib):
             candidates.append(os.path.join(os.path.dirname(os.path.realpath(lib)), "qml"))
             candidates.append(os.path.join(os.path.dirname(lib), "qml"))
     except Exception as e:
-        logging.debug(f"ElectraWidget: no library path => {e}")
+        logging.debug(f"AntonWidget: no library path => {e}")
     lib_dir = os.environ.get("ZYNTHIAN_LIB_DIR")
     if lib_dir:
         candidates.append(os.path.join(lib_dir, "qml"))
-    candidates += ["/usr/lib/zynthian/qml", "/usr/lib/electra-one/qml"]
+    candidates.append("/usr/lib/zynthian/qml")
     for d in candidates:
         if os.path.isfile(os.path.join(d, MODULE, "qmldir")):
             return d
@@ -58,14 +58,14 @@ def register_qml():
 
 def setup(engine):
     """A new QML engine: the module's directory on its import path; the first time, whether an
-    ElectraWidget item can be made (else the fallback, logged once). Returns the mode"""
+    AntonWidget item can be made (else the fallback, logged once). Returns the mode"""
     global _mode, _reason
     directory = qml_dir()
     if directory:
         engine.addImportPath(directory)
     if _mode is None:
         if directory is None:
-            _mode, _reason = "python", "no ElectraWidget module found (ZYNTHIAN_ELECTRA_QML, beside libzynelectra.so, /usr/lib/zynthian/qml)"
+            _mode, _reason = "python", "no AntonWidget module found (ZYNTHIAN_ANTON_QML, beside libanton.so, /usr/lib/zynthian/qml)"
         else:
             component = QQmlComponent(engine)
             component.setData(QByteArray(TEST_QML), "electra-widget-check.qml")
@@ -77,9 +77,9 @@ def setup(engine):
                 _mode = "python"
                 _reason = "; ".join(e.toString() for e in component.errors()) or "can't create an item"
         if _mode == "native":
-            logging.info(f"ElectraWidget: the native module from {directory}")
+            logging.info(f"AntonWidget: the native module from {directory}")
         else:
-            logging.warning(f"ElectraWidget: {_reason}; widget cells drawn by the Python replayer")
+            logging.warning(f"AntonWidget: {_reason}; widget cells drawn by the Python replayer")
     return _mode
 
 
@@ -115,9 +115,9 @@ def mapping(width, height, logical_w, logical_h, preserve_aspect):
 
 
 class ElectraWidgetPy(QQuickPaintedItem):
-    """The ElectraWidget item's fallback: the same properties (frame, generation, theme,
+    """The AntonWidget item's fallback: the same properties (frame, generation, theme,
     preserveAspect; logicalWidth/Height, valid; toLogical). The frame is rendered by
-    zynelectra_widget.render() into an image at the item's size and device pixel ratio when the
+    anton_widget.render() into an image at the item's size and device pixel ratio when the
     frame, the size or the theme change; paint() draws that image. Touch is the QML cell's
     (ElectraWidgetCell), as for the native item."""
 
@@ -212,7 +212,7 @@ class ElectraWidgetPy(QQuickPaintedItem):
         return QPointF((x - ox) / sx, (y - oy) / sy)
 
     def _render(self):
-        from zynlibs.zynelectra import zynelectra_widget
+        from zynlibs.anton import anton_widget
         w, h = self.width(), self.height()
         window = self.window()
         dpr = window.effectiveDevicePixelRatio() if window is not None else 1.0
@@ -221,7 +221,7 @@ class ElectraWidgetPy(QQuickPaintedItem):
         if key == self._image_key and self._image is not None:
             return self._image
         try:
-            self._image = zynelectra_widget.render(self._frame, w, h, dpr, self._palette or None, self._aspect)
+            self._image = anton_widget.render(self._frame, w, h, dpr, self._palette or None, self._aspect)
         except Exception as e:
             logging.warning(f"ElectraWidgetPy: can't draw the frame => {e}")
             self._image = None

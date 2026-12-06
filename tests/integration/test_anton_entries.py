@@ -1,9 +1,9 @@
-"""One engine list entry per Electra preset ("EL/<preset>", zynthian_lv2.add_electra_preset_engines,
-docs/electra-engine.md "One entry per preset"): the entries made from the User and System banks
+"""One engine list entry per Anton preset ("AT/<preset>", zynthian_lv2.add_anton_preset_engines,
+docs/anton-engine.md "One entry per preset"): the entries made from the User and System banks
 (titles, categories, the User bank's preset over the System bank's of the same name, not saved to
-the engine config), a processor made from one plays its preset at once, snapshots with "EL/<preset>"
-and old ones with "EL" and the preset restore, a snapshot whose preset file is gone makes no
-processor. The runtime is the unit tests' fake wrapper (tests/unit/test_electra_engine.FakeZe)."""
+the engine config), a processor made from one plays its preset at once, snapshots with "AT/<preset>"
+and ones with the generic "AT" and a preset restore, a snapshot whose preset file is gone makes no
+processor. The runtime is the unit tests' fake wrapper (tests/unit/test_anton_engine.FakeZe)."""
 
 import json
 import logging
@@ -11,15 +11,15 @@ import sys
 
 import pytest
 
-from tests.unit.test_electra_engine import FakeZe
+from tests.unit.test_anton_engine import FakeZe
 
 pytestmark = pytest.mark.integration
 
 
 def mods():
-    import zyngine.zynthian_engine_electra  # noqa: F401
+    import zyngine.zynthian_engine_anton  # noqa: F401
     import zyngine.zynthian_lv2  # noqa: F401
-    return sys.modules["zyngine.zynthian_engine_electra"], sys.modules["zyngine.zynthian_lv2"]
+    return sys.modules["zyngine.zynthian_engine_anton"], sys.modules["zyngine.zynthian_lv2"]
 
 
 def write(path, text="{}"):
@@ -41,49 +41,49 @@ def banks(tmp_path, monkeypatch):
         "lfo": write(system / "Sources" / "Send_LFO.eproj"),
     }
     write(user / "Loose.eproj")
-    monkeypatch.setattr(el.zynthian_engine_electra, "root_bank_dirs",
+    monkeypatch.setattr(el.zynthian_engine_anton, "root_bank_dirs",
                         [("User", str(user)), ("System", str(system))])
     return paths
 
 
 def generic_el():
-    return {"ID": "x", "NAME": "Electra", "TITLE": "Electra One sources (emulator)", "TYPE": "MIDI Tool",
+    return {"ID": "x", "NAME": "Anton", "TITLE": "Lua Sources", "TYPE": "MIDI Tool",
             "CAT": "Sequencer", "ENABLED": True, "INDEX": 3, "URL": "", "UI": "", "DESCR": "",
             "QUALITY": 0, "COMPLEX": 0, "EDIT": 0}
 
 
 def test_an_entry_per_preset_before_the_generic_one(banks, monkeypatch, tmp_path):
     _, lv2 = mods()
-    monkeypatch.setattr(lv2, "engines", {"SX": dict(generic_el(), NAME="SysEx"), "EL": generic_el(),
+    monkeypatch.setattr(lv2, "engines", {"SX": dict(generic_el(), NAME="SysEx"), "AT": generic_el(),
                                          "IR": dict(generic_el(), NAME="Radio")})
-    lv2.add_electra_preset_engines()
+    lv2.add_anton_preset_engines()
     keys = list(lv2.engines)
-    assert keys == ["SX", "EL/Arp", "EL/Euclidean 1.2", "EL/Send LFO", "EL", "IR"]
-    euclid = lv2.engines["EL/Euclidean 1.2"]
+    assert keys == ["SX", "AT/Arp", "AT/Euclidean 1.2", "AT/Send LFO", "AT", "IR"]
+    euclid = lv2.engines["AT/Euclidean 1.2"]
     # The User bank's file wins over the System bank's of the same name
     assert euclid["PRESET"] == banks["euclid_user"]
     assert (euclid["TITLE"], euclid["TYPE"], euclid["DESCR"], euclid["ENABLED"]) == \
-        ("Euclidean 1.2", "MIDI Tool", lv2.ELECTRA_PRESET_DESCR, True)
+        ("Euclidean 1.2", "MIDI Tool", lv2.ANTON_PRESET_DESCR, True)
     # The category: the bank folder's when it is one, else the generic entry's
     assert euclid["CAT"] == "Sequencer"
-    assert lv2.engines["EL/Arp"]["CAT"] == "Arpeggiator"
-    assert lv2.engines["EL"]["TITLE"] == lv2.ELECTRA_TITLE
-    assert lv2.engines["EL"]["DESCR"] == lv2.ELECTRA_DESCR
+    assert lv2.engines["AT/Arp"]["CAT"] == "Arpeggiator"
+    assert lv2.engines["AT"]["TITLE"] == lv2.ANTON_TITLE
+    assert lv2.engines["AT"]["DESCR"] == lv2.ANTON_DESCR
     # Made again (a reload): the same, not twice
-    lv2.add_electra_preset_engines()
+    lv2.add_anton_preset_engines()
     assert list(lv2.engines) == keys
     # Not saved to the engine config
     monkeypatch.setattr(lv2, "ENGINE_CONFIG_FILE", str(tmp_path / "engine_config.json"))
     lv2.save_engines()
     saved = json.loads((tmp_path / "engine_config.json").read_text())
-    assert list(saved) == ["SX", "EL", "IR"]
+    assert list(saved) == ["SX", "AT", "IR"]
 
 
 @pytest.fixture
 def cm(state_manager, banks, monkeypatch):
     """The chain manager with the entries and the fake runtime"""
     el, lv2 = mods()
-    rtmod = sys.modules["zyngine.zynthian_electra_runtime"]
+    rtmod = sys.modules["zyngine.zynthian_anton_runtime"]
     monkeypatch.setattr(rtmod, "load_wrapper", FakeZe)
     monkeypatch.setattr(rtmod, "POLL_PERIOD", 3600)
     monkeypatch.setattr(rtmod, "notify", lambda message: None)
@@ -92,10 +92,10 @@ def cm(state_manager, banks, monkeypatch):
     cm = state_manager.chain_manager
     for chain_id in [c for c in list(cm.chains) if c != 0]:
         cm.remove_chain(chain_id)
-    monkeypatch.setattr(lv2, "engines", {"EL": generic_el()})
-    lv2.add_electra_preset_engines()
+    monkeypatch.setattr(lv2, "engines", {"AT": generic_el()})
+    lv2.add_anton_preset_engines()
     for key, info in lv2.engines.items():
-        monkeypatch.setitem(cm.engine_info, key, dict(info, ENGINE=el.zynthian_engine_electra))
+        monkeypatch.setitem(cm.engine_info, key, dict(info, ENGINE=el.zynthian_engine_anton))
     monkeypatch.setattr(sys.modules["zyngine.zynthian_chain_manager"], "sleep", lambda s: None)
     yield cm
     for chain_id in [c for c in list(cm.chains) if c != 0]:
@@ -111,9 +111,9 @@ def loaded(processor):
 
 def test_a_processor_from_an_entry_plays_its_preset(cm, banks):
     assert cm.add_chain(1, midi_chan=0) == 1
-    processor = cm.add_processor(1, "EL/Euclidean 1.2")
+    processor = cm.add_processor(1, "AT/Euclidean 1.2")
     assert processor is not None
-    assert processor.eng_code == "EL/Euclidean 1.2"
+    assert processor.eng_code == "AT/Euclidean 1.2"
     assert processor.get_preset_name() == "Euclidean 1.2"
     assert processor.preset_info[0] == banks["euclid_user"]
     assert loaded(processor) == banks["euclid_user"]
@@ -121,9 +121,9 @@ def test_a_processor_from_an_entry_plays_its_preset(cm, banks):
     assert processor.bank_info[0].endswith("/user/Sources")
     assert [p[2] for p in processor.preset_list] == ["Euclidean 1.2"]
     # One engine per processor, keyed as the generic entry's
-    assert [k for k, e in cm.zyngines.items() if e is processor.engine][0].startswith("EL/")
+    assert [k for k, e in cm.zyngines.items() if e is processor.engine][0].startswith("AT/")
     # The generic entry still asks for a preset
-    other = cm.add_processor(1, "EL")
+    other = cm.add_processor(1, "AT")
     assert other is not None and other.get_preset_name() is None
     assert other.engine is not processor.engine
 
@@ -144,35 +144,35 @@ def restore(cm, state):
 
 def test_a_snapshot_stores_the_entry_and_restores_it(cm, banks):
     cm.add_chain(1, midi_chan=0)
-    processor = cm.add_processor(1, "EL/Send LFO")
+    processor = cm.add_processor(1, "AT/Send LFO")
     state = snapshot(cm)
-    assert any(v == "EL/Send LFO" for s in state["chains"]["1"]["slots"] for v in s.values())
+    assert any(v == "AT/Send LFO" for s in state["chains"]["1"]["slots"] for v in s.values())
     cm.remove_chain(1)
     restore(cm, state)
     restored = cm.processors[processor.id]
-    assert restored.eng_code == "EL/Send LFO"
+    assert restored.eng_code == "AT/Send LFO"
     assert restored.get_preset_name() == "Send LFO"
     assert loaded(restored) == banks["lfo"]
 
 
-def test_an_old_snapshot_with_el_and_its_preset_restores(cm, banks):
+def test_a_snapshot_with_the_generic_entry_and_its_preset_restores(cm, banks):
     preset = [banks["arp"], 0, "Arp", "eproj", "Arp.eproj"]
-    state = {"chains": {"1": {"midi_chan": 0, "slots": [{"5": "EL"}]}},
-             "procs": {"5": {"processor_type": "EL", "bank_info": [banks["arp"].rsplit("/", 1)[0], None,
+    state = {"chains": {"1": {"midi_chan": 0, "slots": [{"5": "AT"}]}},
+             "procs": {"5": {"processor_type": "AT", "bank_info": [banks["arp"].rsplit("/", 1)[0], None,
                                                                     "Arpeggiator", None, "Arpeggiator"],
                              "preset_info": preset, "controllers": {}}}}
     restore(cm, state)
     processor = cm.processors[5]
-    assert processor.eng_code == "EL"
+    assert processor.eng_code == "AT"
     assert processor.get_preset_name() == "Arp"
     assert loaded(processor) == banks["arp"]
 
 
 def test_a_snapshot_whose_preset_is_gone_makes_no_processor(cm, caplog):
-    state = {"chains": {"1": {"midi_chan": 0, "slots": [{"5": "EL/Gone"}, {"6": "EL"}]}}, "procs": {}}
+    state = {"chains": {"1": {"midi_chan": 0, "slots": [{"5": "AT/Gone"}, {"6": "AT"}]}}, "procs": {}}
     with caplog.at_level(logging.ERROR):
         restore(cm, state)
     assert 5 not in cm.processors
-    assert cm.processors[6].eng_code == "EL"
-    assert "no Electra preset 'Gone'" in caplog.text
+    assert cm.processors[6].eng_code == "AT"
+    assert "no Anton preset 'Gone'" in caplog.text
     assert not cm.state_manager.is_busy()

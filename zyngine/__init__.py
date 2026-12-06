@@ -46,7 +46,7 @@ __all__ = [
     "zynthian_engine_inet_radio",
     "zynthian_engine_clippy",
     "zynthian_engine_sysex",
-    "zynthian_engine_electra",
+    "zynthian_engine_anton",
     "zynthian_engine_midi_control",
     "zynthian_midi_filter",
     "zynthian_zcmidi",
@@ -74,7 +74,7 @@ from zyngine.zynthian_engine_sooperlooper import *
 from zyngine.zynthian_engine_inet_radio import *
 from zyngine.zynthian_engine_clippy import *
 from zyngine.zynthian_engine_sysex import *
-from zyngine.zynthian_engine_electra import *
+from zyngine.zynthian_engine_anton import *
 from zyngine.zynthian_engine_midi_control import *
 from zyngine.zynthian_midi_filter import *
 from zyngine.zynthian_zcmidi import *

@@ -77,10 +77,15 @@ layout the result is pixel-identical to the UI before the split.
 - The other buttons send CUIAs (not emulated switches), the same the V5 profile gives the keys.
 - The lit panel: `zyn.layoutPanel` (the screen, or its workflow as the keypad LEDs know it; under
   a sheet the screen below).
-- Sizes: `Theme.barHeight` (screen height / 12, 44..72), buttons at most `barButtonWidth`; a
-  narrow window (or screen scaling, Ctrl +/-) shrinks them down to `barButtonMinWidth`, then
-  leaves out buttons by priority: ALT first, then TEMPO and ⓘ, then ●, then STEP, ZS3, ■, ▶; ←,
-  MIXER, CHAIN, ⋯ and ≡ stay. The ← slot stays empty without a history, so the panels don't move.
+- Sizes: `Theme.barHeight` (the screen height before screen scaling / 12, 44..72 logical px, so
+  screen scaling makes the touch targets larger, as Tk's auto font size), buttons at most
+  `barButtonWidth`; a narrow window (or screen scaling, Ctrl +/-) shrinks them down to
+  `barButtonMinWidth`, then leaves out buttons by priority: ALT first, then TEMPO and ⓘ, then ●,
+  then STEP, ZS3, ■, ▶; ←, MIXER, CHAIN, ⋯ and ≡ stay. On the Duet (1280x800 logical): all 13 up
+  to 150 %; at 200 % (640x400) ALT, TEMPO and ⓘ are left out. The ← slot stays empty without a
+  history, so the panels don't move.
+- ← and the sheet's ✕ use the BACK key's plate and LED colour (red in tk), ≡ and ⓘ the OPT and
+  ALT/HELP keys' plates.
 - The top bar is the keypad layout's `TopBar` (all themes' overrides work unchanged); its status
   tap (docking the keypad) does nothing here.
 

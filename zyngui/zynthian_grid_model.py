@@ -543,6 +543,20 @@ def build_native_pages(native, screens, widgets, engine, columns, rows):
     return pages
 
 
+
+def pack_rows_full_names(screens, columns, rows):
+    """el.pack_rows with the controls' names as they are: the shared rules cut them to the
+    Electra's CONTROL_NAME (14 characters, the unit's 146 px controls; the longest word to four
+    letters: "Pitchbend Range" -> "Pitc Range"), zynthian's cells fit the text. anton_layout.py
+    is electra-one's file (tests/unit/test_anton_layout.py checks the copy), so the limit is
+    lifted around the call instead (the UI thread only builds layouts)"""
+    saved = el.CONTROL_NAME
+    el.CONTROL_NAME = 1 << 30
+    try:
+        return el.pack_rows(screens, columns, rows, keep_paths=True)
+    finally:
+        el.CONTROL_NAME = saved
+
 def build_pages(slot, chain, columns, rows):
     """A slot's pages: its screens row-packed by the shared rules (zyngine.anton_layout.pack_rows),
     an Electra preset's widgets placed in as controls with a span (place_widgets); one empty page
@@ -564,7 +578,7 @@ def build_pages(slot, chain, columns, rows):
     if widgets:
         screens = place_widgets(screens, widgets, columns, rows)
     try:
-        packed = el.pack_rows(screens, columns, rows, keep_paths=True)
+        packed = pack_rows_full_names(screens, columns, rows)
     except Exception as e:
         logging.exception(f"grid pages of {slot}: {e}")
         packed = []

@@ -27,5 +27,7 @@ QtObject {
     property bool boldActiveChain: true
     property bool displayFont: false     // Theme.fontFamily (Label title) instead of the text face
     property color selectColor: Theme.select
+    // the chains' titles wrapped onto two lines (false: one line, shrunk to fit with fitText)
+    property bool wrapChainTitles: true
     property int selectWidth: 3
 }

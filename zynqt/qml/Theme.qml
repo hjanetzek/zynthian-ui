@@ -94,6 +94,12 @@ ThemeBase {
                         tkColor("alt2", "#ff9000"), tkColor("alt", "#ff00ff")]
     // The chain controllers' section: Tk's text colour (the processors keep the section colours)
     controlGridChainColor: tkColor("tx", "#e0e0e0")
+    // Electra presets' Lua widgets: Electra's named colours as Tk's nearest (on, alt2, midi, hl, alt)
+    paletteRed: tkColor("on", "#ff0000")
+    paletteOrange: tkColor("alt2", "#ff9000")
+    paletteBlue: tkColor("midi", "#19b1f7")
+    paletteGreen: tkColor("hl", "#00c000")
+    palettePurple: tkColor("alt", "#ff00ff")
     controlGridList: 0.2
 
     // Shapes and type: square plates, Audiowide

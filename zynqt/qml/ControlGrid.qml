@@ -155,6 +155,7 @@ Item {
                             dimmed: grid.cc.selectMode
                             accent: page.accent
                         }
+                        ModulationMarker { ctrl: slot.ctrl }
                         // The selected cell (ChainControl.cell, shared with controller drivers)
                         Rectangle {
                             anchors.fill: parent

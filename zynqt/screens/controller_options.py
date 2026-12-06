@@ -2,7 +2,7 @@
 long press on a controller): chain controller (the toggle: the next free slot; the slot picker:
 a page's slot, remove, the page manager: docs/chain-controller-pages.md), MIDI learn (chain or global), the learned
 binding's CC mode and value range, momentary/debounce for toggles, the step sequencer's
-automation, the input devices of the learned binding, unlearn.
+automation, the input devices of the learned binding, unlearn, its modulation (the detail view).
 
 """
 
@@ -80,6 +80,12 @@ def show_controller_options(cc, i, selected=0, select_text=None):
             info = f" => {current.name}" if current else ""
             opts.append((f"{'☒' if current == zctrl else '☐'} {axis.upper()}-axis{info}", toggle_axis,
                          *_info(f"{axis}_axis")))
+
+    # Modulation bindings (docs/modulation.md "UX"): the detail view
+    mod = getattr(ui.state_manager, "modulation", None)
+    if mod is not None and hasattr(cc, "show_modulation"):
+        n = len(mod.get_bindings(zctrl))
+        opts.append((f"Modulation... ({n})" if n else "Modulation...", lambda: cc.show_modulation(zctrl), None, None))
 
     ml = cm.get_midi_binding_from_zctrl(zctrl, filter_automate=False)
     opts.append(("MIDI learn", None, None, None))

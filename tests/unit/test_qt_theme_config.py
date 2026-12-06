@@ -74,3 +74,20 @@ def test_a_line_the_old_default_left_is_removed(cfg):
     theme.save_theme("galactica")
     assert lines(envars)[-1] == 'export ZYNTHIAN_QT_THEME="galactica"'
     assert theme.ONCE_MARK not in envars.read_text()
+
+
+def test_every_theme_is_listed_with_its_bases_and_a_description():
+    """Each +<name>/ theme is in the Admin list with a description; the themes built on classic
+    get its selector after their own (galactica, enterprise), those on the base only their own
+    (slate, v4)"""
+    from zynqt import theme
+    qml_dir = os.path.join(os.path.dirname(theme.__file__), "qml")
+    names = theme.available_themes(qml_dir)
+    assert names[0] == theme.DEFAULT
+    for name in ("classic", "enterprise", "galactica", "slate", "v4"):
+        assert name in names
+    for name in names:
+        assert name in theme.DESCRIPTIONS
+    assert theme.theme_selectors("slate", qml_dir) == ("slate", ["slate"])
+    assert theme.theme_selectors("galactica", qml_dir) == ("galactica", ["galactica", "classic"])
+    assert theme.theme_selectors("v4", qml_dir) == ("v4", ["v4"])

@@ -40,6 +40,8 @@ DESCRIPTIONS = {
     "classic": "The Qt port's first look: black, slate-blue plates, red selection, blue keys.",
     "galactica": "A battlestar console: gun-metal plates with clipped corners, amber text.",
     "enterprise": "A starship console: pill keys in orange, blue-gray and violet, a curved frame.",
+    "slate": "Modelled on the Electra One's screen: black, values over fader bars in six colours, "
+             "pads, dark cards, Open Sans.",
     "v4": "The V4 kits' 480x320 screen with two knobs on each side: Tk's V4 layout, no on-screen "
           "keypad.",
 }

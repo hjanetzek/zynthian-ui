@@ -22,6 +22,8 @@ Window (the default: a normal window of your Wayland/X11 desktop, like zynthian-
   --fullscreen        full screen, no decorations (the kiosk)
   --theme NAME        Qt theme, whatever the configuration says (e.g. tk, v4; default: the one
                       chosen in Admin > Theme, ZYNTHIAN_QT_THEME in zynthian_envars.sh)
+  --layout NAME       Qt layout mode (keypad, daw), whatever the configuration says (default: the
+                      one chosen in Admin > Layout, ZYNTHIAN_QT_LAYOUT; docs/qt-layout-modes.md)
   --ui qt|tk          the UI, whatever the configuration says (default qt)
   --headless[=WxH@S]  no window: a headless labwc with that output (default 1920x1200@1.5, the
                       Duet: 1280x800 logical), full screen; WAYLAND_DISPLAY is printed (screenshots:
@@ -44,6 +46,7 @@ native=package
 size=
 fullscreen=
 theme=
+layout=
 ui=qt
 headless=
 headless_dir=
@@ -68,6 +71,7 @@ while [ $# -gt 0 ]; do
 		--size) need_val "$@"; size=$val ;;
 		--fullscreen) fullscreen=1 ;;
 		--theme) need_val "$@"; theme=$val ;;
+		--layout) need_val "$@"; layout=$val ;;
 		--ui) need_val "$@"; ui=$val ;;
 		--headless) headless=${val:-1920x1200@1.5} ;;
 		--headless-dir) need_val "$@"; headless_dir=$val ;;
@@ -229,6 +233,7 @@ fi
 # The UI and the theme whatever the configuration says (the launcher applies them after sourcing it)
 export ZYNTHIAN_UI=$ui ZYNTHIAN_DESKTOP_FORCE_UI=$ui
 [ -z "$theme" ] || export ZYNTHIAN_QT_THEME=$theme ZYNTHIAN_DESKTOP_FORCE_QT_THEME=$theme
+[ -z "$layout" ] || export ZYNTHIAN_QT_LAYOUT=$layout ZYNTHIAN_DESKTOP_FORCE_QT_LAYOUT=$layout
 [ -z "$size" ] || export ZYNTHIAN_QT_WINDOW_SIZE=$size
 
 if [ -z "$headless" ]; then

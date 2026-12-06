@@ -183,6 +183,8 @@ ThemeBase {
     titleSize: Math.round(topBarHeight * 0.55)
     keypadWidth: Math.floor(screenWidth / 5)
     keypadKeyHeight: screenHeight - Math.floor(5 * screenHeight / 6)
+    // The daw layout's bar buttons: white labels as the keys, lit ones with a green strip
+    barLit: paletteGreen
     listRowHeight: Math.ceil(1.8 * f)
     listTextSize: tkPx(f)
     listTextMargin: Math.round(f / 2)

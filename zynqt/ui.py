@@ -40,7 +40,8 @@ from zynqt.screens.menus import AddChain, MainMenu
 from zynqt.screens.chain_screens import Bank, Engine, MidiChannel, Preset, has_bank_dirs
 from zynqt.models.control_xy import ControlXY
 from zynqt.models.launcher import Launcher
-from zynqt.keypad_leds import KeypadLeds, current_screen_switch
+from zynqt.keypad_leds import KeypadLeds, current_screen_switch, current_workflow
+from zynqt import layout as zynlayout
 from zynqt.hw_input import HwInput, list_step
 from zynqt.screens.pattern_editor import PatternEditor
 from zynqt.screens.chain_manager import ChainManager
@@ -146,6 +147,7 @@ class ZynUI(QObject, zynthian_websocket_feedback):
     keypadDockedChanged = Signal()
     animationsChanged = Signal()
     uiScaleChanged = Signal()
+    layoutModeChanged = Signal()
     touchColumnChanged = Signal()
     activeChainChannelChanged = Signal()
     infoChanged = Signal()
@@ -188,6 +190,9 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         # Ctrl +/-/0 change until UI_SCALE_RESET or a restart (not saved)
         self._ui_scale_setting = zynthian_ui_scale.configured()
         self._ui_scale = self._ui_scale_setting
+        # The layout mode (zynqt.layout: the frame around the screens; ZYNTHIAN_QT_LAYOUT, Admin >
+        # Layout), changed at run time without a new QML engine
+        self._layout_mode = zynlayout.configured()
         self.state_manager = zynthian_state_manager()
         self.chain_manager = self.state_manager.chain_manager
         self.cuia_queue = self.state_manager.cuia_queue
@@ -527,6 +532,90 @@ class ZynUI(QObject, zynthian_websocket_feedback):
             zynconf.save_config({"ZYNTHIAN_QT_KEYPAD": "docked" if self._keypad_docked else "off"})
         except Exception as e:
             logging.warning(f"Can't save the keypad setting: {e}")
+
+    # Layout mode (zynqt.layout, docs/qt-layout-modes.md): Main.qml loads the frame by it
+
+    @Property(str, notify=layoutModeChanged)
+    def layoutMode(self):
+        return self._layout_mode
+
+    @Slot(str)
+    def setLayoutMode(self, mode):
+        """Admin > Layout: shown at once, saved as ZYNTHIAN_QT_LAYOUT"""
+        mode = zynlayout.normalize(mode)
+        try:
+            zynconf.save_config({zynlayout.VAR: mode})
+        except Exception as e:
+            logging.warning(f"Can't save the layout setting: {e}")
+        if mode != self._layout_mode:
+            self._layout_mode = mode
+            logging.info(f"Layout {mode}")
+            self.layoutModeChanged.emit()
+
+    @Property(bool, notify=layoutModeChanged)
+    def layoutSheets(self):
+        """The layout shows the sheet screens (zynqt.layout.SHEET_SCREENS) as sheets over the
+        screen under them (daw); else full size, as always (keypad)"""
+        return self._layout_mode == "daw"
+
+    def sheet_base(self):
+        """The screen drawn under the current one when the layout shows it as a sheet, else None.
+        Only the presentation: the current screen, the history, BACK and what the websocket,
+        OSC and the drivers see stay the same"""
+        if self._layout_mode != "daw":
+            return None
+        return zynlayout.sheet_base(self.current_screen, self.screen_history)
+
+    # The layout's view of the screens. They notify with the screen (not with a signal of their
+    # own, which would update QML before the screen's other bindings and change the keypad
+    # layout's order of updates); QML bindings read zyn.layoutMode too for a change of the mode
+
+    @Property(str, notify=currentScreenChanged)
+    def baseScreen(self):
+        """The screen drawn full size: the current one, or the one under its sheet"""
+        return self.sheet_base() or self.current_screen
+
+    @Property(QObject, notify=currentScreenChanged)
+    def baseList(self):
+        """The selector screen drawn full size (None for screens with their own QML)"""
+        return self.list_screens.get(self.sheet_base() or self.current_screen)
+
+    @Property(bool, notify=currentScreenChanged)
+    def sheetShown(self):
+        """The current screen is shown as a sheet over baseScreen"""
+        return self.sheet_base() is not None
+
+    @Property(bool, notify=currentScreenChanged)
+    def canGoBack(self):
+        """There is a screen to go back to (the daw bar's back button)"""
+        return bool(self.screen_history)
+
+    @Property(str, notify=currentScreenChanged)
+    def layoutPanel(self):
+        """The daw bar's panel button that is lit (zynqt.layout.current_panel): by the screen
+        under a sheet"""
+        return zynlayout.current_panel(current_workflow(self.screen_history, self.current_screen),
+                                       self.sheet_base() or self.current_screen)
+
+    @Slot(str)
+    def panelSwitch(self, name):
+        """A panel button of the daw bar (zynqt.layout.PANEL_SWITCHES): its short CUIA, or its
+        bold one on its own screen (Tk's custom switch rule, as the keypad's keys)"""
+        pair = zynlayout.PANEL_SWITCHES.get(name)
+        if not pair:
+            logging.warning(f"no panel '{name}'")
+            return
+        short, bold = pair
+        cuia = bold if bold and current_screen_switch({"S": short, "B": bold}, self.get_current_screen()) else short
+        parts = cuia.split(" ", 1)
+        params = self.state_manager.parse_cuia_params(parts[1]) if len(parts) > 1 else []
+        self._run_cuia(parts[0], list(params or []))
+
+    @Slot()
+    def dismissSheet(self):
+        """A sheet closed by touch (the scrim, its close button, a swipe): BACK, as the keypad's
+        BACK key (its BACK S CUIA), so the screen's own back handling and Tk's rules apply"""
+        self._run_cuia("BACK", ["S"])
 
     @Property(bool, notify=animationsChanged)
     def animations(self):

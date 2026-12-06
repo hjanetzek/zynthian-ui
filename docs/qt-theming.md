@@ -408,6 +408,11 @@ docked keypad, else at the window's edge.
 
 ### Layout parts that follow the theme
 
+- Layout mode (`zyn.layoutMode`, `Theme.layoutMode`; [qt-layout-modes.md](qt-layout-modes.md)):
+  the frame is `LayoutKeypad.qml` (everything below) or `LayoutDaw.qml` (a bottom bar of
+  `BarButton`s, which use the theme's `KeyPlate` and the keypad keys' fills and LED colours;
+  options lists in a `Sheet`). Tokens `barHeight`, `barButtonWidth`, `barButtonMinWidth`,
+  `barBackground`, `barLit`, `barLedLabels`, `sheetWidth`, `sheetBackground`, `sheetEdge`.
 - Touch keypad: docked (beside and below the screens) or not shown; nothing else (the overlay
   keypad was removed 2026-11-18). `ZYNTHIAN_QT_KEYPAD="docked"` shows it, any other value (`off`,
   the former `overlay`) doesn't; a tap on the top bar's status area (as Tk's) and Admin > Docked

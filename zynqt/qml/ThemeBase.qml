@@ -258,6 +258,8 @@ QtObject {
     property real uiScale: 1.0
     property real screenPixelRatio: 1.0
     property bool keypadShown: false        // the keypad docked beside / below the screens
+    // The layout mode (zyn.layoutMode, zynqt/layout.py; Main.qml sets it): "keypad" or "daw"
+    property string layoutMode: "keypad"
     readonly property var _cfg: typeof zynConfig !== "undefined" ? zynConfig : null
     // false: ZYNTHIAN_UI_SCALE=auto counts as 1 (v4: the font size is made for its small panel).
     // "auto" goes by the height before screen scaling (screenHeight x uiScale): by the scaled one
@@ -292,6 +294,21 @@ QtObject {
     property real topBarHeight: 50          // without the enterprise frame
     property real keypadWidth: 192          // the touch keypad's side columns
     property real keypadKeyHeight: 100      // its bottom row
+    // The daw layout (LayoutDaw.qml, docs/qt-layout-modes.md): its bottom bar, the buttons in it
+    // (BarButton.qml: the theme's KeyPlate with a label), the side sheet of the options list
+    // (Sheet.qml). Button widths: at most barButtonWidth, narrower windows shrink them down to
+    // barButtonMinWidth, then the bar leaves out its less needed buttons
+    property real barHeight: Math.max(44, Math.min(72, Math.round(screenHeight / 12)))
+    property real barButtonWidth: Math.round(barHeight * 1.25)
+    property real barButtonMinWidth: Math.round(barHeight * 0.9)
+    property color barBackground: background
+    // A lit button (the panel shown, ALT, transport states): labels in barLit where the theme
+    // colours them with the keypad's LEDs (barLedLabels: tk, v4), a strip in it on the others
+    property color barLit: "#00fa00"
+    property bool barLedLabels: false
+    property real sheetWidth: Math.max(Math.min(360, screenWidth), Math.round(0.4 * screenWidth))
+    property color sheetBackground: listBackground
+    property color sheetEdge: keyText
     property real titleSize: 28             // the top bar's title
     property real listRowHeight: 44         // list entries
     property real listTextSize: 24

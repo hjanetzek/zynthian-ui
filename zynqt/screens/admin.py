@@ -12,7 +12,7 @@ from zyncoder.zyncore import lib_zyncore
 from zyngui import zynthian_admin_settings, zynthian_gui_config as cfg, zynthian_ui_scale
 import zynconf
 from zynconf import zynthian_paths
-from zynqt import theme as zyntheme
+from zynqt import layout as zynlayout, theme as zyntheme
 from zynqt.screens.base import NOT_PORTED, SelectorScreen, entry, separator
 
 TEST_AUDIO = f"{zynthian_paths.data_dir}/files/Audio/Oya.mp3"
@@ -159,6 +159,12 @@ class Admin(SelectorScreen):
                        lambda x: self.pick("Toggle Control", [(v, v) for v in s.MIXER_TOGGLES], cfg.mixer_toggle,
                                            lambda v: (s.set_mixer_toggle(v), self.ui.mixer_settings_changed())),
                        icon="settings.png", info="The toggle control to show at top of each mixer channel"))
+        e.append(entry(f"Layout ({zynlayout.MODES.get(self.ui.layoutMode, self.ui.layoutMode)})",
+                       lambda x: self.layout_menu(), icon="settings.png",
+                       info="The frame around the screens. Keypad: the top bar and the V5 keypad (docked or "
+                       "hidden), as on the kits. Touch DAW: a bar with screen switches, the screen's options, "
+                       "transport and help, options lists as sheets (tablets, touch laptops). Applied at once "
+                       "and saved."))
         e.append(entry(_check(self.ui.keypadDocked) + "Docked Touch Keypad", toggle(self.ui.toggleKeypadDocked),
                        icon="settings.png", info="The touch keys beside the screens (phones, touch-only devices). Also "
                        "shown / hidden by a tap on the top bar's status area."))
@@ -212,6 +218,11 @@ class Admin(SelectorScreen):
     def set_visible_launchers(self, value):
         zynthian_admin_settings.set_visible_launchers(value)
         self.ui.launcher.padsChanged.emit()
+
+    def layout_menu(self):
+        """The layout mode (zynqt.layout, ZYNTHIAN_QT_LAYOUT)"""
+        self.pick("Layout", [(_check(v == self.ui.layoutMode) + label, v) for v, label in zynlayout.MODES.items()],
+                  self.ui.layoutMode, self.ui.setLayoutMode)
 
     def touch_navigation_menu(self):
         """zynthian_gui_admin.touch_navigation_menu: None / keypad left / right, then restart"""

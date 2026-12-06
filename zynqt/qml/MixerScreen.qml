@@ -17,20 +17,28 @@ Item {
     property real launcherScroll: 0
 
     // Geometry as zynthian_gui_mixer.update_layout
-    readonly property int visibleChains: zyn.visibleChains > 0 ? zyn.visibleChains
-        : (width <= 400 ? 6 : width <= 600 ? 8 : width <= 800 ? 10 : width <= 1024 ? 12 : width <= 1280 ? 14 : 16)
+    // Screen scaling (docs/qt-theming.md): parts of the height and the strip count go by the
+    // size before scaling (refWidth / refHeight), then fewer, larger strips (Theme.fitCount)
+    readonly property real refWidth: width * Theme.uiScale
+    readonly property real refHeight: height * Theme.uiScale
+    readonly property int visibleChains: Theme.fitCount(zyn.visibleChains > 0 ? zyn.visibleChains
+        : (refWidth <= 400 ? 6 : refWidth <= 600 ? 8 : refWidth <= 800 ? 10 : refWidth <= 1024 ? 12 : refWidth <= 1280 ? 14 : 16))
     readonly property int stripWidth: Math.floor(width / (visibleChains + 0.2))
     readonly property int mainWidth: stripWidth + Math.floor(0.2 * stripWidth)
-    readonly property int buttonHeight: Math.floor(height * 0.07)
-    readonly property int legendHeight: Math.floor(height * 0.08)
-    readonly property int balanceHeight: Math.floor(height * 0.03)
-    readonly property int flagsHeight: Math.floor(height * 0.015)
+    readonly property int buttonHeight: Math.floor(refHeight * 0.07)
+    readonly property int legendHeight: Math.floor(refHeight * 0.08)
+    readonly property int balanceHeight: Math.floor(refHeight * 0.03)
+    readonly property int flagsHeight: Math.floor(refHeight * 0.015)
     readonly property int balanceY: 2 * buttonHeight + flagsHeight
     readonly property int faderY: balanceY + balanceHeight
     readonly property int legendY: height - legendHeight
     readonly property int faderHeight: legendY - faderY
     readonly property int launcherY: faderY + balanceHeight
-    readonly property int padHeight: Math.floor((legendY - launcherY) / (launcher.visiblePads + 0.2))
+    // Admin's Visible Launchers pads as high as before screen scaling (the rows above and the
+    // legend are in those units), as many of them as fit
+    readonly property real refPadHeight: (refHeight - legendHeight - launcherY) / (launcher.visiblePads + 0.2)
+    readonly property int shownPads: Math.max(1, Math.round((legendY - launcherY) / refPadHeight - 0.2))
+    readonly property int padHeight: Math.floor((legendY - launcherY) / (shownPads + 0.2))
     readonly property real padAreaHeight: padHeight * launcher.phrases
     function showPhrase(phrase) {
         const top = phrase * padHeight

@@ -20,25 +20,29 @@ Item {
     property real launcherScroll: 0
 
     // Geometry as zynthian_gui_mixer.update_layout
-    readonly property int visibleChains: zyn.visibleChains > 0 ? zyn.visibleChains
-        : (width <= 400 ? 6 : width <= 600 ? 8 : width <= 800 ? 10 : width <= 1024 ? 12 : width <= 1280 ? 14 : 16)
+    // Screen scaling (docs/qt-theming.md): parts of the height and the strip count go by the
+    // size before scaling (refWidth / refHeight), then fewer, larger strips (Theme.fitCount)
+    readonly property real refWidth: width * Theme.uiScale
+    readonly property real refHeight: height * Theme.uiScale
+    readonly property int visibleChains: Theme.fitCount(zyn.visibleChains > 0 ? zyn.visibleChains
+        : (refWidth <= 400 ? 6 : refWidth <= 600 ? 8 : refWidth <= 800 ? 10 : refWidth <= 1024 ? 12 : refWidth <= 1280 ? 14 : 16))
     // Launcher mode: fewer, larger strips and pads than tk's (about 1.8x the first launcher's),
     // pads about 0.18 x the screen height square; the rest scroll as in tk (the strips by a swipe
     // on the legend, the pads vertically)
-    readonly property int launcherChains: Math.max(3, Math.round(width / (Theme.screenHeight * 0.18)))
+    readonly property int launcherChains: Math.max(3, Math.round(width / (Theme.refHeight * 0.18)))
     readonly property int shownChains: launcherMode ? launcherChains : visibleChains
     readonly property int stripWidth: Math.floor(width / (shownChains + 0.2))
     readonly property int mainWidth: stripWidth + Math.floor(0.2 * stripWidth)
-    readonly property int buttonHeight: Math.floor(height * 0.07)
-    readonly property int legendHeight: Math.floor(height * 0.08)
-    readonly property int balanceHeight: Math.floor(height * 0.03)
-    readonly property int flagsHeight: Math.floor(height * 0.015)
+    readonly property int buttonHeight: Math.floor(refHeight * 0.07)
+    readonly property int legendHeight: Math.floor(refHeight * 0.08)
+    readonly property int balanceHeight: Math.floor(refHeight * 0.03)
+    readonly property int flagsHeight: Math.floor(refHeight * 0.015)
     readonly property int balanceY: 2 * buttonHeight + flagsHeight
     readonly property int faderY: balanceY + balanceHeight
     readonly property int legendY: height - legendHeight
     readonly property int faderHeight: legendY - faderY
     readonly property int launcherY: faderY + balanceHeight
-    readonly property int padRows: Math.max(2, Math.round((legendY - launcherY) / (Theme.screenHeight * 0.17)))
+    readonly property int padRows: Math.max(2, Math.round((legendY - launcherY) / (Theme.refHeight * 0.17)))
     readonly property int padHeight: Math.floor((legendY - launcherY) / (padRows + 0.2))
     readonly property real padAreaHeight: padHeight * launcher.phrases
     function showPhrase(phrase) {

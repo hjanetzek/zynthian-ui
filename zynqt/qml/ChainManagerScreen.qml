@@ -10,8 +10,8 @@ Item {
     readonly property var sel: cm.selection
     ChainManagerMetrics {
         id: m
-        screenWidth: root.width
-        screenHeight: root.height
+        screenWidth: root.width * Theme.uiScale
+        screenHeight: root.height * Theme.uiScale
     }
     readonly property int blockWidth: m.blockWidth
     readonly property int blockHeight: m.blockHeight

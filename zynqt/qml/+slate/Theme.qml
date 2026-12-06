@@ -39,12 +39,12 @@ ThemeBase {
     // Shapes: radius 4 for cards, pads, keys, buttons; 2 for bars; dots and the top bar round.
     // One gap between cards (6 px at 480); list rows have none
     readonly property real barRadius: 2
-    readonly property int cardGap: Math.max(3, Math.round(screenHeight * 0.0125))
+    readonly property int cardGap: Math.max(3, Math.round(refHeight * 0.0125))
     // Type (Open Sans, from the font size F): value 1.6F Regular; title and list F SemiBold caps;
     // name 0.75F SemiBold caps, at least 11 px at 480; micro 0.6F (pad corners, dB scale). Caps
     // everywhere but values, body text and names the user gave
     readonly property int valuePx: tkPx(1.6 * tkFontSize)
-    readonly property int namePx: Math.max(Math.round(11 * screenHeight / 480), tkPx(0.75 * tkFontSize))
+    readonly property int namePx: Math.max(Math.round(11 * refHeight / 480), tkPx(0.75 * tkFontSize))
     readonly property int microPx: Math.max(8, tkPx(0.6 * tkFontSize))
     // States: selected the select fill; an active container whose fill can't change (strip, pad,
     // node) a 2 px frameActive frame and nothing else; on / playing colour x padOn with the lit
@@ -179,10 +179,10 @@ ThemeBase {
 
     // Sizes: tk's, from its font size F (Theme.qml: zynthian_gui_config's), the top bar 0.75x
     readonly property int f: tkFontSize
-    topBarHeight: Math.round(0.75 * (screenWidth >= 800 ? Math.floor(screenHeight / 12) : Math.floor(screenHeight / 10)))
+    topBarHeight: Math.round(0.75 * (refWidth >= 800 ? Math.floor(refHeight / 12) : Math.floor(refHeight / 10)))
     titleSize: Math.round(topBarHeight * 0.55)
-    keypadWidth: Math.floor(screenWidth / 5)
-    keypadKeyHeight: screenHeight - Math.floor(5 * screenHeight / 6)
+    keypadWidth: Math.floor(Math.min(refWidth / 5, 0.4 * screenWidth))
+    keypadKeyHeight: Math.min(refHeight - Math.floor(5 * refHeight / 6), Math.floor(0.3 * screenHeight))
     // The daw layout's bar buttons: white labels as the keys, lit ones with a green strip
     barLit: paletteGreen
     listRowHeight: Math.ceil(1.8 * f)
@@ -197,7 +197,7 @@ ThemeBase {
     mainMenuColumns: _cfg && _cfg.mainMenuColumns > 0 ? _cfg.mainMenuColumns : 0
     addChainColumns: 0
     gridBackground: background
-    readonly property int _infoSideWidth: Math.floor(infoWidth * (screenWidth - (keypadShown ? keypadWidth : 0)))
+    readonly property int _infoSideWidth: Math.floor(infoWidth * (refWidth - (keypadShown ? keypadWidth * uiScale : 0)))
     infoTextSize: tkPx(Math.min(Math.max(Math.floor(0.7 * f), Math.floor(_infoSideWidth / 16)), f))
     controllerColumn: 0.25
     controlGridList: 0.2
@@ -211,7 +211,7 @@ ThemeBase {
     infoBackground: background
     dialogFrame: "transparent"
     // dialogs and the on-screen keyboard grow with the screen (the keyboard fills the width)
-    dialogScale: Math.max(1, Math.min(screenWidth / 800, screenHeight / 480))
+    dialogScale: Math.max(1, Math.min(refWidth / 800, refHeight / 480))
     xyFrame: panel
     keyboardBackground: g0
     keyboardHighlight: shade(paletteGreen, 0.6)     // as the dialogs' YES

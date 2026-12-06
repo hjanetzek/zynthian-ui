@@ -141,12 +141,13 @@ class Zyn(QObject):
     def __init__(self, launcher):
         super().__init__()
         self._launcher = launcher
+        self.visible = 4
     @Property(str, notify=changed)
     def currentScreen(self): return "launcher"
     @Property(QObject, constant=True)
     def launcherModel(self): return self._launcher
     @Property(int, notify=changed)
-    def visibleChains(self): return 4
+    def visibleChains(self): return self.visible
     @Property(bool, notify=changed)
     def movingChain(self): return False
     @Slot(int)
@@ -250,6 +251,20 @@ sw = ms.property("stripWidth")
 state("resize")
 drag(sw * 0.5, padY, -20 * sw, 0)
 state("resize-end")
+strips_model.set_active(strips_model.rowCount() - 1)   # the last chain selected: the view stays at the end
+spin(100)
+zyn.visible = 5                                     # more strips at once, narrower (as screen scaling)
+zyn.changed.emit()
+w.setProperty("width", 760)
+spin(300)
+sw = ms.property("stripWidth")
+state("more-strips")
+zyn.visible = 3
+zyn.changed.emit()
+w.setProperty("width", 640)
+spin(300)
+sw = ms.property("stripWidth")
+state("fewer-strips")
 ph = ms.property("padHeight")
 drag(sw * 1.5, padY, 0, -2.6 * ph)                  # pads: whole rows
 state("pads")
@@ -300,6 +315,9 @@ def test_the_launcher_scrolls_by_whole_strips_and_pads_to_the_last_one(tmp_path,
     assert s["drag-start"]["first"] == 0
     # a row inserted before the view, other strip widths: still whole strips, the end reachable
     assert s["resize-end"]["lastEnd"] == 0 and s["resize-end"]["first"] == s["resize-end"]["count"] - s["resize-end"]["page"]
+    # other numbers of strips at once (screen scaling) while at the end: still whole strips, at the end
+    for tag in ("more-strips", "fewer-strips"):
+        assert s[tag]["lastEnd"] == 0 and s[tag]["first"] == s[tag]["count"] - s[tag]["page"], (tag, s[tag])
     # the pads by whole rows, the last phrase reachable, also after a size change
     for tag in ("start", "pads", "pads-end", "pads-resize"):
         assert s[tag]["scroll"] % s[tag]["pad"] == 0, (tag, s[tag])

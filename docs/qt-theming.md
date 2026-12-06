@@ -341,16 +341,43 @@ sizes from the screen size) is made for 853x533, exactly as on a screen with a 1
 output scale. Text, rectangles and shapes are drawn sharp at the final size (Qt Quick's distance
 field text, vector geometry).
 
-What themes must do: nothing, as long as sizes are in logical pixels of the window, i.e. from
-`Theme.screenWidth` / `Theme.screenHeight` (already divided by the factor), the item sizes or
-fixed pixel values; never from `Screen.width`, `Screen.devicePixelRatio` or the window. Two
-tokens tell themes about the scaling, for the rare case they need it: `uiScale` (the factor) and
-`screenPixelRatio` (the screen's own scale). Tk's `ZYNTHIAN_UI_SCALE=auto` (the font size F from
-the screen height / 600) goes by the height before screen scaling (`screenHeight * uiScale`):
-by the scaled height it would shrink F by as much as everything is drawn larger, and the
-scaling would undo itself. So in the tk theme F-based sizes (fonts, list rows, paddings) grow
-with the scaling, while the sizes Tk takes from the screen size (top bar height / 12, the keypad
-a fifth of the width) stay a part of the screen, as in Tk.
+What themes must do: sizes come in three kinds.
+
+- **Pixels** (fixed values, Label sizes, classic's tokens, sizes from the font size F): nothing to
+  do. They are logical pixels of the scaled window and are drawn `uiScale` times larger.
+- **Parts of the screen** (Tk's top bar H / 12 or H / 10, the keypad W / 5 and H / 6, the
+  mixer's rows as parts of its height, the chain manager's blocks W / 12 x H / 16, the
+  selector's zselector H / 6, slate's gaps and dialogs): take them from **`Theme.refWidth` /
+  `Theme.refHeight`**, the screen before scaling (`screenWidth * uiScale`), or for a component's
+  own size from `width * Theme.uiScale` / `height * Theme.uiScale`. Taken from the window as it
+  is (`screenHeight`, `parent.height`), they shrink in logical pixels by as much as the scaling
+  draws them larger, and the scaling undoes itself: this is why the tk mixer, launcher, chain
+  manager, main menu and add chain and slate's top bar stayed the same size in the first
+  version. Cap what could crowd out the rest (tk: the keypad at most 0.4 of the width, its bottom
+  row 0.3 of the height).
+- **Counts that fill the screen** (grid columns of the main menu and add chain, the mixer's
+  visible strips, Admin's Visible Chains and Visible Launchers, v4's pads): pass them through
+  **`Theme.fitCount(n)`** (n / uiScale, rounded, at least 1). With a fixed count the cells stay a
+  part of the screen, so their text (a part of the cell) doesn't grow; with fitCount there are
+  fewer, larger ones (4 columns become 3 at 150 %, 5 at 75 %) and the rest scroll.
+
+Decisions by screen size (Tk's "below 800 px: 3 columns") use `refWidth` too: the base layout is
+the real screen's, then scaled. Tk's `ZYNTHIAN_UI_SCALE=auto` (F from the screen height / 600)
+goes by `refHeight` for the same reason. Never use `Screen.width`, `Screen.devicePixelRatio` or
+the window. The tokens `uiScale` (the factor) and `screenPixelRatio` (the screen's own scale)
+tell themes about the scaling.
+
+What stays a part of the screen on purpose: tk's chain control column (4 controller slots fill
+its height, as Tk's 4 knobs; the arcs and their values with them, the titles in F follow), the
+Grid layouts' cells (fixed rows and columns per page, docs/qt-grid-layout.md) and the controller
+column widths.
+
+**Checking it**: `ZYNTHIAN_QT_SCALE_AUDIT=DIR` makes the UI write the visible text and its size
+as drawn (font pixel size x the transforms above it x the device pixel ratio) to
+`DIR/<screen>-<percent>.json` after each change of the screen or the scaling
+(`zynqt/scale_audit.py`); `tools/scale_audit.py DIR` compares each screen's dumps at different
+scalings and lists the texts that grew by less than half of the scaling's change (exit code 1).
+tests/unit/test_qt_scale_audit.py checks the audit on a scene and the tk-based themes' tokens.
 
 Touch: `DragHandler.translation` is in window (scene) coordinates, so drags with `target: null`
 read the drag through `Theme.localDrag(item, centroid)` (the drag mapped into their item, as for

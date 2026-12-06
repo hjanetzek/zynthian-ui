@@ -145,6 +145,31 @@ def add_switch_timing(ui, window):
     return switched
 
 
+def add_scale_audit(ui, window, directory):
+    """ZYNTHIAN_QT_SCALE_AUDIT=DIR: after each change of the screen or the screen scaling, once
+    the UI has settled, the visible text and its drawn size to DIR/<screen>-<percent>.json
+    (zynqt/scale_audit.py; tools/scale_audit.py compares them)"""
+    from zynqt import scale_audit
+    timer = QTimer(window)
+    timer.setSingleShot(True)
+    timer.setInterval(1200)
+
+    def write():
+        screen = ui.currentList.screenName if ui.currentList is not None else ui.current_screen
+        path = os.path.join(directory, f"{screen}-{ui.uiScalePercent}.json")
+        try:
+            entries = scale_audit.dump(window, path)
+            logging.info(f"scale audit: {len(entries)} texts -> {path}")
+        except Exception as e:
+            logging.warning(f"scale audit: {e}")
+
+    timer.timeout.connect(write)
+    ui.currentScreenChanged.connect(timer.start)
+    ui.uiScaleChanged.connect(timer.start)
+    timer.start()
+    return timer.start
+
+
 def since_start():
     """Seconds since this process started (/proc/self/stat), for ZYNTHIAN_QT_TIMING's start-up
     times (docs/performance-measurement.md)"""
@@ -252,6 +277,7 @@ class QmlFrontend:
         self.engine = None
         self.filters = []
         self.timing = None
+        self.audit = None
 
     def load(self, theme_name):
         """Load Main.qml in theme_name (None / "": the default); the root window, None on a QML
@@ -304,6 +330,8 @@ class QmlFrontend:
         self.filters = [key_filter, activity_filter]
         if os.environ.get("ZYNTHIAN_QT_TIMING") == "1":
             self.timing = add_switch_timing(self.ui, root)
+        if os.environ.get("ZYNTHIAN_QT_SCALE_AUDIT"):
+            self.audit = add_scale_audit(self.ui, root, os.environ["ZYNTHIAN_QT_SCALE_AUDIT"])
         self.engine = engine
         self.ui.theme_name = theme
         logging.info(f"QML UI loaded, theme {theme} (selectors {selectors})")
@@ -321,6 +349,13 @@ class QmlFrontend:
         if self.timing:
             self.ui.currentScreenChanged.disconnect(self.timing)
             self.timing = None
+        if self.audit:
+            for signal in (self.ui.currentScreenChanged, self.ui.uiScaleChanged):
+                try:
+                    signal.disconnect(self.audit)
+                except (RuntimeError, TypeError):
+                    pass
+            self.audit = None
         self.filters = []
         engine.destroyed.connect(lambda *_: QTimer.singleShot(0, then))
         for root in engine.rootObjects():

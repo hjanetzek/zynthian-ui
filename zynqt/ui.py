@@ -26,6 +26,7 @@ from zyngine import zynthian_lv2
 from zyngine.zynthian_signal_manager import zynsigman
 from zyngine.zynthian_state_manager import zynthian_state_manager
 from zyngui import zynthian_gui_config, zynthian_admin_settings, zynthian_help, zynthian_power_control, zynthian_wiring
+from zyngui import zynthian_ui_scale
 from zyngui.zynthian_websocket import zynthian_websocket_feedback
 
 from zynqt.bridge import SignalBridge
@@ -144,6 +145,7 @@ class ZynUI(QObject, zynthian_websocket_feedback):
     altModeChanged = Signal()
     keypadDockedChanged = Signal()
     animationsChanged = Signal()
+    uiScaleChanged = Signal()
     touchColumnChanged = Signal()
     activeChainChannelChanged = Signal()
     infoChanged = Signal()
@@ -181,6 +183,11 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         # ZYNTHIAN_QT_TOUCH_COLUMN is "on". Admin > Screen toggles and saves both
         self._animations = os.environ.get("ZYNTHIAN_QT_ANIMATIONS", "on").strip().lower() != "off"
         self._touch_column = os.environ.get("ZYNTHIAN_QT_TOUCH_COLUMN", "off").strip().lower() == "on"
+        # Screen scaling (zyngui.zynthian_ui_scale, percent): the configured value (Admin > Screen
+        # Scaling, ZYNTHIAN_UI_SCREEN_SCALE) and the one shown, which the UI_SCALE_* CUIAs and
+        # Ctrl +/-/0 change until UI_SCALE_RESET or a restart (not saved)
+        self._ui_scale_setting = zynthian_ui_scale.configured()
+        self._ui_scale = self._ui_scale_setting
         self.state_manager = zynthian_state_manager()
         self.chain_manager = self.state_manager.chain_manager
         self.cuia_queue = self.state_manager.cuia_queue
@@ -533,6 +540,72 @@ class ZynUI(QObject, zynthian_websocket_feedback):
             zynconf.save_config({"ZYNTHIAN_QT_ANIMATIONS": "on" if self._animations else "off"})
         except Exception as e:
             logging.warning(f"Can't save the animations setting: {e}")
+
+    # Screen scaling: Main.qml lays the UI out in a window 1 / uiScale the size and draws it
+    # uiScale times larger (docs/qt-theming.md "Screen scaling")
+
+    @Property(float, notify=uiScaleChanged)
+    def uiScale(self):
+        return zynthian_ui_scale.factor(self._ui_scale)
+
+    @Property(int, notify=uiScaleChanged)
+    def uiScalePercent(self):
+        return self._ui_scale
+
+    @Property(int, notify=uiScaleChanged)
+    def uiScaleSetting(self):
+        return self._ui_scale_setting
+
+    def device_pixel_ratio(self):
+        """The screen's own scale (the compositor's output scale, QT_SCALE_FACTOR; fixed at start):
+        the window's device pixel ratio, else the primary screen's"""
+        try:
+            roots = self.frontend.engine.rootObjects() if self.frontend and self.frontend.engine else []
+            if roots:
+                return roots[0].devicePixelRatio()
+        except (AttributeError, RuntimeError):
+            pass
+        screen = QGuiApplication.primaryScreen()
+        return screen.devicePixelRatio() if screen is not None else 1.0
+
+    def ui_scale_text(self, percent=None):
+        """ "125%", with the screen's scale and what both give when the screen has one"""
+        return zynthian_ui_scale.effective_text(self._ui_scale if percent is None else percent,
+                                                self.device_pixel_ratio())
+
+    def set_ui_scale(self, percent, save=False, announce=True):
+        """Show the UI at percent (clamped); save: as the configured value too (Admin), else only
+        until UI_SCALE_RESET or a restart; announce: the short "Scale ..." message"""
+        percent = zynthian_ui_scale.clamp(percent)
+        if save:
+            try:
+                zynthian_admin_settings.set_screen_scale(percent)
+            except Exception as e:
+                logging.warning(f"Can't save the screen scaling: {e}")
+            self._ui_scale_setting = percent
+        changed = percent != self._ui_scale or save
+        self._ui_scale = percent
+        if changed:
+            logging.info(f"Screen scaling {self.ui_scale_text()}"
+                         f"{'' if save or percent == self._ui_scale_setting else ' (until reset)'}")
+            self.uiScaleChanged.emit()
+        if announce:
+            text = f"Scale {self.ui_scale_text()}"
+            if not save and percent != self._ui_scale_setting:
+                text += f"\n(Ctrl+0 / UI_SCALE_RESET: {zynthian_ui_scale.label(self._ui_scale_setting)})"
+            self.show_info(text, 2500)
+
+    def cuia_ui_scale_up(self, params=None):
+        """The whole UI one step larger (zynthian_ui_scale.STEPS) until UI_SCALE_RESET / restart"""
+        self.set_ui_scale(zynthian_ui_scale.step(self._ui_scale, 1))
+
+    def cuia_ui_scale_down(self, params=None):
+        """The whole UI one step smaller until UI_SCALE_RESET / restart"""
+        self.set_ui_scale(zynthian_ui_scale.step(self._ui_scale, -1))
+
+    def cuia_ui_scale_reset(self, params=None):
+        """Back to the configured scaling (Admin > Screen Scaling)"""
+        self.set_ui_scale(self._ui_scale_setting)
 
     @Property(bool, notify=touchColumnChanged)
     def touchColumn(self):

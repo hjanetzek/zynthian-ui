@@ -9,7 +9,7 @@ import subprocess
 
 import zynautoconnect
 from zyncoder.zyncore import lib_zyncore
-from zyngui import zynthian_admin_settings, zynthian_gui_config as cfg
+from zyngui import zynthian_admin_settings, zynthian_gui_config as cfg, zynthian_ui_scale
 import zynconf
 from zynconf import zynthian_paths
 from zynqt import theme as zyntheme
@@ -37,6 +37,14 @@ class Admin(SelectorScreen):
     def __init__(self, ui, parent=None):
         super().__init__(ui, parent)
         self.test_audio_proc = None
+        # Screen Scaling's label follows the keys while Admin is shown
+        signal = getattr(ui, "uiScaleChanged", None)
+        if signal is not None:
+            signal.connect(self._ui_scale_changed)
+
+    def _ui_scale_changed(self):
+        if self.ui.list_screens.get(self.ui.current_screen) is self:
+            self.fill()
 
     def pick(self, title, choices, current, action):
         """Options list of (label, value), the current value selected; action(value) then refill"""
@@ -172,6 +180,12 @@ class Admin(SelectorScreen):
         e.append(separator("> SCREEN"))
         e.append(entry(f"Theme ({self.running_theme()})", lambda x: self.theme_menu(), icon="settings.png",
                        info="The look of the user interface. Saved for the next start."))
+        e.append(entry(f"Screen Scaling ({self.screen_scale_label()})", lambda x: self.screen_scale_menu(),
+                       icon="settings.png",
+                       info="The size of everything on the screen, on top of the screen's own scale "
+                       f"(now {self.ui.ui_scale_text()}); the layout follows as on a screen with larger "
+                       "or smaller pixels. Applied at once and saved. Ctrl +/- (UI_SCALE_UP / "
+                       "UI_SCALE_DOWN) change it until Ctrl+0 (UI_SCALE_RESET) or a restart."))
         e.append(entry(_check(self.ui.animations) + "Animations", toggle(self.ui.toggleAnimations),
                        icon="settings.png", info="Colour transitions, the MIDI learn pulse and press feedback "
                        "in themes that animate (enterprise). Off: everything changes at once. Saved."))
@@ -218,6 +232,27 @@ class Admin(SelectorScreen):
         choices = [(f"Default ({default})", "")] + [(label, v) for v, label in LAYOUT_LABELS.items()]
         self.pick("Chain Control Layout", [(_check(v == cc.layout_setting) + label, v) for label, v in choices],
                   cc.layout_setting, cc.set_layout_setting)
+
+    # Screen scaling (ZYNTHIAN_UI_SCREEN_SCALE, zyngui/zynthian_ui_scale.py)
+
+    def screen_scale_label(self):
+        """The configured scaling, and the one shown when the keys changed it"""
+        text = zynthian_ui_scale.label(self.ui.uiScaleSetting)
+        if self.ui.uiScalePercent != self.ui.uiScaleSetting:
+            text += f", now {zynthian_ui_scale.label(self.ui.uiScalePercent)}"
+        return text
+
+    def screen_scale_menu(self):
+        setting = self.ui.uiScaleSetting
+
+        def label(percent):
+            text = zynthian_ui_scale.label(percent)
+            if percent == zynthian_ui_scale.DEFAULT:
+                text += " (the screen's own)"
+            return _check(percent == setting) + text
+
+        self.pick("Screen Scaling", [(label(p), p) for p in zynthian_ui_scale.STEPS], setting,
+                  lambda p: self.ui.set_ui_scale(p, save=True))
 
     # Theme (ZYNTHIAN_QT_THEME, zynqt/theme.py)
 

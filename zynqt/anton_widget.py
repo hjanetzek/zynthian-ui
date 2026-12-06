@@ -1,11 +1,11 @@
-"""Lua widgets of Electra presets in the Qt UI (docs/qt-electra-layout.md "Widget cells"): the
+"""Lua widgets of Electra presets in the Qt UI (docs/qt-grid-layout.md "Widget cells"): the
 QML module AntonWidget (Anton's native QQuickPaintedItem that replays a widget's display
 list, host/widget/), found next to libanton.so and added to each QML engine's import path,
-and ElectraWidgetPy, the Python fallback with the same properties, which draws the frame with
+and AntonWidgetPy, the Python fallback with the same properties, which draws the frame with
 zynlibs/anton/anton_widget.render() into an image when the module can't be loaded.
 
 The module is checked once per process (an `import AntonWidget` item created in the first
-engine); a failure is logged once and the cells use the fallback (QML: zynElectraWidget is
+engine); a failure is logged once and the cells use the fallback (QML: zynAntonWidget is
 "native" or "python").
 """
 
@@ -53,7 +53,7 @@ def qml_dir():
 
 def register_qml():
     """The fallback's QML type (before the first engine loads)"""
-    qmlRegisterType(ElectraWidgetPy, "Zynthian", 1, 0, "ElectraWidgetPy")
+    qmlRegisterType(AntonWidgetPy, "Zynthian", 1, 0, "AntonWidgetPy")
 
 
 def setup(engine):
@@ -68,7 +68,7 @@ def setup(engine):
             _mode, _reason = "python", "no AntonWidget module found (ZYNTHIAN_ANTON_QML, beside libanton.so, /usr/lib/zynthian/qml)"
         else:
             component = QQmlComponent(engine)
-            component.setData(QByteArray(TEST_QML), "electra-widget-check.qml")
+            component.setData(QByteArray(TEST_QML), "anton-widget-check.qml")
             item = component.create() if component.isReady() else None
             if item is not None:
                 _mode = "native"
@@ -114,12 +114,12 @@ def mapping(width, height, logical_w, logical_h, preserve_aspect):
     return sx, sy, ox, oy
 
 
-class ElectraWidgetPy(QQuickPaintedItem):
+class AntonWidgetPy(QQuickPaintedItem):
     """The AntonWidget item's fallback: the same properties (frame, generation, theme,
     preserveAspect; logicalWidth/Height, valid; toLogical). The frame is rendered by
     anton_widget.render() into an image at the item's size and device pixel ratio when the
     frame, the size or the theme change; paint() draws that image. Touch is the QML cell's
-    (ElectraWidgetCell), as for the native item."""
+    (GridWidgetCell), as for the native item."""
 
     frameChanged = Signal()
     generationChanged = Signal()
@@ -223,7 +223,7 @@ class ElectraWidgetPy(QQuickPaintedItem):
         try:
             self._image = anton_widget.render(self._frame, w, h, dpr, self._palette or None, self._aspect)
         except Exception as e:
-            logging.warning(f"ElectraWidgetPy: can't draw the frame => {e}")
+            logging.warning(f"AntonWidgetPy: can't draw the frame => {e}")
             self._image = None
         self._image_key = key
         return self._image

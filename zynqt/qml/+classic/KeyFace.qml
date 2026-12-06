@@ -63,8 +63,9 @@ Item {
         text: face.subLabel
         color: main.color
         opacity: Theme.keyFilled ? 1 : 0.8
-        // Not above the function label shrunk into a narrow key
-        size: Math.min(12, main.fontInfo.pixelSize / Theme.fontScale)
+        // Small in narrow or low keys: from the key's size (not the function label's fitted size,
+        // which depends on this label's height: a binding loop)
+        size: Math.min(12, Math.min(face.height * 0.18, face.width * 0.14) / Theme.fontScale)
         title: true
     }
 }

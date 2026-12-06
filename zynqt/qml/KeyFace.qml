@@ -61,6 +61,8 @@ Item {
         color: face.ledColor
         opacity: 0.8
         font.family: Theme.fontFamily
-        font.pixelSize: Math.min(Theme.tkPx(Math.floor(0.6 * face.fontPt)), main.fontInfo.pixelSize)
+        // capped by the key's size, not by the function label's fitted size (which depends on
+        // this label's height: a binding loop)
+        font.pixelSize: Math.min(Theme.tkPx(Math.floor(0.6 * face.fontPt)), Math.round(Math.min(face.height * 0.22, face.width * 0.16)))
     }
 }

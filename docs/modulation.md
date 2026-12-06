@@ -1,6 +1,6 @@
 # Modulation bindings on controllers
 
-A modulation source (a built-in LFO, a MIDI CC, later the Electra source engine's lanes) moves a
+A modulation source (a built-in LFO, a MIDI CC, later the Anton engine's lanes) moves a
 controller's value **around its base**, at up to 100 Hz, without changing the base. Learned MIDI
 CCs set a controller absolutely; a binding in `modulate` mode adds to it. Plan: electra-one
 `docs/zynthian-page-model.md` §5, §9 (milestone M2).
@@ -156,7 +156,7 @@ The Qt UI's learn UX is below ("UX"); scripts can drive the manager through `too
 ## UX (M5, Qt UI)
 
 Plan: electra-one `docs/zynthian-page-model.md` §5 "Learn UX", §7 M5. As built (details, the
-exact three-touch path and screenshots' context: docs/qt-electra-layout.md "Modulation"):
+exact three-touch path and screenshots' context: docs/qt-grid-layout.md "Modulation"):
 
 - **Indicator** on every chain control layout's cells: a strip at the bottom with the effective
   value's marker while a controller is modulated (polled at 50 ms).
@@ -191,7 +191,7 @@ then are the baseline; if exactly one moves, it is picked; later the one source 
 start. So with a single running lane it is picked at once, with an LFO running too the list
 decides unless the user moves another source.
 
-## For the Electra source engine (M4)
+## For the Anton engine (M4)
 
 Per lane, when the emulator reports it:
 

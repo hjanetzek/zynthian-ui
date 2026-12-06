@@ -1,13 +1,13 @@
-"""zyngui.zynthian_electra_model: chains as groups, processors as slots, row-packed pages, the
+"""zyngui.zynthian_grid_model: chains as groups, processors as slots, row-packed pages, the
 active row and its encoders, state following zynthian, the input API and polling by value
-(electra-one docs/zynthian-page-model.md §2, §10; docs/qt-electra-layout.md)."""
+(electra-one docs/zynthian-page-model.md §2, §10; docs/qt-grid-layout.md)."""
 
 from types import SimpleNamespace
 
 import pytest
 
 from zyngine.zynthian_controller import zynthian_controller as Controller
-from zyngui import zynthian_electra_model as em
+from zyngui import zynthian_grid_model as em
 
 
 def ctrl(symbol, **options):
@@ -102,7 +102,7 @@ def setup():
 
 
 def model_of(cm, **kw):
-    m = em.ElectraModel(cm, **kw)
+    m = em.GridModel(cm, **kw)
     m.build()
     return m
 

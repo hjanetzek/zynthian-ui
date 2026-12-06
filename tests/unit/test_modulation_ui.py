@@ -10,7 +10,7 @@ import pytest
 from zyngine.zynthian_controller import zynthian_controller as Controller
 from zyngine.zynthian_modulation import ModulationManager, ModulationSource
 from zyngui import zynthian_modulation_ui as mui
-from zyngui import zynthian_electra_model as em
+from zyngui import zynthian_grid_model as em
 
 
 class Engine:
@@ -76,9 +76,9 @@ class Chain:
 
 @pytest.fixture
 def world():
-    """Two chains: 1 "Lead" (an Electra source with two lanes, a synth), 2 "Bass" (a source with a
+    """Two chains: 1 "Lead" (an Anton source with two lanes, a synth), 2 "Bass" (a source with a
     lane, a synth); an LFO and a MIDI CC source"""
-    src_engine = Engine("Electra")
+    src_engine = Engine("Anton")
     src_engine.provides_modulation_sources = True
     src1 = Proc(10, 1, "Send LFO", ["e1"], src_engine)
     syn1 = Proc(11, 1, "Nekobi", ["cutoff", "reso"])
@@ -126,7 +126,7 @@ def test_target_choices_are_the_modulatable_controllers(world):
     assert [(p.name, [z.symbol for z in zs]) for p, zs in choices] == [("Send LFO", ["e1"]), ("Nekobi", ["cutoff"])]
 
 
-def test_electra_model_has_a_lanes_page_for_a_source_processor(world):
+def test_grid_model_has_a_lanes_page_for_a_source_processor(world):
     chain = world.cm.chains[1]
     slots = em.build_slots(chain)
     pages = em.build_pages(slots[0], chain, 6, 6)

@@ -1,4 +1,4 @@
-// The detail view of one controller (docs/qt-electra-layout.md "Modulation", docs/modulation.md
+// The detail view of one controller (docs/qt-grid-layout.md "Modulation", docs/modulation.md
 // "UX"), over chain control in every layout: opened by a long press on a cell of the electra
 // layout or by the controller options' "Modulation...". At the left a bigger control (the
 // theme's ControlCell with the modulation marker; drag or wheel: the base value) and its MIDI

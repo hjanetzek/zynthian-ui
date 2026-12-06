@@ -1,4 +1,4 @@
-"""Chain control's electra layout (zynqt.screens.control_electra, docs/qt-electra-layout.md): the
+"""Chain control's electra layout (zynqt.screens.control_electra, docs/qt-grid-layout.md): the
 Electra-like pages follow chain control's page, the four controller slots (encoders, MIDI learn,
 options) hold the active row's window, arrows walk the rows, touch selects rows, ZYNPOT 4/5 turn
 the row's last columns; the other layouts are unchanged."""

@@ -8,7 +8,7 @@
 // their screens (Tk shows them as subscreens in place). In a grid layout (ZYNTHIAN_QT_CONTROL_LAYOUT
 // grid4x6 / grid8x6: ControlGrid, docs/qt-control-grid.md) the grid takes the page list's and the
 // controllers' place, except on pages with a widget; so do the Electra-like pages (electra,
-// electra4x2: ElectraLayout, docs/qt-electra-layout.md). A controller's detail view (ModulationDetail:
+// electra4x2: ElectraLayout, docs/qt-grid-layout.md). A controller's detail view (ModulationDetail:
 // its modulation bindings and MIDI learn) covers it all while shown.
 import QtQuick
 

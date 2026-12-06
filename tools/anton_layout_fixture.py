@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""The test fixture of zyngine/electra_layout.py (a copy of electra-one's tools/lv2/electra_layout.py):
+"""The test fixture of zyngine/anton_layout.py (a copy of electra-one's tools/lv2/anton_layout.py):
 real engines' controller screens and the pages electra-one's tool makes of them, so
-tests/unit/test_electra_layout.py can check that the copy gives the same pages (docs/qt-electra-layout.md).
+tests/unit/test_anton_layout.py can check that the copy gives the same pages (docs/qt-grid-layout.md).
 
     # 1. controller screens as neutral controls (JSON), from zynthian's engines (needs zyngine
-    #    importable: run it in the test VM, tools/test_vm.sh shell python3 tools/electra_layout_fixture.py ...)
-    tools/electra_layout_fixture.py engines -o engines.json
+    #    importable: run it in the test VM, tools/test_vm.sh shell python3 tools/anton_layout_fixture.py ...)
+    tools/anton_layout_fixture.py engines -o engines.json
     #    or from LV2 bundles with electra-one's lv2model (zynthian's grouping of LV2 ports)
-    tools/electra_layout_fixture.py lv2 --electra-one ~/bastel/github/electra-one -o lv2.json BUNDLE.lv2 ...
-    # 2. the expected pages from electra-one's electra_layout.py (the 2 x 2 pages; the row pages
+    tools/anton_layout_fixture.py lv2 --electra-one ~/bastel/github/electra-one -o lv2.json BUNDLE.lv2 ...
+    # 2. the expected pages from electra-one's anton_layout.py (the 2 x 2 pages; the row pages
     #    from electra-one's pack_rows when it has one, else from this repository's copy, noted
     #    in the fixture as "rows_source")
-    tools/electra_layout_fixture.py generate --electra-one ~/bastel/github/electra-one \\
-        -o tests/unit/data/electra_layout_fixture.json engines.json lv2.json
+    tools/anton_layout_fixture.py generate --electra-one ~/bastel/github/electra-one \\
+        -o tests/unit/data/anton_layout_fixture.json engines.json lv2.json
 """
 
 import argparse
@@ -100,7 +100,7 @@ def engines_cases():
     sys.path.insert(0, str(REPO))
     import tests.bootstrap  # noqa: F401  (fakes for zyncore, a sandbox)
     from zyngine.zynthian_controller import zynthian_controller
-    from zyngui.zynthian_electra_model import zctrl_control
+    from zyngui.zynthian_grid_model import zctrl_control
     import importlib
     # (the modules: zyngine's package exports the classes under the modules' names)
     zynadd = importlib.import_module("zyngine.zynthian_engine_zynaddsubfx")
@@ -161,12 +161,12 @@ def engines_cases():
 
 def lv2_cases(electra_one, bundles):
     sys.path.insert(0, str(Path(electra_one) / "tools" / "lv2"))
-    import lv2_to_electra
+    import lv2_to_anton
     import lv2model
     cases = []
     for bundle in bundles:
         for plugin in lv2model.load_bundle(Path(bundle)):
-            screens = lv2_to_electra.screens(plugin)
+            screens = lv2_to_anton.screens(plugin)
             cases.append({"name": plugin.name, "screens": [
                 {"page": n, "key": k, "group": g, "controls": [control_dict(c) for c in cs]}
                 for n, k, g, cs in screens]})
@@ -197,10 +197,10 @@ def main():
         print(f"{args.output}: {len(cases)} cases")
         return
 
-    source = Path(args.electra_one) / "tools" / "lv2" / "electra_layout.py"
-    theirs = load_module(source, "electra_layout_upstream")
-    ours_path = REPO / "zyngine" / "electra_layout.py"
-    ours = load_module(ours_path, "electra_layout_zynthian")
+    source = Path(args.electra_one) / "tools" / "lv2" / "anton_layout.py"
+    theirs = load_module(source, "anton_layout_upstream")
+    ours_path = REPO / "zyngine" / "anton_layout.py"
+    ours = load_module(ours_path, "anton_layout_zynthian")
     has_rows = hasattr(theirs, "pack_rows")
     row_layout = theirs if has_rows else ours
     try:
@@ -212,9 +212,9 @@ def main():
     for path in args.inputs:
         cases += json.loads(Path(path).read_text())["cases"]
     fixture = {
-        "source": f"electra-one tools/lv2/electra_layout.py {commit}".strip(),
+        "source": f"anton-ctrl tools/lv2/anton_layout.py {commit}".strip(),
         "source_sha256": sha(shared_part(source.read_text())),
-        "rows_source": "electra-one" if has_rows else "zynthian-ui zyngine/electra_layout.py (electra-one has no "
+        "rows_source": "anton-ctrl" if has_rows else "zynthian-ui zyngine/anton_layout.py (anton-ctrl has no "
                                                       "row packing yet: regenerate when it has)",
         "cases": [dict(case, expected=expected(theirs, case, row_layout)) for case in cases],
     }

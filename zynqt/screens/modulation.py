@@ -1,4 +1,4 @@
-"""Chain control's modulation UX for QML (docs/qt-electra-layout.md "Modulation", docs/modulation.md
+"""Chain control's modulation UX for QML (docs/qt-grid-layout.md "Modulation", docs/modulation.md
 "UX"): the cells' indicator, the detail view of one controller, the learn modulation mode, the
 lanes of a source processor and "bind to...". The logic is zyngui.zynthian_modulation_ui's (UI
 independent); this is its Qt face, owned by ChainControl and polled at its 50 ms tick.

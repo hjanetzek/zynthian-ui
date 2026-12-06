@@ -1,4 +1,4 @@
-"""Chain control's modulation UX in the Qt UI (zynqt.screens.modulation, docs/qt-electra-layout.md
+"""Chain control's modulation UX in the Qt UI (zynqt.screens.modulation, docs/qt-grid-layout.md
 "Modulation"): the electra layout's long press opens the detail view, a tap on a lane binds it
 (the three-touch path), depth / mode / remove, the cells' indicator, the learn modulation mode
 (cell, then a moving lane or a picked one, MIDI CC), the lanes page of a source processor and its
@@ -59,7 +59,7 @@ def world(app, monkeypatch):
     a, b = base.Chain(1, "Lead", 2), base.Chain(2, "Pad", 1)
     # chain 1: a source processor (lanes) before its synth
     src = base.Proc("Send LFO", [("Main", [base.ctrl("rate")])], a)
-    src.engine = Engine("Electra", sources=True)
+    src.engine = Engine("Anton", sources=True)
     a.procs.insert(0, src)
     pid = 1
     for chain in (a, b):

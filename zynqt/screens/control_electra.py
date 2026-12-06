@@ -1,5 +1,5 @@
 """Chain control's "electra" layouts (ZYNTHIAN_QT_CONTROL_LAYOUT electra / electra4x2): the
-Electra-like page model (zyngui.zynthian_electra_model) for QML. docs/qt-electra-layout.md
+Electra-like page model (zyngui.zynthian_grid_model) for QML. docs/qt-electra-layout.md
 
 ElectraLayoutModel is the model as QML sees it: the group bar (chains), the slot tiles (the chain
 controllers, the processors, the mixer strip), the page tabs of the current slot, the grid's
@@ -8,7 +8,7 @@ layouts' themed ControlCell draws them) and the active row with the encoders' wi
 
 The selection is chain control's: a tap on a group activates its chain, a tap on a slot, page or
 row selects the zynthian controller screen of its first controller (ChainControl.setPage), and
-chain control's page changes move the model there (ElectraModel.follow). Chain control's four
+chain control's page changes move the model there (GridModel.follow). Chain control's four
 controller slots (ChainControl.controllers: the encoders, MIDI learn by knob push, the options)
 hold the active row's window: zynthian's 4 encoders turn columns 0-3 of a row of 6, then 4-5
 (ARROW_UP / ARROW_DOWN walk the windows, rows, pages and slots); ZYNPOT 4 and 5 turn columns 4
@@ -23,7 +23,7 @@ import time
 from PySide6.QtCore import QByteArray, QObject, QTimer, Property, Signal, Slot
 
 from zyngui import zynthian_control_grid_data as gd
-from zyngui import zynthian_electra_model as em
+from zyngui import zynthian_grid_model as em
 from zynqt.screens.control import ControllerProxy
 
 # The layouts: name -> (columns, rows)
@@ -34,7 +34,7 @@ LAYOUTS = {
 ENCODERS = 4                    # zynthian's (V5): chain control's controller slots
 MAX_CELLS = max(c * r for c, r in LAYOUTS.values())
 POT_TOUCH_MS = 600              # an encoder on a widget is "touched" until this long after its last turn
-# ZE_TOUCH_* / ZE_POT_* (electra-one include/zynelectra.h)
+# ANTON_TOUCH_* / ANTON_POT_* (electra-one include/anton.h)
 TOUCH_DOWN, TOUCH_MOVE, TOUCH_UP, TOUCH_CLICK, TOUCH_DOUBLECLICK = 1, 2, 3, 5, 6
 POT_TOUCH_DOWN, POT_CHANGE, POT_TOUCH_UP = 1, 2, 3
 # A widget cell's touch points (WidgetGestures; docs/qt-electra-layout.md "Widget cells"), in
@@ -63,13 +63,13 @@ class _Point:
 
 class WidgetGestures:
     """The touch points of a widget cell, each on its own (ids 0-9): Down, Move and Up go to the
-    widget's touch callback as they come (ze_touch_control); a press released within TAP_MS that
+    widget's touch callback as they come (anton_touch_control); a press released within TAP_MS that
     moved less than TAP_SLOP_PX is a tap: Click, or DoubleClick for a second tap within
     DOUBLE_TAP_MS and DOUBLE_TAP_PX. Past TAP_SLOP_PX it's a drag (no Click): on a widget whose
     script has knob callbacks (hasPotCallback) a virtual knob, the knob of the place it was
-    pressed at (ElectraModel.pot_at): ZE_POT_TOUCH_DOWN, ZE_POT_TURN steps (DRAG_STEPS_PER_PX;
+    pressed at (GridModel.pot_at): ANTON_POT_TOUCH_DOWN, ANTON_POT_TURN steps (DRAG_STEPS_PER_PX;
     up = more, and right = more on a cell wider than tall: the larger of the two movements), then
-    ZE_POT_TOUCH_UP. Fine (ZE_POT_TURN_FINE) while another finger rests on the cell (pressed, not
+    ANTON_POT_TOUCH_UP. Fine (ANTON_POT_TURN_FINE) while another finger rests on the cell (pressed, not
     moved past TAP_SLOP_PX)."""
 
     def __init__(self, proxy, clock=None):
@@ -140,16 +140,16 @@ class WidgetGestures:
 
 
 def _electra_engine_module():
-    """zyngine.zynthian_engine_electra, the module (zyngine's star import shadows its name)"""
+    """zyngine.zynthian_engine_anton, the module (zyngine's star import shadows its name)"""
     try:
-        return importlib.import_module("zyngine.zynthian_engine_electra")
+        return importlib.import_module("zyngine.zynthian_engine_anton")
     except Exception as e:
         logging.debug(f"no Electra engine module: {e}")
         return None
 
 
 class _FrameRelay(QObject):
-    """Widget frames from the Electra runtime's poller thread to the UI thread (a queued signal)"""
+    """Widget frames from the Anton runtime's poller thread to the UI thread (a queued signal)"""
     frame = Signal(object, int)
 
     def __call__(self, engine, control):
@@ -171,7 +171,7 @@ class ElectraCellProxy(ControllerProxy):
         self.changed.connect(self.cellChanged)
         self.pos = index
         self.owner = owner      # ElectraLayoutModel
-        self.cell = None        # the model's ElectraCell starting here, None
+        self.cell = None        # the model's GridCell starting here, None
         self._frame = QByteArray()
         self._generation = 0
         self.gestures = WidgetGestures(self)
@@ -218,7 +218,7 @@ class ElectraCellProxy(ControllerProxy):
     def rowSpan(self):
         return self.cell.rows if self.cell is not None else 1
 
-    # A widget cell (kind "widget"): its frame for the ElectraWidget item, touch and knobs
+    # A widget cell (kind "widget"): its frame for the AntonWidget item, touch and knobs
 
     @property
     def widget_key(self):
@@ -247,8 +247,8 @@ class ElectraCellProxy(ControllerProxy):
 
     @Slot(int, float, float, int)
     def widgetTouched(self, event, x, y, touch_id):
-        """A touch point on the widget (its logical coordinates, as the ElectraWidget item maps
-        them): to the widget's touch callback (ze_touch_control, queued)"""
+        """A touch point on the widget (its logical coordinates, as the AntonWidget item maps
+        them): to the widget's touch callback (anton_touch_control, queued)"""
         key = self.widget_key
         if key is not None:
             key[0].widget_touch(key[1], event, x, y, touch_id)
@@ -256,7 +256,7 @@ class ElectraCellProxy(ControllerProxy):
     @Slot(int, int, float, float, float, float, float, float)
     def widgetPoint(self, event, touch_id, x, y, lx, ly, w, h):
         """A touch point on the widget cell (WidgetGestures): x, y px of the cell (w x h px), lx,
-        ly in the widget's logical coordinates (as the ElectraWidget item maps them)"""
+        ly in the widget's logical coordinates (as the AntonWidget item maps them)"""
         self.gestures.point(event, touch_id, x, y, lx, ly, w, h)
 
     @Property(bool, notify=stateChanged)
@@ -275,7 +275,7 @@ class ElectraCellProxy(ControllerProxy):
         return row * self.model.columns + column
 
     def knob_down(self, pos):
-        """A drag starting at a place: its widget knob touched (ZE_POT_TOUCH_DOWN), (cell,
+        """A drag starting at a place: its widget knob touched (ANTON_POT_TOUCH_DOWN), (cell,
         potId); None: no knob there (or the script has no knob callbacks)"""
         if not self.widgetKnob:
             return None
@@ -459,7 +459,7 @@ class ElectraLayoutModel(QObject):
         self.control = control
         self.name = "electra"
         columns, rows = LAYOUTS[self.name]
-        self.model = em.ElectraModel(control.chain_manager, columns, rows, ENCODERS)
+        self.model = em.GridModel(control.chain_manager, columns, rows, ENCODERS)
         self.model.on_group = self._on_group
         self.model.on_screen = self._on_screen
         self.model.add_listener(self._event)
@@ -507,7 +507,7 @@ class ElectraLayoutModel(QObject):
 
     def sync_watch(self):
         """The runtime's visible set: the widgets of the page shown (while chain control shows the
-        layout), ze_widget_watch 1 for the new ones, 0 for those gone"""
+        layout), anton_widget_watch 1 for the new ones, 0 for those gone"""
         shown = self.control.shown and self.control._is_electra()
         want = set()
         if shown:
@@ -533,7 +533,7 @@ class ElectraLayoutModel(QObject):
                 p.set_frame(*engine.widget_frame(control))
 
     def pot_turn(self, pos, delta, fine=False):
-        """An encoder's detents on a place: a widget's knob there gets them (ze_pot_control, the
+        """An encoder's detents on a place: a widget's knob there gets them (anton_pot_control, the
         encoder touched before and let go POT_TOUCH_MS after its last turn). False: no widget
         knob at pos"""
         cell, pot = self.model.pot_at(pos)
@@ -559,7 +559,7 @@ class ElectraLayoutModel(QObject):
 
     def pot_hold(self, cell, pot, on):
         """A finger's drag on a widget's knob begins (on) or ends: the knob touched while any
-        finger or encoder holds it (one ZE_POT_TOUCH_DOWN, one ZE_POT_TOUCH_UP)"""
+        finger or encoder holds it (one ANTON_POT_TOUCH_DOWN, one ANTON_POT_TOUCH_UP)"""
         key = (cell.engine, cell.widget["control"], pot)
         n = self._pot_holds.get(key, 0)
         if on:

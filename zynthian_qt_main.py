@@ -276,13 +276,13 @@ class QmlFrontend:
         # UI theme: file selectors, so zynqt/qml/+<theme>/X.qml replaces X.qml (its Theme.qml, the
         # components it draws differently); tk is zynqt/qml/ itself
         ctx.setContextProperty("zynThemeName", theme)
-        # Lua widgets of Electra presets: electra-one's ElectraWidget module on the import path,
+        # Lua widgets of Electra presets: Anton's AntonWidget module on the import path,
         # or the Python fallback (zynqt/electra_widget.py; checked once per process)
         from zynqt import electra_widget
         try:
             ctx.setContextProperty("zynElectraWidget", electra_widget.setup(engine))
         except Exception as e:
-            logging.exception(f"ElectraWidget: {e}")
+            logging.exception(f"AntonWidget: {e}")
             ctx.setContextProperty("zynElectraWidget", "python")
         if selectors:
             engine.setExtraFileSelectors(selectors)

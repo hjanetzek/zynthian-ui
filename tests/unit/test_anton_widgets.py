@@ -1,12 +1,12 @@
-"""Lua widget cells in chain control's electra layout (zyngui.zynthian_electra_model,
-zynqt.screens.control_electra, zynqt.electra_widget; docs/qt-electra-layout.md "Widget cells"):
+"""Lua widget cells in chain control's electra layout (zyngui.zynthian_grid_model,
+zynqt.screens.control_electra, zynqt.electra_widget; docs/qt-grid-layout.md "Widget cells"):
 the span from an Electra control's bounds (6 x 6, 4 x 2), the placement (the shared rules' row
 packing with spans: a wide widget on a row with room, a tall one from column 0 with its rows
 reserved), the knob of each place
-and the encoder windows; in the Qt layout the visible set (ze_widget_watch as cells come and go),
+and the encoder windows; in the Qt layout the visible set (anton_widget_watch as cells come and go),
 the frames handed from the poller thread to the cells, touch and encoder forwarding; the Python
 fallback's rendering. Page views and frames recorded with electra-one ccda557
-(tests/unit/data/electra/*-l3.json, frames/)."""
+(tests/unit/data/anton/*-l3.json, frames/)."""
 
 import json
 import os
@@ -19,16 +19,16 @@ from types import SimpleNamespace
 import pytest
 
 from zyngine.zynthian_controller import zynthian_controller as Controller
-import zyngine.zynthian_engine_electra  # noqa: F401 (the module)
-from zyngui import zynthian_electra_model as em
+import zyngine.zynthian_engine_anton  # noqa: F401 (the module)
+from zyngui import zynthian_grid_model as em
 
-DATA = Path(__file__).parent / "data" / "electra"
+DATA = Path(__file__).parent / "data" / "anton"
 FRAMES = DATA / "frames"
 REPO = Path(__file__).resolve().parents[2]
 
 
 def ee():
-    return sys.modules["zyngine.zynthian_engine_electra"]
+    return sys.modules["zyngine.zynthian_engine_anton"]
 
 
 def views(name):
@@ -36,7 +36,7 @@ def views(name):
 
 
 class FakeEngine:
-    """An Electra engine as the layout sees it: the widgets of recorded page views, the calls
+    """An Anton engine as the layout sees it: the widgets of recorded page views, the calls
     recorded"""
 
     def __init__(self, name):
@@ -49,7 +49,7 @@ class FakeEngine:
         self.pots = []
         self.frames = {}
 
-    def get_electra_widgets(self):
+    def get_anton_widgets(self):
         return self.widgets
 
     def widget_watch(self, control, on=True):
@@ -71,7 +71,7 @@ class FakeEngine:
 
 class Proc:
     type = "MIDI Tool"
-    eng_code = "EL"
+    eng_code = "AT"
 
     def __init__(self, name, chain=None, pid=1):
         self.engine = FakeEngine(name)
@@ -102,7 +102,7 @@ class Proc:
 
 def pages_of(name, columns=6, rows=6):
     proc = Proc(name)
-    return em.build_pages(em.ElectraSlot(em.SLOT_PROC, proc, name), None, columns, rows), proc
+    return em.build_pages(em.GridSlot(em.SLOT_PROC, proc, name), None, columns, rows), proc
 
 
 def cell(page, name):
@@ -179,8 +179,8 @@ def test_a_wide_widget_that_doesnt_fit_moves_to_the_next_row_whole():
         z.group_symbol, z.group_name = "page1", "P"
 
     class P:
-        engine = SimpleNamespace(get_electra_widgets=lambda: [widget])
-        eng_code = "EL"
+        engine = SimpleNamespace(get_anton_widgets=lambda: [widget])
+        eng_code = "AT"
 
         def get_ctrl_screens(self):
             return {"P": zs[:4], "P 2": zs[4:]}
@@ -188,7 +188,7 @@ def test_a_wide_widget_that_doesnt_fit_moves_to_the_next_row_whole():
         def get_ctrl_screen(self, t):
             return self.get_ctrl_screens()[t]
 
-    pages = em.build_pages(em.ElectraSlot(em.SLOT_PROC, P(), "P"), None, 6, 6)
+    pages = em.build_pages(em.GridSlot(em.SLOT_PROC, P(), "P"), None, 6, 6)
     page = pages[0]
     w = cell(page, "WIDE")
     # c0..c4 fill row 0 (5 columns): WIDE (4) doesn't fit beside them, so it moves to row 1
@@ -215,8 +215,8 @@ def test_a_widget_too_tall_for_the_rest_of_the_page_starts_a_new_one():
         z.group_symbol, z.group_name = "page1", "P"
 
     class P:
-        engine = SimpleNamespace(get_electra_widgets=lambda: widgets)
-        eng_code = "EL"
+        engine = SimpleNamespace(get_anton_widgets=lambda: widgets)
+        eng_code = "AT"
 
         def get_ctrl_screens(self):
             return {"P": zs[:4], "P 2": zs[4:8], "P 3": zs[8:]}
@@ -224,7 +224,7 @@ def test_a_widget_too_tall_for_the_rest_of_the_page_starts_a_new_one():
         def get_ctrl_screen(self, t):
             return self.get_ctrl_screens()[t]
 
-    pages = em.build_pages(em.ElectraSlot(em.SLOT_PROC, P(), "P"), None, 6, 3)
+    pages = em.build_pages(em.GridSlot(em.SLOT_PROC, P(), "P"), None, 6, 3)
     assert [p.name for p in pages] == ["P", "P 2"]
     # c0..c9 on two rows of three; BIG (2 rows of this grid's 200 px) doesn't fit the one left:
     # a new page, c10, c11 below it
@@ -255,7 +255,7 @@ def model_of(name, columns=6, rows=6):
     chain = SimpleNamespace(chain_id=1, get_processors=lambda: [proc], get_title=lambda: "Seq", midi_chan=0,
                             zctrl_pages=None)
     proc.chain = chain
-    m = em.ElectraModel(None, columns, rows, 4)
+    m = em.GridModel(None, columns, rows, 4)
     m.build(chain, [proc])
     return m, proc
 
@@ -382,7 +382,7 @@ def test_frames_from_the_poller_thread_reach_the_cell(screen):
     data = (FRAMES / "euclidean-1-patterns.ed").read_bytes()
     eng.frames[1] = (data, 7)
     relay = cc.electra._relay
-    t = threading.Thread(target=lambda: relay(eng, 1), name="electra poller")
+    t = threading.Thread(target=lambda: relay(eng, 1), name="anton poller")
     t.start()
     t.join()
     p = proxy(cc, "PATTERNS")
@@ -575,14 +575,14 @@ def test_fallback_mapping_and_palette():
 
 def test_qml_dir_follows_the_setting(tmp_path, monkeypatch):
     from zynqt import electra_widget as ew
-    (tmp_path / "qml" / "ElectraWidget").mkdir(parents=True)
-    (tmp_path / "qml" / "ElectraWidget" / "qmldir").write_text("module ElectraWidget\n")
-    monkeypatch.setenv("ZYNTHIAN_ELECTRA_QML", str(tmp_path / "qml"))
+    (tmp_path / "qml" / "AntonWidget").mkdir(parents=True)
+    (tmp_path / "qml" / "AntonWidget" / "qmldir").write_text("module AntonWidget\n")
+    monkeypatch.setenv("ZYNTHIAN_ANTON_QML", str(tmp_path / "qml"))
     assert ew.qml_dir() == str(tmp_path / "qml")
-    monkeypatch.setenv("ZYNTHIAN_ELECTRA_QML", str(tmp_path / "empty"))
+    monkeypatch.setenv("ZYNTHIAN_ANTON_QML", str(tmp_path / "empty"))
     assert ew.qml_dir() is None     # set: only it
-    monkeypatch.delenv("ZYNTHIAN_ELECTRA_QML")
-    monkeypatch.setenv("ZYNTHIAN_ELECTRA_LIB", str(tmp_path / "libzynelectra.so"))
+    monkeypatch.delenv("ZYNTHIAN_ANTON_QML")
+    monkeypatch.setenv("ZYNTHIAN_ANTON_LIB", str(tmp_path / "libanton.so"))
     assert ew.qml_dir() == str(tmp_path / "qml")    # beside the library
 
 
@@ -591,7 +591,7 @@ import sys
 from PySide6 import QtGui
 app = QtGui.QGuiApplication([])
 sys.path.insert(0, sys.argv[1])
-from zynlibs.zynelectra import zynelectra_widget as zw
+from zynlibs.anton import anton_widget as zw
 from zynqt.electra_widget import ElectraWidgetPy
 data = open(sys.argv[2], "rb").read()
 dl = zw.decode(data)

@@ -1,5 +1,5 @@
-"""zyngine.electra_layout: the copy of electra-one's layout rules gives the pages electra-one's tool
-gives (tests/unit/data/electra_layout_fixture.json, tools/electra_layout_fixture.py), and the row
+"""zyngine.anton_layout: the copy of electra-one's layout rules gives the pages electra-one's tool
+gives (tests/unit/data/anton_layout_fixture.json, tools/anton_layout_fixture.py), and the row
 packing (electra-one docs/zynthian-page-model.md §10) on any grid size."""
 
 import hashlib
@@ -9,14 +9,14 @@ from pathlib import Path
 
 import pytest
 
-from zyngine import electra_layout as el
+from zyngine import anton_layout as el
 
 _spec = importlib.util.spec_from_file_location(
-    "electra_layout_fixture", Path(__file__).resolve().parents[2] / "tools" / "electra_layout_fixture.py")
+    "anton_layout_fixture", Path(__file__).resolve().parents[2] / "tools" / "anton_layout_fixture.py")
 fx = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(fx)
 
-DATA = Path(__file__).parent / "data" / "electra_layout_fixture.json"
+DATA = Path(__file__).parent / "data" / "anton_layout_fixture.json"
 FIXTURE = json.loads(DATA.read_text())
 LAYOUT_FILE = Path(el.__file__)
 

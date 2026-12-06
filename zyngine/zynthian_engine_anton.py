@@ -1,14 +1,14 @@
 # ******************************************************************************
-# ZYNTHIAN PROJECT: Zynthian Engine (zynthian_engine_electra)
+# ZYNTHIAN PROJECT: Zynthian Engine (zynthian_engine_anton)
 #
-# The Electra source engine: Electra One presets (sequencers, LFOs: Euclidean,
-# Cartesian, Send LFO, ...) as a MIDI Tool of a chain (docs/electra-engine.md).
+# The Anton engine: Electra One presets (sequencers, LFOs: Euclidean,
+# Cartesian, Send LFO, ...) as a MIDI Tool of a chain (docs/anton-engine.md).
 # They play the chain's synth, follow zynseq's JACK transport, show their
 # controls as zctrls and offer their data pipes ("lanes") as modulation sources
 # (zynthian_modulation).
 #
-# Each processor's preset is a source of the one Electra runtime inside
-# zynthian's process (zynthian_electra_runtime: electra-one's libzynelectra.so),
+# Each processor's preset is a source of the one Anton runtime inside
+# zynthian's process (zynthian_anton_runtime: Anton's libanton.so),
 # in its own slot and with its own JACK client.
 #
 # ******************************************************************************
@@ -36,30 +36,30 @@ from time import monotonic
 
 from zynconf import zynthian_paths
 from zyngine.zynthian_engine import zynthian_engine
-from zyngine import zynthian_electra_runtime as electra_runtime
+from zyngine import zynthian_anton_runtime as anton_runtime
 
 # zyngine/__init__ star-imports the engines: only the class
-__all__ = ["zynthian_engine_electra"]
+__all__ = ["zynthian_engine_anton"]
 
 # ------------------------------------------------------------------------------
 # Configuration
 # ------------------------------------------------------------------------------
 
-LOAD_TIMEOUT_MS = 30000      # ze_source_load / ze_state_set: python3 and the preset's onReady
+LOAD_TIMEOUT_MS = 30000      # anton_source_load / anton_state_set: python3 and the preset's onReady
 UNLOAD_TIMEOUT_MS = 10000
 STATE_GET_TIMEOUT_MS = 10000
-VIEW_TIMEOUT_MS = 2000       # ze_pages / ze_page_view / ze_lanes
+VIEW_TIMEOUT_MS = 2000       # anton_pages / anton_page_view / anton_lanes
 SLOT = 1                     # The slot of a saved state's preset (and of the lane ids): one per engine
 FB_HOLD = 0.3                # Seconds a value change from zynthian has priority over value events
 LANE_RELIST = (1.0, 4.0, 12.0)  # Seconds after a preset load to read the lanes' ranges again
-ORIGINS = {0: "internal", 1: "midi", 2: "lua", 3: "modulation", 4: "file"}   # ZE_ORIGIN_* as 7E 63's
+ORIGINS = {0: "internal", 1: "midi", 2: "lua", 3: "modulation", 4: "file"}   # ANTON_ORIGIN_* as 7E 63's
 VIEW_CONTROLS_CHANGED = 3
-# An encoder detent as Electra knob steps (ZE_POT_TURN's delta, 1/64 turn; fine: ZE_POT_TURN_FINE,
+# An encoder detent as Electra knob steps (ANTON_POT_TURN's delta, 1/64 turn; fine: ANTON_POT_TURN_FINE,
 # 1/512 turn): zynthian's encoders have 24 detents a turn, 3 steps each move a widget as far per
-# degree as the unit's knob does (include/zynelectra.h "Knob steps")
+# degree as the unit's knob does (include/anton.h "Knob steps")
 POT_STEPS_PER_DETENT = 3
-ZE_EREFUSED = -6
-ZE_POT_TOUCH_DOWN, ZE_POT_CHANGE, ZE_POT_TOUCH_UP, ZE_POT_TURN, ZE_POT_TURN_FINE = 1, 2, 3, 4, 5
+ANTON_EREFUSED = -6
+ANTON_POT_TOUCH_DOWN, ANTON_POT_CHANGE, ANTON_POT_TOUCH_UP, ANTON_POT_TURN, ANTON_POT_TURN_FINE = 1, 2, 3, 4, 5
 
 # Who hears of new widget frames: f(engine, control), called on the runtime's poller thread (the Qt
 # layout hands it to its UI thread)
@@ -67,14 +67,14 @@ frame_listeners = []
 
 # What a source's JACK port midi_out (the chain's MIDI from the source) carries: "din1", MIDI IO
 # port 1, where the sequencer presets send by default (Euclidean, Cartesian: OUT IFACE "MIDI IO",
-# port 1); "port1" for presets sending on USB Dev port 1. $ZYNTHIAN_ELECTRA_JACK_OUT changes it
+# port 1); "port1" for presets sending on USB Dev port 1. $ZYNTHIAN_ANTON_JACK_OUT changes it
 # (port1, port2, din1, din2, ctrl, merge).
-JACK_OUT = os.environ.get("ZYNTHIAN_ELECTRA_JACK_OUT", "din1")
-JACK_OUT_CODES = {"port1": 0, "port2": 1, "ctrl": 2, "din1": 3, "din2": 4, "merge": -1}   # ZE_PORT_*
+JACK_OUT = os.environ.get("ZYNTHIAN_ANTON_JACK_OUT", "din1")
+JACK_OUT_CODES = {"port1": 0, "port2": 1, "ctrl": 2, "din1": 3, "din2": 4, "merge": -1}   # ANTON_PORT_*
 
 
 def range_of(lo, hi):
-    """The range class of observed values, as ze_lanes names it"""
+    """The range class of observed values, as anton_lanes names it"""
     if lo is None or hi is None:
         return "unknown"
     if lo >= 0.0 and hi <= 1.0:
@@ -88,7 +88,7 @@ def range_of(lo, hi):
 # Controllers from the page view (02 52, docs/surface-link.md §6c)
 # ------------------------------------------------------------------------------
 
-class ElectraParam:
+class AntonParam:
     """A control value of the loaded preset, as a zctrl"""
 
     def __init__(self, cid, vid, kind, symbol, name, page_id, page_name, options, items=None,
@@ -105,8 +105,8 @@ class ElectraParam:
         self.vmin = vmin
         self.vmax = vmax
 
-    def to_electra(self, value):
-        """A zctrl value as ze_set_value's display value (14 55's): a list's index as its item's value, numbers rounded"""
+    def to_anton(self, value):
+        """A zctrl value as anton_set_value's display value (14 55's): a list's index as its item's value, numbers rounded"""
         if self.kind == "list":
             i = min(len(self.items) - 1, max(0, int(round(value))))
             return self.items[i]
@@ -116,7 +116,7 @@ class ElectraParam:
             value = int(round(value))
         return min(self.vmax, max(self.vmin, value))
 
-    def from_electra(self, value):
+    def from_anton(self, value):
         """A value event's (or page view's) display value as the zctrl's value (a list: its index)"""
         if self.kind == "list":
             return min(len(self.items) - 1, max(0, int(value)))
@@ -128,7 +128,7 @@ def param_symbol(cid, vid):
 
 
 def params_from_pages(pages):
-    """ElectraParams and controller screens from page views (01 52 JSONs, one per page, in page
+    """AntonParams and controller screens from page views (01 52 JSONs, one per page, in page
     order): one zctrl per control value; a list's items as labels, toggle pads as toggles,
     momentary pads as triggers; text boxes and controls without values are left out. Screens of 4
     per page, the controls in the page's order (control set, row, column), named after the page.
@@ -197,7 +197,7 @@ def params_from_pages(pages):
                                    value=value, value_default=default, is_integer=is_int)
                     if not is_int:
                         options["value_max"] = float(vmax)
-                params.append(ElectraParam(cid, vid, kind, symbol, name, page_id, page_name, options,
+                params.append(AntonParam(cid, vid, kind, symbol, name, page_id, page_name, options,
                                            items, vmin, vmax))
                 if not options["not_on_gui"]:
                     symbols.append(symbol)
@@ -221,8 +221,8 @@ def is_widget(control):
 
 
 def widgets_from_pages(pages, params):
-    """The Lua widgets of page views (in page order), as the Electra layout places them
-    (zyngui.zynthian_electra_model): [{control, name, page_id, page_name, group_symbol, bounds
+    """The Lua widgets of page views (in page order), as the Grid layout places them
+    (zyngui.zynthian_grid_model): [{control, name, page_id, page_name, group_symbol, bounds
     [x, y, w, h], cell {row, column}, span {columns, rows}, inputs [{potId, valueId}], symbols
     (its values' zctrls), pot_callback / touch_callback (its script set knob / touch callbacks:
     the page view's hasPotCallback / hasTouchCallback), before (the next shown zctrl of its page that isn't a widget's, None),
@@ -336,7 +336,7 @@ def page_groups(view):
 
 def native_pages(pages, params, widgets):
     """The pages as the Electra shows them, for the layout's native placement (zyngui.
-    zynthian_electra_model): [{page_id, name, controls, groups}], one per page view. A control:
+    zynthian_grid_model): [{page_id, name, controls, groups}], one per page view. A control:
     {control, name, type, color (hex as the page view gives it), row, column, columns, rows (its
     cell and span on the mk2 grid, from 0), symbols (its shown values' zctrls, in value order),
     knob (the symbol its knob turns: its first input's value, else the active one, else the
@@ -435,10 +435,10 @@ def portable_state(state, slot=SLOT):
 
 
 # ------------------------------------------------------------------------------
-# Electra Engine Class
+# Anton Engine Class
 # ------------------------------------------------------------------------------
 
-class zynthian_engine_electra(zynthian_engine):
+class zynthian_engine_anton(zynthian_engine):
 
     # ---------------------------------------------------------------------------
     # Config variables
@@ -446,8 +446,8 @@ class zynthian_engine_electra(zynthian_engine):
 
     preset_fexts = ["eproj", "epr"]
     root_bank_dirs = [
-        ('User', zynthian_engine.my_data_dir + "/presets/electra"),
-    ] + [('System', d) for d in zynthian_paths.system_data_paths("presets/electra")]
+        ('User', zynthian_engine.my_data_dir + "/presets/anton"),
+    ] + [('System', d) for d in zynthian_paths.system_data_paths("presets/anton")]
 
     # Value changes go out with get_send_value(): modulation works on every controller
     supports_modulation = True
@@ -464,23 +464,23 @@ class zynthian_engine_electra(zynthian_engine):
 
     def __init__(self, state_manager=None, jackname=None):
         super().__init__(state_manager)
-        self.name = "Electra"
-        self.nickname = "EL"
+        self.name = "Anton"
+        self.nickname = "AT"
         self.type = "MIDI Tool"
         self.options['midi_chan'] = False
         self.options['replace'] = True
         if jackname:
             self.jackname = jackname
         elif self.state_manager:
-            self.jackname = self.state_manager.chain_manager.get_next_jackname("electra")
+            self.jackname = self.state_manager.chain_manager.get_next_jackname("anton")
         else:
-            self.jackname = "electra-01"
+            self.jackname = "anton-01"
         self.instance_dir = None
         self.processor = None
         self.exit_flag = False
-        self.params = []                # ElectraParams of the loaded preset
-        self.params_by_id = {}          # (controlId, valueId) => ElectraParam
-        self.params_by_symbol = {}      # zctrl symbol => ElectraParam
+        self.params = []                # AntonParams of the loaded preset
+        self.params_by_id = {}          # (controlId, valueId) => AntonParam
+        self.params_by_symbol = {}      # zctrl symbol => AntonParam
         self.params_sig = None          # What the zctrls were made of (regenerate when it changes)
         self.sent = {}                  # (controlId, valueId) => monotonic() of the last value sent
         self.lanes = {}                 # (bank, slot, name) => Lane
@@ -498,7 +498,7 @@ class zynthian_engine_electra(zynthian_engine):
         self.native = []                # the pages as the Electra shows them (native_pages)
         self.widget_frames = {}         # control => (display list bytes, generation): the latest
         self.widget_lock = Lock()
-        self.watched = set()            # controls in the runtime's visible set (ze_widget_watch)
+        self.watched = set()            # controls in the runtime's visible set (anton_widget_watch)
         self.reset()
         self.start()
 
@@ -507,34 +507,34 @@ class zynthian_engine_electra(zynthian_engine):
     # ---------------------------------------------------------------------------
 
     def get_instance_dir(self):
-        return os.path.join(self.my_data_dir, "electra", self.jackname)
+        return os.path.join(self.my_data_dir, "anton", self.jackname)
 
     def start(self):
         """A slot in the runtime (created with the first processor). No source until a preset is
-        loaded: its JACK client comes with it. Raises ElectraUnavailable with the reason (the
+        loaded: its JACK client comes with it. Raises AntonUnavailable with the reason (the
         processor isn't made)."""
         if self.lib:
             return
-        runtime = electra_runtime.get_runtime()
+        runtime = anton_runtime.get_runtime()
         match = re.search(r"(\d+)$", self.jackname)
         slot = runtime.attach(self, int(match.group(1)) - 1 if match else None)
         if slot is None:
-            raise electra_runtime.ElectraUnavailable(electra_runtime.MSG_UNAVAILABLE.format(
-                f"{electra_runtime.MAX_SOURCES} Electra sources run already"))
+            raise anton_runtime.AntonUnavailable(anton_runtime.MSG_UNAVAILABLE.format(
+                f"{anton_runtime.MAX_SOURCES} Anton sources run already"))
         self.lib = runtime
         self.lib_slot = slot
         self.exit_flag = False
         self.instance_dir = self.get_instance_dir()
         os.makedirs(self.instance_dir, exist_ok=True)
-        logging.info(f"Electra {self.jackname}: source slot {slot} of the runtime")
+        logging.info(f"Anton {self.jackname}: source slot {slot} of the runtime")
 
     def stop(self):
-        """The source ends (ze_source_unload on the worker: its JACK client closes); the slot
+        """The source ends (anton_source_unload on the worker: its JACK client closes); the slot
         is free again"""
         runtime, slot, loaded = self.lib, self.lib_slot, self.lib_loaded
         if not runtime:
             return
-        logging.info(f"Electra {self.jackname}: source slot {slot} ends")
+        logging.info(f"Anton {self.jackname}: source slot {slot} ends")
         self.exit_flag = True
         for timer in self.lane_timers:
             timer.cancel()
@@ -548,7 +548,7 @@ class zynthian_engine_electra(zynthian_engine):
             try:
                 runtime.run(lambda ze: ze.source_unload(slot, timeout_ms=UNLOAD_TIMEOUT_MS))
             except Exception as e:
-                logging.warning(f"Electra {self.jackname}: can't unload slot {slot} => {e}")
+                logging.warning(f"Anton {self.jackname}: can't unload slot {slot} => {e}")
         runtime.detach(slot)
 
     def _jack_out(self):
@@ -559,7 +559,7 @@ class zynthian_engine_electra(zynthian_engine):
     # ---------------------------------------------------------------------------
 
     def on_lib_value(self, event):
-        """ze_read_values' (slot, control, value_id, value, midi_value, origin, text)"""
+        """anton_read_values' (slot, control, value_id, value, midi_value, origin, text)"""
         _, cid, vid, value, _, origin, _ = event
         self.on_value_event({"controlId": cid, "valueId": vid, "value": value,
                              "origin": ORIGINS.get(origin, origin)})
@@ -594,7 +594,7 @@ class zynthian_engine_electra(zynthian_engine):
         self.lib.submit(resync)
 
     def on_runtime_dead(self):
-        """The runtime stopped (ZE_EDEAD): no lanes, no values; the processor stays (silent)"""
+        """The runtime stopped (ANTON_EDEAD): no lanes, no values; the processor stays (silent)"""
         for timer in self.lane_timers:
             timer.cancel()
         self._unregister_lanes()
@@ -622,7 +622,7 @@ class zynthian_engine_electra(zynthian_engine):
             return
         if zctrl.get_ignore_engine_fb():
             return
-        zctrl.set_value(param.from_electra(event["value"]), False)
+        zctrl.set_value(param.from_anton(event["value"]), False)
 
     # ---------------------------------------------------------------------------
     # Processor Management
@@ -631,7 +631,7 @@ class zynthian_engine_electra(zynthian_engine):
     def add_processor(self, processor):
         self.processor = processor
         super().add_processor(processor)
-        # A processor made from a preset's own entry ("EL/<preset>"): that preset, right away
+        # A processor made from a preset's own entry ("AT/<preset>"): that preset, right away
         fpath = (processor.eng_info or {}).get("PRESET")
         if fpath and not processor.preset_info:
             self.load_entry_preset(processor, fpath)
@@ -640,7 +640,7 @@ class zynthian_engine_electra(zynthian_engine):
         """Select the bank and preset of fpath in the processor (the bank and preset lists stay
         usable for another preset) and load it. False when the file is gone."""
         if not os.path.isfile(fpath):
-            logging.error(f"Electra {self.jackname}: no preset file {fpath}")
+            logging.error(f"Anton {self.jackname}: no preset file {fpath}")
             return False
         processor.get_bank_list()
         bank_dir = os.path.dirname(fpath)
@@ -693,8 +693,8 @@ class zynthian_engine_electra(zynthian_engine):
 
     @classmethod
     def get_preset_entries(cls, categories=("Sequencer",)):
-        """One engine list entry per preset of the User and System banks ("EL/<preset>", see
-        zynthian_lv2.add_electra_preset_engines): (key, title, category, path), in bank order.
+        """One engine list entry per preset of the User and System banks ("AT/<preset>", see
+        zynthian_lv2.add_anton_preset_engines): (key, title, category, path), in bank order.
         The title is the preset's (as _get_preset_list makes it), the category the bank folder's
         when it is one of categories, else the first of them. A title found again (the System
         bank's after the User bank's) is left out: the first one wins."""
@@ -711,7 +711,7 @@ class zynthian_engine_electra(zynthian_engine):
                     if title in seen:
                         continue
                     seen.add(title)
-                    entries.append((f"EL/{title}", title, cat, fpath))
+                    entries.append((f"AT/{title}", title, cat, fpath))
         return entries
 
     def cmp_presets(self, preset1, preset2):
@@ -721,7 +721,7 @@ class zynthian_engine_electra(zynthian_engine):
             return False
 
     def set_preset(self, processor, preset, preload=False):
-        """ze_source_load on the worker (python3, onReady): the slot's source, its JACK client
+        """anton_source_load on the worker (python3, onReady): the slot's source, its JACK client
         made with the first one (the same name and jack_out later: kept, connections too)"""
         fpath = preset[0]
         if getattr(processor, "set_state_flag", False) and fpath == self.loaded_preset:
@@ -729,7 +729,7 @@ class zynthian_engine_electra(zynthian_engine):
             # load would restart the sequencer and lose the script's state
             return True
         if not os.path.isfile(fpath):
-            logging.error(f"Electra {self.jackname}: no preset file {fpath}")
+            logging.error(f"Anton {self.jackname}: no preset file {fpath}")
             return False
         if not self.lib:
             return False
@@ -739,7 +739,7 @@ class zynthian_engine_electra(zynthian_engine):
             self.lib.run(lambda ze: ze.source_load(slot, fpath, None, self.jackname, self._jack_out(),
                                                    timeout_ms=LOAD_TIMEOUT_MS))
         except Exception as e:
-            logging.error(f"Electra {self.jackname}: can't load {fpath} => {e}")
+            logging.error(f"Anton {self.jackname}: can't load {fpath} => {e}")
             self.lib_loaded = False
             return False
         new_client = not self.lib_loaded
@@ -763,7 +763,7 @@ class zynthian_engine_electra(zynthian_engine):
 
     def read_pages(self):
         """The page views of the source's shown pages (and its current one), in page order:
-        ze_pages, then ze_page_view of each (no paging: any page can be read)"""
+        anton_pages, then anton_page_view of each (no paging: any page can be read)"""
         slot = self.lib_slot
         info = self.lib.now(lambda ze: ze.pages(slot, timeout_ms=VIEW_TIMEOUT_MS))
         current = info.get("current")
@@ -774,10 +774,10 @@ class zynthian_engine_electra(zynthian_engine):
                 continue
             try:
                 views.append(self.lib.now(lambda ze: ze.page_view(slot, pid, timeout_ms=VIEW_TIMEOUT_MS)))
-            except electra_runtime.ElectraUnavailable:
+            except anton_runtime.AntonUnavailable:
                 raise
             except Exception as e:
-                logging.warning(f"Electra {self.jackname}: can't read page {pid} => {e}")
+                logging.warning(f"Anton {self.jackname}: can't read page {pid} => {e}")
         return views
 
     @staticmethod
@@ -795,7 +795,7 @@ class zynthian_engine_electra(zynthian_engine):
         try:
             pages = self.read_pages() if self.lib and self.lib_loaded else []
         except Exception as e:
-            logging.warning(f"Electra {self.jackname}: can't read the page views => {e}")
+            logging.warning(f"Anton {self.jackname}: can't read the page views => {e}")
             return
         params, screens = params_from_pages(pages)
         widgets = widgets_from_pages(pages, params)
@@ -824,7 +824,7 @@ class zynthian_engine_electra(zynthian_engine):
                 processor.init_ctrl_screens(force_refresh=True)
             except Exception as e:
                 logging.debug(f"Can't signal new controller screens => {e}")
-        logging.info(f"Electra {self.jackname}: {len(self.params)} controllers, {len(widgets)} widgets on "
+        logging.info(f"Anton {self.jackname}: {len(self.params)} controllers, {len(widgets)} widgets on "
                      f"{len(pages)} pages")
 
     def _take_values(self, params):
@@ -839,7 +839,7 @@ class zynthian_engine_electra(zynthian_engine):
     # ---------------------------------------------------------------------------
 
     def send_controller_value(self, zctrl):
-        """ze_set_value, queued (timeout 0: any thread, the UI's too)"""
+        """anton_set_value, queued (timeout 0: any thread, the UI's too)"""
         param = self.params_by_symbol.get(zctrl.symbol)
         if param is None or not self.lib or not self.lib_loaded:
             return
@@ -849,34 +849,34 @@ class zynthian_engine_electra(zynthian_engine):
         if param.kind == "trigger":
             values = (param.vmax, param.vmin)
         else:
-            values = (param.to_electra(value),)
+            values = (param.to_anton(value),)
         try:
             for v in values:
                 self.lib.now(lambda ze: ze.set_value(slot, param.cid, v, param.vid, timeout_ms=0))
         except Exception as e:
-            logging.warning(f"Electra {self.jackname}: can't set {param.symbol} => {e}")
+            logging.warning(f"Anton {self.jackname}: can't set {param.symbol} => {e}")
 
     def zctrl_supports_modulation(self, zctrl):
         param = self.params_by_symbol.get(zctrl.symbol)
         return param is not None and param.kind != "trigger"
 
     # ---------------------------------------------------------------------------
-    # Lua widgets (L3/L4 part 2: zynthian's Electra layout shows them as cells)
+    # Lua widgets (L3/L4 part 2: zynthian's Grid layout shows them as cells)
     # ---------------------------------------------------------------------------
 
-    def get_electra_pages(self):
-        """The pages as the Electra shows them (native_pages), for zyngui.zynthian_electra_model"""
+    def get_anton_pages(self):
+        """The pages as the Electra shows them (native_pages), for zyngui.zynthian_grid_model"""
         with self.widget_lock:
             return list(self.native)
 
-    def get_electra_widgets(self):
-        """The preset's widgets (widgets_from_pages), for zyngui.zynthian_electra_model"""
+    def get_anton_widgets(self):
+        """The preset's widgets (widgets_from_pages), for zyngui.zynthian_grid_model"""
         with self.widget_lock:
             return list(self.widgets)
 
     def widget_watch(self, control, on=True):
         """The widget in (a cell shows it) or out of the runtime's visible set: recorded at once,
-        then whenever it is dirty (ze_widget_watch, queued: any thread). control 0 with on False:
+        then whenever it is dirty (anton_widget_watch, queued: any thread). control 0 with on False:
         every widget of the slot. True when queued."""
         if not self.lib or not self.lib_loaded:
             return False
@@ -884,7 +884,7 @@ class zynthian_engine_electra(zynthian_engine):
         try:
             self.lib.now(lambda ze: ze.widget_watch(slot, control, on, timeout_ms=0))
         except Exception as e:
-            logging.warning(f"Electra {self.jackname}: can't {'watch' if on else 'unwatch'} widget {control} => {e}")
+            logging.warning(f"Anton {self.jackname}: can't {'watch' if on else 'unwatch'} widget {control} => {e}")
             return False
         with self.widget_lock:
             if control == 0 and not on:
@@ -896,7 +896,7 @@ class zynthian_engine_electra(zynthian_engine):
         return True
 
     def on_lib_frame(self, control, data, generation):
-        """A widget's new frame (the poller's ze_widget_frame): kept, then the listeners hear of it"""
+        """A widget's new frame (the poller's anton_widget_frame): kept, then the listeners hear of it"""
         with self.widget_lock:
             old = self.widget_frames.get(control)
             if old is not None and old[1] == generation and old[0] == data:
@@ -906,7 +906,7 @@ class zynthian_engine_electra(zynthian_engine):
             try:
                 listener(self, control)
             except Exception as e:
-                logging.warning(f"Electra {self.jackname}: widget frame listener => {e}")
+                logging.warning(f"Anton {self.jackname}: widget frame listener => {e}")
 
     def widget_frame(self, control):
         """(display list bytes, generation) of the widget's latest frame; (b"", 0) before one"""
@@ -914,8 +914,8 @@ class zynthian_engine_electra(zynthian_engine):
             return self.widget_frames.get(control, (b"", 0))
 
     def widget_touch(self, control, event, x, y, touch_id=0):
-        """A touch (ZE_TOUCH_*) at x, y of the widget's logical coordinates to its touch callback
-        (ze_touch_control, queued). False: no widget, or its script has no touch callback"""
+        """A touch (ANTON_TOUCH_*) at x, y of the widget's logical coordinates to its touch callback
+        (anton_touch_control, queued). False: no widget, or its script has no touch callback"""
         if not self.lib or not self.lib_loaded:
             return False
         with self.widget_lock:
@@ -927,14 +927,14 @@ class zynthian_engine_electra(zynthian_engine):
             self.lib.now(lambda ze: ze.touch_control(slot, control, event, x, y, touch_id, timeout_ms=0))
             return True
         except Exception as e:
-            logging.debug(f"Electra {self.jackname}: touch on widget {control} => {e}")
+            logging.debug(f"Anton {self.jackname}: touch on widget {control} => {e}")
             return False
 
     def widget_pot(self, control, pot, event, delta=0, fine=False, steps=None):
         """Knob pot (1-12, one of the widget's inputs) turned by delta encoder detents (event
-        ZE_POT_CHANGE) or touched (ZE_POT_TOUCH_DOWN / _UP, which ends the library's banked
+        ANTON_POT_CHANGE) or touched (ANTON_POT_TOUCH_DOWN / _UP, which ends the library's banked
         remainder). A widget whose script has knob callbacks (hasPotCallback) gets them queued
-        (ze_pot_control): a turn as ZE_POT_TURN (fine: ZE_POT_TURN_FINE), POT_STEPS_PER_DETENT
+        (anton_pot_control): a turn as ANTON_POT_TURN (fine: ANTON_POT_TURN_FINE), POT_STEPS_PER_DETENT
         knob steps a detent, scaled by the library as the unit scales its knob; steps (a drag on
         the cell, a virtual knob) gives the knob steps (1/64 turn) instead of detents. Otherwise a
         turn steps the input's value as the unit does (its zctrl)."""
@@ -947,23 +947,23 @@ class zynthian_engine_electra(zynthian_engine):
         if not w.get("pot_callback"):
             self._pot_fallback(control, pot, event, delta)
             return True
-        if event == ZE_POT_CHANGE:
+        if event == ANTON_POT_CHANGE:
             steps = int(steps) if steps is not None else int(delta) * POT_STEPS_PER_DETENT
             if not steps:
                 return True
-            event = ZE_POT_TURN_FINE if fine else ZE_POT_TURN
+            event = ANTON_POT_TURN_FINE if fine else ANTON_POT_TURN
         else:
             steps = 0
         slot = self.lib_slot
         try:
             self.lib.now(lambda ze: ze.pot_control(slot, control, pot, event, steps, timeout_ms=0))
         except Exception as e:
-            logging.debug(f"Electra {self.jackname}: knob {pot} on widget {control} => {e}")
+            logging.debug(f"Anton {self.jackname}: knob {pot} on widget {control} => {e}")
         return True
 
     def _pot_fallback(self, control, pot, event, delta):
         """A widget without knob callbacks: a turn of delta detents steps the input's value (its zctrl)"""
-        if event != ZE_POT_CHANGE or not delta or self.processor is None:
+        if event != ANTON_POT_CHANGE or not delta or self.processor is None:
             return
         w = self.widgets_by_control.get(control)
         vid = next((i.get("valueId") for i in (w or {}).get("inputs", []) if i.get("potId") == pot), None)
@@ -993,7 +993,7 @@ class zynthian_engine_electra(zynthian_engine):
                                        bipolar=lane.range == "-1..1", owner=self.processor)
         lane.source.lane = lane.key
         modulation.register_source(lane.source)
-        logging.info(f"Electra {self.jackname}: lane {lane.key} ({lane.range}) => source {lane.source.id}")
+        logging.info(f"Anton {self.jackname}: lane {lane.key} ({lane.range}) => source {lane.source.id}")
 
     def _unregister_lanes(self):
         """The preset's lanes go (preset change, removal): their sources are unregistered, their
@@ -1007,7 +1007,7 @@ class zynthian_engine_electra(zynthian_engine):
             lane.source = None
 
     def refresh_lanes(self):
-        """ze_lanes of the slot: every pipe of the preset (also before its first sample), and
+        """anton_lanes of the slot: every pipe of the preset (also before its first sample), and
         the range seen so far. The key is bank 1, slot 1 whatever the runtime slot (one source
         per engine): the lane ids stay M4's."""
         if not self.lib or not self.lib_loaded:
@@ -1040,7 +1040,7 @@ class zynthian_engine_electra(zynthian_engine):
             try:
                 self.refresh_lanes()
             except Exception as e:
-                logging.warning(f"Electra {self.jackname}: can't read the lanes => {e}")
+                logging.warning(f"Anton {self.jackname}: can't read the lanes => {e}")
 
     def on_lane(self, bank, slot, name, value):
         key = (bank, slot, name)
@@ -1064,11 +1064,11 @@ class zynthian_engine_electra(zynthian_engine):
                  "max": lane.max, "source": lane.source.id if lane.source else None} for lane in lanes]
 
     # ---------------------------------------------------------------------------
-    # State: the source's state in snapshots (docs/electra-engine.md "State")
+    # State: the source's state in snapshots (docs/anton-engine.md "State")
     # ---------------------------------------------------------------------------
 
     def get_plugin_state(self, processor):
-        """ze_state_get of the slot (on the worker): the preset, its Lua, data and values (format
+        """anton_state_get of the slot (on the worker): the preset, its Lua, data and values (format
         electra-state 1) in the one-preset slot-1 form, saved with the snapshot as the
         processor's "lv2_state" (zynthian_state_manager.add_plugin_states)"""
         if not self.lib or not self.lib_loaded or not self.instance_dir:
@@ -1080,15 +1080,15 @@ class zynthian_engine_electra(zynthian_engine):
             with open(fpath) as f:
                 state = json.load(f)
         except Exception as e:
-            logging.error(f"Electra {self.jackname}: state get failed => {e}")
+            logging.error(f"Anton {self.jackname}: state get failed => {e}")
             return None
         if state.get("format") != "electra-state":
             return None
         return portable_state(state)
 
     def set_plugin_state(self, processor, state):
-        """ze_state_set into the slot (on the worker); True when restored. A slot without a source
-        gets the state's preset loaded first: ze_state_set keeps the slot's JACK client but makes
+        """anton_state_set into the slot (on the worker); True when restored. A slot without a source
+        gets the state's preset loaded first: anton_state_set keeps the slot's JACK client but makes
         none."""
         if not isinstance(state, dict) or state.get("format") != "electra-state" or not self.lib:
             return False
@@ -1099,7 +1099,7 @@ class zynthian_engine_electra(zynthian_engine):
             with open(fpath, "w") as f:
                 json.dump(state, f)
         except OSError as e:
-            logging.error(f"Electra {self.jackname}: can't write its state => {e}")
+            logging.error(f"Anton {self.jackname}: can't write its state => {e}")
             return False
         self._unregister_lanes()
         new_client = not self.lib_loaded
@@ -1111,7 +1111,7 @@ class zynthian_engine_electra(zynthian_engine):
                 self.lib_loaded = True
             self.lib.run(lambda ze: ze.state_set(slot, fpath, timeout_ms=LOAD_TIMEOUT_MS))
         except Exception as e:
-            logging.error(f"Electra {self.jackname}: state set failed => {e}")
+            logging.error(f"Anton {self.jackname}: state set failed => {e}")
             return False
         self.lib_loaded = True
         presets = state.get("presets") or [{}]
@@ -1139,7 +1139,7 @@ class zynthian_engine_electra(zynthian_engine):
         return epr
 
     # get_extended_config / set_extended_config stay unused: the snapshot keys them by engine
-    # ("EL/3") but looks them up by engine code ("EL"), and they are per engine, not per processor
+    # ("AT/3") but looks them up by engine code ("AT"), and they are per engine, not per processor
 
 
 # ******************************************************************************

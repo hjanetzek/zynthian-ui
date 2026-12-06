@@ -1,6 +1,6 @@
 // A widget cell of chain control's electra layouts (ElectraLayout, docs/qt-electra-layout.md
 // "Widget cells"): an Electra preset's Lua widget, drawn from the display lists the processor's
-// engine hands over (ctrl.widgetFrame) by electra-one's ElectraWidget item, or by the Python
+// engine hands over (ctrl.widgetFrame) by Anton's AntonWidget item, or by the Python
 // fallback when that module can't be loaded (zynElectraWidget "python"). Electra's palette maps
 // to the theme (Theme.electra*); the frame keeps its proportions when the cell's shape is far
 // from the control's. Touch (ElectraCellProxy.widgetPoint, WidgetGestures): every touch point goes

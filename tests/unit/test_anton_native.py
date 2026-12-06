@@ -1,8 +1,8 @@
-"""Electra sources in their own placement (docs/qt-electra-layout.md "Native placement"): the
-electra layout shows an Electra source's pages as the Electra does: each control at its mk2 grid
+"""Anton sources in their own placement (docs/qt-grid-layout.md "Native placement"): the
+electra layout shows an Anton source's pages as the Electra does: each control at its mk2 grid
 cell with its span, empty places empty, one zynthian page an Electra page, the controls' colours
 and the page views' groups. Page views recorded with electra-one 6d0fe2e (Euclidean 1.2, every
-page, with their groups: tests/unit/data/electra/euclidean-pages-native.json)."""
+page, with their groups: tests/unit/data/anton/euclidean-pages-native.json)."""
 
 import json
 import sys
@@ -11,14 +11,14 @@ from pathlib import Path
 import pytest
 
 from zyngine.zynthian_controller import zynthian_controller as Controller
-import zyngine.zynthian_engine_electra  # noqa: F401 (the module)
-from zyngui import zynthian_electra_model as em
+import zyngine.zynthian_engine_anton  # noqa: F401 (the module)
+from zyngui import zynthian_grid_model as em
 
-DATA = Path(__file__).parent / "data" / "electra"
+DATA = Path(__file__).parent / "data" / "anton"
 
 
 def ee():
-    return sys.modules["zyngine.zynthian_engine_electra"]
+    return sys.modules["zyngine.zynthian_engine_anton"]
 
 
 class FakeEngine:
@@ -29,16 +29,16 @@ class FakeEngine:
         self.native = ee().native_pages(pages, self.params, self.widgets) if native else []
         self.name = "Euclidean"
 
-    def get_electra_widgets(self):
+    def get_anton_widgets(self):
         return self.widgets
 
-    def get_electra_pages(self):
+    def get_anton_pages(self):
         return self.native
 
 
 class Proc:
     type = "MIDI Tool"
-    eng_code = "EL"
+    eng_code = "AT"
 
     def __init__(self, **kw):
         self.engine = FakeEngine(**kw)
@@ -65,7 +65,7 @@ class Proc:
 
 def pages_of(columns=6, rows=6, **kw):
     proc = Proc(**kw)
-    return em.build_pages(em.ElectraSlot(em.SLOT_PROC, proc, "Euclidean"), None, columns, rows), proc
+    return em.build_pages(em.GridSlot(em.SLOT_PROC, proc, "Euclidean"), None, columns, rows), proc
 
 
 def grid(page):
@@ -73,13 +73,13 @@ def grid(page):
     return {(c.row, c.column): c.name for c in page.cells}
 
 
-def test_one_page_an_electra_page():
+def test_one_page_an_anton_page():
     pages, _ = pages_of()
     assert [p.name for p in pages] == ["Patterns", "Config", "Ch 1-3", "Ch 4-6", "Ch 7-8", "Modulation"]
     assert all(p.native for p in pages)
 
 
-def test_config_page_keeps_the_electra_cells_and_gaps():
+def test_config_page_keeps_the_native_cells_and_gaps():
     pages, _ = pages_of()
     config = pages[1]
     g = grid(config)
@@ -158,8 +158,8 @@ def test_ch_page_cells_and_gaps():
 
 def test_encoders_skip_empty_places_and_rows():
     pages, proc = pages_of()
-    m = em.ElectraModel(None, 6, 6, encoders=4)
-    slot = em.ElectraSlot(em.SLOT_PROC, proc, "Euclidean")
+    m = em.GridModel(None, 6, 6, encoders=4)
+    slot = em.GridSlot(em.SLOT_PROC, proc, "Euclidean")
     slot.pages = pages
     m._slots, m._chain = [slot], None
     m.slot, m.page, m.row, m.window = 0, 1, 4, 1
@@ -173,8 +173,8 @@ def test_encoders_skip_empty_places_and_rows():
 
 def test_tall_cells_have_their_knob_on_the_first_row():
     pages, proc = pages_of(views_file="sendlfo-pages.json")
-    m = em.ElectraModel(None, 6, 6)
-    slot = em.ElectraSlot(em.SLOT_PROC, proc, "Send LFO")
+    m = em.GridModel(None, 6, 6)
+    slot = em.GridSlot(em.SLOT_PROC, proc, "Send LFO")
     slot.pages = pages
     m._slots, m._chain = [slot], None
     m.slot, m.page = 0, 0
@@ -194,8 +194,8 @@ def test_other_grids_and_engines_keep_the_packing():
 
 def model_on(page, row, window=0, encoders=4, views_file="euclidean-pages-native.json", name="Euclidean"):
     pages, proc = pages_of(views_file=views_file)
-    m = em.ElectraModel(None, 6, 6, encoders=encoders)
-    slot = em.ElectraSlot(em.SLOT_PROC, proc, name)
+    m = em.GridModel(None, 6, 6, encoders=encoders)
+    slot = em.GridSlot(em.SLOT_PROC, proc, name)
     slot.pages = pages
     m._slots, m._chain = [slot], None
     m.slot, m.page, m.row, m.window = 0, page, row, window

@@ -164,11 +164,11 @@ lv2class2engcat = {
     "Plugin": "Other"
 }
 
-# The Electra source engine's generic entry ("EL", any preset): its visible title and description, in
-# one place. Each preset has an own entry too ("EL/<preset>", add_electra_preset_engines).
-ELECTRA_TITLE = "Lua Sources"
-ELECTRA_DESCR = "Lua MIDI scripts (plays Electra One presets)"
-ELECTRA_PRESET_DESCR = "Lua MIDI script"
+# The Anton engine's generic entry ("AT", any preset): its visible title and description, in
+# one place. Each preset has an own entry too ("AT/<preset>", add_anton_preset_engines).
+ANTON_TITLE = "Lua Sources"
+ANTON_DESCR = "Lua MIDI scripts (plays Electra One presets)"
+ANTON_PRESET_DESCR = "Lua MIDI script"
 
 standalone_engine_info = {
     "ZY": ["ZynAddSubFX", "ZynAddSubFX", "MIDI Synth", "Synth", True],
@@ -183,7 +183,7 @@ standalone_engine_info = {
     "SL": ["SooperLooper", "SooperLooper", "Audio Effect", "Delay", True],
     'SX': ["SysEx", "SysEx Manager", "MIDI Tool", "Other", True],
     'MC': ["MIDI Control", "MIDI Control External", "MIDI Tool", "Other", True],
-    'EL': ["Electra", ELECTRA_TITLE, "MIDI Tool", "Sequencer", True],
+    'AT': ["Anton", ANTON_TITLE, "MIDI Tool", "Sequencer", True],
     'IR': ["InternetRadio", "Internet Radio", "Audio Generator", "Other", True],
     'PD': ["PureData", "PureData - Visual Programming", "Special", "Language", True],
     'MD': ["MOD-UI", "MOD-UI - Plugin Host", "Special", "Language", True]
@@ -515,10 +515,10 @@ def load_engines():
     if not os.path.exists(ENGINE_CONFIG_FILE) or 'AE' in engines and "ID" not in engines['AE']:
         generate_engines_config_file(reset_rankings=1)
 
-    # Standalone engines added after the config was generated (e.g. "EL", the Electra source engine)
+    # Standalone engines added after the config was generated (e.g. "AT", the Anton engine)
     add_missing_standalone_engines()
-    # The Electra presets as engines of their own
-    add_electra_preset_engines()
+    # The Anton presets as engines of their own
+    add_anton_preset_engines()
 
     # Remove not supported engines
     for key in list(engines.keys()):
@@ -541,7 +541,7 @@ def save_engines():
     global engines_mtime
 
     # Make a deep copy and remove not serializable objects (ENGINE)
-    # without the entries made at startup (the Electra presets', add_electra_preset_engines)
+    # without the entries made at startup (the Anton presets', add_anton_preset_engines)
     sengines = copy.deepcopy({key: info for key, info in engines.items() if "PRESET" not in info})
     for key, info in sengines.items():
         try:
@@ -627,28 +627,28 @@ def add_missing_standalone_engines():
         logging.info(f"Standalone engine '{key}' isn't in the engine config: added")
 
 
-def add_electra_preset_engines():
-    """An entry for each Electra preset of the engine's User and System banks, "EL/<preset>" (as
-    jalv's "JV/<plugin>"), served by the Electra engine ("EL") with the preset (info "PRESET")
+def add_anton_preset_engines():
+    """An entry for each Anton preset of the engine's User and System banks, "AT/<preset>" (as
+    jalv's "JV/<plugin>"), served by the Anton engine ("AT") with the preset (info "PRESET")
     loaded at start. Made at each load, in memory only (save_engines leaves them out), listed just
-    before the generic entry "EL", whose title and description are ELECTRA_TITLE/ELECTRA_DESCR.
-    docs/electra-engine.md "One entry per preset"."""
+    before the generic entry "AT", whose title and description are ANTON_TITLE/ANTON_DESCR.
+    docs/anton-engine.md "One entry per preset"."""
     global engines
-    if not engines or "EL" not in engines:
+    if not engines or "AT" not in engines:
         return
-    generic = engines["EL"]
-    generic["TITLE"] = ELECTRA_TITLE
-    generic["DESCR"] = ELECTRA_DESCR
+    generic = engines["AT"]
+    generic["TITLE"] = ANTON_TITLE
+    generic["DESCR"] = ANTON_DESCR
     try:
-        from zyngine.zynthian_engine_electra import zynthian_engine_electra
+        from zyngine.zynthian_engine_anton import zynthian_engine_anton
         cats = (generic["CAT"],) + tuple(c for c in engine_categories["MIDI Tool"] if c != generic["CAT"])
-        entries = zynthian_engine_electra.get_preset_entries(cats)
+        entries = zynthian_engine_anton.get_preset_entries(cats)
     except Exception as e:
-        logging.warning(f"Can't list the Electra presets => {e}")
+        logging.warning(f"Can't list the Anton presets => {e}")
         return
     result = {}
     for key, info in engines.items():
-        if key == "EL":
+        if key == "AT":
             for eng_code, title, cat, fpath in entries:
                 result[eng_code] = {
                     'ID': hashlib.sha1(eng_code.encode()).hexdigest()[:10],
@@ -660,7 +660,7 @@ def add_electra_preset_engines():
                     'INDEX': generic.get("INDEX", 0),
                     'URL': "",
                     'UI': "",
-                    'DESCR': ELECTRA_PRESET_DESCR,
+                    'DESCR': ANTON_PRESET_DESCR,
                     "QUALITY": 0,
                     "COMPLEX": 0,
                     "EDIT": 0,

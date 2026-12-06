@@ -431,7 +431,7 @@ class ChainControl(QObject):
         # column) or a grid of pages (grid4x6, grid8x6). The user's choice is
         # ZYNTHIAN_QT_CONTROL_LAYOUT ("" or unset: the theme's default, Theme.controlLayout);
         # themes without the grid (v4: Theme.controlGrid false) keep their own layout
-        # or the Electra-like pages (electra, electra4x2: docs/qt-electra-layout.md)
+        # or the Electra-like pages (electra, electra4x2: docs/qt-grid-layout.md)
         from zynqt.screens.control_grid import ControlGridModel, LAYOUTS
         from zynqt.screens.control_electra import ElectraLayoutModel, LAYOUTS as ELECTRA_LAYOUTS
         self._layouts = LAYOUTS + tuple(ELECTRA_LAYOUTS)
@@ -1037,7 +1037,7 @@ class ChainControl(QObject):
     # zynthian screen here, its state changes set the four controllers
 
     def electra_show_screen(self, slot, screen):
-        """The model selected a slot's screen (slot: an ElectraSlot; screen: the processor's screen
+        """The model selected a slot's screen (slot: an GridSlot; screen: the processor's screen
         index, or the chain controllers' page): show it (the model follows in setPage)"""
         for row, e in enumerate(self.pages.entries):
             if e["separator"]:

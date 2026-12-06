@@ -1,5 +1,5 @@
 """The learn UX of modulation bindings, UI independent (no Qt, no Tk): what the Qt UI's chain
-control shows and does for modulation (docs/modulation.md "UX", docs/qt-electra-layout.md
+control shows and does for modulation (docs/modulation.md "UX", docs/qt-grid-layout.md
 "Modulation"; electra-one docs/zynthian-page-model.md §5, M5).
 
 - **indicator(manager, zctrl)**: a cell's modulation indicator (bound, the effective value's
@@ -7,7 +7,7 @@ control shows and does for modulation (docs/modulation.md "UX", docs/qt-electra-
 - **SourceTracker**: the sources' latest values and which of them move (a short history per
   source), for live values in lists and the learn mode's auto-pick.
 - **list_sources(...)**: the sources a controller of a chain can be bound to, in the order a
-  picker shows them: the chain's lanes (its Electra processors'), the other chains' lanes, the
+  picker shows them: the chain's lanes (its Anton processors'), the other chains' lanes, the
   built-in LFOs, the MIDI CC sources, other sources.
 - **lanes_of(manager, processor)**: a source processor's lanes (its slot's "Lanes" page).
 - **target_choices(chain)**: the controllers of a chain a lane can be bound to ("bind to...").

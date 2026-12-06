@@ -34,7 +34,7 @@ from zyncoder.zyncore import lib_zyncore
 from zyngine import *
 import zynconf
 from zyngine import zynthian_lv2
-from zyngine import zynthian_electra_runtime
+from zyngine import zynthian_anton_runtime
 from zyngine.zynthian_chain import *
 from zyngine.zynthian_engine_jalv import *
 from zyngine.zynthian_engine_pianoteq import *
@@ -81,7 +81,7 @@ engine2class = {
     "AP": zynthian_engine_audioplayer,
     "SL": zynthian_engine_sooperlooper,
     "SX": zynthian_engine_sysex,
-    "EL": zynthian_engine_electra,
+    "AT": zynthian_engine_anton,
     "MC": zynthian_engine_midi_control,
     "PD": zynthian_engine_puredata,
     "MD": zynthian_engine_modui,
@@ -278,9 +278,9 @@ class zynthian_chain_manager:
                 if info['ENGINE'] and program and not shutil.which(program):
                     logging.info(f"Engine {key} not available: '{program}' is not installed")
                     info['ENGINE'] = None
-                elif info['ENGINE'] and key[0:2] == "EL" and not zynthian_electra_runtime.library_found():
-                    # The Electra runtime is a library (libzynelectra.so), not a program
-                    logging.info(f"Engine {key} not available: libzynelectra.so is not installed")
+                elif info['ENGINE'] and key[0:2] == "AT" and not zynthian_anton_runtime.library_found():
+                    # The Anton runtime is a library (libanton.so.1), not a program
+                    logging.info(f"Engine {key} not available: libanton.so.1 is not installed")
                     info['ENGINE'] = None
                 elif key[0:2] == "MD":
                     # MOD-UI runs as a ZynthianOS system service
@@ -1215,9 +1215,9 @@ class zynthian_chain_manager:
             return None
 
         if eng_code not in self.engine_info:
-            if eng_code.startswith("EL/"):
-                # an Electra preset's entry (zynthian_lv2.add_electra_preset_engines): its file is gone
-                logging.error(f"Engine '{eng_code}' not found: no Electra preset '{eng_code[3:]}'!")
+            if eng_code.startswith("AT/"):
+                # an Anton preset's entry (zynthian_lv2.add_anton_preset_engines): its file is gone
+                logging.error(f"Engine '{eng_code}' not found: no Anton preset '{eng_code[3:]}'!")
             elif eng_code != 'None':
                 logging.error(f"Engine '{eng_code}' not found!")
             return None
@@ -1670,8 +1670,8 @@ class zynthian_chain_manager:
             logging.error(f"Engine '{eng_code}' is not available!")
             return None
 
-        if eng_code in self.zyngines and eng_code[0:2] != "EL":
-            # Engine already started (an Electra preset's entry "EL/<preset>" is no engine key,
+        if eng_code in self.zyngines and eng_code[0:2] != "AT":
+            # Engine already started (an Anton preset's entry "AT/<preset>" is no engine key,
             # even when the preset is called e.g. "3")
             zyngine = self.zyngines[eng_code]
         else:
@@ -1682,9 +1682,9 @@ class zynthian_chain_manager:
                 if eng_code[0:3] == "JV/":
                     eng_key = f"JV/{self.zyngine_counter}"
                     zyngine = zynthian_engine_class(eng_code, self.state_manager, False)
-                elif eng_code in ("SF", "PD") or eng_code[0:2] == "EL":
-                    # an Electra preset's entry "EL/<preset>" (zynthian_lv2.add_electra_preset_engines)
-                    # too: one engine per processor, "EL/<n>"
+                elif eng_code in ("SF", "PD") or eng_code[0:2] == "AT":
+                    # an Anton preset's entry "AT/<preset>" (zynthian_lv2.add_anton_preset_engines)
+                    # too: one engine per processor, "AT/<n>"
                     eng_key = f"{eng_code[0:2]}/{self.zyngine_counter}"
                     zyngine = zynthian_engine_class(self.state_manager)
                 else:
@@ -1748,7 +1748,7 @@ class zynthian_chain_manager:
         before set_state loads the new chains: otherwise the old sfizz and Pure Data processes (and
         their samples) stayed until stop_unused_engines after the load."""
         self.stop_engines([eng_key for eng_key, engine in self.zyngines.items()
-                           if not engine.processors and (eng_key.startswith(("JV/", "SF/", "PD/", "EL/"))
+                           if not engine.processors and (eng_key.startswith(("JV/", "SF/", "PD/", "AT/"))
                                                          or eng_key in self.single_processor_engines)])
 
     def filtered_engines_by_cat(self, etype, all=False):

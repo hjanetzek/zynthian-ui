@@ -1,4 +1,4 @@
-# Chain control as Electra-like pages (Qt UI)
+# Chain control as Grid pages (Qt UI)
 
 Status: M1 of electra-one's `docs/zynthian-page-model.md` (2026-12-02): the page model and the
 `electra` layout of chain control, processors, the mixer strip and the chain controllers; checked
@@ -7,8 +7,8 @@ chain controller page.
 L4 part 2 (2026-12-02): Lua widget cells (below, "Widget cells"), checked in the compare Qt VM with
 Euclidean 1.2 and CARTESIAN 1.0 (electra-one ccda557, the native module and the Python fallback).
 M5 (2026-12-02): the modulation learn UX (below, "Modulation"), checked in the compare Qt VM with
-the Electra source engine (Send LFO's lane on Nekobi).
-Native placement (2026-12-03): Electra sources in their own grid places, colours and groups (below).
+the Anton engine (Send LFO's lane on Nekobi).
+Native placement (2026-12-03): Anton sources in their own grid places, colours and groups (below).
 Page view groups (2026-12-03): the groups from the page view (electra-one 6d0fe2e), live, with
 their variant (below, "Native placement").
 Widget drags (2026-12-03): a drag on a widget cell with knob callbacks as a virtual knob (below,
@@ -35,7 +35,7 @@ screen of its own: navigation, encoder pushes, MIDI learn, the controller option
   name, a line in its section's colour); at the left the row numbers (control sets of two rows
   shaded alike, the active row lit in `select`); the active set undimmed, the rest dimmed (below
   "Active row"); the selected cell with the grid's `controlGridCurrent` frame.
-- **Cells** (Electra sources: in the Electra's own places, below "Native placement"): the grid layouts' `ControlCell` (themed: every theme's cell look applies), and
+- **Cells** (Anton sources: in the Electra's own places, below "Native placement"): the grid layouts' `ControlCell` (themed: every theme's cell look applies), and
   `ElectraEnvelopeCell` for an envelope: one cell over a column per stage (A, D, S, R or A, D, R),
   the curve across the top, each stage's name and value in its column, so each stage stays under
   its encoder.
@@ -58,9 +58,9 @@ screen of its own: navigation, encoder pushes, MIDI learn, the controller option
   envelope cell shows it). Third-party widgets of the widget shim keep their placement (an
   "overlay" one covers the layout, as it covers the grid).
 
-## Native placement (Electra sources)
+## Native placement (Anton sources)
 
-An Electra source (engine EL, `zyngine/zynthian_engine_electra.py`) shows its pages **as the Electra
+An Anton source (engine AT, `zyngine/zynthian_engine_anton.py`) shows its pages **as the Electra
 shows them** in the `electra` layout (6 x 6, the mk2's grid); every other processor keeps the
 packing below. Checked in the compare Qt VM against the emulator (electra-one fd44042, Euclidean
 1.2: Patterns, Config, Ch 1-3; zynthian-stuff `screenshots/electra-native/`).
@@ -93,9 +93,9 @@ packing below. Checked in the compare Qt VM against the emulator (electra-one fd
   raises CONTROLS_CHANGED: the pages differ (`native` is part of the engine's signature), so the
   layout is rebuilt even when the zctrls are the same. (Until 2026-12-03 the groups came from the
   preset file, `.epr` groups / `.eproj` label tiles, and stayed static.)
-- Data: the engine's `native_pages` (`get_electra_pages()`: per page its controls with cell,
-  span, colour, symbols, knob, and its groups); the model's `build_native_pages` (ElectraPage
-  `groups`, `native`; ElectraCell `color`); the shared rules (`zyngine/electra_layout.py`) are not
+- Data: the engine's `native_pages` (`get_anton_pages()`: per page its controls with cell,
+  span, colour, symbols, knob, and its groups); the model's `build_native_pages` (GridPage
+  `groups`, `native`; GridCell `color`); the shared rules (`zyngine/anton_layout.py`) are not
   involved.
 - Other grids (`electra4x2`): still packed (the Mini's own placement comes later).
 
@@ -117,7 +117,7 @@ electraColor`, `labels[].color`). The theme maps them (`Theme.electraColor(hex)`
 The tk theme sets the five named tokens to Tk's nearest colours (on, alt2, midi, hl, alt), so
 there the palette colours follow Tk's; a theme may override the tokens or the whole table.
 
-Tests: `tests/unit/test_electra_native.py` (all six Euclidean pages recorded with electra-one
+Tests: `tests/unit/test_anton_native.py` (all six Euclidean pages recorded with electra-one
 fd44042: the Config page's places and gaps, colours, groups from the .epr and the .eproj, group
 places, the PATTERNS widget, the Ch page, encoders and row stepping, Send LFO's tall controls,
 the packing kept for 4 x 2 and engines without native pages).
@@ -126,15 +126,15 @@ the packing kept for 4 x 2 and engines without native pages).
 
 An Electra preset's **Lua widgets** (Custom controls with a paint callback: Euclidean's PATTERNS
 grid, QUICK MODE and RUN, Cartesian's STEP cells and grooves) are cells of their own, drawn from
-the display lists the Electra runtime records (docs/electra-engine.md "Lua widgets"; electra-one
-`docs/electra-display-list.md`).
+the display lists the Anton runtime records (docs/anton-engine.md "Lua widgets"; electra-one
+`docs/display-list.md`).
 
 **Span** (`widget_span`): from the control's Electra bounds, the mk2's 6 x 6 grid over 1024 x 600
 scaled to the layout's grid: columns = round(w / (1024 / columns)), rows = round(h / (600 / rows)),
 at least 1 x 1, at most the grid. mk2: PATTERNS (981 x 416) 6 x 4, a 146 x 56 control 1 x 1,
 Cartesian's groove (647 x 56) 4 x 1; Mini (4 x 2): PATTERNS 4 x 1.
 
-**Placement**: the shared rules place widgets (`zyngine/electra_layout.py`, electra-one 9ba1eb0:
+**Placement**: the shared rules place widgets (`zyngine/anton_layout.py`, electra-one 9ba1eb0:
 `Control.span`, electra-one `docs/zynthian-page-model.md` §10 rule 8); the model only puts them
 into the flow (`place_widgets`) and turns the packed cells into ElectraCells:
 - a widget is one `Control(kind "widget", span=widget_span(...))` of its Electra page's group, where
@@ -149,32 +149,32 @@ into the flow (`place_widgets`) and turns the packed cells into ElectraCells:
   is named after it, the widget's own name ("PATTERNS" over page "Patterns");
 - the widget's own values are no cells (the widget is their face; they stay zctrls for MIDI learn,
   modulation and the other layouts); zynthian showing a screen of those values shows the widget;
-- the model has **row spans** (`ElectraCell.rows` = `RowCell.rows`): `cell_at`, encoder windows,
+- the model has **row spans** (`GridCell.rows` = `RowCell.rows`): `cell_at`, encoder windows,
   row stepping, selection and following count them; reserved rows have no cells and no knobs.
 
 **Encoders**: a widget gets the encoders of the columns it spans in the active row. Each place has
 the knob (potId) of the control's input in that column (column for column from the control's left
 on the Electra) and in that row of its control set (pots 1-6 the upper row, 7-12 the lower; a tall
 widget's third row on has none, so row stepping skips it); a 1 x 1 widget with one input: that
-input. PATTERNS: row 1 quick1-6 (windows 0-3, 4-5), row 2 quick7-8. A turn is `ze_pot_control`
-ZE_POT_TURN (3 knob steps a detent; push-rotate ZE_POT_TURN_FINE, 3 fine steps), touched before and let go 600 ms after the last turn; a Z2
+input. PATTERNS: row 1 quick1-6 (windows 0-3, 4-5), row 2 quick7-8. A turn is `anton_pot_control`
+ANTON_POT_TURN (3 knob steps a detent; push-rotate ANTON_POT_TURN_FINE, 3 fine steps), touched before and let go 600 ms after the last turn; a Z2
 encoder touch touches the knob. A widget whose script has no knob callbacks (page view `hasPotCallback`) steps its input's zctrl.
 
 **Touch** (`ElectraWidgetCell` -> `ElectraCellProxy.widgetPoint` -> `WidgetGestures`, all in
 logical px, Qt's device-independent pixels, so the device pixel ratio is applied): each touch point
 (MultiPointTouchArea, ids 0-9) on its own; the first finger down makes its row the active row.
-- **The stream**: Down, Move, Up go to the widget's touch callback (`ze_touch_control`) in its
+- **The stream**: Down, Move, Up go to the widget's touch callback (`anton_touch_control`) in its
   logical coordinates (`toLogical`) as they come, taps and drags alike (a preset may use Move).
 - **Tap vs drag**: a press that moves less than `TAP_SLOP_PX` (8) and is released within 500 ms
   is a tap: Click after the Up, or DoubleClick for a second tap within 400 ms and 24 px. Once past
   the slop it is a drag: no Click (nor after a canceled point or a press held longer).
 - **A drag as a virtual knob** on a widget whose script has knob callbacks (page view
   `hasPotCallback`): the knob of the place it was pressed at (row and column, `pot_at`, as the
-  encoders; a place without a knob turns nothing): `ZE_POT_TOUCH_DOWN` when it passes the slop
-  (counting from there: no jump), `ZE_POT_TURN` knob steps while it moves, `ZE_POT_TOUCH_UP` at
+  encoders; a place without a knob turns nothing): `ANTON_POT_TOUCH_DOWN` when it passes the slop
+  (counting from there: no jump), `ANTON_POT_TURN` knob steps while it moves, `ANTON_POT_TOUCH_UP` at
   its end. Steps: `DRAG_STEPS_PER_TURN / DRAG_PX_PER_TURN`, 72 (an encoder turn: 24 detents x 3
   steps) per 150 px, 0.48 a px (`widget_pot(..., steps=n)`); up = more; on a cell wider than tall
-  also right = more, whichever of the two movements is larger. **Fine** (`ZE_POT_TURN_FINE`,
+  also right = more, whichever of the two movements is larger. **Fine** (`ANTON_POT_TURN_FINE`,
   1/512 turn a step): while another finger rests on the cell (pressed, not past the slop);
   fingers that all drag turn their own knobs, coarse. A knob held by fingers and an encoder at
   once is touched once (one Down, one Up when the last lets go).
@@ -183,12 +183,12 @@ logical px, Qt's device-independent pixels, so the device pixel ratio is applied
   stream); neither: display only (the engine drops the touches).
 No wheel or long press on widget cells.
 
-**Drawing**: electra-one's `ElectraWidget` QML item (`import ElectraWidget`), its module found once
-at start next to `libzynelectra.so` (`qml/` beside the library: electra-one's `build/qml`),
+**Drawing**: Anton's `AntonWidget` QML item (`import AntonWidget`), its module found once
+at start next to `libanton.so.1` (`qml/` beside the library: anton-ctrl's `build/qml`; the package's `/usr/lib/zynthian/qml`),
 `ZYNTHIAN_LIB_DIR/qml`, `/usr/lib/zynthian/qml`, `/usr/lib/electra-one/qml`, or only
-`$ZYNTHIAN_ELECTRA_QML` when set, and added to each QML engine's import path; an item is created
+`$ZYNTHIAN_ANTON_QML` when set, and added to each QML engine's import path; an item is created
 once to check it. Otherwise (logged once) `ElectraWidgetPy` (zynqt/electra_widget.py) draws the
-frame with `zynelectra_widget.render()` into an image at the cell's size and device pixel ratio
+frame with `anton_widget.render()` into an image at the cell's size and device pixel ratio
 (QML context `zynElectraWidget`: "native" / "python"). The frame keeps its proportions when the
 cell's differ from the control's by more than 30 % (PATTERNS letterboxed), else it is stretched.
 
@@ -200,21 +200,21 @@ the active set's `electraActiveBackground` in the "background" style), in the na
 Python fallback alike, so a widget's literal black fill (`0x000000`, which electra-one tags as 16)
 takes the cell's grey.
 
-**Visible set and frames**: the page's widgets are watched (`ze_widget_watch`) while chain control
+**Visible set and frames**: the page's widgets are watched (`anton_widget_watch`) while chain control
 shows the layout, and unwatched when they leave (page, slot, layout change, chain control hidden).
 New frames come from the runtime's poller thread through a queued signal; the cell takes the
 engine's latest frame (`widgetFrame`, `widgetGeneration`).
 
-Tests: `tests/unit/test_electra_widgets.py` (span 6 x 6 / 4 x 2, placement with recorded ccda557 page
+Tests: `tests/unit/test_anton_widgets.py` (span 6 x 6 / 4 x 2, placement with recorded ccda557 page
 views of Euclidean and Cartesian, wide and too tall widgets, knobs and encoder windows; in
 ChainControl the visible set, frames from another thread, touch points and encoders, taps vs
 drags, a drag's knob steps, fine, TOUCH_DOWN / UP pairing with an encoder, the flags; the Python
 fallback rendering a recorded frame, its theme and mapping).
 
-## The packing (`zyngine/electra_layout.py`)
+## The packing (`zyngine/anton_layout.py`)
 
-A byte-identical copy of electra-one's `tools/lv2/electra_layout.py` (9ba1eb0; the LV2 -> Electra
-converter's rules and the row packing, `pack_rows`, §10 of the plan) under an origin note:
+A byte-identical copy of anton-ctrl's `tools/lv2/anton_layout.py` (c47ec16; the LV2 -> Electra
+converter's rules and the row packing, `pack_rows`, §10 of the plan), without an origin note (sha256 a00c0af5…):
 
 - controls fill rows of `columns` in zynthian's order (its screens of 4 are no blocks);
 - a section (consecutive screens whose group names share a prefix before `" - "`, `": "`,
@@ -233,8 +233,8 @@ converter's rules and the row packing, `pack_rows`, §10 of the plan) under an o
 - a group is the zctrl's own (LV2 port groups), else the screen's title (engines without groups:
   ZynAddSubFX's "portamento time", the mixer's "level").
 
-**Drift check**: `tests/unit/test_electra_layout.py` compares the copy with
-`tests/unit/data/electra_layout_fixture.json`, made by `tools/electra_layout_fixture.py`: real
+**Drift check**: `tests/unit/test_anton_layout.py` compares the copy with
+`tests/unit/data/anton_layout_fixture.json`, made by `tools/anton_layout_fixture.py`: real
 controller screens (ZynAddSubFX, FluidSynth, setBfree, the mixer from zynthian's engine
 definitions, dumped in the test VM; Helm, Obxd, amsynth, Nekobi, padthv1 from their TTL through
 electra-one's `lv2model`), electra-one's `tests/fixtures/layout-zynthian/` screens and widgets
@@ -242,15 +242,15 @@ electra-one's `lv2model`), electra-one's `tests/fixtures/layout-zynthian/` scree
 2 x 2 pages and the row pages on 6 x 6 and 4 x 2, with each cell's `rows`). The fixture also
 records the hash of electra-one's file: the copy's shared part must be that file.
 
-## The model (`zyngui/zynthian_electra_model.py`)
+## The model (`zyngui/zynthian_grid_model.py`)
 
 UI independent (no Qt), for the Qt layout and a later surface-link provider (DrivenByMoss, the
-Electra itself). `ElectraModel(chain_manager, columns=6, rows=6, encoders=None)`:
+Electra itself). `GridModel(chain_manager, columns=6, rows=6, encoders=None)`:
 
-- `groups` (`ElectraGroup`: chain_id, name, color_index, midi_chan), `slots` of the current
-  group (`ElectraSlot`: kind `chain` / `proc` / `mixer`, processor, name), `pages_of(slot)` /
-  `pages` (`ElectraPage`: name, rows, cells, labels, sections), `cells` of the current page
-  (`ElectraCell`: row, column, span, zctrls (one per column), kind (`grid` kinds or `envelope`),
+- `groups` (`GridGroup`: chain_id, name, color_index, midi_chan), `slots` of the current
+  group (`GridSlot`: kind `chain` / `proc` / `mixer`, processor, name), `pages_of(slot)` /
+  `pages` (`GridPage`: name, rows, cells, labels, sections), `cells` of the current page
+  (`GridCell`: row, column, span, zctrls (one per column), kind (`grid` kinds or `envelope`),
   name, color_index, screens);
 - state: `group`, `slot`, `page`, `row` (the active row), `window` (the encoders' part of it),
   `selected` (a place: row * columns + column);
@@ -351,7 +351,7 @@ a source or pick one", with the sources in a picker over the banner (moving ones
 - a MIDI CC moved: a MIDI CC source (any device, its channel) is created (or reused) and bound.
 The binding gets depth +0.50 and the detail view opens to adjust it. BACK or "Stop" end the mode.
 
-**Lanes as slots**: a source processor's slot (the Electra source engine:
+**Lanes as slots**: a source processor's slot (the Anton engine:
 `provides_modulation_sources`) ends with a "Lanes" page: a tile per lane with its name, how many
 bindings it has, its live value (a bar from the middle for a bipolar lane). A tap: "Bind <lane>
 to" - "Touch a control..." (learn modulation the other way round: the next control touched is the
@@ -366,7 +366,7 @@ them, the UI doesn't set them); the Tk UI.
 ## Choosing it
 
 `ZYNTHIAN_QT_CONTROL_LAYOUT=electra` (or `electra4x2`), or Admin > User Interface > Chain Control
-Layout > Electra 6x6 / Electra Mini 4x2.
+Layout > Grid 6x6 / Grid Mini 4x2.
 
 ## Left for later
 

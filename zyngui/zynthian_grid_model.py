@@ -1,31 +1,31 @@
-"""The Electra-like page model of chain control (ElectraModel): chains as groups, their
+"""The Grid page model of chain control (GridModel): chains as groups, their
 processors (and chain controllers) as slots, each slot's controllers on pages of a grid of
 `rows` x `columns` cells (6 x 6 as the Electra One mk2, 4 x 2 as the Mini), and a row of
 encoders driving the active row. UI independent (no Qt, no Tk): the Qt UI's "electra" layout of
 chain control draws it, a later surface-link provider can wrap it. electra-one
-docs/zynthian-page-model.md §2, §9, §10; zynthian-ui docs/qt-electra-layout.md.
+docs/zynthian-page-model.md §2, §9, §10; zynthian-ui docs/qt-grid-layout.md.
 
-- **Groups** (ElectraGroup): one per chain, in zynthian's chain order (name, colour index, MIDI
+- **Groups** (GridGroup): one per chain, in zynthian's chain order (name, colour index, MIDI
   channel). Rebuilt by build() (the owner calls it on chain changes).
-- **Slots** (ElectraSlot) of the current group: the chain controllers' pages (when the chain
+- **Slots** (GridSlot) of the current group: the chain controllers' pages (when the chain
   has any, docs/chain-controller-pages.md), then the chain's processors in chain order
   (chain.get_processors(): MIDI tools, the synth, audio effects, the mixer strip). Built for the
   current group only, kept until build().
-- **Pages** (ElectraPage) of a slot: its controller screens, row-packed by the shared layout
-  rules (zyngine.electra_layout.pack_rows: controls fill rows in zynthian's order, a section
+- **Pages** (GridPage) of a slot: its controller screens, row-packed by the shared layout
+  rules (zyngine.anton_layout.pack_rows: controls fill rows in zynthian's order, a section
   starts a new row, an envelope screen is one cell spanning its stages); a slot without
   controllers has one empty page.
-- **Native pages**: an Electra source's slot (its engine's get_electra_pages()) on the 6 x 6 grid
+- **Native pages**: an Anton source's slot (its engine's get_anton_pages()) on the 6 x 6 grid
   has the Electra's own pages instead (build_native_pages): each control at its page view cell
-  and span, empty places empty, its colour (ElectraCell.color), the preset's groups
-  (ElectraPage.groups). Other grids keep the packing.
-- **Lanes**: a source processor's slot (its engine's provides_modulation_sources: the Electra
-  source engine) ends with a "Lanes" page (PAGE_LANES, no cells): the UI lists its lanes
+  and span, empty places empty, its colour (GridCell.color), the preset's groups
+  (GridPage.groups). Other grids keep the packing.
+- **Lanes**: a source processor's slot (its engine's provides_modulation_sources: the Anton
+  engine) ends with a "Lanes" page (PAGE_LANES, no cells): the UI lists its lanes
   (zyngui.zynthian_modulation_ui.lanes_of) with their live values and "bind to...".
-- **Cells** (ElectraCell): the page's cells; each column of a cell has one controller (an
+- **Cells** (GridCell): the page's cells; each column of a cell has one controller (an
   envelope cell one per stage). Input addresses a place: `pos` = row * columns + column.
 - **Widget cells** (KIND_WIDGET): the Lua widgets of an Electra preset (the processor's engine's
-  get_electra_widgets(): Custom controls with a paint callback), drawn from the engine's display
+  get_anton_widgets(): Custom controls with a paint callback), drawn from the engine's display
   lists. Their span comes from their Electra bounds (widget_span: the mk2's 6 x 6 grid over
   1024 x 600, scaled to the model's grid), so a cell may span rows (`rows`). Each widget is a
   Control with that span in the flow of its page's controllers (at its place in the Electra
@@ -44,7 +44,7 @@ docs/zynthian-page-model.md §2, §9, §10; zynthian-ui docs/qt-electra-layout.m
   than columns the row has windows of `encoders` columns (zynthian's 4 V5 encoders on a row of
   6: columns 0-3, then 4-5), row_step() walks the windows, then the rows, pages and slots.
 - **Change notification**: listeners get ("structure", None) (groups, slots, pages, the page
-  shown), ("state", None) (the active row, window or selected cell), ("values", [ElectraCell])
+  shown), ("state", None) (the active row, window or selected cell), ("values", [GridCell])
   from poll(). Values are compared with a snapshot of the shown cells (never zctrl.is_dirty,
   which chain control's controller slots consume).
 
@@ -55,7 +55,7 @@ import logging
 import math
 from collections import namedtuple
 
-from zyngine import electra_layout as el
+from zyngine import anton_layout as el
 from zyngui import zynthian_control_grid_data as gd
 from zyngui.zynthian_modulation_ui import provides_lanes
 
@@ -83,7 +83,7 @@ def _number(x, default):
 
 
 def zctrl_control(zctrl, screen_title, screen):
-    """A zctrl as an electra_layout.Control (its zctrl and screen index attached): its kind
+    """A zctrl as an anton_layout.Control (its zctrl and screen index attached): its kind
     (gd.cell_kind), range, list points; the group: the zctrl's own (LV2 port groups), else the
     screen's title (engines without groups: ZynAddSubFX's "portamento time", ...)"""
     kind = gd.cell_kind(zctrl)
@@ -266,13 +266,13 @@ def place_widgets(screens, widgets, columns, rows):
     return [tuple(sc[:4]) for sc in run]
 
 
-class ElectraCell:
+class GridCell:
     """A cell of a page: its place (row, column, span; rows: the rows it spans, a widget's), the
     controllers of its columns (one; an envelope one per stage; a widget none), kind (gd's cell
     kinds, "envelope" with `envelope` "adsr" / "adr", or "widget" with `widget` (the engine's
     description) and `engine`), name, its group's and section's names, color_index (its
     section's, from 0), the screen each controller came from (screens, for state following),
-    color (an Electra source's control colour, hex "RRGGBB", on its native pages; None)"""
+    color (an Anton source's control colour, hex "RRGGBB", on its native pages; None)"""
 
     def __init__(self, page, row, column, span, zctrls, kind, name, group_name, section_name, color_index,
                  screens, envelope=None, rows=1, widget=None, engine=None, color=None):
@@ -334,10 +334,10 @@ class ElectraCell:
 
     def __repr__(self):
         rows = f"x{self.rows}" if self.rows != 1 else ""
-        return f"ElectraCell({self.row},{self.column}+{self.span}{rows} {self.kind} {self.name})"
+        return f"GridCell({self.row},{self.column}+{self.span}{rows} {self.kind} {self.name})"
 
 
-class ElectraPage:
+class GridPage:
     """A page: name, rows (the number with cells), cells (in reading order), labels ([(row,
     first column, last column, text)]), sections (names); kind PAGE_CONTROLS, or PAGE_LANES (a
     source processor's lanes: no cells, the UI lists the processor's modulation sources); groups:
@@ -356,7 +356,7 @@ class ElectraPage:
 
     @property
     def native(self):
-        """An Electra source's page in the Electra's own placement (build_native_pages)"""
+        """An Anton source's page in the Electra's own placement (build_native_pages)"""
         return self.groups is not None
 
     @property
@@ -364,10 +364,10 @@ class ElectraPage:
         return not self.cells
 
     def __repr__(self):
-        return f"ElectraPage({self.name}, {len(self.cells)} cells)"
+        return f"GridPage({self.name}, {len(self.cells)} cells)"
 
 
-class ElectraSlot:
+class GridSlot:
     """A slot of a group: kind (SLOT_CHAIN, SLOT_PROC, SLOT_MIXER), its processor (None for the
     chain controllers), name, and its pages (built by the model when first needed)"""
 
@@ -386,10 +386,10 @@ class ElectraSlot:
             return 0
 
     def __repr__(self):
-        return f"ElectraSlot({self.kind} {self.name})"
+        return f"GridSlot({self.kind} {self.name})"
 
 
-class ElectraGroup:
+class GridGroup:
     """A group: a chain (chain_id, name, color_index, midi_chan) and, for the current group, its
     slots"""
 
@@ -411,7 +411,7 @@ class ElectraGroup:
         self.slots = None
 
     def __repr__(self):
-        return f"ElectraGroup({self.chain_id} {self.name})"
+        return f"GridGroup({self.chain_id} {self.name})"
 
 
 def build_slots(chain, processors=None):
@@ -419,7 +419,7 @@ def build_slots(chain, processors=None):
     slots = []
     zpages = gd.chain_zctrl_pages(chain)
     if zpages is not None and zpages.pages:
-        slots.append(ElectraSlot(SLOT_CHAIN, None, "Chain"))
+        slots.append(GridSlot(SLOT_CHAIN, None, "Chain"))
     if processors is None:
         processors = chain.get_processors() if chain is not None else []
     for proc in processors:
@@ -430,20 +430,20 @@ def build_slots(chain, processors=None):
             name = ""
         if not name:
             name = getattr(getattr(proc, "engine", None), "name", "") or "?"
-        slots.append(ElectraSlot(kind, proc, name.split("/")[-1]))
+        slots.append(GridSlot(kind, proc, name.split("/")[-1]))
     return slots
 
 
 def slot_widgets(slot):
-    """The Lua widgets of a slot's processor (its engine's get_electra_widgets()), []"""
+    """The Lua widgets of a slot's processor (its engine's get_anton_widgets()), []"""
     engine = getattr(slot.processor, "engine", None) if slot.processor is not None else None
-    getter = getattr(engine, "get_electra_widgets", None)
+    getter = getattr(engine, "get_anton_widgets", None)
     if not callable(getter):
         return engine, []
     try:
         return engine, [dict(w) for w in getter() or []]
     except Exception as e:
-        logging.error(f"electra widgets of {slot}: {e}")
+        logging.error(f"grid widgets of {slot}: {e}")
         return engine, []
 
 
@@ -459,14 +459,14 @@ def _label(label, cells):
 
 
 def slot_native_pages(engine):
-    """An Electra source's pages as the Electra shows them (its engine's get_electra_pages()), []"""
-    getter = getattr(engine, "get_electra_pages", None)
+    """An Anton source's pages as the Electra shows them (its engine's get_anton_pages()), []"""
+    getter = getattr(engine, "get_anton_pages", None)
     if not callable(getter):
         return []
     try:
         return list(getter() or [])
     except Exception as e:
-        logging.error(f"electra pages of {engine}: {e}")
+        logging.error(f"grid pages of {engine}: {e}")
         return []
 
 
@@ -474,7 +474,7 @@ ENVELOPE_TYPES = {"adsr": "adsr", "adr": "adr"}     # Electra control types draw
 
 
 def build_native_pages(native, screens, widgets, engine, columns, rows):
-    """An Electra source's pages in the Electra's own placement (the mk2's 6 x 6 grid): one page a
+    """An Anton source's pages in the Electra's own placement (the mk2's 6 x 6 grid): one page a
     page of the preset, each control at its cell with its span (the page view's), empty places
     left empty, its colour; the page view's groups as the page's groups. A control with
     several values has the value its knob turns (an envelope type with a column per value: a
@@ -487,7 +487,7 @@ def build_native_pages(native, screens, widgets, engine, columns, rows):
     widgets_by_control = {w.get("control"): w for w in widgets}
     pages = []
     for np in native:
-        page = ElectraPage(np.get("name") or "", groups=[])
+        page = GridPage(np.get("name") or "", groups=[])
         taken = set()
         bottom = 0
         for c in np.get("controls") or ():
@@ -498,14 +498,14 @@ def build_native_pages(native, screens, widgets, engine, columns, rows):
             nrows = max(1, min(rows - row, c.get("rows", 1)))
             places = {(r, k) for r in range(row, row + nrows) for k in range(column, column + span)}
             if places & taken:
-                logging.warning(f"electra page {page.name}: {c.get('name')} overlaps an earlier control, left out")
+                logging.warning(f"grid page {page.name}: {c.get('name')} overlaps an earlier control, left out")
                 continue
             color = c.get("color") or None
             name = c.get("name") or ""
             w = widgets_by_control.get(c.get("control")) if c.get("widget") else None
             if w is not None:
                 w["_screens"] = sorted({by_symbol[s][1] for s in w.get("symbols") or () if s in by_symbol}) or [0]
-                cell = ElectraCell(page, row, column, span, [], KIND_WIDGET, w.get("name") or name, page.name,
+                cell = GridCell(page, row, column, span, [], KIND_WIDGET, w.get("name") or name, page.name,
                                    page.name, 0, list(w["_screens"]), rows=nrows, widget=w, engine=engine,
                                    color=color)
             else:
@@ -520,7 +520,7 @@ def build_native_pages(native, screens, widgets, engine, columns, rows):
                     knob = c.get("knob") if c.get("knob") in symbols else symbols[0]
                     zctrls, symbols, envelope = [by_symbol[knob][0]], [knob], None
                     kind = gd.cell_kind(zctrls[0])
-                cell = ElectraCell(page, row, column, span, zctrls, kind, name, page.name, page.name, 0,
+                cell = GridCell(page, row, column, span, zctrls, kind, name, page.name, page.name, 0,
                                    [by_symbol[s][1] for s in symbols], envelope, rows=nrows, color=color)
             taken |= places
             bottom = max(bottom, row + nrows)
@@ -539,12 +539,12 @@ def build_native_pages(native, screens, widgets, engine, columns, rows):
         page.labels = [(g["row"], g["column"], g["column"] + g["columns"] - 1, g["name"]) for g in page.groups]
         pages.append(page)
     if not pages:
-        pages.append(ElectraPage("No controllers"))
+        pages.append(GridPage("No controllers"))
     return pages
 
 
 def build_pages(slot, chain, columns, rows):
-    """A slot's pages: its screens row-packed by the shared rules (zyngine.electra_layout.pack_rows),
+    """A slot's pages: its screens row-packed by the shared rules (zyngine.anton_layout.pack_rows),
     an Electra preset's widgets placed in as controls with a span (place_widgets); one empty page
     without controllers"""
     if slot.kind == SLOT_CHAIN:
@@ -559,25 +559,25 @@ def build_pages(slot, chain, columns, rows):
             if native:
                 pages = build_native_pages(native, screens, widgets, engine, columns, rows)
                 if provides_lanes(slot.processor):
-                    pages.append(ElectraPage("Lanes", kind=PAGE_LANES, processor=slot.processor))
+                    pages.append(GridPage("Lanes", kind=PAGE_LANES, processor=slot.processor))
                 return pages
     if widgets:
         screens = place_widgets(screens, widgets, columns, rows)
     try:
         packed = el.pack_rows(screens, columns, rows, keep_paths=True)
     except Exception as e:
-        logging.exception(f"electra pages of {slot}: {e}")
+        logging.exception(f"grid pages of {slot}: {e}")
         packed = []
     pages = []
     for rp in packed:
-        page = ElectraPage(rp.name, rows=len(rp.rows), sections=rp.sections)
+        page = GridPage(rp.name, rows=len(rp.rows), sections=rp.sections)
         for r, row in enumerate(rp.rows):
             # (a tall widget's reserved rows have no cells)
             for rc in row:
                 if rc.kind == KIND_WIDGET:
                     c = rc.controls[0]
                     w = c.widget
-                    page.cells.append(ElectraCell(page, r, rc.column, rc.span, [], KIND_WIDGET, w.get("name") or rc.name,
+                    page.cells.append(GridCell(page, r, rc.column, rc.span, [], KIND_WIDGET, w.get("name") or rc.name,
                                                   rc.group_name, rc.section_name, rc.section,
                                                   list(w.get("_screens") or [c.screen]), rows=rc.rows, widget=w,
                                                   engine=engine))
@@ -587,20 +587,20 @@ def build_pages(slot, chain, columns, rows):
                     kind, envelope = KIND_ENVELOPE, rc.kind
                 else:
                     kind, envelope = gd.cell_kind(zctrls[0]), None
-                page.cells.append(ElectraCell(page, r, rc.column, rc.span, zctrls, kind, rc.name, rc.group_name,
+                page.cells.append(GridCell(page, r, rc.column, rc.span, zctrls, kind, rc.name, rc.group_name,
                                               rc.section_name, rc.section, [c.screen for c in rc.controls],
                                               envelope))
         page.labels = [_label(lab, page.cells) for lab in rp.labels]
         pages.append(page)
     if not pages:
-        pages.append(ElectraPage("No controllers"))
+        pages.append(GridPage("No controllers"))
     if slot.processor is not None and provides_lanes(slot.processor):
-        # a source processor (the Electra source engine): its lanes on a page of their own
-        pages.append(ElectraPage("Lanes", kind=PAGE_LANES, processor=slot.processor))
+        # a source processor (the Anton source engine): its lanes on a page of their own
+        pages.append(GridPage("Lanes", kind=PAGE_LANES, processor=slot.processor))
     return pages
 
 
-class ElectraModel:
+class GridModel:
     """The page model (see the module's doc). columns x rows: the grid (SIZES); encoders: how
     many drive the active row (None: columns)"""
 
@@ -626,7 +626,7 @@ class ElectraModel:
     # Notification
 
     def add_listener(self, cb):
-        """cb(event, data): ("structure", None), ("state", None), ("values", [ElectraCell])"""
+        """cb(event, data): ("structure", None), ("state", None), ("values", [GridCell])"""
         self._listeners.append(cb)
 
     def remove_listener(self, cb):
@@ -638,14 +638,14 @@ class ElectraModel:
             try:
                 cb(event, data)
             except Exception as e:
-                logging.exception(f"electra model listener: {e}")
+                logging.exception(f"grid model listener: {e}")
 
     # Size
 
     def set_size(self, columns, rows, encoders=None):
         """The grid (columns x rows) and the encoders (None: columns); pages are built again"""
         if columns < 1 or rows < 1:
-            raise ValueError(f"electra grid {columns} x {rows}")
+            raise ValueError(f"grid {columns} x {rows}")
         self.columns = columns
         self.rows = rows
         self.encoders = max(1, min(columns, encoders or columns))
@@ -670,7 +670,7 @@ class ElectraModel:
         groups = []
         if self.chain_manager is not None and special is None:
             for i, ch in enumerate(list(self.chain_manager.chains.values())):
-                groups.append(ElectraGroup(ch, i))
+                groups.append(GridGroup(ch, i))
         self.groups = groups
         if special is not None:
             self.group = -1
@@ -785,7 +785,7 @@ class ElectraModel:
         return [c for c in self.cells if c.is_widget]
 
     # The active set: what the active row's encoders drive (the Electra's dim / highlight of the
-    # active control set; docs/qt-electra-layout.md "Active row")
+    # active control set; docs/qt-grid-layout.md "Active row")
 
     def cell_active(self, cell):
         """A place of the active row's encoder window is the cell's: a control the encoders turn,

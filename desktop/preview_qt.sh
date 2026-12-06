@@ -2,13 +2,14 @@
 usage_text='Run this checkout'"'"'s Qt UI headless (desktop/run_checkout.sh --headless: the installed packages'"'"'
 runtime, else a source setup), take screenshots, send CUIAs, and stop it again.
 
-Usage: preview_qt.sh [-o FILE] [-w SECONDS] [-r WxH@SCALE] [-t THEME] [-s CUIA]... [-k] [-- RUN_CHECKOUT_ARG...]
+Usage: preview_qt.sh [-o FILE] [-w SECONDS] [-r WxH@SCALE] [-t THEME] [-l LAYOUT] [-s CUIA]... [-k] [-- RUN_CHECKOUT_ARG...]
 
   -o FILE        screenshot (PNG; default /tmp/zynthian-qt.png)
   -w SECONDS     wait before the first screenshot (default 20: snapshot loading)
   -r WxH@SCALE   the headless output (default 1920x1200@1.5: the Duet kiosk, 1280x800 logical
                  pixels; PREVIEW_SCALE overrides the scale)
   -t THEME       Qt theme (ZYNTHIAN_QT_THEME)
+  -l LAYOUT      Qt layout mode: keypad, daw (ZYNTHIAN_QT_LAYOUT)
   -s CUIA        after the first screenshot, send this CUIA (e.g. "screen_mixer", "show_screen
                  main_menu": name, then its arguments) over the UI websocket (tools/zynctl.sh; OSC
                  with oscsend when the websocket is not up), wait 2 s, take another screenshot
@@ -26,12 +27,14 @@ keep=
 cuias=
 res=1920x1200@${PREVIEW_SCALE:-1.5}
 theme=
-while getopts "o:w:r:t:s:kh" opt; do
+layout=
+while getopts "o:w:r:t:l:s:kh" opt; do
 	case $opt in
 		o) out=$OPTARG ;;
 		w) wait=$OPTARG ;;
 		r) res=$OPTARG ;;
 		t) theme=$OPTARG ;;
+		l) layout=$OPTARG ;;
 		s) cuias="$cuias
 $OPTARG" ;;
 		k) keep=1 ;;
@@ -63,7 +66,7 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-set -- --headless="$res" --headless-dir "$tmp" ${theme:+--theme "$theme"} "$@"
+set -- --headless="$res" --headless-dir "$tmp" ${theme:+--theme "$theme"} ${layout:+--layout "$layout"} "$@"
 ZYNTHIAN_QT_TIMING=1 "$here/run_checkout.sh" "$@" >"$log" 2>&1 &
 run_pid=$!
 i=0

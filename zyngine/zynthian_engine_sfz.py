@@ -277,13 +277,17 @@ class zynthian_engine_sfz(zynthian_engine):
             logging.error(f"Bad formatted yaml in config file '{fpath}' => {e}")
             return {}
 
+    def zctrl_supports_modulation(self, zctrl):
+        """Modulation: the MIDI CC controllers (their sends use get_send_value()), not keyswitches"""
+        return zctrl.midi_cc is not None
+
     def send_controller_value(self, zctrl):
         if zctrl.midi_cc:
             try:
                 lib_zyncore.zmop_send_ccontrol_change(zctrl.processor.chain.zmop_index,
                                                       zctrl.processor.midi_chan_engine,
                                                       zctrl.midi_cc,
-                                                      zctrl.get_ctrl_midi_val())
+                                                      zctrl.get_ctrl_midi_send_val())
             except Exception as e:
                 logging.error(f"Can't send controller '{zctrl.symbol}' with CC{zctrl.midi_cc} to zmop {zctrl.processor.chain.zmop_index} => {e}")
         elif zctrl.graph_path is not None:

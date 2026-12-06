@@ -159,6 +159,26 @@ QtObject {
     // (a short block in separator, the label in separator on the background after it, Tk's text
     // markers "> " and "XX> " left out): structure, not a button
     property string separatorStyle: "pill"
+    // List outlines: around the entries (frame), around the section headers (none)
+    property color listRowFrame: frame
+    // the entries' fill when not selected (transparent: plain rows on listBackground)
+    property color listRowFill: panel
+    property color listHeaderFrame: "transparent"
+    // The Grid layouts' tabs (groups, slots, pages) that aren't selected: fill and a 1 px
+    // outline (transparent: none)
+    property color tabFill: separator
+    property color tabFrame: "transparent"
+    // The Grid layouts' frame: the tab bars' height and text size (0: the layout's, from its
+    // height), their text's weight and caps, the slot bar's height (times the bars'), the row
+    // numbers plain text when not active (false: alternating tiles), the group titles centred
+    // in caps in their section colour (false: left, textOff)
+    property real gridPagesBarHeight: 0
+    property real gridPagesBarTextSize: 0
+    property int gridPagesBarWeight: Font.Normal
+    property bool gridPagesBarCaps: false
+    property real gridPagesSlotBarScale: 1
+    property bool gridPagesRowPlain: false
+    property bool gridPagesGroupTitleCentred: false
 
     // Outlines: frame around panels, frameActive around the current/active one
     property color frame: "transparent"
@@ -336,6 +356,45 @@ QtObject {
     property real controlGridCurrentCap: 0
     // a page header's right side: the processor's name ("name") or the page's number ("number")
     property string controlGridPageTag: "name"
+    // Modulation (docs/modulation.md "UX"): a modulated controller's marker (the effective value
+    // on a strip at the cell's bottom, ModulationMarker), the depth faders and live source values
+    // of the detail view; the theme's MIDI activity colour unless a theme sets its own
+    property color controlGridModulation: midiActivity
+    // Lua widgets of Electra presets (GridWidgetCell, docs/qt-grid-layout.md "Widget
+    // cells"): the colours their scripts name by Electra's palette (WHITE the text, the five
+    // named colours, the control's background the cell's) as the theme's; by default the
+    // Electra's own named colours
+    property color paletteWhite: text
+    property color paletteRed: "#f45c51"
+    property color paletteOrange: "#f49500"
+    property color paletteBlue: "#529dec"
+    property color paletteGreen: "#03a598"
+    property color palettePurple: "#c44795"
+    property color paletteBackground: panel
+    // The active set of the Grid layouts (GridPages, docs/qt-grid-layout.md "Active
+    // row"): what the active row's encoders drive as it is, the rest dimmed to gridPagesDimOpacity
+    // ("dim", the Electra's default), or nothing dimmed and the active cells on
+    // gridPagesActiveBackground ("background", the Electra's alternative style); the change
+    // fades in gridPagesDimMs (animations on), else at once
+    property string gridPagesActiveStyle: "dim"
+    property real gridPagesDimOpacity: 0.45
+    property color gridPagesActiveBackground: Qt.tint(panel, Qt.rgba(1, 1, 1, 0.12))
+    property int gridPagesDimMs: 80
+    // The colours of Electra sources' controls and groups on their native pages (GridPages,
+    // docs/qt-grid-layout.md "Native placement"): the Electra's palette (the editor's six
+    // colours, "RRGGBB" upper case) -> the tokens above; any other colour as it is. A theme
+    // overrides the table (or the tokens) for its own look
+    property var paletteColors: ({
+        "FFFFFF": paletteWhite, "F45C51": paletteRed, "F49500": paletteOrange,
+        "529DEC": paletteBlue, "03A598": paletteGreen, "C44795": palettePurple
+    })
+    function paletteColor(hex) {
+        const k = String(hex || "").replace("#", "").toUpperCase()
+        if (k === "")
+            return paletteWhite
+        const c = paletteColors[k]
+        return c !== undefined ? c : "#" + k
+    }
     property real tileMargin: 1                     // around grid tiles and list rows
     // Launcher pads (classic's): Tk's fixed pad colours mapped to the theme's ("#rrggbb" lower
     // case -> colour; empty: as Tk), their corner radius

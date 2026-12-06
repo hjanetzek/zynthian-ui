@@ -14,7 +14,14 @@ Item {
     readonly property bool launcherMode: zyn.currentScreen === "launcher"
 
     readonly property var launcher: zyn.launcherModel
-    property real launcherScroll: 0
+    // The view (Tk: the left chain and the top phrase): the first strip and the first pad row
+    // shown, whole ones, clamped to [0, count - shown] so the last chain and phrase can be
+    // reached and the view never goes past the start or the end. The ListView is placed from
+    // its originX (strips.applyOffset): contentX alone drifted by a part of a strip when the
+    // strips changed width or rows came and went (snapshot loads, screen scaling).
+    property int chainOffset: 0
+    property int phraseOffset: 0
+    readonly property real launcherScroll: phraseOffset * padHeight
 
     // Geometry as zynthian_gui_mixer.update_layout
     // Screen scaling (docs/qt-theming.md): parts of the height and the strip count go by the
@@ -23,6 +30,8 @@ Item {
     readonly property real refHeight: height * Theme.uiScale
     readonly property int visibleChains: Theme.fitCount(zyn.visibleChains > 0 ? zyn.visibleChains
         : (refWidth <= 400 ? 6 : refWidth <= 600 ? 8 : refWidth <= 800 ? 10 : refWidth <= 1024 ? 12 : refWidth <= 1280 ? 14 : 16))
+    // Tk's visible chains count the main strip (pinned, 1.2 strips wide): the others shown at once
+    readonly property int pageChains: Math.max(1, visibleChains - 1)
     readonly property int stripWidth: Math.floor(width / (visibleChains + 0.2))
     readonly property int mainWidth: stripWidth + Math.floor(0.2 * stripWidth)
     readonly property int buttonHeight: Math.floor(refHeight * 0.07)
@@ -40,18 +49,41 @@ Item {
     readonly property int shownPads: Math.max(1, Math.round((legendY - launcherY) / refPadHeight - 0.2))
     readonly property int padHeight: Math.floor((legendY - launcherY) / (shownPads + 0.2))
     readonly property real padAreaHeight: padHeight * launcher.phrases
-    function showPhrase(phrase) {
-        const top = phrase * padHeight
-        const view = legendY - launcherY
-        if (top < launcherScroll)
-            launcherScroll = Math.max(0, top)
-        else if (top + padHeight > launcherScroll + view)
-            launcherScroll = Math.max(0, top + padHeight - view)
+    // An offset that shows item sel of n with page items shown: unchanged while sel is in view,
+    // else the nearest one that shows it; clamped (as v4's V4Mixer.qml)
+    function follow(offset, sel, n, page) {
+        if (sel >= 0 && sel < n && (sel < offset || sel >= offset + page))
+            offset = sel < offset ? sel : sel - page + 1
+        return Math.max(0, Math.min(offset, n - page))
     }
+    function clampOffsets() {
+        chainOffset = Math.max(0, Math.min(chainOffset, strips.count - pageChains))
+        if (launcher)
+            phraseOffset = Math.max(0, Math.min(phraseOffset, launcher.phrases - shownPads))
+    }
+    // The view to the selection (the active chain, the selected phrase)
+    function syncView() {
+        const row = typeof mixerStrips.activeRow === "number" ? mixerStrips.activeRow : -1
+        chainOffset = follow(chainOffset, row, strips.count, pageChains)
+        if (launcher)
+            phraseOffset = follow(phraseOffset, launcher.phrase, launcher.phrases, shownPads)
+        strips.applyOffset()
+    }
+    onPageChainsChanged: syncView()
+    onStripWidthChanged: syncView()
+    onShownPadsChanged: syncView()
+    onChainOffsetChanged: strips.applyOffset()
     Connections {
         target: root.launcher
-        function onPhraseChanged() { root.showPhrase(root.launcher.phrase) }
+        function onPhraseChanged() { root.syncView() }
+        function onPadsChanged() { root.syncView() }
     }
+    Connections {
+        target: mixerStrips
+        function onActiveRowChanged() { root.syncView() }
+        function onCountChanged() { root.syncView() }
+    }
+    Component.onCompleted: syncView()
     // Fonts in Tk points: min(legend / 2, W / 4); labels 0.9, icons 1.2 of it
     readonly property int fontPt: Math.min(Math.floor(0.5 * legendHeight), Math.floor(0.25 * width))
 
@@ -72,15 +104,20 @@ Item {
 
     ListView {
         id: strips
+        objectName: "strips"
         anchors.left: parent.left
         anchors.top: parent.top
         anchors.bottom: parent.bottom
-        width: Math.min(count, root.visibleChains) * root.stripWidth
+        // Left of the main strip (it covered the last one shown, which was then out of reach)
+        width: Math.min(count, root.pageChains) * root.stripWidth
         orientation: ListView.Horizontal
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         interactive: false   // Tk: swipe on the legend scrolls (below)
         highlightMoveDuration: 0
+        // No current item: the view only moves with root.chainOffset
+        currentIndex: -1
+        highlightFollowsCurrentItem: false
         model: mixerStrips
         delegate: TkStrip {
             width: root.stripWidth
@@ -89,23 +126,27 @@ Item {
             levels: root.stripLevels
             meters: mixerMeters
         }
-        function showActive() {
-            for (let i = 0; i < count; i++) {
-                const it = itemAtIndex(i)
-                if (it && it.isActive) { positionViewAtIndex(i, ListView.Contain); return }
-            }
+        // The view at root.chainOffset, from originX (which moves when rows are inserted or
+        // removed or the strips change width)
+        function applyOffset() {
+            const x = originX + root.chainOffset * root.stripWidth
+            if (Math.abs(contentX - x) > 0.5)
+                contentX = x
         }
-        Connections {
-            target: mixerStrips
-            function onDataChanged() { strips.showActive() }
-        }
-        // Swipe on the legend row scrolls the strips
+        onOriginXChanged: applyOffset()
+        onCountChanged: Qt.callLater(root.syncView)
+        onWidthChanged: applyOffset()
+        // A sideways swipe (Tk: on the legend row) scrolls the strips by whole strips
         DragHandler {
             target: null
             yAxis.enabled: false
-            property real startX: 0
-            onActiveChanged: startX = strips.contentX
-            onTranslationChanged: strips.contentX = Math.max(0, Math.min(strips.contentWidth - strips.width, startX - Theme.localDrag(parent, centroid).x))
+            property int start: 0
+            onActiveChanged: if (active) start = root.chainOffset
+            onTranslationChanged: if (active) {
+                root.chainOffset = start - Math.round(Theme.localDrag(parent, centroid).x / root.stripWidth)
+                root.clampOffsets()
+                strips.applyOffset()
+            }
         }
     }
 
@@ -269,17 +310,19 @@ Item {
                     }
                 }
             }
+            // A vertical drag scrolls all columns by whole pads, the wheel by one
             DragHandler {
                 target: null
                 xAxis.enabled: false
-                property real startScroll: 0
-                onActiveChanged: if (active) startScroll = root.launcherScroll
-                onTranslationChanged: root.launcherScroll = Math.max(0, Math.min(
-                    root.padAreaHeight - parent.height, startScroll - Theme.localDrag(parent, centroid).y))
+                property int start: 0
+                onActiveChanged: if (active) start = root.phraseOffset
+                onTranslationChanged: if (active) {
+                    root.phraseOffset = start - Math.round(Theme.localDrag(parent, centroid).y / root.padHeight)
+                    root.clampOffsets()
+                }
             }
             WheelHandler {
-                onWheel: (event) => root.launcherScroll = Math.max(0, Math.min(
-                    root.padAreaHeight - parent.height, root.launcherScroll - event.angleDelta.y / 2))
+                onWheel: (event) => { root.phraseOffset -= event.angleDelta.y > 0 ? 1 : -1; root.clampOffsets() }
             }
         }
         // Launcher mode: the peak meters over the buttons' right side (set_launcher_mode: dpm_bg,

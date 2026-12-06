@@ -1,0 +1,301 @@
+"""The tk mixer's launcher view (zynqt/qml/MixerScreen.qml, the base of tk, v4's mixer is its own):
+the strips scroll sideways and the pads vertically by whole strips and pads, as Tk's left chain /
+top phrase, clamped so that the last chain and phrase can be reached and the view never goes past
+the start or the end; a strip's header and its pads are one column.
+
+Before, the strips' ListView was moved through contentX alone, clamped to [0, contentWidth -
+width]: its originX moves when the strips change width or rows come and go (snapshot loads,
+screen scaling), and then the view stood half a strip into the empty space before the first
+chain, stuck there (the clamp held it) until a tap re-positioned it, and the last chain couldn't be
+reached; the pads scrolled in pixels and stood half a row off after a size change."""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.unit
+
+REPO = Path(__file__).resolve().parents[2]
+
+SCRIPT = r"""
+import json, sys, time
+from PySide6.QtCore import (QAbstractListModel, QCoreApplication, QEvent, QEventLoop, QModelIndex, QObject,
+                            QPointF, Qt, QUrl, Property, Signal, Slot)
+from PySide6.QtGui import QGuiApplication, QMouseEvent
+from PySide6.QtQml import QQmlComponent, QQmlEngine
+from PySide6.QtQuick import QQuickItem  # noqa: F401 (the converter for items)
+app = QGuiApplication([])
+qml_dir = sys.argv[1]
+
+ROLES = ["chainId", "name", "midiChan", "level", "balance", "mute", "solo", "record", "isMixbus",
+         "meterIndex", "active", "toggle", "toggleLabel", "description", "legend", "hasMixer",
+         "activeMidi", "descriptionShort"]
+
+
+class Strips(QAbstractListModel):
+    countChanged = Signal()
+    activeRowChanged = Signal()
+
+    def __init__(self, ids, main=False):
+        super().__init__()
+        self.ids = list(ids)
+        self.main = main
+        self.active = -1
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.ids)
+
+    def roleNames(self):
+        return {Qt.UserRole + i: r.encode() for i, r in enumerate(ROLES)}
+
+    def data(self, index, role=Qt.DisplayRole):
+        cid = self.ids[index.row()]
+        r = ROLES[role - Qt.UserRole]
+        return {"chainId": cid, "name": f"c{cid}", "midiChan": cid, "level": 0.5, "balance": 0.0,
+                "mute": False, "solo": False, "record": False, "isMixbus": False, "meterIndex": index.row(),
+                "active": index.row() == self.active, "toggle": False, "toggleLabel": "R",
+                "description": f"Chain {cid}", "legend": str(cid), "hasMixer": cid % 3 != 2,
+                "activeMidi": False, "descriptionShort": ""}[r]
+
+    @Property(int, notify=countChanged)
+    def count(self):
+        return len(self.ids)
+
+    @Property(int, notify=activeRowChanged)
+    def activeRow(self):
+        return self.active
+
+    def insert(self, row, cid):
+        self.beginInsertRows(QModelIndex(), row, row)
+        self.ids.insert(row, cid)
+        self.endInsertRows()
+        self.countChanged.emit()
+
+    def set_active(self, row):
+        self.active = row
+        self.dataChanged.emit(self.index(0), self.index(len(self.ids) - 1))
+        self.activeRowChanged.emit()
+
+    @Slot(int, float)
+    def setLevel(self, row, v): pass
+
+    @Slot(int, float)
+    def setBalance(self, row, v): pass
+
+    @Slot(int)
+    def toggleMute(self, row): pass
+
+    @Slot(int)
+    def toggleControl(self, row): pass
+
+
+class Meters(QObject):
+    changed = Signal()
+    def __init__(self):
+        super().__init__()
+        self._active = False
+    @Property("QVariantList", notify=changed)
+    def levels(self): return [0.0] * 200
+    @Property("QVariantList", notify=changed)
+    def progress(self): return [0.0] * 50
+    @Property("QVariantList", notify=changed)
+    def midiActivity(self): return [False] * 50
+    def _get(self): return self._active
+    def _set(self, v): self._active = v
+    active = Property(bool, _get, _set, notify=changed)
+
+
+class Launcher(QObject):
+    padsChanged = Signal()
+    phraseChanged = Signal()
+    padChanged = Signal(int, int)
+    movingPhraseChanged = Signal()
+    def __init__(self):
+        super().__init__()
+        self._phrase = 0
+    @Property(int, notify=padsChanged)
+    def phrases(self): return 16
+    @Property(int, notify=padsChanged)
+    def visiblePads(self): return 6
+    @Property(int, notify=phraseChanged)
+    def phrase(self): return self._phrase
+    @Property(bool, notify=movingPhraseChanged)
+    def movingPhrase(self): return False
+    @Slot(int, int, result="QVariantMap")
+    def padInfo(self, chain, phrase):
+        return {"title": f"P{phrase}", "color": "#446688", "text_color": "#ffffff", "hasSequence": True,
+                "mode_text": "1", "timesig_text": "4", "state_text": "", "loops": []}
+    @Slot(int, int)
+    def tapPad(self, c, p): pass
+    @Slot(int, int)
+    def longPressPad(self, c, p): pass
+
+
+class Zyn(QObject):
+    changed = Signal()
+    def __init__(self, launcher):
+        super().__init__()
+        self._launcher = launcher
+    @Property(str, notify=changed)
+    def currentScreen(self): return "launcher"
+    @Property(QObject, constant=True)
+    def launcherModel(self): return self._launcher
+    @Property(int, notify=changed)
+    def visibleChains(self): return 4
+    @Property(bool, notify=changed)
+    def movingChain(self): return False
+    @Slot(int)
+    def selectChain(self, c): pass
+    @Slot(int)
+    def openChain(self, c): pass
+    @Slot(int)
+    def openChainManagerOptions(self, c): pass
+
+
+strips_model = Strips(range(1, 10))
+main_model = Strips([0], main=True)
+launcher = Launcher()
+zyn = Zyn(launcher)
+engine = QQmlEngine()
+ctx = engine.rootContext()
+for name, obj in (("zyn", zyn), ("mixerStrips", strips_model), ("mainStrip", main_model),
+                  ("mixerMeters", Meters()), ("mainMeters", Meters())):
+    ctx.setContextProperty(name, obj)
+c = QQmlComponent(engine)
+c.setData(b'import QtQuick\nimport "file://' + qml_dir.encode() + b'"\n'
+          b'Window { id: win; width: 800; height: 480; visible: true\n'
+          b'  MixerScreen { objectName: "mixer"; anchors.fill: parent } }', QUrl())
+w = c.create()
+if w is None:
+    sys.exit(c.errorString())
+ms = w.findChild(QObject, "mixer")
+
+
+def spin(ms_=50):
+    end = time.monotonic() + ms_ / 1000
+    while time.monotonic() < end:
+        app.processEvents(QEventLoop.AllEvents, 5)
+
+
+clock = [1000]
+
+
+def send(kind, x, y, buttons, dt):
+    clock[0] += dt
+    p = QPointF(x, y)
+    button = Qt.NoButton if kind == QEvent.MouseMove else Qt.LeftButton
+    ev = QMouseEvent(kind, p, p, w.mapToGlobal(p), button, buttons, Qt.NoModifier)
+    ev.setTimestamp(clock[0])
+    QCoreApplication.sendEvent(w, ev)
+    spin(5)
+
+
+def drag(x0, y0, dx, dy, steps=12):
+    send(QEvent.MouseButtonPress, x0, y0, Qt.LeftButton, 400)
+    for i in range(1, steps + 1):
+        send(QEvent.MouseMove, x0 + dx * i / steps, y0 + dy * i / steps, Qt.LeftButton, 16)
+    send(QEvent.MouseButtonRelease, x0 + dx, y0 + dy, Qt.NoButton, 16)
+    spin(100)
+
+
+spin(500)
+view = ms.findChild(QObject, "strips")
+sw = ms.property("stripWidth")
+
+
+def state(tag):
+    # The strips shown: the leftmost one's offset from the view's left edge (0: whole strips),
+    # the first chain shown (by position), whether the last chain's right edge is in the view;
+    # per strip the toggle button's and the first pad column's x (header and pads in one column)
+    cx, ox = view.property("contentX"), view.property("originX")
+    first = (cx - ox) / sw
+    shown = round(first)
+    # the strips' columns (header, pads, legend: one delegate) at whole strips from the view's edge
+    cols = sorted(round(it.mapToItem(view, QPointF(0, 0)).x(), 1)
+                  for it in view.property("contentItem").childItems() if it.property("chainId") is not None)
+    out = {"tag": tag, "frac": round(first - shown, 3), "first": shown, "cols": cols,
+           "lastEnd": round(ox + strips_model.rowCount() * sw - cx - view.property("width"), 1),
+           "sw": sw, "stripsRight": view.property("x") + view.property("width"),
+           "mainX": ms.property("width") - ms.property("mainWidth"), "scroll": ms.property("launcherScroll"), "pad": ms.property("padHeight"),
+           "maxScroll": ms.property("padHeight") * (16 - ms.property("shownPads"))}
+    print(json.dumps(out))
+
+
+legendY = ms.property("legendY") + 10
+padY = ms.property("launcherY") + 60
+state("start")
+drag(sw * 2.5, legendY, -1.4 * sw, 0)                 # 1.4 strips: snaps to 1
+state("drag1")
+drag(sw * 2.5, legendY, -0.4 * sw, 0)                 # less than half a strip: stays
+state("drag-small")
+drag(sw * 2.5, padY, -20 * sw, 0)                   # far: the last chain at the right edge
+state("drag-end")
+drag(sw * 0.5, padY, 20 * sw, 0)                    # back: the first chain at the left edge
+state("drag-start")
+drag(sw * 0.5, padY, -2 * sw, 0)
+strips_model.insert(0, 20)                          # a row before the view (snapshot load)
+spin(200)
+state("insert")
+w.setProperty("width", 700)                         # other strip widths
+spin(300)
+sw = ms.property("stripWidth")
+state("resize")
+drag(sw * 0.5, padY, -20 * sw, 0)
+state("resize-end")
+ph = ms.property("padHeight")
+drag(sw * 1.5, padY, 0, -2.6 * ph)                  # pads: whole rows
+state("pads")
+drag(sw * 1.5, padY, 0, -30 * ph)                   # the last phrase reachable
+state("pads-end")
+w.setProperty("height", 560)                        # other pad heights
+spin(300)
+state("pads-resize")
+launcher._phrase = 0
+launcher.phraseChanged.emit()                       # the selection: the view follows
+strips_model.set_active(0)
+spin(200)
+state("select-first")
+"""
+
+
+def run(tmp_path, qml_dir):
+    script = tmp_path / "mixer_scroll.py"
+    script.write_text(SCRIPT)
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
+    out = subprocess.run([sys.executable, str(script), str(qml_dir)], capture_output=True, text=True,
+                         env=env, timeout=90)
+    assert out.returncode == 0, out.stderr[-3000:]
+    import json
+    return {d["tag"]: d for d in (json.loads(line) for line in out.stdout.splitlines() if line.startswith("{"))}
+
+
+def test_the_launcher_scrolls_by_whole_strips_and_pads_to_the_last_one(tmp_path):
+    pytest.importorskip("PySide6.QtQuick")
+    s = run(tmp_path, REPO / "zynqt" / "qml")
+    # always whole strips, never before the first one
+    for tag, d in s.items():
+        assert d["frac"] == 0, (tag, d)
+        assert d["first"] >= 0, (tag, d)
+        assert d["lastEnd"] >= 0, (tag, d)       # never past the last chain
+        assert d["stripsRight"] <= d["mainX"], (tag, d)     # the main strip covers none of them
+        assert d["cols"] and all(x % d["sw"] == 0 for x in d["cols"]), (tag, d)
+    assert s["start"]["first"] == 0
+    assert s["drag1"]["first"] == 1
+    assert s["drag-small"]["first"] == 1
+    # 9 chains, 4 visible (Tk's count, the main strip one of them): 3 of them at once, the last one
+    # reachable, its right edge at the view's
+    assert s["drag-end"]["first"] == 6 and s["drag-end"]["lastEnd"] == 0
+    assert s["drag-start"]["first"] == 0
+    # a row inserted before the view, other strip widths: still whole strips, the end reachable
+    assert s["resize-end"]["lastEnd"] == 0 and s["resize-end"]["first"] == 7
+    # the pads by whole rows, the last phrase reachable, also after a size change
+    for tag in ("start", "pads", "pads-end", "pads-resize"):
+        assert s[tag]["scroll"] % s[tag]["pad"] == 0, (tag, s[tag])
+    assert s["pads"]["scroll"] == 3 * s["pads"]["pad"]
+    assert s["pads-end"]["scroll"] == s["pads-end"]["maxScroll"]
+    assert s["pads-resize"]["scroll"] <= s["pads-resize"]["maxScroll"]
+    # the view follows the selection
+    assert s["select-first"]["first"] == 0 and s["select-first"]["scroll"] == 0

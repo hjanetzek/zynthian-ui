@@ -1,7 +1,8 @@
 // A button of the layouts' bars (LayoutDaw.qml): the theme's keypad plate (KeyPlate.qml) with a
 // label or a ForkAwesome glyph. key: the V5 keypad key it stands for (Keypad.qml's index, -1:
-// none): its fill (Theme.keyGroupFills, keyFills) and, where the theme colours labels with the
-// keypad's LEDs (Theme.barLedLabels), its LED colour (zyn.keypadLeds: transport states, ALT).
+// none): its fill (Theme.keyGroupFills, keyFills; fillKey: another key's) and, where the theme
+// colours labels with the keypad's LEDs (Theme.barLedLabels), its LED colour (zyn.keypadLeds:
+// transport states, ALT, BACK's red).
 // lit: the button's state is on (the panel shown, ALT, recording, playing). Themes may override
 // this file (+<theme>/BarButton.qml).
 import QtQuick
@@ -10,6 +11,8 @@ Item {
     id: b
 
     property int key: -1
+    // the key whose fill the plate takes (default: key's); buttons without a LED of their own
+    property int fillKey: key
     property string label: ""
     property string glyph: ""
     property bool lit: false
@@ -17,9 +20,9 @@ Item {
     signal tapped
     signal held
 
-    readonly property color fill: Theme.keyGroupFills[b.key] !== undefined ? Theme.keyGroupFills[b.key]
-                                  : b.key === 12 ? Theme.keyBack
-                                  : (Theme.keyFills.length ? Theme.keyFills[Math.max(0, b.key) % Theme.keyFills.length]
+    readonly property color fill: Theme.keyGroupFills[b.fillKey] !== undefined ? Theme.keyGroupFills[b.fillKey]
+                                  : b.fillKey === 12 ? Theme.keyBack
+                                  : (Theme.keyFills.length ? Theme.keyFills[Math.max(0, b.fillKey) % Theme.keyFills.length]
                                                            : Theme.keyBackground)
     readonly property color ledColor: b.key >= 0 ? (zyn.keypadLeds.colors[b.key] || Theme.keyText) : Theme.keyText
     readonly property color labelColor: Theme.keyFilled ? Theme.keyFilledText

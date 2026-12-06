@@ -46,7 +46,7 @@ Item {
         // The buttons in bar order; prio: 0 always, then left out from the highest when the bar is
         // too narrow for all at barButtonMinWidth
         readonly property var buttons: [
-            { id: "back", glyph: "", key: -1, prio: 0 },
+            { id: "back", glyph: "", key: 12, prio: 0 },
             { id: "mixer", label: "MIXER", key: 1, prio: 0 },
             { id: "chain", label: "CHAIN", key: 2, prio: 0 },
             { id: "step", label: "STEP", key: 6, prio: 1 },
@@ -58,8 +58,8 @@ Item {
             { id: "record", glyph: "", key: 8, prio: 2 },
             { id: "stop", glyph: "", key: 9, prio: 1 },
             { id: "play", glyph: "", key: 10, prio: 1 },
-            { id: "menu", glyph: "", key: -1, prio: 0 },
-            { id: "help", glyph: "", key: -1, prio: 3 }
+            { id: "menu", glyph: "", key: -1, fillKey: 0, prio: 0 },
+            { id: "help", glyph: "", key: -1, fillKey: 4, prio: 3 }
         ]
         // The highest prio that fits, the buttons shown and their width
         readonly property int maxPrio: {
@@ -94,6 +94,7 @@ Item {
                         anchors.fill: parent
                         visible: !slot.modelData.spacer
                         key: slot.modelData.key !== undefined ? slot.modelData.key : -1
+                        fillKey: slot.modelData.fillKey !== undefined ? slot.modelData.fillKey : key
                         glyph: slot.modelData.glyph || ""
                         label: frame.labelOf(slot.modelData)
                         lit: frame.isLit(slot.modelData.id)

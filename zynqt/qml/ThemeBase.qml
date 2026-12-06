@@ -254,9 +254,16 @@ QtObject {
     // Screen scaling (docs/qt-theming.md "Screen scaling"; Main.qml sets both): the user's factor
     // (Admin > Screen Scaling, Ctrl +/-) and the screen's own scale (device pixel ratio). Sizes
     // are in logical pixels as always: screenWidth / screenHeight are already divided by uiScale
-    // and everything is drawn uiScale times larger, so a theme needn't multiply anything by it
+    // and everything is drawn uiScale times larger. Sizes in pixels follow by themselves; sizes
+    // that are a part of the screen (Tk's: the top bar H / 12, the keypad W / 5, the mixer's rows
+    // as parts of its height) take it from refWidth / refHeight, the screen before scaling, so
+    // they grow with the scaling too; counts that fill the screen (grid columns, visible strips
+    // and pads) go through fitCount(n): fewer, larger ones when scaled up
     property real uiScale: 1.0
     property real screenPixelRatio: 1.0
+    readonly property real refWidth: screenWidth * uiScale
+    readonly property real refHeight: screenHeight * uiScale
+    function fitCount(n) { return Math.max(1, Math.round(n / uiScale)) }
     property bool keypadShown: false        // the keypad docked beside / below the screens
     // The layout mode (zyn.layoutMode, zynqt/layout.py; Main.qml sets it): "keypad" or "daw"
     property string layoutMode: "keypad"
@@ -268,12 +275,12 @@ QtObject {
     readonly property real _uiScale: {
         const s = _cfg ? _cfg.uiScale : ""
         if (s === "auto")
-            return tkAutoScale ? screenHeight * uiScale / 600 : 1.0
+            return tkAutoScale ? refHeight / 600 : 1.0
         const f = parseFloat(s)
         return f > 0 ? f : 1.0
     }
     readonly property int tkFontSize: {
-        const f = _cfg && _cfg.fontSize ? _cfg.fontSize : Math.floor(screenWidth / 40)
+        const f = _cfg && _cfg.fontSize ? _cfg.fontSize : Math.floor(refWidth / 40)
         return _uiScale !== 1.0 ? Math.max(1, Math.round(f * _uiScale)) : f
     }
     function tkPx(points) { return Math.round(points * 4 / 3) }
@@ -300,7 +307,7 @@ QtObject {
     // barButtonMinWidth, then the bar leaves out its less needed buttons. barHeight goes by the
     // height before screen scaling (as Tk's "auto" font size): screen scaling makes the bar's
     // touch targets larger, and a narrower bar leaves buttons out
-    property real barHeight: Math.max(44, Math.min(72, Math.round(screenHeight * uiScale / 12)))
+    property real barHeight: Math.max(44, Math.min(72, Math.round(refHeight / 12)))
     property real barButtonWidth: Math.round(barHeight * 1.25)
     property real barButtonMinWidth: Math.round(barHeight * 0.9)
     // The bar behind the buttons: the buttons' plate colour dimmed (barDim of it over the
@@ -311,7 +318,7 @@ QtObject {
     // colours them with the keypad's LEDs (barLedLabels: tk, v4), a strip in it on the others
     property color barLit: "#00fa00"
     property bool barLedLabels: false
-    property real sheetWidth: Math.max(Math.min(360, screenWidth), Math.round(0.4 * screenWidth))
+    property real sheetWidth: Math.min(screenWidth, Math.max(360, Math.round(0.4 * refWidth)))
     property color sheetBackground: listBackground
     property color sheetEdge: keyText
     property real titleSize: 28             // the top bar's title

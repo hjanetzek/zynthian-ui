@@ -108,13 +108,14 @@ ThemeBase {
 
     // Sizes from F (Tk gives points: tkPx)
     // Tk sizes the top bar once at start, without the keypad (it stays 40 px when shown)
-    topBarHeight: screenWidth >= 800 ? Math.floor(screenHeight / 12) : Math.floor(screenHeight / 10)
+    // (parts of the screen before screen scaling: refWidth / refHeight, ThemeBase)
+    topBarHeight: refWidth >= 800 ? Math.floor(refHeight / 12) : Math.floor(refHeight / 10)
     // Keypad: W / 5 wide, the bottom row the rest below 5/6 of the height
-    keypadWidth: Math.floor(screenWidth / 5)
-    keypadKeyHeight: screenHeight - Math.floor(5 * screenHeight / 6)
+    keypadWidth: Math.floor(Math.min(refWidth / 5, 0.4 * screenWidth))
+    keypadKeyHeight: Math.min(refHeight - Math.floor(5 * refHeight / 6), Math.floor(0.3 * screenHeight))
     // The daw layout's bar buttons: labels in the keypad's LED colours, as its keys
     barLedLabels: true
-    titleSize: tkPx(screenWidth >= 800 ? Math.floor(1.5 * f) : Math.floor(1.1 * f))
+    titleSize: tkPx(refWidth >= 800 ? Math.floor(1.5 * f) : Math.floor(1.1 * f))
     listRowHeight: Math.ceil(1.8 * f)
     listTextSize: tkPx(f)
     listTextMargin: 1
@@ -126,10 +127,10 @@ ThemeBase {
     gridSpacing: 1 / 20
     gridPlaceholders: false
     // zynthian_gui_config.main_menu_columns: configured, else 3 on V5 / Z2 or below 800 px, else 4
-    mainMenuColumns: _cfg && _cfg.mainMenuColumns > 0 ? _cfg.mainMenuColumns : (screenWidth < 800 || (_cfg && _cfg.v5) ? 3 : 4)
+    mainMenuColumns: _cfg && _cfg.mainMenuColumns > 0 ? _cfg.mainMenuColumns : (refWidth < 800 || (_cfg && _cfg.v5) ? 3 : 4)
     addChainColumns: 3
     gridBackground: tkColor("panel_bg", "#3a424d")
     // zynthian_gui_selector_info.update_info: min(max(0.7 F, side width // 16), F) points
-    readonly property int _infoSideWidth: Math.floor(infoWidth * (screenWidth - (keypadShown ? keypadWidth : 0)))
+    readonly property int _infoSideWidth: Math.floor(infoWidth * (refWidth - (keypadShown ? keypadWidth * uiScale : 0)))
     infoTextSize: tkPx(Math.min(Math.max(Math.floor(0.7 * f), Math.floor(_infoSideWidth / 16)), f))
 }

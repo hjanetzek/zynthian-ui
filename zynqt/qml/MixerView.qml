@@ -39,10 +39,11 @@ Item {
     // The meters' levels, read once per update: every read of a Python list property converts it
     readonly property var stripLevels: mixerMeters.levels
     readonly property var mainLevels: mainMeters.levels
-    // Admin "Visible Chains": the strips that fit (the others by flicking); 0: all, up to 72 px wide
+    // Admin "Visible Chains": the strips that fit (the others by flicking; fewer when the screen
+    // is scaled up: Theme.fitCount); 0: all, up to 72 px wide
     // (wider in launcher mode, for the pads)
     readonly property int stripWidth: zyn.visibleChains > 0
-        ? Math.max(40, (width - 4) / (zyn.visibleChains + 1) - 2)
+        ? Math.max(40, (width - 4) / (Theme.fitCount(zyn.visibleChains) + 1) - 2)
         : Math.max(40, Math.min(launcherMode ? 150 : 72, (width - 4) / Math.max(1, mixerStrips.count + 1) - 2))
 
     Binding { target: mixerMeters; property: "active"; value: root.shown }

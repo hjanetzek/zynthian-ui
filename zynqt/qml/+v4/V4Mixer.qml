@@ -22,21 +22,25 @@ Item {
 
     // Geometry as zynthian_gui_mixer.update_layout
     // Strips in the width, the main strip (1.2 strips wide) included, as Tk's
-    readonly property int visibleChains: launcherMode ? 5 : zyn.visibleChains > 0 ? zyn.visibleChains : 9
+    // Screen scaling: parts of the height by the height before scaling, fewer strips and pads
+    readonly property real refHeight: height * Theme.uiScale
+    readonly property int visibleChains: Math.max(2, Theme.fitCount(launcherMode ? 5 : zyn.visibleChains > 0 ? zyn.visibleChains : 9))
     readonly property int pageChains: visibleChains - 1
     // The launcher's grid: 4 x 4 pads
-    readonly property int visiblePads: 4
     readonly property int stripWidth: Math.floor(width / (visibleChains + 0.2))
     readonly property int mainWidth: stripWidth + Math.floor(0.2 * stripWidth)
-    readonly property int buttonHeight: Math.floor(height * 0.07)
-    readonly property int legendHeight: Math.floor(height * 0.08)
-    readonly property int balanceHeight: Math.floor(height * 0.03)
-    readonly property int flagsHeight: Math.floor(height * 0.015)
+    readonly property int buttonHeight: Math.floor(refHeight * 0.07)
+    readonly property int legendHeight: Math.floor(refHeight * 0.08)
+    readonly property int balanceHeight: Math.floor(refHeight * 0.03)
+    readonly property int flagsHeight: Math.floor(refHeight * 0.015)
     readonly property int balanceY: 2 * buttonHeight + flagsHeight
     readonly property int faderY: balanceY + balanceHeight
     readonly property int legendY: height - legendHeight
     readonly property int faderHeight: legendY - faderY
     readonly property int launcherY: faderY + balanceHeight
+    // 4 pads as high as before screen scaling (the rows above and the legend are in those units):
+    // as many of them as fit
+    readonly property int visiblePads: Math.max(1, Math.round((legendY - launcherY) / ((refHeight - legendHeight - launcherY) / 4)))
     readonly property int padHeight: Math.floor((legendY - launcherY) / visiblePads)
     readonly property real padAreaHeight: padHeight * launcher.phrases
     // The pads' font size (Tk points) from the pad size: the 4 x 4 pads are about twice tk's,

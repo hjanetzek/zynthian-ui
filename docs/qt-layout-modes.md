@@ -120,7 +120,7 @@ keypad) with a label or a ForkAwesome glyph. `key` names the V5 keypad key the b
 so it gets that key's fill (`keyGroupFills`, `keyFills`, `keyBack`) and, where labels carry the
 keypad LEDs' colours (`barLedLabels`: tk, v4), the key's LED colour. Lit buttons: labels in
 `barLit`, or a strip in it (themes without LED labels: slate; filled keys: enterprise, with the
-key a step lighter). Tokens: `barHeight`, `barButtonWidth`, `barButtonMinWidth`, `barBackground`,
+key a step lighter). Tokens: `barHeight`, `barButtonWidth`, `barButtonMinWidth`, `barBackground` (default: the buttons' `keyBackground` at `barDim` 0.6 over the background), `barDim`,
 `barLit`, `barLedLabels`, `sheetWidth`, `sheetBackground`, `sheetEdge`. Themes can override
 `BarButton.qml`, `Sheet.qml` and the frames by file selector like any component.
 

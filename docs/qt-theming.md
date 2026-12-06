@@ -17,6 +17,7 @@ QML engine's extra file selectors (`zynqt/theme.py`) and passes the name as the 
 | `classic` | `classic` | the Qt port's first look, zynthian's colours (as `zynthian_gui_config`): black, slate-blue plates, red selection, blue keys, Audiowide |
 | `galactica` | `galactica`, `classic` | builds on classic: a battlestar CIC console: gun-metal plates with clipped corners and steel outlines, amber console text in Khand (upper case), an amber selection bar, red alerts |
 | `enterprise` | `enterprise`, `classic` | builds on classic: a starship console (LCARS): colour by group and state (LCARS families only, no green), Antonio caps, keypad keys coloured by function, pill rows with section header bars, a curved frame (elbow) whose colour tells the screen family and mode (MIDI learn pulses), the top bar's segments as status, values pale and large; animations (Admin > Animations) and an optional LCARS touch column (Admin > LCARS Touch Column) |
+| `slate` | `slate` | builds on tk: modelled on the Electra One mk2's screen: black, values over Electra fader bars in its six colours, pads, groups with the title in the border, the page bar, no outlines, Open Sans ([qt-theme-slate.md](qt-theme-slate.md)) |
 | `v4` | `v4` | builds on tk: the V4 kits' 3.5" 480x320 screen with two knobs on each side: Tk's V4 layout (chain control's controllers next to their knobs), the mixer with 8 strips + main, the launcher with 4 x 4 pads + main, knob hints at the edges, the keypad only when docked, F unscaled ([qt-theme-v4.md](qt-theme-v4.md)) |
 
 A name without a directory `zynqt/qml/+<name>/` falls back to tk, with a warning in the log.
@@ -157,7 +158,9 @@ and the Python calls are the same. A theme changes only the look. So:
 - **Full copies kept, with tk's behaviour ported** (keep them in step with tk's): `+classic/TopBar.qml`
   (uses `TopBarState` and `TopBarTitleTouch`; only the status area's long press, all sounds off,
   is its own) and `MixerView.qml` (classic's mixer: tk's touch and content from
-  `MixerScreen.qml`, listed in its header comment).
+  `MixerScreen.qml`, listed in its header comment), `+slate/MixerScreen.qml` and
+  `+slate/TopBar.qml` (tk's `MixerScreen.qml` and `TopBar.qml` restyled: the same geometry,
+  content and touch).
 - **Extras** a theme may have where tk has nothing (they must not change what tk's gestures do):
   classic's pattern toolbar, the mixer's move buttons, balance drag and double tap, the CPU /
   battery / mute slots.

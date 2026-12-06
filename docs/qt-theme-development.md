@@ -30,7 +30,8 @@ in the VM or on the device, compare with Tk in the VM, finish on the device.
 - Existing themes: `tk` (default), `classic` (`+classic/`: the Qt port's first look, an override
   since 2026-11-15), `galactica` and `enterprise` (drafts, built on classic: their selectors are
   `[name, classic]`, so they get `+classic/`'s components where they have none; `BASES` in
-  `zynqt/theme.py`). An unknown name falls back to tk with a warning.
+  `zynqt/theme.py`), and `slate` (modelled on the Electra One's screen, on tk, the base:
+  [qt-theme-slate.md](qt-theme-slate.md)). An unknown name falls back to tk with a warning.
 - The theme is chosen at start with `ZYNTHIAN_QT_THEME` (unset or `tk`: the base). Put it into
   `~/.config/zynthian/zynthian_custom_config.sh` (`export ZYNTHIAN_QT_THEME=classic`): the launcher re-reads
   that file on every UI start, so switching only needs `RESTART_UI` (`tools/sync_ui.sh -R`, or

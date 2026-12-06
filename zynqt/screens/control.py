@@ -300,11 +300,11 @@ class ControllerProxy(QObject):
     @Slot()
     def touched(self):
         """Touched while MIDI learning: learn this one (zynthian_gui_control.zctrl_touch); on a
-        widget's knob (electra layouts): the knob touched"""
+        widget's knob (Grid layouts): the knob touched"""
         self._note_cell()
         c = self.control
-        if self.zctrl is None and getattr(c, "_is_electra", lambda: False)() and self.index < 4:
-            c.electra.encoder_touch(self.index)
+        if self.zctrl is None and getattr(c, "_is_grid_pages", lambda: False)() and self.index < 4:
+            c.grid_pages.encoder_touch(self.index)
             return
         if _mod(c).learn.active and self.zctrl is not None:
             _mod(c).target(self.zctrl)
@@ -431,12 +431,13 @@ class ChainControl(QObject):
         # column) or a grid of pages (grid4x6, grid8x6). The user's choice is
         # ZYNTHIAN_QT_CONTROL_LAYOUT ("" or unset: the theme's default, Theme.controlLayout);
         # themes without the grid (v4: Theme.controlGrid false) keep their own layout
-        # or the Electra-like pages (electra, electra4x2: docs/qt-grid-layout.md)
+        # or the Grid pages modelled on the Electra One (grid, grid4x2: docs/qt-grid-layout.md)
         from zynqt.screens.control_grid import ControlGridModel, LAYOUTS
-        from zynqt.screens.control_electra import ElectraLayoutModel, LAYOUTS as ELECTRA_LAYOUTS
-        self._layouts = LAYOUTS + tuple(ELECTRA_LAYOUTS)
+        from zynqt.screens.control_grid_pages import GridPagesModel, LAYOUTS as GRID_PAGES_LAYOUTS
+        self._grid_pages_layouts = tuple(GRID_PAGES_LAYOUTS)
+        self._layouts = LAYOUTS + self._grid_pages_layouts
         self.grid = ControlGridModel(self)
-        self.electra = ElectraLayoutModel(self)
+        self.grid_pages = GridPagesModel(self)
         setting = os.environ.get(LAYOUT_VAR, "").strip()
         self._layout_setting = setting if setting in self._layouts else ""
         self._theme_layout = "v5"
@@ -444,8 +445,8 @@ class ChainControl(QObject):
         self._layout = self._effective_layout()
         if self._is_grid():
             self.grid.set_layout(self._layout)
-        elif self._is_electra():
-            self.electra.set_layout(self._layout)
+        elif self._is_grid_pages():
+            self.grid_pages.set_layout(self._layout)
         # The owner of the shared selection: drivers' requests come here (any thread)
         gd.shared_selection.set_owner(self)
 
@@ -464,12 +465,12 @@ class ChainControl(QObject):
         if self._is_grid():
             self.grid.set_layout(layout)
             self.grid.set_pages(self.pages.entries, self._page, self._cell)
-        elif self._is_electra():
-            self.electra.set_layout(layout)
+        elif self._is_grid_pages():
+            self.grid_pages.set_layout(layout)
             if self._shown:
                 self._build()
-        self.electra.sync_watch()
-        if not self._is_electra() and 0 <= self._page < len(self.pages.entries):
+        self.grid_pages.sync_watch()
+        if not self._is_grid_pages() and 0 <= self._page < len(self.pages.entries):
             # the four controllers are the page's again
             for i, c in enumerate(self.controllers):
                 c.set_zctrl(self._page_zctrls[i] if i < len(self._page_zctrls) else None)
@@ -528,24 +529,24 @@ class ChainControl(QObject):
         """A grid layout of pages (grid4x6, grid8x6)"""
         return self._layout in gd.LAYOUTS
 
-    def _is_electra(self):
-        """An Electra-like layout (electra, electra4x2)"""
-        return self._layout in self._layouts and self._layout.startswith("electra")
+    def _is_grid_pages(self):
+        """A Grid layout modelled on the Electra One (grid, grid4x2)"""
+        return self._layout in self._grid_pages_layouts
 
     @Property(bool, notify=controlLayoutChanged)
     def gridLayout(self):
         return self._is_grid()
 
     @Property(bool, notify=controlLayoutChanged)
-    def electraLayout(self):
-        return self._is_electra()
+    def gridPagesLayout(self):
+        return self._is_grid_pages()
 
     @Property(QObject, constant=True)
-    def electraModel(self):
-        return self.electra
+    def gridPagesModel(self):
+        return self.grid_pages
 
     def _grid_shown(self):
-        """A grid or electra layout is shown instead of the page list and the controller column (a
+        """A grid4x6/8x6 or Grid layout is shown instead of the page list and the controller column (a
         page's widget shows over its cells for a while after a change: gridWidgetPoke)"""
         return self._layout != "v5"
 
@@ -575,7 +576,7 @@ class ChainControl(QObject):
         if self._layout != "v5":
             if self._widget_type and zctrl in self._page_zctrls:
                 self._poke_grid_widget(zctrl)
-            for p in (self.grid.proxies_of(zctrl) if self._is_grid() else self.electra.proxies_of(zctrl)):
+            for p in (self.grid.proxies_of(zctrl) if self._is_grid() else self.grid_pages.proxies_of(zctrl)):
                 p.changed.emit()
 
     # The processor list on the left (zynthian_gui_chain_control's sidebar): SHOW_SIDEBAR,
@@ -614,7 +615,7 @@ class ChainControl(QObject):
         self._build()
         self._shown = True
         self._timer.start()
-        self.electra.sync_watch()
+        self.grid_pages.sync_watch()
         if self._widget_type == "audio_file":
             self.audio_view.start()
         if self.tk_view is not None:
@@ -623,7 +624,7 @@ class ChainControl(QObject):
     def hide(self):
         self._shown = False
         self._timer.stop()
-        self.electra.sync_watch()
+        self.grid_pages.sync_watch()
         if self.tk_view is not None:
             self.tk_view.screen_shown(False)
         self.audio_view.stop()
@@ -653,9 +654,9 @@ class ChainControl(QObject):
             # The grid's cells, by comparing values (the slots below keep zctrl.is_dirty)
             self.grid.poll()
             proxies = self.grid.cells_shown()
-        elif self._is_electra():
-            self.electra.poll()
-            proxies = self.electra.cells_shown()
+        elif self._is_grid_pages():
+            self.grid_pages.poll()
+            proxies = self.grid_pages.cells_shown()
         else:
             proxies = []
         _mod(self).poll(self.controllers + proxies)
@@ -711,8 +712,8 @@ class ChainControl(QObject):
         self._cell = -1
         if self._is_grid():
             self.grid.set_pages(entries, -1 if page is None else page)
-        elif self._is_electra():
-            self.electra.build(chain, processors, self.special_processor)
+        elif self._is_grid_pages():
+            self.grid_pages.build(chain, processors, self.special_processor)
         if page is None:
             # No controller page (e.g. no audio levels on this device): empty slots
             self._page_zctrls = []
@@ -964,17 +965,17 @@ class ChainControl(QObject):
                 logging.error(f"controller page '{title}': {e}")
                 zctrls = []
         self._page_zctrls = list(zctrls)
-        if self._is_electra():
+        if self._is_grid_pages():
             # The Electra-like pages: the model shows the page and row of this screen, the four
             # controllers are the active row's encoder window
-            self.electra.follow_entry(entries[index]["data"])
-            zctrls = self.electra.encoder_zctrls()
+            self.grid_pages.follow_entry(entries[index]["data"])
+            zctrls = self.grid_pages.encoder_zctrls()
         for i, c in enumerate(self.controllers):
             c.set_zctrl(zctrls[i] if i < len(zctrls) else None)
         # The selected cell: the page's first controller (until one is touched or turned)
         self._cell = next((i for i, z in enumerate(self._page_zctrls[:gd.CELLS_PER_PAGE]) if z is not None), -1)
-        if self._is_electra():
-            sel = self.electra.model.zctrl_at(self.electra.model.selected)
+        if self._is_grid_pages():
+            sel = self.grid_pages.model.zctrl_at(self.grid_pages.model.selected)
             self._cell = self._page_zctrls.index(sel) if sel in self._page_zctrls[:gd.CELLS_PER_PAGE] else self._cell
         try:
             self._set_widget(proc if kind != "chain" else None, zctrls)
@@ -1018,10 +1019,10 @@ class ChainControl(QObject):
         return self._cell
 
     def set_cell(self, slot):
-        """A controller of the selected page touched or turned: the selected cell (electra: slot
+        """A controller of the selected page touched or turned: the selected cell (Grid: slot
         is the controller slot, i.e. the encoder of the active row's window)"""
-        if self._is_electra():
-            self.electra.model.select_encoder(slot)
+        if self._is_grid_pages():
+            self.grid_pages.model.select_encoder(slot)
             z = self.controllers[slot].zctrl if 0 <= slot < len(self.controllers) else None
             if z is None or z not in self._page_zctrls[:gd.CELLS_PER_PAGE]:
                 return
@@ -1033,10 +1034,10 @@ class ChainControl(QObject):
             self.grid.grid.select_slot(slot)
         self._report_page()
 
-    # The electra layouts (zynqt/screens/control_electra.py): the model's selections show a
+    # The Grid layouts (zynqt/screens/control_grid_pages.py): the model's selections show a
     # zynthian screen here, its state changes set the four controllers
 
-    def electra_show_screen(self, slot, screen):
+    def grid_pages_show_screen(self, slot, screen):
         """The model selected a slot's screen (slot: an GridSlot; screen: the processor's screen
         index, or the chain controllers' page): show it (the model follows in setPage)"""
         for row, e in enumerate(self.pages.entries):
@@ -1052,13 +1053,13 @@ class ChainControl(QObject):
             return
         self.setPage(row)
 
-    def electra_state_changed(self):
-        """The electra model's row, window, page or slot changed: the four controllers are the
+    def grid_pages_state_changed(self):
+        """The Grid model's row, window, page or slot changed: the four controllers are the
         active row's encoder window"""
-        if not self._is_electra():
+        if not self._is_grid_pages():
             return
         changed = False
-        for c, z in zip(self.controllers, self.electra.encoder_zctrls()):
+        for c, z in zip(self.controllers, self.grid_pages.encoder_zctrls()):
             if c.zctrl is not z:
                 c.set_zctrl(z)
                 changed = True
@@ -1340,10 +1341,10 @@ class ChainControl(QObject):
             elif i == zynthian_gui_config.select_ctrl:
                 self.move_page(1 if d > 0 else -1)
             return True
-        if i >= len(self.controllers) and self._is_electra():
+        if i >= len(self.controllers) and self._is_grid_pages():
             # An encoder row of 6 (ZYNPOT 4, 5): the active row's column i
-            m = self.electra.model
-            if i < m.columns and self.electra.pot_turn(m.row * m.columns + i, d, self.ui.zynpot_push_rotate(i)):
+            m = self.grid_pages.model
+            if i < m.columns and self.grid_pages.pot_turn(m.row * m.columns + i, d, self.ui.zynpot_push_rotate(i)):
                 # a widget's knob
                 return True
             if i < m.columns:
@@ -1353,8 +1354,8 @@ class ChainControl(QObject):
                     self.zctrl_changed(z)
             return True
         c = self._knob_controller(i)
-        if (c is None or c.zctrl is None) and self._is_electra() and \
-                self.electra.encoder_turn(i, d, self.ui.zynpot_push_rotate(i)):
+        if (c is None or c.zctrl is None) and self._is_grid_pages() and \
+                self.grid_pages.encoder_turn(i, d, self.ui.zynpot_push_rotate(i)):
             # a widget's knob (an Electra preset's Lua widget in the active row's window)
             return True
         if c is not None and c.zctrl is not None:
@@ -1506,9 +1507,9 @@ class ChainControl(QObject):
     def navigate(self, what):
         """Arrows: up / down the page; left / right the processor in select mode, else the
         chain; SELECT as switch_select"""
-        if what in ("up", "down") and self._is_electra() and self._mode == "control":
-            # the electra layouts: the active row (window by window), on to the next page and slot
-            self.electra.model.row_step(-1 if what == "up" else 1)
+        if what in ("up", "down") and self._is_grid_pages() and self._mode == "control":
+            # the Grid layouts: the active row (window by window), on to the next page and slot
+            self.grid_pages.model.row_step(-1 if what == "up" else 1)
         elif what == "up":
             self.move_page(-1)
         elif what == "down":
@@ -1637,7 +1638,7 @@ class ChainControl(QObject):
         for c in self.controllers:
             c.changed.emit()
         if self._layout != "v5":
-            for c in (self.grid.cells if self._is_grid() else self.electra.cells):
+            for c in (self.grid.cells if self._is_grid() else self.grid_pages.cells):
                 if c.zctrl is not None:
                     c.changed.emit()
 

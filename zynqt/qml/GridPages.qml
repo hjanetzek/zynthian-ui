@@ -1,11 +1,11 @@
-// Chain control's Electra-like layouts (ZYNTHIAN_QT_CONTROL_LAYOUT electra / electra4x2,
-// docs/qt-electra-layout.md), shared by every theme with the grid (looks: ControlCell,
-// ElectraEnvelopeCell and the controlGrid* tokens). At the top the group bar (the chains), the
+// Chain control's Grid layouts, modelled on the Electra One (ZYNTHIAN_QT_CONTROL_LAYOUT grid / grid4x2,
+// docs/qt-grid-layout.md), shared by every theme with the grid (looks: ControlCell,
+// GridEnvelopeCell and the controlGrid* tokens). At the top the group bar (the chains), the
 // slot tiles of the current group (chain controllers, processors, the mixer strip) and the page
 // tabs of the current slot; below them the page: rows x columns cells, a label band over each
 // row (its groups), the row numbers at the left (rows in control sets of two, the active row's
 // lit). As on the Electra, what the active row's encoders drive is the active set: the other
-// cells and the groups not framing an active cell are dimmed (Theme.electraActiveStyle "dim"), or
+// cells and the groups not framing an active cell are dimmed (Theme.gridPagesActiveStyle "dim"), or
 // the active cells get a lighter background ("background"). Cells are created once per layout:
 // only their content changes.
 import QtQuick
@@ -14,17 +14,17 @@ Item {
     id: root
 
     property var cc: zyn.chainControl
-    readonly property var em: cc.electraModel
+    readonly property var em: cc.gridPagesModel
     readonly property int columns: em.columns
     readonly property int rows: em.rows
     readonly property real gap: Theme.controlGridGap
-    readonly property real barHeight: Theme.electraBarHeight > 0 ? Theme.electraBarHeight
+    readonly property real barHeight: Theme.gridPagesBarHeight > 0 ? Theme.gridPagesBarHeight
                                                                  : Math.max(18, Math.min(40, Math.round(height * 0.075)))
-    readonly property real textSize: Theme.electraBarTextSize > 0 ? Theme.electraBarTextSize
+    readonly property real textSize: Theme.gridPagesBarTextSize > 0 ? Theme.gridPagesBarTextSize
                                                                   : Math.max(Theme.tkPx(7), Math.round(barHeight * 0.5))
     // The active set shown (a page with cells, not in select mode); dimming, or the background
     readonly property bool showActive: !em.pageEmpty && !cc.selectMode && em.pageKind !== "lanes"
-    readonly property bool dimStyle: Theme.electraActiveStyle !== "background"
+    readonly property bool dimStyle: Theme.gridPagesActiveStyle !== "background"
 
     // A colour index's colour (sections, groups): the theme's controlGridColors
     function accent(colorIndex) {
@@ -36,7 +36,7 @@ Item {
     function cellAccent(ctrl) {
         if (!ctrl)
             return accent(0)
-        return ctrl.electraColor !== "" ? Theme.electraColor(ctrl.electraColor) : accent(ctrl.colorIndex)
+        return ctrl.paletteColor !== "" ? Theme.paletteColor(ctrl.paletteColor) : accent(ctrl.colorIndex)
     }
 
     // A bar of tabs: the group bar, the slot tiles, the page tabs
@@ -84,8 +84,8 @@ Item {
                 text: tab.modelData.name + (tab.modelData.midi ? "  " + tab.modelData.midi : "")
                 color: tab.current ? Theme.selectText : Theme.text
                 font.family: Theme.fontFamily
-                font.weight: Theme.electraBarWeight
-                font.capitalization: Theme.electraBarCaps ? Font.AllUppercase : Font.MixedCase
+                font.weight: Theme.gridPagesBarWeight
+                font.capitalization: Theme.gridPagesBarCaps ? Font.AllUppercase : Font.MixedCase
                 font.pixelSize: root.textSize
             }
             TapHandler { onTapped: if (bar.tapAction) bar.tapAction(tab.index) }
@@ -105,7 +105,7 @@ Item {
         TabBar {
             width: parent.width
             model: root.em.slots
-            height: Math.round(root.barHeight * Theme.electraSlotBarScale)
+            height: Math.round(root.barHeight * Theme.gridPagesSlotBarScale)
             fill: 1
             tapAction: i => root.em.tapSlot(i)
         }
@@ -218,7 +218,7 @@ Item {
                 width: page.indexWidth
                 height: page.rowHeight - root.gap
                 visible: index < root.em.pageRows
-                color: active ? Theme.select : Theme.electraRowPlain ? "transparent"
+                color: active ? Theme.select : Theme.gridPagesRowPlain ? "transparent"
                      : (Math.floor(index / 2) % 2 ? Theme.panelHighlight : Theme.separator)
                 Text {
                     anchors.centerIn: parent
@@ -240,24 +240,24 @@ Item {
                 id: label
                 required property var modelData
                 required property int index
-                readonly property bool electra: modelData.color !== undefined
-                readonly property color tint: electra ? Theme.electraColor(modelData.color) : root.accent(modelData.colorIndex)
-                readonly property int frameRows: electra && modelData.rows > 1 ? modelData.rows : 0
-                readonly property bool filled: electra && (modelData.variant === "highlighted" || modelData.variant === "buttonlike")
+                readonly property bool ownGroup: modelData.color !== undefined   // a group of the source's own page (its colour)
+                readonly property color tint: ownGroup ? Theme.paletteColor(modelData.color) : root.accent(modelData.colorIndex)
+                readonly property int frameRows: ownGroup && modelData.rows > 1 ? modelData.rows : 0
+                readonly property bool filled: ownGroup && (modelData.variant === "highlighted" || modelData.variant === "buttonlike")
                 x: page.gridX + modelData.first * page.cellWidth
                 y: modelData.row * page.rowHeight
                 width: (modelData.last - modelData.first + 1) * page.cellWidth - root.gap
                 height: page.labelHeight
-                opacity: root.dimStyle && root.showActive && root.em.labelsActive[index] !== true ? Theme.electraDimOpacity : 1
-                Behavior on opacity { enabled: Theme.animationsEnabled; NumberAnimation { duration: Theme.electraDimMs } }
+                opacity: root.dimStyle && root.showActive && root.em.labelsActive[index] !== true ? Theme.gridPagesDimOpacity : 1
+                Behavior on opacity { enabled: Theme.animationsEnabled; NumberAnimation { duration: Theme.gridPagesDimMs } }
                 Rectangle {
                     visible: label.frameRows === 0
                     width: parent.width
-                    height: label.electra ? 1 : Math.max(2, Math.round(page.labelHeight / 6))
+                    height: label.ownGroup ? 1 : Math.max(2, Math.round(page.labelHeight / 6))
                     anchors.bottom: parent.bottom
-                    anchors.bottomMargin: label.electra ? Math.round(page.labelHeight / 2) - 1 : 0
+                    anchors.bottomMargin: label.ownGroup ? Math.round(page.labelHeight / 2) - 1 : 0
                     color: label.tint
-                    opacity: label.electra ? 0.6 : 1
+                    opacity: label.ownGroup ? 0.6 : 1
                 }
                 // a frame: around the rows it spans, its text on the top edge
                 Rectangle {
@@ -274,7 +274,7 @@ Item {
                 Rectangle {
                     // (the text's background over the line or the frame's top edge; a highlighted
                     // or buttonlike group: a bar filled in its colour, buttonlike rounded)
-                    visible: label.electra
+                    visible: label.ownGroup
                     anchors.horizontalCenter: labelText.horizontalCenter
                     anchors.verticalCenter: labelText.verticalCenter
                     width: label.filled ? label.width : labelText.paintedWidth + 8
@@ -286,15 +286,15 @@ Item {
                     id: labelText
                     width: parent.width
                     anchors.bottom: parent.bottom
-                    anchors.bottomMargin: label.electra ? 0 : Math.max(2, Math.round(page.labelHeight / 6)) + 1
-                    horizontalAlignment: label.electra || Theme.electraGroupTitleCentred ? Text.AlignHCenter : Text.AlignLeft
+                    anchors.bottomMargin: label.ownGroup ? 0 : Math.max(2, Math.round(page.labelHeight / 6)) + 1
+                    horizontalAlignment: label.ownGroup || Theme.gridPagesGroupTitleCentred ? Text.AlignHCenter : Text.AlignLeft
                     text: label.modelData.text
                     elide: Text.ElideRight
-                    color: label.filled ? Theme.electraBackground
-                         : label.electra || Theme.electraGroupTitleCentred ? label.tint : Theme.textOff
+                    color: label.filled ? Theme.paletteBackground
+                         : label.ownGroup || Theme.gridPagesGroupTitleCentred ? label.tint : Theme.textOff
                     font.family: Theme.fontFamily
-                    font.weight: Theme.electraGroupTitleCentred ? Theme.fontWeight : Font.Normal
-                    font.capitalization: Theme.electraGroupTitleCentred ? Font.AllUppercase : Font.MixedCase
+                    font.weight: Theme.gridPagesGroupTitleCentred ? Theme.fontWeight : Font.Normal
+                    font.capitalization: Theme.gridPagesGroupTitleCentred ? Font.AllUppercase : Font.MixedCase
                     font.pixelSize: Math.max(Theme.tkPx(6), Math.round(page.labelHeight * 0.75))
                 }
             }
@@ -313,8 +313,8 @@ Item {
                 // in the active set (the active row's encoders drive it)
                 readonly property bool lit: ctrl !== null && ctrl.selected
                 readonly property bool litBackground: !root.dimStyle && root.showActive && lit
-                opacity: root.dimStyle && root.showActive && !lit ? Theme.electraDimOpacity : 1
-                Behavior on opacity { enabled: Theme.animationsEnabled; NumberAnimation { duration: Theme.electraDimMs } }
+                opacity: root.dimStyle && root.showActive && !lit ? Theme.gridPagesDimOpacity : 1
+                Behavior on opacity { enabled: Theme.animationsEnabled; NumberAnimation { duration: Theme.gridPagesDimMs } }
                 x: page.gridX + column * page.cellWidth
                 y: row * page.rowHeight + page.labelHeight + 1
                 width: (ctrl ? ctrl.span : 1) * page.cellWidth - root.gap
@@ -329,27 +329,27 @@ Item {
                     ctrl: slot.ctrl
                     dimmed: root.cc.selectMode
                     accent: root.cellAccent(slot.ctrl)
-                    color: slot.litBackground ? Theme.electraActiveBackground
+                    color: slot.litBackground ? Theme.gridPagesActiveBackground
                                               : slot.ctrl !== null && slot.ctrl.active ? Theme.panel : Theme.panelHighlight
                 }
-                ElectraEnvelopeCell {
+                GridEnvelopeCell {
                     anchors.fill: parent
                     visible: slot.ctrl !== null && slot.ctrl.kind === "envelope"
                     ctrl: slot.ctrl
                     dimmed: root.cc.selectMode
                     accent: root.cellAccent(slot.ctrl)
-                    color: slot.litBackground ? Theme.electraActiveBackground : Theme.panel
+                    color: slot.litBackground ? Theme.gridPagesActiveBackground : Theme.panel
                 }
                 // An Electra preset's Lua widget (its own touch and knobs)
                 Loader {
                     anchors.fill: parent
                     active: slot.isWidget
                     sourceComponent: Component {
-                        ElectraWidgetCell {
+                        GridWidgetCell {
                             ctrl: slot.ctrl
                             dimmed: root.cc.selectMode
                             accent: root.cellAccent(slot.ctrl)
-                            background: slot.litBackground ? Theme.electraActiveBackground : Theme.electraBackground
+                            background: slot.litBackground ? Theme.gridPagesActiveBackground : Theme.paletteBackground
                         }
                     }
                 }
@@ -368,7 +368,7 @@ Item {
                     border.color: Theme.controlGridCurrent
                     border.width: Theme.controlGridCurrentWidth
                 }
-                ElectraCellTouch { ctrl: slot.ctrl; enabled: !slot.isWidget }
+                GridCellTouch { ctrl: slot.ctrl; enabled: !slot.isWidget }
             }
         }
 

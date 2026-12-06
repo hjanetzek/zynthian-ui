@@ -1,4 +1,4 @@
-"""Chain control's electra layout (zynqt.screens.control_electra, docs/qt-grid-layout.md): the
+"""Chain control's electra layout (zynqt.screens.control_grid_pages, docs/qt-grid-layout.md): the
 Electra-like pages follow chain control's page, the four controller slots (encoders, MIDI learn,
 options) hold the active row's window, arrows walk the rows, touch selects rows, ZYNPOT 4/5 turn
 the row's last columns; the other layouts are unchanged."""
@@ -141,7 +141,7 @@ class UI(QtCore.QObject):
 @pytest.fixture
 def screen(app, monkeypatch):
     from zynqt.screens import control
-    monkeypatch.setenv(control.LAYOUT_VAR, "electra")
+    monkeypatch.setenv(control.LAYOUT_VAR, "grid")
     a, b = Chain(1, "Lead", 5), Chain(2, "Pad", 1)
     cm = ChainManager([a, b])
     ui = UI(cm)
@@ -158,8 +158,8 @@ def syms(cc):
 
 def test_layout_and_header(screen):
     cc, a, b, cm = screen
-    assert cc.controlLayout == "electra" and cc.electraLayout and not cc.gridLayout and cc.gridShown
-    em = cc.electra
+    assert cc.controlLayout == "grid" and cc.gridPagesLayout and not cc.gridLayout and cc.gridShown
+    em = cc.grid_pages
     assert [g["name"] for g in em.groups] == ["Lead", "Pad"] and em.groups[0]["current"]
     assert [(s["name"], s["kind"]) for s in em.slots] == [("Lead", "proc"), ("Mixer", "mixer")]
     assert em.columns == 6 and em.rows == 6 and em.pageRows == 4    # 20 controls: rows of 6, 6, 6, 2
@@ -172,17 +172,17 @@ def test_encoders_turn_the_window_and_zynpot_4_5_the_rest(screen):
     z = a.procs[0].screens["Osc 0"][2]
     v = z.value
     cc.zynpot(2, 3)
-    assert z.value > v and cc.electra.model.selected == 2
+    assert z.value > v and cc.grid_pages.model.selected == 2
     z5 = a.procs[0].screens["Osc 1"][1]     # row 0, column 5
     v = z5.value
     cc.zynpot(5, 1)
-    assert z5.value > v and cc.electra.model.selected == 5
+    assert z5.value > v and cc.grid_pages.model.selected == 5
 
 
 def test_arrows_walk_windows_rows_and_slots(screen):
     cc, a, b, cm = screen
     cc.navigate("down")                     # row 0, columns 4-5
-    m = cc.electra.model
+    m = cc.grid_pages.model
     assert (m.row, m.window) == (0, 1)
     assert syms(cc) == ["c1_1_0", "c1_1_1", None, None]
     # chain control's page follows: the window's first controller's screen (Osc 1)
@@ -200,7 +200,7 @@ def test_arrows_walk_windows_rows_and_slots(screen):
 
 def test_page_list_moves_the_model(screen):
     cc, a, b, cm = screen
-    m = cc.electra.model
+    m = cc.grid_pages.model
     rows = [r for r, e in enumerate(cc.pages.entries) if not e["separator"]]
     cc.setPage(rows[3])                     # Osc 3: starts at row 2, column 0
     assert (m.row, m.window) == (2, 0) and syms(cc)[0] == "c1_3_0"
@@ -210,8 +210,8 @@ def test_page_list_moves_the_model(screen):
 
 def test_touch_selects_the_row_and_presses(screen):
     cc, a, b, cm = screen
-    proxies = cc.electra.cells
-    m = cc.electra.model
+    proxies = cc.grid_pages.cells
+    m = cc.grid_pages.model
     proxies[3 * 6 + 1].tappedAt(0.0)        # row 3, column 1
     assert m.row == 3 and syms(cc)[1] == "c1_4_3"
     assert proxies[3 * 6 + 1].current and proxies[3 * 6 + 1].selected
@@ -223,7 +223,7 @@ def test_touch_selects_the_row_and_presses(screen):
 
 def test_group_and_slot_taps(screen):
     cc, a, b, cm = screen
-    em = cc.electra
+    em = cc.grid_pages
     em.tapSlot(1)
     assert em.model.slot == 1 and cc.ui.current_processor is a.procs[1]
     em.tapGroup(1)
@@ -234,7 +234,7 @@ def test_group_and_slot_taps(screen):
 
 def test_poll_by_value(screen):
     cc, a, b, cm = screen
-    em = cc.electra
+    em = cc.grid_pages
     em.poll()
     z = a.procs[0].screens["Osc 0"][0]
     seen = []
@@ -251,11 +251,11 @@ def test_switch_layouts_back(screen):
     cc.navigate("down")
     cc.navigate("down")
     cc.set_layout_setting("grid4x6")
-    assert cc.gridLayout and not cc.electraLayout
+    assert cc.gridLayout and not cc.gridPagesLayout
     # the four controllers are the page's again
     assert syms(cc) == [z.symbol for z in a.procs[0].screens["Osc 1"]]
     cc.set_layout_setting("v5")
     assert cc.controlLayout == "v5"
-    cc.set_layout_setting("electra4x2")
-    assert cc.electraLayout and cc.electra.columns == 4 and cc.electra.rows == 2
-    assert all(c.span <= 4 for c in cc.electra.model.cells)
+    cc.set_layout_setting("grid4x2")
+    assert cc.gridPagesLayout and cc.grid_pages.columns == 4 and cc.grid_pages.rows == 2
+    assert all(c.span <= 4 for c in cc.grid_pages.model.cells)

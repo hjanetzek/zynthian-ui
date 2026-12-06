@@ -3,10 +3,10 @@
 lanes of a source processor and "bind to...". The logic is zyngui.zynthian_modulation_ui's (UI
 independent); this is its Qt face, owned by ChainControl and polled at its 50 ms tick.
 
-- **Indicator**: every controller proxy shown (the controller column, the grid's and the electra
+- **Indicator**: every controller proxy shown (the controller column, the grid's and the Grid
   layout's cells, the detail view's control) gets modBound / modFraction (ControllerProxy),
   updated by poll() when they change.
-- **Detail view** (ModulationView.shown): a long press on a cell of the electra layout, or the
+- **Detail view** (ModulationView.shown): a long press on a cell of the Grid layout, or the
   controller options' "Modulation..." entry in every layout: a bigger control, its MIDI learn
   (chain / global learn, the options), its bindings (depth as a bipolar fader, mode, remove) and
   the sources to add (the chain's lanes first, other chains' lanes, the LFOs and a new one, the
@@ -102,7 +102,7 @@ class ModulationView(QObject):
         self._bindings = []         # binding infos of the detail
         self._values = ([], [], [], [])   # sourceValues, sourceMoving, bindingValues, bindingDepths
         self._selected = 0          # the selected binding (encoders)
-        self._lanes = []            # lane entries of the electra layout's lanes page
+        self._lanes = []            # lane entries of the Grid layout's lanes page
         self._lane_values = []
         self._learn_list = False    # the learn list shown (sources to pick)
 
@@ -192,7 +192,7 @@ class ModulationView(QObject):
             lv = [_display(self.tracker.latest(e["id"]), e["bipolar"]) for e in self._lanes]
             if force or lv != self._lane_values:
                 self._lane_values = lv
-                self.control.electra.lanesValuesChanged.emit()
+                self.control.grid_pages.lanesValuesChanged.emit()
 
     @Property(bool, notify=detailChanged)
     def shown(self):
@@ -435,7 +435,7 @@ class ModulationView(QObject):
     def pickSource(self, source_id):
         self.learn.pick_source(source_id)
 
-    # Lanes (the electra layout's lanes page of a source processor)
+    # Lanes (the Grid layout's lanes page of a source processor)
 
     def set_lanes(self, processor):
         """The lanes page shows processor's lanes (None: no lanes page)"""

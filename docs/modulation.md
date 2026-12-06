@@ -160,7 +160,7 @@ exact three-touch path and screenshots' context: docs/qt-grid-layout.md "Modulat
 
 - **Indicator** on every chain control layout's cells: a strip at the bottom with the effective
   value's marker while a controller is modulated (polled at 50 ms).
-- **Detail view** of one controller (long press in the electra layout, the controller options'
+- **Detail view** of one controller (long press in the Grid layout, the controller options'
   "Modulation..." anywhere): its bindings with depth (bipolar fader), mode (modulate / set) and
   remove; the sources to add, the chain's lanes first, then other chains' lanes, the LFOs (and a
   new one), the MIDI CC sources, "Learn source..."; its MIDI learn; why not, for controllers that

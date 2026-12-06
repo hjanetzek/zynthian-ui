@@ -1,9 +1,9 @@
-"""Chain control's "electra" layouts (ZYNTHIAN_QT_CONTROL_LAYOUT electra / electra4x2): the
-Electra-like page model (zyngui.zynthian_grid_model) for QML. docs/qt-electra-layout.md
+"""Chain control's "Grid" layouts (ZYNTHIAN_QT_CONTROL_LAYOUT grid / grid4x2, modelled on the
+Electra One's screen): the page model (zyngui.zynthian_grid_model) for QML. docs/qt-grid-layout.md
 
-ElectraLayoutModel is the model as QML sees it: the group bar (chains), the slot tiles (the chain
+GridPagesModel is the model as QML sees it: the group bar (chains), the slot tiles (the chain
 controllers, the processors, the mixer strip), the page tabs of the current slot, the grid's
-cells (ElectraCellProxy, a controller slot like the four of the controller column, so the grid
+cells (GridPagesCellProxy, a controller slot like the four of the controller column, so the grid
 layouts' themed ControlCell draws them) and the active row with the encoders' window.
 
 The selection is chain control's: a tap on a group activates its chain, a tap on a slot, page or
@@ -28,8 +28,8 @@ from zynqt.screens.control import ControllerProxy
 
 # The layouts: name -> (columns, rows)
 LAYOUTS = {
-    "electra": (6, 6),          # the Electra One mk2's grid
-    "electra4x2": (4, 2),       # the Mini's (experimental: its encoder mapping comes later)
+    "grid": (6, 6),             # as the Electra One mk2's grid
+    "grid4x2": (4, 2),          # as the Electra Mini's (experimental: its encoder mapping comes later)
 }
 ENCODERS = 4                    # zynthian's (V5): chain control's controller slots
 MAX_CELLS = max(c * r for c, r in LAYOUTS.values())
@@ -37,7 +37,7 @@ POT_TOUCH_MS = 600              # an encoder on a widget is "touched" until this
 # ANTON_TOUCH_* / ANTON_POT_* (electra-one include/anton.h)
 TOUCH_DOWN, TOUCH_MOVE, TOUCH_UP, TOUCH_CLICK, TOUCH_DOUBLECLICK = 1, 2, 3, 5, 6
 POT_TOUCH_DOWN, POT_CHANGE, POT_TOUCH_UP = 1, 2, 3
-# A widget cell's touch points (WidgetGestures; docs/qt-electra-layout.md "Widget cells"), in
+# A widget cell's touch points (WidgetGestures; docs/qt-grid-layout.md "Widget cells"), in
 # logical px (Qt's device-independent pixels: the device pixel ratio is applied)
 TAP_SLOP_PX = 8                 # a press moving less than this before its release is a tap
 TAP_MS = 500                    # ... released within this
@@ -73,7 +73,7 @@ class WidgetGestures:
     moved past TAP_SLOP_PX)."""
 
     def __init__(self, proxy, clock=None):
-        self.proxy = proxy      # ElectraCellProxy
+        self.proxy = proxy      # GridPagesCellProxy
         self.clock = clock or (lambda: time.monotonic() * 1000.0)
         self.points = {}        # touch id -> _Point
         self.last_tap = (-1e9, 0.0, 0.0)    # (t, x, y)
@@ -156,7 +156,7 @@ class _FrameRelay(QObject):
         self.frame.emit(engine, control)
 
 
-class ElectraCellProxy(ControllerProxy):
+class GridPagesCellProxy(ControllerProxy):
     """A place of the grid (row * columns + column): the cell starting there (its first
     controller; an envelope's stages in `fractions`), or none (`covered` by a wider cell to its
     left, or empty). Touch as the grid layouts' cells: a drag or the wheel turns it, a tap selects
@@ -170,7 +170,7 @@ class ElectraCellProxy(ControllerProxy):
         super().__init__(0, control)
         self.changed.connect(self.cellChanged)
         self.pos = index
-        self.owner = owner      # ElectraLayoutModel
+        self.owner = owner      # GridPagesModel
         self.cell = None        # the model's GridCell starting here, None
         self._frame = QByteArray()
         self._generation = 0
@@ -307,15 +307,15 @@ class ElectraCellProxy(ControllerProxy):
         return self.cell.color_index if self.cell is not None else 0
 
     @Property(str, notify=stateChanged)
-    def electraColor(self):
+    def paletteColor(self):
         """An Electra source's control colour on its native pages ("RRGGBB"), "": the section's
-        (Theme.electraColor maps it)"""
+        (Theme.paletteColor maps it)"""
         return (self.cell.color or "") if self.cell is not None else ""
 
     @Property(bool, notify=stateChanged)
     def selected(self):
         """In the active set: the active row's encoders drive it (a widget spanning rows as a
-        whole); ElectraLayout dims the others"""
+        whole); GridPages dims the others"""
         return self.model.cell_active(self.cell)
 
     @Property(bool, notify=stateChanged)
@@ -427,7 +427,7 @@ class ElectraCellProxy(ControllerProxy):
     @Slot(float)
     def optionsAt(self, dx):
         """A long press: the controller's detail view (its modulation, its MIDI learn and the
-        options; docs/qt-electra-layout.md "Modulation")"""
+        options; docs/qt-grid-layout.md "Modulation")"""
         i = self._select(self._column(dx))
         if i >= 0 and self.control.controllers[i].zctrl is not None:
             self.control.show_modulation(self.control.controllers[i].zctrl)
@@ -446,8 +446,8 @@ class ElectraCellProxy(ControllerProxy):
                 c.controllers[i].touched()
 
 
-class ElectraLayoutModel(QObject):
-    """The electra layouts for QML; owned by ChainControl"""
+class GridPagesModel(QObject):
+    """The Grid layouts for QML; owned by ChainControl"""
 
     layoutChanged = Signal()    # groups, slots, pages, the page shown
     stateChanged = Signal()     # the active row, window, selected cell
@@ -457,13 +457,13 @@ class ElectraLayoutModel(QObject):
     def __init__(self, control):
         super().__init__(control)
         self.control = control
-        self.name = "electra"
+        self.name = "grid"
         columns, rows = LAYOUTS[self.name]
         self.model = em.GridModel(control.chain_manager, columns, rows, ENCODERS)
         self.model.on_group = self._on_group
         self.model.on_screen = self._on_screen
         self.model.add_listener(self._event)
-        self._cells = [ElectraCellProxy(i, control, self) for i in range(MAX_CELLS)]
+        self._cells = [GridPagesCellProxy(i, control, self) for i in range(MAX_CELLS)]
         self._following = False
         self._watched = set()       # (engine, control) of the widgets in the runtime's visible set
         self._pot_touch = {}        # (engine, control, pot) => QTimer: an encoder touching a widget
@@ -508,7 +508,7 @@ class ElectraLayoutModel(QObject):
     def sync_watch(self):
         """The runtime's visible set: the widgets of the page shown (while chain control shows the
         layout), anton_widget_watch 1 for the new ones, 0 for those gone"""
-        shown = self.control.shown and self.control._is_electra()
+        shown = self.control.shown and self.control._is_grid_pages()
         want = set()
         if shown:
             for c in self.model.widget_cells():
@@ -622,7 +622,7 @@ class ElectraLayoutModel(QObject):
         self.control.chain_manager.set_active_chain_by_id(chain_id)
 
     def _on_screen(self, slot, screen):
-        self.control.electra_show_screen(slot, screen)
+        self.control.grid_pages_show_screen(slot, screen)
 
     def _event(self, event, data):
         if event == "structure":
@@ -631,12 +631,12 @@ class ElectraLayoutModel(QObject):
             self._sync_lanes()
             self.layoutChanged.emit()
             self.stateChanged.emit()
-            self.control.electra_state_changed()
+            self.control.grid_pages_state_changed()
         elif event == "state":
             for p in self._cells:
                 p.stateChanged.emit()
             self.stateChanged.emit()
-            self.control.electra_state_changed()
+            self.control.grid_pages_state_changed()
         elif event == "values":
             for z in {z for cell in data for z in cell.zctrls}:
                 self.control.zctrl_changed(z)

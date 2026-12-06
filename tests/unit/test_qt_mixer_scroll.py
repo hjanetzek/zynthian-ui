@@ -1,4 +1,5 @@
-"""The tk mixer's launcher view (zynqt/qml/MixerScreen.qml, the base of tk, v4's mixer is its own):
+"""The tk mixer's launcher view (zynqt/qml/MixerScreen.qml; slate's +slate/MixerScreen.qml the same;
+v4's mixer is its own):
 the strips scroll sideways and the pads vertically by whole strips and pads, as Tk's left chain /
 top phrase, clamped so that the last chain and phrase can be reached and the view never goes past
 the start or the end; a strip's header and its pads are one column.
@@ -7,7 +8,8 @@ Before, the strips' ListView was moved through contentX alone, clamped to [0, co
 width]: its originX moves when the strips change width or rows come and go (snapshot loads,
 screen scaling), and then the view stood half a strip into the empty space before the first
 chain, stuck there (the clamp held it) until a tap re-positioned it, and the last chain couldn't be
-reached; the pads scrolled in pixels and stood half a row off after a size change."""
+reached; the pads scrolled in pixels and stood half a row off after a size change. The strips'
+area was as wide as Tk's visible chains, which count the main strip: it covered the last one."""
 
 import os
 import subprocess
@@ -25,10 +27,10 @@ import json, sys, time
 from PySide6.QtCore import (QAbstractListModel, QCoreApplication, QEvent, QEventLoop, QModelIndex, QObject,
                             QPointF, Qt, QUrl, Property, Signal, Slot)
 from PySide6.QtGui import QGuiApplication, QMouseEvent
-from PySide6.QtQml import QQmlComponent, QQmlEngine
+from PySide6.QtQml import QQmlComponent, QQmlEngine, QQmlFileSelector
 from PySide6.QtQuick import QQuickItem  # noqa: F401 (the converter for items)
 app = QGuiApplication([])
-qml_dir = sys.argv[1]
+qml_dir, theme = sys.argv[1], sys.argv[2]
 
 ROLES = ["chainId", "name", "midiChan", "level", "balance", "mute", "solo", "record", "isMixbus",
          "meterIndex", "active", "toggle", "toggleLabel", "description", "legend", "hasMixer",
@@ -155,11 +157,14 @@ class Zyn(QObject):
     def openChainManagerOptions(self, c): pass
 
 
-strips_model = Strips(range(1, 10))
+strips_model = Strips(range(1, 15))
 main_model = Strips([0], main=True)
 launcher = Launcher()
 zyn = Zyn(launcher)
 engine = QQmlEngine()
+selector = QQmlFileSelector(engine)      # kept: the theme's files (+slate/...) replace the base's
+if theme != "tk":
+    selector.setExtraSelectors([theme])
 ctx = engine.rootContext()
 for name, obj in (("zyn", zyn), ("mixerStrips", strips_model), ("mainStrip", main_model),
                   ("mixerMeters", Meters()), ("mainMeters", Meters())):
@@ -216,11 +221,11 @@ def state(tag):
     # the strips' columns (header, pads, legend: one delegate) at whole strips from the view's edge
     cols = sorted(round(it.mapToItem(view, QPointF(0, 0)).x(), 1)
                   for it in view.property("contentItem").childItems() if it.property("chainId") is not None)
-    out = {"tag": tag, "frac": round(first - shown, 3), "first": shown, "cols": cols,
+    out = {"tag": tag, "file": ms.metaObject().className(), "frac": round(first - shown, 3), "first": shown, "cols": cols,
            "lastEnd": round(ox + strips_model.rowCount() * sw - cx - view.property("width"), 1),
-           "sw": sw, "stripsRight": view.property("x") + view.property("width"),
+           "sw": sw, "page": ms.property("pageChains"), "count": strips_model.rowCount(), "stripsRight": view.property("x") + view.property("width"),
            "mainX": ms.property("width") - ms.property("mainWidth"), "scroll": ms.property("launcherScroll"), "pad": ms.property("padHeight"),
-           "maxScroll": ms.property("padHeight") * (16 - ms.property("shownPads"))}
+           "maxScroll": ms.property("padHeight") * (16 - (ms.property("shownPads") or ms.property("padRows")))}
     print(json.dumps(out))
 
 
@@ -261,20 +266,21 @@ state("select-first")
 """
 
 
-def run(tmp_path, qml_dir):
+def run(tmp_path, qml_dir, theme):
     script = tmp_path / "mixer_scroll.py"
     script.write_text(SCRIPT)
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
-    out = subprocess.run([sys.executable, str(script), str(qml_dir)], capture_output=True, text=True,
+    out = subprocess.run([sys.executable, str(script), str(qml_dir), theme], capture_output=True, text=True,
                          env=env, timeout=90)
     assert out.returncode == 0, out.stderr[-3000:]
     import json
     return {d["tag"]: d for d in (json.loads(line) for line in out.stdout.splitlines() if line.startswith("{"))}
 
 
-def test_the_launcher_scrolls_by_whole_strips_and_pads_to_the_last_one(tmp_path):
+@pytest.mark.parametrize("theme", ["tk", "slate"])
+def test_the_launcher_scrolls_by_whole_strips_and_pads_to_the_last_one(tmp_path, theme):
     pytest.importorskip("PySide6.QtQuick")
-    s = run(tmp_path, REPO / "zynqt" / "qml")
+    s = run(tmp_path, REPO / "zynqt" / "qml", theme)
     # always whole strips, never before the first one
     for tag, d in s.items():
         assert d["frac"] == 0, (tag, d)
@@ -285,12 +291,15 @@ def test_the_launcher_scrolls_by_whole_strips_and_pads_to_the_last_one(tmp_path)
     assert s["start"]["first"] == 0
     assert s["drag1"]["first"] == 1
     assert s["drag-small"]["first"] == 1
-    # 9 chains, 4 visible (Tk's count, the main strip one of them): 3 of them at once, the last one
-    # reachable, its right edge at the view's
-    assert s["drag-end"]["first"] == 6 and s["drag-end"]["lastEnd"] == 0
+    # Tk's visible chains count the main strip: one less at once (tk: 4 visible, 3 shown); the
+    # last one reachable, its right edge at the view's
+    if theme == "tk":
+        assert s["start"]["page"] == 3
+    end = s["drag-end"]
+    assert end["first"] == end["count"] - end["page"] and s["drag-end"]["lastEnd"] == 0
     assert s["drag-start"]["first"] == 0
     # a row inserted before the view, other strip widths: still whole strips, the end reachable
-    assert s["resize-end"]["lastEnd"] == 0 and s["resize-end"]["first"] == 7
+    assert s["resize-end"]["lastEnd"] == 0 and s["resize-end"]["first"] == s["resize-end"]["count"] - s["resize-end"]["page"]
     # the pads by whole rows, the last phrase reachable, also after a size change
     for tag in ("start", "pads", "pads-end", "pads-resize"):
         assert s[tag]["scroll"] % s[tag]["pad"] == 0, (tag, s[tag])

@@ -297,8 +297,10 @@ QtObject {
     // The daw layout (LayoutDaw.qml, docs/qt-layout-modes.md): its bottom bar, the buttons in it
     // (BarButton.qml: the theme's KeyPlate with a label), the side sheet of the options list
     // (Sheet.qml). Button widths: at most barButtonWidth, narrower windows shrink them down to
-    // barButtonMinWidth, then the bar leaves out its less needed buttons
-    property real barHeight: Math.max(44, Math.min(72, Math.round(screenHeight / 12)))
+    // barButtonMinWidth, then the bar leaves out its less needed buttons. barHeight goes by the
+    // height before screen scaling (as Tk's "auto" font size): screen scaling makes the bar's
+    // touch targets larger, and a narrower bar leaves buttons out
+    property real barHeight: Math.max(44, Math.min(72, Math.round(screenHeight * uiScale / 12)))
     property real barButtonWidth: Math.round(barHeight * 1.25)
     property real barButtonMinWidth: Math.round(barHeight * 0.9)
     property color barBackground: background

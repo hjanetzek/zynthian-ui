@@ -70,6 +70,7 @@ Item {
                 anchors.top: parent.top
                 anchors.bottom: parent.bottom
                 width: height
+                key: 12          // BACK's plate and LED
                 glyph: ""
                 onTapped: sheet.dismissed()
             }

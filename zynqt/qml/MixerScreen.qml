@@ -136,6 +136,10 @@ Item {
         onOriginXChanged: applyOffset()
         onCountChanged: Qt.callLater(root.syncView)
         onWidthChanged: applyOffset()
+        // The ListView moves contentX itself too (back into its bounds when its size or the
+        // strips' width change, before the new origin is known): back to the offset after it
+        onContentXChanged: Qt.callLater(applyOffset)
+        onContentWidthChanged: Qt.callLater(applyOffset)
         // A sideways swipe (Tk: on the legend row) scrolls the strips by whole strips
         DragHandler {
             target: null

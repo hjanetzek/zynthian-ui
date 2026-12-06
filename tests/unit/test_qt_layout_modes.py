@@ -368,3 +368,44 @@ def test_the_sheet_closes_by_scrim_close_button_and_swipe(tmp_path):
     assert out.returncode == 0, out.stderr[-2000:]
     # dismissals / taps on the content / taps that reached the screen below
     assert out.stdout.split()[-6:] == ["1/0/0", "1/1/0", "2/1/0", "2/1/0", "2/1/0", "3/1/0"]
+
+
+# --- the bar's background --------------------------------------------------------------------------------
+
+BAR_BG = r"""
+import sys
+from PySide6.QtCore import QUrl
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQml import QQmlComponent, QQmlEngine
+app = QGuiApplication([])
+qml_dir = sys.argv[1]
+engine = QQmlEngine()
+out = []
+for body in (b'', b'keyBackground: "#204060"; background: "#000000"',
+             b'keyBackground: "#204060"; background: "#000000"; barDim: 0.5',
+             b'barBackground: "#123456"'):
+    c = QQmlComponent(engine)
+    c.setData(b'import QtQuick\nimport "file://' + qml_dir.encode() + b'"\nThemeBase { ' + body + b' }', QUrl())
+    t = c.create()
+    if t is None:
+        sys.exit(c.errorString())
+    out.append(t.property("barBackground").name())
+print(" ".join(out))
+"""
+
+
+def test_the_bar_background_is_the_button_colour_dimmed(tmp_path):
+    """barBackground: the buttons' plate colour (keyBackground) at barDim over the background;
+    a theme's own value wins"""
+    pytest.importorskip("PySide6.QtQml")
+    script = tmp_path / "barbg.py"
+    script.write_text(BAR_BG)
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
+    out = subprocess.run([sys.executable, str(script), str(REPO / "zynqt" / "qml")], capture_output=True,
+                         text=True, env=env, timeout=60)
+    assert out.returncode == 0, out.stderr[-2000:]
+    default, dimmed, half, own = out.stdout.split()[-4:]
+    assert default != "#000000"                   # not the black background any more
+    assert dimmed == "#13263a"                    # 0.6 x #204060
+    assert half == "#102030"
+    assert own == "#123456"

@@ -303,7 +303,10 @@ QtObject {
     property real barHeight: Math.max(44, Math.min(72, Math.round(screenHeight * uiScale / 12)))
     property real barButtonWidth: Math.round(barHeight * 1.25)
     property real barButtonMinWidth: Math.round(barHeight * 0.9)
-    property color barBackground: background
+    // The bar behind the buttons: the buttons' plate colour dimmed (barDim of it over the
+    // background), so the bar reads as one strip of keys; themes may set their own
+    property real barDim: 0.6
+    property color barBackground: mix(background, keyBackground, barDim)
     // A lit button (the panel shown, ALT, transport states): labels in barLit where the theme
     // colours them with the keypad's LEDs (barLedLabels: tk, v4), a strip in it on the others
     property color barLit: "#00fa00"

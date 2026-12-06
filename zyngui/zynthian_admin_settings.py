@@ -21,7 +21,7 @@ import logging
 import zynconf
 import zynautoconnect
 from zyncoder.zyncore import lib_zyncore
-from zyngui import zynthian_gui_config
+from zyngui import zynthian_gui_config, zynthian_ui_scale
 
 
 def last_state_action(state_manager):
@@ -199,6 +199,15 @@ def set_visible_launchers(value):
 def set_mixer_toggle(symbol):
     zynthian_gui_config.mixer_toggle = symbol
     zynconf.save_config({"ZYNTHIAN_UI_MIXER_TOGGLE": symbol})
+
+
+def set_screen_scale(percent):
+    """Admin > Screen Scaling: the factor on top of the screen's own scale, in percent (100: none),
+    saved as ZYNTHIAN_UI_SCREEN_SCALE (zyngui.zynthian_ui_scale). The Qt UI applies it at once,
+    the Tk UI at its next start. Returns the saved percentage."""
+    percent = zynthian_ui_scale.clamp(percent)
+    zynconf.save_config({zynthian_ui_scale.VAR: zynthian_ui_scale.setting_value(percent)})
+    return percent
 
 
 def set_chanpress_cc(value, state_manager):

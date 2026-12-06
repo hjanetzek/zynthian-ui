@@ -326,3 +326,87 @@ def test_the_launcher_scrolls_by_whole_strips_and_pads_to_the_last_one(tmp_path,
     assert s["pads-resize"]["scroll"] <= s["pads-resize"]["maxScroll"]
     # the view follows the selection
     assert s["select-first"]["first"] == 0 and s["select-first"]["scroll"] == 0
+
+
+# --- the pads' texts (LauncherPad.qml) ----------------------------------------------------------------
+
+PAD = r"""
+import sys, json
+from PySide6.QtCore import QObject, QUrl, Signal, Slot, Property
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQml import QQmlComponent, QQmlEngine
+from PySide6.QtQuick import QQuickItem  # noqa: F401
+app = QGuiApplication([])
+qml_dir = sys.argv[1]
+
+class Launcher(QObject):
+    padsChanged = Signal()
+    padChanged = Signal(int, int)
+    @Slot(int, int, result="QVariantMap")
+    def padInfo(self, chain, phrase):
+        return {"title": "T3 Tom2 long", "color": "#ff00ff", "text_color": "#ffffff", "hasSequence": True,
+                "mode_text": "↻", "timesig_text": "1 + 3", "state_text": "■", "tempo_text": "141.3",
+                "loops": [{"top": "#50ff50", "bottom": "#50ff50", "part": "", "text": "12"},
+                          {"top": "#50ff50", "bottom": "#50ff50", "part": "", "text": "34"}]}
+    @Slot(int, int)
+    def tapPad(self, c, p): pass
+    @Slot(int, int)
+    def longPressPad(self, c, p): pass
+
+class Zyn(QObject):
+    def __init__(self, launcher):
+        super().__init__()
+        self._launcher = launcher
+    @Property(QObject, constant=True)
+    def launcherModel(self): return self._launcher
+
+launcher = Launcher()
+zyn = Zyn(launcher)
+engine = QQmlEngine()
+engine.rootContext().setContextProperty("zyn", zyn)
+out = []
+for main in (False, True):
+    c = QQmlComponent(engine)
+    c.setData(b'import QtQuick\nimport "file://' + qml_dir.encode() + b'"\n'
+              b'LauncherPad { width: 90; height: 34; fontPt: 29; isMain: ' + (b"true" if main else b"false") + b' }', QUrl())
+    pad = c.create()
+    if pad is None:
+        sys.exit(c.errorString())
+    app.processEvents()
+    def texts(item, acc):
+        for ch in item.childItems():
+            if ch.metaObject().className().startswith("QQuickText") and ch.property("visible") and ch.property("text"):
+                acc.append({"text": ch.property("text"), "px": ch.property("font").pixelSize(),
+                            "w": ch.property("width"), "pw": ch.property("paintedWidth"),
+                            "clip": item.property("clip")})
+            texts(ch, acc)
+        return acc
+    out.append({"main": main, "h": pad.property("height"), "texts": texts(pad, [])})
+print(json.dumps(out))
+"""
+
+
+def test_the_pads_texts_stay_apart_on_low_pads(tmp_path):
+    """Tk's text sizes are parts of the mixer's font, not of the pad: on low pads (many visible
+    launchers, screen scaling) the play mode / length digits ran over the titles and the phrase
+    pads' loop numbers over each other (Duet, 2026-12-07). As slate's pads: the corner texts at most
+    about a third of the pad, the title 0.42 of it and shrunk to the pad's width, the loop numbers
+    shrunk to their column, the pad clips."""
+    pytest.importorskip("PySide6.QtQuick")
+    script = tmp_path / "pad.py"
+    script.write_text(PAD)
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
+    out = subprocess.run([sys.executable, str(script), str(REPO / "zynqt" / "qml")], capture_output=True,
+                         text=True, env=env, timeout=60)
+    assert out.returncode == 0, out.stderr[-3000:]
+    import json
+    for pad in json.loads(out.stdout.splitlines()[-1]):
+        h = pad["h"]
+        by = {t["text"]: t for t in pad["texts"]}
+        title = by["T3 Tom2 long"]
+        assert title["px"] <= 0.42 * h and title["pw"] <= title["w"] + 0.5 and title["clip"]
+        for corner in ("↻", "1 + 3", "■"):
+            assert by[corner]["px"] <= 0.32 * h, (corner, by[corner])
+        if pad["main"]:
+            for loop in ("12", "34"):
+                assert by[loop]["pw"] <= by[loop]["w"] + 0.5, by[loop]

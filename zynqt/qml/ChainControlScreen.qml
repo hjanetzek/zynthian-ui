@@ -7,7 +7,9 @@
 // it) or instead of it (the other widgets). The side chain's nodes other than processors open
 // their screens (Tk shows them as subscreens in place). In a grid layout (ZYNTHIAN_QT_CONTROL_LAYOUT
 // grid4x6 / grid8x6: ControlGrid, docs/qt-control-grid.md) the grid takes the page list's and the
-// controllers' place, except on pages with a widget.
+// controllers' place, except on pages with a widget; so do the Grid pages (grid,
+// grid4x2: GridPages, docs/qt-grid-layout.md). A controller's detail view (ModulationDetail:
+// its modulation bindings and MIDI learn) covers it all while shown.
 import QtQuick
 
 Rectangle {
@@ -108,11 +110,13 @@ Rectangle {
                     width: controllers.width
                     height: Math.floor(controllers.height / 4)
                     Controller {
+                        id: controller
                         width: parent.width
                         height: parent.height - Theme.controllerGap
                         ctrl: parent.modelData
                         dimmed: root.cc.selectMode
                     }
+                    ModulationMarker { ctrl: parent.modelData; anchors.fill: controller }
                 }
             }
         }
@@ -184,9 +188,20 @@ Rectangle {
             width: parent.width
             height: Math.floor(parent.height * (1 - root.tkReserve))
             active: root.cc.gridLayout
-            enabled: !root.tkCovers
+            enabled: !root.tkCovers && !root.cc.modulation.shown
             visible: root.gridShown
             sourceComponent: Component { ControlGrid { cc: root.cc } }
+        }
+
+        // The Grid layouts: created when chosen
+        Loader {
+            id: gridPagesView
+            width: parent.width
+            height: Math.floor(parent.height * (1 - root.tkReserve))
+            active: root.cc.gridPagesLayout
+            enabled: !root.tkCovers && !root.cc.modulation.shown
+            visible: root.gridShown && root.cc.gridPagesLayout
+            sourceComponent: Component { GridPages { cc: root.cc } }
         }
 
         // The widget shim's area (its QML: the widget, a bar to collapse it); created when a
@@ -217,7 +232,13 @@ Rectangle {
         ControlOverlays {
             anchors.fill: parent
             cc: root.cc
-            area: root.gridShown ? gridView : listArea
+            area: root.cc.gridPagesLayout ? gridPagesView : root.gridShown ? gridView : listArea
+        }
+
+        // A controller's detail view (its modulation and MIDI learn): over everything here
+        ModulationDetail {
+            anchors.fill: parent
+            cc: root.cc
         }
     }
 }

@@ -17,7 +17,7 @@ the target needs cmake, samurai, g++, zlib-dev, alsa-lib-dev, pipewire-jack-dev 
 qt6-qtdeclarative-dev). Installs them as a package would:
   /usr/lib/zynthian/libanton.so.1           (zynthian'"'"'s ZYNTHIAN_LIB_DIR; before the anton-ctrl
                                             package'"'"'s /usr/lib/libanton.so.1)
-  /usr/lib/zynthian/qml/AntonWidget/        (found by zynqt/electra_widget.py)
+  /usr/lib/zynthian/qml/AntonWidget/        (found by zynqt/anton_widget.py)
 and copies data/*.eproj from the checkout into the user bank
 $ZYNTHIAN_MY_DATA_DIR/presets/anton/BANK (the User bank of the engine; files of the same
 name are replaced, others are kept).

@@ -1,9 +1,9 @@
-// A widget cell of chain control's electra layouts (ElectraLayout, docs/qt-electra-layout.md
+// A widget cell of chain control's Grid layouts (GridPages, docs/qt-grid-layout.md
 // "Widget cells"): an Electra preset's Lua widget, drawn from the display lists the processor's
 // engine hands over (ctrl.widgetFrame) by Anton's AntonWidget item, or by the Python
-// fallback when that module can't be loaded (zynElectraWidget "python"). Electra's palette maps
-// to the theme (Theme.electra*); the frame keeps its proportions when the cell's shape is far
-// from the control's. Touch (ElectraCellProxy.widgetPoint, WidgetGestures): every touch point goes
+// fallback when that module can't be loaded (zynAntonWidget "python"). Electra's palette maps
+// to the theme (Theme.palette*); the frame keeps its proportions when the cell's shape is far
+// from the control's. Touch (GridPagesCellProxy.widgetPoint, WidgetGestures): every touch point goes
 // to the widget's touch callback with its id (0-9) in the widget's logical coordinates, Down,
 // Move, Up, then Click after a tap (released within 500 ms, moved under 8 px) or DoubleClick for a
 // second tap; a drag past 8 px on a widget with knob callbacks turns the knob of the place it
@@ -13,16 +13,16 @@ import QtQuick
 
 Item {
     id: cell
-    property var ctrl: null           // ElectraCellProxy, kind "widget"
+    property var ctrl: null           // GridPagesCellProxy, kind "widget"
     property bool dimmed: false
     property color accent: Theme.select
     // the cell's background (the active set's in the "background" style); palette 16
     // (BACKGROUND, also a widget's literal black fill) is exactly this colour
-    property color background: Theme.electraBackground
+    property color background: Theme.paletteBackground
 
     readonly property var theme: ({
-        "0": Theme.electraWhite, "1": Theme.electraRed, "2": Theme.electraOrange,
-        "3": Theme.electraBlue, "4": Theme.electraGreen, "5": Theme.electraPurple,
+        "0": Theme.paletteWhite, "1": Theme.paletteRed, "2": Theme.paletteOrange,
+        "3": Theme.paletteBlue, "4": Theme.paletteGreen, "5": Theme.palettePurple,
         "16": cell.background
     })
 
@@ -38,7 +38,7 @@ Item {
         anchors.margins: 1
         opacity: cell.dimmed ? 0.5 : 1
         active: cell.ctrl !== null
-        source: zynElectraWidget === "native" ? "ElectraWidgetNative.qml" : "ElectraWidgetPython.qml"
+        source: zynAntonWidget === "native" ? "AntonWidgetNative.qml" : "AntonWidgetPython.qml"
         onLoaded: {
             item.frame = Qt.binding(() => cell.ctrl.widgetFrame)
             item.generation = Qt.binding(() => cell.ctrl.widgetGeneration)
@@ -63,7 +63,7 @@ Item {
         width: Math.max(6, Math.round(Theme.tkFontSize * 0.5))
         height: width * 1.6
         opacity: cell.dimmed ? 0.2 : 0.45
-        property color color: Theme.electraWhite
+        property color color: Theme.paletteWhite
         onColorChanged: requestPaint()
         onWidthChanged: requestPaint()
         onPaint: {
@@ -78,7 +78,7 @@ Item {
         }
     }
 
-    // Touch: each point with its id to ElectraCellProxy.widgetPoint (WidgetGestures: taps,
+    // Touch: each point with its id to GridPagesCellProxy.widgetPoint (WidgetGestures: taps,
     // drags as a virtual knob, the Down / Move / Up stream in the widget's coordinates)
     MultiPointTouchArea {
         id: touchArea

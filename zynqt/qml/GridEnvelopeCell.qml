@@ -1,4 +1,4 @@
-// An envelope cell of chain control's electra layouts (ElectraLayout, docs/qt-electra-layout.md):
+// An envelope cell of chain control's Grid layouts (GridPages, docs/qt-grid-layout.md):
 // one cell over a column per stage (attack, decay, sustain, release; or attack, decay, release),
 // so each stage is under its own encoder. The curve across the top in the section colour (each
 // stage's width from its value, the sustain level as its height), the stages' names and values
@@ -9,7 +9,7 @@ import QtQuick.Shapes
 Rectangle {
     id: root
 
-    property var ctrl: null           // ElectraCellProxy (kind "envelope")
+    property var ctrl: null           // GridPagesCellProxy (kind "envelope")
     property bool dimmed: false
     property color accent: Theme.select
 

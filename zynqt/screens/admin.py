@@ -17,8 +17,8 @@ from zynqt.screens.base import NOT_PORTED, SelectorScreen, entry, separator
 
 TEST_AUDIO = f"{zynthian_paths.data_dir}/files/Audio/Oya.mp3"
 TEST_MIDI = f"{zynthian_paths.data_dir}/files/Midi/roland_take5.mid"
-LAYOUT_LABELS = {"v5": "4 controllers", "grid4x6": "Grid 4x6", "grid8x6": "Grid 8x6", "electra": "Grid 6x6",
-                 "electra4x2": "Grid Mini 4x2"}
+LAYOUT_LABELS = {"v5": "4 controllers", "grid4x6": "Grid 4x6", "grid8x6": "Grid 8x6", "grid": "Grid",
+                 "grid4x2": "Grid 4x2"}
 QML_DIR = os.path.join(os.path.dirname(os.path.abspath(zyntheme.__file__)), "qml")
 
 

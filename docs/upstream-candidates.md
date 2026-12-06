@@ -232,7 +232,7 @@ and engine-list fixes below stand alone.
 
 ## Features: Electra-like pages of chain control (branch electra-layout)
 
-electra-one's docs/zynthian-page-model.md M1; docs/qt-electra-layout.md. The layout rules and the
+electra-one's docs/zynthian-page-model.md M1; docs/qt-grid-layout.md. The layout rules and the
 page model are UI independent (a Tk layout or a controller driver could use them); the Qt layout
 is port-specific.
 
@@ -240,11 +240,11 @@ is port-specific.
 |---|---|---|
 | 1fed48c2 | ready (tests/unit/test_electra_layout.py with electra-one's fixture; `zyngine/anton_layout.py` since R4) | **`zyngine/electra_layout.py`**: electra-one's layout rules (sections by name prefix, page and control names, envelope detection) plus row packing (`pack_rows`: rows x columns pages, a section a new row, envelope cells spanning their stages); `tools/electra_layout_fixture.py` makes the drift-check fixture. |
 | bf2e7c28, 87c12a3c | ready (tests/unit/test_electra_model.py) | **`zyngui/zynthian_electra_model.py`**: `ElectraModel`, chains as groups, chain controllers / processors / the mixer strip as slots, row-packed pages, the active row and encoder windows, state following zynthian's screen, the input API, polling by value. Uses `zynthian_control_grid_data` (fork) for cell helpers and chain controller pages. |
-| eaf678fe | port-specific (Qt UI) | The `electra` / `electra4x2` layouts of the Qt chain control. |
+| eaf678fe | port-specific (Qt UI) | The `grid` / `grid4x2` layouts of the Qt chain control (modelled on the Electra One; `electra` / `electra4x2` before 2026-12-06). |
 
 ## Features: the learn UX of modulation (branch electra-ui, M5)
 
-electra-one's docs/zynthian-page-model.md M5; docs/modulation.md "UX", docs/qt-electra-layout.md
+electra-one's docs/zynthian-page-model.md M5; docs/modulation.md "UX", docs/qt-grid-layout.md
 "Modulation". Needs the modulation branch; the lanes page needs the Electra source engine.
 
 | Commit | Status | Change |

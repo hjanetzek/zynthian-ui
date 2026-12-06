@@ -14,7 +14,7 @@ pytest.importorskip("zynqt.ui")
 from zyngine.zynthian_modulation import ModulationManager, ModulationSource  # noqa: E402
 from zyngui import zynthian_control_grid_data as gd  # noqa: E402
 from zyngui import zynthian_modulation_ui as mui  # noqa: E402
-from tests.unit import test_qt_electra_layout as base  # noqa: E402
+from tests.unit import test_qt_grid_layout as base  # noqa: E402
 
 
 class Engine:
@@ -55,7 +55,7 @@ class UI(base.UI):
 @pytest.fixture
 def world(app, monkeypatch):
     from zynqt.screens import control
-    monkeypatch.setenv(control.LAYOUT_VAR, "electra")
+    monkeypatch.setenv(control.LAYOUT_VAR, "grid")
     a, b = base.Chain(1, "Lead", 2), base.Chain(2, "Pad", 1)
     # chain 1: a source processor (lanes) before its synth
     src = base.Proc("Send LFO", [("Main", [base.ctrl("rate")])], a)
@@ -84,7 +84,7 @@ def world(app, monkeypatch):
     ui.set_current_processor(a.procs[1])
     cc = control.ChainControl(ui)
     cc.build()
-    cc.electra.model.slot_select(1)         # the synth
+    cc.grid_pages.model.slot_select(1)         # the synth
     yield SimpleNamespace(cc=cc, ui=ui, mm=mm, a=a, b=b, src=src, lane=lane, other=other)
     gd.shared_selection.clear_owner(cc)
     cc._timer.stop()
@@ -95,7 +95,7 @@ app = base.app
 
 
 def cell(cc, pos):
-    return cc.electra.cells[pos]
+    return cc.grid_pages.cells[pos]
 
 
 def test_three_touches_bind_a_lane_from_the_electra_layout(world):
@@ -216,7 +216,7 @@ def test_learn_modulation_picked_source_and_midi_cc(world):
 
 
 def test_lanes_page_and_bind_to(world):
-    cc, em = world.cc, world.cc.electra
+    cc, em = world.cc, world.cc.grid_pages
     em.tapSlot(0)                           # the source processor
     pages = [p["name"] for p in em.pages]
     assert pages[-1] == "Lanes"

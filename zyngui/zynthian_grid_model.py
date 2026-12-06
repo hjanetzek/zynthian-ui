@@ -1,7 +1,7 @@
 """The Grid page model of chain control (GridModel): chains as groups, their
 processors (and chain controllers) as slots, each slot's controllers on pages of a grid of
 `rows` x `columns` cells (6 x 6 as the Electra One mk2, 4 x 2 as the Mini), and a row of
-encoders driving the active row. UI independent (no Qt, no Tk): the Qt UI's "electra" layout of
+encoders driving the active row. UI independent (no Qt, no Tk): the Qt UI's "grid" layout of
 chain control draws it, a later surface-link provider can wrap it. electra-one
 docs/zynthian-page-model.md §2, §9, §10; zynthian-ui docs/qt-grid-layout.md.
 

@@ -1,5 +1,5 @@
 """Lua widget cells in chain control's electra layout (zyngui.zynthian_grid_model,
-zynqt.screens.control_electra, zynqt.electra_widget; docs/qt-grid-layout.md "Widget cells"):
+zynqt.screens.control_grid_pages, zynqt.anton_widget; docs/qt-grid-layout.md "Widget cells"):
 the span from an Electra control's bounds (6 x 6, 4 x 2), the placement (the shared rules' row
 packing with spans: a wide widget on a row with room, a tall one from column 0 with its rows
 reserved), the knob of each place
@@ -293,11 +293,11 @@ def app():
 
 def screen_for(app, monkeypatch, names):
     pytest.importorskip("zynqt.ui")
-    from tests.unit.test_qt_electra_layout import UI, ChainManager
+    from tests.unit.test_qt_grid_layout import UI, ChainManager
     from zynqt.screens import control
-    from zynqt.screens import control_electra
-    monkeypatch.setenv(control.LAYOUT_VAR, "electra")
-    monkeypatch.setattr(control_electra, "POT_TOUCH_MS", 20)
+    from zynqt.screens import control_grid_pages
+    monkeypatch.setenv(control.LAYOUT_VAR, "grid")
+    monkeypatch.setattr(control_grid_pages, "POT_TOUCH_MS", 20)
 
     class Chain:
         title = ""
@@ -352,7 +352,7 @@ def screen(app, monkeypatch):
 
 
 def proxy(cc, name):
-    return next(p for p in cc.electra.cells if p.cell is not None and p.cell.name == name)
+    return next(p for p in cc.grid_pages.cells if p.cell is not None and p.cell.name == name)
 
 
 def test_widget_cells_and_the_visible_set(screen):
@@ -364,16 +364,16 @@ def test_widget_cells_and_the_visible_set(screen):
     assert sorted(eng.watches) == [(1, True), (6, True), (264, True)]
     # the next page: those out, Ch 1-3's in
     eng.watches.clear()
-    cc.electra.tapPage(1)
+    cc.grid_pages.tapPage(1)
     out = sorted(c for c, on in eng.watches if not on)
     ins = sorted(c for c, on in eng.watches if on)
-    assert out == [1, 6, 264] and ins == sorted(w.widget["control"] for w in cc.electra.model.widget_cells())
+    assert out == [1, 6, 264] and ins == sorted(w.widget["control"] for w in cc.grid_pages.model.widget_cells())
     assert 19 in ins
     # chain control hidden: all out
     eng.watches.clear()
     cc.hide()
     assert eng.watches and all(not on for _, on in eng.watches)
-    assert cc.electra._watched == set()
+    assert cc.grid_pages._watched == set()
 
 
 def test_frames_from_the_poller_thread_reach_the_cell(screen):
@@ -381,7 +381,7 @@ def test_frames_from_the_poller_thread_reach_the_cell(screen):
     eng = proc.engine
     data = (FRAMES / "euclidean-1-patterns.ed").read_bytes()
     eng.frames[1] = (data, 7)
-    relay = cc.electra._relay
+    relay = cc.grid_pages._relay
     t = threading.Thread(target=lambda: relay(eng, 1), name="anton poller")
     t.start()
     t.join()
@@ -406,15 +406,15 @@ def test_touch_points_and_encoders_go_to_the_widget(screen):
     assert eng.touches == [(1, 1, 30.4, 40.6, 0), (1, 1, 500.0, 200.0, 1), (1, 3, 500.0, 200.0, 1)]
     # the first finger's row (0..1 of the cell): its row becomes the active row
     p.widgetPressed(0.1, 0.3)
-    assert cc.electra.model.row == 1
+    assert cc.grid_pages.model.row == 1
     p.widgetPressed(0.1, 0.1)
-    assert cc.electra.model.row == 0
+    assert cc.grid_pages.model.row == 0
     # encoder 2 of the active row's window: PATTERNS' pot 3, touched first, let go after a pause
     cc.zynpot(2, 3)
     assert eng.pots == [(1, 3, 1, 0), (1, 3, 2, 3)]
     cc.zynpot(2, -1)
     assert eng.pots[-1] == (1, 3, 2, -1) and len(eng.pots) == 3
-    assert cc.electra.model.selected == 2
+    assert cc.grid_pages.model.selected == 2
     loop = QtCore.QEventLoop()
     QtCore.QTimer.singleShot(80, loop.quit)
     loop.exec()
@@ -423,7 +423,7 @@ def test_touch_points_and_encoders_go_to_the_widget(screen):
     cc.zynpot(5, 1)
     assert eng.pots[-1] == (1, 6, 2, 1)
     # (that selected column 5: the window of columns 4-5) a Z2 encoder touch on a widget's knob
-    assert cc.electra.model.window == 1
+    assert cc.grid_pages.model.window == 1
     n = len(eng.pots)
     cc.controllers[0].touched()
     assert eng.pots[n] == (1, 5, 1, 0)
@@ -491,7 +491,7 @@ def test_a_drag_on_a_widget_with_knob_callbacks_turns_its_knob(screen):
         send(2, 0, 150.0, float(y))
     turned = [x for x in eng.pots if x[2] == 2]
     assert sum(x[4] for x in turned) == 72 and all(not x[5] for x in turned)
-    assert cc.electra.model.selected == 1
+    assert cc.grid_pages.model.selected == 1
     send(2, 0, 150.0, -60.0)                    # down = less
     assert eng.pots[-1][4] == -24
     send(3, 0, 150.0, -60.0)
@@ -564,7 +564,7 @@ def test_a_widget_without_callbacks_shows_no_grip_and_takes_no_drag(screen):
 # --- the Python fallback ------------------------------------------------------------
 
 def test_fallback_mapping_and_palette():
-    from zynqt import electra_widget as ew
+    from zynqt import anton_widget as ew
     from PySide6.QtGui import QColor
     assert ew.mapping(300, 120, 981, 416, False)[:2] == (300 / 981, 120 / 416)
     sx, sy, ox, oy = ew.mapping(300, 300, 100, 50, True)
@@ -574,7 +574,7 @@ def test_fallback_mapping_and_palette():
 
 
 def test_qml_dir_follows_the_setting(tmp_path, monkeypatch):
-    from zynqt import electra_widget as ew
+    from zynqt import anton_widget as ew
     (tmp_path / "qml" / "AntonWidget").mkdir(parents=True)
     (tmp_path / "qml" / "AntonWidget" / "qmldir").write_text("module AntonWidget\n")
     monkeypatch.setenv("ZYNTHIAN_ANTON_QML", str(tmp_path / "qml"))
@@ -592,7 +592,7 @@ from PySide6 import QtGui
 app = QtGui.QGuiApplication([])
 sys.path.insert(0, sys.argv[1])
 from zynlibs.anton import anton_widget as zw
-from zynqt.electra_widget import ElectraWidgetPy
+from zynqt.anton_widget import AntonWidgetPy
 data = open(sys.argv[2], "rb").read()
 dl = zw.decode(data)
 img = zw.render(data, 300, 120, 2.0, background="black")
@@ -605,7 +605,7 @@ def count(image, rgb):
             if abs(c.red() - rgb[0]) < 8 and abs(c.green() - rgb[1]) < 8 and abs(c.blue() - rgb[2]) < 8:
                 n += 1
     return n
-item = ElectraWidgetPy()
+item = AntonWidgetPy()
 item.setFrame(data)
 item.setWidth(300)
 item.setHeight(120)

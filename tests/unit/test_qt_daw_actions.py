@@ -62,11 +62,11 @@ def test_actions_are_normalized_and_given_to_qml_without_callables(app):
     ba.refresh()
     assert ba.items == [
         {"id": "a", "label": "A", "glyph": "", "title": "A", "lit": False, "toggle": False, "active": True,
-         "hold": True},
+         "hold": True, "press": False},
         {"id": "b", "label": "", "glyph": "x", "title": "Bee", "lit": True, "toggle": True, "active": True,
-         "hold": False},
+         "hold": False, "press": False},
         {"id": "c", "label": "C", "glyph": "", "title": "C", "lit": False, "toggle": False, "active": False,
-         "hold": False},
+         "hold": False, "press": False},
     ]
 
 
@@ -207,6 +207,21 @@ class Libseq:
     def copyPattern(self, src, dst):
         self.copied.append((src, dst))
 
+    beats = {}
+    cleared = []
+
+    def getBeatsInPattern(self, pattern):
+        return self.beats.get(pattern, 16)
+
+    def setBeatsInPattern(self, pattern, beats):
+        self.beats = {**self.beats, pattern: beats}
+
+    def clearPattern(self, pattern):
+        self.cleared = self.cleared + [pattern]
+
+    def getPlayState(self, scene, phrase, chan):
+        return 0
+
 
 def launcher_ui(chains, active, patterns, empty=(), alt=False):
     """The launcher and the pattern editor (its clipboard) on stand-ins"""
@@ -219,11 +234,16 @@ def launcher_ui(chains, active, patterns, empty=(), alt=False):
                          set_sequence_param=lambda scene, phrase, seq, key, value: names.update({(phrase, seq): value}))
     cm = SimpleNamespace(chains=chains, active_chain=chains[active])
     cm.get_active_chain = lambda: cm.active_chain
+    cm.set_active_chain_by_id = lambda chain_id: setattr(cm, "active_chain", chains[chain_id])
+    zs.select_phrase = lambda phrase: setattr(zs, "phrase", phrase)
     infos, confirms, emitted = [], [], []
     bridge = SimpleNamespace(**{n: SimpleNamespace(connect=lambda f: None) for n in (
         "seqPlayStateChanged", "seqStateChanged", "snapshotLoaded", "chainsChanged", "seqPhraseSelected")})
     ui = SimpleNamespace(chain_manager=cm, state_manager=SimpleNamespace(zynseq=zs), bridge=bridge, alt_mode=alt,
-                         infos=infos, confirms=confirms)
+                         infos=infos, confirms=confirms, _layout_mode="daw", menus=[], shown=[], keyboards=[])
+    ui.show_options = lambda title, options, selected=0: ui.menus.append((title, options))
+    ui.show_screen = lambda name, **kw: ui.shown.append(name)
+    ui.show_keyboard = lambda action, text="", title="": ui.keyboards.append((action, text))
     ui.show_info = infos.append
     ui.confirm = lambda text, action: confirms.append((text, action))
     ui.launcher = Launcher(ui)
@@ -246,11 +266,12 @@ def test_launcher_actions_and_the_kits_cuias(app):
     a = ui.launcher.bar_actions()
     assert ids(a) == ["copy", "paste", "add", "move", "chains"]
     d = by_id(a)
-    assert (d["copy"]["tap"], d["copy"]["hold"], d["paste"]["tap"], d["paste"]["hold"]) == \
-        ("COPY 0", "COPY 1", "PASTE 0", "PASTE 1")
+    # COPY / PASTE act while held / armed (press), the others send the kit's CUIAs
+    assert callable(d["copy"]["press"]) and callable(d["paste"]["press"]) and not d["copy"].get("tap")
     assert (d["add"]["tap"], d["move"]["tap"], d["chains"]["tap"]) == \
         ("V5_ZYNPOT_SWITCH 2,S", "V5_ZYNPOT_SWITCH 2,B", "BACK B")
-    assert d["copy"]["active"] is True and d["paste"]["active"] is False    # nothing copied yet
+    assert d["copy"].get("active", True) is True and d["paste"]["active"] is False    # nothing copied yet
+    assert d["copy"]["lit"] is False and ui.launcher.bar_hint() == ""
 
 
 def test_launcher_copy_and_paste_patterns_shared_with_the_pattern_editor(app):
@@ -271,9 +292,184 @@ def test_launcher_copy_and_paste_patterns_shared_with_the_pattern_editor(app):
     ui.confirms[0][1]()
     assert ui.state_manager.zynseq.libseq.copied == [(10, 11), (10, 11)]
     ui.chain_manager.active_chain = chains[0]          # the phrase launchers: nothing to copy or paste
-    assert by_id(lc.bar_actions())["copy"]["active"] is False and lc.can_paste(0) is None
+    assert lc.can_paste(0) is None
     lc.cuia_copy([1])
     assert ui.pattern_editor.clipboard[1] is None and ui.infos[-1] == "This pad can't be copied"
+
+
+def armed_ui(monkeypatch):
+    """Three MIDI pads (chains 1-3, phrase 0) and the phrase launchers; toggles recorded"""
+    import zynqt.models.launcher as lm
+    toggled = []
+    monkeypatch.setattr(lm, "toggle_pad", lambda zs, chain, phrase: toggled.append((chain.chain_id, phrase)))
+    chains = {0: chain(0, 256), 1: chain(1, 0), 2: chain(2, 1), 3: chain(3, 2)}
+    ui = launcher_ui(chains, 1, {(0, 0): 10, (0, 1): 11, (0, 2): 12}, empty={11, 12})
+    return ui, ui.launcher, toggled
+
+
+def tap_button(lc, mode, pads=(), long=False):
+    """COPY / PASTE pressed, pads tapped while it is held (another finger), released"""
+    lc.bar_press(mode, True)
+    if long:
+        lc.bar_hold(mode)
+    for chain_id in pads:
+        lc.tapPad(chain_id, 0)
+    lc.bar_press(mode, False)
+
+
+def test_tapping_pads_without_a_mode_starts_and_stops_them(app, monkeypatch):
+    ui, lc, toggled = armed_ui(monkeypatch)
+    lc.tapPad(2, 0)
+    assert toggled == [(2, 0)]
+
+
+def test_armed_copy_copies_the_next_pad_without_toggling_it_then_ends(app, monkeypatch):
+    ui, lc, toggled = armed_ui(monkeypatch)
+    tap_button(lc, "copy")                         # a quick tap arms
+    assert lc.pad_mode == "copy" and by_id(lc.bar_actions())["copy"]["lit"] is True
+    assert lc.bar_hint() == "Tap the pad to copy (clipboard 1)"
+    lc.tapPad(1, 0)
+    assert ui.pattern_editor.clipboard[0] == ("PAT", 0, 0, 10) and toggled == [] and lc.pad_mode == ""
+    lc.tapPad(1, 0)                                # off again: the pad plays
+    assert toggled == [(1, 0)]
+
+
+def test_armed_copy_stays_on_a_pad_that_cant_be_copied(app, monkeypatch):
+    ui, lc, toggled = armed_ui(monkeypatch)
+    tap_button(lc, "copy")
+    lc.tapPad(0, 0)                                # a phrase launcher
+    assert lc.pad_mode == "copy" and toggled == [] and ui.infos[-1] == "This pad can't be copied"
+
+
+def test_armed_paste_fills_several_pads_and_stays_until_paste_again(app, monkeypatch):
+    ui, lc, toggled = armed_ui(monkeypatch)
+    lc.select(1, 0)
+    lc.copy_pad(0)
+    tap_button(lc, "paste")
+    assert lc.pad_mode == "paste" and lc.bar_hint() == "Tap pads to paste clipboard 1"
+    lc.tapPad(2, 0)
+    lc.tapPad(3, 0)
+    assert ui.state_manager.zynseq.libseq.copied == [(10, 11), (10, 12)] and toggled == []
+    assert lc.pad_mode == "paste"
+    tap_button(lc, "paste")                        # PASTE again: off
+    assert lc.pad_mode == ""
+
+
+@pytest.mark.parametrize("how", ["back", "hide", "copy"])
+def test_paste_ends_with_back_another_screen_or_copy(app, monkeypatch, how):
+    ui, lc, toggled = armed_ui(monkeypatch)
+    lc.copy_pad(0)
+    tap_button(lc, "paste")
+    if how == "back":
+        assert lc.back() is True and ui.shown == []    # BACK ends the mode, stays on the launcher
+    elif how == "hide":
+        lc.hide()
+    else:
+        tap_button(lc, "copy")                         # only one of them at a time
+        assert lc.pad_mode == "copy"
+        return
+    assert lc.pad_mode == ""
+
+
+def test_hold_and_tap_is_one_shot(app, monkeypatch):
+    ui, lc, toggled = armed_ui(monkeypatch)
+    tap_button(lc, "copy", pads=[1])               # hold COPY, tap a pad, release: copied, off
+    assert ui.pattern_editor.clipboard[0] == ("PAT", 0, 0, 10) and lc.pad_mode == ""
+    tap_button(lc, "paste", pads=[2, 3])           # hold PASTE, tap two pads, release: off
+    assert ui.state_manager.zynseq.libseq.copied == [(10, 11), (10, 12)] and lc.pad_mode == ""
+    assert toggled == []
+
+
+def test_hold_and_tap_while_armed_ends_the_mode_too(app, monkeypatch):
+    ui, lc, toggled = armed_ui(monkeypatch)
+    lc.copy_pad(0)
+    tap_button(lc, "paste")
+    tap_button(lc, "paste", pads=[2])
+    assert ui.state_manager.zynseq.libseq.copied == [(10, 11)] and lc.pad_mode == ""
+
+
+def test_a_long_press_arms_clipboard_2(app, monkeypatch):
+    ui, lc, toggled = armed_ui(monkeypatch)
+    tap_button(lc, "copy", long=True)
+    assert (lc.pad_mode, lc.pad_slot) == ("copy", 1) and by_id(lc.bar_actions())["copy"]["label"] == "COPY 2"
+    lc.tapPad(1, 0)
+    assert ui.pattern_editor.clipboard[1] == ("PAT", 0, 0, 10) and ui.pattern_editor.clipboard[0] is None
+
+
+def test_the_bar_drives_the_armed_mode_through_bar_actions(app, monkeypatch):
+    """BarActions.pressed: down / up of COPY; a tap from MORE's list arms it"""
+    ui, lc, toggled = armed_ui(monkeypatch)
+    ui._screen_obj = lambda: lc
+    ui.sheet_base = lambda: None
+    ui._overlay_shown = lambda: False
+    ba = BarActions(ui)
+    ba.refresh()
+    ba.pressed("copy", True)
+    ba.pressed("copy", False)
+    assert lc.pad_mode == "copy" and ba.hint == "Tap the pad to copy (clipboard 1)"
+    assert ba.items[0]["lit"] is True and ba.items[0]["press"] is True
+    lc.disarm()
+    ba.run(ba.find("copy"))                        # MORE's list: a quick press and release
+    assert lc.pad_mode == "copy"
+    ba.trigger("copy", True)                       # a long press: clipboard 2 (while held)
+    lc.bar_press("copy", True)
+    ba.trigger("copy", True)
+    assert lc.pad_slot == 1
+
+
+def test_the_kits_alt_keys_still_act_on_the_selected_pad(app, monkeypatch):
+    ui, lc, toggled = armed_ui(monkeypatch)
+    ui.alt_mode = True
+    ui.qml_screen_objects = {"mixer": SimpleNamespace(switch=lambda i, t: False)}
+    lc.select(1, 0)
+    assert lc.switch(11, "B") is True and ui.pattern_editor.clipboard[0] == ("PAT", 0, 0, 10)
+    assert lc.pad_mode == ""
+
+
+def test_a_long_press_opens_the_pads_sheet_in_the_daw_layout(app, monkeypatch):
+    ui, lc, toggled = armed_ui(monkeypatch)
+    edited = []
+    monkeypatch.setattr(lc, "edit_pad", lambda: edited.append(1))
+    lc.longPressPad(2, 0)
+    assert toggled == [] and edited == [] and ui.chain_manager.active_chain.chain_id == 2
+    title, options = ui.menus[-1]
+    labels = [o[0] for o in options]
+    assert title == "Pad: seq0.1"
+    assert labels == ["Edit pattern", "Copy to clipboard 1", "Copy to clipboard 2", "Clear pattern",
+                      "Length (4 bars)", "Rename (seq0.1)", "Sequence options"]
+    ui._layout_mode = "keypad"                     # the keypad layout: edit at once, as Tk's bold press
+    lc.longPressPad(2, 0)
+    assert edited == [1]
+
+
+def test_the_pads_sheet_actions(app, monkeypatch):
+    ui, lc, toggled = armed_ui(monkeypatch)
+    phrase_menus = []
+    monkeypatch.setattr(lc, "phrase_menu", lambda chan=None: phrase_menus.append(chan))
+    lc.select(1, 0)
+    lc.copy_pad(0)
+    lc.longPressPad(2, 0)
+    opts = dict((o[0], o[1]) for o in ui.menus[-1][1])
+    assert "Paste seq0.0 from clipboard 1" in opts
+    opts["Paste seq0.0 from clipboard 1"]()
+    assert ui.state_manager.zynseq.libseq.copied == [(10, 11)]
+    opts["Copy to clipboard 2"]()
+    assert ui.pattern_editor.clipboard[1] == ("PAT", 0, 1, 11)
+    opts["Clear pattern"]()
+    ui.confirms[-1][1]()
+    assert ui.state_manager.zynseq.libseq.cleared == [11]
+    opts["Length (4 bars)"]()
+    title, lengths = ui.menus[-1]
+    assert title == "Length" and lengths[7][0] == "2 bars"
+    lengths[7][1]()                                # shorter, but the pattern is empty: at once
+    assert ui.state_manager.zynseq.libseq.getBeatsInPattern(11) == 8
+    opts["Rename (seq0.1)"]()
+    ui.keyboards[-1][0]("A long name")
+    assert ui.names[(0, 1)] == "A long n"
+    opts["Sequence options"]()
+    assert phrase_menus == [1]
+    lc.longPressPad(0, 0)                          # the phrase launchers: their phrase options
+    assert phrase_menus == [1, None]
 
 
 def test_launcher_alt_f_keys_as_tk(app, monkeypatch):
@@ -394,10 +590,13 @@ class Actions(QObject):
         self.log = []
     @Property("QVariantList", notify=changed)
     def items(self): return self._items
-    def set(self, n, inactive=()):
+    def set(self, n, inactive=(), press=()):
         self._items = [{"id": f"a{i}", "label": f"A{i}", "glyph": "", "title": f"A{i}", "lit": i == 0,
-                        "toggle": i == 0, "active": i not in inactive, "hold": True} for i in range(n)]
+                        "toggle": i == 0, "active": i not in inactive, "hold": True, "press": i in press}
+                       for i in range(n)]
         self.changed.emit()
+    @Slot(str, bool)
+    def pressed(self, i, down): self.log.append(f"pressed:{i}:{int(down)}")
     @Slot(str, bool)
     def trigger(self, i, held): self.log.append(f"trigger:{i}:{int(held)}")
     @Slot("QVariantList")
@@ -515,6 +714,15 @@ zyn._actions.set(4)
 spin(30)
 tap_slot("ctx2")
 out["log150"] = " ".join(zyn._actions.log)
+zyn._actions.log.clear()
+win.close()
+# A hold-to-act action (the launcher's COPY): down / up, a tap is no trigger, a long press is
+win = make(1280, 800, 1.0)
+zyn._actions.set(2, press=(1,))
+spin(30)
+tap_slot("ctx1")
+tap_slot("ctx1", hold=True)
+out["logpress"] = " ".join(zyn._actions.log)
 print("RESULT " + json.dumps(out))
 """
 
@@ -550,3 +758,102 @@ def test_the_bar_shows_the_screens_actions_and_overflows(tmp_path):
     # taps: the action, its long press, the inactive one (nothing), MORE (the rest), STOP held, TEMPO
     assert r["log"] == "trigger:a0:0 trigger:a0:1 more:a3,a4,a5 press:stop:1 press:tempo:0"
     assert r["log150"] == "more:a2,a3,bar.alt,bar.tempo,bar.help"
+    assert r["logpress"] == "pressed:a1:1 pressed:a1:0 pressed:a1:1 trigger:a1:1 pressed:a1:0"
+
+
+# --- LauncherPad.qml: the long press ------------------------------------------------------------------
+
+PAD = r"""
+import sys, time, json
+from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QObject, Property, QPointF, Qt, QUrl, Signal, Slot
+from PySide6.QtGui import QGuiApplication, QMouseEvent
+from PySide6.QtQml import QQmlComponent, QQmlEngine
+from PySide6.QtQuick import QQuickItem
+app = QGuiApplication([])
+qml_dir, theme = sys.argv[1], sys.argv[2]
+
+class Launcher(QObject):
+    padChanged = Signal(int, int)
+    padsChanged = Signal()
+    def __init__(self):
+        super().__init__()
+        self.log = []
+    @Slot(int, int, result="QVariantMap")
+    def padInfo(self, c, p): return {"title": "Kick", "hasSequence": True, "loops": []}
+    @Slot(int, int)
+    def tapPad(self, c, p): self.log.append("tap")
+    @Slot(int, int)
+    def longPressPad(self, c, p): self.log.append("long")
+
+engine = QQmlEngine()
+if theme:
+    from PySide6.QtQml import QQmlFileSelector
+    selector = QQmlFileSelector(engine)
+    selector.setExtraSelectors([theme])
+launcher = Launcher()
+engine.rootContext().setContextProperty("zyn", None)
+engine.rootContext().setContextProperty("testLauncher", launcher)
+c = QQmlComponent(engine)
+c.setData(('import QtQuick\nimport "file://' + qml_dir + '"\n'
+           'Window { id: win; width: 300; height: 200; visible: true\n'
+           '  LauncherPad { id: pad; objectName: "pad"; launcher: testLauncher; width: 120; height: 80; chainId: 1; phrase: 0 } }').encode(), QUrl())
+w = c.create()
+if w is None:
+    sys.exit(c.errorString())
+
+def spin(ms):
+    end = time.monotonic() + ms / 1000
+    while time.monotonic() < end:
+        app.processEvents(QEventLoop.AllEvents, 5)
+
+clock = [1000]
+def send(kind, buttons, dt):
+    clock[0] += dt
+    p = QPointF(60, 40)
+    ev = QMouseEvent(kind, p, p, w.mapToGlobal(p), Qt.LeftButton, buttons, Qt.NoModifier)
+    ev.setTimestamp(clock[0])
+    QCoreApplication.sendEvent(w, ev)
+
+def ring():
+    pad = w.findChild(QQuickItem, "pad")
+    rings = [i for i in pad.findChildren(QQuickItem) if "PadHoldRing" in i.metaObject().className()]
+    return rings[0].property("visible") if rings else None
+
+spin(200)
+out = {}
+send(QEvent.MouseButtonPress, Qt.LeftButton, 400)
+spin(300)
+out["ring"] = ring()
+out["before"] = list(launcher.log)
+spin(400)                     # past 0.5 s, still held
+out["held"] = list(launcher.log)
+send(QEvent.MouseButtonRelease, Qt.NoButton, 700)
+spin(100)
+out["released"] = list(launcher.log)
+out["ringAfter"] = ring()
+launcher.log.clear()
+send(QEvent.MouseButtonPress, Qt.LeftButton, 400)
+spin(60)
+send(QEvent.MouseButtonRelease, Qt.NoButton, 60)
+spin(100)
+out["tap"] = list(launcher.log)
+print("RESULT " + json.dumps(out))
+"""
+
+
+@pytest.mark.parametrize("theme", ["", "slate", "classic"])
+def test_a_long_press_on_a_pad_fires_at_the_threshold_with_feedback(tmp_path, theme):
+    """The ring shows while held; the long press fires at 0.5 s while still held, and the release
+    after it is no tap; a quick tap is"""
+    pytest.importorskip("PySide6.QtQuick")
+    script = tmp_path / "pad.py"
+    script.write_text(PAD)
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
+    out = subprocess.run([sys.executable, str(script), str(REPO / "zynqt" / "qml"), theme], capture_output=True,
+                         text=True, env=env, timeout=60)
+    assert out.returncode == 0, out.stderr[-3000:]
+    import json
+    r = json.loads(next(x for x in out.stdout.splitlines() if x.startswith("RESULT "))[len("RESULT "):])
+    assert r["ring"] is True and r["before"] == []
+    assert r["held"] == ["long"] and r["released"] == ["long"] and r["ringAfter"] is False
+    assert r["tap"] == ["tap"]

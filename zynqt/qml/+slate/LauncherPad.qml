@@ -163,9 +163,19 @@ Rectangle {
             anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.margins: 3
             text: pad.info.timesig_text || ""; color: Theme.textOff; font.pixelSize: Theme.microPx
         }
+        // a long press (0.5 s; Tk's bold press: 0.3 s, on release) opens the pad's sheet / editor at the
+        // threshold, while held; the ring shows it filling up (PadHoldRing)
         TapHandler {
+            id: padTap
+            longPressThreshold: 0.5
             onTapped: pad.launcher.tapPad(pad.chainId, pad.phrase)
             onLongPressed: pad.launcher.longPressPad(pad.chainId, pad.phrase)
+        }
+        PadHoldRing {
+            anchors.fill: parent
+            z: 5
+            active: padTap.pressed
+            duration: padTap.longPressThreshold * 1000
         }
     }
 }

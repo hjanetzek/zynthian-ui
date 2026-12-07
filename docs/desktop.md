@@ -168,3 +168,38 @@ zyncore), lilv and its LV2 stack (jalv; lilv's Python binding is fetched into th
 (`~/.local/share/zynthian/venv`) holds the Python packages at the versions `setup_desktop.sh`
 lists; jalv goes to `~/.local/share/zynthian/sw/bin`. `setup_desktop.sh build` rebuilds the native
 parts after a pull, `setup_desktop.sh venv` updates the venv. A packaged run (1., 2.) ignores both.
+
+## The theme playground: `desktop/theme_playground.sh`
+
+A dev tool, not zynthian: the Qt UI's real theme QML (`zynqt/qml` and its `+theme` directories,
+loaded with the theme's file selectors as zynthian does) with fake models
+(`zynqt/playground/fakes.py`, the same ones the offscreen QML tests use), no chain manager, JACK or
+OSC behind it, and a sidebar to change live:
+
+- view: theme (tk, classic, galactica, enterprise, slate, v4), layout (keypad / daw; the daw bar is
+  a stand-in of its height), screen (launcher / mixer), window size presets (800x480, 480x320,
+  1280x800, 1920x1200 @1.5 like the Duet, 2400x1080 @2.75 phone landscape, 1024x600) or width,
+  height and pixel ratio, UI scale (Admin > Screen Scaling), animations (Admin > Animations);
+- content: chains and how many of them are MIDI only (no fader / mute header), visible chains
+  (Admin > Visible Chains, 0 auto), phrases, visible pads, clip name length, the selected chain
+  and phrase (the view follows them as it follows the encoders);
+- the scroll feel of the mixer and launcher (`zynqt/qml/SnapParams.qml`): start distance, axis
+  lock and its angle, snap duration and curve, snap-to-next fraction, flick speed, deceleration
+  and limits, velocity window, overshoot at the ends.
+
+The stage shows the screen at the window's logical size divided by the UI scale and drawn that
+much larger, as zynthian's window does (shrunk to fit when the preset is larger than the
+playground's window; the label above says how much). Drag on it with the mouse or touch.
+"Copy params" prints the current values (SnapParams as QML property lines to paste into
+`SnapParams.qml` as defaults, the rest as JSON) and puts them on the clipboard.
+
+```sh
+desktop/theme_playground.sh                     # tk, the Duet's size
+desktop/theme_playground.sh --theme slate --preset 0
+```
+
+It uses the system's python3 when that has PySide6, else `uv run` with PySide6 from PyPI
+(`PLAYGROUND_PYSIDE` sets the requirement). More screens (options list, selector, chain control)
+go into `SCREENS` in `zynqt/playground/playground.py`, a Component in `Playground.qml` and the
+models they read in `fakes.py`. `tests/unit/test_qt_playground.py` loads each theme offscreen
+(`playground.py --smoke`).

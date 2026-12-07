@@ -5,7 +5,8 @@ touch keypad) and how some screens are presented (full size, or as a sheet over 
 It is a dimension of its own, beside the theme: themes style the building blocks, the layout
 decides what is where. Design and the later modes (daw-split, phone, portrait, inspector):
 zynthian-stuff `results/2026-12-06-layout-modes.md`. Implemented so far: **keypad** (the default,
-as before) and **daw** in landscape, with the generic options list as a side sheet.
+as before) and **daw** in landscape, with the generic options list as a side sheet and the
+screens' own actions in the bar (docs/qt-daw-actions.md). The plan: [Plan / roadmap](#plan--roadmap).
 
 ## Choosing the mode
 
@@ -61,7 +62,7 @@ layout the result is pixel-identical to the UI before the split.
 | CHAIN | chain control; there `BANK_PRESET` (the V5's CTRL key: presets, banks, back; label PRESET / BANK) | = tap | chain control, presets, the special processors' screens |
 | STEP | the pattern editor (`SCREEN_PATTERN_EDITOR`) | = tap | the pattern editor |
 | ZS3 | the ZS3 list; there the snapshots (the V5's ZS3 key; label SNAP) | = tap | ZS3, snapshots |
-| (context) | empty for now: room for the screens' own actions (step 2) | | |
+| (context) | the screen's own actions (docs/qt-daw-actions.md: mixer, launcher, pattern editor), the bar's buttons left out, MORE | per action | per action |
 | ⋯ | `MENU`: the screen's options (the OPT key; the main menu where a screen has none) | = tap | the OPT key's LED |
 | ALT | `TOGGLE_ALT_MODE` | = tap | ALT on |
 | TEMPO (bpm) | `TEMPO` (the METRO key) | = tap | – |
@@ -74,16 +75,20 @@ layout the result is pixel-identical to the UI before the split.
   key runs its bold action, exactly as the keypad's keys and the kits'. MIXER deviates from the
   V5's MIX key (whose bold action, on the mixer, is the ALSA mixer): the bar has no PAD key, so
   MIXER toggles mixer and launcher; the ALSA mixer is in the main menu.
-- The other buttons send CUIAs (not emulated switches), the same the V5 profile gives the keys.
+- The other buttons send CUIAs (not emulated switches), the same the V5 profile gives the keys
+  (`zyn.barPress`, `layout.BAR_CUIAS`).
 - The lit panel: `zyn.layoutPanel` (the screen, or its workflow as the keypad LEDs know it; under
   a sheet the screen below).
 - Sizes: `Theme.barHeight` (the screen height before screen scaling / 12, 44..72 logical px, so
   screen scaling makes the touch targets larger, as Tk's auto font size), buttons at most
   `barButtonWidth`; a narrow window (or screen scaling, Ctrl +/-) shrinks them down to
   `barButtonMinWidth`, then leaves out buttons by priority: ALT first, then TEMPO and ⓘ, then ●,
-  then STEP, ZS3, ■, ▶; ←, MIXER, CHAIN, ⋯ and ≡ stay. On the Duet (1280x800 logical): all 13 up
-  to 150 %; at 200 % (640x400) ALT, TEMPO and ⓘ are left out. The ← slot stays empty without a
-  history, so the panels don't move.
+  then STEP, ZS3, ■, ▶; ←, MIXER, CHAIN, ⋯ and ≡ stay. The context area's four slots are
+  buttons with priorities in between (one always stays); buttons left out go into the context
+  area or under its MORE button (docs/qt-daw-actions.md). On the Duet (1280x800 logical): all 13
+  and four slots at 100 %; at 150 % ALT, TEMPO and ⓘ move into the context area; at 200 %
+  (640x400) ● too, with one slot (MORE). The ← slot stays empty without a history, so the panels
+  don't move.
 - ← and the sheet's ✕ use the BACK key's plate and LED colour (red in tk), ≡ and ⓘ the OPT and
   ALT/HELP keys' plates.
 - The top bar is the keypad layout's `TopBar` (all themes' overrides work unchanged); its status
@@ -121,8 +126,9 @@ so it gets that key's fill (`keyGroupFills`, `keyFills`, `keyBack`) and, where l
 keypad LEDs' colours (`barLedLabels`: tk, v4), the key's LED colour. Lit buttons: labels in
 `barLit`, or a strip in it (themes without LED labels: slate; filled keys: enterprise, with the
 key a step lighter). Tokens: `barHeight`, `barButtonWidth`, `barButtonMinWidth`, `barBackground` (default: the buttons' `keyBackground` at `barDim` 0.6 over the background), `barDim`,
-`barLit`, `barLedLabels`, `sheetWidth`, `sheetBackground`, `sheetEdge`. Themes can override
-`BarButton.qml`, `Sheet.qml` and the frames by file selector like any component.
+`barLit`, `barLedLabels`, `sheetWidth`, `sheetBackground`, `sheetEdge`. The context buttons take
+the F1 key's plate (the kit's screen-specific keys). Themes can override `BarButton.qml`,
+`DawBar.qml` (the bar), `Sheet.qml` and the frames by file selector like any component.
 
 ## Testing
 
@@ -130,6 +136,38 @@ key a step lighter). Tokens: `barHeight`, `barButtonWidth`, `barButtonMinWidth`,
   in both layouts, every dismissal = BACK (= the BACK CUIA, the keypad's BACK key, Escape), the
   panel switches, the websocket state, and `Sheet.qml` offscreen (scrim, ✕, swipe close once;
   content taps, vertical and short drags don't; nothing reaches the screen below).
+- `tests/unit/test_qt_daw_actions.py`: the context actions (declared → shown, taps and long
+  presses send the CUIA or call, nothing under sheets and dialogs, MORE's list), the bar buttons'
+  CUIAs, the mixer / launcher / pattern editor lists, the launcher's clipboard and its F keys and
+  LEDs, and `DawBar.qml` offscreen at 1280x800 (100 / 150 / 200 %) and 800x480.
 - On the desktop: `desktop/run_checkout.sh --size kiosk --layout daw`;
   `desktop/preview_qt.sh -r 1920x1200@1.5 -l daw -t THEME -s ...`; taps with `wlrctl pointer`
   in the preview's runtime directory (no drags: swipes are covered by the offscreen test).
+
+## Plan / roadmap
+
+Living plan of the daw work (update it with each step). Design and the open questions:
+zynthian-stuff `results/2026-12-06-layout-modes.md` (5, 6).
+
+**Done**
+- Step 1: `ZYNTHIAN_QT_LAYOUT` / Admin > Layout, the frame split (`LayoutKeypad.qml`, pixel-identical),
+  `LayoutDaw.qml` with the bottom bar, the generic options list as a side sheet; the bar's
+  background (the buttons' colour dimmed), scaling (bar height by the screen before scaling,
+  buttons shrink, then drop by priority).
+- Step 2 (2026-12-07): per-screen actions in the context area (docs/qt-daw-actions.md): the
+  `bar_actions()` mechanism, `DawBar.qml` with slots and MORE, mixer / launcher / pattern editor
+  lists; the launcher clipboard (missing in Qt) ported.
+
+**Next**
+- More screens' actions: chain control (MIDI learn, presets, options), ZS3 (save), chain manager,
+  the audio player / MIDI recorder.
+- More sheets: chain / processor / controller options, bank / preset / engine as browser sheets;
+  stacked sheets; the main-menu popover.
+- The value editor as a sheet (slider and steps) instead of the dialog.
+- Per-screen ALT visibility (screens declare that they use ALT; the slot goes to their actions).
+- F1–F4: configurable user buttons (program change, CUIAs) or drop them (open question 5).
+- The mixer: strip headers are missing for MIDI-only chains.
+- The Duet's default (`daw` by default there, open question 1), then automatic detection (touch
+  device, physical size, kit wiring: design 4.2).
+- Phone layout (Pixel 3: side columns, design 3); portrait; the inspector on wide screens.
+

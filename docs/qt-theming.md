@@ -17,6 +17,7 @@ QML engine's extra file selectors (`zynqt/theme.py`) and passes the name as the 
 | `classic` | `classic` | the Qt port's first look, zynthian's colours (as `zynthian_gui_config`): black, slate-blue plates, red selection, blue keys, Audiowide |
 | `galactica` | `galactica`, `classic` | builds on classic: a battlestar CIC console: gun-metal plates with clipped corners and steel outlines, amber console text in Khand (upper case), an amber selection bar, red alerts |
 | `enterprise` | `enterprise`, `classic` | builds on classic: a starship console (LCARS): colour by group and state (LCARS families only, no green), Antonio caps, keypad keys coloured by function, pill rows with section header bars, a curved frame (elbow) whose colour tells the screen family and mode (MIDI learn pulses), the top bar's segments as status, values pale and large; animations (Admin > Animations) and an optional LCARS touch column (Admin > LCARS Touch Column) |
+| `slate` | `slate` | builds on tk: modelled on the Electra One mk2's screen: black, values over Electra fader bars in its six colours, pads, groups with the title in the border, the page bar, no outlines, Open Sans ([qt-theme-slate.md](qt-theme-slate.md)) |
 | `v4` | `v4` | builds on tk: the V4 kits' 3.5" 480x320 screen with two knobs on each side: Tk's V4 layout (chain control's controllers next to their knobs), the mixer with 8 strips + main, the launcher with 4 x 4 pads + main, knob hints at the edges, the keypad only when docked, F unscaled ([qt-theme-v4.md](qt-theme-v4.md)) |
 
 A name without a directory `zynqt/qml/+<name>/` falls back to tk, with a warning in the log.
@@ -157,7 +158,9 @@ and the Python calls are the same. A theme changes only the look. So:
 - **Full copies kept, with tk's behaviour ported** (keep them in step with tk's): `+classic/TopBar.qml`
   (uses `TopBarState` and `TopBarTitleTouch`; only the status area's long press, all sounds off,
   is its own) and `MixerView.qml` (classic's mixer: tk's touch and content from
-  `MixerScreen.qml`, listed in its header comment).
+  `MixerScreen.qml`, listed in its header comment), `+slate/MixerScreen.qml` and
+  `+slate/TopBar.qml` (tk's `MixerScreen.qml` and `TopBar.qml` restyled: the same geometry,
+  content and touch).
 - **Extras** a theme may have where tk has nothing (they must not change what tk's gestures do):
   classic's pattern toolbar, the mixer's move buttons, balance drag and double tap, the CPU /
   battery / mute slots.
@@ -281,7 +284,7 @@ Tk's configuration: `zynthian_qt_main.py` passes `zynConfig` (`fontSize`, `uiSca
 (`screenWidth`, `screenHeight`, set by `Main.qml`) as `zynthian_gui_config` does, `tkPx(points)`
 converts Tk's point sizes to pixels (96 dpi), `tkColor(name, fallback)` reads a colour.
 
-Theme-wide switches: `tkAutoScale` (false: `ZYNTHIAN_UI_SCALE=auto` counts as 1), `dialogScale` (sizes of Main.qml's dialogs and
+Theme-wide switches: `tkAutoScale` (false: `ZYNTHIAN_UI_SCALE=auto` counts as 1; see "Screen scaling"), `dialogScale` (sizes of Main.qml's dialogs and
 the keyboard), `flatPresetList` (true: the preset list shows all banks, each under a section
 title, with their presets, and the BACK knob (knob 1) moves from bank to bank; false, the
 default: Tk's bank list, then the bank's presets. On in v4, off in tk and classic).
@@ -310,6 +313,81 @@ in 51 banks) ~5 ms; the QML view creates only the visible rows.
 Values that used to be theme conditions in the components: `tintIcons`, `listSpacing`,
 `tileMargin`, `infoBackground`, `dialogFrame`, `xyFrame`, `keyboardBackground`,
 `keyboardHighlight`, `keyboardHighlightText`, `keyLineHeight`.
+
+### Screen scaling
+
+Admin > Screen > **Screen Scaling** sets the size of everything on the screen, on top of the
+screen's own scale (the compositor's output scale, e.g. the Duet's 1.5, or `QT_SCALE_FACTOR`: Qt's
+device pixel ratio, fixed when zynthian starts): 50 % to 200 % in the steps 50, 67, 75, 80, 90, 100,
+110, 125, 133, 150, 175, 200 (67 and 133 are the Duet at scale 1 and 2 while it runs at 1.5). The
+default, 100 %, is the screen's own scale. The choice is applied at once and saved
+(`ZYNTHIAN_UI_SCREEN_SCALE` in `zynthian_envars.sh`: the percentage, empty for 100; a factor such
+as `1.25` is read too; `zyngui/zynthian_ui_scale.py`). The entry's text shows the effective
+scale, e.g. "125% × screen 1.5 = 1.88".
+
+To try a size for a while: **Ctrl+Plus** (also Ctrl+= and the keypad's +), **Ctrl+Minus** and
+**Ctrl+0**, or the CUIAs `UI_SCALE_UP`, `UI_SCALE_DOWN` and `UI_SCALE_RESET` (kit switches, MIDI,
+OSC, the websocket: `tools/zynctl.sh ui_scale_up`). They go one step up or down and back to the
+configured value; a short message shows the new scale ("Scale 125% × screen 1.5 = 1.88", and how
+to get back). These changes are not saved: they last until `UI_SCALE_RESET` or a restart, so a
+key pressed by mistake on a kiosk can't leave the UI too small to use after the next start, and
+the setting stays the one chosen on purpose in Admin.
+
+How it works: `Main.qml` lays the UI out in an item (`ui`, the one that also rotates the UI)
+whose size is the window's divided by the factor (`zyn.uiScale`), and draws it that many times
+larger (`scale`). The UI is laid out again, not just magnified: at 150 % the Duet's 1280x800
+logical pixels become 853x533, and every layout decision (columns, what fits, the keypad, Tk's
+sizes from the screen size) is made for 853x533, exactly as on a screen with a 1.5 times larger
+output scale. Text, rectangles and shapes are drawn sharp at the final size (Qt Quick's distance
+field text, vector geometry).
+
+What themes must do: sizes come in three kinds.
+
+- **Pixels** (fixed values, Label sizes, classic's tokens, sizes from the font size F): nothing to
+  do. They are logical pixels of the scaled window and are drawn `uiScale` times larger.
+- **Parts of the screen** (Tk's top bar H / 12 or H / 10, the keypad W / 5 and H / 6, the
+  mixer's rows as parts of its height, the chain manager's blocks W / 12 x H / 16, the
+  selector's zselector H / 6, slate's gaps and dialogs): take them from **`Theme.refWidth` /
+  `Theme.refHeight`**, the screen before scaling (`screenWidth * uiScale`), or for a component's
+  own size from `width * Theme.uiScale` / `height * Theme.uiScale`. Taken from the window as it
+  is (`screenHeight`, `parent.height`), they shrink in logical pixels by as much as the scaling
+  draws them larger, and the scaling undoes itself: this is why the tk mixer, launcher, chain
+  manager, main menu and add chain and slate's top bar stayed the same size in the first
+  version. Cap what could crowd out the rest (tk: the keypad at most 0.4 of the width, its bottom
+  row 0.3 of the height).
+- **Counts that fill the screen** (grid columns of the main menu and add chain, the mixer's
+  visible strips, Admin's Visible Chains and Visible Launchers, v4's pads): pass them through
+  **`Theme.fitCount(n)`** (n / uiScale, rounded, at least 1). With a fixed count the cells stay a
+  part of the screen, so their text (a part of the cell) doesn't grow; with fitCount there are
+  fewer, larger ones (4 columns become 3 at 150 %, 5 at 75 %) and the rest scroll.
+
+Decisions by screen size (Tk's "below 800 px: 3 columns") use `refWidth` too: the base layout is
+the real screen's, then scaled. Tk's `ZYNTHIAN_UI_SCALE=auto` (F from the screen height / 600)
+goes by `refHeight` for the same reason. Never use `Screen.width`, `Screen.devicePixelRatio` or
+the window. The tokens `uiScale` (the factor) and `screenPixelRatio` (the screen's own scale)
+tell themes about the scaling.
+
+What stays a part of the screen on purpose: tk's chain control column (4 controller slots fill
+its height, as Tk's 4 knobs; the arcs and their values with them, the titles in F follow), the
+Grid layouts' cells (fixed rows and columns per page, docs/qt-grid-layout.md) and the controller
+column widths.
+
+**Checking it**: `ZYNTHIAN_QT_SCALE_AUDIT=DIR` makes the UI write the visible text and its size
+as drawn (font pixel size x the transforms above it x the device pixel ratio) to
+`DIR/<screen>-<percent>.json` after each change of the screen or the scaling
+(`zynqt/scale_audit.py`); `tools/scale_audit.py DIR` compares each screen's dumps at different
+scalings and lists the texts that grew by less than half of the scaling's change (exit code 1).
+tests/unit/test_qt_scale_audit.py checks the audit on a scene and the tk-based themes' tokens.
+
+Touch: `DragHandler.translation` is in window (scene) coordinates, so drags with `target: null`
+read the drag through `Theme.localDrag(item, centroid)` (the drag mapped into their item, as for
+the rotated UI): otherwise a fader would move 1.5 times as fast at 150 %.
+
+Known limits: what is drawn into an image at the item's size is magnified, not drawn again: the
+PNG icons, `Canvas` items (Electra widget cells), painted items (the Organelle display, the
+AntonWidget replayer) look softer above 100 %. Plugins' native windows and the Tk UI aren't
+affected: Tk applies the setting at its start, to its font size (`zynthian_gui_config`), and has
+no runtime scaling (its `UI_SCALE_*` CUIAs show a message).
 
 ### `Panel.qml`: plates
 
@@ -357,6 +435,11 @@ docked keypad, else at the window's edge.
 
 ### Layout parts that follow the theme
 
+- Layout mode (`zyn.layoutMode`, `Theme.layoutMode`; [qt-layout-modes.md](qt-layout-modes.md)):
+  the frame is `LayoutKeypad.qml` (everything below) or `LayoutDaw.qml` (a bottom bar of
+  `BarButton`s, which use the theme's `KeyPlate` and the keypad keys' fills and LED colours;
+  options lists in a `Sheet`). Tokens `barHeight`, `barButtonWidth`, `barButtonMinWidth`,
+  `barBackground` (the buttons' `keyBackground` dimmed by `barDim`), `barDim`, `barLit`, `barLedLabels`, `sheetWidth`, `sheetBackground`, `sheetEdge`.
 - Touch keypad: docked (beside and below the screens) or not shown; nothing else (the overlay
   keypad was removed 2026-11-18). `ZYNTHIAN_QT_KEYPAD="docked"` shows it, any other value (`off`,
   the former `overlay`) doesn't; a tap on the top bar's status area (as Tk's) and Admin > Docked

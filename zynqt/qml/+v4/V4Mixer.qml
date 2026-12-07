@@ -10,33 +10,50 @@ Item {
     id: root
 
     property bool shown: true
-    readonly property bool launcherMode: zyn.currentScreen === "launcher"
+    readonly property bool launcherMode: zyn.baseScreen === "launcher"   // (under a sheet too)
 
     readonly property var launcher: zyn.launcherModel
     // The view: the first chain strip and (launcher) the first phrase shown. Derived from the
     // selection whenever it, the number of chains / phrases or the size changes (syncView), and
     // always clamped to [0, count - shown]: never past the start or the end.
-    property int chainOffset: 0
-    property int phraseOffset: 0
-    readonly property real launcherScroll: phraseOffset * padHeight
+    // Moves glide (SnapAxis, as tk's mixer): the selection following the encoders and keys with
+    // a short animation, a drag freely, settling on whole strips / pads.
+    SnapAxis {
+        id: hAxis
+        step: root.stripWidth
+        maxOffset: Math.max(0, strips.count - root.pageChains)
+    }
+    SnapAxis {
+        id: vAxis
+        step: root.padHeight
+        maxOffset: root.launcher ? Math.max(0, root.launcher.phrases - root.visiblePads) : 0
+    }
+    property alias chainOffset: hAxis.offset
+    property alias phraseOffset: vAxis.offset
+    readonly property real stripsScroll: hAxis.position
+    readonly property real launcherScroll: vAxis.position
 
     // Geometry as zynthian_gui_mixer.update_layout
     // Strips in the width, the main strip (1.2 strips wide) included, as Tk's
-    readonly property int visibleChains: launcherMode ? 5 : zyn.visibleChains > 0 ? zyn.visibleChains : 9
+    // Screen scaling: parts of the height by the height before scaling, fewer strips and pads
+    readonly property real refHeight: height * Theme.uiScale
+    readonly property int visibleChains: Math.max(2, Theme.fitCount(launcherMode ? 5 : zyn.visibleChains > 0 ? zyn.visibleChains : 9))
     readonly property int pageChains: visibleChains - 1
     // The launcher's grid: 4 x 4 pads
-    readonly property int visiblePads: 4
     readonly property int stripWidth: Math.floor(width / (visibleChains + 0.2))
     readonly property int mainWidth: stripWidth + Math.floor(0.2 * stripWidth)
-    readonly property int buttonHeight: Math.floor(height * 0.07)
-    readonly property int legendHeight: Math.floor(height * 0.08)
-    readonly property int balanceHeight: Math.floor(height * 0.03)
-    readonly property int flagsHeight: Math.floor(height * 0.015)
+    readonly property int buttonHeight: Math.floor(refHeight * 0.07)
+    readonly property int legendHeight: Math.floor(refHeight * 0.08)
+    readonly property int balanceHeight: Math.floor(refHeight * 0.03)
+    readonly property int flagsHeight: Math.floor(refHeight * 0.015)
     readonly property int balanceY: 2 * buttonHeight + flagsHeight
     readonly property int faderY: balanceY + balanceHeight
     readonly property int legendY: height - legendHeight
     readonly property int faderHeight: legendY - faderY
     readonly property int launcherY: faderY + balanceHeight
+    // 4 pads as high as before screen scaling (the rows above and the legend are in those units):
+    // as many of them as fit
+    readonly property int visiblePads: Math.max(1, Math.round((legendY - launcherY) / ((refHeight - legendHeight - launcherY) / 4)))
     readonly property int padHeight: Math.floor((legendY - launcherY) / visiblePads)
     readonly property real padAreaHeight: padHeight * launcher.phrases
     // The pads' font size (Tk points) from the pad size: the 4 x 4 pads are about twice tk's,
@@ -49,20 +66,15 @@ Item {
             offset = paged ? Math.floor(sel / page) * page : (sel < offset ? sel : sel - page + 1)
         return Math.max(0, Math.min(offset, n - page))
     }
-    function clampOffsets() {
-        chainOffset = Math.max(0, Math.min(chainOffset, strips.count - pageChains))
-        if (launcher)
-            phraseOffset = Math.max(0, Math.min(phraseOffset, launcher.phrases - visiblePads))
-    }
     function syncView() {
         const row = typeof mixerStrips.activeRow === "number" ? mixerStrips.activeRow : -1
-        chainOffset = follow(chainOffset, row, strips.count, pageChains, launcherMode)
+        hAxis.moveTo(follow(hAxis.target, row, strips.count, pageChains, launcherMode))
         if (launcher)
-            phraseOffset = follow(phraseOffset, launcher.phrase, launcher.phrases, visiblePads, true)
+            vAxis.moveTo(follow(vAxis.target, launcher.phrase, launcher.phrases, visiblePads, true))
         strips.applyOffset()
     }
     // Another strip width: from the start, then to the selection
-    onLauncherModeChanged: { chainOffset = 0; phraseOffset = 0; syncView() }
+    onLauncherModeChanged: { hAxis.settle(); vAxis.settle(); chainOffset = 0; phraseOffset = 0; syncView() }
     onPageChainsChanged: syncView()
     onStripWidthChanged: syncView()
     Connections {
@@ -75,7 +87,7 @@ Item {
         function onActiveRowChanged() { root.syncView() }
         function onCountChanged() { root.syncView() }
     }
-    onChainOffsetChanged: strips.applyOffset()
+    onStripsScrollChanged: strips.applyOffset()
     Component.onCompleted: syncView()
     // Fonts in Tk points: min(legend / 2, W / 4); labels 0.9, icons 1.2 of it
     readonly property int fontPt: Math.min(Math.floor(0.5 * legendHeight), Math.floor(0.25 * width))
@@ -97,6 +109,7 @@ Item {
 
     ListView {
         id: strips
+        objectName: "strips"
         anchors.left: parent.left
         anchors.top: parent.top
         anchors.bottom: parent.bottom
@@ -106,7 +119,7 @@ Item {
         boundsBehavior: Flickable.StopAtBounds
         interactive: false   // Tk: swipe on the legend scrolls (below)
         highlightMoveDuration: 0
-        // No current item: the view only moves with root.chainOffset
+        // No current item: the view only moves with root.stripsScroll
         currentIndex: -1
         highlightFollowsCurrentItem: false
         model: mixerStrips
@@ -117,26 +130,36 @@ Item {
             levels: root.stripLevels
             meters: mixerMeters
         }
-        // The view at root.chainOffset: from originX, which moves when rows are inserted or
+        // The view at root.stripsScroll (chainOffset and a drag or a glide): from originX, which moves when rows are inserted or
         // removed (contentX alone went past the start or the end after snapshot loads)
         function applyOffset() {
-            const x = originX + root.chainOffset * root.stripWidth
-            if (Math.abs(contentX - x) > 0.5)
+            const x = originX + root.stripsScroll
+            if (Math.abs(contentX - x) > 0.01)
                 contentX = x
         }
         onOriginXChanged: applyOffset()
         onCountChanged: Qt.callLater(root.syncView)
         onWidthChanged: applyOffset()
-        // Swipe on the legend row scrolls the strips
+        // The ListView moves contentX itself too (back into its bounds when its size or the
+        // strips' width change): back to the offset after it
+        onContentXChanged: Qt.callLater(applyOffset)
+        onContentWidthChanged: Qt.callLater(applyOffset)
+        // Swipe on the legend row scrolls the strips (they settle on whole ones)
         DragHandler {
             target: null
             yAxis.enabled: false
-            property int start: 0
-            onActiveChanged: if (active) start = root.chainOffset
+            // starts after SnapParams.startDistance, the content from there on (no jump)
+            dragThreshold: SnapParams.startDistance
+            property real origin: NaN
+            onActiveChanged: {
+                origin = NaN
+                active ? hAxis.begin() : hAxis.end()
+            }
             onTranslationChanged: if (active) {
-                root.chainOffset = start - Math.round(translation.x / root.stripWidth)
-                root.clampOffsets()
-                strips.applyOffset()
+                const x = Theme.localDrag(parent, centroid).x
+                if (isNaN(origin))
+                    origin = Math.sign(x) * Math.min(Math.abs(x), dragThreshold)
+                hAxis.move(x - origin)
             }
         }
     }
@@ -301,18 +324,38 @@ Item {
                     }
                 }
             }
+            // A drag on the pads scrolls them both ways (settling on whole strips and pads), the
+            // wheel by one pad
             DragHandler {
                 target: null
-                xAxis.enabled: false
-                property int start: 0
-                onActiveChanged: if (active) start = root.phraseOffset
+                // starts after SnapParams.startDistance, then keeps to the axis it started along
+                // (SnapParams.lockAxes); the content from there on (no jump)
+                dragThreshold: SnapParams.startDistance
+                // the pads' drag, not the strips' sideways one around it (both start together)
+                grabPermissions: PointerHandler.CanTakeOverFromAnything
+                property var axes: null
+                property point origin
+                onActiveChanged: {
+                    axes = null
+                    if (active) { hAxis.begin(); vAxis.begin() }
+                    else { hAxis.end(); vAxis.end() }
+                }
                 onTranslationChanged: if (active) {
-                    root.phraseOffset = start - Math.round(translation.y / root.padHeight)
-                    root.clampOffsets()
+                    const d = Theme.localDrag(parent, centroid)
+                    if (!axes) {
+                        axes = SnapParams.lockAxes(d.x, d.y)
+                        // the threshold's part of the travel (the content starts from there)
+                        const k = Math.min(1, dragThreshold / Math.max(1, Math.hypot(d.x, d.y)))
+                        origin = Qt.point(d.x * k, d.y * k)
+                    }
+                    if (axes.x)
+                        hAxis.move(d.x - origin.x)
+                    if (axes.y)
+                        vAxis.move(d.y - origin.y)
                 }
             }
             WheelHandler {
-                onWheel: (event) => { root.phraseOffset -= event.angleDelta.y > 0 ? 1 : -1; root.clampOffsets() }
+                onWheel: (event) => vAxis.stepBy(event.angleDelta.y > 0 ? -1 : 1)
             }
         }
         // Launcher mode: the peak meters over the buttons' right side (set_launcher_mode: dpm_bg,
@@ -465,7 +508,7 @@ Item {
                     fader.pressLevel = strip.level
                 }
                 onTranslationChanged: if (active && strip.hasMixer)
-                    strip.stripModel.setLevel(strip.index, Math.max(0, Math.min(1, fader.pressLevel - translation.y / root.faderHeight)))
+                    strip.stripModel.setLevel(strip.index, Math.max(0, Math.min(1, fader.pressLevel - Theme.localDrag(parent, centroid).y / root.faderHeight)))
             }
             TapHandler { onTapped: zyn.selectChain(strip.chainId) }
             WheelHandler {

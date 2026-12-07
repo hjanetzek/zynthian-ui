@@ -9,7 +9,8 @@ Item {
     id: root
     property var screen: null
     readonly property bool shown: screen !== null && screen.selectorShown !== undefined && screen.selectorShown
-    readonly property real screenHeight: parent ? parent.height : 0
+    // the height before screen scaling (a part of the screen: grows with the scaling)
+    readonly property real screenHeight: parent ? Math.min(parent.height * Theme.uiScale, 2 * parent.height / 3) : 0
 
     visible: shown
     implicitHeight: shown ? (screen.selectorTiny ? Math.floor(screenHeight / 6) : Math.floor(0.19 * screenHeight)) : 0

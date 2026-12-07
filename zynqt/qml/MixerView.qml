@@ -17,7 +17,7 @@ Item {
     property bool shown: true
     // Launcher mode (screen "launcher", the PAD key): a column of sequence pads per strip, one per
     // phrase, instead of the faders; all columns scroll together
-    readonly property bool launcherMode: zyn.currentScreen === "launcher"
+    readonly property bool launcherMode: zyn.baseScreen === "launcher"   // (under a sheet too)
     readonly property var launcher: zyn.launcherModel
     property real launcherScroll: 0
     property real padHeight: 60
@@ -39,10 +39,11 @@ Item {
     // The meters' levels, read once per update: every read of a Python list property converts it
     readonly property var stripLevels: mixerMeters.levels
     readonly property var mainLevels: mainMeters.levels
-    // Admin "Visible Chains": the strips that fit (the others by flicking); 0: all, up to 72 px wide
+    // Admin "Visible Chains": the strips that fit (the others by flicking; fewer when the screen
+    // is scaled up: Theme.fitCount); 0: all, up to 72 px wide
     // (wider in launcher mode, for the pads)
     readonly property int stripWidth: zyn.visibleChains > 0
-        ? Math.max(40, (width - 4) / (zyn.visibleChains + 1) - 2)
+        ? Math.max(40, (width - 4) / (Theme.fitCount(zyn.visibleChains) + 1) - 2)
         : Math.max(40, Math.min(launcherMode ? 150 : 72, (width - 4) / Math.max(1, mixerStrips.count + 1) - 2))
 
     Binding { target: mixerMeters; property: "active"; value: root.shown }
@@ -50,6 +51,7 @@ Item {
 
     ListView {
         id: strips
+        objectName: "strips"
 
         anchors.left: parent.left
         anchors.top: parent.top

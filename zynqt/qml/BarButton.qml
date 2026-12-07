@@ -17,6 +17,8 @@ Item {
     property string glyph: ""
     property bool lit: false
     property bool active: true
+    // held down (actions that act while held: zyn.barActions.pressed)
+    readonly property bool down: tap.pressed
     signal tapped
     signal held
 

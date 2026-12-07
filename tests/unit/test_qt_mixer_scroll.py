@@ -23,139 +23,17 @@ pytestmark = pytest.mark.unit
 REPO = Path(__file__).resolve().parents[2]
 
 SCRIPT = r"""
-import json, sys, time
-from PySide6.QtCore import (QAbstractListModel, QCoreApplication, QEvent, QEventLoop, QModelIndex, QObject,
-                            QPointF, Qt, QUrl, Property, Signal, Slot)
+import json, os, sys, time
+from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QObject, QPointF, Qt, QUrl
 from PySide6.QtGui import QGuiApplication, QMouseEvent
 from PySide6.QtQml import QQmlComponent, QQmlEngine, QQmlFileSelector
 from PySide6.QtQuick import QQuickItem  # noqa: F401 (the converter for items)
 app = QGuiApplication([])
 qml_dir, theme, animations = sys.argv[1], sys.argv[2], sys.argv[3] == "anim"
 
-ROLES = ["chainId", "name", "midiChan", "level", "balance", "mute", "solo", "record", "isMixbus",
-         "meterIndex", "active", "toggle", "toggleLabel", "description", "legend", "hasMixer",
-         "activeMidi", "descriptionShort"]
-
-
-class Strips(QAbstractListModel):
-    countChanged = Signal()
-    activeRowChanged = Signal()
-
-    def __init__(self, ids, main=False):
-        super().__init__()
-        self.ids = list(ids)
-        self.main = main
-        self.active = -1
-
-    def rowCount(self, parent=QModelIndex()):
-        return 0 if parent.isValid() else len(self.ids)
-
-    def roleNames(self):
-        return {Qt.UserRole + i: r.encode() for i, r in enumerate(ROLES)}
-
-    def data(self, index, role=Qt.DisplayRole):
-        cid = self.ids[index.row()]
-        r = ROLES[role - Qt.UserRole]
-        return {"chainId": cid, "name": f"c{cid}", "midiChan": cid, "level": 0.5, "balance": 0.0,
-                "mute": False, "solo": False, "record": False, "isMixbus": False, "meterIndex": index.row(),
-                "active": index.row() == self.active, "toggle": False, "toggleLabel": "R",
-                "description": f"Chain {cid}", "legend": str(cid), "hasMixer": cid % 3 != 2,
-                "activeMidi": False, "descriptionShort": ""}[r]
-
-    @Property(int, notify=countChanged)
-    def count(self):
-        return len(self.ids)
-
-    @Property(int, notify=activeRowChanged)
-    def activeRow(self):
-        return self.active
-
-    def insert(self, row, cid):
-        self.beginInsertRows(QModelIndex(), row, row)
-        self.ids.insert(row, cid)
-        self.endInsertRows()
-        self.countChanged.emit()
-
-    def set_active(self, row):
-        self.active = row
-        self.dataChanged.emit(self.index(0), self.index(len(self.ids) - 1))
-        self.activeRowChanged.emit()
-
-    @Slot(int, float)
-    def setLevel(self, row, v): pass
-
-    @Slot(int, float)
-    def setBalance(self, row, v): pass
-
-    @Slot(int)
-    def toggleMute(self, row): pass
-
-    @Slot(int)
-    def toggleControl(self, row): pass
-
-
-class Meters(QObject):
-    changed = Signal()
-    def __init__(self):
-        super().__init__()
-        self._active = False
-    @Property("QVariantList", notify=changed)
-    def levels(self): return [0.0] * 200
-    @Property("QVariantList", notify=changed)
-    def progress(self): return [0.0] * 50
-    @Property("QVariantList", notify=changed)
-    def midiActivity(self): return [False] * 50
-    def _get(self): return self._active
-    def _set(self, v): self._active = v
-    active = Property(bool, _get, _set, notify=changed)
-
-
-class Launcher(QObject):
-    padsChanged = Signal()
-    phraseChanged = Signal()
-    padChanged = Signal(int, int)
-    movingPhraseChanged = Signal()
-    def __init__(self):
-        super().__init__()
-        self._phrase = 0
-    @Property(int, notify=padsChanged)
-    def phrases(self): return 16
-    @Property(int, notify=padsChanged)
-    def visiblePads(self): return 6
-    @Property(int, notify=phraseChanged)
-    def phrase(self): return self._phrase
-    @Property(bool, notify=movingPhraseChanged)
-    def movingPhrase(self): return False
-    @Slot(int, int, result="QVariantMap")
-    def padInfo(self, chain, phrase):
-        return {"title": f"P{phrase}", "color": "#446688", "text_color": "#ffffff", "hasSequence": True,
-                "mode_text": "1", "timesig_text": "4", "state_text": "", "loops": []}
-    @Slot(int, int)
-    def tapPad(self, c, p): pass
-    @Slot(int, int)
-    def longPressPad(self, c, p): pass
-
-
-class Zyn(QObject):
-    changed = Signal()
-    def __init__(self, launcher):
-        super().__init__()
-        self._launcher = launcher
-        self.visible = 4
-    @Property(str, notify=changed)
-    def currentScreen(self): return "launcher"
-    @Property(QObject, constant=True)
-    def launcherModel(self): return self._launcher
-    @Property(int, notify=changed)
-    def visibleChains(self): return self.visible
-    @Property(bool, notify=changed)
-    def movingChain(self): return False
-    @Slot(int)
-    def selectChain(self, c): pass
-    @Slot(int)
-    def openChain(self, c): pass
-    @Slot(int)
-    def openChainManagerOptions(self, c): pass
+# the fakes the theme playground uses too (zynqt/playground/fakes.py)
+sys.path.insert(0, os.path.dirname(os.path.dirname(qml_dir)))
+from zynqt.playground.fakes import Launcher, Meters, Strips, Zyn  # noqa: E402
 
 
 strips_model = Strips(range(1, 15))

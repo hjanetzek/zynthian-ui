@@ -51,6 +51,7 @@ Item {
 
     ListView {
         id: strips
+        objectName: "strips"
 
         anchors.left: parent.left
         anchors.top: parent.top

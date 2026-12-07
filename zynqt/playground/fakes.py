@@ -1,0 +1,245 @@
+"""Fake models for the Qt UI's QML without zynthian (no chain manager, JACK, zynseq): the mixer
+strips (mixerStrips, mainStrip), their meters (mixerMeters, mainMeters), the launcher
+(zyn.launcherModel) and the bits of `zyn` the mixer and launcher screens read. Used by the theme
+playground (zynqt/playground, desktop/theme_playground.sh) and the offscreen QML tests
+(tests/unit/test_qt_mixer_scroll.py); keep them working for both.
+
+Only PySide6: importable on a desktop without zynthian's runtime."""
+
+from PySide6.QtCore import QAbstractListModel, QModelIndex, QObject, Qt, Property, Signal, Slot
+
+ROLES = ["chainId", "name", "midiChan", "level", "balance", "mute", "solo", "record", "isMixbus",
+         "meterIndex", "active", "toggle", "toggleLabel", "description", "legend", "hasMixer",
+         "activeMidi", "descriptionShort"]
+
+# Tk's launcher pad colours (zynthian_launcher_data's PAD_COLOUR_* look-alikes), by chain
+PAD_COLOURS = ["#cfa85f", "#6f6f6f", "#ff00ff", "#0000ff", "#bfbf00", "#ff5500", "#8855ff", "#22aa88",
+               "#cc3355", "#3399cc"]
+
+
+def default_has_mixer(cid):
+    return cid % 3 != 2
+
+
+class Strips(QAbstractListModel):
+    """Mixer strips with chain ids `ids`; has_mixer(cid): an audio chain (False: MIDI only, no
+    fader / mute / toggle)"""
+    countChanged = Signal()
+    activeRowChanged = Signal()
+
+    def __init__(self, ids, main=False, has_mixer=default_has_mixer):
+        super().__init__()
+        self.ids = list(ids)
+        self.main = main
+        self.active = -1
+        self.has_mixer = has_mixer
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.ids)
+
+    def roleNames(self):
+        return {Qt.UserRole + i: r.encode() for i, r in enumerate(ROLES)}
+
+    def data(self, index, role=Qt.DisplayRole):
+        cid = self.ids[index.row()]
+        r = ROLES[role - Qt.UserRole]
+        audio = cid == 0 or self.has_mixer(cid)
+        return {"chainId": cid, "name": f"c{cid}", "midiChan": cid, "level": 0.5, "balance": 0.0,
+                "mute": False, "solo": False, "record": False, "isMixbus": False, "meterIndex": index.row(),
+                "active": index.row() == self.active, "toggle": False, "toggleLabel": "R",
+                "description": "Main" if cid == 0 else f"Chain {cid}",
+                "legend": "Main" if cid == 0 else ("♫ " if audio else "") + str(cid),
+                "hasMixer": audio, "activeMidi": False, "descriptionShort": ""}[r]
+
+    @Property(int, notify=countChanged)
+    def count(self):
+        return len(self.ids)
+
+    @Property(int, notify=activeRowChanged)
+    def activeRow(self):
+        return self.active
+
+    def insert(self, row, cid):
+        self.beginInsertRows(QModelIndex(), row, row)
+        self.ids.insert(row, cid)
+        self.endInsertRows()
+        self.countChanged.emit()
+
+    def set_ids(self, ids):
+        """Another set of chains (a snapshot load)"""
+        self.beginResetModel()
+        self.ids = list(ids)
+        self.active = min(self.active, len(self.ids) - 1)
+        self.endResetModel()
+        self.countChanged.emit()
+        self.activeRowChanged.emit()
+
+    def refresh(self):
+        if self.ids:
+            self.dataChanged.emit(self.index(0), self.index(len(self.ids) - 1))
+
+    def set_active(self, row):
+        self.active = row
+        self.refresh()
+        self.activeRowChanged.emit()
+
+    @Slot(int, float)
+    def setLevel(self, row, v): pass
+
+    @Slot(int, float)
+    def setBalance(self, row, v): pass
+
+    @Slot(int)
+    def toggleMute(self, row): pass
+
+    @Slot(int)
+    def toggleControl(self, row): pass
+
+
+class Meters(QObject):
+    changed = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self._active = False
+
+    @Property("QVariantList", notify=changed)
+    def levels(self): return [0.0] * 400
+
+    @Property("QVariantList", notify=changed)
+    def progress(self): return [0.0] * 100
+
+    @Property("QVariantList", notify=changed)
+    def midiActivity(self): return [False] * 100
+
+    def _get(self): return self._active
+
+    def _set(self, v): self._active = v
+
+    active = Property(bool, _get, _set, notify=changed)
+
+
+class Launcher(QObject):
+    """phrases rows of pads per chain; title_length: the clip names' length (characters)"""
+    padsChanged = Signal()
+    phraseChanged = Signal()
+    padChanged = Signal(int, int)
+    movingPhraseChanged = Signal()
+
+    def __init__(self, phrases=16, visible_pads=6, title_length=0):
+        super().__init__()
+        self._phrase = 0
+        self._phrases = phrases
+        self._visible = visible_pads
+        self.title_length = title_length
+
+    @Property(int, notify=padsChanged)
+    def phrases(self): return self._phrases
+
+    @Property(int, notify=padsChanged)
+    def visiblePads(self): return self._visible
+
+    @Property(int, notify=phraseChanged)
+    def phrase(self): return self._phrase
+
+    @Property(bool, notify=movingPhraseChanged)
+    def movingPhrase(self): return False
+
+    def configure(self, phrases=None, visible_pads=None, title_length=None):
+        if phrases is not None:
+            self._phrases = phrases
+        if visible_pads is not None:
+            self._visible = visible_pads
+        if title_length is not None:
+            self.title_length = title_length
+        self._phrase = min(self._phrase, self._phrases - 1)
+        self.padsChanged.emit()
+
+    def set_phrase(self, phrase):
+        self._phrase = phrase
+        self.phraseChanged.emit()
+
+    @Slot(int, int, result="QVariantMap")
+    def padInfo(self, chain, phrase):
+        if not self.title_length:
+            title = f"P{phrase}"
+        else:
+            title = (f"T{chain} " + "Clip name long" * 4)[:self.title_length] if chain else f"{phrase:02d} Phrase"
+        if chain == 0:
+            return {"title": title, "color": "#6f6f6f", "text_color": "#ffffff", "hasSequence": True,
+                    "mode_text": "4↻", "mode_color": "#ffffff", "timesig_text": "4/4", "state_text": "",
+                    "tempo_text": "", "loops": [{"top": "#50ff50", "bottom": "#50ff50", "part": "", "text": "1"}]}
+        return {"title": title, "color": PAD_COLOURS[chain % len(PAD_COLOURS)], "text_color": "#ffffff",
+                "hasSequence": True, "group": (chain - 1) % 6, "mode_text": "\u21bb",
+                "timesig_text": "1 + 3\u2669" if phrase % 3 == 2 else "1", "state_text": "\u23f9", "loops": []}
+
+    @Slot(int, int)
+    def tapPad(self, c, p): pass
+
+    @Slot(int, int)
+    def longPressPad(self, c, p): pass
+
+
+class Zyn(QObject):
+    """The bits of the UI object (`zyn`) the mixer and launcher read; visible: Admin > Visible
+    Chains (0: by the screen's width), screen: "launcher" or "mixer\""""
+    changed = Signal()
+
+    def __init__(self, launcher, visible=4, screen="launcher"):
+        super().__init__()
+        self._launcher = launcher
+        self.visible = visible
+        self.screen = screen
+
+    @Property(str, notify=changed)
+    def currentScreen(self): return self.screen
+
+    @Property(QObject, constant=True)
+    def launcherModel(self): return self._launcher
+
+    @Property(int, notify=changed)
+    def visibleChains(self): return self.visible
+
+    @Property(bool, notify=changed)
+    def movingChain(self): return False
+
+    @Property(bool, constant=True)
+    def started(self): return True
+
+    @Property(float, constant=True)
+    def uiScale(self): return 0.0
+
+    @Slot(int)
+    def selectChain(self, c): pass
+
+    @Slot(int)
+    def openChain(self, c): pass
+
+    @Slot(int)
+    def openChainManagerOptions(self, c): pass
+
+    @Slot(int)
+    def moveChain(self, d): pass
+
+    @Slot()
+    def endMoveChain(self): pass
+
+    @Slot(str, "QVariantList")
+    def cuia(self, name, args): pass
+
+
+def context(engine, chains=14, midi_only=None, phrases=16, visible_pads=6, visible=4, title_length=0):
+    """The fakes as the engine's context properties; returns them (strips, main, launcher, zyn)"""
+    has_mixer = default_has_mixer if midi_only is None else (lambda cid: cid <= chains - midi_only)
+    strips = Strips(range(1, chains + 1), has_mixer=has_mixer)
+    main = Strips([0], main=True)
+    launcher = Launcher(phrases, visible_pads, title_length)
+    zyn = Zyn(launcher, visible)
+    meters = Meters(), Meters()
+    ctx = engine.rootContext()
+    for name, obj in (("zyn", zyn), ("mixerStrips", strips), ("mainStrip", main),
+                      ("mixerMeters", meters[0]), ("mainMeters", meters[1])):
+        ctx.setContextProperty(name, obj)
+    # kept with the models: the engine holds no references to context objects
+    strips._keep = (main, launcher, zyn, meters)
+    return strips, main, launcher, zyn

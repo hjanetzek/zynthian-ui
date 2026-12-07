@@ -40,6 +40,7 @@ from zynqt.screens.menus import AddChain, MainMenu
 from zynqt.screens.chain_screens import Bank, Engine, MidiChannel, Preset, has_bank_dirs
 from zynqt.models.control_xy import ControlXY
 from zynqt.models.launcher import Launcher
+from zynqt.bar_actions import BarActions
 from zynqt.keypad_leds import KeypadLeds, current_screen_switch, current_workflow
 from zynqt import layout as zynlayout
 from zynqt.hw_input import HwInput, list_step
@@ -279,6 +280,9 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         self._startFinished.connect(self._start_finished)
         # The touch keypad's LEDs (zynthian_wsleds_v5)
         self.keypad_leds = KeypadLeds(self, self)
+        # The daw bar's per-screen actions (docs/qt-daw-actions.md)
+        self.bar_actions = BarActions(self, self)
+        self.currentScreenChanged.connect(self.bar_actions.refresh)
         self._status_timer = QTimer(self, interval=200)
         self._status_timer.timeout.connect(self._poll_status)
         self._status_timer.start()
@@ -607,9 +611,33 @@ class ZynUI(QObject, zynthian_websocket_feedback):
             return
         short, bold = pair
         cuia = bold if bold and current_screen_switch({"S": short, "B": bold}, self.get_current_screen()) else short
+        self.run_cuia_text(cuia)
+
+    def run_cuia_text(self, cuia):
+        """A CUIA as the wiring configuration writes it ("BACK B", "V5_ZYNPOT_SWITCH 2,S")"""
         parts = cuia.split(" ", 1)
         params = self.state_manager.parse_cuia_params(parts[1]) if len(parts) > 1 else []
         self._run_cuia(parts[0], list(params or []))
+
+    @Slot(str, bool)
+    def barPress(self, name, held=False):
+        """A button of the daw bar (LayoutDaw.qml): a panel switch, or the CUIA of the keypad key
+        it stands for (zynqt.layout.BAR_CUIAS; long press: the key's bold action where touch needs
+        it)"""
+        if name in zynlayout.PANEL_SWITCHES:
+            self.panelSwitch(name)
+            return
+        pair = zynlayout.BAR_CUIAS.get(name)
+        if not pair:
+            logging.warning(f"no bar button '{name}'")
+            return
+        tap, hold = pair
+        self.run_cuia_text(hold if held and hold else tap)
+
+    @Property(QObject, constant=True)
+    def barActions(self):
+        """The daw bar's context area: the actions of the screen shown (zynqt.bar_actions)"""
+        return self.bar_actions
 
     @Slot()
     def dismissSheet(self):

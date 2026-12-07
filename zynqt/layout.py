@@ -38,6 +38,20 @@ PANEL_SWITCHES = {
     "zs3": ("SCREEN_ZS3", "SCREEN_SNAPSHOT"),
 }
 
+# The daw bar's other buttons: (tap, long press) CUIAs, the ones the V5 profile gives the keypad's
+# keys (zyn.barPress; the panel switches go by PANEL_SWITCHES). Long press "" = the tap's
+BAR_CUIAS = {
+    "back": ("BACK S", "BACK B"),
+    "options": ("MENU", ""),
+    "alt": ("TOGGLE_ALT_MODE", ""),
+    "tempo": ("TEMPO", ""),
+    "record": ("TOGGLE_RECORD", ""),
+    "stop": ("STOP", "ALL_NOTES_OFF"),
+    "play": ("TOGGLE_PLAY", ""),
+    "menu": ("MAIN_MENU", ""),
+    "help": ("HELP", ""),
+}
+
 # The workflow (keypad_leds.current_workflow) or screen -> the panel button that is lit
 PANEL_OF_WORKFLOW = {"chain_control": "chain", "bank_preset": "chain", "audio_player": "chain",
                      "tempo": "chain", "alsa_mixer": "chain", "audio2midi": "chain",

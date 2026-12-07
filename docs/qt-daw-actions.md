@@ -1,0 +1,124 @@
+# Per-screen actions in the daw layout
+
+What the kit reaches on the mixer, the launcher (pads) and the pattern editor (step sequencer), how,
+and how the touch DAW layout (docs/qt-layout-modes.md) reaches it: by touch on the screen, by the
+bar's fixed buttons, or by the screen's own buttons in the bar's context area (this step).
+
+Sources: the help pages (zynthian-help `V4/mixer.html`, `launcher.html`, `pattern_editor.html`,
+`pated_cc.html`; there is no `V5/` folder, and no page for the arranger or other zynseq screens: the
+arranger is gone on tomita, Qt maps it to the launcher), the Tk screens (`zynthian_gui_mixer.py`:
+mixer and launcher mode; `zynthian_gui_pated_base.py`, `_notes`, `_cc`), their Qt ports
+(`zynqt/screens/mixer_nav.py`, `zynqt/models/launcher.py`, `zynqt/screens/pattern_editor.py`) and the
+V5 wiring profile (keys: zynthian-stuff `results/2026-12-06-layout-modes.md` section 1).
+
+Kit notation: K1–K4 the V5 knobs (turn / push S / bold B), SEL, BACK, OPT the keys, F1–F4 under
+ALT, sw0–sw2 Tk's switches (V5: sw0 = OPT, sw1 = BACK, sw2 = the knob 3 key).
+"before": reachable by touch in the daw layout before this step. "now": the context button.
+
+## Mixer
+
+| action | kit (V5) | before | now |
+|---|---|---|---|
+| select chain | K4 turn, ← → | tap a strip | – |
+| chain level / balance, main level | K1 / K2 / K3 turn, ↑ ↓ | drag fader, balance (double tap: centre) | – |
+| toggle (rec arm / solo, Admin), mute | K1 push, K2 push | the strip's buttons | – |
+| chain control | SEL, K4 push, CTRL | tap the legend; CHAIN | – |
+| main chain control | ALT + CTRL | tap the main strip's legend | – |
+| chain options | bold SEL | long press the legend | – |
+| the chain's mixer controls | bold K1 | chain control, its page list | – |
+| **add chain** | K3 push (launcher: ALT F3) | main menu only | **ADD** |
+| **move chain** | bold K3 (launcher: bold ALT F3) | chain options → Move | **MOVE** |
+| **chain manager** | bold BACK, bold sw0 | none (← is hidden: the mixer has no history) | **CHAINS** |
+| **ALSA mixer** | bold MIX | main menu only (MIXER toggles the launcher) | **ALSA** |
+| launcher | BACK, PAD | MIXER | – |
+| main menu | bold sw1 | ≡ | – |
+
+## Launcher (pads)
+
+| action | kit (V5) | before | now |
+|---|---|---|---|
+| select pad | K2 / K4 turn, arrows | tap (also starts / stops it) | – |
+| play / stop pad, phrase | SEL, K4 push | tap | – |
+| edit pad (pattern editor, clip, phrase options) | bold SEL, bold K4 | long press | – |
+| move phrase | phrase options → Move, K4 | phrase options → Move (▲ Done ▼) | – |
+| **copy pad to clipboard 1 / 2** | bold ALT F1 / F2 | none (not in the Qt UI at all) | **COPY** (hold: 2) |
+| **paste clipboard 1 / 2** | ALT F1 / F2 | none (not in the Qt UI at all) | **PASTE** (hold: 2) |
+| **add chain** | ALT F3, K3 push | main menu only | **ADD** |
+| **move chain** | bold ALT F3, bold K3 | the mixer's chain options | **MOVE** |
+| **chain manager** | bold BACK, bold sw0 | none (no history: ← hidden) | **CHAINS** |
+| tempo | bold sw2, METRO | TEMPO | – |
+| mixer | BACK, MIX | MIXER (PADS) | – |
+
+## Pattern editor (notes and CC)
+
+| action | kit (V5) | before | now |
+|---|---|---|---|
+| cursor | K3 / K4 turn, arrows | tap a cell | – |
+| add / remove note (CC point) | SEL, K4 push | tap; CC: draw | – |
+| velocity / duration of a note | bold SEL (parameter mode), K2–K4 | hold and drag | – |
+| **note parameters (single edit)** | bold SEL, K4 parameter, K3 value, K2 fine | long press enters the mode; no way to change a value or leave but ← | **◀ ▶ − +** |
+| zoom | K2 turn | pinch | – |
+| reset zoom / length | K2 push / bold K2 | menu (Grid zoom, Length) | – |
+| menu | OPT (sw0) | ⋯ | – |
+| play / record the pattern | sw2 / bold sw2, PLAY / REC | ▶ ● | – |
+| **undo / redo** | bold BACK + K4; ALT ← → (↑ ↓: all) | none (menu: Undo all) | **↺ ↻** (hold: all) |
+| **CC / note editor** | K1 push, ALT F4 | none (classic theme's toolbar only) | **CC / NOTES** |
+| **CC number** | K1 turn (CC); bold K1: all CCs | none (classic toolbar) | **CC#** (list) |
+| **block select** | K3 push, ALT F3; K3 / K4 the block | none (classic toolbar); then drag | **SELECT** (lit) |
+| **select all notes** | bold K3 | none | SELECT held |
+| **copy / cut / delete the block** | SEL / K3 push / – | none (classic toolbar) | **COPY CUT DEL** |
+| paste the copy | K3 / K4 move it, SEL | tap where | – |
+| **edit the block's notes (multi)** | bold SEL in the block, K4 / K3 | none | **EDIT**, then ◀ ▶ − + |
+| copy / paste the pattern (clipboard) | (bold) ALT F1 / F2 | menu | – (menu) |
+| leave an edit mode | BACK | ← | – (SELECT ends the block mode) |
+
+## The mechanism
+
+- **Screens declare their actions**: `bar_actions()` on the screen object (as `fkey_labels()`),
+  a list of `{id, label | glyph, title, tap, hold, lit, active}`. `tap` / `hold` is a CUIA as the
+  wiring configuration writes it, the one the kit's knob or key sends (`V5_ZYNPOT_SWITCH 2,S`,
+  `BACK B`, `COPY 0`), so the screen's own handler runs exactly as for the kit; or a callable where
+  no CUIA does it (undo, the select toggle, the parameter knobs of the edit modes). `lit`: a mode
+  that is on (SELECT), `active: False` dims it (nothing to paste). The list follows the screen's
+  state (the pattern editor's edit modes).
+- **`zynqt/bar_actions.py`** (`zyn.barActions`) polls the screen shown (150 ms, and on a screen
+  change) in the daw layout; nothing under a sheet or a dialog (they take the input). QML gets the
+  actions without the callables (`items`); `trigger(id, held)` runs one, `overflow(entries)` shows
+  MORE's list as an options list (a side sheet), closed before the entry runs (so the screen gets
+  it as from the bar).
+- **`DawBar.qml`** (the bar, out of `LayoutDaw.qml`): the context area has four slots between the
+  panel buttons and ⋯. They are buttons with priorities of their own (half steps between the fixed
+  buttons'), so a narrower bar keeps one slot and leaves the others out with the buttons around
+  them. The slots show the screen's actions, then the bar's buttons it had to leave out (150 %:
+  ALT, TEMPO, ⓘ); more than the slots: the last one is **MORE**, the rest in its list. The slots
+  stay when a screen has no actions (empty), so the buttons never move between screens.
+- The bar's own buttons go through `zyn.barPress(id, held)` (`zynqt.layout.BAR_CUIAS`, the panel
+  switches) so MORE's list can run the ones left out.
+
+| window | buttons | context slots | width |
+|---|---|---|---|
+| 1280x800, 100 % (the Duet) | all 13 | 4 | 75 px |
+| 1280x800, 150 % (853x533) | without ALT, TEMPO, ⓘ | 3 (ALT, TEMPO, ⓘ there when the screen has none) | 65 px |
+| 1280x800, 200 % (640x400) | without ALT, TEMPO, ⓘ, ● | 1 (MORE) | 64 px |
+| 800x480 | all 13 | 4 | 47 px |
+
+## Decisions and what is left out
+
+- **Kit parity first**: where the kit's knob push or key does it, the button sends that CUIA (ADD,
+  MOVE, CHAINS, ALSA, CC/NOTES, CUT, select all); callables only where the kit uses a mode with
+  knob turns (undo / redo instead of the history mode, the parameter editor's knobs, the select
+  toggle as the classic toolbar's).
+- **Launcher clipboard ported** (Qt had none): COPY / PASTE CUIAs on the launcher, ALT F1 / F2 / F3
+  in its `switch()` and F-key labels as Tk (V5 / touch keypad switch numbers, as the Qt pattern
+  editor; Z2 / MCP23017 numbers are not handled, as before), audio clips (`copy_clip`) too. The
+  clipboard is the pattern editor's list, in Tk's format (`("PAT", phrase, sequence, pattern)`,
+  `("CLP", ...)`): patterns copied on the pads paste in the pattern editor and back.
+- One clipboard slot per button: COPY / PASTE use slot 1, slot 2 by long press (the kit's F1 / F2
+  pair would need two more buttons).
+- **ALT** stays a bar button (it is still needed by widgets and the transport's ALT functions);
+  per-screen ALT visibility is later work.
+- Left out: zoom reset and length (menu, pinch), the CC editor's "all CCs" toggle (bold K1), the
+  pattern clipboard on the pattern editor's bar (menu), the mixer's chain mixer-controls shortcut
+  (bold K1: chain control has it), pasting a moved block with the knobs (touch taps paste), MIDI
+  learn and ZS3 actions (other screens: next steps).
+- The touch keypad's F1 / F2 LEDs on the launcher blink by the paste state as Tk's.

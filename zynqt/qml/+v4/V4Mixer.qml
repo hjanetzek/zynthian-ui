@@ -148,8 +148,19 @@ Item {
         DragHandler {
             target: null
             yAxis.enabled: false
-            onActiveChanged: active ? hAxis.begin() : hAxis.end()
-            onTranslationChanged: if (active) hAxis.move(Theme.localDrag(parent, centroid).x)
+            // starts after SnapParams.startDistance, the content from there on (no jump)
+            dragThreshold: SnapParams.startDistance
+            property real origin: NaN
+            onActiveChanged: {
+                origin = NaN
+                active ? hAxis.begin() : hAxis.end()
+            }
+            onTranslationChanged: if (active) {
+                const x = Theme.localDrag(parent, centroid).x
+                if (isNaN(origin))
+                    origin = Math.sign(x) * Math.min(Math.abs(x), dragThreshold)
+                hAxis.move(x - origin)
+            }
         }
     }
 
@@ -317,14 +328,30 @@ Item {
             // wheel by one pad
             DragHandler {
                 target: null
+                // starts after SnapParams.startDistance, then keeps to the axis it started along
+                // (SnapParams.lockAxes); the content from there on (no jump)
+                dragThreshold: SnapParams.startDistance
+                // the pads' drag, not the strips' sideways one around it (both start together)
+                grabPermissions: PointerHandler.CanTakeOverFromAnything
+                property var axes: null
+                property point origin
                 onActiveChanged: {
+                    axes = null
                     if (active) { hAxis.begin(); vAxis.begin() }
                     else { hAxis.end(); vAxis.end() }
                 }
                 onTranslationChanged: if (active) {
                     const d = Theme.localDrag(parent, centroid)
-                    hAxis.move(d.x)
-                    vAxis.move(d.y)
+                    if (!axes) {
+                        axes = SnapParams.lockAxes(d.x, d.y)
+                        // the threshold's part of the travel (the content starts from there)
+                        const k = Math.min(1, dragThreshold / Math.max(1, Math.hypot(d.x, d.y)))
+                        origin = Qt.point(d.x * k, d.y * k)
+                    }
+                    if (axes.x)
+                        hAxis.move(d.x - origin.x)
+                    if (axes.y)
+                        vAxis.move(d.y - origin.y)
                 }
             }
             WheelHandler {

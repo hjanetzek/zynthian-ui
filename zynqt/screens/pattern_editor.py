@@ -98,8 +98,8 @@ class PatternEditor(QObject):
         self.copied = None          # copied block (its [step1, row1, step2, row2]); taps paste it
         self._pending = False       # changes without their undo snapshot yet
         self.last_smf_import = {}   # pattern: the MIDI file imported last (where the picker starts)
-        # Whole patterns copied by COPY i / pasted by PASTE i (zynthian_gui_mixer's clipboard):
-        # (phrase, sequence, pattern) per slot
+        # Whole patterns copied by COPY i / pasted by PASTE i (zynthian_gui_mixer's clipboard,
+        # the launcher's too): ("PAT", phrase, sequence, pattern) or ("CLP", ...) per slot
         self.clipboard = 4 * [None]
         # The window a controller shows (DrivenByMoss' ClipEditWindow, docs/controller-view-sync.md):
         # (pattern, start, length in beats, lowest, highest MIDI note), shown when that pattern is
@@ -161,39 +161,50 @@ class PatternEditor(QObject):
         return True
 
     # COPY / PASTE i: the whole pattern to / from clipboard slot i (zynthian_gui_pated_base
-    # copy_pattern / paste_pattern)
+    # copy_pattern / paste_pattern). The clipboard is the launcher's too (zynthian_gui_mixer's:
+    # ("PAT", phrase, sequence, pattern), or ("CLP", ...) for an audio clip copied there)
 
     def cuia_copy(self, params=None):
         i = int(params[0]) if params else 0
         if 0 <= i < len(self.clipboard):
-            self.clipboard[i] = (self.phrase, self.sequence, self.pattern)
+            self.clipboard[i] = ("PAT", self.phrase, self.sequence, self.pattern)
             self.ui.show_info(f"Pattern {self.pattern} copied to clipboard {i + 1}")
         return True
 
     def cuia_paste(self, params=None):
         i = int(params[0]) if params else 0
         src = self.clipboard[i] if 0 <= i < len(self.clipboard) else None
-        if src is None:
+        if src is None or src[0] != "PAT":
             self.ui.show_info("Nothing to paste")
-        elif src[2] == self.pattern:
-            self.ui.show_info("Can't paste a pattern over itself")
-        elif self.libseq.isPatternEmpty(self.pattern):
-            self._paste_pattern(src)
         else:
-            name = self.zynseq.get_sequence_name(self.zynseq.scene, src[0], src[1])
-            self.ui.confirm(f"Overwrite this pattern with {name}?", lambda: self._paste_pattern(src))
+            self.paste_pattern(src, self.pattern, self.phrase, self.sequence)
         return True
 
-    def _paste_pattern(self, src):
+    def paste_pattern(self, src, pattern, phrase, sequence):
+        """Copy the clipboard's pattern src into pattern (of sequence in phrase: its name too, as
+        Tk), after a confirmation if pattern isn't empty (paste_pattern; the launcher's paste)"""
+        if src[3] == pattern:
+            self.ui.show_info("Can't paste a pattern over itself")
+        elif self.libseq.isPatternEmpty(pattern):
+            self._paste_pattern(src, pattern, phrase, sequence)
+        else:
+            name = self.zynseq.get_sequence_name(self.zynseq.scene, src[1], src[2])
+            self.ui.confirm(f"Overwrite this pattern with {name}?",
+                            lambda: self._paste_pattern(src, pattern, phrase, sequence))
+
+    def _paste_pattern(self, src, pattern, phrase, sequence):
         zs = self.zynseq
-        self._flush_pending()
-        self.libseq.copyPattern(src[2], self.pattern)
-        # The sequence name too, as Tk
-        zs.set_sequence_param(zs.scene, self.phrase, self.sequence, "name",
-                              zs.get_sequence_name(zs.scene, src[0], src[1]))
-        self.libseq.selectPattern(self.pattern)
-        self._snapshot()
-        self.load()
+        shown = self._shown and pattern == self.pattern
+        if shown:
+            self._flush_pending()
+        self.libseq.copyPattern(src[3], pattern)
+        zs.set_sequence_param(zs.scene, phrase, sequence, "name", zs.get_sequence_name(zs.scene, src[1], src[2]))
+        if shown:
+            self.libseq.selectPattern(self.pattern)
+            self._snapshot()
+            self.load()
+        else:
+            self.ui.launcher.padsChanged.emit()
 
     def load(self):
         """The active chain's sequence in the selected phrase (zynthian_gui_mixer.edit_pattern)"""
@@ -1419,8 +1430,8 @@ class PatternEditor(QObject):
             add(f"Copy this ({name}) to clipboard #1", lambda: self.cuia_copy([0]))
             add(f"Copy this ({name}) to clipboard #2", lambda: self.cuia_copy([1]))
             for i, src in enumerate(self.clipboard):
-                if src is not None and src[2] != self.pattern:
-                    sname = zs.get_sequence_name(zs.scene, src[0], src[1])
+                if src is not None and src[0] == "PAT" and src[3] != self.pattern:
+                    sname = zs.get_sequence_name(zs.scene, src[1], src[2])
                     add(f"Paste {sname} from clipboard #{i + 1}", lambda i=i: self.cuia_paste([i]))
         add("Clear pattern ALL", lambda: self.ui.confirm(f"Clear pattern {self.pattern}?", self._clear))
         if self.cc_mode:
@@ -1671,7 +1682,7 @@ class PatternEditor(QObject):
             for n, i in enumerate((10, 11)):
                 if self.clipboard[n] is None:
                     wsl.set_led(leds[i], wsl.wscolor_active2)
-                elif self.clipboard[n][2] == self.pattern:
+                elif self.clipboard[n][0] != "PAT" or self.clipboard[n][3] == self.pattern:
                     wsl.blink(leds[i], wsl.wscolor_red)
                 else:
                     wsl.blink(leds[i], wsl.wscolor_active)

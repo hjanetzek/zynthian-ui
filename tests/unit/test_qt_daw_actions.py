@@ -5,6 +5,8 @@
   long press its hold; inactive actions do nothing; MORE's list (the options list) runs the
   actions and the bar's own buttons left out;
 - zyn.barPress: the bar's buttons send the keypad keys' CUIAs (long press: BACK B, ALL_NOTES_OFF);
+- the screens' lists: mixer, launcher (with the clipboard, shared with the pattern editor) and the
+  pattern editor by edit mode, each sending what the kit's key or knob push sends;
 - DawBar.qml offscreen: the actions declared are the buttons shown, at 1280x800 (100 %, 150 %,
   200 %) and 800x480; what doesn't fit goes under MORE with the bar's buttons left out; taps and
   long presses reach the right action.
@@ -165,6 +167,205 @@ def test_run_cuia_text_parses_the_parameters():
     ZynUI.run_cuia_text(ui, "V5_ZYNPOT_SWITCH 2,S")
     ZynUI.run_cuia_text(ui, "MENU")
     assert ui.ran == [("V5_ZYNPOT_SWITCH", [2, "S"]), ("MENU", [])]
+
+
+# --- the screens' actions ---------------------------------------------------------------------------
+
+def ids(actions):
+    return [a["id"] for a in actions]
+
+
+def by_id(actions):
+    return {a["id"]: a for a in actions}
+
+
+def test_mixer_actions():
+    from zynqt.screens.mixer_nav import MixerNav
+    chain = SimpleNamespace(chain_id=1)
+    ui = SimpleNamespace(chain_manager=SimpleNamespace(get_active_chain=lambda: chain))
+    a = MixerNav(ui).bar_actions()
+    assert ids(a) == ["add", "move", "chains", "alsa"]
+    taps = {k: v["tap"] for k, v in by_id(a).items()}
+    # what the kit sends: knob 3 push / bold, BACK bold, the MIX key's bold press
+    assert taps == {"add": "V5_ZYNPOT_SWITCH 2,S", "move": "V5_ZYNPOT_SWITCH 2,B", "chains": "BACK B",
+                    "alsa": "SCREEN_ALSA_MIXER"}
+    assert all(bar_actions.normalize(x) for x in a)
+
+
+class Libseq:
+    def __init__(self, patterns, empty=()):
+        self.patterns = patterns         # (phrase, chan) -> pattern
+        self.empty = set(empty)
+        self.copied = []
+
+    def getPattern(self, scene, phrase, chan, track, pos):
+        return self.patterns.get((phrase, chan), 0xFFFFFFFF)
+
+    def isPatternEmpty(self, pattern):
+        return pattern in self.empty
+
+    def copyPattern(self, src, dst):
+        self.copied.append((src, dst))
+
+
+def launcher_ui(chains, active, patterns, empty=(), alt=False):
+    """The launcher and the pattern editor (its clipboard) on stand-ins"""
+    from zynqt.models.launcher import Launcher
+    from zynqt.screens.pattern_editor import PatternEditor
+    libseq = Libseq(patterns, empty)
+    names = {}
+    zs = SimpleNamespace(scene=0, phrase=0, phrases=4, libseq=libseq,
+                         get_sequence_name=lambda scene, phrase, seq: f"seq{phrase}.{seq}",
+                         set_sequence_param=lambda scene, phrase, seq, key, value: names.update({(phrase, seq): value}))
+    cm = SimpleNamespace(chains=chains, active_chain=chains[active])
+    cm.get_active_chain = lambda: cm.active_chain
+    infos, confirms, emitted = [], [], []
+    bridge = SimpleNamespace(**{n: SimpleNamespace(connect=lambda f: None) for n in (
+        "seqPlayStateChanged", "seqStateChanged", "snapshotLoaded", "chainsChanged", "seqPhraseSelected")})
+    ui = SimpleNamespace(chain_manager=cm, state_manager=SimpleNamespace(zynseq=zs), bridge=bridge, alt_mode=alt,
+                         infos=infos, confirms=confirms)
+    ui.show_info = infos.append
+    ui.confirm = lambda text, action: confirms.append((text, action))
+    ui.launcher = Launcher(ui)
+    ui.launcher.padsChanged.connect(lambda: emitted.append("pads"))
+    pe = PatternEditor.__new__(PatternEditor)
+    pe.clipboard = 4 * [None]
+    pe.ui, pe.zynseq, pe.libseq, pe._shown, pe.pattern = ui, zs, libseq, False, None
+    ui.pattern_editor = pe
+    ui.names, ui.emitted = names, emitted
+    return ui
+
+
+def chain(chain_id, chan):
+    return SimpleNamespace(chain_id=chain_id, midi_chan=chan, get_processors=lambda: [f"proc{chain_id}"])
+
+
+def test_launcher_actions_and_the_kits_cuias(app):
+    chains = {0: chain(0, 256), 1: chain(1, 0), 2: chain(2, 1)}
+    ui = launcher_ui(chains, 1, {(0, 0): 10, (0, 1): 11})
+    a = ui.launcher.bar_actions()
+    assert ids(a) == ["copy", "paste", "add", "move", "chains"]
+    d = by_id(a)
+    assert (d["copy"]["tap"], d["copy"]["hold"], d["paste"]["tap"], d["paste"]["hold"]) == \
+        ("COPY 0", "COPY 1", "PASTE 0", "PASTE 1")
+    assert (d["add"]["tap"], d["move"]["tap"], d["chains"]["tap"]) == \
+        ("V5_ZYNPOT_SWITCH 2,S", "V5_ZYNPOT_SWITCH 2,B", "BACK B")
+    assert d["copy"]["active"] is True and d["paste"]["active"] is False    # nothing copied yet
+
+
+def test_launcher_copy_and_paste_patterns_shared_with_the_pattern_editor(app):
+    chains = {0: chain(0, 256), 1: chain(1, 0), 2: chain(2, 1)}
+    ui = launcher_ui(chains, 1, {(0, 0): 10, (0, 1): 11}, empty={11})
+    lc = ui.launcher
+    lc.cuia_copy([0])
+    assert ui.pattern_editor.clipboard[0] == ("PAT", 0, 0, 10)
+    assert lc.can_paste(0) is False                    # its own pad
+    ui.chain_manager.active_chain = chains[2]
+    assert lc.can_paste(0) is True and by_id(lc.bar_actions())["paste"]["active"]
+    lc.cuia_paste([0])                                 # empty: at once
+    assert ui.state_manager.zynseq.libseq.copied == [(10, 11)]
+    assert ui.names[(0, 1)] == "seq0.0" and "pads" in ui.emitted
+    ui.state_manager.zynseq.libseq.empty.clear()
+    lc.cuia_paste([0])                                 # not empty: asks first
+    assert len(ui.confirms) == 1 and "seq0.0" in ui.confirms[0][0]
+    ui.confirms[0][1]()
+    assert ui.state_manager.zynseq.libseq.copied == [(10, 11), (10, 11)]
+    ui.chain_manager.active_chain = chains[0]          # the phrase launchers: nothing to copy or paste
+    assert by_id(lc.bar_actions())["copy"]["active"] is False and lc.can_paste(0) is None
+    lc.cuia_copy([1])
+    assert ui.pattern_editor.clipboard[1] is None and ui.infos[-1] == "This pad can't be copied"
+
+
+def test_launcher_alt_f_keys_as_tk(app, monkeypatch):
+    chains = {0: chain(0, 256), 1: chain(1, 0)}
+    ui = launcher_ui(chains, 1, {(0, 0): 10}, alt=True)
+    lc = ui.launcher
+    sent = []
+    mixer = SimpleNamespace(switch=lambda i, t: False, cuia_v5_zynpot_switch=lambda p: sent.append(p) or True)
+    ui.qml_screen_objects = {"mixer": mixer}
+    assert lc.fkey_labels() == {11: "CLIP 1", 15: "CLIP 2", 19: "ADD"}
+    assert lc.switch(15, "B") is True and ui.pattern_editor.clipboard[1] == ("PAT", 0, 0, 10)
+    assert lc.switch(19, "S") is True and sent == [[2, "S"]]
+    ui.alt_mode = False
+    assert lc.switch(15, "B") is False and lc.fkey_labels() == {}
+
+
+def test_launcher_clipboard_leds_as_tk(app):
+    """ALT on the launcher: F1 / F2 orange while empty, else blinking green (can paste), orange (its
+    own pad), red (the pad doesn't take it); F3 orange"""
+    from zynqt.screens.mixer_nav import MixerNav
+    chains = {0: chain(0, 256), 1: chain(1, 0), 2: chain(2, 1)}
+    ui = launcher_ui(chains, 1, {(0, 0): 10, (0, 1): 11}, alt=True)
+    ui.current_screen = "launcher"
+    set_leds = {}
+    ui.keypad_leds = SimpleNamespace(wscolor_active="G", wscolor_active2="O", wscolor_red="R",
+                                     set_led=lambda i, c: set_leds.update({i: c}),
+                                     blink=lambda i, c: set_leds.update({i: "*" + c}))
+    leds = list(range(16))
+    MixerNav(ui).update_wsleds(leds)
+    assert (set_leds[10], set_leds[11], set_leds[12]) == ("O", "O", "O")
+    ui.launcher.cuia_copy([0])
+    MixerNav(ui).update_wsleds(leds)
+    assert set_leds[10] == "*O"                         # its own pad
+    ui.chain_manager.active_chain = chains[2]
+    MixerNav(ui).update_wsleds(leds)
+    assert set_leds[10] == "*G"
+    ui.chain_manager.active_chain = chains[0]
+    MixerNav(ui).update_wsleds(leds)
+    assert set_leds[10] == "*R"
+
+
+def pattern_editor(mode, cc=False, copied=None, block=None):
+    from zynqt.screens import pattern_editor as pem
+    pe = pem.PatternEditor.__new__(pem.PatternEditor)
+    pe.edit_mode, pe.cc_mode, pe.copied, pe._block, pe.cc_num = mode, cc, copied, block, 7
+    pe.ui = SimpleNamespace()
+    pe.knobs = []
+    pe.zynpot = lambda i, d: pe.knobs.append((i, d))
+    pe._ctrl = lambda n: n
+    return pe, pem
+
+
+def test_pattern_editor_actions_by_mode():
+    pe, pem = pattern_editor(0)
+    assert ids(pe.bar_actions()) == ["undo", "redo", "cc", "select"]
+    d = by_id(pe.bar_actions())
+    assert d["cc"]["tap"] == "V5_ZYNPOT_SWITCH 0,S" and d["cc"]["label"] == "CC"      # knob 0 push
+    assert d["select"]["hold"] == "V5_ZYNPOT_SWITCH 2,B" and d["select"]["lit"] is False   # knob 2 bold
+    assert d["undo"]["hold"] is not None and d["redo"]["hold"] is not None
+    pe, _ = pattern_editor(0, cc=True)
+    assert ids(pe.bar_actions()) == ["undo", "redo", "cc", "cc_num"]
+    assert by_id(pe.bar_actions())["cc"]["label"] == "NOTES" and by_id(pe.bar_actions())["cc_num"]["label"] == "CC7"
+    pe, _ = pattern_editor(pem.EDIT_MODE_BLOCK, block=[0, 0, 3, 2])
+    a = by_id(pe.bar_actions())
+    assert ids(pe.bar_actions()) == ["select", "copy", "cut", "delete", "edit"]
+    assert a["select"]["lit"] is True and a["cut"]["tap"] == "V5_ZYNPOT_SWITCH 2,S"      # knob 2 push: cut
+    assert all(a[k]["active"] for k in ("copy", "cut", "delete", "edit"))
+    pe, _ = pattern_editor(pem.EDIT_MODE_BLOCK)
+    assert not any(by_id(pe.bar_actions())[k]["active"] for k in ("copy", "cut", "delete", "edit"))
+    pe, _ = pattern_editor(pem.EDIT_MODE_BLOCK, copied=[0, 0, 1, 1])
+    assert ids(pe.bar_actions()) == ["select"]                          # taps paste
+    for mode in (pem.EDIT_MODE_SINGLE, pem.EDIT_MODE_MULTI):
+        pe, _ = pattern_editor(mode)
+        a = pe.bar_actions()
+        assert ids(a) == ["param_prev", "param_next", "dec", "inc"]
+        for x in a:
+            x["tap"]()
+        # the parameter editor's knobs: 3 the parameter, 2 its value
+        assert pe.knobs == [(3, -1), (3, 1), (2, -1), (2, 1)]
+
+
+def test_pattern_editor_paste_keeps_tks_clipboard_format(app):
+    chains = {1: chain(1, 0)}
+    ui = launcher_ui(chains, 1, {(0, 0): 10, (1, 0): 12}, empty={12})
+    pe = ui.pattern_editor
+    pe.phrase, pe.sequence, pe.pattern = 1, 0, 12
+    ui.launcher.cuia_copy([0])                        # from the launcher (phrase 0)
+    pe.cuia_paste([0])
+    assert ui.state_manager.zynseq.libseq.copied == [(10, 12)] and ui.names[(1, 0)] == "seq0.0"
+    pe.clipboard[1] = ("CLP", 0, 16, "proc")          # an audio clip: not for a pattern
+    pe.cuia_paste([1])
+    assert ui.infos[-1] == "Nothing to paste"
 
 
 # --- DawBar.qml ---------------------------------------------------------------------------------------

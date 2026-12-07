@@ -44,6 +44,19 @@ class MixerNav:
                               else wsl.wscolor_active if can else wsl.wscolor_active2)
             wsl.set_led(leds[12], wsl.wscolor_active2)
 
+    def bar_actions(self):
+        """The daw bar's context buttons (docs/qt-daw-actions.md): what the kit reaches with knob
+        pushes and bold keys and the strips' touch doesn't: add a chain (knob 3 push), move the
+        active one (knob 3 bold), the chain manager (BACK bold; the bar's ← is hidden on the
+        mixer, which has no history), the ALSA mixer (the MIX key's bold press)"""
+        return [
+            {"id": "add", "label": "ADD", "title": "Add chain", "tap": "V5_ZYNPOT_SWITCH 2,S"},
+            {"id": "move", "label": "MOVE", "title": "Move chain", "tap": "V5_ZYNPOT_SWITCH 2,B",
+             "active": self.chain_manager.get_active_chain() is not None},
+            {"id": "chains", "label": "CHAINS", "title": "Chain manager", "tap": "BACK B"},
+            {"id": "alsa", "label": "ALSA", "title": "ALSA mixer", "tap": "SCREEN_ALSA_MIXER"},
+        ]
+
     def cuia_back(self, params=None):
         """BACK:B on the mixer: the chain manager (zynthian_gui_mixer.cuia_back)"""
         if params and str(params[0]).upper() == "B":

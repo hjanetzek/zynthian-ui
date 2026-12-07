@@ -157,8 +157,12 @@ zynthian-stuff `results/2026-12-06-layout-modes.md` (5, 6).
 - Step 2 (2026-12-07): per-screen actions in the context area (docs/qt-daw-actions.md): the
   `bar_actions()` mechanism, `DawBar.qml` with slots and MORE, mixer / launcher / pattern editor
   lists; the launcher clipboard (missing in Qt) ported.
+- Pads by touch (2026-12-07): COPY / PASTE as armed modes and hold-and-tap, the pad's sheet on a
+  long press with hold feedback (docs/qt-daw-actions.md "Copy and paste by touch").
 
 **Next**
+- Copy mode: drag-select a range of pads, paste the block at a target pad. The armed-mode scheme
+  for the pattern editor's block copy and the mixer's MOVE.
 - More screens' actions: chain control (MIDI learn, presets, options), ZS3 (save), chain manager,
   the audio player / MIDI recorder.
 - More sheets: chain / processor / controller options, bank / preset / engine as browser sheets;

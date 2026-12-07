@@ -39,15 +39,49 @@ ALT, sw0–sw2 Tk's switches (V5: sw0 = OPT, sw1 = BACK, sw2 = the knob 3 key).
 |---|---|---|---|
 | select pad | K2 / K4 turn, arrows | tap (also starts / stops it) | – |
 | play / stop pad, phrase | SEL, K4 push | tap | – |
-| edit pad (pattern editor, clip, phrase options) | bold SEL, bold K4 | long press | – |
+| edit pad (pattern editor, clip, phrase options) | bold SEL, bold K4 | long press | long press: the pad's sheet (below) |
 | move phrase | phrase options → Move, K4 | phrase options → Move (▲ Done ▼) | – |
-| **copy pad to clipboard 1 / 2** | bold ALT F1 / F2 | none (not in the Qt UI at all) | **COPY** (hold: 2) |
-| **paste clipboard 1 / 2** | ALT F1 / F2 | none (not in the Qt UI at all) | **PASTE** (hold: 2) |
+| **copy pad to clipboard 1 / 2** | bold ALT F1 / F2 (the selected pad) | none (not in the Qt UI at all) | **COPY**, then tap the pad (long press: 2); the pad's sheet |
+| **paste clipboard 1 / 2** | ALT F1 / F2 (the selected pad) | none (not in the Qt UI at all) | **PASTE**, then tap pads (long press: 2); the pad's sheet |
+| clear pattern, length, rename | pattern editor menu | pattern editor menu | the pad's sheet |
+| the pad's sequence options (Tk's bold SEL menu) | – (Tk: the phrase menu of the pad's channel) | none | the pad's sheet: Sequence options |
 | **add chain** | ALT F3, K3 push | main menu only | **ADD** |
 | **move chain** | bold ALT F3, bold K3 | the mixer's chain options | **MOVE** |
 | **chain manager** | bold BACK, bold sw0 | none (no history: ← hidden) | **CHAINS** |
 | tempo | bold sw2, METRO | TEMPO | – |
 | mixer | BACK, MIX | MIXER (PADS) | – |
+
+### Copy and paste by touch
+
+Selecting a pad by touch also starts or stops it, so the kit's way (act on the selected pad) is
+useless on a touchscreen. COPY and PASTE arm a mode instead, in which a pad tap copies or pastes
+that pad and never starts or stops it:
+
+- **Armed**: a quick tap on COPY arms it (lit, the top bar's title "Tap the pad to copy
+  (clipboard 1)", inverted as the edit modes): the next pad tapped is copied, then the mode ends
+  (a pad that can't be copied, a phrase launcher, keeps it armed). A quick tap on PASTE arms it
+  until PASTE is tapped again, BACK (←, it doesn't leave the launcher then) or another screen:
+  every pad tapped meanwhile gets the clipboard (a pattern that isn't empty after a
+  confirmation). One of the two at a time.
+- **Hold and tap**: hold COPY or PASTE and tap pads with another finger: one-shot, the mode ends
+  when the button is released (also when it was armed before). The button arms on its press, so a
+  quick tap is the armed mode and press-hold-tap-release the one-shot.
+- **Clipboard 2**: a long press on COPY / PASTE (0.8 s; the label shows COPY 2 / PASTE 2), unless
+  pads were tapped while holding it before.
+- The kit (ALT F1 / F2 on the selected pad) is unchanged; MORE's list arms them as a quick tap.
+- Mechanism: an action with `press(down)` (BarActions.pressed; DawBar sends the button's down and
+  up, its tap is no action of its own) and a screen hint (`bar_hint()`, TopBarState shows it).
+
+### The pad's sheet (long press)
+
+A long press on a pad (0.5 s, at the threshold while still held, so it's clear the tap won't fire;
+a ring and a strip fill up on the pad while held: PadHoldRing.qml) opens the pad's sheet in the daw
+layout: Edit pattern / clip (as the bold press: the pattern editor, the clip's controls), Copy to
+clipboard 1 / 2, Paste (each slot that fits), Clear pattern (confirmed), Length (the pattern
+editor's choices; shorter than a pattern with notes: confirmed), Rename, Sequence options (Tk's
+bold SELECT menu on a pad: the phrase menu of its channel: duration (= play mode), automate, tempo,
+beats per bar, ...). The phrase launchers keep their phrase options. Decided: the keypad layout
+keeps Tk's bold press = edit (kits, parity), with the ring as feedback; the sheet is daw only.
 
 ## Pattern editor (notes and CC)
 
@@ -115,6 +149,13 @@ ALT, sw0–sw2 Tk's switches (V5: sw0 = OPT, sw1 = BACK, sw2 = the knob 3 key).
   `("CLP", ...)`): patterns copied on the pads paste in the pattern editor and back.
 - One clipboard slot per button: COPY / PASTE use slot 1, slot 2 by long press (the kit's F1 / F2
   pair would need two more buttons).
+- The launcher's view stays the launcher under a sheet (MixerScreen's launcherMode follows
+  zyn.baseScreen; it showed the mixer under the phrase options before).
+- **Later, the same scheme** (an armed mode from a bar button, hold and tap for one-shot, a hint in
+  the top bar): the pattern editor's block copy (SELECT, COPY, then tap where), the mixer's MOVE
+  (tap the target position). Not done yet.
+- **TODO**: drag-select a range of pads in copy mode (a block of pads: phrases x chains), paste
+  it at a target pad.
 - **ALT** stays a bar button (it is still needed by widgets and the transport's ALT functions);
   per-screen ALT visibility is later work.
 - Left out: zoom reset and length (menu, pinch), the CC editor's "all CCs" toggle (bold K1), the

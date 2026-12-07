@@ -12,8 +12,14 @@ A screen declares them with bar_actions() -> [dict], as it names its F keys with
             "BACK B", "COPY 0"), preferably the one the kit's key sends, so the behaviour is the
             kit's; or a callable where no CUIA does it (undo, the select toggle)
     hold    what a long press does (optional; same forms)
+    press   a callable press(down) for the button going down (True) and up (False), for actions
+            that act while the button is held (the launcher's COPY / PASTE: hold it and tap pads);
+            such an action needs no tap
     lit     True / False for a state shown on the button (a mode that is on); None: no state
     active  False: shown dimmed, does nothing (nothing to paste)
+
+A screen may also give a hint for the frame (bar_hint() -> str: what a tap does now, e.g. "Tap
+the pad to copy"); the daw layout shows it as the top bar's title.
 
 BarActions polls the screen shown (only in the daw layout; none under a sheet or a dialog, which
 take the input) and gives QML the actions without the callables (items). LayoutDaw shows as many
@@ -27,14 +33,16 @@ from PySide6.QtCore import QObject, QTimer, Property, Signal, Slot
 
 def normalize(action):
     """A screen's action dict with the defaults, None if it has no id or nothing to do"""
-    if not isinstance(action, dict) or not action.get("id") or not action.get("tap"):
+    if not isinstance(action, dict) or not action.get("id") or not (action.get("tap") or action.get("press")):
         return None
     a = dict(action)
     a["id"] = str(a["id"])
     a["label"] = str(a.get("label") or "")
     a["glyph"] = str(a.get("glyph") or "")
     a["title"] = str(a.get("title") or a["label"] or a["id"])
+    a.setdefault("tap", None)
     a.setdefault("hold", None)
+    a["press"] = a.get("press") if callable(a.get("press")) else None
     a.setdefault("lit", None)
     a["active"] = bool(a.get("active", True))
     return a
@@ -44,7 +52,7 @@ def qml_item(a):
     """What QML gets of an action: no callables"""
     return {"id": a["id"], "label": a["label"], "glyph": a["glyph"], "title": a["title"],
             "lit": bool(a["lit"]), "toggle": a["lit"] is not None, "active": a["active"],
-            "hold": a["hold"] is not None}
+            "hold": a["hold"] is not None, "press": a["press"] is not None}
 
 
 def list_title(a):
@@ -62,24 +70,37 @@ class BarActions(QObject):
         self.ui = ui
         self._actions = []      # the normalized dicts (with the callables)
         self._items = []        # for QML
+        self._hint = ""
         self._timer = QTimer(self, interval=interval)
         self._timer.timeout.connect(self.refresh)
         self._timer.start()
+
+    def _screen(self):
+        """The screen whose actions the bar shows, None for none (see screen_actions)"""
+        ui = self.ui
+        if getattr(ui, "_layout_mode", "keypad") != "daw":
+            return None
+        try:
+            if ui.sheet_base() or ui._overlay_shown():
+                return None
+            return ui._screen_obj()
+        except Exception:
+            return None
+
+    def screen_hint(self):
+        func = getattr(self._screen(), "bar_hint", None)
+        try:
+            return str(func() or "") if callable(func) else ""
+        except Exception as e:
+            logging.exception(f"bar hint of {getattr(self.ui, 'current_screen', '?')}: {e}")
+            return ""
 
     def screen_actions(self):
         """The actions of the screen shown: only in the daw layout, not under a sheet (the screen
         below takes no input) or a dialog (help, confirm, keyboard, value editor, moving a chain:
         they take the keys, as Tk's screens of their own)"""
         ui = self.ui
-        if getattr(ui, "_layout_mode", "keypad") != "daw":
-            return []
-        try:
-            if ui.sheet_base() or ui._overlay_shown():
-                return []
-            screen = ui._screen_obj()
-        except Exception:
-            return []
-        func = getattr(screen, "bar_actions", None)
+        func = getattr(self._screen(), "bar_actions", None)
         if not callable(func):
             return []
         try:
@@ -93,14 +114,20 @@ class BarActions(QObject):
     def refresh(self):
         actions = self.screen_actions()
         items = [qml_item(a) for a in actions]
+        hint = self.screen_hint()
         self._actions = actions
-        if items != self._items:
+        if items != self._items or hint != self._hint:
             self._items = items
+            self._hint = hint
             self.changed.emit()
 
     @Property("QVariantList", notify=changed)
     def items(self):
         return self._items
+
+    @Property(str, notify=changed)
+    def hint(self):
+        return self._hint
 
     def find(self, action_id):
         return next((a for a in self._actions if a["id"] == action_id), None)
@@ -110,7 +137,12 @@ class BarActions(QObject):
         if not a or not a["active"]:
             return
         what = a["hold"] if held and a["hold"] is not None else a["tap"]
-        if callable(what):
+        if what is None and a["press"] and not held:
+            # a hold-to-act button run from MORE's list (or a tap without its own action): a
+            # quick press and release
+            self._press(a, True)
+            self._press(a, False)
+        elif callable(what):
             try:
                 what()
             except Exception as e:
@@ -128,6 +160,20 @@ class BarActions(QObject):
             logging.warning(f"no bar action '{action_id}' on {getattr(self.ui, 'current_screen', '?')}")
             return
         self.run(a, held)
+
+    def _press(self, a, down):
+        try:
+            a["press"](bool(down))
+        except Exception as e:
+            logging.exception(f"bar action {a['id']} press failed: {e}")
+
+    @Slot(str, bool)
+    def pressed(self, action_id, down):
+        """A context button going down / up (actions with press: act while held)"""
+        a = self.find(action_id)
+        if a is not None and a["press"] and (a["active"] or not down):
+            self._press(a, down)
+            self.refresh()
 
     @Slot("QVariantList")
     def overflow(self, entries):

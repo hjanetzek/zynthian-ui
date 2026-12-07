@@ -113,6 +113,17 @@ Rectangle {
                     active: it.action ? it.active : (it.id !== "back" || zyn.canGoBack)
                     onTapped: bar.press(it, false)
                     onHeld: bar.press(it, true)
+                    // actions that act while held (the launcher's COPY / PASTE): down and up
+                    property string downId: ""
+                    onDownChanged: {
+                        if (down && it.action && it.press) {
+                            downId = it.id
+                            zyn.barActions.pressed(downId, true)
+                        } else if (!down && downId !== "") {
+                            zyn.barActions.pressed(downId, false)
+                            downId = ""
+                        }
+                    }
                 }
             }
         }
@@ -159,7 +170,9 @@ Rectangle {
             }
             zyn.barActions.overflow(rest)
         } else if (b.action) {
-            zyn.barActions.trigger(b.id, held)
+            // a hold-to-act action's tap is its press and release (above)
+            if (!(b.press && !held))
+                zyn.barActions.trigger(b.id, held)
         } else {
             zyn.barPress(b.id, held)
         }

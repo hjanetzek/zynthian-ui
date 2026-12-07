@@ -1877,6 +1877,52 @@ class PatternEditor(QObject):
             return {}
         return {11: "CLIP 1", 15: "CLIP 2", 19: "BLOCK", 23: "NOTES" if self.cc_mode else "CC"}
 
+    def bar_actions(self):
+        """The daw bar's context buttons (docs/qt-daw-actions.md) by edit mode: what the kit does
+        with knob pushes, BACK bold (undo / redo), ALT F3 / F4 and knob turns in the edit modes.
+        Touch already adds, removes and drags notes, long presses edit, drags select blocks in the
+        select mode and taps paste the copy; the menu (⋯) has the rest (length, clipboard, files)"""
+        m = self.edit_mode
+        ctrl = self._ctrl
+        if m in (EDIT_MODE_SINGLE, EDIT_MODE_MULTI):
+            # The knobs of the note parameter editor (zynpot): 3 the parameter, 2 its value
+            return [
+                {"id": "param_prev", "glyph": "", "title": "Previous parameter",
+                 "tap": lambda: self.zynpot(ctrl(3), -1)},
+                {"id": "param_next", "glyph": "", "title": "Next parameter",
+                 "tap": lambda: self.zynpot(ctrl(3), 1)},
+                {"id": "dec", "glyph": "", "title": "Decrease the value", "tap": lambda: self.zynpot(ctrl(2), -1)},
+                {"id": "inc", "glyph": "", "title": "Increase the value", "tap": lambda: self.zynpot(ctrl(2), 1)},
+            ]
+        select = {"id": "select", "label": "SELECT", "title": "Select a block (hold: all notes)",
+                  "tap": self.toggleSelectMode, "hold": "V5_ZYNPOT_SWITCH 2,B", "lit": m == EDIT_MODE_BLOCK}
+        if m == EDIT_MODE_BLOCK:
+            if self.copied:
+                # Taps paste the copy (the knobs move it, SELECT pastes it)
+                return [select]
+            block = bool(self._block)
+            return [
+                select,
+                {"id": "copy", "label": "COPY", "title": "Copy the block", "tap": lambda: self.copyBlock(False),
+                 "active": block},
+                {"id": "cut", "label": "CUT", "title": "Cut the block", "tap": "V5_ZYNPOT_SWITCH 2,S", "active": block},
+                {"id": "delete", "label": "DEL", "title": "Delete the block's notes", "tap": self.deleteBlock,
+                 "active": block},
+                {"id": "edit", "label": "EDIT", "title": "Edit the block's notes (duration, velocity)",
+                 "tap": lambda: self.switch_select("B"), "active": block},
+            ]
+        actions = [
+            {"id": "undo", "glyph": "", "title": "Undo (hold: undo all)", "tap": self.undo, "hold": self.undo_all},
+            {"id": "redo", "glyph": "", "title": "Redo (hold: redo all)", "tap": self.redo, "hold": self.redo_all},
+            {"id": "cc", "label": "NOTES" if self.cc_mode else "CC",
+             "title": "Note editor" if self.cc_mode else "CC editor", "tap": "V5_ZYNPOT_SWITCH 0,S"},
+        ]
+        if self.cc_mode:
+            actions.append({"id": "cc_num", "label": f"CC{self.cc_num}", "title": "CC number", "tap": self.pickCc})
+        else:
+            actions.append(select)
+        return actions
+
     def cuia_v5_zynpot_switch(self, params):
         """Knob pushes: 0 the CC / note editor, 1 short reset the zoom, bold the length; 2 short
         the block selection (in it: cut), bold all notes"""

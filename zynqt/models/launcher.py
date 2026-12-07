@@ -297,6 +297,22 @@ class Launcher(QObject):
             logging.error(f"can't paste the clip: {e}")
         self.padsChanged.emit()
 
+    def bar_actions(self):
+        """The daw bar's context buttons (docs/qt-daw-actions.md): the clipboard (ALT F1 / F2:
+        here slot 1, slot 2 by long press), add and move a chain (ALT F3, knob 3), the chain
+        manager (BACK bold); the pads' taps and long presses are touch already"""
+        return [
+            {"id": "copy", "label": "COPY", "title": "Copy the pad (clipboard 1; hold: 2)", "tap": "COPY 0",
+             "hold": "COPY 1",
+             "active": self.selected_pattern() is not None or self.selected_clip_processor() is not None},
+            {"id": "paste", "label": "PASTE", "title": "Paste clipboard 1 (hold: 2)", "tap": "PASTE 0",
+             "hold": "PASTE 1", "active": bool(self.can_paste(0) or self.can_paste(1))},
+            {"id": "add", "label": "ADD", "title": "Add chain", "tap": "V5_ZYNPOT_SWITCH 2,S"},
+            {"id": "move", "label": "MOVE", "title": "Move chain", "tap": "V5_ZYNPOT_SWITCH 2,B",
+             "active": self.chain_manager.get_active_chain() is not None},
+            {"id": "chains", "label": "CHAINS", "title": "Chain manager", "tap": "BACK B"},
+        ]
+
     def switch_select(self, t="S"):
         if t == "S":
             self.navigate("select")

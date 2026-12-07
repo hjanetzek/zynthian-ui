@@ -11,7 +11,7 @@ Item {
     id: root
 
     property bool shown: true
-    readonly property bool launcherMode: zyn.currentScreen === "launcher"
+    readonly property bool launcherMode: zyn.baseScreen === "launcher"   // (under a sheet too)
 
     readonly property var launcher: zyn.launcherModel
     // The view (Tk: the left chain and the top phrase): the first strip and the first pad row

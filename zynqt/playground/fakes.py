@@ -194,6 +194,9 @@ class Zyn(QObject):
     @Property(str, notify=changed)
     def currentScreen(self): return self.screen
 
+    @Property(str, notify=changed)
+    def baseScreen(self): return self.screen
+
     @Property(QObject, constant=True)
     def launcherModel(self): return self._launcher
 

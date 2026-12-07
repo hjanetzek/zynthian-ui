@@ -17,7 +17,7 @@ Item {
     property bool shown: true
     // Launcher mode (screen "launcher", the PAD key): a column of sequence pads per strip, one per
     // phrase, instead of the faders; all columns scroll together
-    readonly property bool launcherMode: zyn.currentScreen === "launcher"
+    readonly property bool launcherMode: zyn.baseScreen === "launcher"   // (under a sheet too)
     readonly property var launcher: zyn.launcherModel
     property real launcherScroll: 0
     property real padHeight: 60

@@ -4,6 +4,8 @@ and phrase, what it shows from zyngui.zynthian_launcher_data (shared with the Tk
 QML pads call padInfo(chainId, phrase) once and again when padChanged names them (a sequence's
 play state changed) or on padsChanged (the whole sequencer state: names, patterns, phrases)."""
 
+import logging
+
 from PySide6.QtCore import QObject, Property, Signal, Slot
 
 from zyngui import zynthian_gui_config
@@ -12,6 +14,13 @@ from zyngui.zynthian_launcher_data import (DURATION_LABELS, LOOP_COUNT_CHOICES, 
                                            phrase_menu_options, set_phrase_value, toggle_pad,
                                            toggle_play_flag)
 from zynlibs.zynseq import zynseq
+
+# The V5 / touch keypad's F1 / F2 (clipboard) and F3 (add chain) switches (zynthian_gui_mixer
+# switch_i_clipboard, switch_i_add_chain; the pattern editor's are the same)
+CLIPBOARD_SWITCHES = (11, 15)
+ADD_CHAIN_SWITCH = 19
+# libseq.getPattern without a pattern (uint32 -1)
+NO_PATTERN = 0xFFFFFFFF
 
 
 class Launcher(QObject):
@@ -179,7 +188,114 @@ class Launcher(QObject):
             return True
         if i == 3:
             return self.switch_select(t)
-        return self._mixer().switch(i, t)
+        if self._mixer().switch(i, t):
+            return True
+        # ALT (zynthian_gui_mixer.switch in launcher mode; the V5 / touch keypad wiring, as the
+        # pattern editor's): F1 / F2 paste the clipboard slot, bold copy the pad into it; F3 add a
+        # chain, bold move it
+        if self.ui.alt_mode and t in ("S", "B"):
+            if i in CLIPBOARD_SWITCHES:
+                n = CLIPBOARD_SWITCHES.index(i)
+                self.cuia_paste([n]) if t == "S" else self.cuia_copy([n])
+                return True
+            if i == ADD_CHAIN_SWITCH:
+                return self.cuia_v5_zynpot_switch([2, t])
+        return False
+
+    def fkey_labels(self):
+        """The keypad's F-key labels for the keys switch() takes (KeypadLeds.functionLabels): with
+        ALT F1 / F2 the clipboard slots, F3 add chain"""
+        if not self.ui.alt_mode:
+            return {}
+        return {CLIPBOARD_SWITCHES[0]: "CLIP 1", CLIPBOARD_SWITCHES[1]: "CLIP 2", ADD_CHAIN_SWITCH: "ADD"}
+
+    # The clipboard (zynthian_gui_mixer copy_to_clipboard / paste_from_clipboard): the selected
+    # pad's pattern ("PAT", phrase, sequence, pattern) or audio clip ("CLP", phrase, chan,
+    # processor), shared with the pattern editor (its COPY / PASTE and menu entries)
+
+    @property
+    def clipboard(self):
+        return self.ui.pattern_editor.clipboard
+
+    def selected_pattern(self):
+        """The selected pad's pattern (get_selected_pattern): a MIDI chain's, not the phrase
+        launchers'"""
+        chain = self.chain_manager.get_active_chain()
+        if (chain is None or chain.chain_id == 0 or not isinstance(chain.midi_chan, int) or chain.midi_chan > 15
+                or self.zynseq.phrase >= self.zynseq.phrases):
+            return None
+        pattern = self.zynseq.libseq.getPattern(self.zynseq.scene, self.zynseq.phrase, chain.midi_chan, 0, 0)
+        return pattern if 0 <= pattern < NO_PATTERN else None
+
+    def selected_clip_processor(self):
+        """The selected pad's audio clip processor (get_selected_clippy_proc)"""
+        chain = self.chain_manager.get_active_chain()
+        if chain is not None and isinstance(chain.midi_chan, int) and 15 < chain.midi_chan < zynseq.PHRASE_CHANNEL:
+            procs = chain.get_processors()
+            return procs[0] if procs else None
+        return None
+
+    def cuia_copy(self, params=None):
+        """COPY i: the selected pad into clipboard slot i (ALT F1 / F2 bold)"""
+        i = int(params[0]) if params else 0
+        if not 0 <= i < len(self.clipboard):
+            return True
+        chain = self.chain_manager.get_active_chain()
+        pattern = self.selected_pattern()
+        if pattern is not None:
+            self.clipboard[i] = ("PAT", self.zynseq.phrase, chain.midi_chan, pattern)
+        else:
+            proc = self.selected_clip_processor()
+            if proc is None:
+                self.ui.show_info("This pad can't be copied")
+                return True
+            self.clipboard[i] = ("CLP", self.zynseq.phrase, chain.midi_chan, proc)
+        self.ui.show_info(f"Pad copied to clipboard {i + 1}")
+        return True
+
+    def can_paste(self, i=0):
+        """can_paste_from_clipboard: None the pad doesn't take it (another kind, nothing copied),
+        False the pad is the copy's own, True it can"""
+        src = self.clipboard[i] if 0 <= i < len(self.clipboard) else None
+        if src is None:
+            return None
+        if src[0] == "PAT":
+            pattern = self.selected_pattern()
+            if pattern is None:
+                return None
+            return pattern != src[3]
+        proc = self.selected_clip_processor()
+        if proc is None:
+            return None
+        return not (proc == src[3] and self.zynseq.phrase == src[1])
+
+    def cuia_paste(self, params=None):
+        """PASTE i: clipboard slot i into the selected pad (ALT F1 / F2); a pattern or clip that
+        isn't empty after a confirmation"""
+        i = int(params[0]) if params else 0
+        can = self.can_paste(i)
+        if not can:
+            self.ui.show_info("Nothing to paste here" if can is None else "Can't paste a pad over itself")
+            return True
+        src = self.clipboard[i]
+        if src[0] == "PAT":
+            chain = self.chain_manager.get_active_chain()
+            self.ui.pattern_editor.paste_pattern(src, self.selected_pattern(), self.zynseq.phrase, chain.midi_chan)
+        else:
+            proc = self.selected_clip_processor()
+            phrase = self.zynseq.phrase
+            if proc.engine.is_clip_busy(proc, phrase):
+                self.ui.confirm("Overwrite this audio clip?", lambda: self._paste_clip(src, proc, phrase))
+            else:
+                self._paste_clip(src, proc, phrase)
+        return True
+
+    def _paste_clip(self, src, proc, phrase):
+        try:
+            proc.engine.copy_clip(src[3], src[1], proc, phrase)
+        except Exception as e:
+            logging.error(f"can't paste the clip: {e}")
+        self.padsChanged.emit()
 
     def switch_select(self, t="S"):
         if t == "S":

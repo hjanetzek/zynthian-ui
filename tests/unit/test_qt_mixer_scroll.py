@@ -174,6 +174,8 @@ c = QQmlComponent(engine)
 c.setData(b'import QtQuick\nimport "file://' + qml_dir.encode() + b'"\n'
           + (b'import "file://' + qml_dir.encode() + b'/+v4" as V4\n' if theme == "v4" else b"")
           + b'Window { id: win; width: 800; height: 480; visible: true\n'
+          + b'  property real thr: SnapParams.startDistance\n'
+          + b'  property bool lock: true\n  Binding { target: SnapParams; property: "axisLock"; value: win.lock }\n'
           + b'  Component.onCompleted: Theme.animationsEnabled = ' + (b"true" if animations else b"false") + b'\n'
           + (b'  V4.V4Mixer' if theme == "v4" else b'  MixerScreen') + b' { objectName: "mixer"; anchors.fill: parent } }', QUrl())
 w = c.create()
@@ -229,7 +231,7 @@ def state(tag):
     # the strips' columns (header, pads, legend: one delegate) at whole strips from the view's edge
     cols = sorted(round(it.mapToItem(view, QPointF(0, 0)).x(), 1)
                   for it in view.property("contentItem").childItems() if it.property("chainId") is not None)
-    out = {"tag": tag, "first_f": round(first, 3), "file": ms.metaObject().className(), "frac": round(first - shown, 3), "first": shown, "cols": cols,
+    out = {"tag": tag, "first_f": round(first, 3), "thr": w.property("thr"), "file": ms.metaObject().className(), "frac": round(first - shown, 3), "first": shown, "cols": cols,
            "lastEnd": round(ox + strips_model.rowCount() * sw - cx - view.property("width"), 1),
            "sw": sw, "page": ms.property("pageChains"), "count": strips_model.rowCount(), "stripsRight": view.property("x") + view.property("width"),
            "mainX": ms.property("width") - ms.property("mainWidth"), "scroll": ms.property("launcherScroll"), "pad": ms.property("padHeight"),
@@ -238,12 +240,13 @@ def state(tag):
     print(json.dumps(out))
 
 
+thr = w.property("thr")       # the start distance: the content moves from there on
 legendY = ms.property("legendY") + 10
 padY = ms.property("launcherY") + 60
 state("start")
 if animations:
     # The glide: after a drag ending at 1.4 strips, the content is on its way back to 1, then there
-    drag(sw * 2.5, legendY, -1.4 * sw, 0, after=40)
+    drag(sw * 2.5, legendY, -1.3 * sw, 0, after=40)
     state("anim-snap-mid")
     spin(400)
     state("anim-snap-end")
@@ -264,15 +267,20 @@ if animations:
     spin(300)
     state("anim-fast-end")
     sys.exit(0)
-drag(sw * 2.5, legendY, -1.4 * sw, 0, mid=lambda: state("drag1-mid"))   # 1.4 strips: snaps to 1
+drag(sw * 2.5, legendY, 5, 0, mid=lambda: state("tiny-mid"))            # under the start distance
+drag(sw * 2.5, legendY, -1.3 * sw - thr, 0, mid=lambda: state("drag1-mid"))   # 1.3 strips: back to 1
 state("drag1")
 drag(sw * 2.5, legendY, -0.6 * sw, 0)                 # more than half a strip: snaps to the next
 state("drag-more-half")
 drag(sw * 2.5, legendY, 0.6 * sw, 0)                  # and back
 state("drag-back")
-drag(sw * 2.5, legendY, -0.4 * sw, 0)                 # less than half a strip: stays
+drag(sw * 2.5, legendY, -0.25 * sw - thr, 0)               # less than snapFraction: stays
 state("drag-small")
-drag(sw * 2.5, padY, -20 * sw, 0)                   # far: the last chain at the right edge
+drag(sw * 2.5, legendY, -0.45 * sw - thr, 0)               # past snapFraction (0.35): the next one
+state("drag-fraction")
+drag(sw * 2.5, legendY, 0.45 * sw + thr, 0)
+state("drag-fraction-back")
+drag(sw * 2.5, padY, -20 * sw, 0, mid=lambda: state("drag-end-mid"))   # far: the last chain at the right edge
 state("drag-end")
 drag(sw * 0.5, padY, 20 * sw, 0)                    # back: the first chain at the left edge
 state("drag-start")
@@ -314,13 +322,19 @@ spin(300)
 sw = ms.property("stripWidth")
 state("fewer-strips")
 ph = ms.property("padHeight")
-drag(sw * 1.5, padY, 0, -2.6 * ph, mid=lambda: state("pads-mid"))   # pads: whole rows
+drag(sw * 1.5, padY, 0, -2.6 * ph - thr, mid=lambda: state("pads-mid"))   # pads: whole rows
 state("pads")
 drag(sw * 1.5, padY, 0, -0.4 * ph, steps=4, hold=0)  # a flick: further, on a row
 state("pads-flick")
 drag(sw * 1.5, padY, 0, 30 * ph)                     # back to the top
-drag(sw * 1.5, padY, 0.6 * sw, -1.4 * ph)            # both ways at once: a strip back, a row on
+w.setProperty("lock", False)                         # no axis lock: both ways at once
+drag(sw * 1.5, padY, 0.6 * sw, -1.3 * ph)            # a strip back, a row on
 state("pads-diagonal")
+w.setProperty("lock", True)
+drag(sw * 1.5, padY, -1.0 * sw, 0.3 * ph)            # mostly sideways: locked to the strips
+state("lock-h")
+drag(sw * 1.5, padY, 0.1 * sw, -1.0 * ph)            # mostly up: locked to the pads
+state("lock-v")
 drag(sw * 1.5, padY, 0, -30 * ph)                   # the last phrase reachable
 state("pads-end")
 w.setProperty("height", 560)                        # other pad heights
@@ -351,8 +365,15 @@ def test_the_launcher_scrolls_by_whole_strips_and_pads_to_the_last_one(tmp_path,
     s = run(tmp_path, REPO / "zynqt" / "qml", theme)
     # (animations off: every snap and glide at once)
     # while the finger is down the content follows it freely (a part of a strip / pad)
-    assert abs(s["drag1-mid"]["first_f"] - 1.4) < 0.05, s["drag1-mid"]
-    assert abs(s["pads-mid"]["scroll"] / s["pads-mid"]["pad"] - 2.6) < 0.05, s["pads-mid"]
+    # (less the start distance: the content starts from there)
+    assert abs(s["drag1-mid"]["first_f"] - 1.3) < 0.02, s["drag1-mid"]
+    pm = s["pads-mid"]
+    assert abs(pm["scroll"] / pm["pad"] - 2.6) < 0.03, pm
+    # a drag shorter than the start distance moves nothing
+    assert s["tiny-mid"]["first_f"] == 0, s["tiny-mid"]
+    # past the end a little, with resistance (SnapParams.overshoot: 0.15 of a strip)
+    em = s["drag-end-mid"]
+    assert -0.15 * em["sw"] - 1 <= em["lastEnd"] < 0, em
     # at rest always whole strips
     for tag, d in s.items():
         if tag.endswith("-mid"):
@@ -366,6 +387,7 @@ def test_the_launcher_scrolls_by_whole_strips_and_pads_to_the_last_one(tmp_path,
     assert s["drag1"]["first"] == 1
     assert s["drag-more-half"]["first"] == 2 and s["drag-back"]["first"] == 1
     assert s["drag-small"]["first"] == 1
+    assert s["drag-fraction"]["first"] == 2 and s["drag-fraction-back"]["first"] == 1
     # a flick of half a strip carries on further than that, onto a strip; flicks clamp at the ends
     assert s["flick"]["first"] >= 2
     fe = s["flick-end"]
@@ -390,6 +412,10 @@ def test_the_launcher_scrolls_by_whole_strips_and_pads_to_the_last_one(tmp_path,
     assert s["pads-flick"]["scroll"] >= 5 * s["pads-flick"]["pad"]
     pd = s["pads-diagonal"]
     assert pd["scroll"] == pd["pad"] and pd["first"] == s["pads-flick"]["first"] - 1, pd
+    # a drag mostly along one axis moves only that one
+    lh, lv = s["lock-h"], s["lock-v"]
+    assert lh["scroll"] == pd["scroll"] and lh["first"] == min(pd["first"] + 1, lh["count"] - lh["page"]), lh
+    assert lv["first"] == lh["first"] and lv["scroll"] == lh["scroll"] + lv["pad"], lv
     assert s["pads-end"]["scroll"] == s["pads-end"]["maxScroll"]
     assert s["pads-resize"]["scroll"] <= s["pads-resize"]["maxScroll"]
     # the view follows the selection
@@ -405,7 +431,7 @@ def test_the_view_glides_to_whole_strips(tmp_path, theme):
     pytest.importorskip("PySide6.QtQuick")
     s = run(tmp_path, REPO / "zynqt" / "qml", theme, animations=True)
     mid, end = s["anim-snap-mid"], s["anim-snap-end"]
-    assert 1.0 < mid["first_f"] < 1.4, mid
+    assert 1.0 < mid["first_f"] < 1.3, mid
     assert end["first_f"] == 1 and end["frac"] == 0
     fm, fe = s["anim-follow-mid"], s["anim-follow-end"]
     assert fe["first"] == fe["count"] - fe["page"] and fe["frac"] == 0 and fe["lastEnd"] == 0

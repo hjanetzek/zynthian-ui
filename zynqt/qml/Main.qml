@@ -101,6 +101,8 @@ Window {
     // runtime factor and the screen's own scale
     Binding { target: Theme; property: "uiScale"; value: root.uiScale }
     Binding { target: Theme; property: "screenPixelRatio"; value: Screen.devicePixelRatio }
+    // Drags start after a distance on the screen (SnapParams.startDistanceMm)
+    Binding { target: SnapParams; property: "pixelsPerMm"; value: Screen.pixelDensity > 0 ? Screen.pixelDensity : 6 }
 
     // Chain control's layout: the theme's default and whether it has the grid layouts
     // (docs/qt-control-grid.md)

@@ -1,5 +1,6 @@
 // The chain manager's geometry and node look (split out of ChainManagerScreen: a theme overrides
-// it: the base ChainManagerMetrics.qml is tk's). screenWidth / screenHeight: the screen's area.
+// it: the base ChainManagerMetrics.qml is tk's). screenWidth / screenHeight: the screen's area
+// before screen scaling (ChainManagerScreen: its size x Theme.uiScale).
 import QtQuick
 import ".."
 

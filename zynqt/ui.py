@@ -26,6 +26,7 @@ from zyngine import zynthian_lv2
 from zyngine.zynthian_signal_manager import zynsigman
 from zyngine.zynthian_state_manager import zynthian_state_manager
 from zyngui import zynthian_gui_config, zynthian_admin_settings, zynthian_help, zynthian_power_control, zynthian_wiring
+from zyngui import zynthian_ui_scale
 from zyngui.zynthian_websocket import zynthian_websocket_feedback
 
 from zynqt.bridge import SignalBridge
@@ -39,7 +40,9 @@ from zynqt.screens.menus import AddChain, MainMenu
 from zynqt.screens.chain_screens import Bank, Engine, MidiChannel, Preset, has_bank_dirs
 from zynqt.models.control_xy import ControlXY
 from zynqt.models.launcher import Launcher
-from zynqt.keypad_leds import KeypadLeds, current_screen_switch
+from zynqt.bar_actions import BarActions
+from zynqt.keypad_leds import KeypadLeds, current_screen_switch, current_workflow
+from zynqt import layout as zynlayout
 from zynqt.hw_input import HwInput, list_step
 from zynqt.screens.pattern_editor import PatternEditor
 from zynqt.screens.chain_manager import ChainManager
@@ -144,6 +147,8 @@ class ZynUI(QObject, zynthian_websocket_feedback):
     altModeChanged = Signal()
     keypadDockedChanged = Signal()
     animationsChanged = Signal()
+    uiScaleChanged = Signal()
+    layoutModeChanged = Signal()
     touchColumnChanged = Signal()
     activeChainChannelChanged = Signal()
     infoChanged = Signal()
@@ -181,6 +186,14 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         # ZYNTHIAN_QT_TOUCH_COLUMN is "on". Admin > Screen toggles and saves both
         self._animations = os.environ.get("ZYNTHIAN_QT_ANIMATIONS", "on").strip().lower() != "off"
         self._touch_column = os.environ.get("ZYNTHIAN_QT_TOUCH_COLUMN", "off").strip().lower() == "on"
+        # Screen scaling (zyngui.zynthian_ui_scale, percent): the configured value (Admin > Screen
+        # Scaling, ZYNTHIAN_UI_SCREEN_SCALE) and the one shown, which the UI_SCALE_* CUIAs and
+        # Ctrl +/-/0 change until UI_SCALE_RESET or a restart (not saved)
+        self._ui_scale_setting = zynthian_ui_scale.configured()
+        self._ui_scale = self._ui_scale_setting
+        # The layout mode (zynqt.layout: the frame around the screens; ZYNTHIAN_QT_LAYOUT, Admin >
+        # Layout), changed at run time without a new QML engine
+        self._layout_mode = zynlayout.configured()
         self.state_manager = zynthian_state_manager()
         self.chain_manager = self.state_manager.chain_manager
         self.cuia_queue = self.state_manager.cuia_queue
@@ -267,6 +280,9 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         self._startFinished.connect(self._start_finished)
         # The touch keypad's LEDs (zynthian_wsleds_v5)
         self.keypad_leds = KeypadLeds(self, self)
+        # The daw bar's per-screen actions (docs/qt-daw-actions.md)
+        self.bar_actions = BarActions(self, self)
+        self.currentScreenChanged.connect(self.bar_actions.refresh)
         self._status_timer = QTimer(self, interval=200)
         self._status_timer.timeout.connect(self._poll_status)
         self._status_timer.start()
@@ -521,6 +537,114 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         except Exception as e:
             logging.warning(f"Can't save the keypad setting: {e}")
 
+    # Layout mode (zynqt.layout, docs/qt-layout-modes.md): Main.qml loads the frame by it
+
+    @Property(str, notify=layoutModeChanged)
+    def layoutMode(self):
+        return self._layout_mode
+
+    @Slot(str)
+    def setLayoutMode(self, mode):
+        """Admin > Layout: shown at once, saved as ZYNTHIAN_QT_LAYOUT"""
+        mode = zynlayout.normalize(mode)
+        try:
+            zynconf.save_config({zynlayout.VAR: mode})
+        except Exception as e:
+            logging.warning(f"Can't save the layout setting: {e}")
+        if mode != self._layout_mode:
+            self._layout_mode = mode
+            logging.info(f"Layout {mode}")
+            self.layoutModeChanged.emit()
+
+    @Property(bool, notify=layoutModeChanged)
+    def layoutSheets(self):
+        """The layout shows the sheet screens (zynqt.layout.SHEET_SCREENS) as sheets over the
+        screen under them (daw); else full size, as always (keypad)"""
+        return self._layout_mode == "daw"
+
+    def sheet_base(self):
+        """The screen drawn under the current one when the layout shows it as a sheet, else None.
+        Only the presentation: the current screen, the history, BACK and what the websocket,
+        OSC and the drivers see stay the same"""
+        if self._layout_mode != "daw":
+            return None
+        return zynlayout.sheet_base(self.current_screen, self.screen_history)
+
+    # The layout's view of the screens. They notify with the screen (not with a signal of their
+    # own, which would update QML before the screen's other bindings and change the keypad
+    # layout's order of updates); QML bindings read zyn.layoutMode too for a change of the mode
+
+    @Property(str, notify=currentScreenChanged)
+    def baseScreen(self):
+        """The screen drawn full size: the current one, or the one under its sheet"""
+        return self.sheet_base() or self.current_screen
+
+    @Property(QObject, notify=currentScreenChanged)
+    def baseList(self):
+        """The selector screen drawn full size (None for screens with their own QML)"""
+        return self.list_screens.get(self.sheet_base() or self.current_screen)
+
+    @Property(bool, notify=currentScreenChanged)
+    def sheetShown(self):
+        """The current screen is shown as a sheet over baseScreen"""
+        return self.sheet_base() is not None
+
+    @Property(bool, notify=currentScreenChanged)
+    def canGoBack(self):
+        """There is a screen to go back to (the daw bar's back button)"""
+        return bool(self.screen_history)
+
+    @Property(str, notify=currentScreenChanged)
+    def layoutPanel(self):
+        """The daw bar's panel button that is lit (zynqt.layout.current_panel): by the screen
+        under a sheet"""
+        return zynlayout.current_panel(current_workflow(self.screen_history, self.current_screen),
+                                       self.sheet_base() or self.current_screen)
+
+    @Slot(str)
+    def panelSwitch(self, name):
+        """A panel button of the daw bar (zynqt.layout.PANEL_SWITCHES): its short CUIA, or its
+        bold one on its own screen (Tk's custom switch rule, as the keypad's keys)"""
+        pair = zynlayout.PANEL_SWITCHES.get(name)
+        if not pair:
+            logging.warning(f"no panel '{name}'")
+            return
+        short, bold = pair
+        cuia = bold if bold and current_screen_switch({"S": short, "B": bold}, self.get_current_screen()) else short
+        self.run_cuia_text(cuia)
+
+    def run_cuia_text(self, cuia):
+        """A CUIA as the wiring configuration writes it ("BACK B", "V5_ZYNPOT_SWITCH 2,S")"""
+        parts = cuia.split(" ", 1)
+        params = self.state_manager.parse_cuia_params(parts[1]) if len(parts) > 1 else []
+        self._run_cuia(parts[0], list(params or []))
+
+    @Slot(str, bool)
+    def barPress(self, name, held=False):
+        """A button of the daw bar (LayoutDaw.qml): a panel switch, or the CUIA of the keypad key
+        it stands for (zynqt.layout.BAR_CUIAS; long press: the key's bold action where touch needs
+        it)"""
+        if name in zynlayout.PANEL_SWITCHES:
+            self.panelSwitch(name)
+            return
+        pair = zynlayout.BAR_CUIAS.get(name)
+        if not pair:
+            logging.warning(f"no bar button '{name}'")
+            return
+        tap, hold = pair
+        self.run_cuia_text(hold if held and hold else tap)
+
+    @Property(QObject, constant=True)
+    def barActions(self):
+        """The daw bar's context area: the actions of the screen shown (zynqt.bar_actions)"""
+        return self.bar_actions
+
+    @Slot()
+    def dismissSheet(self):
+        """A sheet closed by touch (the scrim, its close button, a swipe): BACK, as the keypad's
+        BACK key (its BACK S CUIA), so the screen's own back handling and Tk's rules apply"""
+        self._run_cuia("BACK", ["S"])
+
     @Property(bool, notify=animationsChanged)
     def animations(self):
         return self._animations
@@ -533,6 +657,72 @@ class ZynUI(QObject, zynthian_websocket_feedback):
             zynconf.save_config({"ZYNTHIAN_QT_ANIMATIONS": "on" if self._animations else "off"})
         except Exception as e:
             logging.warning(f"Can't save the animations setting: {e}")
+
+    # Screen scaling: Main.qml lays the UI out in a window 1 / uiScale the size and draws it
+    # uiScale times larger (docs/qt-theming.md "Screen scaling")
+
+    @Property(float, notify=uiScaleChanged)
+    def uiScale(self):
+        return zynthian_ui_scale.factor(self._ui_scale)
+
+    @Property(int, notify=uiScaleChanged)
+    def uiScalePercent(self):
+        return self._ui_scale
+
+    @Property(int, notify=uiScaleChanged)
+    def uiScaleSetting(self):
+        return self._ui_scale_setting
+
+    def device_pixel_ratio(self):
+        """The screen's own scale (the compositor's output scale, QT_SCALE_FACTOR; fixed at start):
+        the window's device pixel ratio, else the primary screen's"""
+        try:
+            roots = self.frontend.engine.rootObjects() if self.frontend and self.frontend.engine else []
+            if roots:
+                return roots[0].devicePixelRatio()
+        except (AttributeError, RuntimeError):
+            pass
+        screen = QGuiApplication.primaryScreen()
+        return screen.devicePixelRatio() if screen is not None else 1.0
+
+    def ui_scale_text(self, percent=None):
+        """ "125%", with the screen's scale and what both give when the screen has one"""
+        return zynthian_ui_scale.effective_text(self._ui_scale if percent is None else percent,
+                                                self.device_pixel_ratio())
+
+    def set_ui_scale(self, percent, save=False, announce=True):
+        """Show the UI at percent (clamped); save: as the configured value too (Admin), else only
+        until UI_SCALE_RESET or a restart; announce: the short "Scale ..." message"""
+        percent = zynthian_ui_scale.clamp(percent)
+        if save:
+            try:
+                zynthian_admin_settings.set_screen_scale(percent)
+            except Exception as e:
+                logging.warning(f"Can't save the screen scaling: {e}")
+            self._ui_scale_setting = percent
+        changed = percent != self._ui_scale or save
+        self._ui_scale = percent
+        if changed:
+            logging.info(f"Screen scaling {self.ui_scale_text()}"
+                         f"{'' if save or percent == self._ui_scale_setting else ' (until reset)'}")
+            self.uiScaleChanged.emit()
+        if announce:
+            text = f"Scale {self.ui_scale_text()}"
+            if not save and percent != self._ui_scale_setting:
+                text += f"\n(Ctrl+0 / UI_SCALE_RESET: {zynthian_ui_scale.label(self._ui_scale_setting)})"
+            self.show_info(text, 2500)
+
+    def cuia_ui_scale_up(self, params=None):
+        """The whole UI one step larger (zynthian_ui_scale.STEPS) until UI_SCALE_RESET / restart"""
+        self.set_ui_scale(zynthian_ui_scale.step(self._ui_scale, 1))
+
+    def cuia_ui_scale_down(self, params=None):
+        """The whole UI one step smaller until UI_SCALE_RESET / restart"""
+        self.set_ui_scale(zynthian_ui_scale.step(self._ui_scale, -1))
+
+    def cuia_ui_scale_reset(self, params=None):
+        """Back to the configured scaling (Admin > Screen Scaling)"""
+        self.set_ui_scale(self._ui_scale_setting)
 
     @Property(bool, notify=touchColumnChanged)
     def touchColumn(self):

@@ -7,6 +7,8 @@ Item {
     id: root
 
     property var screen: null
+    // Shown in a narrow sheet (Main.qml, layouts with sheets): the list without the info pane
+    property bool compact: false
     readonly property bool isGrid: screen !== null && screen.viewKind === "grid"
     readonly property var entries: screen ? screen.entryModel : null
 
@@ -177,8 +179,8 @@ Item {
         anchors.rightMargin: hints.rightInset
         anchors.top: parent.top
         anchors.bottom: controls.top
-        width: root.isGrid ? 0 : parent.width * (cats.visible ? Theme.categoryInfoWidth : Theme.infoWidth)
-        visible: !root.isGrid
+        width: root.isGrid || root.compact ? 0 : parent.width * (cats.visible ? Theme.categoryInfoWidth : Theme.infoWidth)
+        visible: !root.isGrid && !root.compact
         icon: root.screen ? root.screen.currentIcon : ""
         info: root.screen ? root.screen.currentInfo : ""
         // Engines: quality stars and complexity gears (-1: none)
@@ -214,11 +216,13 @@ Item {
         visible: root.isGrid
         clip: true
         model: root.isGrid ? root.entries : null
-        readonly property int columns: {
+        readonly property int baseColumns: {
             const name = root.screen ? (root.screen.screenName || "") : ""
             const c = name === "main_menu" ? Theme.mainMenuColumns : (name === "add_chain" ? Theme.addChainColumns : 0)
             return c > 0 ? c : (root.screen ? root.screen.gridColumns : 4)
         }
+        // fewer, larger tiles when the screen is scaled up (Theme.fitCount)
+        readonly property int columns: Theme.fitCount(baseColumns)
         function reportLayout() { if (root.isGrid) root.screen.setGridLayout(columns, Theme.gridPlaceholders) }
         onColumnsChanged: reportLayout()
         Connections {
@@ -228,7 +232,10 @@ Item {
         Component.onCompleted: { reportLayout(); Qt.callLater(showCurrent) }
         cellWidth: sp > 0 ? 2 * Math.floor((root.width - sp) / (columns * 2)) : Math.floor(width / columns)
         cellHeight: sp > 0 ? 2 * Math.floor((root.height - sp) / (columns * 2))
-                           : Math.floor(height / Math.max(1, Math.ceil(count / columns)))
+                           // the rows fill the height; scaled up, as high as before scaling (the
+                           // grid scrolls) rather than squeezed into more rows
+                           : Math.floor(Math.min(height, Math.max(height / Math.max(1, Math.ceil(count / columns)),
+                                                                  height * Theme.uiScale / Math.max(1, Math.ceil(count / baseColumns)))))
         currentIndex: root.screen ? root.screen.index : -1
         // More rows than fit (tk: as many rows shown as columns, as Tk; other aspect ratios than
         // 5:3): the grid scrolls as Tk's canvas (drag, wheel) and keeps the selection in view

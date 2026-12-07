@@ -27,13 +27,35 @@ class MixerNav:
 
     def update_wsleds(self, leds):
         """zynthian_gui_mixer.update_wsleds: in ALT mode CTRL orange; in the launcher F3 (add
-        chain) orange too"""
+        chain) orange too, F1 / F2 (the clipboard) orange when empty, else blinking by what a paste
+        would do: green it can, orange the pad is the copy's own, red the pad doesn't take it"""
         if not self.ui.alt_mode:
             return
         wsl = self.ui.keypad_leds
         wsl.set_led(leds[15], wsl.wscolor_active2)
         if self.ui.current_screen == "launcher":
+            launcher = self.ui.launcher
+            for n, i in enumerate((10, 11)):
+                if launcher.clipboard[n] is None:
+                    wsl.set_led(leds[i], wsl.wscolor_active2)
+                else:
+                    can = launcher.can_paste(n)
+                    wsl.blink(leds[i], wsl.wscolor_red if can is None
+                              else wsl.wscolor_active if can else wsl.wscolor_active2)
             wsl.set_led(leds[12], wsl.wscolor_active2)
+
+    def bar_actions(self):
+        """The daw bar's context buttons (docs/qt-daw-actions.md): what the kit reaches with knob
+        pushes and bold keys and the strips' touch doesn't: add a chain (knob 3 push), move the
+        active one (knob 3 bold), the chain manager (BACK bold; the bar's ← is hidden on the
+        mixer, which has no history), the ALSA mixer (the MIX key's bold press)"""
+        return [
+            {"id": "add", "label": "ADD", "title": "Add chain", "tap": "V5_ZYNPOT_SWITCH 2,S"},
+            {"id": "move", "label": "MOVE", "title": "Move chain", "tap": "V5_ZYNPOT_SWITCH 2,B",
+             "active": self.chain_manager.get_active_chain() is not None},
+            {"id": "chains", "label": "CHAINS", "title": "Chain manager", "tap": "BACK B"},
+            {"id": "alsa", "label": "ALSA", "title": "ALSA mixer", "tap": "SCREEN_ALSA_MIXER"},
+        ]
 
     def cuia_back(self, params=None):
         """BACK:B on the mixer: the chain manager (zynthian_gui_mixer.cuia_back)"""

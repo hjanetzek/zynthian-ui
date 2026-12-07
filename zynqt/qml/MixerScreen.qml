@@ -19,9 +19,22 @@ Item {
     // reached and the view never goes past the start or the end. The ListView is placed from
     // its originX (strips.applyOffset): contentX alone drifted by a part of a strip when the
     // strips changed width or rows came and went (snapshot loads, screen scaling).
-    property int chainOffset: 0
-    property int phraseOffset: 0
-    readonly property real launcherScroll: phraseOffset * padHeight
+    // A drag moves them freely and they settle on whole ones when it ends (SnapAxis: a flick
+    // glides on first, animated unless Admin > Animations is off).
+    SnapAxis {
+        id: hAxis
+        step: root.stripWidth
+        maxOffset: Math.max(0, strips.count - root.pageChains)
+    }
+    SnapAxis {
+        id: vAxis
+        step: root.padHeight
+        maxOffset: root.launcher ? Math.max(0, root.launcher.phrases - root.shownPads) : 0
+    }
+    property alias chainOffset: hAxis.offset
+    property alias phraseOffset: vAxis.offset
+    readonly property real stripsScroll: hAxis.position
+    readonly property real launcherScroll: vAxis.position
 
     // Geometry as zynthian_gui_mixer.update_layout
     // Screen scaling (docs/qt-theming.md): parts of the height and the strip count go by the
@@ -56,23 +69,19 @@ Item {
             offset = sel < offset ? sel : sel - page + 1
         return Math.max(0, Math.min(offset, n - page))
     }
-    function clampOffsets() {
-        chainOffset = Math.max(0, Math.min(chainOffset, strips.count - pageChains))
-        if (launcher)
-            phraseOffset = Math.max(0, Math.min(phraseOffset, launcher.phrases - shownPads))
-    }
     // The view to the selection (the active chain, the selected phrase)
     function syncView() {
         const row = typeof mixerStrips.activeRow === "number" ? mixerStrips.activeRow : -1
-        chainOffset = follow(chainOffset, row, strips.count, pageChains)
+        // glided there (SnapAxis.moveTo: the snap's animation; not during a drag)
+        hAxis.moveTo(follow(hAxis.target, row, strips.count, pageChains))
         if (launcher)
-            phraseOffset = follow(phraseOffset, launcher.phrase, launcher.phrases, shownPads)
+            vAxis.moveTo(follow(vAxis.target, launcher.phrase, launcher.phrases, shownPads))
         strips.applyOffset()
     }
     onPageChainsChanged: syncView()
     onStripWidthChanged: syncView()
     onShownPadsChanged: syncView()
-    onChainOffsetChanged: strips.applyOffset()
+    onStripsScrollChanged: strips.applyOffset()
     Connections {
         target: root.launcher
         function onPhraseChanged() { root.syncView() }
@@ -115,7 +124,7 @@ Item {
         boundsBehavior: Flickable.StopAtBounds
         interactive: false   // Tk: swipe on the legend scrolls (below)
         highlightMoveDuration: 0
-        // No current item: the view only moves with root.chainOffset
+        // No current item: the view only moves with root.stripsScroll
         currentIndex: -1
         highlightFollowsCurrentItem: false
         model: mixerStrips
@@ -126,11 +135,11 @@ Item {
             levels: root.stripLevels
             meters: mixerMeters
         }
-        // The view at root.chainOffset, from originX (which moves when rows are inserted or
+        // The view at root.stripsScroll (chainOffset and a drag), from originX (which moves when rows are inserted or
         // removed or the strips change width)
         function applyOffset() {
-            const x = originX + root.chainOffset * root.stripWidth
-            if (Math.abs(contentX - x) > 0.5)
+            const x = originX + root.stripsScroll
+            if (Math.abs(contentX - x) > 0.01)
                 contentX = x
         }
         onOriginXChanged: applyOffset()
@@ -140,17 +149,12 @@ Item {
         // strips' width change, before the new origin is known): back to the offset after it
         onContentXChanged: Qt.callLater(applyOffset)
         onContentWidthChanged: Qt.callLater(applyOffset)
-        // A sideways swipe (Tk: on the legend row) scrolls the strips by whole strips
+        // A sideways swipe (Tk: on the legend row) scrolls the strips (they settle on whole ones)
         DragHandler {
             target: null
             yAxis.enabled: false
-            property int start: 0
-            onActiveChanged: if (active) start = root.chainOffset
-            onTranslationChanged: if (active) {
-                root.chainOffset = start - Math.round(Theme.localDrag(parent, centroid).x / root.stripWidth)
-                root.clampOffsets()
-                strips.applyOffset()
-            }
+            onActiveChanged: active ? hAxis.begin() : hAxis.end()
+            onTranslationChanged: if (active) hAxis.move(Theme.localDrag(parent, centroid).x)
         }
     }
 
@@ -314,19 +318,22 @@ Item {
                     }
                 }
             }
-            // A vertical drag scrolls all columns by whole pads, the wheel by one
+            // A drag on the pads scrolls them both ways (settling on whole strips and pads), the
+            // wheel by one pad
             DragHandler {
                 target: null
-                xAxis.enabled: false
-                property int start: 0
-                onActiveChanged: if (active) start = root.phraseOffset
+                onActiveChanged: {
+                    if (active) { hAxis.begin(); vAxis.begin() }
+                    else { hAxis.end(); vAxis.end() }
+                }
                 onTranslationChanged: if (active) {
-                    root.phraseOffset = start - Math.round(Theme.localDrag(parent, centroid).y / root.padHeight)
-                    root.clampOffsets()
+                    const d = Theme.localDrag(parent, centroid)
+                    hAxis.move(d.x)
+                    vAxis.move(d.y)
                 }
             }
             WheelHandler {
-                onWheel: (event) => { root.phraseOffset -= event.angleDelta.y > 0 ? 1 : -1; root.clampOffsets() }
+                onWheel: (event) => vAxis.stepBy(event.angleDelta.y > 0 ? -1 : 1)
             }
         }
         // Launcher mode: the peak meters over the buttons' right side (set_launcher_mode: dpm_bg,

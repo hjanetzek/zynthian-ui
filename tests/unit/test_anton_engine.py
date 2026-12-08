@@ -72,6 +72,8 @@ class FakeZe:
         self.touches = []
         self.pots = []              # (slot, control, pot, event, delta, timeout)
         self.no_callbacks = set()   # widgets whose scripts set no knob / touch callbacks (API 4 flags)
+        self.port_maps = {}         # slot => the port map given (API 10), kept across loads and restores
+        self.default_routes = {"midi2": "chain"}    # the default: the preset's device on port 2
 
     def _call(self, name, *args):
         self.calls.append((name, threading.current_thread().name, args))
@@ -114,8 +116,48 @@ class FakeZe:
 
     def source_unload(self, slot, timeout_ms=10000):
         self._call("source_unload", slot)
-        self._exclusive("anton_source_unload", slot, lambda: self.sources.pop(slot, None))
+        self._exclusive("anton_source_unload", slot, lambda: (self.sources.pop(slot, None),
+                                                               self.port_maps.pop(slot, None)))
         return 0
+
+    PORT_IDS = ("usbdev1", "usbdev2", "ctrl", "midi1", "midi2", "usbhost1", "usbhost2")
+    PORT_JACK = {"usbdev1": "Port 1 out", "usbdev2": "Port 2 out", "ctrl": "CTRL out", "midi1": "MIDI 1 out",
+                 "midi2": "MIDI 2 out", "usbhost1": "usbhost1", "usbhost2": "usbhost2"}
+
+    def source_ports(self, slot, map=None, timeout_ms=2000):
+        """API 10: the doubling check (EREFUSED), the map kept until replaced, CONTROLS_CHANGED"""
+        self._call("source_ports", slot, map, timeout_ms)
+        self._source("anton_source_ports", slot)
+        if isinstance(map, str):
+            map = json.loads(map) if map not in ("", "null") else None
+        if map is not None:
+            chained = {}
+            for pid, out in (map.get("outputs") or {}).items():
+                if pid not in self.PORT_IDS:
+                    raise AntonError("anton_source_ports", -1, f"no output {pid}")
+                if out.get("to") == "chain" and pid[-1].isdigit():
+                    chained.setdefault(pid[-1], []).append(pid)
+            for number, ids in chained.items():
+                if len(ids) > 1 and not map.get("merge"):
+                    raise AntonError("anton_source_ports", -6, f"{' and '.join(ids)} both to the chain "
+                                     f"(port {number}) without \"merge\": true")
+        self.port_maps[slot] = json.loads(json.dumps(map)) if map is not None else None
+        self.views.append((slot, 3, 0, 0))
+        return 0
+
+    def _ports_stats(self, slot):
+        given = self.port_maps.get(slot)
+        outputs = {}
+        for pid in self.PORT_IDS:
+            name = self.sources[slot]["jackname"]
+            if given is None:
+                to, label = self.default_routes.get(pid, "port"), ""
+            else:
+                out = (given.get("outputs") or {}).get(pid, {})
+                to, label = out.get("to", "port"), out.get("label", "")
+            outputs[pid] = {"to": to, "label": label, "jackPort": f"{name}:{self.PORT_JACK[pid]}"}
+        return {"given": given is not None, "merge": bool(given and given.get("merge")), "dropped": 0,
+                "outputs": outputs, "inputs": (given or {}).get("inputs", {})}
 
     def _source(self, name, slot):
         if slot not in self.sources:
@@ -164,7 +206,7 @@ class FakeZe:
 
     def stats(self):
         self._call("stats")
-        return {"api": 4}
+        return {"api": 10, "sources": [{"slot": slot, "ports": self._ports_stats(slot)} for slot in self.sources]}
 
     def read_log(self):
         lines, self.log = self.log, []
@@ -568,6 +610,7 @@ def test_edead_stops_the_runtime_for_the_session_and_says_so_once(lib, tmp_path)
     modulation = engine.state_manager.modulation
     assert wait_for(lambda: modulation.get_source("proc:7:1.1.output") is not None)
     ze = lib["ze"]
+    stats_before = sum(1 for c in ze.calls if c[0] == "stats")     # the load's (the port map's defaults)
     ze.dead = True
     ze.values.append((0, 3, "value", 5.0, 5, 0, "5"))     # still in the ring: handed out first
     ze.log.append((0, 99, "reset requested"))
@@ -575,7 +618,7 @@ def test_edead_stops_the_runtime_for_the_session_and_says_so_once(lib, tmp_path)
     with pytest.raises(AntonError):
         runtime.poll()     # alive() says dead: the log first, what is left in the rings, then ANTON_EDEAD
     assert not ze.values and not ze.log
-    assert not any(c[0] == "stats" for c in ze.calls)
+    assert sum(1 for c in ze.calls if c[0] == "stats") == stats_before
     runtime.on_dead()   # the poller's reaction to the error
     assert runtime.dead and lib["notices"] == [rtmod.MSG_DEAD]
     assert modulation.get_source("proc:7:1.1.output") is None

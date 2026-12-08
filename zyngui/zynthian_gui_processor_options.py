@@ -89,6 +89,11 @@ class zynthian_gui_processor_options(zynthian_gui_selector_info):
             if self.last_random:
                 self.list_data.append((self.undo_randomize, None, "Undo Randomize", ["Undo the last parameter randomization.", "back.png"]))
 
+        if hasattr(getattr(self.processor, "engine", None), "get_port_outputs"):
+            # A Lua Sources (AT) processor's port map (docs/anton-engine.md "Port map")
+            self.list_data.append((self.anton_outputs, None, "Outputs",
+                                   ["Where each of the source's MIDI outputs goes: the chain, off, a MIDI device, "
+                                    "the USB gadget or another chain.", "midi_output.png"]))
         self.list_data.append((self.midi_clean, None, "Clean MIDI-learn",
                                ["Remove CC bindings from all parameters in this processor.", "delete_presets.png"]))
         #self.list_data.append((self.control_view, None, "Control View"))
@@ -142,6 +147,61 @@ class zynthian_gui_processor_options(zynthian_gui_selector_info):
 
     def show_details(self):
         self.zyngui.screens["engine"].show_details(self.processor.eng_code)
+
+    # Outputs of a Lua Sources (AT) processor: its port map (zyngui.zynthian_anton_ports_data)
+
+    def anton_outputs(self):
+        from zyngine.zynthian_engine_anton import port_destinations
+        from zyngui.zynthian_anton_ports_data import output_rows
+        engine = self.processor.engine
+        engine.refresh_port_routes()
+
+        def options():
+            destinations = port_destinations(self.zyngui.state_manager, self.processor.chain)
+            opts = {}
+            if engine.port_error:
+                opts[f"\u26a0 Refused: {engine.port_error}"] = [None, [engine.port_error, "midi_output.png"]]
+            for title, info, row in output_rows(engine, destinations):
+                opts[title] = [row, [info, "midi_output.png"]]
+            if engine.port_merge_matters():
+                opts[("\u2612 " if engine.port_merge else "\u2610 ") + "Merge"] = "merge"
+            if engine.get_port_state() is not None:
+                opts["Reset to default"] = "reset"
+            return opts
+
+        def selected(label, value):
+            if value == "merge":
+                engine.set_port_merge(not engine.port_merge)
+            elif value == "reset":
+                engine.reset_ports()
+            elif isinstance(value, dict):
+                self.anton_output_targets(value)
+
+        self.zyngui.screens['option'].config(f"{self.processor.get_basepath()} > Outputs", options, selected, False)
+        self.zyngui.show_screen('option')
+
+    def anton_output_targets(self, row):
+        from zyngine.zynthian_engine_anton import port_destinations
+        from zyngui.zynthian_anton_ports_data import target_options
+        engine = self.processor.engine
+        destinations = port_destinations(self.zyngui.state_manager, self.processor.chain)
+        opts = {}
+        for title, target, info in target_options(engine, row["id"], destinations):
+            if target == "":
+                opts[f"> {title}"] = None
+            else:
+                mark = "\u2612 " if target == row["target"] else "\u2610 "
+                opts[mark + title] = [("target", target), [info, "midi_output.png"]]
+
+        def selected(label, value):
+            if value:
+                error = engine.set_port_target(row["id"], value[1])
+                if error:
+                    self.zyngui.show_info(f"Refused: {error}")
+                self.anton_outputs()
+
+        self.zyngui.screens['option'].config(f"{row['name']} \u2192", opts, selected)
+        self.zyngui.show_screen('option')
 
     def add_processor(self, proc_type=None):
         if proc_type is None:

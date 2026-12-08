@@ -164,19 +164,17 @@ QtObject {
     // the entries' fill when not selected (transparent: plain rows on listBackground)
     property color listRowFill: panel
     property color listHeaderFrame: "transparent"
-    // The Grid layouts' tabs (groups, slots, pages) that aren't selected: fill and a 1 px
+    // The Grid layouts' page tabs that aren't selected: fill and a 1 px
     // outline (transparent: none)
     property color tabFill: separator
     property color tabFrame: "transparent"
     // The Grid layouts' frame: the tab bars' height and text size (0: the layout's, from its
-    // height), their text's weight and caps, the slot bar's height (times the bars'), the row
-    // numbers plain text when not active (false: alternating tiles), the group titles centred
+    // height), their text's weight and caps, the row numbers plain text when not active (false: alternating tiles), the group titles centred
     // in caps in their section colour (false: left, textOff)
     property real gridPagesBarHeight: 0
     property real gridPagesBarTextSize: 0
     property int gridPagesBarWeight: Font.Normal
     property bool gridPagesBarCaps: false
-    property real gridPagesSlotBarScale: 1
     property bool gridPagesRowPlain: false
     property bool gridPagesGroupTitleCentred: false
 

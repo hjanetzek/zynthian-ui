@@ -25,11 +25,11 @@ screen of its own: navigation, encoder pushes, MIDI learn, the controller option
 
 ## What it shows
 
-- **The group bar**: the chains in zynthian's order (title and MIDI channel), the active one lit,
-  each with a colour of the theme's `controlGridColors` at its bottom edge.
-- **The slot tiles** of the active chain: "Chain" (the chain controllers' pages, when there are
-  any: docs/chain-controller-pages.md), the processors in chain order, "Mixer" (the chain's mixer
-  strip, zynmixer `MI` / `MR`).
+- **No chain or slot bars** (2026-12-08): the chain and its slot, "Chain" (the chain controllers'
+  pages, when there are any: docs/chain-controller-pages.md), a processor or "Mixer" (the
+  chain's mixer strip, zynmixer `MI` / `MR`), are chosen in the chain options side bar, so the
+  grid gets the height. The model keeps them (`groups`, `slots`, `tapGroup`, `tapSlot`; groups:
+  the chains in zynthian's order with title, MIDI channel and colour index).
 - **The page tabs** of the current slot (only with more than one page).
 - **The page**: rows of cells; above each row a label band (runs of a group's cells: the group's
   name, a line in its section's colour); at the left the row numbers (control sets of two rows
@@ -287,8 +287,9 @@ Electra itself). `GridModel(chain_manager, columns=6, rows=6, encoders=None)`:
 
 ## Touch
 
-- group bar: activate the chain; slot tiles: that slot where zynthian last was (the selected
-  processor without controllers: its banks / presets); page tabs: the page's first row; a row
+- (the chain options side bar, via the model's `tapGroup` / `tapSlot`: activate the chain; that
+  slot where zynthian last was, the selected processor without controllers: its banks /
+  presets); page tabs: the page's first row; a row
   number: that row;
 - cells as the grid layouts' (`GridCellTouch`): drag or wheel turns it (the active row stays),
   a tap selects its row and presses toggles / triggers / lists / files (MIDI learning: learns

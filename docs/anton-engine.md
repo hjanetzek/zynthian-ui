@@ -140,6 +140,9 @@ setup: Euclidean 1.2 (CLK SRC MIDI) into Nekobi, Send LFO's lane bound to Nekobi
   changes it (`port1` for presets that send on USB Dev port 1, `port2`, `din2`, `ctrl`, `merge`).
   Euclidean's "USB Dev" output actually goes to USB Dev port 2 (a preset bug), so `din1` is what
   works with the community presets as they are.
+- **Since API 10** the library picks `midi_out`'s output from the preset's devices when no port map
+  is given: the device port in `jack_out`'s family (`din1`: MIDI IO), so Acid Machine (device on
+  port 2) plays from MIDI IO 2. The processor's port map ("Port map" below) overrides it.
 - **Transport**: zynseq is the JACK timebase master; the runtime turns JACK transport into MIDI
   clock, Start/Stop/Continue and Song Position on MIDI IO port 1 (the clock port) of every
   source. Euclidean follows it with CLK SRC "MIDI Clock" (it comes with "Internal": set it on its
@@ -264,6 +267,74 @@ and are part of the controllers' signature, so they are read again). The electra
   (dormant: the same lane id comes back with the same preset). The id form `proc:<id>:...` follows
   snapshot merges.
 
+## Port map
+
+Each source has the unit's MIDI outputs (`midi1`, `midi2` MIDI IO, `usbdev1`, `usbdev2` USB DEV,
+`usbhost1`, `usbhost2` USB HOST, `ctrl`), each with a JACK port of its own (`MIDI 1 out`, `MIDI 2
+out`, `Port 1 out`, `Port 2 out`, `usbhost1`, `usbhost2`, `CTRL out`) beside the chain's
+`midi_out`. The port map (anton-ctrl API 10, `anton_source_ports`; anton-ctrl `include/anton.h`
+"The port map", `docs/port-map-plan.md` §7-§8) says per output where it goes. The engine's side
+(P3, P4 of that plan):
+
+- **The model** (per processor, `engine.port_outputs`): per output id one of `"chain"` (the
+  chain's `midi_out`, merged with the other outputs there), `"off"` (dropped), `"dev:<uid>"` (a
+  MIDI output device of `zynautoconnect.devices_out` by its uid, as a chain's MIDI outputs keep
+  them: hardware MIDI outs, USB MIDI devices, the USB gadget `USB:f_midi OUT 1`, network and BLE
+  ports) or `"chain:<id>"` (another chain's MIDI input: its first MIDI processors, else its first
+  synth, as chain-to-chain routing connects them); an output not in the model follows the
+  library's default. Plus `merge` (`engine.port_merge`). One destination per output.
+- **Storage**: in the processor's plugin state (the snapshot's `zs3-0` `lv2_state`, beside the
+  electra-state) under the key `zynthian_port_map`: `{"outputs": {...}, "merge": false}`, absent
+  for the default. `set_plugin_state()` takes it out before writing the library's `state.json`
+  (the map is the host's, not the preset's). A snapshot without it brings back the default. ZS3s
+  don't touch it (no plugin state in them).
+- **The map sent** (`build_port_map`): nothing (`None`, the library's default) while no output is
+  set; else every output: Chain -> `"to": "chain"`, label "Chain"; Off -> `null`, "Off"; a
+  destination -> `"port"`, label its short name (the device's name, the chain's name; <= 10
+  characters); an output the model leaves out -> the library's default route for it, no label. The
+  input the chain feeds (`usbdev1`, `Port 1 in`) is labelled "Chain In".
+- **Applying** (`_apply_ports`, on the runtime's worker, waited for): after every load and state
+  restore (first back to the default to read its routes from `anton_stats` `sources[].ports`, then
+  the map) and after each change. No source yet (and `ANTON_ENOSOURCE` during a reload): the map
+  waits for the next load, which applies it. After each apply the MIDI autoconnect runs.
+- **Refusals** (`ANTON_EREFUSED`: two interfaces of one port number to the chain without merge;
+  `ANTON_EINVAL`): the library keeps the old map; the engine keeps the reason
+  (`engine.port_error`, logged as a warning), the model as wanted and the outputs in effect
+  (`engine.port_applied`, what autoconnect connects). A saved map refused at restore leaves the
+  source on the library's default (the whole map is refused) until it is fixed (Merge).
+- **Connections**: `zynautoconnect.add_processor_port_routes()` asks each processor's engine for
+  `get_midi_port_routes()` (`[(JACK port, "dev" | "to-chain", uid | chain id)]`) and adds those
+  routes to the MIDI autoconnect's required routes, by the ports' real names (pipewire-jack keeps
+  no aliases). An absent device or chain: nothing connected, the picker says "(absent)".
+- **Labels in the preset**: a relabelling raises `CONTROLS_CHANGED`, which re-reads the page views
+  (`on_lib_view`): Acid Machine's PORT list shows the map's labels.
+
+### The Outputs picker
+
+Processor options -> **Outputs** (Qt `zynqt/screens/anton_ports.py`, Tk in
+`zynthian_gui_processor_options`, lists shared in `zyngui/zynthian_anton_ports_data.py`): one row
+per output, `MIDI IO 2 · MIDI Out -> Default (Chain)` (the unit's name, the preset's device names
+on that port number from its `devices`, the target or the default's route); the info pane has the
+label on the unit and the JACK port. Selecting one offers Default, Chain, Off, then the devices and
+the other chains. A refused map shows its reason as the first row; **Merge** appears when two
+interfaces of one port number go to the chain (or merge is on); **Reset to default** when a map is
+set.
+
+Checked in the Qt QEMU VM (anton-ctrl package, API 10; `snd-seq-dummy`'s Midi Through as the
+hardware out, no USB gadget there): Acid Machine's PORT list shows "Midi Throu" / "Chain"; MIDI IO
+1 -> Midi Through connects `anton-01:MIDI 1 out` to its playback port; USB DEV 2 -> Chain beside
+MIDI IO 2 is refused with the library's reason, Merge takes it; the map survives a restart (last
+state) and the connections come back; USB DEV 1 -> another MIDI chain connects `anton-01:Port 1 out`
+to `anton-02:Port 1 in`. Screenshots in zynthian-stuff `screenshots/anton-ports/`.
+
+### A master instance
+
+A MIDI chain of its own with an AT processor (Add Chain -> MIDI -> a Lua Sources entry; nothing
+new: MIDI chains exist for MIDI tools): it gets selection, a Grid tab, snapshots, ZS3s and routing.
+Its outputs start at the library's default (the preset's device port to the chain's `midi_out`,
+which the chain's MIDI output routing sends on); the Outputs picker maps them to hardware outs, USB
+devices, the USB gadget (`ctrl` -> the gadget: the DrivenByMoss / editor case) or other chains.
+
 ## State
 
 - Saved as the processor's **plugin state** in the snapshot, the per-processor hook
@@ -307,6 +378,10 @@ Each source runs while its processor exists, whichever chain is shown: nothing s
   the feedback rules, `CONTROLS_CHANGED`, ring overflow, lanes and their ids, the state round trip
   (portable form, a state into a slot without a source), ANTON_EDEAD (from a call, and from `anton_alive` with
   the rings drained first), the log levels, `anton_destroy` at exit.
+- `tests/unit/test_anton_ports.py`: the port map from the model, applied after load and restore
+  (the default's routes first), ENOSOURCE waiting for the load, a refusal and Merge, the snapshot
+  round trip, autoconnect of the mapped outputs (fake JACK), the destinations, the Qt and Tk
+  pickers.
 - `tests/native/zynseq/test_sequence.py::test_jack_position_moves_within_the_beat_and_counts_bars`.
 - End to end: the Qt QEMU VM with the library built there (below), `ZYNTHIAN_ANTON_LIB` pointing
   at it.

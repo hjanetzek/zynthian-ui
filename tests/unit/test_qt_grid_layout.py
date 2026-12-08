@@ -142,6 +142,8 @@ class UI(QtCore.QObject):
 def screen(app, monkeypatch):
     from zynqt.screens import control
     monkeypatch.setenv(control.LAYOUT_VAR, "grid")
+    from zyngui import zynthian_gui_config
+    monkeypatch.setattr(zynthian_gui_config, "kit_version", "V5")   # a V5 kit: windows of 4 columns
     a, b = Chain(1, "Lead", 5), Chain(2, "Pad", 1)
     cm = ChainManager([a, b])
     ui = UI(cm)
@@ -259,3 +261,33 @@ def test_switch_layouts_back(screen):
     cc.set_layout_setting("grid4x2")
     assert cc.gridPagesLayout and cc.grid_pages.columns == 4 and cc.grid_pages.rows == 2
     assert all(c.span <= 4 for c in cc.grid_pages.model.cells)
+
+
+def test_whole_row_without_a_kit(app, monkeypatch):
+    """Without a V4 / V5 kit (touch, desktop) the active row is one window of all its columns: the
+    whole row is lit, no window stepping; columns beyond chain control's four slots still take a
+    tap and a long press"""
+    from zyngui import zynthian_gui_config
+    from zynqt.screens import control, control_grid_pages
+    monkeypatch.setattr(zynthian_gui_config, "kit_version", "CUSTOM")
+    assert control_grid_pages.encoders() is None
+    monkeypatch.setattr(zynthian_gui_config, "kit_version", "V5")
+    assert control_grid_pages.encoders() == 4
+    monkeypatch.setattr(zynthian_gui_config, "kit_version", "CUSTOM")
+    monkeypatch.setenv(control.LAYOUT_VAR, "grid")
+    cm = ChainManager([Chain(1, "Lead", 5), Chain(2, "Pad", 1)])
+    cc = control.ChainControl(UI(cm))
+    cc.build()
+    m = cc.grid_pages.model
+    assert m.windows == 1 and m.window_columns() == list(range(m.columns))
+    assert cc.grid_pages.windowCount == m.columns
+    cc.navigate("down")
+    assert (m.row, m.window) == (1, 0)         # the next row, no second window
+    shown = []
+    monkeypatch.setattr(cc, "show_modulation", lambda z: shown.append(z))
+    # column 5: no chain control slot (there are four), still no error
+    p = cc.grid_pages._cells[m.row * m.columns + 5]
+    p.optionsAt(0.0)
+    p.tappedAt(0.0)
+    p._learn(5, 5)
+

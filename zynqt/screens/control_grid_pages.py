@@ -23,6 +23,7 @@ import time
 from PySide6.QtCore import QByteArray, QObject, QTimer, Property, Signal, Slot
 
 from zyngui import zynthian_control_grid_data as gd
+from zyngui import zynthian_gui_config
 from zyngui import zynthian_grid_model as em
 from zynqt.screens.control import ControllerProxy
 
@@ -31,7 +32,14 @@ LAYOUTS = {
     "grid": (6, 6),             # as the Electra One mk2's grid
     "grid4x2": (4, 2),          # as the Electra Mini's (experimental: its encoder mapping comes later)
 }
-ENCODERS = 4                    # zynthian's (V5): chain control's controller slots
+KIT_ENCODERS = 4                # a V4 / V5 kit's encoders: chain control's controller slots
+
+
+def encoders():
+    """How many columns of the active row the encoders drive: a V4 / V5 kit's 4 (windows of 4
+    columns), else None: the whole row (touch, desktop; no window stepping)"""
+    return KIT_ENCODERS if zynthian_gui_config.check_kit_version(["V4", "V5"]) else None
+
 MAX_CELLS = max(c * r for c, r in LAYOUTS.values())
 POT_TOUCH_MS = 600              # an encoder on a widget is "touched" until this long after its last turn
 # ANTON_TOUCH_* / ANTON_POT_* (electra-one include/anton.h)
@@ -400,7 +408,7 @@ class GridPagesCellProxy(ControllerProxy):
             return
         c = self.control
         if c.midi_learning or c.note_learn or getattr(c, "mod_learning", False):
-            c.controllers[i].touched()
+            self._learn(i, column)
             return
         z = self.model.press(self._place(column))
         if z is not None:
@@ -428,9 +436,11 @@ class GridPagesCellProxy(ControllerProxy):
     def optionsAt(self, dx):
         """A long press: the controller's detail view (its modulation, its MIDI learn and the
         options; docs/qt-grid-layout.md "Modulation")"""
-        i = self._select(self._column(dx))
-        if i >= 0 and self.control.controllers[i].zctrl is not None:
-            self.control.show_modulation(self.control.controllers[i].zctrl)
+        column = self._column(dx)
+        if self._select(column) >= 0:
+            z = self.model.zctrl_at(self._place(column))
+            if z is not None:
+                self.control.show_modulation(z)
 
     @Slot()
     def touched(self):
@@ -441,9 +451,25 @@ class GridPagesCellProxy(ControllerProxy):
         """A drag started: while MIDI learning, learn it (its row selected first)"""
         c = self.control
         if (c.midi_learning or getattr(c, "mod_learning", False)) and self.cell is not None:
-            i = self._select(self._column(dx))
+            column = self._column(dx)
+            i = self._select(column)
             if i >= 0:
-                c.controllers[i].touched()
+                self._learn(i, column)
+
+    def _learn(self, i, column):
+        """While learning: chain control's controller slot i learns it (MIDI, modulation); a column
+        beyond the slots (a 6-column window without a kit's encoders): modulation learn only, MIDI
+        learn needs a slot (the 4-encoder mapping comes later)"""
+        c = self.control
+        if i < len(c.controllers):
+            c.controllers[i].touched()
+            return
+        from zynqt.screens.control import _mod
+        z = self.model.zctrl_at(self._place(column))
+        if z is not None and _mod(c).learn.active:
+            _mod(c).target(z)
+        else:
+            logging.debug(f"Grid: no controller slot for column {column} (MIDI learn needs one)")
 
 
 class GridPagesModel(QObject):
@@ -459,7 +485,7 @@ class GridPagesModel(QObject):
         self.control = control
         self.name = "grid"
         columns, rows = LAYOUTS[self.name]
-        self.model = em.GridModel(control.chain_manager, columns, rows, ENCODERS)
+        self.model = em.GridModel(control.chain_manager, columns, rows, encoders())
         self.model.on_group = self._on_group
         self.model.on_screen = self._on_screen
         self.model.add_listener(self._event)
@@ -480,7 +506,7 @@ class GridPagesModel(QObject):
         if name in LAYOUTS and name != self.name:
             self.name = name
             columns, rows = LAYOUTS[name]
-            self.model.set_size(columns, rows, ENCODERS)
+            self.model.set_size(columns, rows, encoders())
             self._sync()
             self.layoutChanged.emit()
 

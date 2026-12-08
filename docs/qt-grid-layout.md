@@ -20,8 +20,15 @@ screen of its own: navigation, encoder pushes, MIDI learn, the controller option
 
 | Layout | Grid | Encoders |
 |---|---|---|
-| `grid` | 6 columns x 6 rows (the Electra One mk2's: 3 control sets of 2 rows) | the active row; zynthian's 4: columns 0-3, then 4-5 |
+| `grid` | 6 columns x 6 rows (the Electra One mk2's: 3 control sets of 2 rows) | the whole active row; with a V4 / V5 kit's 4 encoders (`ZYNTHIAN_KIT_VERSION` V4* / V5*): columns 0-3, then 4-5 |
 | `grid4x2` | 4 x 2 (the Mini's; experimental, its own encoder mapping comes later) | the active row (4 columns: one window) |
+
+**Encoders** (2026-12-08): without a V4 / V5 kit set explicitly (touch, desktop: `CUSTOM`), the
+active row is one window of all its columns (`control_grid_pages.encoders()` None), so the
+whole row of 6 is lit and selected. A tap or long press works on every column; chain control's
+four controller slots hold the row's first four (columns 4-5 have no slot: MIDI learn there
+needs one, modulation learn works). The mapping of 4 encoders onto 6 columns without windows is
+left for later.
 
 ## What it shows
 

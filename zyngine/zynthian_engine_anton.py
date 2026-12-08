@@ -73,6 +73,127 @@ JACK_OUT = os.environ.get("ZYNTHIAN_ANTON_JACK_OUT", "din1")
 JACK_OUT_CODES = {"port1": 0, "port2": 1, "ctrl": 2, "din1": 3, "din2": 4, "merge": -1}   # ANTON_PORT_*
 
 
+# ------------------------------------------------------------------------------
+# The port map (API 10, anton_source_ports; docs/anton-engine.md "Port map")
+# ------------------------------------------------------------------------------
+
+# The unit's outputs as the map names them, in the order the picker lists them; the unit's names
+# for them; their own JACK ports (M3's names, then usbhost1/2: include/anton.h "The port map")
+PORT_IDS = ("midi1", "midi2", "usbdev1", "usbdev2", "usbhost1", "usbhost2", "ctrl")
+PORT_NAMES = {"midi1": "MIDI IO 1", "midi2": "MIDI IO 2", "usbdev1": "USB DEV 1", "usbdev2": "USB DEV 2",
+              "usbhost1": "USB HOST 1", "usbhost2": "USB HOST 2", "ctrl": "CTRL"}
+PORT_JACK = {"midi1": "MIDI 1 out", "midi2": "MIDI 2 out", "usbdev1": "Port 1 out", "usbdev2": "Port 2 out",
+             "usbhost1": "usbhost1", "usbhost2": "usbhost2", "ctrl": "CTRL out"}
+# Two interfaces of one port number to the chain need "merge" (the library's doubling check)
+PORT_NUMBER = {"midi1": 1, "usbdev1": 1, "usbhost1": 1, "midi2": 2, "usbdev2": 2, "usbhost2": 2}
+# The input zynthian feeds from the chain (autoconnect: the source's first input, "Port 1 in")
+CHAIN_INPUT = "usbdev1"
+LABEL_LEN = 10
+PORT_TIMEOUT_MS = 2000
+ANTON_ENOSOURCE = -5
+
+# A target in the model (the processor's saved state): "chain" (midi_out, merged), "off" (dropped),
+# "dev:<uid>" (a MIDI output device of zynautoconnect.devices_out by its uid: hardware MIDI outs,
+# USB MIDI devices, the USB gadget) or "chain:<id>" (another chain's MIDI input); an output not in
+# the model follows the library's default
+TARGET_CHAIN = "chain"
+TARGET_OFF = "off"
+
+
+def port_label(text):
+    """A label as the unit shows it: at most LABEL_LEN characters"""
+    return re.sub(r"\s+", " ", str(text or "")).strip()[:LABEL_LEN].rstrip()
+
+
+def target_kind(target):
+    """("chain"|"off"|"dev"|"to-chain"|None, argument) of a model target"""
+    if target == TARGET_CHAIN:
+        return "chain", None
+    if target == TARGET_OFF:
+        return "off", None
+    if isinstance(target, str) and target.startswith("dev:"):
+        return "dev", target[4:]
+    if isinstance(target, str) and target.startswith("chain:"):
+        try:
+            return "to-chain", int(target[6:])
+        except ValueError:
+            return None, None
+    return None, None
+
+
+def clean_port_model(outputs):
+    """The outputs of a saved model that make sense (known ids, known targets)"""
+    out = {}
+    for pid, target in (outputs or {}).items():
+        if pid in PORT_IDS and target_kind(target)[0] is not None:
+            out[pid] = target
+    return out
+
+
+def build_port_map(outputs, merge=False, defaults=None, label_of=None):
+    """The JSON object for anton_source_ports from the model: None when no output is set (the
+    library's default). outputs {id: target}; defaults {id: "chain"|"port"|None}: the library's
+    default routes, for the outputs the model leaves out (else their own port); label_of(target):
+    the label of a destination ("dev:"/"chain:"). Chain -> "chain", Off -> null, a destination ->
+    "port" (zynautoconnect connects the output's JACK port to it)."""
+    outputs = clean_port_model(outputs)
+    if not outputs:
+        return None
+    result = {}
+    for pid in PORT_IDS:
+        target = outputs.get(pid)
+        kind, _ = target_kind(target)
+        if kind == "chain":
+            result[pid] = {"label": "Chain", "to": "chain"}
+        elif kind == "off":
+            result[pid] = {"label": "Off", "to": None}
+        elif kind in ("dev", "to-chain"):
+            label = port_label(label_of(target) if label_of else "") or ("Device" if kind == "dev" else "Chain In")
+            result[pid] = {"label": label, "to": "port"}
+        else:
+            to = (defaults or {}).get(pid, "port")
+            result[pid] = {"to": to} if to in ("chain", "port", None) else {"to": "port"}
+    return {"outputs": result, "inputs": {CHAIN_INPUT: {"label": "Chain In"}}, "merge": bool(merge)}
+
+
+def port_destinations(state_manager, own_chain=None):
+    """zynthian's MIDI destinations for an output: [(target, title, label)]: the MIDI output
+    devices zynautoconnect knows (hardware MIDI outs, USB MIDI devices, the USB gadget, network
+    and BLE ports; by uid, as chains' MIDI outputs keep them), then the other chains with a MIDI
+    input (their first MIDI processor or synth, as chain-to-chain routing connects them)"""
+    out = []
+    try:
+        import zynautoconnect
+        devices = list(zynautoconnect.devices_out)
+    except Exception:
+        devices = []
+    for port in devices:
+        aliases = getattr(port, "aliases", None) or []
+        if len(aliases) > 1 and aliases[0]:
+            out.append((f"dev:{aliases[0]}", aliases[1], port_label(aliases[1])))
+    chain_manager = getattr(state_manager, "chain_manager", None)
+    for chain_id, chain in (getattr(chain_manager, "chains", None) or {}).items():
+        if chain is own_chain or not (getattr(chain, "midi_slots", None) or getattr(chain, "synth_slots", None)):
+            continue
+        try:
+            name = chain.get_name() or f"Chain {chain_id}"
+        except Exception:
+            name = f"Chain {chain_id}"
+        # The label without the "N#" of the chain's MIDI channel: the unit has 10 characters
+        out.append((f"chain:{chain_id}", name, port_label(re.sub(r"^\d+#", "", name))))
+    return out
+
+
+def port_map_doubles(routes):
+    """The port numbers with more than one interface to the chain (routes {id: "chain"|...}):
+    what needs "merge" """
+    seen = {}
+    for pid, to in routes.items():
+        if to == "chain" and pid in PORT_NUMBER:
+            seen.setdefault(PORT_NUMBER[pid], []).append(pid)
+    return sorted(n for n, ids in seen.items() if len(ids) > 1)
+
+
 def range_of(lo, hi):
     """The range class of observed values, as anton_lanes names it"""
     if lo is None or hi is None:
@@ -499,6 +620,16 @@ class zynthian_engine_anton(zynthian_engine):
         self.widget_frames = {}         # control => (display list bytes, generation): the latest
         self.widget_lock = Lock()
         self.watched = set()            # controls in the runtime's visible set (anton_widget_watch)
+        # The port map (docs/anton-engine.md "Port map"): the model as wanted (saved with the
+        # processor), the one in effect (autoconnect connects its destinations), the library's
+        # default routes (for the outputs the model leaves out) and why the last map was refused
+        self.port_outputs = {}          # id => target (TARGET_CHAIN, TARGET_OFF, "dev:<uid>", "chain:<id>")
+        self.port_merge = False
+        self.port_applied = {}          # the outputs of the last map the library took
+        self.port_defaults = {}         # id => the library's default "to" (stats, without a map)
+        self.port_routes = {}           # id => "to" in effect (stats after the last apply)
+        self.port_error = ""            # the last refusal's reason ("" when the map is in effect)
+        self.preset_devices = []        # the loaded preset's devices [{port, name}]
         self.reset()
         self.start()
 
@@ -541,6 +672,8 @@ class zynthian_engine_anton(zynthian_engine):
         self._unregister_lanes()
         self.lib = None
         self.lib_loaded = False
+        self.port_applied = {}          # the unload takes the library's map with it
+        self.port_routes = {}
         with self.widget_lock:
             self.watched.clear()
             self.widget_frames.clear()
@@ -746,8 +879,182 @@ class zynthian_engine_anton(zynthian_engine):
         self.lib_loaded = True
         self.preset_name = preset[2]
         self.loaded_preset = fpath
+        try:
+            with open(fpath) as f:
+                self._read_preset_devices(f.read())
+        except OSError:
+            self.preset_devices = []
+        self._apply_ports(after_load=True)
         self._after_load(processor, new_client)
         return True
+
+    # ---------------------------------------------------------------------------
+    # The port map (API 10; docs/anton-engine.md "Port map")
+    # ---------------------------------------------------------------------------
+
+    def _read_port_routes(self, ze):
+        """{id: {"to", "label", "jackPort"}} of the slot's outputs from anton_stats"""
+        for source in ze.stats().get("sources") or []:
+            if source.get("slot") == self.lib_slot:
+                return {k: dict(v) for k, v in ((source.get("ports") or {}).get("outputs") or {}).items()}
+        return {}
+
+    def _apply_ports(self, after_load=False):
+        """The model to the library (anton_source_ports, on the worker, waited for): after every
+        load and restore (after_load: the library's default routes are read first, for the outputs
+        the model leaves out) and after a change. No source (also ENOSOURCE during a reload): the
+        map waits for the next load. A refusal keeps the old map in the library and its reason in
+        port_error (logged). Returns port_error."""
+        if not self.lib or not self.lib_loaded:
+            return self.port_error
+        slot = self.lib_slot
+        outputs = clean_port_model(self.port_outputs)
+        merge = self.port_merge
+
+        def apply(ze):
+            if after_load or not self.port_defaults:
+                if self.port_applied or outputs:
+                    ze.source_ports(slot, None, timeout_ms=PORT_TIMEOUT_MS)
+                self.port_applied = {}
+                self.port_defaults = {k: v.get("to") for k, v in self._read_port_routes(ze).items()}
+            ports = build_port_map(outputs, merge, self.port_defaults, self.destination_label)
+            if ports is not None or self.port_applied:
+                ze.source_ports(slot, ports, timeout_ms=PORT_TIMEOUT_MS)
+            self.port_applied = dict(outputs)
+            self.port_routes = self._read_port_routes(ze)
+        apply.__name__ = f"ports {self.jackname}"
+        try:
+            self.lib.run(apply)
+            self.port_error = ""
+        except Exception as e:
+            code = getattr(e, "code", None)
+            if code == ANTON_ENOSOURCE:
+                logging.debug(f"Anton {self.jackname}: no source for the port map yet, after the load")
+                return self.port_error
+            self.port_error = getattr(e, "message", None) or str(e)
+            logging.warning(f"Anton {self.jackname}: the port map is refused => {self.port_error}")
+            try:
+                self.port_routes = self.lib.run(self._read_port_routes)
+            except Exception:
+                pass
+        self._request_midi_connect()
+        return self.port_error
+
+    def _request_midi_connect(self):
+        try:
+            from zynautoconnect import request_midi_connect
+            request_midi_connect(True)
+        except Exception as e:
+            logging.debug(f"Can't request the MIDI connections => {e}")
+
+    def set_port_target(self, port_id, target):
+        """An output's target in the model (None: the library's default), applied at once.
+        Returns the refusal's reason, "" when the map is in effect."""
+        if port_id not in PORT_IDS:
+            raise ValueError(f"no output {port_id}")
+        if target is None:
+            self.port_outputs.pop(port_id, None)
+        elif target_kind(target)[0] is None:
+            raise ValueError(f"no target {target}")
+        else:
+            self.port_outputs[port_id] = target
+        return self._apply_ports()
+
+    def set_port_merge(self, merge):
+        self.port_merge = bool(merge)
+        return self._apply_ports()
+
+    def reset_ports(self):
+        """Back to the library's default"""
+        self.port_outputs = {}
+        self.port_merge = False
+        return self._apply_ports()
+
+    def get_port_state(self):
+        """The model as saved with the processor (None when it is the default)"""
+        outputs = clean_port_model(self.port_outputs)
+        if not outputs and not self.port_merge:
+            return None
+        return {"outputs": outputs, "merge": self.port_merge}
+
+    def set_port_state(self, state):
+        """A saved model (None: the default); applied with the next load or restore"""
+        state = state if isinstance(state, dict) else {}
+        self.port_outputs = clean_port_model(state.get("outputs"))
+        self.port_merge = bool(state.get("merge"))
+
+    def port_routes_wanted(self):
+        """{id: "chain"|"port"|None}: what the model asks for, the library's default for the rest"""
+        routes = {}
+        for pid in PORT_IDS:
+            kind, _ = target_kind(self.port_outputs.get(pid))
+            if kind is None:
+                routes[pid] = self.port_defaults.get(pid, "port")
+            else:
+                routes[pid] = {"chain": "chain", "off": None}.get(kind, "port")
+        return routes
+
+    def port_merge_matters(self):
+        """Whether "merge" changes anything: two interfaces of one port number to the chain (or
+        merge on already)"""
+        return self.port_merge or bool(port_map_doubles(self.port_routes_wanted()))
+
+    def get_port_outputs(self):
+        """The outputs for a picker: [{id, name (the unit's), devices (the preset's device names on
+        its port number), target (the model's, None: default), to and label (in effect)}]"""
+        rows = []
+        for pid in PORT_IDS:
+            routes = self.port_routes.get(pid) or {}
+            number = PORT_NUMBER.get(pid)
+            devices = [d["name"] for d in self.preset_devices if number and d.get("port") == number and d.get("name")]
+            rows.append({"id": pid, "name": PORT_NAMES[pid], "devices": devices,
+                         "target": self.port_outputs.get(pid), "to": routes.get("to", self.port_defaults.get(pid)),
+                         "label": routes.get("label") or "", "jack_port": f"{self.jackname}:{PORT_JACK[pid]}"})
+        return rows
+
+    def destination_label(self, target):
+        """The short label (<= 10 characters) of a destination target"""
+        for t, title, label in port_destinations(self.state_manager, None):
+            if t == target:
+                return label
+        kind, arg = target_kind(target)
+        if kind == "dev":
+            return port_label(str(arg).split("/")[-1].split(":")[-1])
+        if kind == "to-chain":
+            return port_label(f"Chain {arg}")
+        return ""
+
+    def refresh_port_routes(self):
+        """The routes in effect again from anton_stats (a default follows the preset's devices)"""
+        if self.lib and self.lib_loaded:
+            try:
+                self.port_routes = self.lib.now(self._read_port_routes)
+            except Exception as e:
+                logging.debug(f"Anton {self.jackname}: can't read the port routes => {e}")
+                return
+            if not self.port_applied:
+                self.port_defaults = {k: v.get("to") for k, v in self.port_routes.items()}
+
+    def get_midi_port_routes(self):
+        """For zynautoconnect: [(source JACK port, kind "dev"|"to-chain", uid | chain id)] of the
+        outputs in effect that go to a destination"""
+        if not self.lib or not self.lib_loaded:
+            return []
+        routes = []
+        for pid, target in self.port_applied.items():
+            kind, arg = target_kind(target)
+            if kind in ("dev", "to-chain"):
+                routes.append((f"{self.jackname}:{PORT_JACK[pid]}", kind, arg))
+        return routes
+
+    def _read_preset_devices(self, preset_json):
+        """The preset's devices [{port, name}] (eproj or epr JSON), for the picker's labels"""
+        try:
+            data = json.loads(preset_json) if isinstance(preset_json, str) else preset_json
+            self.preset_devices = [{"port": d.get("port"), "name": str(d.get("name") or "").strip()}
+                                   for d in data.get("devices") or [] if isinstance(d, dict)]
+        except Exception:
+            self.preset_devices = []
 
     def _after_load(self, processor, new_client):
         """A source came in (load, state set): its controllers and lanes. No transport catch-up:
@@ -1084,7 +1391,13 @@ class zynthian_engine_anton(zynthian_engine):
             return None
         if state.get("format") != "electra-state":
             return None
-        return portable_state(state)
+        state = portable_state(state)
+        ports = self.get_port_state()
+        if ports is not None:
+            # The port map is the host's, not the preset's (not in the electra-state the library
+            # reads): beside it, under a key of zynthian's own
+            state = dict(state, zynthian_port_map=ports)
+        return state
 
     def set_plugin_state(self, processor, state):
         """anton_state_set into the slot (on the worker); True when restored. A slot without a source
@@ -1092,6 +1405,9 @@ class zynthian_engine_anton(zynthian_engine):
         none."""
         if not isinstance(state, dict) or state.get("format") != "electra-state" or not self.lib:
             return False
+        # The snapshot's port map (none: the library's default), applied after the restore
+        state = dict(state)
+        self.set_port_state(state.pop("zynthian_port_map", None))
         fpath = os.path.join(self.instance_dir, "state.json")
         slot = self.lib_slot
         state = portable_state(state)
@@ -1116,8 +1432,10 @@ class zynthian_engine_anton(zynthian_engine):
         self.lib_loaded = True
         presets = state.get("presets") or [{}]
         self.preset_name = presets[0].get("name") or self.preset_name
+        self._read_preset_devices(presets[0].get("epr") or {})
         if processor.preset_info:
             self.loaded_preset = processor.preset_info[0]
+        self._apply_ports(after_load=True)
         self._after_load(processor, new_client)
         return True
 

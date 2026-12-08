@@ -298,6 +298,8 @@ def screen_for(app, monkeypatch, names):
     from zynqt.screens import control_grid_pages
     monkeypatch.setenv(control.LAYOUT_VAR, "grid")
     monkeypatch.setattr(control_grid_pages, "POT_TOUCH_MS", 20)
+    from zyngui import zynthian_gui_config
+    monkeypatch.setattr(zynthian_gui_config, "kit_version", "V5")   # a V5 kit: windows of 4 columns
 
     class Chain:
         title = ""

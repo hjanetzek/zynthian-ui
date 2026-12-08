@@ -202,7 +202,7 @@ state("fewer-strips")
 ph = ms.property("padHeight")
 drag(sw * 1.5, padY, 0, -2.6 * ph - thr, mid=lambda: state("pads-mid"))   # pads: whole rows
 state("pads")
-drag(sw * 1.5, padY, 0, -0.4 * ph, steps=4, hold=0)  # a flick: further, on a row
+drag(sw * 1.5, padY, 0, -0.4 * max(ph, 84), steps=4, hold=0)  # a flick (as fast as on 84 px pads at least): further, on a row
 state("pads-flick")
 drag(sw * 1.5, padY, 0, 30 * ph)                     # back to the top
 w.setProperty("lock", False)                         # no axis lock: both ways at once

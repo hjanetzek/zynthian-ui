@@ -1,8 +1,8 @@
 // Chain control's Grid layouts, modelled on the Electra One (ZYNTHIAN_QT_CONTROL_LAYOUT grid / grid4x2,
 // docs/qt-grid-layout.md), shared by every theme with the grid (looks: ControlCell,
-// GridEnvelopeCell and the controlGrid* tokens). At the top the group bar (the chains), the
-// slot tiles of the current group (chain controllers, processors, the mixer strip) and the page
-// tabs of the current slot; below them the page: rows x columns cells, a label band over each
+// GridEnvelopeCell and the controlGrid* tokens). At the top the page tabs of the current slot
+// (the chain and its slot, processor or mixer strip, are chosen in the chain options side bar);
+// below them the page: rows x columns cells, a label band over each
 // row (its groups), the row numbers at the left (rows in control sets of two, the active row's
 // lit). As on the Electra, what the active row's encoders drive is the active set: the other
 // cells and the groups not framing an active cell are dimmed (Theme.gridPagesActiveStyle "dim"), or
@@ -96,19 +96,8 @@ Item {
         id: header
         width: parent.width
         spacing: root.gap
-        TabBar {
-            width: parent.width
-            model: root.em.groups
-            colored: true
-            tapAction: i => root.em.tapGroup(i)
-        }
-        TabBar {
-            width: parent.width
-            model: root.em.slots
-            height: Math.round(root.barHeight * Theme.gridPagesSlotBarScale)
-            fill: 1
-            tapAction: i => root.em.tapSlot(i)
-        }
+        // (no bars for the chain and its slot: the chain options side bar chooses them, the grid
+        // gets the height; the model still has them: em.groups / em.slots, tapGroup / tapSlot)
         TabBar {
             width: parent.width
             height: Math.round(root.barHeight * 0.8)

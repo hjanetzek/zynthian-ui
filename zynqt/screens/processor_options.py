@@ -43,6 +43,11 @@ class ProcessorOptions(SelectorScreen):
                            lambda x: self.toggle_native_gui(), icon="view_controllers.png",
                            info="Show or hide the plugin's own window (on a workspace of its own; the "
                                 "overview switches between zynthian and the plugin windows)."))
+        if engine is not None and hasattr(engine, "get_port_outputs"):
+            # A Lua Sources (AT) processor's port map (docs/anton-engine.md "Port map")
+            e.append(entry("Outputs", lambda x: self.ui.show_screen("anton_ports"), icon="midi_output.png", level=True,
+                           info="Where each of the source's MIDI outputs goes: the chain, off, a MIDI device, "
+                                "the USB gadget or another chain."))
         if p.type not in ("MIDI Synth", "Audio Generator") and p.chain is not None \
                 and p.chain.get_processor_count(p.type) > 1:
             e.append(entry("Move", lambda x: self.ui.start_move_processor(p), icon="move_up_down.png",

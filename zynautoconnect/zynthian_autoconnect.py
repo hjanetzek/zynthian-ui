@@ -816,6 +816,49 @@ def route_zynseq_record_inputs():
     lib_zyncore.zmop_set_route_from(izmop, state_manager.get_zmip_ui_index(), 1)
 
 
+def chain_midi_input_ports(chain):
+    """The JACK MIDI input ports a chain is fed on (as chain-to-chain routing connects them): its
+    first MIDI processors', else its first synth's"""
+    if chain is None:
+        return []
+    procs = list(chain.midi_slots[0]) if chain.midi_slots else []
+    if not procs and chain.synth_slots:
+        procs = [chain.synth_slots[0][0]]
+    names = []
+    for proc in procs:
+        if proc.eng_code == "CL":
+            continue
+        ports = jclient.get_ports(proc.get_jackname(True), is_midi=True, is_input=True)
+        if ports:
+            names.append(ports[0].name)
+    return names
+
+
+def add_processor_port_routes(required_routes):
+    """Routes from processors' own MIDI outputs to destinations (engines with
+    get_midi_port_routes(): Anton's port map, docs/anton-engine.md "Port map"): a MIDI output
+    device by its uid (hardware outs, USB devices, the USB gadget) or another chain's input"""
+    for proc in list(chain_manager.processors.values()):
+        get_routes = getattr(getattr(proc, "engine", None), "get_midi_port_routes", None)
+        if not callable(get_routes):
+            continue
+        try:
+            routes = get_routes()
+        except Exception as e:
+            logger.warning(f"Can't get the MIDI port routes of {proc.get_jackname(True)} => {e}")
+            continue
+        for src, kind, arg in routes:
+            if kind == "dev":
+                dsts = [p.name for p in devices_out if p is not None and p.aliases and p.aliases[0] == arg]
+            elif kind == "to-chain":
+                dsts = chain_midi_input_ports(chain_manager.get_chain(arg))
+            else:
+                dsts = []
+            for dst in dsts:
+                if dst in required_routes:
+                    required_routes[dst].add(src)
+
+
 def midi_autoconnect():
     """Connect all expected MIDI routes"""
 
@@ -1024,6 +1067,9 @@ def _midi_autoconnect():
                         for src in src_ports:
                             dst = dst_ports[0]
                             required_routes[dst.name].add(src.name)
+
+    # Processors with MIDI outputs of their own mapped to destinations (Anton's port map)
+    add_processor_port_routes(required_routes)
 
     # Add zynseq to MIDI input devices
     idev = state_manager.get_zmip_step_index()

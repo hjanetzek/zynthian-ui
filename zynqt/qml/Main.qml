@@ -80,7 +80,7 @@ Window {
     readonly property string screenFamily: {
         if (zyn.currentList) {
             const n = zyn.currentList.screenName || ""
-            return ["bank", "preset", "engine", "processor_options", "controller_settings", "midi_cc"].indexOf(n) >= 0
+            return ["bank", "preset", "engine", "processor_options", "anton_ports", "controller_settings", "midi_cc"].indexOf(n) >= 0
                    ? "control" : "menu"
         }
         const s = zyn.currentScreen

@@ -52,6 +52,7 @@ from zynqt.screens.file_selector import FileSelector
 from zynqt.screens.chain_options import ChainOptions
 from zynqt.screens.routing import AudioIn, AudioOut, MidiDevicesIn, MidiDevicesOut, MidiIn, MidiOut
 from zynqt.screens.processor_options import ProcessorOptions
+from zynqt.screens.anton_ports import AntonPorts
 from zynqt.screens.zs3 import ZS3
 from zynqt.screens.admin import Admin
 from zynqt.screens.controller_settings import ControllerSettings
@@ -247,7 +248,8 @@ class ZynUI(QObject, zynthian_websocket_feedback):
                                    "control_xy": self.control_xy}
         for cls in (MainMenu, AddChain, Engine, MidiChannel, Bank, Preset, Options, Snapshots,
                     ChainOptions, AudioIn, AudioOut, MidiIn, MidiOut, ProcessorOptions, MidiDevicesIn,
-                    MidiDevicesOut, ZS3, Admin, MidiRecorder, MidiCC, FileSelector, ControllerSettings):
+                    MidiDevicesOut, ZS3, Admin, MidiRecorder, MidiCC, FileSelector, ControllerSettings,
+                    AntonPorts):
             screen = cls(self, self)
             self.list_screens[screen.name] = screen
         self._info = ""

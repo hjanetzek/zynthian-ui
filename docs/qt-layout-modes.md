@@ -161,6 +161,15 @@ zynthian-stuff `results/2026-12-06-layout-modes.md` (5, 6).
   long press with hold feedback (docs/qt-daw-actions.md "Copy and paste by touch").
 
 **Next**
+- The chain options side pane (chain control's left column), reworked for tk too (it starts to
+  diverge from Tk's layout): at the bottom three buttons, previous chain / next chain and one that
+  swaps the chain's items (Chain Options, MIDI Input, processors, Mixer, Audio Output) for a list
+  of the chains. In the daw layout, Chain Options, MIDI Input and Audio Output open their menus in
+  the control pane (right of the side pane) instead of full screen. Slate: the pane's colours from
+  the theme's palette (today Tk's chain-manager colours, out of place on Slate), slimmer items.
+- Touch target size: a "finger size" (physical mm, from the screen's pixels per mm) that widgets
+  taking touch use as their minimum / preferred size, instead of sizes from the screen height
+  (items look too fat on the Duet, too small on phones); one scale factor in Admin.
 - Copy mode: drag-select a range of pads, paste the block at a target pad. The armed-mode scheme
   for the pattern editor's block copy and the mixer's MOVE.
 - More screens' actions: chain control (MIDI learn, presets, options), ZS3 (save), chain manager,

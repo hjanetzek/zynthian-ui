@@ -303,6 +303,14 @@ class QmlFrontend:
         # UI theme: file selectors, so zynqt/qml/+<theme>/X.qml replaces X.qml (its Theme.qml, the
         # components it draws differently); tk is zynqt/qml/ itself
         ctx.setContextProperty("zynThemeName", theme)
+        # Lua widgets of Electra presets: Anton's AntonWidget module on the import path,
+        # or the Python fallback (zynqt/anton_widget.py; checked once per process)
+        from zynqt import anton_widget
+        try:
+            ctx.setContextProperty("zynAntonWidget", anton_widget.setup(engine))
+        except Exception as e:
+            logging.exception(f"AntonWidget: {e}")
+            ctx.setContextProperty("zynAntonWidget", "python")
         if selectors:
             engine.setExtraFileSelectors(selectors)
         url = QUrl.fromLocalFile(os.path.join(preview_qml_dir() or QML_DIR, "Main.qml"))
@@ -422,6 +430,9 @@ def main():
     # Third-party (Tk) widgets through the external widget shim, if configured (zynqt/widget_shim.py)
     from zynqt import widget_shim
     widget_shim.register_qml()
+    # The Python fallback for Electra presets' Lua widgets (zynqt/anton_widget.py)
+    from zynqt import anton_widget
+    anton_widget.register_qml()
     # Rotation of the whole UI in QML (Main.qml), for displays nobody rotates (eglfs on KMS)
     try:
         ui_rotation = int(os.environ.get("ZYNTHIAN_UI_ROTATION", "0") or 0) % 360

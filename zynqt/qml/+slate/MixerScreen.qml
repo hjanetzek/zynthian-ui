@@ -43,10 +43,10 @@ Item {
     readonly property real refHeight: height * Theme.uiScale
     readonly property int visibleChains: Theme.fitCount(zyn.visibleChains > 0 ? zyn.visibleChains
         : (refWidth <= 400 ? 6 : refWidth <= 600 ? 8 : refWidth <= 800 ? 10 : refWidth <= 1024 ? 12 : refWidth <= 1280 ? 14 : 16))
-    // Launcher mode: fewer, larger strips and pads than tk's (about 1.8x the first launcher's),
-    // pads about 0.18 x the screen height square; the rest scroll as in tk (the strips by a swipe
-    // on the legend, the pads vertically)
-    readonly property int launcherChains: Math.max(3, Math.round(width / (Theme.refHeight * 0.18)))
+    // Launcher mode: pads about 0.135 x the screen height wide and 0.085 x high (2026-12-08: 0.75 x
+    // 0.5 of the earlier 0.18 x 0.17); the rest scroll as in tk (the strips by a swipe on the
+    // legend, the pads vertically)
+    readonly property int launcherChains: Math.max(3, Math.round(width / (Theme.refHeight * 0.135)))
     readonly property int shownChains: launcherMode ? launcherChains : visibleChains
     // the main strip is one of them (Tk's count): the others shown at once
     readonly property int pageChains: Math.max(1, shownChains - 1)
@@ -56,12 +56,15 @@ Item {
     readonly property int legendHeight: Math.floor(refHeight * 0.08)
     readonly property int balanceHeight: Math.floor(refHeight * 0.03)
     readonly property int flagsHeight: Math.floor(refHeight * 0.015)
-    readonly property int balanceY: 2 * buttonHeight + flagsHeight
+    // launcher mode: no flags row (the MIDI activity at the meters' foot): the bars right below
+    // the buttons
+    readonly property int balanceY: 2 * buttonHeight + (launcherMode ? 0 : flagsHeight)
     readonly property int faderY: balanceY + balanceHeight
     readonly property int legendY: height - legendHeight
     readonly property int faderHeight: legendY - faderY
-    readonly property int launcherY: faderY + balanceHeight
-    readonly property int padRows: Math.max(2, Math.round((legendY - launcherY) / (Theme.refHeight * 0.17)))
+    // launcher mode: a gap between the level bar and the pads
+    readonly property int launcherY: faderY + balanceHeight + Math.max(3, Math.round(refHeight * 0.006))
+    readonly property int padRows: Math.max(2, Math.round((legendY - launcherY) / (Theme.refHeight * 0.085)))
     readonly property int padHeight: Math.floor((legendY - launcherY) / (padRows + 0.2))
     readonly property real padAreaHeight: padHeight * launcher.phrases
     function follow(offset, sel, n, page) {
@@ -234,16 +237,32 @@ Item {
         readonly property int lmeterWidth: Math.max(3, Math.round(dpmWidth * 0.6))
         readonly property int lmeterRoom: hasMixer ? 2 * lmeterWidth + 6 : 0
 
-        // The card behind the strip, the track's colour as a line along its top
+        // The card behind the strip, the track's colour as a line along its top; square in launcher
+        // mode, as the pads below (a rounded rectangle is antialiased along its straight edges too:
+        // at a fractional pixel ratio its edge would sit half a pixel inside the pads')
         Rectangle {
             width: strip.wwidth
             height: strip.height
             radius: 4
             color: root.panelBg
-            // no outline; the selected strip framed in red (the active marker)
-            border.width: strip.active ? 2 : 0
+            // no outline; the selected strip framed in red (the active marker; launcher mode: the
+            // selected pad's white frame instead, a frame broken by the pads looked wrong)
+            border.width: strip.active && !root.launcherMode ? 2 : 0
             border.color: Theme.frameActive
         }
+        // launcher mode: the card's straight edges crisp, in line with the square pads (a rounded
+        // rectangle is antialiased along them too: half a pixel inside at a fractional pixel
+        // ratio); the rounded corners stay at the top and the bottom
+        Rectangle {
+            visible: root.launcherMode
+            y: 4
+            width: strip.wwidth
+            height: strip.height - 8
+            color: root.panelBg
+        }
+        readonly property int lineBottom: 2 + Math.max(3, Math.round(pad * 0.8))
+        // the buttons and meters start below the colour line
+        readonly property int headTop: Math.max(pad, lineBottom + Math.max(2, Math.round(pad / 2)))
         Rectangle {
             x: 3
             y: 2
@@ -264,8 +283,8 @@ Item {
         // Toggle button
         Rectangle {
             visible: strip.hasMixer
-            x: strip.pad; y: strip.pad
-            width: strip.wwidth - 2 * strip.pad - (root.launcherMode ? strip.lmeterRoom : 0); height: root.buttonHeight - strip.pad
+            x: strip.pad; y: strip.headTop
+            width: strip.wwidth - 2 * strip.pad - (root.launcherMode ? strip.lmeterRoom : 0); height: root.buttonHeight - strip.headTop
             radius: 4
             color: strip.toggle ? root.shade(Theme.paletteOrange, 0.55) : Theme.e1Grey
             Rectangle {
@@ -351,7 +370,8 @@ Item {
             width: strip.width
             height: root.legendY - root.launcherY
             clip: true
-            Rectangle { anchors.fill: parent; color: Theme.background }   // the canvas between the pads
+            Rectangle { anchors.fill: parent; color: Theme.background }   // black: the divider to the next chain
+            Rectangle { width: strip.wwidth; height: parent.height; color: root.panelBg }   // the chain's dark grey column, between its pads
             // The pads (created when the launcher is first shown, or after the first frame)
             Deferred {
                 y: -root.launcherScroll
@@ -367,9 +387,10 @@ Item {
                                 chainId: strip.chainId
                                 phrase: index
                                 isMain: strip.isMain
+                                progress: strip.clipProgress
                                 selected: strip.active && index === root.launcher.phrase
                                 fontPt: root.fontPt
-                                width: strip.width
+                                width: strip.wwidth       // the strip's card: the column runs straight down
                                 height: root.padHeight
                             }
                         }
@@ -415,9 +436,10 @@ Item {
             visible: root.launcherMode && strip.hasMixer
             readonly property int scaleWidth: 2
             x: strip.wwidth - strip.pad - 2 * strip.lmeterWidth - scaleWidth
-            y: strip.pad
+            // from below the colour line down to the mute button's bottom edge
+            y: strip.headTop
             width: 2 * strip.lmeterWidth + scaleWidth
-            height: root.balanceY - strip.pad
+            height: 2 * root.buttonHeight - strip.pad / 2 - y
             z: 1
             Repeater {
                 model: 2
@@ -464,9 +486,9 @@ Item {
             visible: strip.midiActive
             readonly property int tkFaderWidth: strip.width - 2 * strip.dpmWidth
                 - Math.floor(strip.dpmWidth * 0.7) - (strip.isMain ? Math.floor(0.2 * strip.width) : 0)
-            x: tkFaderWidth
-            y: 2 * root.buttonHeight
-            width: strip.wwidth - tkFaderWidth
+            x: root.launcherMode ? strip.wwidth - strip.pad - strip.lmeterRoom + 4 : tkFaderWidth
+            y: root.launcherMode ? 2 * root.buttonHeight - strip.pad / 2 - root.flagsHeight : 2 * root.buttonHeight
+            width: root.launcherMode ? strip.lmeterRoom - 4 : strip.wwidth - tkFaderWidth
             height: root.flagsHeight
             z: 2
             color: Theme.midiActivity
@@ -624,12 +646,14 @@ Item {
             color: Theme.background
             visible: strip.isMain
         }
-        // Legend
+        // Legend (launcher mode: the strip's margin above it too, apart from the pads, and that much
+        // lower)
         Rectangle {
+            readonly property int gapAbove: root.launcherMode ? strip.pad : 0
             x: strip.pad
-            y: root.legendY
+            y: root.legendY + gapAbove
             width: strip.wwidth - 2 * strip.pad
-            height: root.legendHeight - strip.pad
+            height: root.legendHeight - strip.pad - gapAbove
             radius: 4
             // g2 on every strip (main too: its white top line marks it); the selection is the
             // strip's red frame, not a second mark here; a mixbus a dark blue
@@ -669,7 +693,7 @@ Item {
             // Tk clip_progress: the clip's (main: the phrase's) position, a bar on top in the
             // playhead's orange
             Rectangle {
-                visible: width > 0
+                visible: width > 0 && !root.launcherMode   // launcher mode: on the playing pad
                 width: Math.floor(strip.clipProgress * parent.width / 100)
                 height: Math.max(2, Math.floor(root.legendHeight * 0.12))
                 radius: Theme.barRadius

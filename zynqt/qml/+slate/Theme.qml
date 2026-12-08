@@ -260,7 +260,9 @@ ThemeBase {
     launcherColors: ({ "#505050": g1, "#707070": g2, "#a0a0a0": g4,
                        "#ffbb00": paletteOrange, "#00ff00": paletteGreen, "#ff0000": paletteRed,
                        "#e0e0e0": textOff, "#ffffff": text })
-    launcherPadRadius: 4
+    launcherPadRadius: 0     // square pads on the chain's dark grey column, black lines between chains
+    // The column's grey between the pads of a chain (2 px at 800 high)
+    readonly property int launcherDivider: Math.max(1, Math.round(refHeight * 0.0025))
     launcherPadDim: 1 - padIdle
     launcherGroupColors: [paletteRed, paletteOrange, paletteBlue, paletteGreen, palettePurple, paletteWhite,
                           paletteRed, paletteOrange, paletteBlue, paletteGreen, palettePurple, paletteWhite,

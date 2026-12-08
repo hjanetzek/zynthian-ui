@@ -50,7 +50,7 @@ pad corners, dB scale). Caps everywhere but values, body text and names the user
 
 Shared tokens added for it (defaults keep the other themes as they were): `listRowFill`,
 `listRowFrame`, `listHeaderFrame`, `tabFill`, `tabFrame`, `gridPagesBarHeight`,
-`gridPagesBarTextSize`, `gridPagesBarWeight`, `gridPagesBarCaps`, `gridPagesSlotBarScale`,
+`gridPagesBarTextSize`, `gridPagesBarWeight`, `gridPagesBarCaps`,
 `gridPagesRowPlain`, `gridPagesGroupTitleCentred`; `ChainManagerMetrics.wrapChainTitles`.
 
 ## The look
@@ -100,8 +100,7 @@ Shared tokens added for it (defaults keep the other themes as they were): `listR
   for chain control's side chain).
 - **Grid pages**: a title band (`g2`, the selected page's in `select`) with the title centred in
   caps in the section colour; no frames. The selected cell a red 4 px cap.
-- **Electra layout frame**: tabs in the name style as high as the top bar, the processor bar
-  lower, row numbers plain text (the active one `select`), group titles centred in caps in the
+- **Electra layout frame**: tabs in the name style as high as the top bar, row numbers plain text (the active one `select`), group titles centred in caps in the
   section colour.
 - **Keyboard**: opaque black, keys and dialogs scaled with the screen (`dialogScale`), its
   highlight green x 0.6 as the dialogs' YES.; the selection is the red pad colour at half

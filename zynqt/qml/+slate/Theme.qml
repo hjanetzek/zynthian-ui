@@ -229,13 +229,12 @@ ThemeBase {
     controlGridModulation: palettePurple
 
     // The Grid layouts' frame: tabs in the name style (semibold caps 0.85F) as high as the top
-    // bar, the processor bar lower, row numbers plain text (the active one select), group titles
+    // bar, row numbers plain text (the active one select), group titles
     // centred in caps in their section colour
     gridPagesBarHeight: topBarHeight
     gridPagesBarTextSize: tkPx(0.85 * tkFontSize)
     gridPagesBarWeight: Font.DemiBold
     gridPagesBarCaps: true
-    gridPagesSlotBarScale: 0.8
     gridPagesRowPlain: true
     gridPagesGroupTitleCentred: true
 

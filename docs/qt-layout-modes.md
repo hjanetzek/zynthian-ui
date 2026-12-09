@@ -120,8 +120,11 @@ override it with `+<theme>/TopBarViewButton.qml`.
   the shim's `TkWidgetView.toggleCollapsed`, which its bars called (the kits have no key or CUIA
   for it, nor does Tk: there the widgets call `hide_widgets`; a declaration's native node / Z
   still collapses the widget the same way). None while select mode hides the widget, and none for
-  the Qt UI's own widget views (envelope, filter, waveform, drawbars, plugin views ...): they show
-  beside the controllers or as the grid's overlay and have no switch.
+  the Qt UI's own widget views (envelope, filter, waveform, drawbars, plugin views ...): they
+  have no collapsed state to switch. In the v5 layout they show below the page list (envelope,
+  filter, waveform, drawbars: half the height) or instead of it (plugin views, ...); in the Grid
+  layouts in the chain pane's lower half (daw, pane shown), the envelope in its own cells; in the
+  grid4x6 / 8x6 layouts over the cells for a moment after a change.
 - **The old strips are gone in the daw layout**: the shim's bar above the widget ("eDrumSynth
   ▾") and the one at the bottom while collapsed ("▴ eDrumSynth"). `ChainControlScreen` tells the
   shim's area `hostViewSwitch: true` (zynwidgets' `TkWidgetArea.qml` leaves them out then; older
@@ -205,6 +208,12 @@ the bar's OPT (MENU) on chain control opens the processor's options at once inst
   is the Grid layout's only touch way to the chain and its processor (it has no chain or slot
   bar).
 - Width: a fifth of the screen within 3.2 and 5 finger sizes.
+- **The page's widget** (Grid layouts): a page with a Qt widget (filter, drawbars, plugin views,
+  ...; not the envelope, which has its cells in the Grid, nor a third-party widget with its own
+  area and switch) shows it in the pane's lower half, the items or chains above it (scrolling),
+  the buttons below; its own touch works (the filter's drag) as in the v5 layout. The Grid
+  layout's overlay over the active row is off (docs/qt-grid-layout.md "Widgets"). With the pane
+  hidden there is no widget.
 - The pane hidden: the control subscreen takes the whole width; a menu opened by a CUIA (chain
   options) still shows in the control pane, over the whole width.
 - Why not in the keypad layout: the kits and the docked keypad switch chains with ◀ ▶ (and the
@@ -298,6 +307,8 @@ zynthian-stuff `results/2026-12-06-layout-modes.md` (5, 6).
 - The finger size (2026-12-09, docs/qt-theming.md "Finger size"): `Theme.fingerPx` /
   `fingerMinPx` in physical mm from the screen's pixels per mm, Admin > Touch Size; used by the
   chain pane and the control pane's header.
+- Grid widgets (2026-12-09): no overlay over the active row (`Theme.gridPagesWidgetOverlay`
+  off); the page's Qt widget in the chain pane's lower half.
 - The chain pane as a non-modal toggle (2026-12-09): the top bar's first view button shows /
   hides it, independent of select mode, remembered (`ZYNTHIAN_QT_CHAIN_PANE`); OPT on chain control
   opens the processor's options in the daw layout.

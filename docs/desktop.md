@@ -191,7 +191,8 @@ OSC behind it, and a sidebar to change live:
   third-party widget (`FakeTkWidgetArea.qml`, standing in for the widget shim's area) and the top
   bar (the theme's real `TopBar.qml`, on chain control) its view button (daw layout; the keypad
   layout shows the shim's strips instead; `--set ccWidget=true`, collapsed:
-  `--prop fakeCc.widgetCollapsed=true`); "Chain pane (daw)": the chain pane's toggle (also the
+  `--prop fakeCc.widgetCollapsed=true`); "Qt widget (filter)": a fake filter widget on the page (in the
+  Grid layout: in the chain pane's lower half; `--set ccQtWidget=true`); "Chain pane (daw)": the chain pane's toggle (also the
   top bar's first button; `--set ccPane=false`), select mode off by default;
 - the scroll feel of the mixer and launcher (`zynqt/qml/SnapParams.qml`): start distance, axis
   lock and its angle, snap duration and curve, snap-to-next fraction, flick speed, deceleration

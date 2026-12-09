@@ -60,10 +60,14 @@ left for later.
   the active cells on `gridPagesActiveBackground`, the panel tinted lighter), `gridPagesDimMs` (80 ms
   fade with animations on, else at once). Touch selection, row stepping and row taps move the
   active row; the set follows. Not shown in select mode or on an empty or lanes page.
-- **Widgets**: a page's widget (filter, plugin widgets, ...) shows over the active row for
-  `controlGridWidgetMs` after a change, as in the grid layouts (not for the envelope widget: the
-  envelope cell shows it). Third-party widgets of the widget shim keep their placement (an
-  "overlay" one covers the layout, as it covers the grid).
+- **Widgets**: a page's Qt widget (filter, drawbars, plugin views, ...) no longer pops over the
+  active row after a change (2026-12-09: irritating on the Duet; `Theme.gridPagesWidgetOverlay`
+  brings it back, `controlGridWidgetMs` long, as the grid4x6 / 8x6 layouts still do). In the daw
+  layout the chain pane shows it in its lower half while the pane is shown
+  (docs/qt-layout-modes.md "The chain pane"); with the pane hidden, or in the keypad layout, the
+  Grid layout shows no such widget. The envelope widget has its envelope cells. Third-party
+  widgets of the widget shim keep their placement (an "overlay" one covers the layout, as it
+  covers the grid) and their widget ⇄ controllers switch.
 
 ## Native placement (Anton sources)
 

@@ -63,6 +63,9 @@ QC.ApplicationWindow {
     Binding { target: Theme; property: "animationsEnabled"; value: win.p.animations }
     // the screen's pixels per mm in logical pixels (Main.qml: Screen.pixelDensity)
     Binding { target: SnapParams; property: "pixelsPerMm"; value: win.p.ppmm / win.p.dpr }
+    Binding { target: Theme; property: "pixelsPerMm"; value: win.p.ppmm / win.p.dpr }
+    // Admin > Touch Size
+    Binding { target: Theme; property: "touchScale"; value: win.p.touchSize }
 
     // Chain control's model
     FakeChainControl {
@@ -166,11 +169,13 @@ QC.ApplicationWindow {
                 QC.Switch { checked: win.p.longNames; onToggled: pg.set("longNames", checked) }
             }
             RealField { label: "Screen px/mm"; name: "ppmm"; from: 2; to: 20; stepSize: 0.1; target: pg.params }
+            RealField { label: "Touch size"; name: "touchSize"; from: 0.7; to: 2; stepSize: 0.05; target: pg.params }
             QC.Label {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
                 font.pixelSize: 11
-                text: "opened: " + (fakeCc.openedScreen || "-") + "  (logical " + (win.p.ppmm / win.p.dpr).toFixed(2) + " px/mm)"
+                text: "opened: " + (fakeCc.openedScreen || "-") + "\nlogical " + (win.p.ppmm / win.p.dpr).toFixed(2)
+                      + " px/mm; finger " + Theme.fingerPx + " px (" + Theme.fingerMm + " mm), min " + Theme.fingerMinPx + " px"
             }
 
             Heading { text: "Scroll feel (SnapParams)" }

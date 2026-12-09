@@ -306,6 +306,24 @@ QtObject {
     // height before screen scaling (as Tk's "auto" font size): screen scaling makes the bar's
     // touch targets larger, and a narrower bar leaves buttons out
     property real barHeight: Math.max(44, Math.min(72, Math.round(refHeight / 12)))
+    // The finger size (docs/qt-theming.md "Finger size"): touch targets in physical mm, from the
+    // screen's pixels per mm (Main.qml: Screen.pixelDensity, logical pixels per mm) and the user's
+    // factor (Admin > Touch Size, ZYNTHIAN_UI_TOUCH_SIZE: touchScale). Physical: screen scaling
+    // (uiScale) doesn't change it, so it is fewer item pixels when the UI is drawn larger; what a
+    // target holds (text in the scaled type) grows with the scaling, so components take
+    // max(fingerPx, their content). fingerPx: the preferred size of a target (a row, a button),
+    // fingerMinPx: the least, for dense places. Kept within a 20th and a quarter of the screen's
+    // height (a screen reporting no or a wrong physical size)
+    property real pixelsPerMm: 6
+    property real touchScale: 1.0
+    property real fingerMm: 9
+    property real fingerMinMm: 7
+    readonly property real mmPx: pixelsPerMm / Math.max(0.1, uiScale)
+    function fingerSize(mm) {
+        return Math.round(Math.max(screenHeight / 20, Math.min(screenHeight / 4, mm * touchScale * mmPx)))
+    }
+    readonly property int fingerPx: fingerSize(fingerMm)
+    readonly property int fingerMinPx: fingerSize(fingerMinMm)
     property real barButtonWidth: Math.round(barHeight * 1.25)
     property real barButtonMinWidth: Math.round(barHeight * 0.9)
     // The bar behind the buttons: the buttons' plate colour dimmed (barDim of it over the

@@ -3,7 +3,7 @@
 // GridEnvelopeCell and the controlGrid* tokens). At the top the page tabs of the current slot
 // (the chain and its slot, processor or mixer strip, are chosen in the chain options side bar);
 // below them the page: rows x columns cells, a label band over each
-// row (its groups), the row numbers at the left (rows in control sets of two, the active row's
+// row (its groups), the row numbers at the right (rows in control sets of two, the active row's
 // lit). As on the Electra, what the active row's encoders drive is the active set: the other
 // cells and the groups not framing an active cell are dimmed (Theme.gridPagesActiveStyle "dim"), or
 // the active cells get a lighter background ("background"). Cells are created once per layout:
@@ -118,7 +118,9 @@ Item {
         readonly property real cellWidth: Math.floor((width - indexWidth - root.gap + root.gap) / root.columns)
         readonly property real rowHeight: Math.floor((height + root.gap) / root.rows)
         readonly property real labelHeight: Math.max(10, Math.min(20, Math.round(rowHeight * 0.17)))
-        readonly property real gridX: indexWidth + root.gap
+        readonly property real gridX: 0
+        // the row numbers right of the cells
+        readonly property real indexX: root.columns * cellWidth
 
         Text {
             visible: root.em.pageEmpty
@@ -203,6 +205,7 @@ Item {
                 id: rowIndex
                 required property int index
                 readonly property bool active: index === root.em.activeRow && !root.em.pageEmpty
+                x: page.indexX
                 y: index * page.rowHeight
                 width: page.indexWidth
                 height: page.rowHeight - root.gap

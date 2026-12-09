@@ -366,7 +366,9 @@ Item {
 
         // The page's widget (envelope, filter, plugin widgets, ...) over the active row for
         // controlGridWidgetMs after a change of its values or the screen (gridWidgetPoke), as the
-        // grid layouts; not interactive (touch goes to the cells beneath)
+        // grid layouts, where the theme switches it on (Theme.gridPagesWidgetOverlay, off by
+        // default: the daw layout's chain pane shows the widget); not interactive (touch goes to
+        // the cells beneath)
         Item {
             id: widgetOverlay
             property bool used: false
@@ -388,7 +390,7 @@ Item {
                 target: root.cc
                 function onGridWidgetPoke(n, v) {
                     // (an envelope's own cell shows it: no overlay for the envelope widget)
-                    if (root.cc.widgetType === "envelope")
+                    if (!Theme.gridPagesWidgetOverlay || root.cc.widgetType === "envelope")
                         return
                     widgetOverlay.used = true
                     widgetOverlay.opacity = 1

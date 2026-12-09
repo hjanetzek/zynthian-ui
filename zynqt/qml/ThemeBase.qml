@@ -402,6 +402,10 @@ QtObject {
     property int controlCellNameLines: 2
     // how long a page's widget shows over its cells after a change (ms)
     property int controlGridWidgetMs: 1800
+    // the Grid layouts (GridPages.qml): the page's widget over the active row after a change, as
+    // the grid4x6 / 8x6 layouts do. Off since 2026-12-09 (irritating on the Duet); in the daw
+    // layout the chain pane shows the widget in its lower half instead (ChainSidePane.qml)
+    property bool gridPagesWidgetOverlay: false
     // Third-party widgets (Tk code on the widget shim, zynqt/widget_shim.py) on chain control, in
     // every layout (v5, grid4x6, grid8x6): "overlay" (over the page list / grid, collapsible),
     // "lowerHalf" or "lowerThird" (that part of the screen; the list / grid above). The stock

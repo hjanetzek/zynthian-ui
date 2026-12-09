@@ -348,6 +348,10 @@ def organelle_kit_switches():
     return kit_switches(zynthian_gui_config.check_wiring_layout, zynthian_gui_config.touch_navigation)
 
 
+# The daw layout's chain pane shown (docs/qt-layout-modes.md "The chain pane")
+CHAIN_PANE_VAR = "ZYNTHIAN_QT_CHAIN_PANE"
+
+
 class ChainControl(QObject):
     name = "chain_control"
 
@@ -358,6 +362,7 @@ class ChainControl(QObject):
     modeChanged = Signal()
     selectPathChanged = Signal()
     controlLayoutChanged = Signal()
+    chainPaneChanged = Signal()
     # The grid layouts: show the selected page's widget over its cells (name and value text of
     # the controller that changed; "": the page was selected)
     gridWidgetPoke = Signal(str, str)
@@ -381,6 +386,10 @@ class ChainControl(QObject):
         # Tk's modes (zynthian_gui_control / chain_control): "control" (the knobs turn the
         # controllers) or "select" (the chain is shown: knob 3 the page, knob 2 the processor)
         self._mode = "control"
+        # The daw layout's chain pane (ChainSidePane.qml): shown or hidden by its toggle (the top
+        # bar's view button), independent of select mode; ZYNTHIAN_QT_CHAIN_PANE "on" / "off"
+        # (default on), saved when toggled
+        self._chain_pane = os.environ.get(CHAIN_PANE_VAR, "on").strip().lower() != "off"
         # A processor without chain (tempo, ALSA mixer), shown instead of the active chain
         self.special_processor = None
         self._timer = QTimer(self, interval=50)
@@ -1494,8 +1503,10 @@ class ChainControl(QObject):
 
     def show_menu(self):
         """MENU (zynthian_gui_chain_control.show_menu): in select mode the processor's options,
-        else select mode"""
-        if self._mode == "select" or not self.isChain:
+        else select mode. The daw layout (its ⋯ button): the processor's options at once; the
+        chain pane, a toggle of its own, is the touch way to the chain there, select mode stays
+        for SELECT and the knobs"""
+        if self._mode == "select" or not self.isChain or getattr(self.ui, "_layout_mode", "keypad") == "daw":
             # (the special processors' screens are Tk's plain control screen: its menu)
             self.show_menu_processor()
         else:
@@ -1665,23 +1676,53 @@ class ChainControl(QObject):
             return self.organelle_keys.labels()
         return {}
 
-    # The view button's glyphs (ForkAwesome): what a tap switches to
-    GLYPH_CONTROLLERS = ""    # sliders
-    GLYPH_WIDGET = ""         # area-chart
+    # The view buttons' glyphs (ForkAwesome): what a tap switches to; the chain pane's toggle
+    GLYPH_CONTROLLERS = "\uf1de"    # sliders
+    GLYPH_WIDGET = "\uf1fe"         # area-chart
+    GLYPH_PANE = "\uf0db"           # columns
+
+    # The daw layout's chain pane: shown / hidden by its toggle
+
+    @Property(bool, notify=chainPaneChanged)
+    def chainPaneShown(self):
+        return self._chain_pane
+
+    @Slot()
+    def toggleChainPane(self):
+        self.set_chain_pane(not self._chain_pane)
+
+    def set_chain_pane(self, shown, save=True):
+        shown = bool(shown)
+        if shown != self._chain_pane:
+            self._chain_pane = shown
+            self.chainPaneChanged.emit()
+        if save:
+            try:
+                import zynconf
+                zynconf.save_config({CHAIN_PANE_VAR: "on" if shown else "off"})
+            except Exception as e:
+                logging.warning(f"Can't save the chain pane setting: {e}")
 
     def view_button(self):
-        """The top bar's view button (zynqt.bar_actions, daw layout): the page's third-party widget
-        (on the widget shim: widgetType "tk") or the controllers, as the shim's bars do (its
-        toggleCollapsed). None without such a widget, or while select mode hides it"""
+        """The top bar's view buttons (zynqt.bar_actions, daw layout): the chain pane's toggle (a
+        chain, not a special processor's screen; lit while shown), then the page's third-party
+        widget (on the widget shim: widgetType "tk") or the controllers, as the shim's bars do
+        (its toggleCollapsed): none without such a widget, or while select mode hides it"""
+        buttons = []
+        if self.isChain:
+            buttons.append({"id": "pane", "glyph": self.GLYPH_PANE, "lit": self._chain_pane,
+                            "title": "Hide the chain pane" if self._chain_pane else "Show the chain pane",
+                            "tap": self.toggleChainPane})
         v = self.tk_view
         if v is None or self._widget_type != "tk" or not getattr(v, "active", False):
-            return None
+            return buttons
         if self.selectMode and getattr(v, "hideOnSelect", False):
-            return None
+            return buttons
         collapsed = bool(getattr(v, "collapsed", False))
-        return {"id": "view", "glyph": self.GLYPH_WIDGET if collapsed else self.GLYPH_CONTROLLERS,
-                "title": "Show widget" if collapsed else "Show controllers",
-                "tap": v.toggleCollapsed}
+        buttons.append({"id": "view", "glyph": self.GLYPH_WIDGET if collapsed else self.GLYPH_CONTROLLERS,
+                        "title": "Show widget" if collapsed else "Show controllers",
+                        "tap": v.toggleCollapsed})
+        return buttons
 
     def cuia_program_change(self, params=None):
         proc = self._sl_alt()

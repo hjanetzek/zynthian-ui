@@ -57,6 +57,9 @@ Item {
             Text {
                 width: parent.width
                 text: item.title
+                // a long title shrinks a little before it is elided
+                fontSizeMode: Text.HorizontalFit
+                minimumPixelSize: Math.round(item.textPx * 0.75)
                 elide: Text.ElideRight
                 color: item.bypassed ? Theme.g4 : Theme.text
                 font.family: Theme.fontFamily

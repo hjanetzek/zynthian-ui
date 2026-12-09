@@ -1,7 +1,7 @@
 // The chain pane: chain control's side column in the daw layout (docs/qt-layout-modes.md "The chain
 // pane"; the keypad layout keeps Tk's side chain, ChainNode.qml). The current chain's items (Chain
 // Options, MIDI Input, the processors, Audio / MIDI Output: cc.chainNodes, a tap cc.nodeTapped, a
-// long press cc.nodeLongPressed) or, swapped, the list of the chains (cc.chains; a tap makes the
+// long press cc.nodeLongPressed: a processor's options in the control pane, with a hold ring) or, swapped, the list of the chains (cc.chains; a tap makes the
 // chain current, cc.selectChain, and swaps back). At the bottom three buttons: the swap (lit while the chains are shown),
 // then the previous and the next chain (cc.chainStep) next to each other on the right. Items and buttons are at
 // least the finger size (Theme.fingerPx); their look is the theme's ChainPaneItem and BarButton.
@@ -76,11 +76,24 @@ Rectangle {
             kind: modelData.kind || "other"
             bypassed: !!modelData.bypassed
             link: index < nodes.count - 1 ? (modelData.link || "") : ""
-            selected: pane.openScreen !== "" ? modelData.screen === pane.openScreen : index === nodes.currentIndex
+            // the node whose menu is in the control pane (a processor's options: the processor)
+            selected: pane.openScreen === "" ? index === nodes.currentIndex
+                      : pane.openScreen === "processor_options" ? (!!modelData.isProcessor && index === nodes.currentIndex)
+                      : modelData.screen === pane.openScreen
             TapHandler {
-                longPressThreshold: 0.3
+                id: nodeTap
+                // a processor's long press: its options (0.5 s as the launcher's pads, the ring
+                // fills up meanwhile)
+                longPressThreshold: 0.5
                 onTapped: pane.cc.nodeTapped(node.index)
                 onLongPressed: pane.cc.nodeLongPressed(node.index)
+            }
+            PadHoldRing {
+                objectName: "chainPaneHoldRing"
+                anchors.fill: parent
+                z: 5
+                active: nodeTap.pressed && !!node.modelData.isProcessor
+                duration: nodeTap.longPressThreshold * 1000
             }
         }
     }

@@ -324,6 +324,9 @@ QtObject {
     }
     readonly property int fingerPx: fingerSize(fingerMm)
     readonly property int fingerMinPx: fingerSize(fingerMinMm)
+    // the daw layout: the space between the screens and the bottom bar (Slate's gap between two bar
+    // buttons: their plates' 3 px margins)
+    property real barTopGap: 6
     property real barButtonWidth: Math.round(barHeight * 1.25)
     property real barButtonMinWidth: Math.round(barHeight * 0.9)
     // The bar behind the buttons: the buttons' plate colour dimmed (barDim of it over the

@@ -196,7 +196,9 @@ the bar's OPT (MENU) on chain control opens the processor's options at once inst
   Input, the chain controllers, the processors, MIDI / Audio Output), slim rows of at least the
   finger size (`Theme.fingerPx`, docs/qt-theming.md "Finger size") with the title and a smaller
   subtitle (the MIDI channel, the chain's name). Taps as before: a processor's pages (again: its
-  options), long press: move it; the other nodes open their menus.
+  options), long press (0.5 s, the launcher pads' hold ring fills up meanwhile): its options in
+  the control pane (moving it is one of them; the keypad layout's side chain keeps Tk's long
+  press, move); the other nodes open their menus.
 - **The buttons** at the bottom (the finger size high, the theme's bar buttons on the ◀ / ▼ / ▶
   keys' plates): the previous and the next chain (`cc.chainStep`, as ◀ ▶ in control mode;
   dimmed at the ends) and **≡**, which swaps the items for the **list of the chains**
@@ -221,27 +223,37 @@ the bar's OPT (MENU) on chain control opens the processor's options at once inst
   would take a fifth of the column. A keypad-layout window without a kit (a desktop) has the
   keyboard's arrows. (Open: a touch-only keypad window could get the pane too.)
 
-**Menus in the control pane.** Chain Options, MIDI Input / Output and Audio Input / Output
-(`layout.PANE_SCREENS`) opened from chain control show in its control pane, right of the chain
-pane, instead of full screen; the chain pane stays, with the menu's node selected.
+**Menus in the control pane.** Chain Options, a processor's options (its long press, or a tap on
+the selected one), MIDI Input / Output and Audio Input / Output (`layout.PANE_SCREENS`) opened
+from chain control show in its control pane, right of the chain pane, instead of full screen;
+the chain pane stays, with the menu's node selected (the processor for its options;
+`ZynUI.paneRoot`: the pane screen the stack started with).
+
+**Their submenus** (`layout.PANE_SUBSCREENS`): what a pane screen opens stays in the pane when it
+is a list of this kind: a processor's Presets (banks, presets), a Lua Sources processor's Outputs
+(`anton_ports`), and the generic options list (`option`: a bank's or preset's options, Export
+chain's folders, ...), which is a sheet elsewhere. Opened from chain control itself (the CHAIN
+button's presets) they are full size as before. Dialogs stay dialogs (confirm Remove / Clean
+MIDI-learn, the rename keyboard, Info in the help viewer); full screens that aren't lists stay
+full size (Replace / Insert: the engines and what follows, as a new chain's flow).
 
 - **Only the presentation changes**, as for the sheets: they are history screens as before
   (`chain_control` is the last history entry), so the current screen, the history, BACK, the
   websocket's `screen_state` and the drivers see what the keypad layout shows.
-  `layout.pane_host(current, history)`: a pane screen whose history goes back through pane
-  screens only to chain control. `ZynUI.presented()` gives (the screen drawn full size, the one
+  `layout.pane_host(current, history)`: a pane screen (or a subscreen) whose history goes back
+  through pane screens and subscreens only to chain control, with a pane screen on the way. `ZynUI.presented()` gives (the screen drawn full size, the one
   in its pane, the sheet over them): `baseScreen` is chain control, `paneShown`, `paneScreen`,
   `paneList` for QML; Main.qml moves the menu's selector view into
   `ChainControlScreen.controlPaneBody` (without the info pane below 14 finger sizes).
 - **Closing**: the pane's ✕ (BACK's plate, as the sheet's) is BACK (`zyn.dismissSheet`), so the
   screen's own back handling and Tk's rules apply; choosing an entry does what it does. From the
-  chain pane: another menu's node replaces the menu (BACK still goes to chain control), the same
-  node again closes it, a processor tap closes it (the selected processor's tap only that) and
+  chain pane: another menu's node closes the menu with its submenus and opens its own (BACK
+  still goes to chain control), the same node again closes them, a processor tap closes it (the selected processor's tap only that) and
   so do the chain buttons and the chains list (`ZynUI.close_control_pane`: back to chain
   control, the history ends there, then the chain changes).
 - What a menu opens goes on as before: a screen that isn't a pane screen (Add Audio-FX: the
-  engines) is full size, BACK comes back to the menu in the pane; an options list (Export chain:
-  the folders) is a sheet over chain control with the menu in its pane.
+  engines) is full size, BACK comes back to the menu in the pane; an options list over such a
+  full-size screen is a sheet as everywhere.
 - From elsewhere (the mixer's chain options, the chain manager) the menus are full size.
 
 ## Theming
@@ -307,6 +319,8 @@ zynthian-stuff `results/2026-12-06-layout-modes.md` (5, 6).
 - The finger size (2026-12-09, docs/qt-theming.md "Finger size"): `Theme.fingerPx` /
   `fingerMinPx` in physical mm from the screen's pixels per mm, Admin > Touch Size; used by the
   chain pane and the control pane's header.
+- A processor's options in the control pane (2026-12-09): its long press in the chain pane
+  (hold ring), the submenus (presets, banks, options lists) in the pane too.
 - Grid widgets (2026-12-09): no overlay over the active row (`Theme.gridPagesWidgetOverlay`
   off); the page's Qt widget in the chain pane's lower half.
 - The chain pane as a non-modal toggle (2026-12-09): the top bar's first view button shows /

@@ -639,6 +639,9 @@ class ZynUI(QObject, zynthian_websocket_feedback):
     def paneRoot(self):
         """The pane screen the control pane's stack starts with (chain_options, processor_options,
         ...: the side pane's node that opened it), "" without a pane"""
+        return self.control_pane_root()
+
+    def control_pane_root(self):
         host, pane, sheet = self.presented()
         if pane is None:
             return ""
@@ -2374,7 +2377,7 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         is shown there (or one of its submenus): instead of it (the same one again: closed)"""
         host, pane, sheet = self.presented()
         if pane is not None and sheet is None and pane == self.current_screen:
-            root = self.paneRoot
+            root = self.control_pane_root()
             # back to the host (the menu and its submenus closed), then the other menu
             self.close_control_pane()
             if root == name:

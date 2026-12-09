@@ -177,12 +177,17 @@ loaded with the theme's file selectors as zynthian does) with fake models
 OSC behind it, and a sidebar to change live:
 
 - view: theme (tk, classic, galactica, enterprise, slate, v4), layout (keypad / daw; the daw bar is
-  a stand-in of its height), screen (launcher / mixer), window size presets (800x480, 480x320,
+  a stand-in of its height), screen (launcher / mixer / chain_control), window size presets (800x480, 480x320,
   1280x800, 1920x1200 @1.5 like the Duet, 2400x1080 @2.75 phone landscape, 1024x600) or width,
   height and pixel ratio, UI scale (Admin > Screen Scaling), animations (Admin > Animations);
 - content: chains and how many of them are MIDI only (no fader / mute header), visible chains
   (Admin > Visible Chains, 0 auto), phrases, visible pads, clip name length, the selected chain
   and phrase (the view follows them as it follows the encoders);
+- chain control (`FakeChainControl.qml`): the control layout (v5, grid, grid4x2), the current
+  chain (of "Chains"), its processors, select mode, long names, the screen's pixels per mm and
+  the touch size (the finger size, docs/qt-theming.md); in the daw layout the chain pane, its
+  buttons and chains list work, and Chain Options / MIDI Input / Audio Output open a fake menu
+  (`FakeSelectorScreen.qml`) in the control pane;
 - the scroll feel of the mixer and launcher (`zynqt/qml/SnapParams.qml`): start distance, axis
   lock and its angle, snap duration and curve, snap-to-next fraction, flick speed, deceleration
   and limits, velocity window, overshoot at the ends.
@@ -193,13 +198,21 @@ playground's window; the label above says how much). Drag on it with the mouse o
 "Copy params" prints the current values (SnapParams as QML property lines to paste into
 `SnapParams.qml` as defaults, the rest as JSON) and puts them on the clipboard.
 
+The stage **reloads when a QML file changes** (the UI's or the playground's; the parameters are
+kept, a file that doesn't load leaves the last stage and is retried on the next save; `--no-reload`
+turns it off), so an edit shows without a restart.
+
 ```sh
 desktop/theme_playground.sh                     # tk, the Duet's size
 desktop/theme_playground.sh --theme slate --preset 0
+desktop/theme_playground.sh --theme slate --preset 3 --screen chain_control
+# offscreen screenshots: the stage at 100 %, parameters and QML properties set first
+QT_QPA_PLATFORM=offscreen desktop/theme_playground.sh --theme tk --screen chain_control \
+    --set controlLayout='"v5"' --prop 'fakeCc.openedScreen="audio_out"' --shot /tmp/cc.png
 ```
 
 It uses the system's python3 when that has PySide6, else `uv run` with PySide6 from PyPI
-(`PLAYGROUND_PYSIDE` sets the requirement). More screens (options list, selector, chain control)
+(`PLAYGROUND_PYSIDE` sets the requirement). More screens (options list, selector)
 go into `SCREENS` in `zynqt/playground/playground.py`, a Component in `Playground.qml` and the
 models they read in `fakes.py`. `tests/unit/test_qt_playground.py` loads each theme offscreen
 (`playground.py --smoke`).

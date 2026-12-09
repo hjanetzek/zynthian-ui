@@ -97,7 +97,14 @@ Shared tokens added for it (defaults keep the other themes as they were): `listR
   `g2` bands; the presets counter an Electra card (`+slate/SelectorControls.qml`).
 - **Chain manager**: on black, no column lines, the chains' titles on one line shrunk to fit,
   the selected node framed in red (`+slate/ChainManagerMetrics.qml`, `+slate/ChainNode.qml`
-  for chain control's side chain).
+  for chain control's side chain in the keypad layout).
+- **Chain pane** (the daw layout's chain control column, docs/qt-layout-modes.md "The chain
+  pane"): list cards (`g1`, radius 4, `chainPaneGap` apart) at least the finger size high, a
+  strip at the left in the palette colour of the node's kind (MIDI purple, synth blue, audio
+  green, special orange, the rest white; in the chains list the launcher's group colours), the
+  selected one in `select`; the title in the name style (semibold caps), the subtitle (channel,
+  chain name) in small type `textOff`; bypassed in `g4`; no lines between them
+  (`+slate/ChainPaneItem.qml`). The buttons are the bar's (`BarButton`, the ◀ ▼ ▶ keys' plates).
 - **Grid pages**: a title band (`g2`, the selected page's in `select`) with the title centred in
   caps in the section colour; no frames. The selected cell a red 4 px cap.
 - **Electra layout frame**: tabs in the name style as high as the top bar, row numbers plain text (the active one `select`), group titles centred in caps in the
@@ -131,6 +138,7 @@ colours or another look.
 | `+slate/MixerScreen.qml` | tk's mixer and launcher restyled (a copy: keep it in step with `MixerScreen.qml`) |
 | `+slate/LauncherPad.qml` | a launcher pad (from classic's, its content and touch) as an Electra pad card |
 | `+slate/GridTile.qml` | classic's main menu / add chain tile as an Electra menu button |
+| `+slate/ChainPaneItem.qml` | an item of the daw layout's chain pane as an Electra list card |
 | `fonts/Open_Sans/` | Open Sans Regular, SemiBold, Bold (OFL 1.1) |
 
 Tokens: the palette is ThemeBase's `paletteWhite` ... `palettePurple` (the Electra's named

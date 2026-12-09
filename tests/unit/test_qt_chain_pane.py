@@ -208,6 +208,81 @@ def test_a_processor_tap_closes_the_menu_first(grid):
     assert shown_screens == ["processor_options"]
 
 
+# --- the chain pane's toggle (daw: non-modal, independent of select mode) -------------------------------
+
+def test_the_pane_toggle_is_the_first_view_button_and_is_saved(grid, monkeypatch):
+    import zynconf
+    from zynqt.screens.control import ChainControl
+    saved = []
+    monkeypatch.setattr(zynconf, "save_config", saved.append)
+    cc = grid[0]
+    assert cc.chainPaneShown is True                              # (default on)
+    buttons = cc.view_button()
+    assert [b["id"] for b in buttons] == ["pane"]                 # no shim widget: only the toggle
+    assert buttons[0]["lit"] is True and buttons[0]["glyph"] == ChainControl.GLYPH_PANE
+    seen = []
+    cc.chainPaneChanged.connect(lambda: seen.append(cc.chainPaneShown))
+    buttons[0]["tap"]()
+    assert cc.chainPaneShown is False and seen == [False] and saved == [{"ZYNTHIAN_QT_CHAIN_PANE": "off"}]
+    assert cc.view_button()[0]["lit"] is False and cc.view_button()[0]["title"] == "Show the chain pane"
+    cc.set_mode("select")                                          # select mode doesn't change it
+    assert cc.chainPaneShown is False
+    cc.toggleChainPane()
+    assert cc.chainPaneShown is True and saved[-1] == {"ZYNTHIAN_QT_CHAIN_PANE": "on"}
+
+
+def test_the_pane_setting_from_the_environment(app, monkeypatch):
+    from tests.unit import test_qt_grid_layout as g
+    from zynqt.screens import control
+    monkeypatch.setenv(control.CHAIN_PANE_VAR, "off")
+    cc = control.ChainControl(g.UI(g.ChainManager([g.Chain(1, "Lead", 1)])))
+    assert cc.chainPaneShown is False
+
+
+def test_bar_actions_give_both_view_buttons_and_trigger_by_id(app):
+    from zynqt.bar_actions import BarActions
+    from tests.unit.test_qt_daw_actions import bar_ui
+    taps = []
+
+    class Screen:
+        def view_button(self):
+            return [{"id": "pane", "glyph": "p", "lit": True, "tap": lambda: taps.append("pane")},
+                    {"id": "view", "glyph": "v", "tap": lambda: taps.append("view")}]
+    ba = BarActions(bar_ui(Screen()))
+    ba.refresh()
+    assert [b["id"] for b in ba.viewButtons] == ["pane", "view"] and ba.viewButton["id"] == "pane"
+    assert ba.viewButtons[0]["lit"] is True
+    ba.triggerView("view")
+    ba.triggerView("pane")
+    ba.triggerView()                                                # (no id: the first)
+    assert taps == ["view", "pane", "pane"]
+
+
+def test_a_menu_in_the_control_pane_keeps_chain_controls_view_buttons(app):
+    from zynqt.bar_actions import BarActions
+    from tests.unit.test_qt_daw_actions import bar_ui
+
+    class Host:
+        def view_button(self):
+            return {"id": "pane", "glyph": "p", "tap": lambda: None}
+    ui = bar_ui(SimpleNamespace())                                  # the current screen: the menu
+    ui.qml_screen_objects = {"chain_control": Host()}
+    ui.presented = lambda: ("chain_control", "chain_options", None)
+    ba = BarActions(ui)
+    ba.refresh()
+    assert [b["id"] for b in ba.viewButtons] == ["pane"]
+
+
+@pytest.mark.parametrize("mode, shown, select", [("daw", ["processor_options"], False), ("keypad", [], True)])
+def test_menu_on_chain_control_daw_opens_the_options_keypad_select_mode(grid, mode, shown, select):
+    cc = grid[0]
+    screens = []
+    cc.ui._layout_mode = mode
+    cc.ui.show_screen = screens.append
+    cc.show_menu()
+    assert screens == shown and cc.selectMode is select
+
+
 # --- the finger size's factor ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("value, percent", [(None, 100), ("", 100), ("125", 125), ("150%", 150), ("1.5", 150),
@@ -318,6 +393,7 @@ out["fingers"] = fingers
 spin(300)
 fake = obj("fake")
 pane = item("chainPane")
+screen_item = item("screen")
 out["daw"] = [pane.isVisible(), item("chainPaneButtons").height()]
 click_item(item("chainPaneNext"));  out["next"] = fake.property("activeChain")
 click_item(item("chainPaneNext"));  out["next2"] = fake.property("activeChain")
@@ -342,6 +418,17 @@ th.setProperty("layoutMode", "keypad")
 fake.setProperty("openedScreen", "chain_options")
 spin(100)
 out["keypad"] = [pane.isVisible(), cp.isVisible()]
+# back in daw: the toggle (not select mode) shows / hides the pane; the subscreen keeps its input
+th.setProperty("layoutMode", "daw")
+fake.setProperty("openedScreen", "")
+fake.setProperty("selectMode", False); spin(100)
+out["dawNoSelect"] = pane.isVisible()
+fake.setProperty("chainPaneShown", False); spin(100)
+out["hidden"] = [pane.isVisible(), screen_item.property("sideWidth")]
+fake.setProperty("selectMode", True); spin(100)
+out["hiddenSelect"] = pane.isVisible()
+fake.setProperty("chainPaneShown", True); spin(100)
+out["shownAgain"] = [pane.isVisible(), screen_item.property("sideWidth") > 0]
 print(json.dumps(out))
 """
 
@@ -365,4 +452,7 @@ def test_chain_pane_qml(tmp_path):
     assert r["closed"] == ["", False]
     assert r["switchCloses"] == ["", 1]
     assert r["keypad"] == [False, False]
+    # daw: the pane by its toggle, whatever select mode
+    assert r["dawNoSelect"] is True and r["hidden"] == [False, 0] and r["hiddenSelect"] is False
+    assert r["shownAgain"] == [True, True]
     assert "TypeError" not in out.stderr and "ReferenceError" not in out.stderr, out.stderr[-3000:]

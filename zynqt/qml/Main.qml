@@ -60,6 +60,10 @@ Window {
     // that opened it (zyn.baseScreen, zyn.baseList: the options list's opener). The keypad layout's
     // bindings stay as they were (zyn.currentScreen, zyn.currentList), in the same order
     readonly property bool sheetShown: layoutMode === "daw" && zyn.sheetShown
+    // ... and a screen in the control pane of the screen drawn (zyn.paneList: chain control's
+    // menus in ChainControlScreen's controlPane)
+    readonly property bool paneShown: layoutMode === "daw" && zyn.paneShown
+    readonly property bool presented: sheetShown || paneShown
     // For the layouts: the screens (their geometry) and the layer above them and their dialogs
     readonly property Item screensItem: screens
     readonly property Item topLayerItem: topLayer
@@ -161,7 +165,7 @@ Window {
             anchors.rightMargin: frame.item ? frame.item.screensRight : 0
             anchors.bottomMargin: frame.item ? frame.item.screensBottom : 0
             // Screen changes: a short fade-in (Theme.animate; the render thread animates opacity)
-            readonly property var shownList: root.sheetShown ? zyn.baseList : zyn.currentList
+            readonly property var shownList: root.presented ? zyn.baseList : zyn.currentList
             onShownListChanged: if (Theme.animate) screenFade.restart()
             onCurrentIndexChanged: if (Theme.animate) screenFade.restart()
             OpacityAnimator { id: screenFade; target: screens; from: 0.3; to: 1; duration: 160 }
@@ -170,7 +174,7 @@ Window {
             // grabs), so a tap on the sheet or its scrim would tap the screen too
             enabled: !root.sheetShown
 
-            currentIndex: root.sheetShown ? indexOf(zyn.baseList, zyn.baseScreen) : indexOf(zyn.currentList, zyn.currentScreen)
+            currentIndex: root.presented ? indexOf(zyn.baseList, zyn.baseScreen) : indexOf(zyn.currentList, zyn.currentScreen)
             function indexOf(list, screen) {
                 return list ? 2
                        : (screen === "mixer" || screen === "launcher") ? 0
@@ -185,6 +189,7 @@ Window {
                 sourceComponent: Component { MixerScreen { shown: screens.currentIndex === 0 } }
             }
             Deferred {
+                id: chainControlView
                 needed: screens.currentIndex === 1
                 sourceComponent: Component { ChainControlScreen {} }
             }
@@ -198,11 +203,20 @@ Window {
                         id: selector
                         required property var modelData
                         readonly property bool inSheet: root.sheetShown && modelData === zyn.currentList
-                        parent: inSheet ? sheet.body : selectorPage
+                        // in chain control's control pane (daw: its menus)
+                        readonly property Item paneBody: chainControlView.item ? chainControlView.item.controlPaneBody : null
+                        readonly property bool inPane: root.paneShown && modelData === zyn.paneList && paneBody !== null
+                        parent: inSheet ? sheet.body : inPane ? paneBody : selectorPage
                         anchors.fill: parent
-                        visible: (root.sheetShown ? modelData === zyn.baseList : modelData === zyn.currentList) || inSheet
-                        needed: (root.sheetShown ? modelData === zyn.baseList : modelData === zyn.currentList) || inSheet
-                        sourceComponent: Component { SelectorScreen { screen: selector.modelData; compact: selector.inSheet } }
+                        visible: (root.presented ? modelData === zyn.baseList : modelData === zyn.currentList) || inSheet || inPane
+                        needed: (root.presented ? modelData === zyn.baseList : modelData === zyn.currentList) || inSheet || inPane
+                        sourceComponent: Component {
+                            SelectorScreen {
+                                screen: selector.modelData
+                                // the info pane only where there is room for it
+                                compact: selector.inSheet || (selector.inPane && width < Theme.fingerPx * 14)
+                            }
+                        }
                     }
                 }
             }

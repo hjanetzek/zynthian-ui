@@ -28,7 +28,7 @@ Rectangle {
         { id: "ctx2", ctx: 2, prio: 2.5 },
         { id: "ctx3", ctx: 3, prio: 3.5 },
         { id: "gap", spacer: true, prio: 0 },
-        { id: "options", glyph: "", key: 0, prio: 0 },
+        { id: "options", label: "OPT", name: "Options", key: 0, prio: 0 },
         { id: "alt", label: "ALT", name: "ALT", key: 4, prio: 4 },
         { id: "tempo", label: "TEMPO", name: "Tempo", key: 5, prio: 3 },
         { id: "record", glyph: "", name: "Record", key: 8, prio: 2 },

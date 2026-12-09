@@ -51,7 +51,7 @@ layout the result is pixel-identical to the UI before the split.
 |                               the screen (full width)                                 |
 |                                                                                        |
 +----------------------------------------------------------------------------------------+
-| ← | MIXER | CHAIN | STEP | ZS3 |     (context)     | ⋯ | ALT | TEMPO | ● | ■ | ▶ | ≡ | ⓘ |  bar
+| ← | MIXER | CHAIN | STEP | ZS3 |     (context)     | OPT | ALT | TEMPO | ● | ■ | ▶ | ≡ | ⓘ |  bar
 +----------------------------------------------------------------------------------------+
 ```
 
@@ -63,7 +63,7 @@ layout the result is pixel-identical to the UI before the split.
 | STEP | the pattern editor (`SCREEN_PATTERN_EDITOR`) | = tap | the pattern editor |
 | ZS3 | the ZS3 list; there the snapshots (the V5's ZS3 key; label SNAP) | = tap | ZS3, snapshots |
 | (context) | the screen's own actions (docs/qt-daw-actions.md: mixer, launcher, pattern editor), the bar's buttons left out, MORE | per action | per action |
-| ⋯ | `MENU`: the screen's options (the OPT key; the main menu where a screen has none) | = tap | the OPT key's LED |
+| OPT | `MENU`: the screen's options (the OPT key; the main menu where a screen has none) | = tap | the OPT key's LED |
 | ALT | `TOGGLE_ALT_MODE` | = tap | ALT on |
 | TEMPO (bpm) | `TEMPO` (the METRO key) | = tap | – |
 | ● ■ ▶ | `TOGGLE_RECORD`, `STOP`, `TOGGLE_PLAY` (the screens' own handling first, as the keys) | ■: `ALL_NOTES_OFF` | the keys' LEDs (recording, playing) |
@@ -83,7 +83,7 @@ layout the result is pixel-identical to the UI before the split.
   screen scaling makes the touch targets larger, as Tk's auto font size), buttons at most
   `barButtonWidth`; a narrow window (or screen scaling, Ctrl +/-) shrinks them down to
   `barButtonMinWidth`, then leaves out buttons by priority: ALT first, then TEMPO and ⓘ, then ●,
-  then STEP, ZS3, ■, ▶; ←, MIXER, CHAIN, ⋯ and ≡ stay. The context area's four slots are
+  then STEP, ZS3, ■, ▶; ←, MIXER, CHAIN, OPT and ≡ stay. The context area's four slots are
   buttons with priorities in between (one always stays); buttons left out go into the context
   area or under its MORE button (docs/qt-daw-actions.md). On the Duet (1280x800 logical): all 13
   and four slots at 100 %; at 150 % ALT, TEMPO and ⓘ move into the context area; at 200 %

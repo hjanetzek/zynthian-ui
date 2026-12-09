@@ -1665,6 +1665,24 @@ class ChainControl(QObject):
             return self.organelle_keys.labels()
         return {}
 
+    # The view button's glyphs (ForkAwesome): what a tap switches to
+    GLYPH_CONTROLLERS = ""    # sliders
+    GLYPH_WIDGET = ""         # area-chart
+
+    def view_button(self):
+        """The top bar's view button (zynqt.bar_actions, daw layout): the page's third-party widget
+        (on the widget shim: widgetType "tk") or the controllers, as the shim's bars do (its
+        toggleCollapsed). None without such a widget, or while select mode hides it"""
+        v = self.tk_view
+        if v is None or self._widget_type != "tk" or not getattr(v, "active", False):
+            return None
+        if self.selectMode and getattr(v, "hideOnSelect", False):
+            return None
+        collapsed = bool(getattr(v, "collapsed", False))
+        return {"id": "view", "glyph": self.GLYPH_WIDGET if collapsed else self.GLYPH_CONTROLLERS,
+                "title": "Show widget" if collapsed else "Show controllers",
+                "tap": v.toggleCollapsed}
+
     def cuia_program_change(self, params=None):
         proc = self._sl_alt()
         if proc is None:

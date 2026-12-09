@@ -94,17 +94,30 @@ QtObject {
     // The screen a node opened last (the playground shows it in its label)
     property string openedScreen: ""
 
+    // The control pane's menus (zynqt.layout.PANE_SCREENS); a menu open in it: openedScreen
+    readonly property var paneScreens: ["chain_options", "midi_in", "midi_out", "audio_in", "audio_out"]
+    readonly property bool paneOpen: paneScreens.indexOf(openedScreen) >= 0
+    function closePane() {
+        const was = paneOpen
+        if (was)
+            openedScreen = ""
+        return was
+    }
+
+    // As control.py's nodeTapped with ui.openChainScreen in the daw layout
     function nodeTapped(i) {
         const node = chainNodes[i]
         if (!node)
             return
         if (node.isProcessor) {
+            if (closePane() && node.proc === processor)
+                return
             if (node.proc === processor)
                 openedScreen = "processor_options"
             else
                 processor = node.proc
         } else {
-            openedScreen = node.screen
+            openedScreen = openedScreen === node.screen ? "" : node.screen
         }
     }
     function nodeLongPressed(i) { }
@@ -112,7 +125,10 @@ QtObject {
     // The side pane's chain switching (control.py: chains, chainStep, selectChain)
     function chainStep(step) { selectChain(Math.max(0, Math.min(chains.length - 1, activeChain + step))) }
     function selectChain(i) {
-        if (i < 0 || i >= chains.length || i === activeChain)
+        if (i < 0 || i >= chains.length)
+            return
+        closePane()
+        if (i === activeChain)
             return
         chainSelected(i)
         processor = 0

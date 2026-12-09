@@ -70,6 +70,7 @@ QC.ApplicationWindow {
     // Chain control's model
     FakeChainControl {
         id: fakeCc
+        objectName: "fakeCc"
         chainCount: win.p.chains
         midiOnly: Math.min(win.p.midiOnly, win.p.chains)
         items: win.p.ccItems
@@ -298,7 +299,29 @@ QC.ApplicationWindow {
     // The screens (the theme's file of each name: MixerScreen is tk's, slate's or classic's)
     Component { id: mixerScreen; MixerScreen {} }
     Component { id: v4Mixer; V4.V4Mixer {} }
-    Component { id: chainControl; ChainControlScreen { cc: fakeCc } }
+    Component {
+        id: chainControl
+        ChainControlScreen {
+            id: ccs
+            cc: fakeCc
+            controlPaneShown: touchPane && fakeCc.paneOpen
+            controlPaneTitle: fakeMenu.title
+            controlPaneScreen: fakeCc.paneOpen ? fakeCc.openedScreen : ""
+            closeControlPane: function () { fakeCc.closePane() }
+            SelectorScreen {
+                parent: ccs.controlPaneBody
+                anchors.fill: parent
+                visible: ccs.controlPaneShown
+                screen: fakeMenu
+                compact: width < Theme.fingerPx * 14
+            }
+        }
+    }
+    FakeSelectorScreen {
+        id: fakeMenu
+        name: fakeCc.paneOpen ? fakeCc.openedScreen : "chain_options"
+        chainName: fakeCc.chain.name
+    }
 
     component Heading: QC.Label {
         Layout.topMargin: 10

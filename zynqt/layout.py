@@ -25,6 +25,14 @@ PLANNED = ("daw-split", "phone", "auto")
 # under it is the last history entry, the one that opened it
 SHEET_SCREENS = ("option",)
 
+# Screens shown in a host screen's control pane in the layouts with sheets (daw): chain control's
+# menus (its side pane's Chain Options, MIDI Input, Audio Input / Output, MIDI Output) appear right
+# of the side pane instead of full screen. They are history screens: the host is the last history
+# entry that isn't one of them (a pane screen opened from another, Chain Options' entries, stays in
+# the pane), so BACK goes back through them to the host, as in the keypad layout
+PANE_SCREENS = ("chain_options", "midi_in", "midi_out", "audio_in", "audio_out")
+PANE_HOSTS = ("chain_control",)
+
 # The panel buttons of the daw bar: (short, bold) CUIA pairs applied with Tk's custom switch rule
 # (keypad_leds.current_screen_switch: a short press on the shown screen's key runs the bold
 # action), as the V5 keypad's keys. MIXER toggles mixer <-> launcher (the V5's MIX key goes to the
@@ -85,6 +93,19 @@ def sheet_base(current, history, sheets=SHEET_SCREENS):
     opener of a NO_HISTORY sheet); else None (the current screen is drawn full size)"""
     if current in sheets and history and history[-1] not in sheets:
         return history[-1]
+    return None
+
+
+def pane_host(current, history, panes=PANE_SCREENS, hosts=PANE_HOSTS):
+    """The host screen drawn under current when current is shown in its control pane: a pane screen
+    whose history goes back through pane screens only to a host; else None"""
+    if current not in panes:
+        return None
+    for name in reversed(history):
+        if name in hosts:
+            return name
+        if name not in panes:
+            return None
     return None
 
 

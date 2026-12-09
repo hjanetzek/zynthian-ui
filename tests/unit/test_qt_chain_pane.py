@@ -49,9 +49,9 @@ def test_pane_host():
 
 def pane_ui(mode, monkeypatch):
     ui = nav_ui(mode, monkeypatch)
-    for name in ("chain_options", "audio_out", "midi_in", "engine"):
+    for name in ("chain_options", "processor_options", "audio_out", "midi_in", "engine", "bank", "preset"):
         ui.list_screens[name] = SimpleNamespace(build=lambda: None, hide=lambda: None, back=lambda: False)
-    for name in ("presented", "close_control_pane", "openChainScreen"):
+    for name in ("presented", "close_control_pane", "openChainScreen", "control_pane_root"):
         setattr(ui, name, getattr(ZynUI, name).__get__(ui))
     ui.list_screens.pop("chain_control")       # (a QML screen: no selector view)
     return ui
@@ -81,15 +81,78 @@ def test_the_menus_show_in_the_control_pane_and_back_returns(monkeypatch, menu):
     assert seen["daw"][0] == menu and seen["daw"][2] == "chain_control"
 
 
-def test_a_sheet_over_the_pane_keeps_it(monkeypatch):
+def test_an_options_list_from_a_pane_screen_stays_in_the_pane(monkeypatch):
     ui = pane_ui("daw", monkeypatch)
     ui.show_screen("chain_control")
     ui.openChainScreen("chain_options")
     ui.show_screen("option")                    # e.g. Export chain: the folder list
-    assert shown(ui) == ("chain_control", "chain_options", True)
-    assert ui.close_control_pane() is False     # under a sheet: the sheet first
-    ui.dismissSheet()
+    assert shown(ui) == ("chain_control", "option", False) and ui.sheet_base() is None
+    assert ZynUI.paneRoot.fget(ui) == "chain_options"
+    ui.dismissSheet()                           # its X: BACK, to the menu
     assert shown(ui) == ("chain_control", "chain_options", False)
+
+
+def pane_state(ui):
+    return (ui.current_screen, tuple(ui.screen_history), ZynUI.baseScreen.fget(ui), ZynUI.paneScreen.fget(ui),
+            ZynUI.paneRoot.fget(ui), ZynUI.sheetShown.fget(ui))
+
+
+def test_processor_options_and_their_submenus_in_the_pane_history_as_keypad(monkeypatch):
+    """Processor options -> Presets (banks, presets) -> the preset's options list: in the control
+    pane in the daw layout, the current screen and the history as in the keypad layout; BACK goes
+    back through them to chain control"""
+    seen = {}
+    for mode in ("keypad", "daw"):
+        ui = pane_ui(mode, monkeypatch)
+        ui.show_screen("mixer")
+        ui.show_screen("chain_control")
+        steps = []
+        for name in ("processor_options", "bank", "preset", "option"):
+            ui.show_screen(name)
+            steps.append(pane_state(ui))
+        for _ in range(4):
+            ui.dismissSheet()
+            steps.append(pane_state(ui))
+        seen[mode] = steps
+    for k, d in zip(seen["keypad"], seen["daw"]):
+        assert k[:2] == d[:2], (k, d)             # current screen and history
+    daw = seen["daw"]
+    assert [s[3] for s in daw[:4]] == ["processor_options", "bank", "preset", "option"]
+    assert all(s[2] == "chain_control" and s[4] == "processor_options" and not s[5] for s in daw[:4])
+    assert [s[0] for s in daw[4:]] == ["preset", "bank", "processor_options", "chain_control"]
+    assert daw[-1][3] == "" and seen["keypad"][3][5] is False    # (keypad: option full size)
+
+
+def test_presets_from_chain_control_itself_stay_full_size(monkeypatch):
+    ui = pane_ui("daw", monkeypatch)
+    ui.show_screen("chain_control")
+    ui.show_screen("preset")                    # the CHAIN button's presets
+    assert shown(ui) == ("preset", "", False)
+    ui.show_screen("option")                    # its options: a sheet, as before
+    assert shown(ui) == ("preset", "", True)
+
+
+def test_a_sheet_over_a_full_size_screen_from_the_pane(monkeypatch):
+    ui = pane_ui("daw", monkeypatch)
+    ui.show_screen("chain_control")
+    ui.openChainScreen("chain_options")
+    ui.show_screen("engine")                    # Add Audio-FX (full size)
+    ui.show_screen("option")                    # an options list over it: a sheet
+    assert shown(ui) == ("engine", "", True)
+
+
+def test_the_side_pane_closes_the_whole_stack(monkeypatch):
+    ui = pane_ui("daw", monkeypatch)
+    ui.show_screen("mixer")
+    ui.show_screen("chain_control")
+    for name in ("processor_options", "bank", "preset"):
+        ui.show_screen(name)
+    ui.openChainScreen("chain_options")         # another node: the stack closed, then its menu
+    assert ui.current_screen == "chain_options" and ui.screen_history == ["mixer", "chain_control"]
+    for name in ("processor_options", "bank"):
+        ui.show_screen(name) if name != "processor_options" else ui.openChainScreen(name)
+    ui.openChainScreen("processor_options")     # the same root again: closed
+    assert ui.current_screen == "chain_control" and ui.screen_history == ["mixer"]
 
 
 def test_a_screen_from_a_menu_that_is_no_pane_screen_is_full_size(monkeypatch):
@@ -206,6 +269,29 @@ def test_a_processor_tap_closes_the_menu_first(grid):
     cc.ui.close_control_pane = lambda: False
     cc.nodeTapped(current)                      # no menu open: its options, as before
     assert shown_screens == ["processor_options"]
+
+
+def test_long_press_daw_opens_the_processors_options_keypad_moves(grid):
+    cc, a, b, cm, closed = grid
+    nodes = cc.chainNodes
+    synth, mixer = (i for i, n in enumerate(nodes) if n["isProcessor"])
+    opened, moved = [], []
+    cc.ui.openChainScreen = opened.append
+    cc.ui.start_move_processor = lambda proc, stay=False: moved.append(proc)
+    cm.can_move_processor = lambda proc: True
+    cc.ui._layout_mode = "daw"
+    cc.ui.control_pane_root = lambda: ""
+    cc.nodeLongPressed(mixer)                   # another processor: selected, its options
+    assert cc.ui.current_processor is a.procs[1] and opened == ["processor_options"] and moved == []
+    assert closed == [1]                        # (a menu of the other one closed first)
+    cc.ui.control_pane_root = lambda: "processor_options"
+    cc.nodeLongPressed(cc.chainNode)            # its options shown already: nothing
+    assert opened == ["processor_options"]
+    cc.nodeLongPressed(0)                       # Chain Options: no long press
+    assert opened == ["processor_options"]
+    cc.ui._layout_mode = "keypad"               # Tk's: move it
+    cc.nodeLongPressed(synth)
+    assert moved == [a.procs[0]] and opened == ["processor_options"]
 
 
 # --- the chain pane's toggle (daw: non-modal, independent of select mode) -------------------------------
@@ -449,6 +535,32 @@ out["widgetKeypad"] = pane.isVisible()
 th.setProperty("layoutMode", "daw")
 fake.setProperty("qtWidget", False); spin(100)
 out["noWidget"] = [wa.isVisible(), nodes_.height() > pane.height() / 2]
+# a processor's long press: the hold ring fills up, then its options in the control pane, its
+# node marked
+fake.setProperty("openedScreen", ""); fake.setProperty("processor", 1); spin(150)
+def visual(name):
+    # (the visual tree: a ListView's delegates aren't QObject children)
+    found, todo = [], [w.contentItem()]
+    while todo:
+        it = todo.pop()
+        if it.objectName() == name and it.parentItem() is not None and it.parentItem().isVisible():
+            found.append(it)
+        todo.extend(it.childItems())
+    return found
+rings = sorted(visual("chainPaneHoldRing"), key=lambda r: r.mapToScene(QPointF(0, 0)).y())
+node2 = rings[2].parentItem()              # Chain Options, MIDI Input, the synth
+p = node2.mapToScene(QPointF(node2.width() / 2, node2.height() / 2))
+clock[0] += 500
+ev = QMouseEvent(QEvent.MouseButtonPress, p, p, w.mapToGlobal(p), Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+ev.setTimestamp(clock[0]); QCoreApplication.sendEvent(w, ev)
+spin(300)
+out["ringMid"] = rings[2].isVisible()
+spin(400)
+ev = QMouseEvent(QEvent.MouseButtonRelease, p, p, w.mapToGlobal(p), Qt.LeftButton, Qt.NoButton, Qt.NoModifier)
+clock[0] += 700; ev.setTimestamp(clock[0]); QCoreApplication.sendEvent(w, ev)
+spin(150)
+out["longPress"] = [fake.property("openedScreen"), fake.property("processor"), item("controlPane").isVisible(),
+                    node2.property("selected"), rings[2].isVisible()]
 print(json.dumps(out), flush=True)
 sys.stderr.flush()
 os._exit(0)   # (no teardown: the context's objects go before the bindings that read them)
@@ -483,4 +595,7 @@ def test_chain_pane_qml(tmp_path):
     assert r["overlay"] == [0, False], r["overlay"]
     assert r["widgetV5"] is False and r["widgetHidden"] == [False, False] and r["widgetKeypad"] is False
     assert r["noWidget"] == [False, True]
+    # a processor's long press: the ring while held, then its options in the control pane, marked
+    assert r["ringMid"] is True
+    assert r["longPress"] == ["processor_options", 0, True, True, False], r["longPress"]
     assert "TypeError" not in out.stderr and "ReferenceError" not in out.stderr, out.stderr[-3000:]

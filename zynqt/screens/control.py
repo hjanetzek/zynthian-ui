@@ -829,7 +829,8 @@ class ChainControl(QObject):
             else:
                 link = ""
             out.append({"title": n["title"], "kind": kind, "link": link, "bypassed": bypassed,
-                        "isProcessor": not isinstance(proc, str)})
+                        "isProcessor": not isinstance(proc, str),
+                        "screen": self._NODE_SCREENS.get(proc, "") if isinstance(proc, str) else ""})
         return out
 
     @Property(int, notify=pageChanged)
@@ -857,6 +858,11 @@ class ChainControl(QObject):
         proc = nodes[i]["proc"]
         if self.ui.movingProcessor:
             self.ui.endMoveProcessor()
+        if not (isinstance(proc, str) and proc in self._NODE_SCREENS):
+            # (the daw layout: a menu in the control pane closes, the controllers come back; the
+            # selected processor's tap only that, not its options)
+            if self._leave_control_pane() and i == self.chainNode:
+                return
         if proc == "chain_controllers":
             first = next((r for r, e in enumerate(self.pages.entries)
                           if not e["separator"] and e["data"][0] == "chain"), None)
@@ -879,6 +885,53 @@ class ChainControl(QObject):
                 self.selectProcessor(self._processors.index(proc))
             if self.chain_manager.can_move_processor(proc):
                 self.ui.start_move_processor(proc, stay=True)
+
+    # The chain pane (ChainSidePane.qml, the daw layout): the chains, the previous / next one. A
+    # menu shown in the control pane (Chain Options, MIDI input, audio output of the chain shown)
+    # closes first: chain control is shown again, then the chain changes, as the arrows do there
+
+    @Property("QVariantList", notify=processorsChanged)
+    def chains(self):
+        """The chains in zynthian's order: name, chan (from 1; 0: none), colorIndex, current"""
+        cm = self.chain_manager
+        active = cm.get_active_chain()
+        out = []
+        for i, chain in enumerate(list(getattr(cm, "chains", {}).values())):
+            name = ""
+            for getter in ("get_title", "get_name"):
+                try:
+                    name = getattr(chain, getter)() or ""
+                except Exception:
+                    pass
+                if name:
+                    break
+            chan = getattr(chain, "midi_chan", None)
+            out.append({"name": name or f"Chain {chain.chain_id}",
+                        "chan": chan + 1 if isinstance(chan, int) and chan < 16 else 0,
+                        "colorIndex": i, "current": chain is active})
+        return out
+
+    def _leave_control_pane(self):
+        """True when a menu was shown in the control pane (and is closed now)"""
+        close = getattr(self.ui, "close_control_pane", None)
+        return bool(close is not None and close())
+
+    @Slot(int)
+    def chainStep(self, step):
+        """The previous (-1) / next (1) chain"""
+        self._leave_control_pane()
+        if step > 0:
+            self.chain_manager.next_chain(step)
+        elif step < 0:
+            self.chain_manager.previous_chain(-step)
+
+    @Slot(int)
+    def selectChain(self, i):
+        """The chain at index i of chains"""
+        ids = list(getattr(self.chain_manager, "chains", {}))
+        if 0 <= i < len(ids):
+            self._leave_control_pane()
+            self.chain_manager.set_active_chain_by_id(ids[i])
 
     @Property(str, notify=selectPathChanged)
     def selectPath(self):

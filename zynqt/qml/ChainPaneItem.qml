@@ -1,8 +1,8 @@
 // tk: an item of the chain pane (ChainSidePane.qml, the daw layout's chain control side column):
 // a node of the chain (Chain Options, MIDI Input, a processor, Audio Output) or, in the chains
 // list, a chain. A slim block in Tk's chain-manager colour of its kind (nodeMidi, ...; chains:
-// nodeOther), the title and a smaller subtitle (the channel, the chain's name), the selected one
-// outlined (yellow while a processor is moved), the 2 px line to the next node in the gap. At
+// nodeOther), the title and a smaller subtitle (the channel, the chain's name; in nodeText, or
+// white / black where the block is too close to it), the selected one outlined (yellow while a processor is moved), the 2 px line to the next node in the gap. At
 // least fingerPx high, more when the text needs it. The pane places it and handles its touch;
 // themes replace this file (+<theme>/ChainPaneItem.qml, same properties).
 import QtQuick
@@ -40,6 +40,14 @@ Item {
         radius: Theme.panelRadius > 0 ? Math.min(Theme.panelRadius, height / 4) : 0
         border.width: item.selected ? 2 : 0
         border.color: zyn.movingProcessor ? Theme.marker : Theme.frameActive
+        // a bypassed block faded where the theme says so (enterprise), else its text grey
+        opacity: item.bypassed && Theme.nodeBypassedOpacity < 1 ? Theme.nodeBypassedOpacity : 1
+        // the text: the theme's node text, or white on a block too dark for it (enterprise's
+        // dark text on its dark "other" blocks)
+        readonly property real lum: 0.299 * color.r + 0.587 * color.g + 0.114 * color.b
+        readonly property real textLum: 0.299 * Theme.nodeText.r + 0.587 * Theme.nodeText.g + 0.114 * Theme.nodeText.b
+        readonly property color ink: Math.abs(lum - textLum) < 0.35 ? (lum < 0.5 ? Theme.text : "#000000") : Theme.nodeText
+        readonly property bool greyText: item.bypassed && Theme.nodeBypassedOpacity >= 1
 
         Column {
             anchors.verticalCenter: parent.verticalCenter
@@ -53,7 +61,7 @@ Item {
                 minimumPixelSize: Math.round(item.textPx * 0.75)
                 elide: Text.ElideRight
                 horizontalAlignment: Text.AlignHCenter
-                color: item.bypassed ? Theme.textBypassed : Theme.nodeText
+                color: block.greyText ? Theme.textBypassed : block.ink
                 font.family: Theme.fontFamily
                 font.pixelSize: item.textPx
             }
@@ -63,7 +71,8 @@ Item {
                 text: item.subtitle
                 elide: Text.ElideRight
                 horizontalAlignment: Text.AlignHCenter
-                color: item.bypassed ? Theme.textBypassed : Theme.textOff
+                color: block.greyText ? Theme.textBypassed : block.ink
+                opacity: 0.75
                 font.family: Theme.fontFamily
                 font.pixelSize: item.subPx
             }

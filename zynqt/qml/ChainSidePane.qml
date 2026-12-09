@@ -103,8 +103,10 @@ Rectangle {
             selected: !!modelData.current
             TapHandler {
                 onTapped: {
-                    pane.cc.selectChain(chain.index)
+                    // (first: the chain's change rebuilds this list, this delegate with it)
+                    const i = chain.index
                     pane.chainsShown = false
+                    pane.cc.selectChain(i)
                 }
             }
         }

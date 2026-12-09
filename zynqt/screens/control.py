@@ -892,7 +892,8 @@ class ChainControl(QObject):
         if 0 <= i < len(nodes) and not isinstance(nodes[i]["proc"], str):
             proc = nodes[i]["proc"]
             if getattr(self.ui, "_layout_mode", "keypad") == "daw":
-                if self.ui.current_processor is proc and getattr(self.ui, "paneRoot", "") == "processor_options":
+                root = getattr(self.ui, "control_pane_root", None)
+                if self.ui.current_processor is proc and callable(root) and root() == "processor_options":
                     return      # (its options are shown already)
                 if self.ui.current_processor is not proc:
                     # (another processor's options shown: closed first, chain control rebuilt)

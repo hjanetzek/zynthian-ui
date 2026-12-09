@@ -575,6 +575,9 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         OSC and the drivers see stay the same"""
         if self._layout_mode != "daw":
             return None
+        if zynlayout.pane_host(self.current_screen, self.screen_history) is not None:
+            # (an options list opened from a pane screen: in the control pane, not a sheet)
+            return None
         return zynlayout.sheet_base(self.current_screen, self.screen_history)
 
     def presented(self):
@@ -586,6 +589,10 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         if self._layout_mode != "daw":
             return current, None, None
         history = self.screen_history
+        host = zynlayout.pane_host(current, history)
+        if host is not None:
+            # a pane screen, or a subscreen opened from one (an options list too): in the pane
+            return host, current, None
         sheet = None
         base = zynlayout.sheet_base(current, history)
         if base is not None:
@@ -627,6 +634,16 @@ class ZynUI(QObject, zynthian_websocket_feedback):
     @Property(str, notify=currentScreenChanged)
     def paneScreen(self):
         return self.presented()[1] or ""
+
+    @Property(str, notify=currentScreenChanged)
+    def paneRoot(self):
+        """The pane screen the control pane's stack starts with (chain_options, processor_options,
+        ...: the side pane's node that opened it), "" without a pane"""
+        host, pane, sheet = self.presented()
+        if pane is None:
+            return ""
+        history = self.screen_history[:-1] if sheet is not None else self.screen_history
+        return zynlayout.pane_root(history, host) or pane
 
     @Property(QObject, notify=currentScreenChanged)
     def paneList(self):
@@ -2352,16 +2369,16 @@ class ZynUI(QObject, zynthian_websocket_feedback):
 
     @Slot(str)
     def openChainScreen(self, name):
-        """Chain control's sidebar: chain_options, midi_in, midi_out, audio_out. In the daw layout
-        they show in chain control's control pane; from the side pane while one is shown there:
-        instead of it (the same one again: closed)"""
+        """Chain control's sidebar: chain_options, processor_options, midi_in, midi_out, audio_out.
+        In the daw layout they show in chain control's control pane; from the side pane while one
+        is shown there (or one of its submenus): instead of it (the same one again: closed)"""
         host, pane, sheet = self.presented()
         if pane is not None and sheet is None and pane == self.current_screen:
-            if pane == name:
-                self.close_control_pane()
-            else:
-                self.replace_screen(name)
-            return
+            root = self.paneRoot
+            # back to the host (the menu and its submenus closed), then the other menu
+            self.close_control_pane()
+            if root == name:
+                return
         self.show_screen(name)
 
     def cuia_chain_options(self, params=None):

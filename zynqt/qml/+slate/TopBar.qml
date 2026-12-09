@@ -61,6 +61,7 @@ Rectangle {
     }
 
     ScrollingTitle {
+        objectName: "topBarTitle"
         anchors.left: viewButton.right
         anchors.leftMargin: viewButton.shown ? Math.round(root.endPad / 2) : root.endPad
         anchors.right: statusArea.left

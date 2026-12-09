@@ -45,7 +45,7 @@ layout the result is pixel-identical to the UI before the split.
 
 ```
 +----------------------------------------------------------------------------------------+
-| title (Tk's: snapshot / select path / list title)              tempo, status, heart    |  TopBar
+| [v] title (Tk's: snapshot / select path / list title)          tempo, status, heart    |  TopBar
 +----------------------------------------------------------------------------------------+
 |                                                                                        |
 |                               the screen (full width)                                 |
@@ -92,7 +92,41 @@ layout the result is pixel-identical to the UI before the split.
 - ← and the sheet's ✕ use the BACK key's plate and LED colour (red in tk), ≡ and ⓘ the OPT and
   ALT/HELP keys' plates.
 - The top bar is the keypad layout's `TopBar` (all themes' overrides work unchanged); its status
-  tap (docking the keypad) does nothing here.
+  tap (docking the keypad) does nothing here, nor does a short tap on the title.
+- **[v]: the view button** ("The view button" below): at the left, in front of the title, when
+  the shown screen declares one.
+
+## The view button
+
+A screen can declare one button at the left of the top bar, in front of the title, that switches
+what it shows (`view_button()` on the screen object, polled by `zynqt/bar_actions.py` with the
+context actions: `zyn.barActions.viewButton`, `triggerView()`; the same keys as an action: id,
+label or glyph, title, tap as a CUIA or a callable, lit, active). None: no button and no width,
+the title starts at the left as before. `TopBarViewButton.qml` draws it for every theme's TopBar
+(tk, slate, classic and the themes that inherit it, enterprise above its segments): the bar's
+button plate (`BarButton`) with the glyph of what a tap switches to, the finger size wide
+(`Theme.fingerPx`, at least `fingerMinPx`) and as high as the title area allows. A theme can
+override it with `+<theme>/TopBarViewButton.qml`.
+
+- **Chain control** (`ChainControl.view_button`): a page whose processor has a third-party widget
+  on the widget shim (zyngui:widget bundles, user widgets, manual QML ports and declarations:
+  `widgetType` "tk") gets the **widget ⇄ controllers** switch: sliders while the widget shows
+  (a tap: the controllers), a chart while the controllers show (a tap: the widget). The tap is
+  the shim's `TkWidgetView.toggleCollapsed`, which its bars called (the kits have no key or CUIA
+  for it, nor does Tk: there the widgets call `hide_widgets`; a declaration's native node / Z
+  still collapses the widget the same way). None while select mode hides the widget, and none for
+  the Qt UI's own widget views (envelope, filter, waveform, drawbars, plugin views ...): they show
+  beside the controllers or as the grid's overlay and have no switch.
+- **The old strips are gone in the daw layout**: the shim's bar above the widget ("eDrumSynth
+  ▾") and the one at the bottom while collapsed ("▴ eDrumSynth"). `ChainControlScreen` tells the
+  shim's area `hostViewSwitch: true` (zynwidgets' `TkWidgetArea.qml` leaves them out then; older
+  zynwidgets draw them anyway, an older zynthian-ui without the property keeps them); their
+  height goes to the widget, and the controllers' grid is no longer covered at the bottom.
+- **Keypad layout: no button, the strips stay** (decision 2026-12-09). It is the Tk-parity
+  reference, BarActions gives no actions there (as for the context area), and the strips are its
+  only touch way to the switch; the kits' keys reach the widget's own functions as before.
+- Later: other screens' views (the pattern editor's, the mixer's / launcher's, a processor's
+  native plugin UI) can use the same slot.
 
 ## Sheets
 
@@ -206,6 +240,12 @@ lines between them; slate: `+slate/ChainPaneItem.qml`), tokens `chainPaneBackgro
   from elsewhere), the chain switching (the Grid layout follows, a menu closes first), the touch
   size, and offscreen: `fingerPx`, the pane's buttons, the chains list, a menu in the control pane
   and its ✕, the keypad layout unchanged.
+- `tests/unit/test_qt_view_button.py`: the view button (BarActions: declared → given to QML, only in
+  the daw layout, a tap runs it), chain control's (only for a shim widget, not while select mode
+  hides it, the glyph, the tap toggles the shim) and offscreen per theme (tk, slate, enterprise):
+  no button without one, the finger size in front of the title, a tap switches, the shim's bars
+  gone in the daw layout and kept in the keypad layout (the playground's `FakeTkWidgetArea.qml`;
+  zynwidgets' `tests/test_qt.py` checks its `TkWidgetArea.qml`).
 - `tests/unit/test_qt_daw_actions.py`: the context actions (declared → shown, taps and long
   presses send the CUIA or call, nothing under sheets and dialogs, MORE's list), the bar buttons'
   CUIAs, the mixer / launcher / pattern editor lists, the launcher's clipboard and its F keys and
@@ -237,6 +277,9 @@ zynthian-stuff `results/2026-12-06-layout-modes.md` (5, 6).
 - The finger size (2026-12-09, docs/qt-theming.md "Finger size"): `Theme.fingerPx` /
   `fingerMinPx` in physical mm from the screen's pixels per mm, Admin > Touch Size; used by the
   chain pane and the control pane's header.
+- The view button (2026-12-09, "The view button" above): a slot in front of the top bar's title
+  for the screen's `view_button()`; chain control's widget ⇄ controllers switch replaces the
+  widget shim's strips in the daw layout (zynwidgets branch view-switch: `hostViewSwitch`).
 
 **Next**
 - The finger size for more widgets (docs/qt-theming.md "Finger size", candidates): the options
@@ -249,6 +292,7 @@ zynthian-stuff `results/2026-12-06-layout-modes.md` (5, 6).
   for the pattern editor's block copy and the mixer's MOVE.
 - More screens' actions: chain control (MIDI learn, presets, options), ZS3 (save), chain manager,
   the audio player / MIDI recorder.
+- More view buttons: a processor's native plugin UI, the pattern editor's / launcher's views.
 - More sheets: chain / processor / controller options, bank / preset / engine as browser sheets;
   stacked sheets; the main-menu popover.
 - The value editor as a sheet (slider and steps) instead of the dialog.

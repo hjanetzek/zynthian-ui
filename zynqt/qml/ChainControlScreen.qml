@@ -40,6 +40,16 @@ Rectangle {
     // under the finger moves); the list's TapHandlers select a page on a tap between controls
     readonly property bool tkCovers: tkShown && tkReserve === 0
 
+    // The daw layout: a menu (Chain Options, MIDI input, audio output: zyn.paneList, the current
+    // screen or the one under its sheet) in the control pane, right of the chain pane, instead of
+    // full screen; Main.qml puts its view into controlPaneBody. Its close button is BACK, as a
+    // sheet's (zyn.dismissSheet). The playground sets these to its fakes
+    property bool controlPaneShown: touchPane && zyn.paneShown === true
+    property string controlPaneTitle: zyn.paneList ? zyn.paneList.title : ""
+    property string controlPaneScreen: controlPaneShown ? zyn.paneScreen : ""
+    property var closeControlPane: function () { zyn.dismissSheet() }
+    readonly property alias controlPaneBody: controlPaneBody
+
     color: Theme.background
 
     // Side chain (zynthian_side_chain): blocks coloured by kind, lines between them
@@ -102,6 +112,7 @@ Rectangle {
         height: root.height
         visible: root.chainShown && root.touchPane
         cc: root.cc
+        openScreen: root.controlPaneScreen
     }
 
     // The control subscreen
@@ -110,6 +121,8 @@ Rectangle {
         x: side.visible || pane.visible ? root.sideWidth + 2 : 0
         width: root.width - x
         height: root.height
+        // (covered by the control pane: its controllers and grid take no input)
+        enabled: !root.controlPaneShown
 
         // Controllers (zynthian_gui_control's sidebar: SHOW/HIDE_SIDEBAR)
         Column {
@@ -255,6 +268,57 @@ Rectangle {
         ModulationDetail {
             anchors.fill: parent
             cc: root.cc
+        }
+    }
+
+    // The control pane: a menu over the control subscreen (the daw layout), a header with its
+    // title and the close button (BACK's plate, as the sheet's), the menu's view below
+    Rectangle {
+        id: controlPane
+        objectName: "controlPane"
+        x: sub.x
+        width: sub.width
+        height: root.height
+        visible: root.controlPaneShown
+        color: Theme.listBackground
+        // touches stay here
+        MouseArea { anchors.fill: parent; onWheel: (wheel) => wheel.accepted = false }
+
+        Item {
+            id: paneHeader
+            width: parent.width
+            height: Math.max(Theme.fingerMinPx, Math.round(Theme.barHeight * 0.85))
+            Rectangle { anchors.fill: parent; color: Theme.background }
+            Label {
+                anchors.left: parent.left
+                anchors.leftMargin: Theme.listTextMargin
+                anchors.right: paneClose.left
+                anchors.verticalCenter: parent.verticalCenter
+                elide: Text.ElideRight
+                text: root.controlPaneTitle
+                color: Theme.text
+                size: Theme.listTextSize
+                title: true
+            }
+            BarButton {
+                id: paneClose
+                objectName: "controlPaneClose"
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                width: Math.max(height, Theme.fingerPx)
+                key: 12          // BACK's plate and LED
+                glyph: "\uf00d"
+                onTapped: root.closeControlPane()
+            }
+        }
+        Item {
+            id: controlPaneBody
+            objectName: "controlPaneBody"
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: paneHeader.bottom
+            anchors.bottom: parent.bottom
         }
     }
 }

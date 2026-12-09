@@ -13,6 +13,8 @@ Rectangle {
     property var cc: zyn.chainControl
     // the chains are shown instead of the chain's items
     property bool chainsShown: false
+    // the screen shown in the control pane (daw: Chain Options, ...): its node is the selected one
+    property string openScreen: ""
 
     readonly property var chains: cc.chains || []
     readonly property int currentChain: {
@@ -65,7 +67,7 @@ Rectangle {
             kind: modelData.kind || "other"
             bypassed: !!modelData.bypassed
             link: index < nodes.count - 1 ? (modelData.link || "") : ""
-            selected: index === nodes.currentIndex
+            selected: pane.openScreen !== "" ? modelData.screen === pane.openScreen : index === nodes.currentIndex
             TapHandler {
                 longPressThreshold: 0.3
                 onTapped: pane.cc.nodeTapped(node.index)

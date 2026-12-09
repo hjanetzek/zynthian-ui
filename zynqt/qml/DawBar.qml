@@ -108,8 +108,9 @@ Rectangle {
                     glyph: it.glyph || ""
                     label: it.action || it.more ? (it.label || "") : bar.labelOf(it)
                     lit: it.action ? !!it.lit : (it.id ? bar.isLit(it.id) : false)
-                    // ← only with a screen to go back to (the slot stays: the panels don't move)
-                    opacity: it.id === "back" && !zyn.canGoBack ? 0 : (active ? 1 : 0.35)
+                    // ← without a screen to go back to: grey and inactive (the slot stays: the panels
+                    // don't move)
+                    neutral: it.id === "back" && !zyn.canGoBack
                     active: it.action ? it.active : (it.id !== "back" || zyn.canGoBack)
                     onTapped: bar.press(it, false)
                     onHeld: bar.press(it, true)

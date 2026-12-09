@@ -57,7 +57,7 @@ layout the result is pixel-identical to the UI before the split.
 
 | button | tap | long press | lit |
 |---|---|---|---|
-| ← | `BACK S` (the keypad's BACK key); shown only with a history | `BACK B` (root) | – |
+| ← | `BACK S` (the keypad's BACK key); grey and inactive without a history | `BACK B` (root) | – |
 | MIXER | mixer; on the mixer the launcher, on the launcher the mixer (label PADS there) | = tap | mixer, launcher |
 | CHAIN | chain control; there `BANK_PRESET` (the V5's CTRL key: presets, banks, back; label PRESET / BANK) | = tap | chain control, presets, the special processors' screens |
 | STEP | the pattern editor (`SCREEN_PATTERN_EDITOR`) | = tap | the pattern editor |
@@ -87,7 +87,7 @@ layout the result is pixel-identical to the UI before the split.
   buttons with priorities in between (one always stays); buttons left out go into the context
   area or under its MORE button (docs/qt-daw-actions.md). On the Duet (1280x800 logical): all 13
   and four slots at 100 %; at 150 % ALT, TEMPO and ⓘ move into the context area; at 200 %
-  (640x400) ● too, with one slot (MORE). The ← slot stays empty without a history, so the panels
+  (640x400) ● too, with one slot (MORE). Without a history ← is a grey, inactive plate (its slot stays), so the panels
   don't move.
 - ← and the sheet's ✕ use the BACK key's plate and LED colour (red in tk), ≡ and ⓘ the OPT and
   ALT/HELP keys' plates.

@@ -1,8 +1,8 @@
 """Third-party zynthian widgets (Tk code: zyngui:widget bundles, user widgets) in the Qt UI through
-the widget shim of an external package, zynwidgets (declarations drawn natively, and a tkinter
+the widget shim of an external package, uniwidgets (declarations drawn natively, and a tkinter
 stand-in painted by Qt for Tk widgets). ZYNTHIAN_QT_WIDGET_SHIM is the directory that holds its
-zynwidgets package (or the older zynthian_widgets_qt). Unset, or if it fails to load, such widgets
-show the "can't show" note as before.
+uniwidgets package (or zynwidgets, its old name, or the older zynthian_widgets_qt). Unset, or if
+it fails to load, such widgets show the "can't show" note as before.
 
 The shim gets the chain control's widget slot: ChainControl asks it for pages whose processor
 has a widget without a Qt view (widgetType "tk"), and passes it the refresh, knobs, switches
@@ -14,13 +14,16 @@ import os
 import sys
 
 ENV = "ZYNTHIAN_QT_WIDGET_SHIM"
+# the hook modules, newest name first: uniwidgets, zynwidgets (its name until 2026-12), the older
+# zynthian_widgets_qt
+HOOKS = ("uniwidgets.hook", "zynwidgets.hook", "zynthian_widgets_qt.qt.hook")
 
 _hook = None
 _tried = False
 
 
 def hook():
-    """The shim's hook module (zynwidgets.hook, or zynthian_widgets_qt.qt.hook), None without it"""
+    """The shim's hook module (the first of HOOKS that the directory holds), None without it"""
     global _hook, _tried
     if _tried:
         return _hook
@@ -31,7 +34,7 @@ def hook():
     path = os.path.expanduser(path)
     if path not in sys.path:
         sys.path.insert(0, path)
-    for name in ("zynwidgets.hook", "zynthian_widgets_qt.qt.hook"):
+    for name in HOOKS:
         try:
             h = importlib.import_module(name)
         except ModuleNotFoundError as e:
@@ -46,7 +49,7 @@ def hook():
         logging.info(f"Widget shim {name} from {path} (API {getattr(h, 'API_VERSION', '?')})")
         break
     else:
-        logging.error(f"No widget shim (zynwidgets) in {path}")
+        logging.error(f"No widget shim (uniwidgets) in {path}")
     return _hook
 
 

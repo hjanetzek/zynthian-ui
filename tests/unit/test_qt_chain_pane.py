@@ -53,6 +53,7 @@ def pane_ui(mode, monkeypatch):
         ui.list_screens[name] = SimpleNamespace(build=lambda: None, hide=lambda: None, back=lambda: False)
     for name in ("presented", "close_control_pane", "openChainScreen"):
         setattr(ui, name, getattr(ZynUI, name).__get__(ui))
+    ui.list_screens.pop("chain_control")       # (a QML screen: no selector view)
     return ui
 
 
@@ -143,6 +144,9 @@ def grid(app, monkeypatch):
     monkeypatch.setenv(control.LAYOUT_VAR, "grid")
     monkeypatch.setattr(zynthian_gui_config, "kit_version", "V5")
     a, b = g.Chain(1, "Lead", 5), g.Chain(2, "Pad", 1)
+    for c in (a, b):        # the side chain's view of them: a synth and the mixer
+        c.midi_slots, c.synth_slots, c.audio_slots = [], [[c.procs[0]]], [[c.procs[1]]]
+        c.is_audio = lambda: True
     cm = g.ChainManager([a, b])
     ui = g.UI(cm)
     cc = control.ChainControl(ui)

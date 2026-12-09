@@ -23,7 +23,7 @@ Item {
     readonly property real screensLeft: 0
     readonly property real screensTop: topBar.height
     readonly property real screensRight: 0
-    readonly property real screensBottom: bar.height
+    readonly property real screensBottom: bar.height + Theme.barTopGap
 
     TopBar {
         id: topBar

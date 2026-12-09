@@ -17,6 +17,8 @@ Item {
     property string glyph: ""
     property bool lit: false
     property bool active: true
+    // the glyph's size, a part of the height (the top bar's view button: larger)
+    property real glyphScale: 0.38
     // held down (actions that act while held: zyn.barActions.pressed)
     readonly property bool down: tap.pressed
     signal tapped
@@ -65,7 +67,7 @@ Item {
         text: b.glyph || (Theme.caps ? b.label.toUpperCase() : b.label)
         color: b.labelColor
         font.family: b.glyph ? "forkawesome" : Theme.fontFamily
-        font.pixelSize: Math.round(b.height * (b.glyph ? 0.38 : (b.label.indexOf("\n") >= 0 ? 0.24 : 0.3)))
+        font.pixelSize: Math.round(b.height * (b.glyph ? b.glyphScale : (b.label.indexOf("\n") >= 0 ? 0.24 : 0.3)))
         lineHeight: 0.95
     }
 

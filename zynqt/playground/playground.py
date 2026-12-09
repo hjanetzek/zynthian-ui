@@ -300,6 +300,9 @@ def main():
     parser.add_argument("--layout", default="daw", choices=["keypad", "daw"])
     parser.add_argument("--set", action="append", default=[], metavar="NAME=JSON",
                         help="a parameter (e.g. --set ccItems=5 --set controlLayout='\"v5\"')")
+    parser.add_argument("--prop", action="append", default=[], metavar="OBJECT.PROP=JSON",
+                        help="set a property of a QML object by objectName before the shot "
+                        "(e.g. --prop chainPane.chainsShown=true)")
     parser.add_argument("--shot", metavar="PNG", help="save the stage (the window at its real size) and exit")
     parser.add_argument("--no-reload", action="store_true", help="don't reload when a QML file changes")
     parser.add_argument("--smoke", action="store_true", help=argparse.SUPPRESS)
@@ -320,6 +323,17 @@ def main():
     pg._apply_models()
     pg.shot_mode = bool(args.shot)
     win = pg.load()
+    def set_props():
+        for item in args.prop:
+            target, _, value = item.partition("=")
+            obj_name, _, prop = target.rpartition(".")
+            obj = win.findChild(QObject, obj_name)
+            if obj is None:
+                print(f"no object {obj_name}", flush=True)
+                continue
+            obj.setProperty(prop, json.loads(value))
+    if args.prop:
+        QTimer.singleShot(600, set_props)
     if args.shot:
         QTimer.singleShot(1200, lambda: (shot(pg, win, args.shot), app.quit()))
     if not args.no_reload:

@@ -74,6 +74,7 @@ QC.ApplicationWindow {
         activeChain: Math.min(win.p.ccChain, win.p.chains)
         longNames: win.p.longNames
         widget: win.p.ccWidget
+        qtWidget: win.p.ccQtWidget
         chainPaneShown: win.p.ccPane
         onChainPaneToggled: (shown) => pg.set("ccPane", shown)
         onChainSelected: (i) => pg.set("ccChain", i)
@@ -187,6 +188,10 @@ QC.ApplicationWindow {
             Field {
                 label: "Synth widget"
                 QC.Switch { checked: win.p.ccWidget; onToggled: pg.set("ccWidget", checked) }
+            }
+            Field {
+                label: "Qt widget (filter)"
+                QC.Switch { checked: win.p.ccQtWidget; onToggled: pg.set("ccQtWidget", checked) }
             }
             Field {
                 label: "Chain pane (daw)"

@@ -147,7 +147,36 @@ QtObject {
     // The widget shim (zynwidgets' TkWidgetView): the synth's widget over the content area
     // (placement overlay), collapsed: the controllers
     readonly property bool hasWidget: widget && processors.length > 0 && processors[0].kind === "synth" && processor === 0
-    readonly property string widgetType: hasWidget ? "tk" : ""
+    // a Qt widget on the page instead (the filter: control.py's FilterView), playground ccQtWidget
+    property bool qtWidget: false
+    readonly property string widgetType: hasWidget ? "tk" : qtWidget ? "filter" : ""
+    readonly property QtObject filterView: QtObject {
+        property real w: 400
+        property real h: 200
+        property real cutoff: 0.55
+        property real resonance: 0.5
+        readonly property var gridY: [0.2, 0.4, 0.6, 0.8].map((f) => Math.round(10 + f * (h - 20)))
+        readonly property var shape: {
+            // a low pass with a resonance peak at the cutoff
+            const pts = [], n = 64
+            for (let i = 0; i <= n; i++) {
+                const x = i / n, d = (x - cutoff) / 0.08
+                const g = x < cutoff ? 0.35 - resonance * 0.3 * Math.exp(-d * d) : 0.35 + (x - cutoff) * 2.2
+                pts.push(Qt.point(10 + x * (w - 20), Math.min(h - 10, 10 + g * (h - 20))))
+            }
+            pts.push(Qt.point(w - 10, h - 10), Qt.point(10, h - 10))
+            return pts
+        }
+        property real px: 0
+        property real py: 0
+        function setSize(a, b) { w = a; h = b }
+        function press(x, y) { px = x; py = y }
+        function drag(x, y) {
+            cutoff = Math.max(0.05, Math.min(0.95, cutoff + (x - px) / w)); px = x
+            resonance = Math.max(0, Math.min(1, resonance - (y - py) / h)); py = y
+        }
+        function release() { }
+    }
     readonly property var tkView: fakeTkView   // (the shim: constant, its active says whether it shows)
     readonly property QtObject fakeTkView: QtObject {
         readonly property bool active: cc.hasWidget

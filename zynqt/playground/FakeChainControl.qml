@@ -99,7 +99,7 @@ QtObject {
     property string openedScreen: ""
 
     // The control pane's menus (zynqt.layout.PANE_SCREENS); a menu open in it: openedScreen
-    readonly property var paneScreens: ["chain_options", "midi_in", "midi_out", "audio_in", "audio_out"]
+    readonly property var paneScreens: ["chain_options", "processor_options", "midi_in", "midi_out", "audio_in", "audio_out"]
     readonly property bool paneOpen: paneScreens.indexOf(openedScreen) >= 0
     function closePane() {
         const was = paneOpen
@@ -124,7 +124,17 @@ QtObject {
             openedScreen = openedScreen === node.screen ? "" : node.screen
         }
     }
-    function nodeLongPressed(i) { }
+    // the daw layout: a processor's options in the control pane
+    function nodeLongPressed(i) {
+        const node = chainNodes[i]
+        if (!node || !node.isProcessor)
+            return
+        if (node.proc !== processor) {
+            closePane()
+            processor = node.proc
+        }
+        openedScreen = "processor_options"
+    }
 
     // The side pane's chain switching (control.py: chains, chainStep, selectChain)
     function chainStep(step) { selectChain(Math.max(0, Math.min(chains.length - 1, activeChain + step))) }

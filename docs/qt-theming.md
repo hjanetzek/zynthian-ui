@@ -389,6 +389,41 @@ AntonWidget replayer) look softer above 100 %. Plugins' native windows and the T
 affected: Tk applies the setting at its start, to its font size (`zynthian_gui_config`), and has
 no runtime scaling (its `UI_SCALE_*` CUIAs show a message).
 
+### Finger size
+
+Touch targets get a size in **physical millimetres**, not a part of the screen: a row a finger
+can hit is about 9 mm on the V5's 7", the Duet's 10" and a 6" phone alike, while sizes from the
+screen height made the Duet's chain items fat (15 mm) and a phone's tiny.
+
+- **Tokens** (ThemeBase): `fingerPx` (preferred: `fingerMm`, 9 mm) and `fingerMinPx` (dense places:
+  `fingerMinMm`, 7 mm), in item pixels: `mm × touchScale × pixelsPerMm / uiScale` (`mmPx`, one mm;
+  `fingerSize(mm)` for other sizes), kept within a 20th and a quarter of the screen height (a
+  screen that reports no or a wrong physical size).
+- **pixelsPerMm**: the screen's logical pixels per mm, `Screen.pixelDensity` (Qt: the physical
+  size the compositor reports, in device-independent pixels; Main.qml binds it for
+  `SnapParams.pixelsPerMm` and the theme; 6 when unknown). The Duet: 1920 px over 216 mm at
+  scale 1.5 = 5.93 logical px/mm, so 9 mm = 53 px.
+- **touchScale**: the user's factor, **Admin > Screen > Touch Size** (70 % to 200 %, applied at
+  once and saved as `ZYNTHIAN_UI_TOUCH_SIZE`: the percentage, empty for 100; a factor such as
+  `1.25` is read too; `zynqt/touch_size.py`, `ZynUI.touchSize` / `setTouchSize`): larger fingers,
+  gloves, a stylus.
+- **With the screen scaling**: the finger size is physical, the screen scaling zooms the content.
+  At 150 % the UI is drawn 1.5 times larger, so `fingerPx` is 1.5 times fewer item pixels (the
+  same mm on the glass), while text in the theme's type (logical pixels, from F or `refHeight`)
+  grows. Components therefore take **max(fingerPx, what their content needs)**: zoomed in, rows
+  grow with their text; zoomed out, they keep the finger size, so the content gets smaller but
+  stays hittable. (Sizes from the screen, `refHeight`, don't do this: they stay a part of the
+  screen whatever its size in mm.)
+- **Where it is used**: the chain pane's rows and buttons (`ChainPaneItem.qml`,
+  `ChainSidePane.qml`), the pane's width (3.2 to 5 fingers), the control pane's header and ✕.
+  **Candidates** (later, one at a time with the playground): the options list rows
+  (`SelectorScreen.qml`: tk's rows are 1.8F, 77 px on the Duet), the sheet's header and ✕, the
+  daw bar (`barHeight` from the screen height: 67 px = 11 mm on the Duet, 48 px on a phone), the
+  Grid layout's tabs and row numbers, the launcher's pads (their count by the width), the mixer's
+  mute / solo buttons, the dialogs' buttons, the on-screen keyboard's keys.
+- The theme playground has "Screen px/mm" (each window preset carries its screen's density) and
+  "Touch size".
+
 ### `Panel.qml`: plates
 
 The background of everything that is a key, row, tab, tile, strip, controller, dialog or button.

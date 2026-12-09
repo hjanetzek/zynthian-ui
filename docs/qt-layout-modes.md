@@ -98,7 +98,8 @@ layout the result is pixel-identical to the UI before the split.
 
 In the daw layout the generic options list (`option`, the screen `ZynUI.show_options` shows: the
 pattern editor's menu, snapshot and preset options, Admin's pickers, controller options, ...) is
-drawn as a side sheet (`Sheet.qml`) over the screen that opened it; nothing else is a sheet yet.
+drawn as a side sheet (`Sheet.qml`) over the screen that opened it; nothing else is a sheet yet
+(chain control's menus go into its control pane: "The chain pane").
 
 - **Only the presentation changes.** `option` stays the current screen; the history, `ui.back()`,
   the websocket's `screen_state`, `SS_GUI_SHOW_SCREEN` for the drivers, OSC, keyboard Escape, the
@@ -118,6 +119,67 @@ drawn as a side sheet (`Sheet.qml`) over the screen that opened it; nothing else
   handlers of items below (they still get it for passive grabs), so a modal surface has to disable
   what is below it, as the screens are under the sheet (`enabled: !sheetShown`).
 
+## The chain pane
+
+In the daw layout chain control's left column is the **chain pane** (`ChainSidePane.qml`), no
+longer Tk's side chain (the keypad layout keeps that, `ChainNode.qml`, unchanged):
+
+```
++------------------+------------------------------------------------------------+
+| CHAIN OPTIONS    |                                                            |
+| MIDI INPUT CH#10 |   the control pane: the page list and controllers, the     |
+| EDRUMSYNTH  <sel>|   Grid layout, ... or a menu (Chain Options, MIDI Input,   |
+| MIXER            |   Audio Output) with its title and a close button          |
+| AUDIO OUTPUT     |                                                            |
+|                  |                                                            |
+| [ < ] [ ≡ ] [ > ]|                                                            |
++------------------+------------------------------------------------------------+
+```
+
+- **Items**: the chain's nodes as chain control has them (`cc.chainNodes`: Chain Options, MIDI
+  Input, the chain controllers, the processors, MIDI / Audio Output), slim rows of at least the
+  finger size (`Theme.fingerPx`, docs/qt-theming.md "Finger size") with the title and a smaller
+  subtitle (the MIDI channel, the chain's name). Taps as before: a processor's pages (again: its
+  options), long press: move it; the other nodes open their menus.
+- **The buttons** at the bottom (the finger size high, the theme's bar buttons on the ◀ / ▼ / ▶
+  keys' plates): the previous and the next chain (`cc.chainStep`, as ◀ ▶ in control mode;
+  dimmed at the ends) and **≡**, which swaps the items for the **list of the chains**
+  (`cc.chains`, zynthian's order with their channels; lit while shown). A tap on a chain makes
+  it current (`cc.selectChain`) and swaps back: the list is a way to the chain, its items are
+  what one works with; ≡ again swaps back without a change.
+- The Grid layout follows: the chain changes in the chain manager, chain control rebuilds
+  (`_active_chain_changed`), so the Grid's groups and slots follow, as for `tapGroup`. The pane
+  is the Grid layout's only touch way to the chain and its processor (it has no chain or slot
+  bar).
+- Width: a fifth of the screen within 3.2 and 5 finger sizes.
+- Why not in the keypad layout: the kits and the docked keypad switch chains with ◀ ▶ (and the
+  mixer), the keypad layout is the Tk-parity reference, and on the 800x480 kits a row of buttons
+  would take a fifth of the column. A keypad-layout window without a kit (a desktop) has the
+  keyboard's arrows. (Open: a touch-only keypad window could get the pane too.)
+
+**Menus in the control pane.** Chain Options, MIDI Input / Output and Audio Input / Output
+(`layout.PANE_SCREENS`) opened from chain control show in its control pane, right of the chain
+pane, instead of full screen; the chain pane stays, with the menu's node selected.
+
+- **Only the presentation changes**, as for the sheets: they are history screens as before
+  (`chain_control` is the last history entry), so the current screen, the history, BACK, the
+  websocket's `screen_state` and the drivers see what the keypad layout shows.
+  `layout.pane_host(current, history)`: a pane screen whose history goes back through pane
+  screens only to chain control. `ZynUI.presented()` gives (the screen drawn full size, the one
+  in its pane, the sheet over them): `baseScreen` is chain control, `paneShown`, `paneScreen`,
+  `paneList` for QML; Main.qml moves the menu's selector view into
+  `ChainControlScreen.controlPaneBody` (without the info pane below 14 finger sizes).
+- **Closing**: the pane's ✕ (BACK's plate, as the sheet's) is BACK (`zyn.dismissSheet`), so the
+  screen's own back handling and Tk's rules apply; choosing an entry does what it does. From the
+  chain pane: another menu's node replaces the menu (BACK still goes to chain control), the same
+  node again closes it, a processor tap closes it (the selected processor's tap only that) and
+  so do the chain buttons and the chains list (`ZynUI.close_control_pane`: back to chain
+  control, the history ends there, then the chain changes).
+- What a menu opens goes on as before: a screen that isn't a pane screen (Add Audio-FX: the
+  engines) is full size, BACK comes back to the menu in the pane; an options list (Export chain:
+  the folders) is a sheet over chain control with the menu in its pane.
+- From elsewhere (the mixer's chain options, the chain manager) the menus are full size.
+
 ## Theming
 
 The bars are built from `BarButton.qml`: the theme's `KeyPlate` (filled, rounded or flat as its
@@ -128,7 +190,10 @@ keypad LEDs' colours (`barLedLabels`: tk, v4), the key's LED colour. Lit buttons
 key a step lighter). Tokens: `barHeight`, `barButtonWidth`, `barButtonMinWidth`, `barBackground` (default: the buttons' `keyBackground` at `barDim` 0.6 over the background), `barDim`,
 `barLit`, `barLedLabels`, `sheetWidth`, `sheetBackground`, `sheetEdge`. The context buttons take
 the F1 key's plate (the kit's screen-specific keys). Themes can override `BarButton.qml`,
-`DawBar.qml` (the bar), `Sheet.qml` and the frames by file selector like any component.
+`DawBar.qml` (the bar), `Sheet.qml` and the frames by file selector like any component. The
+chain pane: `ChainPaneItem.qml` (an item; tk: slim blocks in Tk's chain-manager colours with the
+lines between them; slate: `+slate/ChainPaneItem.qml`), tokens `chainPaneBackground`,
+`chainPaneGap`, `chainPaneTextPx`, and the finger size (`fingerPx`, `fingerMinPx`).
 
 ## Testing
 
@@ -136,6 +201,11 @@ the F1 key's plate (the kit's screen-specific keys). Themes can override `BarBut
   in both layouts, every dismissal = BACK (= the BACK CUIA, the keypad's BACK key, Escape), the
   panel switches, the websocket state, and `Sheet.qml` offscreen (scrim, ✕, swipe close once;
   content taps, vertical and short drags don't; nothing reaches the screen below).
+- `tests/unit/test_qt_chain_pane.py`: the pane rule and `ZynUI.presented` (the history and BACK
+  as in the keypad layout, a sheet over the pane, replace / close from the chain pane, full size
+  from elsewhere), the chain switching (the Grid layout follows, a menu closes first), the touch
+  size, and offscreen: `fingerPx`, the pane's buttons, the chains list, a menu in the control pane
+  and its ✕, the keypad layout unchanged.
 - `tests/unit/test_qt_daw_actions.py`: the context actions (declared → shown, taps and long
   presses send the CUIA or call, nothing under sheets and dialogs, MORE's list), the bar buttons'
   CUIAs, the mixer / launcher / pattern editor lists, the launcher's clipboard and its F keys and
@@ -160,16 +230,21 @@ zynthian-stuff `results/2026-12-06-layout-modes.md` (5, 6).
 - Pads by touch (2026-12-07): COPY / PASTE as armed modes and hold-and-tap, the pad's sheet on a
   long press with hold feedback (docs/qt-daw-actions.md "Copy and paste by touch").
 
+- The chain pane (2026-12-09, "The chain pane" above): chain control's side column in the daw
+  layout, slim items, previous / next chain and the chains list at the bottom, Chain Options /
+  MIDI / audio menus in the control pane; Slate's palette (`+slate/ChainPaneItem.qml`). tk too
+  (it diverges from Tk's layout there); the keypad layout keeps Tk's side chain.
+- The finger size (2026-12-09, docs/qt-theming.md "Finger size"): `Theme.fingerPx` /
+  `fingerMinPx` in physical mm from the screen's pixels per mm, Admin > Touch Size; used by the
+  chain pane and the control pane's header.
+
 **Next**
-- The chain options side pane (chain control's left column), reworked for tk too (it starts to
-  diverge from Tk's layout): at the bottom three buttons, previous chain / next chain and one that
-  swaps the chain's items (Chain Options, MIDI Input, processors, Mixer, Audio Output) for a list
-  of the chains. In the daw layout, Chain Options, MIDI Input and Audio Output open their menus in
-  the control pane (right of the side pane) instead of full screen. Slate: the pane's colours from
-  the theme's palette (today Tk's chain-manager colours, out of place on Slate), slimmer items.
-- Touch target size: a "finger size" (physical mm, from the screen's pixels per mm) that widgets
-  taking touch use as their minimum / preferred size, instead of sizes from the screen height
-  (items look too fat on the Duet, too small on phones); one scale factor in Admin.
+- The finger size for more widgets (docs/qt-theming.md "Finger size", candidates): the options
+  lists' rows (sheets, control pane), the daw bar's height, the sheet's header, the Grid
+  layout's tabs and row numbers, the launcher's pads, the mixer's buttons.
+- The chain pane: the chain controllers' and a processor's options from a long press in the
+  control pane too (processor options as a pane screen); its look in classic / enterprise /
+  galactica (today the default, tk's slim blocks).
 - Copy mode: drag-select a range of pads, paste the block at a target pad. The armed-mode scheme
   for the pattern editor's block copy and the mixer's MOVE.
 - More screens' actions: chain control (MIDI learn, presets, options), ZS3 (save), chain manager,

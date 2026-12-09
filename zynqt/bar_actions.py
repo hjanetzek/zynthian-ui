@@ -18,11 +18,12 @@ A screen declares them with bar_actions() -> [dict], as it names its F keys with
     lit     True / False for a state shown on the button (a mode that is on); None: no state
     active  False: shown dimmed, does nothing (nothing to paste)
 
-A screen may also declare a view button (view_button() -> dict or None): one button at the left
-of the top bar, in front of the title, that switches what the screen shows (chain control: the
-processor's widget or its controllers). The same keys as an action (id, label, glyph, title, tap,
-lit, active; no hold or press); the glyph or label shows what a tap switches to. None: no button,
-the title starts at the left. Like the actions, only in the daw layout and not under a sheet or a
+A screen may also declare view buttons (view_button() -> dict, a list of them, or None): buttons
+at the left of the top bar, in front of the title, that switch what the screen shows (chain
+control: its chain pane shown / hidden, the processor's widget or its controllers). The same keys
+as an action (id, label, glyph, title, tap, lit, active; no hold or press); the glyph or label
+shows what a tap switches to, lit a part that is shown. None: no button, the title starts at the
+left. Like the actions, only in the daw layout and not under a sheet or a
 dialog (the keypad layout keeps the screens' own switches: the kits' keys, Tk's look).
 
 A screen may also give a hint for the frame (bar_hint() -> str: what a tap does now, e.g. "Tap
@@ -78,8 +79,8 @@ class BarActions(QObject):
         self._actions = []      # the normalized dicts (with the callables)
         self._items = []        # for QML
         self._hint = ""
-        self._view = None       # the view button (normalized, with the callable)
-        self._view_item = {}    # for QML ({}: none)
+        self._views = []        # the view buttons (normalized, with the callables)
+        self._view_items = []   # for QML
         self._timer = QTimer(self, interval=interval)
         self._timer.timeout.connect(self.refresh)
         self._timer.start()
@@ -92,6 +93,13 @@ class BarActions(QObject):
         try:
             if ui.sheet_base() or ui._overlay_shown():
                 return None
+            # a menu in a host's control pane (chain control's): the host's actions and view
+            # buttons stay (it is drawn, its top bar too)
+            presented = getattr(ui, "presented", None)
+            if callable(presented):
+                host, pane, _ = presented()
+                if pane is not None:
+                    return ui.qml_screen_objects.get(host)
             return ui._screen_obj()
         except Exception:
             return None
@@ -119,31 +127,39 @@ class BarActions(QObject):
             return []
         return [a for a in (normalize(x) for x in actions) if a is not None]
 
-    def screen_view_button(self):
-        """The view button of the screen shown (normalized), None for none (same conditions as
+    def screen_view_buttons(self):
+        """The view buttons of the screen shown (normalized), [] for none (same conditions as
         screen_actions)"""
         func = getattr(self._screen(), "view_button", None)
         if not callable(func):
-            return None
+            return []
         try:
-            return normalize(func())
+            views = func()
         except Exception as e:
             logging.exception(f"view button of {getattr(self.ui, 'current_screen', '?')}: {e}")
-            return None
+            return []
+        if not isinstance(views, (list, tuple)):
+            views = [views]
+        return [v for v in (normalize(x) for x in views) if v is not None]
+
+    def screen_view_button(self):
+        """The first view button of the screen shown, None for none"""
+        views = self.screen_view_buttons()
+        return views[0] if views else None
 
     @Slot()
     def refresh(self):
         actions = self.screen_actions()
         items = [qml_item(a) for a in actions]
         hint = self.screen_hint()
-        view = self.screen_view_button()
-        view_item = qml_item(view) if view is not None else {}
+        views = self.screen_view_buttons()
+        view_items = [qml_item(v) for v in views]
         self._actions = actions
-        self._view = view
-        if items != self._items or hint != self._hint or view_item != self._view_item:
+        self._views = views
+        if items != self._items or hint != self._hint or view_items != self._view_items:
             self._items = items
             self._hint = hint
-            self._view_item = view_item
+            self._view_items = view_items
             self.changed.emit()
 
     @Property("QVariantList", notify=changed)
@@ -154,20 +170,27 @@ class BarActions(QObject):
     def hint(self):
         return self._hint
 
+    @Property("QVariantList", notify=changed)
+    def viewButtons(self):
+        """The top bar's view buttons of the screen shown, in order: id, label, glyph, title, lit,
+        toggle, active"""
+        return self._view_items
+
     @Property("QVariantMap", notify=changed)
     def viewButton(self):
-        """The top bar's view button of the screen shown ({}: none): id, label, glyph, title,
-        lit, toggle, active"""
-        return self._view_item
+        """The first of them ({}: none)"""
+        return self._view_items[0] if self._view_items else {}
 
     @Slot()
-    def triggerView(self):
-        """The top bar's view button tapped: the screen's view_button() tap (its CUIA or callable)"""
+    @Slot(str)
+    def triggerView(self, view_id=""):
+        """A view button tapped (view_id; "": the first): its tap (a CUIA or callable)"""
         self.refresh()
-        if self._view is None:
-            logging.warning(f"no view button on {getattr(self.ui, 'current_screen', '?')}")
+        view = next((v for v in self._views if not view_id or v["id"] == view_id), None)
+        if view is None:
+            logging.warning(f"no view button {view_id!r} on {getattr(self.ui, 'current_screen', '?')}")
             return
-        self.run(self._view)
+        self.run(view)
 
     def find(self, action_id):
         return next((a for a in self._actions if a["id"] == action_id), None)

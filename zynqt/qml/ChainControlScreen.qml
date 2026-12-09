@@ -15,7 +15,8 @@ import QtQuick
 Rectangle {
     id: root
 
-    readonly property var cc: zyn.chainControl
+    // (set by the theme playground: its fake chain control)
+    property var cc: zyn.chainControl
     readonly property bool chainShown: cc.selectMode && cc.isChain
     readonly property bool gridShown: cc.gridShown
     readonly property bool widgetHalf: ["audio_file", "envelope", "filter", "drawbar", "unsupported"].indexOf(cc.widgetType) >= 0

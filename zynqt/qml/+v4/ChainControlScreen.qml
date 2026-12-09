@@ -10,7 +10,7 @@ import ".."
 Rectangle {
     id: root
 
-    readonly property var cc: zyn.chainControl
+    property var cc: zyn.chainControl   // (the theme playground sets its fake)
     readonly property bool chainShown: cc.selectMode && cc.isChain
     readonly property bool widgetHalf: ["audio_file", "envelope", "filter", "drawbar", "unsupported"].indexOf(cc.widgetType) >= 0
 

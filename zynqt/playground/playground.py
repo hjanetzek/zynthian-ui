@@ -7,8 +7,9 @@ params" prints the current values (and puts them on the clipboard) to make them 
 
     desktop/theme_playground.sh [--theme NAME] [--preset N]
 
-Screens: the mixer / launcher for now; more go into SCREENS here and the screens list in
-Playground.qml. docs/desktop.md, "The theme playground".
+Screens: the mixer / launcher, chain control (FakeChainControl.qml: chains, the side pane, the
+page list or the Grid layout); more go into SCREENS here and the screens list in Playground.qml.
+The stage reloads when a QML file changes (the parameters kept; --no-reload: not). docs/desktop.md, "The theme playground".
 
 --smoke: offscreen, load each theme, change parameters and print what the view shows (JSON), for
 tests/unit/test_qt_playground.py."""
@@ -33,16 +34,20 @@ from zynqt.theme import available_themes, theme_selectors  # noqa: E402
 QML_DIR = os.path.join(REPO, "zynqt", "qml")
 PLAYGROUND_QML = os.path.join(os.path.dirname(os.path.abspath(__file__)), "Playground.qml")
 
-# Window sizes: name, width, height, device pixel ratio (the screen's own scale)
+# Window sizes: name, width, height, device pixel ratio (the screen's own scale), physical pixels
+# per mm (the screen's size: the V5's 7", the V4's 3.5", a 10.1" tablet, the Duet's 216x135 mm as
+# its compositor reports it, a 6.3" phone, a 7" panel)
 PRESETS = [
-    ("800x480 (V5 kit)", 800, 480, 1.0),
-    ("480x320 (V4 kit)", 480, 320, 1.0),
-    ("1280x800", 1280, 800, 1.0),
-    ("1920x1200 @1.5 (Duet)", 1920, 1200, 1.5),
-    ("2400x1080 @2.75 (phone landscape)", 2400, 1080, 2.75),
-    ("1024x600", 1024, 600, 1.0),
+    ("800x480 (V5 kit)", 800, 480, 1.0, 5.25),
+    ("480x320 (V4 kit)", 480, 320, 1.0, 6.5),
+    ("1280x800", 1280, 800, 1.0, 5.9),
+    ("1920x1200 @1.5 (Duet)", 1920, 1200, 1.5, 8.89),
+    ("2400x1080 @2.75 (phone landscape)", 2400, 1080, 2.75, 16.4),
+    ("1024x600", 1024, 600, 1.0, 6.7),
 ]
-SCREENS = ["launcher", "mixer"]
+SCREENS = ["launcher", "mixer", "chain_control"]
+# Chain control's layouts the playground fakes (ZYNTHIAN_QT_CONTROL_LAYOUT)
+CONTROL_LAYOUTS = ["v5", "grid", "grid4x2"]
 
 
 class Playground(QObject):
@@ -50,15 +55,19 @@ class Playground(QObject):
     singletons and file selectors are per engine)"""
     paramsChanged = Signal()
 
-    def __init__(self, app, theme="tk", preset=3):
+    def __init__(self, app, theme="tk", preset=3, screen="launcher", layout="daw"):
         super().__init__()
         self.app = app
         self.engine = None
+        fakes.register_qml_types()
         self._params = {
-            "theme": theme, "layout": "daw", "preset": preset, "width": PRESETS[preset][1],
-            "height": PRESETS[preset][2], "dpr": PRESETS[preset][3], "uiScale": 1.0,
-            "screen": "launcher", "chains": 9, "midiOnly": 6, "phrases": 16, "visiblePads": 0,
+            "theme": theme, "layout": layout, "preset": preset, "width": PRESETS[preset][1],
+            "height": PRESETS[preset][2], "dpr": PRESETS[preset][3], "ppmm": PRESETS[preset][4], "uiScale": 1.0,
+            "screen": screen, "chains": 9, "midiOnly": 6, "phrases": 16, "visiblePads": 0,
             "visibleChains": 0, "titleLength": 7, "activeChain": -1, "phrase": 0, "animations": True,
+            # chain control
+            "controlLayout": "grid", "ccChain": 0, "ccItems": 3, "selectMode": True, "longNames": False,
+            "touchSize": 1.0,
         }
         # the SnapParams values changed in the sidebar (re-applied after a theme change)
         self._snap = {}
@@ -74,6 +83,13 @@ class Playground(QObject):
     @Property("QVariantMap", notify=paramsChanged)
     def params(self):
         return self._params
+
+    # --shot: the window as large as the stage at 100 %
+    shot_mode = False
+
+    @Property(bool, constant=True)
+    def shotMode(self):
+        return self.shot_mode
 
     @Property("QVariantMap", notify=paramsChanged)
     def snap(self):
@@ -91,13 +107,17 @@ class Playground(QObject):
     def screens(self):
         return SCREENS
 
+    @Property("QVariantList", constant=True)
+    def controlLayouts(self):
+        return CONTROL_LAYOUTS
+
     @Slot(str, "QVariant")
     def set(self, name, value):
         if self._params.get(name) == value:
             return
         self._params[name] = value
         if name == "preset" and 0 <= value < len(PRESETS):
-            _, self._params["width"], self._params["height"], self._params["dpr"] = PRESETS[value]
+            _, self._params["width"], self._params["height"], self._params["dpr"], self._params["ppmm"] = PRESETS[value]
         self._apply_models()
         self.paramsChanged.emit()
         if name == "theme":
@@ -144,6 +164,42 @@ class Playground(QObject):
         self.zyn.screen = p["screen"]
         self.zyn.changed.emit()
 
+    # -- reloading on edits ------------------------------------------------------------------------
+
+    def watch(self, interval=400):
+        """Reload the stage (a new engine, the parameters kept) when a QML file of the UI or the
+        playground changes: their modification times polled (editors replace files, which a file
+        watcher loses)"""
+        self._mtimes = self._qml_mtimes()
+        self._watch = QTimer(self, interval=interval)
+        self._watch.timeout.connect(self._check_files)
+        self._watch.start()
+
+    @staticmethod
+    def _qml_mtimes():
+        out = {}
+        for top in (QML_DIR, os.path.dirname(PLAYGROUND_QML)):
+            for d, _, files in os.walk(top):
+                for f in files:
+                    if f.endswith((".qml", "qmldir", ".js")):
+                        path = os.path.join(d, f)
+                        try:
+                            out[path] = os.stat(path).st_mtime_ns
+                        except OSError:
+                            pass
+        return out
+
+    def _check_files(self):
+        now = self._qml_mtimes()
+        if now != self._mtimes:
+            changed = sorted(p for p in set(now) | set(self._mtimes) if now.get(p) != self._mtimes.get(p))
+            self._mtimes = now
+            print("reloading: " + ", ".join(os.path.relpath(p, REPO) for p in changed), flush=True)
+            try:
+                self.load()
+            except SystemExit as e:
+                print(f"reload failed: {e} (fix the file, it reloads on the next save)", flush=True)
+
     # -- the engine --------------------------------------------------------------------------------
 
     def load(self):
@@ -153,6 +209,7 @@ class Playground(QObject):
         selector = QQmlFileSelector(engine)
         selector.setExtraSelectors(selectors)
         engine._selector = selector
+        engine.warnings.connect(lambda ws: [print(f"QML: {w.toString()}", file=sys.stderr, flush=True) for w in ws])
         ctx = engine.rootContext()
         for prop, obj in (("pg", self), ("zyn", self.zyn), ("mixerStrips", self.strips),
                           ("mainStrip", self.main), ("mixerMeters", self.meters[0]),
@@ -160,6 +217,7 @@ class Playground(QObject):
             ctx.setContextProperty(prop, obj)
         engine.load(QUrl.fromLocalFile(PLAYGROUND_QML))
         if not engine.rootObjects():
+            engine.deleteLater()
             raise SystemExit("Playground.qml did not load")
         self.engine = engine
         self._drop(old)
@@ -222,11 +280,28 @@ def smoke():
     pg.close()
 
 
+def shot(pg, win, path):
+    """The stage at its size (the window made large enough to show it at 100 %)"""
+    stage = win.findChild(QObject, "stage")
+    img = win.grabWindow()
+    x, y = int(stage.property("x")) + 340, int(stage.property("y"))
+    w = int(round(pg._params["width"] / pg._params["dpr"]))
+    h = int(round(pg._params["height"] / pg._params["dpr"]))
+    img.copy(x, y, w, h).save(path)
+    print(f"saved {path} ({w}x{h})", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--theme", default="tk")
     parser.add_argument("--preset", type=int, default=3, help="window size: " +
                         ", ".join(f"{i} {p[0]}" for i, p in enumerate(PRESETS)))
+    parser.add_argument("--screen", default="launcher", choices=SCREENS)
+    parser.add_argument("--layout", default="daw", choices=["keypad", "daw"])
+    parser.add_argument("--set", action="append", default=[], metavar="NAME=JSON",
+                        help="a parameter (e.g. --set ccItems=5 --set controlLayout='\"v5\"')")
+    parser.add_argument("--shot", metavar="PNG", help="save the stage (the window at its real size) and exit")
+    parser.add_argument("--no-reload", action="store_true", help="don't reload when a QML file changes")
     parser.add_argument("--smoke", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.smoke:
@@ -234,8 +309,21 @@ def main():
         return
     app = QGuiApplication(sys.argv[:1])
     app.setApplicationName("zynthian theme playground")
-    pg = Playground(app, args.theme, args.preset)
-    pg.load()
+    pg = Playground(app, args.theme, args.preset, args.screen, args.layout)
+    for item in args.set:
+        name, _, value = item.partition("=")
+        try:
+            value = json.loads(value)
+        except ValueError:
+            pass
+        pg._params[name] = value
+    pg._apply_models()
+    pg.shot_mode = bool(args.shot)
+    win = pg.load()
+    if args.shot:
+        QTimer.singleShot(1200, lambda: (shot(pg, win, args.shot), app.quit()))
+    if not args.no_reload:
+        pg.watch()
     code = app.exec()
     pg.close()
     sys.exit(code)

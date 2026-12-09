@@ -1,0 +1,150 @@
+// The chain pane: chain control's side column in the daw layout (docs/qt-layout-modes.md "The chain
+// pane"; the keypad layout keeps Tk's side chain, ChainNode.qml). The current chain's items (Chain
+// Options, MIDI Input, the processors, Audio / MIDI Output: cc.chainNodes, a tap cc.nodeTapped, a
+// long press cc.nodeLongPressed) or, swapped, the list of the chains (cc.chains; a tap makes the
+// chain current, cc.selectChain, and swaps back). At the bottom three buttons: the previous and the
+// next chain (cc.chainStep), the swap (lit while the chains are shown). Items and buttons are at
+// least the finger size (Theme.fingerPx); their look is the theme's ChainPaneItem and BarButton.
+import QtQuick
+
+Rectangle {
+    id: pane
+
+    property var cc: zyn.chainControl
+    // the chains are shown instead of the chain's items
+    property bool chainsShown: false
+
+    readonly property var chains: cc.chains || []
+    readonly property int currentChain: {
+        for (let i = 0; i < chains.length; i++)
+            if (chains[i].current)
+                return i
+        return -1
+    }
+    readonly property real gap: Theme.chainPaneGap
+    readonly property real margin: Math.max(gap, Math.round(Theme.chainPaneTextPx * 0.3))
+
+    color: Theme.chainPaneBackground
+
+    function swap() {
+        chainsShown = !chainsShown
+        if (chainsShown)
+            Qt.callLater(() => chainList.positionViewAtIndex(currentChain, ListView.Contain))
+    }
+    // two lines of a node's title ("MIDI Input\nCH#10"): the title and its subtitle
+    function titleOf(t) { const i = (t || "").indexOf("\n"); return i < 0 ? (t || "") : t.substring(0, i) }
+    function subtitleOf(t) { const i = (t || "").indexOf("\n"); return i < 0 ? "" : t.substring(i + 1).replace(/\n/g, " ") }
+
+    // The chain's items
+    ListView {
+        id: nodes
+        objectName: "chainPaneNodes"
+        x: pane.margin
+        y: pane.margin
+        width: pane.width - 2 * pane.margin
+        height: buttons.y - pane.margin - y
+        visible: !pane.chainsShown
+        clip: true
+        spacing: pane.gap
+        boundsBehavior: Flickable.StopAtBounds
+        model: pane.cc.chainNodes
+        currentIndex: pane.cc.chainNode
+        highlightMoveDuration: 0
+        highlightFollowsCurrentItem: false
+        onCurrentIndexChanged: Qt.callLater(() => positionViewAtIndex(currentIndex, ListView.Contain))
+        onModelChanged: { positionViewAtBeginning(); Qt.callLater(() => positionViewAtIndex(currentIndex, ListView.Contain)) }
+
+        delegate: ChainPaneItem {
+            id: node
+            required property int index
+            required property var modelData
+            width: nodes.width
+            height: implicitHeight
+            title: pane.titleOf(modelData.title)
+            subtitle: pane.subtitleOf(modelData.title)
+            kind: modelData.kind || "other"
+            bypassed: !!modelData.bypassed
+            link: index < nodes.count - 1 ? (modelData.link || "") : ""
+            selected: index === nodes.currentIndex
+            TapHandler {
+                longPressThreshold: 0.3
+                onTapped: pane.cc.nodeTapped(node.index)
+                onLongPressed: pane.cc.nodeLongPressed(node.index)
+            }
+        }
+    }
+
+    // The chains
+    ListView {
+        id: chainList
+        objectName: "chainPaneChains"
+        x: pane.margin
+        y: pane.margin
+        width: pane.width - 2 * pane.margin
+        height: buttons.y - pane.margin - y
+        visible: pane.chainsShown
+        clip: true
+        spacing: pane.gap
+        boundsBehavior: Flickable.StopAtBounds
+        model: pane.chains
+
+        delegate: ChainPaneItem {
+            id: chain
+            required property int index
+            required property var modelData
+            width: chainList.width
+            height: implicitHeight
+            title: modelData.name
+            subtitle: modelData.chan > 0 ? "CH#" + (modelData.chan < 10 ? "0" : "") + modelData.chan : ""
+            kind: "chain"
+            colorIndex: modelData.colorIndex !== undefined ? modelData.colorIndex : index
+            selected: !!modelData.current
+            TapHandler {
+                onTapped: {
+                    pane.cc.selectChain(chain.index)
+                    pane.chainsShown = false
+                }
+            }
+        }
+    }
+
+    // Previous chain, the chains, next chain
+    Row {
+        id: buttons
+        objectName: "chainPaneButtons"
+        x: pane.margin
+        y: pane.height - height - pane.margin
+        width: pane.width - 2 * pane.margin
+        height: Theme.fingerPx
+        spacing: pane.gap
+        readonly property real buttonWidth: Math.floor((width - 2 * spacing) / 3)
+        BarButton {
+            objectName: "chainPanePrevious"
+            width: buttons.buttonWidth
+            height: buttons.height
+            key: 16          // the ◀ key's plate
+            glyph: ""
+            active: pane.currentChain > 0
+            onTapped: pane.cc.chainStep(-1)
+        }
+        BarButton {
+            objectName: "chainPaneSwap"
+            width: buttons.width - 2 * buttons.buttonWidth - 2 * buttons.spacing
+            height: buttons.height
+            key: -1
+            fillKey: 17
+            glyph: ""
+            lit: pane.chainsShown
+            onTapped: pane.swap()
+        }
+        BarButton {
+            objectName: "chainPaneNext"
+            width: buttons.buttonWidth
+            height: buttons.height
+            key: 18          // ▶
+            glyph: ""
+            active: pane.currentChain >= 0 && pane.currentChain < pane.chains.length - 1
+            onTapped: pane.cc.chainStep(1)
+        }
+    }
+}

@@ -18,6 +18,12 @@ Rectangle {
     // (set by the theme playground: its fake chain control)
     property var cc: zyn.chainControl
     readonly property bool chainShown: cc.selectMode && cc.isChain
+    // The daw layout: the chain pane (ChainSidePane: slim items, previous / next chain, the chains
+    // list) instead of Tk's side chain
+    readonly property bool touchPane: Theme.layoutMode === "daw"
+    readonly property real sideWidth: !chainShown ? 0
+                                      : touchPane ? Math.round(Math.max(3.2 * Theme.fingerPx, Math.min(5 * Theme.fingerPx, 0.2 * width)))
+                                      : Math.floor(0.2 * width)
     readonly property bool gridShown: cc.gridShown
     readonly property bool widgetHalf: ["audio_file", "envelope", "filter", "drawbar", "unsupported"].indexOf(cc.widgetType) >= 0
     // A third-party widget on the widget shim (widgetType "tk", zynqt/widget_shim.py): placed by
@@ -40,9 +46,9 @@ Rectangle {
     Rectangle {
         id: side
         x: 0
-        width: root.chainShown ? Math.floor(0.2 * root.width) : 0
+        width: root.sideWidth
         height: root.height
-        visible: root.chainShown
+        visible: root.chainShown && !root.touchPane
         color: Theme.sideChainBackground
 
         readonly property int blockWidth: 2 * Math.floor(0.45 * width)
@@ -89,10 +95,19 @@ Rectangle {
         }
     }
 
+    ChainSidePane {
+        id: pane
+        objectName: "chainPane"
+        width: root.sideWidth
+        height: root.height
+        visible: root.chainShown && root.touchPane
+        cc: root.cc
+    }
+
     // The control subscreen
     Item {
         id: sub
-        x: side.visible ? side.width + 2 : 0
+        x: side.visible || pane.visible ? root.sideWidth + 2 : 0
         width: root.width - x
         height: root.height
 

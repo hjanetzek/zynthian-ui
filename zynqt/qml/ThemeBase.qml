@@ -370,6 +370,13 @@ QtObject {
     // their names shrink down to this size (classic size) before they are elided; 0: they don't
     property real controllerNameMinSize: 0
     property color sideChainBackground: background
+    // The chain pane (ChainSidePane.qml, the daw layout's chain control side column; the keypad
+    // layout keeps Tk's side chain, ChainNode.qml): its background, the gap between its items
+    // (ChainPaneItem.qml: rows of at least fingerPx), their title size (a part of the height before
+    // screen scaling, as Tk's node text; the subtitle 0.75 of it)
+    property color chainPaneBackground: sideChainBackground
+    property real chainPaneGap: Math.max(2, Math.round(refHeight * 0.006))
+    property real chainPaneTextPx: Math.max(10, Math.round(refHeight * 0.026))
     // Chain control's grid layouts (ControlGrid, docs/qt-control-grid.md): the layout when the user
     // chose none ("v5", "grid4x6", "grid8x6"), whether the theme has them (v4: false), the page
     // list's part of the width beside the grid, the narrowest cell for which the list is shown,

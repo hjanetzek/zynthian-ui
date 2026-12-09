@@ -59,7 +59,7 @@ Item {
             id: content
             objectName: "fakeWidgetContent"
             x: 0
-            y: bar.visible ? bar.height : 0
+            y: root.barHeight
             width: parent.width
             height: parent.height - y
             Row {

@@ -148,7 +148,7 @@ QtObject {
     // (placement overlay), collapsed: the controllers
     readonly property bool hasWidget: widget && processors.length > 0 && processors[0].kind === "synth" && processor === 0
     readonly property string widgetType: hasWidget ? "tk" : ""
-    readonly property var tkView: widget ? fakeTkView : null
+    readonly property var tkView: fakeTkView   // (the shim: constant, its active says whether it shows)
     readonly property QtObject fakeTkView: QtObject {
         readonly property bool active: cc.hasWidget
         readonly property bool collapsed: cc.widgetCollapsed

@@ -98,17 +98,22 @@ layout the result is pixel-identical to the UI before the split.
 
 ## The view button
 
-A screen can declare one button at the left of the top bar, in front of the title, that switches
-what it shows (`view_button()` on the screen object, polled by `zynqt/bar_actions.py` with the
-context actions: `zyn.barActions.viewButton`, `triggerView()`; the same keys as an action: id,
-label or glyph, title, tap as a CUIA or a callable, lit, active). None: no button and no width,
-the title starts at the left as before. `TopBarViewButton.qml` draws it for every theme's TopBar
+A screen can declare buttons at the left of the top bar, in front of the title, that switch
+what it shows (`view_button()` on the screen object: a dict or a list of them, polled by
+`zynqt/bar_actions.py` with the context actions: `zyn.barActions.viewButtons` (`viewButton` the
+first), `triggerView(id)`; the same keys as an action: id, label or glyph, title, tap as a CUIA
+or a callable, lit, active). None: no button and no width, the title starts at the left as
+before. While a menu is in chain control's control pane the buttons stay chain control's (its top
+bar is the one drawn). `TopBarViewButton.qml` draws them in a row for every theme's TopBar
 (tk, slate, classic and the themes that inherit it, enterprise above its segments): the bar's
 button plate (`BarButton`) with the glyph of what a tap switches to, the finger size wide
 (`Theme.fingerPx`, at least `fingerMinPx`) and as high as the title area allows. A theme can
 override it with `+<theme>/TopBarViewButton.qml`.
 
-- **Chain control** (`ChainControl.view_button`): a page whose processor has a third-party widget
+- **Chain control, the chain pane's toggle** (first, columns glyph, lit while the pane shows):
+  shows / hides the chain pane ("The chain pane" below); on every chain's chain control, not on
+  the special processors' screens (tempo, audio levels, ...).
+- **Chain control, the widget switch** (`ChainControl.view_button`): a page whose processor has a third-party widget
   on the widget shim (zyngui:widget bundles, user widgets, manual QML ports and declarations:
   `widgetType` "tk") gets the **widget ⇄ controllers** switch: sliders while the widget shows
   (a tap: the controllers), a chart while the controllers show (a tap: the widget). The tap is
@@ -156,7 +161,21 @@ drawn as a side sheet (`Sheet.qml`) over the screen that opened it; nothing else
 ## The chain pane
 
 In the daw layout chain control's left column is the **chain pane** (`ChainSidePane.qml`), no
-longer Tk's side chain (the keypad layout keeps that, `ChainNode.qml`, unchanged):
+longer Tk's side chain (the keypad layout keeps that, `ChainNode.qml`, unchanged).
+
+**A non-modal toggle** (2026-12-09, user feedback on the Duet: the pane came with select mode,
+which hid the widget, changed the top bar and took the view button away). The pane is shown or
+hidden by the top bar's first view button (columns glyph, lit while shown:
+`ChainControl.chainPaneShown`, `toggleChainPane`), independent of select mode, and remembered:
+`ZYNTHIAN_QT_CHAIN_PANE` on / off in `zynthian_envars.sh`, default on. While it shows, the
+controllers or the Grid, the widget and its switch stay usable beside it and the top bar stays
+chain control's. Why the top bar and not the bar's context area: the button sits at the top left,
+right above the pane it toggles (the usual place of a sidebar toggle), beside the other "what
+the screen shows" switch; the context area is for the screen's actions and drops buttons into MORE
+when the bar is narrow. Select mode stays for SELECT, the arrows and the knobs (the CUIAs as
+before; it still dims the controllers and may hide a widget, the kits' way); in the daw layout
+the bar's ⋯ (MENU) on chain control opens the processor's options at once instead of select mode
+(the keypad layout: unchanged, MENU enters select mode).
 
 ```
 +------------------+------------------------------------------------------------+
@@ -186,6 +205,8 @@ longer Tk's side chain (the keypad layout keeps that, `ChainNode.qml`, unchanged
   is the Grid layout's only touch way to the chain and its processor (it has no chain or slot
   bar).
 - Width: a fifth of the screen within 3.2 and 5 finger sizes.
+- The pane hidden: the control subscreen takes the whole width; a menu opened by a CUIA (chain
+  options) still shows in the control pane, over the whole width.
 - Why not in the keypad layout: the kits and the docked keypad switch chains with ◀ ▶ (and the
   mixer), the keypad layout is the Tk-parity reference, and on the 800x480 kits a row of buttons
   would take a fifth of the column. A keypad-layout window without a kit (a desktop) has the
@@ -277,6 +298,9 @@ zynthian-stuff `results/2026-12-06-layout-modes.md` (5, 6).
 - The finger size (2026-12-09, docs/qt-theming.md "Finger size"): `Theme.fingerPx` /
   `fingerMinPx` in physical mm from the screen's pixels per mm, Admin > Touch Size; used by the
   chain pane and the control pane's header.
+- The chain pane as a non-modal toggle (2026-12-09): the top bar's first view button shows /
+  hides it, independent of select mode, remembered (`ZYNTHIAN_QT_CHAIN_PANE`); ⋯ on chain control
+  opens the processor's options in the daw layout.
 - The view button (2026-12-09, "The view button" above): a slot in front of the top bar's title
   for the screen's `view_button()`; chain control's widget ⇄ controllers switch replaces the
   widget shim's strips in the daw layout (zynwidgets branch view-switch: `hostViewSwitch`).

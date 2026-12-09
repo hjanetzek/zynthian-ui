@@ -74,6 +74,8 @@ QC.ApplicationWindow {
         activeChain: Math.min(win.p.ccChain, win.p.chains)
         longNames: win.p.longNames
         widget: win.p.ccWidget
+        chainPaneShown: win.p.ccPane
+        onChainPaneToggled: (shown) => pg.set("ccPane", shown)
         onChainSelected: (i) => pg.set("ccChain", i)
     }
     // The daw bar's actions as the top bar reads them (zynqt.bar_actions: only the view button,
@@ -82,8 +84,10 @@ QC.ApplicationWindow {
         id: fakeBarActions
         readonly property var items: []
         readonly property string hint: ""
-        readonly property var viewButton: win.p.layout === "daw" && win.p.screen === "chain_control" ? fakeCc.viewButton : ({})
-        function triggerView() { fakeCc.triggerView() }
+        readonly property bool on: win.p.layout === "daw" && win.p.screen === "chain_control"
+        readonly property var viewButtons: on ? fakeCc.viewButtons : []
+        readonly property var viewButton: viewButtons.length ? viewButtons[0] : ({})
+        function triggerView(id) { fakeCc.triggerViewId(id || "pane") }
     }
     Component.onCompleted: {
         for (const k in pg.snap)
@@ -183,6 +187,10 @@ QC.ApplicationWindow {
             Field {
                 label: "Synth widget"
                 QC.Switch { checked: win.p.ccWidget; onToggled: pg.set("ccWidget", checked) }
+            }
+            Field {
+                label: "Chain pane (daw)"
+                QC.Switch { checked: win.p.ccPane; onToggled: pg.set("ccPane", checked) }
             }
             RealField { label: "Screen px/mm"; name: "ppmm"; from: 2; to: 20; stepSize: 0.1; target: pg.params }
             RealField { label: "Touch size"; name: "touchSize"; from: 0.7; to: 2; stepSize: 0.05; target: pg.params }

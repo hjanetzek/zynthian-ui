@@ -160,6 +160,15 @@ QtObject {
     }
     // The top bar's text (Tk's select path) and view button (ChainControl.view_button)
     readonly property string selectPath: (chain.chan || "") + "#" + (processors.length ? processors[Math.min(processor, processors.length - 1)].name : chain.name) + " > Kits/10 Preset"
+    // the chain pane's toggle (ChainControl.chainPaneShown / toggleChainPane; the playground keeps
+    // it as its parameter ccPane: chainPaneToggled)
+    property bool chainPaneShown: true
+    signal chainPaneToggled(bool shown)
+    function toggleChainPane() { chainPaneToggled(!chainPaneShown) }
+    readonly property var paneButton: ({ id: "pane", glyph: "\uf0db", label: "", lit: chainPaneShown, toggle: true, active: true,
+                                         title: chainPaneShown ? "Hide the chain pane" : "Show the chain pane" })
+    readonly property var viewButtons: [paneButton].concat(viewButton.id ? [viewButton] : [])
+    function triggerViewId(id) { if (id === "pane") toggleChainPane(); else triggerView() }
     readonly property var viewButton: !hasWidget ? ({})
         : fakeTkView.collapsed ? { id: "view", glyph: "\uf1fe", label: "", title: "Show widget", lit: false, toggle: false, active: true }
         : { id: "view", glyph: "\uf1de", label: "", title: "Show controllers", lit: false, toggle: false, active: true }

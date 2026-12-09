@@ -318,7 +318,7 @@ def test_admin_offers_the_touch_size(monkeypatch):
 # --- QML offscreen --------------------------------------------------------------------------------------
 
 QML_SCRIPT = r"""
-import json, sys, time
+import json, os, sys, time
 sys.path.insert(0, sys.argv[1])
 from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QObject, QPointF, Qt, QUrl
 from PySide6.QtGui import QGuiApplication, QMouseEvent
@@ -429,7 +429,9 @@ fake.setProperty("selectMode", True); spin(100)
 out["hiddenSelect"] = pane.isVisible()
 fake.setProperty("chainPaneShown", True); spin(100)
 out["shownAgain"] = [pane.isVisible(), screen_item.property("sideWidth") > 0]
-print(json.dumps(out))
+print(json.dumps(out), flush=True)
+sys.stderr.flush()
+os._exit(0)   # (no teardown: the context's objects go before the bindings that read them)
 """
 
 

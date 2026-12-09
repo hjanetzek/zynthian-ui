@@ -415,7 +415,8 @@ screen height made the Duet's chain items fat (15 mm) and a phone's tiny.
   stays hittable. (Sizes from the screen, `refHeight`, don't do this: they stay a part of the
   screen whatever its size in mm.)
 - **Where it is used**: the chain pane's rows and buttons (`ChainPaneItem.qml`,
-  `ChainSidePane.qml`), the pane's width (3.2 to 5 fingers), the control pane's header and ✕.
+  `ChainSidePane.qml`), the pane's width (3.2 to 5 fingers), the control pane's header and ✕,
+  the top bar's view button (`TopBarViewButton.qml`: the finger size wide, within the bar).
   **Candidates** (later, one at a time with the playground): the options list rows
   (`SelectorScreen.qml`: tk's rows are 1.8F, 77 px on the Duet), the sheet's header and ✕, the
   daw bar (`barHeight` from the screen height: 67 px = 11 mm on the Duet, 48 px on a phone), the

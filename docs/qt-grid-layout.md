@@ -39,7 +39,7 @@ left for later.
   the chains in zynthian's order with title, MIDI channel and colour index).
 - **The page tabs** of the current slot (only with more than one page).
 - **The page**: rows of cells; above each row a label band (runs of a group's cells: the group's
-  name, a line in its section's colour); at the left the row numbers (control sets of two rows
+  name, a line in its section's colour); at the right the row numbers (control sets of two rows
   shaded alike, the active row lit in `select`); the active set undimmed, the rest dimmed (below
   "Active row"); the selected cell with the grid's `controlGridCurrent` frame.
 - **Cells** (Anton sources: in the Electra's own places, below "Native placement"): the grid layouts' `ControlCell` (themed: every theme's cell look applies), and

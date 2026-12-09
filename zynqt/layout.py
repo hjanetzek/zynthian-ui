@@ -30,8 +30,13 @@ SHEET_SCREENS = ("option",)
 # of the side pane instead of full screen. They are history screens: the host is the last history
 # entry that isn't one of them (a pane screen opened from another, Chain Options' entries, stays in
 # the pane), so BACK goes back through them to the host, as in the keypad layout
-PANE_SCREENS = ("chain_options", "midi_in", "midi_out", "audio_in", "audio_out")
+PANE_SCREENS = ("chain_options", "processor_options", "midi_in", "midi_out", "audio_in", "audio_out")
 PANE_HOSTS = ("chain_control",)
+# Screens that stay in the control pane when a pane screen opened them (directly or through each
+# other): a processor's presets and banks, a Lua Sources processor's outputs, and the generic
+# options lists (bank / preset options, Export chain's folders, ...), which are sheets elsewhere.
+# Opened from chain control itself (the CHAIN button's presets) they are full size as before
+PANE_SUBSCREENS = ("bank", "preset", "anton_ports", "option")
 
 # The panel buttons of the daw bar: (short, bold) CUIA pairs applied with Tk's custom switch rule
 # (keypad_leds.current_screen_switch: a short press on the shown screen's key runs the bold
@@ -96,17 +101,30 @@ def sheet_base(current, history, sheets=SHEET_SCREENS):
     return None
 
 
-def pane_host(current, history, panes=PANE_SCREENS, hosts=PANE_HOSTS):
+def pane_host(current, history, panes=PANE_SCREENS, hosts=PANE_HOSTS, subscreens=PANE_SUBSCREENS):
     """The host screen drawn under current when current is shown in its control pane: a pane screen
-    whose history goes back through pane screens only to a host; else None"""
-    if current not in panes:
+    (or a subscreen opened from one) whose history goes back through pane screens and subscreens
+    only to a host, with at least one pane screen on the way; else None"""
+    if current not in panes and current not in subscreens:
         return None
+    seen_pane = current in panes
     for name in reversed(history):
         if name in hosts:
-            return name
-        if name not in panes:
+            return name if seen_pane else None
+        if name in panes:
+            seen_pane = True
+        elif name not in subscreens:
             return None
     return None
+
+
+def pane_root(history, host):
+    """The pane screen a control pane's stack starts with (the one the side pane opened): the
+    history entry after the host's last one, None when the current screen is it"""
+    if host not in history:
+        return None
+    i = len(history) - 1 - history[::-1].index(host)
+    return history[i + 1] if i + 1 < len(history) else None
 
 
 def current_panel(workflow, current):

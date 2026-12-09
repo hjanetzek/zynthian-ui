@@ -5,6 +5,8 @@
 // chain current, cc.selectChain, and swaps back). At the bottom three buttons: the swap (lit while the chains are shown),
 // then the previous and the next chain (cc.chainStep) next to each other on the right. Items and buttons are at
 // least the finger size (Theme.fingerPx); their look is the theme's ChainPaneItem and BarButton.
+// widgetShown (ChainControlScreen: the Grid layout, whose cells show no widget): the page's widget
+// (ControlWidget) in the lower half, above the buttons; the items (or chains) in the upper half.
 import QtQuick
 
 Rectangle {
@@ -15,6 +17,13 @@ Rectangle {
     property bool chainsShown: false
     // the screen shown in the control pane (daw: Chain Options, ...): its node is the selected one
     property string openScreen: ""
+    // the page's widget in the lower half
+    property bool widgetShown: false
+    // the lists' height: all above the buttons, or the upper half with the widget
+    readonly property real listsHeight: {
+        const all = buttons.y - 2 * margin
+        return widgetShown ? Math.floor((all - gap) / 2) : all
+    }
 
     readonly property var chains: cc.chains || []
     readonly property int currentChain: {
@@ -44,7 +53,7 @@ Rectangle {
         x: pane.margin
         y: pane.margin
         width: pane.width - 2 * pane.margin
-        height: buttons.y - pane.margin - y
+        height: pane.listsHeight
         visible: !pane.chainsShown
         clip: true
         spacing: pane.gap
@@ -83,7 +92,7 @@ Rectangle {
         x: pane.margin
         y: pane.margin
         width: pane.width - 2 * pane.margin
-        height: buttons.y - pane.margin - y
+        height: pane.listsHeight
         visible: pane.chainsShown
         clip: true
         spacing: pane.gap
@@ -109,6 +118,29 @@ Rectangle {
                     pane.cc.selectChain(i)
                 }
             }
+        }
+    }
+
+    // The page's widget (filter, plugin views, ...): created when first shown, then kept
+    Rectangle {
+        id: widgetArea
+        objectName: "chainPaneWidget"
+        x: pane.margin
+        y: nodes.y + pane.listsHeight + pane.gap
+        width: pane.width - 2 * pane.margin
+        height: buttons.y - pane.gap - y
+        visible: pane.widgetShown
+        color: Theme.widgetBackground
+        radius: Theme.panelRadius > 0 ? Math.min(Theme.panelRadius, 6) : 0
+        clip: true
+        property bool seen: false
+        onVisibleChanged: if (visible) seen = true
+        Component.onCompleted: if (visible) seen = true
+        Loader {
+            anchors.fill: parent
+            anchors.margins: 2
+            active: widgetArea.seen
+            sourceComponent: Component { ControlWidget { cc: pane.cc; lazy: true } }
         }
     }
 

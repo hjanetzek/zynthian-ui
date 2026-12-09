@@ -116,6 +116,10 @@ Rectangle {
         visible: root.chainShown && root.touchPane
         cc: root.cc
         openScreen: root.controlPaneScreen
+        // the page's Qt widget where the control area shows none: the Grid layouts (their
+        // envelope cells show the envelope; a third-party widget has its own area and switch)
+        widgetShown: root.cc.gridPagesLayout === true && root.gridShown
+                     && ["", "tk", "envelope", "unsupported"].indexOf(root.cc.widgetType) < 0
     }
 
     // The control subscreen

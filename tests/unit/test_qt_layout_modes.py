@@ -123,7 +123,7 @@ def nav_ui(mode, monkeypatch):
         s.back = lambda: False
     for name in ("back", "close_screen", "zynswitch", "_screen_obj", "_overlay_shown", "_close_overlays",
                  "_run_cuia", "cuia_back", "cuia__zynswitch", "_push_action", "_is_current_screen_switch",
-                 "dismissSheet", "panelSwitch", "run_cuia_text", "barPress", "sheet_base"):
+                 "dismissSheet", "panelSwitch", "run_cuia_text", "barPress", "sheet_base", "presented"):
         setattr(ui, name, getattr(ZynUI, name).__get__(ui))
     for name in ("valueEditorCancel", "keyboardCancel", "confirmNo"):
         setattr(ui, name, lambda: None)
@@ -247,6 +247,7 @@ def test_a_panel_switch_over_a_sheet_leaves_it_as_the_keypad_key_does(monkeypatc
 def test_the_lit_panel(history, current, panel):
     ui = SimpleNamespace(_layout_mode="daw", screen_history=history, current_screen=current)
     ui.sheet_base = ZynUI.sheet_base.__get__(ui)
+    ui.presented = ZynUI.presented.__get__(ui)
     assert ZynUI.layoutPanel.fget(ui) == panel
     assert ZynUI.canGoBack.fget(ui) is bool(history)
 

@@ -36,7 +36,7 @@ one command starts both at the V5 kit's screen size.
 - **Disk location**: VM directories (sparse disks of several GB each) go on the external drive,
   `/mnt/ssd860/qemu/<name>/`, never directly into `~/.cache` (the home partition is nearly
   full; 17 forgotten agent VMs once took 100 GB there). The VM scripts (run_qemu.sh,
-  qemu_compare.sh, test_vm.sh, zynthianos_vm.sh, and zynwidgets' tools/vm) take their default
+  qemu_compare.sh, test_vm.sh, zynthianos_vm.sh, and uniwidgets' tools/vm) take their default
   directories from **`ZYN_VM_BASE`** (here `/mnt/ssd860/qemu`, set in the shell profile;
   unset: `~/.cache`). No symlinks in `~/.cache`; pass `-d $ZYN_VM_BASE/<name>` for your own VM.
 - **Reuse, don't multiply**: use the existing pairs instead of a new pair per task: compare
@@ -236,7 +236,7 @@ interrupts a second. In the guest each one costs next to nothing (the guest look
 process), but in a VM every interrupt is a VM exit, so the host's thread for that vCPU spins at
 99 %. With the system timer the busiest QEMU thread of an idle compare VM is at about 3 %. 1 ms
 doesn't matter for zynthian: MIDI clock and the step sequencer run in zynseq through JACK, not
-through this queue. `test_vm.sh setup`, `qemu_compare.sh start` and zynwidgets' `qt_vm.sh` (first
+through this queue. `test_vm.sh setup`, `qemu_compare.sh start` and uniwidgets' `qt_vm.sh` (first
 start) do the same on existing disks. Check: `/proc/asound/seq/timer` shows `system timer` and a
 period of `0.001000000`; on the host, `top -H -p $(cat DIR/qemu.pid)` has no thread near 100 %.
 The devices run the same queue at 6.25 kHz; on real hardware that's much cheaper, not measured yet.

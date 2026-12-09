@@ -88,7 +88,7 @@ ThemeBase {
     widgetBackground: "#0d0c10"
     widgetLine: "#fe972c"
     widgetFill: "#40fe972c"    // 25 % orange: a bright line on a dark display
-    widgetBar: "#7e5edb"       // violet: zynwidgets' lit selectors (accent "bar"), spectrum bars
+    widgetBar: "#7e5edb"       // violet: uniwidgets' lit selectors (accent "bar"), spectrum bars
     widgetPeak: "#bbc6cb"
     widgetZero: "#5b5866"
     widgetMeterLow: "#99ccff"

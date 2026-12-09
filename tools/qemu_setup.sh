@@ -18,7 +18,7 @@ set -eu
 
 # (the same line in test_vm.sh and qemu_compare.sh setup)
 firewall_off='sudo systemctl disable -q --now nftables 2>/dev/null; sudo systemctl mask -q nftables && sudo nft flush ruleset'
-# (the same line in test_vm.sh, qemu_compare.sh and zynwidgets' qt_vm.sh setup) The ALSA sequencer's
+# (the same line in test_vm.sh, qemu_compare.sh and uniwidgets' qt_vm.sh setup) The ALSA sequencer's
 # queues on the 1 ms system timer instead of the HR timer (160 us): PipeWire's MIDI bridge keeps a
 # queue running, and in a VM every HR timer tick is a VM exit, a host CPU at 100 % (docs/qemu-testing.md)
 seq_timer='f=/etc/modprobe.d/snd-seq-timer.conf; if ! grep -qs "seq_default_timer_device=0" $f; then

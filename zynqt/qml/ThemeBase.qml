@@ -505,7 +505,7 @@ QtObject {
     property color keyboardHighlight: "#205080"     // its highlighted key ...
     property color keyboardHighlightText: text      // ... and the label on it
     property real keyLineHeight: 1.0                // keypad labels on two lines
-    // The smallest text plugin widgets (zynwidgets, PortTheme.minLabelPx) shrink labels to
+    // The smallest text plugin widgets (uniwidgets, PortTheme.minLabelPx) shrink labels to
     property real minLabelPx: 7
     property real dialogScale: 1.0                  // sizes of the dialogs over the screens (confirm, value editor, help, busy, info)
 

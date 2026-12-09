@@ -95,7 +95,7 @@ def test_a_view_button_cuia_and_the_change_signal(app):
 # --- ChainControl.view_button -----------------------------------------------------------------------
 
 class TkView:
-    """The widget shim's TkWidgetView (zynwidgets/shim/qt/view.py): what view_button reads"""
+    """The widget shim's TkWidgetView (uniwidgets/shim/qt/view.py): what view_button reads"""
     def __init__(self, active=True, hide_on_select=False):
         self.active = active
         self.hideOnSelect = hide_on_select

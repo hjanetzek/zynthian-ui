@@ -1,7 +1,8 @@
 // Touch on the top bar's title, for every theme's TopBar (shared), with zynthian's tap timing
 // (zynthian_gui_base.cb_topbar_*): a tap goes to the root screen (on the mixer and launcher: BACK,
 // i.e. switch between them), bold (> 0.3 s, zynswitch_bold_seconds) or long press (0.8 s) opens
-// the main menu.
+// the main menu. In the daw layout a short tap does nothing (the bar's ←, MIXER and ≡ do these, and
+// the title is too easy to touch by accident); bold and long press still open the main menu.
 import QtQuick
 
 Item {
@@ -16,6 +17,8 @@ Item {
         onTapped: {
             if (Date.now() - t0 > 300)   // bold (zynswitch_bold_seconds)
                 zyn.cuia("main_menu", [])
+            else if (Theme.layoutMode === "daw")
+                return
             else if (touch.onMixer)
                 zyn.cuia("back", [])
             else

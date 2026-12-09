@@ -410,3 +410,64 @@ def test_the_bar_background_is_the_button_colour_dimmed(tmp_path):
     assert dimmed == "#13263a"                    # 0.6 x #204060
     assert half == "#102030"
     assert own == "#123456"
+
+
+# --- the top bar's title tap --------------------------------------------------------------------------------
+
+TITLE_TAP = r"""
+import sys, time
+from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QObject, Property, QPointF, Qt, QUrl, Slot
+from PySide6.QtGui import QGuiApplication, QMouseEvent
+from PySide6.QtQml import QQmlComponent, QQmlEngine
+app = QGuiApplication([])
+qml_dir, mode, screen = sys.argv[1:4]
+
+class Zyn(QObject):
+    sent = []
+    @Property(str, constant=True)
+    def currentScreen(self): return screen
+    @Slot(str, "QVariantList")
+    def cuia(self, name, params): Zyn.sent.append(name)
+
+engine = QQmlEngine()
+zyn = Zyn()
+engine.rootContext().setContextProperty("zyn", zyn)
+c = QQmlComponent(engine)
+c.setData(b'import QtQuick\nimport "file://' + qml_dir.encode() + b'"\n'
+          b'Window { width: 400; height: 100; visible: true\n'
+          b'  Component.onCompleted: Theme.layoutMode = "' + mode.encode() + b'"\n'
+          b'  TopBarTitleTouch { anchors.fill: parent } }', QUrl())
+w = c.create()
+if w is None:
+    sys.exit(c.errorString())
+
+def spin(ms):
+    end = time.monotonic() + ms / 1000
+    while time.monotonic() < end:
+        app.processEvents(QEventLoop.AllEvents, 5)
+
+def send(kind, buttons):
+    p = QPointF(200, 50)
+    button = Qt.LeftButton
+    QCoreApplication.sendEvent(w, QMouseEvent(kind, p, p, w.mapToGlobal(p), button, buttons, Qt.NoModifier))
+
+spin(200)
+send(QEvent.MouseButtonPress, Qt.LeftButton); spin(50)
+send(QEvent.MouseButtonRelease, Qt.NoButton); spin(100)
+print("sent=" + ",".join(Zyn.sent))
+"""
+
+
+@pytest.mark.parametrize("mode, screen, sent", [
+    ("keypad", "mixer", "back"), ("keypad", "launcher", "back"),
+    ("daw", "mixer", ""), ("daw", "launcher", ""),
+    ("daw", "admin", ""), ("keypad", "admin", "show_screen")])
+def test_the_title_tap_does_nothing_in_the_daw_layout(tmp_path, mode, screen, sent):
+    pytest.importorskip("PySide6.QtQuick")
+    script = tmp_path / "title.py"
+    script.write_text(TITLE_TAP)
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
+    out = subprocess.run([sys.executable, str(script), str(REPO / "zynqt" / "qml"), mode, screen],
+                         capture_output=True, text=True, env=env, timeout=60)
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert out.stdout.split()[-1] == "sent=" + sent

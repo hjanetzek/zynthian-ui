@@ -299,23 +299,28 @@ QC.ApplicationWindow {
     // The screens (the theme's file of each name: MixerScreen is tk's, slate's or classic's)
     Component { id: mixerScreen; MixerScreen {} }
     Component { id: v4Mixer; V4.V4Mixer {} }
-    Component {
-        id: chainControl
-        ChainControlScreen {
-            id: ccs
-            cc: fakeCc
-            controlPaneShown: touchPane && fakeCc.paneOpen
-            controlPaneTitle: fakeMenu.title
-            controlPaneScreen: fakeCc.paneOpen ? fakeCc.openedScreen : ""
-            closeControlPane: function () { fakeCc.closePane() }
-            SelectorScreen {
-                parent: ccs.controlPaneBody
-                anchors.fill: parent
-                visible: ccs.controlPaneShown
-                screen: fakeMenu
-                compact: width < Theme.fingerPx * 14
-            }
+    // Chain control: the daw layout's control pane bound to the fakes when the screen has one
+    // (v4's own screen has not: the properties set at load, not declared here)
+    Component { id: chainControl; ChainControlScreen { cc: fakeCc } }
+    Connections {
+        target: screen
+        function onLoaded() {
+            const it = screen.item
+            if (!it || it.controlPaneBody === undefined)
+                return
+            it.controlPaneShown = Qt.binding(() => it.touchPane && fakeCc.paneOpen)
+            it.controlPaneTitle = Qt.binding(() => fakeMenu.title)
+            it.controlPaneScreen = Qt.binding(() => fakeCc.paneOpen ? fakeCc.openedScreen : "")
+            it.closeControlPane = function () { fakeCc.closePane() }
+            menuView.parent = it.controlPaneBody
         }
+    }
+    SelectorScreen {
+        id: menuView
+        anchors.fill: parent
+        visible: parent !== null && fakeCc.paneOpen && win.p.layout === "daw" && win.p.screen === "chain_control"
+        screen: fakeMenu
+        compact: width < Theme.fingerPx * 14
     }
     FakeSelectorScreen {
         id: fakeMenu

@@ -187,7 +187,11 @@ OSC behind it, and a sidebar to change live:
   chain (of "Chains"), its processors, select mode, long names, the screen's pixels per mm and
   the touch size (the finger size, docs/qt-theming.md); in the daw layout the chain pane, its
   buttons and chains list work, and Chain Options / MIDI Input / Audio Output open a fake menu
-  (`FakeSelectorScreen.qml`) in the control pane;
+  (`FakeSelectorScreen.qml`) in the control pane; "Synth widget": the chain's synth gets a fake
+  third-party widget (`FakeTkWidgetArea.qml`, standing in for the widget shim's area) and the top
+  bar (the theme's real `TopBar.qml`, on chain control) its view button (daw layout; the keypad
+  layout shows the shim's strips instead; `--set ccWidget=true`, collapsed:
+  `--prop fakeCc.widgetCollapsed=true`);
 - the scroll feel of the mixer and launcher (`zynqt/qml/SnapParams.qml`): start distance, axis
   lock and its angle, snap duration and curve, snap-to-next fraction, flick speed, deceleration
   and limits, velocity window, overshoot at the ends.

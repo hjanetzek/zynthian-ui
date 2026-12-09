@@ -17,7 +17,10 @@ Rectangle {
 
     // (set by the theme playground: its fake chain control)
     property var cc: zyn.chainControl
-    readonly property bool chainShown: cc.selectMode && cc.isChain
+    // The side column: Tk's side chain in select mode (keypad layout); the daw layout's chain pane
+    // by its own toggle (cc.chainPaneShown: the top bar's view button), non-modal: the
+    // controllers, the widget and the top bar stay chain control's beside it
+    readonly property bool chainShown: cc.isChain && (touchPane ? cc.chainPaneShown === true : cc.selectMode)
     // The daw layout: the chain pane (ChainSidePane: slim items, previous / next chain, the chains
     // list) instead of Tk's side chain
     readonly property bool touchPane: Theme.layoutMode === "daw"

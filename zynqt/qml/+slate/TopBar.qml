@@ -41,7 +41,7 @@ Rectangle {
     // color_panel_tx)
     readonly property bool inverted: barState.inverted
     Rectangle {
-        anchors.left: parent.left
+        anchors.left: viewButton.right
         anchors.right: statusArea.left
         anchors.rightMargin: Math.floor(0.36 * root.height)   // Tk's title canvas
         height: parent.height
@@ -49,9 +49,20 @@ Rectangle {
         color: Theme.text
     }
 
-    ScrollingTitle {
+    // The screen's view button (shared; none: no width), in the strip's rounded end
+    TopBarViewButton {
+        id: viewButton
         anchors.left: parent.left
-        anchors.leftMargin: root.endPad
+        anchors.leftMargin: shown ? 2 + root.inset : 0
+        anchors.top: parent.top
+        anchors.topMargin: root.inset
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: root.inset
+    }
+
+    ScrollingTitle {
+        anchors.left: viewButton.right
+        anchors.leftMargin: viewButton.shown ? Math.round(root.endPad / 2) : root.endPad
         anchors.right: statusArea.left
         // Tk's title canvas ends status_lpad (0.36 of the top bar's height) before the status area
         anchors.rightMargin: Math.floor(0.36 * root.height)
@@ -64,7 +75,7 @@ Rectangle {
 
     // Title: tap the root (mixer <-> launcher), bold / long press the main menu (shared)
     TopBarTitleTouch {
-        anchors.left: parent.left
+        anchors.left: viewButton.right
         anchors.top: parent.top
         anchors.bottom: parent.bottom
         anchors.right: statusArea.left

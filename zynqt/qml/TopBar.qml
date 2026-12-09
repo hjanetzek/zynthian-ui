@@ -4,7 +4,7 @@ import QtQuick
 // snapshot and ZS3, with beat | bpb/4 and the tempo), the status area (27 % of the width) on the
 // right: the main meters, the heart, the recorder / player / sequencer flags. Title: tap the
 // root (on the mixer and launcher: switch between them), bold or long press the main menu.
-// Status: tap shows / hides the keypad, long press all sounds off.
+// In front of the title the screen's view button (TopBarViewButton: daw layout). Status: tap shows / hides the keypad, long press all sounds off.
 Rectangle {
     id: root
 
@@ -29,7 +29,7 @@ Rectangle {
     // color_panel_tx)
     readonly property bool inverted: barState.inverted
     Rectangle {
-        anchors.left: parent.left
+        anchors.left: viewButton.right
         anchors.right: statusArea.left
         anchors.rightMargin: Math.floor(0.36 * root.height)   // Tk's title canvas
         height: parent.height
@@ -37,9 +37,18 @@ Rectangle {
         color: Theme.text
     }
 
-    ScrollingTitle {
+    // The screen's view button (shared; none: no width)
+    TopBarViewButton {
+        id: viewButton
         anchors.left: parent.left
-        anchors.leftMargin: 2
+        anchors.leftMargin: shown ? 2 : 0
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+    }
+
+    ScrollingTitle {
+        anchors.left: viewButton.right
+        anchors.leftMargin: viewButton.shown ? Math.round(0.2 * root.height) : 2
         anchors.right: statusArea.left
         // Tk's title canvas ends status_lpad (0.36 of the top bar's height) before the status area
         anchors.rightMargin: Math.floor(0.36 * root.height)
@@ -52,7 +61,7 @@ Rectangle {
 
     // Title: tap the root (mixer <-> launcher), bold / long press the main menu (shared)
     TopBarTitleTouch {
-        anchors.left: parent.left
+        anchors.left: viewButton.right
         anchors.top: parent.top
         anchors.bottom: parent.bottom
         anchors.right: statusArea.left

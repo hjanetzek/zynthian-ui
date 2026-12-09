@@ -1,4 +1,4 @@
-// Top bar: screen title, status (xrun, CPU load, MIDI, recorder) and the main mixbus meters
+// Top bar: the screen's view button (TopBarViewButton: daw layout), screen title, status (xrun, CPU load, MIDI, recorder) and the main mixbus meters
 import QtQuick
 import ".."
 
@@ -33,7 +33,7 @@ Rectangle {
     // main menu, as tk
     TopBarTitleTouch {
         id: titleArea
-        anchors.left: parent.left
+        anchors.left: viewButton.right
         anchors.top: parent.top
         anchors.bottom: parent.bottom
         anchors.right: statusRow.left
@@ -110,9 +110,20 @@ Rectangle {
         }
     }
 
+    // The screen's view button (shared; none: no width): in the title's place above the segments
+    TopBarViewButton {
+        id: viewButton
+        anchors.left: parent.left
+        anchors.leftMargin: shown ? 4 : 0
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: Theme.elbow ? Theme.elbowBar : 0
+        z: 1
+    }
+
     // The pattern editor's edit modes: their title inverted
     Rectangle {
-        anchors.left: parent.left
+        anchors.left: viewButton.right
         anchors.right: statusRow.left
         anchors.rightMargin: 6
         anchors.top: parent.top
@@ -126,7 +137,7 @@ Rectangle {
         anchors.top: parent.top
         anchors.bottom: parent.bottom
         verticalOffset: root._shift
-        anchors.left: parent.left
+        anchors.left: viewButton.right
         anchors.leftMargin: 8
         anchors.right: statusRow.left
         anchors.rightMargin: 10   // clear of the tempo at the status area's left edge

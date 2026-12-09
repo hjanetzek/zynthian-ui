@@ -429,6 +429,26 @@ fake.setProperty("selectMode", True); spin(100)
 out["hiddenSelect"] = pane.isVisible()
 fake.setProperty("chainPaneShown", True); spin(100)
 out["shownAgain"] = [pane.isVisible(), screen_item.property("sideWidth") > 0]
+# the page's Qt widget: in the pane's lower half (Grid layout, pane shown); no row overlay on a poke
+fake.setProperty("selectMode", False)
+fake.setProperty("qtWidget", True); spin(150)
+wa, nodes_ = item("chainPaneWidget"), item("chainPaneNodes")
+out["widget"] = [wa.isVisible(), wa.y() >= nodes_.y() + nodes_.height(), wa.height() > 50,
+                 nodes_.height() < pane.height() / 2]
+fake.gridWidgetPoke.emit("Cutoff", "64"); spin(100)
+ov = item("gridPagesWidgetOverlay")
+out["overlay"] = [ov.property("opacity"), ov.isVisible()]
+fake.setProperty("controlLayout", "v5"); spin(150)
+out["widgetV5"] = wa.isVisible()                      # (the v5 layout shows it below the page list)
+fake.setProperty("controlLayout", "grid"); spin(150)
+fake.setProperty("chainPaneShown", False); spin(100)
+out["widgetHidden"] = [pane.isVisible(), wa.isVisible() and pane.isVisible()]
+fake.setProperty("chainPaneShown", True)
+th.setProperty("layoutMode", "keypad"); spin(150)
+out["widgetKeypad"] = pane.isVisible()
+th.setProperty("layoutMode", "daw")
+fake.setProperty("qtWidget", False); spin(100)
+out["noWidget"] = [wa.isVisible(), nodes_.height() > pane.height() / 2]
 print(json.dumps(out), flush=True)
 sys.stderr.flush()
 os._exit(0)   # (no teardown: the context's objects go before the bindings that read them)
@@ -457,4 +477,10 @@ def test_chain_pane_qml(tmp_path):
     # daw: the pane by its toggle, whatever select mode
     assert r["dawNoSelect"] is True and r["hidden"] == [False, 0] and r["hiddenSelect"] is False
     assert r["shownAgain"] == [True, True]
+    # the page's Qt widget in the pane's lower half (Grid), no overlay over the row; not in v5,
+    # not with the pane hidden or in the keypad layout; without a widget the items take it all
+    assert r["widget"] == [True, True, True, True], r["widget"]
+    assert r["overlay"] == [0, False], r["overlay"]
+    assert r["widgetV5"] is False and r["widgetHidden"] == [False, False] and r["widgetKeypad"] is False
+    assert r["noWidget"] == [False, True]
     assert "TypeError" not in out.stderr and "ReferenceError" not in out.stderr, out.stderr[-3000:]

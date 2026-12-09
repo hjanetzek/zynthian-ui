@@ -371,6 +371,7 @@ Item {
         // the cells beneath)
         Item {
             id: widgetOverlay
+            objectName: "gridPagesWidgetOverlay"
             property bool used: false
             x: page.gridX
             y: root.em.activeRow * page.rowHeight

@@ -17,10 +17,13 @@ QtObject {
                   "☐ Sequencer", "> CHANNEL", "MIDI channel: 10", "Note range & transpose"],
         midi_out: ["☒ Chain 1", "☐ Chain 2", "☐ USB MIDI out"],
         audio_in: ["☒ Input 1", "☒ Input 2", "☐ Input 3", "☐ Input 4"],
+        processor_options: ["> MANAGE THIS PROCESSOR", "Presets", "\u2610 Bypass", "Move", "Replace", "Remove",
+                            "Randomize parameters", "Clean MIDI-learn", "Info", "> ADD TO CHAIN",
+                            "Insert MIDI Processor", "Insert Audio Processor"],
         audio_out: ["☒ Main mixbus", "☐ Chain 2 (x42 EQ)", "☐ Chain 5 (Dragonfly Room)",
                     "> SYSTEM", "☐ Output 1+2", "☐ Output 3+4", "☐ Headphones"]
     })
-    readonly property var titles: ({ chain_options: "Chain Options", midi_in: "MIDI Input", midi_out: "MIDI Output",
+    readonly property var titles: ({ chain_options: "Chain Options", processor_options: "Processor Options", midi_in: "MIDI Input", midi_out: "MIDI Output",
                                      audio_in: "Audio Input", audio_out: "Audio Output" })
     readonly property string title: chainName + "/" + (titles[name] || name)
     readonly property string screenName: name

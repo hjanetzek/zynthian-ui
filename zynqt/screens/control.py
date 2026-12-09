@@ -1503,7 +1503,7 @@ class ChainControl(QObject):
 
     def show_menu(self):
         """MENU (zynthian_gui_chain_control.show_menu): in select mode the processor's options,
-        else select mode. The daw layout (its ⋯ button): the processor's options at once; the
+        else select mode. The daw layout (its OPT button): the processor's options at once; the
         chain pane, a toggle of its own, is the touch way to the chain there, select mode stays
         for SELECT and the knobs"""
         if self._mode == "select" or not self.isChain or getattr(self.ui, "_layout_mode", "keypad") == "daw":

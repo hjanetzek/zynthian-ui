@@ -174,7 +174,7 @@ right above the pane it toggles (the usual place of a sidebar toggle), beside th
 the screen shows" switch; the context area is for the screen's actions and drops buttons into MORE
 when the bar is narrow. Select mode stays for SELECT, the arrows and the knobs (the CUIAs as
 before; it still dims the controllers and may hide a widget, the kits' way); in the daw layout
-the bar's ⋯ (MENU) on chain control opens the processor's options at once instead of select mode
+the bar's OPT (MENU) on chain control opens the processor's options at once instead of select mode
 (the keypad layout: unchanged, MENU enters select mode).
 
 ```
@@ -299,7 +299,7 @@ zynthian-stuff `results/2026-12-06-layout-modes.md` (5, 6).
   `fingerMinPx` in physical mm from the screen's pixels per mm, Admin > Touch Size; used by the
   chain pane and the control pane's header.
 - The chain pane as a non-modal toggle (2026-12-09): the top bar's first view button shows /
-  hides it, independent of select mode, remembered (`ZYNTHIAN_QT_CHAIN_PANE`); ⋯ on chain control
+  hides it, independent of select mode, remembered (`ZYNTHIAN_QT_CHAIN_PANE`); OPT on chain control
   opens the processor's options in the daw layout.
 - The view button (2026-12-09, "The view button" above): a slot in front of the top bar's title
   for the screen's `view_button()`; chain control's widget ⇄ controllers switch replaces the

@@ -93,7 +93,7 @@ keeps Tk's bold press = edit (kits, parity), with the ring as feedback; the shee
 | **note parameters (single edit)** | bold SEL, K4 parameter, K3 value, K2 fine | long press enters the mode; no way to change a value or leave but ← | **◀ ▶ − +** |
 | zoom | K2 turn | pinch | – |
 | reset zoom / length | K2 push / bold K2 | menu (Grid zoom, Length) | – |
-| menu | OPT (sw0) | ⋯ | – |
+| menu | OPT (sw0) | OPT | – |
 | play / record the pattern | sw2 / bold sw2, PLAY / REC | ▶ ● | – |
 | **undo / redo** | bold BACK + K4; ALT ← → (↑ ↓: all) | none (menu: Undo all) | **↺ ↻** (hold: all) |
 | **CC / note editor** | K1 push, ALT F4 | none (classic theme's toolbar only) | **CC / NOTES** |
@@ -121,7 +121,7 @@ keeps Tk's bold press = edit (kits, parity), with the ring as feedback; the shee
   MORE's list as an options list (a side sheet), closed before the entry runs (so the screen gets
   it as from the bar).
 - **`DawBar.qml`** (the bar, out of `LayoutDaw.qml`): the context area has four slots between the
-  panel buttons and ⋯. They are buttons with priorities of their own (half steps between the fixed
+  panel buttons and OPT. They are buttons with priorities of their own (half steps between the fixed
   buttons'), so a narrower bar keeps one slot and leaves the others out with the buttons around
   them. The slots show the screen's actions, then the bar's buttons it had to leave out (150 %:
   ALT, TEMPO, ⓘ); more than the slots: the last one is **MORE**, the rest in its list. The slots

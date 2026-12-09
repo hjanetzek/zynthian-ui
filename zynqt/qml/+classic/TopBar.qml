@@ -134,6 +134,7 @@ Rectangle {
     }
 
     ScrollingTitle {
+        objectName: "topBarTitle"
         anchors.top: parent.top
         anchors.bottom: parent.bottom
         verticalOffset: root._shift

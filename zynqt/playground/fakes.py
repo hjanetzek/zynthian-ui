@@ -243,6 +243,38 @@ class Zyn(QObject):
     @Slot(str, "QVariantList")
     def cuia(self, name, args): pass
 
+    # the top bar (TopBar.qml, TopBarState.qml): a status, and the chain control and bar actions
+    # the playground's QML sets (FakeChainControl.qml, its fake barActions: the view button)
+    @Property("QVariantMap", constant=True)
+    def status(self):
+        return {"beat": 1, "bpb": 4, "tempo": 120.0, "cpuLoad": 23, "xrunLevel": 0, "midi": False,
+                "midiClock": False, "snapshotTitle": ""}
+
+    @Property(bool, constant=True)
+    def topBarShown(self): return True
+
+    @Property(QObject, constant=True)
+    def patternEditor(self): return None
+
+    _chain_control = None
+    _bar_actions = None
+
+    def _get_cc(self): return self._chain_control
+
+    def _set_cc(self, v):
+        self._chain_control = v
+        self.changed.emit()
+
+    chainControl = Property(QObject, _get_cc, _set_cc, notify=changed)
+
+    def _get_ba(self): return self._bar_actions
+
+    def _set_ba(self, v):
+        self._bar_actions = v
+        self.changed.emit()
+
+    barActions = Property(QObject, _get_ba, _set_ba, notify=changed)
+
 
 def context(engine, chains=14, midi_only=None, phrases=16, visible_pads=6, visible=4, title_length=0):
     """The fakes as the engine's context properties; returns them (strips, main, launcher, zyn)"""

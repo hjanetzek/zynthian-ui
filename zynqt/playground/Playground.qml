@@ -51,11 +51,6 @@ QC.ApplicationWindow {
             o[s.name] = SnapParams[s.name]
         return o
     }
-    Component.onCompleted: {
-        for (const k in pg.snap)
-            SnapParams[k] = pg.snap[k]
-    }
-
     Binding { target: Theme; property: "screenWidth"; value: stage.width }
     Binding { target: Theme; property: "screenHeight"; value: stage.height }
     Binding { target: Theme; property: "uiScale"; value: win.p.uiScale }
@@ -78,7 +73,23 @@ QC.ApplicationWindow {
         selectMode: win.p.selectMode
         activeChain: Math.min(win.p.ccChain, win.p.chains)
         longNames: win.p.longNames
+        widget: win.p.ccWidget
         onChainSelected: (i) => pg.set("ccChain", i)
+    }
+    // The daw bar's actions as the top bar reads them (zynqt.bar_actions: only the view button,
+    // only in the daw layout, as BarActions)
+    QtObject {
+        id: fakeBarActions
+        readonly property var items: []
+        readonly property string hint: ""
+        readonly property var viewButton: win.p.layout === "daw" && win.p.screen === "chain_control" ? fakeCc.viewButton : ({})
+        function triggerView() { fakeCc.triggerView() }
+    }
+    Component.onCompleted: {
+        for (const k in pg.snap)
+            SnapParams[k] = pg.snap[k]
+        zyn.chainControl = fakeCc
+        zyn.barActions = fakeBarActions
     }
 
     // -- the sidebar --------------------------------------------------------------------------------
@@ -169,6 +180,10 @@ QC.ApplicationWindow {
                 label: "Long names"
                 QC.Switch { checked: win.p.longNames; onToggled: pg.set("longNames", checked) }
             }
+            Field {
+                label: "Synth widget"
+                QC.Switch { checked: win.p.ccWidget; onToggled: pg.set("ccWidget", checked) }
+            }
             RealField { label: "Screen px/mm"; name: "ppmm"; from: 2; to: 20; stepSize: 0.1; target: pg.params }
             RealField { label: "Touch size"; name: "touchSize"; from: 0.7; to: 2; stepSize: 0.05; target: pg.params }
             QC.Label {
@@ -253,21 +268,15 @@ QC.ApplicationWindow {
             transformOrigin: Item.TopLeft
             clip: true
             Rectangle { anchors.fill: parent; color: Theme.background }
-            // The top bar (a stand-in: its height and the title; TopBar.qml needs zynthian's status)
-            Rectangle {
+            // The top bar (the theme's TopBar.qml on the fake zyn: status, chain control, the view
+            // button of fakeBarActions)
+            TopBar {
                 id: topBar
+                objectName: "topBar"
                 visible: win.p.screen === "chain_control"
                 width: parent.width
-                height: visible ? Theme.topBarHeight : 0
-                color: Theme.panel
-                Text {
-                    x: 8
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: fakeCc.chain.name + " (top bar stand-in)"
-                    color: Theme.text
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Math.round(topBar.height * 0.5)
-                }
+                height: !visible ? 0 : Theme.elbow ? Theme.topBarHeight + Theme.elbowBar - 4 : Theme.topBarHeight
+                title: fakeCc.chain.name
             }
             Loader {
                 id: screen

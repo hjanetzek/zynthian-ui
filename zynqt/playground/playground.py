@@ -67,6 +67,7 @@ class Playground(QObject):
             "visibleChains": 0, "titleLength": 7, "activeChain": -1, "phrase": 0, "animations": True,
             # chain control
             "controlLayout": "grid", "ccChain": 0, "ccItems": 3, "selectMode": True, "longNames": False,
+            "ccWidget": False,
             "touchSize": 1.0,
         }
         # the SnapParams values changed in the sidebar (re-applied after a theme change)

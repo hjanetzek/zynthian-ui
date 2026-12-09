@@ -16,6 +16,10 @@ QtObject {
     property bool selectMode: true
     property int activeChain: 0         // index in chains
     property bool longNames: false
+    // the synth (the chain's first processor) has a third-party widget (the widget shim's
+    // TkWidgetView: FakeTkWidgetArea.qml stands in for its QML)
+    property bool widget: false
+    property bool widgetCollapsed: false   // (--prop fakeCc.widgetCollapsed=true)
 
     signal gridWidgetPoke(string name, string value)
     // selectChain: the playground sets activeChain (its parameter ccChain) from this
@@ -140,8 +144,26 @@ QtObject {
     readonly property bool gridPagesLayout: controlLayout === "grid" || controlLayout === "grid4x2"
     readonly property bool gridShown: controlLayout !== "v5"
     readonly property bool sidebarShown: true
-    readonly property string widgetType: ""
-    readonly property var tkView: null
+    // The widget shim (zynwidgets' TkWidgetView): the synth's widget over the content area
+    // (placement overlay), collapsed: the controllers
+    readonly property bool hasWidget: widget && processors.length > 0 && processors[0].kind === "synth" && processor === 0
+    readonly property string widgetType: hasWidget ? "tk" : ""
+    readonly property var tkView: widget ? fakeTkView : null
+    readonly property QtObject fakeTkView: QtObject {
+        readonly property bool active: cc.hasWidget
+        readonly property bool collapsed: cc.widgetCollapsed
+        readonly property bool hideOnSelect: false
+        readonly property string placement: ""
+        readonly property url qmlUrl: Qt.resolvedUrl("FakeTkWidgetArea.qml")
+        readonly property string title: cc.processors.length ? cc.processors[0].name : ""
+        function toggleCollapsed() { cc.widgetCollapsed = !cc.widgetCollapsed }
+    }
+    // The top bar's text (Tk's select path) and view button (ChainControl.view_button)
+    readonly property string selectPath: (chain.chan || "") + "#" + (processors.length ? processors[Math.min(processor, processors.length - 1)].name : chain.name) + " > Kits/10 Preset"
+    readonly property var viewButton: !hasWidget ? ({})
+        : fakeTkView.collapsed ? { id: "view", glyph: "\uf1fe", label: "", title: "Show widget", lit: false, toggle: false, active: true }
+        : { id: "view", glyph: "\uf1de", label: "", title: "Show controllers", lit: false, toggle: false, active: true }
+    function triggerView() { if (hasWidget) fakeTkView.toggleCollapsed() }
     readonly property string learnMode: ""
     readonly property string learnText: ""
     readonly property bool learnModulation: false

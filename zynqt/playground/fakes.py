@@ -206,6 +206,19 @@ class Zyn(QObject):
     @Property(bool, notify=changed)
     def movingChain(self): return False
 
+    # chain control (the playground's FakeChainControl.qml is its model)
+    @Property(bool, notify=changed)
+    def movingProcessor(self): return False
+
+    @Slot(int)
+    def moveProcessor(self, d): pass
+
+    @Slot()
+    def endMoveProcessor(self): pass
+
+    @Property("QVariantMap", constant=True)
+    def keypadLeds(self): return {"colors": [], "lit": []}
+
     @Property(bool, constant=True)
     def started(self): return True
 
@@ -246,3 +259,26 @@ def context(engine, chains=14, midi_only=None, phrases=16, visible_pads=6, visib
     # kept with the models: the engine holds no references to context objects
     strips._keep = (main, launcher, zyn, meters)
     return strips, main, launcher, zyn
+
+
+def register_qml_types():
+    """Stand-ins for the QML types zynthian_qt_main.py registers from Python (module Zynthian), so
+    screens that use them load (chain control's widgets)"""
+    from PySide6.QtQml import qmlRegisterType
+    from PySide6.QtQuick import QQuickItem
+
+    class OledDisplay(QQuickItem):
+        viewChanged = Signal()
+
+        def __init__(self, parent=None):
+            super().__init__(parent)
+            self._view = None
+
+        def _get_view(self): return self._view
+
+        def _set_view(self, v): self._view = v
+
+        view = Property(QObject, _get_view, _set_view, notify=viewChanged)
+
+    qmlRegisterType(OledDisplay, "Zynthian", 1, 0, "OledDisplay")
+    register_qml_types.keep = OledDisplay

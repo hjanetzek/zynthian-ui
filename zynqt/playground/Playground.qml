@@ -1,7 +1,8 @@
 // The theme playground's window (zynqt/playground/playground.py): a sidebar with the parameters,
 // the stage with a screen of the real theme QML at the chosen window size and scale (shrunk to
-// fit the window if it is larger). Screens: the mixer / launcher; add more to `screens` below
-// (and the models they need to fakes.py).
+// fit the window if it is larger). Screens: the mixer / launcher, chain control (with
+// FakeChainControl.qml); add more to the stage's Loader below (and the models they need to fakes.py
+// or a Fake*.qml).
 import QtQuick
 import QtQuick.Controls as QC
 import QtQuick.Layouts
@@ -10,8 +11,8 @@ import "../qml/+v4" as V4
 
 QC.ApplicationWindow {
     id: win
-    width: 1500
-    height: 900
+    width: pg.shotMode ? 360 + logicalW : 1500
+    height: pg.shotMode ? 40 + logicalH : 900
     visible: true
     title: "zynthian theme playground: " + pg.params.theme
 
@@ -60,6 +61,21 @@ QC.ApplicationWindow {
     Binding { target: Theme; property: "uiScale"; value: win.p.uiScale }
     Binding { target: Theme; property: "layoutMode"; value: win.p.layout }
     Binding { target: Theme; property: "animationsEnabled"; value: win.p.animations }
+    // the screen's pixels per mm in logical pixels (Main.qml: Screen.pixelDensity)
+    Binding { target: SnapParams; property: "pixelsPerMm"; value: win.p.ppmm / win.p.dpr }
+
+    // Chain control's model
+    FakeChainControl {
+        id: fakeCc
+        chainCount: win.p.chains
+        midiOnly: Math.min(win.p.midiOnly, win.p.chains)
+        items: win.p.ccItems
+        controlLayout: win.p.controlLayout
+        selectMode: win.p.selectMode
+        activeChain: Math.min(win.p.ccChain, win.p.chains)
+        longNames: win.p.longNames
+        onChainSelected: (i) => pg.set("ccChain", i)
+    }
 
     // -- the sidebar --------------------------------------------------------------------------------
     QC.ScrollView {
@@ -128,6 +144,34 @@ QC.ApplicationWindow {
             IntField { label: "Clip name length (0 short)"; name: "titleLength"; from: 0; to: 40 }
             IntField { label: "Selected chain (-1 none)"; name: "activeChain"; from: -1; to: 63 }
             IntField { label: "Selected phrase"; name: "phrase"; from: 0; to: 63 }
+
+            Heading { text: "Chain control" }
+            Field {
+                label: "Control layout"
+                QC.ComboBox {
+                    Layout.fillWidth: true
+                    model: pg.controlLayouts
+                    currentIndex: pg.controlLayouts.indexOf(win.p.controlLayout)
+                    onActivated: (i) => pg.set("controlLayout", pg.controlLayouts[i])
+                }
+            }
+            IntField { label: "Current chain"; name: "ccChain"; from: 0; to: 64 }
+            IntField { label: "Processors"; name: "ccItems"; from: 1; to: 12 }
+            Field {
+                label: "Select mode"
+                QC.Switch { checked: win.p.selectMode; onToggled: pg.set("selectMode", checked) }
+            }
+            Field {
+                label: "Long names"
+                QC.Switch { checked: win.p.longNames; onToggled: pg.set("longNames", checked) }
+            }
+            RealField { label: "Screen px/mm"; name: "ppmm"; from: 2; to: 20; stepSize: 0.1; target: pg.params }
+            QC.Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                font.pixelSize: 11
+                text: "opened: " + (fakeCc.openedScreen || "-") + "  (logical " + (win.p.ppmm / win.p.dpr).toFixed(2) + " px/mm)"
+            }
 
             Heading { text: "Scroll feel (SnapParams)" }
             Repeater {
@@ -203,13 +247,30 @@ QC.ApplicationWindow {
             transformOrigin: Item.TopLeft
             clip: true
             Rectangle { anchors.fill: parent; color: Theme.background }
+            // The top bar (a stand-in: its height and the title; TopBar.qml needs zynthian's status)
+            Rectangle {
+                id: topBar
+                visible: win.p.screen === "chain_control"
+                width: parent.width
+                height: visible ? Theme.topBarHeight : 0
+                color: Theme.panel
+                Text {
+                    x: 8
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: fakeCc.chain.name + " (top bar stand-in)"
+                    color: Theme.text
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Math.round(topBar.height * 0.5)
+                }
+            }
             Loader {
                 id: screen
                 anchors.left: parent.left
                 anchors.right: parent.right
-                anchors.top: parent.top
+                anchors.top: topBar.bottom
                 anchors.bottom: bar.visible ? bar.top : parent.bottom
-                sourceComponent: win.p.theme === "v4" ? v4Mixer : mixerScreen
+                sourceComponent: win.p.screen === "chain_control" ? chainControl
+                                 : win.p.theme === "v4" ? v4Mixer : mixerScreen
             }
             // The daw layout's bar (a stand-in: its height, LayoutDaw.qml needs the whole UI)
             Rectangle {
@@ -232,6 +293,7 @@ QC.ApplicationWindow {
     // The screens (the theme's file of each name: MixerScreen is tk's, slate's or classic's)
     Component { id: mixerScreen; MixerScreen {} }
     Component { id: v4Mixer; V4.V4Mixer {} }
+    Component { id: chainControl; ChainControlScreen { cc: fakeCc } }
 
     component Heading: QC.Label {
         Layout.topMargin: 10

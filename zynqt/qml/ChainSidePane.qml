@@ -2,8 +2,8 @@
 // pane"; the keypad layout keeps Tk's side chain, ChainNode.qml). The current chain's items (Chain
 // Options, MIDI Input, the processors, Audio / MIDI Output: cc.chainNodes, a tap cc.nodeTapped, a
 // long press cc.nodeLongPressed) or, swapped, the list of the chains (cc.chains; a tap makes the
-// chain current, cc.selectChain, and swaps back). At the bottom three buttons: the previous and the
-// next chain (cc.chainStep), the swap (lit while the chains are shown). Items and buttons are at
+// chain current, cc.selectChain, and swaps back). At the bottom three buttons: the swap (lit while the chains are shown),
+// then the previous and the next chain (cc.chainStep) next to each other on the right. Items and buttons are at
 // least the finger size (Theme.fingerPx); their look is the theme's ChainPaneItem and BarButton.
 import QtQuick
 
@@ -112,7 +112,7 @@ Rectangle {
         }
     }
 
-    // Previous chain, the chains, next chain
+    // The chains (swap), then previous and next chain next to each other on the right
     Row {
         id: buttons
         objectName: "chainPaneButtons"
@@ -123,15 +123,6 @@ Rectangle {
         spacing: pane.gap
         readonly property real buttonWidth: Math.floor((width - 2 * spacing) / 3)
         BarButton {
-            objectName: "chainPanePrevious"
-            width: buttons.buttonWidth
-            height: buttons.height
-            key: 16          // the ◀ key's plate
-            glyph: ""
-            active: pane.currentChain > 0
-            onTapped: pane.cc.chainStep(-1)
-        }
-        BarButton {
             objectName: "chainPaneSwap"
             width: buttons.width - 2 * buttons.buttonWidth - 2 * buttons.spacing
             height: buttons.height
@@ -140,6 +131,15 @@ Rectangle {
             glyph: ""
             lit: pane.chainsShown
             onTapped: pane.swap()
+        }
+        BarButton {
+            objectName: "chainPanePrevious"
+            width: buttons.buttonWidth
+            height: buttons.height
+            key: 16          // the ◀ key's plate
+            glyph: ""
+            active: pane.currentChain > 0
+            onTapped: pane.cc.chainStep(-1)
         }
         BarButton {
             objectName: "chainPaneNext"

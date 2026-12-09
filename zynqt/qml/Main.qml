@@ -103,6 +103,9 @@ Window {
     Binding { target: Theme; property: "screenPixelRatio"; value: Screen.devicePixelRatio }
     // Drags start after a distance on the screen (SnapParams.startDistanceMm)
     Binding { target: SnapParams; property: "pixelsPerMm"; value: Screen.pixelDensity > 0 ? Screen.pixelDensity : 6 }
+    // The finger size (docs/qt-theming.md "Finger size"): the same pixels per mm, the user's factor
+    Binding { target: Theme; property: "pixelsPerMm"; value: SnapParams.pixelsPerMm }
+    Binding { target: Theme; property: "touchScale"; value: zyn.touchSize > 0 ? zyn.touchSize : 1 }
 
     // Chain control's layout: the theme's default and whether it has the grid layouts
     // (docs/qt-control-grid.md)

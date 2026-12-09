@@ -29,6 +29,7 @@ from zyngui import zynthian_gui_config, zynthian_admin_settings, zynthian_help, 
 from zyngui import zynthian_ui_scale
 from zyngui.zynthian_websocket import zynthian_websocket_feedback
 
+from zynqt import touch_size as zyntouch
 from zynqt.bridge import SignalBridge
 from zynqt.gui_thread import GuiCaller, gui_thread
 from zynqt.screen_names import qt_name, tk_name
@@ -149,6 +150,7 @@ class ZynUI(QObject, zynthian_websocket_feedback):
     keypadDockedChanged = Signal()
     animationsChanged = Signal()
     uiScaleChanged = Signal()
+    touchSizeChanged = Signal()
     layoutModeChanged = Signal()
     touchColumnChanged = Signal()
     activeChainChannelChanged = Signal()
@@ -192,6 +194,9 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         # Ctrl +/-/0 change until UI_SCALE_RESET or a restart (not saved)
         self._ui_scale_setting = zynthian_ui_scale.configured()
         self._ui_scale = self._ui_scale_setting
+        # The finger size's factor (zynqt.touch_size, percent; Admin > Touch Size,
+        # ZYNTHIAN_UI_TOUCH_SIZE): Theme.touchScale
+        self._touch_size = zyntouch.configured()
         # The layout mode (zynqt.layout: the frame around the screens; ZYNTHIAN_QT_LAYOUT, Admin >
         # Layout), changed at run time without a new QML engine
         self._layout_mode = zynlayout.configured()
@@ -725,6 +730,30 @@ class ZynUI(QObject, zynthian_websocket_feedback):
     def cuia_ui_scale_reset(self, params=None):
         """Back to the configured scaling (Admin > Screen Scaling)"""
         self.set_ui_scale(self._ui_scale_setting)
+
+    # The finger size (docs/qt-theming.md "Finger size"): the user's factor on the themes' physical
+    # touch target size
+
+    @Property(float, notify=touchSizeChanged)
+    def touchSize(self):
+        return zyntouch.factor(self._touch_size)
+
+    @Property(int, notify=touchSizeChanged)
+    def touchSizePercent(self):
+        return self._touch_size
+
+    @Slot(int)
+    def setTouchSize(self, percent):
+        """Admin > Touch Size: applied at once and saved (ZYNTHIAN_UI_TOUCH_SIZE)"""
+        percent = zyntouch.clamp(percent)
+        try:
+            zynconf.save_config({zyntouch.VAR: zyntouch.setting_value(percent)})
+        except Exception as e:
+            logging.warning(f"Can't save the touch size: {e}")
+        if percent != self._touch_size:
+            self._touch_size = percent
+            logging.info(f"Touch size {percent}%")
+            self.touchSizeChanged.emit()
 
     @Property(bool, notify=touchColumnChanged)
     def touchColumn(self):

@@ -49,7 +49,8 @@ Rectangle {
     // sheet's (zyn.dismissSheet). The playground sets these to its fakes
     property bool controlPaneShown: touchPane && zyn.paneShown === true
     property string controlPaneTitle: zyn.paneList ? zyn.paneList.title : ""
-    property string controlPaneScreen: controlPaneShown ? zyn.paneScreen : ""
+    // the pane screen the menu's stack started with (its node is marked in the chain pane)
+    property string controlPaneScreen: controlPaneShown ? (zyn.paneRoot || zyn.paneScreen) : ""
     property var closeControlPane: function () { zyn.dismissSheet() }
     readonly property alias controlPaneBody: controlPaneBody
 

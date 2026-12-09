@@ -648,8 +648,9 @@ class ZynUI(QObject, zynthian_websocket_feedback):
     def layoutPanel(self):
         """The daw bar's panel button that is lit (zynqt.layout.current_panel): by the screen
         under a sheet, the host of a control pane"""
-        return zynlayout.current_panel(current_workflow(self.screen_history, self.current_screen),
-                                       self.presented()[0])
+        base, pane, sheet = self.presented()
+        current = base if pane is not None else self.current_screen
+        return zynlayout.current_panel(current_workflow(self.screen_history, current), base)
 
     @Slot(str)
     def panelSwitch(self, name):

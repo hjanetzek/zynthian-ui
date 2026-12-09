@@ -233,8 +233,8 @@ Rectangle {
             sourceComponent: Component { GridPages { cc: root.cc } }
         }
 
-        // The widget shim's area (its QML: the widget, a bar to collapse it); created when a
-        // third-party widget is first shown
+        // The widget shim's area (its QML: the widget, in the keypad layout with a bar to collapse
+        // it); created when a third-party widget is first shown
         Loader {
             id: tkArea
             anchors.fill: parent
@@ -246,6 +246,11 @@ Rectangle {
             readonly property color barColor: Theme.listBackground
             readonly property color textColor: Theme.text
             readonly property string fontFamily: Theme.fontFamily
+            // The daw layout switches widget / controllers with the top bar's view button
+            // (ChainControl.view_button): the shim leaves out its own bars (the one above the
+            // widget, the one at the bottom while collapsed), their height goes to the widget and
+            // the controllers. The keypad layout keeps them
+            readonly property bool hostViewSwitch: root.touchPane
             // the whole theme, for the shim's manual QML ports of third-party widgets
             readonly property var theme: Theme
             Connections {

@@ -185,6 +185,23 @@ class Sequence {
     */
     void locate(uint32_t position);
 
+    /** @brief  Set a hold point: the sequence stops advancing when it reaches it (the transport runs on)
+        @param  position Clock cycle at which to hold (0xFFFFFFFF: none). Releasing it (another value) goes on
+        @note   Nothing of the clock cycle at the hold point is played until it is released
+    */
+    void setHold(uint32_t position);
+
+    /** @brief  Get the hold point
+        @retval uint32_t Clock cycle of the hold point, 0xFFFFFFFF for none
+    */
+    uint32_t getHold();
+
+    /** @brief  Set a loop: on reaching end the sequence goes on at start
+        @param  start Clock cycle of the loop start
+        @param  end Clock cycle of the loop end (0 or not after start: no loop)
+    */
+    void setLoop(uint32_t start, uint32_t end);
+
     /** @brief  Handle clock signal
         @param  nTime Time (quantity of ticks since tick epoch)
         @param  bSync True to indicate sync pulse, e.g. to sync tracks
@@ -344,6 +361,9 @@ class Sequence {
     uint32_t m_nNextTimebaseTime = 0xFFFFFFFF;  // Position (clock cycles) of the next timebase event, 0xFFFFFFFF if none
     float m_fTimebaseTempo = 0.0;               // Tempo of the last timebase tempo event played
     uint8_t m_nTimebaseTimeSig = 0;             // Time signature of the last timebase time signature event played
+    uint32_t m_nHold = 0xFFFFFFFF;              // Clock cycle at which to hold (0xFFFFFFFF: none)
+    uint32_t m_nLoopStart = 0;                  // Loop start (clock cycle)
+    uint32_t m_nLoopEnd = 0;                    // Loop end (clock cycle, 0: no loop)
     bool m_bSeek = false;                       // True to position tracks and timebase at m_nPosition on the next clock
     size_t m_nCurrentTrack = 0;                 // Index of track currently being queried for events
     uint32_t m_nPosition = 0;                   // Play position in clock cycles

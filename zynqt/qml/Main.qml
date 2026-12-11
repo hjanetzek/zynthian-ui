@@ -17,7 +17,7 @@ Window {
                                         midi_key_range: "Note Range & Transpose",
                                         chain_manager: "Chain Manager", launcher: "Launcher",
                                         pattern_editor: "Pattern Editor", control_xy: "X-Y Touchpad",
-                                        arranger: "Arranger" })
+                                        arranger: "Arranger", note_view: "Notes" })
 
     // Titles of the QML screens; the chain manager's as Tk's: "Chain: " and the selected node's chain
     function screenTitle(screen) {
@@ -26,6 +26,8 @@ Window {
             if (sel.length && g[sel[0]])
                 return "Chain: " + g[sel[0]].rows[0][0].title
         }
+        if (screen === "note_view" && zyn.noteViewModel.hasSong)
+            return "Notes: " + zyn.noteViewModel.title
         if (screen === "arranger" && zyn.arrangerModel.hasSong)
             return "Arranger: " + zyn.arrangerModel.title
         return root.qmlTitles[screen] || screen
@@ -93,7 +95,7 @@ Window {
         const s = zyn.currentScreen
         if (s === "mixer" || s === "launcher")
             return "mixer"
-        if (s === "pattern_editor" || s === "arranger")
+        if (s === "pattern_editor" || s === "arranger" || s === "note_view")
             return "sequencer"
         if (s === "chain_manager")
             return "menu"
@@ -184,7 +186,8 @@ Window {
                        : screen === "chain_manager" ? 3
                        : screen === "pattern_editor" ? 4
                        : screen === "control_xy" ? 5
-                       : screen === "arranger" ? 6 : 1
+                       : screen === "arranger" ? 6
+                       : screen === "note_view" ? 7 : 1
             }
 
             // Each screen created when first shown, or after the first frame (Deferred), then kept
@@ -239,6 +242,10 @@ Window {
             Deferred {
                 needed: screens.currentIndex === 6
                 sourceComponent: Component { ArrangerScreen { shown: screens.currentIndex === 6 } }
+            }
+            Deferred {
+                needed: screens.currentIndex === 7
+                sourceComponent: Component { NoteViewScreen { shown: screens.currentIndex === 7 } }
             }
         }
 

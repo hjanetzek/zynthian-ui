@@ -33,7 +33,7 @@ WORKFLOWS = {
     "alsa_mixer": (("alsa_mixer",), ("midi_cc_range", "midi_cc_single")),
     "tempo": (("tempo",), ("midi_cc_range", "midi_cc_single")),
     "audio2midi": (("audio2midi",), ("midi_cc_range", "midi_cc_single")),
-    "pated": (("pattern_editor", "pated_cc", "arranger"), ("midi_prog",)),   # arranger: Qt only
+    "pated": (("pattern_editor", "pated_cc", "arranger", "note_view"), ("midi_prog",)),   # arranger, note_view: Qt only
     "snapshot": (("snapshot",), ()),
     "zs3": (("zs3",), ()),
 }

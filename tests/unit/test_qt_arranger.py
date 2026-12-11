@@ -142,7 +142,7 @@ def test_zoom_is_clamped(model):
 
 def test_bar_actions_and_the_song_list(model):
     actions = {a["id"]: a for a in model.bar_actions()}
-    assert list(actions) == ["import", "song", "zoom_out", "zoom_in"]
+    assert list(actions) == ["import", "song", "notes", "zoom_out", "zoom_in"]
     actions["zoom_in"]["tap"]()
     assert model.zoom == pytest.approx(1.5)
     actions["song"]["tap"]()

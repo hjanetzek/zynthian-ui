@@ -259,6 +259,15 @@ class Zyn(QObject):
     def patternEditor(self): return None
 
     _arranger = None
+    _note_view = None
+
+    def _get_nv(self): return self._note_view
+
+    def _set_nv(self, v):
+        self._note_view = v
+        self.changed.emit()
+
+    noteViewModel = Property(QObject, _get_nv, _set_nv, notify=changed)
 
     def _get_ar(self): return self._arranger
 
@@ -435,10 +444,24 @@ class FakeArrangerBackend:
         return ["#0000FF", "#BBBB00", "#BB0000", "#BB00BB", "#00BBBB", "#00BB00", "#BB6600", "#6600BB",
                 "#7FBBFF", "#FFFF7F", "#FF7F7F", "#FF7FFF", "#7FFFFF", "#7FFF7F", "#FFBB7F", "#BB7FFF"]
 
+    def _tempo_map(self):
+        if getattr(self, "_map", None) is None:
+            from zynqt.models.arranger import bar_grid
+            from zynqt.models.note_view import TempoMap
+            jseq = self._state["scenes"][1]["phrases"][0]["sequences"][0]
+            _, tempos = bar_grid(jseq["timebase"], 10000, 4)
+            self._map = TempoMap(tempos)
+        return self._map
+
     def _now_clock(self):
+        """The position moves as zynseq's would: by the song's tempo map"""
         if self._playing:
-            return self._clock + (self._time() - self._t0) * self._tempo / 60.0 * 1920
+            m = self._tempo_map()
+            seconds = m.seconds(self._clock / 1920) + (self._time() - self._t0) * self.speed
+            return m.beat(seconds) * 1920
         return self._clock
+
+    speed = 1.0     # the fake clock's speed (the playground: slow motion)
 
     def position(self, ref):
         clock = self._now_clock()
@@ -450,7 +473,7 @@ class FakeArrangerBackend:
         return int(clock), 1 if self._playing else 0
 
     def tempo(self):
-        return self._tempo
+        return self._tempo_map().bpm_at(self._now_clock() / 1920)
 
     def locate(self, ref, clock):
         self.log.append(f"locate {clock}")
@@ -496,3 +519,12 @@ def arranger(bars=40, tracks=3):
     model = Arranger(FakeUi(), FakeArrangerBackend(bars, tracks))
     model.build()
     return model
+
+
+def note_view(bars=40, tracks=3):
+    """The note view model on the fake arranger (its song), built (as shown): (arranger, note view)"""
+    from zynqt.models.note_view import NoteView
+    ar = arranger(bars, tracks)
+    nv = NoteView(ar.ui, ar)
+    nv.build()
+    return ar, nv

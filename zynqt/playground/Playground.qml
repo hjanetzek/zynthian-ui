@@ -243,6 +243,17 @@ QC.ApplicationWindow {
                     }
                 }
             }
+            Heading { text: "Arranger"; visible: win.p.screen === "arranger" }
+            IntField { label: "Bars"; name: "arBars"; from: 10; to: 400; visible: win.p.screen === "arranger" }
+            IntField { label: "Tracks"; name: "arTracks"; from: 1; to: 12; visible: win.p.screen === "arranger" }
+            RowLayout {
+                visible: win.p.screen === "arranger" && zyn.arrangerModel !== null
+                QC.Button { text: zyn.arrangerModel && zyn.arrangerModel.playing ? "Stop" : "Play"
+                            onClicked: zyn.arrangerModel.togglePlay() }
+                QC.Button { text: "Rewind"; onClicked: zyn.arrangerModel.stop() }
+                QC.Button { text: "Zoom -"; onClicked: zyn.arrangerModel.zoomBy(1 / 1.5) }
+                QC.Button { text: "Zoom +"; onClicked: zyn.arrangerModel.zoomBy(1.5) }
+            }
             QC.Button {
                 text: "Copy params"
                 Layout.fillWidth: true
@@ -298,6 +309,7 @@ QC.ApplicationWindow {
                 anchors.top: topBar.bottom
                 anchors.bottom: bar.visible ? bar.top : parent.bottom
                 sourceComponent: win.p.screen === "chain_control" ? chainControl
+                                 : win.p.screen === "arranger" ? arrangerScreen
                                  : win.p.theme === "v4" ? v4Mixer : mixerScreen
             }
             // The daw layout's bar (a stand-in: its height, LayoutDaw.qml needs the whole UI)
@@ -320,6 +332,7 @@ QC.ApplicationWindow {
 
     // The screens (the theme's file of each name: MixerScreen is tk's, slate's or classic's)
     Component { id: mixerScreen; MixerScreen {} }
+    Component { id: arrangerScreen; ArrangerScreen { objectName: "arrangerScreen" } }
     Component { id: v4Mixer; V4.V4Mixer {} }
     // Chain control: the daw layout's control pane bound to the fakes when the screen has one
     // (v4's own screen has not: the properties set at load, not declared here)

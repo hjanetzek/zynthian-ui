@@ -346,8 +346,10 @@ zynthian-stuff `results/2026-12-06-layout-modes.md` (5, 6).
 - More screens' actions: chain control (MIDI learn, presets, options), ZS3 (save), chain manager,
   the audio player / MIDI recorder.
 - More view buttons: a processor's native plugin UI, the pattern editor's / launcher's views.
-- The arranger: editing (move, copy, split blocks), a pause, the vertical note view (falling
-  notes) opened from it, then the piano trainer (zynkids). The tracks' M S R are the chains'
+- The note view (2026-12-11, docs/qt-note-view.md): a song's notes falling onto a piano
+  keyboard, from the arranger (NOTES) or a pad's sheet.
+- The arranger: editing (move, copy, split blocks), a pause; then the piano trainer (zynkids) on
+  the note view. The tracks' M S R are the chains'
   (2026-12-11).
 - Session vs arrangement (idea, not planned yet): a per-chain toggle whether a chain plays from the
   launcher's pads / clips or from the arranger, as DAWs have it; first how clips and the arranger

@@ -38,13 +38,15 @@ void Sequence::setGroup(uint8_t group) {
 }
 
 uint32_t Sequence::addTrack(uint32_t track) {
-    auto it = m_vTracks.begin();
-    uint32_t nReturn = ++track;
-    if (track == -1 || track >= m_vTracks.size()) {
+    uint32_t nReturn;
+    // track -1 (default) or the last track: append
+    if (track == 0xFFFFFFFF || track + 1 >= m_vTracks.size()) {
         m_vTracks.emplace_back();
         nReturn = m_vTracks.size() - 1;
-    } else
-        m_vTracks.emplace(it + track);
+    } else {
+        nReturn = track + 1;
+        m_vTracks.emplace(m_vTracks.begin() + nReturn);
+    }
     m_bChanged = true;
     return nReturn;
 }

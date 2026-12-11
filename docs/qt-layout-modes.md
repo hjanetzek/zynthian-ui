@@ -330,6 +330,10 @@ zynthian-stuff `results/2026-12-06-layout-modes.md` (5, 6).
   for the screen's `view_button()`; chain control's widget ⇄ controllers switch replaces the
   widget shim's strips in the daw layout (uniwidgets: `hostViewSwitch`).
 
+- The arranger (2026-12-11, docs/qt-arranger.md, zynkids strand): a zynseq sequence laid out in
+  time, read and play; STEP shows the pattern editor and the arranger in turn; IMPORT turns a MIDI
+  file into a song (a scene of its own, tempo map in the sequence's timebase).
+
 **Next**
 - The finger size for more widgets (docs/qt-theming.md "Finger size", candidates): the options
   lists' rows (sheets, control pane), the daw bar's height, the sheet's header, the Grid
@@ -342,6 +346,8 @@ zynthian-stuff `results/2026-12-06-layout-modes.md` (5, 6).
 - More screens' actions: chain control (MIDI learn, presets, options), ZS3 (save), chain manager,
   the audio player / MIDI recorder.
 - More view buttons: a processor's native plugin UI, the pattern editor's / launcher's views.
+- The arranger: editing (move, copy, split blocks), mute / solo per track, the vertical note view
+  (falling notes) opened from it, then the piano trainer (zynkids).
 - More sheets: chain / processor / controller options, bank / preset / engine as browser sheets;
   stacked sheets; the main-menu popover.
 - The value editor as a sheet (slider and steps) instead of the dialog.

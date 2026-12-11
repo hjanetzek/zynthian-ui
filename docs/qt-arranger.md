@@ -126,7 +126,7 @@ Four fixes made songs play (upstream candidates, docs/upstream-candidates.md):
 | 19752b65 | `addTrackToSequence(..., -1)` appends (it inserted at index 0) |
 | 7dd11bde | `setSequencePlayPosition()` moves the tracks within their patterns (they kept their steps: a locate into a long pattern played nothing) |
 | 4819684a | a sequence plays its timebase: tempo and time signature events (saved and loaded, but never applied) |
-| 8d0f30bc | a sequenced tempo change takes effect at its tick, not at the next JACK period |
+| e1ef78db | a sequenced tempo change takes effect at its tick, not at the next JACK period |
 
 ## Verified
 

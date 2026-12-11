@@ -2923,7 +2923,7 @@ uint32_t getSequencePlayPosition(uint8_t scene, uint8_t phrase, uint8_t sequence
 void setSequencePlayPosition(uint8_t scene, uint8_t phrase, uint8_t sequence, uint32_t clock) {
     Sequence* pSequence = g_seqMan.getSequence(scene, phrase, sequence);
     if (pSequence) {
-        pSequence->setPlayPosition(clock);
+        pSequence->locate(clock);
     }
 }
 

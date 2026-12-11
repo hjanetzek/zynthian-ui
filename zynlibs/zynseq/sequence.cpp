@@ -153,6 +153,11 @@ Timebase* Sequence::getTimebase() {
     return &m_timebase;
 }
 
+void Sequence::locate(uint32_t position) {
+    m_nPosition = position;
+    m_bSeek = true;
+}
+
 uint8_t Sequence::getPlayMode() {
     return m_nMode;
 }
@@ -186,6 +191,8 @@ void Sequence::setPlayState(uint8_t state, bool updatePhrase) {
     m_nState = state;
     if (m_nState == STOPPED)
         m_nPosition = 0;
+    else if (m_nState == PLAYING && (nState == STOPPED || nState == STARTING))
+        m_bSeek = true; // Tracks start from the play position
 
     if (updatePhrase)
         updatePhraseState();
@@ -304,6 +311,12 @@ uint8_t Sequence::clock(uint32_t nTime, bool bSync, uint8_t nTimeSig) {
         }
         // Still playing so iterate through tracks
         if (m_nState == PLAYING || m_nState == STOPPING || m_nState == STOPPING_SYNC) {
+            if (m_bSeek) {
+                // Started or located: position the tracks within their patterns
+                m_bSeek = false;
+                for (auto it = m_vTracks.begin(); it != m_vTracks.end(); ++it)
+                    (*it).setPosition(m_nPosition);
+            }
             bool trig = false;
             for (auto it = m_vTracks.begin(); it != m_vTracks.end(); ++it)
                 trig |= (*it).clock(nTime, m_nPosition, bSync);

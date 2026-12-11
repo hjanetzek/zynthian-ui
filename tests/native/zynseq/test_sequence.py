@@ -289,6 +289,44 @@ def test_a_sequence_started_while_another_plays_waits_for_the_sync_point(song, r
     assert second and first[1] == pytest.approx(second[0], abs=40)  # both start their pattern on the bar line
 
 
+@pytest.fixture
+def long_song(seq, rig):
+    """Sequence 0/0/0 with ONE pattern of 16 beats: a note on each beat, C4 + beat, on channel 3"""
+    seq.selectPattern(TEST_PATTERN)
+    seq.clearNotes()
+    seq.setStepsPerBeat(4)
+    seq.setBeatsInPattern(TEST_PATTERN, 16)
+    for beat in range(16):
+        seq.addNote(beat * 4, 60 + beat, 100, 1.0, 0.0)
+    seq.clearSequence(*SEQ0)
+    assert seq.addPattern(*SEQ0, 0, 0, TEST_PATTERN, True)
+    seq.setChannel(*SEQ0, 0, 3)
+    seq.setSequenceMode(*SEQ0, MODE_START_IMMEDIATE | MODE_END_IMMEDIATE)
+    seq.setSequenceRepeat(*SEQ0, 1)
+    rig.run(0.3)
+    rig.rec.clear()
+    return seq
+
+
+@pytest.mark.parametrize("offset", [0, 1, PPQN // 4])
+def test_located_sequence_plays_from_inside_its_pattern(long_song, rig, offset):
+    """setSequencePlayPosition() into a pattern: its tracks play from there (they played nothing until
+    the next pattern start, or from stale step counters). On a beat: that beat's note first; after it:
+    the next beat's note, at its time."""
+    long_song.setSequencePlayPosition(*SEQ0, 8 * PPQN + offset)
+    long_song.setPlayState(*SEQ0, STARTING)
+    rig.run(1.2)
+    long_song.setPlayState(*SEQ0, STOPPED)
+    rig.run(0.2)
+    ons = [(f, d[1]) for f, d in rig.rec.midi["out"] if d[0] == 0x93]
+    if offset == 0:
+        assert [n for _, n in ons[:3]] == [68, 69, 70]
+        assert ons[1][0] - ons[0][0] == BEAT
+    else:
+        assert [n for _, n in ons[:2]] == [69, 70]
+        assert ons[1][0] - ons[0][0] == BEAT
+
+
 def test_jack_position_moves_within_the_beat_and_counts_bars(song, rig):
     """zynseq is the JACK timebase master: BBT followers (the Electra emulator, tempo-synced plugins)
     need the tick within the beat and a bar that counts on, not a position in beat steps that

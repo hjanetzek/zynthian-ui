@@ -255,8 +255,9 @@ Rectangle {
                 required property int index
                 readonly property int trackIndex: index
                 readonly property color colour: root.trackColor(modelData)
-                // the notes a step lighter than the block's frame (dark group colours: blue)
-                readonly property color noteColour: Qt.lighter(colour, colour.hslLightness < 0.45 ? 1.9 : 1.15)
+                // the notes a step lighter than the block's frame; dark group colours (blue) tinted white
+                readonly property real luma: 0.2126 * colour.r + 0.7152 * colour.g + 0.0722 * colour.b
+                readonly property color noteColour: luma < 0.3 ? Qt.tint(colour, "#a0ffffff") : Qt.lighter(colour, 1.15)
                 y: index * root.rowHeight
                 width: body.contentWidth
                 height: root.rowHeight

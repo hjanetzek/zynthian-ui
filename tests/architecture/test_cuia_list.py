@@ -4,7 +4,7 @@
   the "Category:" lines of their docstrings,
   so ``zynthian_gui.get_cuia_list()`` returns what it returned when it walked ``dir(cls)``.
 * The Qt UI (``zynqt/ui.py``, where it exists) handles the same CUIAs (its ZYNSWITCH / ZYNPOT are
-  ``cuia__zynswitch`` / ``cuia__zynpot``, called from its CUIA thread).
+  ``cuia__zynswitch`` / ``cuia__zynpot``, called from its CUIA thread), and a few of its own (QT_ONLY).
 * The module imports in a fresh interpreter in which tkinter, PIL and websocket_server can't be
   imported, and without loading libzyncore (zynthian-webconf imports it next to any UI, or none).
   ``zyngui/__init__`` imports ``zynthian_gui_config`` (zynconf, the zyncoder wrapper), so these
@@ -30,6 +30,8 @@ from zyngui import zynthian_cuia_list  # noqa: E402
 
 # Qt's names for the CUIAs it handles in its CUIA thread
 QT_PRIVATE = {"_ZYNSWITCH": "ZYNSWITCH", "_ZYNPOT": "ZYNPOT"}
+# CUIAs only the Qt UI has (its screens Tk doesn't have: the arranger, off in Tk on tomita)
+QT_ONLY = {"SCREEN_ARRANGER"}
 
 
 def class_cuia_methods(path, class_name):
@@ -96,7 +98,7 @@ def test_qt_ui_handles_the_same_cuias():
     path = REPO / "zynqt" / "ui.py"
     if not path.exists():
         pytest.skip("no Qt UI in this tree")
-    qt = {QT_PRIVATE.get(m[5:].upper(), m[5:].upper()) for m in class_cuia_methods(path, "ZynUI")}
+    qt = {QT_PRIVATE.get(m[5:].upper(), m[5:].upper()) for m in class_cuia_methods(path, "ZynUI")} - QT_ONLY
     listed = set(zynthian_cuia_list.CUIA_LIST)
     assert qt == listed, (
         f"the Qt UI's CUIAs differ from the list: not in Qt {sorted(listed - qt)}, "

@@ -46,7 +46,8 @@ def fader_label_lines(chain):
 class MixerModel(QAbstractListModel):
     ChainIdRole, NameRole, MidiChanRole, LevelRole, BalanceRole, MuteRole, SoloRole, RecordRole, \
         IsMixbusRole, MeterIndexRole, ActiveRole, ToggleRole, ToggleLabelRole, DescriptionRole, \
-        LegendRole, HasMixerRole, ActiveMidiRole, DescriptionShortRole = range(Qt.UserRole + 1, Qt.UserRole + 19)
+        LegendRole, HasMixerRole, ActiveMidiRole, DescriptionShortRole, HasMuteRole, HasToggleRole = \
+        range(Qt.UserRole + 1, Qt.UserRole + 21)
 
     _ROLE_NAMES = {ChainIdRole: b"chainId", NameRole: b"name", MidiChanRole: b"midiChan",
                    LevelRole: b"level", BalanceRole: b"balance", MuteRole: b"mute",
@@ -54,7 +55,8 @@ class MixerModel(QAbstractListModel):
                    MeterIndexRole: b"meterIndex", ActiveRole: b"active",
                    ToggleRole: b"toggle", ToggleLabelRole: b"toggleLabel",
                    DescriptionRole: b"description", LegendRole: b"legend", HasMixerRole: b"hasMixer",
-                   ActiveMidiRole: b"activeMidi", DescriptionShortRole: b"descriptionShort"}
+                   ActiveMidiRole: b"activeMidi", DescriptionShortRole: b"descriptionShort",
+                   HasMuteRole: b"hasMute", HasToggleRole: b"hasToggle"}
     _SYMBOL_ROLES = {"level": LevelRole, "balance": BalanceRole, "mute": MuteRole,
                      "solo": SoloRole, "record": RecordRole}
 
@@ -188,6 +190,27 @@ class MixerModel(QAbstractListModel):
             return bool(chain.zynmixer_proc and chain.zynmixer_proc.eng_code == "MR")
         if role == self.MeterIndexRole:
             return index.row()
+        if chain.zynmixer_proc is None and role in (self.MuteRole, self.SoloRole, self.ToggleRole,
+                                                    self.ToggleLabelRole, self.HasMuteRole, self.HasToggleRole):
+            # A MIDI-only chain (no strip): its mute and solo are its MIDI input's (the chain
+            # manager's); the toggle only when it is solo (recording is audio)
+            midi = chain.is_midi_only()
+            solo_toggle = midi and zynthian_gui_config.mixer_toggle == "solo"
+            if role == self.MuteRole:
+                return bool(midi and self.chain_manager.get_chain_mute(chain.chain_id))
+            if role == self.SoloRole:
+                return bool(midi and self.chain_manager.get_chain_solo(chain.chain_id))
+            if role == self.ToggleRole:
+                return bool(solo_toggle and self.chain_manager.get_chain_solo(chain.chain_id))
+            if role == self.ToggleLabelRole:
+                return "Solo" if solo_toggle else ""
+            if role == self.HasMuteRole:
+                return midi
+            return solo_toggle
+        if role == self.HasMuteRole:
+            return chain.zynmixer_proc is not None
+        if role == self.HasToggleRole:
+            return self._controller(chain, zynthian_gui_config.mixer_toggle) is not None
         if role in (self.ToggleRole, self.ToggleLabelRole):
             # The strip's second button: the controller chosen in admin (mixer_toggle), as Tk
             zctrl = self._controller(chain, zynthian_gui_config.mixer_toggle)
@@ -295,17 +318,31 @@ class MixerModel(QAbstractListModel):
     def setBalance(self, row, value):
         self._set(row, "balance", max(-1.0, min(1.0, value)))
 
+    def _midi_changed(self):
+        """A MIDI-only chain's mute / solo changed (no mixer signal for them)"""
+        if self.chain_ids:
+            self.dataChanged.emit(self.index(0), self.index(len(self.chain_ids) - 1),
+                                  [self.MuteRole, self.SoloRole, self.ToggleRole])
+
     @Slot(int)
     def toggleMute(self, row):
-        zctrl = self._controller(self.chain(row), "mute")
+        chain = self.chain(row)
+        zctrl = self._controller(chain, "mute")
         if zctrl is not None:
             zctrl.set_value(int(not zctrl.value))
+        elif chain is not None and chain.is_midi_only():
+            self.chain_manager.set_chain_mute(chain.chain_id, not self.chain_manager.get_chain_mute(chain.chain_id))
+            self._midi_changed()
 
     @Slot(int)
     def toggleControl(self, row):
-        zctrl = self._controller(self.chain(row), zynthian_gui_config.mixer_toggle)
+        chain = self.chain(row)
+        zctrl = self._controller(chain, zynthian_gui_config.mixer_toggle)
         if zctrl is not None:
             zctrl.set_value(int(not zctrl.value))
+        elif chain is not None and chain.is_midi_only() and zynthian_gui_config.mixer_toggle == "solo":
+            self.chain_manager.set_chain_solo(chain.chain_id, not self.chain_manager.get_chain_solo(chain.chain_id))
+            self._midi_changed()
 
 
 class MixerMeters(QObject):

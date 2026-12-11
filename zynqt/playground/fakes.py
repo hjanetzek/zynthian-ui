@@ -10,7 +10,7 @@ from PySide6.QtCore import QAbstractListModel, QModelIndex, QObject, Qt, Propert
 
 ROLES = ["chainId", "name", "midiChan", "level", "balance", "mute", "solo", "record", "isMixbus",
          "meterIndex", "active", "toggle", "toggleLabel", "description", "legend", "hasMixer",
-         "activeMidi", "descriptionShort"]
+         "activeMidi", "descriptionShort", "hasMute", "hasToggle"]
 
 # Tk's launcher pad colours (zynthian_launcher_data's PAD_COLOUR_* look-alikes), by chain
 PAD_COLOURS = ["#cfa85f", "#6f6f6f", "#ff00ff", "#0000ff", "#bfbf00", "#ff5500", "#8855ff", "#22aa88",
@@ -49,7 +49,9 @@ class Strips(QAbstractListModel):
                 "active": index.row() == self.active, "toggle": False, "toggleLabel": "R",
                 "description": "Main" if cid == 0 else f"Chain {cid}",
                 "legend": "Main" if cid == 0 else ("♫ " if audio else "") + str(cid),
-                "hasMixer": audio, "activeMidi": False, "descriptionShort": ""}[r]
+                "hasMixer": audio, "activeMidi": False, "descriptionShort": "",
+                # MIDI-only chains mute (their MIDI input) and solo when that's the toggle
+                "hasMute": True, "hasToggle": audio}[r]
 
     @Property(int, notify=countChanged)
     def count(self):

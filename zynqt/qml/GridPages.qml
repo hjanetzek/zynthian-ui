@@ -1,9 +1,9 @@
 // Chain control's Grid layouts, modelled on the Electra One (ZYNTHIAN_QT_CONTROL_LAYOUT grid / grid4x2,
 // docs/qt-grid-layout.md), shared by every theme with the grid (looks: ControlCell,
-// GridEnvelopeCell and the controlGrid* tokens). At the top the group bar (the chains), the
-// slot tiles of the current group (chain controllers, processors, the mixer strip) and the page
-// tabs of the current slot; below them the page: rows x columns cells, a label band over each
-// row (its groups), the row numbers at the left (rows in control sets of two, the active row's
+// GridEnvelopeCell and the controlGrid* tokens). At the top the page tabs of the current slot
+// (the chain and its slot, processor or mixer strip, are chosen in the chain options side bar);
+// below them the page: rows x columns cells, a label band over each
+// row (its groups), the row numbers at the right (rows in control sets of two, the active row's
 // lit). As on the Electra, what the active row's encoders drive is the active set: the other
 // cells and the groups not framing an active cell are dimmed (Theme.gridPagesActiveStyle "dim"), or
 // the active cells get a lighter background ("background"). Cells are created once per layout:
@@ -96,19 +96,8 @@ Item {
         id: header
         width: parent.width
         spacing: root.gap
-        TabBar {
-            width: parent.width
-            model: root.em.groups
-            colored: true
-            tapAction: i => root.em.tapGroup(i)
-        }
-        TabBar {
-            width: parent.width
-            model: root.em.slots
-            height: Math.round(root.barHeight * Theme.gridPagesSlotBarScale)
-            fill: 1
-            tapAction: i => root.em.tapSlot(i)
-        }
+        // (no bars for the chain and its slot: the chain options side bar chooses them, the grid
+        // gets the height; the model still has them: em.groups / em.slots, tapGroup / tapSlot)
         TabBar {
             width: parent.width
             height: Math.round(root.barHeight * 0.8)
@@ -129,7 +118,9 @@ Item {
         readonly property real cellWidth: Math.floor((width - indexWidth - root.gap + root.gap) / root.columns)
         readonly property real rowHeight: Math.floor((height + root.gap) / root.rows)
         readonly property real labelHeight: Math.max(10, Math.min(20, Math.round(rowHeight * 0.17)))
-        readonly property real gridX: indexWidth + root.gap
+        readonly property real gridX: 0
+        // the row numbers right of the cells
+        readonly property real indexX: root.columns * cellWidth
 
         Text {
             visible: root.em.pageEmpty
@@ -214,6 +205,7 @@ Item {
                 id: rowIndex
                 required property int index
                 readonly property bool active: index === root.em.activeRow && !root.em.pageEmpty
+                x: page.indexX
                 y: index * page.rowHeight
                 width: page.indexWidth
                 height: page.rowHeight - root.gap
@@ -374,9 +366,12 @@ Item {
 
         // The page's widget (envelope, filter, plugin widgets, ...) over the active row for
         // controlGridWidgetMs after a change of its values or the screen (gridWidgetPoke), as the
-        // grid layouts; not interactive (touch goes to the cells beneath)
+        // grid layouts, where the theme switches it on (Theme.gridPagesWidgetOverlay, off by
+        // default: the daw layout's chain pane shows the widget); not interactive (touch goes to
+        // the cells beneath)
         Item {
             id: widgetOverlay
+            objectName: "gridPagesWidgetOverlay"
             property bool used: false
             x: page.gridX
             y: root.em.activeRow * page.rowHeight
@@ -396,7 +391,7 @@ Item {
                 target: root.cc
                 function onGridWidgetPoke(n, v) {
                     // (an envelope's own cell shows it: no overlay for the envelope widget)
-                    if (root.cc.widgetType === "envelope")
+                    if (!Theme.gridPagesWidgetOverlay || root.cc.widgetType === "envelope")
                         return
                     widgetOverlay.used = true
                     widgetOverlay.opacity = 1

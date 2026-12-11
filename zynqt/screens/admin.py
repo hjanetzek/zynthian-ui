@@ -12,7 +12,7 @@ from zyncoder.zyncore import lib_zyncore
 from zyngui import zynthian_admin_settings, zynthian_gui_config as cfg, zynthian_ui_scale
 import zynconf
 from zynconf import zynthian_paths
-from zynqt import layout as zynlayout, theme as zyntheme
+from zynqt import layout as zynlayout, theme as zyntheme, touch_size as zyntouch
 from zynqt.screens.base import NOT_PORTED, SelectorScreen, entry, separator
 
 TEST_AUDIO = f"{zynthian_paths.data_dir}/files/Audio/Oya.mp3"
@@ -192,6 +192,12 @@ class Admin(SelectorScreen):
                        f"(now {self.ui.ui_scale_text()}); the layout follows as on a screen with larger "
                        "or smaller pixels. Applied at once and saved. Ctrl +/- (UI_SCALE_UP / "
                        "UI_SCALE_DOWN) change it until Ctrl+0 (UI_SCALE_RESET) or a restart."))
+        e.append(entry(f"Touch Size ({self.ui.touchSizePercent}%)", lambda x: self.touch_size_menu(),
+                       icon="settings.png",
+                       info="The size of touch targets (the chain pane's rows and buttons, ...) in "
+                       "millimetres on the screen, whatever its resolution and the screen scaling: 100% "
+                       "is about 9 mm, larger for big fingers or gloves, smaller for a stylus. Applied at "
+                       "once and saved."))
         e.append(entry(_check(self.ui.animations) + "Animations", toggle(self.ui.toggleAnimations),
                        icon="settings.png", info="Colour transitions, the MIDI learn pulse and press feedback "
                        "in themes that animate (enterprise). Off: everything changes at once. Saved."))
@@ -264,6 +270,13 @@ class Admin(SelectorScreen):
 
         self.pick("Screen Scaling", [(label(p), p) for p in zynthian_ui_scale.STEPS], setting,
                   lambda p: self.ui.set_ui_scale(p, save=True))
+
+    # The finger size's factor (ZYNTHIAN_UI_TOUCH_SIZE, zynqt/touch_size.py)
+
+    def touch_size_menu(self):
+        setting = self.ui.touchSizePercent
+        self.pick("Touch Size", [(_check(p == setting) + f"{p}%" + (" (9 mm)" if p == zyntouch.DEFAULT else ""), p)
+                                 for p in zyntouch.STEPS], setting, self.ui.setTouchSize)
 
     # Theme (ZYNTHIAN_QT_THEME, zynqt/theme.py)
 

@@ -229,13 +229,12 @@ ThemeBase {
     controlGridModulation: palettePurple
 
     // The Grid layouts' frame: tabs in the name style (semibold caps 0.85F) as high as the top
-    // bar, the processor bar lower, row numbers plain text (the active one select), group titles
+    // bar, row numbers plain text (the active one select), group titles
     // centred in caps in their section colour
     gridPagesBarHeight: topBarHeight
     gridPagesBarTextSize: tkPx(0.85 * tkFontSize)
     gridPagesBarWeight: Font.DemiBold
     gridPagesBarCaps: true
-    gridPagesSlotBarScale: 0.8
     gridPagesRowPlain: true
     gridPagesGroupTitleCentred: true
 
@@ -261,7 +260,9 @@ ThemeBase {
     launcherColors: ({ "#505050": g1, "#707070": g2, "#a0a0a0": g4,
                        "#ffbb00": paletteOrange, "#00ff00": paletteGreen, "#ff0000": paletteRed,
                        "#e0e0e0": textOff, "#ffffff": text })
-    launcherPadRadius: 4
+    launcherPadRadius: 0     // square pads on the chain's dark grey column, black lines between chains
+    // The column's grey between the pads of a chain (2 px at 800 high)
+    readonly property int launcherDivider: Math.max(1, Math.round(refHeight * 0.0025))
     launcherPadDim: 1 - padIdle
     launcherGroupColors: [paletteRed, paletteOrange, paletteBlue, paletteGreen, palettePurple, paletteWhite,
                           paletteRed, paletteOrange, paletteBlue, paletteGreen, palettePurple, paletteWhite,

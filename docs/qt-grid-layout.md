@@ -20,19 +20,26 @@ screen of its own: navigation, encoder pushes, MIDI learn, the controller option
 
 | Layout | Grid | Encoders |
 |---|---|---|
-| `grid` | 6 columns x 6 rows (the Electra One mk2's: 3 control sets of 2 rows) | the active row; zynthian's 4: columns 0-3, then 4-5 |
+| `grid` | 6 columns x 6 rows (the Electra One mk2's: 3 control sets of 2 rows) | the whole active row; with a V4 / V5 kit's 4 encoders (`ZYNTHIAN_KIT_VERSION` V4* / V5*): columns 0-3, then 4-5 |
 | `grid4x2` | 4 x 2 (the Mini's; experimental, its own encoder mapping comes later) | the active row (4 columns: one window) |
+
+**Encoders** (2026-12-08): without a V4 / V5 kit set explicitly (touch, desktop: `CUSTOM`), the
+active row is one window of all its columns (`control_grid_pages.encoders()` None), so the
+whole row of 6 is lit and selected. A tap or long press works on every column; chain control's
+four controller slots hold the row's first four (columns 4-5 have no slot: MIDI learn there
+needs one, modulation learn works). The mapping of 4 encoders onto 6 columns without windows is
+left for later.
 
 ## What it shows
 
-- **The group bar**: the chains in zynthian's order (title and MIDI channel), the active one lit,
-  each with a colour of the theme's `controlGridColors` at its bottom edge.
-- **The slot tiles** of the active chain: "Chain" (the chain controllers' pages, when there are
-  any: docs/chain-controller-pages.md), the processors in chain order, "Mixer" (the chain's mixer
-  strip, zynmixer `MI` / `MR`).
+- **No chain or slot bars** (2026-12-08): the chain and its slot, "Chain" (the chain controllers'
+  pages, when there are any: docs/chain-controller-pages.md), a processor or "Mixer" (the
+  chain's mixer strip, zynmixer `MI` / `MR`), are chosen in the chain options side bar, so the
+  grid gets the height. The model keeps them (`groups`, `slots`, `tapGroup`, `tapSlot`; groups:
+  the chains in zynthian's order with title, MIDI channel and colour index).
 - **The page tabs** of the current slot (only with more than one page).
 - **The page**: rows of cells; above each row a label band (runs of a group's cells: the group's
-  name, a line in its section's colour); at the left the row numbers (control sets of two rows
+  name, a line in its section's colour); at the right the row numbers (control sets of two rows
   shaded alike, the active row lit in `select`); the active set undimmed, the rest dimmed (below
   "Active row"); the selected cell with the grid's `controlGridCurrent` frame.
 - **Cells** (Anton sources: in the Electra's own places, below "Native placement"): the grid layouts' `ControlCell` (themed: every theme's cell look applies), and
@@ -53,10 +60,14 @@ screen of its own: navigation, encoder pushes, MIDI learn, the controller option
   the active cells on `gridPagesActiveBackground`, the panel tinted lighter), `gridPagesDimMs` (80 ms
   fade with animations on, else at once). Touch selection, row stepping and row taps move the
   active row; the set follows. Not shown in select mode or on an empty or lanes page.
-- **Widgets**: a page's widget (filter, plugin widgets, ...) shows over the active row for
-  `controlGridWidgetMs` after a change, as in the grid layouts (not for the envelope widget: the
-  envelope cell shows it). Third-party widgets of the widget shim keep their placement (an
-  "overlay" one covers the layout, as it covers the grid).
+- **Widgets**: a page's Qt widget (filter, drawbars, plugin views, ...) no longer pops over the
+  active row after a change (2026-12-09: irritating on the Duet; `Theme.gridPagesWidgetOverlay`
+  brings it back, `controlGridWidgetMs` long, as the grid4x6 / 8x6 layouts still do). In the daw
+  layout the chain pane shows it in its lower half while the pane is shown
+  (docs/qt-layout-modes.md "The chain pane"); with the pane hidden, or in the keypad layout, the
+  Grid layout shows no such widget. The envelope widget has its envelope cells. Third-party
+  widgets of the widget shim keep their placement (an "overlay" one covers the layout, as it
+  covers the grid) and their widget ⇄ controllers switch.
 
 ## Native placement (Anton sources)
 
@@ -287,8 +298,9 @@ Electra itself). `GridModel(chain_manager, columns=6, rows=6, encoders=None)`:
 
 ## Touch
 
-- group bar: activate the chain; slot tiles: that slot where zynthian last was (the selected
-  processor without controllers: its banks / presets); page tabs: the page's first row; a row
+- (the chain options side bar, via the model's `tapGroup` / `tapSlot`: activate the chain; that
+  slot where zynthian last was, the selected processor without controllers: its banks /
+  presets); page tabs: the page's first row; a row
   number: that row;
 - cells as the grid layouts' (`GridCellTouch`): drag or wheel turns it (the active row stays),
   a tap selects its row and presses toggles / triggers / lists / files (MIDI learning: learns

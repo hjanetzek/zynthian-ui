@@ -17,17 +17,23 @@ Item {
     property string glyph: ""
     property bool lit: false
     property bool active: true
+    // a plain grey plate (no key colour, no LED), e.g. the daw bar's ← without history
+    property bool neutral: false
+    // the glyph's size, a part of the height (the top bar's view button: larger)
+    property real glyphScale: 0.38
     // held down (actions that act while held: zyn.barActions.pressed)
     readonly property bool down: tap.pressed
     signal tapped
     signal held
 
-    readonly property color fill: Theme.keyGroupFills[b.fillKey] !== undefined ? Theme.keyGroupFills[b.fillKey]
+    readonly property color fill: b.neutral ? Theme.keyBackground
+                                  : Theme.keyGroupFills[b.fillKey] !== undefined ? Theme.keyGroupFills[b.fillKey]
                                   : b.fillKey === 12 ? Theme.keyBack
                                   : (Theme.keyFills.length ? Theme.keyFills[Math.max(0, b.fillKey) % Theme.keyFills.length]
                                                            : Theme.keyBackground)
-    readonly property color ledColor: b.key >= 0 ? (zyn.keypadLeds.colors[b.key] || Theme.keyText) : Theme.keyText
-    readonly property color labelColor: Theme.keyFilled ? Theme.keyFilledText
+    readonly property color ledColor: b.key >= 0 && !b.neutral ? (zyn.keypadLeds.colors[b.key] || Theme.keyText) : Theme.keyText
+    readonly property color labelColor: b.neutral ? Theme.keyText
+                                        : Theme.keyFilled ? Theme.keyFilledText
                                         : !Theme.barLedLabels ? Theme.keyText
                                         : b.lit && b.key < 0 ? Theme.barLit
                                         : b.lit && !(zyn.keypadLeds.lit || [])[b.key] ? Theme.barLit
@@ -65,7 +71,7 @@ Item {
         text: b.glyph || (Theme.caps ? b.label.toUpperCase() : b.label)
         color: b.labelColor
         font.family: b.glyph ? "forkawesome" : Theme.fontFamily
-        font.pixelSize: Math.round(b.height * (b.glyph ? 0.38 : (b.label.indexOf("\n") >= 0 ? 0.24 : 0.3)))
+        font.pixelSize: Math.round(b.height * (b.glyph ? b.glyphScale : (b.label.indexOf("\n") >= 0 ? 0.24 : 0.3)))
         lineHeight: 0.95
     }
 

@@ -206,6 +206,19 @@ class Zyn(QObject):
     @Property(bool, notify=changed)
     def movingChain(self): return False
 
+    # chain control (the playground's FakeChainControl.qml is its model)
+    @Property(bool, notify=changed)
+    def movingProcessor(self): return False
+
+    @Slot(int)
+    def moveProcessor(self, d): pass
+
+    @Slot()
+    def endMoveProcessor(self): pass
+
+    @Property("QVariantMap", constant=True)
+    def keypadLeds(self): return {"colors": [], "lit": []}
+
     @Property(bool, constant=True)
     def started(self): return True
 
@@ -230,6 +243,38 @@ class Zyn(QObject):
     @Slot(str, "QVariantList")
     def cuia(self, name, args): pass
 
+    # the top bar (TopBar.qml, TopBarState.qml): a status, and the chain control and bar actions
+    # the playground's QML sets (FakeChainControl.qml, its fake barActions: the view button)
+    @Property("QVariantMap", constant=True)
+    def status(self):
+        return {"beat": 1, "bpb": 4, "tempo": 120.0, "cpuLoad": 23, "xrunLevel": 0, "midi": False,
+                "midiClock": False, "snapshotTitle": ""}
+
+    @Property(bool, constant=True)
+    def topBarShown(self): return True
+
+    @Property(QObject, constant=True)
+    def patternEditor(self): return None
+
+    _chain_control = None
+    _bar_actions = None
+
+    def _get_cc(self): return self._chain_control
+
+    def _set_cc(self, v):
+        self._chain_control = v
+        self.changed.emit()
+
+    chainControl = Property(QObject, _get_cc, _set_cc, notify=changed)
+
+    def _get_ba(self): return self._bar_actions
+
+    def _set_ba(self, v):
+        self._bar_actions = v
+        self.changed.emit()
+
+    barActions = Property(QObject, _get_ba, _set_ba, notify=changed)
+
 
 def context(engine, chains=14, midi_only=None, phrases=16, visible_pads=6, visible=4, title_length=0):
     """The fakes as the engine's context properties; returns them (strips, main, launcher, zyn)"""
@@ -246,3 +291,26 @@ def context(engine, chains=14, midi_only=None, phrases=16, visible_pads=6, visib
     # kept with the models: the engine holds no references to context objects
     strips._keep = (main, launcher, zyn, meters)
     return strips, main, launcher, zyn
+
+
+def register_qml_types():
+    """Stand-ins for the QML types zynthian_qt_main.py registers from Python (module Zynthian), so
+    screens that use them load (chain control's widgets)"""
+    from PySide6.QtQml import qmlRegisterType
+    from PySide6.QtQuick import QQuickItem
+
+    class OledDisplay(QQuickItem):
+        viewChanged = Signal()
+
+        def __init__(self, parent=None):
+            super().__init__(parent)
+            self._view = None
+
+        def _get_view(self): return self._view
+
+        def _set_view(self, v): self._view = v
+
+        view = Property(QObject, _get_view, _set_view, notify=viewChanged)
+
+    qmlRegisterType(OledDisplay, "Zynthian", 1, 0, "OledDisplay")
+    register_qml_types.keep = OledDisplay

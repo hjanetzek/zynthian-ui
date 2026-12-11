@@ -352,6 +352,16 @@ def test_sequence_timebase_sets_tempo_and_time_signature(long_song, rig):
     assert states[-2:] == [(60.0, 4), (60.0, 3)]
 
 
+def test_sequenced_tempo_change_takes_effect_at_its_tick(long_song, rig):
+    """A tempo change played by a sequence applies from its tick on, not from the next JACK period: the
+    ticks left in the period kept the old tempo, shifting all later notes (here by about 5 ticks)"""
+    long_song.addTempoEvent(*SEQ0, 60.0, 1, 0)                        # the transport runs at 120 BPM
+    long_song.setPlayState(*SEQ0, STARTING)
+    rig.run(3.0)
+    ons = [f for f, d in rig.rec.midi["out"] if d[0] == 0x93]
+    assert ons[1] - ons[0] == pytest.approx(2 * BEAT, abs=1)
+
+
 def test_jack_position_moves_within_the_beat_and_counts_bars(song, rig):
     """zynseq is the JACK timebase master: BBT followers (the Electra emulator, tempo-synced plugins)
     need the tick within the beat and a bar that counts on, not a position in beat steps that

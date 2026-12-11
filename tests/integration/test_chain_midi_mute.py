@@ -37,7 +37,7 @@ def test_muting_a_midi_chain_drops_its_notes(cm, zyncore):
     cm.set_chain_mute(1, True)
     assert cm.get_chain_mute(1) is True
     assert drops(zyncore) == {a.zmop_index: 1}
-    assert zyncore.calls_to("ui_send_all_notes_off_chan") == [(a.zmop_index,)]
+    assert zyncore.calls_to("ui_send_all_notes_off_chain") == [(a.zmop_index,)]
     cm.set_chain_mute(1, False)
     assert drops(zyncore) == {a.zmop_index: 0} and cm.get_chain_mute(1) is False
 

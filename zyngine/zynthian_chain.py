@@ -67,6 +67,11 @@ class zynthian_chain:
         self.midi_thru = midi_thru  # True to pass MIDI if chain empty
         self.audio_thru = audio_thru  # True to pass audio if chain empty
         self.zynmixer_proc = None  # zynmixer (MI/MR) processor
+        # Mute / solo of a MIDI-only chain (no mixer strip): its MIDI input (zmop) drops notes
+        # (zynthian_chain_manager.update_midi_mutes)
+        self.midi_mute = False
+        self.midi_solo = False
+        self._midi_dropping = False  # the zmop's drop-notes flag as set
         self.midi_in = []
         self.midi_out = []
         self.audio_in = []
@@ -177,6 +182,10 @@ class zynthian_chain:
         """
         if self.zmop_index is not None and self.zmop_index >= 0:
             lib_zyncore.zmop_reset_midi_chans(self.zmop_index)
+            if getattr(self, "_midi_dropping", False):
+                # The next chain with this zmop gets its notes
+                lib_zyncore.zmop_set_flag_dropnote(self.zmop_index, 0)
+                self._midi_dropping = False
         self.zmop_index = None
         self.midi_in = []
 
@@ -526,6 +535,12 @@ class zynthian_chain:
         """Returns True if chain has MIDI input"""
 
         return self.zmop_index is not None
+
+    def is_midi_only(self):
+        """Returns True if chain has MIDI input and no mixer strip (MIDI tools, an empty MIDI
+        chain): its mute and solo are the chain's MIDI input dropping notes"""
+
+        return self.zmop_index is not None and self.zmop_index >= 0 and self.zynmixer_proc is None
 
     def is_synth(self):
         """Returns True if chain contains synth processor"""
@@ -946,6 +961,11 @@ class zynthian_chain:
             "slots": slots_states,
             "zctrls": self.get_zctrls_state()  # The chain controllers as upstream's list
         }
+        # A muted / soloed MIDI-only chain (only when set: the format is unchanged otherwise)
+        if self.midi_mute:
+            state["midi_mute"] = True
+        if self.midi_solo:
+            state["midi_solo"] = True
         # The chain controllers' pages (positions, names): read instead of "zctrls"
         if self.zctrl_pages.pages:
             state["zctrl_pages"] = self.zctrl_pages.get_state()

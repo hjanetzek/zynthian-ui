@@ -241,6 +241,14 @@ class zynseq(zynthian_engine):
             self.libseq.getNoteStutterChance.restype = ctypes.c_float
 
             self.libseq.getTempo.restype = ctypes.c_double
+            self.libseq.setTempoFactor.argtypes = [ctypes.c_float]
+            self.libseq.getTempoFactor.restype = ctypes.c_float
+            seq3 = [ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8]
+            self.libseq.setSequenceHold.argtypes = seq3 + [ctypes.c_uint32]
+            self.libseq.getSequenceHold.argtypes = seq3
+            self.libseq.getSequenceHold.restype = ctypes.c_uint32
+            self.libseq.setSequenceLoop.argtypes = seq3 + [ctypes.c_uint32, ctypes.c_uint32]
+            self.libseq.getSequencePlayPosition.restype = ctypes.c_uint32
             self.libseq.transportStart.argtypes = [ctypes.c_uint8]
             self.libseq.transportStop.argtypes = [ctypes.c_uint8]
             self.libseq.transportToggle.argtypes = [ctypes.c_uint8]

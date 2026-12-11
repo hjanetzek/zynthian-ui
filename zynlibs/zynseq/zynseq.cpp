@@ -171,8 +171,10 @@ void enableDebug(bool bEnable) {
 }
 
 // Convert tempo to frames per clock
+float g_fTempoFactor = 1.0; // Factor on the tempo (setTempoFactor)
+
 void updateClockTiming() {
-    g_dFramesPerTick = 60.0 * g_nSampleRate / (g_dTempo * PPQN_INTERNAL);
+    g_dFramesPerTick = 60.0 * g_nSampleRate / (g_dTempo * g_fTempoFactor * PPQN_INTERNAL);
 }
 
 /*  Process external clock pulse (PLL)
@@ -2939,6 +2941,23 @@ void setSequencePlayPosition(uint8_t scene, uint8_t phrase, uint8_t sequence, ui
     }
 }
 
+void setSequenceHold(uint8_t scene, uint8_t phrase, uint8_t sequence, uint32_t clock) {
+    Sequence* pSequence = g_seqMan.getSequence(scene, phrase, sequence);
+    if (pSequence)
+        pSequence->setHold(clock);
+}
+
+uint32_t getSequenceHold(uint8_t scene, uint8_t phrase, uint8_t sequence) {
+    Sequence* pSequence = g_seqMan.getSequence(scene, phrase, sequence);
+    return pSequence ? pSequence->getHold() : 0xFFFFFFFF;
+}
+
+void setSequenceLoop(uint8_t scene, uint8_t phrase, uint8_t sequence, uint32_t start, uint32_t end) {
+    Sequence* pSequence = g_seqMan.getSequence(scene, phrase, sequence);
+    if (pSequence)
+        pSequence->setLoop(start, end);
+}
+
 uint32_t getSequenceLength(uint8_t scene, uint8_t phrase, uint8_t sequence) {
     Sequence* pSequence = g_seqMan.getSequence(scene, phrase, sequence);
     if (pSequence) {
@@ -3281,6 +3300,20 @@ void setTempo(double tempo) {
 
 double getTempo() {
     return g_dTempo;
+}
+
+void setTempoFactor(float factor) {
+    if (factor < 0.1)
+        factor = 0.1;
+    if (factor > 4.0)
+        factor = 4.0;
+    g_fTempoFactor = factor;
+    if (!g_bExtClockLocked)
+        updateClockTiming();
+}
+
+float getTempoFactor() {
+    return g_fTempoFactor;
 }
 
 void setBpb(uint8_t beats) {

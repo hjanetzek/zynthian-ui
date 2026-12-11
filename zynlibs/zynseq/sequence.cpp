@@ -181,6 +181,15 @@ uint32_t Sequence::getTimebaseEventTime(size_t index) {
     return 0xFFFFFFFF;
 }
 
+void Sequence::setHold(uint32_t position) { m_nHold = position; }
+
+uint32_t Sequence::getHold() { return m_nHold; }
+
+void Sequence::setLoop(uint32_t start, uint32_t end) {
+    m_nLoopStart = start;
+    m_nLoopEnd = end > start ? end : 0;
+}
+
 void Sequence::locate(uint32_t position) {
     m_nPosition = position;
     m_bSeek = true;
@@ -339,6 +348,11 @@ uint8_t Sequence::clock(uint32_t nTime, bool bSync, uint8_t nTimeSig) {
         }
         // Still playing so iterate through tracks
         if (m_nState == PLAYING || m_nState == STOPPING || m_nState == STOPPING_SYNC) {
+            if (m_nLoopEnd && m_nPosition >= m_nLoopEnd) {
+                // Loop: on at its start, as a locate
+                m_nPosition = m_nLoopStart;
+                m_bSeek = true;
+            }
             if (m_bSeek) {
                 // Started or located: position the tracks within their patterns, replay the timebase up to here
                 m_bSeek = false;
@@ -347,8 +361,10 @@ uint8_t Sequence::clock(uint32_t nTime, bool bSync, uint8_t nTimeSig) {
                 m_nNextTimebaseEvent = 0;
                 m_nNextTimebaseTime = getTimebaseEventTime(0);
             }
+            // Held: nothing of this clock cycle until the hold is released
+            bool bHeld = (m_nPosition == m_nHold);
             // Timebase events (tempo, time signature) up to this clock
-            while (m_nNextTimebaseTime <= m_nPosition) {
+            while (!bHeld && m_nNextTimebaseTime <= m_nPosition) {
                 TimebaseEvent* pEvent = m_timebase.getEvent(m_nNextTimebaseEvent);
                 if (pEvent->type == TIMEBASE_TYPE_TEMPO && pEvent->value) {
                     m_fTimebaseTempo = pEvent->value / 100.0;
@@ -359,12 +375,14 @@ uint8_t Sequence::clock(uint32_t nTime, bool bSync, uint8_t nTimeSig) {
                 }
                 m_nNextTimebaseTime = getTimebaseEventTime(++m_nNextTimebaseEvent);
             }
-            bool trig = false;
-            for (auto it = m_vTracks.begin(); it != m_vTracks.end(); ++it)
-                trig |= (*it).clock(nTime, m_nPosition, bSync);
-            if (trig)
-                nReturn |= CLOCK_TRIG_MIDI;
-            ++m_nPosition;
+            if (!bHeld) {
+                bool trig = false;
+                for (auto it = m_vTracks.begin(); it != m_vTracks.end(); ++it)
+                    trig |= (*it).clock(nTime, m_nPosition, bSync);
+                if (trig)
+                    nReturn |= CLOCK_TRIG_MIDI;
+                ++m_nPosition;
+            }
         }
         // End of sequence
         if (m_nPosition >= m_nLength) {

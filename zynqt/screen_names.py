@@ -11,7 +11,8 @@ Most names are the same in both UIs. The differences:
   control                chain_control (or tempo / alsa_mixer / audio2midi / audio_player when that special
                          processor is the current one: Tk's "control" screen shows it then)
   root                   mixer or launcher, whichever was shown last (Tk: the mixer in its mode)
-  zynpad, arranger       launcher (both gone from Tk on tomita: the mixer's launcher mode)
+  zynpad                 launcher (gone from Tk on tomita: the mixer's launcher mode)
+  arranger               arranger (Qt's own, docs/qt-arranger.md; Tk's is off on tomita)
   pated, pated_cc        pattern_editor (pated_cc: Qt's pattern editor in CC mode)
   midi_config            midi_in (chain MIDI input); Qt's midi_out, midi_devices_in and
                          midi_devices_out are all Tk's midi_config (its chain and input flag)
@@ -39,7 +40,6 @@ TK_TO_QT = {
     "control": "chain_control",
     "root": "mixer",
     "zynpad": "launcher",
-    "arranger": "launcher",
     "pated": "pattern_editor",
     "pated_cc": "pattern_editor",
     "midi_config": "midi_in",

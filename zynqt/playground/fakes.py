@@ -256,6 +256,16 @@ class Zyn(QObject):
     @Property(QObject, constant=True)
     def patternEditor(self): return None
 
+    _arranger = None
+
+    def _get_ar(self): return self._arranger
+
+    def _set_ar(self, v):
+        self._arranger = v
+        self.changed.emit()
+
+    arrangerModel = Property(QObject, _get_ar, _set_ar, notify=changed)
+
     _chain_control = None
     _bar_actions = None
 
@@ -314,3 +324,140 @@ def register_qml_types():
 
     qmlRegisterType(OledDisplay, "Zynthian", 1, 0, "OledDisplay")
     register_qml_types.keep = OledDisplay
+
+
+class FakeArrangerBackend:
+    """The arranger's backend (zynqt/models/arranger.py) without zynseq: a zynseq-like state with a
+    song (scene 1: right hand, left hand, a drum track; 3/4 -> 4/4 -> 6/8, tempo changes) and two
+    launcher pads (scene 0), a play position that moves with the time while playing"""
+
+    def __init__(self, bars=40, tracks=3):
+        import time
+        self._time = time.monotonic
+        self.bars = bars
+        self.tracks = tracks
+        self._clock = 0.0
+        self._playing = False
+        self._t0 = 0.0
+        self._tempo = 90.0
+        self._state = self._make_state()
+        self.log = []
+
+    def _make_state(self):
+        ppqn = 1920
+        # bars: 8 of 3/4, then 4/4, the last 8 in 6/8 (3 beats)
+        sigs = [(1, 3), (9, 4), (max(10, self.bars - 7), 3)]
+        bpbs = []
+        for bar in range(1, self.bars + 1):
+            bpbs.append(next(b for s, b in reversed(sigs) if bar >= s))
+        beats = sum(bpbs)
+        spb = 24
+        patns, jtracks = {}, []
+        scale = [60, 62, 64, 65, 67, 69, 71, 72]
+        for t in range(self.tracks):
+            events = []
+            beat = 0
+            for bar, bpb in enumerate(bpbs):
+                for b in range(bpb):
+                    if t == 0:     # right hand: eighth notes
+                        for h in range(2):
+                            events.append([(beat + b) * spb + h * 12, 0.0, 11, 0x90, scale[(bar + b * 2 + h) % 8] + 12, 0, 90, 0])
+                    elif t == 1:   # left hand: a bass note and a chord
+                        if b == 0:
+                            events.append([(beat + b) * spb, 0.0, spb, 0x90, 36 + bar % 12, 0, 100, 0])
+                        else:
+                            events += [[(beat + b) * spb, 0.0, spb - 2, 0x90, n, 0, 70, 0] for n in (48, 52, 55)]
+                    else:          # drums
+                        events.append([(beat + b) * spb, 0.0, 6, 0x90, 36 if b == 0 else 42, 0, 110, 0])
+                beat += bpb
+            patns[str(100 + t)] = {"beats": beats, "steps": beats * spb, "events": events}
+            jtracks.append({"chan": [0, 1, 9][t % 3], "patns": {"0": 100 + t}})
+        # two launcher pads: a pattern of 4 beats on channel 3, 8 on channel 4
+        for i, (chan, n) in enumerate(((2, 4), (3, 8))):
+            patns[str(10 + i)] = {"beats": n, "steps": n * 4,
+                                  "events": [[s, 0.0, 1, 0x90, 60 + s % 12, 0, 100, 0] for s in range(0, n * 4, 2)]}
+        def bar_tick(bar, tick=0):
+            return {"bar": bar, "tick": tick}
+        timebase = [dict(bar_tick(1), type=2, value=3), dict(bar_tick(1), type=1, value=9000),
+                    dict(bar_tick(9), type=2, value=4), dict(bar_tick(9), type=1, value=12000),
+                    dict(bar_tick(max(10, self.bars // 2), 2 * ppqn), type=1, value=13200),
+                    dict(bar_tick(max(10, self.bars - 7)), type=2, value=3)]
+        pads = [{} for _ in range(32)]
+        pads[2] = {"name": "Riff", "tracks": [{"chan": 2, "patns": {"0": 10}}]}
+        pads[3] = {"name": "", "tracks": [{"chan": 3, "patns": {"0": 11}}]}
+        song = [{} for _ in range(32)]
+        song[0] = {"name": "Two hands", "tracks": jtracks, "timebase": timebase}
+        return {"bpb": 4, "patns": patns,
+                "scenes": [{"phrases": [{"bpb": 4, "sequences": pads}]},
+                           {"phrases": [{"bpb": 4, "sequences": song}]}]}
+
+    # the backend interface
+    def state(self):
+        return self._state
+
+    def chain_names(self):
+        return {0: "Piano right", 1: "Piano left", 2: "Bass", 3: "Lead", 9: "Drums"}
+
+    def colours(self):
+        return ["#0000FF", "#BBBB00", "#BB0000", "#BB00BB", "#00BBBB", "#00BB00", "#BB6600", "#6600BB",
+                "#7FBBFF", "#FFFF7F", "#FF7F7F", "#FF7FFF", "#7FFFFF", "#7FFF7F", "#FFBB7F", "#BB7FFF"]
+
+    def _now_clock(self):
+        if self._playing:
+            return self._clock + (self._time() - self._t0) * self._tempo / 60.0 * 1920
+        return self._clock
+
+    def position(self, ref):
+        clock = self._now_clock()
+        jseq = self._state["scenes"][ref[0]]["phrases"][ref[1]]["sequences"][ref[2]]
+        length = max(self._state["patns"][str(p)]["beats"] for t in jseq["tracks"] for p in t["patns"].values()) * 1920
+        if clock >= length:
+            self._playing = False
+            self._clock = clock = 0
+        return int(clock), 1 if self._playing else 0
+
+    def tempo(self):
+        return self._tempo
+
+    def locate(self, ref, clock):
+        self.log.append(f"locate {clock}")
+        self._clock = clock
+        self._t0 = self._time()
+
+    def play(self, ref):
+        self.log.append("play")
+        self._playing = True
+        self._t0 = self._time()
+
+    def stop(self, ref):
+        self.log.append("stop")
+        self._clock = self._now_clock()
+        self._playing = False
+        self._clock = 0
+
+    def import_file(self, path):
+        raise RuntimeError("no import in the playground")
+
+
+class FakeUi:
+    """What the arranger model calls on the UI object, logged"""
+
+    def __init__(self):
+        self.log = []
+
+    def show_screen(self, name):
+        self.log.append(f"show {name}")
+
+    def show_options(self, title, options, selected=0):
+        self.log.append(f"options {title}: " + ", ".join(o[0] for o in options))
+
+    def show_info(self, text):
+        self.log.append(f"info {text}")
+
+
+def arranger(bars=40, tracks=3):
+    """The arranger model on the fake backend, built (as shown)"""
+    from zynqt.models.arranger import Arranger
+    model = Arranger(FakeUi(), FakeArrangerBackend(bars, tracks))
+    model.build()
+    return model

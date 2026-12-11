@@ -443,6 +443,11 @@ class zynthian_chain_manager:
         chain_id = self.add_chain(chain_id, midi_chan=midi_chan, midi_thru=midi_thru, audio_thru=audio_thru,
                        zmop_index=zmop_index, title=title, fast_refresh=False)
 
+        chain = self.chains[chain_id]
+        chain.midi_mute = bool(chain_state.get("midi_mute", False))
+        chain.midi_solo = bool(chain_state.get("midi_solo", False))
+        self.update_midi_mutes()
+
         # Set CC route state
         zmop_index = self.chains[chain_id].zmop_index
         if 'cc_route' in chain_state and zmop_index is not None and zmop_index >= 0:
@@ -451,6 +456,68 @@ class zynthian_chain_manager:
                 cc_route_ct[ccnum] = 1
             lib_zyncore.zmop_set_cc_route(zmop_index, cc_route_ct)
         return chain_id
+
+    # ------------------------------------------------------------------------
+    # Mute and solo of any chain: the mixer strip's, or a MIDI-only chain's MIDI input
+    # ------------------------------------------------------------------------
+
+    def get_chain_mute(self, chain_id):
+        """True if the chain is muted: its mixer strip, or a MIDI-only chain's own mute"""
+        chain = self.chains.get(chain_id)
+        if chain is None:
+            return False
+        if chain.zynmixer_proc:
+            return bool(chain.zynmixer_proc.controllers_dict["mute"].value)
+        return chain.midi_mute
+
+    def set_chain_mute(self, chain_id, value):
+        """Mute a chain: its mixer strip (audio), or a MIDI-only chain's notes at its MIDI input
+        (MIDI tools and the chains they feed get no notes; the notes sounding get note offs)"""
+        chain = self.chains.get(chain_id)
+        if chain is None:
+            return
+        if chain.zynmixer_proc:
+            chain.zynmixer_proc.controllers_dict["mute"].set_value(int(bool(value)))
+        elif chain.is_midi_only():
+            chain.midi_mute = bool(value)
+            self.update_midi_mutes()
+
+    def get_chain_solo(self, chain_id):
+        chain = self.chains.get(chain_id)
+        if chain is None:
+            return False
+        if chain.zynmixer_proc:
+            return bool(chain.zynmixer_proc.controllers_dict["solo"].value)
+        return chain.midi_solo
+
+    def set_chain_solo(self, chain_id, value):
+        """Solo a chain: its mixer strip (audio: the mixer's solo), or among the MIDI-only chains:
+        while one is soloed, the MIDI-only chains not soloed drop notes"""
+        chain = self.chains.get(chain_id)
+        if chain is None:
+            return
+        if chain.zynmixer_proc:
+            chain.zynmixer_proc.controllers_dict["solo"].set_value(int(bool(value)))
+        elif chain.is_midi_only():
+            chain.midi_solo = bool(value)
+            self.update_midi_mutes()
+
+    def update_midi_mutes(self):
+        """Apply the MIDI-only chains' mute and solo to their MIDI inputs (zmop drop-notes flag;
+        notes from the UI itself pass, as zynmidirouter does); clear it where a chain isn't
+        MIDI-only (any more)"""
+        midi_only = [c for c in self.chains.values() if c.is_midi_only()]
+        solo = any(c.midi_solo for c in midi_only)
+        for chain in self.chains.values():
+            if chain.zmop_index is None or chain.zmop_index < 0:
+                continue
+            drop = chain.is_midi_only() and (chain.midi_mute or (solo and not chain.midi_solo))
+            if drop != getattr(chain, "_midi_dropping", False):
+                lib_zyncore.zmop_set_flag_dropnote(chain.zmop_index, int(drop))
+                if drop:
+                    # The notes sounding through the chain: their note offs are dropped from now
+                    lib_zyncore.ui_send_all_notes_off_chan(chain.zmop_index)
+                chain._midi_dropping = drop
 
     def remove_chain(self, chain_id, stop_engines=True, fast_refresh=True):
         """Removes a chain or resets main chain
@@ -515,6 +582,8 @@ class zynthian_chain_manager:
                 del chain
 
         self.rebuild_optimisation_cache()
+        # A removed soloed MIDI chain no longer mutes the others
+        self.update_midi_mutes()
 
         if not self._removing_all_chains:
             zynautoconnect.request_audio_connect(fast_refresh)
@@ -1280,6 +1349,9 @@ class zynthian_chain_manager:
             if chain_id in src_chain.audio_out:
                 src_chain.rebuild_graph()
         chain.rebuild_graph()
+
+        # A MIDI chain that got a mixer strip (a synth) mutes by its strip from now on
+        self.update_midi_mutes()
 
         # Signal processor creation, except when creating from state (loading snapshot)
         if send_signal:

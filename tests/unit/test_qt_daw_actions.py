@@ -436,7 +436,7 @@ def test_a_long_press_opens_the_pads_sheet_in_the_daw_layout(app, monkeypatch):
     labels = [o[0] for o in options]
     assert title == "Pad: seq0.1"
     assert labels == ["Edit pattern", "Copy to clipboard 1", "Copy to clipboard 2", "Clear pattern",
-                      "Length (4 bars)", "Rename (seq0.1)", "Sequence options"]
+                      "Length (4 bars)", "Rename (seq0.1)", "Sequence options", "Show in arranger"]
     ui._layout_mode = "keypad"                     # the keypad layout: edit at once, as Tk's bold press
     lc.longPressPad(2, 0)
     assert edited == [1]

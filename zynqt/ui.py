@@ -211,6 +211,7 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         self.current_screen = "mixer"
         # The root screen shown last (Tk's "root": the mixer in its mode)
         self._last_root = "mixer"
+        self._last_step_screen = "pattern_editor"   # STEP's screen from elsewhere (layout.step_cuia)
         # The screen announced with SS_GUI_SHOW_SCREEN (its Tk name)
         self._sent_screen = None
         self.screen_history = []
@@ -688,6 +689,11 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         if not pair:
             logging.warning(f"no panel '{name}'")
             return
+        if name == "step":
+            # STEP: the pattern editor and the arranger, one after the other; from elsewhere the
+            # one shown last
+            self.run_cuia_text(zynlayout.step_cuia(self.current_screen, self._last_step_screen))
+            return
         short, bold = pair
         cuia = bold if bold and current_screen_switch({"S": short, "B": bold}, self.get_current_screen()) else short
         self.run_cuia_text(cuia)
@@ -919,6 +925,8 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         self.switch_build_ms = 1000 * (monotonic() - self.switch_t0)
         if name in ("mixer", "launcher"):
             self._last_root = name
+        if name in ("pattern_editor", "arranger"):
+            self._last_step_screen = name
         if name != self.current_screen:
             self.current_screen = name
             self.currentScreenChanged.emit()

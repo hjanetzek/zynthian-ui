@@ -154,7 +154,7 @@ QtObject {
     readonly property bool gridPagesLayout: controlLayout === "grid" || controlLayout === "grid4x2"
     readonly property bool gridShown: controlLayout !== "v5"
     readonly property bool sidebarShown: true
-    // The widget shim (zynwidgets' TkWidgetView): the synth's widget over the content area
+    // The widget shim (uniwidgets' TkWidgetView): the synth's widget over the content area
     // (placement overlay), collapsed: the controllers
     readonly property bool hasWidget: widget && processors.length > 0 && processors[0].kind === "synth" && processor === 0
     // a Qt widget on the page instead (the filter: control.py's FilterView), playground ccQtWidget

@@ -127,8 +127,8 @@ override it with `+<theme>/TopBarViewButton.qml`.
   grid4x6 / 8x6 layouts over the cells for a moment after a change.
 - **The old strips are gone in the daw layout**: the shim's bar above the widget ("eDrumSynth
   ▾") and the one at the bottom while collapsed ("▴ eDrumSynth"). `ChainControlScreen` tells the
-  shim's area `hostViewSwitch: true` (zynwidgets' `TkWidgetArea.qml` leaves them out then; older
-  zynwidgets draw them anyway, an older zynthian-ui without the property keeps them); their
+  shim's area `hostViewSwitch: true` (uniwidgets' `TkWidgetArea.qml` leaves them out then; older
+  uniwidgets draw them anyway, an older zynthian-ui without the property keeps them); their
   height goes to the widget, and the controllers' grid is no longer covered at the bottom.
 - **Keypad layout: no button, the strips stay** (decision 2026-12-09). It is the Tk-parity
   reference, BarActions gives no actions there (as for the context area), and the strips are its
@@ -287,7 +287,7 @@ lines between them; slate: `+slate/ChainPaneItem.qml`), tokens `chainPaneBackgro
   hides it, the glyph, the tap toggles the shim) and offscreen per theme (tk, slate, enterprise):
   no button without one, the finger size in front of the title, a tap switches, the shim's bars
   gone in the daw layout and kept in the keypad layout (the playground's `FakeTkWidgetArea.qml`;
-  zynwidgets' `tests/test_qt.py` checks its `TkWidgetArea.qml`).
+  uniwidgets' `tests/test_qt.py` checks its `TkWidgetArea.qml`).
 - `tests/unit/test_qt_daw_actions.py`: the context actions (declared → shown, taps and long
   presses send the CUIA or call, nothing under sheets and dialogs, MORE's list), the bar buttons'
   CUIAs, the mixer / launcher / pattern editor lists, the launcher's clipboard and its F keys and
@@ -328,7 +328,7 @@ zynthian-stuff `results/2026-12-06-layout-modes.md` (5, 6).
   opens the processor's options in the daw layout.
 - The view button (2026-12-09, "The view button" above): a slot in front of the top bar's title
   for the screen's `view_button()`; chain control's widget ⇄ controllers switch replaces the
-  widget shim's strips in the daw layout (zynwidgets branch view-switch: `hostViewSwitch`).
+  widget shim's strips in the daw layout (uniwidgets: `hostViewSwitch`).
 
 **Next**
 - The finger size for more widgets (docs/qt-theming.md "Finger size", candidates): the options

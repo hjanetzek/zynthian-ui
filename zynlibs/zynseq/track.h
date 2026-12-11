@@ -117,8 +117,9 @@ class Track {
     */
     void clear();
 
-    /** @brief  Set position
+    /** @brief  Set position, e.g. to start playing within a pattern
         @param  position Quantity of clocks since start of track
+        @note   Call before clock(position)
     */
     void setPosition(uint32_t position);
 

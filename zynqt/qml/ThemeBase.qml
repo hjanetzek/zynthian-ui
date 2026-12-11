@@ -164,19 +164,17 @@ QtObject {
     // the entries' fill when not selected (transparent: plain rows on listBackground)
     property color listRowFill: panel
     property color listHeaderFrame: "transparent"
-    // The Grid layouts' tabs (groups, slots, pages) that aren't selected: fill and a 1 px
+    // The Grid layouts' page tabs that aren't selected: fill and a 1 px
     // outline (transparent: none)
     property color tabFill: separator
     property color tabFrame: "transparent"
     // The Grid layouts' frame: the tab bars' height and text size (0: the layout's, from its
-    // height), their text's weight and caps, the slot bar's height (times the bars'), the row
-    // numbers plain text when not active (false: alternating tiles), the group titles centred
+    // height), their text's weight and caps, the row numbers plain text when not active (false: alternating tiles), the group titles centred
     // in caps in their section colour (false: left, textOff)
     property real gridPagesBarHeight: 0
     property real gridPagesBarTextSize: 0
     property int gridPagesBarWeight: Font.Normal
     property bool gridPagesBarCaps: false
-    property real gridPagesSlotBarScale: 1
     property bool gridPagesRowPlain: false
     property bool gridPagesGroupTitleCentred: false
 
@@ -308,6 +306,27 @@ QtObject {
     // height before screen scaling (as Tk's "auto" font size): screen scaling makes the bar's
     // touch targets larger, and a narrower bar leaves buttons out
     property real barHeight: Math.max(44, Math.min(72, Math.round(refHeight / 12)))
+    // The finger size (docs/qt-theming.md "Finger size"): touch targets in physical mm, from the
+    // screen's pixels per mm (Main.qml: Screen.pixelDensity, logical pixels per mm) and the user's
+    // factor (Admin > Touch Size, ZYNTHIAN_UI_TOUCH_SIZE: touchScale). Physical: screen scaling
+    // (uiScale) doesn't change it, so it is fewer item pixels when the UI is drawn larger; what a
+    // target holds (text in the scaled type) grows with the scaling, so components take
+    // max(fingerPx, their content). fingerPx: the preferred size of a target (a row, a button),
+    // fingerMinPx: the least, for dense places. Kept within a 20th and a quarter of the screen's
+    // height (a screen reporting no or a wrong physical size)
+    property real pixelsPerMm: 6
+    property real touchScale: 1.0
+    property real fingerMm: 9
+    property real fingerMinMm: 7
+    readonly property real mmPx: pixelsPerMm / Math.max(0.1, uiScale)
+    function fingerSize(mm) {
+        return Math.round(Math.max(screenHeight / 20, Math.min(screenHeight / 4, mm * touchScale * mmPx)))
+    }
+    readonly property int fingerPx: fingerSize(fingerMm)
+    readonly property int fingerMinPx: fingerSize(fingerMinMm)
+    // the daw layout: the space between the screens and the bottom bar (Slate's gap between two bar
+    // buttons: their plates' 3 px margins)
+    property real barTopGap: 6
     property real barButtonWidth: Math.round(barHeight * 1.25)
     property real barButtonMinWidth: Math.round(barHeight * 0.9)
     // The bar behind the buttons: the buttons' plate colour dimmed (barDim of it over the
@@ -354,6 +373,13 @@ QtObject {
     // their names shrink down to this size (classic size) before they are elided; 0: they don't
     property real controllerNameMinSize: 0
     property color sideChainBackground: background
+    // The chain pane (ChainSidePane.qml, the daw layout's chain control side column; the keypad
+    // layout keeps Tk's side chain, ChainNode.qml): its background, the gap between its items
+    // (ChainPaneItem.qml: rows of at least fingerPx), their title size (a part of the height before
+    // screen scaling, as Tk's node text; the subtitle 0.75 of it)
+    property color chainPaneBackground: sideChainBackground
+    property real chainPaneGap: Math.max(2, Math.round(refHeight * 0.006))
+    property real chainPaneTextPx: Math.max(10, Math.round(refHeight * 0.026))
     // Chain control's grid layouts (ControlGrid, docs/qt-control-grid.md): the layout when the user
     // chose none ("v5", "grid4x6", "grid8x6"), whether the theme has them (v4: false), the page
     // list's part of the width beside the grid, the narrowest cell for which the list is shown,
@@ -379,6 +405,10 @@ QtObject {
     property int controlCellNameLines: 2
     // how long a page's widget shows over its cells after a change (ms)
     property int controlGridWidgetMs: 1800
+    // the Grid layouts (GridPages.qml): the page's widget over the active row after a change, as
+    // the grid4x6 / 8x6 layouts do. Off since 2026-12-09 (irritating on the Duet); in the daw
+    // layout the chain pane shows the widget in its lower half instead (ChainSidePane.qml)
+    property bool gridPagesWidgetOverlay: false
     // Third-party widgets (Tk code on the widget shim, zynqt/widget_shim.py) on chain control, in
     // every layout (v5, grid4x6, grid8x6): "overlay" (over the page list / grid, collapsible),
     // "lowerHalf" or "lowerThird" (that part of the screen; the list / grid above). The stock
@@ -475,7 +505,7 @@ QtObject {
     property color keyboardHighlight: "#205080"     // its highlighted key ...
     property color keyboardHighlightText: text      // ... and the label on it
     property real keyLineHeight: 1.0                // keypad labels on two lines
-    // The smallest text plugin widgets (zynwidgets, PortTheme.minLabelPx) shrink labels to
+    // The smallest text plugin widgets (uniwidgets, PortTheme.minLabelPx) shrink labels to
     property real minLabelPx: 7
     property real dialogScale: 1.0                  // sizes of the dialogs over the screens (confirm, value editor, help, busy, info)
 

@@ -259,8 +259,8 @@ Tokens:
 | Pattern editor | `gridRow`, `gridRowDark`, `gridRowLine`, `gridRowLineTonic`, `gridBar`, `gridBeat`, `gridStep`, `gridBarWidth`, `noteHue`, `noteFrame`, `selectionFill`, `selectionFrame`, `ccBar`, `ccBarCurrent`, `buttonOn`, `buttonOnText`, `buttonRecord`, `patternKeyWhite`, `patternKeyBlack`, `patternKeyWhiteText`, `patternKeyBlackText`, `velocityBar`, `patternRuler`, `patternRulerText`, `ccLaneText` | row bands (black keys darker; tk transparent: none) and lines (the tonic's), step lines (bars, beats, steps; the bar's width), notes (a hue, lighter with velocity; tk -1: Tk's grey by velocity, selected blue, the moving copy green), the selected block, CC bars, toolbar buttons (lit, the label on them), the piano keys and their names, the velocity bar, the ruler and its numbers, the CC view's scale (defaults: Tk's fixed colours) |
 | Pattern playhead | `playheadLineWidth`, `playheadColor`, `playheadTailColor`, `playheadTailSteps`, `playheadTailOpacity`, `playheadTailCurve`, `playheadLineOnTop`, `playheadFps` | the playhead line across the grid and the CC view (width, colour; default `select`), its gradient tail (colour, length in steps, alpha at the line, fade curve: alpha = opacity x t^curve), the line over the notes (the tail is always behind them), updates per second (0: every frame). See "Pattern editor playhead" below |
 | Chain control | `controllerColumn`, `controllerGap`, `sideChainBackground`, `controllerEmptyOpen`, `controllerNameMinSize` | the controller column's part of the width (tk 0.25, classic 0.3, enterprise 0.24), the gap below each controller, the side chain's background, an empty slot as negative space (background, dim dash), names shrunk to this size before eliding (0: not) |
-| Chain control grid | `controlLayout`, `controlGrid`, `controlGridList`, `controlCellMinWidth`, `controlGridGap`, `controlGridColors`, `controlGridHeaderFilled`, `controlCellSegments`, `controlGridWidgetMs`, `controlGridCurrent`, `controlGridCurrentWidth`, `controlGridCurrentCap`, `controlGridPageTag`, `controlGridGroupColors`, `controlCellValueScale`, `controlCellNameLines` | the grid layouts ([qt-control-grid.md](qt-control-grid.md)): the layout when the user chose none (`v5` in every theme), whether the theme has them (v4 false), the page list's part of the width, the narrowest cell that leaves room for it, the gap between cells, the colours by section (tk: Tk's on, midi, hl, alt2, alt; galactica amber and status colours; enterprise the keys' palette), page headers filled in the section colour (enterprise), the bar in segments (galactica 12), how long a widget page's widget shows over its cells after a change (1800 ms), the selected cell's thin frame (shared with controller drivers) and its cap (a bar at its left edge; enterprise), the page header's right side (`"name"` the processor, `"number"` the page's number), a processor's voices in these colours after its section's own (pages grouped by their titles' first word, `control_grid.page_groups`), classic's cell value size and name lines (1: shrunk to one line) |
-| Widgets | `widgetBackground`, `widgetLine`, `widgetFill`, `widgetGrid`, `widgetWave`, `widgetOutside`, `widgetBar`, `widgetZero`, `widgetMeterLow/Mid/High`, `minLabelPx` | the controller page widgets: envelope and filter curves, waveform, plugin meters' background; zynwidgets reads these through its `PortTheme` (`widgetBar`: its lit selectors; `minLabelPx`: the smallest label, 7, enterprise 10; its semantic roles mute, solo, active, warning, alert, play, record, value and group_1..6 map to `mute`, `solo`, `buttonOn`, `warning`, `alert`, `flagPlay`, `flagRecord`, `valueText`, `controlGridColors`) |
+| Chain control grid | `controlLayout`, `controlGrid`, `controlGridList`, `controlCellMinWidth`, `controlGridGap`, `controlGridColors`, `controlGridHeaderFilled`, `controlCellSegments`, `controlGridWidgetMs`, `gridPagesWidgetOverlay`, `controlGridCurrent`, `controlGridCurrentWidth`, `controlGridCurrentCap`, `controlGridPageTag`, `controlGridGroupColors`, `controlCellValueScale`, `controlCellNameLines` | the grid layouts ([qt-control-grid.md](qt-control-grid.md)): the layout when the user chose none (`v5` in every theme), whether the theme has them (v4 false), the page list's part of the width, the narrowest cell that leaves room for it, the gap between cells, the colours by section (tk: Tk's on, midi, hl, alt2, alt; galactica amber and status colours; enterprise the keys' palette), page headers filled in the section colour (enterprise), the bar in segments (galactica 12), how long a widget page's widget shows over its cells after a change (1800 ms), whether the Grid layouts do that too (off), the selected cell's thin frame (shared with controller drivers) and its cap (a bar at its left edge; enterprise), the page header's right side (`"name"` the processor, `"number"` the page's number), a processor's voices in these colours after its section's own (pages grouped by their titles' first word, `control_grid.page_groups`), classic's cell value size and name lines (1: shrunk to one line) |
+| Widgets | `widgetBackground`, `widgetLine`, `widgetFill`, `widgetGrid`, `widgetWave`, `widgetOutside`, `widgetBar`, `widgetZero`, `widgetMeterLow/Mid/High`, `minLabelPx` | the controller page widgets: envelope and filter curves, waveform, plugin meters' background; uniwidgets reads these through its `PortTheme` (`widgetBar`: its lit selectors; `minLabelPx`: the smallest label, 7, enterprise 10; its semantic roles mute, solo, active, warning, alert, play, record, value and group_1..6 map to `mute`, `solo`, `buttonOn`, `warning`, `alert`, `flagPlay`, `flagRecord`, `valueText`, `controlGridColors`) |
 | Info pane | `infoBackground`, `infoBracket` | the selector's info pane, an LCARS bracket on its left and top (transparent: none) |
 
 Sizes (classic's values; tk derives them from F): `topBarHeight`, `titleSize`, `listRowHeight`,
@@ -388,6 +388,42 @@ PNG icons, `Canvas` items (Electra widget cells), painted items (the Organelle d
 AntonWidget replayer) look softer above 100 %. Plugins' native windows and the Tk UI aren't
 affected: Tk applies the setting at its start, to its font size (`zynthian_gui_config`), and has
 no runtime scaling (its `UI_SCALE_*` CUIAs show a message).
+
+### Finger size
+
+Touch targets get a size in **physical millimetres**, not a part of the screen: a row a finger
+can hit is about 9 mm on the V5's 7", the Duet's 10" and a 6" phone alike, while sizes from the
+screen height made the Duet's chain items fat (15 mm) and a phone's tiny.
+
+- **Tokens** (ThemeBase): `fingerPx` (preferred: `fingerMm`, 9 mm) and `fingerMinPx` (dense places:
+  `fingerMinMm`, 7 mm), in item pixels: `mm × touchScale × pixelsPerMm / uiScale` (`mmPx`, one mm;
+  `fingerSize(mm)` for other sizes), kept within a 20th and a quarter of the screen height (a
+  screen that reports no or a wrong physical size).
+- **pixelsPerMm**: the screen's logical pixels per mm, `Screen.pixelDensity` (Qt: the physical
+  size the compositor reports, in device-independent pixels; Main.qml binds it for
+  `SnapParams.pixelsPerMm` and the theme; 6 when unknown). The Duet: 1920 px over 216 mm at
+  scale 1.5 = 5.93 logical px/mm, so 9 mm = 53 px.
+- **touchScale**: the user's factor, **Admin > Screen > Touch Size** (70 % to 200 %, applied at
+  once and saved as `ZYNTHIAN_UI_TOUCH_SIZE`: the percentage, empty for 100; a factor such as
+  `1.25` is read too; `zynqt/touch_size.py`, `ZynUI.touchSize` / `setTouchSize`): larger fingers,
+  gloves, a stylus.
+- **With the screen scaling**: the finger size is physical, the screen scaling zooms the content.
+  At 150 % the UI is drawn 1.5 times larger, so `fingerPx` is 1.5 times fewer item pixels (the
+  same mm on the glass), while text in the theme's type (logical pixels, from F or `refHeight`)
+  grows. Components therefore take **max(fingerPx, what their content needs)**: zoomed in, rows
+  grow with their text; zoomed out, they keep the finger size, so the content gets smaller but
+  stays hittable. (Sizes from the screen, `refHeight`, don't do this: they stay a part of the
+  screen whatever its size in mm.)
+- **Where it is used**: the chain pane's rows and buttons (`ChainPaneItem.qml`,
+  `ChainSidePane.qml`), the pane's width (3.2 to 5 fingers), the control pane's header and ✕,
+  the top bar's view button (`TopBarViewButton.qml`: the finger size wide, within the bar).
+  **Candidates** (later, one at a time with the playground): the options list rows
+  (`SelectorScreen.qml`: tk's rows are 1.8F, 77 px on the Duet), the sheet's header and ✕, the
+  daw bar (`barHeight` from the screen height: 67 px = 11 mm on the Duet, 48 px on a phone), the
+  Grid layout's tabs and row numbers, the launcher's pads (their count by the width), the mixer's
+  mute / solo buttons, the dialogs' buttons, the on-screen keyboard's keys.
+- The theme playground has "Screen px/mm" (each window preset carries its screen's density) and
+  "Touch size".
 
 ### `Panel.qml`: plates
 

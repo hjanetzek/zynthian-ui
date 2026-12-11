@@ -56,6 +56,8 @@ class UI(base.UI):
 def world(app, monkeypatch):
     from zynqt.screens import control
     monkeypatch.setenv(control.LAYOUT_VAR, "grid")
+    from zyngui import zynthian_gui_config
+    monkeypatch.setattr(zynthian_gui_config, "kit_version", "V5")   # a V5 kit: windows of 4 columns
     a, b = base.Chain(1, "Lead", 2), base.Chain(2, "Pad", 1)
     # chain 1: a source processor (lanes) before its synth
     src = base.Proc("Send LFO", [("Main", [base.ctrl("rate")])], a)

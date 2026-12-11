@@ -91,6 +91,13 @@ def test_add_track_to_sequence(seq):
     assert seq.getTracksInSequence(*SEQ0) == before + 1
 
 
+def test_add_track_default_appends(seq):
+    """addTrackToSequence(..., -1), the API's default, appends; it inserted the new track at index 0"""
+    seq.setChannel(*SEQ0, 0, 5)
+    assert seq.addTrackToSequence(*SEQ0, 0xFFFFFFFF) == 1
+    assert seq.getChannel(*SEQ0, 0) == 5
+
+
 def test_add_get_remove_pattern(seq):
     seq.selectPattern(TEST_PATTERN)
     seq.clearNotes()

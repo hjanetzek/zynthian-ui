@@ -397,6 +397,37 @@ class FakeArrangerBackend:
     def state(self):
         return self._state
 
+    def song_info(self, ref):
+        if ref == (1, 0, 0):
+            return {"title": "Two hands", "file": "", "tracks": [{"name": "Right hand", "channel": 0},
+                                                                  {"name": "Left hand", "channel": 1},
+                                                                  {"name": "Drums", "channel": 9}]}
+        return None
+
+    # the chains on the tracks' channels: 0 and 1 MIDI-only (no record arm), 2.. audio, 9 none
+    chains = None
+
+    def chain_states(self, channels):
+        if self.chains is None:
+            self.chains = {ch: {"chainId": ch + 1, "mute": False, "solo": False,
+                                "record": None if ch < 2 else False} for ch in range(9)}
+        return {ch: dict(self.chains[ch]) for ch in channels if ch in self.chains}
+
+    def toggle_chain(self, chain_id, what):
+        self.log.append(f"toggle {chain_id} {what}")
+        for c in self.chains.values():
+            if c["chainId"] == chain_id and c.get(what) is not None:
+                c[what] = not c[what]
+
+    _timebase = (120.0, 4)
+
+    def timebase(self):
+        return self._timebase
+
+    def set_timebase(self, tempo, bpb):
+        self.log.append(f"timebase {tempo} {bpb}")
+        self._timebase = (tempo, bpb)
+
     def chain_names(self):
         return {0: "Piano right", 1: "Piano left", 2: "Bass", 3: "Lead", 9: "Drums"}
 

@@ -45,7 +45,8 @@ def test_a_song_read_from_the_state():
     backend = fakes.FakeArrangerBackend(bars=20, tracks=3)
     song = ar.song_from_state(backend.state(), (1, 0, 0), backend.chain_names(), backend.colours())
     assert song["title"] == "Two hands"
-    assert [(t["channel"], t["name"]) for t in song["tracks"]] == [(0, "Piano right"), (1, "Piano left"), (9, "Drums")]
+    assert [(t["channel"], t["name"], t["chain"]) for t in song["tracks"]] == [
+        (0, "Piano right", ""), (1, "Piano left", ""), (9, "Drums", "")]
     block = song["tracks"][1]["blocks"][0]
     assert block["start"] == 0 and block["length"] == song["lengthBeats"] and block["pattern"] == 101
     # notes in beats: the bass note on beat 0, a chord on beat 1
@@ -58,8 +59,14 @@ def test_a_song_read_from_the_state():
 
 # --- the model ----------------------------------------------------------------------------------------
 
+@pytest.fixture(scope="module")
+def app():
+    from PySide6.QtCore import QCoreApplication
+    return QCoreApplication.instance() or QCoreApplication([])
+
+
 @pytest.fixture
-def model():
+def model(app):
     m = fakes.arranger(bars=20)
     yield m
     m.hide()
@@ -77,20 +84,42 @@ def test_a_ruler_tap_locates_to_the_start_of_that_bar(model):
     assert model.backend.log[-1] == "locate 0"
 
 
-def test_stop_stays_at_the_bar_then_rewinds(model):
+def test_stop_goes_back_to_the_start_and_restores_the_tempo_and_time_signature(model):
     b = model.backend
+    b._timebase = (100.0, 4)
     model.locate(30)
     model.togglePlay()
     assert model.playing and b.log[-1] == "play"
-    b._clock = 31.5 * PPQN        # played on to bar 10, beat 4
-    b._playing = True
-    b._t0 = b._time()
-    model._poll(force=True)
+    b._timebase = (132.0, 3)      # the song's timebase changed the transport
     model.stop()
-    assert b.log[-2:] == ["stop", f"locate {28 * PPQN}"]
+    assert b.log[-3:] == ["stop", "locate 0", "timebase 100.0 4"]
     assert not model.playing
-    model.stop()                  # stopped already: to the start
-    assert b.log[-1] == "locate 0"
+
+
+def test_the_end_of_the_song_restores_the_timebase_also_when_hidden(model):
+    b = model.backend
+    model.togglePlay()
+    model.hide()
+    assert model._timer.isActive()            # still watching the song
+    b._playing = False                        # it ended
+    model._poll()
+    assert b.log[-1] == "timebase 120.0 4" and not model._timer.isActive()
+
+
+def test_track_names_from_the_song_info_and_the_chains(model):
+    assert [(t["name"], t["chain"]) for t in model.tracks] == [("Right hand", "Piano right"),
+                                                               ("Left hand", "Piano left"), ("Drums", "")]   # the chain's name only when it differs
+
+
+def test_the_tracks_chains_mute_solo_and_record(model):
+    chains = model.trackChains
+    assert [(c["chainId"], c["record"]) for c in chains] == [(1, None), (2, None), (-1, None)]
+    model.toggleTrack(0, "mute")
+    model.toggleTrack(1, "solo")
+    assert model.backend.log[-2:] == ["toggle 1 mute", "toggle 2 solo"]
+    assert model.trackChains[0]["mute"] is True and model.trackChains[1]["solo"] is True
+    model.toggleTrack(2, "mute")              # no chain on channel 10: nothing
+    assert model.backend.log[-1] == "toggle 2 solo"
 
 
 def test_transport_cuias_are_the_arrangers(model):

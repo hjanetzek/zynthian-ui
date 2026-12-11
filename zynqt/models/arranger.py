@@ -63,12 +63,13 @@ def bar_at(bars, beat):
     return found
 
 
-def song_from_state(state, ref, chain_names=None, colours=None):
+def song_from_state(state, ref, chain_names=None, colours=None, info=None):
     """The sequence ref (scene, phrase, sequence) of a zynseq state (getState() decoded) for the
-    arranger: {title, ref, lengthBeats, bars, tempos, tracks: [{index, channel, name, color, group,
-    blocks: [{start, length, pattern, label, notes: [[beat, length, pitch]], low, high}]}]}, None if
-    there is no such sequence. chain_names: {MIDI channel: chain name}; colours: [16 colours] by
-    channel"""
+    arranger: {title, ref, lengthBeats, bars, tempos, tracks: [{index, channel, name, chain, color,
+    group, blocks: [{start, length, pattern, label, notes: [[beat, length, pitch]], low, high}]}]},
+    None if there is no such sequence. chain_names: {MIDI channel: chain name}; colours: [16
+    colours] by channel; info: the song's information (zynseq.get_song_info: the file's track
+    names), else the tracks are named by their chains"""
     scene, phrase, seq = ref
     try:
         jphrase = state["scenes"][scene]["phrases"][phrase]
@@ -98,8 +99,13 @@ def song_from_state(state, ref, chain_names=None, colours=None):
                            "label": f"{pid}", "notes": notes,
                            "low": min(pitches) if pitches else 60, "high": max(pitches) if pitches else 60})
             length_clocks = max(length_clocks, pos + beats * PPQN)
-        name = (chain_names or {}).get(chan) or ""
-        tracks.append({"index": i, "channel": chan, "name": name, "group": chan,
+        chain = (chain_names or {}).get(chan) or ""
+        try:
+            name = info["tracks"][i]["name"] or chain
+        except (TypeError, KeyError, IndexError):
+            name = chain
+        tracks.append({"index": i, "channel": chan, "name": name, "chain": chain if chain != name else "",
+                       "group": chan,
                        "color": (colours[chan] if colours and chan < len(colours) else "#808080"),
                        "blocks": blocks})
     length = length_clocks / PPQN
@@ -172,6 +178,54 @@ class ZynseqBackend:
         from zyngui import zynthian_gui_config
         return [c["rgb"] for c in zynthian_gui_config.LAUNCHER_COLOUR[:16]]
 
+    def song_info(self, ref):
+        return self.zynseq.get_song_info(*ref)
+
+    @property
+    def chain_manager(self):
+        return self.ui.state_manager.chain_manager
+
+    def chain_states(self, channels):
+        """{channel: {chainId, mute, solo, record (None: no record arm: a MIDI-only chain)}} of the
+        chain playing each channel (the first one on it), as the mixer has them"""
+        cm = self.chain_manager
+        out = {}
+        for chain in list(cm.chains.values()):
+            chan = getattr(chain, "midi_chan", None)
+            if chan not in channels or chan in out or chain.chain_id == 0:
+                continue
+            record = None
+            if chain.zynmixer_proc:
+                rec = chain.zynmixer_proc.controllers_dict.get("record")
+                record = bool(rec.value) if rec is not None else None
+            elif not chain.is_midi_only():
+                continue
+            out[chan] = {"chainId": chain.chain_id, "mute": cm.get_chain_mute(chain.chain_id),
+                         "solo": cm.get_chain_solo(chain.chain_id), "record": record}
+        return out
+
+    def toggle_chain(self, chain_id, what):
+        """Toggle a chain's mute, solo (the chain manager: mixer strip or MIDI input) or record arm
+        (the strip's)"""
+        cm = self.chain_manager
+        if what == "mute":
+            cm.set_chain_mute(chain_id, not cm.get_chain_mute(chain_id))
+        elif what == "solo":
+            cm.set_chain_solo(chain_id, not cm.get_chain_solo(chain_id))
+        elif what == "record":
+            chain = cm.chains.get(chain_id)
+            rec = chain.zynmixer_proc.controllers_dict.get("record") if chain and chain.zynmixer_proc else None
+            if rec is not None:
+                rec.set_value(int(not rec.value))
+
+    def timebase(self):
+        """(tempo, beats per bar) of the transport"""
+        return float(self.libseq.getTempo()), int(self.libseq.getBpb())
+
+    def set_timebase(self, tempo, bpb):
+        self.libseq.setTempo(tempo)
+        self.libseq.setBpb(bpb)
+
     def position(self, ref):
         """(clock, play state)"""
         return self.libseq.getSequencePlayPosition(*ref), self.libseq.getPlayState(*ref)
@@ -196,6 +250,7 @@ class ZynseqBackend:
         """A MIDI file as a new song: its ref, or raises zynthian_smf_song.SmfError"""
         from zyngui import zynthian_smf_song
         ref, plan = zynthian_smf_song.import_smf(self.libseq, path)
+        self.zynseq.set_song_info(ref.scene, ref.phrase, ref.sequence, zynthian_smf_song.song_info(plan, path))
         self.zynseq.refresh_state()
         return (ref.scene, ref.phrase, ref.sequence), plan.info
 
@@ -207,6 +262,7 @@ class Arranger(QObject):
     songsChanged = Signal()
     songChanged = Signal()
     songSwitched = Signal()     # another sequence shown (the view starts at its beginning)
+    chainsChanged = Signal()    # the tracks' chains: mute, solo, record arm
     playChanged = Signal()
     zoomChanged = Signal()
 
@@ -224,6 +280,10 @@ class Arranger(QObject):
         self._still = 0
         self._zoom = 1.0
         self._shown = False
+        self._chains = {}          # channel -> the chain_states() of the tracks' chains
+        self._chain_poll = 0
+        # The tempo and time signature before a song played (restored when it stops or ends)
+        self._saved_timebase = None
         self.last_import = None    # where the file picker starts
         self._timer = QTimer(self, interval=50)
         self._timer.timeout.connect(self._poll)
@@ -245,7 +305,9 @@ class Arranger(QObject):
 
     def hide(self):
         self._shown = False
-        self._timer.stop()
+        # still polled while a song plays: its end restores the tempo and time signature
+        if self._saved_timebase is None:
+            self._timer.stop()
 
     def back(self):
         return False
@@ -261,8 +323,8 @@ class Arranger(QObject):
         refs = [tuple(r) for _, r in songs]
         if self._ref not in refs:
             self._ref = refs[0] if refs else None
-        song = song_from_state(state, self._ref, self.backend.chain_names(), self.backend.colours()) \
-            if self._ref else None
+        song = song_from_state(state, self._ref, self.backend.chain_names(), self.backend.colours(),
+                               self.backend.song_info(self._ref)) if self._ref else None
         switched = self._ref != self._shown_ref
         self._shown_ref = self._ref
         if songs != self._songs:
@@ -287,6 +349,15 @@ class Arranger(QObject):
             return
         moved = clock != self._clock
         self._still = 0 if moved else self._still + 1
+        if self._saved_timebase is not None and state == SEQ_STOPPED and self._state != SEQ_STOPPED:
+            # Ended (or stopped elsewhere): the tempo and time signature from before the song
+            self._restore_timebase()
+            tempo = self.backend.tempo()
+        if not self._shown and self._saved_timebase is None:
+            self._timer.stop()
+        self._chain_poll = (self._chain_poll + 1) % 5
+        if force or self._chain_poll == 0:
+            self._update_chains()
         if force or moved or state != self._state or tempo != self._tempo:
             self._clock, self._state, self._tempo = clock, state, tempo
             self.playChanged.emit()
@@ -313,23 +384,29 @@ class Arranger(QObject):
         if self.playing:
             self.stop()
         else:
+            if self._saved_timebase is None and self.tempos:
+                # The song's timebase changes the transport's tempo / time signature: back after it
+                self._saved_timebase = self.backend.timebase()
             self.backend.play(self._ref)
+            self._timer.start()
             self._poll(force=True)
 
     @Slot()
     def stop(self):
-        """Stopped where it plays: the position stays at that bar (zynseq rewinds a stopped
-        sequence); stopped already: back to the start"""
+        """Stop and back to the start (a pause is later work); the tempo and time signature from
+        before the song"""
         if self._ref is None:
             return
-        if self.playing:
-            beat = self._clock / PPQN
-            self.backend.stop(self._ref)
-            self._locate_beat(bar_at(self.bars, beat)["beat"])
-        else:
-            self.backend.stop(self._ref)
-            self._locate_beat(0)
+        self.backend.stop(self._ref)
+        self._locate_beat(0)
+        self._restore_timebase()
         self._poll(force=True)
+
+    def _restore_timebase(self):
+        if self._saved_timebase is not None:
+            tempo, bpb = self._saved_timebase
+            self._saved_timebase = None
+            self.backend.set_timebase(tempo, bpb)
 
     @Slot(float)
     def locate(self, beat):
@@ -438,6 +515,45 @@ class Arranger(QObject):
             wsl.set_led(leds[3], wsl.wscolor_red)
         else:
             wsl.set_led(leds[3], wsl.wscolor_active2)
+
+    # -- the tracks' chains: mute, solo, record arm (the mixer's) -----------------------------------
+
+    def _update_chains(self):
+        channels = sorted({t["channel"] for t in self.tracks})
+        try:
+            chains = self.backend.chain_states(channels) if channels else {}
+        except Exception as e:
+            logging.debug(f"arranger: {e}")
+            return
+        if chains != self._chains:
+            self._chains = chains
+            self.chainsChanged.emit()
+
+    @Property("QVariantList", notify=chainsChanged)
+    def trackChains(self):
+        """Per track: {chainId (-1: no chain on its channel), mute, solo, record (null: no record arm),
+        shared (another track plays on the same chain)}"""
+        tracks = self.tracks
+        counts = {}
+        for t in tracks:
+            counts[t["channel"]] = counts.get(t["channel"], 0) + 1
+        out = []
+        for t in tracks:
+            c = self._chains.get(t["channel"])
+            if c is None:
+                out.append({"chainId": -1, "mute": False, "solo": False, "record": None, "shared": False})
+            else:
+                out.append(dict(c, shared=counts[t["channel"]] > 1))
+        return out
+
+    @Slot(int, str)
+    def toggleTrack(self, track, what):
+        """The mute, solo or record arm of the chain the track plays on (what: mute / solo /
+        record)"""
+        chains = self.trackChains
+        if 0 <= track < len(chains) and chains[track]["chainId"] >= 0:
+            self.backend.toggle_chain(chains[track]["chainId"], what)
+            self._update_chains()
 
     # Hooks for editing (later): a block tapped / held
     @Slot(int, int)

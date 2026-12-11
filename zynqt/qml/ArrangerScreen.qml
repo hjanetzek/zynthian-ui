@@ -13,7 +13,10 @@ Rectangle {
     property bool shown: true
 
     readonly property real fp: Theme.fingerPx
-    readonly property real headerWidth: Math.round(Math.max(2.6 * fp, Math.min(4 * fp, width * 0.16)))
+    // the track's name and channel, and its chain's mute / solo / record arm buttons
+    readonly property real headerWidth: Math.round(Math.max(3.8 * fp, Math.min(5.5 * fp, width * 0.22)))
+    readonly property real headerButton: Math.round(Math.min(0.8 * fp, rowHeight - 8))
+    readonly property var trackChains: ar ? ar.trackChains : []
     readonly property real rulerHeight: Math.round(fp * 0.95)
     readonly property var tracks: ar ? ar.tracks : []
     readonly property var bars: ar ? ar.bars : []
@@ -175,24 +178,43 @@ Rectangle {
                         color: root.trackColor(modelData)
                     }
                     Column {
+                        id: names
                         anchors.verticalCenter: parent.verticalCenter
                         x: Math.round(root.fp * 0.25)
-                        width: parent.width - x - 4
+                        width: buttons.x - x - 4
                         Label {
                             width: parent.width
                             elide: Text.ElideRight
-                            text: "CH " + (modelData.channel + 1)
+                            text: modelData.name || ("CH " + (modelData.channel + 1))
                             size: 15
                             title: true
                         }
                         Label {
                             width: parent.width
                             elide: Text.ElideRight
-                            visible: text !== "" && root.rowHeight > root.fp * 1.2
-                            text: modelData.name
+                            visible: root.rowHeight > root.fp * 1.2
+                            text: "CH " + (modelData.channel + 1) + (modelData.chain ? " \u00b7 " + modelData.chain : "")
                             color: Theme.patternRulerText
                             size: 12
                             body: true
+                        }
+                    }
+                    // The chain's mute, solo, record arm (as the mixer's strip): all tracks on that chain
+                    Row {
+                        id: buttons
+                        readonly property var chain: root.trackChains[index] || ({ chainId: -1 })
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.right: parent.right
+                        anchors.rightMargin: 4
+                        spacing: 3
+                        visible: chain.chainId >= 0
+                        HeaderButton { what: "mute"; text: "M"; on: buttons.chain.mute === true; onColor: Theme.mute }
+                        HeaderButton { what: "solo"; text: "S"; on: buttons.chain.solo === true; onColor: Theme.solo }
+                        HeaderButton {
+                            what: "record"; text: "R"; on: buttons.chain.record === true; onColor: "#cc0000"
+                            // a MIDI-only chain has no record arm (recording is audio)
+                            opacity: buttons.chain.record === null || buttons.chain.record === undefined ? 0 : 1
+                            enabled: opacity > 0
                         }
                     }
                     Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.gridRowLine }
@@ -391,5 +413,28 @@ Rectangle {
         color: Theme.patternRulerText
         size: 18
         body: true
+    }
+
+    component HeaderButton: Rectangle {
+        id: hb
+        required property string what
+        property alias text: hbLabel.text
+        property bool on: false
+        property color onColor: Theme.mute
+        // the delegate's track index (the header's Repeater)
+        readonly property int track: parent && parent.parent ? parent.parent.index : -1
+        width: root.headerButton
+        height: root.headerButton
+        radius: Math.round(width / 6)
+        color: on ? onColor : Theme.keyBackground
+        border.color: on ? onColor : Theme.gridRowLine
+        Label {
+            id: hbLabel
+            anchors.centerIn: parent
+            color: Theme.text
+            size: 14
+            title: true
+        }
+        TapHandler { onTapped: root.ar.toggleTrack(hb.track, hb.what) }
     }
 }

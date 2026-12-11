@@ -169,6 +169,12 @@ class Sequence {
     */
     Timebase* getTimebase();
 
+    /** @brief  Move the play position, also within patterns
+        @param  position Postion in clock cycles from start of sequence
+        @note   The tracks follow at the next clock (in the audio thread)
+    */
+    void locate(uint32_t position);
+
     /** @brief  Handle clock signal
         @param  nTime Time (quantity of ticks since tick epoch)
         @param  bSync True to indicate sync pulse, e.g. to sync tracks
@@ -318,6 +324,7 @@ class Sequence {
     std::vector<Track> m_vTracks;               // Vector of tracks within sequence
     Timebase m_timebase;                        // Timebase map
     TimebaseEvent* m_pNextTimebaseEvent = NULL; // Pointer to next timebase event or NULL if none.
+    bool m_bSeek = false;                       // True to position the tracks at m_nPosition on the next clock
     size_t m_nCurrentTrack = 0;                 // Index of track currently being queried for events
     uint32_t m_nPosition = 0;                   // Play position in clock cycles
     uint32_t m_nLength = 0;                     // Length of sequence/phrase in clock cycles => longest track or longest child sequence

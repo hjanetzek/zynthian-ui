@@ -427,14 +427,25 @@ void Track::clear() {
 }
 
 void Track::setPosition(uint32_t position) {
+    // The state clock() leaves after the clock cycle before position, so that clock(position) continues
+    // from there: the step at position plays if position is on a step, events within a step don't.
+    m_nCurrentPatternPos = -1;
+    m_nNextEvent = -1;
+    m_nNextStep = 0;
+    m_nClkPerStep = 1;
+    m_nEventValue = -1;
     m_nDivCount = 0;
-    m_nNextStep = position / m_nClkPerStep;
-    // fprintf(stderr, "setPosition: next step: %d\n", m_nNextStep);
-    m_nNextEvent = -1; // Avoid playing wrong pattern
     for (auto it = m_mPatterns.begin(); it != m_mPatterns.end(); ++it) {
-        if (it->first <= position && it->first + it->second->getLength() > position) {
+        // A pattern starting at position is started by clock() itself
+        if (it->first < position && it->first + it->second->getLength() > position) {
             // Found pattern that spans position
             m_nCurrentPatternPos = it->first;
+            m_nClkPerStep = it->second->getClocksPerStep();
+            if (m_nClkPerStep == 0)
+                m_nClkPerStep = 1;
+            uint32_t nPrevious = position - it->first - 1;
+            m_nNextStep = nPrevious / m_nClkPerStep;
+            m_nDivCount = nPrevious % m_nClkPerStep;
             break;
         }
     }

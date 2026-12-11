@@ -16,6 +16,7 @@ CLIENT = "zyntest_seq"
 u8, u16, u32 = ctypes.c_uint8, ctypes.c_uint16, ctypes.c_uint32
 i8, i32 = ctypes.c_int8, ctypes.c_int32
 flt, dbl, boolean, cstr = ctypes.c_float, ctypes.c_double, ctypes.c_bool, ctypes.c_char_p
+sz = ctypes.c_size_t
 SEQ = [u8, u8, u8]  # (scene, phrase, sequence)
 
 # name: (restype, argtypes). ctypes passes ints as C int and floats wrongly unless declared.
@@ -94,6 +95,26 @@ SIGNATURES = {
     "setSequenceTempo": (None, SEQ + [flt]),
     "getSequenceTempo": (flt, SEQ),
     "stop": (None, []),
+    # scenes, phrases, timebase, play position (arranger songs)
+    "getNumScenes": (u8, []),
+    "insertPhrase": (None, [u8, u8]),
+    "getNumPhrases": (u8, [u8]),
+    "removeTrackFromSequence": (None, SEQ + [u32]),
+    "getPatternAt": (u32, SEQ + [u32, u32]),
+    "addTempoEvent": (None, SEQ + [flt, u16, u16]),
+    "addTimeSigEvent": (None, SEQ + [u16, u8]),
+    "getTempoAt": (flt, SEQ + [u16, u16]),
+    "getTimeSigAt": (u8, SEQ + [u16]),
+    "setSequencePlayPosition": (None, SEQ + [u32]),
+    "getSequencePlayPosition": (u32, SEQ),
+    "setSequenceGroup": (None, SEQ + [u8]),
+    "getSequenceGroup": (u8, SEQ),
+    "setSequenceFollowAction": (None, SEQ + [u8]),
+    "getSequenceFollowAction": (u8, SEQ),
+    "setSequenceFollowParam": (None, SEQ + [ctypes.c_int16]),
+    "getSequenceFollowParam": (ctypes.c_int16, SEQ),
+    "getBpb": (u8, []),
+    "getPlayingSequences": (sz, []),
 }
 
 # play states and sequence modes (constants.h)

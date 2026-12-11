@@ -196,3 +196,10 @@ def test_write_song_makes_a_new_scene_and_restores_the_selected_pattern():
     assert ("addTempoEvent", 1, 0, 0, 132.0, 40, 2 * PPQN) in lib.calls
     assert ("addTimeSigEvent", 1, 0, 0, 80, 3) in lib.calls
     assert names.count("addNote") == sum(len(t.notes) for t in plan.tracks)
+
+
+def test_song_info_keeps_what_libzynseq_doesnt():
+    plan = smfsong.plan_song(smfsong.read_smf(os.path.join(DATA, "two_hands.mid")))
+    info = smfsong.song_info(plan, "/x/two_hands.mid")
+    assert info == {"title": "two_hands", "file": "/x/two_hands.mid",
+                    "tracks": [{"name": "Right hand", "channel": 0}, {"name": "Left hand", "channel": 1}]}

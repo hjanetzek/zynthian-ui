@@ -363,6 +363,10 @@ class zynseq(zynthian_engine):
         self.bpb = 4
         self.beat = 0 # Current beat of bar
         self.clippy = None # Clippy engine object
+        # Information about songs (sequences made from a MIDI file: zyngui.zynthian_smf_song) that
+        # libzynseq doesn't keep (track names, the file): {"scene/phrase/sequence": dict}, saved
+        # with the state under "songs"
+        self.song_info = {}
         self.reset()
 
     # Destroy instance of shared library
@@ -373,7 +377,28 @@ class zynseq(zynthian_engine):
 
     def reset(self):
         self.libseq.reset()
+        self.song_info = {}
         self.refresh_state()
+
+    @staticmethod
+    def song_key(scene, phrase, sequence):
+        return f"{scene}/{phrase}/{sequence}"
+
+    def set_song_info(self, scene, phrase, sequence, info):
+        """Information about a song libzynseq doesn't keep (dict: title, file, tracks [{name, channel}],
+        ...); None removes it"""
+        key = self.song_key(scene, phrase, sequence)
+        if info is None:
+            self.song_info.pop(key, None)
+        else:
+            self.song_info[key] = info
+        if self.song_info:
+            self.state["songs"] = dict(self.song_info)
+        else:
+            self.state.pop("songs", None)
+
+    def get_song_info(self, scene, phrase, sequence):
+        return self.song_info.get(self.song_key(scene, phrase, sequence))
 
     # Load a zynseq file
     # filename: Full path and filename
@@ -935,6 +960,8 @@ class zynseq(zynthian_engine):
     def refresh_state(self, send=True):
         self.state = loads(self.libseq.getState().decode("utf-8"))
         self.libseq.freeState()
+        if self.song_info:
+            self.state["songs"] = dict(self.song_info)
         try:
             self.state["scenes"][0]["phrases"][0]
         except:
@@ -959,6 +986,7 @@ class zynseq(zynthian_engine):
             zynsigman.send(zynsigman.S_STEPSEQ, zynsigman.SS_SEQ_STATE)
 
     def set_state(self, state):
+        self.song_info = dict(state.get("songs") or {})
         result = self.libseq.setState(bytes(dumps(state), "utf-8"))
         if not result:
             for chain in self.state_manager.chain_manager.chains.values():

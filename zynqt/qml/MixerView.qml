@@ -157,6 +157,8 @@ Item {
         required property string descriptionShort
         required property string legend
         required property bool hasMixer
+        required property bool hasMute      // MIDI-only chains too (their MIDI input)
+        required property bool hasToggle
         required property bool activeMidi
         property var lv: []   // levels of all strips (MixerMeters.levels)
         property var meters: null
@@ -467,18 +469,19 @@ Item {
         Column {
             id: buttons
 
-            visible: strip.hasMixer
+            visible: strip.hasMute || strip.hasToggle
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 4
             anchors.horizontalCenter: parent.horizontalCenter
             spacing: 4
             StripButton {
+                visible: strip.hasMute
                 text: "M"; on: strip.mute; onColor: Theme.mute
                 onTapped: strip.stripModel.toggleMute(strip.index)
             }
             StripButton {
                 // Admin "Mixer Toggle Control" (record by default); the main strip has no solo
-                visible: strip.toggleLabel !== "" && !(strip.isMain && strip.toggleLabel === "S")
+                visible: strip.hasToggle && strip.toggleLabel !== "" && !(strip.isMain && strip.toggleLabel === "S")
                 text: strip.toggleLabel; on: strip.toggle; onColor: Theme.solo
                 onTapped: strip.stripModel.toggleControl(strip.index)
             }

@@ -216,6 +216,8 @@ Item {
         required property bool isMixbus
         required property bool active
         required property bool hasMixer
+        required property bool hasMute      // MIDI-only chains too (their MIDI input)
+        required property bool hasToggle
         required property int meterIndex
         required property bool activeMidi
         property var stripModel
@@ -282,7 +284,7 @@ Item {
 
         // Toggle button
         Rectangle {
-            visible: strip.hasMixer
+            visible: strip.hasToggle
             x: strip.pad; y: strip.headTop
             width: strip.wwidth - 2 * strip.pad - (root.launcherMode ? strip.lmeterRoom : 0); height: root.buttonHeight - strip.headTop
             radius: 4
@@ -306,7 +308,7 @@ Item {
         }
         // Mute button
         Rectangle {
-            visible: strip.hasMixer
+            visible: strip.hasMute
             x: strip.pad; y: root.buttonHeight + strip.pad / 2
             width: strip.wwidth - 2 * strip.pad - (root.launcherMode ? strip.lmeterRoom : 0); height: root.buttonHeight - strip.pad
             radius: 4

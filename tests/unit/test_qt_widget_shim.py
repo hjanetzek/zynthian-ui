@@ -1,6 +1,5 @@
-"""zynqt/widget_shim.py: which hook module it loads from ZYNTHIAN_QT_WIDGET_SHIM's directory:
-uniwidgets.hook first, zynwidgets.hook (the library's old name) as a fallback, the older
-zynthian_widgets_qt.qt.hook last; none without the setting or without a hook there."""
+"""zynqt/widget_shim.py: it loads uniwidgets.hook from Python's path (a system install), with
+ZYNTHIAN_QT_WIDGET_SHIM's directory first when set; none without the package."""
 
 import sys
 
@@ -8,53 +7,67 @@ import pytest
 
 from zynqt import widget_shim
 
-PACKAGES = ("uniwidgets", "zynwidgets", "zynthian_widgets_qt")
-
 
 @pytest.fixture
 def shim(monkeypatch):
-    """widget_shim with a fresh state; the fake packages and sys.path entries are undone after"""
+    """widget_shim with a fresh state; the fake package and sys.path entries are undone after"""
     def forget():
         for m in list(sys.modules):
-            if m.split(".")[0] in PACKAGES:
+            if m.split(".")[0] == "uniwidgets":
                 del sys.modules[m]
     forget()
     monkeypatch.setattr(widget_shim, "_hook", None)
     monkeypatch.setattr(widget_shim, "_tried", False)
     monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.delenv(widget_shim.ENV, raising=False)
     yield widget_shim
     forget()
 
 
-def make_hook(root, package):
-    d = root / package
+def make_hook(root, name="dev"):
+    d = root / "uniwidgets"
     d.mkdir(parents=True)
     (d / "__init__.py").write_text("")
-    (d / "hook.py").write_text(f"API_VERSION = 1\nNAME = {package!r}\n")
+    (d / "hook.py").write_text(f"API_VERSION = 1\nNAME = {name!r}\n")
 
 
-def test_uniwidgets_first(shim, tmp_path, monkeypatch):
-    make_hook(tmp_path, "uniwidgets")
-    make_hook(tmp_path, "zynwidgets")
+def not_installed(monkeypatch):
+    """uniwidgets isn't importable from sys.path (whatever the test machine has installed)"""
+    monkeypatch.setitem(sys.modules, "uniwidgets", None)
+
+
+def test_from_the_setting(shim, tmp_path, monkeypatch):
+    make_hook(tmp_path)
     monkeypatch.setenv(shim.ENV, str(tmp_path))
     h = shim.hook()
-    assert h is not None and h.NAME == "uniwidgets"
+    assert h is not None and h.NAME == "dev"
     assert shim.hook() is h
 
 
-def test_zynwidgets_fallback(shim, tmp_path, monkeypatch):
-    """An install from before the rename (only the zynwidgets package)"""
-    make_hook(tmp_path, "zynwidgets")
-    monkeypatch.setenv(shim.ENV, str(tmp_path))
+def test_setting_comes_before_a_system_install(shim, tmp_path, monkeypatch):
+    make_hook(tmp_path / "system", "system")
+    make_hook(tmp_path / "dev", "dev")
+    sys.path.append(str(tmp_path / "system"))
+    monkeypatch.setenv(shim.ENV, str(tmp_path / "dev"))
+    assert shim.hook().NAME == "dev"
+
+
+@pytest.mark.parametrize("value", [None, "", "  "])
+def test_system_install_without_the_setting(shim, tmp_path, monkeypatch, value):
+    make_hook(tmp_path, "system")
+    sys.path.append(str(tmp_path))
+    if value is not None:
+        monkeypatch.setenv(shim.ENV, value)
     h = shim.hook()
-    assert h is not None and h.NAME == "zynwidgets"
+    assert h is not None and h.NAME == "system"
 
 
 def test_no_hook_there(shim, tmp_path, monkeypatch):
+    not_installed(monkeypatch)
     monkeypatch.setenv(shim.ENV, str(tmp_path))
     assert shim.hook() is None
 
 
-def test_unset(shim, monkeypatch):
-    monkeypatch.delenv(shim.ENV, raising=False)
+def test_not_installed(shim, monkeypatch):
+    not_installed(monkeypatch)
     assert shim.hook() is None

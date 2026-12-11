@@ -1,4 +1,4 @@
-// The theme playground's stand-in for the widget shim's TkWidgetArea.qml (zynwidgets): loaded by
+// The theme playground's stand-in for the widget shim's TkWidgetArea.qml (uniwidgets): loaded by
 // ChainControlScreen.qml's tkArea Loader with the same properties (contentWidth, areaY,
 // areaHeight, tkShown, barColor, textColor, fontFamily, hostViewSwitch) and the same bars: one
 // above the widget that collapses it, one at the bottom while collapsed that brings it back;

@@ -1,8 +1,9 @@
 """Third-party zynthian widgets (Tk code: zyngui:widget bundles, user widgets) in the Qt UI through
 the widget shim of an external package, uniwidgets (declarations drawn natively, and a tkinter
-stand-in painted by Qt for Tk widgets). ZYNTHIAN_QT_WIDGET_SHIM is the directory that holds its
-uniwidgets package (or zynwidgets, its old name, or the older zynthian_widgets_qt). Unset, or if
-it fails to load, such widgets show the "can't show" note as before.
+stand-in painted by Qt for Tk widgets). Its hook, uniwidgets.hook, is imported from Python's path
+(a system install); ZYNTHIAN_QT_WIDGET_SHIM, if set, is a directory put first on that path (a
+development checkout or a deploy). Without the package, or if it fails to load, such widgets show
+the "can't show" note as before.
 
 The shim gets the chain control's widget slot: ChainControl asks it for pages whose processor
 has a widget without a Qt view (widgetType "tk"), and passes it the refresh, knobs, switches
@@ -14,42 +15,38 @@ import os
 import sys
 
 ENV = "ZYNTHIAN_QT_WIDGET_SHIM"
-# the hook modules, newest name first: uniwidgets, zynwidgets (its name until 2026-12), the older
-# zynthian_widgets_qt
-HOOKS = ("uniwidgets.hook", "zynwidgets.hook", "zynthian_widgets_qt.qt.hook")
+HOOK = "uniwidgets.hook"
 
 _hook = None
 _tried = False
 
 
 def hook():
-    """The shim's hook module (the first of HOOKS that the directory holds), None without it"""
+    """The shim's hook module (uniwidgets.hook), None without it"""
     global _hook, _tried
     if _tried:
         return _hook
     _tried = True
     path = os.environ.get(ENV, "").strip()
-    if not path:
-        return None
-    path = os.path.expanduser(path)
-    if path not in sys.path:
-        sys.path.insert(0, path)
-    for name in HOOKS:
-        try:
-            h = importlib.import_module(name)
-        except ModuleNotFoundError as e:
-            if e.name and name.startswith(e.name):
-                continue
-            logging.exception(f"Can't load the widget shim from {path}: {e}")
-            break
-        except Exception as e:
-            logging.exception(f"Can't load the widget shim from {path}: {e}")
-            break
-        _hook = h
-        logging.info(f"Widget shim {name} from {path} (API {getattr(h, 'API_VERSION', '?')})")
-        break
-    else:
-        logging.error(f"No widget shim (uniwidgets) in {path}")
+    if path:
+        path = os.path.expanduser(path)
+        if path not in sys.path:
+            sys.path.insert(0, path)
+    where = path or "Python's path"
+    try:
+        _hook = importlib.import_module(HOOK)
+    except ModuleNotFoundError as e:
+        if not (e.name and HOOK.startswith(e.name)):
+            logging.exception(f"Can't load the widget shim from {where}: {e}")
+        elif path:
+            logging.error(f"No widget shim (uniwidgets) in {path} or on Python's path")
+        else:
+            logging.info("No widget shim (uniwidgets not installed)")
+    except Exception as e:
+        logging.exception(f"Can't load the widget shim from {where}: {e}")
+    if _hook is not None:
+        src = os.path.dirname(os.path.dirname(getattr(_hook, "__file__", "") or ""))
+        logging.info(f"Widget shim {HOOK} from {src} (API {getattr(_hook, 'API_VERSION', '?')})")
     return _hook
 
 

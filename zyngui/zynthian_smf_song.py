@@ -423,6 +423,13 @@ def write_song(libseq, plan, scene=None):
     return SongRef(scene, phrase, seq)
 
 
+def song_info(plan, path=None):
+    """What libzynseq doesn't keep of a song (zynseq.set_song_info): title, file, the tracks' names
+    and channels"""
+    return {"title": plan.name, "file": path or "",
+            "tracks": [{"name": t.name, "channel": t.channel} for t in plan.tracks]}
+
+
 def import_smf(libseq, path, scene=None):
     """The MIDI file at path as a new song (SongRef, SongPlan); SmfError if it can't be imported"""
     plan = plan_song(read_smf(path))

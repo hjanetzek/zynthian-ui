@@ -668,7 +668,8 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
     // Process clock ticks in this period
     jack_nframes_t nMetronomeFrame = 0; // Position within this period of next metronome sample
     uint32_t nPeriodStartTick = nTickTime; // Store the first tick of this period
-    for (const auto& nFrame: g_vTicks) {
+    for (size_t nTick = 0; nTick < g_vTicks.size(); ++nTick) {
+        jack_nframes_t nFrame = g_vTicks[nTick];
         // Iterate clocks within this jack period to prepare MIDI output schedule events
 
         /* Schedule events in this period
@@ -732,8 +733,19 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
             // Check for sequenced timebase changes (from patterns)
             if (g_seqMan.isTempoChanged()) {
                 float tempo = g_seqMan.getTempo();
-                if (!g_bExtClockLocked)
+                if (!g_bExtClockLocked) {
+                    double dFramesPerTick = g_dFramesPerTick;
                     setTempo(tempo);
+                    if (g_dFramesPerTick != dFramesPerTick) {
+                        // Retime the rest of this period's ticks: the new tempo starts after this tick,
+                        // not at the next period
+                        double dFrame = nNow + nFrame + g_dFramesPerTick;
+                        g_vTicks.resize(nTick + 1);
+                        for (; dFrame < nNow + nFrames; dFrame += g_dFramesPerTick)
+                            g_vTicks.push_back(dFrame - nNow);
+                        dNextIntClockFrame = dFrame;
+                    }
+                }
             }
             if (g_seqMan.isTimeSigChanged()) {
                 uint8_t newBpb = g_seqMan.getTimeSig(true);

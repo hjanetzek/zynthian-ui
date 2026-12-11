@@ -106,6 +106,18 @@ keeps Tk's bold press = edit (kits, parity), with the ring as feedback; the shee
 | copy / paste the pattern (clipboard) | (bold) ALT F1 / F2 | menu | – (menu) |
 | leave an edit mode | BACK | ← | – (SELECT ends the block mode) |
 
+## Arranger
+
+| action | kit (V5) | touch | bar |
+|---|---|---|---|
+| play / stop the sequence shown | PLAY, STOP | – | ▶ ■ (stop: stays at the bar; again: to the start) |
+| locate | arrows: previous / next bar | tap the ruler | – |
+| scroll, zoom | – | drag / flick, pinch | **zoom out / in** |
+| import a MIDI file as a song | – | – | **IMPORT** |
+| show another song / sequence | – | – | **SONG** |
+
+docs/qt-arranger.md.
+
 ## The mechanism
 
 - **Screens declare their actions**: `bar_actions()` on the screen object (as `fkey_labels()`),

@@ -1047,6 +1047,27 @@ uint32_t getSequencePlayPosition(uint8_t scene, uint8_t phrase, uint8_t sequence
 */
 void setSequencePlayPosition(uint8_t scene, uint8_t phrase, uint8_t sequence, uint32_t clock);
 
+/** @brief  Set a hold point of a sequence: it stops advancing when it reaches it (the transport runs on)
+    @param  scene Index of scene containing sequence
+    @param  phrase Index of phrase containing sequence
+    @param  sequence Index of sequence within phrase
+    @param  clock Clock cycle at which to hold, 0xFFFFFFFF for none (another value releases a hold)
+    @note   Nothing of the clock cycle at the hold point plays until it is released; notes already sounding end
+            at their time. The play position stays at the hold point.
+*/
+void setSequenceHold(uint8_t scene, uint8_t phrase, uint8_t sequence, uint32_t clock);
+
+/** @brief  Get the hold point of a sequence
+    @retval uint32_t Clock cycle, 0xFFFFFFFF for none
+*/
+uint32_t getSequenceHold(uint8_t scene, uint8_t phrase, uint8_t sequence);
+
+/** @brief  Set a loop within a sequence: on reaching end it goes on at start (as a locate)
+    @param  start Clock cycle of the loop start
+    @param  end Clock cycle of the loop end (0: no loop)
+*/
+void setSequenceLoop(uint8_t scene, uint8_t phrase, uint8_t sequence, uint32_t start, uint32_t end);
+
 /** @brief  Get length of sequence in clock cycles
     @param  scene Index of scene containing sequence
     @param  phrase Index of phrase containing sequence
@@ -1345,6 +1366,17 @@ void updateJackPosition();
     @note   Tempo is saved with song but tempo map events override this
 */
 void setTempo(double tempo);
+
+/** @brief  Set a factor on the tempo (e.g. 0.5: half speed), also on tempo changes of sequences
+    @param  factor 0.1 .. 4.0 (1.0: the tempo as set)
+    @note   getTempo() reports the tempo as set (without the factor)
+*/
+void setTempoFactor(float factor);
+
+/** @brief  Get the tempo factor
+    @retval float Factor on the tempo
+*/
+float getTempoFactor();
 
 /** @brief  Get transport tempo
     @retval double Tempo in beats per minute

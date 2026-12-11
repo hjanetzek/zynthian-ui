@@ -376,6 +376,55 @@ def test_sequenced_tempo_change_takes_effect_at_its_tick(long_song, rig):
     assert ons[1] - ons[0] == pytest.approx(2 * BEAT, abs=1)
 
 
+def test_a_hold_point_stops_the_sequence_until_released(long_song, rig):
+    """setSequenceHold: the sequence stops at the clock (nothing of it plays, the position stays),
+    the transport runs on; released, it goes on from there"""
+    long_song.setSequenceHold(*SEQ0, 2 * PPQN)
+    long_song.setPlayState(*SEQ0, STARTING)
+    rig.run(2.0)                                                     # 4 beats of time
+    ons = [(f, d[1]) for f, d in rig.rec.midi["out"] if d[0] == 0x93]
+    assert [n for _, n in ons] == [60, 61]
+    assert long_song.getSequencePlayPosition(*SEQ0) == 2 * PPQN
+    assert long_song.getPlayState(*SEQ0) == PLAYING
+    released = rig.runner.frame_time
+    long_song.setSequenceHold(*SEQ0, 0xFFFFFFFF)
+    rig.run(1.2)
+    long_song.setPlayState(*SEQ0, STOPPED)
+    rig.run(0.2)
+    ons = [(f, d[1]) for f, d in rig.rec.midi["out"] if d[0] == 0x93]
+    assert [n for _, n in ons][:4] == [60, 61, 62, 63]
+    assert ons[2][0] - released < 2 * 256 + 20                       # at once (the next period or so)
+    assert ons[3][0] - ons[2][0] == BEAT
+    offs = [d for _, d in rig.rec.midi["out"] if d[0] == 0x83]
+    assert len(offs) == len([1 for _, n in ons])                     # no note left sounding
+
+
+def test_a_loop_repeats_a_range(long_song, rig):
+    long_song.setSequenceLoop(*SEQ0, 0, 2 * PPQN)
+    long_song.setPlayState(*SEQ0, STARTING)
+    rig.run(2.3)
+    long_song.setPlayState(*SEQ0, STOPPED)
+    long_song.setSequenceLoop(*SEQ0, 0, 0)
+    rig.run(0.2)
+    ons = [(f, d[1]) for f, d in rig.rec.midi["out"] if d[0] == 0x93]
+    assert [n for _, n in ons][:5] == [60, 61, 60, 61, 60]
+    assert all(b[0] - a[0] == BEAT for a, b in zip(ons[:5], ons[1:5]))
+
+
+def test_the_tempo_factor_scales_the_timing(long_song, rig):
+    long_song.setTempoFactor(0.5)
+    try:
+        assert long_song.getTempoFactor() == 0.5 and long_song.getTempo() == 120.0
+        long_song.setPlayState(*SEQ0, STARTING)
+        rig.run(2.5)
+        ons = [f for f, d in rig.rec.midi["out"] if d[0] == 0x93]
+        assert ons[1] - ons[0] == pytest.approx(2 * BEAT, abs=1)
+    finally:
+        long_song.setTempoFactor(1.0)
+        long_song.setPlayState(*SEQ0, STOPPED)
+        rig.run(0.2)
+
+
 def test_jack_position_moves_within_the_beat_and_counts_bars(song, rig):
     """zynseq is the JACK timebase master: BBT followers (the Electra emulator, tempo-synced plugins)
     need the tick within the beat and a bar that counts on, not a position in beat steps that

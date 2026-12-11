@@ -120,6 +120,11 @@ SIGNATURES = {
     "getSequenceFollowParam": (ctypes.c_int16, SEQ),
     "getBpb": (u8, []),
     "getPlayingSequences": (sz, []),
+    "setSequenceHold": (None, SEQ + [u32]),
+    "getSequenceHold": (u32, SEQ),
+    "setSequenceLoop": (None, SEQ + [u32, u32]),
+    "setTempoFactor": (None, [flt]),
+    "getTempoFactor": (flt, []),
 }
 
 # play states and sequence modes (constants.h)

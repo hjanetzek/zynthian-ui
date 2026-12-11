@@ -122,6 +122,8 @@ survives a restart (last state).
 
 ## Hands as MIDI chains (evaluated, not built)
 
+Decided (2026-12-11): per-hand mute goes this way (a MIDI chain per hand), not by zynseq track mutes; not built yet.
+
 The trainer's idea: a MIDI chain per hand feeding one instrument chain, so the mixer's mute of a
 hand's chain silences that hand's track. It works with today's routing:
 

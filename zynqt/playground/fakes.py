@@ -442,6 +442,8 @@ class FakeArrangerBackend:
 class FakeUi:
     """What the arranger model calls on the UI object, logged"""
 
+    bridge = None
+
     def __init__(self):
         self.log = []
 

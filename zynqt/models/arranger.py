@@ -206,6 +206,7 @@ class Arranger(QObject):
 
     songsChanged = Signal()
     songChanged = Signal()
+    songSwitched = Signal()     # another sequence shown (the view starts at its beginning)
     playChanged = Signal()
     zoomChanged = Signal()
 
@@ -215,6 +216,7 @@ class Arranger(QObject):
         self.backend = backend if backend is not None else ZynseqBackend(ui)
         self._songs = []           # [(title, ref)]
         self._ref = None           # the sequence shown
+        self._shown_ref = None     # ... when songSwitched was sent last
         self._song = None          # its song_from_state dict
         self._clock = 0
         self._state = SEQ_STOPPED
@@ -225,6 +227,14 @@ class Arranger(QObject):
         self.last_import = None    # where the file picker starts
         self._timer = QTimer(self, interval=50)
         self._timer.timeout.connect(self._poll)
+        # zynseq's model changed (a snapshot loaded, an import, the launcher edited): read it again
+        bridge = getattr(ui, "bridge", None)
+        if bridge is not None:
+            bridge.seqStateChanged.connect(self._seq_state_changed)
+
+    def _seq_state_changed(self):
+        if self._shown:
+            self.refresh()
 
     # -- screen (ZynUI) ----------------------------------------------------------------------------
 
@@ -247,14 +257,23 @@ class Arranger(QObject):
         except Exception as e:
             logging.error(f"arranger: no zynseq state: {e}")
             return
-        self._songs = songs_in_state(state)
-        refs = [tuple(r) for _, r in self._songs]
+        songs = songs_in_state(state)
+        refs = [tuple(r) for _, r in songs]
         if self._ref not in refs:
             self._ref = refs[0] if refs else None
-        self._song = song_from_state(state, self._ref, self.backend.chain_names(), self.backend.colours()) \
+        song = song_from_state(state, self._ref, self.backend.chain_names(), self.backend.colours()) \
             if self._ref else None
-        self.songsChanged.emit()
-        self.songChanged.emit()
+        switched = self._ref != self._shown_ref
+        self._shown_ref = self._ref
+        if songs != self._songs:
+            self._songs = songs
+            self.songsChanged.emit()
+        # only a change redraws (zynseq's state signal comes for any change of its model)
+        if song != self._song or switched:
+            self._song = song
+            self.songChanged.emit()
+        if switched:
+            self.songSwitched.emit()
         self._poll(force=True)
 
     def _poll(self, force=False):
@@ -406,6 +425,19 @@ class Arranger(QObject):
             {"id": "zoom_out", "glyph": "", "title": "Zoom out", "tap": lambda: self.zoomBy(1 / 1.5)},
             {"id": "zoom_in", "glyph": "", "title": "Zoom in", "tap": lambda: self.zoomBy(1.5)},
         ]
+
+    def update_wsleds(self, leds):
+        """The keypad LEDs (as the pattern editor's): STOP, PLAY by the sequence's play state"""
+        wsl = self.ui.keypad_leds
+        wsl.set_led(leds[2], wsl.wscolor_active2)
+        if self._state == SEQ_PLAYING:
+            wsl.set_led(leds[3], wsl.wscolor_green)
+        elif self._state == SEQ_STARTING:
+            wsl.set_led(leds[3], wsl.wscolor_yellow)
+        elif self._state == SEQ_STOPPING:
+            wsl.set_led(leds[3], wsl.wscolor_red)
+        else:
+            wsl.set_led(leds[3], wsl.wscolor_active2)
 
     # Hooks for editing (later): a block tapped / held
     @Slot(int, int)

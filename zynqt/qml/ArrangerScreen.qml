@@ -65,7 +65,7 @@ Rectangle {
             const vx = root.ar.playing ? root.viewWidth * 0.3 : root.viewWidth / 2
             body.contentX = Math.max(0, Math.min(body.contentWidth - root.viewWidth, ax - vx))
         }
-        function onSongChanged() { body.contentX = 0; body.contentY = 0 }
+        function onSongSwitched() { body.contentX = 0; body.contentY = 0 }
     }
 
     // -- the ruler -----------------------------------------------------------------------------

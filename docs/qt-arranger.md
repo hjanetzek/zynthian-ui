@@ -65,7 +65,8 @@ zoom in. Play / stop are the bar's ▶ ■ (`TOGGLE_PLAY`, `STOP`: the arranger'
   line when other sequences play).
 - ■ while playing stops and leaves the position at the start of the bar it was in (zynseq rewinds
   a stopped sequence; the arranger locates back); ■ again rewinds to the start.
-- Arrows: previous / next bar.
+- Arrows: previous / next bar. The keypad LEDs: ▶ green while playing (yellow starting), the
+  pattern key lit (the arranger is the pattern editor's workflow).
 
 **Hooks for editing** (later): `Arranger.tapBlock(track, block)` and `holdBlock` are called by
 the blocks' taps and long presses and do nothing yet. Move / copy / split would go through
@@ -155,8 +156,6 @@ and slate), the STEP cycle in `tests/unit/test_qt_layout_modes.py`.
 - `enableChannel()` (a chain added or removed) sets the sequence of that channel in every scene to
   loop or disabled: the arranger sets repeat 1 again before playing.
 - Notes sounding across a locate point are not restarted.
-- The bar's ▶ isn't lit while the arranger plays (the keypad LEDs follow the pattern editor's
-  workflow).
 - `getState()` (5 ms with a 3-minute song) is parsed on every refresh (import, song change,
   screen shown); a long song collection would want a lighter read.
 - The playground has the daw bar only as a stand-in: its sidebar has play, rewind and zoom.

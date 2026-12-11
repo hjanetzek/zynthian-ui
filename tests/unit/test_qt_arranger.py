@@ -127,6 +127,44 @@ def test_show_sequence_from_the_launcher(model):
     assert model.ui.log[-1] == "show arranger" and model.title == "Pad D1"
 
 
+def test_zynseqs_state_signal_redraws_only_a_change(model):
+    from PySide6.QtCore import QObject, Signal
+
+    class Bridge(QObject):
+        seqStateChanged = Signal()
+    bridge = Bridge()
+    model.ui.bridge = bridge
+    m = ar.Arranger(model.ui, model.backend)
+    m.build()
+    changed, switched = [], []
+    m.songChanged.connect(lambda: changed.append(1))
+    m.songSwitched.connect(lambda: switched.append(1))
+    bridge.seqStateChanged.emit()
+    assert changed == [] and switched == []
+    model.backend._state["patns"]["101"]["events"].pop()
+    bridge.seqStateChanged.emit()
+    assert changed == [1] and switched == []
+    m.selectSong(1)
+    assert switched == [1]
+    m.hide()
+
+
+def test_the_keypad_leds_show_the_play_state(model):
+    lit = {}
+
+    class Leds:
+        wscolor_active2, wscolor_green, wscolor_yellow, wscolor_red = "a2", "green", "yellow", "red"
+
+        def set_led(self, i, c):
+            lit[i] = c
+    model.ui.keypad_leds = Leds()
+    model.update_wsleds(list(range(20)))
+    assert lit == {2: "a2", 3: "a2"}
+    model.togglePlay()
+    model.update_wsleds(list(range(20)))
+    assert lit[3] == "green"
+
+
 def test_a_song_plays_once_through_the_real_backend():
     """ZynseqBackend.play: repeat 1 for songs (enableChannel may have set loop), not for pads"""
     calls = []

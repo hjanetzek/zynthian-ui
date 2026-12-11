@@ -8,7 +8,8 @@ params" prints the current values (and puts them on the clipboard) to make them 
     desktop/theme_playground.sh [--theme NAME] [--preset N]
 
 Screens: the mixer / launcher, chain control (FakeChainControl.qml: chains, the side pane, the
-page list or the Grid layout), the arranger (fakes.FakeArrangerBackend: a song, two pads); more go into SCREENS here and the screens list in Playground.qml.
+page list or the Grid layout), the arranger (fakes.FakeArrangerBackend: a song, two pads), the note view (its song falling);
+more go into SCREENS here and the screens list in Playground.qml.
 The stage reloads when a QML file changes (the parameters kept; --no-reload: not). docs/desktop.md, "The theme playground".
 
 --smoke: offscreen, load each theme, change parameters and print what the view shows (JSON), for
@@ -45,7 +46,7 @@ PRESETS = [
     ("2400x1080 @2.75 (phone landscape)", 2400, 1080, 2.75, 16.4),
     ("1024x600", 1024, 600, 1.0, 6.7),
 ]
-SCREENS = ["launcher", "mixer", "chain_control", "arranger"]
+SCREENS = ["launcher", "mixer", "chain_control", "arranger", "notes"]
 # Chain control's layouts the playground fakes (ZYNTHIAN_QT_CONTROL_LAYOUT)
 CONTROL_LAYOUTS = ["v5", "grid", "grid4x2"]
 
@@ -168,9 +169,12 @@ class Playground(QObject):
         if self.arranger is None or getattr(self.arranger, "_fake_size", None) != ar:
             if self.arranger is not None:
                 self.arranger.hide()
-            self.arranger = fakes.arranger(*ar)
+            if getattr(self, "note_view", None) is not None:
+                self.note_view.hide()
+            self.arranger, self.note_view = fakes.note_view(*ar)
             self.arranger._fake_size = ar
             self.zyn.arrangerModel = self.arranger
+            self.zyn.noteViewModel = self.note_view
         self.zyn.visible = int(p["visibleChains"])
         self.zyn.screen = p["screen"]
         self.zyn.changed.emit()

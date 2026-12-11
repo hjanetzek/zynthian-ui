@@ -243,11 +243,23 @@ QC.ApplicationWindow {
                     }
                 }
             }
-            Heading { text: "Arranger"; visible: win.p.screen === "arranger" }
-            IntField { label: "Bars"; name: "arBars"; from: 10; to: 400; visible: win.p.screen === "arranger" }
-            IntField { label: "Tracks"; name: "arTracks"; from: 1; to: 12; visible: win.p.screen === "arranger" }
+            Heading { text: "Arranger / notes"; visible: win.p.screen === "arranger" || win.p.screen === "notes" }
+            IntField { label: "Bars"; name: "arBars"; from: 10; to: 400; visible: win.p.screen === "arranger" || win.p.screen === "notes" }
+            IntField { label: "Tracks"; name: "arTracks"; from: 1; to: 12; visible: win.p.screen === "arranger" || win.p.screen === "notes" }
             RowLayout {
-                visible: win.p.screen === "arranger" && zyn.arrangerModel !== null
+                visible: win.p.screen === "notes" && zyn.noteViewModel !== null
+                QC.Button { text: "Look-ahead -"; onClicked: zyn.noteViewModel.zoomBy(1.4) }
+                QC.Button { text: "Look-ahead +"; onClicked: zyn.noteViewModel.zoomBy(1 / 1.4) }
+            }
+            QC.Label {
+                visible: win.p.screen === "notes" || win.p.screen === "arranger"
+                objectName: "frameStats"
+                text: "frames: avg " + win.frameAvgMs.toFixed(1) + " ms, max " + win.frameMaxMs.toFixed(1) + " ms"
+                      + (zyn.noteViewModel ? ", notes in view " + zyn.noteViewModel.notes.count + ", look-ahead "
+                         + zyn.noteViewModel.lookAhead.toFixed(1) + " s" : "")
+            }
+            RowLayout {
+                visible: (win.p.screen === "arranger" || win.p.screen === "notes") && zyn.arrangerModel !== null
                 QC.Button { text: zyn.arrangerModel && zyn.arrangerModel.playing ? "Stop" : "Play"
                             onClicked: zyn.arrangerModel.togglePlay() }
                 QC.Button { text: "Rewind"; onClicked: zyn.arrangerModel.stop() }
@@ -310,6 +322,7 @@ QC.ApplicationWindow {
                 anchors.bottom: bar.visible ? bar.top : parent.bottom
                 sourceComponent: win.p.screen === "chain_control" ? chainControl
                                  : win.p.screen === "arranger" ? arrangerScreen
+                                 : win.p.screen === "notes" ? notesScreen
                                  : win.p.theme === "v4" ? v4Mixer : mixerScreen
             }
             // The daw layout's bar (a stand-in: its height, LayoutDaw.qml needs the whole UI)
@@ -333,6 +346,32 @@ QC.ApplicationWindow {
     // The screens (the theme's file of each name: MixerScreen is tk's, slate's or classic's)
     Component { id: mixerScreen; MixerScreen {} }
     Component { id: arrangerScreen; ArrangerScreen { objectName: "arrangerScreen" } }
+    Component { id: notesScreen; NoteViewScreen { objectName: "notesScreen" } }
+
+    // Frame times (the note view's performance): over the last 2 s, while the window draws
+    property real frameAvgMs: 0
+    property real frameMaxMs: 0
+    property int frames: 0
+    property var _frameTimes: []
+    property real _lastFrame: 0
+    Connections {
+        target: win
+        function onFrameSwapped() {
+            const t = Date.now()
+            if (win._lastFrame > 0) {
+                const ft = win._frameTimes
+                ft.push([t, t - win._lastFrame])
+                while (ft.length && t - ft[0][0] > 2000)
+                    ft.shift()
+                let sum = 0, max = 0
+                for (const f of ft) { sum += f[1]; max = Math.max(max, f[1]) }
+                win.frameAvgMs = ft.length ? sum / ft.length : 0
+                win.frameMaxMs = max
+            }
+            win._lastFrame = t
+            win.frames++
+        }
+    }
     Component { id: v4Mixer; V4.V4Mixer {} }
     // Chain control: the daw layout's control pane bound to the fakes when the screen has one
     // (v4's own screen has not: the properties set at load, not declared here)

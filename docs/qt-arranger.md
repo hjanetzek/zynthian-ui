@@ -35,9 +35,14 @@ screen works with the kit's arrows (previous / next bar) and transport keys.
 ```
 
 - **Tracks**: a row per track, at least 1.1 and at most 3 finger sizes high (`Theme.fingerPx`),
-  more tracks scroll. The header shows the MIDI channel and the name of the chain on it (zynseq
-  keeps no track names, the file's are not kept), in the launcher group colour of the channel
-  (`Theme.launcherGroupColors`, Tk's `LAUNCHER_COLOUR` in tk).
+  more tracks scroll. The header shows the track's name (the file's, from the song information;
+  else the chain's), the MIDI channel and the chain's name, in the launcher group colour of the
+  channel (`Theme.launcherGroupColors`, Tk's `LAUNCHER_COLOUR` in tk).
+- **M S R**: the mute, solo and record arm of the chain the track plays on (the first chain on
+  its channel), the same as the mixer's: a chain with a mixer strip mutes, solos and arms there; a
+  MIDI-only chain (MIDI tools, an empty MIDI chain) mutes and solos at its MIDI input (no record
+  arm: recording is audio; "Mixer: MIDI-only chains" below). Tracks on one chain share them; a
+  track without a chain on its channel has no buttons.
 - **Blocks**: a pattern at its position, in the track's colour, labelled with its number (the
   label stays in view while a long block scrolls), with a preview of its notes (pitch from the
   block's lowest to highest note; a `Canvas` over three view widths around the view, repainted
@@ -63,8 +68,10 @@ zoom in. Play / stop are the bar's ▶ ■ (`TOGGLE_PLAY`, `STOP`: the arranger'
 
 - ▶ plays the sequence shown from the play position (a song: once; zynseq waits for the next bar
   line when other sequences play).
-- ■ while playing stops and leaves the position at the start of the bar it was in (zynseq rewinds
-  a stopped sequence; the arranger locates back); ■ again rewinds to the start.
+- ■ stops and goes back to the start (a pause is later work).
+- The tempo and time signature the transport had before a song with a tempo map are restored when
+  it stops or ends (the arranger keeps polling while the song plays, also when another screen
+  shows).
 - Arrows: previous / next bar. The keypad LEDs: ▶ green while playing (yellow starting), the
   pattern key lit (the arranger is the pattern editor's workflow).
 
@@ -86,6 +93,55 @@ libzynseq's `addPattern` / `removePattern` (as Tk's arranger did).
 - through a backend: `ZynseqBackend` (libzynseq, the chains) or the playground's
   `FakeArrangerBackend` (`zynqt/playground/fakes.py`: a 3-track song with 3/4 → 4/4 → 6/8 and tempo
   changes, two pads; the time moves the position while it plays).
+
+## Song information
+
+libzynseq keeps no track names. `zynseq.song_info` (Python) holds what it doesn't keep of a song,
+per sequence (`"scene/phrase/sequence"`): title, file, the tracks' names and channels (later: the
+trainer's hand split, difficulty, ...). It is part of zynseq's state under `"songs"`, so it goes
+into snapshots with the song (libzynseq ignores the key), is cleared by `reset()` and read back by
+`set_state()`. The import writes it (`zynthian_smf_song.song_info()`).
+
+## Mixer: MIDI-only chains
+
+The mixer's MIDI-only strips (MIDI tools, empty MIDI chains) had no buttons. They now have mute,
+and solo when the admin's toggle control is solo (`hasMute`, `hasToggle` roles; tk, slate, v4,
+MixerView themes); a record toggle stays off (the audio recorder arms audio strips). zyngine:
+`chain_manager.get/set_chain_mute`, `get/set_chain_solo` for every chain: a strip's controllers,
+else the chain's MIDI input (its zmop) drops notes (`zmop_set_flag_dropnote`; note offs are sent
+for what sounds, `ui_send_all_notes_off_chain`; notes from the UI itself pass, as zynmidirouter
+does). Solo among MIDI-only chains: while one is soloed the others drop notes (independent of the
+audio mixer's solo). Both are kept in the chain's state (`midi_mute`, `midi_solo`, only when set),
+not in ZS3s. Tk has no mute for these chains either (upstream: no equivalent); the Tk mixer ignores
+the state keys.
+
+Verified in the VM: two empty MIDI chains (right hand ch 1, left hand ch 2) routed to an ePiano
+chain, the song playing: muting the right hand's chain stopped its notes at its router output
+(`ZynMidiRouter:ch1_out`) with note offs for the sounding ones, the left hand went on; the mute
+survives a restart (last state).
+
+## Hands as MIDI chains (evaluated, not built)
+
+The trainer's idea: a MIDI chain per hand feeding one instrument chain, so the mixer's mute of a
+hand's chain silences that hand's track. It works with today's routing:
+
+- An empty MIDI chain (`midi_thru`) with the instrument chain in its MIDI outputs
+  (`chain.toggle_midi_out(instrument_id)`): autoconnect connects the hand chain's router output
+  (`ZynMidiRouter:chN_out`) to the instrument's first processor (checked: the ePiano's `event_in`
+  gets ch0 / ch1 / ch2_out).
+- The notes keep the hand's channel. OMNI synths (most LV2 synths: the ePiano) play them; engines
+  that filter by channel (FluidSynth, ZynAddSubFX parts, setBfree manuals) need the hand chain's
+  zmop to translate to the instrument's channel (`zmop_set_midi_chan_trans`, not exposed for
+  chains yet).
+- The player's keyboard must go to the instrument chain (the active chain), not to a hand chain,
+  or a muted hand mutes the player too.
+
+What an import option ("piano file: hands as MIDI chains") needs: pick or create the instrument
+chain (the chain flow: an engine, its mixer strip; `zynqt/chain_edit.py` adds the strip as the UI
+does — creating it bare leaves a synth chain without strip), create the two MIDI chains on the
+tracks' channels with free MIDI channels if those are taken, route them, the channel translation
+above, and remove them with the song. Undecided: who owns these chains (the song, saved with it?)
+and how they show in the mixer (a group under the instrument).
 
 ## The import
 
@@ -150,9 +206,14 @@ and slate), the STEP cycle in `tests/unit/test_qt_layout_modes.py`.
 
 ## Limits and open points
 
-- Read and play only; no editing (move, copy, split, length), no mute / solo in the headers yet.
-- Track names from the file are lost (zynseq has no track name); the header shows the chain's.
-- The global time signature stays at the song's last one after it ends (zynseq).
+- Read and play only; no editing (move, copy, split, length).
+- Mute / solo are per chain, not per track: two tracks on one chain (a piano file's hands on one
+  piano chain) mute together. zynseq's own track mute (`toggleMute`) could split them, but it is
+  a second mute beside the mixer's, not saved in the state, and silences only the sequence (not
+  the player on that chain); the hands as their own MIDI chains ("Hands as MIDI chains") use the
+  mixer's mute instead.
+- A song started elsewhere (the launcher, a driver) restores no tempo / time signature: only the
+  arranger's play saves them.
 - `enableChannel()` (a chain added or removed) sets the sequence of that channel in every scene to
   loop or disabled: the arranger sets repeat 1 again before playing.
 - Notes sounding across a locate point are not restarted.

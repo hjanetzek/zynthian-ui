@@ -110,7 +110,8 @@ keeps Tk's bold press = edit (kits, parity), with the ring as feedback; the shee
 
 | action | kit (V5) | touch | bar |
 |---|---|---|---|
-| play / stop the sequence shown | PLAY, STOP | – | ▶ ■ (stop: stays at the bar; again: to the start) |
+| play / stop the sequence shown | PLAY, STOP | – | ▶ ■ (stop: back to the start) |
+| mute / solo / record arm of a track's chain | – | M S R in the track header | – |
 | locate | arrows: previous / next bar | tap the ruler | – |
 | scroll, zoom | – | drag / flick, pinch | **zoom out / in** |
 | import a MIDI file as a song | – | – | **IMPORT** |

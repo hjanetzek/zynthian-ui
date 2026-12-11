@@ -29,6 +29,7 @@ from zyngui import zynthian_gui_config, zynthian_admin_settings, zynthian_help, 
 from zyngui import zynthian_ui_scale
 from zyngui.zynthian_websocket import zynthian_websocket_feedback
 
+from zynqt import touch_size as zyntouch
 from zynqt.bridge import SignalBridge
 from zynqt.gui_thread import GuiCaller, gui_thread
 from zynqt.screen_names import qt_name, tk_name
@@ -148,6 +149,7 @@ class ZynUI(QObject, zynthian_websocket_feedback):
     keypadDockedChanged = Signal()
     animationsChanged = Signal()
     uiScaleChanged = Signal()
+    touchSizeChanged = Signal()
     layoutModeChanged = Signal()
     touchColumnChanged = Signal()
     activeChainChannelChanged = Signal()
@@ -191,6 +193,9 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         # Ctrl +/-/0 change until UI_SCALE_RESET or a restart (not saved)
         self._ui_scale_setting = zynthian_ui_scale.configured()
         self._ui_scale = self._ui_scale_setting
+        # The finger size's factor (zynqt.touch_size, percent; Admin > Touch Size,
+        # ZYNTHIAN_UI_TOUCH_SIZE): Theme.touchScale
+        self._touch_size = zyntouch.configured()
         # The layout mode (zynqt.layout: the frame around the screens; ZYNTHIAN_QT_LAYOUT, Admin >
         # Layout), changed at run time without a new QML engine
         self._layout_mode = zynlayout.configured()
@@ -568,7 +573,41 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         OSC and the drivers see stay the same"""
         if self._layout_mode != "daw":
             return None
+        if zynlayout.pane_host(self.current_screen, self.screen_history) is not None:
+            # (an options list opened from a pane screen: in the control pane, not a sheet)
+            return None
         return zynlayout.sheet_base(self.current_screen, self.screen_history)
+
+    def presented(self):
+        """How the layout draws the screens: (the screen drawn full size, the screen in its control
+        pane or None, the sheet over them or None). Keypad: (current, None, None). Daw: the current
+        screen as a sheet over its opener (sheet_base), and a pane screen (zynqt.layout.PANE_SCREENS:
+        chain control's menus) in its host's control pane (pane_host), also under a sheet"""
+        current = self.current_screen
+        if self._layout_mode != "daw":
+            return current, None, None
+        history = self.screen_history
+        host = zynlayout.pane_host(current, history)
+        if host is not None:
+            # a pane screen, or a subscreen opened from one (an options list too): in the pane
+            return host, current, None
+        sheet = None
+        base = zynlayout.sheet_base(current, history)
+        if base is not None:
+            sheet, current, history = current, base, history[:-1]
+        host = zynlayout.pane_host(current, history)
+        if host is not None:
+            return host, current, sheet
+        return current, None, sheet
+
+    def close_control_pane(self):
+        """A screen shown in a control pane (no sheet over it): back to its host, as BACK through
+        the pane screens would go (the history ends at the host). True when one was shown"""
+        host, pane, sheet = self.presented()
+        if pane is None or sheet is not None:
+            return False
+        self.show_screen(host)
+        return True
 
     # The layout's view of the screens. They notify with the screen (not with a signal of their
     # own, which would update QML before the screen's other bindings and change the keypad
@@ -576,13 +615,42 @@ class ZynUI(QObject, zynthian_websocket_feedback):
 
     @Property(str, notify=currentScreenChanged)
     def baseScreen(self):
-        """The screen drawn full size: the current one, or the one under its sheet"""
-        return self.sheet_base() or self.current_screen
+        """The screen drawn full size: the current one, the one under its sheet, or the host of
+        the screen in the control pane"""
+        return self.presented()[0]
 
     @Property(QObject, notify=currentScreenChanged)
     def baseList(self):
         """The selector screen drawn full size (None for screens with their own QML)"""
-        return self.list_screens.get(self.sheet_base() or self.current_screen)
+        return self.list_screens.get(self.presented()[0])
+
+    @Property(bool, notify=currentScreenChanged)
+    def paneShown(self):
+        """A screen is shown in the control pane of baseScreen (daw: chain control's menus)"""
+        return self.presented()[1] is not None
+
+    @Property(str, notify=currentScreenChanged)
+    def paneScreen(self):
+        return self.presented()[1] or ""
+
+    @Property(str, notify=currentScreenChanged)
+    def paneRoot(self):
+        """The pane screen the control pane's stack starts with (chain_options, processor_options,
+        ...: the side pane's node that opened it), "" without a pane"""
+        return self.control_pane_root()
+
+    def control_pane_root(self):
+        host, pane, sheet = self.presented()
+        if pane is None:
+            return ""
+        history = self.screen_history[:-1] if sheet is not None else self.screen_history
+        return zynlayout.pane_root(history, host) or pane
+
+    @Property(QObject, notify=currentScreenChanged)
+    def paneList(self):
+        """The selector screen in the control pane"""
+        pane = self.presented()[1]
+        return self.list_screens.get(pane) if pane else None
 
     @Property(bool, notify=currentScreenChanged)
     def sheetShown(self):
@@ -597,9 +665,10 @@ class ZynUI(QObject, zynthian_websocket_feedback):
     @Property(str, notify=currentScreenChanged)
     def layoutPanel(self):
         """The daw bar's panel button that is lit (zynqt.layout.current_panel): by the screen
-        under a sheet"""
-        return zynlayout.current_panel(current_workflow(self.screen_history, self.current_screen),
-                                       self.sheet_base() or self.current_screen)
+        under a sheet, the host of a control pane"""
+        base, pane, sheet = self.presented()
+        current = base if pane is not None else self.current_screen
+        return zynlayout.current_panel(current_workflow(self.screen_history, current), base)
 
     @Slot(str)
     def panelSwitch(self, name):
@@ -723,6 +792,30 @@ class ZynUI(QObject, zynthian_websocket_feedback):
     def cuia_ui_scale_reset(self, params=None):
         """Back to the configured scaling (Admin > Screen Scaling)"""
         self.set_ui_scale(self._ui_scale_setting)
+
+    # The finger size (docs/qt-theming.md "Finger size"): the user's factor on the themes' physical
+    # touch target size
+
+    @Property(float, notify=touchSizeChanged)
+    def touchSize(self):
+        return zyntouch.factor(self._touch_size)
+
+    @Property(int, notify=touchSizeChanged)
+    def touchSizePercent(self):
+        return self._touch_size
+
+    @Slot(int)
+    def setTouchSize(self, percent):
+        """Admin > Touch Size: applied at once and saved (ZYNTHIAN_UI_TOUCH_SIZE)"""
+        percent = zyntouch.clamp(percent)
+        try:
+            zynconf.save_config({zyntouch.VAR: zyntouch.setting_value(percent)})
+        except Exception as e:
+            logging.warning(f"Can't save the touch size: {e}")
+        if percent != self._touch_size:
+            self._touch_size = percent
+            logging.info(f"Touch size {percent}%")
+            self.touchSizeChanged.emit()
 
     @Property(bool, notify=touchColumnChanged)
     def touchColumn(self):
@@ -2277,7 +2370,16 @@ class ZynUI(QObject, zynthian_websocket_feedback):
 
     @Slot(str)
     def openChainScreen(self, name):
-        """Chain control's sidebar: chain_options, midi_in, midi_out, audio_out"""
+        """Chain control's sidebar: chain_options, processor_options, midi_in, midi_out, audio_out.
+        In the daw layout they show in chain control's control pane; from the side pane while one
+        is shown there (or one of its submenus): instead of it (the same one again: closed)"""
+        host, pane, sheet = self.presented()
+        if pane is not None and sheet is None and pane == self.current_screen:
+            root = self.control_pane_root()
+            # back to the host (the menu and its submenus closed), then the other menu
+            self.close_control_pane()
+            if root == name:
+                return
         self.show_screen(name)
 
     def cuia_chain_options(self, params=None):

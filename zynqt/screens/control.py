@@ -348,6 +348,10 @@ def organelle_kit_switches():
     return kit_switches(zynthian_gui_config.check_wiring_layout, zynthian_gui_config.touch_navigation)
 
 
+# The daw layout's chain pane shown (docs/qt-layout-modes.md "The chain pane")
+CHAIN_PANE_VAR = "ZYNTHIAN_QT_CHAIN_PANE"
+
+
 class ChainControl(QObject):
     name = "chain_control"
 
@@ -358,6 +362,7 @@ class ChainControl(QObject):
     modeChanged = Signal()
     selectPathChanged = Signal()
     controlLayoutChanged = Signal()
+    chainPaneChanged = Signal()
     # The grid layouts: show the selected page's widget over its cells (name and value text of
     # the controller that changed; "": the page was selected)
     gridWidgetPoke = Signal(str, str)
@@ -381,6 +386,10 @@ class ChainControl(QObject):
         # Tk's modes (zynthian_gui_control / chain_control): "control" (the knobs turn the
         # controllers) or "select" (the chain is shown: knob 3 the page, knob 2 the processor)
         self._mode = "control"
+        # The daw layout's chain pane (ChainSidePane.qml): shown or hidden by its toggle (the top
+        # bar's view button), independent of select mode; ZYNTHIAN_QT_CHAIN_PANE "on" / "off"
+        # (default on), saved when toggled
+        self._chain_pane = os.environ.get(CHAIN_PANE_VAR, "on").strip().lower() != "off"
         # A processor without chain (tempo, ALSA mixer), shown instead of the active chain
         self.special_processor = None
         self._timer = QTimer(self, interval=50)
@@ -829,7 +838,8 @@ class ChainControl(QObject):
             else:
                 link = ""
             out.append({"title": n["title"], "kind": kind, "link": link, "bypassed": bypassed,
-                        "isProcessor": not isinstance(proc, str)})
+                        "isProcessor": not isinstance(proc, str),
+                        "screen": self._NODE_SCREENS.get(proc, "") if isinstance(proc, str) else ""})
         return out
 
     @Property(int, notify=pageChanged)
@@ -857,6 +867,11 @@ class ChainControl(QObject):
         proc = nodes[i]["proc"]
         if self.ui.movingProcessor:
             self.ui.endMoveProcessor()
+        if not (isinstance(proc, str) and proc in self._NODE_SCREENS):
+            # (the daw layout: a menu in the control pane closes, the controllers come back; the
+            # selected processor's tap only that, not its options)
+            if self._leave_control_pane() and i == self.chainNode:
+                return
         if proc == "chain_controllers":
             first = next((r for r, e in enumerate(self.pages.entries)
                           if not e["separator"] and e["data"][0] == "chain"), None)
@@ -871,14 +886,73 @@ class ChainControl(QObject):
 
     @Slot(int)
     def nodeLongPressed(self, i):
-        """Long press on a processor node: move it (zynthian_side_chain.on_long_press)"""
+        """Long press on a processor node: move it (zynthian_side_chain.on_long_press). The daw
+        layout's chain pane: its options, in the control pane (moving is one of them)"""
         nodes = getattr(self, "_nodes", None) or self._chain_nodes()
         if 0 <= i < len(nodes) and not isinstance(nodes[i]["proc"], str):
             proc = nodes[i]["proc"]
+            if getattr(self.ui, "_layout_mode", "keypad") == "daw":
+                root = getattr(self.ui, "control_pane_root", None)
+                if self.ui.current_processor is proc and callable(root) and root() == "processor_options":
+                    return      # (its options are shown already)
+                if self.ui.current_processor is not proc:
+                    # (another processor's options shown: closed first, chain control rebuilt)
+                    self._leave_control_pane()
+                    if proc in self._processors:
+                        self.selectProcessor(self._processors.index(proc))
+                self.ui.openChainScreen("processor_options")
+                return
             if proc in self._processors:
                 self.selectProcessor(self._processors.index(proc))
             if self.chain_manager.can_move_processor(proc):
                 self.ui.start_move_processor(proc, stay=True)
+
+    # The chain pane (ChainSidePane.qml, the daw layout): the chains, the previous / next one. A
+    # menu shown in the control pane (Chain Options, MIDI input, audio output of the chain shown)
+    # closes first: chain control is shown again, then the chain changes, as the arrows do there
+
+    @Property("QVariantList", notify=processorsChanged)
+    def chains(self):
+        """The chains in zynthian's order: name, chan (from 1; 0: none), colorIndex, current"""
+        cm = self.chain_manager
+        active = cm.get_active_chain()
+        out = []
+        for i, chain in enumerate(list(getattr(cm, "chains", {}).values())):
+            name = ""
+            for getter in ("get_title", "get_name"):
+                try:
+                    name = getattr(chain, getter)() or ""
+                except Exception:
+                    pass
+                if name:
+                    break
+            chan = getattr(chain, "midi_chan", None)
+            out.append({"name": name or f"Chain {chain.chain_id}",
+                        "chan": chan + 1 if isinstance(chan, int) and chan < 16 else 0,
+                        "colorIndex": i, "current": chain is active})
+        return out
+
+    def _leave_control_pane(self):
+        """True when a menu was shown in the control pane (and is closed now)"""
+        close = getattr(self.ui, "close_control_pane", None)
+        return bool(close is not None and close())
+
+    @Slot(int)
+    def chainStep(self, step):
+        """The previous (-1) / next (1) chain"""
+        self._leave_control_pane()
+        if step > 0:
+            self.chain_manager.next_chain(step)
+        elif step < 0:
+            self.chain_manager.previous_chain(-step)
+
+    @Slot(int)
+    def selectChain(self, i):
+        """The chain at index i of chains"""
+        ids = list(getattr(self.chain_manager, "chains", {}))
+        if 0 <= i < len(ids):
+            self._leave_control_pane()
+            self.chain_manager.set_active_chain_by_id(ids[i])
 
     @Property(str, notify=selectPathChanged)
     def selectPath(self):
@@ -1441,8 +1515,10 @@ class ChainControl(QObject):
 
     def show_menu(self):
         """MENU (zynthian_gui_chain_control.show_menu): in select mode the processor's options,
-        else select mode"""
-        if self._mode == "select" or not self.isChain:
+        else select mode. The daw layout (its OPT button): the processor's options at once; the
+        chain pane, a toggle of its own, is the touch way to the chain there, select mode stays
+        for SELECT and the knobs"""
+        if self._mode == "select" or not self.isChain or getattr(self.ui, "_layout_mode", "keypad") == "daw":
             # (the special processors' screens are Tk's plain control screen: its menu)
             self.show_menu_processor()
         else:
@@ -1611,6 +1687,54 @@ class ChainControl(QObject):
         if self._widget_type == "organelle":
             return self.organelle_keys.labels()
         return {}
+
+    # The view buttons' glyphs (ForkAwesome): what a tap switches to; the chain pane's toggle
+    GLYPH_CONTROLLERS = "\uf1de"    # sliders
+    GLYPH_WIDGET = "\uf1fe"         # area-chart
+    GLYPH_PANE = "\uf0db"           # columns
+
+    # The daw layout's chain pane: shown / hidden by its toggle
+
+    @Property(bool, notify=chainPaneChanged)
+    def chainPaneShown(self):
+        return self._chain_pane
+
+    @Slot()
+    def toggleChainPane(self):
+        self.set_chain_pane(not self._chain_pane)
+
+    def set_chain_pane(self, shown, save=True):
+        shown = bool(shown)
+        if shown != self._chain_pane:
+            self._chain_pane = shown
+            self.chainPaneChanged.emit()
+        if save:
+            try:
+                import zynconf
+                zynconf.save_config({CHAIN_PANE_VAR: "on" if shown else "off"})
+            except Exception as e:
+                logging.warning(f"Can't save the chain pane setting: {e}")
+
+    def view_button(self):
+        """The top bar's view buttons (zynqt.bar_actions, daw layout): the chain pane's toggle (a
+        chain, not a special processor's screen; lit while shown), then the page's third-party
+        widget (on the widget shim: widgetType "tk") or the controllers, as the shim's bars do
+        (its toggleCollapsed): none without such a widget, or while select mode hides it"""
+        buttons = []
+        if self.isChain:
+            buttons.append({"id": "pane", "glyph": self.GLYPH_PANE, "lit": self._chain_pane,
+                            "title": "Hide the chain pane" if self._chain_pane else "Show the chain pane",
+                            "tap": self.toggleChainPane})
+        v = self.tk_view
+        if v is None or self._widget_type != "tk" or not getattr(v, "active", False):
+            return buttons
+        if self.selectMode and getattr(v, "hideOnSelect", False):
+            return buttons
+        collapsed = bool(getattr(v, "collapsed", False))
+        buttons.append({"id": "view", "glyph": self.GLYPH_WIDGET if collapsed else self.GLYPH_CONTROLLERS,
+                        "title": "Show widget" if collapsed else "Show controllers",
+                        "tap": v.toggleCollapsed})
+        return buttons
 
     def cuia_program_change(self, params=None):
         proc = self._sl_alt()

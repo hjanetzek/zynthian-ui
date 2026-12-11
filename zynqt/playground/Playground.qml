@@ -1,7 +1,8 @@
 // The theme playground's window (zynqt/playground/playground.py): a sidebar with the parameters,
 // the stage with a screen of the real theme QML at the chosen window size and scale (shrunk to
-// fit the window if it is larger). Screens: the mixer / launcher; add more to `screens` below
-// (and the models they need to fakes.py).
+// fit the window if it is larger). Screens: the mixer / launcher, chain control (with
+// FakeChainControl.qml); add more to the stage's Loader below (and the models they need to fakes.py
+// or a Fake*.qml).
 import QtQuick
 import QtQuick.Controls as QC
 import QtQuick.Layouts
@@ -10,8 +11,8 @@ import "../qml/+v4" as V4
 
 QC.ApplicationWindow {
     id: win
-    width: 1500
-    height: 900
+    width: pg.shotMode ? 360 + logicalW : 1500
+    height: pg.shotMode ? 40 + logicalH : 900
     visible: true
     title: "zynthian theme playground: " + pg.params.theme
 
@@ -50,16 +51,51 @@ QC.ApplicationWindow {
             o[s.name] = SnapParams[s.name]
         return o
     }
-    Component.onCompleted: {
-        for (const k in pg.snap)
-            SnapParams[k] = pg.snap[k]
-    }
-
     Binding { target: Theme; property: "screenWidth"; value: stage.width }
     Binding { target: Theme; property: "screenHeight"; value: stage.height }
     Binding { target: Theme; property: "uiScale"; value: win.p.uiScale }
     Binding { target: Theme; property: "layoutMode"; value: win.p.layout }
     Binding { target: Theme; property: "animationsEnabled"; value: win.p.animations }
+    // the screen's pixels per mm in logical pixels (Main.qml: Screen.pixelDensity)
+    Binding { target: SnapParams; property: "pixelsPerMm"; value: win.p.ppmm / win.p.dpr }
+    Binding { target: Theme; property: "pixelsPerMm"; value: win.p.ppmm / win.p.dpr }
+    // Admin > Touch Size
+    Binding { target: Theme; property: "touchScale"; value: win.p.touchSize }
+
+    // Chain control's model
+    FakeChainControl {
+        id: fakeCc
+        objectName: "fakeCc"
+        chainCount: win.p.chains
+        midiOnly: Math.min(win.p.midiOnly, win.p.chains)
+        items: win.p.ccItems
+        controlLayout: win.p.controlLayout
+        selectMode: win.p.selectMode
+        activeChain: Math.min(win.p.ccChain, win.p.chains)
+        longNames: win.p.longNames
+        widget: win.p.ccWidget
+        qtWidget: win.p.ccQtWidget
+        chainPaneShown: win.p.ccPane
+        onChainPaneToggled: (shown) => pg.set("ccPane", shown)
+        onChainSelected: (i) => pg.set("ccChain", i)
+    }
+    // The daw bar's actions as the top bar reads them (zynqt.bar_actions: only the view button,
+    // only in the daw layout, as BarActions)
+    QtObject {
+        id: fakeBarActions
+        readonly property var items: []
+        readonly property string hint: ""
+        readonly property bool on: win.p.layout === "daw" && win.p.screen === "chain_control"
+        readonly property var viewButtons: on ? fakeCc.viewButtons : []
+        readonly property var viewButton: viewButtons.length ? viewButtons[0] : ({})
+        function triggerView(id) { fakeCc.triggerViewId(id || "pane") }
+    }
+    Component.onCompleted: {
+        for (const k in pg.snap)
+            SnapParams[k] = pg.snap[k]
+        zyn.chainControl = fakeCc
+        zyn.barActions = fakeBarActions
+    }
 
     // -- the sidebar --------------------------------------------------------------------------------
     QC.ScrollView {
@@ -128,6 +164,48 @@ QC.ApplicationWindow {
             IntField { label: "Clip name length (0 short)"; name: "titleLength"; from: 0; to: 40 }
             IntField { label: "Selected chain (-1 none)"; name: "activeChain"; from: -1; to: 63 }
             IntField { label: "Selected phrase"; name: "phrase"; from: 0; to: 63 }
+
+            Heading { text: "Chain control" }
+            Field {
+                label: "Control layout"
+                QC.ComboBox {
+                    Layout.fillWidth: true
+                    model: pg.controlLayouts
+                    currentIndex: pg.controlLayouts.indexOf(win.p.controlLayout)
+                    onActivated: (i) => pg.set("controlLayout", pg.controlLayouts[i])
+                }
+            }
+            IntField { label: "Current chain"; name: "ccChain"; from: 0; to: 64 }
+            IntField { label: "Processors"; name: "ccItems"; from: 1; to: 12 }
+            Field {
+                label: "Select mode"
+                QC.Switch { checked: win.p.selectMode; onToggled: pg.set("selectMode", checked) }
+            }
+            Field {
+                label: "Long names"
+                QC.Switch { checked: win.p.longNames; onToggled: pg.set("longNames", checked) }
+            }
+            Field {
+                label: "Synth widget"
+                QC.Switch { checked: win.p.ccWidget; onToggled: pg.set("ccWidget", checked) }
+            }
+            Field {
+                label: "Qt widget (filter)"
+                QC.Switch { checked: win.p.ccQtWidget; onToggled: pg.set("ccQtWidget", checked) }
+            }
+            Field {
+                label: "Chain pane (daw)"
+                QC.Switch { checked: win.p.ccPane; onToggled: pg.set("ccPane", checked) }
+            }
+            RealField { label: "Screen px/mm"; name: "ppmm"; from: 2; to: 20; stepSize: 0.1; target: pg.params }
+            RealField { label: "Touch size"; name: "touchSize"; from: 0.7; to: 2; stepSize: 0.05; target: pg.params }
+            QC.Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                font.pixelSize: 11
+                text: "opened: " + (fakeCc.openedScreen || "-") + "\nlogical " + (win.p.ppmm / win.p.dpr).toFixed(2)
+                      + " px/mm; finger " + Theme.fingerPx + " px (" + Theme.fingerMm + " mm), min " + Theme.fingerMinPx + " px"
+            }
 
             Heading { text: "Scroll feel (SnapParams)" }
             Repeater {
@@ -203,13 +281,24 @@ QC.ApplicationWindow {
             transformOrigin: Item.TopLeft
             clip: true
             Rectangle { anchors.fill: parent; color: Theme.background }
+            // The top bar (the theme's TopBar.qml on the fake zyn: status, chain control, the view
+            // button of fakeBarActions)
+            TopBar {
+                id: topBar
+                objectName: "topBar"
+                visible: win.p.screen === "chain_control"
+                width: parent.width
+                height: !visible ? 0 : Theme.elbow ? Theme.topBarHeight + Theme.elbowBar - 4 : Theme.topBarHeight
+                title: fakeCc.chain.name
+            }
             Loader {
                 id: screen
                 anchors.left: parent.left
                 anchors.right: parent.right
-                anchors.top: parent.top
+                anchors.top: topBar.bottom
                 anchors.bottom: bar.visible ? bar.top : parent.bottom
-                sourceComponent: win.p.theme === "v4" ? v4Mixer : mixerScreen
+                sourceComponent: win.p.screen === "chain_control" ? chainControl
+                                 : win.p.theme === "v4" ? v4Mixer : mixerScreen
             }
             // The daw layout's bar (a stand-in: its height, LayoutDaw.qml needs the whole UI)
             Rectangle {
@@ -232,6 +321,34 @@ QC.ApplicationWindow {
     // The screens (the theme's file of each name: MixerScreen is tk's, slate's or classic's)
     Component { id: mixerScreen; MixerScreen {} }
     Component { id: v4Mixer; V4.V4Mixer {} }
+    // Chain control: the daw layout's control pane bound to the fakes when the screen has one
+    // (v4's own screen has not: the properties set at load, not declared here)
+    Component { id: chainControl; ChainControlScreen { cc: fakeCc } }
+    Connections {
+        target: screen
+        function onLoaded() {
+            const it = screen.item
+            if (!it || it.controlPaneBody === undefined)
+                return
+            it.controlPaneShown = Qt.binding(() => it.touchPane && fakeCc.paneOpen)
+            it.controlPaneTitle = Qt.binding(() => fakeMenu.title)
+            it.controlPaneScreen = Qt.binding(() => fakeCc.paneOpen ? fakeCc.openedScreen : "")
+            it.closeControlPane = function () { fakeCc.closePane() }
+            menuView.parent = it.controlPaneBody
+        }
+    }
+    SelectorScreen {
+        id: menuView
+        anchors.fill: parent
+        visible: parent !== null && fakeCc.paneOpen && win.p.layout === "daw" && win.p.screen === "chain_control"
+        screen: fakeMenu
+        compact: width < Theme.fingerPx * 14
+    }
+    FakeSelectorScreen {
+        id: fakeMenu
+        name: fakeCc.paneOpen ? fakeCc.openedScreen : "chain_options"
+        chainName: fakeCc.chain.name
+    }
 
     component Heading: QC.Label {
         Layout.topMargin: 10

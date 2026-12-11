@@ -15,8 +15,18 @@ import QtQuick
 Rectangle {
     id: root
 
-    readonly property var cc: zyn.chainControl
-    readonly property bool chainShown: cc.selectMode && cc.isChain
+    // (set by the theme playground: its fake chain control)
+    property var cc: zyn.chainControl
+    // The side column: Tk's side chain in select mode (keypad layout); the daw layout's chain pane
+    // by its own toggle (cc.chainPaneShown: the top bar's view button), non-modal: the
+    // controllers, the widget and the top bar stay chain control's beside it
+    readonly property bool chainShown: cc.isChain && (touchPane ? cc.chainPaneShown === true : cc.selectMode)
+    // The daw layout: the chain pane (ChainSidePane: slim items, previous / next chain, the chains
+    // list) instead of Tk's side chain
+    readonly property bool touchPane: Theme.layoutMode === "daw"
+    readonly property real sideWidth: !chainShown ? 0
+                                      : touchPane ? Math.round(Math.max(3.2 * Theme.fingerPx, Math.min(5 * Theme.fingerPx, 0.2 * width)))
+                                      : Math.floor(0.2 * width)
     readonly property bool gridShown: cc.gridShown
     readonly property bool widgetHalf: ["audio_file", "envelope", "filter", "drawbar", "unsupported"].indexOf(cc.widgetType) >= 0
     // A third-party widget on the widget shim (widgetType "tk", zynqt/widget_shim.py): placed by
@@ -33,15 +43,26 @@ Rectangle {
     // under the finger moves); the list's TapHandlers select a page on a tap between controls
     readonly property bool tkCovers: tkShown && tkReserve === 0
 
+    // The daw layout: a menu (Chain Options, MIDI input, audio output: zyn.paneList, the current
+    // screen or the one under its sheet) in the control pane, right of the chain pane, instead of
+    // full screen; Main.qml puts its view into controlPaneBody. Its close button is BACK, as a
+    // sheet's (zyn.dismissSheet). The playground sets these to its fakes
+    property bool controlPaneShown: touchPane && zyn.paneShown === true
+    property string controlPaneTitle: zyn.paneList ? zyn.paneList.title : ""
+    // the pane screen the menu's stack started with (its node is marked in the chain pane)
+    property string controlPaneScreen: controlPaneShown ? (zyn.paneRoot || zyn.paneScreen) : ""
+    property var closeControlPane: function () { zyn.dismissSheet() }
+    readonly property alias controlPaneBody: controlPaneBody
+
     color: Theme.background
 
     // Side chain (zynthian_side_chain): blocks coloured by kind, lines between them
     Rectangle {
         id: side
         x: 0
-        width: root.chainShown ? Math.floor(0.2 * root.width) : 0
+        width: root.sideWidth
         height: root.height
-        visible: root.chainShown
+        visible: root.chainShown && !root.touchPane
         color: Theme.sideChainBackground
 
         readonly property int blockWidth: 2 * Math.floor(0.45 * width)
@@ -88,12 +109,28 @@ Rectangle {
         }
     }
 
+    ChainSidePane {
+        id: pane
+        objectName: "chainPane"
+        width: root.sideWidth
+        height: root.height
+        visible: root.chainShown && root.touchPane
+        cc: root.cc
+        openScreen: root.controlPaneScreen
+        // the page's Qt widget where the control area shows none: the Grid layouts (their
+        // envelope cells show the envelope; a third-party widget has its own area and switch)
+        widgetShown: root.cc.gridPagesLayout === true && root.gridShown
+                     && ["", "tk", "envelope", "unsupported"].indexOf(root.cc.widgetType) < 0
+    }
+
     // The control subscreen
     Item {
         id: sub
-        x: side.visible ? side.width + 2 : 0
+        x: side.visible || pane.visible ? root.sideWidth + 2 : 0
         width: root.width - x
         height: root.height
+        // (covered by the control pane: its controllers and grid take no input)
+        enabled: !root.controlPaneShown
 
         // Controllers (zynthian_gui_control's sidebar: SHOW/HIDE_SIDEBAR)
         Column {
@@ -204,8 +241,8 @@ Rectangle {
             sourceComponent: Component { GridPages { cc: root.cc } }
         }
 
-        // The widget shim's area (its QML: the widget, a bar to collapse it); created when a
-        // third-party widget is first shown
+        // The widget shim's area (its QML: the widget, in the keypad layout with a bar to collapse
+        // it); created when a third-party widget is first shown
         Loader {
             id: tkArea
             anchors.fill: parent
@@ -217,6 +254,11 @@ Rectangle {
             readonly property color barColor: Theme.listBackground
             readonly property color textColor: Theme.text
             readonly property string fontFamily: Theme.fontFamily
+            // The daw layout switches widget / controllers with the top bar's view button
+            // (ChainControl.view_button): the shim leaves out its own bars (the one above the
+            // widget, the one at the bottom while collapsed), their height goes to the widget and
+            // the controllers. The keypad layout keeps them
+            readonly property bool hostViewSwitch: root.touchPane
             // the whole theme, for the shim's manual QML ports of third-party widgets
             readonly property var theme: Theme
             Connections {
@@ -239,6 +281,57 @@ Rectangle {
         ModulationDetail {
             anchors.fill: parent
             cc: root.cc
+        }
+    }
+
+    // The control pane: a menu over the control subscreen (the daw layout), a header with its
+    // title and the close button (BACK's plate, as the sheet's), the menu's view below
+    Rectangle {
+        id: controlPane
+        objectName: "controlPane"
+        x: sub.x
+        width: sub.width
+        height: root.height
+        visible: root.controlPaneShown
+        color: Theme.listBackground
+        // touches stay here
+        MouseArea { anchors.fill: parent; onWheel: (wheel) => wheel.accepted = false }
+
+        Item {
+            id: paneHeader
+            width: parent.width
+            height: Math.max(Theme.fingerMinPx, Math.round(Theme.barHeight * 0.85))
+            Rectangle { anchors.fill: parent; color: Theme.background }
+            Label {
+                anchors.left: parent.left
+                anchors.leftMargin: Theme.listTextMargin
+                anchors.right: paneClose.left
+                anchors.verticalCenter: parent.verticalCenter
+                elide: Text.ElideRight
+                text: root.controlPaneTitle
+                color: Theme.text
+                size: Theme.listTextSize
+                title: true
+            }
+            BarButton {
+                id: paneClose
+                objectName: "controlPaneClose"
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                width: Math.max(height, Theme.fingerPx)
+                key: 12          // BACK's plate and LED
+                glyph: "\uf00d"
+                onTapped: root.closeControlPane()
+            }
+        }
+        Item {
+            id: controlPaneBody
+            objectName: "controlPaneBody"
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: paneHeader.bottom
+            anchors.bottom: parent.bottom
         }
     }
 }

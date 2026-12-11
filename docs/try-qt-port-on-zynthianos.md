@@ -123,7 +123,7 @@ The script never updates anything by itself, and upstream's update doesn't know 
 
 2026-12-01 in a QEMU VM with the official ZynthianOS Pi image (`zynthianos-last-stable`, vangelis
 2610, aarch64, Debian trixie, glibc 2.41, Python 3.13) on QEMU's emulated Cortex-A72 (TCG, about
-a slow Pi 4; zynwidgets' `tools/vm/zos_vm.sh`), Dummy sound card, 800x480, touch only. Times are
+a slow Pi 4; uniwidgets' `tools/vm/zos_vm.sh`), Dummy sound card, 800x480, touch only. Times are
 the emulated CPU's; a Pi 4 is several times faster.
 
 | Step | Time | Result |

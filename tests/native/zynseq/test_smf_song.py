@@ -42,11 +42,17 @@ def rig(jack_server, zynseq):
 
 @pytest.fixture
 def song(seq, rig):
-    """two_hands.mid imported into a new scene; the rig's recording cleared"""
+    """two_hands.mid imported into a new scene; the rig's recording cleared. Stops the transport
+    afterwards"""
     ref, plan = smfsong.import_smf(seq, SONG)
     rig.run(0.2)
     rig.rec.clear()
-    return seq, ref, plan
+    yield seq, ref, plan
+    # the transport stops at a bar line once nothing plays: stopped here, so that the next tests
+    # (zynsmf's player follows the transport) start with it stopped
+    seq.stop()
+    seq.transportStop(255)
+    rig.run(0.5)
 
 
 def seconds_of(smf):

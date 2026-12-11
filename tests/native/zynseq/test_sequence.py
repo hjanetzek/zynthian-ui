@@ -327,6 +327,31 @@ def test_located_sequence_plays_from_inside_its_pattern(long_song, rig, offset):
         assert ons[1][0] - ons[0][0] == BEAT
 
 
+def test_sequence_timebase_sets_tempo_and_time_signature(long_song, rig):
+    """A sequence's timebase events (addTempoEvent/addTimeSigEvent) apply while it plays: 120 BPM in 4/4,
+    60 BPM from bar 2 (beat 4), 3/4 from bar 3 (beat 8). They were saved but never played."""
+    long_song.addTimeSigEvent(*SEQ0, 1, 4)
+    long_song.addTempoEvent(*SEQ0, 120.0, 1, 0)
+    long_song.addTempoEvent(*SEQ0, 60.0, 2, 0)
+    long_song.addTimeSigEvent(*SEQ0, 3, 3)
+    samples = []
+    rig.rec.hooks.append(lambda frame, n: samples.append((long_song.getTempo(), long_song.getBpb())))
+    try:
+        long_song.setPlayState(*SEQ0, STARTING)
+        rig.run(15.0)                                                # 4 beats at 120 (2 s), 12 at 60 (12 s)
+    finally:
+        rig.rec.hooks.clear()
+    ons = [f for f, d in rig.rec.midi["out"] if d[0] == 0x93]
+    assert len(ons) == 16
+    assert ons[1] - ons[0] == BEAT                                   # 120 BPM
+    assert ons[6] - ons[5] == pytest.approx(2 * BEAT, abs=2)         # 60 BPM
+    states = []
+    for st in samples:
+        if not states or states[-1] != st:
+            states.append(st)
+    assert states[-2:] == [(60.0, 4), (60.0, 3)]
+
+
 def test_jack_position_moves_within_the_beat_and_counts_bars(song, rig):
     """zynseq is the JACK timebase master: BBT followers (the Electra emulator, tempo-synced plugins)
     need the tick within the beat and a bar that counts on, not a position in beat steps that

@@ -153,6 +153,34 @@ Timebase* Sequence::getTimebase() {
     return &m_timebase;
 }
 
+float Sequence::getTriggeredTempo() {
+    return isPhraseLauncher() ? m_fTempo : m_fTimebaseTempo;
+}
+
+uint8_t Sequence::getTriggeredTimeSig() {
+    return isPhraseLauncher() ? m_nTimeSig : m_nTimebaseTimeSig;
+}
+
+uint32_t Sequence::getTimebaseEventTime(size_t index) {
+    uint32_t nBarStart = 0;
+    uint16_t nBar = 1;
+    uint8_t nTimeSig = (m_pPhraseSequence && m_pPhraseSequence->getTimeSig()) ? m_pPhraseSequence->getTimeSig() : DEFAULT_BPB;
+    for (size_t nIndex = 0; nIndex <= index; ++nIndex) {
+        TimebaseEvent* pEvent = m_timebase.getEvent(nIndex);
+        if (!pEvent)
+            return 0xFFFFFFFF;
+        if (pEvent->bar > nBar) {
+            nBarStart += (pEvent->bar - nBar) * nTimeSig * PPQN_INTERNAL;
+            nBar = pEvent->bar;
+        }
+        if (nIndex == index)
+            return nBarStart + pEvent->clock;
+        if (pEvent->type == TIMEBASE_TYPE_TIMESIG && pEvent->value)
+            nTimeSig = pEvent->value;
+    }
+    return 0xFFFFFFFF;
+}
+
 void Sequence::locate(uint32_t position) {
     m_nPosition = position;
     m_bSeek = true;
@@ -192,7 +220,7 @@ void Sequence::setPlayState(uint8_t state, bool updatePhrase) {
     if (m_nState == STOPPED)
         m_nPosition = 0;
     else if (m_nState == PLAYING && (nState == STOPPED || nState == STARTING))
-        m_bSeek = true; // Tracks start from the play position
+        m_bSeek = true; // Tracks and timebase start from the play position
 
     if (updatePhrase)
         updatePhraseState();
@@ -312,10 +340,24 @@ uint8_t Sequence::clock(uint32_t nTime, bool bSync, uint8_t nTimeSig) {
         // Still playing so iterate through tracks
         if (m_nState == PLAYING || m_nState == STOPPING || m_nState == STOPPING_SYNC) {
             if (m_bSeek) {
-                // Started or located: position the tracks within their patterns
+                // Started or located: position the tracks within their patterns, replay the timebase up to here
                 m_bSeek = false;
                 for (auto it = m_vTracks.begin(); it != m_vTracks.end(); ++it)
                     (*it).setPosition(m_nPosition);
+                m_nNextTimebaseEvent = 0;
+                m_nNextTimebaseTime = getTimebaseEventTime(0);
+            }
+            // Timebase events (tempo, time signature) up to this clock
+            while (m_nNextTimebaseTime <= m_nPosition) {
+                TimebaseEvent* pEvent = m_timebase.getEvent(m_nNextTimebaseEvent);
+                if (pEvent->type == TIMEBASE_TYPE_TEMPO && pEvent->value) {
+                    m_fTimebaseTempo = pEvent->value / 100.0;
+                    nReturn |= CLOCK_TRIG_TEMPO;
+                } else if (pEvent->type == TIMEBASE_TYPE_TIMESIG && pEvent->value) {
+                    m_nTimebaseTimeSig = pEvent->value;
+                    nReturn |= CLOCK_TRIG_TIMESIG;
+                }
+                m_nNextTimebaseTime = getTimebaseEventTime(++m_nNextTimebaseEvent);
             }
             bool trig = false;
             for (auto it = m_vTracks.begin(); it != m_vTracks.end(); ++it)
@@ -329,6 +371,7 @@ uint8_t Sequence::clock(uint32_t nTime, bool bSync, uint8_t nTimeSig) {
             if (m_nState == PLAYING) {
                 m_nCount += nCountInc;
                 m_nPosition = 0;
+                m_bSeek = true; // Replay the timebase from the start
                 // Stop when not looping forever and reached the number of repeats
                 if (m_nRepeat != 255 and m_nCount >= m_nRepeat) {
                     nReturn |= CLOCK_TRIG_SEQEND;
@@ -349,8 +392,6 @@ uint8_t Sequence::clock(uint32_t nTime, bool bSync, uint8_t nTimeSig) {
     if (m_bStateChanged) {
         m_bChanged = true;
         m_bStateChanged = false;
-        if (m_nState == PLAYING)
-            m_pNextTimebaseEvent = m_timebase.getFirstTimebaseEvent();
     }
 
     return nReturn;

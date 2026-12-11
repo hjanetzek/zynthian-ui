@@ -295,13 +295,13 @@ uint8_t SequenceManager::clock(uint32_t nTime, EvSchedule* pSchedule, bool bSync
             }
             if (nEventType & CLOCK_TRIG_TEMPO) {
                 // Tempo change
-                float tempo = pSequence->getTempo();
+                float tempo = pSequence->getTriggeredTempo();
                 m_bTempoChanged |= (m_fTempo != tempo);
                 m_fTempo = tempo;
             }
             if (nEventType & CLOCK_TRIG_TIMESIG) {
                 // Time signature change
-                uint8_t nTimeSig = pSequence->getTimeSig();
+                uint8_t nTimeSig = pSequence->getTriggeredTimeSig();
                 if (nTimeSig) {
                     m_bTimeSigChanged |= (m_nTimeSig != nTimeSig);
                     m_nTimeSig = nTimeSig;

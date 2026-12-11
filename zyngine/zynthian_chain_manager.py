@@ -516,7 +516,7 @@ class zynthian_chain_manager:
                 lib_zyncore.zmop_set_flag_dropnote(chain.zmop_index, int(drop))
                 if drop:
                     # The notes sounding through the chain: their note offs are dropped from now
-                    lib_zyncore.ui_send_all_notes_off_chan(chain.zmop_index)
+                    lib_zyncore.ui_send_all_notes_off_chain(chain.zmop_index)
                 chain._midi_dropping = drop
 
     def remove_chain(self, chain_id, stop_engines=True, fast_refresh=True):

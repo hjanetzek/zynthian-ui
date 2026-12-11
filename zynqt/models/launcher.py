@@ -178,6 +178,9 @@ class Launcher(QObject):
                          None, None))
             opts.append((f"Rename ({name})" if name else "Rename", lambda: self._rename(phrase, chan, name), None, None))
         opts.append(("Sequence options", lambda: self.phrase_menu(chan), None, None))
+        if pattern is not None:
+            opts.append(("Show in arranger", lambda: self.ui.arranger.show_sequence((zs.scene, phrase, chan)),
+                         None, None))
         self.ui.show_options(f"Pad: {name}" if name else "Pad", opts)
 
     def _bpb(self, phrase):

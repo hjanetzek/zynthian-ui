@@ -43,11 +43,11 @@ PANE_SUBSCREENS = ("bank", "preset", "anton_ports", "option")
 # action), as the V5 keypad's keys. MIXER toggles mixer <-> launcher (the V5's MIX key goes to the
 # ALSA mixer from the mixer instead: the bar has no PAD key, the ALSA mixer is in the main menu);
 # CHAIN is the V5's CTRL key (chain control -> presets -> banks -> back); ZS3 the V5's ZS3 key
-# (ZS3 -> snapshots); STEP the pattern editor
+# (ZS3 -> snapshots); STEP the pattern editor and the arranger (step_cuia)
 PANEL_SWITCHES = {
     "mixer": ("SCREEN_AUDIO_MIXER", "SCREEN_LAUNCHER"),
     "chain": ("CHAIN_CONTROL", "BANK_PRESET"),
-    "step": ("SCREEN_PATTERN_EDITOR", ""),
+    "step": ("SCREEN_PATTERN_EDITOR", "SCREEN_ARRANGER"),
     "zs3": ("SCREEN_ZS3", "SCREEN_SNAPSHOT"),
 }
 
@@ -127,9 +127,23 @@ def pane_root(history, host):
     return history[i + 1] if i + 1 < len(history) else None
 
 
+def step_cuia(current, last="pattern_editor"):
+    """STEP's CUIA: on the pattern editor the arranger, on the arranger the pattern editor (the
+    sequencer's two views), elsewhere the one shown last"""
+    short, bold = PANEL_SWITCHES["step"]
+    if current == "pattern_editor":
+        return bold
+    if current == "arranger":
+        return short
+    return bold if last == "arranger" else short
+
+
 def current_panel(workflow, current):
     """The daw bar's panel button that is lit for the screen shown: by the screen (mixer and
-    launcher: "mixer") or by its workflow (keypad_leds.current_workflow), "" for none"""
+    launcher: "mixer", the arranger: "step") or by its workflow (keypad_leds.current_workflow), ""
+    for none"""
     if current in ("mixer", "launcher"):
         return "mixer"
+    if current == "arranger":
+        return "step"
     return PANEL_OF_WORKFLOW.get(workflow or "", "")

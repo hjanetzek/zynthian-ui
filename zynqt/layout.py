@@ -144,6 +144,6 @@ def current_panel(workflow, current):
     for none"""
     if current in ("mixer", "launcher"):
         return "mixer"
-    if current == "arranger":
+    if current in ("arranger", "note_view"):
         return "step"
     return PANEL_OF_WORKFLOW.get(workflow or "", "")

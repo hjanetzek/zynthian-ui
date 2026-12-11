@@ -181,6 +181,8 @@ class Launcher(QObject):
         if pattern is not None:
             opts.append(("Show in arranger", lambda: self.ui.arranger.show_sequence((zs.scene, phrase, chan)),
                          None, None))
+            opts.append(("Show as notes", lambda: self.ui.note_view.show_sequence((zs.scene, phrase, chan)),
+                         None, None))
         self.ui.show_options(f"Pad: {name}" if name else "Pad", opts)
 
     def _bpb(self, phrase):

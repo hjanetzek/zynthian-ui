@@ -42,6 +42,7 @@ from zynqt.screens.chain_screens import Bank, Engine, MidiChannel, Preset, has_b
 from zynqt.models.control_xy import ControlXY
 from zynqt.models.arranger import Arranger
 from zynqt.models.launcher import Launcher
+from zynqt.models.note_view import NoteView
 from zynqt.bar_actions import BarActions
 from zynqt.keypad_leds import KeypadLeds, current_screen_switch, current_workflow
 from zynqt import layout as zynlayout
@@ -67,7 +68,7 @@ from zynqt.ws_keys import WebsocketKeys
 # Screens with their own QML (the others are selector screens, zynqt.screens); tempo, alsa_mixer
 # and audio2midi are chain control showing the state manager's tempo, ALSA mixer or audio to MIDI
 # converter processor
-QML_SCREENS = ("mixer", "launcher", "pattern_editor", "arranger", "chain_manager", "chain_control", "tempo", "alsa_mixer", "audio2midi",
+QML_SCREENS = ("mixer", "launcher", "pattern_editor", "arranger", "note_view", "chain_manager", "chain_control", "tempo", "alsa_mixer", "audio2midi",
                "audio_player", "midi_key_range", "control_xy")
 
 # Screens which are never in the history: the options list is a modal list over the screen which
@@ -239,6 +240,7 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         self.launcher = Launcher(self, self)
         self.pattern_editor = PatternEditor(self, self)
         self.arranger = Arranger(self, parent=self)
+        self.note_view = NoteView(self, self.arranger, parent=self)
         self.control_xy = ControlXY(self, self)
         # Stand-ins for the Tk screen objects some controller drivers use (zynqt.tk_screens)
         self.screens = TkScreens(self)
@@ -247,6 +249,7 @@ class ZynUI(QObject, zynthian_websocket_feedback):
                                    "launcher": self.launcher,
                                    "pattern_editor": self.pattern_editor,
                                    "arranger": self.arranger,
+                                   "note_view": self.note_view,
                                    "chain_manager": self.chain_manager_screen,
                                    "chain_control": self.chain_control_screen,
                                    "tempo": self.chain_control_screen,
@@ -534,6 +537,11 @@ class ZynUI(QObject, zynthian_websocket_feedback):
     @Property(QObject, constant=True)
     def patternEditor(self):
         return self.pattern_editor
+
+    @Property(QObject, constant=True)
+    def noteViewModel(self):
+        """The note view (zynqt/models/note_view.py); QML: zyn.noteViewModel"""
+        return self.note_view
 
     @Property(QObject, constant=True)
     def arrangerModel(self):

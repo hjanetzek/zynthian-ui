@@ -499,6 +499,8 @@ class Arranger(QObject):
             {"id": "import", "label": "IMPORT", "title": "Import a MIDI file as a song", "tap": self.import_song},
             {"id": "song", "label": "SONG", "title": "Show another song or sequence", "tap": self.pick_song,
              "active": len(self._songs) > 0},
+            {"id": "notes", "label": "NOTES", "title": "The song as falling notes",
+             "tap": lambda: self.ui.show_screen("note_view"), "active": self._ref is not None},
             {"id": "zoom_out", "glyph": "", "title": "Zoom out", "tap": lambda: self.zoomBy(1 / 1.5)},
             {"id": "zoom_in", "glyph": "", "title": "Zoom in", "tap": lambda: self.zoomBy(1.5)},
         ]

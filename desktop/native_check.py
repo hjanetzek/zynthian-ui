@@ -43,6 +43,8 @@ BUILD_DIRS = {
     "libzyncore.so": "zyncoder/build",
     "libzynaudio2midi.so": "zynlibs/zynaudio2midi/build",
 }
+# Functions only some builds have, called in a try (zynthian_gui: libzynseq's mimalloc statistics)
+OPTIONAL = {"print_mimalloc_stats"}
 SKIP_DIRS = {".git", "tests", "__pycache__", "build", ".venv", "node_modules"}
 
 
@@ -61,7 +63,8 @@ def py_files(root, sub):
 def used_functions(ui_dir, names, sub):
     """{function: first file:line} called through the wrapper names, minus hasattr-guarded ones"""
     alt = "|".join(re.escape(n) for n in names)
-    call = re.compile(rf"(?<![\w.])(?:{alt})\.([A-Za-z_]\w*)")
+    # also through attributes (self.libseq.NAME, zynseq.libseq.NAME): a name not part of a longer one
+    call = re.compile(rf"(?<!\w)(?:{alt})\.([A-Za-z_]\w*)")
     guarded = re.compile(rf"hasattr\(\s*(?:[\w.]*\.)?(?:{alt})\s*,\s*['\"](\w+)['\"]")
     used, optional = {}, set()
     for path in py_files(ui_dir, sub):
@@ -76,7 +79,7 @@ def used_functions(ui_dir, names, sub):
             for fn in call.findall(code):
                 if not fn.startswith("_"):
                     used.setdefault(fn, f"{os.path.relpath(path, ui_dir)}:{n}")
-    return {fn: where for fn, where in used.items() if fn not in optional}
+    return {fn: where for fn, where in used.items() if fn not in optional and fn not in OPTIONAL}
 
 
 DEFINITION = re.compile(r"^[A-Za-z_][\w \t*&:<>,]*?\b([A-Za-z_]\w*)\s*\([^;]*$")
@@ -96,7 +99,8 @@ def defined_functions(ui_dir, fname):
             with open(os.path.join(src, f), encoding="utf-8", errors="replace") as fh:
                 for line in fh:
                     m = DEFINITION.match(line)
-                    if m:
+                    # a C++ method (Class::name) isn't a function of the library's C API
+                    if m and not line[:m.start(1)].rstrip().endswith("::"):
                         names.add(m.group(1))
         except OSError:
             pass

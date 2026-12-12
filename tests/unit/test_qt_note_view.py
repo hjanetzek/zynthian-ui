@@ -188,3 +188,41 @@ def test_the_screen_offscreen(tmp_path, theme):
     assert r["firstBottom"] == pytest.approx(r["lane"], abs=1)  # the first note is due now
     assert r["y1"] > r["y0"] + 50                               # falling (0.7 s x pixels per second)
     assert r["lit"] > 0
+
+
+def test_marks_on_notes(app):
+    w = nvm.NoteWindow()
+    w.set_notes([(float(i), 0.5, 60, 100, 0) for i in range(10)])
+    w.update(0.0, 4.0)
+    changed = []
+    w.dataChanged.connect(lambda a, b, roles: changed.append(a.row()))
+    w.set_mark(2, "hit")
+    assert w.data(w.index(2), w.MARK) == "hit" and changed == [2]
+    w.set_mark(9, "missed")                  # outside the window: kept, no signal
+    assert changed == [2]
+    w.clear_marks()
+    assert w.data(w.index(2), w.MARK) == ""
+
+
+def test_the_keyboard_plays_on_the_play_channel_and_tells_listeners(view):
+    ar, nv = view
+    heard = []
+    nv.key_listeners = [lambda n, v: heard.append((n, v))]
+    nv.play_channel = 3
+    nv.keyPressed(60, 100)
+    nv.keyReleased(60)
+    assert ar.backend.log[-2:] == ["note 3 60 100", "note 3 60 0"] and heard == [(60, 100), (60, 0)]
+
+
+def test_the_rate_follows_the_tempo_factor_and_a_hold(view):
+    ar, nv = view
+    ar.backend.set_tempo_factor(0.5)
+    ar.togglePlay()
+    ar.backend._t0 -= 1.0
+    nv._poll()
+    assert nv.rate == 0.5 and nv.position == pytest.approx(0.5, abs=0.05)
+    ar.backend.set_hold(None, int(ar.backend._now_clock()))
+    ar.backend._t0 -= 1.0
+    nv._poll()
+    assert nv.rate == 0.0
+    ar.stop()

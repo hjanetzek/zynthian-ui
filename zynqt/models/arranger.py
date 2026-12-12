@@ -218,6 +218,38 @@ class ZynseqBackend:
             if rec is not None:
                 rec.set_value(int(not rec.value))
 
+    def hold(self, ref):
+        """The sequence's hold point (clock), 0xFFFFFFFF for none"""
+        return self.libseq.getSequenceHold(*ref)
+
+    def set_hold(self, ref, clock):
+        self.libseq.setSequenceHold(*ref, 0xFFFFFFFF if clock is None else int(clock))
+
+    def set_loop(self, ref, start, end):
+        self.libseq.setSequenceLoop(*ref, int(start), int(end))
+
+    def tempo_factor(self):
+        return float(self.libseq.getTempoFactor())
+
+    def set_tempo_factor(self, factor):
+        self.libseq.setTempoFactor(float(factor))
+
+    def track_muted(self, ref, track):
+        return bool(self.libseq.isMuted(*ref, track))
+
+    def mute_track(self, ref, track, mute):
+        """zynseq's own track mute (runtime: not in the state)"""
+        if bool(self.libseq.isMuted(*ref, track)) != bool(mute):
+            self.libseq.toggleMute(*ref, track)
+
+    def send_note(self, chan, note, velocity):
+        """A note into zynthian's MIDI path (as the UI's: to the chains on chan; velocity 0: off)"""
+        from zyncoder.zyncore import lib_zyncore
+        if velocity > 0:
+            lib_zyncore.ui_send_note_on(chan, note, velocity)
+        else:
+            lib_zyncore.ui_send_note_off(chan, note, 0)
+
     def timebase(self):
         """(tempo, beats per bar) of the transport"""
         return float(self.libseq.getTempo()), int(self.libseq.getBpb())

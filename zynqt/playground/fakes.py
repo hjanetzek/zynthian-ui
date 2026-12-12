@@ -429,6 +429,41 @@ class FakeArrangerBackend:
                 c[what] = not c[what]
 
     _timebase = (120.0, 4)
+    _hold = 0xFFFFFFFF
+    _loop = (0, 0)
+    factor = 1.0
+
+    def hold(self, ref):
+        return self._hold
+
+    def set_hold(self, ref, clock):
+        self._clock = int(self._now_clock())
+        self._t0 = self._time()
+        self._hold = 0xFFFFFFFF if clock is None else int(clock)
+
+    def set_loop(self, ref, start, end):
+        self._loop = (int(start), int(end))
+
+    def tempo_factor(self):
+        return self.factor
+
+    def set_tempo_factor(self, factor):
+        self._clock = self._now_clock()
+        self._t0 = self._time()
+        self.factor = float(factor)
+
+    _muted = None
+
+    def track_muted(self, ref, track):
+        return track in (self._muted or set())
+
+    def mute_track(self, ref, track, mute):
+        self._muted = set(self._muted or set())
+        (self._muted.add if mute else self._muted.discard)(track)
+        self.log.append(f"mute {track} {bool(mute)}")
+
+    def send_note(self, chan, note, velocity):
+        self.log.append(f"note {chan} {note} {velocity}")
 
     def timebase(self):
         return self._timebase
@@ -457,8 +492,14 @@ class FakeArrangerBackend:
         """The position moves as zynseq's would: by the song's tempo map"""
         if self._playing:
             m = self._tempo_map()
-            seconds = m.seconds(self._clock / 1920) + (self._time() - self._t0) * self.speed
-            return m.beat(seconds) * 1920
+            seconds = m.seconds(self._clock / 1920) + (self._time() - self._t0) * self.speed * self.factor
+            clock = m.beat(seconds) * 1920
+            a, b = self._loop
+            if b > a and clock >= b:
+                clock = a + (clock - a) % (b - a)
+            if self._hold != 0xFFFFFFFF and self._clock <= self._hold + 0.5 and clock >= self._hold:
+                clock = self._hold          # zynseq stops there
+            return clock
         return self._clock
 
     speed = 1.0     # the fake clock's speed (the playground: slow motion)

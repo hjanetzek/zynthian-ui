@@ -95,9 +95,9 @@ class NoteWindow(QAbstractListModel):
     track. Moved by rows: notes appended when they come within the look-ahead, removed from the front
     when they ended more than `behind` seconds ago; a jump back (a locate, a restart) resets it"""
 
-    START, LENGTH, PITCH, VELOCITY, TRACK = range(Qt.UserRole + 1, Qt.UserRole + 6)
+    START, LENGTH, PITCH, VELOCITY, TRACK, MARK = range(Qt.UserRole + 1, Qt.UserRole + 7)
     _ROLES = {START: QByteArray(b"start"), LENGTH: QByteArray(b"length"), PITCH: QByteArray(b"pitch"),
-              VELOCITY: QByteArray(b"velocity"), TRACK: QByteArray(b"track")}
+              VELOCITY: QByteArray(b"velocity"), TRACK: QByteArray(b"track"), MARK: QByteArray(b"mark")}
 
     countChanged = Signal()
 
@@ -107,11 +107,13 @@ class NoteWindow(QAbstractListModel):
         self._lo = 0
         self._hi = 0
         self._now = None
+        self._marks = {}      # note index -> a client's mark (a string: e.g. a practice result)
         self.changes = 0      # rows inserted / removed (for the tests and the measurements)
 
     def set_notes(self, notes):
         self.beginResetModel()
         self._notes = notes
+        self._marks = {}
         self._lo = self._hi = 0
         self._now = None
         self.endResetModel()
@@ -126,9 +128,33 @@ class NoteWindow(QAbstractListModel):
     def data(self, index, role=Qt.DisplayRole):
         if not index.isValid():
             return None
-        n = self._notes[self._lo + index.row()]
+        i = self._lo + index.row()
+        n = self._notes[i]
+        if role == self.MARK:
+            return self._marks.get(i, "")
         return {self.START: n[0], self.LENGTH: n[1], self.PITCH: n[2], self.VELOCITY: n[3],
                 self.TRACK: n[4]}.get(role)
+
+    def all_notes(self):
+        """All notes of the song: [(start s, length s, pitch, velocity, track)] by start (indexes as
+        for set_mark)"""
+        return self._notes
+
+    def set_mark(self, i, mark):
+        """A mark on note i (its index in all_notes): the view draws it by the screen's noteStyle;
+        "" clears it"""
+        if mark:
+            self._marks[i] = mark
+        else:
+            self._marks.pop(i, None)
+        if self._lo <= i < self._hi:
+            idx = self.index(i - self._lo)
+            self.dataChanged.emit(idx, idx, [self.MARK])
+
+    def clear_marks(self):
+        self._marks = {}
+        if self._hi > self._lo:
+            self.dataChanged.emit(self.index(0), self.index(self._hi - self._lo - 1), [self.MARK])
 
     @Property(int, notify=countChanged)
     def count(self):
@@ -279,7 +305,9 @@ class NoteView(QObject):
         moved = seconds != self._seconds
         self._still = 0 if moved else self._still + 1
         playing = state in (SEQ_PLAYING, SEQ_STOPPING)
-        rate = 1.0 if playing and self._still < 3 else 0.0
+        held = self.arranger.backend.hold(self._ref) == clock
+        # song seconds per second: the tempo factor
+        rate = self.arranger.backend.tempo_factor() if playing and not held and self._still < 3 else 0.0
         self._window.update(seconds, self._look_ahead * 1.2 + 0.5)
         sounding = self._window.sounding(seconds) if playing else {}
         if sounding != self._sounding:
@@ -352,14 +380,37 @@ class NoteView(QObject):
     def update_wsleds(self, leds):
         self.arranger.update_wsleds(leds)
 
-    # Later (the trainer): the on-screen keyboard's keys
+    # The on-screen keyboard's keys: notes into zynthian's MIDI path, as a USB keyboard's to the active
+    # chain (play_channel None) or to play_channel; listeners (key_listeners: callable(note, velocity),
+    # velocity 0 for a release) get them too
+    play_channel = None
+    key_listeners = ()
+
+    def _channel(self):
+        if self.play_channel is not None:
+            return self.play_channel
+        try:
+            chain = self.ui.state_manager.chain_manager.get_active_chain()
+            chan = chain.midi_chan if chain else None
+        except AttributeError:
+            chan = None
+        return chan if isinstance(chan, int) and 0 <= chan < 16 else None
+
     @Slot(int, int)
     def keyPressed(self, note, velocity):
-        pass
+        chan = self._channel()
+        if chan is not None:
+            self.arranger.backend.send_note(chan, note, velocity)
+        for cb in self.key_listeners:
+            cb(note, velocity)
 
     @Slot(int)
     def keyReleased(self, note):
-        pass
+        chan = self._channel()
+        if chan is not None:
+            self.arranger.backend.send_note(chan, note, 0)
+        for cb in self.key_listeners:
+            cb(note, 0)
 
     # -- for QML ---------------------------------------------------------------------------------
 

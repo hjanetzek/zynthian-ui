@@ -17,6 +17,14 @@ Rectangle {
     // pixels per second: the look-ahead (seconds) fills the lane
     readonly property real pps: laneHeight / (nv ? nv.lookAhead : 4)
     readonly property var tracks: nv ? nv.tracks : []
+    // For views built on this one (the parts to place their own items)
+    readonly property alias keyboard: kb
+    readonly property alias scroller: scroller
+    readonly property alias laneItem: lane
+    readonly property real clockPos: clock.pos
+    // A note's colour by its mark (NoteWindow.set_mark: a client's state of the note, "" none)
+    property var noteStyle: function (mark, colour) { return colour }
+    property var noteOpacity: function (mark) { return 1 }
 
     color: Theme.background
     clip: true
@@ -70,13 +78,15 @@ Rectangle {
                     required property real length
                     required property int pitch
                     required property int track
+                    required property string mark
                     readonly property bool black: kb.isBlack(pitch)
+                    opacity: root.noteOpacity(mark)
                     x: kb.keyX[pitch] + 1
                     width: Math.max(2, kb.keyW[pitch] - 2)
                     y: -(start + length) * root.pps
                     height: Math.max(3, length * root.pps - 1)
                     radius: Math.min(5, width / 4)
-                    color: root.trackColour(track)
+                    color: root.noteStyle(mark, root.trackColour(track))
                     border.color: black ? Qt.darker(color, 1.6) : "transparent"
                     border.width: black ? 1 : 0
                 }

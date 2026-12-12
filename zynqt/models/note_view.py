@@ -359,7 +359,13 @@ class NoteView(QObject):
 
     # -- the daw bar -----------------------------------------------------------------------------
 
+    # Actions of views built on this one (the trainer's PRACTICE), after the note view's own
+    extra_actions = ()
+
     def bar_actions(self):
+        return list(self._own_actions()) + [a() if callable(a) else a for a in self.extra_actions]
+
+    def _own_actions(self):
         return [
             {"id": "arranger", "label": "ARRANGE", "title": "The arranger", "tap": lambda: self.ui.show_screen("arranger")},
             {"id": "song", "label": "SONG", "title": "Show another song", "tap": self._pick_song},

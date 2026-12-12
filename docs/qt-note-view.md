@@ -70,6 +70,14 @@ playground shows the frame times of the last 2 s and the notes in view
 single transform. If the Duet hitches when notes enter, the next step is creating the bars
 incrementally (a few per frame) or drawing them in one custom item.
 
+## Hooks for views built on it
+
+The on-screen keyboard's keys go into zynthian's MIDI path as a USB keyboard's (the active chain's
+channel, or `play_channel`) and to `key_listeners`; `NoteWindow.set_mark(i, mark)` marks a note
+(drawn by the screen's `noteStyle` / `noteOpacity`); `extra_actions` adds bar actions; the screen
+exposes `keyboard`, `scroller`, `laneItem`, `clockPos`. The rate follows zynseq's tempo factor and
+stops at a hold point. Used by the zynkids trainer.
+
 ## Model
 
 `zynqt/models/note_view.py`: `NoteView` (screen object and QML model, `zyn.noteViewModel`; the song

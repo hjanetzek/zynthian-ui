@@ -29,6 +29,7 @@ PLAYER = object()
 
 def screen_ui(gui=None):
     ui = SimpleNamespace(current_screen="mixer", screen_history=[], _last_root="mixer", _sent_screen=None,
+                         _last_step_screen="pattern_editor",
                          current_processor=None, qml_screen_objects={}, infos=[],
                          list_screens={n: SimpleNamespace(build=lambda: None, hide=lambda: None)
                                        for n in ("bank", "preset", "zs3", "admin", "midi_in", "midi_out")},
@@ -104,7 +105,8 @@ def test_tk_names_open_the_qt_screens():
     ui = screen_ui()
     q = ui.qt_screen_name
     assert q("control") == "chain_control"
-    assert q("zynpad") == q("arranger") == "launcher"
+    assert q("zynpad") == "launcher"
+    assert q("arranger") == "arranger"          # the Qt UI's own (Tk's is off on tomita)
     assert q("pated") == q("pated_cc") == "pattern_editor"
     assert q("midi_config") == "midi_in"
     assert q("root") == "mixer"

@@ -134,6 +134,7 @@ def nav_ui(mode, monkeypatch):
     ui.cuia_chain_control = lambda params=None: ui.show_screen("chain_control")
     ui.cuia_bank_preset = lambda params=None: ui.show_screen("bank")
     ui.cuia_screen_pattern_editor = lambda params=None: ui.show_screen("pattern_editor")
+    ui.cuia_screen_arranger = lambda params=None: ui.show_screen("arranger")
     return ui
 
 
@@ -219,7 +220,7 @@ def test_the_drivers_hear_the_same_screens(monkeypatch):
     ("mixer", 3, ["mixer", "launcher", "mixer"]),             # toggles as the custom switch rule says
     ("chain", 2, ["chain_control", "bank"]),                  # the V5's CTRL: chain control, then presets
     ("zs3", 2, ["zs3", "snapshot"]),                          # the V5's ZS3 key
-    ("step", 2, ["pattern_editor", "pattern_editor"]),
+    ("step", 3, ["pattern_editor", "arranger", "pattern_editor"]),   # the sequencer's two views in turn
 ])
 def test_panel_switches(monkeypatch, panel, taps, screens):
     ui = nav_ui("daw", monkeypatch)
@@ -229,6 +230,17 @@ def test_panel_switches(monkeypatch, panel, taps, screens):
         ui.panelSwitch(panel)
         seen.append(ui.current_screen)
     assert seen == screens
+
+
+def test_step_from_elsewhere_goes_to_the_sequencer_view_shown_last(monkeypatch):
+    ui = nav_ui("daw", monkeypatch)
+    ui.panelSwitch("step")
+    ui.panelSwitch("step")
+    assert ui.current_screen == "arranger"
+    ui.show_screen("admin")
+    ui.panelSwitch("step")
+    assert ui.current_screen == "arranger"
+    assert layout.step_cuia("mixer") == "SCREEN_PATTERN_EDITOR"
 
 
 def test_a_panel_switch_over_a_sheet_leaves_it_as_the_keypad_key_does(monkeypatch):
@@ -241,7 +253,8 @@ def test_a_panel_switch_over_a_sheet_leaves_it_as_the_keypad_key_does(monkeypatc
 @pytest.mark.parametrize("history, current, panel", [
     ([], "mixer", "mixer"), (["mixer"], "launcher", "mixer"),
     (["mixer"], "chain_control", "chain"), (["mixer", "chain_control"], "preset", "chain"),
-    (["mixer"], "pattern_editor", "step"), (["mixer"], "zs3", "zs3"), (["mixer"], "snapshot", "zs3"),
+    (["mixer"], "pattern_editor", "step"), (["mixer"], "arranger", "step"),
+    (["mixer"], "zs3", "zs3"), (["mixer"], "snapshot", "zs3"),
     (["mixer"], "admin", ""), (["mixer", "chain_control"], "option", "chain"),
 ])
 def test_the_lit_panel(history, current, panel):

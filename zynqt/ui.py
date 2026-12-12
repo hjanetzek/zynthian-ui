@@ -40,7 +40,9 @@ from zynqt.chain_edit import ChainEdit
 from zynqt.screens.menus import AddChain, MainMenu
 from zynqt.screens.chain_screens import Bank, Engine, MidiChannel, Preset, has_bank_dirs
 from zynqt.models.control_xy import ControlXY
+from zynqt.models.arranger import Arranger
 from zynqt.models.launcher import Launcher
+from zynqt.models.note_view import NoteView
 from zynqt.bar_actions import BarActions
 from zynqt.keypad_leds import KeypadLeds, current_screen_switch, current_workflow
 from zynqt import layout as zynlayout
@@ -65,7 +67,7 @@ from zynqt.ws_keys import WebsocketKeys
 # Screens with their own QML (the others are selector screens, zynqt.screens); tempo, alsa_mixer
 # and audio2midi are chain control showing the state manager's tempo, ALSA mixer or audio to MIDI
 # converter processor
-QML_SCREENS = ("mixer", "launcher", "pattern_editor", "chain_manager", "chain_control", "tempo", "alsa_mixer", "audio2midi",
+QML_SCREENS = ("mixer", "launcher", "pattern_editor", "arranger", "note_view", "chain_manager", "chain_control", "tempo", "alsa_mixer", "audio2midi",
                "audio_player", "midi_key_range", "control_xy")
 
 # Screens which are never in the history: the options list is a modal list over the screen which
@@ -209,6 +211,7 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         self.current_screen = "mixer"
         # The root screen shown last (Tk's "root": the mixer in its mode)
         self._last_root = "mixer"
+        self._last_step_screen = "pattern_editor"   # STEP's screen from elsewhere (layout.step_cuia)
         # The screen announced with SS_GUI_SHOW_SCREEN (its Tk name)
         self._sent_screen = None
         self.screen_history = []
@@ -235,6 +238,8 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         self.chain_manager_screen = ChainManager(self, self)
         self.launcher = Launcher(self, self)
         self.pattern_editor = PatternEditor(self, self)
+        self.arranger = Arranger(self, parent=self)
+        self.note_view = NoteView(self, self.arranger, parent=self)
         self.control_xy = ControlXY(self, self)
         # Stand-ins for the Tk screen objects some controller drivers use (zynqt.tk_screens)
         self.screens = TkScreens(self)
@@ -242,6 +247,8 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         self.qml_screen_objects = {"mixer": MixerNav(self),
                                    "launcher": self.launcher,
                                    "pattern_editor": self.pattern_editor,
+                                   "arranger": self.arranger,
+                                   "note_view": self.note_view,
                                    "chain_manager": self.chain_manager_screen,
                                    "chain_control": self.chain_control_screen,
                                    "tempo": self.chain_control_screen,
@@ -529,6 +536,16 @@ class ZynUI(QObject, zynthian_websocket_feedback):
     def patternEditor(self):
         return self.pattern_editor
 
+    @Property(QObject, constant=True)
+    def noteViewModel(self):
+        """The note view (zynqt/models/note_view.py); QML: zyn.noteViewModel"""
+        return self.note_view
+
+    @Property(QObject, constant=True)
+    def arrangerModel(self):
+        """The arranger (zynqt/models/arranger.py); QML: zyn.arranger"""
+        return self.arranger
+
     @Property(bool, notify=keypadDockedChanged)
     def keypadDocked(self):
         return self._keypad_docked
@@ -677,6 +694,11 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         pair = zynlayout.PANEL_SWITCHES.get(name)
         if not pair:
             logging.warning(f"no panel '{name}'")
+            return
+        if name == "step":
+            # STEP: the pattern editor and the arranger, one after the other; from elsewhere the
+            # one shown last
+            self.run_cuia_text(zynlayout.step_cuia(self.current_screen, self._last_step_screen))
             return
         short, bold = pair
         cuia = bold if bold and current_screen_switch({"S": short, "B": bold}, self.get_current_screen()) else short
@@ -909,6 +931,8 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         self.switch_build_ms = 1000 * (monotonic() - self.switch_t0)
         if name in ("mixer", "launcher"):
             self._last_root = name
+        if name in ("pattern_editor", "arranger"):
+            self._last_step_screen = name
         if name != self.current_screen:
             self.current_screen = name
             self.currentScreenChanged.emit()
@@ -2227,6 +2251,11 @@ class ZynUI(QObject, zynthian_websocket_feedback):
                 self.show_info("No MIDI chain for the pattern editor.")
                 return
         self.show_screen("pattern_editor")
+
+    def cuia_screen_arranger(self, params=None):
+        """The arranger (zynqt/models/arranger.py): a sequence laid out in time (Qt only; Tk's
+        arranger is off on tomita)"""
+        self.show_screen("arranger")
 
     def cuia_set_pattern_json(self, params=None):
         """SET_PATTERN_JSON patnum json: set a pattern from its JSON form

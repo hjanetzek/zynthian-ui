@@ -330,6 +330,10 @@ zynthian-stuff `results/2026-12-06-layout-modes.md` (5, 6).
   for the screen's `view_button()`; chain control's widget ⇄ controllers switch replaces the
   widget shim's strips in the daw layout (uniwidgets: `hostViewSwitch`).
 
+- The arranger (2026-12-11, docs/qt-arranger.md, zynkids strand): a zynseq sequence laid out in
+  time, read and play; STEP shows the pattern editor and the arranger in turn; IMPORT turns a MIDI
+  file into a song (a scene of its own, tempo map in the sequence's timebase).
+
 **Next**
 - The finger size for more widgets (docs/qt-theming.md "Finger size", candidates): the options
   lists' rows (sheets, control pane), the daw bar's height, the sheet's header, the Grid
@@ -342,12 +346,21 @@ zynthian-stuff `results/2026-12-06-layout-modes.md` (5, 6).
 - More screens' actions: chain control (MIDI learn, presets, options), ZS3 (save), chain manager,
   the audio player / MIDI recorder.
 - More view buttons: a processor's native plugin UI, the pattern editor's / launcher's views.
+- The note view (2026-12-11, docs/qt-note-view.md): a song's notes falling onto a piano
+  keyboard, from the arranger (NOTES) or a pad's sheet.
+- The arranger: editing (move, copy, split blocks), a pause; then the piano trainer (zynkids) on
+  the note view. The tracks' M S R are the chains'
+  (2026-12-11).
+- Session vs arrangement (idea, not planned yet): a per-chain toggle whether a chain plays from the
+  launcher's pads / clips or from the arranger, as DAWs have it; first how clips and the arranger
+  work together.
 - More sheets: chain / processor / controller options, bank / preset / engine as browser sheets;
   stacked sheets; the main-menu popover.
 - The value editor as a sheet (slider and steps) instead of the dialog.
 - Per-screen ALT visibility (screens declare that they use ALT; the slot goes to their actions).
 - F1–F4: configurable user buttons (program change, CUIAs) or drop them (open question 5).
-- The mixer: strip headers are missing for MIDI-only chains.
+- The mixer: MIDI-only chains have mute (and solo as the toggle) since 2026-12-11
+  (docs/qt-arranger.md "Mixer: MIDI-only chains"); their fader area stays empty (no audio).
 - The Duet's default (`daw` by default there, open question 1), then automatic detection (touch
   device, physical size, kit wiring: design 4.2).
 - Phone layout (Pixel 3: side columns, design 3); portrait; the inspector on wide screens.

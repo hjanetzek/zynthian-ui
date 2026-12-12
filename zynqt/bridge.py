@@ -30,6 +30,7 @@ class SignalBridge(QObject):
     # MIDI input (for learning): device index, channel, CC number / note / program, value / velocity
     midiCc = Signal(int, int, int, int)
     midiNoteOn = Signal(int, int, int, int)
+    midiNoteOff = Signal(int, int, int, int)
     midiProgramChange = Signal(int, int, int)
     zs3Saved = Signal()
     # The ZS3 list changed (SS_ZS3_LIST: added, updated, removed, renamed, moved, ...)
@@ -63,6 +64,7 @@ class SignalBridge(QObject):
         self._register(zynsigman.S_STEPSEQ, zynsigman.SS_SEQ_SELECT_PHRASE, self._cb_seq_phrase)
         self._register(zynsigman.S_MIDI, zynsigman.SS_MIDI_CC, self._cb_midi_cc)
         self._register(zynsigman.S_MIDI, zynsigman.SS_MIDI_NOTE_ON, self._cb_midi_note_on)
+        self._register(zynsigman.S_MIDI, zynsigman.SS_MIDI_NOTE_OFF, self._cb_midi_note_off)
         self._register(zynsigman.S_MIDI, zynsigman.SS_MIDI_PC, self._cb_midi_pc)
         self._register(zynsigman.S_STATE_MAN, zynsigman.SS_SAVE_ZS3, self._cb_zs3_saved)
         self._register(zynsigman.S_STATE_MAN, zynsigman.SS_ZS3_LIST, self._cb_zs3_list)
@@ -100,6 +102,9 @@ class SignalBridge(QObject):
 
     def _cb_midi_note_on(self, izmip=0, chan=0, note=0, vel=0, **kwargs):
         self.midiNoteOn.emit(int(izmip), int(chan), int(note), int(vel))
+
+    def _cb_midi_note_off(self, izmip=0, chan=0, note=0, vel=0, **kwargs):
+        self.midiNoteOff.emit(int(izmip), int(chan), int(note), int(vel))
 
     def _cb_midi_pc(self, izmip=0, chan=0, num=0, **kwargs):
         self.midiProgramChange.emit(int(izmip), int(chan), int(num))

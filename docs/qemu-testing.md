@@ -13,8 +13,12 @@ Checked 2026-11-08 (headless VM, sync, session restart, screenshot); side by sid
 
 The image (nura-builds 2026-12-13, not yet checked on a published build):
 
-- Rebuilt weekly (Sunday 05:00 UTC) and after each zynthian-ui release (or by hand: Run workflow >
-  architecture `x86_64` with images), replaced in the release without a gap.
+- Rebuilt weekly (Sunday 05:00 UTC), after each push to zynthian-ui's `main` (a package build,
+  not a release) and in each EASE release (or by hand: Run workflow > architecture `x86_64` with
+  images), replaced in the GitHub release `zynthian-latest` without a gap. So `zynthian-latest` is
+  the newest build, not necessarily a release's image: the releases (`ease-YYYY-MM-DD[-N]`, cut in
+  hjanetzek/zynthian-ease, [releases/README.md](https://github.com/hjanetzek/zynthian-ease/blob/main/releases/README.md))
+  and their images' sha256 are listed on <https://hjanetzek.github.io/zynthian-ease/releases/>.
 - Next to the `.img.zst` the release gets `zynthian-qemu-amd64.qcow2` (zstd-compressed qcow2, QEMU
   5.1 or newer, 8 GB virtual; left out if 2 GiB or larger). `run_qemu.sh` still downloads the
   `.img.zst` (`vm_base.sh create` and `qemu_compare.sh` take that file); a downloaded qcow2 boots

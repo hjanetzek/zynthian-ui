@@ -28,7 +28,7 @@ else `close_screen()`.
 **The options list** (`"option"`, `zynthian_gui_option`) is one screen that every caller
 configures anew (pattern options, admin settings, bank / preset / snapshot options, ...). Choosing
 an entry closes it (`close_on_select`, the default) before the callback runs, so a callback that
-shows another screen shows it over the opener. Since 2026-11-26 (strand 01, `SHARED_SCREENS`) an
+shows another screen shows it over the opener. Since 2026-11-26 (strand upstream, `SHARED_SCREENS`) an
 options list shown again **drops the older entry** from the history instead of ending the history
 there; before, pattern editor → MENU (its options) → MENU (the main menu) → Admin → Touch
 Navigation: BACK or choosing the current value returned to the pattern editor.

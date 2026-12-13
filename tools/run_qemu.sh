@@ -195,6 +195,7 @@ if [ -n "$usb" ]; then
 fi
 if [ -n "$missing" ]; then
 	echo "QEMU lacks modules this needs; on Arch: sudo pacman -S$missing" >&2
+	echo "(Debian/Ubuntu: sudo apt install qemu-system-gui qemu-system-modules-opengl)" >&2
 	echo "(or -n for no OpenGL, -A none for no audio)" >&2
 	exit 1
 fi
@@ -359,11 +360,12 @@ else
 fi
 set -- "$@" -pidfile "$cache/qemu.pid"
 
-# Audio through the desktop's PipeWire (or PulseAudio)
+# Audio through the desktop's PipeWire (or PulseAudio, also PipeWire's pulse server)
 if [ "$audio" = silent ]; then
 	set -- "$@" -audiodev none,id=snd -device intel-hda -device hda-duplex,audiodev=snd
 elif [ "$audio" != none ]; then
-	if command -v pw-cli >/dev/null; then
+	# PipeWire if the desktop runs it and QEMU has the backend (QEMU 8.1+: Debian 12's 7.2 has only pa)
+	if command -v pw-cli >/dev/null && echo "$audiodevs" | grep -qx pipewire; then
 		set -- "$@" -audiodev pipewire,id=snd
 	else
 		set -- "$@" -audiodev pa,id=snd

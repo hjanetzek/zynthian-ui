@@ -61,6 +61,8 @@ QC.ApplicationWindow {
     Binding { target: Theme; property: "pixelsPerMm"; value: win.p.ppmm / win.p.dpr }
     // Admin > Touch Size
     Binding { target: Theme; property: "touchScale"; value: win.p.touchSize }
+    // Admin > Multitouch (off: a mouse, a single-touch screen)
+    Binding { target: Theme; property: "multitouch"; value: win.p.multitouch }
 
     // Chain control's model
     FakeChainControl {
@@ -113,8 +115,9 @@ QC.ApplicationWindow {
             Field {
                 label: "Theme"
                 QC.ComboBox {
+                    objectName: "themeBox"
                     Layout.fillWidth: true
-                    model: pg.themes
+                    model: pg.themeNames
                     currentIndex: pg.themes.indexOf(win.p.theme)
                     onActivated: (i) => pg.set("theme", pg.themes[i])
                 }
@@ -199,6 +202,10 @@ QC.ApplicationWindow {
             }
             RealField { label: "Screen px/mm"; name: "ppmm"; from: 2; to: 20; stepSize: 0.1; target: pg.params }
             RealField { label: "Touch size"; name: "touchSize"; from: 0.7; to: 2; stepSize: 0.05; target: pg.params }
+            Field {
+                label: "Multitouch"
+                QC.Switch { checked: win.p.multitouch; onToggled: pg.set("multitouch", checked) }
+            }
             QC.Label {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap

@@ -65,7 +65,8 @@ that pad and never starts or stops it:
   confirmation). One of the two at a time.
 - **Hold and tap**: hold COPY or PASTE and tap pads with another finger: one-shot, the mode ends
   when the button is released (also when it was armed before). The button arms on its press, so a
-  quick tap is the armed mode and press-hold-tap-release the one-shot.
+  quick tap is the armed mode and press-hold-tap-release the one-shot. Needs multitouch; with one
+  finger (Admin > Multitouch off, a mouse) the armed mode does it all (docs/qt-touch.md).
 - **Clipboard 2**: a long press on COPY / PASTE (0.8 s; the label shows COPY 2 / PASTE 2), unless
   pads were tapped while holding it before.
 - The kit (ALT F1 / F2 on the selected pad) is unchanged; MORE's list arms them as a quick tap.
@@ -91,7 +92,7 @@ keeps Tk's bold press = edit (kits, parity), with the ring as feedback; the shee
 | add / remove note (CC point) | SEL, K4 push | tap; CC: draw | – |
 | velocity / duration of a note | bold SEL (parameter mode), K2–K4 | hold and drag | – |
 | **note parameters (single edit)** | bold SEL, K4 parameter, K3 value, K2 fine | long press enters the mode; no way to change a value or leave but ← | **◀ ▶ − +** |
-| zoom | K2 turn | pinch | – |
+| zoom | K2 turn | pinch | without multitouch: **zoom out / in** (docs/qt-touch.md) |
 | reset zoom / length | K2 push / bold K2 | menu (Grid zoom, Length) | – |
 | menu | OPT (sw0) | OPT | – |
 | play / record the pattern | sw2 / bold sw2, PLAY / REC | ▶ ● | – |

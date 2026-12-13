@@ -79,7 +79,7 @@ Window {
 
     readonly property real elbowArm: 180
     readonly property bool elbowShown: Theme.elbow && zyn.topBarShown && layoutMode === "keypad"
-    // The optional LCARS touch column (Admin > LCARS Touch Column, ZYNTHIAN_QT_TOUCH_COLUMN): the
+    // The optional LCARS touch column (Admin > Touch Column, ZYNTHIAN_QT_TOUCH_COLUMN): the
     // elbow's vertical bar as screen keys, in themes with the elbow
     readonly property bool touchColumnShown: elbowShown && zyn.touchColumn
     readonly property real elbowBarWidth: touchColumnShown ? Theme.touchColumnWidth : Theme.elbowBar * 1.6
@@ -115,6 +115,7 @@ Window {
     // The finger size (docs/qt-theming.md "Finger size"): the same pixels per mm, the user's factor
     Binding { target: Theme; property: "pixelsPerMm"; value: SnapParams.pixelsPerMm }
     Binding { target: Theme; property: "touchScale"; value: zyn.touchSize > 0 ? zyn.touchSize : 1 }
+    Binding { target: Theme; property: "multitouch"; value: zyn.multitouch }
 
     // Chain control's layout: the theme's default and whether it has the grid layouts
     // (docs/qt-control-grid.md)

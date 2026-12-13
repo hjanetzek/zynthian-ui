@@ -55,7 +55,8 @@ def test_setting_comes_before_a_system_install(shim, tmp_path, monkeypatch):
 @pytest.mark.parametrize("value", [None, "", "  "])
 def test_system_install_without_the_setting(shim, tmp_path, monkeypatch, value):
     make_hook(tmp_path, "system")
-    sys.path.append(str(tmp_path))
+    # first on the path: the fake stands for the system install, also where uniwidgets is installed
+    sys.path.insert(0, str(tmp_path))
     if value is not None:
         monkeypatch.setenv(shim.ENV, value)
     h = shim.hook()

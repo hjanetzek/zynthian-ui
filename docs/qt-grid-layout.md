@@ -187,7 +187,8 @@ logical px, Qt's device-independent pixels, so the device pixel ratio is applied
   steps) per 150 px, 0.48 a px (`widget_pot(..., steps=n)`); up = more; on a cell wider than tall
   also right = more, whichever of the two movements is larger. **Fine** (`ANTON_POT_TURN_FINE`,
   1/512 turn a step): while another finger rests on the cell (pressed, not past the slop);
-  fingers that all drag turn their own knobs, coarse. A knob held by fingers and an encoder at
+  fingers that all drag turn their own knobs, coarse." Without multitouch there is no fine
+  way yet (docs/qt-touch.md "Next"). A knob held by fingers and an encoder at
   once is touched once (one Down, one Up when the last lets go).
 - **Flags**: `hasPotCallback`: drags turn knobs (and a small grip, two triangles in the cell's
   bottom right corner in `paletteWhite`, marks the cell); `hasTouchCallback` only: taps (and the

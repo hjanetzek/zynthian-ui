@@ -197,7 +197,7 @@ do_dirs() {
 
 	mkdir -p "$ZYNTHIAN_LV2_DIR" "$ZYNTHIAN_PLUGINS_DIR/lv2-widgets" "$ZYNTHIAN_SW_DIR"
 
-	# Last: its presence tells the launcher that the directories are made
+	# Last: its presence tells zynthian_firstrun.sh (and the launcher) that the directories are made
 	copy_file_missing "$DESKTOP_DIR/zynthian_envars_desktop.sh" "$ZYNTHIAN_CONFIG_DIR/zynthian_envars.sh"
 }
 

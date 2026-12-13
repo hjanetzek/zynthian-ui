@@ -61,7 +61,8 @@ install_ui() {
 	fi
 	install -m 644 "$ui_src/LICENSE.txt" "$ui_dst/"
 	mkdir -p "$ui_dst/desktop"
-	install -m 755 "$ui_src/desktop/zynthian_desktop.sh" "$ui_src/desktop/setup_desktop.sh" "$ui_dst/desktop/"
+	install -m 755 "$ui_src/desktop/zynthian_desktop.sh" "$ui_src/desktop/zynthian_firstrun.sh" "$ui_src/desktop/setup_desktop.sh" \
+		"$ui_dst/desktop/"
 	install -m 644 "$ui_src/desktop/zynthian_desktop_env.sh" "$ui_src/desktop/zynthian_envars_desktop.sh" "$ui_dst/desktop/"
 	# Help is a separate package, linked like in the git checkout
 	ln -sfn ../zynthian-help "$ui_dst/help"

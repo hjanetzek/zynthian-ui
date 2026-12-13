@@ -6,6 +6,9 @@
 # first-boot handling, wifi or power off. Expects a running JACK server, which
 # on current desktops is PipeWire with pipewire-jack.
 #
+#   zynthian_desktop.sh               run zynthian (first run included: zynthian_firstrun.sh)
+#   zynthian_desktop.sh --setup-dirs  only the first run: the user's directories, then exit
+#
 # Environment: see zynthian_desktop_env.sh for the directories. Also
 #   ZYNTHIAN_LOG_LEVEL   10=DEBUG, 20=INFO (default), 30=WARNING, ...
 #   ZYNTHIAN_DEBUG=1     same as ZYNTHIAN_LOG_LEVEL=10 plus Python fault handler
@@ -22,25 +25,25 @@
 
 source "$(dirname "${BASH_SOURCE[0]}")/zynthian_desktop_env.sh"
 
-if [ -n "$ZYNTHIAN_LIB_DIR" ]; then
-	# Installed (package): libraries and Python packages come with it, only the
-	# user's directories need to be created
-	if [ ! -f "$ZYNTHIAN_CONFIG_DIR/zynthian_envars.sh" ]; then
-		"$ZYNTHIAN_UI_DIR/desktop/setup_desktop.sh" dirs || exit 1
-	fi
-else
-	# Source checkout
-	if [ ! -f "$ZYNTHIAN_CONFIG_DIR/zynthian_envars.sh" ] || [ ! -x "$ZYNTHIAN_VENV_DIR/bin/python3" ]; then
-		echo "zynthian is not set up yet, running setup_desktop.sh ..."
-		"$ZYNTHIAN_UI_DIR/desktop/setup_desktop.sh" || exit 1
+# zynthian --setup-dirs: only the first run (the user's directories), see zynthian_firstrun.sh
+if [ "$1" == "--setup-dirs" ]; then
+	exec "$ZYNTHIAN_UI_DIR/desktop/zynthian_firstrun.sh"
+fi
+
+if [ -z "$ZYNTHIAN_LIB_DIR" ]; then
+	# Source checkout: the venv and the native libraries (a package brings them)
+	if [ ! -x "$ZYNTHIAN_VENV_DIR/bin/python3" ]; then
+		echo "zynthian is not set up yet, running setup_desktop.sh venv ..."
+		"$ZYNTHIAN_UI_DIR/desktop/setup_desktop.sh" venv || exit 1
 	fi
 	if [ ! -f "$ZYNTHIAN_ZYNCODER_DIR/build/libzyncore.so" ]; then
 		"$ZYNTHIAN_UI_DIR/desktop/setup_desktop.sh" build || exit 1
 	fi
 fi
 
-# User and external zynthian widgets (LV2 bundles, on LV2_PATH): also for existing setups
-mkdir -p "$ZYNTHIAN_PLUGINS_DIR/lv2-widgets" 2>/dev/null
+# The user's configuration and data directories (first run; a lock: webconf or a kiosk's first-run
+# service may run it at the same time)
+"$ZYNTHIAN_UI_DIR/desktop/zynthian_firstrun.sh" || exit 1
 
 # zynthian's configuration (the user's files): sourced only in subshells (the LV2 scan, each UI
 # start in run_zynthian), never in the launcher itself. A variable a config file exported would

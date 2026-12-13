@@ -158,3 +158,22 @@ zyncore), lilv and its LV2 stack (jalv; lilv's Python binding is fetched into th
 (`~/.local/share/zynthian/venv`) holds the Python packages at the versions `setup_desktop.sh`
 lists; jalv goes to `~/.local/share/zynthian/sw/bin`. `setup_desktop.sh build` rebuilds the native
 parts after a pull, `setup_desktop.sh venv` updates the venv. A packaged run (1., 2.) ignores both.
+
+## The first run: the user's directories
+
+`desktop/zynthian_firstrun.sh` (installed: `zynthian --setup-dirs`, or
+`/usr/share/zynthian/zynthian-ui/desktop/zynthian_firstrun.sh`) makes the user's configuration and
+data directories: `setup_desktop.sh dirs` when `~/.config/zynthian/zynthian_envars.sh` is missing
+(the wiring and MIDI profiles, `sidechain.json`, the factory snapshots, ...), and on every call the
+directories older setups may lack (`jalv/` for the LV2 caches, `plugins/lv2-widgets`). The
+launcher calls it before it starts zynthian; everything else that reads the configuration and may
+start before the launcher calls it too: zynthian-webconf's `zynthian_webconf.sh`, a kiosk session's
+first-run service. It is idempotent and safe to run concurrently: a lock
+(`~/.config/zynthian/.firstrun.lock`, flock) lets one caller do the work, the others wait (at most
+`ZYNTHIAN_FIRSTRUN_LOCK_TIMEOUT`, 120 s) and find it done; `zynthian_envars.sh` is written last, so
+its presence means the directories are complete. Exit status 0 when they are there.
+
+`setup_desktop.sh dirs` copies only the factory files the user's directories lack: a profile, a
+`sidechain.json` or a factory snapshot the user changed stays as it is, one that is missing (deleted,
+or new in zynthian-sys) is copied.
+

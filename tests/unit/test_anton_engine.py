@@ -364,6 +364,23 @@ def test_lane_ranges_follow_what_is_observed():
     assert lane.range == "raw" and lane.normalise(3.0) == 1.0 and lane.normalise(-0.4) == 0.0
 
 
+def test_a_declared_lane_range_wins_over_what_is_observed():
+    # anton_lanes "declared" (API 10): the modulation engine's range, before any sample
+    lane = el().Lane(1, 1, "LFO")
+    lane.declare("-1..1")
+    assert lane.range == "-1..1"
+    lane.observe(0.3)                           # an LFO's first half cycle
+    assert lane.range == "-1..1" and lane.normalise(-0.5) == -0.5
+    lane.declare(None)                          # dropped (offset + depth leave -1..1): observed
+    assert lane.range == "0..1"
+    lane.declare("raw")                         # not a declaration zynthian knows
+    assert lane.declared is None and lane.range == "0..1"
+    unipolar = el().Lane(1, 1, "Env")
+    unipolar.declare("0..1")
+    unipolar.observe(0.0)
+    assert unipolar.range == "0..1" and unipolar.normalise(-0.2) == 0.0
+
+
 # ---------------------------------------------------------------------------
 # The library
 # ---------------------------------------------------------------------------
@@ -564,6 +581,39 @@ def test_lanes_become_modulation_sources_with_m4s_ids(lib, tmp_path):
     engine.stop()
     assert modulation.get_source(sid) is None
     assert ("source_unload", "anton worker_0", (2,)) in ze.calls
+
+
+def test_declared_lanes_are_bipolar_from_their_first_sample(lib, tmp_path, monkeypatch):
+    # The modulation presets (anton-ctrl presets/Automation): a sample can come before the lane
+    # list; the source waits for the list (read at once) and takes its declared range, so an LFO
+    # starting at +0.3 is never offered as unipolar
+    monkeypatch.setattr(el(), "LANE_RELIST", (3600,))
+    engine = lib["make"]("anton-01")
+    processor = add_processor(engine)
+    ze = lib["ze"]
+    ze.lane_info = [{"slot": 0, "bank": 1, "bankSlot": 1, "name": "LFO 1", "samples": 0, "min": None,
+                     "max": None, "range": "-1..1", "declared": "-1..1"},
+                    {"slot": 0, "bank": 1, "bankSlot": 1, "name": "Env", "samples": 0, "min": None,
+                     "max": None, "range": "0..1", "declared": "0..1"}]
+    engine.set_preset(processor, preset(tmp_path, "Dual LFO"))
+    modulation = engine.state_manager.modulation
+    registered = []
+    register = modulation.register_source
+    monkeypatch.setattr(modulation, "register_source",
+                        lambda source: (registered.append((source.id, source.bipolar)), register(source)))
+    ze.lanes_ring.append((0, "LFO 1", 0.3, 1))
+    ze.lanes_ring.append((0, "plain", 0.5, 1))      # a plain pipe: not in the list, no declaration
+    poll()
+    assert wait_for(lambda: modulation.get_source("proc:7:1.1.plain") is not None)
+    assert ("proc:7:1.1.LFO 1", True) in registered and ("proc:7:1.1.Env", False) in registered
+    assert ("proc:7:1.1.LFO 1", False) not in registered
+    assert modulation.get_source("proc:7:1.1.LFO 1").name == "Dual LFO: LFO 1"
+    assert not modulation.get_source("proc:7:1.1.plain").bipolar
+    assert [c for c in ze.calls if c[0] == "lanes"]             # the list, asked by the sample
+    ze.lanes_ring.append((0, "LFO 1", 0.6, 2))
+    poll()
+    source = modulation.get_source("proc:7:1.1.LFO 1")
+    assert source.bipolar and source.get_value(0) == pytest.approx(0.6)
 
 
 def test_state_round_trip_in_the_portable_form(lib, tmp_path):

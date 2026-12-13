@@ -260,11 +260,15 @@ and are part of the controllers' signature, so they are read again). The electra
 
 - Each lane becomes `ModulationSource("proc:<processor id>:1.1.<name>", name="<preset>: <name>",
   owner=processor)`, registered with `state_manager.modulation`:
-  - at its first sample, or from `anton_lanes` (read 1, 4 and 12 s after a load, so a pipe is offered
-    before it sends);
-  - its range: what the engine has seen merged with `anton_lanes`' min/max: `-1..1` bipolar, `0..1`
-    unipolar, `raw` normalised by min/max to 0..1; the source's `bipolar` follows when the range
-    grows (an LFO in its first half cycle looks like 0..1);
+  - from `anton_lanes` (read 1, 4 and 12 s after a load, so a pipe is offered before it sends;
+    a first sample before that list asks for it at once and waits for it, so the source starts
+    with the declared range), or at its first sample once the list has been read (a pipe the list
+    doesn't name);
+  - its range: the one its native modulation declares (`anton_lanes` `declared`, API 10: `0..1`
+    or `-1..1`, from the start; anton-ctrl's `presets/Automation`), else what the engine has seen
+    merged with `anton_lanes`' min/max: `-1..1` bipolar, `0..1` unipolar, `raw` normalised by
+    min/max to 0..1; without a declaration the source's `bipolar` follows when the range grows
+    (an LFO in its first half cycle looks like 0..1);
   - `push()` of each new sample (Send LFO: 50/s; the poller reads at 100/s, the manager ticks at
     100 Hz).
 - Unregistered on a preset change, a state restore, removal and ANTON_EDEAD; bindings from them stay

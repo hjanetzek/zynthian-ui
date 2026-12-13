@@ -13,6 +13,9 @@ Runtime:
   --native package    (default) the packaged native libraries (libzyncore, libzynseq, ...)
   --native checkout   the libraries this checkout built (zynlibs/*/build, zyncoder/build) where
                       they exist, the packaged ones for the rest (with --runtime package)
+  --widgets checkout  the uniwidgets checkout next to this one (../uniwidgets or ../zynwidgets) for
+                      the plugin widgets (default when there is one)
+  --widgets package   the installed uniwidgets package
   Both runtimes use your configuration (~/.config/zynthian) and data (~/.local/share/zynthian/
   my-data), as the packaged zynthian does. A check at start warns when the checkout calls native
   functions the libraries lack (desktop/native_check.py).
@@ -41,6 +44,7 @@ pkg_lib=$prefix/lib/zynthian
 
 runtime=
 native=package
+widgets=
 size=
 fullscreen=
 theme=
@@ -65,6 +69,7 @@ while [ $# -gt 0 ]; do
 	case $opt in
 		--runtime) need_val "$@"; runtime=$val ;;
 		--native) need_val "$@"; native=$val ;;
+		--widgets) need_val "$@"; widgets=$val ;;
 		--size) need_val "$@"; size=$val ;;
 		--fullscreen) fullscreen=1 ;;
 		--theme) need_val "$@"; theme=$val ;;
@@ -79,6 +84,7 @@ while [ $# -gt 0 ]; do
 done
 case $native in package | checkout) ;; *) echo "run_checkout.sh: --native package|checkout" >&2; exit 2 ;; esac
 case $ui in qt | tk) ;; *) echo "run_checkout.sh: --ui qt|tk" >&2; exit 2 ;; esac
+case $widgets in "" | package | checkout) ;; *) echo "run_checkout.sh: --widgets package|checkout" >&2; exit 2 ;; esac
 [ "$size" != kiosk ] || size=1280x800
 case $size in "" | [0-9]*x[0-9]*) ;; *) echo "run_checkout.sh: --size WxH or kiosk" >&2; exit 2 ;; esac
 if [ -n "$headless" ] && ! [[ $headless =~ ^[0-9]+x[0-9]+(@[0-9.]+)?$ ]]; then
@@ -173,6 +179,26 @@ else
 	python=$venv/bin/python3
 fi
 
+# The plugin widgets' library (uniwidgets): a checkout next to this one, or the installed package.
+# ZYNTHIAN_QT_WIDGET_SHIM puts the checkout first for the Qt UI's loader, PYTHONPATH for the Tk
+# UI's declarations (they import uniwidgets)
+uw_dir=
+for d in "$src_dir/uniwidgets" "$src_dir/zynwidgets"; do
+	[ -f "$d/uniwidgets/__init__.py" ] && { uw_dir=$d; break; }
+done
+if [ -z "$widgets" ]; then
+	if [ -n "${ZYNTHIAN_QT_WIDGET_SHIM:-}" ]; then widgets=env
+	elif [ -n "$uw_dir" ]; then widgets=checkout
+	else widgets=package; fi
+fi
+if [ "$widgets" = checkout ]; then
+	[ -n "$uw_dir" ] || { echo "run_checkout.sh: --widgets checkout: no uniwidgets checkout in $src_dir (uniwidgets or zynwidgets)" >&2; exit 2; }
+	export ZYNTHIAN_QT_WIDGET_SHIM=$uw_dir
+	export PYTHONPATH="$uw_dir${PYTHONPATH:+:$PYTHONPATH}"
+elif [ "$widgets" = package ]; then
+	unset ZYNTHIAN_QT_WIDGET_SHIM
+fi
+
 # What comes from where
 echo "zynthian checkout run ($runtime runtime):"
 echo "  zynthian-ui code:   $ui_dir"
@@ -190,6 +216,11 @@ else
 	echo "  jalv, Python:       ${ZYNTHIAN_SW_DIR:-~/.local/share/zynthian/sw}/bin, $venv"
 	echo "  data, help, sys:    $src_dir"
 fi
+case $widgets in
+	checkout) echo "  plugin widgets:     uniwidgets $(sed -n 's/^__version__ = "\(.*\)"/\1/p' "$uw_dir/uniwidgets/__init__.py") from $uw_dir" ;;
+	env) echo "  plugin widgets:     uniwidgets from \$ZYNTHIAN_QT_WIDGET_SHIM=$ZYNTHIAN_QT_WIDGET_SHIM" ;;
+	*) echo "  plugin widgets:     the installed uniwidgets package" ;;
+esac
 echo "  config, my-data:    ${ZYNTHIAN_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/zynthian}, ${ZYNTHIAN_MY_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/zynthian/my-data}"
 
 # The checkout's Python against the libraries: newer native calls than the libraries have fail

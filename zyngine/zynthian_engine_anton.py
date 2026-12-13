@@ -559,6 +559,12 @@ def portable_state(state, slot=SLOT):
 # Anton Engine Class
 # ------------------------------------------------------------------------------
 
+# anton-ctrl's own presets (the package installs them, ${CMAKE_INSTALL_DATADIR}/anton/presets/<Bank>/,
+# e.g. Automation/Basic_LFO.eproj): they need its library's API (the modulation module), so they come
+# with it instead of with zynthian-data
+ANTON_PACKAGE_PRESETS = os.environ.get("ZYNTHIAN_ANTON_PRESETS", "/usr/share/anton/presets")
+
+
 class zynthian_engine_anton(zynthian_engine):
 
     # ---------------------------------------------------------------------------
@@ -568,7 +574,9 @@ class zynthian_engine_anton(zynthian_engine):
     preset_fexts = ["eproj", "epr"]
     root_bank_dirs = [
         ('User', zynthian_engine.my_data_dir + "/presets/anton"),
-    ] + [('System', d) for d in zynthian_paths.system_data_paths("presets/anton")]
+    ] + [('System', d) for d in zynthian_paths.system_data_paths("presets/anton")] + [
+        ('System', ANTON_PACKAGE_PRESETS),
+    ]
 
     # Value changes go out with get_send_value(): modulation works on every controller
     supports_modulation = True

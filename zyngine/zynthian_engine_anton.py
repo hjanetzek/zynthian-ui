@@ -507,7 +507,8 @@ def native_pages(pages, params, widgets):
 # ------------------------------------------------------------------------------
 
 class Lane:
-    """A data pipe of the loaded preset: its observed range and its modulation source"""
+    """A data pipe of the loaded preset: its range (declared by the modulation engine, else the
+    observed one) and its modulation source"""
 
     def __init__(self, bank, slot, name):
         self.bank = bank
@@ -515,6 +516,7 @@ class Lane:
         self.name = name
         self.min = None
         self.max = None
+        self.declared = None
         self.range = "unknown"
         self.source = None
 
@@ -529,7 +531,17 @@ class Lane:
             return
         self.min = lo if self.min is None else min(self.min, lo)
         self.max = hi if self.max is None else max(self.max, hi)
-        self.range = range_of(self.min, self.max)
+        self._update_range()
+
+    def declare(self, declared):
+        """anton_lanes' "declared" (API 10): the range a native modulation declares for its pipe,
+        known before any sample; None (a plain pipe, or a modulation whose offset + depth leave
+        0..1 / -1..1): the observed range"""
+        self.declared = declared if declared in ("0..1", "-1..1") else None
+        self._update_range()
+
+    def _update_range(self):
+        self.range = self.declared or range_of(self.min, self.max)
         if self.source is not None:
             self.source.bipolar = self.range == "-1..1"
 
@@ -615,6 +627,8 @@ class zynthian_engine_anton(zynthian_engine):
         self.lanes = {}                 # (bank, slot, name) => Lane
         self.lanes_lock = Lock()
         self.lane_timers = []
+        self.lanes_listed = False       # anton_lanes read since the load: a new lane's range is known
+        self.lane_list_timer = None     # the read a lane's first sample asked for
         self.preset_name = ""
         self.loaded_preset = None       # The preset file last loaded (not after a state restore)
         self.lib = None                 # The runtime
@@ -1316,14 +1330,15 @@ class zynthian_engine_anton(zynthian_engine):
         modulation = self._modulation()
         with self.lanes_lock:
             lanes, self.lanes = self.lanes, {}
+            self.lanes_listed = False
         for lane in lanes.values():
             if lane.source is not None and modulation is not None:
                 modulation.unregister_source(lane.source.id)
             lane.source = None
 
     def refresh_lanes(self):
-        """anton_lanes of the slot: every pipe of the preset (also before its first sample), and
-        the range seen so far. The key is bank 1, slot 1 whatever the runtime slot (one source
+        """anton_lanes of the slot: every pipe of the preset (also before its first sample), the
+        range its modulation declares ("declared", API 10) and the range seen so far. The key is bank 1, slot 1 whatever the runtime slot (one source
         per engine): the lane ids stay M4's."""
         if not self.lib or not self.lib_loaded:
             return
@@ -1338,6 +1353,7 @@ class zynthian_engine_anton(zynthian_engine):
                     lane = self.lanes[key] = Lane(*key)
             if info.get("min") is not None:
                 lane.observe(info["min"], info.get("max"))
+            lane.declare(info.get("declared"))
             self._register_lane(lane)
 
     def _schedule_lane_refresh(self):
@@ -1356,6 +1372,27 @@ class zynthian_engine_anton(zynthian_engine):
                 self.refresh_lanes()
             except Exception as e:
                 logging.warning(f"Anton {self.jackname}: can't read the lanes => {e}")
+            self._lanes_listed()
+
+    def _lanes_listed(self):
+        """After a lane list (read or failed): lanes from samples alone are registered with
+        their observed range"""
+        with self.lanes_lock:
+            self.lanes_listed = True
+            self.lane_list_timer = None
+            pending = [lane for lane in self.lanes.values() if lane.source is None]
+        for lane in pending:
+            self._register_lane(lane)
+
+    def _request_lane_list(self):
+        """A lane's first sample before the lane list: the list read now (off the poller), so its
+        source is registered with the declared range, not with the first sample's"""
+        with self.lanes_lock:
+            if self.lanes_listed or self.lane_list_timer is not None:
+                return
+            self.lane_list_timer = timer = Timer(0, self._lane_refresh_task)
+        timer.daemon = True
+        timer.start()
 
     def on_lane(self, bank, slot, name, value):
         key = (bank, slot, name)
@@ -1367,7 +1404,10 @@ class zynthian_engine_anton(zynthian_engine):
                     lane = self.lanes[key] = Lane(bank, slot, name)
         lane.observe(value)
         if lane.source is None:
-            self._register_lane(lane)
+            if self.lanes_listed:
+                self._register_lane(lane)
+            else:
+                self._request_lane_list()
         if lane.source is not None:
             lane.source.push(lane.normalise(value))
 

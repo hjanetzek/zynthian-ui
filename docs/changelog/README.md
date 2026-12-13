@@ -1,34 +1,34 @@
 # Strand changelogs
 
 `main` is one linear series on origin/tomita, ordered in feature strands, each marked by a local
-branch `strand/NN-name` ([rebasing-onto-upstream.md](../rebasing-onto-upstream.md), "Strands").
+branch `strand/<name>` ([rebasing-onto-upstream.md](../rebasing-onto-upstream.md), "Strands").
 Each strand has a changelog here: what the strand changes for a reader, user-visible and
 developer-visible, as dated entries, newest first.
 
-| File | Strand |
+| File | Strand (in the order of the stack) |
 |---|---|
-| [01-upstream.md](01-upstream.md) | fixes for upstream (pull request zynthian/zynthian-ui#617) |
-| [03-port.md](03-port.md) | zynthian outside ZynthianOS: paths, desktop mode, PipeWire |
-| [05-tkabs.md](05-tkabs.md) | toolkit-independent UI logic |
-| [06-loadopt.md](06-loadopt.md) | load and start-up time |
-| [07-qt.md](07-qt.md) | the Qt Quick UI |
-| [08-ctrldev.md](08-ctrldev.md) | controller drivers, the DrivenByMoss drivers and their grid and Qt parts |
-| [09-devtools.md](09-devtools.md) | developer tools |
-| [10-docs.md](10-docs.md) | shared docs and plans |
-| [11-anton.md](11-anton.md) | the Lua Sources engine |
-| [02-tkfix.md](02-tkfix.md) | retired strand: Tk UI improvements (branch `archive/tkfix-2026-11-28`) |
+| [upstream.md](upstream.md) | fixes for upstream (pull request zynthian/zynthian-ui#617) |
+| [port.md](port.md) | zynthian outside ZynthianOS: paths, desktop mode, PipeWire |
+| [tkabs.md](tkabs.md) | toolkit-independent UI logic |
+| [loadopt.md](loadopt.md) | load and start-up time |
+| [devtools.md](devtools.md) | developer tools |
+| [qt.md](qt.md) | the Qt Quick UI |
+| [ctrldev.md](ctrldev.md) | controller drivers, the DrivenByMoss drivers and their grid and Qt parts |
+| [anton.md](anton.md) | the Lua Sources engine |
+| [docs.md](docs.md) | shared docs and plans |
+| [tkfix.md](tkfix.md) | retired strand: Tk UI improvements (branch `archive/tkfix-2026-11-28`) |
 
 ## One living commit per file
 
 Each file is changed by exactly one commit, the strand's **changelog commit** (subject
-`changelog: NN-name`). It is the strand's last commit, so the marker points at it, and it touches
+`changelog: <name>`). It is the strand's last commit, so the marker points at it, and it touches
 only its file: it never conflicts with code, and a rebase with `--update-refs` keeps it last.
 New entries are added by amending that commit, not by new commits.
 
-Exception: strand 01 is offered upstream as it is, so its changelog commit isn't in strand 01: it
-sits in strand 10, right below 10's own changelog commit (the pull request's description is the
-upstream-facing summary). A retired strand's file (02-tkfix.md) sits there too, next to 01's. New
-commits for strand 10 go below these.
+Exception: strand upstream is offered upstream as it is, so its changelog commit isn't in that
+strand: it sits in strand docs (the last strand), right below docs' own changelog commit (the pull
+request's description is the upstream-facing summary). A retired strand's file (tkfix.md) sits
+there too, next to upstream's. New commits for strand docs go below these.
 
 ## Entries
 
@@ -51,7 +51,7 @@ commits for strand 10 go below these.
 `tools/push-strands.sh` (in this repository) pushes the markers to the fork as draft pull requests,
 one per strand onto the strand below it, and sets each PR's body from the strand's changelog file
 plus its commit list ([rebasing-onto-upstream.md](../rebasing-onto-upstream.md), "Strand PRs").
-The header line `# Changelog: NN-name, what` gives the PR title "strand NN-name: what"; relative
+The header line `# Changelog: <name>, what` gives the PR title "strand <name>: what"; relative
 links in the file become links to the fork.
 
 ## Tools
@@ -70,13 +70,13 @@ In zynthian-stuff `tools/history-reorder/` (not in this repository):
 - `changelog.py rehash [-v] FILE...` remaps the hashes in a working-tree file (e.g. while editing
   a changelog by hand); `changelog.py list` lists the changelog commits, `living` also the
   upstream-candidates commit.
-- `strand-check.sh` checks that every strand except 01 ends with its changelog commit, that
+- `strand-check.sh` checks that every strand except upstream ends with its changelog commit, that
   changelog commits touch only their file and that each file has exactly one commit.
 
 The remap maps an old commit to the current one with the same author date, author email and
 subject (rebases keep them), so it works for placements and upstream rebases alike.
 
-`docs/upstream-candidates.md` (strand 10's "docs: upstream candidates", one living commit like a
+`docs/upstream-candidates.md` (strand docs' "docs: upstream candidates", one living commit like a
 changelog) gets the same remap, but for bare hex tokens: commit links (text and target),
 backticked hashes and hashes in prose. It leaves alone upstream commits, links to other
 repositories (zyncoder, jalv, nura-builds, ...), hashes that aren't commits of zynthian-ui, and

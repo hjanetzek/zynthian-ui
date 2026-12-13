@@ -6,8 +6,9 @@ Usage: push-strands.sh [-n] [-f] [-b BASE] [-r REMOTE] [-R OWNER/REPO] [STRAND..
 Each marker strand/NN-name is pushed as the branch strand/NN-name and gets a draft pull request
 onto the strand below it; strand 01'"'"'s goes onto upstream-tomita, a mirror of main'"'"'s base
 (git merge-base main origin/tomita). The pull requests are never merged: they show each strand'"'"'s
-diff, its changelog and the CI result at its top. Strand order is the sorted list of all local
-markers, whichever subset is pushed, so a pull request always targets the next lower marker.
+diff, its changelog and the CI result at its top. Strand order is the order of the markers in history
+(strand numbers are names: 09-devtools sits below 07-qt), whichever subset is pushed, so a pull
+request always targets the next lower marker; markers not on one line are an error.
 
   STRAND   markers to push: 01, 01-upstream or strand/01-upstream (default: all)
   -n       dry run: print what would be done (pushes, pull requests, bodies in $TMPDIR)
@@ -59,8 +60,13 @@ trap 'rm -rf "$tmp"' EXIT
 die() { echo "push-strands: $*" >&2; exit 1; }
 run() { if [ -n "$dry" ]; then echo "would: $*"; else "$@"; fi; }
 
-all=$(git for-each-ref --format='%(refname:short)' 'refs/heads/strand/*' | sort)
+# All markers in their order in history (bottom first): by the number of commits below them; the
+# loop further down checks that each contains the one before it (one line)
+all=$(git for-each-ref --format='%(refname:short)' 'refs/heads/strand/*' | while read -r m; do
+	echo "$(git rev-list --count "$m") $m"; done | sort -n | cut -d' ' -f2)
 [ -n "$all" ] || die "no strand/* markers"
+[ -z "$(git for-each-ref --format='%(objectname)' 'refs/heads/strand/*' | sort | uniq -d)" ] ||
+	die "two strand markers at the same commit"
 top=$(echo "$all" | tail -n 1)
 
 # The markers to push, as full names

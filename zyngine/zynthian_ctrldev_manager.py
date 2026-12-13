@@ -22,6 +22,7 @@
 #
 # ******************************************************************************
 
+from zynconf import zynthian_paths
 import os
 import sys
 import glob
@@ -52,7 +53,7 @@ DRIVER_DEVELOPMENT = False
 
 class zynthian_ctrldev_manager():
 
-    ctrldev_path_base = os.environ.get('ZYNTHIAN_UI_DIR', "/zynthian/zynthian-ui") + "/zyngine"
+    ctrldev_path_base = zynthian_paths.ui_dir + "/zyngine"
     ctrldev_dirnames = ["ctrldev_user", "ctrldev"]
     # User drivers, imported as package "zyngine.ctrldev_user" (see setup_user_package)
     ctrldev_user_dpath = os.environ.get('ZYNTHIAN_MY_DATA_DIR', "/zynthian/zynthian-my-data") + "/ctrldev"

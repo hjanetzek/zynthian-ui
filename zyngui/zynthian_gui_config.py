@@ -21,6 +21,7 @@
 #
 # ******************************************************************************
 
+from zynconf import zynthian_paths
 import os
 import sys
 import logging
@@ -625,8 +626,11 @@ if touch_navigation:
     wiring_layout_custom_profile = os.environ.get("ZYNTHIAN_WIRING_LAYOUT_CUSTOM_PROFILE", "")
     if len(zynswitches_pins) < 24:
         #not wiring_layout_custom_profile.lower().startswith("v5") and not wiring_layout_custom_profile.lower().endswith("v5"):
-        config_dir = os.environ.get("ZYNTHIAN_CONFIG_DIR", "/zynthian/config")
-        zynconf.load_plain_envars(f"{config_dir}/wiring-profiles/v5", True)
+        wiring_profile_fpath = zynconf.get_wiring_profile_fpath("v5")
+        if wiring_profile_fpath:
+            zynconf.load_plain_envars(wiring_profile_fpath, True)
+        else:
+            logging.warning("No V5 wiring profile (wiring-profiles/v5) for the touch keypad")
         # Modify zynswitches wiring configuration to work with V5 keypad
         if len(zynswitches_pins) >= 4:
             if gui_layout == "Z2":
@@ -915,6 +919,22 @@ if "zynthian_main.py" in sys.argv[0]:
         font_size = get_env_int('ZYNTHIAN_UI_FONT_SIZE', 16)
         if not font_size:
             font_size = int(display_width / 40)
+
+        # UI scale (desktop/kiosk): a factor for the font size, or "auto" to scale it with the
+        # screen height, relative to 600 px (the 1024x600 layout the font sizes are made for).
+        # Tk sizes fonts in points from the DPI the display reports; XWayland reports 96 dpi
+        # whatever the panel, so on a high-DPI screen the fonts come out small.
+        ui_scale = os.environ.get('ZYNTHIAN_UI_SCALE', "").strip()
+        if ui_scale == "auto":
+            ui_scale = display_height / 600
+        else:
+            try:
+                ui_scale = float(ui_scale)
+            except ValueError:
+                ui_scale = 1.0
+        if ui_scale > 0 and ui_scale != 1.0:
+            font_size = max(1, round(font_size * ui_scale))
+            logging.info(f"UI scale {ui_scale:.2f} => font size {font_size}")
 
         # Topbar variables
         if screen_width >= 800:

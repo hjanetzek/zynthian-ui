@@ -22,6 +22,7 @@
 # ******************************************************************************
 
 import os
+from zynconf import zynthian_paths
 import logging
 import importlib
 from pathlib import Path
@@ -338,7 +339,7 @@ class zynthian_gui_control(zynthian_gui_selector):
             fullscreen = False
         if not module_path:
             if self.screen_type:
-                module_path = f"/zynthian/zynthian-ui/zyngui/zynthian_widget_{self.screen_type}.py"
+                module_path = f"{zynthian_paths.ui_dir}/zyngui/zynthian_widget_{self.screen_type}.py"
             else:
                 self.zyngui.after_idle(self.hide_widgets)
                 return

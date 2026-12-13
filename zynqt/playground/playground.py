@@ -69,7 +69,7 @@ class Playground(QObject):
             # chain control
             "controlLayout": "grid", "ccChain": 0, "ccItems": 3, "selectMode": False, "longNames": False,
             "ccWidget": False, "ccPane": True, "ccQtWidget": False,
-            "touchSize": 1.0,
+            "touchSize": 1.0, "multitouch": True,
             # the arranger (fakes.FakeArrangerBackend)
             "arBars": 40, "arTracks": 3,
         }

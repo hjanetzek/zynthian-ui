@@ -242,51 +242,6 @@ def test_host_info_reaches_the_hook(monkeypatch):
 
 # --- single-touch ways ----------------------------------------------------------------------------------
 
-class FakeProxy:
-    """What WidgetGestures calls on GridPagesCellProxy"""
-
-    def __init__(self):
-        self.turns, self.touches = [], []
-
-    def place_at(self, x, y):
-        return 0
-
-    def widgetTouched(self, event, lx, ly, tid):
-        self.touches.append(event)
-
-    def knob_down(self, pos):
-        return "pot"
-
-    def knob_turn(self, pos, pot, steps, fine):
-        self.turns.append(fine)
-
-    def knob_up(self, pot):
-        pass
-
-
-def drag(rest_ms, multi):
-    """A press resting rest_ms, then dragged 40 px up: the turns' fine flags"""
-    from zynqt.screens.control_grid_pages import WidgetGestures
-    multitouch.set_current(multi)
-    t = [0.0]
-    p = FakeProxy()
-    g = WidgetGestures(p, clock=lambda: t[0])
-    g.point(1, 0, 100.0, 200.0, 0, 0, 600.0, 500.0)
-    t[0] += rest_ms
-    for y in (190.0, 180.0, 170.0, 160.0):
-        g.point(2, 0, 100.0, y, 0, 0, 600.0, 500.0)
-        t[0] += 20
-    g.point(3, 0, 100.0, 160.0, 0, 0, 600.0, 500.0)
-    return p.turns
-
-
-def test_a_resting_press_turns_fine_only_without_multitouch():
-    from zynqt.screens.control_grid_pages import FINE_HOLD_MS
-    assert drag(FINE_HOLD_MS, False) and all(drag(FINE_HOLD_MS, False))
-    assert not any(drag(FINE_HOLD_MS - 100, False))      # a quick drag: coarse
-    assert drag(FINE_HOLD_MS, True) and not any(drag(FINE_HOLD_MS, True))     # multitouch: unchanged
-
-
 def pattern_editor():
     from zynqt.screens import pattern_editor as pem
     pe = pem.PatternEditor.__new__(pem.PatternEditor)

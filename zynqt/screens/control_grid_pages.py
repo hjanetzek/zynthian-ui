@@ -25,7 +25,6 @@ from PySide6.QtCore import QByteArray, QObject, QTimer, Property, Signal, Slot
 from zyngui import zynthian_control_grid_data as gd
 from zyngui import zynthian_gui_config
 from zyngui import zynthian_grid_model as em
-from zynqt import multitouch
 from zynqt.screens.control import ControllerProxy
 
 # The layouts: name -> (columns, rows)
@@ -55,11 +54,10 @@ DOUBLE_TAP_PX = 24              # ... this near it: DoubleClick
 DRAG_PX_PER_TURN = 150          # a drag this long turns a widget's knob one encoder turn:
 DRAG_STEPS_PER_TURN = 72        # 24 detents x 3 knob steps (1/64 turn each)
 DRAG_STEPS_PER_PX = DRAG_STEPS_PER_TURN / DRAG_PX_PER_TURN
-FINE_HOLD_MS = TAP_MS           # without multitouch: a press resting this long before its drag turns fine
 
 
 class _Point:
-    __slots__ = ("x", "y", "t", "dragging", "moved", "pot", "pos", "rest", "lx", "ly", "fine")
+    __slots__ = ("x", "y", "t", "dragging", "moved", "pot", "pos", "rest", "lx", "ly")
 
     def __init__(self, x, y, t):
         self.x, self.y, self.t = x, y, t
@@ -69,7 +67,6 @@ class _Point:
         self.pos = -1           # the place it was pressed at
         self.rest = 0.0         # px not yet turned into steps
         self.lx = self.ly = 0.0
-        self.fine = False       # a fine drag of its own (single touch: rested FINE_HOLD_MS first)
 
 
 class WidgetGestures:
@@ -81,8 +78,7 @@ class WidgetGestures:
     pressed at (GridModel.pot_at): ANTON_POT_TOUCH_DOWN, ANTON_POT_TURN steps (DRAG_STEPS_PER_PX;
     up = more, and right = more on a cell wider than tall: the larger of the two movements), then
     ANTON_POT_TOUCH_UP. Fine (ANTON_POT_TURN_FINE) while another finger rests on the cell (pressed, not
-    moved past TAP_SLOP_PX); without multitouch (zynqt.multitouch: a mouse, a single-touch screen)
-    instead when the press rested FINE_HOLD_MS before its drag."""
+    moved past TAP_SLOP_PX)."""
 
     def __init__(self, proxy, clock=None):
         self.proxy = proxy      # GridPagesCellProxy
@@ -114,7 +110,6 @@ class WidgetGestures:
                 if math.hypot(x - p.x, y - p.y) < TAP_SLOP_PX:
                     return
                 p.dragging = p.moved = True
-                p.fine = not multitouch.current() and now - p.t >= FINE_HOLD_MS
                 p.pot = proxy.knob_down(p.pos)
                 p.x, p.y = x, y         # turning from here: no jump at the threshold
                 return
@@ -127,7 +122,7 @@ class WidgetGestures:
             steps = math.trunc(round(p.rest, 6))
             if steps:
                 p.rest -= steps
-                fine = p.fine or any(o is not p and not o.dragging for o in self.points.values())
+                fine = any(o is not p and not o.dragging for o in self.points.values())
                 proxy.knob_turn(p.pos, p.pot, steps, fine)
             return
         if event != TOUCH_UP:

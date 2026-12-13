@@ -68,9 +68,9 @@ Admin's list opens (or at the next start).
 
 | where | what multitouch does | needs it? | without multitouch |
 |---|---|---|---|
-| uniwidgets declarations (`DeclView.qml`, `Touch.qml`: each item grabs its own touch point) | a chord on `zw.Momentary` keys (FM1Player's keyboard), a fader held while a button is tapped | **yes** for chords | keys latch: proposal for uniwidgets, below |
+| uniwidgets declarations (`DeclView.qml`, `Touch.qml`: each item grabs its own touch point) | a chord on `zw.Momentary` keys (FM1Player's keyboard), a fader held while a button is tapped | **yes** for chords | none for now: the widget's own HOLD key (decision 2026-12-13) |
 | uniwidgets `StepGrid.qml` (MultiPointTouchArea) | several steps held at once | no (benefit) | one at a time |
-| Grid layout's widget cells (`GridWidgetCell.qml`, MultiPointTouchArea, ids 0-9; `WidgetGestures`) | each finger its own stream to the Lua widget; **fine** knob turns while another finger rests on the cell; two dragging fingers turn two knobs | **yes** for fine | **done**: a press that rests 0.5 s (`FINE_HOLD_MS`) before its drag turns fine |
+| Grid layout's widget cells (`GridWidgetCell.qml`, MultiPointTouchArea, ids 0-9; `WidgetGestures`) | each finger its own stream to the Lua widget; **fine** knob turns while another finger rests on the cell; two dragging fingers turn two knobs | **yes** for fine | open: no single-touch way yet (a resting press would clash with the long press that opens the control's edit page; two fingers on a small cell are awkward anyway) |
 | pattern editor (`PatternPinch.qml`) | pinch zoom | **yes** on touch (the kit: K2; the menu: Grid zoom) | **done**: zoom out / in on the daw bar (MORE's list when the slots are full) |
 | arranger (`ArrangerScreen.qml` PinchHandler) | pinch zoom | no: the bar has zoom out / in | – |
 | launcher COPY / PASTE (`docs/qt-daw-actions.md` "Copy and paste by touch") | hold the button, tap pads with another finger: one-shot | no: a quick tap arms the mode (one finger), a long press is clipboard 2 | works as it is (tested: `test_launcher_copy_and_paste_need_one_finger`) |
@@ -79,7 +79,7 @@ Admin's list opens (or at the next start).
 | the touch keypad (`Keypad.qml`, a TapHandler per key) | two keys held at once | no: the V5's functions are single keys, bold / long presses, ALT as a mode | – |
 | pad / processor long presses (`PadHoldRing.qml`), SnapAxis drags and flicks, sheets, the daw bar's held actions (SELECT held: all notes; ↺ held: undo all) | one finger | no | – |
 
-## uniwidgets (proposals, not done here)
+## uniwidgets
 
 zynthian-ui tells widgets about the device in two places:
 
@@ -88,26 +88,17 @@ zynthian-ui tells widgets about the device in two places:
   and on every change). `widget_shim.host_info()` has the last one.
 - **QML**: `zyn.multitouch` (context property of every engine) and `Theme.multitouch`.
 
-Proposed for uniwidgets (its runner already has the pieces: `zw.Momentary(latch=True,
-long_latch=..., long_ms=450)`, `self.latch_arm()`, the "long-press latch opt-in" of 8ef3fde):
-
-1. `uniwidgets.hook.set_host_info(info)`: keep it in the runtime (e.g. `Runtime.multitouch`, a
-   host property the standalone runner sets from Qt's devices or a `--single-touch` flag).
-2. Without multitouch, **latchable keys latch on a long press** (as `long_latch=True`, whatever
-   the declaration says, for `latch=True` momentaries: a chord is built a key at a time, a tap lets
-   a latched key go), and the latch arm (`latch_arm()`, a HOLD / LATCH key of the widget) is
-   shown where a declaration offers it. With multitouch: unchanged (a hold of any length stays a
-   plain hold, a firmware's own hold gestures).
-3. A small "latched" mark on held keys (MomentaryKey has `latched` in its state) so a chord left
-   latched is visible; a "release all" for the widget (an existing CUIA such as ALL_NOTES_OFF lets
-   go of the latches too).
-4. The Tk shim (`TkWidgetArea.qml`) passes one point anyway (Tk widgets are single-touch).
+No chord latch for now (user, 2026-12-13): a long press to latch chords doesn't make sense, a
+widget's own HOLD key (e.g. FM1Player's) is enough until the need shows. The host info above is
+there for when uniwidgets wants it.
 
 ## Next
 
-- uniwidgets: the proposals above (ask first: a separate repo).
-- The note view's keyboard (the piano trainer): the latch scheme of the widgets when it plays.
+- The note view's keyboard (the piano trainer): a HOLD key when it plays.
 - Lua widgets (Grid layout): the state could reach the scripts (an Anton host flag) so presets
   offer their own single-touch ways.
-- A hint on first use of a two-finger gesture without multitouch ("Single touch: hold still, then
-  drag for fine")? Only if users miss the resting press.
+- Fine knob turns on Grid widget cells without two fingers: a resting press clashes with the long
+  press (the control's edit page), and two fingers on a small cell are awkward too. Ideas: finer
+  steps the further the finger moves sideways from the cell, or a fine mode in the edit page.
+- uniwidgets keyboards: no chord latch for now (user, 2026-12-13): a widget's own HOLD key is
+  enough until the need shows.

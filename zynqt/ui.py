@@ -558,8 +558,14 @@ class ZynUI(QObject, zynthian_websocket_feedback):
 
     @Slot()
     def toggleKeypadDocked(self):
+        """The status area's quick toggle: shows or hides the docked keypad for this session only (the
+        saved setting is Admin's "Docked Touch Keypad", toggle_keypad_docked_saved)"""
         self._keypad_docked = not self._keypad_docked
         self.keypadDockedChanged.emit()
+
+    def toggle_keypad_docked_saved(self):
+        """Admin's "Docked Touch Keypad": toggles the keypad and saves it (ZYNTHIAN_QT_KEYPAD)"""
+        self.toggleKeypadDocked()
         try:
             zynconf.save_config({"ZYNTHIAN_QT_KEYPAD": "docked" if self._keypad_docked else "off"})
         except Exception as e:

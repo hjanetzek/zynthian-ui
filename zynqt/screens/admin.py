@@ -165,9 +165,9 @@ class Admin(SelectorScreen):
                        "hidden), as on the kits. Touch DAW: a bar with screen switches, the screen's options, "
                        "transport and help, options lists as sheets (tablets, touch laptops). Applied at once "
                        "and saved."))
-        e.append(entry(_check(self.ui.keypadDocked) + "Docked Touch Keypad", toggle(self.ui.toggleKeypadDocked),
-                       icon="settings.png", info="The touch keys beside the screens (phones, touch-only devices). Also "
-                       "shown / hidden by a tap on the top bar's status area."))
+        e.append(entry(_check(self.ui.keypadDocked) + "Docked Touch Keypad", toggle(self.ui.toggle_keypad_docked_saved),
+                       icon="settings.png", info="The touch keys beside the screens (phones, touch-only devices). Saved. "
+                       "A tap on the top bar's status area also shows / hides it, for this session only."))
         cc = self.ui.chain_control_screen
         if cc.theme_layout is not None:
             e.append(entry(f"Chain Control Layout ({LAYOUT_LABELS.get(cc.controlLayout, cc.controlLayout)})",

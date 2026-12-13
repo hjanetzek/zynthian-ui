@@ -15,6 +15,7 @@ developer-visible, as dated entries, newest first.
 | [08-ctrldev.md](08-ctrldev.md) | controller drivers, the DrivenByMoss drivers and their grid and Qt parts |
 | [09-devtools.md](09-devtools.md) | developer tools |
 | [10-docs.md](10-docs.md) | shared docs and plans |
+| [11-anton.md](11-anton.md) | the Lua Sources engine |
 | [02-tkfix.md](02-tkfix.md) | retired strand: Tk UI improvements (branch `archive/tkfix-2026-11-28`) |
 
 ## One living commit per file

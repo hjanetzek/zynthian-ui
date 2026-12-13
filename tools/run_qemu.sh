@@ -6,7 +6,8 @@
 #   tools/run_qemu.sh [options] [IMAGE]
 #
 # IMAGE: an .img or .img.zst, or a .qcow2 disk (booted in place, e.g. an overlay of the base VM:
-# tools/vm_new.sh, docs/qemu-testing.md "The base VM"). Default: the latest build of nura-builds
+# tools/vm_new.sh, docs/qemu-testing.md "The base VM", or the release's zynthian-qemu-amd64.qcow2
+# downloaded by hand: keep a copy, it is changed). Default: the latest build of nura-builds
 # (release "zynthian-latest", zynthian-qemu-amd64.img.zst), downloaded to the cache directory and
 # unpacked once; later runs boot the same disk (state kept) until -r or -u.
 #
@@ -39,7 +40,10 @@
 #   -w PORT     host port for the VM's webconf (default 8080, or the next free one: http://localhost:PORT)
 #   -S PORT     host port for the UI's websocket (8370 in the VM; default 8370, or the next free one:
 #               ws://localhost:PORT, e.g. the zynthian-operator skill's zynctl.py --host localhost --port
-#               PORT). The image's sshd doesn't allow port forwarding (ssh -L)
+#               PORT). Only in a VM set up with tools/qemu_setup.sh (our VMs: vm_new.sh, test_vm.sh,
+#               qemu_compare.sh): a fresh image's UI listens on its 127.0.0.1 only and its firewall
+#               drops the forward. There use webconf's bridge, ws://localhost:WEBCONF/zynws (-w's
+#               port). The image's sshd doesn't allow port forwarding (ssh -L)
 #   -d DIR      cache directory (default $ZYN_VM_BASE/nura-builds; ZYN_VM_BASE defaults to ~/.cache)
 #   -l          list this user's running QEMU VMs (PID, disk, forwarded host ports) and exit
 #   -L MAC      a second NIC on a VM-to-VM LAN (no root needed): QEMU's socket multicast netdev,
@@ -381,9 +385,9 @@ fi
 
 echo "disk:    $disk"
 echo "screen:  ${xres}x${yres}"
-echo "ssh:     ssh -p $ssh_port <user>@localhost"
+echo "ssh:     ssh -p $ssh_port user@localhost (password raspberry; images built before 2026-11-17: 147147)"
 echo "webconf: http://localhost:$web_port"
-echo "ws:      ws://localhost:$ws_port"
+echo "ws:      ws://localhost:$web_port/zynws (webconf's bridge); ws://localhost:$ws_port once set up (tools/qemu_setup.sh)"
 echo "opengl:  $gl"
 [ -z "$lan_mac" ] || echo "lan:     $lan_mac on ${NURA_QEMU_LAN:-230.0.0.1:12345}"
 if [ -n "$serial_log" ]; then

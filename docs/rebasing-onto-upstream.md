@@ -16,7 +16,7 @@ notes of each rebase go into their own file (`docs/rebase-onto-tomita-<date>.md`
    The changelog commits stay at the strands' ends (they touch only their files, a rebase keeps
    the order); their hashes are now stale. Bring them up to date and add an entry to each strand
    the rebase affected (conflicts, commits dropped because upstream took them):
-   `strand-changelog.sh -e "strand/05-tkabs=rebased onto tomita <hash>: conflicts in …, see
+   `strand-changelog.sh -e "strand/tkabs=rebased onto tomita <hash>: conflicts in …, see
    rebase-onto-tomita-<date>.md" -e …` (see [Changelogs](#changelogs)). Unmapped hashes it
    reports are commits that were dropped: say so in the entry.
 3. **Check for upstream changes lost in moved code** (below). Git's conflicts don't cover this case.
@@ -58,74 +58,75 @@ The check, after every rebase:
 
 | Marker | What |
 |---|---|
-| `strand/01-upstream` | self-contained fixes for upstream (zynmixer, zynseq, snapshots, engines, xfail drops); applies directly on tomita |
-| `strand/03-port` | the non-ZynthianOS port: `zynthian_paths`, desktop mode, `desktop/`, PipeWire, read-only data, OSC status query |
-| `strand/05-tkabs` | the toolkit-independent UI-logic modules (`zyngui/zynthian_*_data.py`, …) and the Tk screens using them |
-| `strand/06-loadopt` | load and start-up time: jalv -B, lazy imports and lilv, LV2 caches, stop timeouts, engine output drain; LV2 plugin state in snapshots (built on its lazy lilv world and jalv changes) |
-| `strand/09-devtools` | `tools/` (test VM, QEMU, sync, profiling, screenshots) and its docs (qemu-testing, test-vm, performance-measurement) |
-| `strand/07-qt` | the Qt Quick UI: `zynqt/`, `zynthian_qt_main.py`, Qt tests, the Qt docs (`qt-*.md`, `qt-port-plan.md`) |
-| `strand/08-ctrldev` | controller drivers: user driver folders, `ZYNTHIAN_CTRLDEV_PATH`, HID drivers; the DrivenByMoss (DBM) drivers (`zyngine/ctrldev/dbm_zynthian/`, `zynthian_ctrldev_*dbm*`, `tests/dbm/`, `docs/dbm/`; need DrivenByMoss) and their parts on chain control's grid and the Qt UI (host pages, controller views); needs 05 and 07 |
-| `strand/11-anton` | the Lua Sources engine: `zyngine/zynthian_engine_anton.py`, its runtime, `zynlibs/anton/`, the renderer of its Lua widgets (`zynqt/anton_widget.py`, `AntonWidget*.qml`), its port map and Outputs, `tools/sync_anton.sh`, anton-engine.md; the Grid layout, its layout rules (with their fixture tool and test) and widget cells and modulation are general chain control in 07; needs 07 |
-| `strand/10-docs` | the shared logs and plans: upstream-candidates, rebase notes, architecture, plans (docs of one strand are in that strand) |
+| `strand/upstream` | self-contained fixes for upstream (zynmixer, zynseq, snapshots, engines, xfail drops); applies directly on tomita |
+| `strand/port` | the non-ZynthianOS port: `zynthian_paths`, desktop mode, `desktop/`, PipeWire, read-only data, OSC status query |
+| `strand/tkabs` | the toolkit-independent UI-logic modules (`zyngui/zynthian_*_data.py`, …) and the Tk screens using them |
+| `strand/loadopt` | load and start-up time: jalv -B, lazy imports and lilv, LV2 caches, stop timeouts, engine output drain; LV2 plugin state in snapshots (built on its lazy lilv world and jalv changes) |
+| `strand/devtools` | `tools/` (test VM, QEMU, sync, profiling, screenshots) and its docs (qemu-testing, test-vm, performance-measurement) |
+| `strand/qt` | the Qt Quick UI: `zynqt/`, `zynthian_qt_main.py`, Qt tests, the Qt docs (`qt-*.md`, `qt-port-plan.md`) |
+| `strand/ctrldev` | controller drivers: user driver folders, `ZYNTHIAN_CTRLDEV_PATH`, HID drivers; the DrivenByMoss (DBM) drivers (`zyngine/ctrldev/dbm_zynthian/`, `zynthian_ctrldev_*dbm*`, `tests/dbm/`, `docs/dbm/`; need DrivenByMoss) and their parts on chain control's grid and the Qt UI (host pages, controller views); needs 05 and 07 |
+| `strand/anton` | the Lua Sources engine: `zyngine/zynthian_engine_anton.py`, its runtime, `zynlibs/anton/`, the renderer of its Lua widgets (`zynqt/anton_widget.py`, `AntonWidget*.qml`), its port map and Outputs, `tools/sync_anton.sh`, anton-engine.md; the Grid layout, its layout rules (with their fixture tool and test) and widget cells and modulation are general chain control in 07; needs 07 |
+| `strand/docs` | the shared logs and plans: upstream-candidates, rebase notes, architecture, plans (docs of one strand are in that strand) |
 
-Numbers 02 and 04 are free: `02-tkfix` (Tk UI improvements) was retired on 2026-11-29, its
-commits kept on branch `archive/tkfix-2026-11-28` (on tomita, outside main), its fixes moved to
-01, its changelog file kept in 10-docs' changelog block; `04-ctrldev` was merged into
-`08-ctrldev` the same day (the controller drivers moved above 07).
+Retired strands: `tkfix` (Tk UI improvements) was retired on 2026-11-29, its commits kept on
+branch `archive/tkfix-2026-11-28` (on tomita, outside main), its fixes moved to upstream, its
+changelog file (`tkfix.md`) kept in docs' changelog block; an earlier controller strand was
+merged into `ctrldev` the same day (the controller drivers moved above qt). Until 2026-12-13 the
+strands had numbers (`01-upstream` … `11-anton`); older notes and changelog entries use those.
 
-**Order inside 01** (since 2026-11-29). Strand 01 is ordered by the age of the upstream code each
+**Order inside upstream** (since 2026-11-29). Strand upstream is ordered by the age of the upstream code each
 commit fixes, newest first: the commit right on tomita fixes the most recently added or changed
 upstream code. Upstream is most likely to fix or rework recent code first; a rebase then drops
 those commits without touching the rest, and the per-fix PRs are offered in that order. A commit's
 date is the upstream commit date of the lines the fix replaces (`git blame -w origin/tomita`,
 ignoring style commits and incidental touches; for pure additions the code it relies on); a
 tests-only commit takes the date of the upstream code or test it covers. Ties keep their order. A
-commit that only applies after another 01 commit (mostly tests appended to the same test file)
+commit that only applies after another upstream commit (mostly tests appended to the same test file)
 keeps that order, and its prerequisite moves down with it. Features and new APIs (SS_ZS3_LIST,
-busy progress, LV2 notAutomatic, ...) form a block at the top of 01. **Placing a new 01 commit:**
-date it by the rule, then put it above the 01 commits with a newer date and below those with an
+busy progress, LV2 notAutomatic, ...) form a block at the top of upstream. **Placing a new upstream commit:**
+date it by the rule, then put it above the upstream commits with a newer date and below those with an
 older one (in `git rebase -i --update-refs origin/tomita`, move its `pick` line there, above
-`update-ref refs/heads/strand/01-upstream`); a fix for code upstream changed in the last days goes
+`update-ref refs/heads/strand/upstream`); a fix for code upstream changed in the last days goes
 right on tomita. Check that it applies there alone (`git merge-tree --write-tree --merge-base C^
-origin/tomita C`); if it needs another 01 commit, it goes right after that one. The dated table of
+origin/tomita C`); if it needs another upstream commit, it goes right after that one. The dated table of
 2026-11-29 and its todo editor are in zynthian-stuff `history/strand01-order-2026-11-29.md`.
 
 Which strand a commit belongs to: by file first (`zynqt/` → qt, `tools/` → devtools, `desktop/` →
 port, strand-specific docs with their strand, other `docs/` → docs); code by what it does. Docs
-of one strand stay in that strand (since 2026-12-12; 10-docs keeps the shared ones: logs, plans
-for several strands, rebase notes, architecture), except for 01, which is offered upstream as it
-is: its docs go to 10. Likewise a tool for one strand only (`tools/sync_anton.sh`) stays in it. A commit
+of one strand stay in that strand (since 2026-12-12; docs keeps the shared ones: logs, plans
+for several strands, rebase notes, architecture), except for upstream, which is offered upstream as
+it is: its docs go to docs. Likewise a tool for one strand only (`tools/sync_anton.sh`) stays in it. A commit
 touching several strands' files is split by file. Nura packaging (recipes, sessions, `deploy.sh`)
 goes to nura-builds, not here. Dependencies run upwards only: tkabs needs port, loadopt needs port
 and tkabs, devtools needs port (and sits below qt, see below), qt needs everything below it,
-ctrldev needs qt and below. anton (11) needs 07, and nothing below depends on it.
+ctrldev needs qt and below. anton needs qt, and nothing below depends on it.
 
-**10-docs is the last strand** (again since 2026-12-13, after 11-anton had sat above it for a
-day): the shared docs come after every strand, so the upstream-candidates commit and 01's
-changelog in 10's changelog block can name commits of all strands (the remap maps the commits
+**docs is the last strand** (again since 2026-12-13, after anton had sat above it for a day):
+the shared docs come after every strand, so the upstream-candidates commit and upstream's
+changelog in docs' changelog block can name commits of all strands (the remap maps the commits
 below them).
 
-**09-devtools sits below 07-qt** (since 2026-12-13): right after 06, so `tools/` exists before
+**devtools sits below qt** (since 2026-12-13): right after loadopt, so `tools/` exists before
 the Qt strand and a Qt commit can add its tool there (`tools/scale_audit.py`, the Grid layout's
-fixture tool) instead of being split. Its Qt-specific commits are in 07 (the move of
+fixture tool) instead of being split. Its Qt-specific commits are in qt (the move of
 `qml_preview.py` into `tools/`, `zynthianos-try-qt.sh`); generic VM, test, profiling and CI tooling
-stays in 09, also where it knows about the Qt UI without needing its code (`zyninject.sh`'s Qt
-mode, `sync_ui.sh -q`: moving those up would conflict with the later 09 commits on the same
+stays in devtools, also where it knows about the Qt UI without needing its code (`zyninject.sh`'s Qt
+mode, `sync_ui.sh -q`: moving those up would conflict with the later devtools commits on the same
 files).
 
-**Strand numbers are names; the stack order comes from history** (since 2026-12-13): a marker's
-place is where its commit is, not its number. `tools/push-strands.sh` and `strand-check.sh` order
+**Strand names are plain words; the stack order comes from history** (since 2026-12-13; the
+numbers were dropped the same day): a marker's place is where its commit is. `tools/push-strands.sh` and `strand-check.sh` order
 the markers by the commits below them (and fail when they aren't on one line).
 
 **Follow-up strands** (rule since 2026-12-13, not applied to the strands so far). Each strand may
 depend only on the strands below it. A follow-up strand sits right after the strand it depends on
-and continues an earlier strand's area on top of it, e.g. `12-qt-anton` after `11-anton` (Qt work
-that needs Lua Sources); its changelog commit names what it requires (`requires: 07-qt,
-11-anton`). Instead of splitting commits or pulling a later strand's code down, a commit of area X
+and continues an earlier strand's area on top of it, e.g. `qt-anton` after `anton` (Qt work
+that needs Lua Sources); its changelog commit names what it requires (`requires: qt,
+anton`). Instead of splitting commits or pulling a later strand's code down, a commit of area X
 that needs a later strand Y goes into X's follow-up after Y.
 
 - Once a Qt follow-up strand exists, it is the base for anything Qt-related from then on; only
-  fixes of commits in the earlier strand (07-qt) still go into that strand.
+  fixes of commits in the earlier strand (qt) still go into that strand.
 - Generic features still belong in their base strand (a split by file is fine); follow-ups are for
   work that only makes sense with the later strand.
 - A follow-up goes upstream only with or after its base strands.
@@ -153,27 +154,27 @@ The helper scripts are in zynthian-stuff `tools/history-reorder/` (not in this r
   checks that the tree is unchanged outside `docs/changelog/` and `docs/upstream-candidates.md`
   afterwards (a pure reorder: main's CI result stays the same). Conflicts show
   up at the moved commit as in any rebase. Example:
-  `strand-place.sh -m "jalv: faster preset loads" strand/06-loadopt HEAD~1 HEAD`.
+  `strand-place.sh -m "jalv: faster preset loads" strand/loadopt HEAD~1 HEAD`.
 - `strand-changelog.sh [-e STRAND=TITLE [-c COMMIT...]]...`: remaps the hashes in the changelogs
   and `docs/upstream-candidates.md` after any other rewrite (upstream rebase, fixup, reword) and
   adds entries.
 - `strand-check.sh BASE TOP [STRAND...]`: no merge commits, no empty commits, every marker an
-  ancestor of the next, every strand but 01 ending with its changelog commit, changelog commits
+  ancestor of the next, every strand but upstream ending with its changelog commit, changelog commits
   and the upstream-candidates commit touching only their file, commits per strand:
   `strand-check.sh origin/tomita main` (without markers: all `strand/*` in their order in history).
 
-Without the scripts: `git rebase -i --update-refs strand/06-loadopt~1` and move the `pick` lines
-of the new commits up before the strand's changelog commit (`changelog: 06-loadopt`), then amend
+Without the scripts: `git rebase -i --update-refs strand/loadopt~1` and move the `pick` lines
+of the new commits up before the strand's changelog commit (`changelog: loadopt`), then amend
 the changelog commit with an entry (`edit` it in the same todo), and update hashes in the
 changelog commits above (`changelog.py rehash`).
 
 ### Changelogs
 
-Each strand has a living changelog, `docs/changelog/<NN-name>.md` ([README](changelog/README.md)):
+Each strand has a living changelog, `docs/changelog/<name>.md` ([README](changelog/README.md)):
 dated entries, newest first, with the commits as hashes in backticks and the docs to read. It is
 one commit, the strand's last, touching only its file; entries are added by amending it. Strand
-01 (offered upstream as is) has no changelog commit of its own: `01-upstream.md`'s commit sits in
-strand 10, below 10's own changelog commit.
+upstream (offered upstream as is) has no changelog commit of its own: `upstream.md`'s commit sits
+in strand docs, below docs' own changelog commit.
 
 - Placing commits: `strand-place.sh` adds the entry; reword it later by amending the changelog
   commit (e.g. `git commit --fixup=amend:<changelog commit>` on top and `git rebase -i
@@ -182,7 +183,7 @@ strand 10, below 10's own changelog commit.
   `strand-changelog.sh` remap them (an old commit maps to the one with the same author date,
   author email and subject). Entries name commits of their strand or below only.
 - `docs/upstream-candidates.md` is a living commit too ("docs: upstream candidates", in strand
-  10, the only commit touching the file): the same remap runs after it, for its bare hashes
+  docs, the only commit touching the file): the same remap runs after it, for its bare hashes
   (commit links, backticked and prose hashes) and leaves upstream commits and other repositories'
   links and hashes alone. New rows go into that commit (fixup), naming commits below it.
 - After an upstream rebase: `strand-changelog.sh` with an entry per affected strand (step 2 of
@@ -190,20 +191,20 @@ strand 10, below 10's own changelog commit.
 
 Other tasks:
 
-- **Test a strand:** `git worktree add --detach ../zr-06 strand/06-loadopt`, then
-  `tools/test_vm.sh sync ../zr-06 && (cd ../zr-06 && <main>/tools/test_vm.sh run default)`
+- **Test a strand:** `git worktree add --detach ../zr-loadopt strand/loadopt`, then
+  `tools/test_vm.sh sync ../zr-loadopt && (cd ../zr-loadopt && <main>/tools/test_vm.sh run default)`
   (the VM keys trees by directory name; the worktree must sit next to `zyncoder` and
   `zynthian-data`). Test the tops of the strands that changed.
 - **Offer a strand upstream:** upstream and port apply directly on tomita:
-  `git format-patch origin/tomita..strand/01-upstream`, or for one strand alone on a copy:
-  `git switch -c offer/port strand/03-port~1 && git rebase --onto origin/tomita strand/01-upstream`
+  `git format-patch origin/tomita..strand/upstream`, or for one strand alone on a copy:
+  `git switch -c offer/port strand/port~1 && git rebase --onto origin/tomita strand/upstream`
   (`~1`: without the strand's changelog commit; never rebase a marker itself; the copy leaves
   main's range with the rebase). The curated
   `tk-ui-abstraction` branch stays the upstream offer of tkabs.
 - **When upstream takes a commit:** the next `git rebase --update-refs origin/tomita` drops it
   (already upstream) or conflicts at the bottom; a strand upstream took whole keeps only its
   changelog commit: give it a last entry, then drop the commit and delete the marker (or keep the
-  file, moved into 10-docs' changelog block like 01's).
+  file, moved into docs' changelog block like upstream's).
 
 ### Strand PRs
 
@@ -211,13 +212,13 @@ Each strand is a **draft pull request in the fork** (hjanetzek/zynthian-ui) onto
 it, for review links, a per-strand diff and CI at each strand's top. They are never merged.
 
 - `upstream-tomita` in the fork mirrors main's base (`git merge-base main origin/tomita`);
-  strand 01's PR targets it, 03's targets `strand/01-upstream`, and so on.
+  strand upstream's PR targets it, port's targets `strand/upstream`, and so on.
 - `tools/push-strands.sh [-n] [STRAND...]` (default all markers, `-n` dry run) pushes the mirror
   and the markers with `--force-with-lease` against the fork's current value, creates missing
   draft PRs, corrects a PR's base when the stack changed (a strand added or removed; PRs of
-  markers that are gone are only reported), and sets each PR's title ("strand 03-port: zynthian
+  markers that are gone are only reported), and sets each PR's title ("strand port: zynthian
   outside ZynthianOS", from the changelog's header line) and body: a "draft, not for merging"
-  header, the strand's changelog (from its own tree, 01's from the top marker) and the commit
+  header, the strand's changelog (from its own tree, upstream's from the top marker) and the commit
   list. Links in the body point to the fork; issue references (`#123`, `owner/repo#123`),
   upstream issue URLs and @mentions are put in code spans, so the PRs never show up in upstream
   issues. Edits to the body on GitHub are overwritten by the next push.

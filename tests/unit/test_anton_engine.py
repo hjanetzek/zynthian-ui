@@ -672,6 +672,16 @@ def test_a_preset_change_offers_only_the_new_presets_lanes(lib, tmp_path, monkey
     assert [b.source_id for b in modulation.get_bindings()] == ["proc:7:1.1.LFO"]    # dormant
 
 
+def test_the_preset_is_the_processors_subtitle(lib, tmp_path):
+    # the chain pane's second line (zynthian_engine.get_subtitle): "Anton" alone says little
+    engine = lib["make"]("anton-01")
+    processor = add_processor(engine)
+    assert engine.get_subtitle(processor) == ""
+    engine.set_preset(processor, preset(tmp_path, "Basic LFO"))
+    assert engine.get_subtitle(processor) == "Basic LFO"
+    assert zynthian_engine.get_subtitle(engine, processor) == ""
+
+
 def test_state_round_trip_in_the_portable_form(lib, tmp_path):
     engine = lib["make"]("anton-04")
     processor = add_processor(engine)

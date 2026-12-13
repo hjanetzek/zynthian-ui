@@ -147,23 +147,35 @@ mkdirs() {
 	done
 }
 
+# copy_missing <src dir> <dst dir>: the files of <src dir> that <dst dir> hasn't, into it (also in
+# subdirectories); existing files, the user's changes, are kept. No cp -a: the sources may belong to
+# root (installed package), the copies are the user's.
+copy_missing() {
+	local src="$1" dst="$2" f
+	mkdir -p "$dst"
+	(cd "$src" && find . ! -type d -print0) | while IFS= read -r -d '' f; do
+		if [ ! -e "$dst/$f" ] && [ ! -L "$dst/$f" ]; then
+			mkdir -p "$dst/$(dirname "$f")"
+			cp "$src/$f" "$dst/$f"
+		fi
+	done
+}
+
+# copy_file_missing <src file> <dst file>: copy unless <dst file> is there
+copy_file_missing() {
+	[ -e "$2" ] || cp "$1" "$2"
+}
+
 do_dirs() {
 	echo "=== Config in $ZYNTHIAN_CONFIG_DIR ..."
 	mkdir -p "$ZYNTHIAN_CONFIG_DIR"
-	if [ ! -f "$ZYNTHIAN_CONFIG_DIR/zynthian_envars.sh" ]; then
-		cp "$DESKTOP_DIR/zynthian_envars_desktop.sh" "$ZYNTHIAN_CONFIG_DIR/zynthian_envars.sh"
-	fi
-	# Factory config from zynthian-sys; files the user may change are copied only once.
-	# No cp -a: the sources may belong to root (installed package), the copies are the user's.
-	cp -R "$ZYNTHIAN_SYS_DIR/config/wiring-profiles" "$ZYNTHIAN_CONFIG_DIR"
-	cp "$ZYNTHIAN_SYS_DIR/config/sidechain.json" "$ZYNTHIAN_CONFIG_DIR"
-	for f in config_backup_items.txt data_backup_items.txt; do
-		[ -f "$ZYNTHIAN_CONFIG_DIR/$f" ] || cp "$ZYNTHIAN_SYS_DIR/config/$f" "$ZYNTHIAN_CONFIG_DIR"
+	# Factory config from zynthian-sys: only what is missing, the user may have changed the rest
+	copy_missing "$ZYNTHIAN_SYS_DIR/config/wiring-profiles" "$ZYNTHIAN_CONFIG_DIR/wiring-profiles"
+	for f in sidechain.json config_backup_items.txt data_backup_items.txt; do
+		copy_file_missing "$ZYNTHIAN_SYS_DIR/config/$f" "$ZYNTHIAN_CONFIG_DIR/$f"
 	done
-	if [ ! -f "$ZYNTHIAN_CONFIG_DIR/midi-profiles/default.sh" ]; then
-		mkdir -p "$ZYNTHIAN_CONFIG_DIR/midi-profiles"
-		cp "$ZYNTHIAN_SYS_DIR/config/default_midi_profile.sh" "$ZYNTHIAN_CONFIG_DIR/midi-profiles/default.sh"
-	fi
+	mkdir -p "$ZYNTHIAN_CONFIG_DIR/midi-profiles"
+	copy_file_missing "$ZYNTHIAN_SYS_DIR/config/default_midi_profile.sh" "$ZYNTHIAN_CONFIG_DIR/midi-profiles/default.sh"
 	mkdirs "$ZYNTHIAN_CONFIG_DIR" jalv ctrldev touchscreen
 
 	echo "=== User data in $ZYNTHIAN_MY_DATA_DIR ..."
@@ -180,11 +192,13 @@ do_dirs() {
 		[ -e "$ZYNTHIAN_MY_DATA_DIR/$l" ] || ln -s "$ZYNTHIAN_MY_DATA_DIR/capture" "$ZYNTHIAN_MY_DATA_DIR/$l"
 	done
 	[ -e "$ZYNTHIAN_MY_DATA_DIR/files/Samples/sfz" ] || ln -s "$ZYNTHIAN_MY_DATA_DIR/soundfonts/sfz" "$ZYNTHIAN_MY_DATA_DIR/files/Samples/sfz"
-	# Factory snapshots
-	mkdir -p "$ZYNTHIAN_MY_DATA_DIR/snapshots/000-Factory"
-	cp -Ru "$ZYNTHIAN_DATA_DIR/snapshots/." "$ZYNTHIAN_MY_DATA_DIR/snapshots/000-Factory/"
+	# Factory snapshots: the missing ones (a changed one stays the user's)
+	copy_missing "$ZYNTHIAN_DATA_DIR/snapshots" "$ZYNTHIAN_MY_DATA_DIR/snapshots/000-Factory"
 
 	mkdir -p "$ZYNTHIAN_LV2_DIR" "$ZYNTHIAN_PLUGINS_DIR/lv2-widgets" "$ZYNTHIAN_SW_DIR"
+
+	# Last: its presence tells the launcher that the directories are made
+	copy_file_missing "$DESKTOP_DIR/zynthian_envars_desktop.sh" "$ZYNTHIAN_CONFIG_DIR/zynthian_envars.sh"
 }
 
 case "${1:-all}" in

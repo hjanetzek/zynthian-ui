@@ -6,10 +6,27 @@ packages as the devices (kiosk session, PipeWire, the packaged engines and plugi
 from the user's desktop, can be reset at any time, and several can run side by side.
 
 The image is nura-builds' amd64 build (`zynthian-qemu-amd64.img.zst` in its release
-`zynthian-latest`, from Run workflow > architecture `x86_64` with images); the scripts are this
+`zynthian-latest`; nura-builds' `docs/zynthian-qemu.md` describes it); the scripts are this
 repository's `tools`: `run_qemu.sh` (start a VM), `qemu_setup.sh` (SSH key and sudo),
 `qemu_compare.sh` (upstream zynthian and the Qt port side by side), and the other tools with `-V`.
 Checked 2026-11-08 (headless VM, sync, session restart, screenshot); side by side 2026-11-09.
+
+The image (nura-builds 2026-12-13, not yet checked on a published build):
+
+- Rebuilt weekly (Sunday 05:00 UTC) and after each zynthian-ui release (or by hand: Run workflow >
+  architecture `x86_64` with images), replaced in the release without a gap.
+- Next to the `.img.zst` the release gets `zynthian-qemu-amd64.qcow2` (zstd-compressed qcow2, QEMU
+  5.1 or newer, 8 GB virtual; left out if 2 GiB or larger). `run_qemu.sh` still downloads the
+  `.img.zst` (`vm_base.sh create` and `qemu_compare.sh` take that file); a downloaded qcow2 boots
+  as IMAGE (`run_qemu.sh path/to/zynthian-qemu-amd64.qcow2`), in place: keep a copy.
+- Login: user `user`, password **`raspberry`** in images built since 2026-11-17, **`147147`** in
+  older ones (the image of 2026-11-08); `qemu_setup.sh` tries both. Hostname `nura-zynthian`.
+- Ports in the guest: SSH 22, webconf **8080** (not 80), the UI websocket 8370 on the guest's
+  127.0.0.1 only. postmarketOS' nftables drops incoming connections except SSH and the ports of
+  `/etc/nftables.d/` (zynthian-webconf's `50_zynthian-webconf.nft`: 8080). So on a fresh image
+  `run_qemu.sh`'s 8370 forward reaches nothing: use webconf's bridge `ws://localhost:WEBCONF/zynws`
+  (run_qemu.sh prints it), or set the VM up with `qemu_setup.sh` (no firewall,
+  `ZYNTHIAN_UI_WS_BIND=0.0.0.0`; our VMs all are).
 
 **A fresh test VM in seconds**: `tools/vm_new.sh NAME` (an overlay of the prepared base VM, SSH up
 in about 10 s): see [The base VM](#the-base-vm-fresh-test-vms-in-seconds). Agents use this for
@@ -210,7 +227,8 @@ tools/qemu_setup.sh -p 2232
 ```
 
 Installs your SSH key for the VM's user and passwordless sudo (with the image's password once:
-user `user`, password `147147`). Needed again after `-r`/`-u`. Then ssh works with BatchMode:
+user `user`, password `raspberry`, or `147147` in images built before 2026-11-17: without `-w` it
+tries both). Needed again after `-r`/`-u`. Then ssh works with BatchMode:
 
 ```sh
 ssh -p 2232 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null user@127.0.0.1
@@ -219,7 +237,7 @@ ssh -p 2232 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null user@127
 (The host key changes with every fresh disk; don't record it in known_hosts.)
 
 It also turns the VM's firewall off: the image's nftables (postmarketOS' ruleset plus
-`/etc/nftables.d/`, e.g. zynthian-ui's `50_zynthian-multi.nft`) drops every incoming connection
+`/etc/nftables.d/`, e.g. zynthian-webconf's `50_zynthian-webconf.nft` for 8080) drops every incoming connection
 but SSH and a few listed ports, QEMU's port forwards too, e.g. the Qt UI's websocket (8370 in the
 VM). `systemctl disable --now nftables` (which flushes the ruleset) and `systemctl mask nftables`:
 the image's systemd preset enables the unit, a mask keeps it off through reboots and package
@@ -289,9 +307,11 @@ tools/switch_ui.sh -V tomita    # upstream zynthian-ui (Tk) instead of the Qt UI
   -u user <package>`, or from the CI repository with `sudo apk add`/`upgrade`.
 - zynthian's state and config in the VM: `~user/.config/zynthian`,
   `~user/.local/share/zynthian/my-data`; logs with `journalctl -b` in the VM.
-- webconf: `http://localhost:8092` (your `-w` port), login user `user`, password `147147`.
+- webconf: `http://localhost:8092` (your `-w` port; webconf listens on 8080 in the VM), login user
+  `user`, the image's password (`raspberry`; `147147` in images before 2026-11-17).
 - The UI's websocket (port 8370 in the VM: CUIAs in, `screen_state` and the other feedback out):
-  `ws://localhost:8370` or the next free port (`-S PORT`; run_qemu.sh prints it), e.g. for the
+  `ws://localhost:8370` or the next free port (`-S PORT`; run_qemu.sh prints it) in a VM set up
+  with `qemu_setup.sh` (below; a fresh image: webconf's bridge, see the next items), e.g. for the
   zynthian-operator skill: `tools/zynctl.sh --host localhost --port PORT state` (the skill's
   `zynctl.py` through uv with websocket-client; no venv needed). The image's sshd doesn't
   allow `ssh -L`; a VM started before the forward existed (2026-11-20) needs a restart for it, or a
@@ -396,8 +416,9 @@ tools/qemu_compare.sh ssh qt ping -c1 192.168.77.2
 - The guest's NIC has a NetworkManager "stable" cloned MAC: `qemu_compare.sh` finds the NIC by its
   permanent address (`ip -o link`, `permaddr`).
 - The VMs have no firewall (see "One-time setup per disk"). On the devices postmarketOS' firewall
-  drops incoming UDP: the master/slave ports and mDNS need `/etc/nftables.d/50_zynthian-multi.nft`
-  (from nura-builds' `aports/zynthian/zynthian-ui/`, installed by the zynthian-ui package).
+  drops incoming UDP: the master/slave ports and mDNS need a rule in `/etc/nftables.d/` that no
+  package installs yet (checked 2026-12-13: zynthian-webconf's `50_zynthian-webconf.nft` opens only
+  TCP 8080; the Pi kit's device package masks nftables instead).
   Checked 2026-11-11: ping both ways, OSC request round trip 0.3 ms.
 - mDNS: both VMs are called `nura-zynthian` (the image's host name), so `.local` names don't tell
   them apart; the master/slave set-up finds slaves by broadcast or by address

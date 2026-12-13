@@ -4,7 +4,7 @@
 //
 // Below the corner the bar is cut into blocks with black gaps (Theme.elbowBlocks): a number block
 // (number: the active chain's MIDI channel on the chain screens) and a long block ending flat. With
-// the touch column (Admin > LCARS Touch Column) the bar is wider and its blocks are screen keys
+// the touch column (Admin > Touch Column) the bar is wider and its blocks are screen keys
 // (Theme.touchColumnKeys: label, CUIA, colour), the current screen's lit; keyTapped(cuia).
 // Without blocks: one shape ending in a half circle.
 import QtQuick

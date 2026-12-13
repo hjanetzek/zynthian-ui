@@ -390,7 +390,7 @@ classic, galactica and enterprise keep their own.
   touch widgets; F3 / F4 run their program changes); the widget took the push of the select mode
   and AUX switches, which the CUIA thread treats as a push action (repeated, release dropped):
   P / R (keypad, `ZYNSWITCH i,P` / `i,R`) never toggled the select mode nor released AUX. Our
-  strand 01 fixes the V4 match (S3 / S4, not with the keypad on a V4 kit: it moves S1-S4 to
+  strand upstream fixes the V4 match (S3 / S4, not with the keypad on a V4 kit: it moves S1-S4 to
   28-31) and the push; the Tk keypad stays unmapped.
 
 ## SooperLooper

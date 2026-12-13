@@ -220,7 +220,7 @@ QtObject {
     property bool barStatus: false
     // The heart's colour by CPU load (low, mid, high; empty: Tk's green to yellow to red)
     property var cpuColors: []
-    // Optional LCARS touch column (Admin > LCARS Touch Column, ZYNTHIAN_QT_TOUCH_COLUMN): the
+    // Optional LCARS touch column (Admin > Touch Column, ZYNTHIAN_QT_TOUCH_COLUMN): the
     // elbow's vertical bar as a column of screen keys this wide (themes with an elbow)
     property real touchColumnWidth: 64
     // its keys, top to bottom: label, CUIA, colour
@@ -324,6 +324,10 @@ QtObject {
     }
     readonly property int fingerPx: fingerSize(fingerMm)
     readonly property int fingerMinPx: fingerSize(fingerMinMm)
+    // Multitouch (docs/qt-touch.md; Admin > Multitouch, ZYNTHIAN_UI_MULTITOUCH: zyn.multitouch):
+    // several fingers at once. Off (a mouse, a single-touch screen): single-touch ways for what
+    // needs two fingers
+    property bool multitouch: true
     // the daw layout: the space between the screens and the bottom bar (Slate's gap between two bar
     // buttons: their plates' 3 px margins)
     property real barTopGap: 6

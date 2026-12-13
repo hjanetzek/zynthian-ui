@@ -7,7 +7,7 @@ tell the two UIs apart where they show the same thing.
 
 ## Design
 
-- `zyngui/zynthian_websocket.py` (strand 05-tkabs): upstream's websocket code, moved out of
+- `zyngui/zynthian_websocket.py` (strand tkabs): upstream's websocket code, moved out of
   `zyngui/zynthian_gui.py` unchanged as the mixin `zynthian_websocket_feedback`, used by both UI
   classes (`zynthian_gui` and `zynqt.ui.ZynUI`). It holds the server (`zynthian_websocket_server`),
   client and subscription handling, the input messages (CUIA, key, MIDI), and the five feedback
@@ -18,7 +18,7 @@ tell the two UIs apart where they show the same thing.
   `after`, Qt `GuiCaller.post` / `QTimer.singleShot`), `screen_state_current` (screen name and
   view), `get_screen_title`, `screen_state_watch` (Tk: the select path traces), `websocket_wsleds`,
   `websocket_key_event` (Tk: xdotool) and `websocket_cuia` (default: the CUIA queue).
-- Qt (strand 07-qt):
+- Qt (strand qt):
   - `zynqt/ws_state.py`: the Qt screens as Tk's views (state keys, items, titles) and
     `ScreenStateWatch`, which connects the screens' Qt signals while someone is subscribed to
     `screen_state`. Any change asks for the full state (`cb_screen_state_full`); the shared code

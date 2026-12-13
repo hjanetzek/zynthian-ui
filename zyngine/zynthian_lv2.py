@@ -1078,7 +1078,9 @@ def _generate_plugin_presets_cache(plugin):
                 bank_label = banks_dict[str(bank)]
             except:
                 logging.debug(f"Bank <{bank}> doesn't exist. Adding it!")
-                bank_label = str(bank).split('#')[-1]
+                # A bank without lv2:appliesTo (not found above) may still have a label
+                bank_label = world.get(bank, world.ns.rdfs.label, None)
+                bank_label = str(bank_label) if bank_label is not None else str(bank).split('#')[-1]
                 banks_dict[str(bank)] = bank_label
                 presets_info[bank_label] = {
                     'bank_url': str(bank),

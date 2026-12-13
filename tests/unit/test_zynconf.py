@@ -102,3 +102,32 @@ def test_external_storage_lists_only_writable_mount_points(zc, tmp_path):
     (tmp_path / "not_a_mount").mkdir()
     assert zc.get_external_storage_dirs(str(tmp_path)) == []
     assert zc.get_external_storage_dirs(str(tmp_path / "missing")) == []
+
+
+# --- get_wiring_profile_fpath: the user's profile, else zynthian-sys' ---------------------------
+@pytest.fixture
+def wiring_dirs(zc, tmp_path, monkeypatch):
+    from zynconf import zynthian_paths
+    config, sys_dir = tmp_path / "config", tmp_path / "sys"
+    monkeypatch.setattr(zynthian_paths, "config_dir", str(config))
+    monkeypatch.setattr(zynthian_paths, "sys_dir", str(sys_dir))
+    return config / "wiring-profiles", sys_dir / "config" / "wiring-profiles"
+
+
+def test_wiring_profile_from_the_users_config(zc, wiring_dirs):
+    user, factory = wiring_dirs
+    for d in (user, factory):
+        d.mkdir(parents=True)
+        (d / "v5").write_text("X=1\n")
+    assert zc.get_wiring_profile_fpath("v5") == str(user / "v5")
+
+
+def test_wiring_profile_from_zynthian_sys_before_the_first_run(zc, wiring_dirs):
+    user, factory = wiring_dirs
+    factory.mkdir(parents=True)
+    (factory / "v5").write_text("X=1\n")
+    assert zc.get_wiring_profile_fpath("v5") == str(factory / "v5")
+
+
+def test_no_wiring_profile(zc, wiring_dirs):
+    assert zc.get_wiring_profile_fpath("v5") is None

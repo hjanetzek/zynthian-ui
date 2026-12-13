@@ -193,6 +193,16 @@ def get_midi_config_fpath(fpath=None):
     return fpath
 
 
+def get_wiring_profile_fpath(name):
+    """The wiring profile <name> (e.g. "v5"): the user's copy (config_dir/wiring-profiles), else
+    zynthian-sys' (sys_dir/config/wiring-profiles: a first run that didn't copy them yet), else None."""
+    for dpath in (f"{zynthian_paths.config_dir}/wiring-profiles", f"{zynthian_paths.sys_dir}/config/wiring-profiles"):
+        fpath = f"{dpath}/{name}"
+        if os.path.isfile(fpath):
+            return fpath
+    return None
+
+
 def load_config(set_env=True, fpath=None):
     global config_fpath
     if not fpath:

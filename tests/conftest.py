@@ -110,3 +110,14 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(skip_native)
         if "hardware" in item.keywords and os.environ.get("ZYNTHIAN_TEST_HARDWARE") != "1":
             item.add_marker(skip_hw)
+
+
+# --- Multitouch: the UI's state is module-wide (zynqt.multitouch.current) ---------------------
+@pytest.fixture(autouse=True)
+def _multitouch_on():
+    """Each test starts with multitouch on (a ZynUI made in an earlier test may have detected
+    none on the test machine); tests of the single-touch ways turn it off themselves"""
+    from zynqt import multitouch
+    multitouch.set_current(True)
+    yield
+    multitouch.set_current(True)

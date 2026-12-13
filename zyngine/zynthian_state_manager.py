@@ -24,6 +24,7 @@
 
 import os
 import re
+from zynconf import zynthian_paths
 import ctypes
 import logging
 import traceback
@@ -64,10 +65,23 @@ from zyngui import zynthian_gui_config
 # ----------------------------------------------------------------------------
 
 
-zynthian_dir = os.environ.get('ZYNTHIAN_DIR', "/zynthian")
-ui_dir = os.environ.get('ZYNTHIAN_UI_DIR', "/zynthian/zynthian-ui")
-my_data_dir = os.environ.get('ZYNTHIAN_MY_DATA_DIR', "/zynthian/zynthian-my-data")
-ex_data_dir = os.environ.get('ZYNTHIAN_EX_DATA_DIR', "/media/root")
+zynthian_dir = zynthian_paths.zynthian_dir
+ui_dir = zynthian_paths.ui_dir
+my_data_dir = zynthian_paths.my_data_dir
+ex_data_dir = zynthian_paths.ex_data_dir
+
+
+def system_service(method):
+    """Decorator for methods that start or stop system services.
+    In desktop mode they do nothing: the services belong to the host system."""
+    def wrapper(*args, **kwargs):
+        if zynconf.desktop_mode:
+            logging.debug(f"Desktop mode: skipping {method.__name__}")
+            return None
+        return method(*args, **kwargs)
+    wrapper.__name__ = method.__name__
+    wrapper.__doc__ = method.__doc__
+    return wrapper
 capture_dir_sdc = my_data_dir + "/capture"
 
 MAIN_MIXBUS_ID = -1
@@ -101,7 +115,7 @@ class zynthian_state_manager:
         self.busy_progress = None  # (title, done, total) of a long task with known steps (snapshot loading)
         self.start_busy("zynthian_state_manager")
 
-        self.snapshot_dir = os.environ.get('ZYNTHIAN_MY_DATA_DIR', "/zynthian/zynthian-my-data") + "/snapshots"
+        self.snapshot_dir = zynthian_paths.my_data_dir + "/snapshots"
         self.default_snapshot_fpath = join(self.snapshot_dir, "default.zss")
         self.last_state_snapshot_fpath = join(self.snapshot_dir, "last_state.zss")
         # Increments each time a snapshot is loaded - modules may use to update if required
@@ -965,13 +979,15 @@ class zynthian_state_manager:
             self.last_event_flag = False
             self.last_event_ts = monotonic() - zynthian_gui_config.power_save_secs
             try:
-                check_output(["powersave_control.sh", "on"])
+                if not zynconf.desktop_mode:
+                    check_output(["powersave_control.sh", "on"])
             except Exception as e:
                 logging.error(e)
         else:
             logging.info("Power Save Mode: OFF")
             try:
-                check_output(["powersave_control.sh", "off"])
+                if not zynconf.desktop_mode:
+                    check_output(["powersave_control.sh", "off"])
             except Exception as e:
                 logging.error(e)
             self.ctrldev_manager.sleep_off()
@@ -1144,7 +1160,7 @@ class zynthian_state_manager:
 
         mute = self.zynmixer_bus.get_mute(0)
         try:
-            snapshot = JSONDecoder().decode(json)
+            snapshot = zynthian_paths.remap_os_paths(JSONDecoder().decode(json))
             self.set_busy_details("fixing legacy snapshot")
             converter = zynthian_legacy_snapshot(self)
             state = converter.convert_state(snapshot)
@@ -2598,6 +2614,7 @@ class zynthian_state_manager:
     # Core Network Services
     # ---------------------------------------------------------------------------
 
+    @system_service
     def start_vncserver(self, save_config=True):
         if not self.root_access:
             return
@@ -2645,6 +2662,7 @@ class zynthian_state_manager:
 
         self.end_busy("start_vncserver")
 
+    @system_service
     def stop_vncserver(self, save_config=True):
         if not self.root_access:
             return
@@ -2710,6 +2728,7 @@ class zynthian_state_manager:
         else:
             self.stop_netump(False)
 
+    @system_service
     def start_netump(self, save_config=True, wait=0):
         service = "jacknetumpd"
         if zynconf.is_service_active(service):
@@ -2737,6 +2756,7 @@ class zynthian_state_manager:
 
         self.end_busy("start_netump")
 
+    @system_service
     def stop_netump(self, save_config=True, wait=0):
         service = "jacknetumpd"
         if not zynconf.is_service_active(service):
@@ -2770,6 +2790,7 @@ class zynthian_state_manager:
         else:
             self.stop_rtpmidi(False)
 
+    @system_service
     def start_rtpmidi(self, save_config=True, wait=0):
         service = "jackrtpmidid"
         if zynconf.is_service_active(service):
@@ -2797,6 +2818,7 @@ class zynthian_state_manager:
 
         self.end_busy("start_rtpmidi")
 
+    @system_service
     def stop_rtpmidi(self, save_config=True, wait=0):
         service = "jackrtpmidid"
         if not zynconf.is_service_active(service):
@@ -2823,6 +2845,7 @@ class zynthian_state_manager:
 
         self.end_busy("stop_rtpmidi")
 
+    @system_service
     def start_qmidinet(self, save_config=True, wait=0):
         service = "qmidinet"
         if zynconf.is_service_active(service):
@@ -2850,6 +2873,7 @@ class zynthian_state_manager:
 
         self.end_busy("start_qmidinet")
 
+    @system_service
     def stop_qmidinet(self, save_config=True, wait=0):
         service = "qmidinet"
         if not zynconf.is_service_active(service):
@@ -2882,6 +2906,7 @@ class zynthian_state_manager:
         else:
             self.stop_qmidinet(False)
 
+    @system_service
     def start_touchosc2midi(self, save_config=True, wait=0):
         service = "touchosc2midi"
         if zynconf.is_service_active(service):
@@ -2909,6 +2934,7 @@ class zynthian_state_manager:
 
         self.end_busy("start_touchosc2midi")
 
+    @system_service
     def stop_touchosc2midi(self, save_config=True, wait=0):
         service = "touchosc2midi"
         if not zynconf.is_service_active(service):
@@ -2942,6 +2968,7 @@ class zynthian_state_manager:
             self.stop_touchosc2midi(False)
 
     # Unblock all soft-blocked bluetooth controllers
+    @system_service
     def unblock_bluetooth_controllers(self):
         self.start_busy("Unblock Bluetooth Controllers")
         for row in check_output(["rfkill", "-n"], encoding="utf-8").split("\n"):
@@ -2951,6 +2978,7 @@ class zynthian_state_manager:
                 check_output(["rfkill", "unblock", parts[0].strip()])
         self.end_busy("Unblock Bluetooth Controllers")
 
+    @system_service
     def select_bluetooth_controller(self, controller):
         if controller.count(":") != 5:
             logging.error(f"Bad controller address ({controller})!")
@@ -2972,6 +3000,7 @@ class zynthian_state_manager:
             "ZYNTHIAN_MIDI_BLE_CONTROLLER": zynthian_gui_config.ble_controller
         })
 
+    @system_service
     def start_bluetooth(self, save_config=True, wait=0):
         service = "bluetooth"
         if zynconf.is_service_active(service):
@@ -3001,6 +3030,7 @@ class zynthian_state_manager:
 
         self.end_busy("start_bluetooth")
 
+    @system_service
     def stop_bluetooth(self, save_config=True, wait=0):
         service = "bluetooth"
         if not zynconf.is_service_active(service):
@@ -3156,7 +3186,8 @@ class zynthian_state_manager:
             return False
 
     def check_for_updates(self):
-        if self.checking_for_updates:
+        if self.checking_for_updates or zynconf.desktop_mode:
+            # On a desktop, zynthian is updated by the package manager
             return
         self.checking_for_updates = True
 
@@ -3168,7 +3199,7 @@ class zynthian_state_manager:
                 if os.environ.get('ZYNTHIAN_STABLE_TAG', "") == "last":
                     stable_branch = os.environ.get('ZYNTHIAN_STABLE_BRANCH', "oram")
                     for repo in repos:
-                        path = f"/zynthian/{repo}"
+                        path = f"{zynthian_paths.zynthian_dir}/{repo}"
                         branch = get_repo_branch(path)
                         # Get last tag release
                         check_output(["git", "-C", path, "remote", "update", "origin", "--prune"],
@@ -3184,7 +3215,7 @@ class zynthian_state_manager:
                 # else => Check for commits to pull
                 else:
                     for repo in repos:
-                        path = f"/{zynthian_dir}/{repo}"
+                        path = f"{zynthian_dir}/{repo}"
                         branch = get_repo_branch(path)
                         local_hash = check_output(["git", "-C", path, "rev-parse", "HEAD"],
                                                   encoding="utf-8", stderr=STDOUT).strip()

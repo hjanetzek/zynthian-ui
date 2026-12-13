@@ -114,3 +114,20 @@ def test_presets_rewritten_by_the_plugin_reload_and_regenerate(lv2):
 
 def test_unknown_plugin(lv2):
     assert lv2.z.refresh_plugin_presets_cache("urn:zyntest:none", "None") is False
+
+
+def test_bank_label_without_applies_to(lv2):
+    """A bank found only through its presets (no lv2:appliesTo) keeps its rdfs:label; a bank
+    without a label is named after its URI"""
+    z = lv2.z
+    (lv2.bundle / "manifest.ttl").write_text(MANIFEST + (
+        f'<{PLUGIN}:bank:one> a pset:Bank ; rdfs:label "Bank One" .\n'
+        f'<{PLUGIN}#two> a pset:Bank .\n'))
+    (lv2.bundle / "presets.ttl").write_text(presets_ttl("Alpha", "Beta") + (
+        "@prefix pset: <http://lv2plug.in/ns/ext/presets#> .\n"
+        f"<{PLUGIN}#a> pset:bank <{PLUGIN}:bank:one> .\n"
+        f"<{PLUGIN}#b> pset:bank <{PLUGIN}#two> .\n"))
+    z.refresh_plugin_presets_cache(PLUGIN, "Presets")
+    banks = {name: [p["label"] for p in info["presets"]]
+             for name, info in z.get_plugin_presets_cache("Presets").items() if info["presets"]}
+    assert banks == {"Bank One": ["Alpha"], "two": ["Beta"]}

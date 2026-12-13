@@ -446,6 +446,7 @@ def load_plugin_info_cache():
 
 def save_plugin_info_cache(cache):
     try:
+        os.makedirs(os.path.dirname(LV2_PLUGIN_INFO_CACHE_FILE), exist_ok=True)
         with open(LV2_PLUGIN_INFO_CACHE_FILE, 'w') as f:
             json.dump(cache, f, indent=0)
     except Exception as e:
@@ -1132,6 +1133,8 @@ def save_plugin_presets_cache(plugin_name, presets_info):
     # Dump json to file
     fpath_cache = _get_plugin_preset_cache_fpath(plugin_name)
     try:
+        # jalv/ is missing in setups made before it was (desktop: setup_desktop.sh dirs)
+        os.makedirs(os.path.dirname(fpath_cache), exist_ok=True)
         with open(fpath_cache, 'w') as f:
             json.dump(presets_info, f, indent=0)
     except Exception as e:

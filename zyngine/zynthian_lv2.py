@@ -293,18 +293,22 @@ def load_engines():
     init_lilv()
     engines = {}
 
-    if os.path.exists(ENGINE_CONFIG_FILE):
-        fpath = ENGINE_CONFIG_FILE
+    # The engine config, or the one of old setups (jalv/plugins.json, nothing writes it any more);
+    # neither on a first run: the config is generated below
+    for fpath in (ENGINE_CONFIG_FILE, JALV_LV2_CONFIG_FILE):
+        if os.path.exists(fpath):
+            break
     else:
-        fpath = JALV_LV2_CONFIG_FILE
+        fpath = None
 
-    try:
-        with open(fpath) as f:
-            engines = json.load(f)
-        engines_mtime = os.stat(fpath).st_mtime
-        logging.debug(f'Loaded engine config with timestamp: {engines_mtime}')
-    except Exception as e:
-        logging.error('Loading engine config failed: {}'.format(e))
+    if fpath:
+        try:
+            with open(fpath) as f:
+                engines = json.load(f)
+            engines_mtime = os.stat(fpath).st_mtime
+            logging.debug(f'Loaded engine config with timestamp: {engines_mtime}')
+        except Exception as e:
+            logging.error('Loading engine config failed: {}'.format(e))
 
     # Regenerate config file if it doesn't exist or is an older version
     if not os.path.exists(ENGINE_CONFIG_FILE) or 'AE' in engines and "ID" not in engines['AE']:

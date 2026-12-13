@@ -17,6 +17,7 @@ from zyngui.zynthian_pated_data import (CHORD_MODES, CHORDS, NOTE_NAMES, NOTE_PA
 from zyngui.zynthian_midi_learn_data import automate_zctrl
 from zyngui.zynthian_pated_smf import PATTERNS_DIR, SMF_EXPORT_DIR, analyze_smf, export_smf, import_smf
 from zynlibs.zynseq import zynseq
+from zynqt import multitouch
 from zynqt.screens.file_picker import FilePicker
 
 # Edit modes (zynthian_gui_pated_base): what the knobs and SELECT do
@@ -1071,6 +1072,16 @@ class PatternEditor(QObject):
                 self.libseq.setPatternZoom(zoom)
             self.zoomChanged.emit()
 
+    def zoomBy(self, factor):
+        """The rows factor times as high (the bar's zoom buttons without multitouch: no pinch),
+        at least a pixel"""
+        base = self._grid_height // 16 if self._grid_height > 0 else 16
+        rows = max(1, base + self.zoom)
+        target = int(round(rows * factor))
+        if target == rows:
+            target += 1 if factor > 1 else -1
+        self.setZoom(target - base)
+
     @Slot(int)
     def setViewRows(self, rows):
         """The rows the grid shows at the current zoom (QML), Tk's view_rows; not while hidden
@@ -1921,6 +1932,13 @@ class PatternEditor(QObject):
             actions.append({"id": "cc_num", "label": f"CC{self.cc_num}", "title": "CC number", "tap": self.pickCc})
         else:
             actions.append(select)
+        if not multitouch.current():
+            # no pinch (a mouse, a single-touch screen): the zoom on the bar (MORE's list
+            # when the slots are full), as the arranger's
+            actions += [
+                {"id": "zoom_out", "glyph": "", "title": "Zoom out", "tap": lambda: self.zoomBy(1 / 1.25)},
+                {"id": "zoom_in", "glyph": "", "title": "Zoom in", "tap": lambda: self.zoomBy(1.25)},
+            ]
         return actions
 
     def cuia_v5_zynpot_switch(self, params):

@@ -68,7 +68,7 @@ def set_plugin_qt_platform(env, platform):
 
 class zynthian_engine_jalv_base(zynthian_engine):
 
-    dyn_range_ctrls = {}  # Controllers with a dynamic range: their <sym>_set trigger controllers, indexed by symbol (see dyn_range_init)
+    dyn_range_ctrls = {}  # Controllers with a dynamic range: their <sym>_set trigger controllers (None: a value follower), indexed by symbol (see dyn_range_find)
     dyn_range_labels = {}  # Labels of a trigger's values (its scale points), indexed by its symbol (see dyn_range_monitor)
     RESTART_MAX = 3  # Automatic restarts allowed in RESTART_WINDOW seconds. More means the plugin crashes every time: give up
     RESTART_WINDOW = 60
@@ -458,6 +458,9 @@ class zynthian_engine_jalv_base(zynthian_engine):
                 elif zctrl.is_trigger:
                     # The echo of a firing or of its reset: nothing to show (it rests at its default)
                     pass
+                elif self.dyn_range_ctrls and self.dyn_range_ctrls.get(symparts[1], False) is None:
+                    # A value follower: its value is the plugin's <sym>_val, not what was written to <sym>
+                    pass
                 else:
                     zctrl.set_value(val, False)
                 if zctrl.graph_path is None:
@@ -831,17 +834,19 @@ class zynthian_engine_jalv_base(zynthian_engine):
             period = 1024 / 44100
         return 2 * period + 0.005
 
-    def send_trigger_value(self, zctrl, value=None, coalesce=False):
+    def send_trigger_value(self, zctrl, value=None, coalesce=False, rest=None):
         """Queue a trigger firing: the value is sent, held, then the port is reset to its rest value (LV2
         pprops:trigger => the host resets the port to its default after the run that saw it)
 
         zctrl : Trigger controller
         value : Value to fire (default: the controller's value)
         coalesce : True to replace a firing of the same controller still waiting (only the last value matters)
+        rest : (with value None) a value follower's value: written by follow_write instead of a firing
         """
-        rest = zctrl.get_trigger_rest()
-        if value is None:
-            value = zctrl.value
+        if rest is None:
+            rest = zctrl.get_trigger_rest()
+            if value is None:
+                value = zctrl.value
         if value == rest:
             # Not a firing (e.g. restoring state) => just set the rest value
             self.send_controller_value_now(zctrl, rest)
@@ -878,6 +883,9 @@ class zynthian_engine_jalv_base(zynthian_engine):
                         return
                 zctrl, value, rest = self.trigger_queue.popleft()
             try:
+                if value is None:
+                    self.follow_write(zctrl, rest)
+                    continue
                 hold = self.get_trigger_hold()
                 self.send_controller_value_now(zctrl, value)
                 sleep(hold)
@@ -899,19 +907,42 @@ class zynthian_engine_jalv_base(zynthian_engine):
     # While there is a range, the controller of <sym> has it (absolute: the GUI encoders, MIDI CC and its feedback
     # follow the real value), and its changes are sent through <sym>_set. Without one, <sym> is what the plugin
     # declares (FM1Player: a nudge, -1 / 0 / +1). jalv -p prints the outputs (#MON>) when they change: no polling.
+    #
+    # Value followers: a control input <sym> with a <sym>_val output and no <sym>_set trigger. The plugin may change
+    # the value itself (its own panel, a preset, another control: FM1Player's firmware parameters) and reports it in
+    # <sym>_val; <sym>_min and <sym>_max are optional (without them, or while min == max, the range is the port's).
+    # The controller of <sym> shows <sym>_val, and its changes are written to <sym> itself, which stays an ordinary
+    # absolute control (snapshots keep its value, MIDI learn uses its range). The plugin acts when <sym> changes; so
+    # when <sym> already holds the value to send (the plugin moved away from it meanwhile), it is first set to
+    # another value for a hold, then to the value: the plugin sees the change.
 
     DYN_RANGE_HOLD = 0.5  # Seconds a value sent is kept, before the plugin's own value is shown again
 
+    def get_lv2_control_outputs(self):
+        """The symbols of the plugin's control outputs"""
+        return zynthian_lv2.get_plugin_control_outputs(self.plugin_url)
+
     def dyn_range_find(self):
-        """Find the controllers with a dynamic range (before the controller screens are made: their <sym>_set
-        triggers are not shown, the controller of <sym> stands for them)"""
+        """Find the controllers with a dynamic range or a value to follow (before the controller screens are made:
+        their <sym>_set triggers are not shown, the controller of <sym> stands for them)"""
         self.dyn_range_ctrls = {}
+        outputs = None
         for symbol, zctrl in self.lv2_zctrl_dict.items():
             set_zctrl = self.lv2_zctrl_dict.get(symbol + "_set")
             if set_zctrl is not None and set_zctrl.is_trigger and not zctrl.is_path:
                 self.dyn_range_ctrls[symbol] = set_zctrl
                 set_zctrl.not_on_gui = True
                 zctrl.dyn_range_hold = 0
+            elif not zctrl.is_path and not zctrl.is_trigger:
+                if outputs is None:
+                    outputs = set(self.get_lv2_control_outputs())
+                if symbol + "_val" in outputs:
+                    # A value follower: the port's value until the plugin reports its own
+                    self.dyn_range_ctrls[symbol] = None
+                    zctrl.dyn_range_hold = 0
+                    zctrl.follow_port = zctrl.value if isinstance(zctrl.value, (int, float)) else None
+                    zctrl.follow_value = None
+                    zctrl.follow_sent = None
 
     def dyn_range_command(self):
         """Have jalv print the outputs when they change (-p), if there are controllers with a dynamic range"""
@@ -926,6 +957,9 @@ class zynthian_engine_jalv_base(zynthian_engine):
         """A monitor value has been received: update the controller it describes"""
         symbol, _, suffix = msymbol.rpartition("_")
         if suffix not in ("val", "min", "max") or symbol not in self.dyn_range_ctrls:
+            return
+        if self.dyn_range_ctrls[symbol] is None:
+            self.follow_monitor(self.lv2_zctrl_dict[symbol])
             return
         try:
             vmin = self.lv2_monitors_dict[symbol + "_min"]
@@ -946,11 +980,60 @@ class zynthian_engine_jalv_base(zynthian_engine):
             logging.debug(f"Dynamic range '{symbol}' => none")
             zctrl.set_engine_range(None, None, None)
 
+    def follow_monitor(self, zctrl):
+        """A value follower's <sym>_val (or _min / _max) has been received: show it"""
+        mon = self.lv2_monitors_dict
+        val = mon.get(zctrl.symbol + "_val")
+        if val is None:
+            return
+        zctrl.follow_value = val
+        vmin = mon.get(zctrl.symbol + "_min")
+        vmax = mon.get(zctrl.symbol + "_max")
+        if vmin is not None and vmax is not None and vmax > vmin and \
+                (not zctrl.engine_range or zctrl.value_min != vmin or zctrl.value_max != vmax):
+            logging.debug(f"Value follower '{zctrl.symbol}' range => {vmin}..{vmax} = {val}")
+            zctrl.set_engine_range(vmin, vmax, val)
+            zctrl.dyn_range_hold = 0
+            return
+        if zctrl.follow_sent is not None and val == zctrl.follow_sent:
+            # The plugin took the value sent: its own changes show at once from now on
+            zctrl.follow_sent = None
+            zctrl.dyn_range_hold = 0
+        if val != zctrl.value and monotonic() > zctrl.dyn_range_hold:
+            # The plugin's own change: show it, and send it to the devices bound to it (MIDI feedback)
+            zctrl.set_value(val, False)
+
+    def follow_send(self, zctrl):
+        """Write a value follower's value to its port, through the trigger thread (in order, only the last of a
+        fast turn matters): see follow_write"""
+        value = zctrl.get_send_value()
+        zctrl.dyn_range_hold = monotonic() + self.DYN_RANGE_HOLD
+        zctrl.follow_sent = value
+        self.send_trigger_value(zctrl, None, coalesce=True, rest=value)
+
+    def follow_write(self, zctrl, value):
+        """(The trigger thread) Write value to a follower's port and hold it; if the port holds it already, the
+        plugin would not see a change: another value first, for a hold"""
+        port = getattr(zctrl, "follow_port", None)
+        if port is not None and abs(port - value) < 1e-6:
+            other = zctrl.follow_value
+            if other is None or abs(other - value) < 1e-6:
+                other = zctrl.value_max if value != zctrl.value_max else zctrl.value_min
+            self.send_controller_value_now(zctrl, other)
+            sleep(self.get_trigger_hold())
+        self.send_controller_value_now(zctrl, value)
+        zctrl.follow_port = value
+        # (held too: a next value in the same period would hide this one, e.g. a turn back to the port's value)
+        sleep(self.get_trigger_hold())
+
     # Modulation: values go as jalv commands (get_send_value()), batched per tick
     supports_modulation = True
     modulation_max_sends_per_tick = 16
 
     def send_controller_value(self, zctrl):
+        if self.dyn_range_ctrls and self.dyn_range_ctrls.get(zctrl.symbol, False) is None:
+            self.follow_send(zctrl)
+            return
         if zctrl.engine_range and zctrl.symbol in self.dyn_range_ctrls:
             # An absolute value, through the plugin's <sym>_set trigger (only the last of a fast turn matters)
             zctrl.dyn_range_hold = monotonic() + self.DYN_RANGE_HOLD
@@ -999,6 +1082,8 @@ class zynthian_engine_jalv_base(zynthian_engine):
         cmds = []
         for zctrl in zctrls:
             zctrl.mod_fb_hold_ts = monotonic() + MODULATION_FB_HOLD
+            if hasattr(zctrl, "follow_port"):
+                zctrl.follow_port = zctrl.get_send_value()
             if zctrl.midi_cc:
                 self.send_controller_midi_cc(zctrl)
             else:

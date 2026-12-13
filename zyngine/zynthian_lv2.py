@@ -368,6 +368,7 @@ def _init_lilv(reason):
     zyngui_widget_cache.clear()
     plugin_bundles_cache.clear()
     plugin_ports_cache.clear()
+    plugin_outputs_cache.clear()
     logging.info(f"LV2 data loaded in {time.monotonic() - start:.2f} s ({reason}, thread '{_world_loader}',"
                  f" generation {lv2_generation})")
 
@@ -1511,6 +1512,32 @@ def get_plugin_ports(plugin_url):
     except KeyError:
         ports_info = plugin_ports_cache[plugin_url] = _get_plugin_ports(plugin_url)
     return copy.deepcopy(ports_info)
+
+
+plugin_outputs_cache = {}  # Control output port symbols indexed by plugin URI, cleared with plugin_ports_cache
+
+
+def get_plugin_control_outputs(plugin_url):
+    """The symbols of a plugin's control output ports (what jalv prints as #MON>), cached per plugin URI
+    until the LV2 data is reloaded. The jalv engine looks for the <sym>_val / _min / _max outputs of a
+    controller in them (zynthian_engine_jalv: dynamic range, value followers)."""
+    try:
+        return list(plugin_outputs_cache[plugin_url])
+    except KeyError:
+        pass
+    outputs = []
+    try:
+        world = get_world()
+        plugin = world.get_all_plugins()[plugin_url]
+        for i in range(plugin.get_num_ports()):
+            port = plugin.get_port_by_index(i)
+            if port.is_a(lilv.LILV_URI_OUTPUT_PORT) and port.is_a(lilv.LILV_URI_CONTROL_PORT):
+                outputs.append(str(port.get_symbol()))
+    except Exception as e:
+        logging.warning(f"Can't get the control outputs of '{plugin_url}' => {e}")
+        return []
+    plugin_outputs_cache[plugin_url] = outputs
+    return list(outputs)
 
 
 def _get_plugin_ports(plugin_url):

@@ -823,6 +823,10 @@ class zynthian_engine_anton(zynthian_engine):
     def get_name(self, processor=None):
         return self.name
 
+    def get_subtitle(self, processor=None):
+        """The preset (Basic LFO, Euclidean, ...): "Anton" alone doesn't say what it does"""
+        return self.preset_name or ""
+
     # ---------------------------------------------------------------------------
     # Bank Management
     # ---------------------------------------------------------------------------

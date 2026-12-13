@@ -20,11 +20,14 @@ def line(key, info):
 
 def main():
     pats = [p.lower() for p in os.environ.get("RESCAN_PATTERNS", "").split("\n") if p]
-    before = set(lv2.load_engines() or {})
+    # Only the LV2 plugins (entries with a URL): other entries (e.g. Anton's AT/<preset>) are made in
+    # memory at each load and would show up as removed
+    before = {k for k, v in (lv2.load_engines() or {}).items() if v.get("URL")}
     lv2.generate_engines_config_file(refresh=True)
     engines = lv2.engines
-    new = sorted(k for k in engines if k not in before)
-    gone = sorted(before - set(engines))
+    after = {k for k, v in engines.items() if v.get("URL")}
+    new = sorted(after - before)
+    gone = sorted(before - after)
     enabled = []
     for key, info in engines.items():
         if pats and matches(key, info, pats) and not info.get("ENABLED"):

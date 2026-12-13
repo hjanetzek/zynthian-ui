@@ -424,6 +424,9 @@ screen height made the Duet's chain items fat (15 mm) and a phone's tiny.
   mute / solo buttons, the dialogs' buttons, the on-screen keyboard's keys.
 - The theme playground has "Screen px/mm" (each window preset carries its screen's density) and
   "Touch size".
+- Its partner is **Admin > Screen > Multitouch** (`Theme.multitouch`, `ZYNTHIAN_UI_MULTITOUCH`):
+  whether the screen takes several fingers at once, and the single-touch ways when it doesn't.
+  Both are the touch settings: docs/qt-touch.md.
 
 ### `Panel.qml`: plates
 

@@ -330,11 +330,21 @@ zynthian-stuff `results/2026-12-06-layout-modes.md` (5, 6).
   for the screen's `view_button()`; chain control's widget ⇄ controllers switch replaces the
   widget shim's strips in the daw layout (uniwidgets: `hostViewSwitch`).
 
+- **Multitouch** (2026-12-13, docs/qt-touch.md): Admin > Screen > Multitouch (auto / on / off,
+  `ZYNTHIAN_UI_MULTITOUCH`, `Theme.multitouch`), auto from the kernel's input devices (Qt's
+  Wayland backend says 10 points for any touchscreen) and Qt's; the inventory of what uses
+  several fingers; without multitouch: fine widget knobs by a resting press (Grid layout), zoom
+  buttons in the pattern editor's bar, COPY / PASTE armed by a tap (as before). The touch
+  settings are finger size + multitouch.
+
 - The arranger (2026-12-11, docs/qt-arranger.md, zynkids strand): a zynseq sequence laid out in
   time, read and play; STEP shows the pattern editor and the arranger in turn; IMPORT turns a MIDI
   file into a song (a scene of its own, tempo map in the sequence's timebase).
 
 **Next**
+- Multitouch (docs/qt-touch.md "Next"): widget keys that latch without multitouch (uniwidgets'
+  `set_host_info` hook, its Momentary latches), the note view's keyboard, the state for Lua
+  widgets; a single-touch screen's daw-layout check (resistive kit, mouse).
 - The finger size for more widgets (docs/qt-theming.md "Finger size", candidates): the options
   lists' rows (sheets, control pane), the daw bar's height, the sheet's header, the Grid
   layout's tabs and row numbers, the launcher's pads, the mixer's buttons.

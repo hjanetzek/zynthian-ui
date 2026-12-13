@@ -29,7 +29,7 @@ from zyngui import zynthian_gui_config, zynthian_admin_settings, zynthian_help, 
 from zyngui import zynthian_ui_scale
 from zyngui.zynthian_websocket import zynthian_websocket_feedback
 
-from zynqt import touch_size as zyntouch
+from zynqt import multitouch as zynmultitouch, touch_size as zyntouch, widget_shim
 from zynqt.bridge import SignalBridge
 from zynqt.gui_thread import GuiCaller, gui_thread
 from zynqt.screen_names import qt_name, tk_name
@@ -152,6 +152,7 @@ class ZynUI(QObject, zynthian_websocket_feedback):
     animationsChanged = Signal()
     uiScaleChanged = Signal()
     touchSizeChanged = Signal()
+    multitouchChanged = Signal()
     layoutModeChanged = Signal()
     touchColumnChanged = Signal()
     activeChainChannelChanged = Signal()
@@ -198,6 +199,11 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         # The finger size's factor (zynqt.touch_size, percent; Admin > Touch Size,
         # ZYNTHIAN_UI_TOUCH_SIZE): Theme.touchScale
         self._touch_size = zyntouch.configured()
+        # Multitouch (zynqt.multitouch; Admin > Multitouch, ZYNTHIAN_UI_MULTITOUCH auto / on / off):
+        # without it the UI offers single-touch ways for what needs two fingers (Theme.multitouch)
+        self._multitouch_mode = zynmultitouch.configured()
+        self._multitouch_detected, self._multitouch_why = None, ""
+        self._apply_multitouch()
         # The layout mode (zynqt.layout: the frame around the screens; ZYNTHIAN_QT_LAYOUT, Admin >
         # Layout), changed at run time without a new QML engine
         self._layout_mode = zynlayout.configured()
@@ -838,6 +844,57 @@ class ZynUI(QObject, zynthian_websocket_feedback):
             self._touch_size = percent
             logging.info(f"Touch size {percent}%")
             self.touchSizeChanged.emit()
+
+    # Multitouch (docs/qt-touch.md): several fingers at once, or single-touch ways for what needs
+    # two (a mouse, a resistive screen)
+
+    def detect_multitouch(self):
+        """Ask the input devices again (auto; Admin shows what it found)"""
+        app = QGuiApplication.instance()
+        platform = app.platformName() if app is not None else ""
+        self._multitouch_detected, self._multitouch_why = zynmultitouch.detect(platform=platform)
+        logging.info(f"Multitouch detection: {'yes' if self._multitouch_detected else 'no'} "
+                     f"({self._multitouch_why})")
+        return self._multitouch_detected
+
+    def _apply_multitouch(self):
+        if self._multitouch_mode == zynmultitouch.DEFAULT and self._multitouch_detected is None:
+            self.detect_multitouch()
+        on = zynmultitouch.resolve(self._multitouch_mode, bool(self._multitouch_detected))
+        changed = on != zynmultitouch.current()
+        zynmultitouch.set_current(on)
+        widget_shim.set_host_info(multitouch=on)
+        logging.info(f"Multitouch {'on' if on else 'off'} ({zynmultitouch.MODES[self._multitouch_mode]})")
+        return changed
+
+    @Property(bool, notify=multitouchChanged)
+    def multitouch(self):
+        """Several fingers at once (as set, or detected with auto)"""
+        return zynmultitouch.current()
+
+    @Property(str, notify=multitouchChanged)
+    def multitouchMode(self):
+        return self._multitouch_mode
+
+    @property
+    def multitouch_detected(self):
+        """(detected, why) of the last detection (None: not asked: on / off set)"""
+        return self._multitouch_detected, self._multitouch_why
+
+    @Slot(str)
+    def setMultitouchMode(self, mode):
+        """Admin > Multitouch: auto / on / off, applied at once and saved (ZYNTHIAN_UI_MULTITOUCH)"""
+        mode = zynmultitouch.parse(mode)
+        try:
+            zynconf.save_config({zynmultitouch.VAR: zynmultitouch.setting_value(mode)})
+        except Exception as e:
+            logging.warning(f"Can't save the multitouch setting: {e}")
+        if mode == zynmultitouch.DEFAULT:
+            self.detect_multitouch()
+        was = self._multitouch_mode
+        self._multitouch_mode = mode
+        if self._apply_multitouch() or was != mode:
+            self.multitouchChanged.emit()
 
     @Property(bool, notify=touchColumnChanged)
     def touchColumn(self):

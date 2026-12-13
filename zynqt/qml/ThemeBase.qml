@@ -324,6 +324,10 @@ QtObject {
     }
     readonly property int fingerPx: fingerSize(fingerMm)
     readonly property int fingerMinPx: fingerSize(fingerMinMm)
+    // Multitouch (docs/qt-touch.md; Admin > Multitouch, ZYNTHIAN_UI_MULTITOUCH: zyn.multitouch):
+    // several fingers at once. Off (a mouse, a single-touch screen): single-touch ways for what
+    // needs two fingers
+    property bool multitouch: true
     // the daw layout: the space between the screens and the bottom bar (Slate's gap between two bar
     // buttons: their plates' 3 px margins)
     property real barTopGap: 6

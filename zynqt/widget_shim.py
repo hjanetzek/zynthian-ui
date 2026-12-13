@@ -19,6 +19,8 @@ HOOK = "uniwidgets.hook"
 
 _hook = None
 _tried = False
+# What the UI tells widgets about the device (set_host_info): {"multitouch": bool}
+_host_info = {}
 
 
 def hook():
@@ -47,7 +49,30 @@ def hook():
     if _hook is not None:
         src = os.path.dirname(os.path.dirname(getattr(_hook, "__file__", "") or ""))
         logging.info(f"Widget shim {HOOK} from {src} (API {getattr(_hook, 'API_VERSION', '?')})")
+        _pass_host_info()
     return _hook
+
+
+def set_host_info(**info):
+    """The device's traits for widgets (multitouch: several fingers at once; without it a
+    widget's keys can latch, docs/qt-touch.md): kept, and passed to the hook's
+    set_host_info(info) if it has one (now, or when it loads)"""
+    _host_info.update(info)
+    if _hook is not None:
+        _pass_host_info()
+
+
+def host_info():
+    return dict(_host_info)
+
+
+def _pass_host_info():
+    f = getattr(_hook, "set_host_info", None)
+    if callable(f):
+        try:
+            f(dict(_host_info))
+        except Exception as e:
+            logging.exception(f"Widget shim host info: {e}")
 
 
 def register_qml():

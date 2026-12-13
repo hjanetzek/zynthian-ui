@@ -24,6 +24,8 @@ def test_the_playground_loads_each_theme_and_follows_its_parameters():
     results = [json.loads(line) for line in out.stdout.splitlines() if line.startswith("{")]
     themes = {r["theme"] for r in results}
     assert {"tk", "classic", "slate", "v4", "enterprise"} <= themes, themes
+    names = {r["theme"]: r["name"] for r in results}
+    assert names["enterprise"] == "EASE" and names["tk"] == "tk", names
     for r in results:
         assert r["loaded"] and r["count"] == 9 and r["count12"] == 12, r
         assert r["snapMs"] == 333, r

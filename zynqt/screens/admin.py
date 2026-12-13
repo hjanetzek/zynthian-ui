@@ -12,7 +12,7 @@ from zyncoder.zyncore import lib_zyncore
 from zyngui import zynthian_admin_settings, zynthian_gui_config as cfg, zynthian_ui_scale
 import zynconf
 from zynconf import zynthian_paths
-from zynqt import layout as zynlayout, theme as zyntheme, touch_size as zyntouch
+from zynqt import layout as zynlayout, multitouch as zynmultitouch, theme as zyntheme, touch_size as zyntouch
 from zynqt.screens.base import NOT_PORTED, SelectorScreen, entry, separator
 
 TEST_AUDIO = f"{zynthian_paths.data_dir}/files/Audio/Oya.mp3"
@@ -184,7 +184,8 @@ class Admin(SelectorScreen):
                        info="Enable touch-screen V5 buttons."))
 
         e.append(separator("> SCREEN"))
-        e.append(entry(f"Theme ({self.running_theme()})", lambda x: self.theme_menu(), icon="settings.png",
+        e.append(entry(f"Theme ({zyntheme.display_name(self.running_theme())})", lambda x: self.theme_menu(),
+                       icon="settings.png",
                        info="The look of the user interface. Saved for the next start."))
         e.append(entry(f"Screen Scaling ({self.screen_scale_label()})", lambda x: self.screen_scale_menu(),
                        icon="settings.png",
@@ -198,11 +199,18 @@ class Admin(SelectorScreen):
                        "millimetres on the screen, whatever its resolution and the screen scaling: 100% "
                        "is about 9 mm, larger for big fingers or gloves, smaller for a stylus. Applied at "
                        "once and saved."))
+        e.append(entry(f"Multitouch ({self.multitouch_label()})", lambda x: self.multitouch_menu(),
+                       icon="settings.png",
+                       info="Several fingers at once: chords on a widget's keys, a fader held while "
+                       "another moves, a pinch, COPY held while pads are tapped. Auto asks the "
+                       "touchscreen. Off (a mouse, a single-touch screen): single-touch ways instead "
+                       "(a held, still press before a drag turns a widget knob fine, zoom buttons in "
+                       "the pattern editor, widget keys that latch). Applied at once and saved."))
         e.append(entry(_check(self.ui.animations) + "Animations", toggle(self.ui.toggleAnimations),
                        icon="settings.png", info="Colour transitions, the MIDI learn pulse and press feedback "
-                       "in themes that animate (enterprise). Off: everything changes at once. Saved."))
+                       "in themes that animate (EASE). Off: everything changes at once. Saved."))
         if self.running_theme() == "enterprise":
-            e.append(entry(_check(self.ui.touchColumn) + "LCARS Touch Column", toggle(self.ui.toggleTouchColumn),
+            e.append(entry(_check(self.ui.touchColumn) + "Touch Column", toggle(self.ui.toggleTouchColumn),
                            icon="settings.png", info="The frame's left bar as a column of screen keys (mixer, "
                            "launcher, chain control, sequencer, menu, back) for devices without keys. Saved."))
         e.append(entry("Calibrate Touchscreen", lambda x: self.ui.cuia_screen_calibrate(), icon="settings.png",
@@ -278,6 +286,25 @@ class Admin(SelectorScreen):
         self.pick("Touch Size", [(_check(p == setting) + f"{p}%" + (" (9 mm)" if p == zyntouch.DEFAULT else ""), p)
                                  for p in zyntouch.STEPS], setting, self.ui.setTouchSize)
 
+    # Multitouch (ZYNTHIAN_UI_MULTITOUCH, zynqt/multitouch.py)
+
+    def multitouch_label(self):
+        """"Auto: on", "Off", ..."""
+        mode = self.ui.multitouchMode
+        text = zynmultitouch.MODES.get(mode, mode)
+        if mode == zynmultitouch.DEFAULT:
+            text += ": " + ("on" if self.ui.multitouch else "off")
+        return text
+
+    def multitouch_menu(self):
+        mode = self.ui.multitouchMode
+        detected, why = self.ui.detect_multitouch(), self.ui.multitouch_detected[1]
+        labels = {"auto": f"Auto ({'on' if detected else 'off'}: {why})",
+                  "on": "On (several fingers at once)",
+                  "off": "Off (single touch, mouse)"}
+        self.pick("Multitouch", [(_check(v == mode) + labels[v], v) for v in zynmultitouch.MODES],
+                  mode, self.ui.setMultitouchMode)
+
     # Theme (ZYNTHIAN_QT_THEME, zynqt/theme.py)
 
     def running_theme(self):
@@ -299,15 +326,16 @@ class Admin(SelectorScreen):
         def info(value):
             if not value:
                 if system:
-                    return f"No theme of your own: the system's, {system} (/etc/default/zynthian, set by the kit)."
-                return f"No theme of your own: the default, {session}."
+                    return (f"No theme of your own: the system's, {zyntheme.display_name(system)} "
+                            "(/etc/default/zynthian, set by the kit).")
+                return f"No theme of your own: the default, {zyntheme.display_name(session)}."
             text = zyntheme.DESCRIPTIONS.get(value, f"The theme in zynqt/qml/+{value}/.")
             return text + f"\n\nSaved in {where}." + ("\n(running now)" if value == running else "")
 
         def apply(value):
             if value == chosen:
                 return
-            name = value or f"default ({session})"
+            name = zyntheme.display_name(value) or f"default ({zyntheme.display_name(session)})"
 
             def do():
                 try:
@@ -320,7 +348,8 @@ class Admin(SelectorScreen):
                 self.ui.switch_theme(value or zyntheme.session_theme(), self.fill)
             self.ui.confirm(f"Switch to theme {name}?", do)
 
-        choices = [("", f"Default ({session})")] + [(t, t) for t in zyntheme.available_themes(QML_DIR)]
+        choices = [("", f"Default ({zyntheme.display_name(session)})")] + \
+            [(t, zyntheme.display_name(t)) for t in zyntheme.available_themes(QML_DIR)]
         selected = next((i for i, (v, _) in enumerate(choices) if v == chosen), 0)
         self.ui.show_options("Theme", [(label(text, v), lambda v=v: apply(v), info(v), None)
                                        for v, text in choices], selected)

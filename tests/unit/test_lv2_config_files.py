@@ -1,4 +1,5 @@
-"""zyngine.zynthian_lv2's files in the user's configuration on a first run: a missing engine config
+"""zyngine.zynthian_lv2's files in the user's configuration on a first run: the caches in jalv/ are
+saved when the directory isn't there yet (setups made before it was), and a missing engine config
 is generated without an error about the legacy jalv/plugins.json."""
 
 import json
@@ -14,6 +15,28 @@ pytestmark = pytest.mark.unit
 def lv2():
     import zyngine.zynthian_lv2  # noqa: F401
     return sys.modules["zyngine.zynthian_lv2"]
+
+
+def test_plugin_info_cache_saved_without_jalv_dir(lv2, monkeypatch, tmp_path, caplog):
+    fpath = tmp_path / "config" / "jalv" / "plugin_info_cache.json"
+    monkeypatch.setattr(lv2, "LV2_PLUGIN_INFO_CACHE_FILE", str(fpath))
+    with caplog.at_level(logging.ERROR):
+        lv2.save_plugin_info_cache({"urn:x": {"NAME": "X"}})
+    assert json.loads(fpath.read_text()) == {"urn:x": {"NAME": "X"}}
+    assert not caplog.records
+    assert lv2.load_plugin_info_cache() == {"urn:x": {"NAME": "X"}}
+
+
+def test_presets_cache_saved_without_jalv_dir(lv2, monkeypatch, tmp_path, caplog):
+    config = tmp_path / "config"
+    monkeypatch.setattr(lv2, "_get_plugin_preset_cache_fpath",
+                        lambda name: str(config / "jalv" / f"presets_{lv2.sanitize_fname(name)}.json"))
+    with caplog.at_level(logging.ERROR):
+        lv2.save_plugin_presets_cache("Some Plugin", {"bank": {"presets": []}})
+    files = list((config / "jalv").iterdir())
+    assert [f.name for f in files] == [f"presets_{lv2.sanitize_fname('Some Plugin')}.json"]
+    assert json.loads(files[0].read_text()) == {"bank": {"presets": []}}
+    assert not caplog.records
 
 
 @pytest.fixture

@@ -3,9 +3,11 @@ usage_text='Switch the device between the zynthian-ui packages, for quick compar
 
 Usage: switch_ui.sh [-c CONFIG] [-H HOST] [-u USER] [-P PORT] [-V] [-R DIR] [-n] [qt | testing | vangelis | tomita]
 
-  qt        zynthian-ui: the Qt UI port (hjanetzek/zynthian-ui, main branch)
+  qt        zynthian-ui: the Qt UI port (hjanetzek/zynthian-ui, main branch; built on each push to
+            main, the package of the releases: https://hjanetzek.github.io/zynthian-ease/releases/)
   testing   zynthian-ui-testing: the Qt UI port from the testing branch of hjanetzek/zynthian-ui (work in
-            progress; built by hand: gh workflow run zynthian-testing.yml -R hjanetzek/nura-builds)
+            progress; built on each push to testing, or by hand: gh workflow run zynthian-testing.yml
+            -R hjanetzek/nura-builds)
   vangelis  zynthian-ui-vangelis: upstream vangelis (stable), Tk UI, with the port patches
   tomita    zynthian-ui-tomita: upstream tomita (development), Tk UI, with the port patches
   (none)    show which one is installed

@@ -91,3 +91,13 @@ def test_every_theme_is_listed_with_its_bases_and_a_description():
     assert theme.theme_selectors("slate", qml_dir) == ("slate", ["slate"])
     assert theme.theme_selectors("galactica", qml_dir) == ("galactica", ["galactica", "classic"])
     assert theme.theme_selectors("v4", qml_dir) == ("v4", ["v4"])
+
+
+def test_the_enterprise_theme_shows_as_ease():
+    """The theme id stays enterprise (+enterprise/, ZYNTHIAN_QT_THEME); Admin > Theme and the
+    playground show it as EASE, the other themes by their id"""
+    from zynqt import theme
+    assert theme.display_name("enterprise") == "EASE"
+    assert theme.display_name("slate") == "slate"
+    assert theme.display_name("") == ""
+    assert "starship" not in theme.DESCRIPTIONS["enterprise"].lower()

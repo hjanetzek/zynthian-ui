@@ -184,7 +184,8 @@ class Admin(SelectorScreen):
                        info="Enable touch-screen V5 buttons."))
 
         e.append(separator("> SCREEN"))
-        e.append(entry(f"Theme ({self.running_theme()})", lambda x: self.theme_menu(), icon="settings.png",
+        e.append(entry(f"Theme ({zyntheme.display_name(self.running_theme())})", lambda x: self.theme_menu(),
+                       icon="settings.png",
                        info="The look of the user interface. Saved for the next start."))
         e.append(entry(f"Screen Scaling ({self.screen_scale_label()})", lambda x: self.screen_scale_menu(),
                        icon="settings.png",
@@ -207,7 +208,7 @@ class Admin(SelectorScreen):
                        "the pattern editor, widget keys that latch). Applied at once and saved."))
         e.append(entry(_check(self.ui.animations) + "Animations", toggle(self.ui.toggleAnimations),
                        icon="settings.png", info="Colour transitions, the MIDI learn pulse and press feedback "
-                       "in themes that animate (enterprise). Off: everything changes at once. Saved."))
+                       "in themes that animate (EASE). Off: everything changes at once. Saved."))
         if self.running_theme() == "enterprise":
             e.append(entry(_check(self.ui.touchColumn) + "LCARS Touch Column", toggle(self.ui.toggleTouchColumn),
                            icon="settings.png", info="The frame's left bar as a column of screen keys (mixer, "
@@ -325,15 +326,16 @@ class Admin(SelectorScreen):
         def info(value):
             if not value:
                 if system:
-                    return f"No theme of your own: the system's, {system} (/etc/default/zynthian, set by the kit)."
-                return f"No theme of your own: the default, {session}."
+                    return (f"No theme of your own: the system's, {zyntheme.display_name(system)} "
+                            "(/etc/default/zynthian, set by the kit).")
+                return f"No theme of your own: the default, {zyntheme.display_name(session)}."
             text = zyntheme.DESCRIPTIONS.get(value, f"The theme in zynqt/qml/+{value}/.")
             return text + f"\n\nSaved in {where}." + ("\n(running now)" if value == running else "")
 
         def apply(value):
             if value == chosen:
                 return
-            name = value or f"default ({session})"
+            name = zyntheme.display_name(value) or f"default ({zyntheme.display_name(session)})"
 
             def do():
                 try:
@@ -346,7 +348,8 @@ class Admin(SelectorScreen):
                 self.ui.switch_theme(value or zyntheme.session_theme(), self.fill)
             self.ui.confirm(f"Switch to theme {name}?", do)
 
-        choices = [("", f"Default ({session})")] + [(t, t) for t in zyntheme.available_themes(QML_DIR)]
+        choices = [("", f"Default ({zyntheme.display_name(session)})")] + \
+            [(t, zyntheme.display_name(t)) for t in zyntheme.available_themes(QML_DIR)]
         selected = next((i for i, (v, _) in enumerate(choices) if v == chosen), 0)
         self.ui.show_options("Theme", [(label(text, v), lambda v=v: apply(v), info(v), None)
                                        for v, text in choices], selected)

@@ -30,7 +30,7 @@ from PySide6.QtGui import QGuiApplication  # noqa: E402
 from PySide6.QtQml import QQmlApplicationEngine, QQmlFileSelector  # noqa: E402
 
 from zynqt.playground import fakes  # noqa: E402
-from zynqt.theme import available_themes, theme_selectors  # noqa: E402
+from zynqt.theme import available_themes, display_name, theme_selectors  # noqa: E402
 
 QML_DIR = os.path.join(REPO, "zynqt", "qml")
 PLAYGROUND_QML = os.path.join(os.path.dirname(os.path.abspath(__file__)), "Playground.qml")
@@ -103,6 +103,11 @@ class Playground(QObject):
     @Property("QVariantList", constant=True)
     def themes(self):
         return available_themes(QML_DIR)
+
+    @Property("QVariantList", constant=True)
+    def themeNames(self):
+        """The themes' names for the user, in the order of themes"""
+        return [display_name(t) for t in available_themes(QML_DIR)]
 
     @Property("QVariantList", constant=True)
     def presets(self):
@@ -277,8 +282,10 @@ def smoke():
         spin(400)
         strips = win.findChild(_QObject, "strips")
         stage = win.findChild(_QObject, "stage")
+        box = win.findChild(_QObject, "themeBox")
         out = {"theme": theme, "loaded": strips is not None,
-               "count": strips.property("count") if strips else None}
+               "count": strips.property("count") if strips else None,
+               "name": box.property("currentText") if box else None}
         pg.set("chains", 12)
         spin(200)
         out["count12"] = strips.property("count") if strips else None

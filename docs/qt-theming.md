@@ -16,7 +16,7 @@ QML engine's extra file selectors (`zynqt/theme.py`) and passes the name as the 
 | `tk` (default: unset, empty or `tk`) | none: `zynqt/qml/` itself | upstream zynthian's Tk UI: its colours (`ZYNTHIAN_UI_COLOR_*`), sizes from its font size F (`ZYNTHIAN_UI_FONT_SIZE` x `ZYNTHIAN_UI_SCALE`), Tk's mixer and launcher, top bar, list rows, info pane, grid tiles, chain control, pattern editor and keypad LEDs |
 | `classic` | `classic` | the Qt port's first look, zynthian's colours (as `zynthian_gui_config`): black, slate-blue plates, red selection, blue keys, Audiowide |
 | `galactica` | `galactica`, `classic` | builds on classic: a battlestar CIC console: gun-metal plates with clipped corners and steel outlines, amber console text in Khand (upper case), an amber selection bar, red alerts |
-| `enterprise` | `enterprise`, `classic` | builds on classic: a starship console (LCARS): colour by group and state (LCARS families only, no green), Antonio caps, keypad keys coloured by function, pill rows with section header bars, a curved frame (elbow) whose colour tells the screen family and mode (MIDI learn pulses), the top bar's segments as status, values pale and large; animations (Admin > Animations) and an optional LCARS touch column (Admin > LCARS Touch Column) |
+| `enterprise` (shown as **EASE**) | `enterprise`, `classic` | builds on classic: pill keys and rows in the LCARS style: colour by group and state (LCARS families only, no green), Antonio caps, keypad keys coloured by function, pill rows with section header bars, a curved frame (elbow) whose colour tells the screen family and mode (MIDI learn pulses), the top bar's segments as status, values pale and large; animations (Admin > Animations) and an optional LCARS touch column (Admin > LCARS Touch Column) |
 | `slate` | `slate` | builds on tk: modelled on the Electra One mk2's screen: black, values over Electra fader bars in its six colours, pads, groups with the title in the border, the page bar, no outlines, Open Sans ([qt-theme-slate.md](qt-theme-slate.md)) |
 | `v4` | `v4` | builds on tk: the V4 kits' 3.5" 480x320 screen with two knobs on each side: Tk's V4 layout (chain control's controllers next to their knobs), the mixer with 8 strips + main, the launcher with 4 x 4 pads + main, knob hints at the edges, the keypad only when docked, F unscaled ([qt-theme-v4.md](qt-theme-v4.md)) |
 
@@ -27,6 +27,9 @@ A name without a directory `zynqt/qml/+<name>/` falls back to tk, with a warning
 Admin > SCREEN > **Theme (<running theme>)** opens the list of themes: Default, then every
 directory `zynqt/qml/+<name>/` with a `Theme.qml` beside the base tk (`available_themes()` in
 `zynqt/theme.py`, so a new theme shows up by itself; its info text is in `DESCRIPTIONS` there).
+A theme shows by its id unless `NAMES` there gives it another name (`display_name()`, also the
+theme playground's list): `enterprise` is **EASE** for the user, while its id stays `enterprise`
+everywhere else (`+enterprise/`, `ZYNTHIAN_QT_THEME=enterprise`, configs, scripts).
 The user's choice is checked. Choosing another one asks "Switch to theme X?", saves it and
 switches **at run time**: zynthian keeps running (engines, chains, audio, the sequencer, the
 current screen and selection); only the QML is loaded again (below). The Admin entry and this

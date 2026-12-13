@@ -115,8 +115,9 @@ QC.ApplicationWindow {
             Field {
                 label: "Theme"
                 QC.ComboBox {
+                    objectName: "themeBox"
                     Layout.fillWidth: true
-                    model: pg.themes
+                    model: pg.themeNames
                     currentIndex: pg.themes.indexOf(win.p.theme)
                     onActivated: (i) => pg.set("theme", pg.themes[i])
                 }

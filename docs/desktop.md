@@ -194,7 +194,7 @@ loaded with the theme's file selectors as zynthian does) with fake models
 (`zynqt/playground/fakes.py`, the same ones the offscreen QML tests use), no chain manager, JACK or
 OSC behind it, and a sidebar to change live:
 
-- view: theme (tk, classic, galactica, enterprise, slate, v4), layout (keypad / daw; the daw bar is
+- view: theme (tk, classic, galactica, enterprise (shown as EASE), slate, v4), layout (keypad / daw; the daw bar is
   a stand-in of its height), screen (launcher / mixer / chain_control), window size presets (800x480, 480x320,
   1280x800, 1920x1200 @1.5 like the Duet, 2400x1080 @2.75 phone landscape, 1024x600) or width,
   height and pixel ratio, UI scale (Admin > Screen Scaling), animations (Admin > Animations);

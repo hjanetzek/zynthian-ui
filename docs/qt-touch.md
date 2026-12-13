@@ -14,7 +14,7 @@ can't do that (resistive, single-touch), nor can a mouse on a desktop. Then the 
 offers **single-touch ways** for what needs two fingers; with multitouch nothing changes.
 
 The website (zynthian-ease) shows it: `docs/assets/screens/duet/enterprise-fm1player.webp`, four
-fingers holding a chord on FM1Player's own widget on the Duet (enterprise theme); its page
+fingers holding a chord on FM1Player's own widget on the Duet (the EASE theme, id `enterprise`); its page
 `docs/whats-new/multitouch.md` is the user's side of this one.
 
 ## The setting

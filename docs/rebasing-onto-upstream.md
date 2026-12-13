@@ -65,8 +65,8 @@ The check, after every rebase:
 | `strand/09-devtools` | `tools/` (test VM, QEMU, sync, profiling, screenshots) and its docs (qemu-testing, test-vm, performance-measurement) |
 | `strand/07-qt` | the Qt Quick UI: `zynqt/`, `zynthian_qt_main.py`, Qt tests, the Qt docs (`qt-*.md`, `qt-port-plan.md`) |
 | `strand/08-ctrldev` | controller drivers: user driver folders, `ZYNTHIAN_CTRLDEV_PATH`, HID drivers; the DrivenByMoss (DBM) drivers (`zyngine/ctrldev/dbm_zynthian/`, `zynthian_ctrldev_*dbm*`, `tests/dbm/`, `docs/dbm/`; need DrivenByMoss) and their parts on chain control's grid and the Qt UI (host pages, controller views); needs 05 and 07 |
-| `strand/10-docs` | the shared logs and plans: upstream-candidates, rebase notes, architecture, plans (docs of one strand are in that strand) |
 | `strand/11-anton` | the Lua Sources engine: `zyngine/zynthian_engine_anton.py`, its runtime, `zynlibs/anton/`, the renderer of its Lua widgets (`zynqt/anton_widget.py`, `AntonWidget*.qml`), its port map and Outputs, `tools/sync_anton.sh`, anton-engine.md; the Grid layout, its layout rules (with their fixture tool and test) and widget cells and modulation are general chain control in 07; needs 07 |
+| `strand/10-docs` | the shared logs and plans: upstream-candidates, rebase notes, architecture, plans (docs of one strand are in that strand) |
 
 Numbers 02 and 04 are free: `02-tkfix` (Tk UI improvements) was retired on 2026-11-29, its
 commits kept on branch `archive/tkfix-2026-11-28` (on tomita, outside main), its fixes moved to
@@ -98,9 +98,12 @@ is: its docs go to 10. Likewise a tool for one strand only (`tools/sync_anton.sh
 touching several strands' files is split by file. Nura packaging (recipes, sessions, `deploy.sh`)
 goes to nura-builds, not here. Dependencies run upwards only: tkabs needs port, loadopt needs port
 and tkabs, devtools needs port (and sits below qt, see below), qt needs everything below it,
-ctrldev needs qt and below. anton (11) sits above 10-docs: it needs 07, and nothing below depends
-on it; the upstream-candidates commit in 10 can't name its commits (the remap only maps commits
-below it).
+ctrldev needs qt and below. anton (11) needs 07, and nothing below depends on it.
+
+**10-docs is the last strand** (again since 2026-12-13, after 11-anton had sat above it for a
+day): the shared docs come after every strand, so the upstream-candidates commit and 01's
+changelog in 10's changelog block can name commits of all strands (the remap maps the commits
+below them).
 
 **09-devtools sits below 07-qt** (since 2026-12-13): right after 06, so `tools/` exists before
 the Qt strand and a Qt commit can add its tool there (`tools/scale_audit.py`, the Grid layout's

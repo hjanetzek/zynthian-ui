@@ -3,7 +3,11 @@
 # another builder, DISPATCH_REPO, e.g. hjanetzek/arch-builds) and wait for its run, failing with it
 # (the pattern of hjanetzek/mdt's port/ci/nura-dispatch.sh):
 #   zynthian-ui-testing  (push to testing: the zynthian-ui-testing package from this commit)
-#   zynthian-ui-release  (push to main: the zynthian-ui package from this commit)
+#   zynthian-ui-release  (push to main: the zynthian-ui package from this commit; nura-builds also
+#                        builds the QEMU image. Despite the event's name this is not a release: no
+#                        manifest, no tags. Releases (ease-YYYY-MM-DD[-N]) are cut in
+#                        hjanetzek/zynthian-ease, releases/README.md there; the list:
+#                        https://hjanetzek.github.io/zynthian-ease/releases/)
 #
 #   tools/nura-dispatch.sh EVENT WORKFLOW [ARCHES]
 #     EVENT     the repository_dispatch event type

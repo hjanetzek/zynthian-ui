@@ -220,7 +220,7 @@ QtObject {
     property bool barStatus: false
     // The heart's colour by CPU load (low, mid, high; empty: Tk's green to yellow to red)
     property var cpuColors: []
-    // Optional LCARS touch column (Admin > LCARS Touch Column, ZYNTHIAN_QT_TOUCH_COLUMN): the
+    // Optional LCARS touch column (Admin > Touch Column, ZYNTHIAN_QT_TOUCH_COLUMN): the
     // elbow's vertical bar as a column of screen keys this wide (themes with an elbow)
     property real touchColumnWidth: 64
     // its keys, top to bottom: label, CUIA, colour

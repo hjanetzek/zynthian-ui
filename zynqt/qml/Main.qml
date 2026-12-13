@@ -79,7 +79,7 @@ Window {
 
     readonly property real elbowArm: 180
     readonly property bool elbowShown: Theme.elbow && zyn.topBarShown && layoutMode === "keypad"
-    // The optional LCARS touch column (Admin > LCARS Touch Column, ZYNTHIAN_QT_TOUCH_COLUMN): the
+    // The optional LCARS touch column (Admin > Touch Column, ZYNTHIAN_QT_TOUCH_COLUMN): the
     // elbow's vertical bar as screen keys, in themes with the elbow
     readonly property bool touchColumnShown: elbowShown && zyn.touchColumn
     readonly property real elbowBarWidth: touchColumnShown ? Theme.touchColumnWidth : Theme.elbowBar * 1.6

@@ -210,7 +210,7 @@ class Admin(SelectorScreen):
                        icon="settings.png", info="Colour transitions, the MIDI learn pulse and press feedback "
                        "in themes that animate (EASE). Off: everything changes at once. Saved."))
         if self.running_theme() == "enterprise":
-            e.append(entry(_check(self.ui.touchColumn) + "LCARS Touch Column", toggle(self.ui.toggleTouchColumn),
+            e.append(entry(_check(self.ui.touchColumn) + "Touch Column", toggle(self.ui.toggleTouchColumn),
                            icon="settings.png", info="The frame's left bar as a column of screen keys (mixer, "
                            "launcher, chain control, sequencer, menu, back) for devices without keys. Saved."))
         e.append(entry("Calibrate Touchscreen", lambda x: self.ui.cuia_screen_calibrate(), icon="settings.png",

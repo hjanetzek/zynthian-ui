@@ -463,7 +463,7 @@ is `Main.qml`'s `frameColor` (`elbowColors` by screen family; chain control's MI
 pulses: one opacity animation on the frame, render thread, stopped when not learning), a 200 ms
 colour change with `animate`. The first segment of the arm takes the same colour (`barStatus`).
 
-The optional **LCARS touch column** (Admin > Screen > LCARS Touch Column, enterprise only,
+The optional **touch column** (Admin > Screen > Touch Column, enterprise only,
 `ZYNTHIAN_QT_TOUCH_COLUMN="on"`, default off; for touch-only devices without keys, e.g. the
 Duet): the bar `touchColumnWidth` (64) wide, the outer corner larger, its blocks screen keys from
 `touchColumnKeys` (MIX `screen_mixer`, PADS `screen_zynpad`, CTRL `chain_control`, SEQ

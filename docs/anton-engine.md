@@ -154,7 +154,11 @@ setup: Euclidean 1.2 (CLK SRC MIDI) into Nekobi, Send LFO's lane bound to Nekobi
 ## Presets
 
 - Files `*.eproj` and `*.epr`; banks are the subdirectories of `$ZYNTHIAN_MY_DATA_DIR/presets/anton`
-  (User) and `<zynthian-data>/presets/anton` (System); USB storage as for other engines.
+  (User), `<zynthian-data>/presets/anton` and anton-ctrl's package presets
+  `/usr/share/anton/presets` (`$ZYNTHIAN_ANTON_PRESETS`; both System); USB storage as for other
+  engines. The package's own presets (e.g. `Automation/Basic_LFO.eproj`, native modulation: LFO,
+  Dual LFO, Envelope, Steps, Random) come with the library, so they always match its API; a bank
+  named after a MIDI Tool category (`Automation`) lists them under it.
 - electra-one bundles no presets: electra-one's `data/` (untracked, the community presets
   downloaded from electra.one: "Euclidean 1.2.eproj", "CARTESIAN 1.0.eproj", "Send LFO.eproj", ...)
   is where they come from. A package would install some into the system bank.

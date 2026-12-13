@@ -7,6 +7,7 @@ processor. The runtime is the unit tests' fake wrapper (tests/unit/test_anton_en
 
 import json
 import logging
+import os
 import sys
 
 import pytest
@@ -176,3 +177,21 @@ def test_a_snapshot_whose_preset_is_gone_makes_no_processor(cm, caplog):
     assert cm.processors[6].eng_code == "AT"
     assert "no Anton preset 'Gone'" in caplog.text
     assert not cm.state_manager.is_busy()
+
+
+def test_the_package_presets_are_a_system_bank_root(tmp_path, monkeypatch):
+    """anton-ctrl's own presets (ANTON_PACKAGE_PRESETS, /usr/share/anton/presets) are listed after
+    zynthian-data's, as System banks; an Automation bank lists them as MIDI Tool / Automation"""
+    el, _ = mods()
+    roots = el.zynthian_engine_anton.root_bank_dirs
+    assert roots[-1] == ("System", el.ANTON_PACKAGE_PRESETS)
+    assert el.ANTON_PACKAGE_PRESETS == os.environ.get("ZYNTHIAN_ANTON_PRESETS", "/usr/share/anton/presets")
+
+    package = tmp_path / "package"
+    lfo = write(package / "Automation" / "Basic_LFO.eproj")
+    monkeypatch.setattr(el.zynthian_engine_anton, "root_bank_dirs",
+                        [("User", str(tmp_path / "user")), ("System", str(tmp_path / "system")),
+                         ("System", str(package))])
+    entries = el.zynthian_engine_anton.get_preset_entries(categories=("Sequencer", "Automation"))
+    assert [(key, title, cat, path) for key, title, cat, path in entries] == \
+        [("AT/Basic LFO", "Basic LFO", "Automation", lfo)]

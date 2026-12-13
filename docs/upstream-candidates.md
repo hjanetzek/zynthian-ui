@@ -210,6 +210,17 @@ zynthian behaves as before.
 | [7c68c843](https://github.com/hjanetzek/zynthian-ui/commit/7c68c843) | ready (strand upstream; its tests are in tests/integration/test_plugin_state.py of the next commit; QEMU VM with eDrumSynth) | **Controllers of `pprops:notAutomatic` ports aren't saved or restored.** The port property sets the zctrl flag `not_automatic`: no `"value"` in its controller state (snapshots, ZS3s), only its MIDI learn options, and a stored value (older snapshots) isn't applied. eDrumSynth marks its edit ports (selected step, step fields, step buttons, actions): restoring them after the preset wrote them into the selected step. |
 | [6a7662e9](https://github.com/hjanetzek/zynthian-ui/commit/6a7662e9) | ready (tests/integration/test_plugin_state.py, QEMU VM with eDrumSynth); needs the jalv commands; in strand loadopt (it builds on the lazy lilv world `get_world()` and on jalv changes of 03/06): a PR needs a port onto tomita | **Snapshots save the LV2 state of plugins that have one** (`state:interface`): embedded in the processor's `zs3-0` entry as `lv2_state` (the files of the bundle jalv's `save state` writes), restored after the preset and before the controller values. ZS3s don't (recalled live; a state restore pauses the plugin). Stock zynthian ignores the key. |
 
+## Features: value followers for LV2 controls (branch fm1-params)
+
+Extends riban's dynamic range (1d997dc75, `<sym>_set/_val/_min/_max`) for plugins that change their own parameters
+(a hardware emulation's panel, presets, a part selector) and need zynthian's controllers to follow: one output per
+parameter instead of the quartet. First user: FM1Player's Felucca URI (fork hjanetzek/zynthian-fm1player, branch
+felucca-params). Needs jalv `-p` (as the dynamic range).
+
+| Commit | Status | Change |
+|---|---|---|
+| [6447452d](https://github.com/hjanetzek/zynthian-ui/commit/6447452d) | ready (branch fm1-params from dev; tests/unit/test_jalv_value_follower.py, test VM) | **Value followers.** A control input `<sym>` with a control output `<sym>_val` and no `<sym>_set` trigger: the controller shows `<sym>_val` (and MIDI feedback follows), its changes are written to `<sym>` itself, which stays an ordinary absolute control (snapshot value, MIDI learn range). Optional `<sym>_min` / `<sym>_max` set the range while min < max. Sends go through the trigger thread, coalesced; when the port already holds the value to send (the plugin moved away from it), another value is written for a hold first, so a plugin acting on port changes sees it; jalv's echo of a write is ignored. `zynthian_lv2.get_plugin_control_outputs()` lists the outputs before jalv starts (so `-p` is added). |
+
 ## Features: modulation bindings on controllers (branch modulation)
 
 Base for the Electra source engine's lanes (electra-one docs/zynthian-page-model.md M2/M4), useful

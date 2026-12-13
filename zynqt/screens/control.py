@@ -823,6 +823,14 @@ class ChainControl(QObject):
             return nodes
 
         def add(title, proc, slot=None):
+            if not isinstance(proc, str):
+                # the engine's second line (zynthian_engine.get_subtitle: Anton's preset)
+                try:
+                    subtitle = proc.engine.get_subtitle(proc) if proc.engine else ""
+                except Exception:
+                    subtitle = ""
+                if subtitle:
+                    title = f"{title}\n{subtitle}"
             ptype = proc if isinstance(proc, str) else proc.type
             nodes.append({"title": title, "proc": proc, "slot": slot,
                           "dst": ptype in ("chain_controllers", "MIDI Synth", "Audio Effect", "MIDI Tool", "Special",

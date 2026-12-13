@@ -574,10 +574,16 @@ def test_lanes_become_modulation_sources_with_m4s_ids(lib, tmp_path):
     assert modulation.get_source(sid).bipolar
     assert modulation.get_source("proc:7:1.1.other") is None     # another slot's
     ze.lanes_ring.append((2, "output", 0.5, 10))
+    # A pipe the script makes later: its sample asks for the list again, the list takes it
+    ze.lane_info.append({"slot": 2, "bank": 1, "bankSlot": 3, "name": "ramp", "samples": 1, "min": 0.25,
+                         "max": 0.25, "range": "0..1"})
     ze.lanes_ring.append((2, "ramp", 0.25, 1))
     poll()
     assert modulation.get_source(sid).get_value(0) == pytest.approx(0.5)
-    assert modulation.get_source("proc:7:1.1.ramp").get_value(0) == pytest.approx(0.25)
+    assert wait_for(lambda: modulation.get_source("proc:7:1.1.ramp") is not None)
+    ze.lanes_ring.append((2, "ramp", 0.3, 2))
+    poll()
+    assert modulation.get_source("proc:7:1.1.ramp").get_value(0) == pytest.approx(0.3)
     engine.stop()
     assert modulation.get_source(sid) is None
     assert ("source_unload", "anton worker_0", (2,)) in ze.calls
@@ -595,25 +601,75 @@ def test_declared_lanes_are_bipolar_from_their_first_sample(lib, tmp_path, monke
                      "max": None, "range": "-1..1", "declared": "-1..1"},
                     {"slot": 0, "bank": 1, "bankSlot": 1, "name": "Env", "samples": 0, "min": None,
                      "max": None, "range": "0..1", "declared": "0..1"}]
-    engine.set_preset(processor, preset(tmp_path, "Dual LFO"))
     modulation = engine.state_manager.modulation
     registered = []
     register = modulation.register_source
     monkeypatch.setattr(modulation, "register_source",
                         lambda source: (registered.append((source.id, source.bipolar)), register(source)))
+    engine.set_preset(processor, preset(tmp_path, "Dual LFO"))
+    ze.lane_info.append({"slot": 0, "bank": 1, "bankSlot": 1, "name": "plain", "samples": 1, "min": 0.5,
+                         "max": 0.5, "range": "0..1"})     # a plain pipe: no declaration
     ze.lanes_ring.append((0, "LFO 1", 0.3, 1))
-    ze.lanes_ring.append((0, "plain", 0.5, 1))      # a plain pipe: not in the list, no declaration
+    ze.lanes_ring.append((0, "plain", 0.5, 1))
     poll()
     assert wait_for(lambda: modulation.get_source("proc:7:1.1.plain") is not None)
     assert ("proc:7:1.1.LFO 1", True) in registered and ("proc:7:1.1.Env", False) in registered
     assert ("proc:7:1.1.LFO 1", False) not in registered
     assert modulation.get_source("proc:7:1.1.LFO 1").name == "Dual LFO: LFO 1"
     assert not modulation.get_source("proc:7:1.1.plain").bipolar
-    assert [c for c in ze.calls if c[0] == "lanes"]             # the list, asked by the sample
+    assert [c for c in ze.calls if c[0] == "lanes"]             # the list, read at the load
     ze.lanes_ring.append((0, "LFO 1", 0.6, 2))
     poll()
     source = modulation.get_source("proc:7:1.1.LFO 1")
     assert source.bipolar and source.get_value(0) == pytest.approx(0.6)
+
+
+def test_a_preset_change_offers_only_the_new_presets_lanes(lib, tmp_path, monkeypatch):
+    # Basic LFO -> Dual LFO -> Envelope: the old preset's lanes go with it, also when its last
+    # samples are still in the ring or a lane list read for it comes late; the new ones are named
+    # after the new preset; bindings to the old ones stay (dormant)
+    monkeypatch.setattr(el(), "LANE_RELIST", (3600,))
+    engine = lib["make"]("anton-01")
+    processor = add_processor(engine)
+    ze = lib["ze"]
+    modulation = engine.state_manager.modulation
+
+    def info(name, declared):
+        return {"slot": 0, "bank": 1, "bankSlot": 1, "name": name, "samples": 0, "min": None,
+                "max": None, "range": declared, "declared": declared}
+
+    def sources():
+        return sorted((s["id"], s["name"], s["bipolar"]) for s in modulation.get_sources())
+
+    ze.lane_info = [info("LFO", "-1..1")]
+    engine.set_preset(processor, preset(tmp_path, "Basic LFO"))
+    assert wait_for(lambda: sources() == [("proc:7:1.1.LFO", "Basic LFO: LFO", True)])
+    modulation.add_binding("proc:7:1.1.LFO", (7, "e1"), depth=0.5)
+
+    ze.lanes_ring.append((0, "LFO", 0.4, 5))        # Basic LFO's last sample, read after the change
+    ze.lane_info = [info("LFO 1", "-1..1"), info("LFO 2", "-1..1")]
+    engine.set_preset(processor, preset(tmp_path, "Dual LFO"))
+    poll()
+    assert wait_for(lambda: len(sources()) == 2)
+    assert sources() == [("proc:7:1.1.LFO 1", "Dual LFO: LFO 1", True),
+                         ("proc:7:1.1.LFO 2", "Dual LFO: LFO 2", True)]
+
+    # A sample between the unload and the next load (the source closed): dropped
+    engine._unregister_lanes()
+    engine.on_lane(1, 1, "LFO 1", 0.2)
+    assert sources() == [] and engine.get_lanes() == []
+    # A list read for an earlier load, finished after it: no lanes of its own
+    engine._lanes_listed(engine.lane_gen - 1)
+    assert not engine.lanes_listed
+
+    ze.lane_info = [info("Env", "0..1")]
+    engine.set_preset(processor, preset(tmp_path, "Envelope"))
+    ze.lanes_ring.append((0, "Env", 0.0, 1))
+    poll()
+    assert wait_for(lambda: len(sources()) == 1)
+    assert sources() == [("proc:7:1.1.Env", "Envelope: Env", False)]
+    assert [l["name"] for l in engine.get_lanes()] == ["Env"]
+    assert [b.source_id for b in modulation.get_bindings()] == ["proc:7:1.1.LFO"]    # dormant
 
 
 def test_state_round_trip_in_the_portable_form(lib, tmp_path):

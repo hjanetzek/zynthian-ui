@@ -260,10 +260,13 @@ and are part of the controllers' signature, so they are read again). The electra
 
 - Each lane becomes `ModulationSource("proc:<processor id>:1.1.<name>", name="<preset>: <name>",
   owner=processor)`, registered with `state_manager.modulation`:
-  - from `anton_lanes` (read 1, 4 and 12 s after a load, so a pipe is offered before it sends;
-    a first sample before that list asks for it at once and waits for it, so the source starts
-    with the declared range), or at its first sample once the list has been read (a pipe the list
-    doesn't name);
+  - from `anton_lanes` (read right after a load and 1, 4 and 12 s after it, so a pipe is offered
+    before it sends; a first sample before that list waits for it, so the source starts with the
+    declared range). The list names every pipe of the preset: a sample of a pipe it doesn't name
+    asks for the list again (at most once a second) and only the list takes it. Between a
+    preset's unload and the next load samples are dropped, and a lane only seen in samples that
+    the new list doesn't name goes: the library's lane table still hands out the previous
+    preset's last samples after a load, which brought its lanes back as sources of the new one;
   - its range: the one its native modulation declares (`anton_lanes` `declared`, API 10: `0..1`
     or `-1..1`, from the start; anton-ctrl's `presets/Automation`), else what the engine has seen
     merged with `anton_lanes`' min/max: `-1..1` bipolar, `0..1` unipolar, `raw` normalised by

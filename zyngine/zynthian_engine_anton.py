@@ -629,6 +629,9 @@ class zynthian_engine_anton(zynthian_engine):
         self.lane_timers = []
         self.lanes_listed = False       # anton_lanes read since the load: a new lane's range is known
         self.lane_list_timer = None     # the read a lane's first sample asked for
+        self.lanes_open = False         # a preset's lanes are taken (from its load to the next one)
+        self.lane_gen = 0               # the loads' count: a list read for an earlier one is dropped
+        self.lane_relist_time = 0.0     # the last list a sample of an unlisted pipe asked for
         self.preset_name = ""
         self.loaded_preset = None       # The preset file last loaded (not after a state restore)
         self.lib = None                 # The runtime
@@ -1082,6 +1085,9 @@ class zynthian_engine_anton(zynthian_engine):
         """A source came in (load, state set): its controllers and lanes. No transport catch-up:
         the runtime gives a source that comes up while rolling Song Position and Continue."""
         self.refresh_params(processor)
+        with self.lanes_lock:
+            self.lanes_open = True
+        self._request_lane_list()
         self._schedule_lane_refresh()
         if new_client:
             try:
@@ -1318,10 +1324,15 @@ class zynthian_engine_anton(zynthian_engine):
             return
         from zyngine.zynthian_modulation import ModulationSource
         name = f"{self.preset_name}: {lane.name}" if self.preset_name else lane.name
-        lane.source = ModulationSource(self._source_id(lane), name=name,
-                                       bipolar=lane.range == "-1..1", owner=self.processor)
-        lane.source.lane = lane.key
-        modulation.register_source(lane.source)
+        with self.lanes_lock:
+            # (once, and only a lane of the preset loaded: not one _unregister_lanes took away
+            # while a sample or a list was on its way)
+            if lane.source is not None or self.lanes.get((lane.bank, lane.slot, lane.name)) is not lane:
+                return
+            lane.source = ModulationSource(self._source_id(lane), name=name,
+                                           bipolar=lane.range == "-1..1", owner=self.processor)
+            lane.source.lane = lane.key
+            modulation.register_source(lane.source)
         logging.info(f"Anton {self.jackname}: lane {lane.key} ({lane.range}) => source {lane.source.id}")
 
     def _unregister_lanes(self):
@@ -1330,7 +1341,12 @@ class zynthian_engine_anton(zynthian_engine):
         modulation = self._modulation()
         with self.lanes_lock:
             lanes, self.lanes = self.lanes, {}
+            # closed until the next load is in (_after_load): the old preset's last samples, and
+            # lane lists read for it, don't bring its lanes back
+            self.lanes_open = False
             self.lanes_listed = False
+            self.lane_list_timer = None
+            self.lane_gen += 1
         for lane in lanes.values():
             if lane.source is not None and modulation is not None:
                 modulation.unregister_source(lane.source.id)
@@ -1341,20 +1357,26 @@ class zynthian_engine_anton(zynthian_engine):
         range its modulation declares ("declared", API 10) and the range seen so far. The key is bank 1, slot 1 whatever the runtime slot (one source
         per engine): the lane ids stay M4's."""
         if not self.lib or not self.lib_loaded:
-            return
+            return None
         slot = self.lib_slot
+        gen = self.lane_gen
+        listed = set()
         for info in self.lib.now(lambda ze: ze.lanes(slot, timeout_ms=VIEW_TIMEOUT_MS)):
             if info.get("slot") != slot or not info.get("name"):
                 continue
             key = (1, SLOT, info["name"])
             with self.lanes_lock:
+                if not self.lanes_open or gen != self.lane_gen:
+                    return None     # read across a preset change: the new load lists its own
                 lane = self.lanes.get(key)
                 if lane is None:
                     lane = self.lanes[key] = Lane(*key)
+            listed.add(key)
             if info.get("min") is not None:
                 lane.observe(info["min"], info.get("max"))
             lane.declare(info.get("declared"))
             self._register_lane(lane)
+        return listed
 
     def _schedule_lane_refresh(self):
         for timer in self.lane_timers:
@@ -1368,40 +1390,67 @@ class zynthian_engine_anton(zynthian_engine):
 
     def _lane_refresh_task(self):
         if not self.exit_flag:
+            gen = self.lane_gen
+            listed = None
             try:
-                self.refresh_lanes()
+                listed = self.refresh_lanes()
             except Exception as e:
                 logging.warning(f"Anton {self.jackname}: can't read the lanes => {e}")
-            self._lanes_listed()
+            self._lanes_listed(gen, listed)
 
-    def _lanes_listed(self):
-        """After a lane list (read or failed): lanes from samples alone are registered with
-        their observed range"""
+    def _lanes_listed(self, gen, listed=None):
+        """After a lane list for load gen (listed: its keys; None: not read). The list names
+        every pipe of the preset: a lane only seen in samples and not listed is a sample of the
+        previous preset, read after the load (the library's table still had it), and goes. Without
+        a list, lanes from samples are registered with their observed range."""
         with self.lanes_lock:
+            if gen != self.lane_gen or not self.lanes_open:
+                return
             self.lanes_listed = True
             self.lane_list_timer = None
+            if listed is not None:
+                for key in [k for k, lane in self.lanes.items() if lane.source is None and k not in listed]:
+                    del self.lanes[key]
             pending = [lane for lane in self.lanes.values() if lane.source is None]
         for lane in pending:
             self._register_lane(lane)
 
-    def _request_lane_list(self):
+    def _request_lane_list(self, again=False):
         """A lane's first sample before the lane list: the list read now (off the poller), so its
-        source is registered with the declared range, not with the first sample's"""
+        source is registered with the declared range, not with the first sample's; also right
+        after a load"""
         with self.lanes_lock:
-            if self.lanes_listed or self.lane_list_timer is not None:
+            if not self.lanes_open or self.lane_list_timer is not None:
+                return
+            if again:
+                # a pipe the list didn't name (made later by the script, or a stale sample): at
+                # most a list a second
+                if monotonic() - self.lane_relist_time < 1.0:
+                    return
+                self.lane_relist_time = monotonic()
+            elif self.lanes_listed:
                 return
             self.lane_list_timer = timer = Timer(0, self._lane_refresh_task)
         timer.daemon = True
         timer.start()
 
     def on_lane(self, bank, slot, name, value):
+        if not self.lanes_open:
+            return      # between a preset's unload and the next load: the old preset's samples
         key = (bank, slot, name)
         lane = self.lanes.get(key)
         if lane is None:
             with self.lanes_lock:
+                if not self.lanes_open:
+                    return
                 lane = self.lanes.get(key)
-                if lane is None:
+                listed = self.lanes_listed
+                if lane is None and not listed:
                     lane = self.lanes[key] = Lane(bank, slot, name)
+            if lane is None:
+                # not in the preset's list: a new pipe is taken by the next list, not by a sample
+                self._request_lane_list(again=True)
+                return
         lane.observe(value)
         if lane.source is None:
             if self.lanes_listed:

@@ -3,14 +3,14 @@ usage_text='Push the strand markers to the fork as a stack of draft pull request
 
 Usage: push-strands.sh [-n] [-f] [-b BASE] [-r REMOTE] [-R OWNER/REPO] [STRAND...]
 
-Each marker strand/NN-name is pushed as the branch strand/NN-name and gets a draft pull request
-onto the strand below it; strand 01'"'"'s goes onto upstream-tomita, a mirror of main'"'"'s base
+Each marker strand/<name> is pushed as the branch strand/<name> and gets a draft pull request
+onto the strand below it; strand upstream'"'"'s goes onto upstream-tomita, a mirror of main'"'"'s base
 (git merge-base main origin/tomita). The pull requests are never merged: they show each strand'"'"'s
 diff, its changelog and the CI result at its top. Strand order is the order of the markers in history
-(strand numbers are names: 09-devtools sits below 07-qt), whichever subset is pushed, so a pull
+(strand names are plain words: devtools sits below qt), whichever subset is pushed, so a pull
 request always targets the next lower marker; markers not on one line are an error.
 
-  STRAND   markers to push: 01, 01-upstream or strand/01-upstream (default: all)
+  STRAND   markers to push: upstream or strand/upstream (default: all)
   -n       dry run: print what would be done (pushes, pull requests, bodies in $TMPDIR)
   -f       push even while Actions runs other than this tool'"'"'s strand runs are active
   -b BASE  the base commit for upstream-tomita (default: git merge-base main origin/tomita)
@@ -24,8 +24,8 @@ Per pushed strand:
 - running CI of that branch is cancelled first: the tests workflow (.github/workflows/tests.yml,
   in every strand) runs on the push, at the strand'"'"'s top, and reports on the pull request;
 - the draft pull request is created if missing, its base corrected if the stack changed, and its
-  title and body set from docs/changelog/NN-name.md (from the strand'"'"'s tree, else from the top
-  marker'"'"'s: 01'"'"'s file sits in strand 10) plus the strand'"'"'s commit list.
+  title and body set from docs/changelog/<name>.md (from the strand'"'"'s tree, else from the top
+  marker'"'"'s: upstream'"'"'s file sits in strand docs) plus the strand'"'"'s commit list.
 
 Refuses to run while Actions runs are active in the fork or in OWNER/nura-builds (no pushes while
 CI runs), except runs of strand/* and upstream-tomita, which it cancels. Never pushes main or
@@ -73,7 +73,7 @@ top=$(echo "$all" | tail -n 1)
 sel=
 for a in "$@"; do
 	a=${a#strand/}
-	m=$(echo "$all" | grep -E "^strand/$a(-|$)" || true)
+	m=$(echo "$all" | grep -Fx "strand/$a" || true)
 	[ "$(echo "$m" | grep -c .)" = 1 ] || die "no single marker for $a: ${m:-none}"
 	sel="$sel $m"
 done
@@ -137,10 +137,9 @@ for m in $all; do
 	below=$m
 	echo " $sel " | grep -q " $m " || continue
 	name=${m#strand/}
-	nn=${name%%-*}
 	push_ref "$m" "$m"
 
-	# Changelog: the strand's own tree, else the top marker's (01's file is in strand 10)
+	# Changelog: the strand's own tree, else the top marker's (upstream's file is in strand docs)
 	cl=docs/changelog/$name.md
 	clref=$m
 	git cat-file -e "$m:$cl" 2>/dev/null || clref=$top
@@ -155,11 +154,11 @@ for m in $all; do
 	title="strand $name: ${what:-$name}"
 	bnn=${this_below#strand/}
 	{
-		printf '> [!CAUTION]\n> **Draft, not for merging.** Strand %s (`%s`) of the Qt port'"'"'s `main`, onto ' "$nn" "$m"
+		printf '> [!CAUTION]\n> **Draft, not for merging.** Strand %s (`%s`) of the Qt port'"'"'s `main`, onto ' "$name" "$m"
 		if [ "$this_below" = "$mirror" ]; then
 			printf '`%s` (main'"'"'s base on upstream tomita, %s).' "$mirror" "$(git rev-parse --short=9 "$base")"
 		else
-			printf 'strand %s (`%s`).' "${bnn%%-*}" "$this_below"
+			printf 'strand %s (`%s`).' "$bnn" "$this_below"
 		fi
 		printf '\n> Updated automatically by `tools/push-strands.sh` from [docs/changelog/%s.md](%s/blob/%s/docs/changelog/%s.md); edits here are overwritten.\n\n' \
 			"$name" "$url" "$clbranch" "$name"
@@ -169,18 +168,18 @@ for m in $all; do
 		[ "$lb" != "$mirror" ] || lb=$base
 		git log --reverse --format='- %h %s' --abbrev=9 "$lb..$m" | body_md . "$m" "$m"
 		echo
-	} > "$tmp/body-$nn.md"
+	} > "$tmp/body-$name.md"
 	# GitHub's limit is 65536 characters
-	if [ "$(wc -c < "$tmp/body-$nn.md")" -gt 64000 ]; then
-		head -c 63000 "$tmp/body-$nn.md" > "$tmp/b" && printf '\n\n… (truncated)\n' >> "$tmp/b"
-		mv "$tmp/b" "$tmp/body-$nn.md"
+	if [ "$(wc -c < "$tmp/body-$name.md")" -gt 64000 ]; then
+		head -c 63000 "$tmp/body-$name.md" > "$tmp/b" && printf '\n\n… (truncated)\n' >> "$tmp/b"
+		mv "$tmp/b" "$tmp/body-$name.md"
 	fi
 
 	pr=$(echo "$prs" | awk -v h="$m" '$2 == h { print $1 " " $3 }')
 	if [ -z "$pr" ]; then
 		echo "$m: new draft PR onto $this_below: $title"
 		run gh pr create -R "$repo" --draft --base "$this_below" --head "$m" \
-			--title "$title" --body-file "$tmp/body-$nn.md"
+			--title "$title" --body-file "$tmp/body-$name.md"
 	else
 		set -- $pr
 		if [ "$2" != "$this_below" ]; then
@@ -188,7 +187,7 @@ for m in $all; do
 			run gh pr edit -R "$repo" "$1" --base "$this_below" >/dev/null
 		fi
 		echo "$m: PR #$1 title and body"
-		run gh pr edit -R "$repo" "$1" --title "$title" --body-file "$tmp/body-$nn.md" >/dev/null
+		run gh pr edit -R "$repo" "$1" --title "$title" --body-file "$tmp/body-$name.md" >/dev/null
 	fi
 done
 

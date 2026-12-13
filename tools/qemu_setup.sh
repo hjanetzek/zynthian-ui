@@ -11,7 +11,8 @@
 #   -p PORT      the VM's SSH port on this machine (default 2222, as run-qemu.sh)
 #   -u USER      the VM's user (default user)
 #   -k PUBKEY    public key to install (default the first of ~/.ssh/id_ed25519.pub, id_rsa.pub)
-#   -w PASSWORD  the user's password in the image (default 147147, NURA_IMAGE_PASSWORD in CI)
+#   -w PASSWORD  the user's password in the image (default: raspberry, then 147147: images built
+#                since 2026-11-17 have raspberry, older ones 147147; NURA_IMAGE_PASSWORD in CI)
 #
 # Run it again after run-qemu.sh -r / -u (a fresh disk).
 set -eu
@@ -38,7 +39,7 @@ ws_bind='f=~/.config/zynthian/zynthian_custom_config.sh; if ! grep -qsx "export 
 fi; true'
 
 usage() { sed -n '2,/^set -eu/{/^set -eu/d;s/^# \{0,1\}//;p}' "$0"; exit "${1:-0}"; }
-port=2222 user=user key= password=147147
+port=2222 user=user key= password=
 while getopts p:u:k:w:h opt; do
 	case $opt in
 		p) port=$OPTARG ;;
@@ -59,18 +60,30 @@ fi
 # The VM's host key changes with every fresh disk: don't record it
 opts="-p $port -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR"
 
-# The password for ssh through SSH_ASKPASS (OpenSSH 8.4+), no terminal needed
+# The password for ssh through SSH_ASKPASS (OpenSSH 8.4+), no terminal needed; without -w the
+# images' passwords in turn (raspberry: nura-builds images since 2026-11-17; 147147 before)
 askpass=$(mktemp)
 trap 'rm -f "$askpass"' EXIT
-printf '#!/bin/sh\necho %s\n' "'$password'" > "$askpass"
 chmod 700 "$askpass"
+set_askpass() { printf '#!/bin/sh\necho %s\n' "'$1'" > "$askpass"; }
+# shellcheck disable=SC2015 # (set -- never fails)
+[ -n "$password" ] && set -- "$password" || set -- raspberry 147147
 
 echo "waiting for the VM's SSH on port $port"
-i=0
-until SSH_ASKPASS=$askpass SSH_ASKPASS_REQUIRE=force DISPLAY=${DISPLAY:-:0} \
-	ssh $opts -o ConnectTimeout=5 -o NumberOfPasswordPrompts=1 "$user@127.0.0.1" true 2>/dev/null; do
+i=0 password=
+while [ -z "$password" ]; do
+	for pw in "$@"; do
+		set_askpass "$pw"
+		# shellcheck disable=SC2086 # $opts: several options
+		if SSH_ASKPASS=$askpass SSH_ASKPASS_REQUIRE=force DISPLAY=${DISPLAY:-:0} \
+			ssh $opts -o ConnectTimeout=5 -o NumberOfPasswordPrompts=1 "$user@127.0.0.1" true 2>/dev/null; then
+			password=$pw
+			break
+		fi
+	done
+	[ -n "$password" ] && break
 	i=$((i + 1))
-	[ $i -lt 60 ] || { echo "no SSH login on port $port (is the VM running? the password right?)" >&2; exit 1; }
+	[ $i -lt 60 ] || { echo "no SSH login on port $port (is the VM running? the password right? tried: $*)" >&2; exit 1; }
 	sleep 5
 done
 

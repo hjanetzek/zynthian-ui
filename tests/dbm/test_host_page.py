@@ -690,6 +690,25 @@ class GridModeTest(unittest.TestCase):
         self.run_commands(f"int\thostpage\tcell/0/turn/detent/normal/{epoch + 1}\t3")
         self.assertEqual((synth["p00"].value, self.commands.host_pages.dropped), (64, 1))
 
+    def test_selected_cell_shared(self):
+        """Without the Grid layout on the screen: a press selects its cell on the screen too (its
+        page and slot), zynthian's selected cell is the selected one when the active row holds it"""
+        self.run_commands(GRID_SHOW)
+        epoch = self.report()[M.HOST_PAGE_EPOCH]
+        selection = self.gd.shared_selection
+        # mode1 (row 1): its row, S1 and its slot 1 on the screen
+        self.run_commands(f"int\thostpage\tcell/7/press/{epoch}\t1", f"int\thostpage\tcell/7/press/{epoch}\t0")
+        self.assertEqual(selection.get(1)[1:3], (1, 1))
+        self.assertEqual((self.sel()[2], self.seen[M.HOST_CELL_SELECTED]), (1, 7))
+        # float1, the same row: the cell
+        self.run_commands(f"int\thostpage\tcell/9/press/{epoch}\t1", f"int\thostpage\tcell/9/press/{epoch}\t0")
+        self.assertEqual((selection.get(1)[1:3], self.sel()[2], self.seen[M.HOST_CELL_SELECTED]), ((1, 3), 1, 9))
+        # The screen selects toggle2 (S2, slot 2): row 2, its third cell
+        selection.report_page(1, 2, 2)
+        self.assertEqual((self.sel()[2], self.seen[M.HOST_CELL_SELECTED]), (2, 14))
+        selection.report_page(1, 2, 0)
+        self.assertEqual((self.sel()[2], self.seen[M.HOST_CELL_SELECTED]), (2, 12))
+
     def test_row_shared_with_the_grid_layout(self):
         """With chain control showing the Grid layout, its row is the surface's: reported rows
         move the surface, the surface's selections are requests to it (grid_row)"""

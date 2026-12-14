@@ -109,8 +109,8 @@ Shared tokens added for it (defaults keep the other themes as they were): `listR
   caps in the section colour; no frames. The selected cell a red 4 px cap.
 - **Electra layout frame**: tabs in the name style as high as the top bar, row numbers plain text (the active one `select`), group titles centred in caps in the
   section colour.
-- **Keyboard**: opaque black, keys and dialogs scaled with the screen (`dialogScale`), its
-  highlight green x 0.6 as the dialogs' YES.; the selection is the red pad colour at half
+- **Keyboard**: opaque black, keys and dialogs at tk's sizes (no `dialogScale` of its own), its
+  highlight green x 0.6 as the dialogs' YES; the selection is the red pad colour at half
   (`#7a2e28`, a pad that is on), the active frame red.
 - **The page bar**: the top bar as the Electra's status bar, a dark strip with rounded ends, the
   title in bold caps (`+slate/TopBar.qml`, tk's bar with the strip), 0.75x tk's height (30 px

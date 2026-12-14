@@ -31,7 +31,7 @@ import pexpect
 import logging
 import alsaaudio
 import traceback
-from time import sleep
+from time import sleep, monotonic
 from threading import Thread
 
 # Zynthian specific modules
@@ -1783,6 +1783,7 @@ def start(sm):
     try:
         jclient = jack.Client("Zynthian_autoconnect")
         jclient.set_xrun_callback(cb_jack_xrun)
+        jclient.set_port_registration_callback(cb_jack_port_registration)
         jclient.set_property_change_callback(cb_jack_property_change)
         jclient.activate()
     except Exception as e:
@@ -1856,6 +1857,45 @@ def reset_xruns():
 
     global xruns
     xruns = 0
+
+def cb_jack_port_registration(port, register):
+    """A port appeared: autoconnect on the thread's next pass (deferred, in at most 2 s).
+
+    The routes are only made when requested, mostly right after a change (snapshot load, chain
+    edit). With PipeWire (pipewire-jack) the ports another client registers reach this client
+    asynchronously: an engine has started (jalv showed its prompt) before its ports are listed
+    here, so the pass right after a change can miss them, and nothing connected them until the
+    next request (factory snapshot 006-Tide in CI: the main chain's compressor, the last
+    processor started, never connected to the main output). jackd lists new ports at once; there
+    this is a redundant deferred pass. Runs in JACK's notification thread: only sets the flags."""
+    global deferred_audio_connect, deferred_midi_connect
+    if register:
+        deferred_audio_connect = True
+        deferred_midi_connect = True
+
+
+def wait_for_ports(names, timeout=2.0):
+    """Wait until each JACK port name pattern (a processor's jackname, as the routes use them)
+    matches a port, at most timeout seconds. With pipewire-jack a client's new ports are listed
+    here a while after the client registered them (cb_jack_port_registration); jackd lists them
+    at once. Returns the patterns still without a port."""
+    pending = [name for name in dict.fromkeys(names) if name]
+    if jclient is None:
+        return pending
+    deadline = monotonic() + timeout
+    while True:
+        still = []
+        for name in pending:
+            try:
+                if not jclient.get_ports(name):
+                    still.append(name)
+            except Exception:
+                pass
+        pending = still
+        if not pending or monotonic() >= deadline:
+            return pending
+        sleep(0.02)
+
 
 def cb_jack_xrun(delayed_usecs: float):
     """Jack xrun callback

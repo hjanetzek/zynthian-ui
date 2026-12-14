@@ -84,6 +84,10 @@ def tk_plot(z):
             text = fmt.format(val)
         else:
             text = str(int(val))
+    # The engine's own text (a script's formatter), as zynthian_gui_controller
+    engine_text = z.get_engine_text() if hasattr(z, "get_engine_text") else None
+    if engine_text is not None:
+        text = engine_text
     # Arc (Tk: counter-clockwise degrees)
     degmax = 300
     degd = -degmax * plot
@@ -110,6 +114,8 @@ def tk_plot(z):
         sample = "00000" if z.value_max > 1000 else "000.0"
     else:
         sample = "0" * max(len(str(z.value_min)), len(str(z.value_max)))
+    if engine_text is not None:
+        sample = max(text, sample, key=len)
     return text, -deg0, -degd, sample
 
 

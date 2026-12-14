@@ -20,7 +20,7 @@ from zyngine import zynthian_anton_runtime as rtmod
 from zyngine.zynthian_engine import zynthian_engine
 from zyngine.zynthian_processor import zynthian_processor
 from zyngine.zynthian_modulation import ModulationManager
-from zynlibs.anton.anton import AntonError, ANTON_EBUSY, ANTON_EDEAD, ANTON_ENOSOURCE
+from zynlibs.anton.anton import AntonError, ANTON_EBUSY, ANTON_EDEAD, ANTON_EIO, ANTON_ENOSOURCE
 
 
 def el():
@@ -33,7 +33,11 @@ PAGES = {
     "Euclidean": json.loads((DATA / "euclidean-pages.json").read_text()),
     # recorded with electra-one ccda557 (L3: custom, hasPaint, bounds): Patterns and Ch 1-3
     "Euclidean L3": json.loads((DATA / "euclidean-pages-l3.json").read_text()),
+    # anton-ctrl's Grid_Test_Mini (API 11: an Electra One Mini preset, 4 x 2, context buttons)
+    "Grid Test Mini": json.loads((DATA / "grid-test-mini-pages-native.json").read_text()),
 }
+# The page views of an editor project's layouts (a project without a recording of its own)
+LAYOUT_PAGES = {"mk2": "Send LFO", "mini": "Grid Test Mini"}
 FRAMES = DATA / "frames"
 
 
@@ -74,6 +78,9 @@ class FakeZe:
         self.no_callbacks = set()   # widgets whose scripts set no knob / touch callbacks (API 4 flags)
         self.port_maps = {}         # slot => the port map given (API 10), kept across loads and restores
         self.default_routes = {"midi2": "chain"}    # the default: the preset's device on port 2
+        self.layouts = {}           # slot => the layout set (API 11, anton_source_layout), kept across loads
+        self.loaded_layouts = {}    # slot => the layout the last load placed
+        self.switches = []          # (slot, pot, down, timeout) (API 11, anton_switch_pot)
 
     def _call(self, name, *args):
         self.calls.append((name, threading.current_thread().name, args))
@@ -104,10 +111,36 @@ class FakeZe:
         finally:
             self.busy.release()
 
+    def source_layout(self, slot, layout="auto"):
+        self._call("source_layout", slot, layout)
+        if layout not in (None, "auto", "mk2", "mini"):
+            raise AntonError("anton_source_layout", -1, f"no layout {layout}")
+        self.layouts[slot] = layout or "auto"
+        return 0
+
+    def _project_layout(self, slot, preset):
+        """The layout an editor project's load places (as eproj_convert: auto the mk2 one when it
+        has controls), None: no layouts (an .epr, a recording's stand-in); ANTON_EIO without it"""
+        try:
+            data = json.loads(Path(preset).read_text())
+        except (OSError, ValueError):
+            return None
+        layouts = {l.get("targetDevice"): l for l in (data.get("layouts") or []) if isinstance(l, dict)}
+        if not layouts or not str(preset).endswith(".eproj"):
+            return None
+        want = self.layouts.get(slot, "auto")
+        if want == "auto":
+            want = "mk2" if layouts.get("mk2", {}).get("slots") else "mini"
+        if not layouts.get(want, {}).get("slots"):
+            raise AntonError("anton_source_load", ANTON_EIO, f"the project has no {want} layout with controls")
+        return want
+
     def source_load(self, slot, preset, lua=None, jackname=None, jack_out=0, timeout_ms=30000):
         self._call("source_load", slot, preset, jackname, jack_out, timeout_ms)
         name = Path(preset).stem.replace("_", " ")
-        views = PAGES.get(name, PAGES["Send LFO"])
+        layout = self._project_layout(slot, preset)
+        self.loaded_layouts[slot] = layout
+        views = PAGES.get(name) or PAGES[LAYOUT_PAGES.get(layout, "Send LFO")]
         self._exclusive("anton_source_load", slot, lambda: self.sources.__setitem__(
             slot, {"preset": preset, "jackname": jackname, "jack_out": jack_out,
                    "views": json.loads(json.dumps(views))}))
@@ -168,7 +201,8 @@ class FakeZe:
         self._call("pages", slot)
         views = self._source("anton_pages", slot)["views"]
         recorded = {v["page"]["id"] for v in views}     # the recordings have some pages only
-        return {"current": views[0]["page"]["id"], "pages": [p for p in views[0]["pages"] if p["id"] in recorded]}
+        return {"current": views[0]["page"]["id"], "device": (views[0].get("grid") or {}).get("device", "mk2"),
+                "pages": [p for p in views[0]["pages"] if p["id"] in recorded]}
 
     def page_view(self, slot, page=0, timeout_ms=2000):
         self._call("page_view", slot, page)
@@ -246,6 +280,14 @@ class FakeZe:
         self.pots.append((slot, control, pot, event, delta, timeout_ms))
         if control in self.pot_refused and timeout_ms:
             raise AntonError("anton_pot_control", -6, "no callback takes the event")
+        return 0
+
+    def switch_pot(self, slot, pot, down, timeout_ms=1000):
+        self._call("switch_pot", slot, pot, down, timeout_ms)
+        self._source("anton_switch_pot", slot)
+        if not 1 <= pot <= 12:
+            raise AntonError("anton_switch_pot", -1, "no such pot")
+        self.switches.append((slot, pot, bool(down), timeout_ms))
         return 0
 
     def state_set(self, slot, path, timeout_ms=30000):

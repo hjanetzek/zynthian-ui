@@ -90,6 +90,33 @@ source.
     controller is held while pressed (zctrl.press); a Lua widget's cell turns and touches the
     widget's knob of its first column (engine.widget_pot).
 
+  - **Mini sections** (a Lua source with an Electra One Mini preset: its pages are 4 x 2 with
+    four context buttons, GridPage.mini): the source's Mini pages become host pages of **8
+    columns, one row per Mini page** (``HostPageColumns`` 8, ``HostPageRows`` the Mini pages on
+    it, at most ``MINI_ROWS`` 6, the rest on the next host page; the show's columns and rows
+    don't cap it, the main encoder steps the rows):
+
+    - cell row * 8 + column: pots 1-4 (the Mini page's upper row) columns 0-3, pots 5-8 columns
+      4-7; a set a row = a Mini page (``HostSetName`` the page's name, ``HostCellSet`` the row);
+      a spanning cell (a wide control, a tall widget) on its first place, the places it covers
+      empty and dark;
+    - **the context buttons** after the grid block: cell ``8 * rows + row * 4 + k`` (k 0-3, the
+      buttons 1-4 of the row's page), ``HostCellSet`` the row; kinds: toggle 3 (a toggle pad;
+      on: its value), trigger 4 (a momentary pad, held while pressed, on while held; a button
+      with a switch callback, both edges to it), list 2 (steps on the press); an empty slot (or
+      a button whose control does nothing on a press) kind 0, disabled;
+    - turns, touches and resets act on the cell's controller (or widget knob) of whichever page
+      it is on, the source's current page or not; a press on a pot cell whose control has a
+      switch callback is its push (switch_control, both edges, held while pressed), other pot
+      cells press as in the other pages; a press on another row makes it the active row first;
+    - **the selection**: the active set is the Mini page shown in the Qt Grid layout (its
+      (slot, page)); selecting a set selects that page there (``request_grid_row`` with the
+      page's first row with cells, the row kept when it is the page shown), and the Qt Grid's
+      page (either of its pot rows) is the active set. Without the Grid layout as above (the
+      own model following zynthian's screen);
+    - the other sections (mk2 presets, packed pages, the mixer, a source's Lanes page) keep 6
+      columns; section and page commands cross between both kinds of host pages.
+
 Cell kinds: empty 0, float/integer 1 (fader), list 2, toggle 3, trigger 4, relative 5 (a Lua
 widget's knob), path 6 (action).
 """
@@ -133,6 +160,10 @@ def grid_model_module():
 
 GRID_LAYOUT = "grid"        # the Qt Grid layout the host's Grid mode mirrors (6 x 6)
 GRID_COLUMNS = GRID_ROWS = 6
+MINI_COLUMNS = 8            # a Mini page's 4 x 2 pots in one row of a Mini section's host page
+MINI_ROWS = 6               # Mini pages a host page holds at most
+MINI_BUTTONS = 4            # context buttons a Mini page
+GRID_CELLS = MINI_COLUMNS * MINI_ROWS + MINI_BUTTONS * MINI_ROWS    # places reported in Grid mode
 KIND_RELATIVE = 5
 # ANTON_POT_* (the Anton engine's widget knobs)
 POT_TOUCH_DOWN, POT_CHANGE, POT_TOUCH_UP = 1, 2, 3
@@ -156,43 +187,114 @@ def cell_steps(gd, zctrl, kind):
     return len(steps) if steps is not None else 0
 
 
-class HostGridCell:
-    """A place of Grid mode's page (id: row * 6 + column): the Grid model's cell starting there
-    (an envelope: the cell of each of its columns, with that column's controller), else empty
-    (``covered``: a spanning cell's other places); ``set`` its row, -1 below the page's rows"""
+class GridHostPage:
+    """A host page of Grid mode: a page of a slot (6 columns, a set a row), or a Mini section's
+    run of up to MINI_ROWS Mini pages of a slot (8 columns, a set a page); pages: the slot's
+    page indices"""
 
-    def __init__(self, id_):
+    def __init__(self, slot, pages, mini=False):
+        self.slot = slot
+        self.pages = list(pages)
+        self.mini = mini
+
+    @property
+    def columns(self):
+        return MINI_COLUMNS if self.mini else GRID_COLUMNS
+
+    @property
+    def rows(self):
+        return len(self.pages) if self.mini else GRID_ROWS
+
+    def __repr__(self):
+        return f"GridHostPage({self.slot}, {self.pages}{' mini' if self.mini else ''})"
+
+
+def button_kind(gd, b):
+    """A context button's cell kind: "toggle" (a toggle pad), "trigger" (a momentary pad, a
+    trigger, a switch callback), "list" (steps on the press), "empty" (none, or nothing happens
+    on a press)"""
+    if b is None:
+        return "empty"
+    z = b.zctrl
+    if z is not None and not getattr(z, "readonly", False):
+        if getattr(z, "is_momentary", False):
+            return "trigger"
+        kind = gd.cell_kind(z)
+        if kind == "toggle" or kind == "list" and z.ticks:
+            return kind
+        if kind == "trigger" and z.ticks:
+            return kind
+    if b.switch and b.engine is not None and hasattr(b.engine, "switch_control"):
+        return "trigger"
+    return "empty"
+
+
+class HostGridCell:
+    """A place of Grid mode's host page (id: row * columns + column, a Mini section's context
+    buttons after the grid): the Grid model's cell starting there (an envelope: the cell of each
+    of its columns, with that column's controller), a context button (``button``), else empty
+    (``covered``: a spanning cell's other places); ``set`` its row, -1 below the page's rows;
+    ``page``, ``mrow`` and ``pos``: the model's page, row and place (row * columns + column) of
+    the place (-1: none)"""
+
+    def __init__(self, id_, gd, columns=GRID_COLUMNS):
         self.id = id_
-        self.row, self.column = divmod(id_, GRID_COLUMNS)
+        self.gd = gd
+        self.row, self.column = divmod(id_, columns)
         self.cell = None
         self.zctrl = None
+        self.button = None
         self.covered = False
         self.set = -1
         self.name = ""
+        self.page = -1
+        self.mrow = -1
+        self.pos = -1
 
     @property
     def is_widget(self):
         return self.cell is not None and self.cell.is_widget
 
     @property
+    def is_button(self):
+        return self.button is not None
+
+    @property
     def kind(self):
+        if self.is_button:
+            return button_kind(self.gd, self.button)
         if self.is_widget:
             return "relative"
         return self.gd.cell_kind(self.zctrl)
 
     @property
     def enabled(self):
+        if self.is_button:
+            return self.kind != "empty"
         if self.is_widget:
             return True
         return self.zctrl is not None and not getattr(self.zctrl, "readonly", False)
 
     @property
     def fraction(self):
-        return 0.0 if self.is_widget else self.gd.cell_fraction(self.zctrl)
+        if self.is_widget or self.zctrl is None:
+            return 0.0
+        return self.gd.cell_fraction(self.zctrl)
 
     @property
     def value_text(self):
         return "" if self.is_widget else self.gd.cell_value_text(self.zctrl)
+
+    @property
+    def on(self):
+        """Lit: a toggle on, a momentary pad held"""
+        z = self.zctrl
+        try:
+            if self.is_button and getattr(z, "is_momentary", False):
+                return bool(getattr(z, "pressed", False))
+            return self.kind == "toggle" and z.value != z.value_min
+        except Exception:
+            return False
 
 
 class ZynHostPages:
@@ -208,8 +310,8 @@ class ZynHostPages:
         self.gm = None
         """The Grid layout's model (zyngui.zynthian_grid_model.GridModel) of the active chain,
         Grid mode's own (the tick thread)"""
-        self.g_pages = []           # the host's pages: (slot, page of the slot)
-        self.g_cells = []           # HostGridCell, 36
+        self.g_pages = []           # the host's pages: GridHostPage
+        self.g_cells = []           # HostGridCell, GRID_CELLS
         self._items = []            # chain_page_items' items and grid_pages' rows: the screen's pages
         self._rows = []
         self._followed = None       # the screen's page (chain_pages index) the own row followed last
@@ -228,7 +330,7 @@ class ZynHostPages:
         self.chain = None
         self._signature = None
         self._structure = None
-        self._keys = [tuple(k | cell << 16 for k in CELL_VALUES) for cell in range(64)]
+        self._keys = [tuple(k | cell << 16 for k in CELL_VALUES) for cell in range(max(64, GRID_CELLS))]
         self.dropped = 0
         """Cell commands of another epoch (tests)."""
         self._failed_chain = None
@@ -390,6 +492,9 @@ class ZynHostPages:
         kind = kind or cell.kind
         put(value, float(cell.fraction))
         put(text, cell.value_text)
+        if isinstance(cell, HostGridCell):
+            put(on, cell.on)
+            return
         try:
             put(on, kind == "toggle" and z.value != z.value_min)
         except Exception:
@@ -465,6 +570,8 @@ class ZynHostPages:
         if c is None:
             return
         if self.grid_mode:
+            if c.is_button:
+                return
             if c.is_widget:
                 self._widget_turn(c, travel, fine, delta)
             elif travel:
@@ -504,7 +611,8 @@ class ZynHostPages:
         self.grid.press(cell)
 
     def reset(self, cell, epoch):
-        if self._cell(cell, epoch) is not None:
+        c = self._cell(cell, epoch)
+        if c is not None and not (self.grid_mode and c.is_button):
             (self._math if self.grid_mode else self.grid).set_default(cell)
 
     def touch(self, cell, epoch, on):
@@ -573,7 +681,13 @@ class ZynHostPages:
         """The page in that row of the window (with two a row: the same half as before, the left
         one if there is none); Grid mode: that row of the page"""
         if self.grid_mode:
-            if self.gm is not None:
+            hp = self._host_page()
+            if hp is None:
+                return
+            if hp.mini:
+                if 0 <= row < len(hp.pages):
+                    self._grid_go(hp.slot, hp.pages[row], self._mini_row(hp.slot, hp.pages[row]))
+            else:
                 self._grid_go(self.gm.slot, self.gm.page, row)
             return
         grid = self.grid
@@ -586,7 +700,12 @@ class ZynHostPages:
         row, with ``last`` its last one (the main encoder stepping back from a page's first row)"""
         if self.grid_mode:
             if 0 <= window < len(self.g_pages):
-                slot, page = self.g_pages[window]
+                hp = self.g_pages[window]
+                if hp.mini:
+                    page = hp.pages[-1 if last else 0]
+                    self._grid_go(hp.slot, page, self._mini_row(hp.slot, page))
+                    return
+                slot, page = hp.slot, hp.pages[0]
                 rows = self.gm.pages_of(slot)[page].rows
                 self._grid_go(slot, page, max(0, rows - 1) if last else 0)
             return
@@ -608,11 +727,33 @@ class ZynHostPages:
     def select_section(self, section):
         if self.grid_mode:
             if self.gm is not None and 0 <= section < len(self.gm.slots):
-                self._grid_go(section, 0, 0)
+                self._grid_go(section, 0, self._mini_row(section, 0))
             return
         self._select(next((i for i, p in enumerate(self.grid.pages) if p.section_index == section), -1))
 
     # Grid mode (the tick thread)
+
+    def _host_index(self):
+        """The index of the host page showing the model's page, -1"""
+        gm = self.gm
+        if gm is None:
+            return -1
+        return next((i for i, hp in enumerate(self.g_pages) if hp.slot == gm.slot and gm.page in hp.pages), -1)
+
+    def _host_page(self):
+        i = self._host_index()
+        return self.g_pages[i] if i >= 0 else None
+
+    def _mini_row(self, slot, page):
+        """The model's row to show a page with: a Mini page its first row with cells (the active
+        one when the page is shown already), another page 0"""
+        gm = self.gm
+        pages = gm.pages_of(slot)
+        if not 0 <= page < len(pages) or not pages[page].mini:
+            return 0
+        if (slot, page) == (gm.slot, gm.page):
+            return gm.row
+        return gm._first_row(pages[page])
 
     def _grid_update(self, chain):
         """The active chain's Grid pages (built again when chain_pages' signature changes) and
@@ -651,7 +792,9 @@ class ZynHostPages:
                             gm.follow(chain_page=arg[0])
                         else:
                             gm.follow(proc, arg if kind == "proc" else 0)
-            structure = (chain.chain_id, signature, gm.slot, gm.page)
+            # (a host page holds the same places whichever of its sets is active: a Mini
+            # section's sets are its pages)
+            structure = (chain.chain_id, signature, self._host_index())
         if structure != self._structure:
             self._structure = structure
             self.epoch = (self.epoch + 1) & 0xFFFF
@@ -660,9 +803,20 @@ class ZynHostPages:
         if chain is not None and shared is None:
             self._grid_follow_cell(state)
 
+    def _active_cells(self):
+        """The places of the active set (a row of 6, a Mini page's 8 pots)"""
+        gm = self.gm
+        hp = self._host_page()
+        if hp is None:
+            return []
+        if hp.mini:
+            r = hp.pages.index(gm.page)
+            return self.g_cells[r * MINI_COLUMNS:(r + 1) * MINI_COLUMNS]
+        return self.g_cells[gm.row * GRID_COLUMNS:(gm.row + 1) * GRID_COLUMNS]
+
     def _grid_follow_cell(self, state):
         """Without the Grid layout on the screen: zynthian's selected cell (its page and slot,
-        when it changed) is the selected cell if the active row holds its controller"""
+        when it changed) is the selected cell if the active set holds its controller"""
         cell = (state.page, state.slot) if state is not None else None
         if cell == self._followed_cell:
             return
@@ -672,30 +826,55 @@ class ZynHostPages:
         zctrls = self._zpages[state.page].zctrls
         z = zctrls[state.slot] if 0 <= state.slot < len(zctrls) else None
         gm = self.gm
-        pos = next((c.id for c in self.g_cells[gm.row * GRID_COLUMNS:(gm.row + 1) * GRID_COLUMNS]
-                    if z is not None and c.zctrl is z), -1)
+        pos = next((c.pos for c in self._active_cells() if z is not None and c.zctrl is z and c.page == gm.page), -1)
         if pos >= 0:
             gm.select(pos)
 
     def _grid_build(self, chain, processors):
+        """The model of the chain's pages and the host pages: a page of a slot each, a Mini
+        section's pages MINI_ROWS a host page"""
         em = self.em
         if self.gm is None:
             self.gm = em.GridModel(None, GRID_COLUMNS, GRID_ROWS)
-        self.gm.build(chain, processors)
-        self.g_pages = [(s, p) for s in range(len(self.gm.slots)) for p in range(len(self.gm.pages_of(s)))]
+        gm = self.gm
+        gm.build(chain, processors)
+        hps = []
+        for s in range(len(gm.slots)):
+            run = []
+            for p, page in enumerate(gm.pages_of(s)):
+                if getattr(page, "mini", False):
+                    run.append(p)
+                    if len(run) == MINI_ROWS:
+                        hps.append(GridHostPage(s, run, mini=True))
+                        run = []
+                    continue
+                if run:
+                    hps.append(GridHostPage(s, run, mini=True))
+                    run = []
+                hps.append(GridHostPage(s, [p]))
+            if run:
+                hps.append(GridHostPage(s, run, mini=True))
+        self.g_pages = hps
         self._followed = None
         self._followed_cell = None
 
     def _grid_fill(self):
-        """The 36 places of the page shown: a cell on its first column (an envelope on each of
-        its columns), the places it covers empty"""
+        """The places of the host page shown: a cell on its first place (an envelope on each of
+        its columns), the places it covers empty; a Mini section's context buttons after its
+        rows"""
         gm = self.gm
-        page = gm.current_page if gm is not None and self.g_pages else None
-        cells = [HostGridCell(i) for i in range(GRID_COLUMNS * GRID_ROWS)]
+        hp = self._host_page() if gm is not None else None
+        if hp is not None and hp.mini:
+            self.g_cells = self._mini_fill(hp)
+            return
+        page = gm.current_page if hp is not None else None
+        cells = [HostGridCell(i, self.gd) for i in range(GRID_CELLS)]
         rows = max(1, page.rows) if page is not None else 0
         for c in cells:
-            c.gd = self.gd
-            c.set = c.row if c.row < rows else -1
+            if c.row < GRID_ROWS:
+                c.set = c.row if c.row < rows else -1
+                if page is not None:
+                    c.page, c.mrow, c.pos = gm.page, c.row, c.id
         for gc in page.cells if page is not None else ():
             for r in range(gc.row, min(GRID_ROWS, gc.row + gc.rows)):
                 for k in range(gc.column, min(GRID_COLUMNS, gc.column + gc.span)):
@@ -710,6 +889,43 @@ class ZynHostPages:
                     c.cell, c.zctrl, c.covered = gc, z, False
                     c.name = self.gd.cell_name(z) if gc.kind == self.em.KIND_ENVELOPE else gc.name
         self.g_cells = cells
+
+    def _mini_fill(self, hp):
+        """A Mini section's places: row r the Mini page hp.pages[r] (its upper row of pots in
+        columns 0-3, its lower row in 4-7), its context buttons at 8 * rows + r * 4 + k"""
+        gm = self.gm
+        pages = gm.pages_of(hp.slot)
+        cells = [HostGridCell(i, self.gd, MINI_COLUMNS) for i in range(GRID_CELLS)]
+        nrows = len(hp.pages)
+        half = MINI_COLUMNS // 2
+        for r, p in enumerate(hp.pages):
+            page = pages[p]
+            base = r * MINI_COLUMNS
+            for k in range(MINI_COLUMNS):
+                c = cells[base + k]
+                c.set, c.page, c.mrow, c.pos = r, p, k // half, k
+            for gc in page.cells:
+                for mr in range(gc.row, min(2, gc.row + gc.rows)):
+                    for k in range(gc.column, min(half, gc.column + gc.span)):
+                        cells[base + mr * half + k].covered = True
+                if gc.kind == self.em.KIND_ENVELOPE:
+                    places = [(gc.column + i, z) for i, z in enumerate(gc.zctrls)]
+                else:
+                    places = [(gc.column, gc.zctrl)]
+                for column, z in places:
+                    if 0 <= gc.row < 2 and 0 <= column < half:
+                        c = cells[base + gc.row * half + column]
+                        c.cell, c.zctrl, c.covered = gc, z, False
+                        c.name = self.gd.cell_name(z) if gc.kind == self.em.KIND_ENVELOPE else gc.name
+            for k, b in enumerate((page.buttons or [])[:MINI_BUTTONS]):
+                c = cells[MINI_COLUMNS * nrows + r * MINI_BUTTONS + k]
+                c.set, c.page = r, p
+                if b is not None:
+                    c.button, c.zctrl, c.name = b, b.zctrl, b.name
+            for k in range(len(page.buttons or ()), MINI_BUTTONS):
+                c = cells[MINI_COLUMNS * nrows + r * MINI_BUTTONS + k]
+                c.set, c.page = r, p
+        return cells
 
     def _grid_cell(self, cell):
         return self.g_cells[cell] if 0 <= cell < len(self.g_cells) else None
@@ -739,13 +955,21 @@ class ZynHostPages:
             names = [text for r, _first, _last, text in page.labels if r == row and text.strip()]
         return " / ".join(names) if names else page.name
 
+    def host_page_name(self, hp):
+        """A host page's name: its slot's and its page's (a Mini section's: its pages' joined)"""
+        pages = self.gm.pages_of(hp.slot)
+        name = "/".join(pages[p].name for p in hp.pages if pages[p].name)
+        slot = self.gm.slots[hp.slot].name
+        return f"{slot} {name}" if name and name != slot else slot
+
     def _grid_collect(self, put):
         gm = self.gm
         pages = self.g_pages
-        put(M.HOST_PAGE_COLUMNS, GRID_COLUMNS)
-        put(M.HOST_PAGE_ROWS, GRID_ROWS)
+        hp = self._host_page()
+        put(M.HOST_PAGE_COLUMNS, hp.columns if hp is not None else GRID_COLUMNS)
+        put(M.HOST_PAGE_ROWS, hp.rows if hp is not None else GRID_ROWS)
         put(M.HOST_PAGE_COUNT, len(pages))
-        if not pages:
+        if not pages or hp is None:
             put(M.HOST_PAGE_SELECTED, -1)
             put(M.HOST_SECTION_COUNT, 0)
             put(M.HOST_SET_COUNT, 0)
@@ -757,40 +981,48 @@ class ZynHostPages:
             put(M.HOST_CELL_SELECTED, -1)
             return
         slots = gm.slots
-        for i, (s, p) in enumerate(pages):
-            name = gm.pages_of(s)[p].name
-            slot = slots[s].name
-            put(M.HOST_PAGE_NAME | i << 16, f"{slot} {name}" if name and name != slot else slot)
-        put(M.HOST_PAGE_SELECTED, pages.index((gm.slot, gm.page)) if (gm.slot, gm.page) in pages else -1)
+        for i, p in enumerate(pages):
+            put(M.HOST_PAGE_NAME | i << 16, self.host_page_name(p))
+        put(M.HOST_PAGE_SELECTED, self._host_index())
         put(M.HOST_SECTION_COUNT, len(slots))
         colors = [self.slot_color(s) for s in range(len(slots))]
         for s, slot in enumerate(slots):
             put(M.HOST_SECTION_NAME | s << 16, slot.name)
             put(M.HOST_SECTION_COLOR | s << 16, colors[s])
-        page = gm.current_page
-        sets = max(1, page.rows)
         color = colors[gm.slot]
-        put(M.HOST_SET_COUNT, sets)
-        for r in range(sets):
-            put(M.HOST_SET_NAME | r << 16, self.set_name(page, r))
+        if hp.mini:
+            # a set a Mini page
+            spages = gm.pages_of(hp.slot)
+            names = [spages[p].name for p in hp.pages]
+            active = hp.pages.index(gm.page)
+            first = active * MINI_COLUMNS
+        else:
+            page = gm.current_page
+            names = [self.set_name(page, r) for r in range(max(1, page.rows))]
+            active = gm.row
+            first = gm.row * GRID_COLUMNS
+        put(M.HOST_SET_COUNT, len(names))
+        for r, name in enumerate(names):
+            put(M.HOST_SET_NAME | r << 16, name)
             put(M.HOST_SET_SECTION | r << 16, gm.slot)
             put(M.HOST_SET_COLOR | r << 16, color)
-        put(M.HOST_SET_SELECTED, gm.row)
+        put(M.HOST_SET_SELECTED, active)
         put(M.HOST_SECTION_SELECTED, gm.slot)
         for cell in self.g_cells:
             self.put_grid_cell(put, cell, color)
         self.watcher.changed(self.g_cells)
-        put(M.HOST_PAGE_ROW, gm.row)
-        # The selected cell: the model's, else the active row's first
-        selected = self._grid_cell(gm.selected)
-        if selected is None or selected.cell is None or selected.row != gm.row:
-            selected = next((c for c in self.g_cells[gm.row * GRID_COLUMNS:(gm.row + 1) * GRID_COLUMNS]
-                             if c.cell is not None), None)
+        put(M.HOST_PAGE_ROW, active)
+        # The selected cell: the model's, else the active set's first
+        selected = None
+        if gm.selected is not None and gm.selected >= 0:
+            selected = self._grid_cell(first + gm.selected if hp.mini else gm.selected)
+        if selected is None or selected.cell is None or not first <= selected.id < first + hp.columns:
+            selected = next((c for c in self.g_cells[first:first + hp.columns] if c.cell is not None), None)
         put(M.HOST_CELL_SELECTED, selected.id if selected is not None else -1)
 
     def put_grid_cell(self, put, cell, color):
         kind_key, name, color_key, value, text, steps, on, enabled, set_key = self._keys[cell.id]
-        if cell.cell is None:
+        if cell.cell is None and cell.button is None:
             put(kind_key, 0)
             put(name, "")
             put(enabled, False)
@@ -800,7 +1032,8 @@ class ZynHostPages:
         kind = cell.kind
         put(kind_key, KINDS.get(kind, 1))
         put(name, cell.name)
-        put(color_key, hex_rgb(cell.cell.color) or color)
+        own = cell.button.color if cell.is_button else cell.cell.color
+        put(color_key, hex_rgb(own) or color)
         self.put_value(put, cell, kind)
         put(steps, cell_steps(self.gd, cell.zctrl, kind))
         put(enabled, cell.enabled)
@@ -832,10 +1065,10 @@ class ZynHostPages:
         if c.zctrl is None or self._grid_shared() is not None:
             return False
         index, slot = self._chain_cell_of(c.zctrl, self._chain_page_of(self.gm.slot, self.gm.row_screen(
-            self.gm.slot, self.gm.page, c.row)))
+            self.gm.slot, c.page, c.mrow)))
         if index < 0:
             return False
-        if self.gm.select(c.id) and self.on_change is not None:
+        if c.page == self.gm.page and self.gm.select(c.pos) and self.on_change is not None:
             self.on_change()
         self._followed = index
         self.gd.shared_selection.request_cell(self.chain_id, index, slot)
@@ -874,34 +1107,73 @@ class ZynHostPages:
         return -1
 
     def _grid_press(self, c, pressed):
-        """A press in Grid mode: a momentary controller held while pressed; else on press its
-        row becomes the active one, then by its kind (as the other layouts); a page without
-        controllers (a processor without pages) as the screen's tap on its header"""
+        """A press in Grid mode: a Mini page's context button (_button_press); a push to a
+        control's switch callback (a Mini page's pot), both edges; a momentary controller held
+        while pressed; else on press its row becomes the active one, then by its kind (as the
+        other layouts); a page without controllers (a processor without pages) as the screen's
+        tap on its header"""
         gm = self.gm
+        if c.is_button:
+            self._button_press(c, pressed)
+            return
+        if c.page >= 0 and c.mrow < 0:
+            return      # an empty context button slot
+        other_row = c.page >= 0 and (c.page, c.mrow) != (gm.page, gm.row)
+        target = self._push_target(c)
+        if target is not None:
+            if pressed and other_row:
+                self._grid_go(gm.slot, c.page, c.mrow)
+            self.em.GridModel.push_send(target, bool(pressed))
+            return
         z = c.zctrl
         if z is not None and getattr(z, "is_momentary", False) and not getattr(z, "readonly", False):
-            if pressed and c.row != gm.row:
-                self._grid_go(gm.slot, gm.page, c.row)
+            if pressed and other_row:
+                self._grid_go(gm.slot, c.page, c.mrow)
             z.press(bool(pressed))
             return
         if not pressed:
             return
-        page = gm.current_page
         if c.cell is None:
-            if page is not None and page.empty and page.kind == self.em.PAGE_CONTROLS:
+            page = gm.pages[c.page] if 0 <= c.page < len(gm.pages) else None
+            if page is not None and page.mini:
+                # an empty place of a Mini page: its page the active set
+                if c.page != gm.page:
+                    self._grid_go(gm.slot, c.page, self._mini_row(gm.slot, c.page))
+            elif page is not None and page.empty and page.kind == self.em.PAGE_CONTROLS:
                 index = self._chain_page_of(gm.slot, 0)
                 selection = self.gd.shared_selection
                 if index >= 0 and hasattr(selection, "request_open"):
                     self._front()
                     selection.request_open(self.chain_id, index)
             return
-        if c.row != gm.row:
-            self._grid_go(gm.slot, gm.page, c.row, cell=c)
+        if other_row:
+            self._grid_go(gm.slot, c.page, c.mrow, cell=c)
         else:
             self._front()
             self._grid_select_cell(c)
         if not c.is_widget:
             self._math.press(c.id)
+
+    def _push_target(self, c):
+        """(engine, control, pot) a press on a cell pushes: its control's switch callback (a Mini
+        page's knob; a widget: its first column's knob), None"""
+        gc = c.cell
+        if gc is None or not getattr(gc, "switch", False) or gc.engine is None \
+                or not hasattr(gc.engine, "switch_control"):
+            return None
+        pot = gc.pot
+        if gc.is_widget:
+            pot = gc.pot_at(gc.row, gc.column) or pot
+        return (gc.engine, gc.control, pot) if pot is not None else None
+
+    def _button_press(self, c, pressed):
+        """A Mini page's context button: on the press its page the active set (another row), then
+        as the Grid layout's button (GridModel.press_button: its switch callback both edges, a
+        momentary pad held, a toggle switches, a list steps)"""
+        gm = self.gm
+        if pressed and c.page != gm.page:
+            self._grid_go(gm.slot, c.page, self._mini_row(gm.slot, c.page))
+        self.em.GridModel.press_button(c.button, bool(pressed))
 
     def _widget_pot(self, c):
         """(engine, control, pot) of a widget cell's knob on its first column, None"""

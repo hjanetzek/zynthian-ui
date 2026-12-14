@@ -886,3 +886,23 @@ def test_the_runtime_is_created_with_api_3s_widget_options(lib):
     created = lib["ze"].created
     assert (created["widget_op_cap"], created["widget_rate"]) == (4096, 30)
     assert rtmod.MSG_DEAD == "Anton runtime stopped, restart the UI"
+
+
+def test_a_reset_ends_the_poller_at_once(lib):
+    """The poller waits on the runtime's stop_event: _reset_for_tests() (and destroy) wake it, so no
+    sleeping "anton poller" thread is left behind (the tests' POLL_PERIOD is 3600 s)"""
+    lib["make"]()
+    runtime = rtmod.get_runtime()
+    poller = runtime.poller
+    assert poller.is_alive()
+    rtmod._reset_for_tests()
+    poller.join(timeout=2.0)
+    assert not poller.is_alive()
+
+
+def test_a_dead_runtime_ends_its_poller(lib):
+    lib["make"]()
+    runtime = rtmod.get_runtime()
+    runtime.on_dead("test")
+    runtime.poller.join(timeout=2.0)
+    assert not runtime.poller.is_alive()

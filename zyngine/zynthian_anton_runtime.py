@@ -137,6 +137,7 @@ class AntonRuntime:
         self.engines = {}               # slot => engine
         self.dead = False
         self.exit_flag = False
+        self.stop_event = Event()       # wakes the poller at once when it should end (stop_poller)
         self.lanes_overflow_logged = False
         self.stats = {"polls": 0, "values": 0, "views": 0, "lanes": 0, "logs": 0, "resyncs": 0, "frames": 0}
         self.poller = Thread(target=self._poll_thread, name="anton poller", daemon=True)
@@ -202,6 +203,7 @@ class AntonRuntime:
                 return
             self.dead = True
             engines = list(self.engines.values())
+        self.stop_event.set()           # the poller ends (it reads nothing from a dead library)
         logging.error(f"Anton runtime stopped (ANTON_EDEAD{': ' + str(error) if error else ''}): "
                       f"its {len(engines)} sources are silent until zynthian restarts")
         notify(MSG_DEAD)
@@ -214,8 +216,8 @@ class AntonRuntime:
     def destroy(self):
         """anton_destroy (at exit): the sources' JACK clients and the firmware thread end (also after
         ANTON_EDEAD: a dead runtime's JACK clients close then)"""
-        self.exit_flag = True
-        if self.poller.is_alive():
+        self.stop_poller()
+        if self.poller.is_alive() and self.poller is not current_thread():
             self.poller.join(timeout=1.0)
         try:
             self.ze.destroy()
@@ -307,9 +309,14 @@ class AntonRuntime:
             self.stats["logs"] += 1
             logging.log(anton.LOG_SEVERITY.get(level, logging.DEBUG), f"Anton: {text}")
 
+    def stop_poller(self):
+        """The poller ends now, not after its wait (POLL_PERIOD): destroy, the tests' reset"""
+        self.exit_flag = True
+        self.stop_event.set()
+
     def _poll_thread(self):
         n = 0
-        stop = Event()
+        stop = self.stop_event
         while not self.exit_flag and not self.dead:
             n += 1
             try:
@@ -410,7 +417,7 @@ def _reset_for_tests():
     global _runtime, _failure, _worker
     with _lock:
         if _runtime is not None:
-            _runtime.exit_flag = True
+            _runtime.stop_poller()
         _runtime = None
         _failure = None
         if _worker is not None:

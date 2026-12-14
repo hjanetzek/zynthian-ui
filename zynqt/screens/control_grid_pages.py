@@ -183,6 +183,7 @@ class GridPagesCellProxy(ControllerProxy):
         self._frame = QByteArray()
         self._generation = 0
         self.gestures = WidgetGestures(self)
+        self._held = None       # the momentary controller this cell's touch holds (pressAt)
 
     @property
     def model(self):
@@ -191,6 +192,9 @@ class GridPagesCellProxy(ControllerProxy):
     def set_cell(self, cell):
         was = self.cell
         self.cell = cell
+        if self._held is not None and (cell is None or self._held not in cell.zctrls):
+            # the cell went (a preset change, another page) while held: let go
+            self.release_held()
         if cell is None or not cell.is_widget or was is None or not was.is_widget \
                 or (was.engine, was.widget["control"]) != (cell.engine, cell.widget["control"]):
             self.gestures.reset()
@@ -394,6 +398,29 @@ class GridPagesCellProxy(ControllerProxy):
         self.model.select(self._place(column))
         return self._encoder(column)
 
+    @Slot(bool, float)
+    def pressAt(self, on, dx):
+        """Touch down (on) / up at dx of the cell: a momentary controller there (a pad) is held
+        down while touched (zctrl.press: its press and its release separately, not a trigger)"""
+        if not on:
+            self.release_held()
+            return
+        if self.cell is None or self._held is not None:
+            return
+        c = self.control
+        if c.midi_learning or c.note_learn or getattr(c, "mod_learning", False):
+            return
+        z = self.model.hold(self._place(self._column(dx)), True)
+        if z is not None:
+            self._held = z
+            c.zctrl_changed(z)
+
+    def release_held(self):
+        z, self._held = self._held, None
+        if z is not None:
+            z.press(False)
+            self.control.zctrl_changed(z)
+
     @Slot()
     def tapped(self):
         self.tappedAt(0.0)
@@ -410,6 +437,8 @@ class GridPagesCellProxy(ControllerProxy):
         if c.midi_learning or c.note_learn or getattr(c, "mod_learning", False):
             self._learn(i, column)
             return
+        if self.model.momentary_at(self._place(column)) is not None:
+            return      # (held while touched: pressAt)
         z = self.model.press(self._place(column))
         if z is not None:
             c.zctrl_changed(z)
@@ -437,6 +466,8 @@ class GridPagesCellProxy(ControllerProxy):
         """A long press: the controller's detail view (its modulation, its MIDI learn and the
         options; docs/qt-grid-layout.md "Modulation")"""
         column = self._column(dx)
+        if self._held is not None:
+            return      # a pad held for long: still held, no options
         if self._select(column) >= 0:
             z = self.model.zctrl_at(self._place(column))
             if z is not None:

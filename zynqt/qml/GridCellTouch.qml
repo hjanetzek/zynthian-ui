@@ -2,7 +2,8 @@
 // as ControlCellTouch with the place across a wide cell (an envelope: the stage under the
 // finger): drag up / down changes it like an encoder (one step per 8 px; the active row stays),
 // a tap selects its row (and switches a toggle, presses a trigger, steps a list, opens a file
-// controller's file selector; while MIDI learning: learns it), a long press selects its row and
+// controller's file selector; while MIDI learning: learns it), a momentary pad is held while
+// pressed, a long press selects its row and
 // opens the controller's options, the wheel nudges it. Fills its parent.
 import QtQuick
 
@@ -40,6 +41,9 @@ Item {
     }
     TapHandler {
         enabled: touch.valid
+        // a momentary controller (a pad) is held while pressed: its press on touch down, its
+        // release on touch up (or when a drag takes the point over)
+        onPressedChanged: touch.ctrl.pressAt(pressed, touch.dx(point.position.x))
         onTapped: (point) => touch.ctrl.tappedAt(touch.dx(point.position.x))
         onLongPressed: touch.ctrl.optionsAt(touch.dx(point.position.x))
     }

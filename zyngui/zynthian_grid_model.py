@@ -1123,8 +1123,24 @@ class GridModel:
         return None
 
     def release(self, pos):
-        """A press ended (momentary controls: nothing yet)"""
+        """A press ended (momentary controls: hold)"""
         return None
+
+    def momentary_at(self, pos):
+        """The momentary controller of a place (a pad held while pressed: zctrl.press), or None"""
+        z = self._writable(pos)
+        return z if z is not None and getattr(z, "is_momentary", False) else None
+
+    def hold(self, pos, on):
+        """A momentary controller pressed (touch or push down: on) or let go: zctrl.press; the
+        controller, None (not momentary). Pressing selects it."""
+        z = self.momentary_at(pos)
+        if z is None:
+            return None
+        if on:
+            self.select(pos)
+        z.press(on)
+        return z
 
     def touch(self, pos, on=True):
         """A cell touched (on) or let go: touching selects it"""

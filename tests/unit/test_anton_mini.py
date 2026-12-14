@@ -16,7 +16,7 @@ import pytest
 from zyngine.zynthian_controller import zynthian_controller as Controller
 from zyngui import zynthian_control_grid_data as gd
 from zyngui import zynthian_grid_model as em
-from tests.unit.test_anton_engine import add_processor, el, lib, preset  # noqa: F401 (fixture)
+from tests.unit.test_anton_engine import add_processor, el, lib, poll, preset  # noqa: F401 (fixture)
 
 DATA = Path(__file__).parent / "data" / "anton"
 MINI = "grid-test-mini-pages-native.json"
@@ -264,7 +264,7 @@ def test_context_buttons_press_pads_toggles_and_switches():
 
 
 # ---------------------------------------------------------------------------
-# The engine: device, knobs, switch_pot, the layout option
+# The engine: device, pushes (anton_switch_control), the layout option
 # ---------------------------------------------------------------------------
 
 def mini_project(tmp_path, name="Dual", layouts=("mk2", "mini")):
@@ -278,20 +278,45 @@ def calls(lib, name):
     return [c[2] for c in lib["ze"].calls if c[0] == name]
 
 
-def test_a_mini_presets_device_knobs_and_pushes(lib, tmp_path):
+def test_a_mini_presets_device_and_pushes_by_control_id(lib, tmp_path):
     engine = lib["make"]()
     processor = add_processor(engine)
     assert engine.set_preset(processor, preset(tmp_path, "Grid_Test_Mini"))
     assert engine.device == "mini" and engine.current_page == 1
-    assert engine.knobs[4] == 3 and engine.knobs[11] == 8
     assert engine.get_anton_pages()[0]["grid"]["device"] == "mini"
-    # a push on a control of the current page's knob: anton_switch_pot, queued
+    # a push: anton_switch_control (API 12) with the control's id and its pot, queued
     assert engine.switch_control(8, 11, True) and engine.switch_control(8, 11, False)
     slot = engine.lib_slot
-    assert lib["ze"].switches == [(slot, 11, True, 0), (slot, 11, False, 0)]
-    # a control not on that knob (another page's): not sent
-    assert not engine.switch_control(20, 1, True)
-    assert len(lib["ze"].switches) == 2
+    ze = lib["ze"]
+    assert ze.control_switches == [(slot, 8, 11, True, 0), (slot, 8, 11, False, 0)]
+    assert ze.switches == []                    # (no anton_switch_pot any more)
+    # a pot out of range: not sent
+    assert not engine.switch_control(8, 13, True) and len(ze.control_switches) == 2
+
+
+def test_a_push_reaches_a_control_of_another_page(lib, tmp_path):
+    """The script switched to page 2: Mode (page 1, its context button pot 11) still gets the
+    push by its id, and the current page stays"""
+    engine = lib["make"]()
+    processor = add_processor(engine)
+    assert engine.set_preset(processor, preset(tmp_path, "Grid_Test_Mini"))
+    ze, slot = lib["ze"], engine.lib_slot
+    ze.script_switch_page(slot, 2)
+    poll()
+    assert engine.switch_control(8, 11, True) and engine.switch_control(8, 11, False)
+    assert ze.control_switches == [(slot, 8, 11, True, 0), (slot, 8, 11, False, 0)]
+    assert ze.pages(slot)["current"] == 2 and not [v for v in ze.views if v[1] == 2]
+
+
+@pytest.mark.parametrize("code", [-1, -6])
+def test_a_refused_push_is_logged_not_raised(lib, tmp_path, caplog, code):
+    engine = lib["make"]()
+    processor = add_processor(engine)
+    assert engine.set_preset(processor, preset(tmp_path, "Grid_Test_Mini"))
+    lib["ze"].switch_error = code               # EINVAL, EREFUSED
+    with caplog.at_level("DEBUG"):
+        assert engine.switch_control(8, 11, True) is False
+    assert "refused" in caplog.text
 
 
 def test_the_layout_is_set_before_every_load(lib, tmp_path):

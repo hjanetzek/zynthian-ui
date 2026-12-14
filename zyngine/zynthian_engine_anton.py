@@ -51,6 +51,7 @@ STATE_GET_TIMEOUT_MS = 10000
 VIEW_TIMEOUT_MS = 2000       # anton_pages / anton_page_view / anton_lanes
 SLOT = 1                     # The slot of a saved state's preset (and of the lane ids): one per engine
 FB_HOLD = 0.3                # Seconds a value change from zynthian has priority over value events
+TEXTS_MAX = 512              # Formatted texts kept per value (display value => text)
 LANE_RELIST = (1.0, 4.0, 12.0)  # Seconds after a preset load to read the lanes' ranges again
 ORIGINS = {0: "internal", 1: "midi", 2: "lua", 3: "modulation", 4: "file"}   # ANTON_ORIGIN_* as 7E 63's
 VIEW_CONTROLS_CHANGED = 3
@@ -225,6 +226,38 @@ class AntonParam:
         self.items = items          # list: the overlay items' values, by index
         self.vmin = vmin
         self.vmax = vmax
+        self.texts = {}             # number: display value => the library's text for it (its formatter)
+
+    @staticmethod
+    def text_key(value):
+        try:
+            return round(float(value), 4)
+        except (TypeError, ValueError):
+            return None
+
+    def set_text(self, value, text):
+        """The library's text for a display value (a value event's, a page view's); True: it changed"""
+        key = self.text_key(value)
+        if key is None or self.kind != "number":
+            return False
+        text = (text or "").strip()
+        if not text:
+            return self.texts.pop(key, None) is not None
+        if self.texts.get(key) == text:
+            return False
+        if len(self.texts) >= TEXTS_MAX:
+            self.texts.pop(next(iter(self.texts)), None)
+        self.texts[key] = text
+        return True
+
+    def text_for(self, value):
+        """The library's text for a zctrl value, None: not known (a list's and a toggle's labels serve)"""
+        if self.kind != "number" or value is None:
+            return None
+        try:
+            return self.texts.get(self.text_key(self.to_anton(value)))
+        except (TypeError, ValueError):
+            return None
 
     def to_anton(self, value):
         """A zctrl value as anton_set_value's display value (14 55's): a list's index as its item's value, numbers rounded"""
@@ -318,8 +351,10 @@ def params_from_pages(pages):
                                    value=value, value_default=default, is_integer=is_int)
                     if not is_int:
                         options["value_max"] = float(vmax)
-                params.append(AntonParam(cid, vid, kind, symbol, name, page_id, page_name, options,
-                                           items, vmin, vmax))
+                param = AntonParam(cid, vid, kind, symbol, name, page_id, page_name, options,
+                                   items, vmin, vmax)
+                param.set_text(value, v.get("text"))
+                params.append(param)
                 if not options["not_on_gui"]:
                     symbols.append(symbol)
         for i in range(0, len(symbols), 4):
@@ -624,6 +659,7 @@ class zynthian_engine_anton(zynthian_engine):
         self.params_by_symbol = {}      # zctrl symbol => AntonParam
         self.params_sig = None          # What the zctrls were made of (regenerate when it changes)
         self.sent = {}                  # (controlId, valueId) => monotonic() of the last value sent
+        self.discrete_seen = {}         # (controlId, valueId) => a list's / toggle's last value (on_value_text)
         self.lanes = {}                 # (bank, slot, name) => Lane
         self.lanes_lock = Lock()
         self.lane_timers = []
@@ -717,10 +753,44 @@ class zynthian_engine_anton(zynthian_engine):
     # ---------------------------------------------------------------------------
 
     def on_lib_value(self, event):
-        """anton_read_values' (slot, control, value_id, value, midi_value, origin, text)"""
-        _, cid, vid, value, _, origin, _ = event
+        """anton_read_values' (slot, control, value_id, value, midi_value, origin, text): the text
+        (the preset's formatter) kept for that value, the value into the zctrl"""
+        _, cid, vid, value, _, origin, text = event
+        self.on_value_text(cid, vid, value, text)
         self.on_value_event({"controlId": cid, "valueId": vid, "value": value,
                              "origin": ORIGINS.get(origin, origin)})
+
+    def on_value_text(self, cid, vid, value, text):
+        """A value's text from the library (every origin: the echoes of zynthian's changes and of the
+        modulated values too, a text belongs to its value). A list's or toggle's change may change
+        how the numbers are formatted (a rate in Hz or note values): the numbers' texts are read
+        again from the page views."""
+        param = self.params_by_id.get((cid, vid))
+        if param is None:
+            return
+        if param.kind == "number":
+            if param.set_text(value, text):
+                self._text_changed(param)
+        elif param.kind in ("list", "toggle") and self.lib_loaded:
+            key = (cid, vid)
+            if self.discrete_seen.get(key) != value:
+                first = key not in self.discrete_seen
+                self.discrete_seen[key] = value
+                if not first:
+                    self.request_resync(values=False)
+
+    def _text_changed(self, param):
+        """The text of a zctrl's current value may have changed: the layouts redraw it"""
+        processor = self.processor
+        zctrl = processor.controllers_dict.get(param.symbol) if processor is not None else None
+        if zctrl is not None:
+            zctrl.value_text_changed()
+
+    def value_text(self, zctrl, value):
+        """zctrl.value_text_fn: the library's text for the value (the preset's formatter), None
+        without one (the zctrl's own label)"""
+        param = self.params_by_symbol.get(zctrl.symbol)
+        return param.text_for(value) if param is not None else None
 
     def on_lib_view(self, kind, page, arg):
         """A view event: CONTROLS_CHANGED (a load, Lua renamed/hid/re-ranged) regenerates the
@@ -1141,9 +1211,11 @@ class zynthian_engine_anton(zynthian_engine):
         native = native_pages(pages, params, widgets)
         sig = (self.params_signature(params, screens), repr(widgets), repr(native))
         if not force and sig == self.params_sig:
+            self._take_texts(params)
             if take_values and processor:
                 self._take_values(params)
             return
+        self.discrete_seen = {}
         self.params_sig = sig
         self.params, self._ctrl_screens = params, screens
         with self.widget_lock:
@@ -1156,7 +1228,7 @@ class zynthian_engine_anton(zynthian_engine):
             self.watched &= set(self.widgets_by_control)
         self.params_by_id = {(p.cid, p.vid): p for p in self.params}
         self.params_by_symbol = {p.symbol: p for p in self.params}
-        self._ctrls = [[p.symbol, dict(p.options)] for p in self.params]
+        self._ctrls = [[p.symbol, dict(p.options, value_text_fn=self.value_text)] for p in self.params]
         if processor:
             processor.refresh_controllers()
             try:
@@ -1165,6 +1237,19 @@ class zynthian_engine_anton(zynthian_engine):
                 logging.debug(f"Can't signal new controller screens => {e}")
         logging.info(f"Anton {self.jackname}: {len(self.params)} controllers, {len(widgets)} widgets on "
                      f"{len(pages)} pages")
+
+    def _take_texts(self, params):
+        """The page views' texts of the numbers' current values (a resync: the formatting may have
+        changed, e.g. a rate's unit after a sync switch): each number's texts start again from
+        its current one"""
+        for p in params:
+            old = self.params_by_id.get((p.cid, p.vid))
+            if old is None or old.kind != "number":
+                continue
+            current = dict(p.texts)
+            if current != old.texts:
+                old.texts = current
+                self._text_changed(old)
 
     def _take_values(self, params):
         """The page views' values into the zctrls, with value events' feedback rules"""

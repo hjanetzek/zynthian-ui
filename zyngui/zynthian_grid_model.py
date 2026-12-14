@@ -1159,7 +1159,8 @@ class GridModel:
         seen = self._seen
         changed = []
         for pos, z in self.shown_positions():
-            v = None if z is None else z.value
+            # (the engine's text and a held pad change without the value: text_serial)
+            v = None if z is None else (z.value, getattr(z, "text_serial", 0))
             old = seen.get(pos)
             if old is None or old[0] is not z:
                 seen[pos] = (z, v)

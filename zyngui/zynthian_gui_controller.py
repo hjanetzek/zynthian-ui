@@ -460,6 +460,10 @@ class zynthian_gui_controller(tkinter.Canvas):
             else:
                 self.value_print = str(int(val))
 
+        # The engine's own text (a script's formatter), when it has one for the value
+        text = self.zctrl.get_engine_text()
+        if text is not None:
+            self.value_print = text
         self.refresh_plot_value = True
 
     def plot_value(self):

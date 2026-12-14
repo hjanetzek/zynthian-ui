@@ -171,8 +171,17 @@ An mk2 preset in `grid4x2` is still packed in rows of 4.
   key's press and release, no long press while held. A slot without a control, ALT, select mode
   and every other page keep the keys' own action (the wiring's PROGRAM_CHANGE 1-4); as the
   Organelle's F3 / F4.
-- **Next**: tiling Mini pages on 8 x 8 grid controllers (the DrivenByMoss host page: e.g. 8 pages
-  of a Mini step sequencer, 4 x 2 each, on a JAM's pad grid), MENU / CONTEXT.
+- **DrivenByMoss host pages** (Grid mode, `zyngine/ctrldev/dbm_zynthian/host_page.py`): a Mini
+  source's pages are **Mini sections**, a Mini page a row of 8 cells (pots 1-4 columns 0-3, pots
+  5-8 columns 4-7; `HostPageColumns` 8, `HostPageRows` the Mini pages on the host page, at most 6,
+  the rest on the next one), a set a Mini page (named after it); its context buttons are cells
+  after the grid (`8 * rows + row * 4 + k`; kinds toggle 3, trigger 4 for a momentary pad or a
+  switch callback, list 2, an empty slot 0). Turns and pushes reach any page's controls. **The
+  shared selection**: the device's active row is the Grid layout's page (slot, page) of the
+  source, whichever of its two rows is active there; selecting a row on the device shows that
+  page here (its first row with controls). The JAM's full surface binds pad row 8 to the active
+  row's buttons. mk2 presets, packed pages and the mixer keep 6 columns.
+- **Next**: MENU / CONTEXT.
 
 ## Following the source's page
 

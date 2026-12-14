@@ -1016,6 +1016,29 @@ class GridModel:
             return False
         return self._go(*stops[i])
 
+    def _valid_row(self, slot, page, row, window):
+        pages = self.pages_of(slot)
+        return 0 <= page < len(pages) and 0 <= row < max(1, pages[page].rows) and 0 <= window < self.windows
+
+    def show_row(self, slot, page, row, window=0):
+        """Make row `row` of a slot's page the active row, through the owner's hooks (zynthian
+        shows its screen): another consumer's request (a driver's, shared_selection)"""
+        if not self._valid_row(slot, page, row, window):
+            return False
+        return self._go(slot, page, row, window)
+
+    def place(self, slot, page, row, window=0):
+        """The state set directly, without the owner's hooks: a copy of the model mirroring the
+        selection of another one (a driver's model of the screen's Grid layout)"""
+        if not self._valid_row(slot, page, row, window):
+            return False
+        return self._set(slot, page, row, window)
+
+    def row_screen(self, slot, page, row, window=0):
+        """The zynthian screen (processor screen index, or chain controller page) of a row's
+        window: the one its first controller came from; an empty page: 0; None: no such page"""
+        return self._screen_of(slot, page, row, window)
+
     def select(self, pos):
         """Select a cell (its place): its row becomes the active row (the window holding it)"""
         c = self.cell_at(pos)

@@ -81,6 +81,8 @@ class FakeZe:
         self.layouts = {}           # slot => the layout set (API 11, anton_source_layout), kept across loads
         self.loaded_layouts = {}    # slot => the layout the last load placed
         self.switches = []          # (slot, pot, down, timeout) (API 11, anton_switch_pot)
+        self.control_switches = []  # (slot, control, pot, down, timeout) (API 12, anton_switch_control)
+        self.switch_error = None    # an ANTON_E* anton_switch_control raises at once (a test's)
 
     def _call(self, name, *args):
         self.calls.append((name, threading.current_thread().name, args))
@@ -201,7 +203,8 @@ class FakeZe:
         self._call("pages", slot)
         views = self._source("anton_pages", slot)["views"]
         recorded = {v["page"]["id"] for v in views}     # the recordings have some pages only
-        return {"current": views[0]["page"]["id"], "device": (views[0].get("grid") or {}).get("device", "mk2"),
+        current = self.sources[slot].get("current", views[0]["page"]["id"])
+        return {"current": current, "device": (views[0].get("grid") or {}).get("device", "mk2"),
                 "pages": [p for p in views[0]["pages"] if p["id"] in recorded]}
 
     def page_view(self, slot, page=0, timeout_ms=2000):
@@ -289,6 +292,34 @@ class FakeZe:
             raise AntonError("anton_switch_pot", -1, "no such pot")
         self.switches.append((slot, pot, bool(down), timeout_ms))
         return 0
+
+    def switch_control(self, slot, control, pot, down, timeout_ms=1000):
+        """API 12: a push to a control by id on any page; the current page stays. EINVAL / EREFUSED
+        (the pot not one of the control's inputs; no such control or switch callback) only to a
+        caller that waits (timeout_ms > 0), as the library"""
+        self._call("switch_control", slot, control, pot, down, timeout_ms)
+        source = self._source("anton_switch_control", slot)
+        if not 1 <= pot <= 12:
+            raise AntonError("anton_switch_control", -1, "no such pot")
+        if self.switch_error is not None:
+            raise AntonError("anton_switch_control", self.switch_error, "refused")
+        if timeout_ms:
+            c = next((c for v in source["views"] for c in v.get("controls", []) if c.get("id") == control), None)
+            if c is None or not c.get("hasSwitchCallback"):
+                raise AntonError("anton_switch_control", -6, "no such control or no switch callback")
+            if pot not in [i.get("potId") for i in c.get("inputs") or []]:
+                raise AntonError("anton_switch_control", -1, "the pot is not one of the control's inputs")
+        self.control_switches.append((slot, control, pot, bool(down), timeout_ms))
+        return 0
+
+    def script_switch_page(self, slot, page):
+        """A script's commands.run("switchPage", page) (or the "< PAGE >" buttons): the source's
+        current page, one ANTON_VIEW_PAGE_SWITCHED when it changed (API 12)"""
+        source = self._source("script", slot)
+        if self.pages(slot)["current"] == page:
+            return
+        source["current"] = page
+        self.views.append((slot, 2, page, 0))
 
     def state_set(self, slot, path, timeout_ms=30000):
         self._call("state_set", slot, path, timeout_ms)

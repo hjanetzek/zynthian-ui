@@ -30,8 +30,10 @@ from zynqt.screens.control import ControllerProxy
 # The layouts: name -> (columns, rows)
 LAYOUTS = {
     "grid": (6, 6),             # as the Electra One mk2's grid
-    "grid4x2": (4, 2),          # as the Electra Mini's (experimental: its encoder mapping comes later)
+    "grid4x2": (4, 2),          # as the Electra Mini's
 }
+# (an Electra One Mini preset's pages keep their own 4 x 2 grid and context buttons in either
+# layout: GridPage.grid / .buttons, docs/qt-grid-layout.md "Mini presets")
 KIT_ENCODERS = 4                # a V4 / V5 kit's encoders: chain control's controller slots
 
 
@@ -101,6 +103,7 @@ class WidgetGestures:
             p = self.points[tid] = _Point(x, y, now)
             p.pos = proxy.place_at(x / w if w > 0 else 0, y / h if h > 0 else 0)
             proxy.widgetTouched(TOUCH_DOWN, lx, ly, tid)
+            proxy.push(p.pos, True, tid)
             return
         if p is None:
             return
@@ -137,6 +140,7 @@ class WidgetGestures:
 
     def _end(self, tid, p):
         self.points.pop(tid, None)
+        self.proxy.push(p.pos, False, tid)
         if p.pot is not None:
             self.proxy.knob_up(p.pot)
             p.pot = None
@@ -184,6 +188,7 @@ class GridPagesCellProxy(ControllerProxy):
         self._generation = 0
         self.gestures = WidgetGestures(self)
         self._held = None       # the momentary controller this cell's touch holds (pressAt)
+        self._pushed = {}       # touch id => push_target its touch pushes (a switch callback)
 
     @property
     def model(self):
@@ -195,6 +200,8 @@ class GridPagesCellProxy(ControllerProxy):
         if self._held is not None and (cell is None or self._held not in cell.zctrls):
             # the cell went (a preset change, another page) while held: let go
             self.release_held()
+        if self._pushed and cell is not was:
+            self.release_pushes()
         if cell is None or not cell.is_widget or was is None or not was.is_widget \
                 or (was.engine, was.widget["control"]) != (cell.engine, cell.widget["control"]):
             self.gestures.reset()
@@ -296,6 +303,31 @@ class GridPagesCellProxy(ControllerProxy):
             return None
         self.owner.pot_hold(cell, pot, True)
         return cell, pot
+
+    def push(self, pos, down, tid=0):
+        """A touch down (down) / up on a place: a control with a switch callback there hears it as
+        a knob push (GridModel.push_target; a widget's only when its script has no touch
+        callback: then the touch is its own); its release goes where the push went"""
+        if not down:
+            target = self._pushed.pop(tid, None)
+            if target is not None:
+                self.model.push_send(target, False)
+            return
+        c = self.cell
+        if c is None or tid in self._pushed or (c.is_widget and c.widget.get("touch_callback")):
+            return
+        target = self.model.push_target(pos)
+        if target is not None and self.model.push_send(target, True):
+            self._pushed[tid] = target
+
+    def release_pushes(self):
+        for tid in list(self._pushed):
+            self.push(-1, False, tid)
+
+    @Property(bool, notify=stateChanged)
+    def switch(self):
+        """Its script hears knob pushes (a press on the cell is one)"""
+        return self.cell is not None and self.cell.switch
 
     def knob_turn(self, pos, held, steps, fine):
         cell, pot = held
@@ -404,12 +436,14 @@ class GridPagesCellProxy(ControllerProxy):
         down while touched (zctrl.press: its press and its release separately, not a trigger)"""
         if not on:
             self.release_held()
+            self.push(-1, False)
             return
         if self.cell is None or self._held is not None:
             return
         c = self.control
         if c.midi_learning or c.note_learn or getattr(c, "mod_learning", False):
             return
+        self.push(self._place(self._column(dx)), True)
         z = self.model.hold(self._place(self._column(dx)), True)
         if z is not None:
             self._held = z
@@ -510,6 +544,7 @@ class GridPagesModel(QObject):
     stateChanged = Signal()     # the active row, window, selected cell
     lanesChanged = Signal()     # the lanes page's lanes (and their bindings)
     lanesValuesChanged = Signal()   # their live values
+    buttonsChanged = Signal()   # a Mini page's context buttons: their values, held
 
     def __init__(self, control):
         super().__init__(control)
@@ -525,6 +560,8 @@ class GridPagesModel(QObject):
         self._watched = set()       # (engine, control) of the widgets in the runtime's visible set
         self._pot_touch = {}        # (engine, control, pot) => QTimer: an encoder touching a widget
         self._pot_holds = {}        # (engine, control, pot) => fingers dragging it (WidgetGestures)
+        self._buttons_held = {}     # context button (0-3) => (its zctrl, push target) while held
+        self._buttons_seen = None   # the buttons' values last shown
         self._relay = _FrameRelay(self)
         self._relay.frame.connect(self._on_frame)
         module = _electra_engine_module()
@@ -652,7 +689,83 @@ class GridPagesModel(QObject):
     def poll(self):
         if self.control.mod.lanes_poll():
             self.lanesChanged.emit()
+        seen = self._buttons_state()
+        if seen != self._buttons_seen:
+            self._buttons_seen = seen
+            self.buttonsChanged.emit()
         return self.model.poll()
+
+    def _buttons_state(self):
+        return tuple(None if b is None or b.zctrl is None else
+                     (b.zctrl.value, getattr(b.zctrl, "text_serial", 0), bool(getattr(b.zctrl, "pressed", False)))
+                     for b in self.model.buttons)
+
+    # A Mini page's context buttons (touch, the V5's F1-F4: ChainControl.switch)
+
+    def button_press(self, n, down):
+        """Context button n (0-3) of the page shown pressed (down) or let go: GridModel.button_press
+        (its switch callback, a pad held, a toggle switched); the release goes to the button the
+        press reached, even when the page changed meanwhile. True: a button took it."""
+        if not down:
+            held = self._buttons_held.pop(n, None)
+            if held is None:
+                return False
+            b = held
+            if b.switch and b.engine is not None:
+                self.model.push_send((b.engine, b.control, b.pot), False)
+            z = b.zctrl
+            if z is not None and getattr(z, "is_momentary", False):
+                z.press(False)
+                self.control.zctrl_changed(z)
+            self.buttonsChanged.emit()
+            return True
+        b = self.model.button(n)
+        if b is None or n in self._buttons_held:
+            return b is not None
+        c = self.control
+        if c.midi_learning or getattr(c, "mod_learning", False):
+            if b.zctrl is not None:
+                c.show_modulation(b.zctrl)
+            return True
+        self._buttons_held[n] = b
+        z = self.model.button_press(n, True)
+        if z is not None:
+            self.control.zctrl_changed(z)
+        self.buttonsChanged.emit()
+        return True
+
+    def release_buttons(self):
+        for n in list(self._buttons_held):
+            self.button_press(n, False)
+
+    def button_labels(self):
+        """The context buttons' names ("" for an empty slot), [] without a Mini page"""
+        return [(b.name or f"B{i + 1}") if b is not None else "" for i, b in enumerate(self.model.buttons)]
+
+    @Property("QVariantList", notify=buttonsChanged)
+    def buttons(self):
+        """The page's context buttons (an Electra One Mini preset's, below its grid): [] or four
+        {valid, name, valueText, color ("RRGGBB" or ""), kind, on (a toggle on, a pad held), switch}"""
+        out = []
+        for i, b in enumerate(self.model.buttons):
+            if b is None:
+                out.append({"valid": False, "name": "", "valueText": "", "color": "", "kind": "", "on": False,
+                            "switch": False})
+                continue
+            z = b.zctrl
+            on = i in self._buttons_held
+            if z is not None:
+                kind = gd.cell_kind(z)
+                if getattr(z, "pressed", False) or (kind == gd.KIND_TOGGLE and z.value == z.value_max):
+                    on = True
+            show_value = z is not None and b.kind not in (gd.KIND_TOGGLE, gd.KIND_TRIGGER)
+            out.append({"valid": True, "name": b.name, "valueText": b.value_text if show_value else "",
+                        "color": b.color or "", "kind": b.kind, "on": on, "switch": b.switch})
+        return out
+
+    @Slot(int, bool)
+    def pressButton(self, n, down):
+        self.button_press(n, down)
 
     def proxies_of(self, zctrl):
         return [p for p in self._cells if p.cell is not None and zctrl in p.cell.zctrls]
@@ -683,6 +796,8 @@ class GridPagesModel(QObject):
 
     def _event(self, event, data):
         if event == "structure":
+            self._buttons_seen = None
+            self.buttonsChanged.emit()
             self._sync()
             self.sync_watch()
             self._sync_lanes()

@@ -25,6 +25,19 @@ notes of each rebase go into their own file (`docs/rebase-onto-tomita-<date>.md`
    the Tk VM (docs/qemu-testing.md).
 5. The user decides about replacing `main` (force push); no push while CI runs.
 
+### Upstream picks between rebases
+
+New upstream commits (fixes we need now, our own PRs merged upstream) can be taken into `dev`
+without a full rebase: `git cherry-pick -x <upstream commit>` — the `-x` trailer
+`(cherry picked from commit <sha>)` marks the commit as an **upstream pick**. A placement puts
+picks at the bottom of strand upstream (right above the base, in upstream's order). At the next
+rebase onto tomita they go away: a pick that applied unchanged is skipped by `git rebase` (the
+same patch is in the new base); a pick that needed a conflict resolution (e.g. tests of ours in
+the same file) is dropped by hand — list the picks whose source is in the new base with
+`git log --grep='cherry picked from commit' main` and check each sha with
+`git merge-base --is-ancestor <sha> origin/tomita`. Keep the resolution's own lines (our tests):
+if they belong to one of our commits, move them there before dropping the pick.
+
 ## Upstream changes lost in moved code
 
 Many of our commits move logic out of a Tk screen or widget (`zyngui/zynthian_gui_*.py`,

@@ -21,7 +21,7 @@ screen of its own: navigation, encoder pushes, MIDI learn, the controller option
 | Layout | Grid | Encoders |
 |---|---|---|
 | `grid` | 6 columns x 6 rows (the Electra One mk2's: 3 control sets of 2 rows) | the whole active row; with a V4 / V5 kit's 4 encoders (`ZYNTHIAN_KIT_VERSION` V4* / V5*): columns 0-3, then 4-5 |
-| `grid4x2` | 4 x 2 (the Mini's; experimental, its own encoder mapping comes later) | the active row (4 columns: one window) |
+| `grid4x2` | 4 x 2 (the Mini's; mk2 presets and other processors packed in rows of 4) | the active row (4 columns: one window) |
 
 **Encoders** (2026-12-08): without a V4 / V5 kit set explicitly (touch, desktop: `CUSTOM`), the
 active row is one window of all its columns (`control_grid_pages.encoders()` None), so the
@@ -132,6 +132,48 @@ Tests: `tests/unit/test_anton_native.py` (all six Euclidean pages recorded with 
 fd44042: the Config page's places and gaps, colours, groups from the .epr and the .eproj, group
 places, the PATTERNS widget, the Ch page, encoders and row stepping, Send LFO's tall controls,
 the packing kept for 4 x 2 and engines without native pages).
+
+## Mini presets
+
+Status: 2026-12-14 (Anton library API 11; docs/anton-engine.md "Mini presets"); checked in a Qt
+VM at 800x480 and 1280x800 with anton-ctrl's Grid_Test_Mini and HARP 2.4 in its Mini layout
+(zynthian-stuff `screenshots/anton-mini/`).
+
+An Electra One Mini preset's pages are shown **as the Mini shows them, in both layouts**: in
+`grid` (6 x 6) and in `grid4x2` alike, a Mini page has its own 4 x 2 grid (`GridPage.grid`),
+drawn over the whole page area, with its four context buttons in a row below it. Placing the
+4 x 2 page as a block inside the 6 x 6 grid would leave a third of the width and two thirds of the
+height empty and shrink every cell; a source keeps its own device's grid ("each source in its own
+layout", anton-ctrl's mini-plan), so a chain with an mk2 and a Mini source shows each in its own.
+An mk2 preset in `grid4x2` is still packed in rows of 4.
+
+- **Cells**: at the page view's places (cells, spans, a widget over both rows), empty places
+  empty, the page's groups; the whole grid is drawn (its two rows numbered, an empty one too);
+  a page with nothing ("No controllers") keeps zynthian's screen as any empty page.
+- **The model's geometry is the page's**: `columns`, `rows`, `encoders` and `windows` are the
+  current page's (`page_size`, `page_encoders`, `page_windows`; the layout's size for other
+  pages), so the cell places (`row * columns + column`) count in 4 columns there.
+- **Encoders**: the V5's four encoders turn the active row's four controls (one window);
+  ARROW_UP / ARROW_DOWN walk the upper and the lower row (the Mini's two banks of knobs), then
+  the pages. A widget's knob is the input on that place's pot (1-4 the upper row, 5-8 the lower).
+- **Pushes** (a control whose script set `setSwitchCallback`): a V5 knob push on its place is the
+  Mini's encoder push (`anton_switch_pot`, press and release; no MIDI learn on that push), a
+  touch on its cell too (a widget's only when its script has no touch callback: then the touch is
+  its own). The library reaches the control on that knob of the source's current page only
+  (docs/anton-engine.md).
+- **Context buttons** (`GridPage.buttons`, `GridButton`): a row below the grid, half a row high,
+  a button a column, in the control's colour, its name and value (a list's, a number's), lit while
+  on (a toggle) or held. A touch holds it: a pad is held while touched, a toggle switches and a
+  list steps on the press, a switch callback hears the press and the release (pot 9-12). The
+  release goes to the button pressed even if the page changed meanwhile.
+- **F1-F4** (the V5's, and the touch keypad's: switches 11, 15, 19, 23) press the context
+  buttons of a Mini page in control mode (the keypad labels them with the buttons' names): the
+  key's press and release, no long press while held. A slot without a control, ALT, select mode
+  and every other page keep the keys' own action (the wiring's PROGRAM_CHANGE 1-4); as the
+  Organelle's F3 / F4.
+- **Next**: tiling Mini pages on 8 x 8 grid controllers (the DrivenByMoss host page: e.g. 8 pages
+  of a Mini step sequencer, 4 x 2 each, on a JAM's pad grid), following a script's own page switch
+  (HARP's `< PAGE >` changes the source's current page), MENU / CONTEXT.
 
 ## Widget cells (L4 part 2)
 
@@ -385,7 +427,7 @@ Layout > Grid / Grid 4x2.
 
 - Widget cells: a long press (Electra's LONG_HOLD) and MIDI learn of a widget's values from the
   cell; the Tk UI.
-- The Mini's own mapping for the V5 (§10: the 4 encoders on a row of 4); the 4x2 layout is there
-  but not tuned (texts, header height).
+- The 4x2 layout for other processors is there but not tuned (texts, header height); Mini
+  presets: above, "Mini presets".
 - Sections of one small screen each take a row of their own (ZynAddSubFX: 11 screens of 2-4
   controllers on 10 rows); packing short sections together is a rule change for electra-one.

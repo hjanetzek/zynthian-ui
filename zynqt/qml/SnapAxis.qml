@@ -37,6 +37,8 @@ QtObject {
     property real _t0: 0
     property string _curve: "matched"
 
+    // The finger's time (ms): real time, or the tests' event clock (SnapParams.clockOverride)
+    function _now() { return SnapParams.clockOverride >= 0 ? SnapParams.clockOverride : Date.now() }
     function clampIndex(i) { return Math.max(0, Math.min(maxOffset, i)) }
     // The position for a finger at p: past the ends with resistance, at most overshoot of an item
     function _bounded(p) {
@@ -56,13 +58,13 @@ QtObject {
         glide.running = false
         _dragging = true
         _start = position
-        _samples = [[Date.now(), 0]]
+        _samples = [[_now(), 0]]
     }
     // d: the finger's travel since begin() (the content moves the other way)
     function move(d) {
         if (!_dragging)
             return
-        const t = Date.now()
+        const t = _now()
         const s = _samples.filter(x => t - x[0] <= SnapParams.velocityWindowMs)
         s.push([t, d])
         _samples = s
@@ -72,7 +74,7 @@ QtObject {
     // velocityWindowMs; 0 when the finger rested holdMs before letting go
     function _releaseSpeed() {
         const s = _samples
-        if (s.length < 2 || Date.now() - s[s.length - 1][0] > SnapParams.holdMs)
+        if (s.length < 2 || _now() - s[s.length - 1][0] > SnapParams.holdMs)
             return 0
         const a = s[0], b = s[s.length - 1]
         return b[0] > a[0] ? -(b[1] - a[1]) / (b[0] - a[0]) : 0

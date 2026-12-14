@@ -54,6 +54,7 @@ c.setData(b'import QtQuick\nimport "file://' + qml_dir.encode() + b'"\n'
           + b'Window { id: win; width: 800; height: 480; visible: true\n'
           + b'  property real thr: SnapParams.startDistance\n'
           + b'  property bool lock: true\n  Binding { target: SnapParams; property: "axisLock"; value: win.lock }\n'
+          + b'  property real fakeClock: -1\n  Binding { target: SnapParams; property: "clockOverride"; value: win.fakeClock }\n'
           + b'  Component.onCompleted: Theme.animationsEnabled = ' + (b"true" if animations else b"false") + b'\n'
           + (b'  V4.V4Mixer' if theme == "v4" else b'  MixerScreen') + b' { objectName: "mixer"; anchors.fill: parent } }', QUrl())
 w = c.create()
@@ -73,6 +74,7 @@ clock = [1000]
 
 def send(kind, x, y, buttons, dt):
     clock[0] += dt
+    w.setProperty("fakeClock", clock[0])     # the finger's speed from the events' clock, not real time
     p = QPointF(x, y)
     button = Qt.NoButton if kind == QEvent.MouseMove else Qt.LeftButton
     ev = QMouseEvent(kind, p, p, w.mapToGlobal(p), button, buttons, Qt.NoModifier)
@@ -85,12 +87,16 @@ def drag(x0, y0, dx, dy, steps=12, hold=150, mid=None, after=500):
     # hold: the finger rests before the release (no flick); 0: released while moving (a flick).
     # mid: called before the release (the content follows the finger freely)
     send(QEvent.MouseButtonPress, x0, y0, Qt.LeftButton, 400)
+    # a flick (hold 0) moves fast: 5 ms between its events on the events' clock (the speed the
+    # flick expectations are made for), a drag at a finger's 16 ms
+    dt = 5 if hold == 0 else 16
     for i in range(1, steps + 1):
-        send(QEvent.MouseMove, x0 + dx * i / steps, y0 + dy * i / steps, Qt.LeftButton, 16)
+        send(QEvent.MouseMove, x0 + dx * i / steps, y0 + dy * i / steps, Qt.LeftButton, dt)
     if mid:
         mid()
     spin(hold)
-    send(QEvent.MouseButtonRelease, x0 + dx, y0 + dy, Qt.NoButton, 16)
+    clock[0] += hold                                  # the rest before the release, on the events' clock too
+    send(QEvent.MouseButtonRelease, x0 + dx, y0 + dy, Qt.NoButton, dt)
     spin(after)   # the snap (or the flick) animation
 
 

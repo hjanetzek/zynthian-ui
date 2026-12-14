@@ -89,6 +89,7 @@ def test_the_controller_slots_and_tk_show_the_text(lib, tmp_path):
     p = ControllerProxy(0, None)
     p.set_zctrl(tempo)
     assert p.valueText == "120.0 BPM"
+    assert p.tkValueText == "120.0 BPM"         # the tk theme's slots (tk_plot)
     from zyngui.zynthian_gui_controller import zynthian_gui_controller as tkc
     fake = type("C", (), {"hidden": False, "zctrl": tempo, "selector_counter": False,
                           "format_print": "{}"})()

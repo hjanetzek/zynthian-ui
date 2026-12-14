@@ -273,6 +273,18 @@ electra-one's docs/zynthian-page-model.md M5; docs/modulation.md "UX", docs/qt-g
 | [abf5432e](https://github.com/hjanetzek/zynthian-ui/commit/abf5432e) | ready with the modulation branch (tests/unit/test_modulation_ui.py) | **`zyngui/zynthian_modulation_ui.py`**, UI independent: the cells' indicator, a source tracker (live values, moving), sources per chain (its lanes first), one controller's bindings (add / depth / mode / remove / new LFO / why not), the learn modulation state machine (target then source or the reverse; auto-pick of the one moving source; MIDI CC as source); `ElectraModel`'s "Lanes" page of a source processor. A Tk learn flow could use it as is. |
 | [abf5432e](https://github.com/hjanetzek/zynthian-ui/commit/abf5432e) | port-specific (Qt UI; tests/unit/test_qt_modulation.py; compare Qt VM: three touches, depth, removal, learn, snapshot) | The Qt UI's indicator (`ModulationMarker`), detail view (`ModulationDetail`), learn modulation mode (`LEARN_MODULATION`, the MIDI learn banner's "Modulation"), lanes page and "bind to...", the controller options' "Modulation...". |
 
+## Features: an "Engine channel" controller for jalv synths (branch engine-chan)
+
+Generalises the dsp56300 special case (`zynthian_engine_jalv.set_midi_chan()`: Osirus & co. hard-coded to
+engine channel 1 with `zmop_set_midi_chan_trans`) into a controller every jalv synth has: multitimbral plugins
+(FM1Player's firmwares, Skiff tracks 1-6 on channels 1-6, Felucca 4 parts) can be played part by part from
+chains on any channel, without ALL chains or MIDI chains with remapping (which use up the 16 MIDI chain slots).
+No zyncoder change. User note: docs/engine-midi-channel.md.
+
+| Commit | Status | Change |
+|---|---|---|
+| [2f4e7945](https://github.com/hjanetzek/zynthian-ui/commit/2f4e7945) | ready (branch engine-chan from dev; tests/unit/test_engine_midi_chan.py, test VM) | **"Engine channel"** (`engine_midi_chan`, "Chain", "1".."16") on the MIDI Controllers page of jalv synths (a page with just it for plugins without one, e.g. Dexed). Value N: the chain's zmop translates the chain's channel to N (keyboard, zynseq, CC route), `midi_chan_engine = N-1` so the engine's CCs go there too; "Chain" = as before; ALL chains untranslated. `zynthian_chain.apply_zmop_midi_chan()` applies it on channel change, zmop (re)assignment and synth removal, undoing a translation with `zmop_reset_midi_chans()` first (`zmop_set_midi_chan()` skips an unchanged channel and would keep it). The dsp56300 plugins default to 1 (same behaviour, older snapshots too). Saved as a controller value. |
+
 ## Proposals: design ideas to discuss with upstream first (not implemented)
 
 | Area | State | Proposal |

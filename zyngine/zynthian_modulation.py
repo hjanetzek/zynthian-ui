@@ -28,8 +28,21 @@ from bisect import bisect_right
 from threading import Thread, Event, RLock
 from time import monotonic, monotonic_ns
 
+from zynlibs.zyntpi.zyntpi import SET as TPI_SET, RAMP as TPI_RAMP, RELEASE as TPI_RELEASE, \
+    ASAP as TPI_ASAP, LOG as TPI_LOG, SLOT_HOST as TPI_SLOT_HOST, SLOT_HOST_ASAP as TPI_SLOT_ASAP
+
 # Modulation ticks per second: each target gets at most this many sends per second
 TICK_RATE = 100
+
+# Timed automation (engines with supports_timed_automation, jalv --automation-fd; docs/modulation.md
+# "Timed automation"): the values a tick computes take effect TIMED_LEAD later, at a time stamped
+# on them, instead of whenever the engine reads them. Sources known ahead (LFOs) are computed for
+# that time; timed sources (an Anton lane's samples, SampledSource) are read SAMPLE_DELAY in the
+# past as for other engines and played TIMED_LEAD after the tick (SAMPLE_DELAY + TIMED_LEAD after
+# their samples' times, whatever the tick's jitter): a segment per tick, ramped by the engine,
+# needs to arrive before it starts (one tick plus the delivery jitter). Other sources (MIDI CC) go
+# as soon as possible.
+TIMED_LEAD = 0.015
 
 MODES = ("modulate", "set")
 CURVES = ("linear", "exp", "log")
@@ -344,11 +357,13 @@ class ModulationManager:
         self.watched_until = 0.0    # watch_sources(): a UI shows the sources' values until then
         self.targets = {}           # (proc_id, symbol) => zctrl, the modulated targets (tick thread only)
         self.pending = {}           # engine => {(proc_id, symbol): zctrl} waiting to be sent (tick thread only)
+        self.ring_pending = {}      # engine => {(proc_id, symbol): (zctrl, t_us, value, mode)}, timed engines (tick thread only)
         self.cc_sources = ()        # MidiCCSource tuple, for the MIDI thread
         self.thread = None
         self.wake = Event()
         self.exit_flag = False
-        self.stats = {"ticks": 0, "sends": 0, "deferred": 0, "tick_time": 0.0}
+        self.stats = {"ticks": 0, "sends": 0, "deferred": 0, "tick_time": 0.0,
+                      "timed": 0, "asap": 0, "released": 0, "timed_deferred": 0, "timed_unsent": 0}
         self.next_lfo = 1
         self.next_cc = 1
 
@@ -669,7 +684,8 @@ class ModulationManager:
         period = 1.0 / self.tick_rate
         next_t = monotonic()
         while not self.exit_flag:
-            if not self.bindings and not self.targets and not any(self.pending.values()):
+            if not self.bindings and not self.targets and not any(self.pending.values()) \
+                    and not any(self.ring_pending.values()):
                 # Idle: nothing to do until a binding comes
                 self.wake.clear()
                 if not self.bindings:
@@ -697,17 +713,18 @@ class ModulationManager:
             now = monotonic()
         self.stats["ticks"] += 1
         sources = self.sources
-        t_us = int((now - SAMPLE_DELAY) * 1e6)     # the timed sources' time
-        offsets = {}    # key => [zctrl, offset, lo, hi]
+        ahead = now + TIMED_LEAD    # timed engines: when this tick's values take effect
+        offsets = {}    # key => [zctrl, offset, lo, hi, timed (all its sources known for ahead)]
         for b in self.bindings:
             source = sources.get(b.source_id)
             if source is None:
                 continue
-            val = source.value_at(t_us) if source.timed else source.get_value(now)
-            if val is None:
-                continue
             zctrl = self._resolve(b.proc_id, b.symbol)
             if zctrl is None:
+                continue
+            timed_engine = b.mode != "set" and self._timed_engine(zctrl.engine)
+            val, timed = self._source_value(source, now, ahead if timed_engine else None)
+            if val is None:
                 continue
             val = b.apply_curve(val)
             if b.mode == "set":
@@ -723,11 +740,14 @@ class ModulationManager:
             key = (b.proc_id, b.symbol)
             entry = offsets.get(key)
             if entry is None or entry[0] is not zctrl:
-                offsets[key] = [zctrl, b.depth * val, b.lo, b.hi]
+                offsets[key] = [zctrl, b.depth * val, b.lo, b.hi, timed]
             else:
                 entry[1] += b.depth * val
                 entry[2] = max(entry[2], b.lo)
                 entry[3] = min(entry[3], b.hi)
+                entry[4] = entry[4] and timed
+
+        t_us = int(ahead * 1e6)     # monotonic() is CLOCK_MONOTONIC: the engines' clock
 
         # Targets no longer modulated: back to the base
         for key, zctrl in list(self.targets.items()):
@@ -737,22 +757,170 @@ class ModulationManager:
                 if zctrl.mod_offset is not None:
                     zctrl.mod_offset = None
                     zctrl.mod_limits = (0.0, 1.0)
-                    self._queue(zctrl, key)
+                    if self._ring_state(zctrl) is not None:
+                        # Automated through the engine's ring: the base after its last segment
+                        self._queue_ring(zctrl, key, t_us, zctrl.value, "release")
+                    else:
+                        self._queue(zctrl, key)
 
-        for key, (zctrl, offset, lo, hi) in offsets.items():
+        for key, (zctrl, offset, lo, hi, timed) in offsets.items():
             self.targets[key] = zctrl
             limits = (lo, max(lo, hi))
+            ring = self._ring_target(zctrl)
             if zctrl.mod_offset == offset and zctrl.mod_limits == limits:
+                if ring:
+                    # The ring's segments go on: hold the value, or follow a base change
+                    self._ring_update(zctrl, key, t_us, timed)
                 continue
             if zctrl.mod_offset is None:
                 # Newly modulated: the engine has the base
                 zctrl.mod_last_sent = zctrl.value
             zctrl.mod_offset = offset
             zctrl.mod_limits = limits
+            if ring:
+                self._ring_update(zctrl, key, t_us, timed)
+                continue
+            if getattr(zctrl, "tpi_slot", None) is not None:
+                # Its engine lost the ring (stopped, restarted without): forget the automation
+                self._ring_state(zctrl)
             if zctrl.get_modulated_value(offset) != zctrl.mod_last_sent:
                 self._queue(zctrl, key)
 
         self._flush()
+        self._flush_ring()
+
+    # --------------------------------------------------------------------------
+    # Timed automation (docs/modulation.md "Timed automation")
+    # --------------------------------------------------------------------------
+
+    @staticmethod
+    def _timed_engine(engine):
+        """True if engine takes timed values now (its jalv has an automation ring)"""
+        try:
+            return engine is not None and engine.supports_timed_automation and engine.timed_automation_ready()
+        except AttributeError:
+            return False
+
+    @staticmethod
+    def _source_value(source, now, ahead=None):
+        """A source's value for this tick and whether it is timed: a timed source's (value_at(),
+        SampledSource) at now - SAMPLE_DELAY, for every engine (a timed engine plays it at ahead);
+        with ahead (a timed engine), a computed source's (an LFO) at ahead; else the latest
+        (get_value(now))"""
+        if source.timed:
+            return source.value_at(int((now - SAMPLE_DELAY) * 1e6)), True
+        if ahead is not None and source.computed:
+            return source.get_value(ahead), True
+        return source.get_value(now), False
+
+    def _ring_target(self, zctrl):
+        """True if zctrl's modulation goes through its engine's ring"""
+        engine = zctrl.engine
+        if not self._timed_engine(engine):
+            return False
+        try:
+            return engine.timed_target_ok(zctrl)
+        except Exception:
+            return False
+
+    @staticmethod
+    def _ring_state(zctrl):
+        """The ring zctrl is automated through (its slot), or None. A restarted engine (a new
+        area) forgets the automation"""
+        slot = getattr(zctrl, "tpi_slot", None)
+        if slot is None:
+            return None
+        engine = zctrl.engine
+        if getattr(engine, "tpi_generation", None) != getattr(zctrl, "tpi_gen", None) or \
+                not ModulationManager._timed_engine(engine):
+            zctrl.tpi_slot = zctrl.tpi_t = zctrl.tpi_v = None
+            return None
+        return slot
+
+    def _ring_update(self, zctrl, key, t_us, timed):
+        """A ring target's value for t_us: queued when it changed, else the hold goes on"""
+        value = zctrl.get_modulated_value(zctrl.mod_offset)
+        mode = "timed" if timed else "asap"
+        slot = self._ring_state(zctrl)
+        queue = self.ring_pending.get(zctrl.engine)
+        if slot is not None and value == zctrl.tpi_v and (slot == TPI_SLOT_HOST) == timed:
+            if queue is None or key not in queue:
+                # Unchanged up to t_us: the next segment starts here
+                zctrl.tpi_t = t_us
+            return
+        self._queue_ring(zctrl, key, t_us, value, mode)
+
+    def _queue_ring(self, zctrl, key, t_us, value, mode):
+        engine = zctrl.engine
+        queue = self.ring_pending.get(engine)
+        if queue is None:
+            self.ring_pending[engine] = queue = {}
+        queue[key] = (zctrl, t_us, value, mode)
+
+    def _ring_records(self, zctrl, t_us, value, mode):
+        """The records for a queued ring target: (slot, kind, t_us, dur_us, value, flags) tuples,
+        and the state the target has once they are written (slot or None, t_us, value)"""
+        period = int(1e6 / self.tick_rate)
+        slot = self._ring_state(zctrl)
+        if mode == "release":
+            if slot == TPI_SLOT_HOST:
+                # After the segments already queued: the base at t_us, then released
+                return [(TPI_SLOT_HOST, TPI_SET, t_us, 0, value, 0),
+                        (TPI_SLOT_HOST, TPI_RELEASE, t_us, 0, 0.0, 0)], (None, None, None)
+            return [(TPI_SLOT_ASAP, TPI_SET, 0, 0, value, TPI_ASAP),
+                    (TPI_SLOT_ASAP, TPI_RELEASE, 0, 0, 0.0, TPI_ASAP)], (None, None, None)
+        if mode == "asap":
+            return [(TPI_SLOT_ASAP, TPI_SET, 0, 0, value, TPI_ASAP)], (TPI_SLOT_ASAP, t_us, value)
+        if zctrl.is_toggle or zctrl.ticks or zctrl.labels or zctrl.is_integer:
+            # Discrete or integer (a ramp would pass values between): a step at its time
+            return [(TPI_SLOT_HOST, TPI_SET, t_us, 0, value, 0)], (TPI_SLOT_HOST, t_us, value)
+        start = zctrl.tpi_t if slot == TPI_SLOT_HOST else None
+        if start is None or start >= t_us or t_us - start > 3 * period:
+            # The first segment (or one after a gap): from the value it has, one tick long
+            start = t_us - period
+        flags = TPI_LOG if zctrl.is_logarithmic and zctrl.value_min > 0 else 0
+        return [(TPI_SLOT_HOST, TPI_RAMP, start, t_us - start, value, flags)], (TPI_SLOT_HOST, t_us, value)
+
+    def _flush_ring(self):
+        """Send the ring targets' records, one call per engine (at most
+        modulation_max_timed_per_tick targets: the rest stay queued with their latest value)"""
+        for engine, queue in list(self.ring_pending.items()):
+            if not queue:
+                del self.ring_pending[engine]
+                continue
+            if not self._timed_engine(engine):
+                # The engine lost its ring (stopped, restarted without): the values go its usual way
+                for key, (zctrl, t_us, value, mode) in queue.items():
+                    zctrl.tpi_slot = None
+                    self._queue(zctrl, key)
+                queue.clear()
+                continue
+            cap = getattr(engine, "modulation_max_timed_per_tick", 256)
+            batch = []
+            for key in list(queue)[:cap]:
+                zctrl, t_us, value, mode = queue.pop(key)
+                records, state = self._ring_records(zctrl, t_us, value, mode)
+                batch.append((key, zctrl, records, state, (zctrl, t_us, value, mode)))
+            self.stats["timed_deferred"] += len(queue)
+            entries = [(zctrl, *rec) for key, zctrl, records, state, item in batch for rec in records]
+            try:
+                unsent = engine.send_timed_values(entries)
+            except Exception as e:
+                logging.error(f"Can't send timed values to {getattr(engine, 'name', engine)} => {e}")
+                unsent = [zctrl for key, zctrl, records, state, item in batch]
+            unsent = set(id(z) for z in unsent)
+            for key, zctrl, records, state, item in batch:
+                mode = item[3]
+                if id(zctrl) in unsent:
+                    # Not written (ring full, no ring any more): again next tick
+                    self.stats["timed_unsent"] += 1
+                    if key not in queue:
+                        queue[key] = item
+                    continue
+                zctrl.tpi_slot, zctrl.tpi_t, zctrl.tpi_v = state
+                zctrl.tpi_gen = getattr(engine, "tpi_generation", None)
+                zctrl.mod_last_sent = None if mode == "release" else state[2]
+                self.stats["released" if mode == "release" else mode] += 1
 
     def _queue(self, zctrl, key):
         engine = zctrl.engine

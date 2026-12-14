@@ -103,12 +103,11 @@ of stepping to whatever sample came last.
 - Other sources (LFOs computed in zynthian, MIDI CC, plain `ModulationSource`) are read at now, as
   before.
 
-What this is not, yet: the tick still sends at 100 Hz with the per-engine caps, so a target gets a
-smooth curve sampled every 10 ms, not a ramp. True per-block ramps need the engine's support (jalv
-takes one value per `set` command, applied at the next block; a ramp would need a jalv command
-with a target and a duration, or the value sent as an LV2 control port sequence, or sample-accurate
-timing from the frame times the lanes carry, `jack_frames`). Sample-accurate MIDI CC targets
-(zmop's scheduled events at the sample's JACK frame) are a later step too.
+Engines without a ring get the values at 100 Hz with the per-engine caps: a curve sampled every
+10 ms, applied at each engine's next block. jalv with a ring (below, "Timed automation") gets the
+lane's curve as 10 ms ramps at a fixed delay. Sample-accurate timing from the frame times the
+lanes carry (`jack_frames`) and sample-accurate MIDI CC targets (zmop's scheduled events at the
+sample's JACK frame) are later steps.
 
 ## Bindings
 
@@ -147,6 +146,54 @@ Measured in the Qt QEMU VM (x86-64, 8 vCPUs):
 - The Modulation thread 2.5 % of a core; zynthian 6.6 % → 10.6 %; jalv 0.5 % → 0.8 %;
   ZynAddSubFX 1.7 % → 4.2 %.
 - A tick with two bindings takes 0.11 ms.
+
+## Timed automation (jalv)
+
+Through stdin a value takes effect whenever jalv's command line thread parses it (jitter of the
+tick, of the pipe, and of commands queued before it: a preset load holds the command lock for
+seconds). jalvs with **`--automation-fd`** (our fork, branch `automation`: `src/tpi.h`) read
+**timed and ramped values** from a shared memory area instead, in their process callback:
+
+- **The area.** The engine creates a memfd per jalv (`zynlibs/zyntpi`: `libzyntpi.so` and its
+  ctypes wrapper; `tpi.h` is a copy of jalv's), passes it with `--automation-fd N`, and uses it
+  once jalv printed `#AUT> ready v1 N` before its prompt (`timed_automation_ready()`). A new area
+  at each (re)start (`tpi_generation`: the controllers' segments start over). Without the option
+  in `jalv -h`, without libzyntpi, without `#AUT> ready`, or with
+  `ZYNTHIAN_MODULATION_TIMED=0` the engine uses stdin as before.
+- **Records.** One ring per writer and kind: timed records (ring 0), ASAP records (ring 2). The
+  target is the control index of `set N` (`zctrl.graph_path`). `SET` (a value at a time),
+  `RAMP` (from the value at its start to its value at start + duration; `LOG`: geometric, for
+  logarithmic controllers with a positive minimum), `RELEASE`. Times are CLOCK_MONOTONIC µs
+  (Python's `monotonic()`); jalv maps them to frames each cycle (also under jackd2, whose JACK
+  clock is MONOTONIC_RAW).
+- **What jalv does with them.** Control ports per block (ramps evaluated at each block start),
+  parameters (`patch:Set`) at their frame (ramps: one per block). No `#CTR>` echo while a
+  controller is automated (`ignore_engine_fb_modulated()` stays as the second line).
+- **The tick** (`ModulationManager`, for targets on an engine with a ring,
+  `engine.timed_target_ok(zctrl)`: not paths, triggers, MIDI CC controllers, dynamic ranges, value
+  followers, nor before jalv told the control index):
+  - The values take effect `TIMED_LEAD` (15 ms) after the tick. LFOs (`source.computed`) are
+    computed for that time: no added latency. Timed sources (`source.timed`, `value_at()`: Anton's
+    lanes, `SampledSource`, "Timed sources") are read at now − `SAMPLE_DELAY` (20 ms) as for other
+    engines, and play `SAMPLE_DELAY` + `TIMED_LEAD` = 35 ms after their samples' time, without
+    jitter: the segments follow the lane's curve, its samples interpolated at the ticks.
+  - Each tick sends a target whose value changed a `RAMP` from where its last segment ended (or
+    held) to the new value at tick + lead: a continuous piecewise-linear curve with 10 ms corners.
+    Unchanged targets get nothing. Integers, toggles and discrete controllers get `SET`s.
+  - Targets with an untimed source (MIDI CC, pushed values) go as `SET`s as soon as possible
+    (ring 2).
+  - Unbinding: `SET` of the base after the last segment, then `RELEASE`.
+  - A base change of an automated controller isn't sent on stdin (the queued segments would
+    overwrite it): the next segment carries it.
+  - Up to `modulation_max_timed_per_tick` (256) targets per engine and tick, one library call per
+    ring; records that don't fit (ring full) go again in the next tick. Stats: `timed`, `asap`,
+    `released`, `timed_deferred`, `timed_unsent`.
+- `engine.timed_automation_stats()`: the rings' counters (written, read, dropped, late, applied).
+- **Measured, an Anton lane** (Basic LFO through the lane reader into tpi-probe, QEMU VM, 48 kHz /
+  256, zynthian-stuff results/2026-12-15-anton-lane-to-jalv): through the ring the port follows the
+  LFO's own samples at 35.00 ms (0.02-0.1 ms jitter), error 0.005 % (1 Hz) / 0.13 % (5 Hz) RMS of
+  the range (the 10 ms segments); by stdin a 10 ms staircase, 25 ms mean lag spread over 20-30 ms,
+  error 0.64 % / 3.2 %, parameters a block later. No lane samples lost, no ring records dropped.
 
 ## Storage
 

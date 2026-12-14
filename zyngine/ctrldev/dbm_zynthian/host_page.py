@@ -83,6 +83,9 @@ source.
     ``request_grid_row`` (the screen moves its row, reports it, the core follows); without the
     Grid layout on the screen (another layout, no screen) the row is this model's, following
     zynthian's selected page (GridModel.follow) and requesting the page of the row's screen;
+    there the selected cell is shared too: a press selects its cell on the screen
+    (``request_cell``), zynthian's selected cell (page and slot) is the selected cell when the
+    active row holds its controller;
   - cells: turns (detent, travel), resets and presses as in the other layouts; a momentary
     controller is held while pressed (zctrl.press); a Lua widget's cell turns and touches the
     widget's knob of its first column (engine.widget_pot).
@@ -210,6 +213,8 @@ class ZynHostPages:
         self._items = []            # chain_page_items' items and grid_pages' rows: the screen's pages
         self._rows = []
         self._followed = None       # the screen's page (chain_pages index) the own row followed last
+        self._followed_cell = None  # the screen's (page, slot) the selected cell followed last
+        self._zpages = []           # grid_pages' pages of the screen (their zctrls: the slots)
         self._pot_rest = {}         # (id(engine), control, pot) => a strip's travel not yet a detent
         # The value math of Grid cells: ControlGrid's (turn, turn_travel, press, set_default) on them
         self._math = gd.ControlGrid("grid4x6")
@@ -411,6 +416,7 @@ class ZynHostPages:
             self.grid_mode = grid
             self._signature = None
             self._followed = None
+            self._followed_cell = None
         if not grid:
             self.grid.set_layout("grid8x6" if columns >= 8 else "grid4x6")
         self._structure = None
@@ -623,7 +629,7 @@ class ZynHostPages:
                 processors = []
             items, selected = gd.chain_page_items(chain, processors, getattr(chain, "current_processor", None))
             pages, rows = gd.grid_pages(items)
-            self._items, self._rows = items, rows
+            self._items, self._rows, self._zpages = items, rows, pages
             signature = ("grid", chain.chain_id,
                          tuple((p.title, p.section, p.section_index, tuple(id(z) for z in p.zctrls)) for p in pages))
             if signature != self._signature:
@@ -651,6 +657,25 @@ class ZynHostPages:
             self.epoch = (self.epoch + 1) & 0xFFFF
             self.watcher.reset()
             self._grid_fill()
+        if chain is not None and shared is None:
+            self._grid_follow_cell(state)
+
+    def _grid_follow_cell(self, state):
+        """Without the Grid layout on the screen: zynthian's selected cell (its page and slot,
+        when it changed) is the selected cell if the active row holds its controller"""
+        cell = (state.page, state.slot) if state is not None else None
+        if cell == self._followed_cell:
+            return
+        self._followed_cell = cell
+        if cell is None or not 0 <= state.page < len(self._zpages):
+            return
+        zctrls = self._zpages[state.page].zctrls
+        z = zctrls[state.slot] if 0 <= state.slot < len(zctrls) else None
+        gm = self.gm
+        pos = next((c.id for c in self.g_cells[gm.row * GRID_COLUMNS:(gm.row + 1) * GRID_COLUMNS]
+                    if z is not None and c.zctrl is z), -1)
+        if pos >= 0:
+            gm.select(pos)
 
     def _grid_build(self, chain, processors):
         em = self.em
@@ -659,6 +684,7 @@ class ZynHostPages:
         self.gm.build(chain, processors)
         self.g_pages = [(s, p) for s in range(len(self.gm.slots)) for p in range(len(self.gm.pages_of(s)))]
         self._followed = None
+        self._followed_cell = None
 
     def _grid_fill(self):
         """The 36 places of the page shown: a cell on its first column (an envelope on each of
@@ -780,10 +806,10 @@ class ZynHostPages:
         put(enabled, cell.enabled)
         put(set_key, cell.set)
 
-    def _grid_go(self, slot, page, row):
+    def _grid_go(self, slot, page, row, cell=None):
         """A navigation command in Grid mode: the row of a slot's page. With the Grid layout on
         the screen a request to it (its report moves the surface); else the own row, and the
-        screen shows the row's zynthian page"""
+        screen shows the row's zynthian page (a press: its cell, _grid_select_cell)"""
         gm = self.gm
         if gm is None or self.chain_id is None:
             return
@@ -796,7 +822,34 @@ class ZynHostPages:
             return
         if gm.place(slot, page, row) and self.on_change is not None:
             self.on_change()
-        self._grid_request_screen(slot, page, row)
+        if cell is None or not self._grid_select_cell(cell):
+            self._grid_request_screen(slot, page, row)
+
+    def _grid_select_cell(self, c):
+        """A pressed cell of the active row (the own row: no Grid layout on the screen) the
+        selected one, on the screen too (its controller's page and slot); False if the screen
+        has no page with it (a widget)"""
+        if c.zctrl is None or self._grid_shared() is not None:
+            return False
+        index, slot = self._chain_cell_of(c.zctrl, self._chain_page_of(self.gm.slot, self.gm.row_screen(
+            self.gm.slot, self.gm.page, c.row)))
+        if index < 0:
+            return False
+        if self.gm.select(c.id) and self.on_change is not None:
+            self.on_change()
+        self._followed = index
+        self.gd.shared_selection.request_cell(self.chain_id, index, slot)
+        return True
+
+    def _chain_cell_of(self, z, preferred=-1):
+        """(chain_pages index, slot) of a controller on the screen's pages (the preferred page
+        first), (-1, -1)"""
+        pages = self._zpages
+        order = ([preferred] if 0 <= preferred < len(pages) else []) + list(range(len(pages)))
+        for i in order:
+            if z in pages[i].zctrls:
+                return i, pages[i].zctrls.index(z)
+        return -1, -1
 
     def _grid_request_screen(self, slot, page, row):
         """zynthian's page (chain_pages) of a row's screen: the screen follows the own row"""
@@ -843,9 +896,10 @@ class ZynHostPages:
                     selection.request_open(self.chain_id, index)
             return
         if c.row != gm.row:
-            self._grid_go(gm.slot, gm.page, c.row)
+            self._grid_go(gm.slot, gm.page, c.row, cell=c)
         else:
             self._front()
+            self._grid_select_cell(c)
         if not c.is_widget:
             self._math.press(c.id)
 

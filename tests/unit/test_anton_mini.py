@@ -16,7 +16,7 @@ import pytest
 from zyngine.zynthian_controller import zynthian_controller as Controller
 from zyngui import zynthian_control_grid_data as gd
 from zyngui import zynthian_grid_model as em
-from tests.unit.test_anton_engine import add_processor, el, lib, poll, preset  # noqa: F401 (fixture)
+from tests.unit.test_anton_engine import add_processor, drain_worker, el, lib, poll, preset  # noqa: F401 (fixture)
 
 DATA = Path(__file__).parent / "data" / "anton"
 MINI = "grid-test-mini-pages-native.json"
@@ -51,6 +51,10 @@ class FakeEngine:
     def get_anton_pages(self):
         return self.native
 
+    def page_screens(self, page):
+        by_symbol = {p.symbol: p for p in self.params}
+        return [i for i, (_t, syms) in enumerate(self.screens) if any(by_symbol[x].page_id == page for x in syms)]
+
     def switch_control(self, control, pot, down):
         self.switches.append((control, pot, bool(down)))
         return True
@@ -76,6 +80,7 @@ class Proc:
     def __init__(self, name="mini", chain=None, pid=1, views_file=None):
         views_file = views_file or (MK2 if name == "mk2" else MINI)
         self.engine = FakeEngine(views_file, "Grid Test" if views_file == MK2 else "Grid Test Mini")
+        self.engine.processor = self
         self.id = pid
         self.chain = chain
         self.screen = 0
@@ -223,6 +228,52 @@ def test_following_a_screen_of_buttons_only_shows_their_page():
 
 
 # ---------------------------------------------------------------------------
+# Following the source's own page switches (ANTON_VIEW_PAGE_SWITCHED, API 12)
+# ---------------------------------------------------------------------------
+
+def test_the_grid_follows_a_page_switch_of_the_shown_source():
+    m, proc = model_of()
+    eng = proc.engine
+    assert [p.page_id for p in m.pages][:4] == [1, 2, 3, 4]
+    # Main row 1 -> Lower: Lower has row 1, the row stays
+    m.row_select(1)
+    assert m.follow_source_page(eng, 3) and (m.page, m.row) == (2, 1)
+    assert proc.screen == m.row_screen(0, 2, 1)       # zynthian shows the page's screen
+    # -> Upper: no row 1 there, its first row
+    assert m.follow_source_page(eng, 2) and (m.page, m.row) == (1, 0)
+    # the page shown already: nothing
+    assert not m.follow_source_page(eng, 2)
+    # the empty page, then back to Main
+    assert m.follow_source_page(eng, 4) and m.page == 3
+    assert m.follow_source_page(eng, 1) and (m.page, m.row) == (0, 0)
+    # a page the model hasn't (hidden): nothing
+    assert not m.follow_source_page(eng, 9) and m.page == 0
+
+
+def test_the_grid_doesnt_follow_another_source_or_on_the_lanes_page():
+    m, proc = model_of()
+    other = FakeEngine()
+    assert not m.follow_source_page(other, 2) and m.page == 0
+    m.pages.append(em.GridPage("Lanes", kind=em.PAGE_LANES, processor=proc))
+    m.page_select(len(m.pages) - 1)
+    lanes = m.page
+    assert not m.follow_source_page(proc.engine, 2) and m.page == lanes
+
+
+def test_packed_pages_follow_to_the_rows_of_the_source_page():
+    """An mk2 preset in the 4 x 2 layout (packed rows): the first row holding a screen of the page"""
+    m, proc = model_of(4, 2, views_file=MK2)
+    eng = proc.engine
+    screens = eng.page_screens(3)
+    assert screens and not any(p.native for p in m.pages)
+    assert m.follow_source_page(eng, 3)
+    assert any(set(c.screens) & set(screens) for c in m.cells if c.row == m.row)
+    # the active row holds the page already: it stays
+    here = (m.page, m.row)
+    assert not m.follow_source_page(eng, 3) and (m.page, m.row) == here
+
+
+# ---------------------------------------------------------------------------
 # Pushes and the context buttons
 # ---------------------------------------------------------------------------
 
@@ -317,6 +368,52 @@ def test_a_refused_push_is_logged_not_raised(lib, tmp_path, caplog, code):
     with caplog.at_level("DEBUG"):
         assert engine.switch_control(8, 11, True) is False
     assert "refused" in caplog.text
+
+
+def test_page_switches_reach_the_engine_and_its_listeners(lib, tmp_path, monkeypatch):
+    heard = []
+    monkeypatch.setattr(ee(), "page_listeners", [lambda eng, page: heard.append((eng, page))])
+    engine = lib["make"]()
+    processor = add_processor(engine)
+    assert engine.set_preset(processor, preset(tmp_path, "Grid_Test_Mini"))
+    ze, slot = lib["ze"], engine.lib_slot
+    poll()
+    drain_worker()
+    assert heard == []                          # (a load gives none)
+    ze.script_switch_page(slot, 3)
+    poll()
+    assert engine.current_page == 3 and heard == [(engine, 3)]
+    # the screens of a page: Lower's controllers
+    lower = engine.page_screens(3)
+    assert lower and all(t.startswith("Lower") for t in [engine._ctrl_screens[i][0] for i in lower])
+    assert engine.page_screens(9) == []
+    # a ring overflow (the event lost): the resync reads anton_pages and reports the page
+    ze.sources[slot]["current"] = 2
+    ze.overflow["view"] = True
+    poll()
+    drain_worker()
+    assert engine.current_page == 2 and heard[-1] == (engine, 2)
+
+
+def test_zynthians_own_page_selection_switches_no_source_page(lib, tmp_path, monkeypatch):
+    """The Grid's page selection shows zynthian screens and reads page views: the source's current
+    page stays, no PAGE_SWITCHED comes back (no loop)"""
+    heard = []
+    monkeypatch.setattr(ee(), "page_listeners", [lambda eng, page: heard.append(page)])
+    engine = lib["make"]()
+    processor = add_processor(engine)
+    assert engine.set_preset(processor, preset(tmp_path, "Grid_Test_Mini"))
+    poll()
+    ze, slot = lib["ze"], engine.lib_slot
+    m = em.GridModel(None, 4, 2, encoders=4)
+    m._slots, m._chain = [em.GridSlot(em.SLOT_PROC, processor, "mini")], None
+    m.slot, m.page = 0, 0
+    before = len(ze.calls)
+    for n in (1, 2, 3, 0):
+        m.page_select(n)
+    poll()
+    assert {c[0] for c in ze.calls[before:]} <= {"pages", "page_view"}
+    assert ze.pages(slot)["current"] == 1 and not [v for v in ze.views if v[1] == 2] and heard == []
 
 
 def test_the_layout_is_set_before_every_load(lib, tmp_path):
@@ -485,3 +582,41 @@ def test_v5_f_keys_press_the_context_buttons(screen, monkeypatch):
     # the empty page: none
     cc.grid_pages.tapPage(3)
     assert cc.fkey_labels() == {}
+
+
+def test_the_shown_grid_follows_the_sources_page(screen):
+    cc, proc, _ = screen
+    gp = cc.grid_pages
+    gd.shared_selection.clear_owner(cc)
+    assert gp.model.page == 0
+    gp.source_page_switched(proc.engine, 3)
+    assert gp.model.page == 2 and gp.pageName == "Lower"
+    # zynthian's screen and the shared selection (DrivenByMoss host pages) follow
+    assert proc.screen == gp.model.row_screen(gp.model.slot, 2, gp.model.row)
+    state = gd.shared_selection.grid_row(proc.chain.chain_id)
+    assert state is not None and (state.page, state.row) == (2, gp.model.row)
+    # the user's own choice stays free
+    gp.tapPage(1)
+    assert gp.model.page == 1
+
+
+def test_the_grid_doesnt_move_for_a_hidden_processor_but_opens_on_its_page(screen):
+    cc, proc, _ = screen
+    gp = cc.grid_pages
+    cc.hide()
+    gp.source_page_switched(proc.engine, 3)
+    assert gp.model.page == 0
+    assert proc.screen == proc.engine.page_screens(3)[0]
+    cc.build()
+    assert gp.model.page == 2
+
+
+def test_another_layout_showing_the_processor_doesnt_move(screen, monkeypatch):
+    cc, proc, _ = screen
+    import zynconf
+    monkeypatch.setattr(zynconf, "save_config", lambda *a, **k: None, raising=False)
+    cc.set_layout_setting("v5")
+    assert not cc._is_grid_pages()
+    screen_before = proc.screen
+    cc.grid_pages.source_page_switched(proc.engine, 3)
+    assert proc.screen == screen_before

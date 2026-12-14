@@ -201,7 +201,8 @@ LV2 plugins are (`JV/<plugin>`): `AT/<preset>`, e.g. "Euclidean 1.2" right in th
   `e<controlId>_<valueId>`:
   - a value with overlay items: a list, the labels the items' labels, the zctrl's value the item's
     index (page views and value events give the index; `anton_set_value` takes the item's value, converted);
-  - a pad: a toggle (on/off at the value's min/max); a momentary pad: a trigger (max, then min);
+  - a pad: a toggle (on/off at the value's min/max); a momentary pad: a momentary trigger
+    (held: max on press, min on release; see "Momentary pads"; elsewhere a trigger: max, then min);
   - other values: numbers in the value's display range (integers when min/max/value are);
   - text boxes and controls without values: none;
   - invisible controls: `not_on_gui`.
@@ -215,6 +216,45 @@ LV2 plugins are (`JV/<plugin>`): `AT/<preset>`, e.g. "Euclidean 1.2" right in th
   a controller screens signal). Bindings and MIDI learn of symbols that stay keep working; the base
   `get_controllers_dict` drops the MIDI learn of symbols that are gone.
 - Not yet: relative controls get absolute values.
+
+### Value texts
+
+- The library gives each value's text as the unit shows it (the preset's Lua formatter, an
+  overlay label): the page views' `values[].text` and every value event's `text`
+  (`anton_value_event.text`). The engine keeps it per number value (`AntonParam.texts`: display
+  value => text, from the page views at each regeneration and from value events of every origin,
+  the echoes of zynthian's own changes and of modulated values too; at most `TEXTS_MAX`).
+- Shown through the general hook `zctrl.value_text_fn` (the engine's `value_text`):
+  `get_value2label()` returns it, so every layout that shows a value label has it (the Qt grid and
+  native cells, the controller slots, the detail view, control_xy, drivers' displays); Tk's
+  controller takes it as well (`get_engine_text`). A text that changes without the value calls
+  `zctrl.value_text_changed()` (`text_serial`, `is_dirty`) so the cells redraw.
+- No text known for the value (a value not seen yet, a value event without text): the label as
+  before (the raw number). Lists keep their items' labels, toggles off/on.
+- A list's or toggle's change may change how the numbers are formatted (a rate in Hz or note
+  values): the numbers' texts are read again from the page views (a resync); their caches then
+  start again from the current value's text.
+- Modulated: the base's text, as the UI shows the base (docs/modulation.md); the library only
+  sees effective values then, so a base value never sent before shows the raw number until it
+  is. (No library call formats an arbitrary value.)
+
+### Momentary pads
+
+- `zctrl.is_momentary` (with `is_trigger`): `zctrl.press(True)` / `press(False)` call
+  `send_controller_press(zctrl, on)` once per change; the engine sends the pad's maximum on press
+  and its minimum on release (`anton_set_value`, queued), so the gate lasts the press (Envelope's
+  Trigger: attack to sustain while held, release when let go). A release of a pad that isn't held
+  sends nothing.
+- Held pads are let go (`release_pads`: the release sent, the zctrls unpressed) before a preset
+  load and a state restore, when the controls are regenerated, when the processor is removed or
+  the slot ends, and when the runtime dies.
+- Qt Grid cells (`GridCellTouch`): touch and mouse down press, up (or a drag taking the point
+  over) releases; the tap fires nothing, a long press opens no options while held; a cell that
+  goes while held lets go; the cell is lit while held. V5 knob pushes: the CUIA thread reports a
+  knob's push down and up (`_zynpot_push`), chain control holds the knob's momentary controller
+  (`zynpot_push`) and that push's S/B/L actions are skipped.
+- Other layouts (Tk, the 4-controller slots by touch) still fire the trigger (press and release
+  at once). Toggle pads stay toggles.
 
 ## Lua widgets (L4 part 2)
 
@@ -389,6 +429,11 @@ Each source runs while its processor exists, whichever chain is shown: nothing s
   the feedback rules, `CONTROLS_CHANGED`, ring overflow, lanes and their ids, the state round trip
   (portable form, a state into a slot without a source), ANTON_EDEAD (from a call, and from `anton_alive` with
   the rings drained first), the log levels, `anton_destroy` at exit.
+- `tests/unit/test_anton_text_pads.py`: value texts from page views and value events in the
+  value label (grid cells, controller slots, Tk), the fallback, a modulated value's base text, a
+  list change re-reading the texts, the bounded cache; momentary pads pressed and released as two
+  calls, let go at a preset change and a processor removal; the Grid cell's touch, a V5 knob push,
+  the UI skipping that push's switch actions, the CUIA thread's push down/up.
 - `tests/unit/test_anton_ports.py`: the port map from the model, applied after load and restore
   (the default's routes first), ENOSOURCE waiting for the load, a refusal and Merge, the snapshot
   round trip, autoconnect of the mapped outputs (fake JACK), the destinations, the Qt and Tk

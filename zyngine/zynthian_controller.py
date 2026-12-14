@@ -136,6 +136,12 @@ class zynthian_controller:
 
         self.label2value = None  # Dictionary for fast conversion from discrete label to value
         self.value2label = None  # Dictionary for fast conversion from discrete value to label
+        # The engine's own text for a value (a script's formatter, e.g. "1.00 Hz"): callable(zctrl, value)
+        # -> str or None (None: the usual label); get_value2label returns it. text_serial counts the
+        # changes of that text without a value change (value_text_changed), for the layouts' snapshots
+        self.value_text_fn = None
+        if full:
+            self.text_serial = 0
         if options:
             self.set_options(options)
 
@@ -193,6 +199,8 @@ class zynthian_controller:
             self.is_toggle = options['is_toggle']
         if 'is_trigger' in options:
             self.is_trigger = options['is_trigger']
+        if 'value_text_fn' in options:
+            self.value_text_fn = options['value_text_fn']
         if 'midi_cc_momentary_switch' in options:
             self.midi_cc_momentary_switch = options['midi_cc_momentary_switch']
         if 'midi_cc_mode' in options:
@@ -740,9 +748,28 @@ class zynthian_controller:
         except Exception as e:
             logging.error(e)
 
+    def get_engine_text(self, val=None):
+        """The engine's own text for a value (value_text_fn), None without one"""
+        fn = self.value_text_fn
+        if fn is None:
+            return None
+        try:
+            return fn(self, self.value if val is None else val)
+        except Exception as e:
+            logging.debug(f"Can't get the text of {self.symbol} => {e}")
+            return None
+
+    def value_text_changed(self):
+        """The engine's text for the current value changed (the value didn't): the layouts redraw it"""
+        self.text_serial += 1
+        self.is_dirty = True
+
     def get_value2label(self, val=None):
         if val is None:
             val = self.value
+        text = self.get_engine_text(val)
+        if text is not None:
+            return text
         i = self.get_value2index(val)
         if i is not None:
             return self.labels[i]

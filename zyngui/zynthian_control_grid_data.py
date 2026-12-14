@@ -810,7 +810,8 @@ def _shown_state(z):
     range controllers, zynthian_controller.set_engine_range)"""
     if z is None:
         return None
-    return (z.value,) + tuple(getattr(z, a, None) for a in ("value_min", "value_max", "labels", "is_toggle", "is_trigger"))
+    return (z.value,) + tuple(getattr(z, a, None) for a in ("value_min", "value_max", "labels", "is_toggle", "is_trigger",
+                                                            "text_serial"))
 
 
 class ValueWatcher:

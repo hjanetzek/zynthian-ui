@@ -300,6 +300,45 @@ shown ones with their name, colour, variant, cell and span; Lua's changes raise 
 and are part of the controllers' signature, so they are read again). The electra layout places an Anton source's pages with it (docs/qt-grid-layout.md
 "Native placement").
 
+## Mini presets
+
+Status: 2026-12-14, library API 11 (anton-ctrl aa0d8e7, its `docs/mini-plan.md`); checked in a
+Qt VM with anton-ctrl's Grid_Test_Mini and HARP 2.4 (zynthian-stuff `screenshots/anton-mini/`).
+
+An Electra One **Mini** preset (4 x 2 controls a page, 8 push encoders, four context buttons
+under the grid) stays a Mini preset in the library: its page views report `"grid":
+{"columns":4,"rows":2,"device":"mini"}`, cells in the Mini's grid, the Mini's pots (1-4 the upper
+row, 5-8 the lower, 9-12 the context buttons, switches only) and `"buttons"` (the four slots with
+their control); `anton_pages` gives the `"device"`.
+
+- **The layout of a project** (the processor's, "Layout: ..." in the processor options next to
+  Outputs, Qt and Tk): **Auto** (the default: the mk2 layout when the project has one with
+  controls, else the Mini's), **mk2** or **Mini**; the picker offers Auto and the layouts the
+  preset file has (`project_layouts`: an editor project's layouts with controls; an older project
+  or an `.epr` has the one it was made for). Set with `anton_source_layout` before **every** load
+  (the library keeps it per slot), the state's first load too (an `.epr` ignores it). A choice
+  loads the preset again (its script starts again). A layout the project lacks (a snapshot's,
+  the preset changed since) loads the project's own instead of nothing (logged).
+- **In the snapshot**: beside the plugin state as `zynthian_layout` (left out for Auto), as the
+  port map; the library's state file doesn't get it (the state carries the converted preset).
+- **native_pages** gives each page its `grid` and, for a Mini preset, `buttons`: the four context
+  buttons (control, name, colour, value symbols, pot 9-12, `switch`), apart from the grid's
+  controls (and the label band over them apart from the groups). Every control has its knob
+  (`pot`, its first input) and `switch` (the page view's `hasSwitchCallback`).
+- **Knob pushes**: `switch_control(control, pot, down)` sends `anton_switch_pot` (queued) when the
+  source's current page has that control on that knob (`read_pages` keeps the current page's
+  `knobs`): the library hands a push to the control on the knob *of the current page* (the
+  script's), and zynthian shows every page, so a control of another page gets nothing (logged at
+  debug level). A library call by control id (as `anton_pot_control`) would lift this.
+- **Turns** are as for any Anton control: the zctrl's nudge (values), `anton_pot_control` with
+  ANTON_POT_TURN for a widget's knob callbacks (`widget_pot`; a Mini widget's knobs count 4 a row).
+- **Context buttons**: a pad is pressed as any pad (`send_controller_press`), a toggle or list as
+  its zctrl; a control with a switch callback hears the press and the release
+  (`switch_control` on 9-12). The Grid layouts show and press them (docs/qt-grid-layout.md
+  "Mini presets").
+- MENU and CONTEXT (the Mini's fixed keys) have no counterpart; a script that switches its own
+  page (HARP's `< PAGE >`) changes the source's current page, which the Grid doesn't follow yet.
+
 ## Lanes
 
 - Each lane becomes `ModulationSource("proc:<processor id>:1.1.<name>", name="<preset>: <name>",
@@ -442,6 +481,10 @@ Each source runs while its processor exists, whichever chain is shown: nothing s
   (the default's routes first), ENOSOURCE waiting for the load, a refusal and Merge, the snapshot
   round trip, autoconnect of the mapped outputs (fake JACK), the destinations, the Qt and Tk
   pickers.
+- `tests/unit/test_anton_mini.py`: Mini presets on Grid_Test_Mini's recording: native pages'
+  grid and buttons, the Grid model in both layouts, pushes and context buttons, the engine's
+  knobs and `anton_switch_pot`, the layout before every load, its fallback and snapshot round trip,
+  the Qt button row, cell and widget pushes, the V5 knob push and F1-F4.
 - `tests/native/zynseq/test_sequence.py::test_jack_position_moves_within_the_beat_and_counts_bars`.
 - End to end: the Qt QEMU VM with the library built there (below), `ZYNTHIAN_ANTON_LIB` pointing
   at it.

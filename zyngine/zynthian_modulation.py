@@ -66,6 +66,7 @@ class ModulationSource:
     kind = "external"
     stored = False
     timed = False           # True: the tick reads value_at(now - SAMPLE_DELAY) (SampledSource)
+    computed = False        # True: get_value(t) is known ahead of t (deterministic, an LFO)
     bound = False           # a binding uses it (kept by the manager, also for a dormant binding's id)
     on_bound = None         # owner's callable(source) when bound changes: called with the manager's
                             # lock held (and the caller's locks): only flag or queue there
@@ -169,11 +170,13 @@ class LFOSource(ModulationSource):
 
     kind = "lfo"
     stored = True
+    computed = True
 
     def __init__(self, source_id, rate=1.0, shape="sine", phase=0.0, name=None):
         super().__init__(source_id, name or f"LFO {source_id}", True)
         self.t0 = monotonic()
-        self._rand = (0, 0.0)
+        self._rand = {}         # random: cycle number => its value
+        self._rand_seed = random.getrandbits(32)
         self.configure(rate=rate, shape=shape, phase=phase)
 
     def configure(self, rate=None, shape=None, phase=None, name=None):
@@ -208,11 +211,15 @@ class LFOSource(ModulationSource):
             return 2.0 * x - 1.0
         if shape == "square":
             return 1.0 if x < 0.5 else -1.0
-        # random: sample and hold, a new value each cycle
-        n = int(cycles)
-        if self._rand[0] != n:
-            self._rand = (n, random.uniform(-1.0, 1.0))
-        return self._rand[1]
+        # random: sample and hold, a new value each cycle. The value of a cycle is fixed by its
+        # number (seeded): read ahead (timed automation) and now, a cycle has one value
+        n = math.floor(cycles)
+        val = self._rand.get(n)
+        if val is None:
+            if len(self._rand) > 8:
+                self._rand.clear()
+            val = self._rand[n] = random.Random(self._rand_seed * 1000003 + n).uniform(-1.0, 1.0)
+        return val
 
     def get_state(self):
         return {"type": "lfo", "name": self.name, "rate": self.rate, "shape": self.shape, "phase": self.phase}

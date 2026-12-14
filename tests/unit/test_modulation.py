@@ -597,3 +597,127 @@ def test_scheduler_thread_ticks_at_its_rate_and_idles_without_bindings(world):
         assert e.sent[-1] == ("cutoff", 0.5)  # back at the base
     finally:
         m.stop()
+
+
+# ---------------------------------------------------------------------------
+# Timed sources (SampledSource: an Anton lane's timestamped samples, docs/modulation.md
+# "Timed sources")
+# ---------------------------------------------------------------------------
+
+def test_a_sampled_source_interpolates_between_its_samples():
+    s = mod().SampledSource("lane")
+    assert s.value_at(0) is None
+    s.push_samples([(1000, 0.0), (2000, 1.0), (3000, 0.0)])
+    assert s.value_at(1500) == pytest.approx(0.5)
+    assert s.value_at(2750) == pytest.approx(0.25)
+    assert s.value_at(2000) == pytest.approx(1.0)
+    assert s.value_at(500) == 0.0           # before the first: the first
+    assert s.value_at(10_000_000) == 0.0    # after the last: held
+    assert s.get_value(0) == 0.0            # the latest (a UI's display)
+    s.push_samples([(4000, -1.0)])          # the next batch continues the curve
+    assert s.value_at(3500) == pytest.approx(-0.5)
+
+
+def test_a_gap_longer_than_the_max_holds_the_earlier_sample():
+    # a sparse sender (a script's pipe.send now and then): its steps stay steps, at their time
+    s = mod().SampledSource("lane")
+    gap = int(mod().SAMPLE_MAX_GAP * 1e6)
+    s.push_samples([(0, 0.0), (gap + 1000, 1.0)])
+    assert s.value_at(gap // 2) == 0.0
+    assert s.value_at(gap + 1000) == 1.0
+
+
+def test_a_sampled_source_keeps_only_its_recent_samples():
+    s = mod().SampledSource("lane")
+    keep = int(mod().SAMPLE_KEEP * 1e6)
+    s.push_samples([(t * 1000, t / 1000) for t in range(1000)])   # 1 s at 1 kHz
+    times, _values = s._samples
+    assert times[-1] - times[0] <= keep and len(times) <= keep // 1000 + 1
+    s.push_samples([(times[-1] + 10 * keep, 0.5)])                # a long silence: the newest stays
+    assert s._samples == ((times[-1] + 10 * keep,), (0.5,))
+
+
+def test_a_restart_doesnt_interpolate_across_the_gap():
+    s = mod().SampledSource("lane")
+    s.push_samples([(1000, 0.0), (2000, 0.2)])
+    s.restart()                             # samples lost (the ring overflowed)
+    assert s.value_at(1500) == pytest.approx(0.1)   # until the next ones: as it was
+    s.push_samples([(9000, 1.0), (10000, 0.8)])
+    assert s.value_at(1500) == 1.0          # the old samples are gone: the first new one held
+    assert s.value_at(5000) == 1.0          # no ramp from 0.2 across the gap
+    assert s.value_at(9500) == pytest.approx(0.9)
+    s.push_samples([(500, 0.3)])            # older than the last (another clock): starts over
+    assert s._samples == ((500,), (0.3,))
+
+
+def test_an_untimed_push_is_a_sample_now():
+    s = mod().SampledSource("lane")
+    before = time.monotonic_ns() // 1000
+    s.push(0.7)
+    assert s._samples[0][0] >= before and s.value_at(before + 10**9) == 0.7
+
+
+def test_the_tick_reads_a_timed_source_at_now_minus_the_delay(world, manager):
+    e = FakeEngine()
+    p = world.add(1, e, cutoff={"value_min": 0.0, "value_max": 1.0, "value": 0.5})
+    lane = mod().SampledSource("lane")
+    manager.register_source(lane)
+    manager.add_binding("lane", (1, "cutoff"), depth=0.5)
+    now = 100.0
+    delay = mod().SAMPLE_DELAY
+    t = int((now - delay) * 1e6)
+    # a 1 kHz ramp around t, and a newer sample the tick must not take yet
+    lane.push_samples([(t - 1000, 0.0), (t + 1000, 0.4), (int(now * 1e6), 1.0)])
+    manager.tick(now)
+    assert e.sent == [("cutoff", pytest.approx(0.5 + 0.5 * 0.2))]
+    # 10 ms later: between t + 1 ms (0.4) and now (1.0), 9 of 19 ms on
+    manager.tick(now + 0.01)
+    assert e.sent[-1] == ("cutoff", pytest.approx(0.5 + 0.5 * (0.4 + 0.6 * 9 / 19)))
+
+
+def test_other_sources_are_read_at_now(world, manager):
+    e = FakeEngine()
+    world.add(1, e, cutoff={"value_min": 0.0, "value_max": 1.0, "value": 0.5},
+              res={"value_min": 0.0, "value_max": 1.0, "value": 0.5})
+    lfo = manager.add_lfo(rate=1.0, shape="ramp")
+    manager.get_source(lfo).t0 = 0.0
+    fixed_source(manager, "ext", 0.5)
+    assert not manager.get_source(lfo).timed and not manager.get_source("ext").timed
+    manager.add_binding(lfo, (1, "cutoff"), depth=0.5)
+    manager.add_binding("ext", (1, "res"), depth=0.5)
+    manager.tick(0.75)      # the ramp at 0.75 (now, no delay): 0.5
+    assert dict(e.sent) == {"cutoff": pytest.approx(0.75), "res": pytest.approx(0.75)}
+
+
+def test_sources_know_whether_they_are_bound(world, manager):
+    # an owner reading only its bound sources' samples (Anton's lane reader, API 14) is told
+    # when that changes: bindings added and removed, a source registered for a dormant binding
+    world.add(1, FakeEngine(), cutoff={"value_min": 0.0, "value_max": 1.0, "value": 0.5})
+    changes = []
+    lane = mod().SampledSource("lane")
+    lane.on_bound = lambda source: changes.append((source.id, source.bound))
+    manager.register_source(lane)
+    assert not lane.bound and changes == []
+    binding = manager.add_binding("lane", (1, "cutoff"), depth=0.5)
+    assert lane.bound and changes == [("lane", True)]
+    manager.add_binding("lane", (1, "cutoff"), depth=0.7)          # still bound: no change
+    assert changes == [("lane", True)]
+    manager.remove_bindings(source_id="lane")
+    assert not lane.bound and changes[-1] == ("lane", False)
+    # a dormant binding (its source registered later, e.g. after a reload): bound at once
+    manager.add_binding("lane2", (1, "cutoff"), depth=0.5)
+    again = mod().SampledSource("lane2")
+    again.on_bound = lambda source: changes.append((source.id, source.bound))
+    manager.register_source(again)
+    assert again.bound and changes[-1] == ("lane2", True)
+    # unregistered: no longer bound (its binding stays, dormant)
+    manager.unregister_source("lane2")
+    assert not again.bound and changes[-1] == ("lane2", False)
+    assert binding is not None
+
+
+def test_watch_sources_lasts_watch_time(manager):
+    assert not manager.sources_watched()
+    manager.watch_sources()
+    assert manager.sources_watched()
+    assert not manager.sources_watched(time.monotonic() + mod().WATCH_TIME + 0.1)

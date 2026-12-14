@@ -168,6 +168,14 @@ class _FrameRelay(QObject):
         self.frame.emit(engine, control)
 
 
+class _PageRelay(QObject):
+    """A source's page switches (ANTON_VIEW_PAGE_SWITCHED) from the poller thread to the UI thread"""
+    page = Signal(object, int)
+
+    def __call__(self, engine, page):
+        self.page.emit(engine, page)
+
+
 class GridPagesCellProxy(ControllerProxy):
     """A place of the grid (row * columns + column): the cell starting there (its first
     controller; an envelope's stages in `fractions`), or none (`covered` by a wider cell to its
@@ -565,8 +573,11 @@ class GridPagesModel(QObject):
         self._relay = _FrameRelay(self)
         self._relay.frame.connect(self._on_frame)
         module = _electra_engine_module()
+        self._page_relay = _PageRelay(self)
+        self._page_relay.page.connect(self.source_page_switched)
         if module is not None:
             module.frame_listeners.append(self._relay)
+            module.page_listeners.append(self._page_relay)
 
     # The owner (ChainControl)
 
@@ -596,6 +607,33 @@ class GridPagesModel(QObject):
 
     def encoder_zctrls(self):
         return self.model.encoder_zctrls()
+
+    # A source's own page switches (docs/qt-grid-layout.md "Following the source's page")
+
+    def source_page_switched(self, engine, page):
+        """An Anton source's current page changed (its script, the preset's "< PAGE >" buttons; UI
+        thread). The Grid layout shows its processor (the current slot): the model shows that page
+        (follow_source_page, as a page selection: zynthian's screen and the shared selection
+        follow). Another layout shows the processor: nothing. Else (another slot, another chain,
+        another screen): the processor's current screen becomes the page's first (unless it is one
+        of the page's already), so opening it later starts on the source's page."""
+        proc = getattr(engine, "processor", None)
+        if proc is None:
+            return
+        cc = self.control
+        if cc.shown and cc._is_grid_pages():
+            slot = self.model.current_slot
+            if slot is not None and slot.processor is proc:
+                self.model.follow_source_page(engine, page)
+                return
+        elif cc.shown and proc is (cc.special_processor or cc.ui.current_processor):
+            return
+        try:
+            screens = engine.page_screens(page)
+            if screens and proc.get_current_screen_index() not in screens:
+                proc.set_current_screen_index(screens[0])
+        except Exception as e:
+            logging.debug(f"source page {page} of {proc}: {e}")
 
     # Widget cells: the visible set, frames, knobs
 

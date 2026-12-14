@@ -351,11 +351,13 @@ class GridPage:
     source processor's lanes: no cells, the UI lists the processor's modulation sources); groups:
     a native page's Electra group labels (None: a packed page); grid: the page's own grid (columns,
     rows), an Electra One Mini preset's native page (4, 2) in any layout, None: the model's;
-    buttons: a Mini preset's four context buttons below the grid ([GridButton or None] x 4), None"""
+    buttons: a Mini preset's four context buttons below the grid ([GridButton or None] x 4), None;
+    page_id: a native page's Electra page id (the source's page), None"""
 
     def __init__(self, name, cells=(), rows=0, labels=(), sections=(), kind=PAGE_CONTROLS, processor=None,
-                 groups=None, grid=None, buttons=None):
+                 groups=None, grid=None, buttons=None, page_id=None):
         self.name = name
+        self.page_id = page_id
         self.cells = list(cells)
         self.rows = rows
         self.labels = list(labels)
@@ -568,7 +570,7 @@ def build_native_pages(native, screens, widgets, engine, columns, rows):
         grid = native_grid(np)
         columns, rows = grid or model_size
         pot_columns = columns if grid else POT_COLUMNS
-        page = GridPage(np.get("name") or "", groups=[], grid=grid)
+        page = GridPage(np.get("name") or "", groups=[], grid=grid, page_id=np.get("page_id"))
         taken = set()
         bottom = 0
         for c in np.get("controls") or ():
@@ -968,18 +970,17 @@ class GridModel:
         stops = []
         for s in range(len(self.slots)):
             for p, page in enumerate(self.pages_of(s)):
-                if page.empty:
-                    stops.append((s, p, 0, 0))
-                    continue
-                n = len(stops)
-                for r in range(page.rows):
-                    for w in range(self.page_windows(page)):
-                        if self._window_used(page, r, w):
-                            stops.append((s, p, r, w))
-                if len(stops) == n:
-                    # (widgets without knobs only)
-                    stops.append((s, p, 0, 0))
+                stops.extend((s, p, r, w) for r, w in self._page_stops(page))
         return stops
+
+    def _page_stops(self, page):
+        """(row, window) of a page's stops (_stops)"""
+        if page.empty:
+            return [(0, 0)]
+        stops = [(r, w) for r in range(page.rows) for w in range(self.page_windows(page))
+                 if self._window_used(page, r, w)]
+        # (widgets without knobs only: row 0)
+        return stops or [(0, 0)]
 
     # State following zynthian (the owner's reports)
 
@@ -1054,6 +1055,52 @@ class GridModel:
                     return False
                 return self._set(s, p, self._first_row(page), 0)
         return self._set(s, 0, 0, 0)
+
+    def follow_source_page(self, engine, page_id):
+        """An Anton source switched its current page (ANTON_VIEW_PAGE_SWITCHED: its script, the
+        preset's "< PAGE >" buttons): when the current slot is that engine's processor, show that
+        page, through the owner's hooks as a page selection (zynthian shows its screen, the shared
+        selection reports the row). The active row (and window) stays when the new page has a
+        controller there, else the page's first row with one. Nothing moves when another slot is
+        shown, on the slot's Lanes page, or when the page is shown already. A native page is the
+        page with that id; packed pages: the first row holding a screen of the source's page
+        (engine.page_screens), unless the active row holds one. True if the state changed"""
+        slot = self.current_slot
+        proc = slot.processor if slot is not None else None
+        if proc is None or getattr(proc, "engine", None) is not engine:
+            return False
+        page = self.current_page
+        if page is not None and page.kind == PAGE_LANES:
+            return False
+        pages = self.pages
+        target = next((p for p, pg in enumerate(pages) if pg.page_id is not None and pg.page_id == page_id), None)
+        if target is not None:
+            if target == self.page:
+                return False
+            new = pages[target]
+            row, window = self.row, self.window
+            if not (row < new.rows and window < self.page_windows(new) and self._window_used(new, row, window)):
+                row, window = self._page_stops(new)[0]
+            return self._go(self.slot, target, row, window)
+        if any(pg.native for pg in pages):
+            return False        # (a page the native pages don't show: a hidden one)
+        try:
+            screens = set(engine.page_screens(page_id))
+        except Exception:
+            screens = set()
+        if not screens:
+            return False
+        if page is not None and any(c.row <= self.row < c.row + c.rows and screens & set(c.screens)
+                                    for c in page.cells):
+            return False
+        for p, pg in enumerate(pages):
+            for c in pg.cells:
+                hit = [i for i, scr in enumerate(c.screens) if scr in screens]
+                if hit:
+                    column = c.column + min(c.span - 1, hit[0])
+                    return self._go(self.slot, p, c.row, min(self.page_windows(pg) - 1,
+                                                             column // self.page_encoders(pg)))
+        return False
 
     def _first_row(self, page):
         """A page's first row with cells (0)"""

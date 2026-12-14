@@ -210,8 +210,8 @@ ThemeBase {
     controllerGap: 4
     infoBackground: background
     dialogFrame: "transparent"
-    // dialogs and the on-screen keyboard grow with the screen (the keyboard fills the width)
-    dialogScale: Math.max(1, Math.min(refWidth / 800, refHeight / 480))
+    // (dialogScale as tk's: its dialog, help and keyboard sizes follow the screen already; a
+    // scale of its own here, from Slate's time on classic, made them huge)
     xyFrame: panel
     keyboardBackground: g0
     keyboardHighlight: shade(paletteGreen, 0.6)     // as the dialogs' YES

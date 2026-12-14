@@ -148,6 +148,8 @@ def fake_autoconnect(monkeypatch):
             m.return_value = {}
         elif any(k in name for k in ("ports", "portnames", "devices")):
             m.return_value = []
+        elif name == "get_client_names":
+            m.return_value = set()
     # Module-level device tables normally sized by zynautoconnect.init() (mocked above).
     cm = sys.modules["zyngine.zynthian_chain_manager"]
     monkeypatch.setattr(zynautoconnect, "devices_in", [None] * cm.NUM_MIDI_DEVS_IN)

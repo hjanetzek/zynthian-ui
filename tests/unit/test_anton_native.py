@@ -237,3 +237,31 @@ def test_tall_controls_of_send_lfo():
     assert m.cell_active(rate)
     m.row = 3
     assert not m.cell_active(rate)
+
+
+def test_selecting_an_empty_row_stays_on_its_page():
+    """A gap row of a native page (no cells): selecting it shows the page's screen (its nearest
+    row's), not the slot's first one, and following that screen keeps the empty row: the Grid
+    doesn't jump back to the first page (the user's Acid Machine setup page)"""
+    m = model_on(0, 0)
+    pages = m.pages
+    # a later page with controllers on several rows; the cells of one middle row taken out: a gap
+    # like the Acid Machine setup page's empty rows
+    p = next(k for k, pg in enumerate(pages) if k > 0 and len({c.row for c in pg.cells}) >= 3)
+    page = pages[p]
+    rows = sorted({c.row for c in page.cells if c.rows == 1})
+    row = rows[len(rows) // 2]
+    page.cells = [c for c in page.cells if not c.row <= row < c.row + c.rows]
+    hit = (p, row, page)
+    p, row, page = hit
+    shown = []
+    m.on_screen = lambda slot, screen: shown.append(screen)
+    m.page_select(p)
+    assert m.page == p
+    shown.clear()
+    assert m.row_select(row)
+    assert m.page == p and m.row == row
+    assert shown and any(shown[-1] in c.screens for c in page.cells)
+    # zynthian then shows that screen: the empty row stays active
+    assert not m.follow(m.slots[0].processor, shown[-1])
+    assert m.page == p and m.row == row

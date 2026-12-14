@@ -24,8 +24,9 @@
 import math
 import random
 import logging
+from bisect import bisect_right
 from threading import Thread, Event, RLock
-from time import monotonic
+from time import monotonic, monotonic_ns
 
 # Modulation ticks per second: each target gets at most this many sends per second
 TICK_RATE = 100
@@ -33,6 +34,21 @@ TICK_RATE = 100
 MODES = ("modulate", "set")
 CURVES = ("linear", "exp", "log")
 LFO_SHAPES = ("sine", "triangle", "saw", "ramp", "square", "random")
+
+# Timed sources (SampledSource, docs/modulation.md "Timed sources"): the tick reads them at
+# now - SAMPLE_DELAY, so the samples around that time have arrived (an Anton lane's come with the
+# runtime's poll, every 10 ms, up to ~12 ms after their time, measured); between two samples at
+# most SAMPLE_MAX_GAP apart the value is interpolated linearly, a longer gap holds the earlier
+# sample until the later one's time (a sparse sender's steps stay steps). SAMPLE_KEEP: the
+# samples kept per source.
+SAMPLE_DELAY = 0.02
+SAMPLE_MAX_GAP = 0.02
+SAMPLE_KEEP = 0.25
+
+# A UI showing the sources' values (SourceTracker: the modulation screen, learn) asks for them with
+# watch_sources(): owners that read only their bound sources' samples (Anton's lane reader, API 14)
+# read all of them until WATCH_TIME after the last ask
+WATCH_TIME = 2.0
 
 
 # ------------------------------------------------------------------------------
@@ -49,6 +65,10 @@ class ModulationSource:
 
     kind = "external"
     stored = False
+    timed = False           # True: the tick reads value_at(now - SAMPLE_DELAY) (SampledSource)
+    bound = False           # a binding uses it (kept by the manager, also for a dormant binding's id)
+    on_bound = None         # owner's callable(source) when bound changes: called with the manager's
+                            # lock held (and the caller's locks): only flag or queue there
 
     def __init__(self, source_id, name=None, bipolar=True, owner=None):
         self.id = source_id
@@ -69,6 +89,79 @@ class ModulationSource:
 
     def get_info(self):
         return {"id": self.id, "name": self.name, "kind": self.kind, "bipolar": self.bipolar}
+
+
+class SampledSource(ModulationSource):
+    """An external source whose owner pushes timestamped samples (an Anton lane, API 13/14):
+    the tick reads its value at a time in the recent past (value_at), interpolated between the
+    samples around it, instead of the latest value: a smooth curve however the samples arrive.
+
+    One thread pushes (push_samples, restart), any thread reads: the samples are one tuple pair,
+    replaced as a whole. get_value() stays the latest value (a UI's display).
+    """
+
+    timed = True
+
+    def __init__(self, source_id, name=None, bipolar=True, owner=None):
+        super().__init__(source_id, name, bipolar, owner)
+        self._samples = ((), ())    # (times in us, CLOCK_MONOTONIC), values, oldest first
+        self._restart = False
+        self.restarts = 0
+
+    def push_samples(self, samples):
+        """[(time_us, value)] oldest first: appended; those older than SAMPLE_KEEP before the
+        newest go. A sample older than the last one (another clock) starts over."""
+        if not samples:
+            return
+        times, values = self._samples
+        if self._restart:
+            self._restart = False
+            times, values = (), ()
+        times, values = list(times), list(values)
+        for t, v in samples:
+            if times and t < times[-1]:
+                times, values = [], []
+                self.restarts += 1
+            times.append(t)
+            values.append(v)
+        cut = bisect_right(times, times[-1] - int(SAMPLE_KEEP * 1e6))
+        if cut >= len(times):
+            cut = len(times) - 1
+        self._samples = (tuple(times[cut:]), tuple(values[cut:]))
+        self._value = values[-1]
+
+    def push(self, value):
+        """An untimed value: a sample now"""
+        self.push_samples([(monotonic_us(), value)])
+
+    def restart(self):
+        """Samples were lost (a ring overflowed): the next ones start anew, no interpolation
+        across the gap; until their time the value holds the first of them"""
+        self._restart = True
+        self.restarts += 1
+
+    def value_at(self, t_us):
+        """The value at time t_us (CLOCK_MONOTONIC us): interpolated between the samples
+        around it (at most SAMPLE_MAX_GAP apart, else the earlier one); before the first sample
+        the first, after the last the last (held); None without samples"""
+        times, values = self._samples
+        if not times:
+            return self._value
+        i = bisect_right(times, t_us)
+        if i == 0:
+            return values[0]
+        if i == len(times):
+            return values[-1]
+        t0, t1 = times[i - 1], times[i]
+        v0 = values[i - 1]
+        if t1 - t0 > SAMPLE_MAX_GAP * 1e6:
+            return v0
+        return v0 + (values[i] - v0) * (t_us - t0) / (t1 - t0)
+
+
+def monotonic_us():
+    """CLOCK_MONOTONIC in microseconds (monotonic()'s clock), as the Anton lanes' time_us"""
+    return monotonic_ns() // 1000
 
 
 class LFOSource(ModulationSource):
@@ -230,7 +323,7 @@ class ModulationManager:
     """Modulation sources and bindings, and the scheduler thread applying them.
 
     One thread ticks at TICK_RATE while there are bindings: it reads each bound source's
-    latest value, sums each target's offset and sends the targets whose effective value
+    value (a timed source's at now - SAMPLE_DELAY, others' latest or computed for now), sums each target's offset and sends the targets whose effective value
     changed, at most modulation_max_sends_per_tick per engine (the rest stay pending, in
     order, for the next ticks: the latest value goes when their turn comes).
     """
@@ -241,6 +334,7 @@ class ModulationManager:
         self.lock = RLock()
         self.sources = {}           # id => ModulationSource (copied on write: the tick reads it without the lock)
         self.bindings = ()          # tuple of ModulationBinding (copied on write)
+        self.watched_until = 0.0    # watch_sources(): a UI shows the sources' values until then
         self.targets = {}           # (proc_id, symbol) => zctrl, the modulated targets (tick thread only)
         self.pending = {}           # engine => {(proc_id, symbol): zctrl} waiting to be sent (tick thread only)
         self.cc_sources = ()        # MidiCCSource tuple, for the MIDI thread
@@ -275,8 +369,37 @@ class ModulationManager:
                 self._set_bindings(tuple(b for b in self.bindings if b.source_id != source_id))
 
     def _set_sources(self, sources):
+        gone = [s for sid, s in self.sources.items() if sources.get(sid) is not s]
         self.sources = sources
         self.cc_sources = tuple(s for s in sources.values() if isinstance(s, MidiCCSource))
+        for source in gone:
+            self._mark_bound(source, False)
+        self._update_bound()
+
+    def _update_bound(self):
+        """Each source's bound flag after a change of the sources or the bindings (lock held)"""
+        ids = {b.source_id for b in self.bindings}
+        for source in self.sources.values():
+            self._mark_bound(source, source.id in ids)
+
+    @staticmethod
+    def _mark_bound(source, bound):
+        if source.bound == bound:
+            return
+        source.bound = bound
+        if source.on_bound is not None:
+            try:
+                source.on_bound(source)
+            except Exception as e:
+                logging.warning(f"Modulation source {source.id}: on_bound => {e}")
+
+    def watch_sources(self, seconds=WATCH_TIME):
+        """A UI shows the sources' values (any thread): sources read only while bound are read
+        for the next seconds too (sources_watched)"""
+        self.watched_until = max(self.watched_until, monotonic() + seconds)
+
+    def sources_watched(self, now=None):
+        return (monotonic() if now is None else now) < self.watched_until
 
     def get_source(self, source_id):
         return self.sources.get(source_id)
@@ -433,6 +556,7 @@ class ModulationManager:
 
     def _set_bindings(self, bindings):
         self.bindings = bindings
+        self._update_bound()
         if bindings:
             self._start()
         else:
@@ -566,12 +690,13 @@ class ModulationManager:
             now = monotonic()
         self.stats["ticks"] += 1
         sources = self.sources
+        t_us = int((now - SAMPLE_DELAY) * 1e6)     # the timed sources' time
         offsets = {}    # key => [zctrl, offset, lo, hi]
         for b in self.bindings:
             source = sources.get(b.source_id)
             if source is None:
                 continue
-            val = source.get_value(now)
+            val = source.value_at(t_us) if source.timed else source.get_value(now)
             if val is None:
                 continue
             zctrl = self._resolve(b.proc_id, b.symbol)

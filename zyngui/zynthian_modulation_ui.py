@@ -105,6 +105,9 @@ class SourceTracker:
             self.started = now
             self.history.clear()
         sources = self.manager.sources if self.manager is not None else {}
+        watch = getattr(self.manager, "watch_sources", None)
+        if watch is not None:
+            watch()     # sources read only while bound (Anton's lanes) are read while shown
         for sid in list(self.history):
             if sid not in sources:
                 del self.history[sid]

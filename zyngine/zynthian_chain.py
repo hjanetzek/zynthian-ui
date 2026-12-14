@@ -72,6 +72,7 @@ class zynthian_chain:
         self.midi_mute = False
         self.midi_solo = False
         self._midi_dropping = False  # the zmop's drop-notes flag as set
+        self._zmop_chan_trans = False  # the zmop translates the chain's channel to an engine channel
         self.midi_in = []
         self.midi_out = []
         self.audio_in = []
@@ -171,17 +172,14 @@ class zynthian_chain:
             self.zmop_index = iz
             self.midi_in = [f"ZynMidiRouter:ch{iz}_out"]
             lib_zyncore.zmop_reset_cc_route(iz)
-            if self.midi_chan is not None:
-                if 0 <= self.midi_chan < 16:
-                    lib_zyncore.zmop_set_midi_chan(iz, self.midi_chan)
-                elif self.midi_chan == 0xffff:
-                    lib_zyncore.zmop_set_midi_chan_all(iz)
+            self.apply_zmop_midi_chan()
 
     def free_zmop(self):
         """If already using a zmop, release and reset it
         """
         if self.zmop_index is not None and self.zmop_index >= 0:
             lib_zyncore.zmop_reset_midi_chans(self.zmop_index)
+            self._zmop_chan_trans = False
             if getattr(self, "_midi_dropping", False):
                 # The next chain with this zmop gets its notes
                 lib_zyncore.zmop_set_flag_dropnote(self.zmop_index, 0)
@@ -196,15 +194,46 @@ class zynthian_chain:
         """
 
         self.midi_chan = chan
-        if self.zmop_index is not None and self.zmop_index >= 0 and self.midi_chan is not None:
-            if 0 <= self.midi_chan < 16:
-                lib_zyncore.zmop_set_midi_chan(self.zmop_index, self.midi_chan)
-            elif self.midi_chan == 0xffff:
-                lib_zyncore.zmop_set_midi_chan_all(self.zmop_index)
+        self.apply_zmop_midi_chan()
         for processor in self.get_processors():
             processor.set_midi_chan(chan)
 
         self.init_MPE()
+
+    def get_engine_midi_chan(self):
+        """The MIDI channel (0..15) the chain's synth wants its events on ("Engine channel" controller),
+        None for the chain's own channel"""
+        for slot in self.synth_slots:
+            for processor in slot:
+                get_engine_midi_chan = getattr(processor, "get_engine_midi_chan", None)
+                if get_engine_midi_chan:
+                    engine_chan = get_engine_midi_chan()
+                    if engine_chan is not None:
+                        return engine_chan
+        return None
+
+    def apply_zmop_midi_chan(self):
+        """Set the zmop's MIDI channel filter: the chain's channel, translated to the engine channel if the
+        synth has one ("Engine channel" controller). A chain on ALL channels is never translated.
+
+        Engines with their own translation (multitimbral parts, e.g. fluidsynth) set it after this, in their
+        set_midi_chan(). Only the zmop's channel map is changed: note range, transpose, tuning, CC route stay.
+        """
+        iz = self.zmop_index
+        if iz is None or iz < 0 or self.midi_chan is None:
+            return
+        if 0 <= self.midi_chan < 16:
+            engine_chan = self.get_engine_midi_chan()
+            if engine_chan is None and getattr(self, "_zmop_chan_trans", False):
+                # zmop_set_midi_chan() skips an unchanged channel: the translation would stay
+                lib_zyncore.zmop_reset_midi_chans(iz)
+            lib_zyncore.zmop_set_midi_chan(iz, self.midi_chan)
+            if engine_chan is not None:
+                lib_zyncore.zmop_set_midi_chan_trans(iz, self.midi_chan, engine_chan)
+            self._zmop_chan_trans = engine_chan is not None
+        elif self.midi_chan == 0xffff:
+            lib_zyncore.zmop_set_midi_chan_all(iz)
+            self._zmop_chan_trans = False
 
     # Enable/Disable MPE for supported synth engines:
     def init_MPE(self):
@@ -764,6 +793,9 @@ class zynthian_chain:
         if processor.engine:
             processor.engine.remove_processor(processor)
 
+        if processor.type == "MIDI Synth":
+            # The removed synth's engine channel goes with it
+            self.apply_zmop_midi_chan()
         self.set_zmop_options()
         self.rebuild_graph()
         self.purge_zctrls()

@@ -46,6 +46,7 @@ import zyngine.zynthian_lv2 as zynthian_lv2
 from zyngine.zynthian_engine import zynthian_engine, PROC_KILL_TIMEOUT
 from zyngine.zynthian_engine_prefs import engine_prefs
 from zyngine.zynthian_controller import zynthian_controller, MODULATION_FB_HOLD
+from zyngine.zynthian_processor import ENGINE_MIDI_CHAN_SYMBOL
 from zyngine.ctrlinfo import *
 
 
@@ -524,6 +525,8 @@ class zynthian_engine_jalv_base(zynthian_engine):
     def add_processor(self, processor):
         self.set_midi_chan(processor)
         super().add_processor(processor)
+        # The controllers exist now: apply the "Engine channel" controller's (default) value
+        self.apply_engine_midi_chan(processor)
 
     def get_name(self, processor=None):
         return self.plugin_name
@@ -536,7 +539,19 @@ class zynthian_engine_jalv_base(zynthian_engine):
     # ---------------------------------------------------------------------------
 
     def set_midi_chan(self, processor):
-        processor.midi_chan_engine = processor.midi_chan
+        self.apply_engine_midi_chan(processor)
+
+    def apply_engine_midi_chan(self, processor):
+        """Set the channel the engine gets the chain's events and CCs on (midi_chan_engine): the "Engine channel"
+        controller's channel or, with "Chain" or on a chain on ALL channels, the chain's channel; and the zmop's
+        channel translation to it."""
+        engine_chan = processor.get_engine_midi_chan()
+        if engine_chan is not None and isinstance(processor.midi_chan, int) and 0 <= processor.midi_chan < 16:
+            processor.midi_chan_engine = engine_chan
+        else:
+            processor.midi_chan_engine = processor.midi_chan
+        if processor.chain is not None:
+            processor.chain.apply_zmop_midi_chan()
 
     # ----------------------------------------------------------------------------
     # Controllers Managament
@@ -1038,6 +1053,11 @@ class zynthian_engine_jalv_base(zynthian_engine):
     modulation_max_sends_per_tick = 16
 
     def send_controller_value(self, zctrl):
+        if zctrl.symbol == ENGINE_MIDI_CHAN_SYMBOL:
+            # Not a plugin port: the chain's MIDI channel translation
+            if zctrl.processor is not None:
+                self.set_midi_chan(zctrl.processor)
+            return
         if self.dyn_range_ctrls and self.dyn_range_ctrls.get(zctrl.symbol, False) is None:
             self.follow_send(zctrl)
             return
@@ -1083,6 +1103,10 @@ class zynthian_engine_jalv_base(zynthian_engine):
         if zctrl.graph_path is not None:
             return "set %d %.6f" % (zctrl.graph_path, value)
         return "%s=%.6f" % (zctrl.symbol, value)
+
+    def zctrl_supports_modulation(self, zctrl):
+        # The engine channel isn't a value to modulate
+        return zctrl.symbol != ENGINE_MIDI_CHAN_SYMBOL and super().zctrl_supports_modulation(zctrl)
 
     def send_modulated_values(self, zctrls):
         """One write to jalv's stdin for a modulation tick's values"""
@@ -1227,6 +1251,34 @@ class zynthian_engine_jalv(zynthian_engine_jalv_base):
             'Novachord': []
         }
     }
+
+    # Labels of the "Engine channel" controller: value 0 = the chain's channel, N = MIDI channel N
+    engine_midi_chan_labels = ["Chain"] + [str(i) for i in range(1, 17)]
+
+    def add_engine_midi_chan_ctrl(self):
+        """Add the "Engine channel" controller to the MIDI Controllers page (a page of its own if there is none or
+        it's full): the chain's MIDI channel is translated to it, e.g. to play a multitimbral plugin's part.
+        The dsp56300 plugins (Osirus, ...) default to channel 1, the channel they play on."""
+        value = 1 if self.plugin_name in self.dsp56300_plugins else 0
+        # Copies: the lists may be a ctrlinfo module's, shared by all its engines
+        self._ctrls = list(self._ctrls or []) + [[ENGINE_MIDI_CHAN_SYMBOL, {
+            'name': "Engine channel",
+            'short_name': "Engine chan",
+            'value_max': self.engine_midi_chan_labels,
+            'value': value,
+            'value_default': value,
+            'midi_autolearn': False
+        }]]
+        self._ctrl_screens = [[name, list(symbols)] for name, symbols in (self._ctrl_screens or [])]
+        for screen in reversed(self._ctrl_screens):
+            if screen[0].startswith('MIDI Controllers'):
+                if len(screen[1]) < 4:
+                    screen[1].append(ENGINE_MIDI_CHAN_SYMBOL)
+                    return
+                break
+        n = sum(1 for screen in self._ctrl_screens if screen[0].startswith('MIDI Controllers'))
+        name = 'MIDI Controllers' if n == 0 else f'MIDI Controllers {n + 1}'
+        self._ctrl_screens.append([name, [ENGINE_MIDI_CHAN_SYMBOL]])
 
     # ----------------------------------------------------------------------------
     # ZynAPI variables
@@ -1376,6 +1428,9 @@ class zynthian_engine_jalv(zynthian_engine_jalv_base):
                             self._ctrls.append([ctrl_name] + self.plugin_ctrl_info['ctrls'][ctrl_name])
                 except Exception as e:
                     logging.error(f"Error setting MIDI controllers for '{self.plugin_name}' => {e}")
+
+            if self.type == 'MIDI Synth':
+                self.add_engine_midi_chan_ctrl()
 
             #logging.debug(f"CTRLS => {self._ctrls}")
             #logging.debug(f"CTRL_SCREENS => {self._ctrl_screens}")
@@ -1570,15 +1625,11 @@ class zynthian_engine_jalv(zynthian_engine_jalv_base):
 
     def set_midi_chan(self, processor):
         super().set_midi_chan(processor)
+        # The dsp56300 plugins (engine channel 1) get it from the "Engine channel" controller's default
         if self.plugin_name == "Triceratops":
-            self.lv2_zctrl_dict["midi_channel"].set_value(processor.midi_chan + 1.5)
+            self.lv2_zctrl_dict["midi_channel"].set_value(processor.midi_chan_engine + 1.5)
         elif self.plugin_name.startswith("SO-"):
-            self.lv2_zctrl_dict["channel"].set_value(processor.midi_chan)
-        elif self.plugin_name in self.dsp56300_plugins:
-            processor.midi_chan_engine = 0
-            lib_zyncore.zmop_set_midi_chan_trans(processor.chain.zmop_index,
-                                                 processor.midi_chan,
-                                                 processor.midi_chan_engine)
+            self.lv2_zctrl_dict["channel"].set_value(processor.midi_chan_engine)
 
     # ----------------------------------------------------------------------------
     # Bank Managament

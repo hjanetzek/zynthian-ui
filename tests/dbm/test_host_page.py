@@ -742,6 +742,285 @@ class GridModeTest(unittest.TestCase):
         self.assertEqual(self.sel(), (0, 1, 1, 0))
 
 
+MINI_FILE = zynstubs.UI_DIR / "tests" / "unit" / "data" / "anton" / "grid-test-mini-pages-native.json"
+MINI_SECTION = 1        # the Mini source's slot: after Helm
+MINI_PAGE = 3           # its first host page: after Helm's three
+
+
+def anton_pages(copies=1):
+    """anton-ctrl's Grid_Test_Mini (an Electra One Mini preset: Main, Upper, Lower, Empty) through
+    the Anton engine's own functions (zynthian_engine_anton; its wrapper zynlibs.anton stubbed
+    while it is imported): (params, screens, widgets, native pages); copies > 1: the pages again,
+    named "<name> <n>" (more Mini pages than a host page holds)"""
+    import copy
+    import importlib
+    import json
+    import types
+    saved = {name: sys.modules.get(name) for name in ("zynlibs.anton", "zynlibs.anton.anton",
+                                                      "zyngine.zynthian_anton_runtime", "zyngine.zynthian_engine_anton")}
+    pkg, lib = types.ModuleType("zynlibs.anton"), types.ModuleType("zynlibs.anton.anton")
+
+    class AntonError(Exception):
+        pass
+    lib.__getattr__ = lambda name: AntonError if name == "AntonError" else 0
+    pkg.anton = lib
+    sys.modules.update({"zynlibs.anton": pkg, "zynlibs.anton.anton": lib})
+    try:
+        ee = importlib.import_module("zyngine.zynthian_engine_anton")
+        pages = json.loads(MINI_FILE.read_text())
+        params, screens = ee.params_from_pages(pages)
+        widgets = ee.widgets_from_pages(pages, params)
+        native = ee.native_pages(pages, params, widgets)
+    finally:
+        for name, module in saved.items():
+            if module is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = module
+    for n in range(2, copies + 1):
+        for np in native[:4]:
+            np = copy.deepcopy(np)
+            np["name"] = f"{np['name']} {n}"
+            native.append(np)
+    return params, screens, widgets, native
+
+
+class MiniEngine(zynstubs.FakeEngine):
+    """The Mini source's zctrls' engine: a momentary pad's presses recorded"""
+
+    def __init__(self):
+        super().__init__()
+        self.presses = []
+
+    def send_controller_press(self, zctrl, on):
+        self.presses.append((zctrl.symbol, on))
+
+
+def mini_processor(state, copies=1):
+    """A Lua source with Grid_Test_Mini on the active chain after Helm: its zctrls with the
+    recording's options, its engine's native pages, widgets, pushes (switch_control) and widget
+    knobs (widget_pot) recorded"""
+    from zyngine.zynthian_controller import zynthian_controller
+    params, screens, widgets, native = anton_pages(copies)
+    proc = state.add_processor(1, "Mini", [(title, list(symbols)) for title, symbols in screens], type="MIDI Tool")
+    chain = state.chain_manager.get_active_chain()
+    chain.processors.remove(proc)
+    chain.processors.insert(MINI_SECTION, proc)
+    engine = MiniEngine()
+    options = {p.symbol: dict(p.options) for p in params}
+    proc.controllers_dict = {}
+    for title, symbols in screens:
+        zctrls = [zynthian_controller(engine, s, dict(options[s], processor=proc)) for s in symbols]
+        proc.ctrl_screens_dict[title] = zctrls
+        proc.controllers_dict.update((z.symbol, z) for z in zctrls)
+    proc.zengine = engine
+    proc.switches, proc.pots = [], []
+    proc.engine.get_anton_pages = lambda: native
+    proc.engine.get_anton_widgets = lambda: [dict(w) for w in widgets]
+    proc.engine.switch_control = lambda control, pot, down: proc.switches.append((control, pot, bool(down))) or True
+    proc.engine.widget_pot = lambda control, pot, event, delta=0, fine=False, steps=None: \
+        proc.pots.append((control, pot, event, delta)) or True
+    return proc
+
+
+@unittest.skipUnless(grid_model_available(), f"no Grid model in {zynstubs.UI_DIR}")
+class MiniSectionTest(unittest.TestCase):
+    """Grid mode's Mini sections (host_page.py): a Lua source's Mini pages a row of 8 each, up
+    to 6 a host page, their context buttons after the grid; the other sections' 6 columns"""
+
+    setUp = HostPagesTest.setUp
+    run_commands = HostPagesTest.run_commands
+    report = HostPagesTest.report
+    sel = GridModeTest.sel
+
+    def mini(self, copies=1, show=GRID_SHOW):
+        self.proc = mini_processor(self.state, copies)
+        self.z = self.proc.controllers_dict
+        self.commands = handler(self.state)
+        self.run_commands(show, f"int\thostpage\tsection\t{MINI_SECTION}")
+        return self.report()[M.HOST_PAGE_EPOCH]
+
+    def gm(self):
+        return self.commands.host_pages.gm
+
+    def cell(self, cell, epoch, *lines):
+        """Commands on a cell: "press" (down and up), "down", "up", "touch 1", "turn 3"..."""
+        out = []
+        for line in lines:
+            if line == "press":
+                out += [f"int\thostpage\tcell/{cell}/press/{epoch}\t1", f"int\thostpage\tcell/{cell}/press/{epoch}\t0"]
+            elif line in ("down", "up"):
+                out.append(f"int\thostpage\tcell/{cell}/press/{epoch}\t{int(line == 'down')}")
+            elif line == "reset":
+                out.append(f"noArg\thostpage\tcell/{cell}/reset/{epoch}")
+            else:
+                verb, value = line.split()
+                path = {"turn": "turn/detent/normal", "travel": "turn/travel/normal", "touch": "touch"}[verb]
+                out.append(f"int\thostpage\tcell/{cell}/{path}/{epoch}\t{value}")
+        self.run_commands(*out)
+
+    def test_mini_host_page(self):
+        """A row of 8 a Mini page (pots 1-4 columns 0-3, 5-8 columns 4-7), named after it; its
+        context buttons at 8 * rows + row * 4 + k; the same on the full surface's show"""
+        for show in (GRID_SHOW, show_line(6, 6, layout="grid")):
+            self.setUp()
+            self.mini(show=show)
+            seen = self.seen
+            self.assertEqual((seen[M.HOST_PAGE_COLUMNS], seen[M.HOST_PAGE_ROWS], seen[M.HOST_PAGE_COUNT]), (8, 4, 6), show)
+            self.assertEqual(cells(seen, M.HOST_PAGE_NAME, 2, 3), ["Helm S12/S13", "Mini Main/Upper/Lower/Empty", "Reverb Room"])
+            self.assertEqual(cells(seen, M.HOST_SECTION_NAME, 0, 4), ["Helm", "Mini", "Reverb", "Mixer"])
+            self.assertEqual(self.sel(), (MINI_PAGE, 0, 0, MINI_SECTION))
+            self.assertEqual(seen[M.HOST_SET_COUNT], 4)
+            self.assertEqual(cells(seen, M.HOST_SET_NAME, 0, 4), ["Main", "Upper", "Lower", "Empty"])
+            self.assertEqual(cells(seen, M.HOST_SET_SECTION, 0, 4), [MINI_SECTION] * 4)
+            # The grid: Wide over 2 columns, Scope a widget over both pot rows (columns 3 and 7)
+            self.assertEqual(cells(seen, M.HOST_CELL_NAME, 0, 32),
+                             ["Wide", "", "Wave", "Scope", "Tune", "Depth", "", "",
+                              "U1", "U2", "U3", "U4", "", "", "", "",
+                              "", "", "", "", "L List", "L Wide", "", "",
+                              "", "", "", "", "", "", "", ""])
+            self.assertEqual(cells(seen, M.HOST_CELL_KIND, 0, 8), [1, 0, 2, 5, 1, 1, 0, 0])
+            self.assertEqual(cells(seen, M.HOST_CELL_SET, 0, 32), [r for r in range(4) for _ in range(8)])
+            self.assertEqual(seen[M.HOST_CELL_TEXT | 2 << 16], "Saw")
+            self.assertEqual(seen[M.HOST_CELL_SELECTED], 0)
+            # The context buttons: Run (a toggle pad), Tap (momentary), Mode (switch callback),
+            # Next (momentary); Upper none; Lower L Pad (a toggle); Empty none
+            self.assertEqual(cells(seen, M.HOST_CELL_NAME, 32, 16),
+                             ["Run", "Tap", "Mode", "Next", "", "", "", "", "L Pad", "", "", "", "", "", "", ""])
+            self.assertEqual(cells(seen, M.HOST_CELL_KIND, 32, 16), [3, 4, 4, 4, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0])
+            self.assertEqual(cells(seen, M.HOST_CELL_ENABLED, 32, 9), [True] * 4 + [False] * 4 + [True])
+            self.assertEqual(cells(seen, M.HOST_CELL_SET, 32, 16), [r for r in range(4) for _ in range(4)])
+            self.assertEqual(seen[M.HOST_CELL_COLOR | 32 << 16], (0xF4, 0x95, 0x00))
+            self.assertEqual(cells(seen, M.HOST_CELL_KIND, 48, 24), [0] * 24, "nothing after the buttons")
+
+    def test_rows_capped_at_six(self):
+        """8 Mini pages: 6 on the first host page, 2 on the next; set stepping wraps the pages"""
+        self.mini(copies=2)
+        seen = self.seen
+        self.assertEqual((seen[M.HOST_PAGE_ROWS], seen[M.HOST_PAGE_COUNT], seen[M.HOST_SET_COUNT]), (6, 7, 6))
+        self.assertEqual(cells(seen, M.HOST_PAGE_NAME, 3, 2),
+                         ["Mini Main/Upper/Lower/Empty/Main 2/Upper 2", "Mini Lower 2/Empty 2"])
+        self.assertEqual(cells(seen, M.HOST_SET_NAME, 0, 6), ["Main", "Upper", "Lower", "Empty", "Main 2", "Upper 2"])
+        self.assertEqual(cells(seen, M.HOST_CELL_NAME, 48, 4), ["Run", "Tap", "Mode", "Next"], "the buttons after 6 rows")
+        self.assertEqual(seen[M.HOST_CELL_NAME | 32 << 16], "Wide", "row 4: Main 2")
+        self.run_commands("int\thostpage\tset\t5")
+        self.assertEqual(self.sel(), (3, 5, 5, MINI_SECTION))
+        self.run_commands("int\thostpage\tpage/first\t4")
+        out = self.report()
+        self.assertEqual(self.sel(), (4, 0, 0, MINI_SECTION))
+        self.assertEqual((out[M.HOST_PAGE_ROWS], self.seen[M.HOST_SET_COUNT]), (2, 2))
+        self.assertEqual(cells(self.seen, M.HOST_SET_NAME, 0, 2), ["Lower 2", "Empty 2"])
+        self.assertEqual(cells(self.seen, M.HOST_CELL_NAME, 16, 4), ["L Pad", "", "", ""], "the buttons after 2 rows")
+        self.assertEqual(self.gm().page, 6)
+        self.run_commands("int\thostpage\tpage/last\t3")
+        self.assertEqual((self.sel(), self.gm().page), ((3, 5, 5, MINI_SECTION), 5))
+
+    def test_turns_and_presses_on_other_pages(self):
+        """Turns, resets and touches act on the cell's page, the source's current one or not; a
+        press makes its page the active set (a pushed control's push both edges)"""
+        epoch = self.mini()
+        z = self.z
+        self.assertEqual(self.gm().page, 0)
+        self.cell(8, epoch, "turn 3")
+        self.cell(21, epoch, "travel 64")
+        self.assertEqual((z["e20"].value, z["e31"].value > 0), (3, True))
+        self.cell(8, epoch, "reset")
+        self.assertEqual(z["e20"].value, 0)
+        self.assertEqual(self.gm().page, 0, "turns don't move the active set")
+        # Scope: a widget's knob (pot 4), its push to its switch callback
+        self.run_commands("int\thostpage\tset\t1")
+        self.assertEqual(self.sel()[1], 1)
+        self.cell(3, epoch, "touch 1", "turn 2", "touch 0", "down")
+        self.assertEqual(self.proc.pots, [(3, 4, 1, 0), (3, 4, 2, 2), (3, 4, 3, 0)])
+        self.assertEqual((self.proc.switches, self.sel()[1]), ([(3, 4, True)], 0), "held, its page the active set")
+        self.cell(3, epoch, "up")
+        self.assertEqual(self.proc.switches, [(3, 4, True), (3, 4, False)])
+        # A list (L List, Lower) steps; its page the active set; the epoch stays on the host page
+        self.cell(20, epoch, "press")
+        self.assertEqual((z["e30"].get_value2label(), self.sel()[1], self.gm().row), ("Two", 2, 1))
+        self.assertEqual((self.seen[M.HOST_PAGE_EPOCH], self.seen[M.HOST_CELL_SELECTED]), (epoch, 20))
+        self.assertEqual(self.commands.host_pages.dropped, 0)
+
+    def test_context_buttons(self):
+        """A toggle pad switches on the press, a momentary pad is held while pressed (lit), a
+        switch callback hears both edges; an empty slot does nothing; another row's button makes
+        its page the active set"""
+        epoch = self.mini()
+        z = self.z
+        self.cell(32, epoch, "press")
+        self.assertEqual(z["e6"].value, 1)
+        self.assertTrue(self.report(full=False).get(M.HOST_CELL_ON | 32 << 16), "Run on")
+        self.cell(33, epoch, "down")
+        self.assertEqual(self.proc.zengine.presses, [("e7", True)])
+        self.assertTrue(self.report(full=False).get(M.HOST_CELL_ON | 33 << 16), "Tap lit while held")
+        self.cell(33, epoch, "up")
+        self.assertEqual(self.proc.zengine.presses, [("e7", True), ("e7", False)])
+        self.assertIs(self.report(full=False).get(M.HOST_CELL_ON | 33 << 16), False)
+        mode = z["e8"].value
+        self.cell(34, epoch, "press")
+        self.assertEqual((self.proc.switches, z["e8"].value), ([(8, 11, True), (8, 11, False)], mode))
+        self.cell(37, epoch, "press")
+        self.assertEqual(self.sel()[1], 0, "an empty slot: nothing")
+        self.cell(40, epoch, "press")
+        self.assertEqual((z["e32"].value, self.sel()[1]), (1, 2), "L Pad: Lower the active set")
+
+    def test_mixed_chain(self):
+        """Helm's packed pages (6 columns), the Mini section (8), Reverb (6): section and page
+        commands cross them, each host page with its own geometry"""
+        self.mini()
+        geometry = lambda: (self.seen[M.HOST_PAGE_COLUMNS], self.seen[M.HOST_PAGE_ROWS])  # noqa: E731
+        self.assertEqual(geometry(), (8, 4))
+        self.run_commands("int\thostpage\tpage/last\t2")
+        self.assertEqual((self.sel(), geometry()), ((2, 1, 1, 0), (6, 6)))
+        self.assertEqual(self.seen[M.HOST_CELL_KIND | 40 << 16], 0, "no button cells left over")
+        self.run_commands("int\thostpage\tpage/first\t3")
+        self.assertEqual((self.sel(), geometry()), ((3, 0, 0, 1), (8, 4)))
+        self.run_commands("int\thostpage\tpage/last\t3")
+        self.assertEqual(self.sel(), (3, 3, 3, 1), "the last Mini page")
+        self.run_commands("int\thostpage\tpage/first\t4")
+        self.assertEqual((self.sel(), geometry()), ((4, 0, 0, 2), (6, 6)))
+        self.assertEqual(self.seen[M.HOST_CELL_NAME], "steps0")
+        self.run_commands("int\thostpage\tsection\t1", "int\thostpage\tset\t2")
+        self.assertEqual((self.sel(), geometry()), ((3, 2, 2, 1), (8, 4)))
+        self.run_commands("int\thostpage\tsection\t0")
+        self.assertEqual((self.sel(), geometry()), ((0, 0, 0, 0), (6, 6)))
+
+    def test_selection_shared_with_the_grid_layout(self):
+        """A Mini row is the Qt Grid layout's page (slot, page) of the source, either pot row"""
+        self.proc = mini_processor(self.state)
+        self.commands = handler(self.state)
+        screen = FakeScreen(self.gd, self.state)
+        screen.grid_layout = "grid"
+        selection = self.gd.shared_selection
+        selection.report_grid_row(1, MINI_SECTION, 2, 1, "grid")
+        self.run_commands(GRID_SHOW)
+        self.assertEqual(self.sel(), (MINI_PAGE, 2, 2, MINI_SECTION))
+        self.assertEqual(self.seen[M.HOST_CELL_SELECTED], 20, "the Qt row's first cell")
+        selection.report_grid_row(1, MINI_SECTION, 0, 1, "grid")
+        self.assertEqual(self.sel()[1:3], (0, 0), "Main's lower row: the Main set")
+        screen.queue.clear()
+        self.run_commands("int\thostpage\tset\t2", "int\thostpage\tset\t1")
+        self.assertEqual(screen.queue, [("grid_row", 1, 2, MINI_SECTION, 1), ("grid_row", 1, 1, MINI_SECTION, 0)],
+                         "a page's first row with cells")
+        screen.apply()
+        self.assertEqual(self.sel()[1], 1)
+        # Without the Grid layout: the own row following zynthian's page, the screen shows the
+        # page's zynthian screen
+        chain = self.state.chain_manager.get_active_chain()
+        pages, _ = self.gd.chain_pages(chain, chain.get_processors(), chain.current_processor)
+        upper = next(i for i, p in enumerate(pages) if p.title == "Upper" and p.section == "Mini")
+        selection.report_grid_row(1, -1, -1, -1, "")
+        screen.grid_layout = ""
+        selection.report_page(1, upper, 0)
+        self.assertEqual(self.sel()[1], 1, "zynthian's page Upper: the Upper set")
+        screen.queue.clear()
+        self.run_commands("int\thostpage\tset\t2")
+        ((kind, _chain, page, _slot, _row),) = screen.queue
+        self.assertEqual((kind, pages[page].title), ("page", "Lower"))
+        screen.apply()
+        self.assertEqual(self.sel()[1], 2)
+
+
 @unittest.skipUnless(grid_available(), f"no grid module in {zynstubs.UI_DIR} (zynthian-ui electra-grid)")
 class JamEndToEndTest(unittest.TestCase):
     """The Maschine JAM in the core with zynthian's pages (as the reference host's EndToEndTest)"""

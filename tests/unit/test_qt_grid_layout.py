@@ -291,3 +291,34 @@ def test_whole_row_without_a_kit(app, monkeypatch):
     p.tappedAt(0.0)
     p._learn(5, 5)
 
+
+
+def test_shared_grid_row(screen, app):
+    """The Grid layout's active row is shared (shared_selection.grid_row, a driver's host pages
+    in Grid mode): every change reported with the layout; a driver's request_grid_row (any
+    thread) moves it in the GUI thread, with the row's screen; another layout reports none"""
+    import time
+    cc, a, b, cm = screen
+    sel = gd.shared_selection
+    m = cc.grid_pages.model
+    assert sel.grid_row(1) == gd.GridRow(1, 0, 0, 0, "grid")
+    cc.navigate("down")
+    cc.navigate("down")                     # row 1 (windows of 4)
+    assert sel.grid_row(1)[1:] == (0, 0, 1, "grid")
+    sel.request_grid_row(1, 0, 0, 3)
+    end = time.monotonic() + 3
+    while m.row != 3 and time.monotonic() < end:
+        app.processEvents(QtCore.QEventLoop.AllEvents, 20)
+    assert m.row == 3 and sel.grid_row(1)[1:] == (0, 0, 3, "grid")
+    assert cc.pages.entries[cc.page]["title"] == "Osc 4"     # row 3 starts with Osc 4's controllers
+    sel.request_grid_row(1, 0, 0, 9)                          # no such row: nothing
+    sel.request_grid_row(2, 0, 0, 1)                          # another chain: dropped
+    for _ in range(5):
+        app.processEvents(QtCore.QEventLoop.AllEvents, 20)
+    assert m.row == 3
+    cc.set_layout_setting("v5")
+    assert sel.grid_row(1) == gd.GridRow(1, -1, -1, -1, "")
+    sel.request_grid_row(1, 0, 0, 1)                          # no Grid layout: dropped
+    for _ in range(5):
+        app.processEvents(QtCore.QEventLoop.AllEvents, 20)
+    assert sel.grid_row(1) == gd.GridRow(1, -1, -1, -1, "")

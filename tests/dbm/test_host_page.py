@@ -45,6 +45,16 @@ GRID_FILE = zynstubs.UI_DIR / "zyngui" / "zynthian_control_grid_data.py"
 GRID_MODULE = "zyngui.zynthian_control_grid_data"
 M = protocol.Msg
 JAM = "72F32A83-A697-446B-9016-64AA3F9476E4"
+# HostPageShow's layout field (DBM fb16b47): the show lines need it once the binding has it
+HAS_LAYOUT = hasattr(protocol, "HostPageLayout")
+
+
+def show_line(columns=8, rows=6, encoders=None, rows_per_set=1, value=1, layout="default"):
+    """A hostpage show line for the binding: with the layout segment only if it has the field"""
+    path = f"show/{columns}/{rows}/{columns if encoders is None else encoders}/{rows_per_set}"
+    if HAS_LAYOUT:
+        path += f"/{layout}"
+    return f"int\thostpage\t{path}\t{value}"
 
 
 def grid_available():
@@ -185,7 +195,7 @@ class HostPagesTest(unittest.TestCase):
 
     def test_reports(self):
         self.assertEqual(self.report(), {}, "nothing while not shown")
-        self.run_commands("int\thostpage\tshow/8/6/8/1\t1")
+        self.run_commands(show_line())
         out = self.report()
         # Pages: Helm's 14, the Reverb's, the mixer strip's: 16 pages, 8 rows of two, 2 windows
         self.assertEqual((out[M.HOST_PAGE_COLUMNS], out[M.HOST_PAGE_ROWS], out[M.HOST_PAGE_COUNT]), (8, 6, 2))
@@ -207,13 +217,13 @@ class HostPagesTest(unittest.TestCase):
         self.assertEqual(sorted(out), sorted([M.HOST_CELL_VALUE | 4 << 16, M.HOST_CELL_TEXT | 4 << 16]))
         self.assertEqual(out[M.HOST_CELL_TEXT | 4 << 16], "100")
         # Off: nothing more
-        self.run_commands("int\thostpage\tshow/8/6/8/1\t0")
+        self.run_commands(show_line(value=0))
         self.state.synth.controllers_dict["p10"].set_value(10)
         self.assertEqual(self.report(full=False), {})
 
     def test_commands_without_a_screen(self):
         """No owner of the shared selection (the Tk UI): requests apply at once"""
-        self.run_commands("int\thostpage\tshow/8/6/8/1\t1")
+        self.run_commands(show_line())
         epoch = self.report()[M.HOST_PAGE_EPOCH]
         synth = self.state.synth.controllers_dict
         # A detent and a strip's travel; a fine travel
@@ -256,7 +266,7 @@ class HostPagesTest(unittest.TestCase):
     def test_row_without_the_right_page(self):
         self.state = synth_state(13)
         self.commands = handler(self.state)
-        self.run_commands("int\thostpage\tshow/8/6/8/1\t1", "int\thostpage\tset\t1")
+        self.run_commands(show_line(), "int\thostpage\tset\t1")
         self.report()
         self.run_commands("int\thostpage\tpage/first\t1")
         self.report()
@@ -269,7 +279,7 @@ class HostPagesTest(unittest.TestCase):
             self.skipTest("binding without PageEnd")
         self.state = synth_state(13)
         self.commands = handler(self.state)
-        self.run_commands("int\thostpage\tshow/8/6/8/1\t1")
+        self.run_commands(show_line())
         self.report()
         self.run_commands("int\thostpage\tpage/first\t1")
         self.assertEqual(self.gd.shared_selection.get(1).page, 12, "window 1's first page")
@@ -284,7 +294,7 @@ class HostPagesTest(unittest.TestCase):
         """With the screen as the owner: requests reach it, only its reports move the JAM; a
         change on the screen (touch, encoders) is reported; the screen shows the selected page"""
         screen = FakeScreen(self.gd, self.state)
-        self.run_commands("int\thostpage\tshow/8/6/8/1\t1")
+        self.run_commands(show_line())
         out = self.report()
         epoch = out[M.HOST_PAGE_EPOCH]
         self.run_commands(f"int\thostpage\tcell/21/press/{epoch}\t1")     # row 2, right: page 5, slot 1
@@ -318,7 +328,7 @@ class HostPagesTest(unittest.TestCase):
         self.state.add_processor(1, "Player", [], type="Audio Effect")
         self.commands = handler(self.state)
         screen = FakeScreen(self.gd, self.state)
-        self.run_commands("int\thostpage\tshow/8/6/8/1\t1")
+        self.run_commands(show_line())
         epoch = self.report()[M.HOST_PAGE_EPOCH]
         pages = self.commands.host_pages.grid.pages
         page = next(i for i, p in enumerate(pages) if p.empty)
@@ -341,7 +351,7 @@ class HostPagesTest(unittest.TestCase):
         assign (HostPageCellAssign, the JAM's hold-a-row + touch-a-strip, slots 0-7) puts a
         cell's controller into slot n % 4 of page current + n // 4"""
         chain = self.zctrl_chain()
-        self.run_commands("int\thostpage\tshow/8/6/8/1\t1")
+        self.run_commands(show_line())
         out = self.report()
         epoch = out[M.HOST_PAGE_EPOCH]
         self.assertEqual(out[M.HOST_SECTION_NAME], "Helm", "no chain controllers: no section")
@@ -382,7 +392,7 @@ class HostPagesTest(unittest.TestCase):
         calls = []
         screen = FakeScreen(self.gd, self.state)
         screen.grid_zctrl_request = lambda chain, call: calls.append((chain, call))
-        self.run_commands("int\thostpage\tshow/8/6/8/1\t1")
+        self.run_commands(show_line())
         epoch = self.report()[M.HOST_PAGE_EPOCH]
         self.commands.host_pages.assign(0, epoch, 0)
         self.assertEqual(chain.zctrl_pages.pages, [], "not before the screen applies it")
@@ -398,12 +408,12 @@ class HostPagesTest(unittest.TestCase):
         log = []
         screen.grid_show_request = lambda chain: log.append(("show", chain))
         screen.grid_selection_request = lambda *args: log.append(args)
-        self.run_commands("int\thostpage\tshow/8/6/8/1\t1")
+        self.run_commands(show_line())
         self.assertEqual(log, [("show", 1), ("page", 1, 0, -1, 0)], "opened on the surface's page")
         epoch = self.report()[M.HOST_PAGE_EPOCH]
         log.clear()
         screen.shown = True
-        self.run_commands("int\thostpage\tshow/8/6/8/1\t1")
+        self.run_commands(show_line())
         self.assertEqual(log, [("show", 1)], "shown: no page request")
         epoch = self.report()[M.HOST_PAGE_EPOCH]
         log.clear()
@@ -415,7 +425,7 @@ class HostPagesTest(unittest.TestCase):
         self.run_commands(f"int\thostpage\tcell/1/press/{epoch}\t1")
         self.assertEqual(log[0], ("show", 1))
         log.clear()
-        self.run_commands("int\thostpage\tshow/8/6/8/1\t0")
+        self.run_commands(show_line(value=0))
         self.assertEqual(log, [], "off: the screen stays")
 
     def test_device_page_selects_the_screens_page(self):
@@ -440,7 +450,7 @@ class HostPagesTest(unittest.TestCase):
     def test_a_failing_chain_is_none(self):
         """An exception reading a chain's pages: reported as no page (exists false), logged once,
         the pass goes on; the chain's pages come back when they can be read"""
-        self.run_commands("int\thostpage\tshow/8/6/8/1\t1")
+        self.run_commands(show_line())
         out = self.report()
         epoch = out[M.HOST_PAGE_EPOCH]
         chain = self.state.chain_manager.get_active_chain()
@@ -466,7 +476,7 @@ class HostPagesTest(unittest.TestCase):
         self.assertEqual(self.seen[M.HOST_CELL_NAME | 0], "p00")
 
     def test_a_failing_command_is_logged(self):
-        self.run_commands("int\thostpage\tshow/8/6/8/1\t1")
+        self.run_commands(show_line())
         epoch = self.report()[M.HOST_PAGE_EPOCH]
         zctrl = self.state.synth.controllers_dict["p00"]
 
@@ -486,7 +496,7 @@ def cells(seen, key, first, count):
     return [seen.get(key | c << 16) for c in range(first, first + count)]
 
 
-GRID_SHOW = "int\thostpage\tshow/6/1/6/1\t1"     # a surface of 6 columns: Grid mode (until the layout field)
+GRID_SHOW = show_line(6, 1, layout="grid")     # the JAM strips' and the Mk2's shape: Grid mode
 NATIVE_PAGES = [{"name": "Main", "controls": [
     {"control": 1, "name": "A0", "row": 0, "column": 0, "columns": 2, "rows": 1, "symbols": ["a0"], "color": "F45C51"},
     {"control": 2, "name": "A1", "row": 0, "column": 2, "symbols": ["a1"]},
@@ -513,25 +523,46 @@ class GridModeTest(unittest.TestCase):
 
     def test_the_check(self):
         """One check (commands.host_grid_layout): HostPageShow's layout field once the binding has
-        it, else 6 columns; the other shapes keep grid8x6 / grid4x6"""
+        it (only the field), else 6 columns"""
         from types import SimpleNamespace as V
         from zyngine.ctrldev.dbm_zynthian import commands
         check = commands.host_grid_layout
-        self.assertEqual([check(V(columns=c)) for c in (6, 8, 4)], [True, False, False])
         saved = commands._HOST_PAGE_LAYOUT_GRID
-        commands._HOST_PAGE_LAYOUT_GRID = 1
         try:
+            commands._HOST_PAGE_LAYOUT_GRID = None      # an old binding: the shape
+            self.assertEqual([check(V(columns=c)) for c in (6, 8, 4)], [True, False, False])
+            self.assertTrue(check(V(columns=6, layout=0)), "no field in the binding: the layout is ignored")
+            commands._HOST_PAGE_LAYOUT_GRID = 1         # a binding with the field: only the field
             self.assertEqual([check(V(columns=8, layout=1)), check(V(columns=6, layout=0)), check(V(columns=6))],
                              [True, False, True])
         finally:
             commands._HOST_PAGE_LAYOUT_GRID = saved
+
+    def check_modes(self, shows):
         pages = self.commands.host_pages
-        for line, mode, columns in ((GRID_SHOW, True, 6), ("int\thostpage\tshow/8/6/8/1\t1", False, 8),
-                                    ("int\thostpage\tshow/4/6/4/1\t1", False, 4), (GRID_SHOW, True, 6)):
+        for line, mode, columns in shows:
             self.run_commands(line)
             self.report()
             self.assertEqual((pages.grid_mode, self.seen[M.HOST_PAGE_COLUMNS]), (mode, columns), line)
+        return pages
+
+    @unittest.skipIf(HAS_LAYOUT, "the binding has HostPageShow's layout field")
+    def test_six_columns_without_the_field(self):
+        """An old binding: a surface of 6 columns is Grid mode; the other shapes keep grid8x6 / grid4x6"""
+        pages = self.check_modes(((GRID_SHOW, True, 6), (show_line(), False, 8), (show_line(4), False, 4),
+                                  (GRID_SHOW, True, 6)))
         self.assertEqual(pages.grid.layout.name, "grid4x6", "the other layouts as before")
+
+    @unittest.skipUnless(HAS_LAYOUT, "the binding has no HostPageShow layout field")
+    def test_the_layout_field(self):
+        """The layout field alone: grid is Grid mode whatever the shape, default never (6 columns then grid4x6)"""
+        pages = self.check_modes(((GRID_SHOW, True, 6), (show_line(), False, 8), (show_line(6, 1), False, 4),
+                                  (show_line(8, 6, layout="grid"), True, 6), (show_line(4), False, 4),
+                                  (GRID_SHOW, True, 6)))
+        self.assertEqual(pages.grid.layout.name, "grid4x6", "the other layouts as before")
+        # The binary form: layout the high byte of the rows_per_set slot
+        (view,) = protocol.iter_commands(drivenbymoss.messages_from_text(GRID_SHOW))
+        self.assertEqual((view.columns, view.rows_per_set, view.layout), (6, 1, protocol.HostPageLayout.GRID))
 
     def test_rows_of_packed_pages(self):
         self.run_commands(GRID_SHOW)

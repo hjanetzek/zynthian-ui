@@ -630,6 +630,7 @@ class GridModel:
         self.special = None         # a processor shown without chain (one slot, no groups)
         self._listeners = []
         self._seen = {}             # pos -> (zctrl, value): the value snapshot of the shown cells
+        self._empty_hold = None     # (slot, page, screen): an empty page shown, zynthian kept that screen
         self.on_group = None        # f(chain_id): the owner activates the chain (and calls follow)
         self.on_screen = None       # f(slot, screen): the owner shows the screen (and calls follow)
         self.columns = columns
@@ -904,6 +905,10 @@ class GridModel:
         if s < 0:
             return False
         screen = chain_page if is_chain else screen
+        hold = self._empty_hold
+        if hold is not None and hold[:2] == (self.slot, self.page) and s == self.slot and (
+                hold[2] is None or hold[2] == screen):
+            return False
         pages = self.pages_of(s)
         if s == self.slot and 0 <= self.page < len(pages):
             page = pages[self.page]
@@ -949,7 +954,9 @@ class GridModel:
                 key = (dist, c.row, c.column)
                 if near is None or key < near[0]:
                     near = (key, c.screens[0])
-            return near[1] if near is not None else 0
+            # an empty page (no controllers): None, no screen of its own (the caller keeps
+            # zynthian's current one)
+            return near[1] if near is not None else None
         return best[1]
 
     def _go(self, slot, page, row, window, selected=None):
@@ -958,6 +965,14 @@ class GridModel:
         changed = self._set(slot, page, row, window, selected)
         screen = self._screen_of(slot, page, row, window)
         s = self.slots[slot] if 0 <= slot < len(self.slots) else None
+        # an empty page shows no screen of its own: zynthian keeps its current one, and follow()
+        # doesn't take that one as a reason to leave the page
+        self._empty_hold = None
+        if screen is None and s is not None:
+            try:
+                self._empty_hold = (slot, page, s.processor.get_current_screen_index() if s.processor else None)
+            except Exception:
+                self._empty_hold = (slot, page, None)
         if s is not None and screen is not None:
             if self.on_screen is not None:
                 self.on_screen(s, screen)
@@ -1051,7 +1066,8 @@ class GridModel:
 
     def row_screen(self, slot, page, row, window=0):
         """The zynthian screen (processor screen index, or chain controller page) of a row's
-        window: the one its first controller came from; an empty page: 0; None: no such page"""
+        window: the one its first controller came from (an empty row: its page's nearest row's);
+        None: an empty page (no screen of its own) or no such page"""
         return self._screen_of(slot, page, row, window)
 
     def select(self, pos):

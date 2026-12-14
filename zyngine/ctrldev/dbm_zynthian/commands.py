@@ -117,6 +117,22 @@ def _page_end_last(view):
     binding without the field: the first, as before"""
     end = getattr(view, "end", None)
     return _PAGE_END_LAST is not None and end is not None and int(end) == int(_PAGE_END_LAST)
+
+
+# HostPageShow's layout (the core's HostPageLayout, from dbm-surface-link): Grid mode (host_page.py)
+_HOST_PAGE_LAYOUT_GRID = getattr(getattr(protocol, "HostPageLayout", None), "GRID", None)
+
+
+def host_grid_layout(view):
+    """HostPageShow asks for Grid mode (host_page.py: the Qt Grid layout's rows of 6): its layout
+    field is HostPageLayout.GRID; a binding without the field: a surface of 6 columns (the JAM's
+    strips, the Maschine mk2's encoders)"""
+    layout = getattr(view, "layout", None)
+    if _HOST_PAGE_LAYOUT_GRID is not None and layout is not None:
+        return int(layout) == int(_HOST_PAGE_LAYOUT_GRID)
+    return int(getattr(view, "columns", 0)) == 6
+
+
 HOST_PAGE_COMMANDS = (Cmd.HOST_PAGE_SHOW, Cmd.HOST_PAGE_CELL_TURN, Cmd.HOST_PAGE_CELL_PRESS, Cmd.HOST_PAGE_CELL_TOUCH,
                       Cmd.HOST_PAGE_CELL_RESET, Cmd.HOST_PAGE_ROW, Cmd.HOST_PAGE_PAGE, Cmd.HOST_PAGE_SET, Cmd.HOST_PAGE_SECTION) \
     + ((HOST_PAGE_CELL_ASSIGN,) if HOST_PAGE_CELL_ASSIGN is not None else ())
@@ -249,6 +265,7 @@ class ZynCommandHandler(CommandHandler):
         chain_manager = getattr(self.daw, "chain_manager", None)
         if gd is not None and chain_manager is not None:
             self.host_pages = ZynHostPages(chain_manager, gd)
+            self.host_pages.on_change = lambda: self.reporter.request_full({"page"})
             self.reporter.host_pages = self.host_pages
             r(HOST_PAGE_COMMANDS, self._host_page)
         # The controller's views on zynthian's screens (views.py), with zynthian's UI only (in
@@ -294,7 +311,7 @@ class ZynCommandHandler(CommandHandler):
         pages = self.host_pages
         id_ = view.h[0]
         if id_ == Cmd.HOST_PAGE_SHOW:
-            if pages.show(view.columns, view.value):
+            if pages.show(view.columns, view.value, grid=host_grid_layout(view)):
                 self.reporter.forget_host_page()
         elif id_ == Cmd.HOST_PAGE_CELL_TURN:
             pages.turn(view.cell, view.epoch, view.unit == protocol.TurnUnit.TRAVEL, view.resolution == protocol.Resolution.FINE,
@@ -311,9 +328,10 @@ class ZynCommandHandler(CommandHandler):
             pages.select_set(int(view.value))
         elif id_ == Cmd.HOST_PAGE_SECTION:
             pages.select_section(int(view.value))
+        elif id_ == Cmd.HOST_PAGE_CELL_TOUCH:
+            pages.touch(view.cell, view.epoch, bool(view.value))
         elif HOST_PAGE_CELL_ASSIGN is not None and id_ == HOST_PAGE_CELL_ASSIGN:
             pages.assign(view.cell, view.epoch, int(view.value))
-        # HOST_PAGE_CELL_TOUCH: nothing (later: the page's widget on the screen)
 
     def _snapshot(self, view, cmd):
         """SnapshotLoad / Store / Remove {index} on zynthian's ZS3s (snapshots.py)"""

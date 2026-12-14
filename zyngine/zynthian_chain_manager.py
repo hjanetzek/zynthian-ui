@@ -22,9 +22,10 @@
 #
 # ****************************************************************************
 
+import re
 import shutil
 import logging
-from threading import Thread
+from threading import Lock, Thread, get_ident
 from time import monotonic
 
 # Zynthian specific modules
@@ -171,6 +172,8 @@ class zynthian_chain_manager:
 
         self.chains = {}  # Map of chain objects indexed by chain id
         self.zyngine_counter = 0  # Appended to engine names for uniqueness
+        self.jackname_lock = Lock()  # get_next_jackname: one allocation at a time
+        self.jacknames_reserved = {}  # Names given by get_next_jackname, not yet held by an engine: name => (thread id, time)
         self.zyngines = {}  # Map of instantiated engines, indexed by engine code
         self.processors = {}  # Dictionary of processor objects indexed by UID
         self.active_chain = None  # Active chain object => This should NEVER be None!!!
@@ -1751,10 +1754,12 @@ class zynthian_chain_manager:
                     eng_key = eng_code
                     zyngine = zynthian_engine_class(self.state_manager)
             except Exception as e:
+                self.release_jacknames()
                 logging.error(f"Can't start engine '{eng_code}' => {e}")
                 return None
 
             self.zyngines[eng_key] = zyngine
+            self.release_jacknames()
             self.zyngine_counter += 1
             # Force Jack Tempo to update
             self.state_manager.zynseq.libseq.updateJackPosition()
@@ -1838,8 +1843,16 @@ class zynthian_chain_manager:
                     del result[eng_cat]
         return result
 
+    # Seconds a name given by get_next_jackname stays reserved for its engine when start_engine
+    # doesn't release it (an engine created elsewhere): longer than a jalv may take to start
+    JACKNAME_RESERVE_SECONDS = 120
+
     def get_next_jackname(self, jackname, sanitize=True):
-        """Get the next available jackname
+        """Get the next available jackname: "<stub>-NN" with the lowest NN no processor, engine
+        or JACK client has. A name counts as NN's whatever follows "<stub>-NN" ("Obxd-01-237", a
+        client PipeWire renamed; "Obxd-01-01", jackd's rename) and also with pipewire-jack's
+        placeholder prefix "pw-". The name is reserved until start_engine has the engine (or
+        JACKNAME_RESERVE_SECONDS): engines started at the same time get different names.
 
         jackname : stub of jackname
         """
@@ -1849,18 +1862,40 @@ class zynthian_chain_manager:
             # So, for avoiding problems, jack names shouldn't contain regex characters.
             if sanitize:
                 jackname = re.sub(r"[\_]{2,}", "_", re.sub(r"[\s\'\*\(\)\[\]]", "_", jackname))
-            names = set()
-            for processor in self.get_processors():
-                jn = processor.get_jackname()
-                if jn is not None and jn.startswith(jackname):
-                    names.add(jn)
-            i = 1
-            while f"{jackname}-{i:02}" in names:
-                i += 1
-            return f"{jackname}-{i:02}"
+            with self.jackname_lock:
+                now = monotonic()
+                for name, (thread_id, t) in list(self.jacknames_reserved.items()):
+                    if now - t > self.JACKNAME_RESERVE_SECONDS:
+                        del self.jacknames_reserved[name]
+                names = set(self.jacknames_reserved)
+                for processor in self.get_processors():
+                    names.add(processor.get_jackname())
+                for engine in list(self.zyngines.values()):
+                    names.add(getattr(engine, "jackname", None))
+                names |= zynautoconnect.get_client_names()
+                pattern = re.compile(r"(?:pw-)?" + re.escape(jackname) + r"-(\d+)(?:-|:|$)")
+                used = set()
+                for name in names:
+                    m = pattern.match(name) if name else None
+                    if m:
+                        used.add(int(m.group(1)))
+                i = 1
+                while i in used:
+                    i += 1
+                name = f"{jackname}-{i:02}"
+                self.jacknames_reserved[name] = (get_ident(), now)
+                return name
         except Exception as e:
             logging.error(e)
             return f"{jackname}-00"
+
+    def release_jacknames(self):
+        """Release the names get_next_jackname reserved for this thread's engine: start_engine,
+        when the engine and its processor have it (or its start failed)"""
+        with self.jackname_lock:
+            for name, (thread_id, t) in list(self.jacknames_reserved.items()):
+                if thread_id == get_ident():
+                    del self.jacknames_reserved[name]
 
     def reload_engine_preset_info(self, eng_code):
         """Reload preset info for an engine

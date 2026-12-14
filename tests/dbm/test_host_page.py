@@ -789,6 +789,15 @@ class JamEndToEndTest(unittest.TestCase):
         self.advance(200)
         notifications = self.bridge.take_notifications()
         self.assertTrue(any(n.startswith("Surface: ") for n in notifications), notifications)
+        # The core's surface: the Grid layout (DBM b7c473e: HostPageShow 6/6/6/1/grid) or 8 x 6
+        if self.bridge.commands.host_pages.grid_mode:
+            self.grid_surface()
+        else:
+            self.default_surface()
+        self.assertEqual(self.bridge.core_errors(), [])
+
+    def default_surface(self):
+        """The 8 x 6 surface (HostPageShow 8/6/8/1/default): zynthian's pages, two to a row"""
         mixer, osc = self.led(1, 1), self.led(6, 1)
         self.assertEqual(self.led(0, 1), mixer + 1, "the selected cell (page 0, its first)")
         # A press on mode1 (cell 5): the screen selects page 1 and the cell; the JAM follows
@@ -803,20 +812,73 @@ class JamEndToEndTest(unittest.TestCase):
         self.assertEqual(self.led(0, 2), osc + 2)
         # Strip 1 turns row 2's first cell (p20) by its travel
         p20 = self.state.synth.controllers_dict["p20"]
-        self.cc(20, 127)
-        for position in (30, 50, 70, 90):
-            self.cc(8, position)
-            self.advance(30)
-        self.cc(20, 0)
-        self.advance(100)
+        self.strip(0)
         self.assertGreater(p20.value, 64)
         # PAGE RIGHT: the second window, its first page on the screen
         self.cc(93, 127)
         self.cc(93, 0)
         self.advance(100)
         self.assertEqual(self.gd.shared_selection.get(1).page, 12)
-        self.assertEqual(self.bridge.core_errors(), [])
 
+    def strip(self, index):
+        """A swipe up on strip index (0-7) by its travel"""
+        self.cc(20 + index, 127)
+        for position in (30, 50, 70, 90):
+            self.cc(8 + index, position)
+            self.advance(30)
+        self.cc(20 + index, 0)
+        self.advance(100)
+
+    def grid_surface(self):
+        """The Grid layout (HostPageShow 6/6/6/1/grid): the Grid model's rows of 6 (Helm's
+        screens a row each, 6 rows a page) in pad rows 2-7 x pad columns 2-7 (cell = row * 6 +
+        column), the active row's cells on strips 2-7"""
+        synth = self.state.synth.controllers_dict
+        selection = self.gd.shared_selection
+        # Row 0 (S0: p00 mode0 toggle0 float0) active, its first cell selected (a level up),
+        # the other rows a level lower; pad columns 1 and 8 and the row's empty cells off
+        level = self.led(2, 1)
+        self.assertEqual((self.led(1, 1), self.led(2, 2)), (level + 1, level - 1), "row 0 active, p00 selected")
+        self.assertEqual([self.led(x, 1) or 0 for x in (0, 5, 6, 7)], [0, 0, 0, 0])
+        # A press on mode1 (cell 7: row 1, column 1): the screen selects S1 and the cell; the JAM follows
+        self.pad(2, 2)
+        self.advance(100)
+        self.assertEqual(selection.get(1)[1:3], (1, 1))
+        self.assertEqual(synth["mode1"].get_value2label(), "square", "a list steps")
+        self.assertEqual((self.led(2, 2), self.led(1, 2), self.led(1, 1)), (level + 1, level, level - 1),
+                         "row 1 active, mode1 selected")
+        # The screen changes the selection (S2, its first cell): the JAM follows
+        selection.report_page(1, 2, 0)
+        self.advance(100)
+        self.assertEqual((self.led(1, 3), self.led(2, 3), self.led(2, 2)), (level + 1, level, level - 1))
+        # Strip 2 turns the active row's first cell (p20) by its travel; strips 1 and 8 nothing
+        values = {name: zctrl.value for name, zctrl in synth.items()}
+        for index in (0, 7):
+            self.strip(index)
+        self.assertEqual({name: zctrl.value for name, zctrl in synth.items()}, values, "strips 1 and 8 off")
+        self.strip(1)
+        self.assertGreater(synth["p20"].value, 64)
+        # The main encoder steps the rows: S3; from the page's last row (S5) the next page's first
+        # (S6, zynthian's page 6), back over it the last row again
+        self.cc(57, 1)
+        self.advance(100)
+        self.assertEqual(selection.get(1).page, 3)
+        self.assertEqual((self.led(1, 4), self.led(2, 4), self.led(1, 3)), (level + 1, level, level - 1))
+        selection.report_page(1, 5, 0)
+        self.advance(100)
+        self.cc(57, 1)
+        self.advance(100)
+        self.assertEqual(selection.get(1).page, 6, "the next page")
+        self.assertEqual(self.led(1, 1), level + 1, "its first row active")
+        self.cc(57, 127)
+        self.advance(100)
+        self.assertEqual(selection.get(1).page, 5, "back: the previous page's last row")
+        self.assertEqual(self.led(1, 6), level + 1)
+        # PAGE RIGHT: the next page (S6-S11), its first row on the screen
+        self.cc(93, 127)
+        self.cc(93, 0)
+        self.advance(100)
+        self.assertEqual(selection.get(1).page, 6)
 
 if __name__ == "__main__":
     unittest.main()

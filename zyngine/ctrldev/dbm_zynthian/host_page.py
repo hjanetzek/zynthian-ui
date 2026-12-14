@@ -63,7 +63,30 @@ source.
 - **Errors**: a chain whose pages fail to read is reported as none (``exists`` false, logged
   once); a failing command is logged (commands.py), the driver goes on.
 
-Cell kinds: empty 0, float/integer 1 (fader), list 2, toggle 3, trigger 4, path 6 (action).
+- **Grid mode** (``show`` with ``grid``: commands.py's ``host_grid_layout``, the core's
+  ``HostPageShow`` layout "grid"; the Maschine JAM's strips, the Maschine mk2): the pages are the
+  Qt **Grid layout**'s (``zyngui.zynthian_grid_model.GridModel``, 6 x 6: an Anton source's
+  native pages, the packed rows of 6 of other processors), a GridModel of its own on the tick
+  thread (the model isn't thread safe; built again when chain_pages' signature changes):
+
+  - a host page is a page of a slot (the chain controllers, each processor, the mixer strip; in
+    the model's order), its name the slot's and the page's; a section is a slot;
+  - **a set is a row of 6** (``HostSetCount`` the page's rows, at least 1), named after the
+    row's group labels (else the page's name); the cells of a row are cells row * 6 + column,
+    ``HostCellSet`` the row; a cell spanning columns (a Lua widget, a control of a native page)
+    is reported on its first column, the columns it covers are empty and dark (an envelope:
+    a fader per stage, its columns' controllers);
+  - **the active row is shared with the Grid layout** (``shared_selection.grid_row``, reported
+    by chain control while it shows the "grid" layout): set / page / section commands become
+    ``request_grid_row`` (the screen moves its row, reports it, the core follows); without the
+    Grid layout on the screen (another layout, no screen) the row is this model's, following
+    zynthian's selected page (GridModel.follow) and requesting the page of the row's screen;
+  - cells: turns (detent, travel), resets and presses as in the other layouts; a momentary
+    controller is held while pressed (zctrl.press); a Lua widget's cell turns and touches the
+    widget's knob of its first column (engine.widget_pot).
+
+Cell kinds: empty 0, float/integer 1 (fader), list 2, toggle 3, trigger 4, relative 5 (a Lua
+widget's knob), path 6 (action).
 """
 
 import importlib
@@ -73,7 +96,7 @@ from dbm_host.reporter import M
 
 logger = logging.getLogger("dbm_zynthian")
 
-KINDS = {"empty": 0, "float": 1, "integer": 1, "list": 2, "toggle": 3, "trigger": 4, "path": 6}
+KINDS = {"empty": 0, "float": 1, "integer": 1, "list": 2, "toggle": 3, "trigger": 4, "relative": 5, "path": 6}
 EMPTY_COLOR = (0, 0, 0)
 
 # The keys of a cell's values (cell << 16), built once
@@ -93,6 +116,33 @@ def grid_module():
     return gd
 
 
+def grid_model_module():
+    """zynthian-ui's Grid layout model (zyngui.zynthian_grid_model with show_row / place), None
+    without it"""
+    try:
+        em = importlib.import_module("zyngui.zynthian_grid_model")
+    except Exception:
+        return None
+    return em if hasattr(em, "GridModel") and hasattr(em.GridModel, "place") else None
+
+
+GRID_LAYOUT = "grid"        # the Qt Grid layout the host's Grid mode mirrors (6 x 6)
+GRID_COLUMNS = GRID_ROWS = 6
+KIND_RELATIVE = 5
+# ANTON_POT_* (the Anton engine's widget knobs)
+POT_TOUCH_DOWN, POT_CHANGE, POT_TOUCH_UP = 1, 2, 3
+POT_STEPS_PER_TURN = 72     # a knob's steps of one turn: a whole strip's travel
+
+
+def hex_rgb(color):
+    """(r, g, b) of "RRGGBB", None"""
+    try:
+        text = str(color).lstrip("#")
+        return (int(text[0:2], 16), int(text[2:4], 16), int(text[4:6], 16)) if len(text) == 6 else None
+    except ValueError:
+        return None
+
+
 def cell_steps(gd, zctrl, kind):
     """The values of a stepped cell (a list's items, a toggle's 2, an integer's range), else 0"""
     if kind not in ("list", "toggle", "integer"):
@@ -101,13 +151,70 @@ def cell_steps(gd, zctrl, kind):
     return len(steps) if steps is not None else 0
 
 
+class HostGridCell:
+    """A place of Grid mode's page (id: row * 6 + column): the Grid model's cell starting there
+    (an envelope: the cell of each of its columns, with that column's controller), else empty
+    (``covered``: a spanning cell's other places); ``set`` its row, -1 below the page's rows"""
+
+    def __init__(self, id_):
+        self.id = id_
+        self.row, self.column = divmod(id_, GRID_COLUMNS)
+        self.cell = None
+        self.zctrl = None
+        self.covered = False
+        self.set = -1
+        self.name = ""
+
+    @property
+    def is_widget(self):
+        return self.cell is not None and self.cell.is_widget
+
+    @property
+    def kind(self):
+        if self.is_widget:
+            return "relative"
+        return self.gd.cell_kind(self.zctrl)
+
+    @property
+    def enabled(self):
+        if self.is_widget:
+            return True
+        return self.zctrl is not None and not getattr(self.zctrl, "readonly", False)
+
+    @property
+    def fraction(self):
+        return 0.0 if self.is_widget else self.gd.cell_fraction(self.zctrl)
+
+    @property
+    def value_text(self):
+        return "" if self.is_widget else self.gd.cell_value_text(self.zctrl)
+
+
 class ZynHostPages:
     """The host's pages of one controller (one per bridge)"""
 
-    def __init__(self, chain_manager, gd):
+    def __init__(self, chain_manager, gd, em=None):
         self.chain_manager = chain_manager
         self.gd = gd
+        self.em = em if em is not None else grid_model_module()
         self.grid = gd.ControlGrid("grid8x6", paged=True)
+        # Grid mode (the Qt Grid layout's pages: a set a row of 6)
+        self.grid_mode = False
+        self.gm = None
+        """The Grid layout's model (zyngui.zynthian_grid_model.GridModel) of the active chain,
+        Grid mode's own (the tick thread)"""
+        self.g_pages = []           # the host's pages: (slot, page of the slot)
+        self.g_cells = []           # HostGridCell, 36
+        self._items = []            # chain_page_items' items and grid_pages' rows: the screen's pages
+        self._rows = []
+        self._followed = None       # the screen's page (chain_pages index) the own row followed last
+        self._pot_rest = {}         # (id(engine), control, pot) => a strip's travel not yet a detent
+        # The value math of Grid cells: ControlGrid's (turn, turn_travel, press, set_default) on them
+        self._math = gd.ControlGrid("grid4x6")
+        self._math.cell = self._grid_cell
+        self.on_change = None
+        """Called when the reports changed without a signal of zynthian's (Grid mode's own row):
+        the bridge's next pass is a full one"""
         self.watcher = gd.ValueWatcher()
         self.shown = False
         self.epoch = 0
@@ -130,6 +237,9 @@ class ZynHostPages:
         gd = self.gd
         chain = self.chain_manager.get_active_chain()
         self.chain = chain
+        if self.grid_mode:
+            self._grid_update(chain)
+            return
         if chain is None:
             if self.grid.pages:
                 self.grid.set_pages([])
@@ -182,6 +292,7 @@ class ZynHostPages:
             self._signature = None
             if self.grid.pages:
                 self.grid.set_pages([])
+            self.g_pages, self.g_cells = [], []
             self._structure = None
             put(M.HOST_PAGE_EPOCH, self.epoch)
             put(M.HOST_PAGE_EXISTS, False)
@@ -199,6 +310,9 @@ class ZynHostPages:
             except Exception:
                 title = ""
         put(M.HOST_PAGE_TITLE, f"zynthian · {title}" if title else "zynthian")
+        if self.grid_mode:
+            self._grid_collect(put)
+            return
         put(M.HOST_PAGE_COLUMNS, grid.columns)
         put(M.HOST_PAGE_ROWS, grid.rows)
         pages = grid.pages
@@ -278,18 +392,25 @@ class ZynHostPages:
         """The values and texts of the shown cells that changed (the fast pass)"""
         if not self.shown:
             return
-        for cell in self.watcher.changed(self.grid.cells):
+        for cell in self.watcher.changed(self.g_cells if self.grid_mode else self.grid.cells):
             self.put_value(put, cell)
 
     # Commands (the tick thread)
 
-    def show(self, columns, on):
-        """``hostpage show``: the layout for the surface's shape (8 columns: grid8x6, else
+    def show(self, columns, on, grid=False):
+        """``hostpage show``: the layout for the surface's shape (grid: Grid mode, the Qt Grid
+        layout's rows of 6, with zynthian-ui's Grid model; else 8 columns: grid8x6, else
         grid4x6); True when the reports start (the caller forgets the old ones: a dump)"""
         self.shown = bool(on)
         if not on:
             return False   # the screen stays where it is
-        self.grid.set_layout("grid8x6" if columns >= 8 else "grid4x6")
+        grid = bool(grid) and self.em is not None
+        if grid != self.grid_mode:
+            self.grid_mode = grid
+            self._signature = None
+            self._followed = None
+        if not grid:
+            self.grid.set_layout("grid8x6" if columns >= 8 else "grid4x6")
         self._structure = None
         self.watcher.reset()
         self.open_screen()
@@ -316,6 +437,10 @@ class ZynHostPages:
         selection = self.gd.shared_selection
         owner_shown = getattr(selection, "owner_shown", None)
         was_shown = owner_shown() if owner_shown is not None else True
+        if self.grid_mode:
+            if self._front() and not was_shown and self.gm is not None and self._grid_shared() is None:
+                self._grid_request_screen(self.gm.slot, self.gm.page, self.gm.row)
+            return
         if self._front() and not was_shown and 0 <= self.grid.selected < len(self.grid.pages):
             selection.request_page(self.chain_id, self.grid.selected)
 
@@ -323,10 +448,21 @@ class ZynHostPages:
         if epoch != self.epoch:
             self.dropped += 1
             return None
+        if self.grid_mode:
+            return self._grid_cell(cell)
         return self.grid.cell(cell)
 
     def turn(self, cell, epoch, travel, fine, delta):
-        if self._cell(cell, epoch) is None:
+        c = self._cell(cell, epoch)
+        if c is None:
+            return
+        if self.grid_mode:
+            if c.is_widget:
+                self._widget_turn(c, travel, fine, delta)
+            elif travel:
+                self._math.turn_travel(cell, delta, fine)
+            else:
+                self._math.turn(cell, delta, fine)
             return
         if travel:
             self.grid.turn_travel(cell, delta, fine)
@@ -336,6 +472,9 @@ class ZynHostPages:
     def press(self, cell, epoch, pressed):
         c = self._cell(cell, epoch)
         if c is None:
+            return
+        if self.grid_mode:
+            self._grid_press(c, pressed)
             return
         if not pressed:
             self.grid.release(cell)
@@ -358,7 +497,20 @@ class ZynHostPages:
 
     def reset(self, cell, epoch):
         if self._cell(cell, epoch) is not None:
-            self.grid.set_default(cell)
+            (self._math if self.grid_mode else self.grid).set_default(cell)
+
+    def touch(self, cell, epoch, on):
+        """``hostpage cell/{cell}/touch``: a Lua widget's knob touched (Grid mode); other cells:
+        nothing"""
+        c = self._cell(cell, epoch)
+        if c is None or not self.grid_mode or not c.is_widget:
+            return
+        target = self._widget_pot(c)
+        if target is not None:
+            engine, control, pot = target
+            engine.widget_pot(control, pot, POT_TOUCH_DOWN if on else POT_TOUCH_UP, 0)
+            if not on:
+                self._pot_rest.pop((id(engine), control, pot), None)
 
     def assign(self, cell, epoch, slot):
         """``hostpage cell/{cell}/assign/{epoch}`` (zynthian-ui docs/chain-controller-pages.md §6):
@@ -403,21 +555,33 @@ class ZynHostPages:
         return False
 
     def _select(self, page):
-        """A navigation command (row, window, set, section): the page, chain control to the front"""
+        """A navigation command (row, window, set, section): the page, chain control to the front
+        (Grid mode: _grid_go)"""
         if 0 <= page < len(self.grid.pages):
             self._front()
             self.gd.shared_selection.request_page(self.chain_id, page)
 
     def select_row(self, row):
         """The page in that row of the window (with two a row: the same half as before, the left
-        one if there is none)"""
+        one if there is none); Grid mode: that row of the page"""
+        if self.grid_mode:
+            if self.gm is not None:
+                self._grid_go(self.gm.slot, self.gm.page, row)
+            return
         grid = self.grid
         page = grid.page_at(row, grid.selected_half)
         self._select(page if page >= 0 else grid.page_at(row, 0))
 
     def select_window(self, window, last=False):
         """Show that window: select its first page, or with ``last`` its last one (``<`` from a
-        window's first set: ``HostPagePage`` with ``PageEnd.LAST``)"""
+        window's first set: ``HostPagePage`` with ``PageEnd.LAST``); Grid mode: the page's first
+        row, with ``last`` its last one (the main encoder stepping back from a page's first row)"""
+        if self.grid_mode:
+            if 0 <= window < len(self.g_pages):
+                slot, page = self.g_pages[window]
+                rows = self.gm.pages_of(slot)[page].rows
+                self._grid_go(slot, page, max(0, rows - 1) if last else 0)
+            return
         grid = self.grid
         if 0 <= window < grid.window_count:
             first = window * grid.rows * grid.pages_per_row
@@ -426,9 +590,285 @@ class ZynHostPages:
             self._select(first)
 
     def select_set(self, index):
+        if self.grid_mode:
+            self.select_row(index)     # a set is a row
+            return
         shown = self.grid.shown_pages
         if 0 <= index < len(shown):
             self._select(shown[index])
 
     def select_section(self, section):
+        if self.grid_mode:
+            if self.gm is not None and 0 <= section < len(self.gm.slots):
+                self._grid_go(section, 0, 0)
+            return
         self._select(next((i for i, p in enumerate(self.grid.pages) if p.section_index == section), -1))
+
+    # Grid mode (the tick thread)
+
+    def _grid_update(self, chain):
+        """The active chain's Grid pages (built again when chain_pages' signature changes) and
+        the row: the Grid layout's (shared), else the own one following zynthian's page"""
+        gd = self.gd
+        if chain is None:
+            self._signature = None
+            self.g_pages, self.g_cells = [], []
+            structure = (None, "grid")
+        else:
+            try:
+                processors = chain.get_processors()
+            except Exception:
+                processors = []
+            items, selected = gd.chain_page_items(chain, processors, getattr(chain, "current_processor", None))
+            pages, rows = gd.grid_pages(items)
+            self._items, self._rows = items, rows
+            signature = ("grid", chain.chain_id,
+                         tuple((p.title, p.section, p.section_index, tuple(id(z) for z in p.zctrls)) for p in pages))
+            if signature != self._signature:
+                self._signature = signature
+                self._grid_build(chain, processors)
+            gm = self.gm
+            shared = self._grid_shared()
+            if shared is not None:
+                gm.place(shared.slot, shared.page, shared.row)
+            else:
+                state = gd.shared_selection.get(chain.chain_id)
+                page = state.page if state is not None and 0 <= state.page < len(pages) else \
+                    (rows.index(selected) if selected in rows else -1)
+                if page != self._followed:
+                    self._followed = page
+                    if 0 <= page < len(rows):
+                        kind, proc, arg = items[rows[page]].data
+                        if kind == "chain":
+                            gm.follow(chain_page=arg[0])
+                        else:
+                            gm.follow(proc, arg if kind == "proc" else 0)
+            structure = (chain.chain_id, signature, gm.slot, gm.page)
+        if structure != self._structure:
+            self._structure = structure
+            self.epoch = (self.epoch + 1) & 0xFFFF
+            self.watcher.reset()
+            self._grid_fill()
+
+    def _grid_build(self, chain, processors):
+        em = self.em
+        if self.gm is None:
+            self.gm = em.GridModel(None, GRID_COLUMNS, GRID_ROWS)
+        self.gm.build(chain, processors)
+        self.g_pages = [(s, p) for s in range(len(self.gm.slots)) for p in range(len(self.gm.pages_of(s)))]
+        self._followed = None
+
+    def _grid_fill(self):
+        """The 36 places of the page shown: a cell on its first column (an envelope on each of
+        its columns), the places it covers empty"""
+        gm = self.gm
+        page = gm.current_page if gm is not None and self.g_pages else None
+        cells = [HostGridCell(i) for i in range(GRID_COLUMNS * GRID_ROWS)]
+        rows = max(1, page.rows) if page is not None else 0
+        for c in cells:
+            c.gd = self.gd
+            c.set = c.row if c.row < rows else -1
+        for gc in page.cells if page is not None else ():
+            for r in range(gc.row, min(GRID_ROWS, gc.row + gc.rows)):
+                for k in range(gc.column, min(GRID_COLUMNS, gc.column + gc.span)):
+                    cells[r * GRID_COLUMNS + k].covered = True
+            if gc.kind == self.em.KIND_ENVELOPE:
+                places = [(gc.column + i, z) for i, z in enumerate(gc.zctrls)]
+            else:
+                places = [(gc.column, gc.zctrl)]
+            for column, z in places:
+                if 0 <= gc.row < GRID_ROWS and 0 <= column < GRID_COLUMNS:
+                    c = cells[gc.row * GRID_COLUMNS + column]
+                    c.cell, c.zctrl, c.covered = gc, z, False
+                    c.name = self.gd.cell_name(z) if gc.kind == self.em.KIND_ENVELOPE else gc.name
+        self.g_cells = cells
+
+    def _grid_cell(self, cell):
+        return self.g_cells[cell] if 0 <= cell < len(self.g_cells) else None
+
+    def _grid_shared(self):
+        """The Grid layout's row of the active chain (shared_selection.grid_row) while chain
+        control shows the Grid layout this mode mirrors, else None (the row is the own one)"""
+        grid_row = getattr(self.gd.shared_selection, "grid_row", None)
+        state = grid_row(self.chain_id) if grid_row is not None and self.chain_id is not None else None
+        return state if state is not None and state.layout == GRID_LAYOUT else None
+
+    def slot_color(self, slot):
+        """A slot's colour as chain_pages' sections: the chain controllers' own, the processors
+        counted from 0"""
+        slots = self.gm.slots
+        if slots[slot].kind == self.em.SLOT_CHAIN:
+            return self.gd.section_color(-1)
+        return self.gd.section_color(sum(1 for s in slots[:slot] if s.kind != self.em.SLOT_CHAIN))
+
+    @staticmethod
+    def set_name(page, row):
+        """A row's name: its group labels (a native page's groups starting on it, else the
+        packed page's labels), else the page's name"""
+        if page.groups is not None:
+            names = [g["name"] for g in page.groups if g["row"] == row and g["name"].strip()]
+        else:
+            names = [text for r, _first, _last, text in page.labels if r == row and text.strip()]
+        return " / ".join(names) if names else page.name
+
+    def _grid_collect(self, put):
+        gm = self.gm
+        pages = self.g_pages
+        put(M.HOST_PAGE_COLUMNS, GRID_COLUMNS)
+        put(M.HOST_PAGE_ROWS, GRID_ROWS)
+        put(M.HOST_PAGE_COUNT, len(pages))
+        if not pages:
+            put(M.HOST_PAGE_SELECTED, -1)
+            put(M.HOST_SECTION_COUNT, 0)
+            put(M.HOST_SET_COUNT, 0)
+            put(M.HOST_SET_SELECTED, -1)
+            put(M.HOST_SECTION_SELECTED, -1)
+            for cell in self.g_cells:
+                self.put_grid_cell(put, cell, EMPTY_COLOR)
+            put(M.HOST_PAGE_ROW, 0)
+            put(M.HOST_CELL_SELECTED, -1)
+            return
+        slots = gm.slots
+        for i, (s, p) in enumerate(pages):
+            name = gm.pages_of(s)[p].name
+            slot = slots[s].name
+            put(M.HOST_PAGE_NAME | i << 16, f"{slot} {name}" if name and name != slot else slot)
+        put(M.HOST_PAGE_SELECTED, pages.index((gm.slot, gm.page)) if (gm.slot, gm.page) in pages else -1)
+        put(M.HOST_SECTION_COUNT, len(slots))
+        colors = [self.slot_color(s) for s in range(len(slots))]
+        for s, slot in enumerate(slots):
+            put(M.HOST_SECTION_NAME | s << 16, slot.name)
+            put(M.HOST_SECTION_COLOR | s << 16, colors[s])
+        page = gm.current_page
+        sets = max(1, page.rows)
+        color = colors[gm.slot]
+        put(M.HOST_SET_COUNT, sets)
+        for r in range(sets):
+            put(M.HOST_SET_NAME | r << 16, self.set_name(page, r))
+            put(M.HOST_SET_SECTION | r << 16, gm.slot)
+            put(M.HOST_SET_COLOR | r << 16, color)
+        put(M.HOST_SET_SELECTED, gm.row)
+        put(M.HOST_SECTION_SELECTED, gm.slot)
+        for cell in self.g_cells:
+            self.put_grid_cell(put, cell, color)
+        self.watcher.changed(self.g_cells)
+        put(M.HOST_PAGE_ROW, gm.row)
+        # The selected cell: the model's, else the active row's first
+        selected = self._grid_cell(gm.selected)
+        if selected is None or selected.cell is None or selected.row != gm.row:
+            selected = next((c for c in self.g_cells[gm.row * GRID_COLUMNS:(gm.row + 1) * GRID_COLUMNS]
+                             if c.cell is not None), None)
+        put(M.HOST_CELL_SELECTED, selected.id if selected is not None else -1)
+
+    def put_grid_cell(self, put, cell, color):
+        kind_key, name, color_key, value, text, steps, on, enabled, set_key = self._keys[cell.id]
+        if cell.cell is None:
+            put(kind_key, 0)
+            put(name, "")
+            put(enabled, False)
+            put(set_key, cell.set)
+            put(color_key, EMPTY_COLOR)
+            return
+        kind = cell.kind
+        put(kind_key, KINDS.get(kind, 1))
+        put(name, cell.name)
+        put(color_key, hex_rgb(cell.cell.color) or color)
+        self.put_value(put, cell, kind)
+        put(steps, cell_steps(self.gd, cell.zctrl, kind))
+        put(enabled, cell.enabled)
+        put(set_key, cell.set)
+
+    def _grid_go(self, slot, page, row):
+        """A navigation command in Grid mode: the row of a slot's page. With the Grid layout on
+        the screen a request to it (its report moves the surface); else the own row, and the
+        screen shows the row's zynthian page"""
+        gm = self.gm
+        if gm is None or self.chain_id is None:
+            return
+        pages = gm.pages_of(slot)
+        if not 0 <= page < len(pages) or not 0 <= row < max(1, pages[page].rows):
+            return
+        self._front()
+        if self._grid_shared() is not None:
+            self.gd.shared_selection.request_grid_row(self.chain_id, slot, page, row)
+            return
+        if gm.place(slot, page, row) and self.on_change is not None:
+            self.on_change()
+        self._grid_request_screen(slot, page, row)
+
+    def _grid_request_screen(self, slot, page, row):
+        """zynthian's page (chain_pages) of a row's screen: the screen follows the own row"""
+        index = self._chain_page_of(slot, self.gm.row_screen(slot, page, row))
+        if index >= 0:
+            self._followed = index
+            self.gd.shared_selection.request_page(self.chain_id, index)
+
+    def _chain_page_of(self, slot, screen):
+        """The chain_pages index of a Grid slot's zynthian screen (a processor's screen index, the
+        chain controllers' page), -1"""
+        gslot = self.gm.slots[slot] if 0 <= slot < len(self.gm.slots) else None
+        if gslot is None or screen is None:
+            return -1
+        for i, row in enumerate(self._rows):
+            kind, proc, arg = self._items[row].data
+            if gslot.processor is None:
+                if kind == "chain" and arg[0] == screen:
+                    return i
+            elif proc is gslot.processor and (kind == "empty" or (kind == "proc" and arg == screen)):
+                return i
+        return -1
+
+    def _grid_press(self, c, pressed):
+        """A press in Grid mode: a momentary controller held while pressed; else on press its
+        row becomes the active one, then by its kind (as the other layouts); a page without
+        controllers (a processor without pages) as the screen's tap on its header"""
+        gm = self.gm
+        z = c.zctrl
+        if z is not None and getattr(z, "is_momentary", False) and not getattr(z, "readonly", False):
+            if pressed and c.row != gm.row:
+                self._grid_go(gm.slot, gm.page, c.row)
+            z.press(bool(pressed))
+            return
+        if not pressed:
+            return
+        page = gm.current_page
+        if c.cell is None:
+            if page is not None and page.empty and page.kind == self.em.PAGE_CONTROLS:
+                index = self._chain_page_of(gm.slot, 0)
+                selection = self.gd.shared_selection
+                if index >= 0 and hasattr(selection, "request_open"):
+                    self._front()
+                    selection.request_open(self.chain_id, index)
+            return
+        if c.row != gm.row:
+            self._grid_go(gm.slot, gm.page, c.row)
+        else:
+            self._front()
+        if not c.is_widget:
+            self._math.press(c.id)
+
+    def _widget_pot(self, c):
+        """(engine, control, pot) of a widget cell's knob on its first column, None"""
+        gc = c.cell
+        engine = gc.engine
+        pot = gc.pot_at(gc.row, gc.column)
+        if engine is None or pot is None or not hasattr(engine, "widget_pot"):
+            return None
+        return engine, gc.widget["control"], pot
+
+    def _widget_turn(self, c, travel, fine, delta):
+        """A widget's knob: detents, or a strip's travel (a whole strip one knob turn, 24
+        detents; the rest kept)"""
+        target = self._widget_pot(c)
+        if target is None or not delta:
+            return
+        engine, control, pot = target
+        if travel:
+            key = (id(engine), control, pot)
+            rest = self._pot_rest.get(key, 0.0) + delta * 24 / self.gd.TRAVEL / (self.gd.FINE if fine else 1.0)
+            detents = int(rest)
+            self._pot_rest[key] = rest - detents
+            if not detents:
+                return
+            delta = detents
+        engine.widget_pot(control, pot, POT_CHANGE, int(delta), fine)

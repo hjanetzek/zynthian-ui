@@ -2,7 +2,8 @@
 docs/anton-engine.md "Mini presets", docs/qt-grid-layout.md "Mini presets"): a Mini preset's
 pages in their own 4 x 2 grid in either layout (cells, spans, a tall widget, empty rows, an empty
 page), its four context buttons below the grid, knob pushes to its switch callbacks
-(anton_switch_pot), the layout option (auto / mk2 / mini, applied with anton_source_layout before
+(anton_switch_control, API 12), the Grid following the source's own page switches
+(ANTON_VIEW_PAGE_SWITCHED, API 12), the layout option (auto / mk2 / mini, applied with anton_source_layout before
 each load, kept in the snapshot), and mk2 presets unchanged. Page views: anton-ctrl's
 Grid_Test_Mini and Grid_Test (tests/unit/data/anton, GPL-3.0-only test data, README); the
 library is tests/unit/test_anton_engine.py's fake."""

@@ -32,6 +32,7 @@ LIBS = {
     "libzynsmf.so": (("libsmf",), ""),
     "libzynclippy.so": (("libclippy",), ""),
     "libzynaudio2midi.so": (("self.lib",), "zyngine/zynthian_engine_audio2midi.py"),
+    "libzyntpi.so": (("self.lib",), "zynlibs/zyntpi/zyntpi.py"),
 }
 # The C sources defining each library's API, as this tree has them. zyncoder: the files of the
 # desktop build (ZYNTHIAN_WIRING_LAYOUT=DUMMIES: zyncontrol_none.c, no encoders/zynaptik/zyntof)
@@ -42,6 +43,7 @@ SOURCES = {
 BUILD_DIRS = {
     "libzyncore.so": "zyncoder/build",
     "libzynaudio2midi.so": "zynlibs/zynaudio2midi/build",
+    "libzyntpi.so": "zynlibs/zyntpi/build",
 }
 # Functions only some builds have, called in a try (zynthian_gui: libzynseq's mimalloc statistics)
 OPTIONAL = {"print_mimalloc_stats"}

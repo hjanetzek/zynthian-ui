@@ -107,7 +107,7 @@ Panel {
             width: root.kind === "trigger" ? side * 1.4 : side
             height: side
             radius: Theme.panelRadius > 0 || Theme.pillButtons ? height / 2 : (root.cut > 0 ? 0 : 3)
-            color: root.kind === "toggle" && root.active && root.ctrl.listIndex > 0 ? root.accent : "transparent"
+            color: root.active && (root.kind === "toggle" && root.ctrl.listIndex > 0 || root.ctrl.held === true) ? root.accent : "transparent"
             border.color: root.accent
             border.width: 2
         }

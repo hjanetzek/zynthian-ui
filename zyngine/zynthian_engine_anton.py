@@ -336,8 +336,8 @@ def params_from_pages(pages):
                                    is_integer=True)
                 elif ctype == "pad" and c.get("mode") == "momentary":
                     kind = "trigger"
-                    options.update(is_trigger=True, value_min=vmin, value_max=vmax, value=vmin,
-                                   is_integer=True)
+                    options.update(is_trigger=True, is_momentary=True, value_min=vmin, value_max=vmax,
+                                   value=vmin, is_integer=True)
                 elif ctype == "pad" or (vmin, vmax) == (0, 1) and c.get("mode") == "toggle":
                     kind = "toggle"
                     options.update(labels=["off", "on"], ticks=[vmin, vmax],
@@ -659,6 +659,8 @@ class zynthian_engine_anton(zynthian_engine):
         self.params_by_symbol = {}      # zctrl symbol => AntonParam
         self.params_sig = None          # What the zctrls were made of (regenerate when it changes)
         self.sent = {}                  # (controlId, valueId) => monotonic() of the last value sent
+        self.held = set()               # (controlId, valueId) of momentary pads held down (send_controller_press)
+        self.held_lock = Lock()
         self.discrete_seen = {}         # (controlId, valueId) => a list's / toggle's last value (on_value_text)
         self.lanes = {}                 # (bank, slot, name) => Lane
         self.lanes_lock = Lock()
@@ -731,6 +733,7 @@ class zynthian_engine_anton(zynthian_engine):
         for timer in self.lane_timers:
             timer.cancel()
         self._unregister_lanes()
+        self.release_pads()
         self.lib = None
         self.lib_loaded = False
         self.port_applied = {}          # the unload takes the library's map with it
@@ -827,6 +830,7 @@ class zynthian_engine_anton(zynthian_engine):
             timer.cancel()
         self._unregister_lanes()
         self.lib_loaded = False
+        self.release_pads()             # (nothing is sent: the zctrls let go)
         with self.widget_lock:
             self.watched.clear()
 
@@ -886,6 +890,7 @@ class zynthian_engine_anton(zynthian_engine):
 
     def remove_processor(self, processor):
         self._unregister_lanes()
+        self.release_pads()
         super().remove_processor(processor)
         if processor is self.processor:
             self.processor = None
@@ -967,6 +972,7 @@ class zynthian_engine_anton(zynthian_engine):
             return False
         slot = self.lib_slot
         self._unregister_lanes()
+        self.release_pads()
         try:
             self.lib.run(lambda ze: ze.source_load(slot, fpath, None, self.jackname, self._jack_out(),
                                                    timeout_ms=LOAD_TIMEOUT_MS))
@@ -1215,6 +1221,8 @@ class zynthian_engine_anton(zynthian_engine):
             if take_values and processor:
                 self._take_values(params)
             return
+        # Pads held on the controllers that go: let go first (the new ones start released)
+        self.release_pads()
         self.discrete_seen = {}
         self.params_sig = sig
         self.params, self._ctrl_screens = params, screens
@@ -1279,6 +1287,51 @@ class zynthian_engine_anton(zynthian_engine):
                 self.lib.now(lambda ze: ze.set_value(slot, param.cid, v, param.vid, timeout_ms=0))
         except Exception as e:
             logging.warning(f"Anton {self.jackname}: can't set {param.symbol} => {e}")
+
+    def send_controller_press(self, zctrl, on):
+        """A momentary pad pressed (on: its maximum) or let go (its minimum), anton_set_value queued,
+        so its gate lasts as long as the press (send_controller_value fires a trigger: both at
+        once). A release of a pad that isn't held (a preset change let it go) sends nothing."""
+        param = self.params_by_symbol.get(zctrl.symbol)
+        if param is None or param.kind != "trigger":
+            raise ValueError(f"{zctrl.symbol} is no momentary pad")
+        key = (param.cid, param.vid)
+        with self.held_lock:
+            if on:
+                if key in self.held:
+                    return
+                self.held.add(key)
+            else:
+                if key not in self.held:
+                    return
+                self.held.discard(key)
+        self._send_pad(param, on)
+
+    def _send_pad(self, param, on):
+        if not self.lib or not self.lib_loaded:
+            return
+        self.sent[(param.cid, param.vid)] = monotonic()
+        slot, value = self.lib_slot, param.vmax if on else param.vmin
+        try:
+            self.lib.now(lambda ze: ze.set_value(slot, param.cid, value, param.vid, timeout_ms=0))
+        except Exception as e:
+            logging.warning(f"Anton {self.jackname}: can't {'press' if on else 'release'} {param.symbol} => {e}")
+
+    def release_pads(self):
+        """Let go of every held pad (a preset change, the processor removed): the source gets the
+        release, the zctrls aren't pressed any more (their touch's release then sends nothing)"""
+        with self.held_lock:
+            held, self.held = self.held, set()
+        for key in held:
+            param = self.params_by_id.get(key)
+            if param is None:
+                continue
+            self._send_pad(param, False)
+            processor = self.processor
+            zctrl = processor.controllers_dict.get(param.symbol) if processor is not None else None
+            if zctrl is not None and zctrl.pressed:
+                zctrl.pressed = False
+                zctrl.value_text_changed()
 
     def zctrl_supports_modulation(self, zctrl):
         param = self.params_by_symbol.get(zctrl.symbol)
@@ -1604,6 +1657,7 @@ class zynthian_engine_anton(zynthian_engine):
             logging.error(f"Anton {self.jackname}: can't write its state => {e}")
             return False
         self._unregister_lanes()
+        self.release_pads()
         new_client = not self.lib_loaded
         try:
             if new_client:

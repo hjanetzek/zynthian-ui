@@ -189,6 +189,16 @@ class ControllerProxy(QObject):
     def active(self):
         return self.zctrl is not None
 
+    @Property(bool, notify=changed)
+    def momentary(self):
+        """A momentary controller: held while pressed (zctrl.press)"""
+        return self.zctrl is not None and getattr(self.zctrl, "is_momentary", False)
+
+    @Property(bool, notify=changed)
+    def held(self):
+        """A momentary controller held down"""
+        return self.zctrl is not None and getattr(self.zctrl, "pressed", False)
+
     @Property(str, notify=changed)
     def name(self):
         return (self.zctrl.short_name or self.zctrl.name) if self.zctrl else ""
@@ -393,6 +403,7 @@ class ChainControl(QObject):
         # Tk's modes (zynthian_gui_control / chain_control): "control" (the knobs turn the
         # controllers) or "select" (the chain is shown: knob 3 the page, knob 2 the processor)
         self._mode = "control"
+        self._pushed = {}           # V5 knob -> the momentary controller its push holds (zynpot_push)
         # The daw layout's chain pane (ChainSidePane.qml): shown or hidden by its toggle (the top
         # bar's view button), independent of select mode; ZYNTHIAN_QT_CHAIN_PANE "on" / "off"
         # (default on), saved when toggled
@@ -1609,6 +1620,29 @@ class ChainControl(QObject):
             self.show_menu_processor()
         else:
             self.set_mode("select")
+
+    def zynpot_push(self, i, on):
+        """A V5 knob pushed down (on) / let go (zynqt.ui: cuia__zynpot_push): a momentary controller
+        on knob i (a pad) is held while pushed (zctrl.press). True: pushed down and held (the push's
+        switch actions are not run)."""
+        held = self._pushed
+        if not on:
+            z = held.pop(i, None)
+            if z is not None:
+                z.press(False)
+                self.zctrl_changed(z)
+            return z is not None
+        if self._mode != "control" or self.midi_learning or _mod(self).learn.active:
+            return False
+        c = self._knob_controller(i)
+        z = c.zctrl if c is not None else None
+        if z is None or not getattr(z, "is_momentary", False) or getattr(z, "readonly", False):
+            return False
+        if not z.press(True):
+            return False
+        held[i] = z
+        self.zctrl_changed(z)
+        return True
 
     def cuia_v5_zynpot_switch(self, params):
         """V5 knob pushes: in select mode 2 the processor's select, 3 SELECT; in control mode

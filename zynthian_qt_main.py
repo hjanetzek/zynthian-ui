@@ -116,6 +116,7 @@ from zynqt.ui import UserActivityFilter, ZynUI
 from zynqt.models.mixer import MixerModel, MixerMeters
 from zynqt.models.organelle import OledDisplay
 from zynqt import theme as zyntheme
+from zynqt import gui_gc
 
 QML_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "zynqt", "qml")
 
@@ -395,6 +396,9 @@ def main():
     # The Wayland app_id: compositors match windows by it (zynthian-niri's window rules)
     app.setDesktopFileName("zynthian")
     app.setOrganizationName("zynthian")
+    # Python's garbage collector only in this thread: run by another one (zynsigman's queue, the
+    # CUIA thread, engines, drivers) it deleted the UI's Qt objects there (segfaults)
+    gui_gc.start(app)
     # Icon font of the status bar (as the Tk UI), shipped with zynthian-ui
     QFontDatabase.addApplicationFont(os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                                   "fonts/ForkAwesome/forkawesome-webfont.ttf"))

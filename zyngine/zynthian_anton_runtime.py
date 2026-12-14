@@ -11,8 +11,8 @@
 # - one worker runs everything that waits: anton_create, the loads, unloads, state
 #   restores and saves (they may not overlap: one worker serialises them), the page views of a
 #   regeneration;
-# - the poller reads the rings (values, view, lanes; the log less often) and hands them to the
-#   engines by slot;
+# - the poller reads the rings (values, view, the timestamped lane samples of the bound lanes through
+#   a lane reader of its own; the log less often) and hands them to the engines by slot;
 # - any other thread (the UI, the modulation scheduler) only queues: anton_set_value, anton_widget_watch,
 #   anton_touch_control, anton_pot_control with timeout 0. The poller also reads the widget frames
 #   (anton_widget_frame, one thread only) on ANTON_VIEW_FRAME_READY.
@@ -35,6 +35,7 @@
 
 import os
 import re
+import time
 import atexit
 import logging
 from threading import Thread, Lock, Event, current_thread
@@ -48,9 +49,19 @@ from zynlibs.anton import anton
 # ------------------------------------------------------------------------------
 
 CREATE_TIMEOUT_MS = 30000   # anton_create's wait for the firmware's boot
-POLL_PERIOD = 0.01          # Seconds between ring reads (lanes come at up to 200/s, kept latest)
+POLL_PERIOD = 0.01          # Seconds between ring reads
 LOG_EVERY = 10              # The log ring every LOG_EVERY polls (0.1 s)
-LANE_RATE = 200             # Lane samples per second and lane, at most
+LANE_RATE = 200             # anton_read_lanes' latest-value table: updates per second and lane (unread since API 13)
+# The lane reader (API 14, docs/anton-engine.md "Timestamped lanes"): the bound lanes' samples at
+# most LANE_READ_RATE a second each (a native modulation sends 1000: decimated in the library to
+# the samples nearest a 5 ms grid, their own values and times). The modulation ticks every 10 ms
+# and interpolates between the samples around now - SAMPLE_DELAY: 5 ms keeps two samples per tick,
+# the interpolation's own error a quarter of a 10 ms segment's (a jalv ring's), and the gap far
+# under SAMPLE_MAX_GAP (20 ms), for a fifth of the samples to convert in Python. While a UI shows
+# the sources' values (ModulationManager.sources_watched) the other lanes come at LANE_WATCH_RATE.
+LANE_READ_RATE = 200
+LANE_WATCH_RATE = 50
+LANE_RULES_MAX = 64         # anton_lane_rules' limit (more: one rule per slot)
 WIDGET_OP_CAP = 4096        # Drawing calls a widget frame may have before it comes as one 1x bitmap (API 3)
 WIDGET_RATE = 30            # Re-recordings of a watched widget per second, at most (API 3)
 VIEW_FRAME_READY = 6        # ANTON_VIEW_FRAME_READY: arg the control whose widget frame is ready
@@ -139,7 +150,17 @@ class AntonRuntime:
         self.exit_flag = False
         self.stop_event = Event()       # wakes the poller at once when it should end (stop_poller)
         self.lanes_overflow_logged = False
-        self.stats = {"polls": 0, "values": 0, "views": 0, "lanes": 0, "logs": 0, "resyncs": 0, "frames": 0}
+        self.lane_reader = None         # the modulation's own lane reader (API 14), open while lanes are read
+        self.lane_rules = []            # its rules (anton.LaneRule)
+        self.lane_rules_dirty = True    # lane_rules_changed(): the poller sets the rules anew
+        self.lanes_watched = False      # a UI shows the sources' values: every lane read
+        self.lane_seqs = {}             # lane_id => its last sample's lane_seq
+        self.stats = {"polls": 0, "values": 0, "views": 0, "lanes": 0, "logs": 0, "resyncs": 0, "frames": 0,
+                      "lane_overflows": 0,  # reads whose reader overflowed
+                      "lane_lost": 0,       # samples after a lane's lost ones (ANTON_LANE_LOST): that lane restarted
+                      "lane_skipped": 0,    # samples the rules left out (lane_seq steps: decimation)
+                      "lane_rules": 0, "lane_rule_sets": 0,   # the reader's rules now, their changes
+                      "lane_lag_us": 0, "lane_lag_max_us": 0}     # a read's oldest sample's age
         self.poller = Thread(target=self._poll_thread, name="anton poller", daemon=True)
         self.poller.start()
 
@@ -155,11 +176,18 @@ class AntonRuntime:
             else:
                 slot = next(s for s in range(SLOTS) if s not in self.engines)
             self.engines[slot] = engine
-            return slot
+        self.lane_rules_changed()
+        return slot
 
     def detach(self, slot):
         with self.lock:
             self.engines.pop(slot, None)
+        self.lane_rules_changed()
+
+    def lane_rules_changed(self):
+        """Any thread (only flags): the lanes to read changed (a binding, a lane's source, an
+        engine); the poller sets the reader's rules at its next pass"""
+        self.lane_rules_dirty = True
 
     # --- calls ---
 
@@ -250,11 +278,18 @@ class AntonRuntime:
 
         values, values_overflow = read(ze.read_values)
         views, views_overflow = read(ze.read_view)
-        lanes, lanes_overflow = read(ze.read_lanes)
-        if read_log:
-            self.forward_log()
         with self.lock:
             engines = dict(self.engines)
+        try:
+            reader = self._update_lane_reader(engines)
+        except Exception as e:
+            if not is_dead(e):
+                raise
+            dead, reader = e, None
+        lanes, lanes_overflow = read(reader.read) if reader is not None else ([], False)
+        read_us = time.monotonic_ns() // 1000
+        if read_log:
+            self.forward_log()
         for event in values:
             engine = engines.get(event[0])
             if engine is not None:
@@ -284,11 +319,8 @@ class AntonRuntime:
             if data:
                 self.stats["frames"] += 1
                 engines[slot].on_lib_frame(control, data, generation)
-        for slot, name, value, seq in lanes:
-            engine = engines.get(slot)
-            if engine is not None:
-                self.stats["lanes"] += 1
-                engine.on_lib_lane(name, value)
+        if lanes:
+            self._route_lane_samples(engines, lanes, lanes_overflow, read_us)
         if values_overflow or views_overflow:
             # Events were lost: the page views say what is true now
             logging.warning("Anton runtime: the event rings overflowed, re-reading the page views")
@@ -297,9 +329,108 @@ class AntonRuntime:
                 engine.request_resync()
         if lanes_overflow and not self.lanes_overflow_logged:
             self.lanes_overflow_logged = True
-            logging.warning("Anton runtime: more than 64 lanes, some are not offered")
+            logging.warning("Anton runtime: lane samples were lost (the reader fell behind the ring)")
         if dead is not None:
             raise dead
+
+    def _update_lane_reader(self, engines):
+        """The poller's: the lane reader with the rules the engines want now (opened with the first
+        lane to read, closed without any: no lane read then), None when closed"""
+        watched = False
+        for engine in engines.values():
+            try:
+                watched = watched or engine.lanes_watched()
+            except Exception:
+                pass
+        if not self.lane_rules_dirty and watched == self.lanes_watched:
+            return self.lane_reader
+        self.lane_rules_dirty = False
+        self.lanes_watched = watched
+        rules = self._wanted_lane_rules(engines, watched)
+        reader = self.lane_reader
+        try:
+            if not rules:
+                if reader is not None:
+                    self.lane_reader = None
+                    reader.close()
+            else:
+                if reader is None:
+                    reader = self.lane_reader = self.ze.lane_reader()
+                    self.lane_seqs = {}
+                reader.rules(rules)
+        except Exception as e:
+            if is_dead(e):
+                raise
+            logging.warning(f"Anton runtime: can't set the lane reader's rules => {e}")
+            self.lane_rules_dirty = True        # again at the next pass
+            return self.lane_reader
+        if rules != self.lane_rules:
+            self.stats["lane_rule_sets"] += 1
+            logging.debug(f"Anton runtime: lane rules {rules}")
+        self.lane_rules = rules
+        self.stats["lane_rules"] = len(rules)
+        return self.lane_reader
+
+    @staticmethod
+    def _wanted_lane_rules(engines, watched):
+        """The reader's rules: each engine's bound lanes by slot and name (a reloaded source's new
+        lanes match at once, their ids don't), at LANE_READ_RATE; watched: every lane of every
+        slot after them, at LANE_WATCH_RATE (a bound lane takes its own rule, the first)"""
+        bound = []
+        for slot, engine in sorted(engines.items()):
+            try:
+                names = engine.lane_read_names()
+            except Exception as e:
+                logging.debug(f"Anton runtime: lane names of slot {slot} => {e}")
+                continue
+            bound += [anton.LaneRule(slot=slot, name=name, max_rate_hz=LANE_READ_RATE) for name in sorted(names)]
+        if len(bound) > LANE_RULES_MAX:
+            # more than the library takes: every lane of those slots
+            bound = [anton.LaneRule(slot=slot, max_rate_hz=LANE_READ_RATE)
+                     for slot in sorted({rule.slot for rule in bound})]
+        if watched:
+            room = LANE_RULES_MAX - len(bound)
+            slots = sorted(engines)
+            if len(slots) <= room:
+                bound += [anton.LaneRule(slot=slot, max_rate_hz=LANE_WATCH_RATE) for slot in slots]
+            elif room > 0:
+                bound.append(anton.LaneRule(slot=-1, max_rate_hz=LANE_WATCH_RATE))
+        return bound
+
+    def _route_lane_samples(self, engines, samples, overflowed, read_us):
+        """The timestamped lane samples (API 14, the reader's) to their engines by slot. Lost
+        samples are per lane: a sample with lost (ANTON_LANE_LOST) restarts its lane's curve
+        there, in the engine; the others go on. lane_seq steps without lost are the rules'
+        decimation (counted, lane_skipped)."""
+        stats = self.stats
+        if overflowed:
+            stats["lane_overflows"] += 1
+        lane_seqs = self.lane_seqs
+        if len(lane_seqs) > 1024:
+            lane_seqs.clear()       # (ids are never reused: the ones of unloaded sources go)
+        skipped = 0
+        by_slot = {}
+        for sample in samples:
+            last = lane_seqs.get(sample.lane_id)
+            if sample.lost:
+                stats["lane_lost"] += 1
+            elif last is not None and sample.lane_seq is not None and sample.lane_seq > last + 1:
+                skipped += sample.lane_seq - last - 1
+            lane_seqs[sample.lane_id] = sample.lane_seq
+            batch = by_slot.get(sample.slot)
+            if batch is None:
+                batch = by_slot[sample.slot] = []
+            batch.append(sample)
+        stats["lane_skipped"] += skipped
+        lag = read_us - samples[0].time_us
+        stats["lane_lag_us"] = lag
+        if lag > stats["lane_lag_max_us"]:
+            stats["lane_lag_max_us"] = lag
+        for slot, batch in by_slot.items():
+            engine = engines.get(slot)
+            if engine is not None:
+                stats["lanes"] += len(batch)
+                engine.on_lib_lane_samples(batch)
 
     def forward_log(self):
         lines, overflow = self.ze.read_log()

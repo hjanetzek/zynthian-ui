@@ -20,7 +20,7 @@ from zyngine import zynthian_anton_runtime as rtmod
 from zyngine.zynthian_engine import zynthian_engine
 from zyngine.zynthian_processor import zynthian_processor
 from zyngine.zynthian_modulation import ModulationManager
-from zynlibs.anton.anton import AntonError, ANTON_EBUSY, ANTON_EDEAD, ANTON_EIO, ANTON_ENOSOURCE
+from zynlibs.anton.anton import AntonError, LaneRule, LaneSample, ANTON_EBUSY, ANTON_EDEAD, ANTON_EIO, ANTON_ENOSOURCE
 
 
 def el():
@@ -62,7 +62,11 @@ class FakeZe:
         self.load_delay = 0.0
         self.values = []
         self.views = []
-        self.lanes_ring = []
+        self.lanes_ring = []        # LaneSample, or (slot, name, value, _) as a sample now (ids by name)
+        self.lane_seq = 0
+        self.lane_seqs = {}         # lane_id => the untimed entries' last lane_seq
+        self.lane_ids = {}          # (slot, name) => lane_id of the untimed entries
+        self.readers = []           # FakeLaneReader (API 14), open or closed
         self.log = []
         self.overflow = {"values": False, "view": False, "lanes": False}
         self.lane_info = []
@@ -238,8 +242,27 @@ class FakeZe:
     def read_view(self):
         return self._ring("views", "view")
 
-    def read_lanes(self):
-        return self._ring("lanes_ring", "lanes")
+    def lane_reader(self, rules=()):
+        """API 14: a reader of its own (one in these tests, as the runtime has)"""
+        self._call("lane_reader_open")
+        self.readers.append(FakeLaneReader(self, rules))
+        return self.readers[-1]
+
+    def _lane_sample(self, item):
+        """A ring entry as a LaneSample: a tuple (slot, name, value, _) becomes a sample now with
+        the next seq, its lane's id (anton_lanes' "id" in lane_info, else one of its own) and
+        lane_seq"""
+        if isinstance(item, LaneSample):
+            return item
+        slot, name, value = item[:3]
+        lane_id = next((i["id"] for i in self.lane_info
+                        if i.get("slot") == slot and i.get("name") == name and "id" in i), None)
+        if lane_id is None:
+            lane_id = self.lane_ids.setdefault((slot, name), 1000 + len(self.lane_ids))
+        self.lane_seq += 1
+        lane_seq = self.lane_seqs[lane_id] = self.lane_seqs.get(lane_id, -1) + 1
+        return LaneSample(slot, lane_id, name, time.monotonic_ns() // 1000, None, value, self.lane_seq,
+                          lane_seq, False)
 
     def stats(self):
         self._call("stats")
@@ -332,6 +355,52 @@ class FakeZe:
 class FakeChainManager:
     def clear_midi_binding(self, processor, symbol):
         pass
+
+
+def lane(slot, lane_id, name, time_us, value, lane_seq, lost=False, seq=0):
+    """An API 14 LaneSample (by keyword: the fields in their order)"""
+    return LaneSample(slot=slot, lane_id=lane_id, name=name, time_us=time_us, jack_frames=None, value=value,
+                      seq=seq, lane_seq=lane_seq, lost=lost)
+
+
+class FakeLaneReader:
+    """anton.LaneReader (API 14) on FakeZe's lanes_ring: its rules applied (by id, or slot and
+    name; no decimation: tests give the samples a rule would keep), the others read and dropped;
+    ze.overflow["lanes"] is this reader's overflow"""
+
+    def __init__(self, ze, rules=()):
+        self.ze = ze
+        self.rule_list = []
+        self.closed = False
+        self.reads = 0
+        if rules:
+            self.rules(rules)
+
+    def rules(self, rules=()):
+        self.ze._call("lane_rules", list(rules))
+        self.rule_list = list(rules)
+        return 0
+
+    def _match(self, sample):
+        if not self.rule_list:
+            return True
+        for rule in self.rule_list:
+            if rule.lane_id:
+                if rule.lane_id == sample.lane_id:
+                    return True
+            elif rule.slot in (-1, sample.slot) and rule.name in ("", sample.name):
+                return True
+        return False
+
+    def read(self, max_samples=None):
+        assert not self.closed
+        self.reads += 1
+        items, overflow = self.ze._ring("lanes_ring", "lanes")
+        return [s for s in map(self.ze._lane_sample, items) if self._match(s)], overflow
+
+    def close(self):
+        self.ze._call("lane_reader_close")
+        self.closed = True
 
 
 class FakeStateManager:
@@ -646,8 +715,11 @@ def test_lanes_become_modulation_sources_with_m4s_ids(lib, tmp_path):
     assert wait_for(lambda: modulation.get_source(sid) is not None)
     assert modulation.get_source(sid).bipolar
     assert modulation.get_source("proc:7:1.1.other") is None     # another slot's
+    modulation.add_binding(sid, (7, "e1"), depth=0.5)              # bound: its samples are read
     ze.lanes_ring.append((2, "output", 0.5, 10))
-    # A pipe the script makes later: its sample asks for the list again, the list takes it
+    # A pipe the script makes later: its sample (read while a UI shows the sources' values) asks
+    # for the list again, the list takes it
+    modulation.watch_sources()
     ze.lane_info.append({"slot": 2, "bank": 1, "bankSlot": 3, "name": "ramp", "samples": 1, "min": 0.25,
                          "max": 0.25, "range": "0..1"})
     ze.lanes_ring.append((2, "ramp", 0.25, 1))
@@ -679,6 +751,7 @@ def test_declared_lanes_are_bipolar_from_their_first_sample(lib, tmp_path, monke
     register = modulation.register_source
     monkeypatch.setattr(modulation, "register_source",
                         lambda source: (registered.append((source.id, source.bipolar)), register(source)))
+    modulation.watch_sources()      # (a UI shows the values: every lane read)
     engine.set_preset(processor, preset(tmp_path, "Dual LFO"))
     ze.lane_info.append({"slot": 0, "bank": 1, "bankSlot": 1, "name": "plain", "samples": 1, "min": 0.5,
                          "max": 0.5, "range": "0..1"})     # a plain pipe: no declaration
@@ -745,6 +818,203 @@ def test_a_preset_change_offers_only_the_new_presets_lanes(lib, tmp_path, monkey
     assert [b.source_id for b in modulation.get_bindings()] == ["proc:7:1.1.LFO"]    # dormant
 
 
+def lane_info(name, lane_id, declared="-1..1", slot=0):
+    return {"slot": slot, "bank": 1, "bankSlot": 1, "name": name, "id": lane_id, "samples": 0, "min": None,
+            "max": None, "range": declared, "declared": declared}
+
+
+def load_lanes(lib, tmp_path, monkeypatch, infos, name="Basic LFO", bind=()):
+    """An engine with a preset whose lanes are infos, the lanes in bind bound (to e1, e2 ...)"""
+    monkeypatch.setattr(el(), "LANE_RELIST", (3600,))
+    engine = lib["make"]("anton-01")
+    processor = add_processor(engine)
+    ze = lib["ze"]
+    ze.lane_info = list(infos)
+    engine.set_preset(processor, preset(tmp_path, name))
+    modulation = engine.state_manager.modulation
+    for info in infos:
+        assert wait_for(lambda: modulation.get_source(f"proc:7:1.1.{info['name']}") is not None)
+    for i, lane_name in enumerate(bind):
+        modulation.add_binding(f"proc:7:1.1.{lane_name}", (7, f"e{i + 1}"), depth=0.5)
+    return engine, ze, modulation
+
+
+def reader(ze):
+    """The runtime's lane reader (the fake's), open"""
+    open_readers = [r for r in ze.readers if not r.closed]
+    assert len(open_readers) <= 1
+    return open_readers[0] if open_readers else None
+
+
+def rule(name, slot=0, rate=None):
+    return LaneRule(slot=slot, name=name, max_rate_hz=rtmod.LANE_READ_RATE if rate is None else rate)
+
+
+def test_the_lane_reader_reads_the_bound_lanes_only(lib, tmp_path, monkeypatch):
+    # API 14: a reader of the runtime's own (not the default one), its rules the bound lanes by
+    # slot and name at LANE_READ_RATE; no lane bound: no reader, nothing read
+    engine, ze, modulation = load_lanes(lib, tmp_path, monkeypatch, [lane_info("LFO 1", 7), lane_info("LFO 2", 8)],
+                                        name="Dual LFO")
+    poll()
+    assert reader(ze) is None and not [c for c in ze.calls if c[0] == "lane_reader_open"]
+    binding = modulation.add_binding("proc:7:1.1.LFO 2", (7, "e1"), depth=0.5)
+    assert modulation.get_source("proc:7:1.1.LFO 2").bound
+    assert not modulation.get_source("proc:7:1.1.LFO 1").bound
+    ze.lanes_ring += [lane(0, 7, "LFO 1", 1_000_000, 0.1, 0), lane(0, 8, "LFO 2", 1_000_000, 0.2, 0)]
+    poll()
+    assert reader(ze).rule_list == [rule("LFO 2")]
+    assert modulation.get_source("proc:7:1.1.LFO 2").value_at(1_000_000) == pytest.approx(0.2)
+    assert modulation.get_source("proc:7:1.1.LFO 1").get_value(0) is None    # not read
+    stats = rtmod.current_runtime().stats
+    assert stats["lane_rules"] == 1 and stats["lanes"] == 1
+    # both bound: both read, the rules sorted by name
+    modulation.add_binding("proc:7:1.1.LFO 1", (7, "e2"), depth=0.5)
+    poll()
+    assert reader(ze).rule_list == [rule("LFO 1"), rule("LFO 2")]
+    # every binding gone: the reader closes
+    modulation.remove_bindings()
+    poll()
+    assert reader(ze) is None and ("lane_reader_close", "MainThread", ()) in ze.calls
+    assert binding is not None
+
+
+def test_a_ui_showing_the_sources_reads_every_lane_for_a_while(lib, tmp_path, monkeypatch):
+    # The modulation screen / learn (SourceTracker) asks for the values: the bound lanes keep
+    # their rule (the first), every lane of every slot after them at LANE_WATCH_RATE, until
+    # WATCH_TIME after the last ask
+    engine, ze, modulation = load_lanes(lib, tmp_path, monkeypatch, [lane_info("LFO 1", 7), lane_info("LFO 2", 8)],
+                                        name="Dual LFO", bind=["LFO 1"])
+    poll()
+    assert reader(ze).rule_list == [rule("LFO 1")]
+    modulation.watch_sources()
+    ze.lanes_ring += [lane(0, 8, "LFO 2", 1_000_000, 0.3, 0)]
+    poll()
+    assert reader(ze).rule_list == [rule("LFO 1"), LaneRule(slot=0, max_rate_hz=rtmod.LANE_WATCH_RATE)]
+    assert modulation.get_source("proc:7:1.1.LFO 2").get_value(0) == pytest.approx(0.3)
+    modulation.watched_until = 0.0      # WATCH_TIME passed
+    poll()
+    assert reader(ze).rule_list == [rule("LFO 1")]
+
+
+def test_a_source_tracker_asks_for_the_values():
+    from zyngui import zynthian_modulation_ui as mui
+    manager = ModulationManager(None)
+    assert not manager.sources_watched()
+    mui.SourceTracker(manager).sample(1.0)
+    assert manager.sources_watched()
+
+
+def test_timestamped_lane_samples_make_a_curve(lib, tmp_path, monkeypatch):
+    # every sample with its time, routed by slot, mapped by lane_id; the source gives its value
+    # at a time, interpolated
+    engine, ze, modulation = load_lanes(lib, tmp_path, monkeypatch, [lane_info("LFO", 7)], bind=["LFO"])
+    source = modulation.get_source("proc:7:1.1.LFO")
+    assert source.timed and engine.lane_ids[7].name == "LFO"
+    ze.lanes_ring += [lane(0, 7, "LFO", 1_000_000 + i * 5000, i / 10, i) for i in range(5)]
+    ze.lanes_ring.append(lane(3, 9, "LFO", 1_000_000, 0.9, 0))     # another slot's: no rule
+    poll()
+    assert source.value_at(1_007_500) == pytest.approx(0.15)
+    assert source.get_value(0) == pytest.approx(0.4)
+    stats = rtmod.current_runtime().stats
+    assert stats["lanes"] == 5 and stats["lane_lost"] == 0 and stats["lane_skipped"] == 0
+    assert stats["lane_lag_us"] > 0
+    # the next read continues the curve; lane_seq steps (the rule's decimation) are counted only
+    ze.lanes_ring.append(lane(0, 7, "LFO", 1_025_000, 0.0, 9))
+    poll()
+    assert source.value_at(1_022_500) == pytest.approx(0.2)
+    assert stats["lane_skipped"] == 4 and source.restarts == 0
+
+
+def test_lost_samples_restart_only_their_lane(lib, tmp_path, monkeypatch):
+    # API 14: ANTON_LANE_LOST on the first sample after a lane's lost ones: that lane's curve
+    # starts there (no ramp across the gap), the other lane's goes on
+    engine, ze, modulation = load_lanes(lib, tmp_path, monkeypatch, [lane_info("LFO 1", 7), lane_info("LFO 2", 8)],
+                                        name="Dual LFO", bind=["LFO 1", "LFO 2"])
+    one, two = modulation.get_source("proc:7:1.1.LFO 1"), modulation.get_source("proc:7:1.1.LFO 2")
+    ze.lanes_ring += [lane(0, 7, "LFO 1", 1_000_000, 0.0, 0), lane(0, 8, "LFO 2", 1_000_000, 0.0, 0),
+                      lane(0, 7, "LFO 1", 1_005_000, 0.2, 1), lane(0, 8, "LFO 2", 1_005_000, 0.2, 1)]
+    poll()
+    # LFO 1 lost samples in the ring (the reader fell behind), LFO 2 none: within one read, an
+    # LFO 1 sample before the loss still continues its old curve
+    ze.lanes_ring += [lane(0, 7, "LFO 1", 1_010_000, 0.4, 2), lane(0, 8, "LFO 2", 1_010_000, 0.4, 2),
+                      lane(0, 7, "LFO 1", 1_040_000, 1.0, 90, lost=True), lane(0, 7, "LFO 1", 1_045_000, 0.8, 91)]
+    ze.overflow["lanes"] = True
+    poll()
+    stats = rtmod.current_runtime().stats
+    assert stats["lane_overflows"] == 1 and stats["lane_lost"] == 1
+    assert one.restarts == 1 and two.restarts == 0
+    assert one.value_at(1_020_000) == 1.0                  # no ramp from 0.4 across the gap
+    assert one.value_at(1_042_500) == pytest.approx(0.9)
+    assert two.value_at(1_007_500) == pytest.approx(0.3)   # LFO 2's curve kept
+    assert stats["lane_skipped"] == 0                       # the lost ones are not the rules'
+
+
+def test_slim_samples_unpack_by_name():
+    # API 14's anton_lane_slim (48 bytes, no name): the wrapper names them from anton_lanes by
+    # lane_id, reading the list again for an id it hasn't seen; LaneSample's fields by name
+    from zynlibs.anton import anton as wrapper
+    ze = wrapper.anton.__new__(wrapper.anton)
+    ze._lane_names = {7: "LFO"}
+    lists = []
+    ze.lanes = lambda *a, **k: lists.append(1) or [{"id": 7, "name": "LFO"}, {"id": 9, "name": "Env"}]
+    rows = [(1, 0, 1_000_000, 7, 0, 0.5, 0, 0, 0), (2, 3, 1_001_000, 9, 2, 0.25, 480, 1 | 2, 0)]
+    buffer = b"".join(wrapper._LANE_SLIM.pack(*r) for r in rows)
+    assert wrapper._LANE_SLIM.size == 48
+    out = ze._slim_samples(buffer, 2)
+    assert [(s.name, s.lane_id, s.slot, s.time_us, s.value, s.seq, s.lane_seq, s.lost, s.jack_frames) for s in out] == \
+        [("LFO", 7, 0, 1_000_000, 0.5, 1, 0, False, None), ("Env", 9, 2, 1_001_000, 0.25, 2, 3, True, 480)]
+    assert lists == [1]
+
+
+def test_an_unknown_lane_id_reads_the_list_again(lib, tmp_path, monkeypatch):
+    # a pipe the script makes after the list (its samples read while a UI shows the values):
+    # its id is unknown; the name maps it (a lane of the list) or not (a new pipe: the list,
+    # read again, takes it)
+    engine, ze, modulation = load_lanes(lib, tmp_path, monkeypatch, [lane_info("LFO", 7)])
+    modulation.watch_sources()
+    lists = len([c for c in ze.calls if c[0] == "lanes"])
+    ze.lane_info.append(lane_info("ramp", 8, declared="0..1"))
+    ze.lanes_ring.append(lane(0, 8, "ramp", 1_000_000, 0.25, 0))
+    poll()
+    assert wait_for(lambda: modulation.get_source("proc:7:1.1.ramp") is not None)
+    assert len([c for c in ze.calls if c[0] == "lanes"]) > lists
+    assert engine.lane_ids[8].name == "ramp"
+    ze.lanes_ring.append(lane(0, 8, "ramp", 1_005_000, 0.5, 1))
+    ze.lanes_ring.append(lane(0, 8, "ramp", 1_010_000, 0.75, 2))
+    poll()
+    assert modulation.get_source("proc:7:1.1.ramp").value_at(1_007_500) == pytest.approx(0.625)
+
+
+def test_a_reloaded_source_is_found_again_by_slot_and_name(lib, tmp_path, monkeypatch):
+    # Basic LFO loaded again (or its state restored): same pipe names, new ids (never reused).
+    # The reader's rule (slot and name) matches the new lane at once; the old ids' samples are
+    # not the new lane's
+    engine, ze, modulation = load_lanes(lib, tmp_path, monkeypatch, [lane_info("LFO", 7)], bind=["LFO"])
+    poll()
+    assert reader(ze).rule_list == [rule("LFO")]
+    processor = engine.processor
+    ze.lane_info = [lane_info("LFO", 12)]
+    engine.set_preset(processor, preset(tmp_path, "Basic LFO"))
+    assert wait_for(lambda: 12 in engine.lane_ids)
+    assert 7 not in engine.lane_ids and engine.lane_ids[12].id == 12
+    source = modulation.get_source("proc:7:1.1.LFO")
+    assert source.bound                         # the binding (dormant between) is back
+    ze.lanes_ring.append(lane(0, 12, "LFO", 2_000_000, 0.5, 0))
+    poll()
+    assert reader(ze).rule_list == [rule("LFO")]
+    assert source.value_at(2_000_000) == 0.5
+    # a sample under the name with an id the list didn't give yet (the source replaced again):
+    # taken by its name, the curve restarts at it; the list is read again
+    ze.lane_info = [lane_info("LFO", 13)]
+    lists = len([c for c in ze.calls if c[0] == "lanes"])
+    ze.lanes_ring.append(lane(0, 13, "LFO", 2_001_000, -0.5, 0))
+    poll()
+    assert wait_for(lambda: len([c for c in ze.calls if c[0] == "lanes"]) > lists)
+    assert engine.lane_ids[13] is engine.lanes[(1, 1, "LFO")] and 12 not in engine.lane_ids
+    assert source.value_at(2_000_500) == -0.5
+    assert reader(ze).rule_list == [rule("LFO")]
+
+
 def test_the_preset_is_the_processors_subtitle(lib, tmp_path):
     # the chain pane's second line (zynthian_engine.get_subtitle): "Anton" alone says little
     engine = lib["make"]("anton-01")
@@ -798,7 +1068,10 @@ def test_edead_stops_the_runtime_for_the_session_and_says_so_once(lib, tmp_path)
     engine.set_preset(processor, preset(tmp_path, "Send LFO"))
     modulation = engine.state_manager.modulation
     assert wait_for(lambda: modulation.get_source("proc:7:1.1.output") is not None)
+    modulation.add_binding("proc:7:1.1.output", (7, "e1"), depth=0.5)     # its lane reader open
     ze = lib["ze"]
+    rtmod.current_runtime().poll()
+    assert reader(ze) is not None
     stats_before = sum(1 for c in ze.calls if c[0] == "stats")     # the load's (the port map's defaults)
     ze.dead = True
     ze.values.append((0, 3, "value", 5.0, 5, 0, "5"))     # still in the ring: handed out first
@@ -809,7 +1082,8 @@ def test_edead_stops_the_runtime_for_the_session_and_says_so_once(lib, tmp_path)
     assert not ze.values and not ze.log
     assert sum(1 for c in ze.calls if c[0] == "stats") == stats_before
     runtime.on_dead()   # the poller's reaction to the error
-    assert runtime.dead and lib["notices"] == [rtmod.MSG_DEAD]
+    # (the worker may be the first to see EDEAD, by a call the value event led to: it tells)
+    assert runtime.dead and wait_for(lambda: lib["notices"] == [rtmod.MSG_DEAD])
     assert modulation.get_source("proc:7:1.1.output") is None
     # Calls fail at once, nothing is recreated, a new processor isn't made
     assert not engine.set_preset(processor, preset(tmp_path, "Euclidean"))

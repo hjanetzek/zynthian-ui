@@ -662,6 +662,7 @@ class Lane:
         self.declared = None
         self.range = "unknown"
         self.source = None
+        self.id = None          # anton_lanes "id", its timestamped samples' lane_id (API 13)
 
     @property
     def key(self):
@@ -771,6 +772,7 @@ class zynthian_engine_anton(zynthian_engine):
         self.held_lock = Lock()
         self.discrete_seen = {}         # (controlId, valueId) => a list's / toggle's last value (on_value_text)
         self.lanes = {}                 # (bank, slot, name) => Lane
+        self.lane_ids = {}              # lane_id (API 13) => Lane
         self.lanes_lock = Lock()
         self.lane_timers = []
         self.lanes_listed = False       # anton_lanes read since the load: a new lane's range is known
@@ -941,8 +943,86 @@ class zynthian_engine_anton(zynthian_engine):
                 out.append(i)
         return out
 
-    def on_lib_lane(self, name, value):
-        self.on_lane(1, SLOT, name, value)
+    def on_lib_lane_samples(self, samples):
+        """The runtime's poller: this slot's timestamped lane samples (anton.LaneSample, read by
+        attribute), oldest first, as its lane reader read them (API 14: the bound lanes'). A
+        sample with lost (its lane's samples before it were lost in the ring) restarts that
+        lane's curve there: no interpolation across the gap; the other lanes go on."""
+        if not self.lanes_open:
+            return      # between a preset's unload and the next load
+        by_lane = {}    # lane_id => [LaneSample]
+        for sample in samples:
+            batch = by_lane.get(sample.lane_id)
+            if batch is None:
+                batch = by_lane[sample.lane_id] = []
+            batch.append(sample)
+        for lane_id, batch in by_lane.items():
+            lane = self._lane_of_id(lane_id, batch[0].name)
+            if lane is None:
+                continue
+            values = [sample.value for sample in batch]
+            lane.observe(min(values), max(values))
+            if lane.source is None:
+                if self.lanes_listed:
+                    self._register_lane(lane)
+                else:
+                    self._request_lane_list()
+            source = lane.source
+            if source is None:
+                continue
+            run = []
+            for sample in batch:
+                if sample.lost:
+                    if run:
+                        source.push_samples(run)
+                        run = []
+                    source.restart()
+                run.append((sample.time_us, lane.normalise(sample.value)))
+            source.push_samples(run)
+
+    def lane_read_names(self):
+        """The runtime's poller: the names of this slot's lanes to read (their sources bound)"""
+        with self.lanes_lock:
+            if not self.lanes_open:
+                return []
+            return [lane.name for lane in self.lanes.values() if lane.source is not None and lane.source.bound]
+
+    def lanes_watched(self):
+        """The runtime's poller: a UI shows the sources' values (every lane read for a while)"""
+        modulation = self._modulation()
+        try:
+            return modulation is not None and modulation.sources_watched()
+        except AttributeError:
+            return False
+
+    def _lane_bound(self, source):
+        """A lane source's bound flag changed (the modulation manager's lock held: only flags)"""
+        runtime = self.lib
+        if runtime is not None:
+            runtime.lane_rules_changed()
+
+    def _lane_of_id(self, lane_id, name):
+        """The Lane of a sample's lane_id: known from a lane list or an earlier sample, else by
+        its name (then the list is read again: a new pipe, or the lane of a reloaded source)"""
+        lane = self.lane_ids.get(lane_id)
+        if lane is not None:
+            return lane
+        lane = self._lane_of(1, SLOT, name)
+        if lane is None:
+            return None
+        with self.lanes_lock:
+            if self.lanes.get((lane.bank, lane.slot, lane.name)) is not lane:
+                return None
+            if lane.id is not None and lane.id != lane_id:
+                # another lane under the name (its source reloaded): no curve across the two
+                self.lane_ids.pop(lane.id, None)
+                if lane.source is not None:
+                    lane.source.restart()
+            lane.id = lane_id
+            self.lane_ids[lane_id] = lane
+        if self.lanes_listed:
+            self._request_lane_list(again=True)
+        return lane
 
     def request_resync(self, values=True):
         """Re-read the page views on the worker (once while queued): regenerate the zctrls if
@@ -1678,16 +1758,17 @@ class zynthian_engine_anton(zynthian_engine):
         modulation = self._modulation()
         if modulation is None or self.processor is None or lane.source is not None:
             return
-        from zyngine.zynthian_modulation import ModulationSource
+        from zyngine.zynthian_modulation import SampledSource
         name = f"{self.preset_name}: {lane.name}" if self.preset_name else lane.name
         with self.lanes_lock:
             # (once, and only a lane of the preset loaded: not one _unregister_lanes took away
             # while a sample or a list was on its way)
             if lane.source is not None or self.lanes.get((lane.bank, lane.slot, lane.name)) is not lane:
                 return
-            lane.source = ModulationSource(self._source_id(lane), name=name,
-                                           bipolar=lane.range == "-1..1", owner=self.processor)
+            lane.source = SampledSource(self._source_id(lane), name=name,
+                                        bipolar=lane.range == "-1..1", owner=self.processor)
             lane.source.lane = lane.key
+            lane.source.on_bound = self._lane_bound
             modulation.register_source(lane.source)
         logging.info(f"Anton {self.jackname}: lane {lane.key} ({lane.range}) => source {lane.source.id}")
 
@@ -1697,6 +1778,7 @@ class zynthian_engine_anton(zynthian_engine):
         modulation = self._modulation()
         with self.lanes_lock:
             lanes, self.lanes = self.lanes, {}
+            self.lane_ids = {}
             # closed until the next load is in (_after_load): the old preset's last samples, and
             # lane lists read for it, don't bring its lanes back
             self.lanes_open = False
@@ -1727,6 +1809,14 @@ class zynthian_engine_anton(zynthian_engine):
                 lane = self.lanes.get(key)
                 if lane is None:
                     lane = self.lanes[key] = Lane(*key)
+                lane_id = info.get("id")
+                if lane_id is not None and lane_id != lane.id:
+                    if lane.id is not None:
+                        self.lane_ids.pop(lane.id, None)
+                        if lane.source is not None:
+                            lane.source.restart()
+                    lane.id = lane_id
+                    self.lane_ids[lane_id] = lane
             listed.add(key)
             if info.get("min") is not None:
                 lane.observe(info["min"], info.get("max"))
@@ -1790,15 +1880,17 @@ class zynthian_engine_anton(zynthian_engine):
         timer.daemon = True
         timer.start()
 
-    def on_lane(self, bank, slot, name, value):
+    def _lane_of(self, bank, slot, name):
+        """The Lane a sample of the pipe name goes to (made before the lane list), None: not
+        taken (closed, or not in the preset's list: then the list is read again)"""
         if not self.lanes_open:
-            return      # between a preset's unload and the next load: the old preset's samples
+            return None     # between a preset's unload and the next load: the old preset's samples
         key = (bank, slot, name)
         lane = self.lanes.get(key)
         if lane is None:
             with self.lanes_lock:
                 if not self.lanes_open:
-                    return
+                    return None
                 lane = self.lanes.get(key)
                 listed = self.lanes_listed
                 if lane is None and not listed:
@@ -1806,7 +1898,14 @@ class zynthian_engine_anton(zynthian_engine):
             if lane is None:
                 # not in the preset's list: a new pipe is taken by the next list, not by a sample
                 self._request_lane_list(again=True)
-                return
+                return None
+        return lane
+
+    def on_lane(self, bank, slot, name, value):
+        """An untimed sample (a sample now)"""
+        lane = self._lane_of(bank, slot, name)
+        if lane is None:
+            return
         lane.observe(value)
         if lane.source is None:
             if self.lanes_listed:

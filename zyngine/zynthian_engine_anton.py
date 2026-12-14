@@ -58,6 +58,7 @@ TEXTS_MAX = 512              # Formatted texts kept per value (display value => 
 TEXT_HOLD = 0.5              # A value sent by zynthian shows the previous text until its own comes (s, at most)
 LANE_RELIST = (1.0, 4.0, 12.0)  # Seconds after a preset load to read the lanes' ranges again
 ORIGINS = {0: "internal", 1: "midi", 2: "lua", 3: "modulation", 4: "file"}   # ANTON_ORIGIN_* as 7E 63's
+VIEW_PAGE_SWITCHED = 2
 VIEW_CONTROLS_CHANGED = 3
 # An encoder detent as Electra knob steps (ANTON_POT_TURN's delta, 1/64 turn; fine: ANTON_POT_TURN_FINE,
 # 1/512 turn): zynthian's encoders have 24 detents a turn, 3 steps each move a widget as far per
@@ -70,6 +71,11 @@ ANTON_POT_TOUCH_DOWN, ANTON_POT_CHANGE, ANTON_POT_TOUCH_UP, ANTON_POT_TURN, ANTO
 # Who hears of new widget frames: f(engine, control), called on the runtime's poller thread (the Qt
 # layout hands it to its UI thread)
 frame_listeners = []
+
+# Who hears of a source's page switches (ANTON_VIEW_PAGE_SWITCHED, API 12: its script's
+# commands.run("switchPage"...), pages.display, the preset's "< PAGE >" buttons): f(engine, page id),
+# called on the runtime's poller thread (the Qt layout hands it to its UI thread)
+page_listeners = []
 
 # What a source's JACK port midi_out (the chain's MIDI from the source) carries: "din1", MIDI IO
 # port 1, where the sequencer presets send by default (Euclidean, Cartesian: OUT IFACE "MIDI IO",
@@ -905,10 +911,35 @@ class zynthian_engine_anton(zynthian_engine):
 
     def on_lib_view(self, kind, page, arg):
         """A view event: CONTROLS_CHANGED (a load, Lua renamed/hid/re-ranged) regenerates the
-        zctrls when what they are made of changed; CHANGED/PAGE_SWITCHED aren't used by the
-        zctrls (the values come as value events)"""
+        zctrls when what they are made of changed; PAGE_SWITCHED (API 12: one per change of the
+        source's current page, whoever made it) is the source's current page, the page listeners
+        hear of it; CHANGED isn't used (the values come as value events)"""
         if kind == VIEW_CONTROLS_CHANGED:
             self.request_resync(values=False)
+        elif kind == VIEW_PAGE_SWITCHED:
+            self.page_switched(page)
+
+    def page_switched(self, page):
+        """The source's current page is now page (its id): kept (current_page), the page
+        listeners hear of it. Every event is passed on, also one for the page a resync read
+        already (the listeners compare with what they show)."""
+        if not isinstance(page, int) or page < 1:
+            return
+        self.current_page = page
+        for listener in list(page_listeners):
+            try:
+                listener(self, page)
+            except Exception as e:
+                logging.warning(f"Anton {self.jackname}: page listener => {e}")
+
+    def page_screens(self, page):
+        """The indexes of the zynthian controller screens holding a source page's controllers
+        (the page's id), in order; [] without such a page"""
+        out = []
+        for i, (_title, symbols) in enumerate(self._ctrl_screens):
+            if any(getattr(self.params_by_symbol.get(s), "page_id", None) == page for s in symbols):
+                out.append(i)
+        return out
 
     def on_lib_lane(self, name, value):
         self.on_lane(1, SLOT, name, value)
@@ -928,7 +959,12 @@ class zynthian_engine_anton(zynthian_engine):
             self.resync_pending.clear()
             take_values, self.resync_values = self.resync_values, False
             if self.lib and self.lib_loaded and not self.exit_flag:
+                before = self.current_page
                 self.refresh_params(force=False, take_values=take_values)
+                if before is not None and self.current_page != before:
+                    # anton_pages says the source is on another page: its PAGE_SWITCHED may be lost
+                    # (a ring overflowed) or still to come (then the listeners hear it twice)
+                    self.page_switched(self.current_page)
         resync.__name__ = f"resync {self.jackname}"
         self.lib.submit(resync)
 

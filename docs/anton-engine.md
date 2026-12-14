@@ -33,8 +33,8 @@ the old names aren't read any more (the shared test snapshots were rewritten).
   presets and states itself (C++ ports of its load and state tools): no python3, no `tools/`,
   no child processes (`anton_options.tools_dir` is ignored).
 - **One runtime per process**, created when the first Anton processor is made (instance
-  directory `$ZYNTHIAN_MY_DATA_DIR/anton/runtime`; JACK transport, clock on MIDI IO 1, lanes at
-  200/s), kept until zynthian exits (`anton_destroy` from `atexit`).
+  directory `$ZYNTHIAN_MY_DATA_DIR/anton/runtime`; JACK transport, clock on MIDI IO 1;
+  `lane_rate` 200/s, which throttles only the latest-value table zynthian no longer reads), kept until zynthian exits (`anton_destroy` from `atexit`).
 - **Slots**: processor `anton-NN` gets slot NN-1 (0-71; another free one if taken); at most 16
   sources. The source and its JACK client (`anton-NN`, M3's ports, `midi_out` = MIDI IO 1 as
   `--jack-out din1`, `$ZYNTHIAN_ANTON_JACK_OUT`) come with the first preset load
@@ -46,7 +46,7 @@ the old names aren't read any more (the shared test snapshots were rewritten).
     `anton_source_load`/`anton_state_set` stage the files on the calling thread. The engine's
     `set_preset`/`set_plugin_state`/`get_plugin_state`/`stop` wait for their task (their callers
     wait as for any engine), so a snapshot load stays in order;
-  - the **poller** (`anton poller`) reads the value, view and lane rings 100 times a second,
+  - the **poller** (`anton poller`) reads the value, view and lane sample rings 100 times a second,
     the log ring 10 times a second, and asks `anton_alive` (lock-free) each tick: once it says dead
     the log is read at once (the cause), the rings hand out what is left and then raise ANTON_EDEAD;
   - any other thread (the UI's, the modulation scheduler's) only queues: `anton_set_value`,
@@ -66,10 +66,11 @@ the old names aren't read any more (the shared test snapshots were rewritten).
   module's `page_listeners` (the Qt Grid layout follows it: docs/qt-grid-layout.md "Following the
   source's page"); a resync that finds the source on another page (a lost event after an
   overflow) reports it the same way. `page_screens(page)`: the zynthian screens of a page.
-- **Lanes**: `anton_read_lanes` (the latest-value table) → `ModulationSource.push`, ids as M4's
+- **Lanes**: the runtime's own lane reader (API 14, `anton_lane_reader_*`: the bound lanes'
+  timestamped samples, 200/s each) → by slot to the engines → `SampledSource.push_samples`, ids as M4's
   `proc:<id>:1.1.<name>` (bank 1 slot 1 whatever the runtime slot: one source per engine, so
   bindings don't depend on the runtime slot); ranges from `anton_lanes(slot)` read 1, 4
-  and 12 s after a load, as M4's `lanes list`.
+  and 12 s after a load, as M4's `lanes list`. "Lanes" below.
 - **State**: `anton_state_get(slot)` (on the worker, never timeout 0), saved as M4's plugin state
   (`electra-state` 1) in the one-preset form: the preset in slot 1, foreground, not pinned
   (`portable_state`, electra-one `state_tool.py into_slot`), so the snapshot doesn't depend on
@@ -363,11 +364,74 @@ their control); `anton_pages` gives the `"device"`.
     merged with `anton_lanes`' min/max: `-1..1` bipolar, `0..1` unipolar, `raw` normalised by
     min/max to 0..1; without a declaration the source's `bipolar` follows when the range grows
     (an LFO in its first half cycle looks like 0..1);
-  - `push()` of each new sample (Send LFO: 50/s; the poller reads at 100/s, the manager ticks at
-    100 Hz).
+  - its samples with their times (below); the manager reads the source at now − 20 ms,
+    interpolated (docs/modulation.md "Timed sources").
 - Unregistered on a preset change, a state restore, removal and ANTON_EDEAD; bindings from them stay
   (dormant: the same lane id comes back with the same preset). The id form `proc:<id>:...` follows
   snapshot merges.
+
+### Timestamped lanes (API 13, 14)
+
+anton-ctrl API 13 (electra-one 93e32b2, its `include/anton.h` "Timestamped lanes",
+`docs/zynthian-inprocess-plan.md` §20) hands out every sample of every lane from one ring (8192
+samples, all lanes of all sources), oldest first: `seq` (consecutive over all lanes), `time_us`
+(CLOCK_MONOTONIC µs, the sender's stamp: a native modulation's exact 1 ms grid, a script's
+`pipe.send` the call's time), `lane_id`, `slot`, `value`, `jack_frames` (when a JACK client runs).
+API 14 (electra-one 2b76284) makes it slim for a host reading it often: readers of their own
+(each with its position, rules and overflow), rules choosing the lanes and their rate, per-lane
+continuity (`lane_seq`, `lost`) and 48-byte samples without the name (the wrapper names them from
+`anton_lanes` by `lane_id`). Before API 13 zynthian read the latest-value table
+(`anton_read_lanes`, `lane_rate` 200/s) and the target stepped to whatever value the last poll saw.
+
+- **The reader**: the runtime opens one lane reader of its own (`an.lane_reader()`, not the default
+  reader) when the first lane is to be read and closes it when none is: no lane bound, nothing
+  read. Its rules (`LaneRule(slot, name, max_rate_hz)`) are the bound lanes, **by slot and name**
+  (lane ids change at every reload or state restore, a rule by slot and name matches the new lane
+  at once), in slot and name order. A lane is bound when a modulation binding uses its source
+  (`ModulationSource.bound`, kept by the manager; `on_bound` tells the engine, which only flags
+  the runtime: `lane_rules_changed()`); the poller sets the rules anew at its next pass. More than
+  64 rules (the library's limit): one rule per slot instead.
+- **Rate**: `LANE_READ_RATE` 200/s per lane: a native modulation's 1000/s decimated in the
+  library to the samples nearest a 5 ms grid (their own values and times, no averaging, no added
+  latency). The tick interpolates at 10 ms steps (a jalv ring's segments are 10 ms too): 5 ms keeps
+  two samples per tick, the interpolation's own error is a quarter of a 10 ms segment's, the gap
+  stays far under `SAMPLE_MAX_GAP` (20 ms), and Python converts a fifth of the samples (the slim
+  read costs ~0.5 ms per 1000 samples). Measured end to end (Basic LFO at 5 Hz into jalv's ring, zynthian-stuff
+  results/2026-12-15-anton-lane-to-jalv): 100/s, 200/s and every sample give the same curve at the
+  plugin (0.13 % RMS of the range, the 10 ms segments'), 0 samples lost.
+- **A UI watching**: the modulation screen and learn (`SourceTracker`) show unbound lanes' values
+  and pick the one moving: `ModulationManager.watch_sources()` (each `SourceTracker.sample()`
+  asks), and while `sources_watched()` (`WATCH_TIME` 2 s after the last ask) the rules end with one
+  rule per slot at `LANE_WATCH_RATE` 50/s (a bound lane keeps its own, the first rule matching).
+  A pipe a script makes after the load's lane lists (1, 4, 12 s) is found by its samples then, or
+  at the next list.
+- **Data path**: the poller reads the reader every 10 ms (slim), splits the samples by slot and
+  gives each engine its own (`on_lib_lane_samples`). The engine groups them by `lane_id`, maps
+  the id to its `Lane` (`anton_lanes` `"id"`, kept from each lane list; an unknown id is mapped by
+  its name and the list read again, at most once a second, for its range), normalises the values
+  by the lane's range and pushes them, with their times, to the lane's `SampledSource` (250 ms
+  kept). The fields are read by name (`sample.value`, `sample.lost`): API 14 appended `lane_seq`
+  and `lost` to `LaneSample`. The manager's 100 Hz tick reads the source at now − 20 ms.
+- **Ids**: never reused within a runtime; a reloaded source (preset load, state restore) gets new
+  ones. The engine drops its lanes and id map at every load anyway; an id that changes under a
+  name (a list or a sample says so) restarts that lane's curve.
+- **Lost samples, per lane**: a sample with `lost` (`ANTON_LANE_LOST`: samples of its lane were
+  lost in the ring before it, the reader having fallen more than 8192 samples behind) restarts
+  that lane's curve at that sample (no interpolation across the gap); the other lanes go on.
+  Stats: `lane_overflows` (reads that overflowed), `lane_lost` (lane restarts). `lane_seq` steps
+  without `lost` are the rules' decimation (anton.h: consecutive per lane but where lost or left
+  out by a rule), counted in `lane_skipped`, not restarts; a lane read again after a while
+  (bound again) holds its old value until its first new sample, as any gap over
+  `SAMPLE_MAX_GAP`.
+- **Stats** (`AntonRuntime.stats`): `lanes` (samples handed to engines), `lane_rules` (the
+  reader's rules now), `lane_rule_sets` (changes), `lane_overflows`, `lane_lost`, `lane_skipped`,
+  `lane_lag_us` (the oldest sample's age at the last read), `lane_lag_max_us`. Measured in the QEMU
+  VM with API 13: 5.3 ms median, 10.5 ms p99 (docs/modulation.md "Timed sources").
+- **Old libraries**: the wrapper's version check is exact (`anton_api_version() ==
+  ANTON_API_VERSION`), so an older library is refused as any mismatch ("Anton engine
+  unavailable: ..."): zynthian with this wrapper needs the anton-ctrl package at API 15 (the wrapper is e9abccf's; API 15's detail pages aren't used yet).
+- The latest-value table is still filled by the library (`lane_rate`), and the default reader
+  keeps its ring position; zynthian reads neither.
 
 ## Port map
 
@@ -477,7 +541,9 @@ Each source runs while its processor exists, whichever chain is shown: nothing s
   ranges, and the engine and runtime against a fake of the anton wrapper: the library path, a
   library that can't be used (one notice, no processor), the one worker (loads never overlap, never
   on the caller's thread), zctrls, `anton_set_value` (send value, lists, triggers), value events and
-  the feedback rules, `CONTROLS_CHANGED`, ring overflow, lanes and their ids, the state round trip
+  the feedback rules, `CONTROLS_CHANGED`, ring overflow, lanes and their ids, timestamped lane
+  samples (API 13: routing by slot and lane id, a curve across reads, an overflow restarting the
+  curves, a gap only counted, an unknown id read again, a reloaded source's new ids), the state round trip
   (portable form, a state into a slot without a source), ANTON_EDEAD (from a call, and from `anton_alive` with
   the rings drained first), the log levels, `anton_destroy` at exit.
 - `tests/unit/test_anton_text_pads.py`: value texts from page views and value events in the

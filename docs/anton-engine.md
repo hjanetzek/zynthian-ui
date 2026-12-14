@@ -6,7 +6,7 @@ chain's synth in zynseq's tempo, show their controls as zctrls, offer their data
 as modulation sources (docs/modulation.md), and keep their state in snapshots. They run as
 *sources* of one Anton runtime inside zynthian's process: Anton's `libanton.so.1` (repository
 anton-ctrl, checked out as `~/bastel/github/electra-one`; its `include/anton.h`, README "The
-library", `docs/zynthian-inprocess-plan.md` §8, §10-§11; ANTON_API_VERSION 8), through the ctypes
+library", `docs/zynthian-inprocess-plan.md` §8, §10-§11; ANTON_API_VERSION 8, now 12), through the ctypes
 wrapper `zynlibs/anton/anton.py` (Anton's file, copied unchanged, with the display list replayer `anton_widget.py`) and `zyngine/zynthian_anton_runtime.py`. Plan: electra-one
 `docs/zynthian-page-model.md` §4, §9, §12 (M4) and the in-process plan (L4).
 
@@ -61,7 +61,11 @@ the old names aren't read any more (the shared test snapshots were rewritten).
   last 0.3 s, the restore window). `CONTROLS_CHANGED` (after every load, and when Lua renames,
   hides or re-ranges) re-reads the page views on the worker and regenerates the zctrls only when
   their structure changed; a value or view ring overflow re-reads the page views and also takes
-  their values. `CHANGED`/`PAGE_SWITCHED` aren't used by the zctrls (values come as value events).
+  their values. `CHANGED` isn't used (values come as value events). `PAGE_SWITCHED` (API 12: one
+  per change of the source's current page, whoever made it) sets `current_page` and goes to the
+  module's `page_listeners` (the Qt Grid layout follows it: docs/qt-grid-layout.md "Following the
+  source's page"); a resync that finds the source on another page (a lost event after an
+  overflow) reports it the same way. `page_screens(page)`: the zynthian screens of a page.
 - **Lanes**: `anton_read_lanes` (the latest-value table) → `ModulationSource.push`, ids as M4's
   `proc:<id>:1.1.<name>` (bank 1 slot 1 whatever the runtime slot: one source per engine, so
   bindings don't depend on the runtime slot); ranges from `anton_lanes(slot)` read 1, 4
@@ -325,19 +329,23 @@ their control); `anton_pages` gives the `"device"`.
   buttons (control, name, colour, value symbols, pot 9-12, `switch`), apart from the grid's
   controls (and the label band over them apart from the groups). Every control has its knob
   (`pot`, its first input) and `switch` (the page view's `hasSwitchCallback`).
-- **Knob pushes**: `switch_control(control, pot, down)` sends `anton_switch_pot` (queued) when the
-  source's current page has that control on that knob (`read_pages` keeps the current page's
-  `knobs`): the library hands a push to the control on the knob *of the current page* (the
-  script's), and zynthian shows every page, so a control of another page gets nothing (logged at
-  debug level). A library call by control id (as `anton_pot_control`) would lift this.
+- **Knob pushes** (API 12): `switch_control(control, pot, down)` sends `anton_switch_control`
+  (queued) with the control's id and its pot (one of its inputs; a context button's 9-12): the
+  control's switch callback hears it on any page, the source's current page doesn't change. Every
+  push goes this way (a V5 knob, a touch, the context buttons, F1-F4). A queued call learns
+  nothing of the firmware's refusals (EINVAL: the pot isn't the control's; EREFUSED: no such
+  control or switch callback): the Grid offers pushes only on controls whose page view says
+  `hasSwitchCallback`, on their input pots. An error raised at once is logged (EINVAL /
+  EREFUSED at debug level), never raised.
 - **Turns** are as for any Anton control: the zctrl's nudge (values), `anton_pot_control` with
   ANTON_POT_TURN for a widget's knob callbacks (`widget_pot`; a Mini widget's knobs count 4 a row).
 - **Context buttons**: a pad is pressed as any pad (`send_controller_press`), a toggle or list as
   its zctrl; a control with a switch callback hears the press and the release
   (`switch_control` on 9-12). The Grid layouts show and press them (docs/qt-grid-layout.md
   "Mini presets").
-- MENU and CONTEXT (the Mini's fixed keys) have no counterpart; a script that switches its own
-  page (HARP's `< PAGE >`) changes the source's current page, which the Grid doesn't follow yet.
+- MENU and CONTEXT (the Mini's fixed keys) have no counterpart. A script that switches its own
+  page (HARP's `< PAGE >`, Euclidean's PAGE) changes the source's current page: the Grid follows
+  (API 12, docs/qt-grid-layout.md "Following the source's page").
 
 ## Lanes
 
@@ -482,8 +490,12 @@ Each source runs while its processor exists, whichever chain is shown: nothing s
   round trip, autoconnect of the mapped outputs (fake JACK), the destinations, the Qt and Tk
   pickers.
 - `tests/unit/test_anton_mini.py`: Mini presets on Grid_Test_Mini's recording: native pages'
-  grid and buttons, the Grid model in both layouts, pushes and context buttons, the engine's
-  knobs and `anton_switch_pot`, the layout before every load, its fallback and snapshot round trip,
+  grid and buttons, the Grid model in both layouts, pushes and context buttons,
+  `anton_switch_control` (a control of another page too, refusals logged), PAGE_SWITCHED to the
+  engine and its listeners (a resync after an overflow too), the Grid following the shown
+  source's page switches (native and packed pages, not another source's, not on Lanes), the Qt
+  layout for shown, hidden and other-layout processors, no event from zynthian's own page
+  selection (no loop), the layout before every load, its fallback and snapshot round trip,
   the Qt button row, cell and widget pushes, the V5 knob push and F1-F4.
 - `tests/native/zynseq/test_sequence.py::test_jack_position_moves_within_the_beat_and_counts_bars`.
 - End to end: the Qt QEMU VM with the library built there (below), `ZYNTHIAN_ANTON_LIB` pointing

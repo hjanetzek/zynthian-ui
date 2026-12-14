@@ -67,6 +67,33 @@ def set_plugin_qt_platform(env, platform):
     env["QT_QPA_PLATFORM"] = platform
 
 
+def jack_name_from_output(output, requested):
+    """The JACK client name a jalv got, from its start output ("JACK Name:" in zynthian's jalv,
+    "JACK name:" in jalv >= 1.10). requested : the name it was started with (-n), returned when
+    the output has none.
+    pipewire-jack names a client "pw-<name>" until its own node shows up in its registry; the
+    node is registered asynchronously, after a round trip to the client, so jack_client_open can
+    return first and jalv print "pw-<name>". Its ports are "<name>:..." to everyone: the
+    requested name is the real one then. Other names differing from the requested one are
+    renames (jackd: "<name>-01"; PipeWire, for a duplicate: "<name>-<node id>") and are kept."""
+
+    reported = None
+    for line in (output or "").split("\n"):
+        line = line.strip()
+        if line[0:10].lower() == "jack name:":
+            reported = line[10:].strip()
+            break
+    if not reported:
+        return requested
+    if requested and reported == "pw-" + requested:
+        logging.info(f"jalv {requested}: JACK reported its name as '{reported}' (pipewire-jack, its"
+                     " node not registered yet) => using the requested name")
+        return requested
+    if requested and reported != requested:
+        logging.warning(f"jalv {requested}: JACK client renamed to '{reported}' (the name was in use)")
+    return reported
+
+
 class zynthian_engine_jalv_base(zynthian_engine):
 
     dyn_range_ctrls = {}  # Controllers with a dynamic range: their <sym>_set trigger controllers (None: a value follower), indexed by symbol (see dyn_range_find)
@@ -155,13 +182,6 @@ class zynthian_engine_jalv_base(zynthian_engine):
         output = self.start()
         if not self.proc:
             raise RuntimeError(f"Can't start jalv for plugin '{self.plugin_name}'")
-        # Get Plugin & Jack names from Jalv starting text ...
-        if output:
-            for line in output.split("\n"):
-                if line[0:10] == "JACK Name:":
-                    self.jackname = line[11:].strip()
-                    logging.debug("Jack Name => {}".format(self.jackname))
-                    break
 
         self.reset()
 
@@ -195,12 +215,31 @@ class zynthian_engine_jalv_base(zynthian_engine):
                     output = self.proc_get_output()
                 finally:
                     watchdog.cancel()
+                self.set_jackname_from_output(output)
                 self.start_proc_poll_thread()
                 return output
 
             except Exception as err:
                 exit_code = self.proc_start_cleanup()
                 logging.error(f"Can't start engine {self.name} => {err}, exit code {exit_code}")
+
+    def requested_jackname(self):
+        """The JACK client name jalv is started with (its -n / --jack-name argument)"""
+        for opt in ("-n", "--jack-name"):
+            if opt in self.command[:-1]:
+                return self.command[self.command.index(opt) + 1]
+        return self.jackname
+
+    def set_jackname_from_output(self, output):
+        """Take the JACK name jalv got from its start output (see jack_name_from_output), also
+        after a restart: the processors' jacknames (port name patterns) follow"""
+        jackname = jack_name_from_output(output, self.requested_jackname())
+        if jackname and jackname != self.jackname:
+            for processor in getattr(self, "processors", []):
+                if processor.jackname == self.jackname:
+                    processor.jackname = jackname
+            self.jackname = jackname
+        logging.debug(f"Jack Name => {self.jackname}")
 
     def proc_start_timed_out(self, proc):
         logging.error(f"Jalv engine '{self.name}' didn't start in {self.proc_start_timeout} s. Killing it!")
@@ -1444,13 +1483,6 @@ class zynthian_engine_jalv(zynthian_engine_jalv_base):
             output = self.start()
             if not self.proc:
                 raise RuntimeError(f"Can't start jalv for plugin '{self.plugin_name}'")
-            # Get Plugin & Jack names from Jalv starting text ...
-            if output:
-                for line in output.split("\n"):
-                    if line[0:10] == "JACK Name:":
-                        self.jackname = line[11:].strip()
-                        logging.debug("Jack Name => {}".format(self.jackname))
-                        break
 
         # Get bank & presets info
         self.load_preset_info()

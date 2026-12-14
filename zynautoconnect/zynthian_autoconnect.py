@@ -251,6 +251,14 @@ def set_port_friendly_name(port, friendly_name=None):
 def get_ports(name, is_input=None):
     return jclient.get_ports(name, is_input=is_input)
 
+
+def get_client_names():
+    """The names of the JACK clients with ports (empty without a JACK client)"""
+    try:
+        return {port.name.split(":", 1)[0] for port in jclient.get_ports()}
+    except Exception:
+        return set()
+
 def get_a2m_ports():
     """ Returns list of audio to midi (port name, title)"""
 

@@ -33,6 +33,10 @@ import traceback
 from zyncoder.zyncore import lib_zyncore
 from zyngine.zynthian_signal_manager import *
 
+# Symbol of the "Engine channel" controller: the MIDI channel the engine gets the chain's events on
+ENGINE_MIDI_CHAN_SYMBOL = "engine_midi_chan"
+
+
 class zynthian_processor:
 
     # ---------------------------------------------------------------------------
@@ -64,7 +68,7 @@ class zynthian_processor:
         self.engine = None
         self.name = eng_info["NAME"]
         self.midi_chan = None
-        self.midi_chan_engine = None
+        self.midi_chan_engine = None  # MIDI channel the engine gets the chain's events and CCs on
         self.jackname = None
         self.chain = None
         self.chain_id = None
@@ -183,6 +187,13 @@ class zynthian_processor:
             for zctrl in self.controllers_dict.values():
                 zctrl.set_midi_chan(midi_chan)
             self.send_ctrlfb_midi_cc()
+
+    def get_engine_midi_chan(self):
+        """The engine channel (0..15) chosen with the "Engine channel" controller, None for the chain's channel"""
+        zctrl = self.controllers_dict.get(ENGINE_MIDI_CHAN_SYMBOL)
+        if zctrl is None or not zctrl.value:
+            return None
+        return int(zctrl.value) - 1
 
     def get_midi_chan(self):
         """Get MIDI channel (0..15 or None)

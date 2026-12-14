@@ -47,6 +47,10 @@ from zyngine.zynthian_engine import zynthian_engine, PROC_KILL_TIMEOUT
 from zyngine.zynthian_controller import zynthian_controller, MODULATION_FB_HOLD
 from zyngine.zynthian_processor import ENGINE_MIDI_CHAN_SYMBOL
 from zyngine.ctrlinfo import *
+from zynlibs.zyntpi import zyntpi
+from itertools import count
+
+_tpi_generations = count(1)     # timed automation areas (zynthian_engine_jalv_base.tpi_generation)
 
 
 # ------------------------------------------------------------------------------
@@ -205,8 +209,11 @@ class zynthian_engine_jalv_base(zynthian_engine):
                 # errors="replace": jalv's output (plugin messages, preset names) isn't always valid
                 # UTF-8, and a decoding error would end the output thread (nothing reads jalv's
                 # output any more: once the pipe is full, jalv blocks)
+                # Timed automation: a new area for this jalv (--automation-fd), if it has the option
+                pass_fds = self.timed_automation_prepare()
                 self.proc = Popen(self.command, env=self.command_env, cwd=self.command_cwd, shell=False,
-                                  text=True, errors="replace", bufsize=1, stdout=PIPE, stderr=STDOUT, stdin=PIPE)
+                                  text=True, errors="replace", bufsize=1, stdout=PIPE, stderr=STDOUT, stdin=PIPE,
+                                  pass_fds=pass_fds)
                 # Kill a jalv that doesn't show its prompt in time: its output ends and the start fails
                 watchdog = Timer(self.proc_start_timeout, self.proc_start_timed_out, args=(self.proc,))
                 watchdog.daemon = True
@@ -216,10 +223,12 @@ class zynthian_engine_jalv_base(zynthian_engine):
                 finally:
                     watchdog.cancel()
                 self.set_jackname_from_output(output)
+                self.timed_automation_started(output)
                 self.start_proc_poll_thread()
                 return output
 
             except Exception as err:
+                self.timed_automation_started(None)
                 exit_code = self.proc_start_cleanup()
                 logging.error(f"Can't start engine {self.name} => {err}, exit code {exit_code}")
 
@@ -324,6 +333,7 @@ class zynthian_engine_jalv_base(zynthian_engine):
                 except Exception as e:
                     logging.error(f"Can't stop engine {self.name} => {e}")
                 self.proc = None
+                self.timed_automation_release()
 
     def proc_cmd(self, cmd):
         #a = datetime.now()
@@ -1085,6 +1095,11 @@ class zynthian_engine_jalv_base(zynthian_engine):
     modulation_max_sends_per_tick = 16
 
     def send_controller_value(self, zctrl):
+        if zctrl.mod_offset is not None and getattr(zctrl, "tpi_slot", None) is not None and self.tpi is not None \
+                and getattr(zctrl, "tpi_gen", None) == self.tpi_generation:
+            # Automated through the ring: the modulation's next segment carries the new base (a
+            # value on stdin now would be overwritten by the segments already queued)
+            return
         if zctrl.symbol == ENGINE_MIDI_CHAN_SYMBOL:
             # Not a plugin port: the chain's MIDI channel translation
             if zctrl.processor is not None:
@@ -1153,6 +1168,143 @@ class zynthian_engine_jalv_base(zynthian_engine):
                 cmds.append(self.controller_cmd(zctrl))
         if cmds:
             self.proc_cmd("\n".join(cmds))
+
+    # Timed automation (docs/modulation.md "Timed automation"): a shared memory area per jalv
+    # (zynlibs/zyntpi, jalv's tpi.h) for timed and ramped values, written by the modulation tick.
+    # jalv gets it as an inherited memfd (--automation-fd) and says "#AUT> ready v1 N" before its
+    # prompt; without the option (an older jalv), libzyntpi or that line, the values go to stdin.
+    supports_timed_automation = True
+    modulation_max_timed_per_tick = 256
+    tpi = None                  # zyntpi.TpiArea, while jalv reads it
+    tpi_generation = 0          # counts the areas: a restarted jalv has a new one
+    jalv_automation_support = {}  # Whether a jalv binary has --automation-fd, indexed by binary
+
+    def jalv_has_automation_option(self):
+        jalv_bin = self.command[0]
+        try:
+            return self.jalv_automation_support[jalv_bin]
+        except KeyError:
+            pass
+        try:
+            res = run([jalv_bin, "-h"], env=self.command_env, stdin=DEVNULL, stdout=PIPE, stderr=STDOUT,
+                      text=True, timeout=5)
+            supported = "--automation-fd" in res.stdout
+        except Exception as e:
+            logging.warning(f"Can't run '{jalv_bin} -h' => {e}")
+            supported = False
+        logging.info(f"'{jalv_bin}' {'has' if supported else 'has no'} timed automation (--automation-fd)")
+        self.jalv_automation_support[jalv_bin] = supported
+        return supported
+
+    def timed_automation_wanted(self):
+        """Timed automation for this jalv: not switched off (ZYNTHIAN_MODULATION_TIMED=0), jalv has
+        the option, libzyntpi loads"""
+        if os.environ.get("ZYNTHIAN_MODULATION_TIMED", "1") == "0":
+            return False
+        if os.path.basename(self.command[0]) not in ("jalv", "jalv.gtk3"):
+            return False
+        return self.jalv_has_automation_option() and zyntpi.load_lib() is not None
+
+    def _strip_automation_args(self):
+        if "--automation-fd" in self.command:
+            i = self.command.index("--automation-fd")
+            del self.command[i:i + 2]
+
+    def timed_automation_prepare(self):
+        """Before jalv starts: a new area and its --automation-fd argument. Returns the fds to
+        pass (Popen pass_fds)"""
+        self.timed_automation_release()
+        self._strip_automation_args()
+        self._tpi_starting = None
+        if not self.timed_automation_wanted():
+            return ()
+        try:
+            area = zyntpi.TpiArea()
+        except Exception as e:
+            logging.warning(f"jalv {self.jackname}: no timed automation => {e}")
+            return ()
+        self.command[-1:-1] = ["--automation-fd", str(area.fd())]
+        self._tpi_starting = area
+        return (area.fd(),)
+
+    def timed_automation_started(self, output):
+        """jalv started (output: what it printed before its prompt; None: it failed): use the area
+        if it said "#AUT> ready v1 N" """
+        area = getattr(self, "_tpi_starting", None)
+        self._tpi_starting = None
+        self._strip_automation_args()
+        if area is None:
+            return
+        area.close_fd()
+        ready = re.search(r"^#AUT> ready v(\d+) (\d+)", output or "", re.MULTILINE)
+        if ready and int(ready.group(1)) == zyntpi.TPI_VERSION and area.claim(zyntpi.SLOT_HOST) \
+                and area.claim(zyntpi.SLOT_HOST_ASAP):
+            with self.tpi_lock():
+                self.tpi = area
+                self.tpi_generation = next(_tpi_generations)
+            logging.info(f"jalv {self.jackname}: timed automation ({ready.group(2)} controls)")
+        else:
+            if output is not None:
+                error = re.search(r"^#AUT> error (.*)$", output, re.MULTILINE)
+                logging.warning(f"jalv {self.jackname}: no timed automation"
+                                f" ({error.group(1) if error else 'no #AUT> ready'}) => stdin")
+            area.free()
+
+    def timed_automation_release(self):
+        """The area goes (jalv stopped or restarting)"""
+        with self.tpi_lock():
+            area = self.tpi
+            self.tpi = None
+        if area is not None:
+            area.free()
+
+    def tpi_lock(self):
+        lock = self.__dict__.get("_tpi_lock")
+        if lock is None:
+            from threading import Lock
+            lock = self.__dict__.setdefault("_tpi_lock", Lock())
+        return lock
+
+    def timed_automation_ready(self):
+        return self.tpi is not None
+
+    def timed_target_ok(self, zctrl):
+        """True if zctrl can be automated through the ring: a plain value with its control index
+        known (the paths, triggers, value followers, dynamic ranges, MIDI CC controllers and the
+        engine channel keep their own send paths, as in send_controller_value)"""
+        return (zctrl.graph_path is not None and not zctrl.is_path and not zctrl.is_trigger
+                and not zctrl.midi_cc and zctrl.symbol != ENGINE_MIDI_CHAN_SYMBOL
+                and not (self.dyn_range_ctrls and zctrl.symbol in self.dyn_range_ctrls)
+                and not zctrl.engine_range)
+
+    def send_timed_values(self, entries):
+        """Write a tick's records: entries of (zctrl, slot, kind, t_us, dur_us, value, flags), one
+        write per ring. Returns the zctrls whose records weren't written (no ring, ring full)"""
+        by_slot = {}
+        now = monotonic()
+        for zctrl, slot, kind, t_us, dur_us, value, flags in entries:
+            by_slot.setdefault(slot, []).append((zctrl, zyntpi.pack(kind, zctrl.graph_path, value, t_us, dur_us, flags)))
+            zctrl.mod_fb_hold_ts = now + MODULATION_FB_HOLD
+            if hasattr(zctrl, "follow_port"):
+                zctrl.follow_port = value
+        unsent = []
+        with self.tpi_lock():
+            area = self.tpi
+            for slot, recs in by_slot.items():
+                n = area.write(slot, b"".join(r for z, r in recs)) if area is not None else 0
+                # Records of one zctrl are adjacent: those from the first unwritten one on are lost
+                for zctrl, rec in recs[n:]:
+                    if not unsent or unsent[-1] is not zctrl:
+                        unsent.append(zctrl)
+        return unsent
+
+    def timed_automation_stats(self):
+        """The rings' counters (for checks and measurements), or None"""
+        with self.tpi_lock():
+            area = self.tpi
+            if area is None:
+                return None
+            return {slot: area.ring_stats(slot) for slot in (zyntpi.SLOT_HOST, zyntpi.SLOT_HOST_ASAP)}
 
 
 # ------------------------------------------------------------------------------

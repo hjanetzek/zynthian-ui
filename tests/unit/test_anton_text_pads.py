@@ -35,8 +35,9 @@ def test_value_events_bring_the_text_of_a_new_value(lib, tmp_path):
     engine, processor = euclidean(lib, tmp_path)
     tempo = processor.controllers_dict["e3"]
     tempo.set_value(140)
-    # no text known for 140 yet: the raw value (the fallback)
-    assert tempo.get_value2label() == 140 and gd.cell_value_text(tempo) == "140"
+    # no text known for 140 yet: the previous text stays until the echo brings 140's (no flicker
+    # through the raw number)
+    assert tempo.get_value2label() == "120.0 BPM" and gd.cell_value_text(tempo) == "120.0 BPM"
     serial = tempo.text_serial
     tempo.is_dirty = False
     lib["ze"].values.append((0, 3, "value", 140.0, 140, 0, "140.0 BPM"))    # its echo, with the text
@@ -48,6 +49,29 @@ def test_value_events_bring_the_text_of_a_new_value(lib, tmp_path):
     lib["ze"].values.append((0, 3, "value", 140.0, 140, 0, "140.0 BPM"))
     poll()
     assert tempo.text_serial == serial + 1
+
+
+def test_a_sent_values_hold_ends_with_its_echo_or_the_timeout(lib, tmp_path, monkeypatch):
+    engine, processor = euclidean(lib, tmp_path)
+    tempo = processor.controllers_dict["e3"]
+    assert tempo.get_value2label() == "120.0 BPM"
+    # no echo at all: the raw value after TEXT_HOLD
+    monkeypatch.setattr(el(), "TEXT_HOLD", -1.0)
+    tempo.set_value(160)
+    assert tempo.get_value2label() == 160
+    monkeypatch.undo()
+    tempo.set_value(120)
+    assert tempo.get_value2label() == "120.0 BPM"
+    # an echo without a text ends the hold: the raw value, and the layouts redraw
+    tempo.set_value(150)
+    assert tempo.get_value2label() == "120.0 BPM"
+    serial = tempo.text_serial
+    lib["ze"].values.append((0, 3, "value", 150.0, 150, 0, ""))
+    poll()
+    assert tempo.get_value2label() == 150 and tempo.text_serial == serial + 1
+    # after a raw value, nothing older is held: the next unknown value shows raw too
+    tempo.set_value(151)
+    assert tempo.get_value2label() == 151
 
 
 def test_without_a_text_the_display_stays(lib, tmp_path):

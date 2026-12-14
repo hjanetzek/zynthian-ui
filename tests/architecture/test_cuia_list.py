@@ -29,7 +29,8 @@ sys.path.insert(0, str(REPO))
 from zyngui import zynthian_cuia_list  # noqa: E402
 
 # Qt's names for the CUIAs it handles in its CUIA thread
-QT_PRIVATE = {"_ZYNSWITCH": "ZYNSWITCH", "_ZYNPOT": "ZYNPOT"}
+QT_PRIVATE = {"_ZYNSWITCH": "ZYNSWITCH", "_ZYNPOT": "ZYNPOT",
+              "_ZYNPOT_PUSH": "ZYNSWITCH"}   # (a V5 knob's push down / up: part of ZYNSWITCH)
 # CUIAs only the Qt UI has (its screens Tk doesn't have: the arranger, off in Tk on tomita)
 QT_ONLY = {"SCREEN_ARRANGER"}
 

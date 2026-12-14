@@ -170,12 +170,13 @@ def widget_span(bounds, columns=6, rows=6, span=None):
             max(1, min(rows, int(math.floor(r * rows / MK2_GRID + 0.5)))))
 
 
-def widget_pot(widget, span, rows, row_offset, column_offset):
+def widget_pot(widget, span, rows, row_offset, column_offset, pot_columns=POT_COLUMNS):
     """The knob (potId 1-12) of a widget cell's place (row_offset, column_offset within the cell of
     span columns x rows), None: the control's input whose knob sits in that column of the control
     on the Electra (column for column from the left) and in that row of its control set (pots
     1-6 the upper row, 7-12 the lower; a control set has two rows, so a tall widget's third row on
-    has none). A 1 x 1 cell with one input: that input."""
+    has none). pot_columns: knobs a row (the mk2's 6; an Electra One Mini preset's 4: pots 1-4
+    the upper row, 5-8 the lower). A 1 x 1 cell with one input: that input."""
     pots = [i.get("potId") for i in widget.get("inputs") or [] if isinstance(i.get("potId"), int)]
     if not pots or not (0 <= row_offset < rows and 0 <= column_offset < span):
         return None
@@ -187,8 +188,8 @@ def widget_pot(widget, span, rows, row_offset, column_offset):
     offset = column_offset if span <= espan else column_offset * espan // span
     ecol = max(0, int(cell.get("column", 1) or 1) - 1) + min(espan - 1, offset)
     pot_row = erow % 2 + row_offset
-    if pot_row < 2 and ecol < POT_COLUMNS:
-        pot = pot_row * POT_COLUMNS + ecol + 1
+    if pot_row < 2 and ecol < pot_columns:
+        pot = pot_row * pot_columns + ecol + 1
         if pot in pots:
             return pot
     if span == 1 and rows == 1 and len(pots) == 1:
@@ -272,10 +273,13 @@ class GridCell:
     kinds, "envelope" with `envelope` "adsr" / "adr", or "widget" with `widget` (the engine's
     description) and `engine`), name, its group's and section's names, color_index (its
     section's, from 0), the screen each controller came from (screens, for state following),
-    color (an Anton source's control colour, hex "RRGGBB", on its native pages; None)"""
+    color (an Anton source's control colour, hex "RRGGBB", on its native pages; None); on native
+    pages also control (the source's control id), pot (its knob: a push goes there) and switch (its
+    script hears knob pushes: setSwitchCallback), pot_columns (knobs a row: 6, a Mini preset's 4)"""
 
     def __init__(self, page, row, column, span, zctrls, kind, name, group_name, section_name, color_index,
-                 screens, envelope=None, rows=1, widget=None, engine=None, color=None):
+                 screens, envelope=None, rows=1, widget=None, engine=None, color=None, control=None, pot=None,
+                 switch=False, pot_columns=POT_COLUMNS):
         self.page = page
         self.row = row
         self.column = column
@@ -292,6 +296,10 @@ class GridCell:
         self.widget = widget
         self.engine = engine
         self.color = color      # the Electra control's colour (hex "RRGGBB"; native pages), None
+        self.control = control
+        self.pot = pot
+        self.switch = switch
+        self.pot_columns = pot_columns
 
     @property
     def is_widget(self):
@@ -304,7 +312,7 @@ class GridCell:
         """A widget cell's knob at a place (widget_pot), None"""
         if self.widget is None or not self.covers(row, column):
             return None
-        return widget_pot(self.widget, self.span, self.rows, row - self.row, column - self.column)
+        return widget_pot(self.widget, self.span, self.rows, row - self.row, column - self.column, self.pot_columns)
 
     @property
     def zctrl(self):
@@ -341,10 +349,12 @@ class GridPage:
     """A page: name, rows (the number with cells), cells (in reading order), labels ([(row,
     first column, last column, text)]), sections (names); kind PAGE_CONTROLS, or PAGE_LANES (a
     source processor's lanes: no cells, the UI lists the processor's modulation sources); groups:
-    a native page's Electra group labels (None: a packed page)"""
+    a native page's Electra group labels (None: a packed page); grid: the page's own grid (columns,
+    rows), an Electra One Mini preset's native page (4, 2) in any layout, None: the model's;
+    buttons: a Mini preset's four context buttons below the grid ([GridButton or None] x 4), None"""
 
     def __init__(self, name, cells=(), rows=0, labels=(), sections=(), kind=PAGE_CONTROLS, processor=None,
-                 groups=None):
+                 groups=None, grid=None, buttons=None):
         self.name = name
         self.cells = list(cells)
         self.rows = rows
@@ -353,6 +363,8 @@ class GridPage:
         self.kind = kind
         self.processor = processor
         self.groups = groups    # a native page's Electra groups ({name, color, row, column, columns, rows}), None
+        self.grid = grid
+        self.buttons = buttons
 
     @property
     def native(self):
@@ -361,7 +373,38 @@ class GridPage:
 
     @property
     def empty(self):
-        return not self.cells
+        return not self.cells and not any(self.buttons or ())
+
+    @property
+    def mini(self):
+        """An Electra One Mini preset's page (its own 4 x 2 grid and context buttons)"""
+        return self.buttons is not None
+
+
+class GridButton:
+    """A context button of an Electra One Mini preset's page (below its 4 x 2 grid): slot (1-4),
+    pot (9-12: a push only), the source's control (id, name, colour, kind), its zctrl (a pad, a
+    toggle, a list; None) and the zynthian screen it is on, switch (its script hears pushes:
+    setSwitchCallback), engine"""
+
+    def __init__(self, slot, pot, control, name, zctrl, kind, color=None, switch=False, engine=None, screen=None):
+        self.slot = slot
+        self.pot = pot
+        self.control = control
+        self.name = name
+        self.zctrl = zctrl
+        self.kind = kind
+        self.color = color
+        self.switch = switch
+        self.engine = engine
+        self.screen = screen
+
+    @property
+    def value_text(self):
+        return gd.cell_value_text(self.zctrl) if self.zctrl is not None else ""
+
+    def __repr__(self):
+        return f"GridButton({self.slot} {self.kind} {self.name})"
 
     def __repr__(self):
         return f"GridPage({self.name}, {len(self.cells)} cells)"
@@ -473,21 +516,59 @@ def slot_native_pages(engine):
 ENVELOPE_TYPES = {"adsr": "adsr", "adr": "adr"}     # Electra control types drawn as envelope cells
 
 
+def native_grid(np):
+    """A native page's own grid (columns, rows): an Electra One Mini preset's (4, 2), None: an mk2
+    preset's (the model's grid)"""
+    grid = np.get("grid") or {}
+    if grid.get("device") != "mini":
+        return None
+    try:
+        return max(1, int(grid.get("columns", 4))), max(1, int(grid.get("rows", 2)))
+    except (TypeError, ValueError):
+        return MINI_GRID
+
+
+def is_mini_source(native):
+    """An Anton source's native pages are an Electra One Mini preset's"""
+    return bool(native) and all(native_grid(np) is not None for np in native)
+
+
+MINI_GRID = (4, 2)
+
+
+def native_button(b, by_symbol, engine):
+    """A context button of a Mini page (native_pages' "buttons" entry) as a GridButton, None"""
+    if not b:
+        return None
+    knob = b.get("knob") if b.get("knob") in by_symbol else None
+    zctrl, screen = by_symbol.get(knob, (None, None)) if knob else (None, None)
+    if zctrl is None and not b.get("switch"):
+        return None
+    kind = gd.cell_kind(zctrl) if zctrl is not None else "switch"
+    return GridButton(b.get("slot", 0), b.get("pot"), b.get("control"), b.get("name") or "", zctrl, kind,
+                      color=b.get("color") or None, switch=bool(b.get("switch")), engine=engine, screen=screen)
+
+
 def build_native_pages(native, screens, widgets, engine, columns, rows):
-    """An Anton source's pages in the Electra's own placement (the mk2's 6 x 6 grid): one page a
-    page of the preset, each control at its cell with its span (the page view's), empty places
-    left empty, its colour; the page view's groups as the page's groups. A control with
-    several values has the value its knob turns (an envelope type with a column per value: a
-    column per stage); a Lua widget is its widget cell. No repacking: a cell that would overlap
-    an earlier one is left out (logged)."""
+    """An Anton source's pages in the Electra's own placement (the mk2's 6 x 6 grid; an Electra One
+    Mini preset's pages in their own 4 x 2 grid, GridPage.grid, with their context buttons,
+    GridPage.buttons): one page a page of the preset, each control at its cell with its span (the
+    page view's), empty places left empty, its colour; the page view's groups as the page's
+    groups. A control with several values has the value its knob turns (an envelope type with a
+    column per value: a column per stage); a Lua widget is its widget cell. No repacking: a cell
+    that would overlap an earlier one is left out (logged)."""
     by_symbol = {}      # symbol => (zctrl, its zynthian screen)
     for _title, _gkey, _gname, controls in screens:
         for c in controls:
             by_symbol.setdefault(c.symbol, (c.zctrl, c.screen))
     widgets_by_control = {w.get("control"): w for w in widgets}
     pages = []
+    model_size = (columns, rows)
     for np in native:
-        page = GridPage(np.get("name") or "", groups=[])
+        grid = native_grid(np)
+        columns, rows = grid or model_size
+        pot_columns = columns if grid else POT_COLUMNS
+        page = GridPage(np.get("name") or "", groups=[], grid=grid)
         taken = set()
         bottom = 0
         for c in np.get("controls") or ():
@@ -507,7 +588,8 @@ def build_native_pages(native, screens, widgets, engine, columns, rows):
                 w["_screens"] = sorted({by_symbol[s][1] for s in w.get("symbols") or () if s in by_symbol}) or [0]
                 cell = GridCell(page, row, column, span, [], KIND_WIDGET, w.get("name") or name, page.name,
                                    page.name, 0, list(w["_screens"]), rows=nrows, widget=w, engine=engine,
-                                   color=color)
+                                   color=color, control=c.get("control"), pot=c.get("pot"),
+                                   switch=bool(c.get("switch")), pot_columns=pot_columns)
             else:
                 symbols = [s for s in c.get("symbols") or () if s in by_symbol]
                 if not symbols:
@@ -521,7 +603,9 @@ def build_native_pages(native, screens, widgets, engine, columns, rows):
                     zctrls, symbols, envelope = [by_symbol[knob][0]], [knob], None
                     kind = gd.cell_kind(zctrls[0])
                 cell = GridCell(page, row, column, span, zctrls, kind, name, page.name, page.name, 0,
-                                   [by_symbol[s][1] for s in symbols], envelope, rows=nrows, color=color)
+                                   [by_symbol[s][1] for s in symbols], envelope, rows=nrows, color=color,
+                                   engine=engine, control=c.get("control"), pot=c.get("pot"),
+                                   switch=bool(c.get("switch")), pot_columns=pot_columns)
             taken |= places
             bottom = max(bottom, row + nrows)
             page.cells.append(cell)
@@ -534,6 +618,10 @@ def build_native_pages(native, screens, widgets, engine, columns, rows):
                                 "column": column, "columns": max(1, min(columns - column, g.get("columns", 1))),
                                 "rows": max(1, min(rows - row, g.get("rows", 1)))})
             bottom = max(bottom, row + 1)
+        if grid is not None:
+            page.buttons = [native_button(b, by_symbol, engine) for b in (np.get("buttons") or [None] * 4)]
+            # (a Mini page shows its whole grid: its rows are the grid's, empty ones too)
+            bottom = rows if page.cells or any(page.buttons) else bottom
         page.cells.sort(key=lambda c: (c.row, c.column))
         page.rows = bottom
         page.labels = [(g["row"], g["column"], g["column"] + g["columns"] - 1, g["name"]) for g in page.groups]
@@ -568,13 +656,14 @@ def build_pages(slot, chain, columns, rows):
     else:
         screens = processor_screens(slot.processor)
         engine, widgets = slot_widgets(slot)
-        if (columns, rows) == ELECTRA_GRID:
-            native = slot_native_pages(engine)
-            if native:
-                pages = build_native_pages(native, screens, widgets, engine, columns, rows)
-                if provides_lanes(slot.processor):
-                    pages.append(GridPage("Lanes", kind=PAGE_LANES, processor=slot.processor))
-                return pages
+        native = slot_native_pages(engine)
+        if native and ((columns, rows) == ELECTRA_GRID or is_mini_source(native)):
+            # (an mk2 preset's pages natively on the 6 x 6 grid, a Mini preset's on their own 4 x 2
+            # in any layout; an mk2 preset in another grid: packed)
+            pages = build_native_pages(native, screens, widgets, engine, columns, rows)
+            if provides_lanes(slot.processor):
+                pages.append(GridPage("Lanes", kind=PAGE_LANES, processor=slot.processor))
+            return pages
     if widgets:
         screens = place_widgets(screens, widgets, columns, rows)
     try:
@@ -633,9 +722,6 @@ class GridModel:
         self._empty_hold = None     # (slot, page, screen): an empty page shown, zynthian kept that screen
         self.on_group = None        # f(chain_id): the owner activates the chain (and calls follow)
         self.on_screen = None       # f(slot, screen): the owner shows the screen (and calls follow)
-        self.columns = columns
-        self.rows = rows
-        self.encoders = encoders
         self.set_size(columns, rows, encoders)
 
     # Notification
@@ -658,21 +744,56 @@ class GridModel:
     # Size
 
     def set_size(self, columns, rows, encoders=None):
-        """The grid (columns x rows) and the encoders (None: columns); pages are built again"""
+        """The grid (columns x rows) and the encoders (None: columns); pages are built again. A
+        page with a grid of its own (an Electra One Mini preset's 4 x 2, GridPage.grid) keeps it:
+        columns, rows, encoders and windows are the current page's (page_size)"""
         if columns < 1 or rows < 1:
             raise ValueError(f"grid {columns} x {rows}")
-        self.columns = columns
-        self.rows = rows
-        self.encoders = max(1, min(columns, encoders or columns))
+        self.grid_columns = columns
+        self.grid_rows = rows
+        self.grid_encoders = encoders
         for g in self.groups:
             for s in g.slots or ():
                 s.pages = None
         self._seen.clear()
 
+    def page_size(self, page=None):
+        """(columns, rows) of a page's grid (None: the current page): its own (a Mini preset's
+        page), else the model's"""
+        if page is None:
+            page = self.current_page
+        grid = getattr(page, "grid", None)
+        return tuple(grid) if grid else (self.grid_columns, self.grid_rows)
+
+    def page_encoders(self, page=None):
+        """How many encoders drive a page's active row (None: the current page's)"""
+        columns = self.page_size(page)[0]
+        return max(1, min(columns, self.grid_encoders or columns))
+
+    def page_windows(self, page=None):
+        return math.ceil(self.page_size(page)[0] / self.page_encoders(page))
+
+    @property
+    def columns(self):
+        """The current page's columns (page_size)"""
+        return self.page_size()[0]
+
+    @property
+    def rows(self):
+        return self.page_size()[1]
+
+    @property
+    def encoders(self):
+        return self.page_encoders()
+
     @property
     def windows(self):
         """Encoder windows per row (1 with an encoder per column)"""
-        return math.ceil(self.columns / self.encoders)
+        return self.page_windows()
+
+    def _page(self, slot, page):
+        pages = self.pages_of(slot)
+        return pages[page] if 0 <= page < len(pages) else None
 
     # Structure
 
@@ -728,7 +849,7 @@ class GridModel:
             return []
         slot = slots[slot_index]
         if slot.pages is None:
-            slot.pages = build_pages(slot, getattr(self, "_chain", None), self.columns, self.rows)
+            slot.pages = build_pages(slot, getattr(self, "_chain", None), self.grid_columns, self.grid_rows)
         return slot.pages
 
     @property
@@ -768,10 +889,12 @@ class GridModel:
 
     # The active row and the encoders
 
-    def window_columns(self, window=None):
+    def window_columns(self, window=None, page=None):
+        """The columns of an encoder window (None: the active one) of a page (None: the current)"""
         w = self.window if window is None else window
-        first = w * self.encoders
-        return list(range(first, min(first + self.encoders, self.columns)))
+        encoders = self.page_encoders(page)
+        first = w * encoders
+        return list(range(first, min(first + encoders, self.page_size(page)[0])))
 
     def encoder_pos(self, i):
         """The place encoder i turns (-1: none)"""
@@ -836,7 +959,7 @@ class GridModel:
         return row == cell.row and cell.zctrl_at(col) is not None
 
     def _window_used(self, page, row, window):
-        cols = self.window_columns(window)
+        cols = self.window_columns(window, page)
         return any(self._place_used(c, row, col) for c in page.cells for col in cols)
 
     def _stops(self):
@@ -850,7 +973,7 @@ class GridModel:
                     continue
                 n = len(stops)
                 for r in range(page.rows):
-                    for w in range(self.windows):
+                    for w in range(self.page_windows(page)):
                         if self._window_used(page, r, w):
                             stops.append((s, p, r, w))
                 if len(stops) == n:
@@ -923,8 +1046,18 @@ class GridModel:
             for c in page.cells:
                 if screen in c.screens:
                     column = c.column + min(c.span - 1, c.screens.index(screen))
-                    return self._set(s, p, c.row, min(self.windows - 1, column // self.encoders))
+                    return self._set(s, p, c.row, min(self.page_windows(page) - 1, column // self.page_encoders(page)))
+        for p, page in enumerate(pages):
+            # a screen of a Mini page's context buttons only: its page
+            if any(b is not None and b.screen == screen for b in page.buttons or ()):
+                if s == self.slot and p == self.page:
+                    return False
+                return self._set(s, p, self._first_row(page), 0)
         return self._set(s, 0, 0, 0)
+
+    def _first_row(self, page):
+        """A page's first row with cells (0)"""
+        return min((c.row for c in page.cells), default=0)
 
     # Selection as input (through the owner's hooks)
 
@@ -933,7 +1066,7 @@ class GridModel:
         pages = self.pages_of(slot)
         if not 0 <= page < len(pages):
             return None
-        cols = self.window_columns(window)
+        cols = self.window_columns(window, pages[page])
         best = None
         for c in pages[page].cells:
             if not c.row <= row < c.row + c.rows:
@@ -954,6 +1087,10 @@ class GridModel:
                 key = (dist, c.row, c.column)
                 if near is None or key < near[0]:
                     near = (key, c.screens[0])
+            if near is None:
+                # a Mini page with only context buttons: their screen
+                near = next(((None, b.screen) for b in pages[page].buttons or () if b is not None
+                             and b.screen is not None), None)
             # an empty page (no controllers): None, no screen of its own (the caller keeps
             # zynthian's current one)
             return near[1] if near is not None else None
@@ -1014,7 +1151,8 @@ class GridModel:
                 for c in page.cells:
                     if screen in c.screens:
                         column = c.column + min(c.span - 1, c.screens.index(screen))
-                        return self._go(i, p, c.row, min(self.windows - 1, column // self.encoders))
+                        return self._go(i, p, c.row, min(self.page_windows(page) - 1,
+                                                         column // self.page_encoders(page)))
         return self._go(i, 0, 0, 0)
 
     def page_select(self, n):
@@ -1048,7 +1186,8 @@ class GridModel:
 
     def _valid_row(self, slot, page, row, window):
         pages = self.pages_of(slot)
-        return 0 <= page < len(pages) and 0 <= row < max(1, pages[page].rows) and 0 <= window < self.windows
+        return 0 <= page < len(pages) and 0 <= row < max(1, pages[page].rows) and \
+            0 <= window < self.page_windows(pages[page])
 
     def show_row(self, slot, page, row, window=0):
         """Make row `row` of a slot's page the active row, through the owner's hooks (zynthian
@@ -1172,6 +1311,72 @@ class GridModel:
             self.select(pos)
         z.press(on)
         return z
+
+    # Knob pushes and the context buttons (an Electra One Mini preset's; docs/qt-grid-layout.md
+    # "Mini presets")
+
+    def push_target(self, pos):
+        """(engine, control, pot) a push on a place reaches (its control's setSwitchCallback: the
+        page view's hasSwitchCallback), None. A widget: the knob of that place (else its first)"""
+        c = self.cell_at(pos)
+        if c is None or not c.switch or c.engine is None or not hasattr(c.engine, "switch_control"):
+            return None
+        pot = c.pot
+        if c.is_widget:
+            row, column = divmod(pos, self.columns)
+            pot = c.pot_at(row, column) or pot
+        return (c.engine, c.control, pot) if pot is not None else None
+
+    @staticmethod
+    def push_send(target, down):
+        """A push (down) or its release to a push_target; True: sent"""
+        engine, control, pot = target
+        try:
+            return bool(engine.switch_control(control, pot, down))
+        except Exception as e:
+            logging.warning(f"grid push on knob {pot} of control {control}: {e}")
+            return False
+
+    @property
+    def buttons(self):
+        """The current page's context buttons ([GridButton or None] x 4), [] (no Mini page)"""
+        page = self.current_page
+        return list(page.buttons) if page is not None and page.buttons else []
+
+    def button(self, n):
+        """Context button n (0-3) of the current page, None"""
+        buttons = self.buttons
+        return buttons[n] if 0 <= n < len(buttons) else None
+
+    def button_press(self, n, down):
+        """Context button n (0-3) pressed (down) or let go: its switch callback hears both
+        (switch_control on its pot, 9-12); a momentary pad is held while pressed (zctrl.press), a
+        toggle switches and a list steps on the press. The zctrl changed (None)."""
+        b = self.button(n)
+        if b is None:
+            return None
+        if b.switch and b.engine is not None and hasattr(b.engine, "switch_control"):
+            self.push_send((b.engine, b.control, b.pot), down)
+        z = b.zctrl
+        if z is None or getattr(z, "readonly", False):
+            return None
+        if getattr(z, "is_momentary", False):
+            z.press(down)
+            return z
+        if not down:
+            return None
+        kind = gd.cell_kind(z)
+        if kind == gd.KIND_TOGGLE:
+            z.toggle()
+            return z
+        if kind in (gd.KIND_TRIGGER, gd.KIND_LIST) and z.ticks:
+            try:
+                i = z.get_value2index()
+            except Exception:
+                i = -1
+            z.set_value(z.ticks[0] if kind == gd.KIND_TRIGGER else z.ticks[(i + 1) % len(z.ticks)])
+            return z
+        return None
 
     def touch(self, pos, on=True):
         """A cell touched (on) or let go: touching selects it"""

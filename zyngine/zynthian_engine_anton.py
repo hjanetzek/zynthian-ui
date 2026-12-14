@@ -52,6 +52,7 @@ VIEW_TIMEOUT_MS = 2000       # anton_pages / anton_page_view / anton_lanes
 SLOT = 1                     # The slot of a saved state's preset (and of the lane ids): one per engine
 FB_HOLD = 0.3                # Seconds a value change from zynthian has priority over value events
 TEXTS_MAX = 512              # Formatted texts kept per value (display value => text)
+TEXT_HOLD = 0.5              # A value sent by zynthian shows the previous text until its own comes (s, at most)
 LANE_RELIST = (1.0, 4.0, 12.0)  # Seconds after a preset load to read the lanes' ranges again
 ORIGINS = {0: "internal", 1: "midi", 2: "lua", 3: "modulation", 4: "file"}   # ANTON_ORIGIN_* as 7E 63's
 VIEW_CONTROLS_CHANGED = 3
@@ -227,6 +228,8 @@ class AntonParam:
         self.vmin = vmin
         self.vmax = vmax
         self.texts = {}             # number: display value => the library's text for it (its formatter)
+        self.shown = None           # number: the current value's text (set_text, text_for), held while a sent value's comes
+        self.pending = None         # number: (text key, deadline) of a value sent whose text isn't known yet
 
     @staticmethod
     def text_key(value):
@@ -241,6 +244,7 @@ class AntonParam:
         if key is None or self.kind != "number":
             return False
         text = (text or "").strip()
+        self.shown = text or None   # the control's current value (page views and value events give that)
         if not text:
             return self.texts.pop(key, None) is not None
         if self.texts.get(key) == text:
@@ -251,13 +255,40 @@ class AntonParam:
         return True
 
     def text_for(self, value):
-        """The library's text for a zctrl value, None: not known (a list's and a toggle's labels serve)"""
+        """The library's text for a zctrl value, None: not known (a list's and a toggle's labels serve).
+        A value zynthian just sent whose text hasn't come back yet keeps the previous text (TEXT_HOLD):
+        the centred value doesn't flicker through the raw number for the few ms until the echo."""
         if self.kind != "number" or value is None:
             return None
         try:
-            return self.texts.get(self.text_key(self.to_anton(value)))
+            key = self.text_key(self.to_anton(value))
         except (TypeError, ValueError):
             return None
+        text = self.texts.get(key)
+        if text is not None:
+            self.shown = text
+            return text
+        pending = self.pending
+        if pending is not None and pending[0] == key and monotonic() < pending[1]:
+            return self.shown
+        self.shown = None           # the raw value is shown: nothing to hold on to
+        return None
+
+    def text_sent(self, value):
+        """zynthian sent this display value: until its text comes back (or TEXT_HOLD), text_for keeps
+        the previous text for it"""
+        key = self.text_key(value)
+        if self.kind == "number" and key is not None and key not in self.texts:
+            self.pending = (key, monotonic() + TEXT_HOLD)
+
+    def text_came(self, value):
+        """A value event for this display value came (with or without a text): the hold ends; True if
+        one was held (the layouts redraw: its text, or the raw value)"""
+        pending = self.pending
+        if pending is not None and pending[0] == self.text_key(value):
+            self.pending = None
+            return True
+        return False
 
     def to_anton(self, value):
         """A zctrl value as anton_set_value's display value (14 55's): a list's index as its item's value, numbers rounded"""
@@ -772,7 +803,8 @@ class zynthian_engine_anton(zynthian_engine):
         if param is None:
             return
         if param.kind == "number":
-            if param.set_text(value, text):
+            changed = param.set_text(value, text)
+            if param.text_came(value) or changed:
                 self._text_changed(param)
         elif param.kind in ("list", "toggle") and self.lib_loaded:
             key = (cid, vid)
@@ -1282,6 +1314,8 @@ class zynthian_engine_anton(zynthian_engine):
             values = (param.vmax, param.vmin)
         else:
             values = (param.to_anton(value),)
+            if not zctrl.is_modulated():    # modulated: the base is shown, not the value sent
+                param.text_sent(values[0])
         try:
             for v in values:
                 self.lib.now(lambda ze: ze.set_value(slot, param.cid, v, param.vid, timeout_ms=0))

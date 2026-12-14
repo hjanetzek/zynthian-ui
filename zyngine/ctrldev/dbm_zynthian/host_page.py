@@ -64,7 +64,9 @@ source.
   once); a failing command is logged (commands.py), the driver goes on.
 
 - **Grid mode** (``show`` with ``grid``: commands.py's ``host_grid_layout``, the core's
-  ``HostPageShow`` layout "grid"; the Maschine JAM's strips, the Maschine mk2): the pages are the
+  ``HostPageShow`` layout "grid"; the Maschine JAM's strips, the Maschine mk2; the field
+  ``layout``, ``HostPageLayout`` DEFAULT / GRID, text ``show/6/1/6/1/grid``, is DBM's since
+  fb16b47 and alone decides; a binding without it: a surface of 6 columns): the pages are the
   Qt **Grid layout**'s (``zyngui.zynthian_grid_model.GridModel``, 6 x 6: an Anton source's
   native pages, the packed rows of 6 of other processors), a GridModel of its own on the tick
   thread (the model isn't thread safe; built again when chain_pages' signature changes):

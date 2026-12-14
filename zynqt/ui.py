@@ -1934,10 +1934,11 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         """Switch i pressed for t (S/B/L): the standard four switches, else the custom switch
         actions of the wiring configuration (as zynthian_gui.custom_switch_ui_action)"""
         i, t = int(params[0]), str(params[1]).upper()
-        if i in self._pushes_taken and t in ("S", "B", "L"):
+        taken = getattr(self, "_pushes_taken", {})
+        if i in taken and t in ("S", "B", "L"):
             # a V5 knob's push held a momentary controller: no switch action
             if t != "L":
-                del self._pushes_taken[i]
+                del taken[i]
             return
         if i < 4:
             self.zynswitch(i, t)

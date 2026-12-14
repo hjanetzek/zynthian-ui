@@ -239,29 +239,68 @@ def test_tall_controls_of_send_lfo():
     assert not m.cell_active(rate)
 
 
-def test_selecting_an_empty_row_stays_on_its_page():
-    """A gap row of a native page (no cells): selecting it shows the page's screen (its nearest
-    row's), not the slot's first one, and following that screen keeps the empty row: the Grid
-    doesn't jump back to the first page (the user's Acid Machine setup page)"""
-    m = model_on(0, 0)
-    pages = m.pages
-    # a later page with controllers on several rows; the cells of one middle row taken out: a gap
-    # like the Acid Machine setup page's empty rows
-    p = next(k for k, pg in enumerate(pages) if k > 0 and len({c.row for c in pg.cells}) >= 3)
-    page = pages[p]
-    rows = sorted({c.row for c in page.cells if c.rows == 1})
-    row = rows[len(rows) // 2]
-    page.cells = [c for c in page.cells if not c.row <= row < c.row + c.rows]
-    hit = (p, row, page)
-    p, row, page = hit
+GRID_TEST = "grid-test-pages-native.json"   # anton-ctrl's Grid_Test preset (tests/fixtures/grid)
+
+
+def grid_test_model():
+    m = model_on(0, 0, views_file=GRID_TEST, name="Grid Test")
     shown = []
-    m.on_screen = lambda slot, screen: shown.append(screen)
-    m.page_select(p)
-    assert m.page == p
+
+    def on_screen(slot, screen):
+        shown.append(screen)
+        slot.processor.set_current_screen_index(screen)
+        m.follow(slot.processor, screen)           # as chain control does
+
+    m.on_screen = on_screen
+    return m, shown
+
+
+def test_grid_test_pages_and_empty_rows():
+    """Grid_Test's pages: Main (rows 1-2 only a hidden control), Ends (rows 5-6 empty), Setup (rows
+    3 and 5 empty, as Acid Machine's), Empty (no controls), Tail (only row 6)"""
+    m, _ = grid_test_model()
+    names = [p.name for p in m.pages]
+    assert names[:5] == ["Main", "Ends", "Setup", "Empty", "Tail"]
+    used = [{r for c in p.cells for r in range(c.row, c.row + c.rows)} for p in m.pages]
+    assert 2 not in used[2] and 4 not in used[2]             # Setup: rows 3 and 5 (0-based 2, 4)
+    assert not m.pages[3].cells                              # Empty
+    assert used[4] == {5}                                    # Tail: only row 6
+
+
+def test_selecting_an_empty_row_stays_on_its_page():
+    """Every empty row of Grid_Test's pages: selecting it shows its page's screen (the nearest
+    row's), and following that screen keeps the row (the jump to page 1 seen on Acid Machine's
+    setup page)"""
+    m, shown = grid_test_model()
+    checked = 0
+    for p, page in enumerate(m.pages):
+        if not page.cells:
+            continue
+        used = {r for c in page.cells for r in range(c.row, c.row + c.rows)}
+        for row in range(page.rows):
+            if row in used:
+                continue
+            m.page_select(p)
+            shown.clear()
+            m.row_select(row)
+            assert (m.page, m.row) == (p, row), f"page {page.name} row {row + 1}"
+            assert shown and any(shown[-1] in c.screens for c in page.cells)
+            checked += 1
+    assert checked >= 3
+
+
+def test_selecting_an_empty_page_stays_on_it():
+    """Grid_Test's page 4 has no controllers: selecting it keeps zynthian's current screen (no
+    screen 0), and that screen followed again keeps the page"""
+    m, shown = grid_test_model()
+    empty = next(p for p, page in enumerate(m.pages) if not page.cells)
+    m.page_select(2)
+    before = m.slots[0].processor.get_current_screen_index()
     shown.clear()
-    assert m.row_select(row)
-    assert m.page == p and m.row == row
-    assert shown and any(shown[-1] in c.screens for c in page.cells)
-    # zynthian then shows that screen: the empty row stays active
-    assert not m.follow(m.slots[0].processor, shown[-1])
-    assert m.page == p and m.row == row
+    m.page_select(empty)
+    assert m.page == empty and shown == []
+    assert not m.follow(m.slots[0].processor, before)
+    assert m.page == empty
+    # another screen chosen in zynthian still moves the model away
+    other = next(c.screens[0] for c in m.pages[0].cells if c.screens and c.screens[0] != before)
+    assert m.follow(m.slots[0].processor, other) and m.page != empty

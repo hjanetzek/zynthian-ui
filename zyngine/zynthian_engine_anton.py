@@ -63,6 +63,7 @@ VIEW_CONTROLS_CHANGED = 3
 # 1/512 turn): zynthian's encoders have 24 detents a turn, 3 steps each move a widget as far per
 # degree as the unit's knob does (include/anton.h "Knob steps")
 POT_STEPS_PER_DETENT = 3
+ANTON_EINVAL = -1
 ANTON_EREFUSED = -6
 ANTON_POT_TOUCH_DOWN, ANTON_POT_CHANGE, ANTON_POT_TOUCH_UP, ANTON_POT_TURN, ANTON_POT_TURN_FINE = 1, 2, 3, 4, 5
 
@@ -799,7 +800,6 @@ class zynthian_engine_anton(zynthian_engine):
         self.source_layout = "auto"
         self.device = "mk2"             # the loaded preset's device (anton_pages "device")
         self.current_page = None        # the source's current page (the script's; anton_pages)
-        self.knobs = {}                 # potId => controlId of the current page (its page view's "knobs")
         self.reset()
         self.start()
 
@@ -1334,7 +1334,6 @@ class zynthian_engine_anton(zynthian_engine):
         current = info.get("current")
         self.device = info.get("device") if info.get("device") in ("mk2", "mini") else "mk2"
         self.current_page = current
-        self.knobs = {}
         views = []
         for page in info.get("pages", []):
             pid = page.get("id")
@@ -1343,9 +1342,6 @@ class zynthian_engine_anton(zynthian_engine):
             try:
                 view = self.lib.now(lambda ze: ze.page_view(slot, pid, timeout_ms=VIEW_TIMEOUT_MS))
                 views.append(view)
-                if pid == current:
-                    self.knobs = {k.get("potId"): k.get("controlId") for k in view.get("knobs") or ()
-                                  if isinstance(k, dict) and isinstance(k.get("potId"), int)}
             except anton_runtime.AntonUnavailable:
                 raise
             except Exception as e:
@@ -1493,22 +1489,26 @@ class zynthian_engine_anton(zynthian_engine):
                 zctrl.value_text_changed()
 
     def switch_control(self, control, pot, down):
-        """A knob push (down) or its release on control's knob pot (1-12; a Mini preset's context
-        buttons 9-12) to the control's setSwitchCallback (anton_switch_pot, queued). The library
-        hands the push to the control on that knob of the source's current page (the script's):
-        a control of another page, or one not on that knob, gets nothing (False). True: sent."""
-        if not self.lib or not self.lib_loaded or not isinstance(pot, int) or not 1 <= pot <= 12:
-            return False
-        if self.knobs.get(pot) != control:
-            logging.debug(f"Anton {self.jackname}: push on knob {pot} of control {control}: not on the "
-                          f"current page's knob ({self.knobs.get(pot)}), not sent")
+        """A knob push (down) or its release on control's knob pot (1-12, one of the control's
+        inputs; a Mini preset's context buttons 9-12) to the control's setSwitchCallback, on any
+        page of the source (anton_switch_control, queued; API 12): the source's current page
+        doesn't matter and doesn't change. True: sent. A queued call learns nothing of the
+        firmware's refusals (the pot not on the control, no switch callback): the Grid offers
+        pushes only on controls whose page view says hasSwitchCallback, on their input pots; an
+        error raised at once (EINVAL, EREFUSED) is logged, not raised."""
+        if not self.lib or not self.lib_loaded or not isinstance(control, int) or not isinstance(pot, int) \
+                or not 1 <= pot <= 12:
             return False
         slot = self.lib_slot
         try:
-            self.lib.now(lambda ze: ze.switch_pot(slot, pot, bool(down), timeout_ms=0))
+            self.lib.now(lambda ze: ze.switch_control(slot, control, pot, bool(down), timeout_ms=0))
             return True
         except Exception as e:
-            logging.warning(f"Anton {self.jackname}: can't push knob {pot} => {e}")
+            code = getattr(e, "code", None)
+            if code in (ANTON_EINVAL, ANTON_EREFUSED):
+                logging.debug(f"Anton {self.jackname}: push on knob {pot} of control {control} refused => {e}")
+            else:
+                logging.warning(f"Anton {self.jackname}: can't push knob {pot} of control {control} => {e}")
             return False
 
     def zctrl_supports_modulation(self, zctrl):

@@ -117,24 +117,33 @@ Panel {
                 color: root.accent
             }
 
-            // list: a row of dots (up to 16 labels; longer lists a marker on a line)
-            Row {
-                visible: root.kind === "list" && bar.n <= 16
-                anchors.centerIn: parent
-                spacing: Math.max(2, Math.round(bar.height * 0.5))
-                Repeater {
-                    model: root.kind === "list" && bar.n <= 16 ? bar.n : 0
-                    Rectangle {
-                        required property int index
-                        width: bar.height
-                        height: bar.height
-                        radius: height / 2
-                        color: index === bar.i ? root.accent : root.shade(root.accent, 0.35)
+            // list: a row of dots, fitted to the width (spacing a third of a dot); when a dot would be
+            // smaller than 3 px (long lists, narrow cells), a marker on a line
+            Item {
+                id: dots
+                readonly property int n: root.kind === "list" ? bar.n : 0
+                readonly property real d: n > 0 ? Math.min(bar.height, bar.width / (n + (n - 1) / 3)) : 0
+                readonly property bool fits: n > 0 && n <= 16 && d >= 3
+                visible: fits
+                anchors.fill: parent
+                Row {
+                    anchors.centerIn: parent
+                    spacing: Math.max(1, Math.min(Math.round(bar.height * 0.5), Math.floor(dots.d / 3)))
+                    Repeater {
+                        model: dots.fits ? dots.n : 0
+                        Rectangle {
+                            required property int index
+                            width: Math.floor(dots.d)
+                            height: width
+                            anchors.verticalCenter: parent.verticalCenter
+                            radius: height / 2
+                            color: index === bar.i ? root.accent : root.shade(root.accent, 0.35)
+                        }
                     }
                 }
             }
             Rectangle {
-                visible: root.kind === "list" && bar.n > 16
+                visible: root.kind === "list" && bar.n > 0 && !dots.fits
                 anchors.verticalCenter: parent.verticalCenter
                 width: parent.width
                 height: 2

@@ -909,6 +909,11 @@ class GridModel:
             page = pages[self.page]
             if any(c.row <= self.row < c.row + c.rows and screen in c.screens for c in page.cells):
                 return False
+            # an empty row (a gap in a native page) of a page holding the screen: it stays
+            # (selecting it showed the page's screen, _screen_of)
+            if (not any(c.row <= self.row < c.row + c.rows for c in page.cells)
+                    and any(screen in c.screens for c in page.cells)):
+                return False
         for p, page in enumerate(pages):
             for c in page.cells:
                 if screen in c.screens:
@@ -933,8 +938,18 @@ class GridModel:
                 if col in cols and (best is None or col < best[0]):
                     best = (col, scr)
         if best is None:
-            # an empty page: the slot's first screen
-            return 0
+            # an empty row (a gap in a native page): the screen of the page's nearest row with
+            # controllers (else, an empty page: the slot's first screen), so zynthian stays on
+            # this page instead of jumping to the slot's first screen
+            near = None
+            for c in pages[page].cells:
+                if not c.screens:
+                    continue
+                dist = 0 if c.row <= row < c.row + c.rows else min(abs(c.row - row), abs(c.row + c.rows - 1 - row))
+                key = (dist, c.row, c.column)
+                if near is None or key < near[0]:
+                    near = (key, c.screens[0])
+            return near[1] if near is not None else 0
         return best[1]
 
     def _go(self, slot, page, row, window, selected=None):

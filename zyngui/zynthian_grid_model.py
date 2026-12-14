@@ -1399,11 +1399,16 @@ class GridModel:
         """Context button n (0-3) pressed (down) or let go: its switch callback hears both
         (switch_control on its pot, 9-12); a momentary pad is held while pressed (zctrl.press), a
         toggle switches and a list steps on the press. The zctrl changed (None)."""
-        b = self.button(n)
+        return self.press_button(self.button(n), down)
+
+    @classmethod
+    def press_button(cls, b, down):
+        """A context button (a GridButton of any Mini page, not only the current one's) pressed
+        (down) or let go, as button_press; the zctrl changed (None)"""
         if b is None:
             return None
         if b.switch and b.engine is not None and hasattr(b.engine, "switch_control"):
-            self.push_send((b.engine, b.control, b.pot), down)
+            cls.push_send((b.engine, b.control, b.pot), down)
         z = b.zctrl
         if z is None or getattr(z, "readonly", False):
             return None

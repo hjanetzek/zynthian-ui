@@ -1255,6 +1255,12 @@ class zynthian_state_manager:
             self.set_busy_error("ERROR: Invalid snapshot", e)
             sleep(2)
 
+        # The engines' ports listed before routing them (pipewire-jack lists new ports late), so
+        # the load ends with the snapshot's routes made
+        missing = zynautoconnect.wait_for_ports(
+            [proc.get_jackname() for proc in list(self.chain_manager.processors.values())])
+        if missing:
+            logging.warning(f"No JACK ports yet for {', '.join(missing)}: routed when they appear")
         zynautoconnect.request_midi_connect(True)
         zynautoconnect.request_audio_connect(True)
 

@@ -1,6 +1,6 @@
 # Modulation bindings on controllers
 
-A modulation source (a built-in LFO, a MIDI CC, later the Anton engine's lanes) moves a
+A modulation source (a built-in LFO, a MIDI CC, the Anton engine's lanes) moves a
 controller's value **around its base**, at up to 100 Hz, without changing the base. Learned MIDI
 CCs set a controller absolutely; a binding in `modulate` mode adds to it. Plan: electra-one
 `docs/zynthian-page-model.md` §5, §9 (milestone M2).
@@ -65,6 +65,50 @@ While modulated, zynthian owns the base: a plugin GUI change of that parameter i
   thread (`zynmidi_read()`); the CC still does whatever else it did (MIDI learn, chains).
 - External sources: `register_source(source)` / `unregister_source(id)`. The manager doesn't
   store them; their bindings stay while the source is away (dormant).
+- `SampledSource`: an external source with timestamped samples (the Anton lanes), "Timed
+  sources" below.
+
+## Timed sources
+
+A source that knows when each of its values was true (`SampledSource`, `timed = True`; the
+Anton engine's lanes since anton-ctrl API 13, docs/anton-engine.md "Timestamped lanes") isn't read as its
+latest value: the tick asks for its value **at now − `SAMPLE_DELAY`**, interpolated between the
+samples around that time. So the target follows the sender's curve, delayed by a constant, instead
+of stepping to whatever sample came last.
+
+- `push_samples([(time_us, value), ...])`: oldest first, `time_us` CLOCK_MONOTONIC in µs
+  (`time.monotonic_ns() // 1000`, the clock of `monotonic()` and of the tick's `now`). The last
+  `SAMPLE_KEEP` (250 ms) are kept, at least the newest. `push(value)` is a sample now.
+- `value_at(t_us)`: linear between the two samples around t when they are at most
+  `SAMPLE_MAX_GAP` (20 ms) apart; a longer gap holds the earlier one until the later one's time (a
+  sender that sends now and then keeps its steps, at their times); before the first sample the
+  first, after the newest the newest (a lane that stops holds its last value). `get_value()` stays
+  the latest value (the UI's source display).
+- `restart()`: samples were lost (an Anton lane's `lost`: that lane only); the next ones replace
+  the buffer, no interpolation across the gap; until their time the value holds the first of
+  them. A sample older than the newest (another clock) starts over too.
+- **Bound, watched**: the manager keeps each source's `bound` (a binding uses its id, also a
+  binding made before the source registered) and calls the source's `on_bound(source)` when it
+  changes (with its lock held: only flag there). The Anton engine reads only bound lanes' samples
+  (API 14 rules). A UI that shows the sources' values calls `watch_sources()` (`SourceTracker`
+  does at each sample); `sources_watched()` is true until `WATCH_TIME` (2 s) after the last
+  call, and the unbound lanes are read then too.
+- **`SAMPLE_DELAY` = 20 ms**: an Anton lane sample reaches the source with the runtime's poll
+  (every 10 ms): measured in the QEMU VM (Basic LFO, 1 kHz) 5.3 ms median, 10.5 ms p99, 0.4 % of
+  the samples over 12 ms, one stall of 30 ms in 10 s. 20 ms covers the poll period plus that
+  jitter; with it the sent curve was the LFO exactly (20 ms late) at 1005 of 1008 ticks, the
+  old latest-value read was off at 976 of 981 ticks (RMS 0.014, p99 0.029 of the -1..1 range at
+  1 Hz, growing with the rate); zynthian-stuff results/2026-12-14-anton-tslanes. A sample later
+  than the delay means the newest value held for that tick (no extrapolation).
+- Other sources (LFOs computed in zynthian, MIDI CC, plain `ModulationSource`) are read at now, as
+  before.
+
+What this is not, yet: the tick still sends at 100 Hz with the per-engine caps, so a target gets a
+smooth curve sampled every 10 ms, not a ramp. True per-block ramps need the engine's support (jalv
+takes one value per `set` command, applied at the next block; a ramp would need a jalv command
+with a target and a duration, or the value sent as an LV2 control port sequence, or sample-accurate
+timing from the frame times the lanes carry, `jack_frames`). Sample-accurate MIDI CC targets
+(zmop's scheduled events at the sample's JACK frame) are a later step too.
 
 ## Bindings
 
@@ -87,7 +131,7 @@ may be reused) and the sources it owns.
 - One thread ("Modulation") ticks at 100 Hz while bindings exist; without bindings it waits on an
   event (no ticks).
 - Each tick:
-  - reads every bound source once;
+  - reads every bound source once (a timed source at now − `SAMPLE_DELAY`, the others at now);
   - sums each target's offset;
   - queues the targets whose effective value changed (an unchanged integer, enum or clamped
     value isn't sent).
@@ -191,16 +235,19 @@ then are the baseline; if exactly one moves, it is picked; later the one source 
 start. So with a single running lane it is picked at once, with an LFO running too the list
 decides unless the user moves another source.
 
-## For the Anton engine (M4)
+## For engines providing sources (the Anton engine)
 
-Per lane, when the emulator reports it:
+Per lane:
 
 ```python
-src = ModulationSource(f"proc:{processor.id}:{lane}", name=lane, bipolar=False, owner=processor)
+src = SampledSource(f"proc:{processor.id}:{lane}", name=lane, bipolar=False, owner=processor)
 state_manager.modulation.register_source(src)
-# on each UDP lane sample (any thread, e.g. 200 Hz):
-src.push(value)          # 0..1 (bipolar=True: -1..1)
+# from one thread (the Anton runtime's poller), each read's samples of the lane:
+src.push_samples([(time_us, value), ...])   # 0..1 (bipolar=True: -1..1); push(value): now
+src.restart()                               # samples were lost
 ```
+
+A source without times is a plain `ModulationSource` with `push(value)` (the latest value).
 
 - On processor removal the manager drops the processor's sources (by `owner`) and the bindings
   targeting it; bindings *from* its lanes to other processors stay dormant (an engine restart

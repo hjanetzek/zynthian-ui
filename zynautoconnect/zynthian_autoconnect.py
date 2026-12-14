@@ -451,9 +451,38 @@ def get_audio2midi_zmips():
 # ------------------------------------------------------------------------------
 # Audio port helpers
 
+def _port_uuid(port):
+    try:
+        return port.uuid
+    except Exception:
+        return 0
+
+
+def port_registration_order(ports):
+    """The ports in their client's registration order, the clients in the order given.
+
+    Audio routes pair ports by position (the 1st output to the 1st input: left to left).
+    jackd lists a client's ports in registration order. PipeWire (pipewire-jack) lists them by
+    their port id, which it reuses, last freed first: a client that unregisters ports and
+    registers them again, as zynmixer does with a chain's strip, gets them listed in reverse
+    (input_02b before input_02a), and the routes swap left and right. A port's JACK UUID follows
+    the registration order with both: pipewire-jack's is the port's serial (never reused),
+    jackd's its port index (the order jackd lists the ports in)."""
+    clients = {}
+    for port in ports:
+        clients.setdefault(port.name.split(":", 1)[0], []).append(port)
+    return [port for group in clients.values() for port in sorted(group, key=_port_uuid)]
+
+
+def get_audio_ports(*args, **kwargs):
+    """jclient.get_ports() for audio ports that are paired by position: each client's ports in
+    registration order (port_registration_order)"""
+    return port_registration_order(jclient.get_ports(*args, **kwargs))
+
+
 def update_system_audio_aliases():
     for dir in (False, True):
-        ports = jclient.get_ports("system:", is_audio=True, is_input=dir, is_output=not dir)
+        ports = get_audio_ports("system:", is_audio=True, is_input=dir, is_output=not dir)
         for i, port in enumerate(ports):
             if port.aliases:
                 parts = port.aliases[0].split(":")
@@ -1285,10 +1314,10 @@ def _audio_autoconnect():
                 dst_ports = mapped
             elif dst in sidechain_ports:
                 # This is an exact match so we do want to route exactly this
-                dst_ports = jclient.get_ports(f"^{dst}$", is_input=True, is_audio=True)
+                dst_ports = get_audio_ports(f"^{dst}$", is_input=True, is_audio=True)
             else:
                 # This may be a client name that will return all input ports, including side-chain inputs
-                dst_ports = jclient.get_ports(dst, is_input=True, is_audio=True)
+                dst_ports = get_audio_ports(dst, is_input=True, is_audio=True)
                 # Remove side-chain (no route) destinations
                 for port in list(dst_ports):
                     if port.name in sidechain_ports:
@@ -1296,7 +1325,7 @@ def _audio_autoconnect():
             dst_count = len(dst_ports)
 
             for src_name in routes[dst]:
-                src_ports = jclient.get_ports(src_name, is_output=True, is_audio=True)
+                src_ports = get_audio_ports(src_name, is_output=True, is_audio=True)
                 # Auto mono/stereo routing
                 source_count = len(src_ports)
                 if source_count and dst_count:
@@ -1329,7 +1358,7 @@ def _audio_autoconnect():
 
         # Connect global audio player to aux
         if state_manager.audio_player and state_manager.audio_player.jackname:
-            ports = jclient.get_ports(state_manager.audio_player.jackname, is_output=True, is_audio=True)
+            ports = get_audio_ports(state_manager.audio_player.jackname, is_output=True, is_audio=True)
             required_routes["zynmixer_bus:input_01a"].add(ports[0].name)
             required_routes["zynmixer_bus:input_01b"].add(ports[1].name)
     except Exception as e:
@@ -1354,7 +1383,7 @@ def _audio_autoconnect():
             required_routes.pop(dst)
 
     # Replicate main output to headphones
-    hp_ports = jclient.get_ports("Headphones:playback", is_input=True, is_audio=True)
+    hp_ports = get_audio_ports("Headphones:playback", is_input=True, is_audio=True)
     main_ports = get_main_output_ports()
     if len(hp_ports) >= 2 and main_ports:
         required_routes[hp_ports[0].name] = required_routes[main_ports[0].name]
@@ -1416,7 +1445,7 @@ def get_main_output_ports():
     if names:
         ports = []
         for name in names:
-            ports += jclient.get_ports(_port_regex(name), is_input=True, is_audio=True)
+            ports += get_audio_ports(_port_regex(name), is_input=True, is_audio=True)
         if len(ports) == len(names):
             return ports
     return get_hw_audio_dst_ports()[:2]
@@ -1441,16 +1470,16 @@ def map_hw_audio_dst(dst):
 
 
 def get_hw_audio_dst_ports():
-    ports = jclient.get_ports("system:playback", is_input=True, is_audio=True, is_physical=True)
+    ports = get_audio_ports("system:playback", is_input=True, is_audio=True, is_physical=True)
     if not ports:
         # PipeWire (pipewire-jack) names the hardware ports after their device, not "system"
-        ports = jclient.get_ports(is_input=True, is_audio=True, is_physical=True)
+        ports = get_audio_ports(is_input=True, is_audio=True, is_physical=True)
     if jack_audio_device == "Dummy":
         # Remove first two ports
         for port in list(ports):
             if port.name in ["system:playback_1", "system:playback_2"]:
                 ports.remove(port)
-    return ports + jclient.get_ports("zynaout", is_input=True, is_audio=True)
+    return ports + get_audio_ports("zynaout", is_input=True, is_audio=True)
 
 
 def update_hw_audio_ports():
@@ -1574,7 +1603,7 @@ def start_alsa_in(device):
         return False
     alsa_audio_srcs[device] = proc
     for i in range(10):
-        ports = jclient.get_ports(f"zynain_{device}")
+        ports = get_audio_ports(f"zynain_{device}")
         if ports:
             for i, port in enumerate(ports):
                 port.set_alias(f"{device} {i + 1}")
@@ -1602,7 +1631,7 @@ def start_alsa_out(device):
         return False
     alsa_audio_dests[device] = proc
     for i in range(10):
-        ports = jclient.get_ports(f"zynaout_{device}")
+        ports = get_audio_ports(f"zynaout_{device}")
         if ports:
             for i, port in enumerate(ports):
                 port.set_alias(f"{device} {i + 1}")
@@ -1646,16 +1675,16 @@ def audio_connect_ffmpeg(timeout=2.0):
 def get_audio_capture_ports():
     """Get list of hardware audio inputs"""
 
-    ports = jclient.get_ports("system", is_output=True, is_audio=True, is_physical=True)
+    ports = get_audio_ports("system", is_output=True, is_audio=True, is_physical=True)
     if not ports:
         # PipeWire (pipewire-jack) names the hardware ports after their device, not "system"
-        ports = jclient.get_ports(is_output=True, is_audio=True, is_physical=True)
+        ports = get_audio_ports(is_output=True, is_audio=True, is_physical=True)
     if jack_audio_device == "Dummy":
         # Remove first two ports
         for port in list(ports):
             if port.name in ["system:capture_1", "system:capture_2"]:
                 ports.remove(port)
-    return ports + jclient.get_ports("zynain", is_output=True, is_audio=True)
+    return ports + get_audio_ports("zynain", is_output=True, is_audio=True)
 
 
 def build_midi_port_name(port):

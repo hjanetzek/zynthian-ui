@@ -7,7 +7,8 @@
 // lit). As on the Electra, what the active row's encoders drive is the active set: the other
 // cells and the groups not framing an active cell are dimmed (Theme.gridPagesActiveStyle "dim"), or
 // the active cells get a lighter background ("background"). Cells are created once per layout:
-// only their content changes.
+// only their content changes. An Electra One Mini preset's page has its own 4 x 2 grid (in either
+// layout) and its four context buttons in a lower row below it (em.buttons, pressButton).
 import QtQuick
 
 Item {
@@ -17,6 +18,9 @@ Item {
     readonly property var em: cc.gridPagesModel
     readonly property int columns: em.columns
     readonly property int rows: em.rows
+    // a Mini page's context buttons: a row below the grid, this part of a row high
+    readonly property bool buttonRow: !!em.buttons && em.buttons.length > 0
+    readonly property real buttonRowShare: 0.5
     readonly property real gap: Theme.controlGridGap
     readonly property real barHeight: Theme.gridPagesBarHeight > 0 ? Theme.gridPagesBarHeight
                                                                  : Math.max(18, Math.min(40, Math.round(height * 0.075)))
@@ -116,7 +120,7 @@ Item {
 
         readonly property real indexWidth: Math.max(14, Math.round(root.barHeight * 0.7))
         readonly property real cellWidth: Math.floor((width - indexWidth - root.gap + root.gap) / root.columns)
-        readonly property real rowHeight: Math.floor((height + root.gap) / root.rows)
+        readonly property real rowHeight: Math.floor((height + root.gap) / (root.rows + (root.buttonRow ? root.buttonRowShare : 0)))
         readonly property real labelHeight: Math.max(10, Math.min(20, Math.round(rowHeight * 0.17)))
         readonly property real gridX: 0
         // the row numbers right of the cells
@@ -361,6 +365,61 @@ Item {
                     border.width: Theme.controlGridCurrentWidth
                 }
                 GridCellTouch { ctrl: slot.ctrl; enabled: !slot.isWidget }
+            }
+        }
+
+        // A Mini page's context buttons, below its grid (a column each): held while pressed (its
+        // script's switch callback hears the press and the release; a pad is held, a toggle
+        // switches, a list steps); the V5's F1-F4 press them too
+        Repeater {
+            model: root.buttonRow ? root.em.buttons : []
+            Rectangle {
+                id: button
+                required property int index
+                required property var modelData
+                readonly property bool valid: modelData.valid === true
+                readonly property color tint: modelData.color !== "" ? Theme.paletteColor(modelData.color) : root.accent(0)
+                readonly property real inset: Math.round(page.rowHeight * 0.08)
+                objectName: "gridPagesButton" + index
+                x: page.gridX + index * Math.max(1, root.columns / 4) * page.cellWidth
+                y: root.rows * page.rowHeight + inset
+                width: Math.max(1, root.columns / 4) * page.cellWidth - root.gap
+                height: Math.round(page.rowHeight * root.buttonRowShare) - root.gap - inset
+                visible: valid
+                z: 1
+                radius: Theme.panelRadius > 0 ? Math.min(Theme.panelRadius, height / 2) : 0
+                color: modelData.on ? tint : Theme.panel
+                border.color: tint
+                border.width: 1
+                opacity: root.cc.selectMode ? Theme.gridPagesDimOpacity : 1
+                Column {
+                    anchors.centerIn: parent
+                    width: parent.width - 8
+                    Text {
+                        width: parent.width
+                        horizontalAlignment: Text.AlignHCenter
+                        text: button.modelData.name
+                        elide: Text.ElideRight
+                        color: button.modelData.on ? Theme.paletteBackground : Theme.text
+                        font.family: Theme.fontFamily
+                        font.weight: Theme.gridPagesBarWeight
+                        font.pixelSize: root.textSize
+                    }
+                    Text {
+                        width: parent.width
+                        visible: text !== ""
+                        horizontalAlignment: Text.AlignHCenter
+                        text: button.modelData.valueText
+                        elide: Text.ElideRight
+                        color: button.modelData.on ? Theme.paletteBackground : Theme.textOff
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Math.round(root.textSize * 0.85)
+                    }
+                }
+                TapHandler {
+                    enabled: button.valid
+                    onPressedChanged: root.em.pressButton(button.index, pressed)
+                }
             }
         }
 

@@ -89,6 +89,8 @@ class zynthian_controller:
         self.range_reversed = False  # Flag if ticks order is reversed
         self.is_toggle = False  # True if control is Boolean toggle
         self.is_trigger = False  # True if control is a trigger: it fires a value, then rests at its default (see get_trigger_rest)
+        self.is_momentary = False  # A trigger that can be held: press(True) on touch / push down, press(False) on release (engine.send_controller_press)
+        self.pressed = False       # A momentary controller held down (press)
         self.engine_range = False  # True while the engine sets the range and value (see jalv engine: dynamic range): not kept in state
         self.is_integer = True  # True if control is Integer
         self.is_logarithmic = False  # True if control uses logarithmic scale
@@ -199,6 +201,8 @@ class zynthian_controller:
             self.is_toggle = options['is_toggle']
         if 'is_trigger' in options:
             self.is_trigger = options['is_trigger']
+        if 'is_momentary' in options:
+            self.is_momentary = options['is_momentary']
         if 'value_text_fn' in options:
             self.value_text_fn = options['value_text_fn']
         if 'midi_cc_momentary_switch' in options:
@@ -763,6 +767,25 @@ class zynthian_controller:
         """The engine's text for the current value changed (the value didn't): the layouts redraw it"""
         self.text_serial += 1
         self.is_dirty = True
+
+    def press(self, on=True):
+        """A momentary controller pressed (on) or let go: the engine's send_controller_press(zctrl, on),
+        once per change. False: not momentary (or the engine can't hold it)"""
+        if not self.is_momentary or self.readonly:
+            return False
+        on = bool(on)
+        if on == self.pressed:
+            return True
+        self.pressed = on
+        try:
+            self.engine.send_controller_press(self, on)
+        except Exception as e:
+            logging.warning(f"Can't {'press' if on else 'release'} {self.symbol} => {e}")
+            self.pressed = False
+            return False
+        self.text_serial += 1
+        self.is_dirty = True
+        return True
 
     def get_value2label(self, val=None):
         if val is None:

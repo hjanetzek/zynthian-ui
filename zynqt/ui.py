@@ -311,6 +311,7 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         self.zynpot_pr_state = [0] * max(zynthian_gui_config.num_zynpots, 0)
         # No long press while held (zynthian_gui.zynswitch_disable_autolong: the Organelle's AUX)
         self.zynswitch_autolong_disabled = False
+        self._pushes_taken = {}   # V5 knob push switch -> the screen holding a momentary controller with it
         self._zynpot_steps = {}   # encoder -> the behaviour set in zyncore
         self.hw_input = HwInput(lib_zyncore, zynthian_gui_config.last_zynswitch_index,
                                 zynthian_gui_config.num_zynpots, self.cuia_queue.put_nowait,
@@ -1718,6 +1719,9 @@ class ZynUI(QObject, zynthian_websocket_feedback):
                         if zpi is not None:
                             self.zynpot_pr_state[zpi] = 1
                             pressed[i] = monotonic()
+                            if i >= 4:
+                                # a V5 knob's push down: a momentary controller held (_zynpot_push)
+                                self._cuiaRequested.emit("_zynpot_push", [zpi, i, 1])
                         elif self._push_action(i):
                             # A push action (zynthian_gui.zynswitch_push): now, repeated while held
                             self._cuiaRequested.emit("_zynswitch", [i, "P"])
@@ -1732,6 +1736,9 @@ class ZynUI(QObject, zynthian_websocket_feedback):
                     turned = zpi is not None and self.zynpot_pr_state[zpi] > 1
                     if zpi is not None:
                         self.zynpot_pr_state[zpi] = 0
+                        if i >= 4:
+                            # its push up (before the timing: a long press was handled already)
+                            self._cuiaRequested.emit("_zynpot_push", [zpi, i, 0])
                     if t == "R":
                         if repeating.pop(i, None) is not None:
                             continue
@@ -1883,10 +1890,41 @@ class ZynUI(QObject, zynthian_websocket_feedback):
             return "B"
         return "S"
 
+    def cuia__zynpot_push(self, params):
+        """A V5 knob's push switch down (params: knob, switch, 1) or up (0): the screen's
+        zynpot_push(knob, on) may hold a momentary controller with it (a pad: its press and its
+        release); then the switch's S / B / L actions of that push are not run"""
+        try:
+            zpi, sw, on = int(params[0]), int(params[1]), bool(int(params[2]))
+        except (TypeError, ValueError, IndexError):
+            return
+        if not on:
+            screen = self._pushes_taken.get(sw)
+            if screen is not None:
+                try:
+                    screen.zynpot_push(zpi, False)
+                except Exception as e:
+                    logging.exception(f"knob {zpi} release failed: {e}")
+            return
+        self._pushes_taken.pop(sw, None)
+        screen = self._screen_obj()
+        func = getattr(screen, "zynpot_push", None)
+        if callable(func) and not self._overlay_shown():
+            try:
+                if func(zpi, True):
+                    self._pushes_taken[sw] = screen
+            except Exception as e:
+                logging.exception(f"knob {zpi} push failed: {e}")
+
     def cuia__zynswitch(self, params):
         """Switch i pressed for t (S/B/L): the standard four switches, else the custom switch
         actions of the wiring configuration (as zynthian_gui.custom_switch_ui_action)"""
         i, t = int(params[0]), str(params[1]).upper()
+        if i in self._pushes_taken and t in ("S", "B", "L"):
+            # a V5 knob's push held a momentary controller: no switch action
+            if t != "L":
+                del self._pushes_taken[i]
+            return
         if i < 4:
             self.zynswitch(i, t)
             return

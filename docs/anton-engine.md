@@ -231,6 +231,10 @@ LV2 plugins are (`JV/<plugin>`): `AT/<preset>`, e.g. "Euclidean 1.2" right in th
   `zctrl.value_text_changed()` (`text_serial`, `is_dirty`) so the cells redraw.
 - No text known for the value (a value not seen yet, a value event without text): the label as
   before (the raw number). Lists keep their items' labels, toggles off/on.
+- A value zynthian sends whose text isn't known yet keeps the **previous text** until its echo
+  brings the new one (a few ms; at most `TEXT_HOLD`, 0.5 s), so the centred value doesn't flicker
+  through the raw number. An echo without a text, or the timeout, ends it (the raw number). Not
+  while modulated (the base is shown, the library sees the effective value).
 - A list's or toggle's change may change how the numbers are formatted (a rate in Hz or note
   values): the numbers' texts are read again from the page views (a resync); their caches then
   start again from the current value's text.

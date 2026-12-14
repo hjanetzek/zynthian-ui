@@ -94,6 +94,14 @@ class zynthian_gui_processor_options(zynthian_gui_selector_info):
             self.list_data.append((self.anton_outputs, None, "Outputs",
                                    ["Where each of the source's MIDI outputs goes: the chain, off, a MIDI device, "
                                     "the USB gadget or another chain.", "midi_output.png"]))
+        engine = getattr(self.processor, "engine", None)
+        if hasattr(engine, "get_layout_options"):
+            # A Lua Sources (AT) processor's layout: an editor project's mk2 or Mini layout
+            title = dict((k, t) for k, t, _ in engine.get_layout_options()).get(engine.source_layout, "Auto")
+            self.list_data.append((self.anton_layout, None, f"Layout: {title}",
+                                   ["Which layout of a preset made for both devices is loaded: the mk2's 6x6 grid "
+                                    "or the Mini's 4x2 grid with its four buttons. Auto: the mk2's when the preset "
+                                    "has one. A change loads the preset again.", "view_controllers.png"]))
         self.list_data.append((self.midi_clean, None, "Clean MIDI-learn",
                                ["Remove CC bindings from all parameters in this processor.", "delete_presets.png"]))
         #self.list_data.append((self.control_view, None, "Control View"))
@@ -178,6 +186,24 @@ class zynthian_gui_processor_options(zynthian_gui_selector_info):
                 self.anton_output_targets(value)
 
         self.zyngui.screens['option'].config(f"{self.processor.get_basepath()} > Outputs", options, selected, False)
+        self.zyngui.show_screen('option')
+
+    def anton_layout(self):
+        """The layouts of the Lua Sources preset (Auto and those its file has): a choice loads the
+        preset again with it"""
+        processor = self.processor
+        engine = processor.engine
+        opts = {}
+        for layout, title, available in engine.get_layout_options():
+            if available:
+                opts[("\u2612 " if layout == engine.source_layout else "\u2610 ") + title] = layout
+
+        def selected(label, value):
+            error = engine.set_source_layout(processor, value)
+            if error:
+                self.zyngui.show_info(f"Refused: {error}")
+
+        self.zyngui.screens['option'].config(f"{processor.get_basepath()} > Layout", opts, selected, True)
         self.zyngui.show_screen('option')
 
     def anton_output_targets(self, row):

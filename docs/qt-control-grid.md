@@ -214,6 +214,17 @@ The screen owns it; a consumer shows it and asks for changes.
   `GridCellProxy.current` draws the cell. Tests: `tests/unit/test_control_grid_data.py` (the
   model), `tests/unit/test_qt_control_grid_selection.py` (the screen with a real
   `ChainControl`).
+- **The Grid layout's active row** (`GridRow(chain, slot, page, row, layout)`, docs/qt-grid-layout.md):
+  `ChainControl.report_grid_row` reports its Grid model's slot, page (of the slot) and row with
+  the layout's name ("grid", "grid4x2"; "" and -1s in other layouts) on every structure / state
+  event of the model and every layout change; `SS_GUI_CONTROL_GRID_ROW` (chain, slot, page, row,
+  layout); `grid_row(chain_id)` reads it. `request_grid_row(chain, slot, page, row)`: the owner
+  shows the row (`GridModel.show_row`: the row's screen with it) while a Grid layout is shown,
+  else drops it; without an owner it is reported at once (layout ""). DrivenByMoss's Grid mode
+  (`host_page.py`, a surface of rows of 6: the Maschine JAM's strips, the Maschine mk2) builds
+  its own GridModel of the chain (6 x 6) and shares the row only with the "grid" layout; else it
+  keeps its own row, following the selected page. Tests: `tests/unit/test_qt_grid_layout.py`
+  (`test_shared_grid_row`), `tests/dbm/test_host_page.py` (`GridModeTest`).
 
 ## Looks per theme
 

@@ -89,6 +89,7 @@ class zynthian_signal_manager:
     SS_GUI_CONTROL_GRID_CELL = 12  # The selected cell => chain, page, slot
     SS_GUI_CONTROL_GRID_WINDOW = 13  # The grid's window => chain, first_row, rows, layout
     SS_GUI_CONTROL_GRID_ZCTRL_PAGES = 14  # A chain's chain controller pages changed => chain
+    SS_GUI_CONTROL_GRID_ROW = 15  # The Grid layout's active row => chain, slot, page, row, layout
 
     # MIDI events
     SS_MIDI_ALL = 0
@@ -133,7 +134,7 @@ class zynthian_signal_manager:
     SS_WSLEDS_UPDATE = 0
 
     last_signal = 15
-    last_subsignal = 14
+    last_subsignal = 15
 
     def __init__(self):
         """ Create an instance of a signal manager

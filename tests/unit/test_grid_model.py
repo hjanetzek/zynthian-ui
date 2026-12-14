@@ -354,3 +354,16 @@ def test_active_set_is_the_encoder_window(setup):
     m.row_select(2)
     assert all(c.row == 2 for c in m.active_cells())
     assert not m.cell_active(None)
+
+
+def test_show_row_place_and_row_screen(setup):
+    """A consumer's row (shared_selection.request_grid_row): show_row through the owner's hooks,
+    place without them (a driver's own copy of the model), row_screen the zynthian screen of a row"""
+    cm, a, b = setup
+    m = model_of(cm)
+    shown = []
+    m.on_screen = lambda slot, screen: shown.append((slot.name, screen))
+    assert m.place(0, 0, 1) and (m.slot, m.page, m.row) == (0, 0, 1) and shown == []
+    assert not m.place(0, 0, 99) and not m.place(0, 9, 0) and not m.show_row(0, 0, 99)
+    assert m.row_screen(0, 0, 1) is not None and m.row_screen(0, 9, 0) is None
+    assert m.show_row(0, 0, 0) and shown == [(m.slots[0].name, m.row_screen(0, 0, 0))]

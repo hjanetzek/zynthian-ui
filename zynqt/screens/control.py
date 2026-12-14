@@ -488,6 +488,7 @@ class ChainControl(QObject):
         self.controlLayoutChanged.emit()
         self.pageChanged.emit()
         self.report_window()
+        self.report_grid_row()
 
     @Slot(str, bool)
     def setThemeLayout(self, default, grid):
@@ -1080,6 +1081,17 @@ class ChainControl(QObject):
     def _report_page(self):
         gd.shared_selection.report_page(self._chain_id(), self.page_index, self._cell)
 
+    def report_grid_row(self):
+        """The Grid layout's active row (shared_selection.report_grid_row): slot, page, row of
+        its model, with the layout's name; layout "" without a Grid layout or before its pages
+        are built"""
+        m = self.grid_pages.model
+        chain = self._chain_id()
+        if self._is_grid_pages() and chain is not None and m.current_page is not None:
+            gd.shared_selection.report_grid_row(chain, m.slot, m.page, m.row, self._layout)
+        else:
+            gd.shared_selection.report_grid_row(chain, -1, -1, -1, "")
+
     def report_window(self):
         if not self._is_grid():
             gd.shared_selection.report_window(self._chain_id(), 0, 0, "")
@@ -1132,6 +1144,7 @@ class ChainControl(QObject):
         active row's encoder window"""
         if not self._is_grid_pages():
             return
+        self.report_grid_row()
         changed = False
         for c, z in zip(self.controllers, self.grid_pages.encoder_zctrls()):
             if c.zctrl is not z:
@@ -1195,7 +1208,8 @@ class ChainControl(QObject):
 
     def _apply_selection_request(self, kind, chain, page, slot, first_row):
         """kind "page" (its first controller the cell), "cell" (page and slot), "open" (as a tap
-        on the page's header: pageTapped) or "window" (first_row) of the active chain (chain: its chain_id; others are dropped). Not shown, or
+        on the page's header: pageTapped), "window" (first_row) or "grid_row" (the Grid layout's
+        row: slot, page of the slot, row in first_row) of the active chain (chain: its chain_id; others are dropped). Not shown, or
         built for another chain: the pages are built first (the chain's, as a consumer sees them)"""
         if self.special_processor is not None:
             return
@@ -1207,6 +1221,13 @@ class ChainControl(QObject):
         if kind == "window":
             if self._is_grid():
                 self.grid.grid.scroll_to(first_row)
+            return
+        if kind == "grid_row":
+            # shared_selection.request_grid_row: page is the slot's page, slot the Grid model's
+            # slot, first_row the row; only while a Grid layout is shown (else its model has no
+            # pages: the consumer keeps its own row)
+            if self._is_grid_pages():
+                self.grid_pages.model.show_row(slot, page, first_row)
             return
         if not 0 <= page < len(self._page_rows):
             return

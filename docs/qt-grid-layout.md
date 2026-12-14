@@ -157,10 +157,10 @@ An mk2 preset in `grid4x2` is still packed in rows of 4.
   ARROW_UP / ARROW_DOWN walk the upper and the lower row (the Mini's two banks of knobs), then
   the pages. A widget's knob is the input on that place's pot (1-4 the upper row, 5-8 the lower).
 - **Pushes** (a control whose script set `setSwitchCallback`): a V5 knob push on its place is the
-  Mini's encoder push (`anton_switch_pot`, press and release; no MIDI learn on that push), a
-  touch on its cell too (a widget's only when its script has no touch callback: then the touch is
-  its own). The library reaches the control on that knob of the source's current page only
-  (docs/anton-engine.md).
+  Mini's encoder push (`anton_switch_control` by the control's id, API 12: press and release; no
+  MIDI learn on that push), a touch on its cell too (a widget's only when its script has no touch
+  callback: then the touch is its own). It reaches the control on any page, whatever the
+  source's current page is (docs/anton-engine.md).
 - **Context buttons** (`GridPage.buttons`, `GridButton`): a row below the grid, half a row high,
   a button a column, in the control's colour, its name and value (a list's, a number's), lit while
   on (a toggle) or held. A touch holds it: a pad is held while touched, a toggle switches and a
@@ -172,8 +172,44 @@ An mk2 preset in `grid4x2` is still packed in rows of 4.
   and every other page keep the keys' own action (the wiring's PROGRAM_CHANGE 1-4); as the
   Organelle's F3 / F4.
 - **Next**: tiling Mini pages on 8 x 8 grid controllers (the DrivenByMoss host page: e.g. 8 pages
-  of a Mini step sequencer, 4 x 2 each, on a JAM's pad grid), following a script's own page switch
-  (HARP's `< PAGE >` changes the source's current page), MENU / CONTEXT.
+  of a Mini step sequencer, 4 x 2 each, on a JAM's pad grid), MENU / CONTEXT.
+
+## Following the source's page
+
+Status: 2026-12-14, Anton library API 12 (anton-ctrl e9a6052); checked in a Qt VM at 800x480
+with HARP 2.4 and Euclidean 1.2 in their Mini layouts (zynthian-stuff `screenshots/anton-api12/`).
+
+An Anton source's script can switch its own current page (`commands.run("switchPage"...)`,
+`pages.display`: HARP's and Euclidean's `< PAGE >` / PAGE context buttons, HARP's knob-switch
+shortcuts). The library reports each change once (`ANTON_VIEW_PAGE_SWITCHED`, on screen or in the
+background); the engine keeps it (`current_page`) and calls its `page_listeners` on the poller
+thread; `GridPagesModel.source_page_switched` gets it in the UI thread:
+
+- **The Grid layout shows that processor** (chain control shown, the Grid's current slot is the
+  processor): `GridModel.follow_source_page` shows the page, as a page selection through the
+  owner's hooks: zynthian shows its screen, the shared selection reports the row
+  (`SS_GUI_CONTROL_GRID_ROW`), DrivenByMoss host pages follow through their existing paths. A
+  native page is the page with that id (`GridPage.page_id`). **The row**: the active row and
+  window stay when the new page has a controller there (as the Electra keeps the active control
+  set), else the page's first stop (its first row with a controller; an empty page its row 0).
+  Packed pages (an mk2 preset in `grid4x2`): the first row holding a screen of that page
+  (`engine.page_screens`), unless the active row holds one already. Nothing moves on the
+  processor's Lanes page (it isn't a page of the preset), for the page shown already, or for a
+  page the model hasn't (a hidden page).
+- **Another layout shows the processor** (v5, grid4x6): nothing moves (those layouts show
+  zynthian's screens, not the source's pages).
+- **Otherwise** (chain control hidden, another chain, another slot of the chain): nothing moves,
+  but the processor's current screen becomes the page's first (unless it is one of that page's
+  already), so opening the processor later (chain control, a slot tap, `selectProcessor`) starts
+  on the source's current page, as the Electra would show it.
+- **Only events move it**: the user's page choice stays free, the next switch of the script moves
+  it again. zynthian's own selection doesn't change the source's current page (it reads page views
+  with `anton_page_view`, which never switches; no library call switches pages), so it causes no
+  event and no loop (tests/unit/test_anton_mini.py).
+- Latency: on screen 20-60 ms, in the background up to about 100 ms (the library's), then the
+  next poll and the queued signal.
+- Known, not ours: a background source's script doesn't get `pages.onChange`, so its own page
+  displays may lag (anton-ctrl).
 
 ## Widget cells (L4 part 2)
 

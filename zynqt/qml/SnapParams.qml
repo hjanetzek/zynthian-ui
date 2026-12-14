@@ -34,6 +34,9 @@ QtObject {
     property int flickMaxMs: 450
     property int velocityWindowMs: 80
     property int holdMs: 70
+    // Tests: the finger's time in ms (their events' fake clock) instead of Date.now(), so the
+    // release speed doesn't depend on how fast the machine runs the test (-1: real time)
+    property real clockOverride: -1
 
     // At the ends: how far past them (a part of an item) the content follows the finger, with
     // resistance (0: stops at the ends)

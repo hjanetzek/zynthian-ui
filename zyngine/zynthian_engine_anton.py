@@ -49,6 +49,9 @@ LOAD_TIMEOUT_MS = 30000      # anton_source_load / anton_state_set: python3 and 
 UNLOAD_TIMEOUT_MS = 10000
 STATE_GET_TIMEOUT_MS = 10000
 VIEW_TIMEOUT_MS = 2000       # anton_pages / anton_page_view / anton_lanes
+# The layout of an editor project a load places (anton_source_layout, API 11): "auto" (the mk2
+# one when the project has one with controls, else the Electra One Mini's), "mk2", "mini"
+SOURCE_LAYOUTS = ("auto", "mk2", "mini")
 SLOT = 1                     # The slot of a saved state's preset (and of the lane ids): one per engine
 FB_HOLD = 0.3                # Seconds a value change from zynthian has priority over value events
 TEXTS_MAX = 512              # Formatted texts kept per value (display value => text)
@@ -441,6 +444,7 @@ def widgets_from_pages(pages, params):
                      "inputs": [dict(i) for i in c.get("inputs") or []], "symbols": symbols,
                      "pot_callback": bool(c.get("hasPotCallback")),
                      "touch_callback": bool(c.get("hasTouchCallback")),
+                     "switch_callback": bool(c.get("hasSwitchCallback")),
                      "before": None, "after": last}
                 widgets.append(w)
                 pending.append(w)
@@ -521,14 +525,34 @@ def page_groups(view):
     return out
 
 
+GRID_MK2 = {"columns": 6, "rows": 6, "device": "mk2"}
+MINI_BUTTONS = 4                # an Electra One Mini preset's context buttons (pots 9-12)
+
+
+def page_grid(view):
+    """A page view's grid (API 11 "grid"): {columns, rows, device}; the mk2's 6 x 6 without one"""
+    grid = view.get("grid")
+    if not isinstance(grid, dict):
+        return dict(GRID_MK2)
+    device = grid.get("device") if grid.get("device") in ("mk2", "mini") else "mk2"
+    return {"columns": max(1, _int(grid.get("columns"), 6)), "rows": max(1, _int(grid.get("rows"), 6)),
+            "device": device}
+
+
 def native_pages(pages, params, widgets):
     """The pages as the Electra shows them, for the layout's native placement (zyngui.
-    zynthian_grid_model): [{page_id, name, controls, groups}], one per page view. A control:
-    {control, name, type, color (hex as the page view gives it), row, column, columns, rows (its
-    cell and span on the mk2 grid, from 0), symbols (its shown values' zctrls, in value order),
-    knob (the symbol its knob turns: its first input's value, else the active one, else the
-    first), widget (a Lua widget)}; invisible controls and controls without shown values (text
-    boxes) are left out. Groups: the page view's (page_groups)."""
+    zynthian_grid_model): [{page_id, name, controls, groups, grid, buttons}], one per page view. A
+    control: {control, name, type, mode, color (hex as the page view gives it), row, column,
+    columns, rows (its cell and span in the page's grid, from 0), symbols (its shown values'
+    zctrls, in value order), knob (the symbol its knob turns: its first input's value, else the
+    active one, else the first), pot (its knob: the first input's potId, None), switch (its
+    script set setSwitchCallback: a knob push reaches it, switch_control), widget (a Lua
+    widget)}; invisible controls and controls without shown values (text boxes) are left out.
+    Groups: the page view's (page_groups). grid: the page's grid (page_grid: an Electra One Mini
+    preset's {"columns": 4, "rows": 2, "device": "mini"}); buttons: a Mini preset's four context
+    buttons below the grid (the page view's "buttons"; None for an mk2 preset), each a control
+    as above with its slot (1-4) and pot (9-12), or None for an empty slot (or a hidden control);
+    their controls are not in controls (nor their label bands in groups)."""
     by_id = {(p.cid, p.vid): p for p in params}
     widget_ids = {w["control"] for w in widgets}
     out = []
@@ -536,7 +560,10 @@ def native_pages(pages, params, widgets):
         page = view.get("page") or {}
         page_id = page.get("id")
         page_name = (page.get("name") or "").strip() or f"Page {page_id}"
+        grid = page_grid(view)
+        mini = grid["device"] == "mini"
         controls = []
+        by_control = {}
         for c in _page_order(view):
             cid = c.get("id")
             if not c.get("visible", True):
@@ -547,7 +574,8 @@ def native_pages(pages, params, widgets):
                 if p is not None and not p.options.get("not_on_gui"):
                     symbols.append(p.symbol)
             widget = cid in widget_ids
-            if not symbols and not widget:
+            switch = bool(c.get("hasSwitchCallback"))
+            if not symbols and not widget and not switch:
                 continue
             knob = None
             for vid in [i.get("valueId") for i in c.get("inputs") or []] + [c.get("activeValueId")]:
@@ -555,17 +583,59 @@ def native_pages(pages, params, widgets):
                 if p is not None and p.symbol in symbols:
                     knob = p.symbol
                     break
+            pot = next((i.get("potId") for i in c.get("inputs") or [] if isinstance(i.get("potId"), int)), None)
             cell = c.get("cell") or {}
             span = c.get("span") or {}
             row, column = max(0, _int(cell.get("row"), 1) - 1), max(0, _int(cell.get("column"), 1) - 1)
-            controls.append({"control": cid, "name": (c.get("name") or "").strip(), "type": c.get("type"),
-                             "color": str(c.get("color") or "FFFFFF").upper(),
-                             "row": row, "column": column,
-                             "columns": max(1, _int(span.get("columns"), 1)), "rows": max(1, _int(span.get("rows"), 1)),
-                             "symbols": symbols, "knob": knob or (symbols[0] if symbols else None),
-                             "widget": widget})
-        out.append({"page_id": page_id, "name": page_name, "controls": controls, "groups": page_groups(view)})
+            entry = {"control": cid, "name": (c.get("name") or "").strip(), "type": c.get("type"),
+                     "mode": c.get("mode"), "color": str(c.get("color") or "FFFFFF").upper(),
+                     "row": row, "column": column,
+                     "columns": max(1, _int(span.get("columns"), 1)), "rows": max(1, _int(span.get("rows"), 1)),
+                     "symbols": symbols, "knob": knob or (symbols[0] if symbols else None),
+                     "pot": pot, "switch": switch, "widget": widget}
+            by_control[cid] = entry
+            if mini and (_int(c.get("button"), 0) > 0 or row >= grid["rows"]):
+                continue    # a context button (below)
+            if not symbols and not widget:
+                continue    # (a switch callback only: reachable on a context button)
+            controls.append(entry)
+        buttons = None
+        if mini:
+            buttons = [None] * MINI_BUTTONS
+            for b in view.get("buttons") or ():
+                if not isinstance(b, dict):
+                    continue
+                n = _int(b.get("slot"), 0)
+                entry = by_control.get(b.get("controlId"))
+                if 1 <= n <= MINI_BUTTONS and entry is not None:
+                    buttons[n - 1] = dict(entry, slot=n, pot=_int(b.get("potId"), 8 + n))
+        groups = [g for g in page_groups(view) if not mini or g["row"] < grid["rows"]]
+        out.append({"page_id": page_id, "name": page_name, "controls": controls, "groups": groups,
+                    "grid": grid, "buttons": buttons})
     return out
+
+
+def project_layouts(fpath):
+    """The layouts a preset file can be loaded with (anton_source_layout): an editor project's
+    (.eproj, schemaVersion 3) "mk2" and / or "mini" (its layouts with controls); an older project
+    or a preset (.epr) has the one it was made for. [] when the file can't be read."""
+    try:
+        with open(fpath) as f:
+            data = json.load(f)
+    except Exception:
+        return []
+    if not isinstance(data, dict):
+        return []
+    layouts = data.get("layouts")
+    if isinstance(layouts, list) and layouts and data.get("schemaVersion") != 2:
+        have = {l.get("targetDevice") for l in layouts if isinstance(l, dict) and l.get("slots")}
+        return [d for d in SOURCE_LAYOUTS[1:] if d in have]
+    layout = data.get("layout")
+    device = None
+    if isinstance(layout, dict):
+        device = layout.get("targetDevice") or layout.get("tagetDevice")
+    device = device or data.get("targetDevice")
+    return ["mini"] if device == "mini" else ["mk2"]
 
 
 # ------------------------------------------------------------------------------
@@ -724,6 +794,12 @@ class zynthian_engine_anton(zynthian_engine):
         self.port_routes = {}           # id => "to" in effect (stats after the last apply)
         self.port_error = ""            # the last refusal's reason ("" when the map is in effect)
         self.preset_devices = []        # the loaded preset's devices [{port, name}]
+        # The layout of an editor project the loads place (saved with the processor, applied with
+        # anton_source_layout before each load; docs/anton-engine.md "Mini presets")
+        self.source_layout = "auto"
+        self.device = "mk2"             # the loaded preset's device (anton_pages "device")
+        self.current_page = None        # the source's current page (the script's; anton_pages)
+        self.knobs = {}                 # potId => controlId of the current page (its page view's "knobs")
         self.reset()
         self.start()
 
@@ -1006,12 +1082,21 @@ class zynthian_engine_anton(zynthian_engine):
         self._unregister_lanes()
         self.release_pads()
         try:
-            self.lib.run(lambda ze: ze.source_load(slot, fpath, None, self.jackname, self._jack_out(),
-                                                   timeout_ms=LOAD_TIMEOUT_MS))
+            self.lib.run(lambda ze: self._load(ze, slot, fpath, self.source_layout))
         except Exception as e:
-            logging.error(f"Anton {self.jackname}: can't load {fpath} => {e}")
-            self.lib_loaded = False
-            return False
+            if self.source_layout == "auto" or isinstance(e, anton_runtime.AntonUnavailable):
+                logging.error(f"Anton {self.jackname}: can't load {fpath} => {e}")
+                self.lib_loaded = False
+                return False
+            # (a layout the project doesn't have: its own, rather than no source)
+            logging.warning(f"Anton {self.jackname}: can't load {fpath} with its {self.source_layout} "
+                            f"layout => {e}; loading its default layout")
+            try:
+                self.lib.run(lambda ze: self._load(ze, slot, fpath, "auto"))
+            except Exception as e:
+                logging.error(f"Anton {self.jackname}: can't load {fpath} => {e}")
+                self.lib_loaded = False
+                return False
         new_client = not self.lib_loaded
         self.lib_loaded = True
         self.preset_name = preset[2]
@@ -1024,6 +1109,39 @@ class zynthian_engine_anton(zynthian_engine):
         self._apply_ports(after_load=True)
         self._after_load(processor, new_client)
         return True
+
+    def _load(self, ze, slot, fpath, layout):
+        """anton_source_layout, then anton_source_load (on the worker): the layout is the slot's
+        until set again, so it is set before every load (an .epr ignores it)"""
+        ze.source_layout(slot, layout)
+        return ze.source_load(slot, fpath, None, self.jackname, self._jack_out(), timeout_ms=LOAD_TIMEOUT_MS)
+
+    # ---------------------------------------------------------------------------
+    # The layout of an editor project (API 11; docs/anton-engine.md "Mini presets")
+    # ---------------------------------------------------------------------------
+
+    def get_layout_options(self):
+        """[(layout, title, available)] for a picker: auto, mk2 and mini; available: the loaded
+        preset file has that layout (auto always)"""
+        have = project_layouts(self.loaded_preset) if self.loaded_preset else []
+        return [("auto", "Auto", True), ("mk2", "mk2 (6x6)", "mk2" in have), ("mini", "Mini (4x2)", "mini" in have)]
+
+    def set_source_layout(self, processor, layout):
+        """The layout the loads place (SOURCE_LAYOUTS); the loaded preset is loaded again with it
+        (its script starts again). "" when it took, else why not (a layout the preset hasn't is
+        refused)."""
+        if layout not in SOURCE_LAYOUTS:
+            return f"no layout {layout}"
+        if layout == self.source_layout:
+            return ""
+        if layout != "auto" and self.loaded_preset and layout not in project_layouts(self.loaded_preset):
+            return f"the preset has no {layout} layout"
+        self.source_layout = layout
+        processor = processor or self.processor
+        if self.loaded_preset and processor is not None and processor.preset_info:
+            if not self.set_preset(processor, processor.preset_info):
+                return "the preset didn't load"
+        return ""
 
     # ---------------------------------------------------------------------------
     # The port map (API 10; docs/anton-engine.md "Port map")
@@ -1214,13 +1332,20 @@ class zynthian_engine_anton(zynthian_engine):
         slot = self.lib_slot
         info = self.lib.now(lambda ze: ze.pages(slot, timeout_ms=VIEW_TIMEOUT_MS))
         current = info.get("current")
+        self.device = info.get("device") if info.get("device") in ("mk2", "mini") else "mk2"
+        self.current_page = current
+        self.knobs = {}
         views = []
         for page in info.get("pages", []):
             pid = page.get("id")
             if not isinstance(pid, int) or pid < 1 or (page.get("hidden") and pid != current):
                 continue
             try:
-                views.append(self.lib.now(lambda ze: ze.page_view(slot, pid, timeout_ms=VIEW_TIMEOUT_MS)))
+                view = self.lib.now(lambda ze: ze.page_view(slot, pid, timeout_ms=VIEW_TIMEOUT_MS))
+                views.append(view)
+                if pid == current:
+                    self.knobs = {k.get("potId"): k.get("controlId") for k in view.get("knobs") or ()
+                                  if isinstance(k, dict) and isinstance(k.get("potId"), int)}
             except anton_runtime.AntonUnavailable:
                 raise
             except Exception as e:
@@ -1366,6 +1491,25 @@ class zynthian_engine_anton(zynthian_engine):
             if zctrl is not None and zctrl.pressed:
                 zctrl.pressed = False
                 zctrl.value_text_changed()
+
+    def switch_control(self, control, pot, down):
+        """A knob push (down) or its release on control's knob pot (1-12; a Mini preset's context
+        buttons 9-12) to the control's setSwitchCallback (anton_switch_pot, queued). The library
+        hands the push to the control on that knob of the source's current page (the script's):
+        a control of another page, or one not on that knob, gets nothing (False). True: sent."""
+        if not self.lib or not self.lib_loaded or not isinstance(pot, int) or not 1 <= pot <= 12:
+            return False
+        if self.knobs.get(pot) != control:
+            logging.debug(f"Anton {self.jackname}: push on knob {pot} of control {control}: not on the "
+                          f"current page's knob ({self.knobs.get(pot)}), not sent")
+            return False
+        slot = self.lib_slot
+        try:
+            self.lib.now(lambda ze: ze.switch_pot(slot, pot, bool(down), timeout_ms=0))
+            return True
+        except Exception as e:
+            logging.warning(f"Anton {self.jackname}: can't push knob {pot} => {e}")
+            return False
 
     def zctrl_supports_modulation(self, zctrl):
         param = self.params_by_symbol.get(zctrl.symbol)
@@ -1670,6 +1814,9 @@ class zynthian_engine_anton(zynthian_engine):
             # The port map is the host's, not the preset's (not in the electra-state the library
             # reads): beside it, under a key of zynthian's own
             state = dict(state, zynthian_port_map=ports)
+        if self.source_layout != "auto":
+            # The layout the loads place: the host's too (the state's preset is the converted one)
+            state = dict(state, zynthian_layout=self.source_layout)
         return state
 
     def set_plugin_state(self, processor, state):
@@ -1681,6 +1828,8 @@ class zynthian_engine_anton(zynthian_engine):
         # The snapshot's port map (none: the library's default), applied after the restore
         state = dict(state)
         self.set_port_state(state.pop("zynthian_port_map", None))
+        layout = state.pop("zynthian_layout", "auto")
+        self.source_layout = layout if layout in SOURCE_LAYOUTS else "auto"
         fpath = os.path.join(self.instance_dir, "state.json")
         slot = self.lib_slot
         state = portable_state(state)
@@ -1696,8 +1845,7 @@ class zynthian_engine_anton(zynthian_engine):
         try:
             if new_client:
                 epr = self._stage_state_preset(state)
-                self.lib.run(lambda ze: ze.source_load(slot, epr, None, self.jackname, self._jack_out(),
-                                                       timeout_ms=LOAD_TIMEOUT_MS))
+                self.lib.run(lambda ze: self._load(ze, slot, epr, self.source_layout))
                 self.lib_loaded = True
             self.lib.run(lambda ze: ze.state_set(slot, fpath, timeout_ms=LOAD_TIMEOUT_MS))
         except Exception as e:

@@ -6,6 +6,7 @@ built native libraries. Anything that does is marked (see pyproject.toml) and
 skipped unless explicitly enabled.
 """
 
+import gc
 import os
 
 import pytest
@@ -26,6 +27,21 @@ def pytest_addoption(parser, pluginmanager):
     # Zynthian) declare the option so --strict-config does not abort the run; it is then ignored.
     if not pluginmanager.hasplugin("timeout"):
         parser.addini("timeout", "per-test timeout in seconds (needs pytest-timeout, ignored without it)")
+
+
+# --- Garbage collection only in the main thread (zynqt/gui_gc.py) ------------------------------
+# The automatic collection runs in any thread (zynsigman's queue thread always runs, tests start
+# workers): Qt objects a test left in reference cycles were then deleted in that thread, their
+# timers stayed registered in the main thread: a segfault now and then, in whichever test ran the
+# event loop next. Off here; collected in the main thread after each test.
+from zynqt import gui_gc  # noqa: E402
+gc.disable()
+
+
+@pytest.fixture(autouse=True)
+def _gc_in_main_thread():
+    yield
+    gui_gc.collect_due()
 
 
 # --- Write guard: a write to a real Zynthian location fails the test -----------

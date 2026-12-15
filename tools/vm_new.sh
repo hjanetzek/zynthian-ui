@@ -12,7 +12,7 @@ Usage: vm_new.sh [options] NAME          create $ZYN_VM_BASE/NAME (overlay of th
        vm_new.sh list                    the overlays of both distros: distro, base version,
                                          size, running, ports (--distro D: only D'"'"'s)
        vm_new.sh ssh NAME [CMD...]       a shell (or CMD) in it
-       vm_new.sh port NAME               its SSH port (for scripts: ssh -p $(vm_new.sh port NAME) ...)
+       vm_new.sh port NAME [ssh|web|ws]  a forwarded port, default SSH (for scripts: ssh -p $(vm_new.sh port NAME) ...)
 
 NAME: a directory name under $ZYN_VM_BASE (default /mnt/ssd860/qemu), or a path with a /.
 Only directories vm_new.sh made (disk.qcow2 + vm.env) are started, stopped or removed.
@@ -47,7 +47,7 @@ tools_dir=$(cd "$(dirname "$0")" && pwd)
 usage() { printf '%s\n' "$usage_text"; exit "${1:-0}"; }
 
 start=1 base_file= opt_ssh= opt_web= opt_ws= runopts=
-cmd= name_arg= distro=${ZYN_VM_DISTRO:-} arch_opts=
+cmd= name_arg= port_kind= distro=${ZYN_VM_DISTRO:-} arch_opts=
 # Options anywhere (before or after NAME); after "ssh NAME" the rest is the command
 while [ $# -gt 0 ]; do
 	case $1 in
@@ -73,6 +73,8 @@ while [ $# -gt 0 ]; do
 			elif [ -z "$name_arg" ]; then
 				name_arg=$1
 				[ "$cmd" != ssh ] || { shift; break; }
+			elif [ "$cmd" = port ] && [ -z "$port_kind" ]; then
+				case $1 in ssh | web | ws) port_kind=$1 ;; *) usage 1 ;; esac
 			else
 				usage 1
 			fi
@@ -90,7 +92,7 @@ arch_main() {
 	[ -z "$base_file$opt_ssh$opt_web$opt_ws" ] ||
 		die "-B, -p, -w, -S: Nura only (--distro nura); arch-builds' vm.sh picks the Arch base and ports"
 	case $cmd in
-		port) arch_vm port "$name_arg" ssh; return ;;
+		port) arch_vm port "$name_arg" "${port_kind:-ssh}"; return ;;
 		ssh) arch_vm ssh "$name_arg" "$@"; return ;;
 	esac
 	[ -n "$name_arg" ] || usage 1
@@ -231,7 +233,11 @@ case $cmd in
 		need_name
 		need_overlay
 		load_env
-		echo "$SSH_PORT"
+		case ${port_kind:-ssh} in
+			ssh) echo "$SSH_PORT" ;;
+			web) echo "$WEB_PORT" ;;
+			ws) echo "$WS_PORT" ;;
+		esac
 		;;
 	ssh)
 		need_name

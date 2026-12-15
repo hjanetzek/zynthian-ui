@@ -21,6 +21,8 @@ Item {
     // a Mini page's context buttons: a row below the grid, this part of a row high
     readonly property bool buttonRow: !!em.buttons && em.buttons.length > 0
     readonly property real buttonRowShare: 0.5
+    // an Anton source's detail page shows over the page ("Detail pages")
+    readonly property bool detailShown: em.detailShown === true
     readonly property real gap: Theme.controlGridGap
     readonly property real barHeight: Theme.gridPagesBarHeight > 0 ? Theme.gridPagesBarHeight
                                                                  : Math.max(18, Math.min(40, Math.round(height * 0.075)))
@@ -379,7 +381,7 @@ Item {
         Rectangle {
             id: detailCatcher
             objectName: "gridPagesDetailCatcher"
-            visible: root.em.detailShown
+            visible: root.detailShown
             x: -page.x
             y: -page.y
             width: root.width
@@ -395,10 +397,10 @@ Item {
         Item {
             id: detailLayer
             objectName: "gridPagesDetail"
-            visible: root.em.detailShown
+            visible: root.detailShown
             anchors.fill: parent
             z: 9
-            readonly property var d: root.em.detail
+            readonly property var d: root.em.detail || ({})
             Rectangle {
                 // the panel: its cells' rows, their label bands included
                 readonly property real m: Math.max(2, Math.round(root.gap / 2))
@@ -430,7 +432,7 @@ Item {
                 }
             }
             Repeater {
-                model: root.em.detailShown ? root.columns * root.rows : 0
+                model: root.detailShown ? root.columns * root.rows : 0
                 CellItem { cellList: root.em.detailCellList }
             }
         }
@@ -453,7 +455,7 @@ Item {
                 width: Math.max(1, root.columns / 4) * page.cellWidth - root.gap
                 height: Math.round(page.rowHeight * root.buttonRowShare) - root.gap - inset
                 visible: valid
-                z: root.em.detailShown ? 10 : 1
+                z: root.detailShown ? 10 : 1
                 radius: Theme.panelRadius > 0 ? Math.min(Theme.panelRadius, height / 2) : 0
                 color: modelData.on ? tint : Theme.panel
                 border.color: tint

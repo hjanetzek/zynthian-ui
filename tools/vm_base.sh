@@ -1,8 +1,22 @@
 #!/bin/sh
-usage_text='The base VM: a prepared, read-only qcow2 of nura-builds'"'"' amd64 image that test VMs start
-from as copy-on-write overlays (tools/vm_new.sh; docs/qemu-testing.md "The base VM").
+usage_text='The base VM: a prepared, read-only qcow2 that test VMs start from as copy-on-write overlays
+(tools/vm_new.sh; docs/qemu-testing.md "The base VM"). Default distro Arch: arch-builds'"'"' zynthian
+base (ARCH_BUILDS_DIR, its tools/vm.sh base --variant zynthian; docs/qemu-testing.md "Arch VMs");
+--distro nura: the Nura base, made here from nura-builds'"'"' amd64 image (Nura'"'"'s package builds
+broke with Alpine edge'"'"'s libxml2 soname transition in 2026-12, hence Arch as the default).
 
 Usage: vm_base.sh [options] COMMAND
+
+Arch (default; ZYN_VM_DISTRO): the commands go to arch-builds'"'"' vm.sh base --variant zynthian:
+  create     a new version from the newest Arch cloud image
+  refresh    a new version from the current one (pacman -Syu, the setup again)
+  list       the versions (* current)
+  path       the current version'"'"'s file
+  info       its metadata (.info)
+  gc         delete the versions that are not current and no overlay uses (with -f only: vm.sh
+             deletes them right away; without -f: the versions, nothing deleted)
+
+Nura (--distro nura):
 
   create     a new base version from the newest release image (downloads it as run_qemu.sh -u
              does when the release has a newer one): first boot, the current packages (apk upgrade
@@ -16,6 +30,7 @@ Usage: vm_base.sh [options] COMMAND
   info [V]   the metadata of base-current (or version V)
   gc         the versions no overlay references (all qcow2 files under $ZYN_VM_BASE, their
              backing chains) and that aren'"'"'t base-current: listed; deleted with -f
+  path       base-current'"'"'s version file
 
   -i IMAGE   create: this .img.zst instead of the release'"'"'s newest
   -s SIZE    create: the virtual disk size (default 16G; sparse, overlays have the same)
@@ -27,8 +42,12 @@ Directory: $ZYN_VM_BASE/base (default /mnt/ssd860/qemu/base): zynthian-base-YYYY
 .info (metadata), .packages (apk info -v), base-current. While create/refresh run, the VM is
 $ZYN_VM_BASE/base-work (headless, free ports as vm_new.sh).
 
-When to refresh: when nura-builds has published new zynthian-ui packages for main (the local
-branch "packaged" moved) or after a rebase build, and when the release image changes (create).'
+  --distro D arch (default) or nura
+
+Who refreshes, and when: the main session, not agents: tools/vm_base.sh refresh after a release
+(new zynthian-ui packages for main: the local branch "packaged" moved, a rebase build; Arch: new
+packages in arch-builds'"'"' repository), then gc. Nura: create when the release image changes.
+Agents only make overlays of the current base (tools/vm_new.sh NAME).'
 set -eu
 export LC_ALL=C
 tools_dir=$(cd "$(dirname "$0")" && pwd)
@@ -36,14 +55,27 @@ tools_dir=$(cd "$(dirname "$0")" && pwd)
 
 usage() { printf '%s\n' "$usage_text"; exit "${1:-0}"; }
 
-image= size=16G cow=0 force=0
-while getopts i:s:Cfh opt; do
+image= size=16G cow=0 force=0 distro=${ZYN_VM_DISTRO:-} nura_opts=
+# (-: long options: --distro D, --distro=D)
+while getopts i:s:Cfh-: opt; do
 	case $opt in
-		i) image=$OPTARG ;;
-		s) size=$OPTARG ;;
-		C) cow=1 ;;
+		i) image=$OPTARG nura_opts=1 ;;
+		s) size=$OPTARG nura_opts=1 ;;
+		C) cow=1 nura_opts=1 ;;
 		f) force=1 ;;
 		h) usage ;;
+		-)
+			case $OPTARG in
+				distro=*) distro=${OPTARG#distro=} ;;
+				distro)
+					[ $OPTIND -le $# ] || usage 1
+					eval "distro=\${$OPTIND}"
+					OPTIND=$((OPTIND + 1))
+					;;
+				help) usage ;;
+				*) usage 1 ;;
+			esac
+			;;
 		*) usage 1 ;;
 	esac
 done
@@ -52,6 +84,32 @@ shift $((OPTIND - 1))
 cmd=$1
 shift
 check_root
+distro=${distro:-$vm_default_distro}
+check_distro "$distro"
+# Arch: arch-builds' vm.sh base (its own lock, work VM and versions in $vm_root/arch-zynthian)
+if [ "$distro" = arch ]; then
+	[ -z "$nura_opts" ] || die "-i, -s, -C: Nura only (--distro nura)"
+	case $cmd in
+		create | refresh | list | path) ;;
+		info)
+			f=$(arch_vm base --variant zynthian path) || exit 1
+			[ $# -eq 0 ] || f=$(dirname "$f")/${1%.qcow2}.qcow2
+			[ -f "${f%.qcow2}.info" ] || die "no ${f%.qcow2}.info"
+			cat "${f%.qcow2}.info"
+			exit 0
+			;;
+		gc)
+			if [ $force = 0 ]; then
+				arch_vm base --variant zynthian list
+				echo "(vm.sh base gc deletes right away: vm_base.sh -f gc)"
+				exit 0
+			fi
+			;;
+		*) usage 1 ;;
+	esac
+	arch_vm base --variant zynthian "$cmd"
+	exit
+fi
 need_qemu_img
 mkdir -p "$base_dir"
 work=$vm_root/base-work
@@ -113,7 +171,7 @@ prepare() {
 	}
 	grep -E '^(Upgrading|Installing|OK:)' "$work/apk.log" | tail -n 1 || true
 	step "test dependencies (test_vm.sh setup-deps)"
-	"$tools_dir/test_vm.sh" -d "$work" -p "$SSH_PORT" setup-deps
+	"$tools_dir/test_vm.sh" --distro nura -d "$work" -p "$SSH_PORT" setup-deps
 	step "metadata"
 	write_info
 	step "cleaning up, powering off"
@@ -226,7 +284,7 @@ case $cmd in
 		;;
 	refresh)
 		lock
-		[ -e "$current" ] || die "no base-current: vm_base.sh create"
+		[ -e "$current" ] || die "no base-current: vm_base.sh --distro nura create"
 		mode=refresh previous=$(readlink -f "$current")
 		version=$(new_version)
 		source=$(sed -n 's/^source=//p' "${previous%.qcow2}.info" 2>/dev/null)
@@ -256,6 +314,10 @@ case $cmd in
 		done
 		echo "(* base-current; OVERLAYS: files whose backing file it is)"
 		;;
+	path)
+		[ -e "$current" ] || die "no base-current: vm_base.sh --distro nura create"
+		readlink -f "$current"
+		;;
 	info)
 		if [ $# -ge 1 ]; then f=$base_dir/${1%.qcow2}.info; else f=$(readlink -f "$current"); f=${f%.qcow2}.info; fi
 		[ -f "$f" ] || die "no $f"
@@ -274,7 +336,7 @@ case $cmd in
 				rm -f "$f" "${f%.qcow2}.info" "${f%.qcow2}.packages"
 				echo "deleted $(basename "$f")"
 			else
-				echo "unreferenced: $(basename "$f") ($(alloc_of "$f")); vm_base.sh -f gc deletes it"
+				echo "unreferenced: $(basename "$f") ($(alloc_of "$f")); vm_base.sh --distro nura -f gc deletes it"
 			fi
 		done
 		[ $found = 1 ] || echo "nothing to delete (every version is base-current or referenced)"

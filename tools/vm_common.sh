@@ -167,6 +167,11 @@ stop_vm() {
 # root. Their vm.env has the same ports (SSH_PORT, WEB_PORT, WS_PORT) plus VARIANT=.
 arch_builds_dir=${ARCH_BUILDS_DIR:-$HOME/bastel/github/arch-builds}
 
+# The default distro of vm_new.sh, vm_base.sh and test_vm.sh (--distro, ZYN_VM_DISTRO override):
+# arch since 2026-12-15 (Alpine edge's libxml2 soname transition breaks Nura's package builds).
+# Existing overlays keep their own distro (vm_distro_of): Nura ones have no VARIANT= in vm.env
+vm_default_distro=arch
+
 # check_distro VALUE: nura or arch (--distro, ZYN_VM_DISTRO)
 check_distro() {
 	case $1 in

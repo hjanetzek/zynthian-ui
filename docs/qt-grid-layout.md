@@ -211,6 +211,54 @@ thread; `GridPagesModel.source_page_switched` gets it in the UI thread:
 - Known, not ours: a background source's script doesn't get `pages.onChange`, so its own page
   displays may lag (anton-ctrl).
 
+## Detail pages
+
+Status: 2026-12-15, Anton library API 15 (anton-ctrl S1b; docs/anton-engine.md "Detail pages").
+
+An Anton source's script may show a **detail page** over its current page (Step Seq: hold a step,
+its "Step" panel). The Grid shows it while the current slot is that source's processor on one of
+its native pages (`GridModel.detail`, a `GridDetail` from the engine's `get_anton_detail()`; the
+model reads it on the engine's `"detail"` view event and on every page or slot change):
+
+- **Drawn** as a framed panel at the overlay's `cell` / `span` (the page's grid; its name on the
+  frame) over the dimmed page, the detail page's controls in their cells inside it (native cells
+  on a proxy set of their own, `detailCellList`; the page's stay on theirs, dimmed). On a Mini
+  preset the panel's context buttons replace the page's while it shows.
+- **The selection and encoders move into the panel**: `GridModel.cells` (what places, the active
+  row and the encoders address) are the detail's; the active row starts on the first row of the
+  panel's control set with a controller (mk2: two rows a set; Mini: the first), chain control's
+  four controllers turn its controls, the arrows walk the panel's rows only (no page or slot
+  stepping); a selection inside it shows no zynthian screen (its zctrls are on none). **On close**
+  the row, window and selected cell return to where they were on the page.
+- **Closing**: a touch outside the panel (the dimmed page, the page tabs) calls
+  `engine.detail_close()`; touches inside go to its controls as usual (Step Seq's step widget in
+  the panel: taps pick steps). BACK (the key, `cuia_back`, and the daw bar's back, which stays
+  active while a detail shows: `zyn.canGoBack` asks the screen's `can_back()`) closes it first;
+  without one BACK does what it did (ANTON_EREFUSED: none). The panel goes when the close comes
+  back as `ANTON_VIEW_OVERLAY`.
+- The panel shows over the page zynthian shows for that source (zynthian's page choice doesn't
+  switch the source's page); leaving the slot or chain keeps the detail open in the source (as the
+  unit keeps it for a pinned source moved off screen) and shows it again on return.
+
+## Long press
+
+- **Widget cells with a touch callback** (Lua Custom controls, `hasTouchCallback`): held
+  `LONG_MS` (500 ms) without moving past the tap slop, `ANTON_TOUCH_LONG` goes to the widget once,
+  while the finger is still down: Down, Move..., Long, Move..., Up, and no Click after it
+  (`WidgetGestures`, a QTimer per touch point; a drag or the release stops it). A script may open
+  a detail page on it.
+- **Momentary pads**: their press and release pass through as they happen (down on touch down, up
+  on touch up), and a long hold never opens the controller options (Step Seq's steppads time the
+  hold themselves: a tap toggles, a 500 ms hold opens the detail).
+- **Other cells** keep zynthian's long press: the controller's options.
+
+## Live colours
+
+A source's control colours may change at any time (Step Seq's step pads carry their state in
+them): the engine's `"colors"` view event updates the cells' and context buttons' colours in place
+(`GridModel.update_colors`: the cells stay, a held pad stays held); the page shown is read again
+once when it becomes shown (`engine.page_shown`). See docs/anton-engine.md "Live colours".
+
 ## Widget cells (L4 part 2)
 
 An Electra preset's **Lua widgets** (Custom controls with a paint callback: Euclidean's PATTERNS
@@ -461,8 +509,9 @@ Layout > Grid / Grid 4x2.
 
 ## Left for later
 
-- Widget cells: a long press (Electra's LONG_HOLD) and MIDI learn of a widget's values from the
-  cell; the Tk UI.
+- Widget cells: MIDI learn of a widget's values from the cell; the Tk UI.
+- Detail pages in DrivenByMoss host pages (the shared selection reports the panel's row while
+  one shows).
 - The 4x2 layout for other processors is there but not tuned (texts, header height); Mini
   presets: above, "Mini presets".
 - Sections of one small screen each take a row of their own (ZynAddSubFX: 11 screens of 2-4

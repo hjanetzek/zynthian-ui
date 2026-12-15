@@ -348,6 +348,49 @@ their control); `anton_pages` gives the `"device"`.
   page (HARP's `< PAGE >`, Euclidean's PAGE) changes the source's current page: the Grid follows
   (API 12, docs/qt-grid-layout.md "Following the source's page").
 
+## Detail pages
+
+Status: 2026-12-15, library API 15 (anton-ctrl S1b, its `docs/native-sequencer-plan.md` §8);
+unit tests on anton-ctrl's Step_Seq with its Steps pages (32be8e9, recorded with the detail open).
+
+A preset may mark pages as **detail pages** (the page field `"detail": true`, listed so in
+`anton_pages`); a script shows one over its current page (`pages.showDetail`), as a framed panel
+over the dimmed page, and closes it (`pages.closeDetail`, a touch outside it, a page switch, a
+load). Step Seq: hold a step, the "Step" panel opens (Note, Velocity, Gate, Probability, Ratchet,
+Micro, Tie, Step, Multi, Close) with a copy of its step widget for picking steps.
+
+- **They are ordinary pages** of the preset: `read_pages` reads their views with the others
+  (found by the flag, never by page or control number), their controls get zctrls as any
+  (values in the ring, value texts, modulation, MIDI learn), but they are **no pages of the
+  navigation**: no controller screens (`params_from_pages(pages, detail_ids)`), no native page
+  (`get_anton_pages`), no page follow (`page_switched` ignores them); their widgets are known
+  (touch, frames) but not laid out with the pages (`get_anton_widgets` leaves them out).
+- **The overlay**: every page view's `"overlay"` (`null` or `{page, name, bounds, cell, span,
+  controlSetId}`) is kept (`overlay`); `ANTON_VIEW_OVERLAY` (once per open / close) reads the
+  current page's view (`anton_page_view(slot, 0)`) and the detail page's own view again on the
+  worker, then the `view_listeners` hear `"detail"`. `get_anton_detail()`: None, or the panel's
+  cells on the page's grid (from 0: row, column, columns, rows), its `control_set` (whose knobs
+  its controls take), its native page and widgets.
+- **Closing**: `detail_close()` queues `anton_detail_close` and is True when one shows (the kept
+  overlay says; a queued call learns nothing of ANTON_EREFUSED); False without one, so BACK then
+  does what it does without one. The close comes back as `ANTON_VIEW_OVERLAY`.
+
+## Live colours
+
+A pad's `"color"` in the page view may carry its state (Step Seq's Steps pages: F49500 on, 5A5A5A
+off, 262626 past the length, 03A598 picked). The colours are **not** part of the zctrls'
+signature: a colour change makes no new zctrls (a held pad stays held, its script timing the
+hold); the new colours replace the native pages' (`_take_colors`) and the `view_listeners` hear
+`"colors"` (the Grid updates its cells in place). They are read on:
+
+- `ANTON_VIEW_CHANGED` (the source's current page; it was ignored before): that page's view again,
+  queued once and at most every `VIEW_REREAD_MIN` (0.1 s) per page (`request_view`); a view of
+  another shape (controls added or moved) regenerates as CONTROLS_CHANGED;
+- a `CONTROLS_CHANGED` whose only change is colours (the signature without them is the same);
+- a value event of a pad (toggle or momentary) on a page that isn't the source's current one (no
+  CHANGED comes for it): that page's view, throttled the same;
+- a layout showing a source's page (`page_shown`: the Grid calls it once per page shown).
+
 ## Lanes
 
 - Each lane becomes `ModulationSource("proc:<processor id>:1.1.<name>", name="<preset>: <name>",
@@ -563,6 +606,12 @@ Each source runs while its processor exists, whichever chain is shown: nothing s
   layout for shown, hidden and other-layout processors, no event from zynthian's own page
   selection (no loop), the layout before every load, its fallback and snapshot round trip,
   the Qt button row, cell and widget pushes, the V5 knob push and F1-F4.
+- `tests/unit/test_anton_detail.py`: detail pages and the long press on Step_Seq's recordings
+  (mk2 and Mini, the detail open): detail pages out of the navigation, the overlay opening and
+  closing, `detail_close`, colours on CHANGED and CONTROLS_CHANGED without new zctrls (a pad held),
+  a pad's value event on another page; the Grid's panel, the selection moving into it and back,
+  a touch outside and BACK closing it, the Mini's buttons, ANTON_TOUCH_LONG, momentary pads
+  without options, colours in place, the page shown read again.
 - `tests/native/zynseq/test_sequence.py::test_jack_position_moves_within_the_beat_and_counts_bars`.
 - End to end: the Qt QEMU VM with the library built there (below), `ZYNTHIAN_ANTON_LIB` pointing
   at it.

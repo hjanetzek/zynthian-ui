@@ -62,6 +62,7 @@ struct AUDIO_PLAYER {
 
     _Atomic uint8_t play_state;         // Current playback state (STOPPED|STARTING|PLAYING|STOPPING)
     _Atomic uint32_t seek_pos_frames;   // Target of a pending seek (JACK-rate frames)
+    _Atomic uint32_t seek_req;          // Incremented by each seek request: the file thread seeks while it differs from the last one handled
     sf_count_t file_read_pos;           // Current file read position (frames)
     _Atomic uint8_t loop;               // 1 to loop between crop markers
     _Atomic sf_count_t crop_start;      // Start of audio (crop) in frames from start of file

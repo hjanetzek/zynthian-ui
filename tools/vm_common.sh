@@ -102,7 +102,7 @@ start_vm() {
 	[ -z "$(vm_pid "$dir")" ] || die "$dir: already running (PID $(vm_pid "$dir"))"
 	rm -f "$dir/qemu.pid"
 	NURA_QEMU_PORT_HINT="vm_new.sh -p (SSH), -w (webconf), -S (websocket)" \
-		setsid "$tools_dir/run_qemu.sh" -d "$dir" -D none -A silent -m 4G -c 4 \
+		setsid "$tools_dir/run_qemu.sh" --distro nura -d "$dir" -D none -A silent -m 4G -c 4 \
 		-p "$SSH_PORT" -w "$WEB_PORT" -S "$WS_PORT" "$@" "$disk" < /dev/null > "$dir/run.log" 2>&1 &
 	runner=$!
 	i=0

@@ -223,7 +223,7 @@ start_vm() {
 		[ $reset = 0 ] || set -- "$@" -r
 		echo "starting (SSH $port, log $dir/run.log)"
 		NURA_QEMU_PORT_HINT="test_vm.sh -p PORT or NURA_TEST_VM_PORT=PORT (webconf: PORT - 2262 + 8162)" \
-			setsid "$here/run_qemu.sh" "$@" < /dev/null > "$dir/run.log" 2>&1 &
+			setsid "$here/run_qemu.sh" --distro nura "$@" < /dev/null > "$dir/run.log" 2>&1 &
 		i=0
 		while [ -z "$(vm_pid)" ]; do
 			i=$((i + 1))

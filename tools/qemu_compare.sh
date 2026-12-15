@@ -164,7 +164,7 @@ start_vm() {
 	[ "$disk" = "$dir/zynthian-qemu-amd64.img" ] || set -- "$@" "$disk"
 	echo "$v: starting (SSH $(vm_port "$v"), webconf $(vm_web "$v"), websocket $(vm_ws "$v"), log $dir/run.log)"
 	NURA_QEMU_PORT_HINT="qemu_compare.sh -p PORT (SSH PORT/PORT+1, websocket 8370 + PORT - 2222 and +1), -W PORT (webconf PORT/PORT+1)" \
-		setsid "$here/run_qemu.sh" "$@" < /dev/null > "$dir/run.log" 2>&1 &
+		setsid "$here/run_qemu.sh" --distro nura "$@" < /dev/null > "$dir/run.log" 2>&1 &
 	# the next VM uses the image this one may be downloading: wait until its disk exists
 	i=0
 	while [ ! -f "$disk" ] || [ -z "$(vm_pid "$v")" ]; do

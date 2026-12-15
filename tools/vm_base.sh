@@ -260,7 +260,7 @@ case $cmd in
 		mode=create previous=
 		if [ -z "$image" ]; then
 			step "the newest release image (run_qemu.sh -F)"
-			image=$("$tools_dir/run_qemu.sh" -F 2>/dev/null | tail -n 1)
+			image=$("$tools_dir/run_qemu.sh" --distro nura -F 2>/dev/null | tail -n 1)
 			[ -f "$image" ] || die "no image downloaded"
 		fi
 		version=$(new_version)

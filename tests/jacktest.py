@@ -211,6 +211,19 @@ class JackTestServer:
         """Convert seconds to frames"""
         return int(round(secs * self.rate))
 
+    def client_env(self, **extra):
+        """A minimal environment for a child process that is a client of this server
+
+        JACK_DEFAULT_SERVER and a plain PATH, plus LD_LIBRARY_PATH when it is set: where the jackd's
+        libjack isn't the system's (Arch's test VM: jack2 in /opt/jack beside pipewire-jack, found through
+        /opt/jack/env.sh) a child without it would load the other libjack and not reach this server.
+        """
+        env = {"JACK_DEFAULT_SERVER": self.name, "PATH": "/usr/bin:/bin"}
+        if os.environ.get("LD_LIBRARY_PATH"):
+            env["LD_LIBRARY_PATH"] = os.environ["LD_LIBRARY_PATH"]
+        env.update(extra)
+        return env
+
 
 class TestClient:
     """JACK client calling process(frame, nframes) on each cycle

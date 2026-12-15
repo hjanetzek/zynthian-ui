@@ -22,7 +22,7 @@ SCRIPT = textwrap.dedent("""
 
 def run(server, solo):
     return subprocess.run([sys.executable, "-c", SCRIPT.format(solo=solo), str(lib_path("zynmixer"))],
-                          env={"JACK_DEFAULT_SERVER": server.name, "PATH": "/usr/bin:/bin"},
+                          env=server.client_env(),
                           capture_output=True, timeout=30)
 
 

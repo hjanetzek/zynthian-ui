@@ -1,29 +1,41 @@
 #!/bin/sh
-# Run a Nura amd64 image (nura-builds' qemu-amd64 device) on this desktop in QEMU: KVM, OpenGL through virgl
-# (virtio-vga-gl: the guest's Mesa renders on the desktop's GPU), PipeWire audio, SSH and webconf
-# forwarded, USB devices (MIDI controllers) passed through.
+# Run zynthian's public QEMU image on this desktop: KVM, OpenGL through virgl (virtio-vga-gl: the
+# guest's Mesa renders on the desktop's GPU), PipeWire audio, SSH and webconf forwarded, USB devices
+# (MIDI controllers) passed through. Two images (--distro):
 #
-#   tools/run_qemu.sh [options] [IMAGE]
+#   arch (default; ZYN_VM_DISTRO): arch-builds' zynthian-arch-amd64.qcow2 (Arch Linux, release
+#        "zynthian-latest"): downloaded to the cache directory and checked against its .sha256,
+#        then copied once to disk.qcow2 there (the download stays pristine); later runs boot the same
+#        disk (state kept) until -r or -u. A qcow2 with zstd-compressed clusters (QEMU 5.1 or newer):
+#        nothing to unpack. arch-builds docs/qemu-image.md
+#   nura: nura-builds' zynthian-qemu-amd64.img.zst (Nura, postmarketOS; the engine of tools/vm_new.sh
+#        --distro nura, test_vm.sh --distro nura and qemu_compare.sh), unpacked once to the cache
+#        directory
 #
-# IMAGE: an .img or .img.zst, or a .qcow2 disk (booted in place, e.g. an overlay of the base VM:
-# tools/vm_new.sh, docs/qemu-testing.md "The base VM", or the release's zynthian-qemu-amd64.qcow2
-# downloaded by hand: keep a copy, it is changed). Default: the latest build of nura-builds
-# (release "zynthian-latest", zynthian-qemu-amd64.img.zst), downloaded to the cache directory and
-# unpacked once; later runs boot the same disk (state kept) until -r or -u.
+#   tools/run_qemu.sh [--distro arch|nura] [options] [IMAGE]
 #
+# IMAGE: a disk to boot instead of the download: a .qcow2 (booted in place, e.g. an overlay of the
+# base VM: tools/vm_new.sh, docs/qemu-testing.md "The base VM"; keep a copy, it is changed), an .img
+# (raw) or an .img.zst (unpacked to the cache directory).
+#
+#   --distro D  arch (default) or nura: the image downloaded, the cache directory, the hints printed
 #   -u          download the newest image (if the release has a newer one) and start from it
 #   -F          only download the newest image (as -u) to the cache directory, print its path and
-#               exit: no unpacking, no VM (tools/vm_base.sh create)
+#               exit: no unpacking, no VM (nura: tools/vm_base.sh --distro nura create)
 #   -r          start from a fresh copy of the downloaded image (discards the VM's changes)
 #   -s SIZE     disk size of a fresh copy (default 8G). Given for an existing disk that is smaller,
-#               it grows that one (raw: the file only grows, the data stays; qcow2: qemu-img resize). postmarketOS grows its
-#               root partition to the disk at each boot (pmos.force-partition-resize); the root
-#               filesystem then once in the guest: sudo resize2fs /dev/vda2 (docs/qemu-testing.md)
+#               it grows that one (raw: the file only grows, the data stays; qcow2: qemu-img resize).
+#               arch: systemd-repart grows the root partition and its filesystem at the next boot.
+#               nura: postmarketOS grows its root partition to the disk at each boot
+#               (pmos.force-partition-resize); the root filesystem then once in the guest: sudo
+#               resize2fs /dev/vda2 (docs/qemu-testing.md)
 #   -m MEM      memory (default 4G)
 #   -c CPUS     virtual CPUs (default: half of this machine's)
 #   -R WxH      the screen's resolution (default 800x480: the V5 kit's display), e.g. 1280x800
 #               (16:10 as the Duet: 1920x1200 at the kiosk's scale 1.5), 1024x600, 480x320 (v4).
-#               With a window the image's kiosk sets it (postmarketos-ui-zynthian r21 or newer)
+#               With a window: nura's kiosk sets it (postmarketos-ui-zynthian r21 or newer); arch's
+#               takes the window's first size (640x480): ZYNTHIAN_OUTPUT_MODE=WxH in the guest's
+#               /etc/default/zynthian, then sudo systemctl restart greetd
 #   -D DISPLAY  gtk (default), sdl, or none: no window (agents, tests; screenshots with grim in the
 #               guest): OpenGL through egl-headless (qemu-ui-egl-headless). Headless (or without a
 #               terminal) the serial console goes to serial.log in the cache directory, QEMU's PID
@@ -42,10 +54,11 @@
 #               never 8370 itself, the port of a zynthian running on this desktop;
 #               ws://localhost:PORT, e.g. the zynthian-operator skill's zynctl.py --host localhost --port
 #               PORT). Only in a VM set up with tools/qemu_setup.sh (our VMs: vm_new.sh, test_vm.sh,
-#               qemu_compare.sh): a fresh image's UI listens on its 127.0.0.1 only and its firewall
-#               drops the forward. There use webconf's bridge, ws://localhost:WEBCONF/zynws (-w's
-#               port). The image's sshd doesn't allow port forwarding (ssh -L)
-#   -d DIR      cache directory (default $ZYN_VM_BASE/nura-builds; ZYN_VM_BASE defaults to ~/.cache)
+#               qemu_compare.sh): a fresh image's UI listens on its 127.0.0.1 only (and Nura's
+#               firewall drops the forward). There use webconf's bridge, ws://localhost:WEBCONF/zynws
+#               (-w's port). Nura's sshd doesn't allow port forwarding (ssh -L)
+#   -d DIR      cache directory (default $ZYN_VM_BASE/arch-builds, nura: .../nura-builds; ZYN_VM_BASE
+#               defaults to ~/.cache)
 #   -l          list this user's running QEMU VMs (PID, disk, forwarded host ports) and exit
 #   -L MAC      a second NIC on a VM-to-VM LAN (no root needed): QEMU's socket multicast netdev,
 #               shared by every VM started with -L on this machine (and the same group). MAC must be
@@ -56,18 +69,22 @@
 # Given ports (-p, -w, -S) that are taken stop the script, naming the holder (NURA_QEMU_PORT_HINT:
 # the wrapper's own options for other ports, e.g. test_vm.sh's -p).
 #
-# Nura only (the VM tools' default distro is Arch since 2026-12-15: tools/vm_new.sh NAME runs an Arch
-# overlay with arch-builds' tools/vm.sh; this script is the engine of Nura's, vm_new.sh --distro nura,
-# test_vm.sh --distro nura and qemu_compare.sh). --distro nura is accepted, any other distro refused.
+# Both images: user "user", password "raspberry" (SSH with the password; tools/qemu_setup.sh installs
+# your key and passwordless sudo). Arch: no factory content packs (sudo zynthian-factory-content).
+# The test VMs of the other tools (tools/vm_new.sh NAME: Arch overlays made by arch-builds' tools/vm.sh)
+# don't use this script; Nura's do (with --distro nura).
 #
 # Needs qemu-system-x86_64 (with the virtio-vga-gl device: QEMU's GL/virglrenderer support),
-# OVMF (edk2-ovmf / ovmf), zstd, curl; /dev/kvm for full speed (without it QEMU emulates, slowly).
+# qemu-img, OVMF (UEFI firmware: Arch edk2-ovmf, Debian/Ubuntu ovmf), curl, sha256sum, zstd (nura);
+# /dev/kvm for full speed (without it QEMU emulates, slowly).
 set -eu
 
 usage() { sed -n '2,/^set -eu/{/^set -eu/d;s/^# \{0,1\}//;p}' "$0"; exit "${1:-0}"; }
 
-url=https://github.com/hjanetzek/nura-builds/releases/download/zynthian-latest/zynthian-qemu-amd64.img.zst
-cache=${ZYN_VM_BASE:-${XDG_CACHE_HOME:-$HOME/.cache}}/nura-builds
+# check_distro, vm_default_distro (vm_common.sh)
+. "$(cd "$(dirname "$0")" && pwd)/vm_common.sh"
+
+cache= distro=${ZYN_VM_DISTRO:-}
 update=0 fetch=0 reset=0 size=8G mem=4G cpus= res=800x480 display=gtk gl=on audio=virtio usb= ssh_port= web_port= ws_port= lan_mac= list=0 size_given=0
 while getopts uFrs:m:c:R:D:nA:U:p:w:S:d:lL:h-: opt; do
 	case $opt in
@@ -90,15 +107,12 @@ while getopts uFrs:m:c:R:D:nA:U:p:w:S:d:lL:h-: opt; do
 		L) lan_mac=$OPTARG ;;
 		h) usage ;;
 		-)
-			# --distro nura (accepted); anything else: Nura only
 			case $OPTARG in
-				distro=nura) ;;
+				distro=*) distro=${OPTARG#distro=} ;;
 				distro)
-					eval "d=\${$OPTIND:-}"
+					eval "distro=\${$OPTIND:-}"
 					OPTIND=$((OPTIND + 1))
-					[ "$d" = nura ] || { echo "run_qemu.sh: Nura only (nura-builds' image); Arch VMs: tools/vm_new.sh NAME" >&2; exit 1; }
 					;;
-				distro=*) echo "run_qemu.sh: Nura only (nura-builds' image); Arch VMs: tools/vm_new.sh NAME" >&2; exit 1 ;;
 				*) usage 1 ;;
 			esac
 			;;
@@ -107,6 +121,17 @@ while getopts uFrs:m:c:R:D:nA:U:p:w:S:d:lL:h-: opt; do
 done
 shift $((OPTIND - 1))
 [ $# -le 1 ] || usage 1
+distro=${distro:-$vm_default_distro}
+check_distro "$distro"
+
+# The release's image: its repository, file and cache directory
+if [ "$distro" = arch ]; then
+	repo=arch-builds image_name=zynthian-arch-amd64.qcow2
+else
+	repo=nura-builds image_name=zynthian-qemu-amd64.img.zst
+fi
+url=https://github.com/hjanetzek/$repo/releases/download/zynthian-latest/$image_name
+[ -n "$cache" ] || cache=${ZYN_VM_BASE:-${XDG_CACHE_HOME:-$HOME/.cache}}/$repo
 
 # This user's QEMU processes: their disk (the first -drive with if=none: run_qemu.sh's, also other
 # scripts' virtio disks) and forwarded host ports (hostfwd=tcp:ADDR:HOSTPORT-:GUESTPORT)
@@ -125,7 +150,7 @@ if [ $list = 1 ]; then
 	exit 0
 fi
 
-for cmd in qemu-system-x86_64 zstd; do
+for cmd in qemu-system-x86_64 qemu-img curl sha256sum $([ "$distro" = arch ] || echo zstd); do
 	command -v "$cmd" >/dev/null || { echo "$cmd not found" >&2; exit 1; }
 done
 
@@ -133,15 +158,27 @@ done
 # release downloads while the API's asset URL worked); without authentication (60 API calls/hour)
 download_api() {
 	echo "retrying through the GitHub API" >&2
-	api=https://api.github.com/repos/hjanetzek/nura-builds/releases/tags/zynthian-latest
-	asset=$(curl -fsL "$api" | tr '{},' '\n\n\n' | grep -B8 '"name": *"zynthian-qemu-amd64.img.zst"' |
+	api=https://api.github.com/repos/hjanetzek/$repo/releases/tags/zynthian-latest
+	asset=$(curl -fsL "$api" | tr '{},' '\n\n\n' | grep -B8 "\"name\": *\"$image_name\"" |
 		sed -n 's|.*"url": *"\(https://api.github.com/[^"]*/assets/[0-9]*\)".*|\1|p' | tail -n 1)
-	[ -n "$asset" ] || { echo "no zynthian-qemu-amd64.img.zst in the release" >&2; return 1; }
+	[ -n "$asset" ] || { echo "no $image_name in the release" >&2; return 1; }
 	curl -fLR --progress-bar "$@" -H "Accept: application/octet-stream" -o "$zst.part" "$asset"
 }
 
-# The release's image to $zst: downloaded when missing or (-u) when the release has a newer one
-# (then reset=1: a fresh disk from it)
+# Arch: the download against the release's .sha256 (a few seconds after a new image's upload the
+# .sha256 is still the previous one's: asked again after 15 s). Not for Nura (no .sha256 published)
+check_sha256() {
+	want=$(curl -fsL "$url.sha256" | cut -d ' ' -f 1) || want=
+	have=$(sha256sum "$1" | cut -d ' ' -f 1)
+	[ "$want" != "$have" ] || return 0
+	echo "checksum differs from $url.sha256 (a new image being published?): asking again in 15 s" >&2
+	sleep 15
+	want=$(curl -fsL "$url.sha256" | cut -d ' ' -f 1) || want=
+	[ "$want" = "$have" ] || { echo "sha256 mismatch: $have, the release says ${want:-nothing}" >&2; return 1; }
+}
+
+# The release's image to $zst (the download: an .img.zst for nura, the .qcow2 for arch): downloaded
+# when missing or (-u) when the release has a newer one (then reset=1: a fresh disk from it)
 fetch_image() {
 	if [ ! -f "$zst" ] || [ $update = 1 ]; then
 		echo "downloading $url"
@@ -154,12 +191,16 @@ fetch_image() {
 		fi
 		if ! curl -fLR --progress-bar "$@" -o "$zst.part" "$url" && ! download_api "$@"; then
 			rm -f "$zst.part"
-			echo "can't download the image: is it published yet? (the release zynthian-latest gets it" >&2
-			echo "from Run workflow > architecture x86_64 with images)" >&2
+			echo "can't download $url: is it published yet?" >&2
 			[ -f "$zst" ] || exit 1
 			echo "using the downloaded $zst" >&2
 		fi
 		set --
+		if [ -s "$zst.part" ] && [ "$distro" = arch ] && ! check_sha256 "$zst.part"; then
+			rm -f "$zst.part"
+			[ -f "$zst" ] || exit 1
+			echo "using the downloaded $zst" >&2
+		fi
 		if [ -s "$zst.part" ]; then
 			mv "$zst.part" "$zst"
 		else
@@ -172,7 +213,7 @@ fetch_image() {
 # -F: only the download
 if [ $fetch = 1 ]; then
 	mkdir -p "$cache"
-	zst=$cache/zynthian-qemu-amd64.img.zst
+	zst=$cache/$image_name
 	fetch_image
 	echo "$zst"
 	exit 0
@@ -184,7 +225,7 @@ for f in /usr/share/edk2/x64/OVMF.4m.fd /usr/share/edk2/x64/OVMF.fd /usr/share/O
 	/usr/share/edk2/ovmf/OVMF.fd /usr/share/qemu/ovmf-x86_64.bin /usr/share/ovmf/OVMF.fd; do
 	[ -f "$f" ] && { ovmf=$f; break; }
 done
-[ -n "$ovmf" ] || { echo "no OVMF firmware found: install edk2-ovmf (or ovmf)" >&2; exit 1; }
+[ -n "$ovmf" ] || { echo "no OVMF (UEFI) firmware found: install edk2-ovmf (Arch) or ovmf (Debian/Ubuntu)" >&2; exit 1; }
 
 # QEMU's optional modules (distributions package them separately: on Arch qemu-hw-display-*,
 # qemu-ui-*, qemu-audio-*, qemu-hw-usb-host; Debian/Ubuntu: qemu-system-gui, qemu-system-modules-*)
@@ -282,16 +323,27 @@ port_check() {
 # not 8370: that's a zynthian on this desktop (run_checkout.sh refuses to start when it's taken)
 [ -n "$ws_port" ] || ws_port=$(free_port 8371)
 
-# The disk (after the checks: no download or unpacking for a VM that can't start): a given .img
-# as it is; a .img.zst (given or downloaded) unpacked to the cache
+# The disk (after the checks: no download or unpacking for a VM that can't start): a given .img or
+# .qcow2 as it is; a .img.zst (given or downloaded) unpacked to the cache; arch's download copied to
+# disk.qcow2 there (the download stays as it is: -r copies it again)
 mkdir -p "$cache"
+fresh=0
 if [ $# -eq 1 ] && [ "${1%.zst}" = "$1" ]; then
 	disk=$1
+elif [ $# -eq 0 ] && [ "$distro" = arch ]; then
+	zst=$cache/$image_name
+	fetch_image
+	disk=$cache/disk.qcow2
+	if [ ! -f "$disk" ] || [ $reset = 1 ]; then
+		echo "copying $zst to $disk"
+		cp --reflink=auto "$zst" "$disk.tmp" && mv "$disk.tmp" "$disk"
+		fresh=1
+	fi
 else
 	if [ $# -eq 1 ]; then
 		zst=$1
 	else
-		zst=$cache/zynthian-qemu-amd64.img.zst
+		zst=$cache/$image_name
 		fetch_image
 	fi
 	disk=$cache/$(basename "${zst%.zst}")
@@ -301,26 +353,31 @@ else
 		truncate -s ">$size" "$disk"
 	fi
 fi
-# -s for an existing disk: grow it (">": never shrinks). The initramfs grows the root partition at
-# the next boot; its offline resize2fs refuses a filesystem without a recent full fsck, so the
-# filesystem is grown online in the guest
 # The disk's format: qcow2 (its magic "QFI\xfb"), else raw
 fmt=raw
 [ "$(head -c 3 "$disk" 2>/dev/null)" != QFI ] || fmt=qcow2
-if [ $size_given = 1 ]; then
+# -s for an existing disk (and arch's fresh copy, 8G as downloaded): grow it (never shrinks). Arch:
+# systemd-repart grows the root partition and its filesystem at the next boot. Nura: the initramfs
+# grows the root partition; its offline resize2fs refuses a filesystem without a recent full fsck,
+# so the filesystem is grown online in the guest
+if [ "$distro" = arch ]; then
+	grown="disk grown to $size: the root partition and filesystem grow at the next boot"
+else
+	grown="disk grown to $size: after the boot grow the root filesystem in the guest: sudo resize2fs /dev/vda2"
+fi
+if [ $size_given = 1 ] || [ $fresh = 1 ]; then
 	if [ $fmt = qcow2 ]; then
-		command -v qemu-img >/dev/null || { echo "qemu-img not found (Arch: sudo pacman -S qemu-img)" >&2; exit 1; }
 		old_size=$(qemu-img info -U "$disk" | sed -n 's/^virtual size: .*(\([0-9]*\) bytes)/\1/p')
 		new_size=$(numfmt --from=iec "$size")
 		if [ "$new_size" -gt "$old_size" ]; then
 			qemu-img resize -q "$disk" "$size"
-			echo "disk grown to $size: after the boot grow the root filesystem in the guest: sudo resize2fs /dev/vda2"
+			echo "$grown"
 		fi
 	else
 		old_size=$(stat -c %s "$disk")
 		truncate -s ">$size" "$disk"
 		if [ "$(stat -c %s "$disk")" != "$old_size" ]; then
-			echo "disk grown to $size: after the boot grow the root filesystem in the guest: sudo resize2fs /dev/vda2"
+			echo "$grown"
 		fi
 	fi
 fi
@@ -354,9 +411,10 @@ fi
 
 # The screen: the guest's preferred mode (virtio-gpu's EDID). A GTK/SDL window reports its own
 # size instead (the firmware's 640x480 at first), so the size also goes to the guest as SMBIOS SKU
-# "nura-screen=WxH" (/sys/class/dmi/id/product_sku): the zynthian kiosk sets that mode
+# "nura-screen=WxH" (/sys/class/dmi/id/product_sku): Nura's zynthian kiosk sets that mode. Arch's kiosk
+# has no such hook: in a window it starts at 640x480 (ZYNTHIAN_OUTPUT_MODE in the guest fixes it)
 xres=${res%x*} yres=${res#*x}
-set -- "$@" -smbios "type=1,sku=nura-screen=${xres}x${yres}"
+[ "$distro" = arch ] || set -- "$@" -smbios "type=1,sku=nura-screen=${xres}x${yres}"
 if [ "$display" = none ]; then
 	if [ "$gl" = on ]; then
 		set -- "$@" -device "virtio-vga-gl,xres=$xres,yres=$yres" -display egl-headless
@@ -406,10 +464,18 @@ fi
 
 echo "disk:    $disk"
 echo "screen:  ${xres}x${yres}"
-echo "ssh:     ssh -p $ssh_port user@localhost (password raspberry; images built before 2026-11-17: 147147)"
-echo "webconf: http://localhost:$web_port"
+if [ "$distro" = arch ]; then
+	echo "ssh:     ssh -p $ssh_port user@localhost (password raspberry; sudo asks for it)"
+else
+	echo "ssh:     ssh -p $ssh_port user@localhost (password raspberry; images built before 2026-11-17: 147147)"
+fi
+echo "webconf: http://localhost:$web_port (user / raspberry)"
 echo "ws:      ws://localhost:$web_port/zynws (webconf's bridge); ws://localhost:$ws_port once set up (tools/qemu_setup.sh)"
 echo "opengl:  $gl"
+if [ "$distro" = arch ] && [ "$display" != none ] && [ $# -eq 0 ]; then
+	echo "         (in the window the screen starts at 640x480: ZYNTHIAN_OUTPUT_MODE=${xres}x${yres} in the"
+	echo "         VM's /etc/default/zynthian, then sudo systemctl restart greetd)"
+fi
 [ -z "$lan_mac" ] || echo "lan:     $lan_mac on ${NURA_QEMU_LAN:-230.0.0.1:12345}"
 if [ -n "$serial_log" ]; then
 	echo "serial:  $serial_log; stop: kill \$(cat $cache/qemu.pid)"

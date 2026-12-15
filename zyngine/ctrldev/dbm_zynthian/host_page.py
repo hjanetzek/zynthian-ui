@@ -117,12 +117,27 @@ source.
     - the other sections (mk2 presets, packed pages, the mixer, a source's Lanes page) keep 6
       columns; section and page commands cross between both kinds of host pages.
 
+  - **An Anton source's live colours and detail pages** (zynthian_engine_anton.view_listeners,
+    zynthian-ui docs/qt-grid-layout.md "DrivenByMoss host pages: live colours and detail
+    pages"): the events are kept (any thread) and taken by the next pass into the own model;
+    "colors" puts the shown cells' colours and on states again in the fast pass, "detail" asks
+    for a full one. A cell's colour (``HostGridCell.color``) is its own (an Anton pad's page view
+    colour as it is: Step Seq's steps carry their state in it), else its slot's, a toggle that is
+    off dimmed (the JAM draws only the colour). While a detail page shows over the host page's
+    page its panel's places hold the detail page's cells (a Mini row: its 4 x 2 and its context
+    buttons), the other places are disabled ("dimmed"; a press there closes it, as do page and
+    section commands: engine.detail_close()); the active row stays in the panel. A release goes
+    to the place its press went to, whatever the epoch (a long press opening the detail).
+
 Cell kinds: empty 0, float/integer 1 (fader), list 2, toggle 3, trigger 4, relative 5 (a Lua
 widget's knob), path 6 (action).
 """
 
 import importlib
 import logging
+import sys
+import threading
+import weakref
 
 from dbm_host.reporter import M
 
@@ -168,6 +183,22 @@ KIND_RELATIVE = 5
 # ANTON_POT_* (the Anton engine's widget knobs)
 POT_TOUCH_DOWN, POT_CHANGE, POT_TOUCH_UP = 1, 2, 3
 POT_STEPS_PER_TURN = 72     # a knob's steps of one turn: a whole strip's travel
+
+
+ANTON_ENGINE_MODULE = "zyngine.zynthian_engine_anton"   # its view_listeners: live colours, detail pages
+DIM = 0.3                   # a toggle that is off: its colour at this brightness
+
+
+def dimmed(color):
+    """A colour at DIM brightness (never black: black is "no cell" on the surfaces)"""
+    out = tuple(int(round(v * DIM)) for v in color)
+    return out if any(out) else (1, 1, 1)
+
+
+def is_grey(color):
+    """A grey (white, black): an Anton pad's colour that says "off" (Step Seq: 5A5A5A off,
+    262626 past the length, FFFFFF a plain button; F49500 on, 03A598 picked)"""
+    return max(color) - min(color) < 0x20
 
 
 def hex_rgb(color):
@@ -235,7 +266,9 @@ class HostGridCell:
     of its columns, with that column's controller), a context button (``button``), else empty
     (``covered``: a spanning cell's other places); ``set`` its row, -1 below the page's rows;
     ``page``, ``mrow`` and ``pos``: the model's page, row and place (row * columns + column) of
-    the place (-1: none)"""
+    the place (-1: none); ``detail``: a place of a detail page's panel (its cell from the detail
+    page), ``dimmed``: a place of the page under a detail page (disabled; a press closes the
+    detail); ``base``: the colour of a cell without its own (its slot's)"""
 
     def __init__(self, id_, gd, columns=GRID_COLUMNS):
         self.id = id_
@@ -250,6 +283,15 @@ class HostGridCell:
         self.page = -1
         self.mrow = -1
         self.pos = -1
+        self.detail = False
+        self.dimmed = False
+        self.base = EMPTY_COLOR
+
+    def clear(self):
+        """The place without a cell (a detail page's panel over it)"""
+        self.cell = self.zctrl = self.button = None
+        self.covered = False
+        self.name = ""
 
     @property
     def is_widget(self):
@@ -269,6 +311,8 @@ class HostGridCell:
 
     @property
     def enabled(self):
+        if self.dimmed:
+            return False
         if self.is_button:
             return self.kind != "empty"
         if self.is_widget:
@@ -286,15 +330,37 @@ class HostGridCell:
         return "" if self.is_widget else self.gd.cell_value_text(self.zctrl)
 
     @property
+    def own_color(self):
+        """The cell's own colour (an Anton source's control's: the page view's, live), None"""
+        x = self.button if self.is_button else self.cell
+        return hex_rgb(x.color) if x is not None and x.color else None
+
+    @property
     def on(self):
-        """Lit: a toggle on, a momentary pad held"""
+        """Lit: a toggle on, a momentary pad held; a momentary pad of an Anton source's grid (not
+        a context button: Tap, Clear, Close are actions) also when its page view colour isn't a
+        grey: its script keeps its state there (Step Seq's steps: F49500 on, 03A598 picked,
+        5A5A5A off, 262626 past the length; their value is only the press)"""
         z = self.zctrl
         try:
-            if self.is_button and getattr(z, "is_momentary", False):
-                return bool(getattr(z, "pressed", False))
+            if getattr(z, "is_momentary", False):
+                if getattr(z, "pressed", False):
+                    return True
+                own = None if self.is_button else self.own_color
+                return own is not None and not is_grey(own)
             return self.kind == "toggle" and z.value != z.value_min
         except Exception:
             return False
+
+    @property
+    def color(self):
+        """The cell's colour as the surface shows it (the JAM draws a pad only by its colour, not
+        by HostCellOn): its own colour (an Anton pad's state colour as it is), else its slot's
+        (``base``); a toggle that is off dimmed"""
+        color = self.own_color or self.base
+        if self.kind == "toggle" and not self.on:
+            return dimmed(color)
+        return color
 
 
 class ZynHostPages:
@@ -334,6 +400,20 @@ class ZynHostPages:
         self.dropped = 0
         """Cell commands of another epoch (tests)."""
         self._failed_chain = None
+        self._held = {}             # (cell, epoch) => the HostGridCell pressed: its release reaches it
+        self._colors_dirty = False  # the shown cells' colours and on states again in the next pass
+        self._filled_detail = None  # the model's detail page the places were filled with
+        # An Anton source's view changes (zynthian_engine_anton.view_listeners: "colors",
+        # "detail"), from its worker thread: kept until the tick thread's next pass
+        self._view_lock = threading.Lock()
+        self._view_events = {}      # id(engine) => (engine, {what})
+        ref = weakref.ref(self)
+
+        def view_listener(engine, what):
+            pages = ref()
+            if pages is not None:
+                pages.view_changed(engine, what)
+        self._view_listener = view_listener
 
     # The model
 
@@ -347,6 +427,7 @@ class ZynHostPages:
         chain = self.chain_manager.get_active_chain()
         self.chain = chain
         if self.grid_mode:
+            self._listen_views()
             self._grid_update(chain)
             return
         if chain is None:
@@ -494,6 +575,7 @@ class ZynHostPages:
         put(text, cell.value_text)
         if isinstance(cell, HostGridCell):
             put(on, cell.on)
+            put(self._keys[cell.id][2], cell.color)
             return
         try:
             put(on, kind == "toggle" and z.value != z.value_min)
@@ -501,11 +583,69 @@ class ZynHostPages:
             put(on, False)
 
     def collect_fast(self, put):
-        """The values and texts of the shown cells that changed (the fast pass)"""
+        """The values and texts of the shown cells that changed (the fast pass); in Grid mode
+        also the colours and on states of all of them after an Anton source's colours changed
+        or a pad was pressed (only the changes reach the core: the reporter's put)"""
         if not self.shown:
             return
-        for cell in self.watcher.changed(self.g_cells if self.grid_mode else self.grid.cells):
+        if not self.grid_mode:
+            for cell in self.watcher.changed(self.grid.cells):
+                self.put_value(put, cell)
+            return
+        self._take_view_events(full=False)
+        changed = self.watcher.changed(self.g_cells)
+        if self._colors_dirty:
+            self._colors_dirty = False
+            changed = [c for c in self.g_cells if c.cell is not None or c.button is not None]
+        for cell in changed:
             self.put_value(put, cell)
+
+    # An Anton source's live colours and detail page (zynthian_engine_anton.view_listeners)
+
+    def _listen_views(self):
+        """The view listener in the Anton engine's list once its module is loaded"""
+        listeners = getattr(sys.modules.get(ANTON_ENGINE_MODULE), "view_listeners", None)
+        if isinstance(listeners, list) and self._view_listener not in listeners:
+            listeners.append(self._view_listener)
+
+    def close(self):
+        listeners = getattr(sys.modules.get(ANTON_ENGINE_MODULE), "view_listeners", None)
+        if isinstance(listeners, list) and self._view_listener in listeners:
+            listeners.remove(self._view_listener)
+
+    def view_changed(self, engine, what):
+        """An Anton source's controls changed colour ("colors") or its detail page opened or
+        closed ("detail"; any thread): kept for the tick thread's next pass, a detail asks for a
+        full one (the host page's places change)"""
+        with self._view_lock:
+            entry = self._view_events.setdefault(id(engine), (engine, set()))
+            entry[1].add(what)
+        if what == "detail" and self.on_change is not None:
+            self.on_change()
+
+    def _take_view_events(self, full=True):
+        """(the tick thread) The view events since the last pass into the own Grid model: a
+        detail page shown or gone (update_detail, the current slot's source), the colours of its
+        native pages and detail (update_colors, in place); the shown cells' colours and on states
+        are put again. The fast pass leaves a detail event to the full pass"""
+        with self._view_lock:
+            if not self._view_events:
+                return
+            if not full and any("detail" in whats for _, whats in self._view_events.values()):
+                return
+            events, self._view_events = list(self._view_events.values()), {}
+        gm = self.gm
+        if gm is None:
+            return
+        for engine, whats in events:
+            slot = gm.current_slot
+            if "detail" in whats and slot is not None and getattr(slot.processor, "engine", None) is engine:
+                gm.update_detail(notify=False)
+            try:
+                gm.update_colors(engine)
+            except Exception as e:
+                logger.warning("host pages: the colours of %s: %s", engine, e)
+        self._colors_dirty = True
 
     # Commands (the tick thread)
 
@@ -570,7 +710,7 @@ class ZynHostPages:
         if c is None:
             return
         if self.grid_mode:
-            if c.is_button:
+            if c.is_button or c.dimmed:
                 return
             if c.is_widget:
                 self._widget_turn(c, travel, fine, delta)
@@ -585,11 +725,19 @@ class ZynHostPages:
             self.grid.turn(cell, delta, fine)
 
     def press(self, cell, epoch, pressed):
+        if self.grid_mode:
+            # A release reaches the place its press did, of whatever epoch: a pad held while the
+            # host page changed (a long press opening a detail page) is let go
+            held = None if pressed else self._held.pop((cell, epoch), None)
+            c = held if held is not None else self._cell(cell, epoch)
+            if c is None:
+                return
+            if pressed:
+                self._held[(cell, epoch)] = c
+            self._grid_press(c, pressed)
+            return
         c = self._cell(cell, epoch)
         if c is None:
-            return
-        if self.grid_mode:
-            self._grid_press(c, pressed)
             return
         if not pressed:
             self.grid.release(cell)
@@ -612,14 +760,14 @@ class ZynHostPages:
 
     def reset(self, cell, epoch):
         c = self._cell(cell, epoch)
-        if c is not None and not (self.grid_mode and c.is_button):
+        if c is not None and not (self.grid_mode and (c.is_button or c.dimmed)):
             (self._math if self.grid_mode else self.grid).set_default(cell)
 
     def touch(self, cell, epoch, on):
         """``hostpage cell/{cell}/touch``: a Lua widget's knob touched (Grid mode); other cells:
         nothing"""
         c = self._cell(cell, epoch)
-        if c is None or not self.grid_mode or not c.is_widget:
+        if c is None or not self.grid_mode or not c.is_widget or c.dimmed:
             return
         target = self._widget_pot(c)
         if target is not None:
@@ -684,6 +832,12 @@ class ZynHostPages:
             hp = self._host_page()
             if hp is None:
                 return
+            d = self._detail()
+            if d is not None:
+                # a detail page shows: its panel's rows only (a Mini detail: one set)
+                if not hp.mini and d.row <= row < d.row + d.rows:
+                    self._grid_go(self.gm.slot, self.gm.page, row)
+                return
             if hp.mini:
                 if 0 <= row < len(hp.pages):
                     self._grid_go(hp.slot, hp.pages[row], self._mini_row(hp.slot, hp.pages[row]))
@@ -700,6 +854,7 @@ class ZynHostPages:
         row, with ``last`` its last one (the main encoder stepping back from a page's first row)"""
         if self.grid_mode:
             if 0 <= window < len(self.g_pages):
+                self.close_detail()
                 hp = self.g_pages[window]
                 if hp.mini:
                     page = hp.pages[-1 if last else 0]
@@ -727,6 +882,7 @@ class ZynHostPages:
     def select_section(self, section):
         if self.grid_mode:
             if self.gm is not None and 0 <= section < len(self.gm.slots):
+                self.close_detail()
                 self._grid_go(section, 0, self._mini_row(section, 0))
             return
         self._select(next((i for i, p in enumerate(self.grid.pages) if p.section_index == section), -1))
@@ -777,6 +933,7 @@ class ZynHostPages:
                 self._signature = signature
                 self._grid_build(chain, processors)
             gm = self.gm
+            self._take_view_events()
             shared = self._grid_shared()
             if shared is not None:
                 gm.place(shared.slot, shared.page, shared.row)
@@ -793,12 +950,15 @@ class ZynHostPages:
                         else:
                             gm.follow(proc, arg if kind == "proc" else 0)
             # (a host page holds the same places whichever of its sets is active: a Mini
-            # section's sets are its pages)
-            structure = (chain.chain_id, signature, self._host_index())
+            # section's sets are its pages; a detail page over its page changes them)
+            structure = (chain.chain_id, signature, self._host_index(), self._detail_key())
         if structure != self._structure:
             self._structure = structure
             self.epoch = (self.epoch + 1) & 0xFFFF
             self.watcher.reset()
+            self._grid_fill()
+        elif self.gm is not None and self.gm.detail is not self._filled_detail:
+            # (the same detail page read again: new cells of the same controllers)
             self._grid_fill()
         if chain is not None and shared is None:
             self._grid_follow_cell(state)
@@ -858,73 +1018,114 @@ class ZynHostPages:
         self._followed = None
         self._followed_cell = None
 
-    def _grid_fill(self):
-        """The places of the host page shown: a cell on its first place (an envelope on each of
-        its columns), the places it covers empty; a Mini section's context buttons after its
-        rows"""
+    def _detail(self):
+        """The detail page shown over the host page's page (an Anton source's, the model's
+        GridDetail), None"""
         gm = self.gm
-        hp = self._host_page() if gm is not None else None
-        if hp is not None and hp.mini:
-            self.g_cells = self._mini_fill(hp)
-            return
-        page = gm.current_page if hp is not None else None
-        cells = [HostGridCell(i, self.gd) for i in range(GRID_CELLS)]
-        rows = max(1, page.rows) if page is not None else 0
-        for c in cells:
-            if c.row < GRID_ROWS:
-                c.set = c.row if c.row < rows else -1
-                if page is not None:
-                    c.page, c.mrow, c.pos = gm.page, c.row, c.id
-        for gc in page.cells if page is not None else ():
-            for r in range(gc.row, min(GRID_ROWS, gc.row + gc.rows)):
-                for k in range(gc.column, min(GRID_COLUMNS, gc.column + gc.span)):
-                    cells[r * GRID_COLUMNS + k].covered = True
+        if gm is None or gm.detail is None or self._host_page() is None:
+            return None
+        return gm.detail
+
+    def _detail_key(self):
+        d = self._detail()
+        return (d.key(), d.row, d.column, d.columns, d.rows) if d is not None else None
+
+    @staticmethod
+    def in_panel(d, row, column):
+        return d.row <= row < d.row + d.rows and d.column <= column < d.column + d.columns
+
+    def _place_cells(self, cells, page_cells, columns, rows, place, detail=False):
+        """A page's cells (GridCell) into the places: each on its first place (an envelope on each
+        of its columns), the places it covers empty; place(row, column) the index of a place"""
+        for gc in page_cells:
+            for r in range(gc.row, min(rows, gc.row + gc.rows)):
+                for k in range(gc.column, min(columns, gc.column + gc.span)):
+                    cells[place(r, k)].covered = True
             if gc.kind == self.em.KIND_ENVELOPE:
                 places = [(gc.column + i, z) for i, z in enumerate(gc.zctrls)]
             else:
                 places = [(gc.column, gc.zctrl)]
             for column, z in places:
-                if 0 <= gc.row < GRID_ROWS and 0 <= column < GRID_COLUMNS:
-                    c = cells[gc.row * GRID_COLUMNS + column]
-                    c.cell, c.zctrl, c.covered = gc, z, False
+                if 0 <= gc.row < rows and 0 <= column < columns:
+                    c = cells[place(gc.row, column)]
+                    c.cell, c.zctrl, c.covered, c.detail = gc, z, False, detail
                     c.name = self.gd.cell_name(z) if gc.kind == self.em.KIND_ENVELOPE else gc.name
-        self.g_cells = cells
+
+    def _grid_fill(self):
+        """The places of the host page shown: a cell on its first place (an envelope on each of
+        its columns), the places it covers empty; a Mini section's context buttons after its
+        rows. A detail page shown over the page (an Anton source's): the places of its panel
+        hold the detail page's cells, the others are dimmed (the page under it)"""
+        gm = self.gm
+        hp = self._host_page() if gm is not None else None
+        self._filled_detail = gm.detail if gm is not None else None
+        base = self.slot_color(gm.slot) if hp is not None else EMPTY_COLOR
+        if hp is not None and hp.mini:
+            self.g_cells = self._mini_fill(hp)
+        else:
+            page = gm.current_page if hp is not None else None
+            cells = [HostGridCell(i, self.gd) for i in range(GRID_CELLS)]
+            rows = max(1, page.rows) if page is not None else 0
+            for c in cells:
+                if c.row < GRID_ROWS:
+                    c.set = c.row if c.row < rows else -1
+                    if page is not None:
+                        c.page, c.mrow, c.pos = gm.page, c.row, c.id
+            place = lambda r, k: r * GRID_COLUMNS + k     # noqa: E731
+            self._place_cells(cells, page.cells if page is not None else (), GRID_COLUMNS, GRID_ROWS, place)
+            d = self._detail()
+            if d is not None:
+                for c in cells[:GRID_COLUMNS * GRID_ROWS]:
+                    if self.in_panel(d, c.row, c.column):
+                        c.clear()
+                        c.detail = True
+                        c.set = c.row
+                    else:
+                        c.dimmed = True
+                self._place_cells(cells, d.page.cells, GRID_COLUMNS, GRID_ROWS, place, detail=True)
+            self.g_cells = cells
+        for c in self.g_cells:
+            c.base = base
 
     def _mini_fill(self, hp):
         """A Mini section's places: row r the Mini page hp.pages[r] (its upper row of pots in
-        columns 0-3, its lower row in 4-7), its context buttons at 8 * rows + r * 4 + k"""
+        columns 0-3, its lower row in 4-7), its context buttons at 8 * rows + r * 4 + k. A detail
+        page shown over the active page (a Mini page itself: 4 x 2 and its buttons): its row's
+        places in the panel and its buttons the detail page's, the other places dimmed"""
         gm = self.gm
         pages = gm.pages_of(hp.slot)
         cells = [HostGridCell(i, self.gd, MINI_COLUMNS) for i in range(GRID_CELLS)]
         nrows = len(hp.pages)
         half = MINI_COLUMNS // 2
+        d = self._detail()
         for r, p in enumerate(hp.pages):
             page = pages[p]
             base = r * MINI_COLUMNS
             for k in range(MINI_COLUMNS):
                 c = cells[base + k]
                 c.set, c.page, c.mrow, c.pos = r, p, k // half, k
-            for gc in page.cells:
-                for mr in range(gc.row, min(2, gc.row + gc.rows)):
-                    for k in range(gc.column, min(half, gc.column + gc.span)):
-                        cells[base + mr * half + k].covered = True
-                if gc.kind == self.em.KIND_ENVELOPE:
-                    places = [(gc.column + i, z) for i, z in enumerate(gc.zctrls)]
-                else:
-                    places = [(gc.column, gc.zctrl)]
-                for column, z in places:
-                    if 0 <= gc.row < 2 and 0 <= column < half:
-                        c = cells[base + gc.row * half + column]
-                        c.cell, c.zctrl, c.covered = gc, z, False
-                        c.name = self.gd.cell_name(z) if gc.kind == self.em.KIND_ENVELOPE else gc.name
-            for k, b in enumerate((page.buttons or [])[:MINI_BUTTONS]):
+            place = lambda mr, k, base=base: base + mr * half + k     # noqa: E731
+            self._place_cells(cells, page.cells, half, 2, place)
+            shows = d is not None and p == gm.page
+            if d is not None:
+                for k in range(MINI_COLUMNS):
+                    c = cells[base + k]
+                    if shows and self.in_panel(d, k // half, k % half):
+                        c.clear()
+                        c.detail = True
+                    else:
+                        c.dimmed = True
+                if shows:
+                    self._place_cells(cells, d.page.cells, half, 2, place, detail=True)
+            buttons = d.page.buttons if shows and d.page.buttons else page.buttons
+            for k in range(MINI_BUTTONS):
                 c = cells[MINI_COLUMNS * nrows + r * MINI_BUTTONS + k]
                 c.set, c.page = r, p
+                c.detail = shows and buttons is d.page.buttons
+                c.dimmed = d is not None and not c.detail
+                b = buttons[k] if buttons is not None and k < len(buttons) else None
                 if b is not None:
                     c.button, c.zctrl, c.name = b, b.zctrl, b.name
-            for k in range(len(page.buttons or ()), MINI_BUTTONS):
-                c = cells[MINI_COLUMNS * nrows + r * MINI_BUTTONS + k]
-                c.set, c.page = r, p
         return cells
 
     def _grid_cell(self, cell):
@@ -990,15 +1191,19 @@ class ZynHostPages:
             put(M.HOST_SECTION_NAME | s << 16, slot.name)
             put(M.HOST_SECTION_COLOR | s << 16, colors[s])
         color = colors[gm.slot]
+        d = self._detail()
         if hp.mini:
-            # a set a Mini page
+            # a set a Mini page (the active one's name the detail page's while one shows)
             spages = gm.pages_of(hp.slot)
             names = [spages[p].name for p in hp.pages]
             active = hp.pages.index(gm.page)
             first = active * MINI_COLUMNS
+            if d is not None:
+                names[active] = d.name
         else:
             page = gm.current_page
-            names = [self.set_name(page, r) for r in range(max(1, page.rows))]
+            names = [self.set_name(d.page if d is not None and d.row <= r < d.row + d.rows else page, r)
+                     for r in range(max(1, page.rows))]
             active = gm.row
             first = gm.row * GRID_COLUMNS
         put(M.HOST_SET_COUNT, len(names))
@@ -1032,8 +1237,6 @@ class ZynHostPages:
         kind = cell.kind
         put(kind_key, KINDS.get(kind, 1))
         put(name, cell.name)
-        own = cell.button.color if cell.is_button else cell.cell.color
-        put(color_key, hex_rgb(own) or color)
         self.put_value(put, cell, kind)
         put(steps, cell_steps(self.gd, cell.zctrl, kind))
         put(enabled, cell.enabled)
@@ -1113,6 +1316,14 @@ class ZynHostPages:
         other layouts); a page without controllers (a processor without pages) as the screen's
         tap on its header"""
         gm = self.gm
+        if c.dimmed:
+            # the page under a detail page: as a touch outside its panel, it closes
+            if pressed:
+                self.close_detail()
+            return
+        if c.detail:
+            self._detail_press(c, pressed)
+            return
         if c.is_button:
             self._button_press(c, pressed)
             return
@@ -1130,6 +1341,7 @@ class ZynHostPages:
             if pressed and other_row:
                 self._grid_go(gm.slot, c.page, c.mrow)
             z.press(bool(pressed))
+            self._colors_dirty = True       # (lit while held)
             return
         if not pressed:
             return
@@ -1166,6 +1378,50 @@ class ZynHostPages:
             pot = gc.pot_at(gc.row, gc.column) or pot
         return (gc.engine, gc.control, pot) if pot is not None else None
 
+    def _detail_press(self, c, pressed):
+        """A place of a detail page's panel: its context buttons as a Mini page's (no page
+        change); a cell's row the active row (the panel's), the cell the selected one, then a push
+        (its switch callback), a momentary pad held while pressed, else by its kind. Its
+        controllers are on no zynthian screen: the screen's page stays"""
+        gm = self.gm
+        if c.is_button:
+            self.em.GridModel.press_button(c.button, bool(pressed))
+            self._colors_dirty = True
+            return
+        if c.cell is None:
+            return
+        if pressed:
+            if self._grid_shared() is not None:
+                if c.mrow != gm.row:
+                    self._front()
+                    self.gd.shared_selection.request_grid_row(self.chain_id, gm.slot, gm.page, c.mrow)
+            elif gm.select(c.pos) and self.on_change is not None:
+                self.on_change()
+        target = self._push_target(c)
+        if target is not None:
+            self.em.GridModel.push_send(target, bool(pressed))
+            return
+        z = c.zctrl
+        if z is not None and getattr(z, "is_momentary", False) and not getattr(z, "readonly", False):
+            z.press(bool(pressed))
+            self._colors_dirty = True
+            return
+        if pressed and not c.is_widget:
+            self._math.press(c.id)
+
+    def close_detail(self):
+        """The detail page shown closed (its source's anton_detail_close, as the Qt Grid's back
+        or a touch outside the panel): its close comes back as a "detail" view event. False:
+        none shows"""
+        d = self.gm.detail if self.gm is not None else None
+        if d is None or d.engine is None or not hasattr(d.engine, "detail_close"):
+            return False
+        try:
+            return bool(d.engine.detail_close())
+        except Exception as e:
+            logger.warning("host pages: closing the detail page: %s", e)
+            return False
+
     def _button_press(self, c, pressed):
         """A Mini page's context button: on the press its page the active set (another row), then
         as the Grid layout's button (GridModel.press_button: its switch callback both edges, a
@@ -1174,6 +1430,7 @@ class ZynHostPages:
         if pressed and c.page != gm.page:
             self._grid_go(gm.slot, c.page, self._mini_row(gm.slot, c.page))
         self.em.GridModel.press_button(c.button, bool(pressed))
+        self._colors_dirty = True       # (a toggle's, a held pad's light)
 
     def _widget_pot(self, c):
         """(engine, control, pot) of a widget cell's knob on its first column, None"""

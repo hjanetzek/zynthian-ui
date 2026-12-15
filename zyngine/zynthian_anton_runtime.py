@@ -73,6 +73,10 @@ MSG_DEAD = "Anton runtime stopped, restart the UI"   # one runtime per process: 
 # A preset's Lua running longer than this in one main-loop pass gets a Lua error (the library's
 # watchdog, API 7: the other sources go on; logged as a warning, counted in anton_stats luaWatchdog)
 LUA_WATCHDOG_MS = 250
+# The view events a setter's change pushes (API 17): at most one ANTON_VIEW_CHANGED per page, one
+# CONTROLS_CHANGED per source, per this many ms, the last change reported at the window's end
+# (anton_options.view_coalesce_ms; -1: none). The engine reads a page's view again on each, unthrottled.
+VIEW_COALESCE_MS = 5
 
 # The log lines' severities: the wrapper's LOG_SEVERITY as it is. The library sorts its lines
 # (electra-one fd44042): errors and warnings only when they are (a refused preset: error,
@@ -500,7 +504,8 @@ def _create():
               timeout_ms=CREATE_TIMEOUT_MS, widget_op_cap=WIDGET_OP_CAP,
               widget_rate=WIDGET_RATE,
               paint_purity=anton.ANTON_PAINT_PURITY_WARN,   # side effects in Lua paint code: log (API 5)
-              lua_watchdog_ms=LUA_WATCHDOG_MS)                # a preset's runaway Lua: cut (API 7)
+              lua_watchdog_ms=LUA_WATCHDOG_MS,                # a preset's runaway Lua: cut (API 7)
+              view_coalesce_ms=VIEW_COALESCE_MS)              # pushed view events, per page (API 17)
     return ze
 
 

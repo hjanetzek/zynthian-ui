@@ -273,13 +273,13 @@ def test_the_settle_read_waits_for_the_last_event(step_seq, monkeypatch):
     reads.clear()
     timers.clear()
     engine.request_settle()
-    for _ in range(10):
+    for _ in range(30):
         clock[0] += 0.1
         engine.request_settle()
         engine._settle()
         if reads:
             break
-    assert reads and clock[0] - 100.35 <= ee().VIEW_SETTLE_MAX + 1e-6
+    assert reads and clock[0] - 100.25 <= ee().VIEW_SETTLE_MAX + 1e-6
     reads.clear()
     engine.request_settle()
     assert len(timers) >= 2 and timers[-1] == ee().VIEW_SETTLE

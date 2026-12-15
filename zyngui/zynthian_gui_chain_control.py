@@ -99,6 +99,23 @@ class zynthian_gui_chain_control(zynthian_gui_base):
     def toggle_chain(self):
         self.show_chain(not self.chain_shown)
 
+    # SHOW/HIDE/TOGGLE_SIDEBAR act on the current screen: here the shown subscreen's (the control
+    # subscreen's controller column), as when the subscreen is the current screen
+
+    @property
+    def sidebar_shown(self):
+        subscreen = self.__dict__.get("subscreen")
+        return subscreen.sidebar_shown if subscreen is not None else self.__dict__.get("_sidebar_shown", True)
+
+    @sidebar_shown.setter
+    def sidebar_shown(self, show):
+        # (zynthian_gui_base sets it before the subscreens exist)
+        self.__dict__["_sidebar_shown"] = show
+
+    def show_sidebar(self, show):
+        if self.subscreen is not None:
+            self.subscreen.show_sidebar(show)
+
     def refresh_chain(self, proc=None):
         self.chain_canvas.build_graph(proc)
 

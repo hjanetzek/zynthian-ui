@@ -189,6 +189,21 @@ ANTON_ENGINE_MODULE = "zyngine.zynthian_engine_anton"   # its view_listeners: li
 DIM = 0.3                   # a toggle that is off: its colour at this brightness
 
 
+def core_draws_cell_on():
+    """True when the DrivenByMoss core draws HostCellOn itself (capability "hostCellOnDrawn",
+    drivenbymoss 418a57c: off switches one palette level down on every surface); then the host
+    reports a toggle's real colour, else it dims an off toggle itself. Binding and library come
+    from one package, so the binding's answer is the library's."""
+    try:
+        from drivenbymoss import protocol
+    except Exception:
+        return False
+    return "hostCellOnDrawn" in getattr(protocol, "CORE_CAPABILITIES", ())
+
+
+CORE_DRAWS_CELL_ON = core_draws_cell_on()
+
+
 def dimmed(color):
     """A colour at DIM brightness (never black: black is "no cell" on the surfaces)"""
     out = tuple(int(round(v * DIM)) for v in color)
@@ -354,11 +369,11 @@ class HostGridCell:
 
     @property
     def color(self):
-        """The cell's colour as the surface shows it (the JAM draws a pad only by its colour, not
-        by HostCellOn): its own colour (an Anton pad's state colour as it is), else its slot's
-        (``base``); a toggle that is off dimmed"""
+        """The cell's colour as the surface shows it: its own colour (an Anton pad's state colour as
+        it is), else its slot's (``base``); a toggle that is off dimmed unless the core draws
+        HostCellOn itself (core_draws_cell_on: then the off level is the core's)"""
         color = self.own_color or self.base
-        if self.kind == "toggle" and not self.on:
+        if self.kind == "toggle" and not self.on and not CORE_DRAWS_CELL_ON:
             return dimmed(color)
         return color
 

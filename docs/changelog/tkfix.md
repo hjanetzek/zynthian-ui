@@ -3,7 +3,7 @@
 What strand tkfix of `main` changed, newest entry first: improvements of the Tk UI that aren't the
 toolkit abstraction; the strand applied directly on origin/tomita. Retired on 2026-11-29: its
 commits are on branch `archive/tkfix-2026-11-28` (all 18, on tomita 046817e4), the fixes among
-them moved to strand upstream. There is no marker any more; this file stays in strand docs, next to
+them moved to strand upstream. There is no marker any more; this file stays in the branch `docs`, next to
 upstream's (see [README.md](README.md)).
 
 ## 2026-11-29: retired: the strand's 18 commits kept together on branch `archive/tkfix-2026-11-28` (on tomita 046817e4, outside main), the fixes moved to 01, the rest dropped from main
@@ -12,9 +12,9 @@ They were the first attempts at a faster, flicker-free Tk UI. Nothing above 02 u
 conflicted at upstream rebases in the Tk files upstream changes most (mixer, `zynthian_gui.py`,
 control screen), and upstream reworks these parts itself (main-thread work, mixer drawing).
 
-- Moved to 01: `04b4c825d`, `c6076748e` (Tk mixer strips without mixer widgets, with
-  tests/unit/test_mixer_strip_widgets.py), `8fefeb183` (engine selector with a type without
-  engines), `ee8d89ae1` (chain manager when a chain can't move), `5c5f2a8bd` (top bar with a CPU
+- Moved to 01: `1a64949cb`, `0b9e8e85f` (Tk mixer strips without mixer widgets, with
+  tests/unit/test_mixer_strip_widgets.py), `4c7b56ecf` (engine selector with a type without
+  engines), `1ad30a47c` (chain manager when a chain can't move), `76e1c6067` (top bar with a CPU
   load above 100 %).
 - Dropped (on the archive branch): the mixer's layout cache, the grid selector's icon cache, the
   title scroll timer only while shown, the touch keypad LED changes (skip unchanged colours, draw
@@ -35,7 +35,7 @@ control screen), and upstream reworks these parts itself (main-thread work, mixe
 - **Fewer redraws:** the mixer skips strips without mixer widgets and doesn't rebuild unchanged
   layouts, the grid selector caches its icons, the title scroll timer runs only while shown, the
   touch keypad LEDs skip unchanged colours and update right after a screen change
-  (`04b4c825d`, `c6076748e`, `4c4e7830f`, `4208b8520`, `7341c9a0d`, `4451f94f7`, `15c06cfdf`,
+  (`1a64949cb`, `0b9e8e85f`, `4c4e7830f`, `4208b8520`, `7341c9a0d`, `4451f94f7`, `15c06cfdf`,
   `ba90cc800`).
 - **No flashing:** the panel colour behind screens, the main frame's gaps as divider lines, info
   icons blended onto their background (`a298768ef`, `a29be5246`, `adfabf722`).
@@ -43,4 +43,4 @@ control screen), and upstream reworks these parts itself (main-thread work, mixe
   grid, chain options and routing in the control screen's list, no re-grid per selection
   (`b195a9bba`, `1e862afd7`, `9507a903b`, `79d8fafee`).
 - **Fixes:** the engine selector with a type without engines, the chain manager when a chain can't
-  move, the top bar with a CPU load above 100 % (`8fefeb183`, `ee8d89ae1`, `5c5f2a8bd`).
+  move, the top bar with a CPU load above 100 % (`4c7b56ecf`, `1ad30a47c`, `76e1c6067`).

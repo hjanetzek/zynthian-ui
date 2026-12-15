@@ -713,13 +713,11 @@ class GridPagesModel(QObject):
         """A source's controls changed colour ("colors") or its detail page opened or closed
         ("detail"; UI thread): the cells take the colours in place, the model shows or hides the
         panel (the selection moves into it and back)"""
+        # (a "detail" event may bring colours too: the page's pads mark the steps picked)
         if what == "detail":
             slot = self.model.current_slot
             if slot is not None and getattr(slot.processor, "engine", None) is engine:
                 self.model.update_detail()
-            else:
-                self.model.update_colors(engine)
-            return
         if self.model.update_colors(engine):
             for p in self._cells + self._detail_cells:
                 p.stateChanged.emit()

@@ -890,8 +890,11 @@ class MiniSectionTest(unittest.TestCase):
             self.assertEqual(cells(seen, M.HOST_CELL_KIND, 32, 16), [3, 4, 4, 4, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0])
             self.assertEqual(cells(seen, M.HOST_CELL_ENABLED, 32, 9), [True] * 4 + [False] * 4 + [True])
             self.assertEqual(cells(seen, M.HOST_CELL_SET, 32, 16), [r for r in range(4) for _ in range(4)])
-            # Run's colour (F49500), dimmed: a toggle that is off (the JAM draws only the colour)
-            self.assertEqual(seen[M.HOST_CELL_COLOR | 32 << 16], (0x49, 0x2D, 0x00))
+            # Run's colour (F49500): an off toggle dimmed by the host, unless the core draws
+            # HostCellOn itself (capability hostCellOnDrawn: then the colour as it is)
+            from zyngine.ctrldev.dbm_zynthian.host_page import CORE_DRAWS_CELL_ON
+            self.assertEqual(seen[M.HOST_CELL_COLOR | 32 << 16],
+                             (0xF4, 0x95, 0x00) if CORE_DRAWS_CELL_ON else (0x49, 0x2D, 0x00))
             self.assertEqual(cells(seen, M.HOST_CELL_KIND, 48, 24), [0] * 24, "nothing after the buttons")
 
     def test_rows_capped_at_six(self):
@@ -1221,7 +1224,11 @@ class AntonLiveTest(unittest.TestCase):
         """Multi (context button 1, a toggle pad of the shared MULTI): its page view colour when on,
         dimmed when off; a press pushes it (the script toggles MULTI) and toggles it. The momentary
         buttons in their page view colours (colour-agnostic: anton-ctrl colours them by role)"""
-        from zyngine.ctrldev.dbm_zynthian.host_page import dimmed
+        from zyngine.ctrldev.dbm_zynthian.host_page import dimmed as host_dimmed, CORE_DRAWS_CELL_ON
+
+        def dimmed(c):
+            """an off toggle's colour: the host's dimming, or as it is when the core draws HostCellOn"""
+            return c if CORE_DRAWS_CELL_ON else host_dimmed(c)
         epoch = self.source()
         multi = 6 * 8      # the buttons after the 6 Mini rows: row 0's first
         seen = self.seen
@@ -1229,7 +1236,7 @@ class AntonLiveTest(unittest.TestCase):
         self.assertEqual(cells(seen, M.HOST_CELL_NAME, multi, 4), ["Multi", "Clear", "Prev", "Next"])
         self.assertEqual(cells(seen, M.HOST_CELL_KIND, multi, 4), [3, 4, 4, 4])
         self.assertEqual((seen[M.HOST_CELL_ON | multi << 16], seen[M.HOST_CELL_COLOR | multi << 16]),
-                         (False, dimmed(color)), "off: dimmed")
+                         (False, dimmed(color)), "off: dimmed (by the host or the core)")
         self.assertEqual(cells(seen, M.HOST_CELL_COLOR, multi + 1, 3),
                          [self.button_color(n) for n in ("Clear", "Prev", "Next")], "momentary: their colours")
         self.assertEqual(cells(seen, M.HOST_CELL_ON, multi + 1, 3), [False] * 3, "actions: lit only while held")
@@ -1506,6 +1513,20 @@ class JamEndToEndTest(unittest.TestCase):
         self.cc(93, 0)
         self.advance(100)
         self.assertEqual(selection.get(1).page, 6)
+
+
+class CoreCapabilityTest(unittest.TestCase):
+    """The host dims an off toggle itself only when the core doesn't draw HostCellOn (capability
+    "hostCellOnDrawn", drivenbymoss 418a57c)"""
+
+    def test_detection(self):
+        from unittest import mock
+        from zyngine.ctrldev.dbm_zynthian import host_page
+        with mock.patch.object(protocol, "CORE_CAPABILITIES", frozenset({"hostCellOnDrawn"}), create=True):
+            self.assertTrue(host_page.core_draws_cell_on())
+        with mock.patch.object(protocol, "CORE_CAPABILITIES", frozenset(), create=True):
+            self.assertFalse(host_page.core_draws_cell_on())
+
 
 if __name__ == "__main__":
     unittest.main()

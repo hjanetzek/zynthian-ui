@@ -34,7 +34,7 @@
 #   -R WxH      the screen's resolution (default 800x480: the V5 kit's display), e.g. 1280x800
 #               (16:10 as the Duet: 1920x1200 at the kiosk's scale 1.5), 1024x600, 480x320 (v4).
 #               With a window the kiosk sets it from SMBIOS (nura: postmarketos-ui-zynthian r21 or
-#               newer; arch: images from 2026-12-16 on; older ones start at 640x480: set
+#               newer; arch: images from arch-builds 98b7746 on; older ones start at 640x480: set
 #               ZYNTHIAN_OUTPUT_MODE=WxH in the guest's /etc/default/zynthian, restart greetd)
 #   -D DISPLAY  gtk (default), sdl, or none: no window (agents, tests; screenshots with grim in the
 #               guest): OpenGL through egl-headless (qemu-ui-egl-headless). Headless (or without a
@@ -411,8 +411,8 @@ fi
 
 # The screen: the guest's preferred mode (virtio-gpu's EDID). A GTK/SDL window reports its own
 # size instead (the firmware's 640x480 at first), so the size also goes to the guest as SMBIOS SKU
-# "nura-screen=WxH" (/sys/class/dmi/id/product_sku): both kiosks (Nura's, and Arch's from the 2026-12-16
-# image on) set that mode unless ZYNTHIAN_OUTPUT_MODE is set in the guest
+# "nura-screen=WxH" (/sys/class/dmi/id/product_sku): both kiosks (Nura's, and Arch's from arch-builds
+# 98b7746's image on) set that mode unless ZYNTHIAN_OUTPUT_MODE is set in the guest
 xres=${res%x*} yres=${res#*x}
 set -- "$@" -smbios "type=1,sku=nura-screen=${xres}x${yres}"
 if [ "$display" = none ]; then
@@ -473,7 +473,7 @@ echo "webconf: http://localhost:$web_port (user / raspberry)"
 echo "ws:      ws://localhost:$web_port/zynws (webconf's bridge); ws://localhost:$ws_port once set up (tools/qemu_setup.sh)"
 echo "opengl:  $gl"
 if [ "$distro" = arch ] && [ "$display" != none ] && [ $# -eq 0 ]; then
-	echo "         (an image older than 2026-12-16 starts at 640x480 in the window: ZYNTHIAN_OUTPUT_MODE=${xres}x${yres}"
+	echo "         (an image before arch-builds 98b7746 starts at 640x480 in the window: ZYNTHIAN_OUTPUT_MODE=${xres}x${yres}"
 	echo "         in the VM's /etc/default/zynthian, then sudo systemctl restart greetd; run_qemu.sh -u updates)"
 fi
 [ -z "$lan_mac" ] || echo "lan:     $lan_mac on ${NURA_QEMU_LAN:-230.0.0.1:12345}"

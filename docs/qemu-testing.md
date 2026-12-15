@@ -279,7 +279,7 @@ tools/qemu_setup.sh -p 2222           # optional: your key, passwordless sudo, t
   the guest's 127.0.0.1: use webconf's bridge `ws://localhost:WEBCONF/zynws`, or the `-S` forward
   (default 8371, never 8370) after `qemu_setup.sh`.
 - Screen: the `-R` size (default 800x480), headless and in a window (passed as SMBIOS SKU
-  `nura-screen=WxH`, as for Nura). Images older than 2026-12-16 start at 640x480 in a window:
+  `nura-screen=WxH`, as for Nura). Images before arch-builds 98b7746 (2026-12-15) start at 640x480 in a window:
   `ZYNTHIAN_OUTPUT_MODE=WxH` in `/etc/default/zynthian` and `sudo systemctl restart greetd`, or update
   the image with `-u`.
   Screenshots with grim in the guest (`XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0 grim

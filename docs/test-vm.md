@@ -210,7 +210,7 @@ tools/test_vm.sh -r setup            # Arch: a new overlay of the current base; 
 tools/test_vm.sh sync && tools/test_vm.sh run all
 ```
 
-A newer image: download it as `run_qemu.sh -u` does (into `~/.cache/nura-builds`), then `-r setup`.
+A newer image: download it as `run_qemu.sh --distro nura -u` does (into `~/.cache/nura-builds`), then `-r setup`.
 
 ## Arch VMs
 

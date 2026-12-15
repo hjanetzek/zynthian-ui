@@ -19,17 +19,18 @@ tools/vm_new.sh --distro nura NAME    # a Nura VM instead (the rest the same)
 The base (Arch: arch-builds' `arch-zynthian`; Nura: `base/`) is refreshed by the main session after
 releases, `tools/vm_base.sh refresh` (`--distro nura refresh` for Nura's), not by agents. The rest of
 this page describes the Nura VMs where not said otherwise; [Arch VMs](#arch-vms) has the
-differences. `run_qemu.sh`, `qemu_setup.sh` and `qemu_compare.sh` are Nura only (they refuse
-`--distro arch`).
+differences. `run_qemu.sh` runs the public Arch image by default ([Try the public
+image](#try-the-public-image-run_qemush)); the raw Nura image with `run_qemu.sh --distro nura`
+([Start a VM](#start-a-vm)). `qemu_setup.sh` sets up either image; `qemu_compare.sh` is Nura only.
 
 Test zynthian on Nura in a virtual machine on this desktop instead of in desktop mode on the
 user's session, headless on the host, or on the Duet: the VM runs the same Nura image and
 packages as the devices (kiosk session, PipeWire, the packaged engines and plugins), is isolated
 from the user's desktop, can be reset at any time, and several can run side by side.
 
-The image is nura-builds' amd64 build (`zynthian-qemu-amd64.img.zst` in its release
+The Nura image is nura-builds' amd64 build (`zynthian-qemu-amd64.img.zst` in its release
 `zynthian-latest`; nura-builds' `docs/zynthian-qemu.md` describes it); the scripts are this
-repository's `tools`: `run_qemu.sh` (start a VM), `qemu_setup.sh` (SSH key and sudo),
+repository's `tools`: `run_qemu.sh --distro nura` (start a VM), `qemu_setup.sh` (SSH key and sudo),
 `qemu_compare.sh` (upstream zynthian and the Qt port side by side), and the other tools with `-V`.
 Checked 2026-11-08 (headless VM, sync, session restart, screenshot); side by side 2026-11-09.
 
@@ -42,9 +43,9 @@ The image (nura-builds 2026-12-13, not yet checked on a published build):
   hjanetzek/zynthian-ease, [releases/README.md](https://github.com/hjanetzek/zynthian-ease/blob/main/releases/README.md))
   and their images' sha256 are listed on <https://hjanetzek.github.io/zynthian-ease/releases/>.
 - Next to the `.img.zst` the release gets `zynthian-qemu-amd64.qcow2` (zstd-compressed qcow2, QEMU
-  5.1 or newer, 8 GB virtual; left out if 2 GiB or larger). `run_qemu.sh` still downloads the
-  `.img.zst` (`vm_base.sh create` and `qemu_compare.sh` take that file); a downloaded qcow2 boots
-  as IMAGE (`run_qemu.sh path/to/zynthian-qemu-amd64.qcow2`), in place: keep a copy.
+  5.1 or newer, 8 GB virtual; left out if 2 GiB or larger). `run_qemu.sh --distro nura` still
+  downloads the `.img.zst` (`vm_base.sh create` and `qemu_compare.sh` take that file); a downloaded
+  qcow2 boots as IMAGE (`run_qemu.sh path/to/zynthian-qemu-amd64.qcow2`), in place: keep a copy.
 - Login: user `user`, password **`raspberry`** in images built since 2026-11-17, **`147147`** in
   older ones (the image of 2026-11-08); `qemu_setup.sh` tries both. Hostname `nura-zynthian`.
 - Ports in the guest: SSH 22, webconf **8080** (not 80), the UI websocket 8370 on the guest's
@@ -76,7 +77,7 @@ one command starts both at the V5 kit's screen size.
 - **Agents: your test VM from the base.** Create it with `tools/vm_new.sh NAME` (Arch; free ports
   picked and printed; `--distro nura` for a Nura one), remove it with `tools/vm_new.sh rm NAME` when
   done. A raw copy of the image
-  (`run_qemu.sh -d`, below) only for what the base can't do (an old image, a first-boot test).
+  (`run_qemu.sh --distro nura -d`, below) only for what the base can't do (an old image, a first-boot test).
 - **Your own VM**: its own cache directory (`-d`) and ports (`-p`, `-w`). The user's VM uses the
   defaults (`~/.cache/nura-builds`, SSH 2222, webconf 8080 or the next free port): never start,
   reset or log into that one.
@@ -251,9 +252,45 @@ matches any command line containing `zynthian_qt_main.py`, also an SSH shell's: 
 arch-zynthian-20261215-2): `vm_new.sh --distro arch` to SSH up 20 s, `sync_ui.sh --vm NAME -R` 6 s
 (ready after 4.4 s), `-r` and zynthian back, `zynctl.sh --vm`, `zyninject.sh --vm`, a screenshot.
 
+## Try the public image: `run_qemu.sh`
+
+`tools/run_qemu.sh` without `--distro` runs arch-builds' public QEMU image, the one people outside
+this machine try (arch-builds `docs/qemu-image.md`): `zynthian-arch-amd64.qcow2` from the release
+`zynthian-latest` (Arch Linux, the kiosk of the Arch test VMs, PipeWire, webconf; rebuilt weekly and
+after zynthian-ui releases). It is a qcow2 with zstd-compressed clusters (1.6 GiB, 8 GB virtual):
+nothing to unpack, QEMU 5.1 or newer.
+
+```sh
+tools/run_qemu.sh                     # window, sound; downloads the image the first time
+tools/run_qemu.sh -D none -A silent -c 4 < /dev/null > run.log 2>&1 &   # headless
+tools/qemu_setup.sh -p 2222           # optional: your key, passwordless sudo, the websocket forward
+```
+
+- The download goes to `$ZYN_VM_BASE/arch-builds/` (default `~/.cache/arch-builds/`; `-d DIR`),
+  checked against the release's `.sha256`, and stays as it is; the VM boots a copy,
+  `disk.qcow2` there, kept across runs (`-r`: a fresh copy; `-u`: a newer image, then a fresh
+  copy; `-s 16G`: a bigger disk, systemd-repart grows the root at the next boot).
+- UEFI only (systemd-boot): needs OVMF (Arch `edk2-ovmf`, Debian/Ubuntu `ovmf`); `run_qemu.sh`
+  stops with that hint without it.
+- Login `user` / `raspberry` (SSH with the password; sudo asks for it; root locked). No keys, no
+  firewall; `qemu_setup.sh` (detects Arch) installs your key, passwordless sudo and
+  `ZYNTHIAN_UI_WS_BIND=0.0.0.0` in `/etc/default/zynthian` (a greetd restart).
+- webconf on the `-w` port (default 8080), login `user` / `raspberry`. The UI's websocket listens on
+  the guest's 127.0.0.1: use webconf's bridge `ws://localhost:WEBCONF/zynws`, or the `-S` forward
+  (default 8371, never 8370) after `qemu_setup.sh`.
+- Screen: headless the `-R` size (default 800x480); in a window the Arch kiosk starts at the
+  window's first size, 640x480 (it has no SMBIOS hook as Nura's): `ZYNTHIAN_OUTPUT_MODE=WxH` in
+  `/etc/default/zynthian` and `sudo systemctl restart greetd` (run_qemu.sh prints the hint).
+  Screenshots with grim in the guest (`XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0 grim
+  shot.png`).
+- No factory content packs (about 2.1 GB): the SFZ chains of the factory snapshots stay silent until
+  `sudo zynthian-factory-content`.
+- Agents: your usual VM is still `tools/vm_new.sh NAME` (an overlay of the prepared base); this
+  image is for checking what people get.
+
 ## Start a VM
 
-(A raw Nura image with `run_qemu.sh`: Nura only. Your usual VM is `tools/vm_new.sh NAME`, above.)
+(A raw Nura image with `run_qemu.sh --distro nura`. Your usual VM is `tools/vm_new.sh NAME`, above.)
 
 ```sh
 cd ~/bastel/github/zynthian-ui
@@ -261,7 +298,7 @@ VM=$ZYN_VM_BASE/nura-builds-agent      # your directory (ZYN_VM_BASE: /mnt/ssd86
 mkdir -p "$VM"
 # first time: copy the user's downloaded image instead of downloading it again
 [ -f "$VM/zynthian-qemu-amd64.img.zst" ] || cp ~/.cache/nura-builds/zynthian-qemu-amd64.img.zst "$VM/"
-tools/run_qemu.sh -d "$VM" -D none -A silent -p 2232 -w 8092 < /dev/null > "$VM/run.log" 2>&1 &
+tools/run_qemu.sh --distro nura -d "$VM" -D none -A silent -p 2232 -w 8092 < /dev/null > "$VM/run.log" 2>&1 &
 ```
 
 (As a background command of your tool runner; it prints the ports, the serial log and how to stop it
@@ -304,9 +341,9 @@ emulated Intel HDA card). Keep the ports, so agents can still reach it:
 ```sh
 cd ~/bastel/github/zynthian-ui
 ssh -p 2232 user@127.0.0.1 sudo poweroff        # or: kill $(cat /mnt/ssd860/qemu/nura-builds-agent/qemu.pid)
-tools/run_qemu.sh -d /mnt/ssd860/qemu/nura-builds-agent -p 2232 -w 8092
+tools/run_qemu.sh --distro nura -d /mnt/ssd860/qemu/nura-builds-agent -p 2232 -w 8092
 # a VM started from a copied disk: the image path as last argument (see "A second VM")
-tools/run_qemu.sh -d /mnt/ssd860/qemu/nura-builds-agent-tk -p 2233 -w 8093 /mnt/ssd860/qemu/nura-builds-agent-tk/zynthian-qemu-amd64.img
+tools/run_qemu.sh --distro nura -d /mnt/ssd860/qemu/nura-builds-agent-tk -p 2233 -w 8093 /mnt/ssd860/qemu/nura-builds-agent-tk/zynthian-qemu-amd64.img
 ```
 
 Turn the volume down: snapshots start playing when they load. Ctrl+Alt+G releases the mouse;
@@ -440,7 +477,7 @@ in that directory, downloads the latest image and unpacks it over the copy.
 ```sh
 mkdir -p /mnt/ssd860/qemu/nura-builds-agent-tk
 cp --sparse=always /mnt/ssd860/qemu/nura-builds-agent/zynthian-qemu-amd64.img /mnt/ssd860/qemu/nura-builds-agent-tk/
-tools/run_qemu.sh -d /mnt/ssd860/qemu/nura-builds-agent-tk -D none -A silent -p 2233 -w 8093 \
+tools/run_qemu.sh --distro nura -d /mnt/ssd860/qemu/nura-builds-agent-tk -D none -A silent -p 2233 -w 8093 \
     /mnt/ssd860/qemu/nura-builds-agent-tk/zynthian-qemu-amd64.img
 ssh -p 2233 user@127.0.0.1 'sudo sed -i "s/^ZYNTHIAN_UI=.*/ZYNTHIAN_UI=tk/" /etc/default/zynthian; sudo systemctl restart tinydm'
 ```
@@ -552,7 +589,7 @@ each boot. Its offline `resize2fs` refuses a filesystem without a recent full fs
 filesystem is grown online in the guest. With the VM stopped:
 
 ```sh
-tools/run_qemu.sh -s 16G -d "$VM" -D none -A silent -p 2232 -w 8092 < /dev/null > "$VM/run.log" 2>&1 &
+tools/run_qemu.sh --distro nura -s 16G -d "$VM" -D none -A silent -p 2232 -w 8092 < /dev/null > "$VM/run.log" 2>&1 &
 # (-s for an existing, smaller disk grows the file: truncate, the data stays; run.log says so)
 ssh -p 2232 user@127.0.0.1 'sudo resize2fs /dev/vda2 && df -h /'
 ```

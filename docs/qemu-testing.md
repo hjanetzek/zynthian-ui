@@ -278,9 +278,10 @@ tools/qemu_setup.sh -p 2222           # optional: your key, passwordless sudo, t
 - webconf on the `-w` port (default 8080), login `user` / `raspberry`. The UI's websocket listens on
   the guest's 127.0.0.1: use webconf's bridge `ws://localhost:WEBCONF/zynws`, or the `-S` forward
   (default 8371, never 8370) after `qemu_setup.sh`.
-- Screen: headless the `-R` size (default 800x480); in a window the Arch kiosk starts at the
-  window's first size, 640x480 (it has no SMBIOS hook as Nura's): `ZYNTHIAN_OUTPUT_MODE=WxH` in
-  `/etc/default/zynthian` and `sudo systemctl restart greetd` (run_qemu.sh prints the hint).
+- Screen: the `-R` size (default 800x480), headless and in a window (passed as SMBIOS SKU
+  `nura-screen=WxH`, as for Nura). Images older than 2026-12-16 start at 640x480 in a window:
+  `ZYNTHIAN_OUTPUT_MODE=WxH` in `/etc/default/zynthian` and `sudo systemctl restart greetd`, or update
+  the image with `-u`.
   Screenshots with grim in the guest (`XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0 grim
   shot.png`).
 - No factory content packs (about 2.1 GB): the SFZ chains of the factory snapshots stay silent until

@@ -33,9 +33,9 @@
 #   -c CPUS     virtual CPUs (default: half of this machine's)
 #   -R WxH      the screen's resolution (default 800x480: the V5 kit's display), e.g. 1280x800
 #               (16:10 as the Duet: 1920x1200 at the kiosk's scale 1.5), 1024x600, 480x320 (v4).
-#               With a window: nura's kiosk sets it (postmarketos-ui-zynthian r21 or newer); arch's
-#               takes the window's first size (640x480): ZYNTHIAN_OUTPUT_MODE=WxH in the guest's
-#               /etc/default/zynthian, then sudo systemctl restart greetd
+#               With a window the kiosk sets it from SMBIOS (nura: postmarketos-ui-zynthian r21 or
+#               newer; arch: images from 2026-12-16 on; older ones start at 640x480: set
+#               ZYNTHIAN_OUTPUT_MODE=WxH in the guest's /etc/default/zynthian, restart greetd)
 #   -D DISPLAY  gtk (default), sdl, or none: no window (agents, tests; screenshots with grim in the
 #               guest): OpenGL through egl-headless (qemu-ui-egl-headless). Headless (or without a
 #               terminal) the serial console goes to serial.log in the cache directory, QEMU's PID
@@ -411,10 +411,10 @@ fi
 
 # The screen: the guest's preferred mode (virtio-gpu's EDID). A GTK/SDL window reports its own
 # size instead (the firmware's 640x480 at first), so the size also goes to the guest as SMBIOS SKU
-# "nura-screen=WxH" (/sys/class/dmi/id/product_sku): Nura's zynthian kiosk sets that mode. Arch's kiosk
-# has no such hook: in a window it starts at 640x480 (ZYNTHIAN_OUTPUT_MODE in the guest fixes it)
+# "nura-screen=WxH" (/sys/class/dmi/id/product_sku): both kiosks (Nura's, and Arch's from the 2026-12-16
+# image on) set that mode unless ZYNTHIAN_OUTPUT_MODE is set in the guest
 xres=${res%x*} yres=${res#*x}
-[ "$distro" = arch ] || set -- "$@" -smbios "type=1,sku=nura-screen=${xres}x${yres}"
+set -- "$@" -smbios "type=1,sku=nura-screen=${xres}x${yres}"
 if [ "$display" = none ]; then
 	if [ "$gl" = on ]; then
 		set -- "$@" -device "virtio-vga-gl,xres=$xres,yres=$yres" -display egl-headless
@@ -473,8 +473,8 @@ echo "webconf: http://localhost:$web_port (user / raspberry)"
 echo "ws:      ws://localhost:$web_port/zynws (webconf's bridge); ws://localhost:$ws_port once set up (tools/qemu_setup.sh)"
 echo "opengl:  $gl"
 if [ "$distro" = arch ] && [ "$display" != none ] && [ $# -eq 0 ]; then
-	echo "         (in the window the screen starts at 640x480: ZYNTHIAN_OUTPUT_MODE=${xres}x${yres} in the"
-	echo "         VM's /etc/default/zynthian, then sudo systemctl restart greetd)"
+	echo "         (an image older than 2026-12-16 starts at 640x480 in the window: ZYNTHIAN_OUTPUT_MODE=${xres}x${yres}"
+	echo "         in the VM's /etc/default/zynthian, then sudo systemctl restart greetd; run_qemu.sh -u updates)"
 fi
 [ -z "$lan_mac" ] || echo "lan:     $lan_mac on ${NURA_QEMU_LAN:-230.0.0.1:12345}"
 if [ -n "$serial_log" ]; then

@@ -107,6 +107,9 @@ void send_notifications(uint8_t id) {
 static void request_seek(struct AUDIO_PLAYER* pPlayer, uint32_t frames) {
     atomic_store_explicit(&pPlayer->seek_pos_frames, frames, memory_order_relaxed);
     atomic_store_explicit(&pPlayer->play_pos_frames, frames, memory_order_relaxed);
+    // The file thread may overwrite SEEKING with its next status (e.g. LOADING after handling an earlier seek): the
+    // request counter makes sure it still sees this one.
+    atomic_fetch_add_explicit(&pPlayer->seek_req, 1, memory_order_release);
     atomic_store_explicit(&pPlayer->file_read_status, SEEKING, memory_order_release);
 }
 
@@ -295,9 +298,13 @@ void* file_thread_fn(void* param) {
 
         atomic_store_explicit(&pPlayer->stream_ended, 0, memory_order_relaxed);
 
+        uint32_t seekDone = 0; // seek_req of the last seek handled (the one requested above is pending: SEEKING)
+
         while (pPlayer->file_open == FILE_OPEN) {
-            if (pPlayer->file_read_status == SEEKING) {
+            uint32_t seekReq = atomic_load_explicit(&pPlayer->seek_req, memory_order_acquire);
+            if (pPlayer->file_read_status == SEEKING || seekReq != seekDone) {
                 // Main thread has signalled seek within file
+                seekDone = seekReq;
                 uint32_t seekPos = atomic_load_explicit(&pPlayer->seek_pos_frames, memory_order_relaxed);
                 atomic_store_explicit(&pPlayer->play_pos_frames, seekPos, memory_order_relaxed);
                 jack_ringbuffer_reset(pPlayer->ringbuffer_a);

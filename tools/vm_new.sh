@@ -27,6 +27,12 @@ Only directories vm_new.sh made (disk.qcow2 + vm.env) are started, stopped or re
   -A AUDIO    run_qemu.sh -A (default silent: a sound card without host output)
   -g          a GTK window instead of headless
 
+  --distro D  nura (default; ZYN_VM_DISTRO) or arch: an overlay of arch-builds'"'"' zynthian base,
+              made and run by its tools/vm.sh (ARCH_BUILDS_DIR, default ~/bastel/github/arch-builds;
+              docs/qemu-testing.md "Arch VMs"). Ports from its allocator (SSH 2600+N, webconf
+              8800+N, websocket 9000+N): no -B/-p/-w/-S. Commands on an existing Arch overlay go to
+              vm.sh without --distro too (its vm.env has VARIANT=); list --distro arch: vm.sh list
+
 The VM: user "user", key login, passwordless sudo; the kiosk session (zynthian) runs. Remove it
 when done: vm_new.sh rm NAME.'
 set -eu
@@ -36,7 +42,7 @@ tools_dir=$(cd "$(dirname "$0")" && pwd)
 usage() { printf '%s\n' "$usage_text"; exit "${1:-0}"; }
 
 start=1 base_file= opt_ssh= opt_web= opt_ws= runopts=
-cmd= name_arg=
+cmd= name_arg= distro=${ZYN_VM_DISTRO:-} arch_opts=
 # Options anywhere (before or after NAME); after "ssh NAME" the rest is the command
 while [ $# -gt 0 ]; do
 	case $1 in
@@ -45,8 +51,12 @@ while [ $# -gt 0 ]; do
 		-p) opt_ssh=$2; shift ;;
 		-w) opt_web=$2; shift ;;
 		-S) opt_ws=$2; shift ;;
-		-m | -c | -R | -A) runopts="$runopts $1 $2"; shift ;;
-		-g) runopts="$runopts -D gtk" ;;
+		-m | -c | -R) runopts="$runopts $1 $2" arch_opts="$arch_opts $1 $2"; shift ;;
+		# (Arch: -A none or wav; none is our silent, a sound card without host output)
+		-A) runopts="$runopts $1 $2" arch_opts="$arch_opts $1 $(echo "$2" | sed 's/^silent$/none/')"; shift ;;
+		-g) runopts="$runopts -D gtk" arch_opts="$arch_opts --gtk" ;;
+		--distro) [ $# -ge 2 ] || usage 1; distro=$2; shift ;;
+		--distro=*) distro=${1#--distro=} ;;
 		-h | --help) usage ;;
 		-*) usage 1 ;;
 		*)
@@ -67,6 +77,47 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$cmd" ] || usage 1
 check_root
+[ -z "$distro" ] || check_distro "$distro"
+
+# Arch VMs: arch-builds' tools/vm.sh does the work (the same VM root, overlays and vm.env format;
+# defaults as ours: 4G, 4 CPUs, 800x480, a silent sound card (vm.sh's own); later options win)
+arch_main() {
+	[ -z "$base_file$opt_ssh$opt_web$opt_ws" ] ||
+		die "-B, -p, -w, -S: not for Arch VMs (arch-builds' vm.sh picks the base and the ports)"
+	case $cmd in
+		list) arch_vm list; return ;;
+		port) arch_vm port "$name_arg" ssh; return ;;
+		ssh) arch_vm ssh "$name_arg" "$@"; return ;;
+	esac
+	[ -n "$name_arg" ] || usage 1
+	case $cmd in
+		new)
+			# (vm.sh prints "NAME: overlay of ..." on stderr, the ports on stdout)
+			arch_vm new "$name_arg" >/dev/null
+			[ $start = 1 ] || return 0
+			;;
+		start) ;;
+		stop | rm) arch_vm "$cmd" "$name_arg"; return ;;
+	esac
+	# shellcheck disable=SC2086 # several options
+	arch_vm start "$name_arg" -m 4G -c 4 -R 800x480 $arch_opts >/dev/null
+	. "$(vm_dir_of "$name_arg")/vm.env"
+	echo "$name_arg: ready (Arch, PID $(vm_pid "$(vm_dir_of "$name_arg")"))"
+	echo "  ssh:     ssh -p $SSH_PORT user@127.0.0.1   (or: tools/vm_new.sh ssh $name_arg)"
+	echo "  webconf: http://localhost:$WEB_PORT"
+	echo "  ws:      ws://localhost:$WS_PORT   (tools/zynctl.sh --vm $name_arg ...)"
+	echo "  tools:   tools/sync_ui.sh --vm $name_arg ...; done: tools/vm_new.sh rm $name_arg"
+}
+# The distro: an existing overlay's own, else --distro / ZYN_VM_DISTRO, else nura
+if [ -n "$name_arg" ] && [ "$cmd" != new ] && [ -f "$(vm_dir_of "$name_arg")/vm.env" ]; then
+	d=$(vm_distro_of "$(vm_dir_of "$name_arg")")
+	[ -z "$distro" ] || [ "$distro" = "$d" ] || die "$name_arg: a VM of distro $d (its vm.env), not --distro $distro"
+	distro=$d
+fi
+if [ "${distro:-nura}" = arch ]; then
+	arch_main "$@"
+	exit 0
+fi
 
 need_name() {
 	[ -n "$name_arg" ] || usage 1

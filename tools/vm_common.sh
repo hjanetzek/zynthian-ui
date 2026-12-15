@@ -161,3 +161,41 @@ stop_vm() {
 	done
 	rm -f "$1/qemu.pid"
 }
+
+# Arch VMs (docs/qemu-testing.md, "Arch VMs"): overlays of arch-builds' zynthian base, made and run
+# by arch-builds' tools/vm.sh (ARCH_BUILDS_DIR, default ~/bastel/github/arch-builds) in the same VM
+# root. Their vm.env has the same ports (SSH_PORT, WEB_PORT, WS_PORT) plus VARIANT=.
+arch_builds_dir=${ARCH_BUILDS_DIR:-$HOME/bastel/github/arch-builds}
+
+# check_distro VALUE: nura or arch (--distro, ZYN_VM_DISTRO)
+check_distro() {
+	case $1 in
+		nura | arch) ;;
+		*) die "unknown distro '$1' (nura or arch)" ;;
+	esac
+}
+
+# vm_distro_of DIR: arch for an overlay of arch-builds' bases (vm.env with VARIANT=), else nura
+vm_distro_of() {
+	if grep -qs '^VARIANT=' "$1/vm.env"; then echo arch; else echo nura; fi
+}
+
+# arch_vm ARGS...: arch-builds' tools/vm.sh in our VM root
+arch_vm() {
+	[ -x "$arch_builds_dir/tools/vm.sh" ] ||
+		die "no arch-builds checkout with tools/vm.sh at $arch_builds_dir (ARCH_BUILDS_DIR)"
+	ARCH_BUILDS_VM_ROOT=${ARCH_BUILDS_VM_ROOT:-$vm_root} "$arch_builds_dir/tools/vm.sh" "$@"
+}
+
+# vm_port_of NAME [ssh|web|ws]: a port from an overlay's vm.env (either distro), default SSH
+vm_port_of() {
+	f=$(vm_dir_of "$1")/vm.env
+	[ -f "$f" ] || die "$1: no VM ($f missing; tools/vm_new.sh list)"
+	case ${2:-ssh} in
+		ssh) k=SSH_PORT ;;
+		web) k=WEB_PORT ;;
+		ws) k=WS_PORT ;;
+		*) die "vm_port_of: ssh, web or ws" ;;
+	esac
+	sed -n "s/^$k=//p" "$f" | head -n 1
+}

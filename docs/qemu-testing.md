@@ -39,6 +39,9 @@ their own VMs.
 **The test suite** (`run_tests.sh`) runs in a VM of its own, `tools/test_vm.sh` (SSH 2262):
 see [test-vm.md](test-vm.md).
 
+**Arch Linux VMs** (zynthian on Arch, arch-builds' packages, greetd + cage): the same tools with
+`--distro arch`, see [Arch VMs](#arch-vms).
+
 **Upstream's own environment** (no Nura, no port changes: upstream's x86_64 "virtual zynthian"
 setup on tomita, for testing upstream behaviour and upstream fixes) is a VM of its own,
 `tools/zynthianos_vm.sh` (SSH 2272): see [zynthianos-vm.md](zynthianos-vm.md).
@@ -164,6 +167,52 @@ what the VM writes: 2 MB after the boot, 40-120 MB after a compare start or a fu
 `tools/qemu_compare.sh -b -d $ZYN_VM_BASE/<name> -p PORT -W PORT`. `run_qemu.sh` boots any `.qcow2`
 given as the image in place (format from its header, `discard=unmap`: the guest's `fstrim` frees
 space in the file; `-s` grows it with `qemu-img resize`); raw disks work as before.
+
+## Arch VMs
+
+zynthian on Arch Linux, from arch-builds' packages: overlays of arch-builds' zynthian base VM
+(`arch-zynthian-current`), made and run by arch-builds' `tools/vm.sh` (its `docs/test-vm.md`); our
+tools delegate to it with `--distro arch` (or `ZYN_VM_DISTRO=arch`). arch-builds' checkout:
+`ARCH_BUILDS_DIR`, default `~/bastel/github/arch-builds`; the VM root is ours (`ZYN_VM_BASE`,
+passed on as `ARCH_BUILDS_VM_ROOT`). The base is arch-builds' to build and refresh
+(`vm.sh base create|refresh`), not ours.
+
+```sh
+tools/vm_new.sh --distro arch NAME    # vm.sh new + start: 4G, 4 CPUs, 800x480 (ours); prints the ports
+tools/vm_new.sh --distro arch list    # vm.sh list (the Nura list shows the Arch overlays too)
+tools/vm_new.sh ssh|port|stop|start|rm NAME   # an Arch overlay is recognised by its vm.env (VARIANT=)
+tools/sync_ui.sh --vm NAME -R         # this checkout into /usr/share/zynthian/zynthian-ui, RESTART_UI
+tools/sync_ui.sh --vm NAME -r         # ... and a session restart (greetd; tinydm is its alias)
+tools/screenshot.sh --vm NAME out.png # grim in the cage session (or: arch-builds' vm.sh screenshot)
+tools/zynctl.sh --vm NAME chains      # the websocket (WS_PORT of vm.env)
+tools/zyninject.sh --vm NAME script.py
+tools/test_vm.sh --distro arch setup  # the test suite: test-vm.md "Arch VMs"
+tools/vm_new.sh rm NAME
+```
+
+`--vm NAME` (the tools with `-V`, and `zynctl.sh`) works for Nura overlays too: the SSH or
+websocket port from `NAME/vm.env`. `vm_new.sh --distro arch` takes `-m`, `-c`, `-R`, `-A`
+(`silent` is arch-builds' `none`) and `-g`; not `-B`, `-p`, `-w`, `-S` (arch-builds picks the base
+and the ports).
+
+Differences from the Nura VMs:
+
+| | Nura overlay | Arch overlay |
+|---|---|---|
+| base | `base/base-current` (`vm_base.sh`) | `arch-zynthian/arch-zynthian-current` (arch-builds' `vm.sh base`) |
+| ports | SSH 2400+N, webconf 8200+N, ws 8600+N | SSH 2600+N, webconf 8800+N, ws 9000+N |
+| session | tinydm → cage → zynthian | greetd (alias `tinydm`) → cage → zynthian-kiosk → zynthian-desktop → `zynthian_desktop.sh` |
+| zynthian-ui | `/usr/share/zynthian/zynthian-ui` (apk) | the same path (pacman); Python 3.14, glibc |
+| log | `~/.local/state/tinydm.log` | `journalctl -t zynthian-kiosk` |
+| PipeWire period | 256 | PipeWire's minimum in a VM, 1024 (zynthian-desktop's choice; Nura forces 256) |
+| content packs | in the image | not in the base: the SFZ chains of the factory snapshots stay silent |
+
+Both: user `user`, key login, passwordless sudo, no firewall, the UI websocket on all addresses,
+Yama `ptrace_scope` 1 (`zyninject.sh` uses sudo). zynthian-desktop's "already running" check
+matches any command line containing `zynthian_qt_main.py`, also an SSH shell's: write
+`pgrep -f 'zynthian_qt_main[.]py'` in commands sent to the VM. Checked 2026-12-15 (base
+arch-zynthian-20261215-2): `vm_new.sh --distro arch` to SSH up 20 s, `sync_ui.sh --vm NAME -R` 6 s
+(ready after 4.4 s), `-r` and zynthian back, `zynctl.sh --vm`, `zyninject.sh --vm`, a screenshot.
 
 ## Start a VM
 

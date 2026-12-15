@@ -98,8 +98,8 @@ The solution in the VM:
   install it: JACK-Client dlopen()s `libjack.so`).
 - **`/etc/ld-musl-x86_64.path`** puts `/opt/jack/usr/lib` before `/lib:/usr/local/lib:/usr/lib`: every
   process in the VM loads jack's libjack, also the child processes the tests start with a cleared
-  environment (`tests/native/zynmixer/test_exit.py` passes only `PATH` and `JACK_DEFAULT_SERVER`,
-  so `LD_LIBRARY_PATH` would not reach them). Nothing in the VM uses PipeWire's JACK.
+  environment (`tests/native/zynmixer/test_exit.py` passes only `PATH`, `JACK_DEFAULT_SERVER` and,
+  when set, `LD_LIBRARY_PATH`: `JackTestServer.client_env()`). Nothing in the VM uses PipeWire's JACK.
 - **`/usr/local/bin/jackd`**, a wrapper: sets `JACK_DRIVER_DIR=/opt/jack/usr/lib/jack` and attaches
   the separate driver option values before it runs `/opt/jack/usr/bin/jackd`.
 - The libraries are compiled against pipewire-jack-dev's headers: the same API and soname.
@@ -199,3 +199,50 @@ tools/test_vm.sh sync && tools/test_vm.sh run all
 ```
 
 A newer image: download it as `run_qemu.sh -u` does (into `~/.cache/nura-builds`), then `-r setup`.
+
+## Arch VMs
+
+The suite also runs on Arch Linux: an overlay of arch-builds' zynthian base VM
+([qemu-testing.md](qemu-testing.md#arch-vms); arch-builds' `docs/test-vm.md`), with
+`--distro arch` (or `ZYN_VM_DISTRO=arch`):
+
+```sh
+D=$ZYN_VM_BASE/<name>-arch            # default: $ZYN_VM_BASE/test-arch
+tools/test_vm.sh --distro arch -d $D setup    # vm.sh new + start, setup-deps, the kiosk off: about 25 s
+tools/test_vm.sh -d $D sync && tools/test_vm.sh -d $D run all
+tools/vm_new.sh rm $D                 # done
+```
+
+After the first command the directory's `vm.env` (`VARIANT=`) marks it as an Arch VM: later
+commands need only `-d`. `start`, `stop`, `-r` (a new overlay), `setup-deps` go to arch-builds'
+`tools/vm.sh`; `-p` and `-i` don't apply (its ports: SSH 2600+N, from `vm.env`); `-m`/`-c` only
+when given (else vm.sh's 6G, 4 CPUs). `sync`, `run` and `shell` are the same as on Nura.
+
+What differs from the Nura test VM:
+
+- **Dependencies in the base**: arch-builds' `tools/vm-zynthian-setup.sh deps` (Arch's names for the
+  list above), the venv `~/zyntest-venv` and `/etc/profile.d/zyntest.sh` as here. `setup` runs
+  `vm.sh setup-deps` again (checks a private jackd) and disables greetd (the kiosk session), as
+  `tinydm` on Nura; PipeWire keeps running (a lingering user service). Run pytest as the venv's
+  `python3 -m pytest` (`run_tests.sh` does): `/usr/bin/pytest` is the system Python's.
+- **jackd**: jack2 unpacked in `/opt/jack` (it conflicts with pipewire-jack), the wrapper
+  `/usr/local/bin/jackd`, but **not global**: clients of the private jackd need
+  `. /opt/jack/env.sh` (`LD_LIBRARY_PATH=/opt/jack/usr/lib`, `JACK_DRIVER_DIR`), else they load
+  pipewire-jack's libjack and talk to PipeWire. `run` and `shell` source it. Children that the
+  tests start with a cleared environment get `LD_LIBRARY_PATH` through
+  `JackTestServer.client_env()` (`tests/jacktest.py`). glibc's getopt parses jackd's separate
+  option values: no rewriting in the wrapper.
+- glibc, Python 3.14, the native libraries built in the guest as on Nura (`build_native.sh`).
+
+Limits: the factory content packs aren't in the base (no test needs them); PipeWire's period in
+the VM is 1024 (zynthian-desktop's choice; Nura forces 256: only the kiosk, not the tests'
+private jackd at 256); **drivenbymoss isn't in the base**: 35 tests skip
+(`test_ctrldev_drivers.py`, `test_imports.py`, "No module named 'drivenbymoss'") unless it is
+installed in the overlay: `tools/test_vm.sh -d $D shell sudo pacman -S --noconfirm drivenbymoss`.
+
+Measured 2026-12-15 (base arch-zynthian-20261215-2, dev b0fe70c11 + the Arch tools, 4 vCPUs, 6G):
+`setup` on a new directory 22 s; `run all` 766 s with the first native build. With drivenbymoss
+installed: default 2508 passed, 5 skipped, 30 xfailed; gui 2512 passed, 1 skipped, 30 xfailed;
+native 402 passed, 17 xfailed: the same counts as the Nura VM, no Arch-only failures. Without it
+(the plain base): default 2459 passed, 40 skipped; gui 2461 passed, 36 skipped. Before
+`client_env()` the two `test_exit.py` tests failed there (the child loaded pipewire-jack's libjack).

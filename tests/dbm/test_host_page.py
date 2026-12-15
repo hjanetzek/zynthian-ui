@@ -1025,7 +1025,7 @@ class MiniSectionTest(unittest.TestCase):
 ANTON_DATA = zynstubs.UI_DIR / "tests" / "unit" / "data" / "anton"
 STEP_SECTION = MINI_SECTION    # the Step Seq source's slot: after Helm
 STEP_PAGE = 3                  # its first host page: after Helm's three
-ON, OFF, PICKED, WHITE = (0xF4, 0x95, 0x00), (0x5A, 0x5A, 0x5A), (0x03, 0xA5, 0x98), (0xFF, 0xFF, 0xFF)
+ON, OFF, PICKED = (0xF4, 0x95, 0x00), (0x5A, 0x5A, 0x5A), (0x03, 0xA5, 0x98)
 
 
 class AntonModule:
@@ -1107,9 +1107,12 @@ class StepSeqEngine(MiniEngine):
 
     def recolor(self, name, color, page=0):
         """A control's colour in the page view of native page `page` (the script's setColor)"""
-        c = next(c for c in self.native[page]["controls"] if c["name"] == name)
-        c["color"] = color
-        return c["control"]
+        np = self.native[page]
+        found = [c for c in list(np.get("controls") or ()) + [b for b in np.get("buttons") or () if b]
+                 if c.get("name") == name]
+        for c in found:
+            c["color"] = color
+        return found[0]["control"]
 
 
 def step_seq_processor(state, device="mini"):
@@ -1207,27 +1210,43 @@ class AntonLiveTest(unittest.TestCase):
         self.cell(3, epoch, "down")
         self.assertEqual(self.engine.switches[-1], (474, 4, True), "the pad's push (its switch callback)")
 
+    def button_color(self, name, page=0):
+        """A context button's colour in the page view (native page `page`), as RGB"""
+        np = self.engine.native[page]
+        c = next(c for c in [b for b in np.get("buttons") or () if b] + list(np.get("controls") or ())
+                 if c.get("name") == name)
+        return tuple(int(c["color"][i:i + 2], 16) for i in (0, 2, 4))
+
     def test_mini_multi_lit_by_its_value(self):
-        """Multi (context button 1, a toggle pad of the shared MULTI): lit by its value (white),
-        dimmed when off; a press pushes it (the script toggles MULTI) and toggles it"""
+        """Multi (context button 1, a toggle pad of the shared MULTI): its page view colour when on,
+        dimmed when off; a press pushes it (the script toggles MULTI) and toggles it. The momentary
+        buttons in their page view colours (colour-agnostic: anton-ctrl colours them by role)"""
+        from zyngine.ctrldev.dbm_zynthian.host_page import dimmed
         epoch = self.source()
         multi = 6 * 8      # the buttons after the 6 Mini rows: row 0's first
         seen = self.seen
+        color = self.button_color("Multi")
         self.assertEqual(cells(seen, M.HOST_CELL_NAME, multi, 4), ["Multi", "Clear", "Prev", "Next"])
         self.assertEqual(cells(seen, M.HOST_CELL_KIND, multi, 4), [3, 4, 4, 4])
         self.assertEqual((seen[M.HOST_CELL_ON | multi << 16], seen[M.HOST_CELL_COLOR | multi << 16]),
-                         (False, (0x4C, 0x4C, 0x4C)), "off: dimmed")
-        self.assertEqual(seen[M.HOST_CELL_COLOR | (multi + 1) << 16], WHITE, "Clear: a momentary pad, its colour")
+                         (False, dimmed(color)), "off: dimmed")
+        self.assertEqual(cells(seen, M.HOST_CELL_COLOR, multi + 1, 3),
+                         [self.button_color(n) for n in ("Clear", "Prev", "Next")], "momentary: their colours")
+        self.assertEqual(cells(seen, M.HOST_CELL_ON, multi + 1, 3), [False] * 3, "actions: lit only while held")
         self.cell(multi, epoch, "press")
         self.assertEqual(self.engine.switches, [(300, 9, True), (300, 9, False)])
         out = self.report(full=False)
-        self.assertEqual((out.get(M.HOST_CELL_ON | multi << 16), out.get(M.HOST_CELL_COLOR | multi << 16)), (True, WHITE))
+        self.assertEqual((out.get(M.HOST_CELL_ON | multi << 16), out.get(M.HOST_CELL_COLOR | multi << 16)), (True, color))
         # The script turns MULTI off (its value event on every Multi): dimmed again
         z = next(b.zctrl for b in self.commands.host_pages.gm.pages_of(STEP_SECTION)[0].buttons if b.name == "Multi")
         z.set_value(0, False)
         out = self.report(full=False)
         self.assertEqual((out.get(M.HOST_CELL_ON | multi << 16), out.get(M.HOST_CELL_COLOR | multi << 16)),
-                         (False, (0x4C, 0x4C, 0x4C)))
+                         (False, dimmed(color)))
+        # A button recoloured in the page view (its "colors" event): the pad follows
+        self.engine.recolor("Prev", "529DEC" if self.button_color("Prev") != (0x52, 0x9D, 0xEC) else "F45C51")
+        self.view("colors")
+        self.assertEqual(self.report(full=False), {M.HOST_CELL_COLOR | (multi + 2) << 16: self.button_color("Prev")})
 
     def test_mini_detail(self):
         """A long press on a step opens the detail page (the script's, after 500 ms): its 4 x 2

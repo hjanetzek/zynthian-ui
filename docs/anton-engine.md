@@ -392,12 +392,12 @@ hold); the new colours replace the native pages' (`_take_colors`) and the `view_
   9-16, Clear, Multi, a length change; the Mini's Notes and Vel knobs grey with their step) comes
   without an event, and 40-90 ms after the value event that caused it (measured in the VM), so an
   immediate read races. Any value event of the source, and its CHANGED and OVERLAY events, start a
-  timer: `VIEW_SETTLE` (0.15 s) after the last of them (`VIEW_SETTLE_MAX`, 0.5 s, after the
+  timer: `VIEW_SETTLE` (0.15 s) after the last of them (`VIEW_SETTLE_MAX`, 1 s, after the
   first at most: a stream of events) the pages are read again (`request_view` each): for a source
   with pads every page of the navigation and its detail pages with pads, for any other the page a
-  layout shows; never the current page (its CHANGED comes). Cost: one page view per page, about
-  1 ms each in the VM (Step Seq Mini: 8 pages, 8 ms on the worker per settle, at most twice a
-  second). From API 16 (`VIEW_ALL_PAGES_API`, anton-ctrl's per-page view hashes: CHANGED with the
+  layout shows; never the current page (its CHANGED comes). Cost: one page view per page, 1-4 ms
+  each on the worker in the VM with its native page (Step Seq Mini: 8 pages, 8-35 ms per settle,
+  at most once a second under a stream of events: about 3 % of a core there). From API 16 (`VIEW_ALL_PAGES_API`, anton-ctrl's per-page view hashes: CHANGED with the
   id of any page whose colours changed) the settle read is off (`settle_reads_needed`); CHANGED
   reads the page it names, current or not;
 - a layout showing a source's page (`page_shown`: the Grid calls it once per page shown).

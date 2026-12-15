@@ -2906,7 +2906,7 @@ class ZynUI(QObject, zynthian_websocket_feedback):
     def cuia_hide_cursor(self, params=None):
         self._show_cursor(False)
 
-    # The chain control screen shows and hides its processor list (ChainControl.cuia_*_sidebar);
+    # The chain control screen shows and hides its controller column (ChainControl.cuia_*_sidebar);
     # the other screens have no sidebar, as in Tk nothing happens there
 
     def cuia_show_sidebar(self, params=None):

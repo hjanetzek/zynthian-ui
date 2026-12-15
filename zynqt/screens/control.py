@@ -382,7 +382,14 @@ class ChainControl(QObject):
         self._processors = []
         self.controllers = [ControllerProxy(i, self) for i in range(4)]
         self._shown = False
-        self._sidebar_shown = True   # the processor list (Tk's chain sidebar)
+        self._sidebar_shown = True   # the controller column (zynthian_gui_control's sidebar)
+        # A widget that asks for no controller column (the shim's view: sidebar false, from a
+        # Tk widget's SIDEBAR or a declaration's sidebar): the processor whose widget hid it, and
+        # the column's state before (_apply_widget_sidebar)
+        self._sidebar_widget = None
+        self._sidebar_restore = True
+        self._tk_proc = None
+        self._setting_widget = False
         # Tk's modes (zynthian_gui_control / chain_control): "control" (the knobs turn the
         # controllers) or "select" (the chain is shown: knob 3 the page, knob 2 the processor)
         self._mode = "control"
@@ -418,6 +425,9 @@ class ChainControl(QObject):
         # Widgets without a Qt view (Tk code) on the external widget shim (widgetType "tk"), if
         # ZYNTHIAN_QT_WIDGET_SHIM is set (zynqt/widget_shim.py); None without it
         self.tk_view = widget_shim.create_view(self)
+        if self.tk_view is not None and hasattr(self.tk_view, "stateChanged"):
+            # (collapsed / expanded, another widget: the column follows)
+            self.tk_view.stateChanged.connect(self._apply_widget_sidebar)
         ui.bridge.chainsChanged.connect(self._rebuild_if_shown)
         # Another chain selected while shown (arrows, switch 0): show it (Tk's cb_set_active_chain)
         ui.bridge.activeChainChanged.connect(self._active_chain_changed)
@@ -436,6 +446,7 @@ class ChainControl(QObject):
         self.pageChanged.connect(self.selectPathChanged)
         self.learnChanged.connect(self.selectPathChanged)
         self.modeChanged.connect(self.selectPathChanged)
+        self.modeChanged.connect(self._apply_widget_sidebar)
         # The layout (docs/qt-control-grid.md): "v5" (the page list and the four controllers in a
         # column) or a grid of pages (grid4x6, grid8x6). The user's choice is
         # ZYNTHIAN_QT_CONTROL_LAYOUT ("" or unset: the theme's default, Theme.controlLayout);
@@ -596,11 +607,45 @@ class ChainControl(QObject):
     def sidebarShown(self):
         return self._sidebar_shown
 
-    def show_sidebar(self, show):
+    def _set_sidebar(self, show):
         if show != self._sidebar_shown:
             self._sidebar_shown = show
             self.sidebarChanged.emit()
+
+    def show_sidebar(self, show):
+        self._set_sidebar(show)
         zynsigman.send_queued(zynsigman.S_GUI, zynsigman.SS_GUI_SHOW_SIDEBAR, shown=show)
+
+    def _widget_without_sidebar(self):
+        """The processor of the shown widget if it asks for no controller column (the shim's
+        view: sidebar false), else None: not while collapsed, hidden by select mode, or off screen"""
+        v = self.tk_view
+        if v is None or self._widget_type != "tk" or not self._shown or self._tk_proc is None:
+            return None
+        if getattr(v, "sidebar", True) or not getattr(v, "active", False) or getattr(v, "collapsed", False):
+            return None
+        if self.selectMode and getattr(v, "hideOnSelect", False):
+            return None
+        return self._tk_proc
+
+    def _apply_widget_sidebar(self):
+        """As zynthian_gui_control.apply_widget_sidebar: a widget without controller column hides
+        it while shown; the previous state comes back when it goes (another page or processor,
+        collapsed, select mode, the screen left). A TOGGLE_SIDEBAR meanwhile stays until then.
+        The knobs keep their controllers."""
+        if self._setting_widget:
+            return
+        proc = self._widget_without_sidebar()
+        if proc is not None:
+            if proc is self._sidebar_widget:
+                return
+            if self._sidebar_widget is None:
+                self._sidebar_restore = self._sidebar_shown
+            self._sidebar_widget = proc
+            self._set_sidebar(False)
+        elif self._sidebar_widget is not None:
+            self._sidebar_widget = None
+            self._set_sidebar(self._sidebar_restore)
 
     def cuia_show_sidebar(self, params=None):
         self.show_sidebar(True)
@@ -630,6 +675,7 @@ class ChainControl(QObject):
             self.audio_view.start()
         if self.tk_view is not None:
             self.tk_view.screen_shown(True)
+        self._apply_widget_sidebar()
 
     def hide(self):
         self._shown = False
@@ -637,6 +683,7 @@ class ChainControl(QObject):
         self.grid_pages.sync_watch()
         if self.tk_view is not None:
             self.tk_view.screen_shown(False)
+        self._apply_widget_sidebar()
         self.audio_view.stop()
         self.organelle_keys.reset()
         self.exit_midi_learn()
@@ -1058,6 +1105,7 @@ class ChainControl(QObject):
             # The page stays selected (and reported) without its widget
             logging.exception(f"widget of page '{entries[index]['title']}': {e}")
             self._widget_type = ""
+            self._apply_widget_sidebar()
         if self._is_grid():
             self.grid.select_entry(index)
         self.pageChanged.emit()
@@ -1243,6 +1291,15 @@ class ChainControl(QObject):
     def _set_widget(self, proc, zctrls=()):
         """The page's widget, as zynthian_gui_control: from the page's controllers (envelope,
         filter, audio file path), else the engine's own (audio player, clippy)"""
+        self._setting_widget = True
+        try:
+            self._set_widget_type(proc, zctrls)
+        finally:
+            self._setting_widget = False
+        self._tk_proc = proc if self._widget_type == "tk" else None
+        self._apply_widget_sidebar()
+
+    def _set_widget_type(self, proc, zctrls):
         wtype, file_zctrl = wd.screen_type(zctrls) if proc else (None, None)
         if wtype is None and proc is not None:
             # Widget bundles can be added, removed or updated while running (Tk's show_widget)

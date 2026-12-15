@@ -220,6 +220,67 @@ def test_changed_for_a_page_that_isnt_current_reads_that_page(step_seq):
     assert steps in view_reads(ze, n) and colors(engine)[pad] == "F49500"
 
 
+def test_view_rereads_are_unthrottled_from_api_17(monkeypatch):
+    """API 17 pushes CHANGED about 1 ms after the change and coalesces per page itself (5 ms):
+    no throttle of zynthian's own; API 16 (polled) keeps VIEW_REREAD_MIN per page"""
+    monkeypatch.setattr(ee().anton_runtime.anton, "ANTON_API_VERSION", 17)
+    assert ee().view_reread_min() == 0.0
+    monkeypatch.setattr(ee().anton_runtime.anton, "ANTON_API_VERSION", 16)
+    assert ee().view_reread_min() == ee().VIEW_REREAD_MIN == 0.1
+
+
+@pytest.mark.parametrize("api, throttled", [(17, False), (16, True)])
+def test_a_second_changed_soon_after_a_read(step_seq, monkeypatch, api, throttled):
+    """A CHANGED 20 ms after the page's last read: read at once from API 17, below it after
+    VIEW_REREAD_MIN (a timer)"""
+    monkeypatch.setattr(ee(), "VIEW_REREAD_MIN", 0.1)
+    monkeypatch.setattr(ee().anton_runtime.anton, "ANTON_API_VERSION", api)
+    engine, processor, ze, heard = step_seq
+    steps = page_id(MK2, "Steps")
+    clock = [100.0]
+    monkeypatch.setattr(ee(), "monotonic", lambda: clock[0])
+    timers = []
+
+    class FakeTimer:
+        def __init__(self, delay, fn):
+            timers.append(round(delay, 3))
+            self.daemon = False
+
+        def start(self):
+            pass
+    monkeypatch.setattr(ee(), "Timer", FakeTimer)
+    n = len(view_reads(ze))
+    engine.request_view(steps)
+    drain_worker()
+    assert view_reads(ze, n) == [steps] and timers == []
+    clock[0] += 0.02
+    engine.request_view(steps)
+    drain_worker()
+    if throttled:
+        assert view_reads(ze, n) == [steps] and timers == [0.08]
+    else:
+        assert view_reads(ze, n) == [steps, steps] and timers == []
+
+
+def test_changed_of_one_burst_merge_and_a_duplicate_is_harmless(step_seq, monkeypatch):
+    """The CHANGED events of one poll for a page are one read (queued once); the window's duplicate
+    of the hook's CHANGED (API 17: on screen up to 50 ms later) is one more read that changes
+    nothing: no second "colors", no new zctrls"""
+    monkeypatch.setattr(ee().anton_runtime.anton, "ANTON_API_VERSION", 17)
+    engine, processor, ze, heard = step_seq
+    steps = page_id(MK2, "Steps")
+    refreshed = []
+    processor.refresh_controllers = lambda *a, **k: refreshed.append(1)
+    pad, _ = recolor(ze, steps, "4", "F49500")
+    n = len(view_reads(ze))
+    ze.views += [(0, 1, steps, 0)] * 3
+    settle()
+    assert view_reads(ze, n) == [steps] and colors(engine)[pad] == "F49500" and heard == ["colors"]
+    ze.views.append((0, 1, steps, 0))           # the duplicate
+    settle()
+    assert view_reads(ze, n) == [steps, steps] and heard == ["colors"] and refreshed == []
+
+
 def test_no_settle_read_once_the_library_reports_every_page(step_seq, monkeypatch):
     monkeypatch.setattr(ee(), "VIEW_SETTLE", 0.0)
     monkeypatch.setattr(ee(), "settle_reads_needed", lambda: False)

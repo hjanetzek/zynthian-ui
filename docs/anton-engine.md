@@ -6,7 +6,7 @@ chain's synth in zynseq's tempo, show their controls as zctrls, offer their data
 as modulation sources (docs/modulation.md), and keep their state in snapshots. They run as
 *sources* of one Anton runtime inside zynthian's process: Anton's `libanton.so.1` (repository
 anton-ctrl, checked out as `~/bastel/github/electra-one`; its `include/anton.h`, README "The
-library", `docs/zynthian-inprocess-plan.md` §8, §10-§11; ANTON_API_VERSION 8, now 12), through the ctypes
+library", `docs/zynthian-inprocess-plan.md` §8, §10-§11; ANTON_API_VERSION 8, now 17), through the ctypes
 wrapper `zynlibs/anton/anton.py` (Anton's file, copied unchanged, with the display list replayer `anton_widget.py`) and `zyngine/zynthian_anton_runtime.py`. Plan: electra-one
 `docs/zynthian-page-model.md` §4, §9, §12 (M4) and the in-process plan (L4).
 
@@ -383,9 +383,19 @@ signature: a colour change makes no new zctrls (a held pad stays held, its scrip
 hold); the new colours replace the native pages' (`_take_colors`) and the `view_listeners` hear
 `"colors"` (the Grid updates its cells in place). They are read on:
 
-- `ANTON_VIEW_CHANGED` (the source's current page; it was ignored before): that page's view again,
-  queued once and at most every `VIEW_REREAD_MIN` (0.1 s) per page (`request_view`); a view of
-  another shape (controls added or moved) regenerates as CONTROLS_CHANGED;
+- `ANTON_VIEW_CHANGED` (the page it names): that page's view again, queued once per page
+  (`request_view`: the CHANGED events that come while a read waits for the worker are one read); a
+  view of another shape (controls added or moved) regenerates as CONTROLS_CHANGED. From API 17
+  (`VIEW_PUSH_API`, push-based view events: a hook in the firmware's setters marks the page, CHANGED
+  goes out right after the firmware pass, about 1 ms after a pad's `anton_set_value`, 0-0.3 ms after
+  a script's setColor) there is no throttle of zynthian's own (`view_reread_min()` 0): the library
+  coalesces, at most one CHANGED per page and one CONTROLS_CHANGED per source per
+  `view_coalesce_ms` (the runtime passes `VIEW_COALESCE_MS`, 5 ms; trailing edge, so the last state
+  is always reported). On screen the current page's CHANGED may come twice for one change (the
+  hook's, then the window's 7E 62 up to 50 ms later): one more read that changes nothing (no
+  `"colors"`, no new zctrls). The ten-a-second poll stays the library's fallback for changes without
+  a hook (a control-set switch: 40-100 ms). Up to API 16 at most every `VIEW_REREAD_MIN` (0.1 s) per
+  page (CHANGED came from that poll then);
 - a `CONTROLS_CHANGED` whose only change is colours (the signature without them is the same);
 - the settle read (`request_settle`): up to API 15 CHANGED covers the source's current page only;
   a script's recolour of another page (a step toggled on Steps 1-8 while the source shows Steps
@@ -483,7 +493,7 @@ continuity (`lane_seq`, `lost`) and 48-byte samples without the name (the wrappe
   VM with API 13: 5.3 ms median, 10.5 ms p99 (docs/modulation.md "Timed sources").
 - **Old libraries**: the wrapper's version check is exact (`anton_api_version() ==
   ANTON_API_VERSION`), so an older library is refused as any mismatch ("Anton engine
-  unavailable: ..."): zynthian with this wrapper needs the anton-ctrl package at API 16 (the wrapper is f02ef7d's; from API 16 the settle read is off: CHANGED comes for every page).
+  unavailable: ..."): zynthian with this wrapper needs the anton-ctrl package at API 17 (the wrapper is 53102c6's, unchanged; from API 16 the settle read is off: CHANGED comes for every page; from API 17 CHANGED is pushed and re-read unthrottled, "Live colours"). API 17's `anton_set_value` (step, reset) runs the value function at the next firmware pass instead of the map pass up to 25 ms later; nothing in the engine relies on that timing (a trigger's two values and a pad's press and release are queued calls as before; `FB_HOLD` is 0.3 s).
 - The latest-value table is still filled by the library (`lane_rate`), and the default reader
   keeps its ring position; zynthian reads neither.
 

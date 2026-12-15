@@ -63,6 +63,15 @@ VIEW_PAGE_SWITCHED = 2
 VIEW_CONTROLS_CHANGED = 3
 VIEW_OVERLAY = 7             # API 15: a detail page over the current page opened (arg 1) or closed (0)
 VIEW_REREAD_MIN = 0.1        # Seconds between two reads of a page's view for its live colours (CHANGED)
+# The settle read (docs/anton-engine.md "Live colours"): up to API 15 ANTON_VIEW_CHANGED covers the
+# source's current page only, a script's recolour of another page (Step Seq's Steps pads after a
+# toggle, Clear, Multi, a length change) comes without an event. VIEW_SETTLE after a source's last
+# value or view event (its script recolours in the same pass, 40-90 ms after the value event in the
+# VM) the pages with pads and the page a layout shows are read again; a stream of events delays it
+# VIEW_SETTLE_MAX at most. From VIEW_ALL_PAGES_API on the library reports CHANGED for every page.
+VIEW_SETTLE = 0.15
+VIEW_SETTLE_MAX = 0.5
+VIEW_ALL_PAGES_API = 16
 # An encoder detent as Electra knob steps (ANTON_POT_TURN's delta, 1/64 turn; fine: ANTON_POT_TURN_FINE,
 # 1/512 turn): zynthian's encoders have 24 detents a turn, 3 steps each move a widget as far per
 # degree as the unit's knob does (include/anton.h "Knob steps")
@@ -92,6 +101,11 @@ view_listeners = []
 # (port1, port2, din1, din2, ctrl, merge).
 JACK_OUT = os.environ.get("ZYNTHIAN_ANTON_JACK_OUT", "din1")
 JACK_OUT_CODES = {"port1": 0, "port2": 1, "ctrl": 2, "din1": 3, "din2": 4, "merge": -1}   # ANTON_PORT_*
+
+
+def settle_reads_needed():
+    """True while the library reports ANTON_VIEW_CHANGED for the source's current page only"""
+    return anton_runtime.anton.ANTON_API_VERSION < VIEW_ALL_PAGES_API
 
 
 # ------------------------------------------------------------------------------
@@ -845,6 +859,9 @@ class zynthian_engine_anton(zynthian_engine):
         self.view_lock = Lock()
         self.view_pending = set()       # pages whose view is to be read again (their colours)
         self.view_read_at = {}          # page => monotonic() of its last read
+        self.settle_first = None        # monotonic() of the first event of a pending settle read
+        self.settle_last = 0.0          # ... and of its last
+        self.shown_page = None          # the page a layout showed last (page_shown)
         self.widget_frames = {}         # control => (display list bytes, generation): the latest
         self.widget_lock = Lock()
         self.watched = set()            # controls in the runtime's visible set (anton_widget_watch)
@@ -930,10 +947,9 @@ class zynthian_engine_anton(zynthian_engine):
         (the preset's formatter) kept for that value, the value into the zctrl"""
         _, cid, vid, value, _, origin, text = event
         self.on_value_text(cid, vid, value, text)
-        param = self.params_by_id.get((cid, vid))
-        if param is not None and param.kind in ("trigger", "toggle") and param.page_id != self.current_page:
-            # (a pad's colour may carry its state; CHANGED comes for the current page only)
-            self.request_view(param.page_id)
+        # (a pad's colour may carry its state; CHANGED comes for the current page only, the script
+        # recolours after this event: the settle read)
+        self.request_settle()
         self.on_value_event({"controlId": cid, "valueId": vid, "value": value,
                              "origin": ORIGINS.get(origin, origin)})
 
@@ -984,8 +1000,10 @@ class zynthian_engine_anton(zynthian_engine):
             self.page_switched(page)
         elif kind == VIEW_CHANGED:
             self.request_view(page if isinstance(page, int) and page > 0 else self.current_page)
+            self.request_settle()       # (the current page's recolour may come with others')
         elif kind == VIEW_OVERLAY:
             self.request_overlay()
+            self.request_settle()       # (a detail's open or close recolours the step picked)
 
     def page_switched(self, page):
         """The source's current page is now page (its id): kept (current_page), the page
@@ -1095,9 +1113,69 @@ class zynthian_engine_anton(zynthian_engine):
 
     def page_shown(self, page):
         """A layout shows the source's page (its id): its view is read again (its colours may have
-        changed while it wasn't the source's current page: no CHANGED for it)"""
+        changed while it wasn't the source's current page: no CHANGED for it), and with each
+        settle read (request_settle)"""
+        if isinstance(page, int) and page > 0:
+            self.shown_page = page
         if isinstance(page, int) and page != self.current_page:
             self.request_view(page)
+
+    def request_settle(self):
+        """A value or view event of the source: VIEW_SETTLE after its last one (VIEW_SETTLE_MAX
+        after the first at most) the pages whose colours may have changed without an event are read
+        again (settle_pages, request_view). Only for a library that reports CHANGED for the current
+        page only (API < VIEW_ALL_PAGES_API)."""
+        if not self.lib or not self.lib_loaded or not settle_reads_needed():
+            return
+        now = monotonic()
+        with self.view_lock:
+            self.settle_last = now
+            if self.settle_first is not None:
+                return          # (a settle read is pending: it waits for this event too)
+            self.settle_first = now
+        self._settle_after(VIEW_SETTLE)
+
+    def _settle_after(self, delay):
+        if delay <= 0:
+            self._settle()
+            return
+        timer = Timer(delay, self._settle)
+        timer.daemon = True
+        timer.start()
+
+    def _settle(self):
+        with self.view_lock:
+            if self.settle_first is None:
+                return
+            wait = min(self.settle_last + VIEW_SETTLE, self.settle_first + VIEW_SETTLE_MAX) - monotonic()
+            if wait > 0.001:
+                again = True
+            else:
+                again = False
+                self.settle_first = None
+        if again:
+            self._settle_after(wait)
+            return
+        if self.exit_flag:
+            return
+        for page in self.settle_pages():
+            self.request_view(page)
+
+    def settle_pages(self):
+        """The pages a settle read reads, not the source's current page (its CHANGED comes): a
+        source with pads (their colours may carry state: Step Seq's steps; its Mini Notes and Vel
+        knobs grey with their step) every page of the navigation and the detail pages with pads; any
+        other the page a layout shows"""
+        pads = {p.page_id for p in list(self.params) if p.kind in ("trigger", "toggle")}
+        pages = set()
+        if pads:
+            with self.widget_lock:
+                pages = {n.get("page_id") for n in self.native}
+            pages |= pads & set(self.detail_ids)
+        if self.shown_page is not None:
+            pages.add(self.shown_page)
+        pages.discard(self.current_page)
+        return sorted(p for p in pages if isinstance(p, int) and p > 0)
 
     def request_overlay(self):
         """ANTON_VIEW_OVERLAY: the current page's view (its "overlay") and the detail page's view

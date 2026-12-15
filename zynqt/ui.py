@@ -145,6 +145,7 @@ def ws_cuia_args_ok(cuia, args):
 
 class ZynUI(QObject, zynthian_websocket_feedback):
     currentScreenChanged = Signal()
+    canGoBackChanged = Signal()     # (also with every currentScreenChanged)
     statusChanged = Signal()
     busyChanged = Signal()
     startedChanged = Signal()
@@ -303,6 +304,7 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         # The daw bar's per-screen actions (docs/qt-daw-actions.md)
         self.bar_actions = BarActions(self, self)
         self.currentScreenChanged.connect(self.bar_actions.refresh)
+        self.currentScreenChanged.connect(self.canGoBackChanged)
         self._status_timer = QTimer(self, interval=200)
         self._status_timer.timeout.connect(self._poll_status)
         self._status_timer.start()
@@ -689,10 +691,17 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         """The current screen is shown as a sheet over baseScreen"""
         return self.sheet_base() is not None
 
-    @Property(bool, notify=currentScreenChanged)
+    @Property(bool, notify=canGoBackChanged)
     def canGoBack(self):
-        """There is a screen to go back to (the daw bar's back button)"""
-        return bool(self.screen_history)
+        """There is a screen to go back to, or BACK does something on this one (its can_back(): a
+        Grid layout's detail page to close; the daw bar's back button)"""
+        if self.screen_history:
+            return True
+        can_back = getattr(self._screen_obj(), "can_back", None)
+        try:
+            return bool(can_back()) if callable(can_back) else False
+        except Exception:
+            return False
 
     @Property(str, notify=currentScreenChanged)
     def layoutPanel(self):

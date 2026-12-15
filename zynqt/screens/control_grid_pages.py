@@ -45,12 +45,13 @@ def encoders():
 MAX_CELLS = max(c * r for c, r in LAYOUTS.values())
 POT_TOUCH_MS = 600              # an encoder on a widget is "touched" until this long after its last turn
 # ANTON_TOUCH_* / ANTON_POT_* (electra-one include/anton.h)
-TOUCH_DOWN, TOUCH_MOVE, TOUCH_UP, TOUCH_CLICK, TOUCH_DOUBLECLICK = 1, 2, 3, 5, 6
+TOUCH_DOWN, TOUCH_MOVE, TOUCH_UP, TOUCH_LONG, TOUCH_CLICK, TOUCH_DOUBLECLICK = 1, 2, 3, 4, 5, 6
 POT_TOUCH_DOWN, POT_CHANGE, POT_TOUCH_UP = 1, 2, 3
 # A widget cell's touch points (WidgetGestures; docs/qt-grid-layout.md "Widget cells"), in
 # logical px (Qt's device-independent pixels: the device pixel ratio is applied)
 TAP_SLOP_PX = 8                 # a press moving less than this before its release is a tap
 TAP_MS = 500                    # ... released within this
+LONG_MS = 500                   # held this long (moved less than TAP_SLOP_PX): ANTON_TOUCH_LONG (API 15)
 DOUBLE_TAP_MS = 400             # a second tap this soon after the first, ...
 DOUBLE_TAP_PX = 24              # ... this near it: DoubleClick
 DRAG_PX_PER_TURN = 150          # a drag this long turns a widget's knob one encoder turn:
@@ -59,7 +60,7 @@ DRAG_STEPS_PER_PX = DRAG_STEPS_PER_TURN / DRAG_PX_PER_TURN
 
 
 class _Point:
-    __slots__ = ("x", "y", "t", "dragging", "moved", "pot", "pos", "rest", "lx", "ly")
+    __slots__ = ("x", "y", "t", "dragging", "moved", "pot", "pos", "rest", "lx", "ly", "long", "timer")
 
     def __init__(self, x, y, t):
         self.x, self.y, self.t = x, y, t
@@ -68,7 +69,9 @@ class _Point:
         self.pot = None         # (cell, potId) it turns (a drag on a widget with knob callbacks)
         self.pos = -1           # the place it was pressed at
         self.rest = 0.0         # px not yet turned into steps
-        self.lx = self.ly = 0.0
+        self.lx = self.ly = 0.0     # where it is, in the widget's logical coordinates
+        self.long = False       # ANTON_TOUCH_LONG sent (no Click after it)
+        self.timer = None       # the long press's timer (stop())
 
 
 class WidgetGestures:
@@ -80,11 +83,15 @@ class WidgetGestures:
     pressed at (GridModel.pot_at): ANTON_POT_TOUCH_DOWN, ANTON_POT_TURN steps (DRAG_STEPS_PER_PX;
     up = more, and right = more on a cell wider than tall: the larger of the two movements), then
     ANTON_POT_TOUCH_UP. Fine (ANTON_POT_TURN_FINE) while another finger rests on the cell (pressed, not
-    moved past TAP_SLOP_PX)."""
+    moved past TAP_SLOP_PX). A long press (API 15) on a widget whose script has a touch callback
+    (hasTouchCallback): held LONG_MS without moving past TAP_SLOP_PX, ANTON_TOUCH_LONG once while
+    the finger is down (Down, Move..., Long, Move..., Up), and no Click after it.
+    schedule(ms, fn): a timer calling fn after ms, its handle has stop() (the proxy's QTimer)."""
 
-    def __init__(self, proxy, clock=None):
+    def __init__(self, proxy, clock=None, schedule=None):
         self.proxy = proxy      # GridPagesCellProxy
         self.clock = clock or (lambda: time.monotonic() * 1000.0)
+        self.schedule = schedule
         self.points = {}        # touch id -> _Point
         self.last_tap = (-1e9, 0.0, 0.0)    # (t, x, y)
 
@@ -101,18 +108,23 @@ class WidgetGestures:
             if p is not None:
                 self._end(tid, p)
             p = self.points[tid] = _Point(x, y, now)
+            p.lx, p.ly = lx, ly
             p.pos = proxy.place_at(x / w if w > 0 else 0, y / h if h > 0 else 0)
             proxy.widgetTouched(TOUCH_DOWN, lx, ly, tid)
             proxy.push(p.pos, True, tid)
+            if self.schedule is not None and proxy.widget_long():
+                p.timer = self.schedule(LONG_MS, lambda: self.long_press(tid, p))
             return
         if p is None:
             return
+        p.lx, p.ly = lx, ly
         proxy.widgetTouched(event, lx, ly, tid)
         if event == TOUCH_MOVE:
             if not p.dragging:
                 if math.hypot(x - p.x, y - p.y) < TAP_SLOP_PX:
                     return
                 p.dragging = p.moved = True
+                self._stop_long(p)
                 p.pot = proxy.knob_down(p.pos)
                 p.x, p.y = x, y         # turning from here: no jump at the threshold
                 return
@@ -131,14 +143,35 @@ class WidgetGestures:
         if event != TOUCH_UP:
             return
         self._end(tid, p)
-        if cancel or p.dragging or now - p.t > TAP_MS:
+        if cancel or p.dragging or p.long or now - p.t > TAP_MS:
             return
         t0, x0, y0 = self.last_tap
         second = now - t0 < DOUBLE_TAP_MS and math.hypot(x - x0, y - y0) < DOUBLE_TAP_PX
         proxy.widgetTouched(TOUCH_DOUBLECLICK if second else TOUCH_CLICK, lx, ly, tid)
         self.last_tap = (-1e9, 0.0, 0.0) if second else (now, x, y)
 
+    def long_press(self, tid, p=None):
+        """The long press's time came for touch tid (its timer): ANTON_TOUCH_LONG while that touch
+        is still down, not dragged, and its widget's script has a touch callback. True: sent"""
+        q = self.points.get(tid)
+        if q is None or (p is not None and q is not p) or q.dragging or q.long or not self.proxy.widget_long():
+            return False
+        q.timer = None
+        q.long = True
+        self.proxy.widgetTouched(TOUCH_LONG, q.lx, q.ly, tid)
+        return True
+
+    @staticmethod
+    def _stop_long(p):
+        if p.timer is not None:
+            try:
+                p.timer.stop()
+            except Exception:
+                pass
+            p.timer = None
+
     def _end(self, tid, p):
+        self._stop_long(p)
         self.points.pop(tid, None)
         self.proxy.push(p.pos, False, tid)
         if p.pot is not None:
@@ -168,6 +201,15 @@ class _FrameRelay(QObject):
         self.frame.emit(engine, control)
 
 
+class _ViewRelay(QObject):
+    """A source's view changes (its colours, its detail page: zynthian_engine_anton.view_listeners)
+    from the runtime's worker thread to the UI thread"""
+    view = Signal(object, str)
+
+    def __call__(self, engine, what):
+        self.view.emit(engine, what)
+
+
 class _PageRelay(QObject):
     """A source's page switches (ANTON_VIEW_PAGE_SWITCHED) from the poller thread to the UI thread"""
     page = Signal(object, int)
@@ -186,21 +228,41 @@ class GridPagesCellProxy(ControllerProxy):
     cellChanged = Signal()
     frameChanged = Signal()     # a widget cell's new frame
 
-    def __init__(self, index, control, owner):
+    def __init__(self, index, control, owner, detail=False):
         super().__init__(0, control)
         self.changed.connect(self.cellChanged)
         self.pos = index
         self.owner = owner      # GridPagesModel
+        self.detail = detail    # a place of the detail page's panel (over the page's)
         self.cell = None        # the model's GridCell starting here, None
         self._frame = QByteArray()
         self._generation = 0
-        self.gestures = WidgetGestures(self)
+        self._long_timers = set()
+        self.gestures = WidgetGestures(self, schedule=self._schedule)
         self._held = None       # the momentary controller this cell's touch holds (pressAt)
         self._pushed = {}       # touch id => push_target its touch pushes (a switch callback)
 
     @property
     def model(self):
         return self.owner.model
+
+    def _schedule(self, ms, fn):
+        """A single shot timer (WidgetGestures' long press), stop() ends it"""
+        timer = QTimer(self, singleShot=True, interval=ms)
+
+        def fire():
+            self._long_timers.discard(timer)
+            timer.deleteLater()
+            fn()
+        timer.timeout.connect(fire)
+        self._long_timers.add(timer)
+        timer.start()
+        return timer
+
+    def widget_long(self):
+        """A long press on it is ANTON_TOUCH_LONG: a widget whose script has a touch callback"""
+        c = self.cell
+        return c is not None and c.is_widget and c.engine is not None and bool(c.widget.get("touch_callback"))
 
     def set_cell(self, cell):
         was = self.cell
@@ -235,7 +297,8 @@ class GridPagesCellProxy(ControllerProxy):
     @Property(bool, notify=stateChanged)
     def covered(self):
         """Part of a wider cell to its left (not drawn)"""
-        return self.cell is None and self.model.cell_at(self.pos) is not None
+        m = self.model
+        return self.cell is None and m.cell_at(self.pos, m.detail_cells if self.detail else m.page_cells) is not None
 
     @Property(int, notify=stateChanged)
     def span(self):
@@ -506,9 +569,10 @@ class GridPagesCellProxy(ControllerProxy):
     @Slot(float)
     def optionsAt(self, dx):
         """A long press: the controller's detail view (its modulation, its MIDI learn and the
-        options; docs/qt-grid-layout.md "Modulation")"""
+        options; docs/qt-grid-layout.md "Modulation"); not on a momentary pad (its press and
+        release pass through as they happen: a script may time the hold, Step Seq's steps)"""
         column = self._column(dx)
-        if self._held is not None:
+        if self._held is not None or (self.cell is not None and self.model.momentary_at(self._place(column))):
             return      # a pad held for long: still held, no options
         if self._select(column) >= 0:
             z = self.model.zctrl_at(self._place(column))
@@ -564,6 +628,9 @@ class GridPagesModel(QObject):
         self.model.on_screen = self._on_screen
         self.model.add_listener(self._event)
         self._cells = [GridPagesCellProxy(i, control, self) for i in range(MAX_CELLS)]
+        # the places of a detail page's panel, over the page's (docs/qt-grid-layout.md "Detail pages")
+        self._detail_cells = [GridPagesCellProxy(i, control, self, detail=True) for i in range(MAX_CELLS)]
+        self._shown_page = None     # (engine, page id) the layout last showed (its colours read again)
         self._following = False
         self._watched = set()       # (engine, control) of the widgets in the runtime's visible set
         self._pot_touch = {}        # (engine, control, pot) => QTimer: an encoder touching a widget
@@ -575,9 +642,13 @@ class GridPagesModel(QObject):
         module = _electra_engine_module()
         self._page_relay = _PageRelay(self)
         self._page_relay.page.connect(self.source_page_switched)
+        self._view_relay = _ViewRelay(self)
+        self._view_relay.view.connect(self.source_view_changed)
         if module is not None:
             module.frame_listeners.append(self._relay)
             module.page_listeners.append(self._page_relay)
+            if hasattr(module, "view_listeners"):
+                module.view_listeners.append(self._view_relay)
 
     # The owner (ChainControl)
 
@@ -635,6 +706,75 @@ class GridPagesModel(QObject):
         except Exception as e:
             logging.debug(f"source page {page} of {proc}: {e}")
 
+    # A source's live colours and its detail page (docs/qt-grid-layout.md "Detail pages", "Live
+    # colours")
+
+    def source_view_changed(self, engine, what):
+        """A source's controls changed colour ("colors") or its detail page opened or closed
+        ("detail"; UI thread): the cells take the colours in place, the model shows or hides the
+        panel (the selection moves into it and back)"""
+        if what == "detail":
+            slot = self.model.current_slot
+            if slot is not None and getattr(slot.processor, "engine", None) is engine:
+                self.model.update_detail()
+            else:
+                self.model.update_colors(engine)
+            return
+        if self.model.update_colors(engine):
+            for p in self._cells + self._detail_cells:
+                p.stateChanged.emit()
+            self._buttons_seen = None
+            self.buttonsChanged.emit()
+
+    def _page_shown(self):
+        """The page shown is a source's native page: its view is read again (its colours) once"""
+        m = self.model
+        slot, page = m.current_slot, m.current_page
+        engine = getattr(slot.processor, "engine", None) if slot is not None and slot.processor else None
+        key = (engine, page.page_id) if page is not None and page.native and engine is not None else None
+        if key == self._shown_page:
+            return
+        self._shown_page = key
+        if key is not None and self.control.shown and hasattr(engine, "page_shown"):
+            try:
+                engine.page_shown(page.page_id)
+            except Exception as e:
+                logging.debug(f"page shown {page.page_id} of {engine}: {e}")
+
+    def close_detail(self):
+        """A detail page shows: closed (the source's anton_detail_close; the panel goes when its
+        ANTON_VIEW_OVERLAY comes back). False: none shows (back does what it does without one)"""
+        d = self.model.detail
+        if d is None or d.engine is None or not hasattr(d.engine, "detail_close"):
+            return False
+        try:
+            return bool(d.engine.detail_close())
+        except Exception as e:
+            logging.warning(f"grid detail close: {e}")
+            return False
+
+    @Slot()
+    def closeDetail(self):
+        """A touch outside the detail page's panel"""
+        self.close_detail()
+
+    @Property(bool, notify=layoutChanged)
+    def detailShown(self):
+        return self.model.detail is not None
+
+    @Property("QVariantMap", notify=layoutChanged)
+    def detail(self):
+        """The detail page's panel: name, row, column, columns, rows (its cells on the page's grid),
+        {} without one"""
+        d = self.model.detail
+        if d is None:
+            return {}
+        return {"name": d.name, "row": d.row, "column": d.column, "columns": d.columns, "rows": d.rows}
+
+    @Property("QVariantList", constant=True)
+    def detailCellList(self):
+        return self._detail_cells
+
     # Widget cells: the visible set, frames, knobs
 
     def sync_watch(self):
@@ -651,7 +791,7 @@ class GridPagesModel(QObject):
         for engine, control in want - self._watched:
             engine.widget_watch(control, True)
         self._watched = want
-        for p in self._cells:
+        for p in self._cells + self._detail_cells:
             key = p.widget_key
             if key is not None:
                 p.set_frame(*key[0].widget_frame(key[1]))
@@ -660,7 +800,7 @@ class GridPagesModel(QObject):
         """A widget's new frame (UI thread): the latest one into its cell"""
         if (engine, control) not in self._watched:
             return
-        for p in self._cells:
+        for p in self._cells + self._detail_cells:
             if p.widget_key == (engine, control):
                 p.set_frame(*engine.widget_frame(control))
 
@@ -806,11 +946,11 @@ class GridPagesModel(QObject):
         self.button_press(n, down)
 
     def proxies_of(self, zctrl):
-        return [p for p in self._cells if p.cell is not None and zctrl in p.cell.zctrls]
+        return [p for p in self._cells + self._detail_cells if p.cell is not None and zctrl in p.cell.zctrls]
 
     def cells_shown(self):
         """The cells with a controller (the modulation indicator polls them)"""
-        return [p for p in self._cells if p.zctrl is not None]
+        return [p for p in self._cells + self._detail_cells if p.zctrl is not None]
 
     def _sync_lanes(self):
         """The lanes page shown: the modulation view lists the processor's lanes"""
@@ -822,7 +962,8 @@ class GridPagesModel(QObject):
 
     @property
     def cells(self):
-        return self._cells
+        """The page's places and the detail panel's"""
+        return self._cells + self._detail_cells
 
     # The model's hooks: zynthian selects, then follows
 
@@ -839,11 +980,13 @@ class GridPagesModel(QObject):
             self._sync()
             self.sync_watch()
             self._sync_lanes()
+            self._page_shown()
             self.layoutChanged.emit()
             self.stateChanged.emit()
             self.control.grid_pages_state_changed()
+            self._can_back_changed()
         elif event == "state":
-            for p in self._cells:
+            for p in self._cells + self._detail_cells:
                 p.stateChanged.emit()
             self.stateChanged.emit()
             self.control.grid_pages_state_changed()
@@ -853,11 +996,24 @@ class GridPagesModel(QObject):
 
     def _sync(self):
         m = self.model
-        starts = {}
-        for c in m.cells:
-            starts[c.row * m.columns + c.column] = c
-        for i, p in enumerate(self._cells):
-            p.set_cell(starts.get(i) if i < m.columns * m.rows else None)
+        for cells, proxies in ((m.page_cells, self._cells), (m.detail_cells, self._detail_cells)):
+            starts = {}
+            for c in cells:
+                starts[c.row * m.columns + c.column] = c
+            for i, p in enumerate(proxies):
+                p.set_cell(starts.get(i) if i < m.columns * m.rows else None)
+
+    def _can_back_changed(self):
+        """The detail page shown or gone: the daw bar's back button (zyn.canGoBack) may change"""
+        shown = self.model.detail is not None
+        if shown != getattr(self, "_detail_was", False):
+            self._detail_was = shown
+            signal = getattr(self.control.ui, "canGoBackChanged", None)
+            if signal is not None:
+                try:
+                    signal.emit()
+                except Exception:
+                    pass
 
     # QML
 

@@ -2,7 +2,9 @@
 usage_text='Copy this checkout'"'"'s Python code into the zynthian-ui installed on the device (or the QEMU
 VM with -V), for testing changes without building packages.
 
-Usage: sync_ui.sh [-c CONFIG] [-H HOST] [-u USER] [-P PORT] [-V] [-r | -R [-t SECONDS]] [-q] [-n]
+Usage: sync_ui.sh [-c CONFIG] [-H HOST] [-u USER] [-P PORT] [-V | --vm NAME] [-r | -R [-t SECONDS]] [-q] [-n]
+
+  --vm NAME  an overlay VM (tools/vm_new.sh; Nura or Arch, docs/qemu-testing.md): its SSH port
 
   -r   restart the kiosk session afterwards (systemctl restart tinydm), so zynthian runs the new code
   -R   restart only zynthian (CUIA RESTART_UI over OSC: the launcher starts it again inside the
@@ -22,7 +24,8 @@ Usage: sync_ui.sh [-c CONFIG] [-H HOST] [-u USER] [-P PORT] [-V] [-r | -R [-t SE
 Copies what desktop/install.sh installs as Python: zyngui, zyngine, zynconf, zynautoconnect, zynqt,
 the zynlibs modules, fonts, icons, img, lv2 (widget bundles), the main scripts, the launcher and its environment (desktop/zynthian_desktop.sh, _env.sh), into /usr/share/zynthian/zynthian-ui
 (over ssh, with sudo; old files of these directories are removed first, so deleted modules go
-too; files other packages install there, as the zyngine/ctrldev drivers of drivenbymoss, are kept).
+too; files other packages install there, as the zyngine/ctrldev drivers of drivenbymoss, are kept:
+apk'"'"'s database on Nura, pacman'"'"'s on Arch).
 Native libraries (zynlibs/*/build, zyncoder) are not copied: changes to them need the
 package (nura-builds'"'"' deploy.sh). The next package upgrade replaces the copied files.'
 set -eu
@@ -78,10 +81,15 @@ echo "$files" | (cd "$checkout" && tar -cf - -T -) |
 	dev "set -e; t=\$(mktemp -d); tar -C \"\$t\" -xf -
 		cd $dst
 		# Keep the files other packages install into these directories (drivenbymoss's
-		# zyngine/ctrldev drivers, zyncoder's module): copy them into the new tree first
-		awk -v pre=\"${dst#/}/\" '/^P:/ { p = substr(\$0, 3) } /^F:/ { d = substr(\$0, 3) }
-			/^R:/ && p != \"zynthian-ui\" && index(d \"/\", pre) == 1 { f = d \"/\" substr(\$0, 3); print substr(f, length(pre) + 1) }' \
-			/lib/apk/db/installed | while read -r f; do [ -e \"\$f\" ] && echo \"\$f\"; done |
+		# zyngine/ctrldev drivers, zyncoder's module): copy them into the new tree first. The
+		# package database: apk's (Nura), else pacman's (Arch)
+		{ if [ -f /lib/apk/db/installed ]; then
+			awk -v pre=\"${dst#/}/\" '/^P:/ { p = substr(\$0, 3) } /^F:/ { d = substr(\$0, 3) }
+				/^R:/ && p != \"zynthian-ui\" && index(d \"/\", pre) == 1 { f = d \"/\" substr(\$0, 3); print substr(f, length(pre) + 1) }' \
+				/lib/apk/db/installed
+		elif command -v pacman >/dev/null; then
+			pacman -Ql | awk -v pre=\"$dst/\" '\$1 != \"zynthian-ui\" && index(\$2, pre) == 1 && \$2 !~ /\/\$/ { print substr(\$2, length(pre) + 1) }'
+		fi; } | while read -r f; do [ -e \"\$f\" ] && echo \"\$f\"; done |
 			tar -cf - -T - | tar -C \"\$t\" -xkf - 2>/dev/null || true
 		for d in $dirs; do [ -d \"\$t/\$d\" ] || continue; sudo rm -rf \"\$d\"; sudo cp -R \"\$t/\$d\" .; done
 		sudo cp -R \"\$t\"/zynlibs .

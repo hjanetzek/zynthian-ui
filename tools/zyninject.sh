@@ -1,13 +1,13 @@
 #!/bin/sh
 usage_text='Run a Python script inside the running zynthian on the device and print its result.
 
-Usage: zyninject.sh [-c CONFIG] [-H HOST] [-u USER] [-P PORT] [-V] [-s NAME=VALUE]... [-t TIMEOUT] SCRIPT
+Usage: zyninject.sh [-c CONFIG] [-H HOST] [-u USER] [-P PORT] [-V | --vm NAME] [-s NAME=VALUE]... [-t TIMEOUT] SCRIPT
 
   -s NAME=VALUE  replace the line "NAME = ..." in SCRIPT (a parameter), e.g. -s DURATION=20
   -t TIMEOUT     seconds to wait for the result (default 60)
 
 The script runs in zynthian'"'"'s main thread (where Tk or Qt lives), from the event loop like a
-timer callback (Tk UI: zynthian_main.py, Tk after(); Qt UI: zynthian_qt_main.py, QTimer): sys.remote_exec() (Python 3.14, needs sudo on the device) only injects a
+timer callback (Tk UI: zynthian_main.py, Tk after(); Qt UI: zynthian_qt_main.py, QTimer): sys.remote_exec() (Python 3.14, needs sudo on the device: Yama'"'"'s ptrace_scope 1 on Nura and Arch) only injects a
 bootstrap that schedules it. Running it directly at the point where remote_exec interrupts
 the main thread can deadlock zynthian: that point may be inside code holding one of its
 locks. The script writes its result to the file in its OUTPUT variable, which this tool
@@ -87,6 +87,6 @@ i=0
 while [ ! -f '$output' ] && [ \$i -lt $((timeout * 20)) ]; do sleep 0.05; i=\$((i + 1)); done
 [ -f '$output' ] && sleep 0.05
 rm -f '$remote' '$remote.boot.py'
-[ -f '$output' ] || { echo 'no result after ${timeout} s; errors are in ~/.local/state/tinydm.log' >&2; exit 1; }
+[ -f '$output' ] || { echo 'no result after ${timeout} s; errors are in zynthian'\''s log (Nura: ~/.local/state/tinydm.log, Arch: journalctl -t zynthian-kiosk)' >&2; exit 1; }
 sed 's|/usr/share/zynthian/zynthian-ui/||g; s|/usr/share/zynthian/python/||g; s|/usr/lib/python3[.0-9]*/||g' '$output'
 rm -f '$output'"

@@ -1,6 +1,7 @@
 #!/bin/sh
 # Shared option handling of the tools: device address from the pmbootstrap config, as nura-builds' deploy.sh;
-# -P PORT for another SSH port, -V for the local QEMU VM (user@127.0.0.1:2222, docs/qemu-testing.md).
+# -P PORT for another SSH port, -V for the local QEMU VM (user@127.0.0.1:2222, docs/qemu-testing.md),
+# --vm NAME for an overlay VM (tools/vm_new.sh, Nura or Arch: its SSH port from NAME/vm.env).
 # Sourced by the tools after setting $usage_text; leaves the remaining arguments in "$@".
 
 cfg=$HOME/.config/pmbootstrap-zynthian.cfg
@@ -12,9 +13,20 @@ ssh_opts="-o BatchMode=yes"
 
 usage() { printf '%s\n' "$usage_text"; exit "${1:-0}"; }
 
-# Options common to all tools; a tool's own options are passed in $tool_opts (getopts letters)
+# --vm NAME: an overlay under $ZYN_VM_BASE (tools/vm_new.sh, either distro), like -V on its port
+vm_target() {
+	d=$1
+	case $d in */*) ;; *) d=${ZYN_VM_BASE:-${NURA_QEMU_DRIVE:-/mnt/ssd860/qemu}}/$d ;; esac
+	port=$(sed -n 's/^SSH_PORT=//p' "$d/vm.env" 2>/dev/null | head -n 1)
+	[ -n "$port" ] || { echo "--vm $1: no VM ($d/vm.env; tools/vm_new.sh list)" >&2; exit 1; }
+	host=127.0.0.1; user=${user:-user}
+	ssh_opts="$ssh_opts -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR"
+}
+
+# Options common to all tools; a tool's own options are passed in $tool_opts (getopts letters).
+# Long options through getopts' "-:": --vm NAME, --vm=NAME
 parse_common() {
-	while getopts "c:H:u:P:Vh${tool_opts:-}" opt; do
+	while getopts "c:H:u:P:Vh${tool_opts:-}-:" opt; do
 		case $opt in
 			c) cfg=$OPTARG ;;
 			H) host=$OPTARG ;;
@@ -24,6 +36,18 @@ parse_common() {
 			V) host=127.0.0.1; user=${user:-user}; port=${NURA_VM_PORT:-2222}
 			   ssh_opts="$ssh_opts -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR" ;;
 			h) usage ;;
+			-)
+				case $OPTARG in
+					vm=*) vm_target "${OPTARG#vm=}" ;;
+					vm)
+						[ "$OPTIND" -le $# ] || usage 1
+						eval "vm_target \"\${$OPTIND}\""
+						OPTIND=$((OPTIND + 1))
+						;;
+					help) usage ;;
+					*) usage 1 ;;
+				esac
+				;;
 			\?) usage 1 ;;
 			*) tool_opt "$opt" "${OPTARG:-}" ;;
 		esac

@@ -890,7 +890,8 @@ class MiniSectionTest(unittest.TestCase):
             self.assertEqual(cells(seen, M.HOST_CELL_KIND, 32, 16), [3, 4, 4, 4, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0])
             self.assertEqual(cells(seen, M.HOST_CELL_ENABLED, 32, 9), [True] * 4 + [False] * 4 + [True])
             self.assertEqual(cells(seen, M.HOST_CELL_SET, 32, 16), [r for r in range(4) for _ in range(4)])
-            self.assertEqual(seen[M.HOST_CELL_COLOR | 32 << 16], (0xF4, 0x95, 0x00))
+            # Run's colour (F49500), dimmed: a toggle that is off (the JAM draws only the colour)
+            self.assertEqual(seen[M.HOST_CELL_COLOR | 32 << 16], (0x49, 0x2D, 0x00))
             self.assertEqual(cells(seen, M.HOST_CELL_KIND, 48, 24), [0] * 24, "nothing after the buttons")
 
     def test_rows_capped_at_six(self):
@@ -1019,6 +1020,334 @@ class MiniSectionTest(unittest.TestCase):
         self.assertEqual((kind, pages[page].title), ("page", "Lower"))
         screen.apply()
         self.assertEqual(self.sel()[1], 2)
+
+
+ANTON_DATA = zynstubs.UI_DIR / "tests" / "unit" / "data" / "anton"
+STEP_SECTION = MINI_SECTION    # the Step Seq source's slot: after Helm
+STEP_PAGE = 3                  # its first host page: after Helm's three
+ON, OFF, PICKED, WHITE = (0xF4, 0x95, 0x00), (0x5A, 0x5A, 0x5A), (0x03, 0xA5, 0x98), (0xFF, 0xFF, 0xFF)
+
+
+class AntonModule:
+    """zynthian_engine_anton importable for its page functions (its wrapper zynlibs.anton stubbed
+    while it is imported; the modules restored after)"""
+
+    NAMES = ("zynlibs.anton", "zynlibs.anton.anton", "zyngine.zynthian_anton_runtime", "zyngine.zynthian_engine_anton")
+
+    def __enter__(self):
+        import importlib
+        import types
+        self.saved = {name: sys.modules.get(name) for name in self.NAMES}
+        pkg, lib = types.ModuleType("zynlibs.anton"), types.ModuleType("zynlibs.anton.anton")
+
+        class AntonError(Exception):
+            pass
+        lib.__getattr__ = lambda name: AntonError if name == "AntonError" else 0
+        pkg.anton = lib
+        sys.modules.update({"zynlibs.anton": pkg, "zynlibs.anton.anton": lib})
+        sys.modules.pop("zyngine.zynthian_engine_anton", None)     # (ViewListeners' stand-in)
+        return importlib.import_module("zyngine.zynthian_engine_anton")
+
+    def __exit__(self, *args):
+        for name, module in self.saved.items():
+            if module is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = module
+
+
+class StepSeqEngine(MiniEngine):
+    """anton-ctrl's Step_Seq (tests/unit/data/anton/step-seq-*.json) as the Anton engine shows it
+    to the Grid model: its native pages (the colours live: change them in ``native``), its "Step"
+    detail page (``open()`` / ``close()`` set the overlay of the detail-open recording; the
+    engine's own get_anton_detail), pushes, widget knobs and detail closes recorded"""
+
+    def __init__(self, device="mini"):
+        import json
+        import threading
+        super().__init__()
+        pages = json.loads((ANTON_DATA / f"step-seq-{device}-pages-native.json").read_text())
+        opened = json.loads((ANTON_DATA / f"step-seq-{device}-detail-native.json").read_text())
+        ids = {p["id"] for p in pages[0]["pages"] if p.get("detail")}
+        with AntonModule() as ee:
+            self.params, self.screens = ee.params_from_pages(pages, ids)
+            self.widgets_all = ee.widgets_from_pages(pages, self.params)
+            nav = [v for v in pages if v["page"]["id"] not in ids]
+            self.native = ee.native_pages(nav, self.params, self.widgets_all)
+            self.detail_native = {v["page"]["id"]: ee.native_pages([v], self.params, self.widgets_all)[0]
+                                  for v in opened if v["page"]["id"] in ids}
+            self._get_detail = ee.zynthian_engine_anton.get_anton_detail
+        self.widgets = [w for w in self.widgets_all if w["page_id"] not in ids]
+        self.opened = opened[0]["overlay"]
+        self.overlay = None
+        self.widget_lock = threading.Lock()
+        self.switches, self.pots, self.closes = [], [], 0
+        self.name = "AT/Step Seq"
+
+    def get_anton_pages(self):
+        return self.native
+
+    def get_anton_widgets(self):
+        return [dict(w) for w in self.widgets]
+
+    def get_anton_detail(self):
+        return self._get_detail(self)
+
+    def detail_close(self):
+        self.closes += 1
+        return self.overlay is not None
+
+    def switch_control(self, control, pot, down):
+        self.switches.append((control, pot, bool(down)))
+        return True
+
+    def widget_pot(self, control, pot, event, delta=0, fine=False, steps=None):
+        self.pots.append((control, pot, event, delta))
+        return True
+
+    def recolor(self, name, color, page=0):
+        """A control's colour in the page view of native page `page` (the script's setColor)"""
+        c = next(c for c in self.native[page]["controls"] if c["name"] == name)
+        c["color"] = color
+        return c["control"]
+
+
+def step_seq_processor(state, device="mini"):
+    """A Lua source with anton-ctrl's Step_Seq on the active chain after Helm: a zctrl per value
+    (the detail page's too: on no screen), its engine the StepSeqEngine"""
+    from zyngine.zynthian_controller import zynthian_controller
+    engine = StepSeqEngine(device)
+    proc = state.add_processor(1, "Step Seq", [(title, list(symbols)) for title, symbols in engine.screens],
+                               type="MIDI Tool")
+    chain = state.chain_manager.get_active_chain()
+    chain.processors.remove(proc)
+    chain.processors.insert(STEP_SECTION, proc)
+    proc.controllers_dict = {p.symbol: zynthian_controller(engine, p.symbol, dict(p.options, processor=proc))
+                             for p in engine.params}
+    for title, symbols in engine.screens:
+        proc.ctrl_screens_dict[title] = [proc.controllers_dict[s] for s in symbols]
+    proc.engine = proc.zengine = engine
+    engine.processor = proc
+    return proc
+
+
+class ViewListeners:
+    """zynthian_engine_anton's view_listeners as the driver finds it (sys.modules) while a test
+    runs"""
+
+    def __enter__(self):
+        import types
+        self.saved = sys.modules.get(ANTON_ENGINE)
+        module = types.ModuleType(ANTON_ENGINE)
+        module.view_listeners = []
+        sys.modules[ANTON_ENGINE] = module
+        return module.view_listeners
+
+    def __exit__(self, *args):
+        if self.saved is None:
+            sys.modules.pop(ANTON_ENGINE, None)
+        else:
+            sys.modules[ANTON_ENGINE] = self.saved
+
+
+ANTON_ENGINE = "zyngine.zynthian_engine_anton"
+
+
+@unittest.skipUnless(grid_model_available(), f"no Grid model in {zynstubs.UI_DIR}")
+class AntonLiveTest(unittest.TestCase):
+    """An Anton source's live colours and its detail page on the host's pages (Grid mode):
+    anton-ctrl's Step_Seq, its steps' state in the pads' colours, its "Step" detail page"""
+
+    setUp = HostPagesTest.setUp
+    run_commands = HostPagesTest.run_commands
+    report = HostPagesTest.report
+    sel = GridModeTest.sel
+    cell = MiniSectionTest.cell
+
+    def source(self, device="mini"):
+        self.listeners = self.enterContext(ViewListeners())
+        self.proc = step_seq_processor(self.state, device)
+        self.engine = self.proc.engine
+        self.commands = handler(self.state)
+        self.run_commands(GRID_SHOW, f"int\thostpage\tsection\t{STEP_SECTION}")
+        self.report()
+        return self.seen[M.HOST_PAGE_EPOCH]
+
+    def view(self, what):
+        """The engine's view event, as its worker thread sends it (zynthian_engine_anton)"""
+        for listener in list(self.listeners):
+            listener(self.engine, what)
+
+    def test_mini_step_colours_follow_the_page_view(self):
+        """A step toggled (its pad's colour in the page view): the fast pass re-reports the pad's
+        colour as it is and its on state, nothing else"""
+        epoch = self.source()
+        self.assertEqual(len(self.listeners), 1, "the host pages listen to the Anton engine")
+        seen = self.seen
+        self.assertEqual((seen[M.HOST_PAGE_COLUMNS], seen[M.HOST_PAGE_ROWS], seen[M.HOST_PAGE_SELECTED]), (8, 6, STEP_PAGE))
+        self.assertEqual(cells(seen, M.HOST_CELL_NAME, 0, 8), [str(i) for i in range(1, 9)])
+        self.assertEqual(cells(seen, M.HOST_CELL_COLOR, 0, 8), [ON, ON, ON, OFF, ON, ON, ON, ON])
+        self.assertEqual(cells(seen, M.HOST_CELL_ON, 0, 8), [True, True, True, False, True, True, True, True])
+        self.engine.recolor("4", "F49500")
+        self.engine.recolor("1", "5A5A5A")
+        self.engine.recolor("3", "03A598")
+        self.view("colors")
+        out = self.report(full=False)
+        self.assertEqual(out, {M.HOST_CELL_COLOR | 3 << 16: ON, M.HOST_CELL_ON | 3 << 16: True,
+                               M.HOST_CELL_COLOR | 0 << 16: OFF, M.HOST_CELL_ON | 0 << 16: False,
+                               M.HOST_CELL_COLOR | 2 << 16: PICKED})
+        self.assertEqual(self.report(full=False), {})
+        # Another Mini page's (Steps 9-16, row 1) too; the full pass has nothing new
+        self.engine.recolor("12", "F49500", page=1)
+        self.view("colors")
+        self.assertEqual(self.report(full=False), {M.HOST_CELL_COLOR | 11 << 16: ON, M.HOST_CELL_ON | 11 << 16: True})
+        self.assertEqual(self.report(), {})
+        self.assertEqual(self.seen[M.HOST_PAGE_EPOCH], epoch)
+        # A step's pad pressed: its push (the script times the hold)
+        self.cell(3, epoch, "down")
+        self.assertEqual(self.engine.switches[-1], (474, 4, True), "the pad's push (its switch callback)")
+
+    def test_mini_multi_lit_by_its_value(self):
+        """Multi (context button 1, a toggle pad of the shared MULTI): lit by its value (white),
+        dimmed when off; a press pushes it (the script toggles MULTI) and toggles it"""
+        epoch = self.source()
+        multi = 6 * 8      # the buttons after the 6 Mini rows: row 0's first
+        seen = self.seen
+        self.assertEqual(cells(seen, M.HOST_CELL_NAME, multi, 4), ["Multi", "Clear", "Prev", "Next"])
+        self.assertEqual(cells(seen, M.HOST_CELL_KIND, multi, 4), [3, 4, 4, 4])
+        self.assertEqual((seen[M.HOST_CELL_ON | multi << 16], seen[M.HOST_CELL_COLOR | multi << 16]),
+                         (False, (0x4C, 0x4C, 0x4C)), "off: dimmed")
+        self.assertEqual(seen[M.HOST_CELL_COLOR | (multi + 1) << 16], WHITE, "Clear: a momentary pad, its colour")
+        self.cell(multi, epoch, "press")
+        self.assertEqual(self.engine.switches, [(300, 9, True), (300, 9, False)])
+        out = self.report(full=False)
+        self.assertEqual((out.get(M.HOST_CELL_ON | multi << 16), out.get(M.HOST_CELL_COLOR | multi << 16)), (True, WHITE))
+        # The script turns MULTI off (its value event on every Multi): dimmed again
+        z = next(b.zctrl for b in self.commands.host_pages.gm.pages_of(STEP_SECTION)[0].buttons if b.name == "Multi")
+        z.set_value(0, False)
+        out = self.report(full=False)
+        self.assertEqual((out.get(M.HOST_CELL_ON | multi << 16), out.get(M.HOST_CELL_COLOR | multi << 16)),
+                         (False, (0x4C, 0x4C, 0x4C)))
+
+    def test_mini_detail(self):
+        """A long press on a step opens the detail page (the script's, after 500 ms): its 4 x 2
+        cells take the Mini row of the page and its buttons Multi / Close the row's buttons, the
+        other rows dimmed; the pad's release reaches it; turns and presses drive the detail's
+        controllers; a press outside or Close closes it, the page comes back"""
+        epoch = self.source()
+        gm = self.commands.host_pages.gm
+        self.cell(2, epoch, "down")                       # step 3 held...
+        self.assertEqual(self.engine.switches, [(473, 3, True)])
+        self.engine.overlay = self.engine.opened          # ...the script opens the detail
+        self.view("detail")
+        self.assertTrue(self.commands.reporter.full_requested, "a full pass next")
+        out = self.report()
+        detail = out[M.HOST_PAGE_EPOCH]
+        self.assertNotEqual(detail, epoch)
+        seen = self.seen
+        self.assertEqual((seen[M.HOST_PAGE_ROWS], seen[M.HOST_SET_SELECTED], seen[M.HOST_SET_NAME]), (6, 0, "Step"))
+        self.assertEqual(cells(seen, M.HOST_CELL_NAME, 0, 8), ["Note", "Vel", "Gate", "Prob", "Ratch", "Micro", "Tie", "Step"])
+        self.assertEqual(cells(seen, M.HOST_CELL_ENABLED, 0, 8), [True] * 8)
+        self.assertEqual(cells(seen, M.HOST_CELL_ENABLED, 8, 40), [False] * 40, "the other Mini rows dimmed")
+        self.assertEqual(cells(seen, M.HOST_CELL_NAME, 8, 4), ["9", "10", "11", "12"], "(their cells kept)")
+        self.assertEqual(cells(seen, M.HOST_CELL_NAME, 48, 4), ["Multi", "Close", "", ""])
+        self.assertEqual(cells(seen, M.HOST_CELL_KIND, 48, 4), [3, 4, 0, 0])
+        self.assertEqual(cells(seen, M.HOST_CELL_ENABLED, 52, 4), [False] * 4)
+        self.assertEqual(seen[M.HOST_CELL_SELECTED], 0, "the selection in the panel")
+        # The held pad let go (its press's epoch): its push released
+        self.cell(2, epoch, "up")
+        self.assertEqual(self.engine.switches, [(473, 3, True), (473, 3, False)])
+        self.assertEqual(self.commands.host_pages.dropped, 0)
+        # Turns and presses on the detail's controllers
+        note = gm.detail.page.cells[0].zctrl
+        self.assertEqual(note.name, "Note")
+        value = note.value
+        self.cell(0, detail, "turn 3")
+        self.assertNotEqual(note.value, value)
+        self.cell(5, detail, "press")
+        self.assertEqual((gm.row, self.report()[M.HOST_CELL_SELECTED]), (1, 5), "Micro: the panel's lower row")
+        self.cell(49, detail, "press")                     # Close: its push (the script closes)
+        self.assertEqual(self.engine.switches[-2:], [(333, 10, True), (333, 10, False)])
+        # Sets outside the detail: none to step to
+        self.run_commands("int\thostpage\tset\t2")
+        self.assertEqual(self.sel()[1], 0)
+        # A press on a dimmed place (another Mini page's step) closes it, as a touch outside
+        self.cell(9, detail, "press")
+        self.assertEqual(self.engine.closes, 1)
+        self.assertEqual(self.engine.switches[-1], (333, 10, False), "nothing pressed there")
+        self.engine.overlay = None
+        self.view("detail")
+        out = self.report()
+        self.assertNotEqual(out[M.HOST_PAGE_EPOCH], detail)
+        self.assertEqual(cells(self.seen, M.HOST_CELL_NAME, 0, 8), [str(i) for i in range(1, 9)])
+        self.assertEqual(cells(self.seen, M.HOST_CELL_ENABLED, 0, 16), [True] * 16)
+        self.assertEqual(cells(self.seen, M.HOST_CELL_NAME, 48, 4), ["Multi", "Clear", "Prev", "Next"])
+        self.assertEqual((self.seen[M.HOST_SET_NAME], gm.row, self.seen[M.HOST_CELL_SELECTED]), ("Steps 1-8", 0, 0))
+
+    def test_mini_detail_closes_on_page_and_section(self):
+        """Another host page or section closes the detail page"""
+        self.source()
+        self.engine.overlay = self.engine.opened
+        self.view("detail")
+        self.report()
+        self.run_commands("int\thostpage\tpage/first\t4")
+        self.assertEqual(self.engine.closes, 1)
+        self.run_commands("int\thostpage\tsection\t0")
+        self.assertEqual(self.engine.closes, 2)
+
+    def test_mk2_detail(self):
+        """mk2: the detail page's panel (rows 3-5) over the Steps page, the rows above dimmed; the
+        active row in the panel (its control set's), shared with the Qt Grid layout; the panel's
+        rows only; closed, the page's row again"""
+        epoch = self.source("mk2")
+        gm = self.commands.host_pages.gm
+        seen = self.seen
+        self.assertEqual((seen[M.HOST_PAGE_COLUMNS], seen[M.HOST_PAGE_SELECTED]), (6, STEP_PAGE))
+        self.assertEqual(cells(seen, M.HOST_CELL_NAME, 0, 6), [str(i) for i in range(1, 7)])
+        self.assertEqual(cells(seen, M.HOST_CELL_COLOR, 0, 6), [ON, ON, ON, OFF, ON, ON])
+        self.engine.recolor("2", "03A598")
+        self.view("colors")
+        self.assertEqual(self.report(full=False), {M.HOST_CELL_COLOR | 1 << 16: PICKED})
+        self.engine.overlay = self.engine.opened
+        self.view("detail")
+        out = self.report()
+        detail = out[M.HOST_PAGE_EPOCH]
+        self.assertNotEqual(detail, epoch)
+        self.assertEqual(cells(seen, M.HOST_CELL_ENABLED, 0, 18), [False] * 18, "rows 0-2 dimmed")
+        self.assertEqual(cells(seen, M.HOST_CELL_NAME, 18, 18),
+                         ["Steps", "", "", "", "", "", "Note", "Velocity", "Gate", "Probability", "Ratchet", "Micro",
+                          "Tie", "Step", "", "", "Multi", "Close"])
+        self.assertEqual(cells(seen, M.HOST_SET_NAME, 3, 3), ["Steps", "Step", "Step"], "the detail page's groups")
+        self.assertEqual((gm.row, seen[M.HOST_PAGE_ROW], seen[M.HOST_CELL_SELECTED]), (4, 4, 24), "its control set's row")
+        velocity = gm.detail.page.cells[2].zctrl
+        value = velocity.value
+        self.cell(25, detail, "travel 64")
+        self.assertGreater(velocity.value, value)
+        # Rows outside the panel: none; inside: the row
+        self.run_commands("int\thostpage\trow\t1")
+        self.assertEqual(gm.row, 4)
+        self.run_commands("int\thostpage\trow\t5")
+        self.assertEqual((gm.row, self.sel()[2]), (5, 5))
+        # Close (a momentary pad): held while pressed
+        self.cell(35, detail, "down")
+        self.assertEqual(self.engine.presses[-1], (gm.cell_at(35).zctrl.symbol, True))
+        self.cell(35, detail, "up")
+        self.assertEqual(self.engine.presses[-1][1], False)
+        # With the Qt Grid layout: its row in the panel, a press on another row requests it
+        screen = FakeScreen(self.gd, self.state)
+        screen.grid_layout = "grid"
+        self.gd.shared_selection.report_grid_row(1, STEP_SECTION, 0, 4, "grid")
+        self.assertEqual(self.sel()[2], 4)
+        screen.queue.clear()
+        self.cell(31, detail, "press")                     # Step (row 5)
+        self.assertEqual(screen.queue, [("grid_row", 1, 0, STEP_SECTION, 5)])
+        # Closed: the page's row
+        self.engine.overlay = None
+        self.view("detail")
+        self.gd.shared_selection.report_grid_row(1, STEP_SECTION, 0, 0, "grid")
+        self.report()
+        self.assertEqual(cells(seen, M.HOST_CELL_ENABLED, 0, 6), [True] * 6)
+        self.assertEqual(seen[M.HOST_CELL_NAME | 24 << 16], "", "the Steps widget's row again")
 
 
 @unittest.skipUnless(grid_available(), f"no grid module in {zynstubs.UI_DIR} (zynthian-ui electra-grid)")

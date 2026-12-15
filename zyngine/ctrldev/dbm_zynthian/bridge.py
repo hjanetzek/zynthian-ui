@@ -129,6 +129,10 @@ class ZynBridge(Bridge):
 
     def close(self):
         self.unregister_signals()
+        # (the host pages' view listener on the Anton engine)
+        pages = getattr(getattr(self, "commands", None), "host_pages", None)
+        if pages is not None:
+            pages.close()
         super().close()
 
     def unregister_signals(self):

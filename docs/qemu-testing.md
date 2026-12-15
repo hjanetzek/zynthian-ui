@@ -1,5 +1,27 @@
 # Testing in a QEMU VM (for agents)
 
+**Default distro: Arch** (since 2026-12-15). `vm_new.sh`, `vm_base.sh`, `test_vm.sh` and `--vm NAME`
+work on Arch VMs (zynthian on Arch Linux, arch-builds' packages, overlays of its zynthian base) unless
+told otherwise: Alpine edge is in the middle of a libxml2 soname transition, which breaks Nura's
+package builds, so the Nura base can't follow the current zynthian-ui. Nura VMs stay available with
+`--distro nura` (or `ZYN_VM_DISTRO=nura`); existing Nura overlays keep working as Nura without it
+(their `vm.env` has no `VARIANT=`). The commands for agents:
+
+```sh
+tools/vm_new.sh NAME                  # your VM: an Arch overlay, started headless; prints the ports
+tools/sync_ui.sh --vm NAME -R         # this checkout into it, RESTART_UI (also screenshot.sh, zynctl.sh, ... --vm NAME)
+tools/test_vm.sh -d NAME-test setup   # the test suite in an Arch VM of your own (default dir: test-arch)
+tools/test_vm.sh -d NAME-test sync && tools/test_vm.sh -d NAME-test run all
+tools/vm_new.sh rm NAME; tools/vm_new.sh rm NAME-test   # when done
+tools/vm_new.sh --distro nura NAME    # a Nura VM instead (the rest the same)
+```
+
+The base (Arch: arch-builds' `arch-zynthian`; Nura: `base/`) is refreshed by the main session after
+releases, `tools/vm_base.sh refresh` (`--distro nura refresh` for Nura's), not by agents. The rest of
+this page describes the Nura VMs where not said otherwise; [Arch VMs](#arch-vms) has the
+differences. `run_qemu.sh`, `qemu_setup.sh` and `qemu_compare.sh` are Nura only (they refuse
+`--distro arch`).
+
 Test zynthian on Nura in a virtual machine on this desktop instead of in desktop mode on the
 user's session, headless on the host, or on the Duet: the VM runs the same Nura image and
 packages as the devices (kiosk session, PipeWire, the packaged engines and plugins), is isolated
@@ -33,14 +55,14 @@ The image (nura-builds 2026-12-13, not yet checked on a published build):
   `ZYNTHIAN_UI_WS_BIND=0.0.0.0`; our VMs all are).
 
 **A fresh test VM in seconds**: `tools/vm_new.sh NAME` (an overlay of the prepared base VM, SSH up
-in about 10 s): see [The base VM](#the-base-vm-fresh-test-vms-in-seconds). Agents use this for
-their own VMs.
+in 10-20 s; Arch by default): see [The base VM](#the-base-vm-fresh-test-vms-in-seconds) and
+[Arch VMs](#arch-vms). Agents use this for their own VMs.
 
-**The test suite** (`run_tests.sh`) runs in a VM of its own, `tools/test_vm.sh` (SSH 2262):
-see [test-vm.md](test-vm.md).
+**The test suite** (`run_tests.sh`) runs in a VM of its own, `tools/test_vm.sh` (Arch:
+`$ZYN_VM_BASE/test-arch`; Nura: SSH 2262): see [test-vm.md](test-vm.md).
 
-**Arch Linux VMs** (zynthian on Arch, arch-builds' packages, greetd + cage): the same tools with
-`--distro arch`, see [Arch VMs](#arch-vms).
+**Arch Linux VMs** (zynthian on Arch, arch-builds' packages, greetd + cage): the default of the
+tools above, see [Arch VMs](#arch-vms).
 
 **Upstream's own environment** (no Nura, no port changes: upstream's x86_64 "virtual zynthian"
 setup on tomita, for testing upstream behaviour and upstream fixes) is a VM of its own,
@@ -51,8 +73,9 @@ one command starts both at the V5 kit's screen size.
 
 ## Rules
 
-- **Agents: your test VM from the base.** Create it with `tools/vm_new.sh NAME` (free ports picked
-  and printed), remove it with `tools/vm_new.sh rm NAME` when done. A raw copy of the image
+- **Agents: your test VM from the base.** Create it with `tools/vm_new.sh NAME` (Arch; free ports
+  picked and printed; `--distro nura` for a Nura one), remove it with `tools/vm_new.sh rm NAME` when
+  done. A raw copy of the image
   (`run_qemu.sh -d`, below) only for what the base can't do (an old image, a first-boot test).
 - **Your own VM**: its own cache directory (`-d`) and ports (`-p`, `-w`). The user's VM uses the
   defaults (`~/.cache/nura-builds`, SSH 2222, webconf 8080 or the next free port): never start,
@@ -73,6 +96,9 @@ one command starts both at the V5 kit's screen size.
   against an ARM tablet. Measure on the Duet.
 
 ## The base VM: fresh test VMs in seconds
+
+(This section: the Nura base, `vm_base.sh --distro nura`. The Arch base is arch-builds':
+[Arch VMs](#arch-vms).)
 
 A prepared, read-only disk that test VMs start from as copy-on-write overlays (qcow2): a new VM is
 a small file next to it, ready (SSH up, key login, passwordless sudo, the kiosk session running)
@@ -101,11 +127,12 @@ sequencer timer, `ZYNTHIAN_UI_WS_BIND=0.0.0.0`); then a clean poweroff. Nothing 
 session: the kiosk session runs in every overlay (`test_vm.sh setup` turns it off in a test VM).
 
 ```sh
-tools/vm_base.sh list            # versions: size, zynthian-ui package, overlays using each, * current
-tools/vm_base.sh info [VERSION]  # the metadata
-tools/vm_base.sh create          # a new version from the newest release image (about 3.5 min)
-tools/vm_base.sh refresh         # a new version from base-current: apk upgrade, setup again (-C: as an overlay of it)
-tools/vm_base.sh gc              # versions nothing references: listed (-f gc deletes them)
+tools/vm_base.sh --distro nura list            # versions: size, zynthian-ui package, overlays using each, * current
+tools/vm_base.sh --distro nura info [VERSION]  # the metadata
+tools/vm_base.sh --distro nura path            # base-current's version file
+tools/vm_base.sh --distro nura create          # a new version from the newest release image (about 3.5 min)
+tools/vm_base.sh --distro nura refresh         # a new version from base-current: apk upgrade, setup again (-C: as an overlay of it)
+tools/vm_base.sh --distro nura gc              # versions nothing references: listed (-f gc deletes them)
 ```
 
 `create` downloads the release's image when it is newer than `$ZYN_VM_BASE/nura-builds/`'s (as
@@ -120,10 +147,11 @@ old: faster, but the old one stays referenced). Existing overlays keep the versi
 from (`vm_new.sh` records the resolved file, not the link), so a refresh never breaks a running VM.
 `gc` reads the backing chains of every qcow2 under `$ZYN_VM_BASE` (and of the versions themselves).
 
-**When to refresh** (the protocol):
+**When to refresh** (the protocol; the main session does it, for both distros: `vm_base.sh
+refresh` for Arch, the commands below with `--distro nura` for Nura):
 
 - nura-builds published new zynthian-ui packages for main (the local branch `packaged` moved), or
-  after a rebase build: `vm_base.sh refresh`. `vm_base.sh info` shows which commit the base
+  after a rebase build: `vm_base.sh --distro nura refresh`. `vm_base.sh info` shows which commit the base
   carries (`zynthian_ui_files_matching=packaged=<hash>:N/N`).
 - the release image changed (a new `zynthian-latest` image: new kiosk, kernel, base system):
   `vm_base.sh create`.
@@ -135,11 +163,14 @@ unless their brief says so: overlays of a new version only start after it.
 
 ### Overlays: `vm_new.sh`
 
+(Nura with `--distro nura` at creation; `list`, `ssh`, `port`, `stop`, `start`, `rm` find an
+overlay's distro themselves.)
+
 ```sh
-tools/vm_new.sh NAME                 # $ZYN_VM_BASE/NAME: overlay of base-current, started headless
-tools/vm_new.sh list                 # overlays: base version, allocated size, running, ports
+tools/vm_new.sh --distro nura NAME   # $ZYN_VM_BASE/NAME: overlay of base-current, started headless
+tools/vm_new.sh list                 # overlays of both distros: distro, base version, allocated size, running, ports
 tools/vm_new.sh ssh NAME [CMD...]    # a shell or command in it
-tools/vm_new.sh port NAME            # its SSH port (for the other tools: NURA_VM_PORT=$(...))
+tools/vm_new.sh port NAME            # its SSH port (the other tools: --vm NAME)
 tools/vm_new.sh stop NAME            # poweroff (the disk stays: vm_new.sh start NAME)
 tools/vm_new.sh rm NAME              # kill it (no shutdown: the disk goes) + delete the directory
 ```
@@ -153,8 +184,8 @@ act on directories `vm_new.sh` made (`disk.qcow2` + `vm.env`): the fixed VMs (bu
 compare pairs, ZynthianOS) are never touched.
 
 ```sh
-tools/vm_new.sh myvm                  # prints: ready in 10 s, ssh -p 2400 ..., webconf, ws
-NURA_VM_PORT=$(tools/vm_new.sh port myvm) tools/sync_ui.sh -V -r
+tools/vm_new.sh --distro nura myvm    # prints: ready in 10 s, ssh -p 2400 ..., webconf, ws
+tools/sync_ui.sh --vm myvm -r
 tools/vm_new.sh rm myvm
 ```
 
@@ -163,37 +194,43 @@ upgrade about 110 s of it, the second boot 40 s), `refresh` 39 s without new pac
 (two at once), `test_vm.sh -b setup` on a new overlay 40 s, `qemu_compare.sh -b start` (a new pair,
 the Tk VM switched to zynthian-ui-tomita) 31 s. An overlay starts at a few hundred KB and grows with
 what the VM writes: 2 MB after the boot, 40-120 MB after a compare start or a full `run all`. The test suite in an overlay: `tools/test_vm.sh -b` (or `-d` a directory
-`vm_new.sh` made; [test-vm.md](test-vm.md#a-test-vm-from-the-base)); a compare pair:
+`vm_new.sh` made; [test-vm.md](test-vm.md#a-test-vm-from-the-base); both with `--distro nura`); a compare pair:
 `tools/qemu_compare.sh -b -d $ZYN_VM_BASE/<name> -p PORT -W PORT`. `run_qemu.sh` boots any `.qcow2`
 given as the image in place (format from its header, `discard=unmap`: the guest's `fstrim` frees
 space in the file; `-s` grows it with `qemu-img resize`); raw disks work as before.
 
 ## Arch VMs
 
+The default distro of the VM tools (since 2026-12-15; Nura: `--distro nura`, see the top).
 zynthian on Arch Linux, from arch-builds' packages: overlays of arch-builds' zynthian base VM
 (`arch-zynthian-current`), made and run by arch-builds' `tools/vm.sh` (its `docs/test-vm.md`); our
-tools delegate to it with `--distro arch` (or `ZYN_VM_DISTRO=arch`). arch-builds' checkout:
-`ARCH_BUILDS_DIR`, default `~/bastel/github/arch-builds`; the VM root is ours (`ZYN_VM_BASE`,
-passed on as `ARCH_BUILDS_VM_ROOT`). The base is arch-builds' to build and refresh
-(`vm.sh base create|refresh`), not ours.
+tools delegate to it (`--distro arch` or `ZYN_VM_DISTRO=arch` say so explicitly). arch-builds'
+checkout: `ARCH_BUILDS_DIR`, default `~/bastel/github/arch-builds`; the VM root is ours
+(`ZYN_VM_BASE`, passed on as `ARCH_BUILDS_VM_ROOT`).
+
+The base: `tools/vm_base.sh create|refresh|list|path|info|gc` run arch-builds' `vm.sh base
+--variant zynthian ...` (`gc` deletes only with `-f`: vm.sh's gc deletes right away). The main
+session refreshes it after releases (new zynthian-ui packages in arch-builds' repository):
+`tools/vm_base.sh refresh`, then `tools/vm_base.sh -f gc` once no overlay uses the old versions.
+Agents don't.
 
 ```sh
-tools/vm_new.sh --distro arch NAME    # vm.sh new + start: 4G, 4 CPUs, 800x480 (ours); prints the ports
-tools/vm_new.sh --distro arch list    # vm.sh list (the Nura list shows the Arch overlays too)
-tools/vm_new.sh ssh|port|stop|start|rm NAME   # an Arch overlay is recognised by its vm.env (VARIANT=)
+tools/vm_new.sh NAME                  # vm.sh new + start: 4G, 4 CPUs, 800x480 (ours); prints the ports
+tools/vm_new.sh list                  # all overlays, DISTRO column (--distro arch: only Arch's)
+tools/vm_new.sh ssh|port|stop|start|rm NAME   # an Arch overlay is recognised by its vm.env (VARIANT=, or BASE= in arch-base/arch-zynthian)
 tools/sync_ui.sh --vm NAME -R         # this checkout into /usr/share/zynthian/zynthian-ui, RESTART_UI
 tools/sync_ui.sh --vm NAME -r         # ... and a session restart (greetd; tinydm is its alias)
 tools/screenshot.sh --vm NAME out.png # grim in the cage session (or: arch-builds' vm.sh screenshot)
 tools/zynctl.sh --vm NAME chains      # the websocket (WS_PORT of vm.env)
 tools/zyninject.sh --vm NAME script.py
-tools/test_vm.sh --distro arch setup  # the test suite: test-vm.md "Arch VMs"
+tools/test_vm.sh setup                # the test suite (test-arch): test-vm.md "Arch VMs"
 tools/vm_new.sh rm NAME
 ```
 
 `--vm NAME` (the tools with `-V`, and `zynctl.sh`) works for Nura overlays too: the SSH or
-websocket port from `NAME/vm.env`. `vm_new.sh --distro arch` takes `-m`, `-c`, `-R`, `-A`
-(`silent` is arch-builds' `none`) and `-g`; not `-B`, `-p`, `-w`, `-S` (arch-builds picks the base
-and the ports).
+websocket port from `NAME/vm.env`. `vm_new.sh` (Arch) takes `-m`, `-c`, `-R`, `-A`
+(`silent` is arch-builds' `none`) and `-g`; `-B`, `-p`, `-w`, `-S` are Nura only (arch-builds picks
+the base and the ports).
 
 Differences from the Nura VMs:
 
@@ -215,6 +252,8 @@ arch-zynthian-20261215-2): `vm_new.sh --distro arch` to SSH up 20 s, `sync_ui.sh
 (ready after 4.4 s), `-r` and zynthian back, `zynctl.sh --vm`, `zyninject.sh --vm`, a screenshot.
 
 ## Start a VM
+
+(A raw Nura image with `run_qemu.sh`: Nura only. Your usual VM is `tools/vm_new.sh NAME`, above.)
 
 ```sh
 cd ~/bastel/github/zynthian-ui
@@ -415,6 +454,13 @@ The tools take the port from `NURA_VM_PORT` with `-V` (`NURA_VM_PORT=2233 tools/
 one with upstream zynthian-ui, the Tk UI (`zynthian-ui-tomita` from nura-builds: upstream's
 tomita branch, which the Qt port is based on, with the port patches; `-T vangelis` for the stable
 branch).
+
+Nura only, also while Arch is the other tools' default: the Tk side's upstream packages exist only
+in nura-builds' repository, and a parity comparison needs both sides on the same platform (fonts,
+Mesa, kiosk), so a Qt side on Arch would compare distros as well as UIs. `--distro arch` is
+refused, `ZYN_VM_DISTRO` doesn't apply. The pairs keep working from their existing disks and the
+current Nura base (`-b`) while Nura's package builds are broken; new zynthian-ui code goes into the
+Qt VM with `sync_ui.sh` as always.
 
 ```sh
 cd ~/bastel/github/zynthian-ui

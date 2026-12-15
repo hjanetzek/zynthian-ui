@@ -5,8 +5,16 @@ its own, not on the developer's machine: `tools/test_vm.sh` creates it, installs
 needs, copies a checkout into it and runs the tests there over SSH. Every mode runs completely there:
 the hermetic layers, the Tk tests under xvfb and the native libraries on a private dummy jackd.
 
+**Default: an Arch VM** (since 2026-12-15): an overlay of arch-builds' zynthian base in
+`$ZYN_VM_BASE/test-arch`, see [Arch VMs](#arch-vms). Alpine edge's libxml2 soname transition
+breaks Nura's package builds, so the Nura VM (`--distro nura` or `ZYN_VM_DISTRO=nura`; the sections
+below up to "Rebuild from scratch" describe it) can't follow the current packages. A directory that
+already holds a VM keeps its distro: an existing Nura test VM or overlay is used as Nura without
+`--distro`.
+
 ```sh
 cd ~/bastel/github/zynthian-ui-<your worktree>
+tools/test_vm.sh setup               # the Arch VM test-arch: created and started if needed
 tools/test_vm.sh status              # running? (start / stop)
 tools/test_vm.sh sync                # this checkout -> the VM
 tools/test_vm.sh run all             # default + gui + native, with a summary per mode
@@ -17,17 +25,21 @@ tools/test_vm.sh shell               # a shell in the VM, in the synced tree
 `test_vm.sh -h` has all options. It works from any checkout or worktree of zynthian-ui (the script
 of one checkout can sync another: `test_vm.sh sync DIR`).
 
-**Your own test VM from the base** (agents: preferred over the shared VM on 2262), see
-[below](#a-test-vm-from-the-base):
+**Your own test VM from the base** (agents: preferred over the shared ones), see
+[Arch VMs](#arch-vms) (and [below](#a-test-vm-from-the-base) for Nura):
 
 ```sh
-D=$ZYN_VM_BASE/<name>-test
-tools/test_vm.sh -b -d $D setup      # overlay of the base VM, free ports: about 40 s to ready
+D=<name>-test                        # a name without /: $ZYN_VM_BASE/<name>-test
+tools/test_vm.sh -b -d $D setup      # Arch overlay (-b: implied for Arch, accepted), about 25 s to ready
 tools/test_vm.sh -d $D sync && tools/test_vm.sh -d $D run all
+tools/test_vm.sh -d $D run default -k "qt and layout"   # one mode, pytest arguments after it
 tools/vm_new.sh rm $D                # done: kill it and delete the directory
+tools/test_vm.sh --distro nura -b -d $D setup           # the same on Nura (a Nura base overlay)
 ```
 
 ## The VM
+
+(The Nura test VM, `--distro nura`; Arch: [Arch VMs](#arch-vms).)
 
 | | |
 |---|---|
@@ -172,7 +184,7 @@ Known issues (also in the issues log):
 
 ## A test VM from the base
 
-`test_vm.sh -b` makes the VM's disk an overlay of the base VM (`tools/vm_new.sh`,
+(Nura: `--distro nura -b`; an Arch test VM is always an overlay.) `test_vm.sh -b` makes the VM's disk an overlay of the base VM (`tools/vm_new.sh`,
 [qemu-testing.md](qemu-testing.md#the-base-vm-fresh-test-vms-in-seconds)) instead of a raw copy of
 the image: the base has the current packages and everything `setup-deps` installs, so a new test VM
 is ready in seconds and `setup` only adds what changes the session (the library path for jack's
@@ -194,7 +206,7 @@ build: default 1720 passed, 4 skipped, 30 xfailed; gui 1724 passed, 30 xfailed; 
 
 ```sh
 tools/test_vm.sh stop
-tools/test_vm.sh -r setup            # a fresh disk from the image, then everything installed
+tools/test_vm.sh -r setup            # Arch: a new overlay of the current base; Nura (--distro nura): a fresh disk from the image, then everything installed
 tools/test_vm.sh sync && tools/test_vm.sh run all
 ```
 
@@ -202,21 +214,22 @@ A newer image: download it as `run_qemu.sh -u` does (into `~/.cache/nura-builds`
 
 ## Arch VMs
 
-The suite also runs on Arch Linux: an overlay of arch-builds' zynthian base VM
-([qemu-testing.md](qemu-testing.md#arch-vms); arch-builds' `docs/test-vm.md`), with
-`--distro arch` (or `ZYN_VM_DISTRO=arch`):
+The default (`--distro arch` or `ZYN_VM_DISTRO=arch` say it explicitly): the suite runs on Arch
+Linux, in an overlay of arch-builds' zynthian base VM ([qemu-testing.md](qemu-testing.md#arch-vms);
+arch-builds' `docs/test-vm.md`):
 
 ```sh
-D=$ZYN_VM_BASE/<name>-arch            # default: $ZYN_VM_BASE/test-arch
-tools/test_vm.sh --distro arch -d $D setup    # vm.sh new + start, setup-deps, the kiosk off: about 25 s
+D=<name>-test                         # $ZYN_VM_BASE/<name>-test; default: $ZYN_VM_BASE/test-arch
+tools/test_vm.sh -d $D setup          # vm.sh new + start, setup-deps, the kiosk off: about 25 s
 tools/test_vm.sh -d $D sync && tools/test_vm.sh -d $D run all
 tools/vm_new.sh rm $D                 # done
 ```
 
-After the first command the directory's `vm.env` (`VARIANT=`) marks it as an Arch VM: later
-commands need only `-d`. `start`, `stop`, `-r` (a new overlay), `setup-deps` go to arch-builds'
-`tools/vm.sh`; `-p` and `-i` don't apply (its ports: SSH 2600+N, from `vm.env`); `-m`/`-c` only
-when given (else vm.sh's 6G, 4 CPUs). `sync`, `run` and `shell` are the same as on Nura.
+The directory's `vm.env` (`VARIANT=`) marks it as an Arch VM. `start`, `stop`, `-r` (a new
+overlay), `setup-deps` go to arch-builds' `tools/vm.sh`; `-b` is implied; `-p` and `-i` are Nura
+only (refused; the ports: SSH 2600+N, from `vm.env`); `-m`/`-c` only when given (else vm.sh's 6G,
+4 CPUs). `sync`, `run` and `shell` are the same as on Nura. The base is refreshed by the main
+session after releases (`tools/vm_base.sh refresh`), not by agents.
 
 What differs from the Nura test VM:
 
@@ -236,9 +249,8 @@ What differs from the Nura test VM:
 
 Limits: the factory content packs aren't in the base (no test needs them); PipeWire's period in
 the VM is 1024 (zynthian-desktop's choice; Nura forces 256: only the kiosk, not the tests'
-private jackd at 256); **drivenbymoss isn't in the base**: 35 tests skip
-(`test_ctrldev_drivers.py`, `test_imports.py`, "No module named 'drivenbymoss'") unless it is
-installed in the overlay: `tools/test_vm.sh -d $D shell sudo pacman -S --noconfirm drivenbymoss`.
+private jackd at 256). drivenbymoss is in the base since arch-zynthian-20261215-3 (before: 35
+tests skipped with "No module named 'drivenbymoss'").
 
 Measured 2026-12-15 (base arch-zynthian-20261215-2, dev b0fe70c11 + the Arch tools, 4 vCPUs, 6G):
 `setup` on a new directory 22 s; `run all` 766 s with the first native build. With drivenbymoss

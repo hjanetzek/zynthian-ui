@@ -1790,7 +1790,8 @@ class ChainControl(QObject):
             self.switch_select("B")
 
     def back(self):
-        """BACK: leave MIDI learn, then select mode (zynthian_gui_chain_control.back_action)"""
+        """BACK: leave MIDI learn, close a detail page of the Grid layout, then select mode
+        (zynthian_gui_chain_control.back_action)"""
         if self.midi_learning or self.note_learn:
             self.exit_midi_learn()
             return True
@@ -1800,10 +1801,18 @@ class ChainControl(QObject):
         if _mod(self).shown:
             _mod(self).close()
             return True
+        if self._is_grid_pages() and self.grid_pages.close_detail():
+            # an Anton source's detail page shows over the Grid page: closed (anton_detail_close)
+            return True
         if self._mode == "select":
             self.set_mode("control")
             return True
         return False
+
+    def can_back(self):
+        """BACK does something here without leaving the screen (the daw bar's back button stays
+        active without a screen to go back to): a detail page shows in the Grid layout"""
+        return bool(self._shown and self._is_grid_pages() and self.grid_pages.model.detail is not None)
 
     # Transport keys (zynthian_gui_control passes them to its widget): the audio player / clippy
     # widget plays its file or clip; SooperLooper in ALT mode. Else the global transport.

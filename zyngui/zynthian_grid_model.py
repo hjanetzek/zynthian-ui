@@ -67,6 +67,7 @@ SIZES = {
     "mini": GridSize("mini", 4, 2),
 }
 
+DETAIL_POS = 1000           # shown_positions: a detail page's places from here
 KIND_ENVELOPE = "envelope"
 KIND_WIDGET = "widget"      # a Lua widget of an Electra preset (the processor's engine draws it)
 PAGE_CONTROLS = "controls"
@@ -551,18 +552,21 @@ def native_button(b, by_symbol, engine):
                       color=b.get("color") or None, switch=bool(b.get("switch")), engine=engine, screen=screen)
 
 
-def build_native_pages(native, screens, widgets, engine, columns, rows):
+def build_native_pages(native, screens, widgets, engine, columns, rows, extra=None):
     """An Anton source's pages in the Electra's own placement (the mk2's 6 x 6 grid; an Electra One
     Mini preset's pages in their own 4 x 2 grid, GridPage.grid, with their context buttons,
     GridPage.buttons): one page a page of the preset, each control at its cell with its span (the
     page view's), empty places left empty, its colour; the page view's groups as the page's
     groups. A control with several values has the value its knob turns (an envelope type with a
     column per value: a column per stage); a Lua widget is its widget cell. No repacking: a cell
-    that would overlap an earlier one is left out (logged)."""
+    that would overlap an earlier one is left out (logged). extra: {symbol: zctrl} of controllers on
+    no zynthian screen (a detail page's: their cells have no screens)."""
     by_symbol = {}      # symbol => (zctrl, its zynthian screen)
     for _title, _gkey, _gname, controls in screens:
         for c in controls:
             by_symbol.setdefault(c.symbol, (c.zctrl, c.screen))
+    for symbol, z in (extra or {}).items():
+        by_symbol.setdefault(symbol, (z, None))
     widgets_by_control = {w.get("control"): w for w in widgets}
     pages = []
     model_size = (columns, rows)
@@ -587,7 +591,8 @@ def build_native_pages(native, screens, widgets, engine, columns, rows):
             name = c.get("name") or ""
             w = widgets_by_control.get(c.get("control")) if c.get("widget") else None
             if w is not None:
-                w["_screens"] = sorted({by_symbol[s][1] for s in w.get("symbols") or () if s in by_symbol}) or [0]
+                w["_screens"] = sorted({by_symbol[s][1] for s in w.get("symbols") or ()
+                                        if s in by_symbol and by_symbol[s][1] is not None}) or ([0] if extra is None else [])
                 cell = GridCell(page, row, column, span, [], KIND_WIDGET, w.get("name") or name, page.name,
                                    page.name, 0, list(w["_screens"]), rows=nrows, widget=w, engine=engine,
                                    color=color, control=c.get("control"), pot=c.get("pot"),
@@ -605,7 +610,8 @@ def build_native_pages(native, screens, widgets, engine, columns, rows):
                     zctrls, symbols, envelope = [by_symbol[knob][0]], [knob], None
                     kind = gd.cell_kind(zctrls[0])
                 cell = GridCell(page, row, column, span, zctrls, kind, name, page.name, page.name, 0,
-                                   [by_symbol[s][1] for s in symbols], envelope, rows=nrows, color=color,
+                                   [by_symbol[s][1] for s in symbols if by_symbol[s][1] is not None], envelope,
+                                   rows=nrows, color=color,
                                    engine=engine, control=c.get("control"), pot=c.get("pot"),
                                    switch=bool(c.get("switch")), pot_columns=pot_columns)
             taken |= places
@@ -632,6 +638,44 @@ def build_native_pages(native, screens, widgets, engine, columns, rows):
         pages.append(GridPage("No controllers"))
     return pages
 
+
+
+class GridDetail:
+    """A detail page shown over the current page (an Anton source's, API 15: its engine's
+    get_anton_detail()): page (a GridPage of its cells on the page's grid, its context buttons on a
+    Mini page), page_id, name, the panel (row, column, columns, rows: its cells on the page's grid,
+    from 0), control_set (the control set whose knobs its controls take: 1-3), engine"""
+
+    def __init__(self, page, page_id, name, row, column, columns, rows, control_set, engine):
+        self.page = page
+        self.page_id = page_id
+        self.name = name
+        self.row = row
+        self.column = column
+        self.columns = columns
+        self.rows = rows
+        self.control_set = control_set
+        self.engine = engine
+
+    def key(self):
+        """What the panel shows (a new one: the selection starts again in it)"""
+        return (id(self.engine), self.page_id)
+
+    def __repr__(self):
+        return f"GridDetail({self.name} {self.row},{self.column}+{self.columns}x{self.rows})"
+
+
+def build_detail(info, proc, engine, columns, rows):
+    """A GridDetail from an engine's get_anton_detail() (None without one): the detail page's cells
+    as a native page's (build_native_pages; its zctrls are on no zynthian screen)"""
+    if not info or info.get("page") is None:
+        return None
+    zctrls = dict(getattr(proc, "controllers_dict", None) or {})
+    page = build_native_pages([info["page"]], [], list(info.get("widgets") or ()), engine, columns, rows,
+                              extra=zctrls)[0]
+    page.name = info.get("name") or page.name
+    return GridDetail(page, info.get("page_id"), page.name, info.get("row", 0), info.get("column", 0),
+                      info.get("columns", columns), info.get("rows", rows), info.get("control_set", 1), engine)
 
 
 def pack_rows_full_names(screens, columns, rows):
@@ -722,6 +766,8 @@ class GridModel:
         self._listeners = []
         self._seen = {}             # pos -> (zctrl, value): the value snapshot of the shown cells
         self._empty_hold = None     # (slot, page, screen): an empty page shown, zynthian kept that screen
+        self.detail = None          # GridDetail: an Anton source's detail page over the current page
+        self._detail_return = None  # (row, window, selected) of the page under it
         self.on_group = None        # f(chain_id): the owner activates the chain (and calls follow)
         self.on_screen = None       # f(slot, screen): the owner shows the screen (and calls follow)
         self.set_size(columns, rows, encoders)
@@ -830,6 +876,8 @@ class GridModel:
         self.window = 0
         self.selected = -1
         self._seen.clear()
+        self.detail, self._detail_return = None, None
+        self.update_detail(notify=False)
         self._notify("structure")
 
     @property
@@ -865,16 +913,30 @@ class GridModel:
 
     @property
     def cells(self):
-        """The current page's cells"""
+        """The cells input addresses (places, the active row, the encoders): the detail page's while
+        one shows over the current page, else the current page's"""
+        if self.detail is not None:
+            return self.detail.page.cells
+        return self.page_cells
+
+    @property
+    def page_cells(self):
+        """The current page's cells (under a detail page too: dimmed)"""
         page = self.current_page
         return page.cells if page is not None else []
 
-    def cell_at(self, pos):
-        """The cell at a place (row * columns + column) of the current page, None"""
+    @property
+    def detail_cells(self):
+        """The detail page's cells shown over the current page, []"""
+        return self.detail.page.cells if self.detail is not None else []
+
+    def cell_at(self, pos, cells=None):
+        """The cell at a place (row * columns + column) of the current page (the detail page's
+        while one shows; cells: those), None"""
         if pos is None or pos < 0:
             return None
         row, column = divmod(pos, self.columns)
-        for c in self.cells:
+        for c in self.cells if cells is None else cells:
             if c.covers(row, column):
                 return c
         return None
@@ -921,8 +983,8 @@ class GridModel:
         return self.pot_at(self.encoder_pos(i))
 
     def widget_cells(self):
-        """The current page's widget cells"""
-        return [c for c in self.cells if c.is_widget]
+        """The current page's widget cells (and a detail page's over it)"""
+        return [c for c in self.page_cells + self.detail_cells if c.is_widget]
 
     # The active set: what the active row's encoders drive (the Electra's dim / highlight of the
     # active control set; docs/qt-grid-layout.md "Active row")
@@ -932,6 +994,8 @@ class GridModel:
         a widget spanning rows as a whole when the active row is one of its rows"""
         if cell is None:
             return False
+        if self.detail is not None and cell not in self.detail.page.cells:
+            return False        # (the page under a detail page: dimmed)
         return any(cell.covers(self.row, col) for col in self.window_columns())
 
     def active_cells(self):
@@ -948,6 +1012,8 @@ class GridModel:
         page = self.current_page
         if page is None:
             return []
+        if self.detail is not None:
+            return [False] * len(page.groups if page.groups is not None else page.labels)
         if page.groups is not None:
             return [self.area_active(g["row"], g["column"], g["column"] + g["columns"] - 1, g["rows"])
                     for g in page.groups]
@@ -967,6 +1033,9 @@ class GridModel:
     def _stops(self):
         """Every (slot, page, row, window) row_step() visits, in order: rows and windows with
         cells; a page without cells its row 0"""
+        if self.detail is not None:
+            # a detail page shows: its rows only (back or a touch outside closes it)
+            return [(self.slot, self.page, r, w) for r, w in self._page_stops(self.detail.page)]
         stops = []
         for s in range(len(self.slots)):
             for p, page in enumerate(self.pages_of(s)):
@@ -998,10 +1067,119 @@ class GridModel:
         self.selected = selected
         if structure:
             self._seen.clear()
+            self.update_detail(notify=False)
             self._notify("structure")
         elif changed:
             self._notify("state")
         return changed
+
+    # A detail page over the current page (an Anton source's, API 15; docs/qt-grid-layout.md
+    # "Detail pages")
+
+    def _detail_info(self):
+        """(info, processor, engine) of the current slot's source's detail page (its engine's
+        get_anton_detail()) when the current page is one of its native pages, else None"""
+        slot, page = self.current_slot, self.current_page
+        proc = slot.processor if slot is not None else None
+        if proc is None or page is None or page.kind != PAGE_CONTROLS or not page.native:
+            return None
+        engine = getattr(proc, "engine", None)
+        getter = getattr(engine, "get_anton_detail", None)
+        if not callable(getter):
+            return None
+        try:
+            info = getter()
+        except Exception as e:
+            logging.error(f"grid detail of {engine}: {e}")
+            return None
+        return (info, proc, engine) if info else None
+
+    def _detail_first(self, detail):
+        """The (row, window) the selection starts at in a detail page: the first stop in a row of its
+        control set (on the mk2's grid two rows a set), else its first stop"""
+        stops = self._page_stops(detail.page)
+        if self.page_size(detail.page)[1] == ELECTRA_GRID[1]:
+            rows = {2 * (detail.control_set - 1), 2 * (detail.control_set - 1) + 1}
+            stop = next((st for st in stops if st[0] in rows), None)
+            if stop is not None:
+                return stop
+        return stops[0]
+
+    def update_detail(self, notify=True):
+        """The detail page shown over the current page, from the current slot's engine
+        (get_anton_detail): shown, the active row moves into its panel (the rows of its control
+        set first); gone, it returns to the page's row where it was. True when it changed
+        (notify: "structure")"""
+        found = self._detail_info()
+        columns, rows = self.page_size()
+        new = build_detail(found[0], found[1], found[2], columns, rows) if found else None
+        old = self.detail
+        if new is None and old is None:
+            return False
+        self.detail = new
+        self._seen.clear()
+        if new is not None and (old is None or old.key() != new.key()):
+            if old is None:
+                self._detail_return = (self.row, self.window, self.selected)
+            self.row, self.window = self._detail_first(new)
+            self.selected = self._first_pos()
+        elif new is not None:
+            # (the same detail read again: the selection stays where it can)
+            if (self.row, self.window) not in self._page_stops(new.page):
+                self.row, self.window = self._detail_first(new)
+            if self.cell_at(self.selected) is None:
+                self.selected = self._first_pos()
+        else:
+            back, self._detail_return = self._detail_return, None
+            page = self.current_page
+            stops = self._page_stops(page) if page is not None else [(0, 0)]
+            if back is not None and (back[0], back[1]) in stops:
+                self.row, self.window, self.selected = back
+            else:
+                self.row, self.window = stops[0]
+                self.selected = self._first_pos()
+        if notify:
+            self._notify("structure")
+        return True
+
+    def update_colors(self, engine):
+        """An engine's controls changed colour (its get_anton_pages / get_anton_detail): its
+        processor's native pages built take them in place (the cells stay: a held pad stays held).
+        True when a cell or button of the page shown (or its detail) changed"""
+        colors = {}
+        for np in slot_native_pages(engine):
+            for c in np.get("controls") or ():
+                colors[c.get("control")] = c.get("color") or None
+            for b in np.get("buttons") or ():
+                if b is not None:
+                    colors.setdefault(b.get("control"), b.get("color") or None)
+        getter = getattr(engine, "get_anton_detail", None)
+        info = getter() if callable(getter) else None
+        if info and info.get("page"):
+            for c in info["page"].get("controls") or ():
+                colors[c.get("control")] = c.get("color") or None
+            for b in info["page"].get("buttons") or ():
+                if b is not None:
+                    colors[b.get("control")] = b.get("color") or None
+
+        def take(page):
+            changed = False
+            for x in list(page.cells) + [b for b in page.buttons or () if b is not None]:
+                if x.control in colors and x.color != colors[x.control]:
+                    x.color = colors[x.control]
+                    changed = True
+            return changed
+
+        shown = False
+        for s in self.slots:
+            if s.pages is None or s.processor is None or getattr(s.processor, "engine", None) is not engine:
+                continue
+            for page in s.pages:
+                if page.native and take(page) and page is self.current_page:
+                    shown = True
+        if self.detail is not None and self.detail.engine is engine and take(self.detail.page):
+            shown = True
+        return shown
 
     def _first_pos(self):
         """The active row's first controller in the window (the default selected cell)"""
@@ -1036,6 +1214,8 @@ class GridModel:
         pages = self.pages_of(s)
         if s == self.slot and 0 <= self.page < len(pages):
             page = pages[self.page]
+            if self.detail is not None and any(screen in c.screens for c in page.cells):
+                return False    # (a detail page shows over it: the row stays in its panel)
             if any(c.row <= self.row < c.row + c.rows and screen in c.screens for c in page.cells):
                 return False
             # an empty row (a gap in a native page) of a page holding the screen: it stays
@@ -1145,7 +1325,10 @@ class GridModel:
 
     def _go(self, slot, page, row, window, selected=None):
         """Show a slot's page and row: the model's state, then the owner's screen (which calls
-        follow(): the row holds a controller of the screen, so it stays)"""
+        follow(): the row holds a controller of the screen, so it stays). Within a detail page shown
+        over the page: the state only (its controllers are on no zynthian screen)"""
+        if self.detail is not None and (slot, page) == (self.slot, self.page):
+            return self._set(slot, page, row, window, selected)
         changed = self._set(slot, page, row, window, selected)
         screen = self._screen_of(slot, page, row, window)
         s = self.slots[slot] if 0 <= slot < len(self.slots) else None
@@ -1212,6 +1395,8 @@ class GridModel:
         """Make row r of the current page the active row (window: the encoders' part of it)"""
         page = self.current_page
         if page is None or not 0 <= r < max(1, page.rows) or not 0 <= window < self.windows:
+            return False
+        if self.detail is not None and (r, window) not in self._page_stops(self.detail.page):
             return False
         return self._go(self.slot, self.page, r, window)
 
@@ -1387,7 +1572,7 @@ class GridModel:
     @property
     def buttons(self):
         """The current page's context buttons ([GridButton or None] x 4), [] (no Mini page)"""
-        page = self.current_page
+        page = self.detail.page if self.detail is not None and self.detail.page.buttons else self.current_page
         return list(page.buttons) if page is not None and page.buttons else []
 
     def button(self, n):
@@ -1450,11 +1635,13 @@ class GridModel:
     # Values
 
     def shown_positions(self):
-        """(pos, zctrl) of every controller on the current page"""
+        """(pos, zctrl) of every controller on the current page (a detail page's over it: pos +
+        DETAIL_POS)"""
         out = []
-        for c in self.cells:
-            for i, z in enumerate(c.zctrls):
-                out.append((c.row * self.columns + c.column + i, z))
+        for offset, cells in ((0, self.page_cells), (DETAIL_POS, self.detail_cells)):
+            for c in cells:
+                for i, z in enumerate(c.zctrls):
+                    out.append((offset + c.row * self.columns + c.column + i, z))
         return out
 
     def poll(self):
@@ -1470,7 +1657,7 @@ class GridModel:
                 seen[pos] = (z, v)
             elif old[1] != v:
                 seen[pos] = (z, v)
-                c = self.cell_at(pos)
+                c = self.cell_at(pos % DETAIL_POS, self.detail_cells if pos >= DETAIL_POS else self.page_cells)
                 if c is not None and c not in changed:
                     changed.append(c)
         if changed:

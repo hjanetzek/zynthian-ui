@@ -96,6 +96,76 @@ Item {
         }
     }
 
+    // A place of the grid (a cell starting there): the page's, or a detail page's in its panel
+    component CellItem: Item {
+        id: slot
+        required property int index
+        property var cellList: root.em.cellList
+        readonly property var ctrl: cellList[index]
+        readonly property int row: Math.floor(index / root.columns)
+        readonly property int column: index % root.columns
+        readonly property bool isWidget: ctrl !== null && ctrl.isWidget
+        // in the active set (the active row's encoders drive it)
+        readonly property bool lit: ctrl !== null && ctrl.selected
+        readonly property bool litBackground: !root.dimStyle && root.showActive && lit
+        opacity: root.dimStyle && root.showActive && !lit ? Theme.gridPagesDimOpacity : 1
+        Behavior on opacity { enabled: Theme.animationsEnabled; NumberAnimation { duration: Theme.gridPagesDimMs } }
+        x: page.gridX + column * page.cellWidth
+        y: row * page.rowHeight + page.labelHeight + 1
+        width: (ctrl ? ctrl.span : 1) * page.cellWidth - root.gap
+        // (a widget may span rows: its label band is the first row's)
+        height: (ctrl ? ctrl.rowSpan : 1) * page.rowHeight - root.gap - page.labelHeight - 1
+        visible: ctrl !== null && ctrl.valid
+        z: 1
+
+        ControlCell {
+            anchors.fill: parent
+            visible: slot.ctrl !== null && slot.ctrl.valid && slot.ctrl.kind !== "envelope" && !slot.isWidget
+            ctrl: slot.ctrl
+            dimmed: root.cc.selectMode
+            accent: root.cellAccent(slot.ctrl)
+            color: slot.litBackground ? Theme.gridPagesActiveBackground
+                                      : slot.ctrl !== null && slot.ctrl.active ? Theme.panel : Theme.panelHighlight
+        }
+        GridEnvelopeCell {
+            anchors.fill: parent
+            visible: slot.ctrl !== null && slot.ctrl.kind === "envelope"
+            ctrl: slot.ctrl
+            dimmed: root.cc.selectMode
+            accent: root.cellAccent(slot.ctrl)
+            color: slot.litBackground ? Theme.gridPagesActiveBackground : Theme.panel
+        }
+        // An Electra preset's Lua widget (its own touch and knobs)
+        Loader {
+            anchors.fill: parent
+            active: slot.isWidget
+            sourceComponent: Component {
+                GridWidgetCell {
+                    ctrl: slot.ctrl
+                    dimmed: root.cc.selectMode
+                    accent: root.cellAccent(slot.ctrl)
+                    background: slot.litBackground ? Theme.gridPagesActiveBackground : Theme.paletteBackground
+                }
+            }
+        }
+        ModulationMarker {
+            ctrl: slot.ctrl
+            width: slot.ctrl && slot.ctrl.kind === "envelope" ? parent.width / Math.max(1, slot.ctrl.span) : parent.width
+            anchors.fill: undefined
+            height: parent.height
+        }
+        // The selected cell
+        Rectangle {
+            anchors.fill: parent
+            visible: slot.ctrl !== null && slot.ctrl.current && !root.cc.selectMode
+            color: "transparent"
+            radius: Theme.panelRadius > 0 ? Math.min(Theme.panelRadius, width / 2, height / 2) : 0
+            border.color: Theme.controlGridCurrent
+            border.width: Theme.controlGridCurrentWidth
+        }
+        GridCellTouch { ctrl: slot.ctrl; enabled: !slot.isWidget }
+    }
+
     Column {
         id: header
         width: parent.width
@@ -299,72 +369,69 @@ Item {
         // The cells: one item a place, a wide cell (an envelope) from its first place
         Repeater {
             model: root.columns * root.rows
-            Item {
-                id: slot
-                required property int index
-                readonly property var ctrl: root.em.cellList[index]
-                readonly property int row: Math.floor(index / root.columns)
-                readonly property int column: index % root.columns
-                readonly property bool isWidget: ctrl !== null && ctrl.isWidget
-                // in the active set (the active row's encoders drive it)
-                readonly property bool lit: ctrl !== null && ctrl.selected
-                readonly property bool litBackground: !root.dimStyle && root.showActive && lit
-                opacity: root.dimStyle && root.showActive && !lit ? Theme.gridPagesDimOpacity : 1
-                Behavior on opacity { enabled: Theme.animationsEnabled; NumberAnimation { duration: Theme.gridPagesDimMs } }
-                x: page.gridX + column * page.cellWidth
-                y: row * page.rowHeight + page.labelHeight + 1
-                width: (ctrl ? ctrl.span : 1) * page.cellWidth - root.gap
-                // (a widget may span rows: its label band is the first row's)
-                height: (ctrl ? ctrl.rowSpan : 1) * page.rowHeight - root.gap - page.labelHeight - 1
-                visible: ctrl !== null && ctrl.valid
-                z: 1
+            CellItem {}
+        }
 
-                ControlCell {
-                    anchors.fill: parent
-                    visible: slot.ctrl !== null && slot.ctrl.valid && slot.ctrl.kind !== "envelope" && !slot.isWidget
-                    ctrl: slot.ctrl
-                    dimmed: root.cc.selectMode
-                    accent: root.cellAccent(slot.ctrl)
-                    color: slot.litBackground ? Theme.gridPagesActiveBackground
-                                              : slot.ctrl !== null && slot.ctrl.active ? Theme.panel : Theme.panelHighlight
-                }
-                GridEnvelopeCell {
-                    anchors.fill: parent
-                    visible: slot.ctrl !== null && slot.ctrl.kind === "envelope"
-                    ctrl: slot.ctrl
-                    dimmed: root.cc.selectMode
-                    accent: root.cellAccent(slot.ctrl)
-                    color: slot.litBackground ? Theme.gridPagesActiveBackground : Theme.panel
-                }
-                // An Electra preset's Lua widget (its own touch and knobs)
-                Loader {
-                    anchors.fill: parent
-                    active: slot.isWidget
-                    sourceComponent: Component {
-                        GridWidgetCell {
-                            ctrl: slot.ctrl
-                            dimmed: root.cc.selectMode
-                            accent: root.cellAccent(slot.ctrl)
-                            background: slot.litBackground ? Theme.gridPagesActiveBackground : Theme.paletteBackground
-                        }
+        // A detail page shown over the page (an Anton source's, docs/qt-grid-layout.md "Detail
+        // pages"): the page dimmed under it, a touch outside its panel closes it (and on the page
+        // tabs above), its controls in their cells inside a framed panel; the encoders' row is in
+        // the panel while it shows (back closes it too)
+        Rectangle {
+            id: detailCatcher
+            objectName: "gridPagesDetailCatcher"
+            visible: root.em.detailShown
+            x: -page.x
+            y: -page.y
+            width: root.width
+            height: root.height
+            z: 8
+            color: Theme.background
+            opacity: 0.55
+            MouseArea {
+                anchors.fill: parent
+                onPressed: root.em.closeDetail()
+            }
+        }
+        Item {
+            id: detailLayer
+            objectName: "gridPagesDetail"
+            visible: root.em.detailShown
+            anchors.fill: parent
+            z: 9
+            readonly property var d: root.em.detail
+            Rectangle {
+                // the panel: its cells' rows, their label bands included
+                readonly property real m: Math.max(2, Math.round(root.gap / 2))
+                x: page.gridX + (detailLayer.d.column || 0) * page.cellWidth - m
+                y: (detailLayer.d.row || 0) * page.rowHeight - m
+                width: (detailLayer.d.columns || 1) * page.cellWidth - root.gap + 2 * m
+                height: (detailLayer.d.rows || 1) * page.rowHeight - root.gap + 2 * m
+                color: Theme.background
+                border.color: Theme.select
+                border.width: 2
+                radius: Theme.panelRadius > 0 ? Math.min(Theme.panelRadius, 8) : 0
+                // (a touch on the panel between its cells: not outside it)
+                MouseArea { anchors.fill: parent }
+                Rectangle {
+                    x: 10
+                    y: -Math.round(height / 2) + 1
+                    width: detailTitle.paintedWidth + 12
+                    height: detailTitle.paintedHeight
+                    color: Theme.background
+                    Text {
+                        id: detailTitle
+                        anchors.centerIn: parent
+                        text: detailLayer.d.name || ""
+                        color: Theme.select
+                        font.family: Theme.fontFamily
+                        font.weight: Theme.gridPagesBarWeight
+                        font.pixelSize: Math.max(Theme.tkPx(6), Math.round(page.labelHeight * 0.8))
                     }
                 }
-                ModulationMarker {
-                    ctrl: slot.ctrl
-                    width: slot.ctrl && slot.ctrl.kind === "envelope" ? parent.width / Math.max(1, slot.ctrl.span) : parent.width
-                    anchors.fill: undefined
-                    height: parent.height
-                }
-                // The selected cell
-                Rectangle {
-                    anchors.fill: parent
-                    visible: slot.ctrl !== null && slot.ctrl.current && !root.cc.selectMode
-                    color: "transparent"
-                    radius: Theme.panelRadius > 0 ? Math.min(Theme.panelRadius, width / 2, height / 2) : 0
-                    border.color: Theme.controlGridCurrent
-                    border.width: Theme.controlGridCurrentWidth
-                }
-                GridCellTouch { ctrl: slot.ctrl; enabled: !slot.isWidget }
+            }
+            Repeater {
+                model: root.em.detailShown ? root.columns * root.rows : 0
+                CellItem { cellList: root.em.detailCellList }
             }
         }
 
@@ -386,7 +453,7 @@ Item {
                 width: Math.max(1, root.columns / 4) * page.cellWidth - root.gap
                 height: Math.round(page.rowHeight * root.buttonRowShare) - root.gap - inset
                 visible: valid
-                z: 1
+                z: root.em.detailShown ? 10 : 1
                 radius: Theme.panelRadius > 0 ? Math.min(Theme.panelRadius, height / 2) : 0
                 color: modelData.on ? tint : Theme.panel
                 border.color: tint

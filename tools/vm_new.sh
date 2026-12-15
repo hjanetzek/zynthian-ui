@@ -2,39 +2,44 @@
 usage_text='A fresh, up-to-date test VM in seconds: a copy-on-write overlay of the base VM
 (tools/vm_base.sh, docs/qemu-testing.md "The base VM"). The base has the current packages, the
 test dependencies, the SSH key and the VM settings; the overlay keeps only this VM'"'"'s changes.
+Default: Arch (arch-builds'"'"' zynthian base); Nura with --distro nura (see --distro).
 
-Usage: vm_new.sh [options] NAME          create $ZYN_VM_BASE/NAME (overlay of base-current) and
+Usage: vm_new.sh [options] NAME          create $ZYN_VM_BASE/NAME (overlay of the current base) and
                                          start it headless (prints the ports)
        vm_new.sh [options] start NAME    start an existing one
        vm_new.sh stop NAME               shut it down (sudo poweroff, then kill)
        vm_new.sh rm NAME                 kill it (no shutdown) and delete its directory
-       vm_new.sh list                    the overlays: base version, size, running, ports
+       vm_new.sh list                    the overlays of both distros: distro, base version,
+                                         size, running, ports (--distro D: only D'"'"'s)
        vm_new.sh ssh NAME [CMD...]       a shell (or CMD) in it
        vm_new.sh port NAME               its SSH port (for scripts: ssh -p $(vm_new.sh port NAME) ...)
 
 NAME: a directory name under $ZYN_VM_BASE (default /mnt/ssd860/qemu), or a path with a /.
 Only directories vm_new.sh made (disk.qcow2 + vm.env) are started, stopped or removed.
 
+  --distro D  arch (default; ZYN_VM_DISTRO) or nura. arch: an overlay of arch-builds'"'"' zynthian
+              base, made and run by its tools/vm.sh (ARCH_BUILDS_DIR, default
+              ~/bastel/github/arch-builds; docs/qemu-testing.md "Arch VMs"); ports from its
+              allocator (SSH 2600+N, webconf 8800+N, websocket 9000+N). nura: an overlay of
+              base/base-current (nura-builds'"'"' image; Alpine edge'"'"'s libxml2 soname transition broke
+              Nura'"'"'s package builds in 2026-12, hence Arch as the default). Commands on an existing
+              overlay use its own distro (vm.env: VARIANT= for Arch), no --distro needed
   --no-start  create only
+Nura only (--distro nura):
   -B FILE     the base version (default: base-current, resolved to its version file at creation:
               later base updates leave existing overlays alone)
   -p PORT     host port for SSH (default: free ports picked, SSH 2400+N, webconf 8200+N,
   -w PORT     webconf, websocket 8600+N; kept in NAME/vm.env for the next start while free)
   -S PORT     the UI websocket (8370 in the VM)
+Both:
   -m MEM      memory (default 4G)
   -c CPUS     virtual CPUs (default 4)
   -R WxH      screen size (default 800x480)
   -A AUDIO    run_qemu.sh -A (default silent: a sound card without host output)
   -g          a GTK window instead of headless
 
-  --distro D  nura (default; ZYN_VM_DISTRO) or arch: an overlay of arch-builds'"'"' zynthian base,
-              made and run by its tools/vm.sh (ARCH_BUILDS_DIR, default ~/bastel/github/arch-builds;
-              docs/qemu-testing.md "Arch VMs"). Ports from its allocator (SSH 2600+N, webconf
-              8800+N, websocket 9000+N): no -B/-p/-w/-S. Commands on an existing Arch overlay go to
-              vm.sh without --distro too (its vm.env has VARIANT=); list --distro arch: vm.sh list
-
-The VM: user "user", key login, passwordless sudo; the kiosk session (zynthian) runs. Remove it
-when done: vm_new.sh rm NAME.'
+The VM: user "user", key login, passwordless sudo; the kiosk session (zynthian) runs. The other
+tools reach it with --vm NAME (sync_ui.sh, zynctl.sh, ...). Remove it when done: vm_new.sh rm NAME.'
 set -eu
 tools_dir=$(cd "$(dirname "$0")" && pwd)
 . "$tools_dir/vm_common.sh"
@@ -83,9 +88,8 @@ check_root
 # defaults as ours: 4G, 4 CPUs, 800x480, a silent sound card (vm.sh's own); later options win)
 arch_main() {
 	[ -z "$base_file$opt_ssh$opt_web$opt_ws" ] ||
-		die "-B, -p, -w, -S: not for Arch VMs (arch-builds' vm.sh picks the base and the ports)"
+		die "-B, -p, -w, -S: Nura only (--distro nura); arch-builds' vm.sh picks the Arch base and ports"
 	case $cmd in
-		list) arch_vm list; return ;;
 		port) arch_vm port "$name_arg" ssh; return ;;
 		ssh) arch_vm ssh "$name_arg" "$@"; return ;;
 	esac
@@ -108,13 +112,16 @@ arch_main() {
 	echo "  ws:      ws://localhost:$WS_PORT   (tools/zynctl.sh --vm $name_arg ...)"
 	echo "  tools:   tools/sync_ui.sh --vm $name_arg ...; done: tools/vm_new.sh rm $name_arg"
 }
-# The distro: an existing overlay's own, else --distro / ZYN_VM_DISTRO, else nura
+# The distro: an existing overlay's own, else --distro / ZYN_VM_DISTRO, else arch (vm_common.sh);
+# list shows both (--distro: one)
+list_distro=$distro
 if [ -n "$name_arg" ] && [ "$cmd" != new ] && [ -f "$(vm_dir_of "$name_arg")/vm.env" ]; then
 	d=$(vm_distro_of "$(vm_dir_of "$name_arg")")
 	[ -z "$distro" ] || [ "$distro" = "$d" ] || die "$name_arg: a VM of distro $d (its vm.env), not --distro $distro"
 	distro=$d
 fi
-if [ "${distro:-nura}" = arch ]; then
+distro=${distro:-$vm_default_distro}
+if [ "$distro" = arch ] && [ "$cmd" != list ]; then
 	arch_main "$@"
 	exit 0
 fi
@@ -190,7 +197,7 @@ do_start() {
 	echo "  ssh:     ssh -p $SSH_PORT user@127.0.0.1   (or: tools/vm_new.sh ssh $name)"
 	echo "  webconf: http://localhost:$WEB_PORT"
 	echo "  ws:      ws://localhost:$WS_PORT"
-	echo "  tools:   NURA_VM_PORT=$SSH_PORT tools/sync_ui.sh -V ...; done: tools/vm_new.sh rm $name"
+	echo "  tools:   tools/sync_ui.sh --vm $name ...; done: tools/vm_new.sh rm $name"
 }
 
 case $cmd in
@@ -236,18 +243,23 @@ case $cmd in
 		;;
 	list)
 		need_qemu_img
-		printf '%-24s %-28s %6s  %-8s %s\n' NAME BASE SIZE STATE "PORTS (ssh web ws)"
+		printf '%-24s %-6s %-30s %6s  %-8s %s\n' NAME DISTRO BASE SIZE STATE "PORTS (ssh web ws)"
 		for f in "$vm_root"/*/disk.qcow2; do
 			[ -f "$f" ] || continue
 			dir=$(dirname "$f")
 			[ -f "$dir/vm.env" ] || continue
+			d=$(vm_distro_of "$dir")
+			[ -z "$list_distro" ] || [ "$list_distro" = "$d" ] || continue
 			load_env
 			b=$(backing_of "$f")
 			state=stopped
 			[ -z "$(vm_pid "$dir")" ] || state=running
-			printf '%-24s %-28s %6s  %-8s %s %s %s\n' "$(basename "$dir")" "$(basename "${b:-?}")" \
+			printf '%-24s %-6s %-30s %6s  %-8s %s %s %s\n' "$(basename "$dir")" "$d" "$(basename "${b:-?}")" \
 				"$(alloc_of "$f")" "$state" "$SSH_PORT" "$WEB_PORT" "$WS_PORT"
 		done
-		echo "base-current: $(basename "$(readlink -f "$current" 2>/dev/null || echo none)")"
+		[ "$list_distro" = nura ] ||
+			echo "arch base: $(basename "$(arch_vm base --variant zynthian path 2>/dev/null || echo none)")"
+		[ "$list_distro" = arch ] ||
+			echo "nura base: $(basename "$(readlink -f "$current" 2>/dev/null || echo none)")"
 		;;
 esac

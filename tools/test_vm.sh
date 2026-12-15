@@ -1,6 +1,7 @@
 #!/bin/sh
 usage_text='A QEMU VM for zynthian-ui'"'"'s test suite (docs/test-vm.md): the tests run there, not on this
-machine. Works from any checkout or worktree of zynthian-ui.
+machine. Works from any checkout or worktree of zynthian-ui. Default: an Arch VM (an overlay of
+arch-builds'"'"' zynthian base in $ZYN_VM_BASE/test-arch); a Nura one with --distro nura.
 
 Usage: test_vm.sh [options] COMMAND [ARGS...]
 
@@ -25,35 +26,41 @@ Usage: test_vm.sh [options] COMMAND [ARGS...]
 
   -t NAME     the tree'"'"'s name in the VM (default: the checkout'"'"'s directory name)
   -r          start from a fresh disk (discards the VM'"'"'s changes; then run setup)
+  -B          run: don'"'"'t build the native libraries first
+  -d DIR      the VM'"'"'s directory (disk, logs, PID; NURA_TEST_VM_DIR). Arch default:
+              $ZYN_VM_BASE/test-arch (ZYN_VM_BASE default /mnt/ssd860/qemu); a NAME without / is
+              $ZYN_VM_BASE/NAME (as vm_new.sh) unless ./NAME exists. A directory with a VM is used
+              as the distro it has (no --distro needed)
+  -m MEM      memory (default Arch: vm.sh'"'"'s 6G; Nura: 4G)
+  -c CPUS     virtual CPUs (default Arch: vm.sh'"'"'s 4; Nura: 8)
+  --distro D  arch (default; ZYN_VM_DISTRO) or nura. arch: an overlay of arch-builds'"'"' zynthian
+              base (its tools/vm.sh, ARCH_BUILDS_DIR; docs/test-vm.md "Arch VMs"), its ports from
+              vm.env; -b is implied (accepted), -p and -i are Nura only. setup: the test
+              dependencies are in the base (setup-deps re-applies them: vm.sh setup-deps), setup
+              stops the kiosk session (greetd) as on Nura; run and shell source /opt/jack/env.sh
+              (the private jackd'"'"'s libjack), the venv'"'"'s python3 -m pytest. nura: Nura'"'"'s package
+              builds broke with Alpine edge'"'"'s libxml2 soname transition (2026-12), hence Arch as
+              the default; the options below and the Nura defaults of -d apply
+Nura only (--distro nura):
   -b          the disk: an overlay of the base VM (tools/vm_new.sh, docs/qemu-testing.md "The base
               VM") instead of a raw copy of the image: new in seconds, the packages and test
               dependencies already in it (setup then takes about half a minute). Default
               directory then $ZYN_VM_BASE/test-base, ports from its vm.env (picked free, -p
               overrides). A directory with an overlay (disk.qcow2) is used as one without -b too;
               -r makes a new overlay of the current base
-  -B          run: don'"'"'t build the native libraries first
   -i IMAGE    the image for new disks (default: the user'"'"'s download,
               ~/.cache/nura-builds/zynthian-qemu-amd64.img.zst)
-  -d DIR      the VM'"'"'s directory (disk, logs, PID; NURA_TEST_VM_DIR). Default: nura-builds-test on
-              the VM drive, $ZYN_VM_BASE or /mnt/ssd860/qemu (NURA_QEMU_DRIVE, older name), when it is
-              mounted, else ~/.cache/nura-builds-test. When the drive isn'"'"'t mounted and ~/.cache
-              has no disk either, the script stops instead of creating a
-              new disk there (mount the drive, or pass -d)
+  -d DIR      Nura default: nura-builds-test on the VM drive, $ZYN_VM_BASE or /mnt/ssd860/qemu
+              (NURA_QEMU_DRIVE, older name), when it is mounted, else ~/.cache/nura-builds-test.
+              When the drive isn'"'"'t mounted and ~/.cache has no disk either, the script stops
+              instead of creating a new disk there (mount the drive, or pass -d)
   -p PORT     its SSH port (default 2262; NURA_TEST_VM_PORT), webconf: PORT - 2262 + 8162 (the
               websocket: the first free port from 8371, never 8370: a zynthian on this desktop). Taken ports stop start with their
               holder (another VM pair may use 2262/8162; tools/run_qemu.sh -l lists the VMs)
-  -m MEM      memory (default 4G)
-  -c CPUS     virtual CPUs (default 8)
-  --distro D  nura (default; ZYN_VM_DISTRO) or arch: an overlay of arch-builds'"'"' zynthian base
-              (its tools/vm.sh, ARCH_BUILDS_DIR; docs/test-vm.md "Arch VMs"), default directory
-              $ZYN_VM_BASE/test-arch, its ports from vm.env (-p, -i: not for Arch). A directory with
-              an Arch overlay (vm.env with VARIANT=) is used as one without --distro too. setup:
-              the test dependencies are in the base (setup-deps re-applies them: vm.sh setup-deps),
-              setup stops the kiosk session (greetd) as on Nura; run and shell source
-              /opt/jack/env.sh (the private jackd'"'"'s libjack), the venv'"'"'s python3 -m pytest.
-              Default memory and CPUs: vm.sh'"'"'s (6G, 4)
 
-Example (from a worktree): tools/test_vm.sh sync && tools/test_vm.sh run all'
+Example (from a worktree): tools/test_vm.sh setup && tools/test_vm.sh sync && tools/test_vm.sh run all
+An agent'"'"'s own VM: -d NAME, e.g. tools/test_vm.sh -d mytask-test setup (then sync, run with the
+same -d); remove it when done: tools/vm_new.sh rm mytask-test.'
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 # (vm_common.sh: the distro helpers, arch_vm; this script's own vm_ssh, vm_pid, start_vm and stop_vm
@@ -65,7 +72,7 @@ usage() { printf '%s\n' "$usage_text"; exit "${1:-0}"; }
 dir=${NURA_TEST_VM_DIR:-}
 drive=${ZYN_VM_BASE:-${NURA_QEMU_DRIVE:-/mnt/ssd860/qemu}}
 port=${NURA_TEST_VM_PORT:-} mem=4G cpus=8 reset=0 build=1 name= use_base=0
-distro=${ZYN_VM_DISTRO:-} mem_given= cpus_given=
+distro=${ZYN_VM_DISTRO:-} mem_given= cpus_given= nura_only=
 image=${ZYN_VM_BASE:-${XDG_CACHE_HOME:-$HOME/.cache}}/nura-builds/zynthian-qemu-amd64.img.zst
 # (-: long options: --distro D, --distro=D)
 while getopts t:rbBi:d:p:m:c:h-: opt; do
@@ -74,9 +81,9 @@ while getopts t:rbBi:d:p:m:c:h-: opt; do
 		r) reset=1 ;;
 		b) use_base=1 ;;
 		B) build=0 ;;
-		i) image=$OPTARG ;;
+		i) image=$OPTARG nura_only="$nura_only -i" ;;
 		d) dir=$OPTARG ;;
-		p) port=$OPTARG ;;
+		p) port=$OPTARG nura_only="$nura_only -p" ;;
 		m) mem=$OPTARG mem_given=1 ;;
 		c) cpus=$OPTARG cpus_given=1 ;;
 		h) usage ;;
@@ -101,17 +108,23 @@ cmd=$1
 shift
 port_given=$port
 [ -z "$distro" ] || check_distro "$distro"
-# An Arch overlay (given, or the default test-arch): arch-builds' tools/vm.sh runs it
-if [ -n "$dir" ] && [ -f "$dir/vm.env" ]; then
+# A given directory with a VM keeps its distro (vm.env: an overlay; a raw disk: Nura); else
+# --distro / ZYN_VM_DISTRO, else arch (vm_common.sh). Arch: arch-builds' tools/vm.sh runs it
+case $dir in
+	"" | */*) ;;
+	*) [ -e "$dir" ] || [ ! -e "$drive/$dir" ] || dir=$drive/$dir ;;
+esac
+if [ -n "$dir" ] && { [ -f "$dir/vm.env" ] || [ -f "$dir/zynthian-qemu-amd64.img" ]; }; then
 	d=$(vm_distro_of "$dir")
 	[ -z "$distro" ] || [ "$distro" = "$d" ] || die "$dir: a VM of distro $d (its vm.env), not --distro $distro"
 	distro=$d
 fi
-distro=${distro:-nura}
+distro=${distro:-$vm_default_distro}
 if [ "$distro" = arch ]; then
-	[ -z "$port" ] || die "-p: not for Arch VMs (arch-builds' vm.sh picks the ports)"
+	[ -z "$nura_only" ] || die "${nura_only# }: Nura only (--distro nura); arch-builds' vm.sh picks the Arch VM's ports"
+	port=
 	[ -n "$dir" ] || dir=$drive/test-arch
-	case $dir in /*) ;; *) dir=$(pwd)/$dir ;; esac
+	case $dir in /*) ;; */*) dir=$(pwd)/$dir ;; *) [ -e "$dir" ] && dir=$(pwd)/$dir || dir=$drive/$dir ;; esac
 fi
 [ $use_base = 0 ] || [ -n "$dir" ] || dir=$drive/test-base
 
@@ -197,8 +210,8 @@ start_vm() {
 		[ $reset = 0 ] || rm -f "$dir/disk.qcow2"
 		set -- -m "$mem" -c "$cpus" -A none
 		[ -z "$port_given" ] || set -- "$@" -p "$port"
-		[ -f "$dir/disk.qcow2" ] || "$here/vm_new.sh" --no-start "$@" "$dir"
-		"$here/vm_new.sh" start "$@" "$dir"
+		[ -f "$dir/disk.qcow2" ] || "$here/vm_new.sh" --distro nura --no-start "$@" "$dir"
+		"$here/vm_new.sh" --distro nura start "$@" "$dir"
 		port=$(sed -n 's/^SSH_PORT=//p' "$dir/vm.env")
 	else
 		mkdir -p "$dir"

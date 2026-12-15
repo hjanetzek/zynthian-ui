@@ -145,20 +145,144 @@ def test_colours_update_on_changed_without_new_zctrls(step_seq):
     z.press(False)
 
 
-def test_a_pads_value_event_on_another_page_reads_that_page(step_seq):
+def view_reads(ze, n=0):
+    return [c[2][1] for c in ze.calls if c[0] == "page_view"][n:]
+
+
+def recolor(ze, page, name, color):
+    """The library's page view recoloured by the script, without an event (as up to API 15 for a
+    page that isn't the source's current one)"""
+    view = next(v for v in ze.sources[0]["views"] if v["page"]["id"] == page)
+    c = next(c for c in view["controls"] if c.get("name") == name)
+    old, c["color"] = c["color"], color
+    return c["id"], old
+
+
+def colors(engine):
+    return {x["control"]: x["color"] for n in engine.get_anton_pages() for x in n["controls"]}
+
+
+@pytest.fixture
+def settled(step_seq, monkeypatch):
+    """Step_Seq with the settle read on (VIEW_SETTLE 0: at once), the source's current page another
+    than its Steps page (no CHANGED comes for the Steps page then)"""
+    monkeypatch.setattr(ee(), "VIEW_SETTLE", 0.0)
+    monkeypatch.setattr(ee(), "settle_reads_needed", lambda: True)
     engine, processor, ze, heard = step_seq
+    notes = page_id(MK2, "Notes")
+    engine.page_switched(notes)
+    return step_seq
+
+
+def test_a_value_event_reads_the_pages_with_pads_again(settled):
+    """A step toggled while the source's current page is another: the script recolours the pad
+    without an event; the value event's settle read finds it"""
+    engine, processor, ze, heard = settled
+    steps, notes = page_id(MK2, "Steps"), page_id(MK2, "Notes")
     (detail,) = detail_ids(MK2)
-    multi = control_id(MK2, detail, "Multi")
-    n = len([c for c in ze.calls if c[0] == "page_view"])
-    ze.values.append((0, multi, "value", 1.0, 127, 2, "on"))
+    pad, _ = recolor(ze, steps, "4", "F49500")
+    n = len(view_reads(ze))
+    ze.values.append((0, pad, "value", 1.0, 127, 2, "1"))
     settle()
-    reads = [c[2][1] for c in ze.calls if c[0] == "page_view"][n:]
-    assert reads == [detail]
-    # a fader's doesn't
+    assert colors(engine)[pad] == "F49500" and heard == ["colors"]
+    nav = {n["page_id"] for n in engine.get_anton_pages()}
+    assert sorted(view_reads(ze, n)) == sorted(nav - {notes} | {detail}), \
+        "every page of the navigation and the detail page with pads, not the current one"
+    # an indirect recolour (Clear, a length change): any value event of the source, a fader's too
+    pad5, _ = recolor(ze, steps, "5", "262626")
     note = control_id(MK2, detail, "Note")
     ze.values.append((0, note, "value", 64.0, 64, 2, "64"))
     settle()
-    assert [c[2][1] for c in ze.calls if c[0] == "page_view"][n:] == [detail]
+    assert colors(engine)[pad5] == "262626" and heard == ["colors", "colors"]
+
+
+def test_a_view_event_of_another_page_reads_the_pages_with_pads_too(settled):
+    """Clear on a Mini page recolours the Steps pages but gives CHANGED for its own page only"""
+    engine, processor, ze, heard = settled
+    steps, notes = page_id(MK2, "Steps"), page_id(MK2, "Notes")
+    pad, _ = recolor(ze, steps, "1", "5A5A5A")
+    n = len(view_reads(ze))
+    ze.views.append((0, 1, notes, 0))           # ANTON_VIEW_CHANGED of the current page
+    settle()
+    assert notes in view_reads(ze, n) and steps in view_reads(ze, n)
+    assert colors(engine)[pad] == "5A5A5A" and heard == ["colors"]
+
+
+def test_changed_for_a_page_that_isnt_current_reads_that_page(step_seq):
+    """API 16 (anton-ctrl's per-page view hashes): CHANGED with any page's id reads that page"""
+    engine, processor, ze, heard = step_seq
+    steps, notes = page_id(MK2, "Steps"), page_id(MK2, "Notes")
+    engine.page_switched(notes)
+    pad, _ = recolor(ze, steps, "4", "F49500")
+    n = len(view_reads(ze))
+    ze.views.append((0, 1, steps, 0))
+    settle()
+    assert steps in view_reads(ze, n) and colors(engine)[pad] == "F49500"
+
+
+def test_no_settle_read_once_the_library_reports_every_page(step_seq, monkeypatch):
+    monkeypatch.setattr(ee(), "VIEW_SETTLE", 0.0)
+    monkeypatch.setattr(ee(), "settle_reads_needed", lambda: False)
+    engine, processor, ze, heard = step_seq
+    steps, notes = page_id(MK2, "Steps"), page_id(MK2, "Notes")
+    engine.page_switched(notes)
+    pad = control_id(MK2, steps, "4")
+    n = len(view_reads(ze))
+    ze.values.append((0, pad, "value", 1.0, 127, 2, "1"))
+    settle()
+    assert view_reads(ze, n) == []
+
+
+def test_a_source_without_pads_settles_the_shown_page_only(settled, monkeypatch):
+    """A source without pads: the settle read reads the page a layout shows only (not the current
+    one)"""
+    engine, processor, ze, heard = settled
+    notes, velocity = page_id(MK2, "Notes"), page_id(MK2, "Velocity")
+    monkeypatch.setattr(engine, "params", [p for p in engine.params if p.kind not in ("trigger", "toggle")])
+    assert engine.settle_pages() == []
+    engine.shown_page = velocity
+    assert engine.settle_pages() == [velocity]
+    engine.shown_page = notes                   # the current page: its CHANGED comes
+    assert engine.settle_pages() == []
+
+
+def test_the_settle_read_waits_for_the_last_event(step_seq, monkeypatch):
+    """Events coalesce: one read VIEW_SETTLE after the last event (the script's recolour comes after
+    the value event), VIEW_SETTLE_MAX after the first at most (a stream of events)"""
+    monkeypatch.setattr(ee(), "settle_reads_needed", lambda: True)
+    engine, processor, ze, heard = step_seq
+    clock = [100.0]
+    monkeypatch.setattr(ee(), "monotonic", lambda: clock[0])
+    timers = []
+    monkeypatch.setattr(engine, "_settle_after", lambda delay: timers.append(round(delay, 3)))
+    reads = []
+    monkeypatch.setattr(engine, "request_view", reads.append)
+    engine.page_switched(page_id(MK2, "Notes"))
+    engine.request_settle()
+    assert timers == [ee().VIEW_SETTLE] and reads == []
+    clock[0] += 0.1
+    engine.request_settle()                     # coalesced: no second timer
+    assert timers == [ee().VIEW_SETTLE]
+    clock[0] += 0.05
+    engine._settle()                            # the timer: 0.1 s more after the last event
+    assert timers[-1] == 0.1 and reads == []
+    clock[0] += 0.1
+    engine._settle()
+    assert page_id(MK2, "Steps") in reads
+    # a stream: read after VIEW_SETTLE_MAX, a new window after it
+    reads.clear()
+    timers.clear()
+    engine.request_settle()
+    for _ in range(10):
+        clock[0] += 0.1
+        engine.request_settle()
+        engine._settle()
+        if reads:
+            break
+    assert reads and clock[0] - 100.35 <= ee().VIEW_SETTLE_MAX + 1e-6
+    reads.clear()
+    engine.request_settle()
+    assert len(timers) >= 2 and timers[-1] == ee().VIEW_SETTLE
 
 
 # --- the Grid layout ----------------------------------------------------------------------------

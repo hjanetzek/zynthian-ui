@@ -387,8 +387,19 @@ hold); the new colours replace the native pages' (`_take_colors`) and the `view_
   queued once and at most every `VIEW_REREAD_MIN` (0.1 s) per page (`request_view`); a view of
   another shape (controls added or moved) regenerates as CONTROLS_CHANGED;
 - a `CONTROLS_CHANGED` whose only change is colours (the signature without them is the same);
-- a value event of a pad (toggle or momentary) on a page that isn't the source's current one (no
-  CHANGED comes for it): that page's view, throttled the same;
+- the settle read (`request_settle`): up to API 15 CHANGED covers the source's current page only;
+  a script's recolour of another page (a step toggled on Steps 1-8 while the source shows Steps
+  9-16, Clear, Multi, a length change; the Mini's Notes and Vel knobs grey with their step) comes
+  without an event, and 40-90 ms after the value event that caused it (measured in the VM), so an
+  immediate read races. Any value event of the source, and its CHANGED and OVERLAY events, start a
+  timer: `VIEW_SETTLE` (0.15 s) after the last of them (`VIEW_SETTLE_MAX`, 0.5 s, after the
+  first at most: a stream of events) the pages are read again (`request_view` each): for a source
+  with pads every page of the navigation and its detail pages with pads, for any other the page a
+  layout shows; never the current page (its CHANGED comes). Cost: one page view per page, about
+  1 ms each in the VM (Step Seq Mini: 8 pages, 8 ms on the worker per settle, at most twice a
+  second). From API 16 (`VIEW_ALL_PAGES_API`, anton-ctrl's per-page view hashes: CHANGED with the
+  id of any page whose colours changed) the settle read is off (`settle_reads_needed`); CHANGED
+  reads the page it names, current or not;
 - a layout showing a source's page (`page_shown`: the Grid calls it once per page shown).
 
 ## Lanes

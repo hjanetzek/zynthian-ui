@@ -62,7 +62,13 @@ VIEW_CHANGED = 1
 VIEW_PAGE_SWITCHED = 2
 VIEW_CONTROLS_CHANGED = 3
 VIEW_OVERLAY = 7             # API 15: a detail page over the current page opened (arg 1) or closed (0)
-VIEW_REREAD_MIN = 0.1        # Seconds between two reads of a page's view for its live colours (CHANGED)
+VIEW_REREAD_MIN = 0.1        # Seconds between two reads of a page's view for its live colours (CHANGED), API < 17
+# From VIEW_PUSH_API on CHANGED is pushed right after the firmware pass the change ran in (about 1 ms
+# after a pad's anton_set_value), at most one per page per view_coalesce_ms (the runtime's
+# VIEW_COALESCE_MS, 5 ms; the last change always reported): no throttle of zynthian's own, a page's
+# re-read is queued once (the CHANGED of one burst merge while it waits for the worker).
+VIEW_REREAD_MIN_PUSH = 0.0
+VIEW_PUSH_API = 17
 # The settle read (docs/anton-engine.md "Live colours"): up to API 15 ANTON_VIEW_CHANGED covers the
 # source's current page only, a script's recolour of another page (Step Seq's Steps pads after a
 # toggle, Clear, Multi, a length change) comes without an event. VIEW_SETTLE after a source's last
@@ -106,6 +112,14 @@ JACK_OUT_CODES = {"port1": 0, "port2": 1, "ctrl": 2, "din1": 3, "din2": 4, "merg
 def settle_reads_needed():
     """True while the library reports ANTON_VIEW_CHANGED for the source's current page only"""
     return anton_runtime.anton.ANTON_API_VERSION < VIEW_ALL_PAGES_API
+
+
+def view_reread_min():
+    """Seconds between two reads of a page's view (request_view): none once the library pushes its
+    view events (VIEW_PUSH_API) and coalesces them itself, VIEW_REREAD_MIN before. The wrapper's
+    version check is exact (anton_api_version() == ANTON_API_VERSION), so its constant is the
+    library's API."""
+    return VIEW_REREAD_MIN_PUSH if anton_runtime.anton.ANTON_API_VERSION >= VIEW_PUSH_API else VIEW_REREAD_MIN
 
 
 # ------------------------------------------------------------------------------
@@ -991,8 +1005,8 @@ class zynthian_engine_anton(zynthian_engine):
         zctrls when what they are made of changed; PAGE_SWITCHED (API 12: one per change of the
         source's current page, whoever made it) is the source's current page, the page listeners
         hear of it; CHANGED (the page's view changed: colours, the control set; the values come as
-        value events) reads that page's view again for its colours (request_view, at most every
-        VIEW_REREAD_MIN); OVERLAY (API 15: a detail page opened or closed) reads the overlay and
+        value events) reads that page's view again for its colours (request_view; API < 17 at most every
+        VIEW_REREAD_MIN; a duplicate, the window's after the hook's, is one more harmless read); OVERLAY (API 15: a detail page opened or closed) reads the overlay and
         the detail page's view again (read_overlay)"""
         if kind == VIEW_CONTROLS_CHANGED:
             self.request_resync(values=False)
@@ -1054,8 +1068,8 @@ class zynthian_engine_anton(zynthian_engine):
             return True
 
     def request_view(self, page):
-        """Read page's view again on the worker (once while queued, at most every VIEW_REREAD_MIN
-        per page): its colours (a pad's state on Step Seq's Steps pages) into the native pages;
+        """Read page's view again on the worker (once while queued, at most every view_reread_min()
+        per page: API 17 no throttle, before VIEW_REREAD_MIN): its colours (a pad's state on Step Seq's Steps pages) into the native pages;
         a change of its shape regenerates (request_resync)"""
         if not self.lib or not self.lib_loaded or not isinstance(page, int) or page < 1:
             return
@@ -1063,7 +1077,7 @@ class zynthian_engine_anton(zynthian_engine):
             if page in self.view_pending:
                 return
             self.view_pending.add(page)
-            delay = self.view_read_at.get(page, -1e9) + VIEW_REREAD_MIN - monotonic()
+            delay = self.view_read_at.get(page, -1e9) + view_reread_min() - monotonic()
 
         def read(ze=None):
             with self.view_lock:

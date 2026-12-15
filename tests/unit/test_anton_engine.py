@@ -1261,6 +1261,7 @@ def test_the_runtime_is_created_with_api_3s_widget_options(lib):
     lib["make"]()
     created = lib["ze"].created
     assert (created["widget_op_cap"], created["widget_rate"]) == (4096, 30)
+    assert created["view_coalesce_ms"] == rtmod.VIEW_COALESCE_MS == 5     # API 17's pushed view events
     assert rtmod.MSG_DEAD == "Anton runtime stopped, restart the UI"
 
 

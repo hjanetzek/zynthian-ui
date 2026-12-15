@@ -697,8 +697,8 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         Grid layout's detail page to close; the daw bar's back button)"""
         if self.screen_history:
             return True
-        can_back = getattr(self._screen_obj(), "can_back", None)
         try:
+            can_back = getattr(self._screen_obj(), "can_back", None)
             return bool(can_back()) if callable(can_back) else False
         except Exception:
             return False

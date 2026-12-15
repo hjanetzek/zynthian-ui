@@ -70,7 +70,7 @@ VIEW_REREAD_MIN = 0.1        # Seconds between two reads of a page's view for it
 # VM) the pages with pads and the page a layout shows are read again; a stream of events delays it
 # VIEW_SETTLE_MAX at most. From VIEW_ALL_PAGES_API on the library reports CHANGED for every page.
 VIEW_SETTLE = 0.15
-VIEW_SETTLE_MAX = 0.5
+VIEW_SETTLE_MAX = 1.0
 VIEW_ALL_PAGES_API = 16
 # An encoder detent as Electra knob steps (ANTON_POT_TURN's delta, 1/64 turn; fine: ANTON_POT_TURN_FINE,
 # 1/512 turn): zynthian's encoders have 24 detents a turn, 3 steps each move a widget as far per

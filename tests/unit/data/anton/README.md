@@ -13,7 +13,7 @@ read by the Anton engine and Grid layout tests (`tests/unit/test_anton_*.py`).
   `step-seq-mk2-detail-native.json`, `step-seq-mini-detail-native.json` (the current page's view with its
   `"overlay"` set and the detail page's own view, recorded with step 3's pad held): anton-ctrl's
   `presets/Sequencer/Step_Seq.eproj` with the steppads Steps pages and its "Step" detail page (API 15),
-  copied from anton-ctrl's `tests/fixtures/presets-pages/` at commit 32be8e9. **Licence: GPL-3.0-only**,
+  copied from anton-ctrl's `tests/fixtures/presets-pages/` at commit 7bb24fa (= f02ef7d's recordings) (re-recorded: the Mini role colours). **Licence: GPL-3.0-only**,
   as above. Re-record in anton-ctrl with `tools/record_page_views.py ... --hold-step N` (that folder's README).
 - The other recordings (Euclidean, Send LFO, Cartesian) are of presets in anton-ctrl's `data/`.
 

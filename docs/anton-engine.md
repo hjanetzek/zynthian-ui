@@ -483,7 +483,7 @@ continuity (`lane_seq`, `lost`) and 48-byte samples without the name (the wrappe
   VM with API 13: 5.3 ms median, 10.5 ms p99 (docs/modulation.md "Timed sources").
 - **Old libraries**: the wrapper's version check is exact (`anton_api_version() ==
   ANTON_API_VERSION`), so an older library is refused as any mismatch ("Anton engine
-  unavailable: ..."): zynthian with this wrapper needs the anton-ctrl package at API 15 (the wrapper is e9abccf's; API 15's detail pages aren't used yet).
+  unavailable: ..."): zynthian with this wrapper needs the anton-ctrl package at API 16 (the wrapper is f02ef7d's; from API 16 the settle read is off: CHANGED comes for every page).
 - The latest-value table is still filled by the library (`lane_rate`), and the default reader
   keeps its ring position; zynthian reads neither.
 

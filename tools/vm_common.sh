@@ -175,9 +175,15 @@ check_distro() {
 	esac
 }
 
-# vm_distro_of DIR: arch for an overlay of arch-builds' bases (vm.env with VARIANT=), else nura
+# vm_distro_of DIR: arch for an overlay of arch-builds' bases (vm.env with VARIANT=, or older ones
+# without it: BASE= one of its arch-base/arch-zynthian versions), else nura (Nura overlays, raw Nura
+# disks; ask only for a directory that has a VM)
 vm_distro_of() {
-	if grep -qs '^VARIANT=' "$1/vm.env"; then echo arch; else echo nura; fi
+	if grep -qs -e '^VARIANT=' -e '^BASE=.*/arch-\(base\|zynthian\)/arch-[^/]*$' "$1/vm.env"; then
+		echo arch
+	else
+		echo nura
+	fi
 }
 
 # arch_vm ARGS...: arch-builds' tools/vm.sh in our VM root

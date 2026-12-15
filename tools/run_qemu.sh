@@ -56,6 +56,10 @@
 # Given ports (-p, -w, -S) that are taken stop the script, naming the holder (NURA_QEMU_PORT_HINT:
 # the wrapper's own options for other ports, e.g. test_vm.sh's -p).
 #
+# Nura only (the VM tools' default distro is Arch since 2026-12-15: tools/vm_new.sh NAME runs an Arch
+# overlay with arch-builds' tools/vm.sh; this script is the engine of Nura's, vm_new.sh --distro nura,
+# test_vm.sh --distro nura and qemu_compare.sh). --distro nura is accepted, any other distro refused.
+#
 # Needs qemu-system-x86_64 (with the virtio-vga-gl device: QEMU's GL/virglrenderer support),
 # OVMF (edk2-ovmf / ovmf), zstd, curl; /dev/kvm for full speed (without it QEMU emulates, slowly).
 set -eu
@@ -65,7 +69,7 @@ usage() { sed -n '2,/^set -eu/{/^set -eu/d;s/^# \{0,1\}//;p}' "$0"; exit "${1:-0
 url=https://github.com/hjanetzek/nura-builds/releases/download/zynthian-latest/zynthian-qemu-amd64.img.zst
 cache=${ZYN_VM_BASE:-${XDG_CACHE_HOME:-$HOME/.cache}}/nura-builds
 update=0 fetch=0 reset=0 size=8G mem=4G cpus= res=800x480 display=gtk gl=on audio=virtio usb= ssh_port= web_port= ws_port= lan_mac= list=0 size_given=0
-while getopts uFrs:m:c:R:D:nA:U:p:w:S:d:lL:h opt; do
+while getopts uFrs:m:c:R:D:nA:U:p:w:S:d:lL:h-: opt; do
 	case $opt in
 		u) update=1 ;;
 		F) fetch=1 update=1 ;;
@@ -85,6 +89,19 @@ while getopts uFrs:m:c:R:D:nA:U:p:w:S:d:lL:h opt; do
 		l) list=1 ;;
 		L) lan_mac=$OPTARG ;;
 		h) usage ;;
+		-)
+			# --distro nura (accepted); anything else: Nura only
+			case $OPTARG in
+				distro=nura) ;;
+				distro)
+					eval "d=\${$OPTIND:-}"
+					OPTIND=$((OPTIND + 1))
+					[ "$d" = nura ] || { echo "run_qemu.sh: Nura only (nura-builds' image); Arch VMs: tools/vm_new.sh NAME" >&2; exit 1; }
+					;;
+				distro=*) echo "run_qemu.sh: Nura only (nura-builds' image); Arch VMs: tools/vm_new.sh NAME" >&2; exit 1 ;;
+				*) usage 1 ;;
+			esac
+			;;
 		*) usage 1 ;;
 	esac
 done

@@ -2,6 +2,11 @@
 usage_text='Run upstream zynthian (Tk UI) and the Qt port side by side in two QEMU VMs, at the V5 kit'"'"'s
 screen size, to compare them (docs/qemu-testing.md, "Side by side").
 
+Nura only: both VMs run nura-builds'"'"' image or Nura base overlays (the Tk side'"'"'s upstream
+zynthian-ui-tomita/-vangelis exist only as Nura packages, and a parity comparison needs the same
+platform, fonts and Mesa on both sides). ZYN_VM_DISTRO doesn'"'"'t apply; --distro arch is refused.
+For a single Arch VM: tools/vm_new.sh NAME (the default distro of the other VM tools).
+
 Usage: qemu_compare.sh [options] [start | stop | status | shot [DIR] | ssh qt|tk [CMD...]]
 
   start       start both VMs (default): set them up on the first start (SSH key, sudo, grim) and
@@ -23,7 +28,8 @@ Usage: qemu_compare.sh [options] [start | stop | status | shot [DIR] | ssh qt|tk
   -b          disks: overlays of the base VM (tools/vm_new.sh, docs/qemu-testing.md "The base VM")
               instead of raw copies of the image: new in seconds, packages current. Default -d
               then $ZYN_VM_BASE/compare-base (pass -p/-W when a pair runs on the default ports).
-              Directories with an overlay (disk.qcow2) are used as ones without -b too
+              Directories with an overlay (disk.qcow2) are used as ones without -b too (Nura
+              base overlays: vm_new.sh --distro nura)
   -i IMAGE    the image (.img.zst) for new disks (default: the user'"'"'s downloaded one,
               ~/.cache/nura-builds/zynthian-qemu-amd64.img.zst, else run_qemu.sh downloads it)
   -d BASE     directories BASE-qt and BASE-tk (default $ZYN_VM_BASE/nura-builds-compare, ZYN_VM_BASE defaults to ~/.cache)
@@ -44,7 +50,9 @@ Usage: qemu_compare.sh [options] [start | stop | status | shot [DIR] | ssh qt|tk
 
 The Qt VM runs the image'"'"'s zynthian-ui (the Qt port), the Tk VM zynthian-ui-tomita or -vangelis
 from nura-builds'"'"' x86_64 package repository (upstream zynthian-ui with the port patches). To
-test changes of this checkout in the Qt VM: NURA_VM_PORT=2242 tools/sync_ui.sh -V -r.'
+test changes of this checkout in the Qt VM: NURA_VM_PORT=2242 tools/sync_ui.sh -V -r.
+
+  --distro D  nura only (accepted for symmetry with vm_new.sh/test_vm.sh); arch: refused'
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 
@@ -52,7 +60,7 @@ usage() { printf '%s\n' "$usage_text"; exit "${1:-0}"; }
 
 gui=0 tk=tomita res=800x480 reset=0 base= port=2242 web= mem=3G lan=0 use_base=0
 image=${ZYN_VM_BASE:-${XDG_CACHE_HOME:-$HOME/.cache}}/nura-builds/zynthian-qemu-amd64.img.zst
-while getopts gT:R:rbi:d:p:W:m:lh opt; do
+while getopts gT:R:rbi:d:p:W:m:lh-: opt; do
 	case $opt in
 		g) gui=1 ;;
 		T) tk=$OPTARG ;;
@@ -66,6 +74,26 @@ while getopts gT:R:rbi:d:p:W:m:lh opt; do
 		m) mem=$OPTARG ;;
 		l) lan=1 ;;
 		h) usage ;;
+		-)
+			case $OPTARG in
+				distro=* | distro)
+					if [ "$OPTARG" = distro ]; then
+						[ $OPTIND -le $# ] || usage 1
+						eval "d=\${$OPTIND}"
+						OPTIND=$((OPTIND + 1))
+					else
+						d=${OPTARG#distro=}
+					fi
+					[ "$d" = nura ] || {
+						echo "qemu_compare.sh: Nura only (the Tk side's upstream packages are Nura's; see -h)." >&2
+						echo "An Arch VM for the Qt UI: tools/vm_new.sh NAME" >&2
+						exit 1
+					}
+					;;
+				help) usage ;;
+				*) usage 1 ;;
+			esac
+			;;
 		*) usage 1 ;;
 	esac
 done
@@ -116,7 +144,7 @@ start_vm() {
 		[ ! -f "$dir/zynthian-qemu-amd64.img" ] || { echo "$v: $dir has a raw disk: another -d for -b" >&2; exit 1; }
 		[ $reset = 0 ] || rm -f "$dir/disk.qcow2"
 		[ -f "$dir/disk.qcow2" ] ||
-			"$here/vm_new.sh" --no-start -p "$(vm_port "$v")" -w "$(vm_web "$v")" -S "$(vm_ws "$v")" "$dir"
+			"$here/vm_new.sh" --distro nura --no-start -p "$(vm_port "$v")" -w "$(vm_web "$v")" -S "$(vm_ws "$v")" "$dir"
 		disk=$dir/disk.qcow2
 	else
 		# A new disk from the image: run_qemu.sh unpacks the .img.zst it finds in its directory (a link

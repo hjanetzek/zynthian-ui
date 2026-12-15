@@ -15,6 +15,9 @@
 #                since 2026-11-17 have raspberry, older ones 147147; NURA_IMAGE_PASSWORD in CI)
 #
 # Run it again after run-qemu.sh -r / -u (a fresh disk).
+#
+# Nura only: Arch VMs (tools/vm_new.sh NAME, the default distro) have the key, sudo and the settings
+# from arch-builds' base. --distro nura is accepted, any other distro refused.
 set -eu
 
 # (the same line in test_vm.sh and qemu_compare.sh setup)
@@ -40,13 +43,26 @@ fi; true'
 
 usage() { sed -n '2,/^set -eu/{/^set -eu/d;s/^# \{0,1\}//;p}' "$0"; exit "${1:-0}"; }
 port=2222 user=user key= password=
-while getopts p:u:k:w:h opt; do
+while getopts p:u:k:w:h-: opt; do
 	case $opt in
 		p) port=$OPTARG ;;
 		u) user=$OPTARG ;;
 		k) key=$OPTARG ;;
 		w) password=$OPTARG ;;
 		h) usage ;;
+		-)
+			# --distro nura (accepted); anything else: Nura only
+			case $OPTARG in
+				distro=nura) ;;
+				distro)
+					eval "d=\${$OPTIND:-}"
+					OPTIND=$((OPTIND + 1))
+					[ "$d" = nura ] || { echo "qemu_setup.sh: Nura only (the Nura image's password and apk); Arch VMs: tools/vm_new.sh NAME" >&2; exit 1; }
+					;;
+				distro=*) echo "qemu_setup.sh: Nura only (the Nura image's password and apk); Arch VMs: tools/vm_new.sh NAME" >&2; exit 1 ;;
+				*) usage 1 ;;
+			esac
+			;;
 		*) usage 1 ;;
 	esac
 done

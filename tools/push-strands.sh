@@ -29,7 +29,13 @@ Per pushed strand:
 
 Refuses to run while Actions runs are active in the fork or in OWNER/nura-builds (no pushes while
 CI runs), except runs of strand/* and upstream-tomita, which it cancels. Never pushes main or
-testing.'
+testing.
+
+Snapshot strands (since 2026-12-15): strand/devtools (main'"'"'s bottom) and strand/docs (its top)
+are snapshot commits of the branches devtools and docs, which keep the full history and are never
+rewritten. With all markers pushed, those two branches are pushed too (they only grow: a push
+that isn'"'"'t a fast-forward is refused), so the snapshots'"'"' devtools@<hash> / docs@<hash> resolve in
+the fork; their strand PRs name the branch.'
 set -eu
 
 remote=hjanetzek
@@ -122,6 +128,20 @@ push_ref() { # LOCAL-COMMIT BRANCH: force-push with a lease on the remote's curr
 
 push_ref "$base" "$mirror"
 
+# The branches behind the snapshot strands: fast-forward only (never rewritten)
+if [ $# -eq 0 ]; then
+	for b in devtools docs; do
+		git show-ref -q --verify "refs/heads/$b" || continue
+		cur=$(git ls-remote "$remote" "refs/heads/$b" | cut -f1)
+		if [ -n "$cur" ] && ! git merge-base --is-ancestor "$cur" "$b" 2>/dev/null; then
+			die "$b on $remote isn't an ancestor of the local $b (the branch is never rewritten)"
+		fi
+		[ "$cur" = "$(git rev-parse "$b")" ] && { echo "$b: up to date"; continue; }
+		echo "$b: ${cur:-new} -> $(git rev-parse "$b")"
+		run git push "$remote" "refs/heads/$b:refs/heads/$b"
+	done
+fi
+
 # Markdown for a PR body: links to the fork, no cross-references or mentions (strand_pr_body.py)
 here=$(cd "$(dirname "$0")" && pwd)
 body_md() { # DIR BRANCH REF
@@ -160,6 +180,8 @@ for m in $all; do
 		else
 			printf 'strand %s (`%s`).' "$bnn" "$this_below"
 		fi
+		snap=$(git log -1 --format=%B "$m" | grep -o "\(devtools\|docs\)@[0-9a-f]\{40\}" | head -n 1 || true)
+		[ -z "$snap" ] || printf '\n> A snapshot commit of the branch `%s` at %s (its history is on that branch).' "${snap%@*}" "${snap#*@}"
 		printf '\n> Updated automatically by `tools/push-strands.sh` from [docs/changelog/%s.md](%s/blob/%s/docs/changelog/%s.md); edits here are overwritten.\n\n' \
 			"$name" "$url" "$clbranch" "$name"
 		body_md docs/changelog "$clbranch" "$clref" < "$tmp/cl"

@@ -180,7 +180,8 @@ An mk2 preset in `grid4x2` is still packed in rows of 4.
   shared selection**: the device's active row is the Grid layout's page (slot, page) of the
   source, whichever of its two rows is active there; selecting a row on the device shows that
   page here (its first row with controls). The JAM's full surface binds pad row 8 to the active
-  row's buttons. mk2 presets, packed pages and the mixer keep 6 columns.
+  row's buttons. mk2 presets, packed pages and the mixer keep 6 columns. Live colours and detail
+  pages: below, "DrivenByMoss host pages".
 - **Next**: MENU / CONTEXT.
 
 ## Following the source's page
@@ -267,6 +268,44 @@ A source's control colours may change at any time (Step Seq's step pads carry th
 them): the engine's `"colors"` view event updates the cells' and context buttons' colours in place
 (`GridModel.update_colors`: the cells stay, a held pad stays held); the page shown is read again
 once when it becomes shown (`engine.page_shown`). See docs/anton-engine.md "Live colours".
+
+## DrivenByMoss host pages: live colours and detail pages
+
+Status: 2026-12-15 (`zyngine/ctrldev/dbm_zynthian/host_page.py`, Grid mode; tests/dbm
+`AntonLiveTest`). The host pages keep a Grid model of their own (the driver's tick thread), so
+they listen to the engine's view events too (`zynthian_engine_anton.view_listeners`, registered
+once the module is loaded): the worker thread's events are kept and taken by the next pass.
+
+- **Colours**: `"colors"` → `update_colors` on the own model; the next fast pass puts every shown
+  cell's `HostCellColor` and `HostCellOn` again (the reporter's put sends only the changes: no
+  dump, no epoch change). The JAM draws a pad only by its colour (the core ignores `HostCellOn`),
+  so the colour carries the state: an Anton pad's page view colour as it is (Step Seq: F49500
+  on, 03A598 picked, 5A5A5A off, 262626 past the length), a **toggle that is off dimmed** (30 %:
+  Mini Multi, a toggle of the shared MULTI value, white when on). `HostCellOn`: a toggle's value,
+  a momentary pad held, and for an Anton momentary pad in the grid (not a context button) also a
+  colour that isn't a grey. A press of a pad or button puts them again too.
+- **Detail pages**: `"detail"` asks for a full pass, which runs `update_detail` on the own model
+  (the current slot's source). While one shows over the host page's page, the **panel's places
+  hold the detail page's cells in place of the page's** (a new epoch): on a Mini section the
+  active Mini row is the detail's 4 x 2 (its set named after it) and its context buttons the
+  detail's (Multi, Close); on a 6-column page the panel's rows and columns (Step Seq mk2: rows
+  3-5). The geometry stays; every other place is reported disabled (the page under it, dimmed on
+  the JAM as in the Qt Grid). Turns, touches, resets and presses reach the detail's zctrls; the
+  active row moves within the panel only (the row and set commands outside it do nothing), shared
+  with the Qt Grid as any row (`request_grid_row`; without the Grid layout the own model's
+  `select`); no zynthian screen is requested (its zctrls are on none).
+- **Closing**: Close (the detail's own button / cell: the script closes), a press on a dimmed
+  place (as a touch outside the panel), and a page or section command call
+  `engine.detail_close()`; the close comes back as `"detail"`, the places return to the page's
+  and the model's row, window and selected cell to where they were.
+- **Long press**: a pad's press and release reach its controller as they arrive (a step pad's
+  push, or a momentary pad held: the script times the hold). A release goes to the place its
+  press went to even when the epoch changed meanwhile (the hold opened the detail), so nothing
+  stays held.
+- **Not in the protocol yet** (dbm-surface-link): a back input of the host pages (the JAM has no
+  key for it in the surface; Close and the dimmed pads do it), drawing `HostCellOn` (an off pad in
+  the Inactive role instead of the host's dimmed colour), a modal host page (the panel's bounds,
+  so the core could frame it). See the report in zynthian-stuff results/2026-12-15-dbm-detail-issues.txt.
 
 ## Widget cells (L4 part 2)
 
@@ -519,8 +558,6 @@ Layout > Grid / Grid 4x2.
 ## Left for later
 
 - Widget cells: MIDI learn of a widget's values from the cell; the Tk UI.
-- Detail pages in DrivenByMoss host pages (the shared selection reports the panel's row while
-  one shows).
 - The 4x2 layout for other processors is there but not tuned (texts, header height); Mini
   presets: above, "Mini presets".
 - Sections of one small screen each take a row of their own (ZynAddSubFX: 11 screens of 2-4

@@ -544,6 +544,13 @@ def test_colours_change_in_place(screen):
                 c["color"] = "F49500"
     gp.source_view_changed(proc.engine, "colors")
     assert multi.paletteColor == "F49500"
+    # colours that come with a "detail" event (the opening's) too
+    for np in proc.engine.native:
+        for c in np["controls"]:
+            if c["control"] == pid:
+                c["color"] = "262626"
+    gp.source_view_changed(proc.engine, "detail")
+    assert p.paletteColor == "262626"
 
 
 def test_the_page_shown_is_read_again(screen):

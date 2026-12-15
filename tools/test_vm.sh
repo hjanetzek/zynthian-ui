@@ -44,18 +44,31 @@ Usage: test_vm.sh [options] COMMAND [ARGS...]
               holder (another VM pair may use 2262/8162; tools/run_qemu.sh -l lists the VMs)
   -m MEM      memory (default 4G)
   -c CPUS     virtual CPUs (default 8)
+  --distro D  nura (default; ZYN_VM_DISTRO) or arch: an overlay of arch-builds'"'"' zynthian base
+              (its tools/vm.sh, ARCH_BUILDS_DIR; docs/test-vm.md "Arch VMs"), default directory
+              $ZYN_VM_BASE/test-arch, its ports from vm.env (-p, -i: not for Arch). A directory with
+              an Arch overlay (vm.env with VARIANT=) is used as one without --distro too. setup:
+              the test dependencies are in the base (setup-deps re-applies them: vm.sh setup-deps),
+              setup stops the kiosk session (greetd) as on Nura; run and shell source
+              /opt/jack/env.sh (the private jackd'"'"'s libjack), the venv'"'"'s python3 -m pytest.
+              Default memory and CPUs: vm.sh'"'"'s (6G, 4)
 
 Example (from a worktree): tools/test_vm.sh sync && tools/test_vm.sh run all'
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
+# (vm_common.sh: the distro helpers, arch_vm; this script's own vm_ssh, vm_pid, start_vm and stop_vm
+# below replace its ones)
+. "$here/vm_common.sh"
 
 usage() { printf '%s\n' "$usage_text"; exit "${1:-0}"; }
 
 dir=${NURA_TEST_VM_DIR:-}
 drive=${ZYN_VM_BASE:-${NURA_QEMU_DRIVE:-/mnt/ssd860/qemu}}
 port=${NURA_TEST_VM_PORT:-} mem=4G cpus=8 reset=0 build=1 name= use_base=0
+distro=${ZYN_VM_DISTRO:-} mem_given= cpus_given=
 image=${ZYN_VM_BASE:-${XDG_CACHE_HOME:-$HOME/.cache}}/nura-builds/zynthian-qemu-amd64.img.zst
-while getopts t:rbBi:d:p:m:c:h opt; do
+# (-: long options: --distro D, --distro=D)
+while getopts t:rbBi:d:p:m:c:h-: opt; do
 	case $opt in
 		t) name=$OPTARG ;;
 		r) reset=1 ;;
@@ -64,9 +77,21 @@ while getopts t:rbBi:d:p:m:c:h opt; do
 		i) image=$OPTARG ;;
 		d) dir=$OPTARG ;;
 		p) port=$OPTARG ;;
-		m) mem=$OPTARG ;;
-		c) cpus=$OPTARG ;;
+		m) mem=$OPTARG mem_given=1 ;;
+		c) cpus=$OPTARG cpus_given=1 ;;
 		h) usage ;;
+		-)
+			case $OPTARG in
+				distro=*) distro=${OPTARG#distro=} ;;
+				distro)
+					[ $OPTIND -le $# ] || usage 1
+					eval "distro=\${$OPTIND}"
+					OPTIND=$((OPTIND + 1))
+					;;
+				help) usage ;;
+				*) usage 1 ;;
+			esac
+			;;
 		*) usage 1 ;;
 	esac
 done
@@ -75,6 +100,19 @@ shift $((OPTIND - 1))
 cmd=$1
 shift
 port_given=$port
+[ -z "$distro" ] || check_distro "$distro"
+# An Arch overlay (given, or the default test-arch): arch-builds' tools/vm.sh runs it
+if [ -n "$dir" ] && [ -f "$dir/vm.env" ]; then
+	d=$(vm_distro_of "$dir")
+	[ -z "$distro" ] || [ "$distro" = "$d" ] || die "$dir: a VM of distro $d (its vm.env), not --distro $distro"
+	distro=$d
+fi
+distro=${distro:-nura}
+if [ "$distro" = arch ]; then
+	[ -z "$port" ] || die "-p: not for Arch VMs (arch-builds' vm.sh picks the ports)"
+	[ -n "$dir" ] || dir=$drive/test-arch
+	case $dir in /*) ;; *) dir=$(pwd)/$dir ;; esac
+fi
 [ $use_base = 0 ] || [ -n "$dir" ] || dir=$drive/test-base
 
 # The VM's directory: given (-d, NURA_TEST_VM_DIR), on the VM drive, or in ~/.cache, but not a new
@@ -96,7 +134,10 @@ if [ -z "$dir" ]; then
 fi
 # An overlay of the base VM (-b, or a directory vm_new.sh made): its ports from vm.env
 overlay=0
-if [ $use_base = 1 ] || [ -f "$dir/disk.qcow2" ]; then
+if [ "$distro" = arch ]; then
+	overlay=1
+	[ ! -f "$dir/vm.env" ] || port=$(sed -n 's/^SSH_PORT=//p' "$dir/vm.env")
+elif [ $use_base = 1 ] || [ -f "$dir/disk.qcow2" ]; then
 	overlay=1
 	[ ! -f "$dir/zynthian-qemu-amd64.img" ] || { echo "$dir has a raw disk (not an overlay): another -d for -b" >&2; exit 1; }
 	if [ -z "$port" ] && [ -f "$dir/vm.env" ]; then
@@ -127,7 +168,26 @@ checkout() {
 }
 tree_name() { if [ -n "$name" ]; then echo "$name"; else basename "$1"; fi; }
 
+# An Arch overlay: vm.sh new (-r: rm first) and start, with -m/-c when given; the ports from vm.env
+start_arch() {
+	if [ -n "$(vm_pid)" ]; then
+		[ $reset = 0 ] || { echo "the VM is running: stop it before -r" >&2; exit 1; }
+		echo "running (PID $(vm_pid), SSH $port)"
+		return
+	fi
+	[ $reset = 0 ] || [ ! -f "$dir/vm.env" ] || arch_vm rm "$dir"
+	[ -f "$dir/disk.qcow2" ] || arch_vm new "$dir" >/dev/null
+	set --
+	[ -z "$mem_given" ] || set -- "$@" -m "$mem"
+	[ -z "$cpus_given" ] || set -- "$@" -c "$cpus"
+	echo "starting the Arch VM $dir"
+	arch_vm start "$dir" "$@" >/dev/null
+	port=$(sed -n 's/^SSH_PORT=//p' "$dir/vm.env")
+	echo "running (PID $(vm_pid), SSH $port)"
+}
+
 start_vm() {
+	if [ "$distro" = arch ]; then start_arch; return; fi
 	if [ -n "$(vm_pid)" ]; then
 		[ $reset = 0 ] || { echo "the VM is running: stop it before -r" >&2; exit 1; }
 		echo "running (PID $(vm_pid), SSH $port)"
@@ -184,6 +244,7 @@ start_vm() {
 
 stop_vm() {
 	pid=$(vm_pid) || { echo "not running"; return 0; }
+	if [ "$distro" = arch ]; then arch_vm stop "$dir" && echo "stopped"; return; fi
 	vm_ssh 'sudo poweroff' 2>/dev/null || true
 	i=0
 	while kill -0 "$pid" 2>/dev/null; do
@@ -249,7 +310,21 @@ setup_deps() {
 		~/zyntest-venv/bin/python3 -c 'import jack, pyliblo3, oyaml, lilv, numpy, PySide6, tkinter, pytest, moderngl_window'"
 }
 
+# Arch: the base has the test dependencies (arch-builds' tools/vm-zynthian-setup.sh deps: the
+# packages, jack2 unpacked to /opt/jack with /usr/local/bin/jackd and /opt/jack/env.sh, the venv,
+# /etc/profile.d/zyntest.sh); vm.sh setup-deps applies them again (and checks a private jackd)
+setup_arch() {
+	start_vm
+	arch_vm setup-deps "$dir"
+	# A test machine as on Nura: no kiosk session (zynthian on PipeWire's JACK) beside the tests
+	# (PipeWire itself keeps running: a user service). tools/vm_new.sh start/vm.sh start doesn't
+	# bring it back; sudo systemctl enable --now greetd does
+	vm_ssh 'if systemctl is-enabled -q greetd 2>/dev/null; then sudo systemctl disable -q --now greetd; fi'
+	echo "ready"
+}
+
 setup_vm() {
+	if [ "$distro" = arch ]; then setup_arch; return; fi
 	start_vm
 	# No firewall in the VM (as qemu_setup.sh, for disks set up before it did): the image's nftables
 	# drops the forwarded ports but SSH (docs/qemu-testing.md)
@@ -380,7 +455,9 @@ run_tests() {
 	trap 'rm -rf "$log"' EXIT
 	start=$(date +%s)
 	# One run at a time per tree (flock): the native build directory is shared
-	pre="cd ~/$base/$n && . /etc/profile.d/zyntest.sh && export PYTHONUNBUFFERED=1 $colour && exec 9>.zyntest.lock && flock 9"
+	# (/opt/jack/env.sh: the Arch VMs' private jackd, LD_LIBRARY_PATH to jack2's libjack; Nura's VM
+	# has it in musl's library path instead)
+	pre="cd ~/$base/$n && . /etc/profile.d/zyntest.sh && { [ ! -f /opt/jack/env.sh ] || . /opt/jack/env.sh; } && export PYTHONUNBUFFERED=1 $colour && exec 9>.zyntest.lock && flock 9"
 	if [ $build = 1 ]; then
 		echo "== building the native libraries (tests/native/build_native.sh)"
 		vm_ssh "$pre && tests/native/build_native.sh" || echo "warning: the native build failed (tests of missing libraries skip)" >&2
@@ -413,23 +490,26 @@ case $cmd in
 		if pid=$(vm_pid); then
 			echo "running: PID $pid, SSH $port (ssh -p $port user@127.0.0.1), directory $dir"
 			vm_ssh "df -h / | tail -n 1 | awk '{print \"disk: \" \$3 \" used, \" \$4 \" free\"}'
-				cat /opt/jack/.apk 2>/dev/null | sed 's/^/jack: /' || echo 'not set up (setup)'
+				cat /opt/jack/.apk /opt/jack/.pkg 2>/dev/null | sed 's/^/jack: /' | grep . || echo 'not set up (setup)'
 				echo trees: \$(ls ~/$base 2>/dev/null)" || echo "no SSH (booting? setup?)"
 		else
 			echo "not running (directory $dir)"
 		fi
 		;;
 	setup) setup_vm ;;
-	setup-deps) start_vm; setup_deps ;;
+	setup-deps)
+		start_vm
+		if [ "$distro" = arch ]; then arch_vm setup-deps "$dir"; else setup_deps; fi
+		;;
 	sync) sync_tree "$@" ;;
 	run) run_tests "$@" ;;
 	shell)
 		n=$(tree_name "$(checkout)")
 		# shellcheck disable=SC2086
 		if [ $# -eq 0 ]; then
-			ssh $ssh_opts -t -p "$port" user@127.0.0.1 "cd ~/$base/$n 2>/dev/null; exec \$SHELL -l"
+			ssh $ssh_opts -t -p "$port" user@127.0.0.1 "cd ~/$base/$n 2>/dev/null; [ ! -f /opt/jack/env.sh ] || . /opt/jack/env.sh; exec \$SHELL -l"
 		else
-			vm_ssh "cd ~/$base/$n 2>/dev/null; . /etc/profile.d/zyntest.sh; $*"
+			vm_ssh "cd ~/$base/$n 2>/dev/null; . /etc/profile.d/zyntest.sh; [ ! -f /opt/jack/env.sh ] || . /opt/jack/env.sh; $*"
 		fi
 		;;
 	*) usage 1 ;;

@@ -58,8 +58,11 @@ TEXTS_MAX = 512              # Formatted texts kept per value (display value => 
 TEXT_HOLD = 0.5              # A value sent by zynthian shows the previous text until its own comes (s, at most)
 LANE_RELIST = (1.0, 4.0, 12.0)  # Seconds after a preset load to read the lanes' ranges again
 ORIGINS = {0: "internal", 1: "midi", 2: "lua", 3: "modulation", 4: "file"}   # ANTON_ORIGIN_* as 7E 63's
+VIEW_CHANGED = 1
 VIEW_PAGE_SWITCHED = 2
 VIEW_CONTROLS_CHANGED = 3
+VIEW_OVERLAY = 7             # API 15: a detail page over the current page opened (arg 1) or closed (0)
+VIEW_REREAD_MIN = 0.1        # Seconds between two reads of a page's view for its live colours (CHANGED)
 # An encoder detent as Electra knob steps (ANTON_POT_TURN's delta, 1/64 turn; fine: ANTON_POT_TURN_FINE,
 # 1/512 turn): zynthian's encoders have 24 detents a turn, 3 steps each move a widget as far per
 # degree as the unit's knob does (include/anton.h "Knob steps")
@@ -76,6 +79,12 @@ frame_listeners = []
 # commands.run("switchPage"...), pages.display, the preset's "< PAGE >" buttons): f(engine, page id),
 # called on the runtime's poller thread (the Qt layout hands it to its UI thread)
 page_listeners = []
+
+# Who hears of a source's view changes that need no new zctrls (docs/anton-engine.md "Detail pages",
+# "Live colours"): f(engine, what), what "colors" (a control's colour changed: get_anton_pages,
+# get_anton_detail) or "detail" (a detail page opened or closed: get_anton_detail), called on the
+# runtime's worker thread (the Qt layout hands it to its UI thread)
+view_listeners = []
 
 # What a source's JACK port midi_out (the chain's MIDI from the source) carries: "din1", MIDI IO
 # port 1, where the sequencer presets send by default (Euclidean, Cartesian: OUT IFACE "MIDI IO",
@@ -322,12 +331,14 @@ def param_symbol(cid, vid):
     return f"e{cid}" if vid == "value" else f"e{cid}_{re.sub(r'[^A-Za-z0-9]+', '_', str(vid))}"
 
 
-def params_from_pages(pages):
+def params_from_pages(pages, detail_pages=()):
     """AntonParams and controller screens from page views (01 52 JSONs, one per page, in page
     order): one zctrl per control value; a list's items as labels, toggle pads as toggles,
     momentary pads as triggers; text boxes and controls without values are left out. Screens of 4
-    per page, the controls in the page's order (control set, row, column), named after the page.
-    Returns (params, screens)."""
+    per page, the controls in the page's order (control set, row, column), named after the page;
+    detail pages (the ids in detail_pages: anton_pages' "detail") have zctrls but no screens (they
+    are no pages of the navigation; the Grid layout shows them as a panel). Returns (params,
+    screens)."""
     params = []
     screens = []
     seen = set()
@@ -398,6 +409,8 @@ def params_from_pages(pages):
                 params.append(param)
                 if not options["not_on_gui"]:
                     symbols.append(symbol)
+        if page_id in detail_pages:
+            continue
         for i in range(0, len(symbols), 4):
             n = i // 4
             title = page_name if n == 0 else f"{page_name} {n + 1}"
@@ -622,6 +635,38 @@ def native_pages(pages, params, widgets):
     return out
 
 
+def native_shape(np):
+    """A native page (native_pages' entry) without its controls' colours: what the Grid's cells are
+    made of (a colour alone changes in place: native_colors)"""
+    def bare(c):
+        return {k: v for k, v in c.items() if k != "color"} if isinstance(c, dict) else c
+    return dict(np, controls=[bare(c) for c in np.get("controls") or ()],
+                buttons=None if np.get("buttons") is None else [bare(b) for b in np["buttons"]])
+
+
+def native_colors(np):
+    """{control id: colour} of a native page's controls and context buttons"""
+    out = {c["control"]: c.get("color") for c in np.get("controls") or ()}
+    for b in np.get("buttons") or ():
+        if b is not None:
+            out.setdefault(b["control"], b.get("color"))
+    return out
+
+
+def detail_place(overlay, grid):
+    """The panel of a page view's "overlay" (API 15: {page, name, bounds, cell, span,
+    controlSetId}) on its page's grid (page_grid): (row, column, columns, rows) from 0, clipped to
+    the grid; the whole grid without cells"""
+    cell, span = overlay.get("cell"), overlay.get("span")
+    if not isinstance(cell, dict) or not isinstance(span, dict) or _int(cell.get("row"), 0) < 1:
+        return 0, 0, grid["columns"], grid["rows"]
+    row = max(0, min(grid["rows"] - 1, _int(cell.get("row"), 1) - 1))
+    column = max(0, min(grid["columns"] - 1, _int(cell.get("column"), 1) - 1))
+    columns = max(1, min(grid["columns"] - column, _int(span.get("columns"), 1)))
+    rows = max(1, min(grid["rows"] - row, _int(span.get("rows"), 1)))
+    return row, column, columns, rows
+
+
 def project_layouts(fpath):
     """The layouts a preset file can be loaded with (anton_source_layout): an editor project's
     (.eproj, schemaVersion 3) "mk2" and / or "mini" (its layouts with controls); an older project
@@ -790,6 +835,16 @@ class zynthian_engine_anton(zynthian_engine):
         self.widgets = []               # the preset's Lua widgets (widgets_from_pages)
         self.widgets_by_control = {}
         self.native = []                # the pages as the Electra shows them (native_pages)
+        self.widgets_all = []           # the widgets of every page, the detail pages' too
+        # Detail pages (API 15, docs/anton-engine.md "Detail pages"): the preset's pages marked
+        # "detail" (no pages of the navigation), their native pages, the overlay shown (the page
+        # view's "overlay": None or {page, name, bounds, cell, span, controlSetId})
+        self.detail_ids = set()
+        self.detail_native = {}         # detail page id => native_pages' entry
+        self.overlay = None
+        self.view_lock = Lock()
+        self.view_pending = set()       # pages whose view is to be read again (their colours)
+        self.view_read_at = {}          # page => monotonic() of its last read
         self.widget_frames = {}         # control => (display list bytes, generation): the latest
         self.widget_lock = Lock()
         self.watched = set()            # controls in the runtime's visible set (anton_widget_watch)
@@ -875,6 +930,10 @@ class zynthian_engine_anton(zynthian_engine):
         (the preset's formatter) kept for that value, the value into the zctrl"""
         _, cid, vid, value, _, origin, text = event
         self.on_value_text(cid, vid, value, text)
+        param = self.params_by_id.get((cid, vid))
+        if param is not None and param.kind in ("trigger", "toggle") and param.page_id != self.current_page:
+            # (a pad's colour may carry its state; CHANGED comes for the current page only)
+            self.request_view(param.page_id)
         self.on_value_event({"controlId": cid, "valueId": vid, "value": value,
                              "origin": ORIGINS.get(origin, origin)})
 
@@ -915,24 +974,194 @@ class zynthian_engine_anton(zynthian_engine):
         """A view event: CONTROLS_CHANGED (a load, Lua renamed/hid/re-ranged) regenerates the
         zctrls when what they are made of changed; PAGE_SWITCHED (API 12: one per change of the
         source's current page, whoever made it) is the source's current page, the page listeners
-        hear of it; CHANGED isn't used (the values come as value events)"""
+        hear of it; CHANGED (the page's view changed: colours, the control set; the values come as
+        value events) reads that page's view again for its colours (request_view, at most every
+        VIEW_REREAD_MIN); OVERLAY (API 15: a detail page opened or closed) reads the overlay and
+        the detail page's view again (read_overlay)"""
         if kind == VIEW_CONTROLS_CHANGED:
             self.request_resync(values=False)
         elif kind == VIEW_PAGE_SWITCHED:
             self.page_switched(page)
+        elif kind == VIEW_CHANGED:
+            self.request_view(page if isinstance(page, int) and page > 0 else self.current_page)
+        elif kind == VIEW_OVERLAY:
+            self.request_overlay()
 
     def page_switched(self, page):
         """The source's current page is now page (its id): kept (current_page), the page
         listeners hear of it. Every event is passed on, also one for the page a resync read
         already (the listeners compare with what they show)."""
-        if not isinstance(page, int) or page < 1:
-            return
+        if not isinstance(page, int) or page < 1 or page in self.detail_ids:
+            return      # (a detail page is no page of the navigation)
         self.current_page = page
         for listener in list(page_listeners):
             try:
                 listener(self, page)
             except Exception as e:
                 logging.warning(f"Anton {self.jackname}: page listener => {e}")
+
+    # ---------------------------------------------------------------------------
+    # Live colours and detail pages (API 15; docs/anton-engine.md "Detail pages", "Live colours")
+    # ---------------------------------------------------------------------------
+
+    def _notify_view(self, what):
+        for listener in list(view_listeners):
+            try:
+                listener(self, what)
+            except Exception as e:
+                logging.warning(f"Anton {self.jackname}: view listener => {e}")
+
+    def _take_colors(self, native, detail_native):
+        """The colours of fresh native pages (of the same shape) into the ones kept: True when any
+        changed (the pages kept are replaced, under the widget lock)"""
+        with self.widget_lock:
+            old = [native_colors(n) for n in self.native] + [native_colors(n) for n in self.detail_native.values()]
+            new = [native_colors(n) for n in native] + [native_colors(n) for n in detail_native.values()]
+            if old == new:
+                return False
+            self.native = native
+            self.detail_native = {**self.detail_native, **detail_native}
+            return True
+
+    def _take_overlay(self, overlay, detail_ids=None):
+        """The page view's "overlay" kept (None: no detail shows; a page that isn't a detail page
+        counts as none): True when it changed"""
+        ids = self.detail_ids if detail_ids is None else detail_ids
+        if not isinstance(overlay, dict) or overlay.get("page") not in ids:
+            overlay = None
+        with self.widget_lock:
+            if overlay == self.overlay:
+                return False
+            self.overlay = overlay
+            return True
+
+    def request_view(self, page):
+        """Read page's view again on the worker (once while queued, at most every VIEW_REREAD_MIN
+        per page): its colours (a pad's state on Step Seq's Steps pages) into the native pages;
+        a change of its shape regenerates (request_resync)"""
+        if not self.lib or not self.lib_loaded or not isinstance(page, int) or page < 1:
+            return
+        with self.view_lock:
+            if page in self.view_pending:
+                return
+            self.view_pending.add(page)
+            delay = self.view_read_at.get(page, -1e9) + VIEW_REREAD_MIN - monotonic()
+
+        def read(ze=None):
+            with self.view_lock:
+                self.view_pending.discard(page)
+                self.view_read_at[page] = monotonic()
+            if self.lib and self.lib_loaded and not self.exit_flag:
+                self._read_view(page)
+        read.__name__ = f"view {self.jackname} page {page}"
+        if delay > 0:
+            timer = Timer(delay, lambda: self.lib and self.lib.submit(read))
+            timer.daemon = True
+            timer.start()
+        else:
+            self.lib.submit(read)
+
+    def _read_view(self, page):
+        """(the worker) page's view: its colours, and the overlay it reports"""
+        slot = self.lib_slot
+        view = self.lib.now(lambda ze: ze.page_view(slot, page, timeout_ms=VIEW_TIMEOUT_MS))
+        self._take_view(view)
+
+    def _take_view(self, view):
+        """A fresh page view: a native page (or detail page) of the same shape takes its colours
+        (the "colors" listeners hear of it), another shape regenerates the zctrls; its overlay"""
+        pid = (view.get("page") or {}).get("id")
+        with self.widget_lock:
+            widgets_all = list(self.widgets_all)
+            native = list(self.native)
+            detail_native = dict(self.detail_native)
+        fresh = native_pages([view], self.params, widgets_all)[0]
+        if pid in detail_native:
+            old = detail_native[pid]
+            detail_native[pid] = fresh
+        else:
+            i = next((i for i, n in enumerate(native) if n.get("page_id") == pid), None)
+            if i is None:
+                return
+            old, native[i] = native[i], fresh
+        if repr(native_shape(old)) != repr(native_shape(fresh)):
+            self.request_resync(values=False)
+            return
+        changed = self._take_colors(native, detail_native)
+        if "overlay" in view and self._take_overlay(view.get("overlay")):
+            self._notify_view("detail")
+        elif changed:
+            self._notify_view("colors")
+
+    def page_shown(self, page):
+        """A layout shows the source's page (its id): its view is read again (its colours may have
+        changed while it wasn't the source's current page: no CHANGED for it)"""
+        if isinstance(page, int) and page != self.current_page:
+            self.request_view(page)
+
+    def request_overlay(self):
+        """ANTON_VIEW_OVERLAY: the current page's view (its "overlay") and the detail page's view
+        read again on the worker; the "detail" listeners hear of it"""
+        if not self.lib or not self.lib_loaded:
+            return
+
+        def read(ze=None):
+            if self.lib and self.lib_loaded and not self.exit_flag:
+                self._read_overlay()
+        read.__name__ = f"overlay {self.jackname}"
+        self.lib.submit(read)
+
+    def _read_overlay(self):
+        slot = self.lib_slot
+        view = self.lib.now(lambda ze: ze.page_view(slot, 0, timeout_ms=VIEW_TIMEOUT_MS))
+        overlay = view.get("overlay")
+        page = overlay.get("page") if isinstance(overlay, dict) else None
+        if page is not None and page not in self.detail_ids:
+            # (a detail page not read yet: the pages again first)
+            self.refresh_params(force=False)
+        if page in self.detail_ids:
+            try:
+                self._take_view(self.lib.now(lambda ze: ze.page_view(slot, page, timeout_ms=VIEW_TIMEOUT_MS)))
+            except anton_runtime.AntonUnavailable:
+                raise
+            except Exception as e:
+                logging.warning(f"Anton {self.jackname}: can't read detail page {page} => {e}")
+        changed = self._take_overlay(overlay)
+        self._notify_view("detail")
+        return changed
+
+    def get_anton_detail(self):
+        """The detail page shown over the source's current page (the page view's "overlay"), for
+        zyngui.zynthian_grid_model: None, or {page_id, name, row, column, columns, rows (the panel's
+        cells on the page's grid, from 0), control_set (the control set whose knobs its controls
+        take: 1-3), page (its native_pages entry), widgets (its widgets)}"""
+        with self.widget_lock:
+            overlay = self.overlay
+            np = self.detail_native.get(overlay.get("page")) if overlay else None
+            if np is None:
+                return None
+            widgets = [w for w in self.widgets_all if w["page_id"] == overlay.get("page")]
+        row, column, columns, rows = detail_place(overlay, np.get("grid") or page_grid({}))
+        return {"page_id": overlay.get("page"), "name": str(overlay.get("name") or np.get("name") or ""),
+                "row": row, "column": column, "columns": columns, "rows": rows,
+                "control_set": max(1, _int(overlay.get("controlSetId"), 1)), "page": np, "widgets": widgets}
+
+    def detail_close(self):
+        """The detail page shown closed, as its script's pages.closeDetail() (anton_detail_close,
+        queued; a back button, a touch outside the panel): True when one showed (the overlay kept),
+        False: none (ANTON_EREFUSED; back then does what it does without one). The close comes back
+        as ANTON_VIEW_OVERLAY."""
+        if not self.lib or not self.lib_loaded or self.overlay is None:
+            return False
+        slot = self.lib_slot
+        try:
+            self.lib.now(lambda ze: ze.detail_close(slot, timeout_ms=0))
+            return True
+        except Exception as e:
+            if getattr(e, "code", None) == ANTON_EREFUSED:
+                return False
+            logging.warning(f"Anton {self.jackname}: can't close the detail page => {e}")
+            return False
 
     def page_screens(self, page):
         """The indexes of the zynthian controller screens holding a source page's controllers
@@ -1443,17 +1672,20 @@ class zynthian_engine_anton(zynthian_engine):
                 logging.debug(f"Can't request the MIDI connections => {e}")
 
     def read_pages(self):
-        """The page views of the source's shown pages (and its current one), in page order:
-        anton_pages, then anton_page_view of each (no paging: any page can be read)"""
+        """The page views of the source's shown pages (and its current one) and of its detail
+        pages, in page order: anton_pages, then anton_page_view of each (no paging: any page can be
+        read). The detail pages' ids (anton_pages' "detail", API 15) go to read_detail_ids."""
         slot = self.lib_slot
         info = self.lib.now(lambda ze: ze.pages(slot, timeout_ms=VIEW_TIMEOUT_MS))
         current = info.get("current")
         self.device = info.get("device") if info.get("device") in ("mk2", "mini") else "mk2"
         self.current_page = current
+        self.read_detail_ids = {p.get("id") for p in info.get("pages", []) if p.get("detail")}
         views = []
         for page in info.get("pages", []):
             pid = page.get("id")
-            if not isinstance(pid, int) or pid < 1 or (page.get("hidden") and pid != current):
+            if not isinstance(pid, int) or pid < 1 or (page.get("hidden") and pid != current
+                                                        and not page.get("detail")):
                 continue
             try:
                 view = self.lib.now(lambda ze: ze.page_view(slot, pid, timeout_ms=VIEW_TIMEOUT_MS))
@@ -1481,14 +1713,28 @@ class zynthian_engine_anton(zynthian_engine):
         except Exception as e:
             logging.warning(f"Anton {self.jackname}: can't read the page views => {e}")
             return
-        params, screens = params_from_pages(pages)
-        widgets = widgets_from_pages(pages, params)
-        native = native_pages(pages, params, widgets)
-        sig = (self.params_signature(params, screens), repr(widgets), repr(native))
+        detail_ids = set(getattr(self, "read_detail_ids", ())) if pages else set()
+        nav = [v for v in pages if (v.get("page") or {}).get("id") not in detail_ids]
+        params, screens = params_from_pages(pages, detail_ids)
+        widgets_all = widgets_from_pages(pages, params)
+        widgets = [w for w in widgets_all if w["page_id"] not in detail_ids]
+        native = native_pages(nav, params, widgets_all)
+        detail_native = {(v.get("page") or {}).get("id"): native_pages([v], params, widgets_all)[0]
+                         for v in pages if (v.get("page") or {}).get("id") in detail_ids}
+        overlay = next((v.get("overlay") for v in pages if "overlay" in v), None)
+        overlay = overlay if isinstance(overlay, dict) and overlay.get("page") in detail_ids else None
+        # (the colours aren't part of it: they change in place, no new zctrls; a held pad stays held)
+        sig = (self.params_signature(params, screens), repr(widgets_all), repr([native_shape(n) for n in native]),
+               repr(sorted((k, repr(native_shape(n))) for k, n in detail_native.items())))
         if not force and sig == self.params_sig:
             self._take_texts(params)
             if take_values and processor:
                 self._take_values(params)
+            colors = self._take_colors(native, detail_native)
+            if self._take_overlay(overlay, detail_ids):
+                self._notify_view("detail")
+            elif colors:
+                self._notify_view("colors")
             return
         # Pads held on the controllers that go: let go first (the new ones start released)
         self.release_pads()
@@ -1497,8 +1743,11 @@ class zynthian_engine_anton(zynthian_engine):
         self.params, self._ctrl_screens = params, screens
         with self.widget_lock:
             self.widgets = widgets
+            self.widgets_all = widgets_all
             self.native = native
-            self.widgets_by_control = {w["control"]: w for w in widgets}
+            self.detail_ids = detail_ids
+            self.detail_native = detail_native
+            self.widgets_by_control = {w["control"]: w for w in widgets_all}
             for control in list(self.widget_frames):
                 if control not in self.widgets_by_control:
                     del self.widget_frames[control]
@@ -1512,8 +1761,10 @@ class zynthian_engine_anton(zynthian_engine):
                 processor.init_ctrl_screens(force_refresh=True)
             except Exception as e:
                 logging.debug(f"Can't signal new controller screens => {e}")
-        logging.info(f"Anton {self.jackname}: {len(self.params)} controllers, {len(widgets)} widgets on "
-                     f"{len(pages)} pages")
+        if self._take_overlay(overlay, detail_ids):
+            self._notify_view("detail")
+        logging.info(f"Anton {self.jackname}: {len(self.params)} controllers, {len(widgets_all)} widgets on "
+                     f"{len(pages)} pages ({len(detail_ids)} detail)")
 
     def _take_texts(self, params):
         """The page views' texts of the numbers' current values (a resync: the formatting may have

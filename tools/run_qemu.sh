@@ -38,7 +38,8 @@
 #               write access to its /dev/bus/usb node (a udev rule, or run as root)
 #   -p PORT     host port for the VM's SSH (default 2222, or the next free one: ssh -p PORT user@localhost)
 #   -w PORT     host port for the VM's webconf (default 8080, or the next free one: http://localhost:PORT)
-#   -S PORT     host port for the UI's websocket (8370 in the VM; default 8370, or the next free one:
+#   -S PORT     host port for the UI's websocket (8370 in the VM; default 8371, or the next free one:
+#               never 8370 itself, the port of a zynthian running on this desktop;
 #               ws://localhost:PORT, e.g. the zynthian-operator skill's zynctl.py --host localhost --port
 #               PORT). Only in a VM set up with tools/qemu_setup.sh (our VMs: vm_new.sh, test_vm.sh,
 #               qemu_compare.sh): a fresh image's UI listens on its 127.0.0.1 only and its firewall
@@ -261,7 +262,8 @@ port_check() {
 [ -n "$ssh_port" ] || ssh_port=$(free_port 2222)
 [ -n "$web_port" ] || web_port=$(free_port 8080)
 [ "$web_port" != "$ssh_port" ] || web_port=$(free_port $((web_port + 1)))
-[ -n "$ws_port" ] || ws_port=$(free_port 8370)
+# not 8370: that's a zynthian on this desktop (run_checkout.sh refuses to start when it's taken)
+[ -n "$ws_port" ] || ws_port=$(free_port 8371)
 
 # The disk (after the checks: no download or unpacking for a VM that can't start): a given .img
 # as it is; a .img.zst (given or downloaded) unpacked to the cache

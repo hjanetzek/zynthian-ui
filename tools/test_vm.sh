@@ -40,7 +40,7 @@ Usage: test_vm.sh [options] COMMAND [ARGS...]
               has no disk either, the script stops instead of creating a
               new disk there (mount the drive, or pass -d)
   -p PORT     its SSH port (default 2262; NURA_TEST_VM_PORT), webconf: PORT - 2262 + 8162 (the
-              websocket: the first free port from 8370). Taken ports stop start with their
+              websocket: the first free port from 8371, never 8370: a zynthian on this desktop). Taken ports stop start with their
               holder (another VM pair may use 2262/8162; tools/run_qemu.sh -l lists the VMs)
   -m MEM      memory (default 4G)
   -c CPUS     virtual CPUs (default 8)

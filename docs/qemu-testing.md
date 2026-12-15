@@ -314,7 +314,8 @@ tools/switch_ui.sh -V tomita    # upstream zynthian-ui (Tk) instead of the Qt UI
 - webconf: `http://localhost:8092` (your `-w` port; webconf listens on 8080 in the VM), login user
   `user`, the image's password (`raspberry`; `147147` in images before 2026-11-17).
 - The UI's websocket (port 8370 in the VM: CUIAs in, `screen_state` and the other feedback out):
-  `ws://localhost:8370` or the next free port (`-S PORT`; run_qemu.sh prints it) in a VM set up
+  `ws://localhost:8371` or the next free port (`-S PORT`; run_qemu.sh prints it; never 8370, which a
+  zynthian on the desktop uses) in a VM set up
   with `qemu_setup.sh` (below; a fresh image: webconf's bridge, see the next items), e.g. for the
   zynthian-operator skill: `tools/zynctl.sh --host localhost --port PORT state` (the skill's
   `zynctl.py` through uv with websocket-client; no venv needed). The image's sshd doesn't

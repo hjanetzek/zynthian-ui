@@ -32,7 +32,7 @@ Usage: qemu_compare.sh [options] [start | stop | status | shot [DIR] | ssh qt|tk
   -W PORT     webconf ports PORT (Qt) and PORT+1 (Tk), when the default ones are taken (a taken
               port stops start with its holder; tools/run_qemu.sh -l lists the running VMs)
               The UI websocket (8370 in the VMs) is forwarded to 8370 + the SSH port - 2222
-              (default 8390/8391): ws://localhost:PORT, e.g. for the zynthian-operator skill
+              (default 8390/8391; never 8370, a zynthian on this desktop uses it: 8369 then): ws://localhost:PORT, e.g. for the zynthian-operator skill
               (setup sets ZYNTHIAN_UI_WS_BIND=0.0.0.0 in the VMs: zynthian-ui listens on localhost
               only, the forward connects to the guest'"'"'s network address; upstream'"'"'s Tk UI in the
               Tk VM ignores it: ws://localhost:WEBCONF/zynws, webconf'"'"'s bridge, see qemu-testing.md)
@@ -87,7 +87,8 @@ vm_port() { if [ "$1" = qt ]; then echo "$port"; else echo $((port + 1)); fi; }
 vm_web() {
 	if [ -n "$web" ]; then echo $((web + $(vm_port "$1") - port)); else echo $((8080 + $(vm_port "$1") - 2222)); fi
 }
-vm_ws() { echo $((8370 + $(vm_port "$1") - 2222)); }
+# (never 8370 itself, the port of a zynthian on this desktop: -p 2222's Qt VM gets 8369)
+vm_ws() { p=$((8370 + $(vm_port "$1") - 2222)); [ "$p" != 8370 ] || p=8369; echo "$p"; }
 # The LAN (-l): MAC and address per VM
 vm_lan_n() { if [ "$1" = qt ]; then echo 1; else echo 2; fi; }
 vm_lan_mac() { echo "52:54:00:77:00:0$(vm_lan_n "$1")"; }

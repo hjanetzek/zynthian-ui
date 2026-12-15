@@ -9,6 +9,12 @@ read by the Anton engine and Grid layout tests (`tests/unit/test_anton_*.py`).
   Re-record in anton-ctrl:
   `tools/record_page_views.py tests/fixtures/grid/Grid_Test.eproj tests/fixtures/grid/Grid_Test_Mini.eproj -d tests/fixtures/grid --strict`
   (see its `tests/fixtures/grid/README.md`), then copy them here.
+- `step-seq-mk2-pages-native.json`, `step-seq-mini-pages-native.json` (every page, no detail shown) and
+  `step-seq-mk2-detail-native.json`, `step-seq-mini-detail-native.json` (the current page's view with its
+  `"overlay"` set and the detail page's own view, recorded with step 3's pad held): anton-ctrl's
+  `presets/Sequencer/Step_Seq.eproj` with the steppads Steps pages and its "Step" detail page (API 15),
+  copied from anton-ctrl's `tests/fixtures/presets-pages/` at commit 32be8e9. **Licence: GPL-3.0-only**,
+  as above. Re-record in anton-ctrl with `tools/record_page_views.py ... --hold-step N` (that folder's README).
 - The other recordings (Euclidean, Send LFO, Cartesian) are of presets in anton-ctrl's `data/`.
 
 Recordings of third-party presets that aren't freely licensed (e.g. Acid Machine) are not committed;

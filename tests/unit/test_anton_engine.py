@@ -213,6 +213,8 @@ class FakeZe:
 
     def page_view(self, slot, page=0, timeout_ms=2000):
         self._call("page_view", slot, page)
+        if page == 0:       # the current page
+            page = self.pages(slot)["current"]
         for view in self._source("anton_page_view", slot)["views"]:
             if view["page"]["id"] == page:
                 for c in view.get("controls", []):     # API 4's flags (the L3 recording has none)
@@ -221,6 +223,33 @@ class FakeZe:
                     c.setdefault("hasTouchCallback", widget)
                 return view
         raise AntonError("anton_page_view", -6, "no such page")
+
+    def detail_close(self, slot, timeout_ms=1000):
+        """API 15: the detail page shown closes (an ANTON_VIEW_OVERLAY close follows); EREFUSED
+        without one, only to a caller that waits (as the library)"""
+        self._call("detail_close", slot, timeout_ms)
+        source = self._source("anton_detail_close", slot)
+        overlay = source["views"][0].get("overlay")
+        if overlay is None:
+            if timeout_ms:
+                raise AntonError("anton_detail_close", -6, "no detail page shows")
+            return 0
+        self.script_detail(slot, None)
+        return 0
+
+    def script_detail(self, slot, overlay):
+        """A script's pages.showDetail (overlay: the page view's "overlay") or closeDetail (None):
+        every page view's "overlay", one ANTON_VIEW_OVERLAY (a close before a new open)"""
+        source = self._source("script", slot)
+        old = source["views"][0].get("overlay")
+        if old == overlay:
+            return
+        for view in source["views"]:
+            view["overlay"] = overlay
+        if old is not None:
+            self.views.append((slot, 7, old["page"], 0))
+        if overlay is not None:
+            self.views.append((slot, 7, overlay["page"], 1))
 
     def set_value(self, slot, control, value, value_id=None, timeout_ms=1000):
         self._call("set_value", slot, control, value, value_id, timeout_ms)

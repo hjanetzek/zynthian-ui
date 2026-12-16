@@ -180,8 +180,9 @@ An mk2 preset in `grid4x2` is still packed in rows of 4.
   shared selection**: the device's active row is the Grid layout's page (slot, page) of the
   source, whichever of its two rows is active there; selecting a row on the device shows that
   page here (its first row with controls). The JAM's full surface binds pad row 8 to the active
-  row's buttons. mk2 presets, packed pages and the mixer keep 6 columns. Live colours and detail
-  pages: below, "DrivenByMoss host pages".
+  row's buttons. In `grid`, mk2 presets, packed pages and the mixer keep 6 columns; in
+  `grid4x2` every page is 4 x 2 and shown so ("DrivenByMoss host pages: the layout" below).
+  Live colours and detail pages: below, "DrivenByMoss host pages".
 - **Next**: MENU / CONTEXT.
 
 ## Following the source's page
@@ -268,6 +269,27 @@ A source's control colours may change at any time (Step Seq's step pads carry th
 them): the engine's `"colors"` view event updates the cells' and context buttons' colours in place
 (`GridModel.update_colors`: the cells stay, a held pad stays held); the page shown is read again
 once when it becomes shown (`engine.page_shown`). See docs/anton-engine.md "Live colours".
+
+## DrivenByMoss host pages: the layout
+
+Status: 2026-12-16 (tests/dbm `GridModeTest` `test_grid4x2_*`, `test_layout_switch_rebuilds`,
+`test_row_shared_with_grid4x2`). The host pages' own Grid model has the size of the Qt Grid layout
+they follow (`host_page.py` `_grid_layout`): the one chain control shows for the active chain (its
+`report_grid_row` layout), else chain control's chosen layout, shown or not
+(`shared_selection.grid_layout`: `report_grid_layout` from `ChainControl` at its start and on
+every layout change, `SS_GUI_CONTROL_GRID_LAYOUT`), else without a screen the configured one
+(`ZYNTHIAN_QT_CONTROL_LAYOUT`). `grid4x2`: 4 x 2; anything else (`grid`, v5, grid4x6 / grid8x6, the
+theme's default): 6 x 6, as before.
+
+- **`grid4x2`**: every page is 4 x 2 (packed LV2 / chain controller / mixer pages, mk2 presets
+  packed too, Mini pages natively), so every page is shown as a Mini page is: **one row of 8**
+  (pots 1-4 its upper row, 5-8 its lower one), up to 6 a host page (`HostPageColumns` 8), a set a
+  page; only Mini pages have context buttons. The JAM's full surface: pad rows 2-7, strips 1-8.
+- **A layout change** while the surface is shown: the bridge hears the signal, the next full pass
+  builds the pages again (a new epoch: the core forgets the old cells).
+- **The shared selection** with `grid4x2` on screen: the Qt Grid's (slot, page, row) is the set of
+  that page whichever pot row is active; a set on the device asks for its page's first row with
+  controls (`request_grid_row`).
 
 ## DrivenByMoss host pages: live colours and detail pages
 

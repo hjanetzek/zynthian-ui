@@ -79,7 +79,7 @@ source.
     is reported on its first column, the columns it covers are empty and dark (an envelope:
     a fader per stage, its columns' controllers);
   - **the active row is shared with the Grid layout** (``shared_selection.grid_row``, reported
-    by chain control while it shows the "grid" layout): set / page / section commands become
+    by chain control while it shows the Grid layout followed): set / page / section commands become
     ``request_grid_row`` (the screen moves its row, reports it, the core follows); without the
     Grid layout on the screen (another layout, no screen) the row is this model's, following
     zynthian's selected page (GridModel.follow) and requesting the page of the row's screen;
@@ -116,6 +116,13 @@ source.
       own model following zynthian's screen);
     - the other sections (mk2 presets, packed pages, the mixer, a source's Lanes page) keep 6
       columns; section and page commands cross between both kinds of host pages.
+
+  - **The Grid 4x2 layout** (``_grid_layout``: the layout chain control shows for the chain,
+    else its chosen one, ``shared_selection.grid_layout``, else the configured
+    ZYNTHIAN_QT_CONTROL_LAYOUT; "grid4x2" or else "grid"): the own model is 4 x 2, every page
+    a 4 x 2 page, so every section is shown as a Mini section (a page a row of 8, up to 6 a host
+    page; context buttons only on Mini pages); the shared row is the Grid 4x2 layout's. A
+    layout change builds the pages again (a new epoch).
 
   - **An Anton source's live colours and detail pages** (zynthian_engine_anton.view_listeners,
     zynthian-ui docs/qt-grid-layout.md "DrivenByMoss host pages: live colours and detail
@@ -173,7 +180,8 @@ def grid_model_module():
     return em if hasattr(em, "GridModel") and hasattr(em.GridModel, "place") else None
 
 
-GRID_LAYOUT = "grid"        # the Qt Grid layout the host's Grid mode mirrors (6 x 6)
+GRID_LAYOUT = "grid"        # the Qt Grid layout the host's Grid mode mirrors by default (6 x 6)
+GRID_LAYOUTS = {"grid": (6, 6), "grid4x2": (4, 2)}     # the Qt Grid layouts: (columns, rows)
 GRID_COLUMNS = GRID_ROWS = 6
 MINI_COLUMNS = 8            # a Mini page's 4 x 2 pots in one row of a Mini section's host page
 MINI_ROWS = 6               # Mini pages a host page holds at most
@@ -234,9 +242,9 @@ def cell_steps(gd, zctrl, kind):
 
 
 class GridHostPage:
-    """A host page of Grid mode: a page of a slot (6 columns, a set a row), or a Mini section's
-    run of up to MINI_ROWS Mini pages of a slot (8 columns, a set a page); pages: the slot's
-    page indices"""
+    """A host page of Grid mode: a page of a slot (6 columns, a set a row), or a run of up to
+    MINI_ROWS 4 x 2 pages of a slot (``mini``: 8 columns, a set a page): a Mini section's pages,
+    or in the Grid 4x2 layout any slot's pages; pages: the slot's page indices"""
 
     def __init__(self, slot, pages, mini=False):
         self.slot = slot
@@ -388,6 +396,7 @@ class ZynHostPages:
         self.grid = gd.ControlGrid("grid8x6", paged=True)
         # Grid mode (the Qt Grid layout's pages: a set a row of 6)
         self.grid_mode = False
+        self._layout = GRID_LAYOUT  # the Qt Grid layout followed (GRID_LAYOUTS: the model's size)
         self.gm = None
         """The Grid layout's model (zyngui.zynthian_grid_model.GridModel) of the active chain,
         Grid mode's own (the tick thread)"""
@@ -920,7 +929,7 @@ class ZynHostPages:
         one when the page is shown already), another page 0"""
         gm = self.gm
         pages = gm.pages_of(slot)
-        if not 0 <= page < len(pages) or not pages[page].mini:
+        if not 0 <= page < len(pages) or not self._row_page(pages[page]):
             return 0
         if (slot, page) == (gm.slot, gm.page):
             return gm.row
@@ -942,7 +951,9 @@ class ZynHostPages:
             items, selected = gd.chain_page_items(chain, processors, getattr(chain, "current_processor", None))
             pages, rows = gd.grid_pages(items)
             self._items, self._rows, self._zpages = items, rows, pages
-            signature = ("grid", chain.chain_id,
+            # (another Grid layout: the pages built again, a new epoch, a full dump)
+            self._layout = self._grid_layout()
+            signature = (self._layout, chain.chain_id,
                          tuple((p.title, p.section, p.section_index, tuple(id(z) for z in p.zctrls)) for p in pages))
             if signature != self._signature:
                 self._signature = signature
@@ -1006,18 +1017,20 @@ class ZynHostPages:
             gm.select(pos)
 
     def _grid_build(self, chain, processors):
-        """The model of the chain's pages and the host pages: a page of a slot each, a Mini
-        section's pages MINI_ROWS a host page"""
+        """The model of the chain's pages (the size of the Grid layout followed, _layout) and the
+        host pages: a page of a slot each, 4 x 2 pages (a Mini section's; all in Grid 4x2)
+        MINI_ROWS a host page"""
         em = self.em
-        if self.gm is None:
-            self.gm = em.GridModel(None, GRID_COLUMNS, GRID_ROWS)
+        size = GRID_LAYOUTS[self._layout]
+        if self.gm is None or (self.gm.grid_columns, self.gm.grid_rows) != size:
+            self.gm = em.GridModel(None, *size)
         gm = self.gm
         gm.build(chain, processors)
         hps = []
         for s in range(len(gm.slots)):
             run = []
             for p, page in enumerate(gm.pages_of(s)):
-                if getattr(page, "mini", False):
+                if self._row_page(page):
                     run.append(p)
                     if len(run) == MINI_ROWS:
                         hps.append(GridHostPage(s, run, mini=True))
@@ -1151,7 +1164,24 @@ class ZynHostPages:
         control shows the Grid layout this mode mirrors, else None (the row is the own one)"""
         grid_row = getattr(self.gd.shared_selection, "grid_row", None)
         state = grid_row(self.chain_id) if grid_row is not None and self.chain_id is not None else None
-        return state if state is not None and state.layout == GRID_LAYOUT else None
+        return state if state is not None and state.layout == self._layout else None
+
+    def _grid_layout(self):
+        """The Grid layout the host pages follow: the one chain control shows for the chain (its
+        reported row), else chain control's chosen layout, shown or not (the configured one
+        without a screen: shared_selection.grid_layout); Grid 4x2, else Grid (6 x 6: also for
+        the other layouts)"""
+        selection = self.gd.shared_selection
+        grid_row = getattr(selection, "grid_row", None)
+        state = grid_row(self.chain_id) if grid_row is not None and self.chain_id is not None else None
+        if state is not None and state.layout in GRID_LAYOUTS:
+            return state.layout
+        layout = getattr(selection, "grid_layout", "")
+        return layout if layout in GRID_LAYOUTS else GRID_LAYOUT
+
+    def _row_page(self, page):
+        """A page shown as one row of 8 (its 4 x 2 places): a Mini page, any page in Grid 4x2"""
+        return getattr(page, "mini", False) or GRID_LAYOUTS[self._layout] == self.em.MINI_GRID
 
     def slot_color(self, slot):
         """A slot's colour as chain_pages' sections: the chain controllers' own, the processors
@@ -1362,8 +1392,8 @@ class ZynHostPages:
             return
         if c.cell is None:
             page = gm.pages[c.page] if 0 <= c.page < len(gm.pages) else None
-            if page is not None and page.mini:
-                # an empty place of a Mini page: its page the active set
+            if page is not None and self._row_page(page):
+                # an empty place of a 4 x 2 page: its page the active set
                 if c.page != gm.page:
                     self._grid_go(gm.slot, c.page, self._mini_row(gm.slot, c.page))
             elif page is not None and page.empty and page.kind == self.em.PAGE_CONTROLS:

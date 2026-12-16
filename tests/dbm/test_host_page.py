@@ -741,6 +741,105 @@ class GridModeTest(unittest.TestCase):
         screen.apply()
         self.assertEqual(self.sel(), (0, 1, 1, 0))
 
+    # The Grid 4x2 layout: every page a row of 8
+
+    def test_grid4x2_rows_of_eight(self):
+        """Chain control's layout Grid 4x2: a packed chain's 4 x 2 pages a row of 8 each (pots
+        1-4 its upper row, 5-8 its lower one), up to 6 a host page, as Mini pages"""
+        self.gd.shared_selection.report_grid_layout("grid4x2")
+        self.run_commands(GRID_SHOW)
+        seen = self.seen
+        self.report()
+        self.assertEqual((seen[M.HOST_PAGE_COLUMNS], seen[M.HOST_PAGE_ROWS], seen[M.HOST_PAGE_COUNT]), (8, 6, 4))
+        self.assertEqual(cells(seen, M.HOST_PAGE_NAME, 0, 4),
+                         ["Helm S0/S1/S2/S3/S4/S5/S6/S7/S8/S9/S10/S11", "Helm S12/S13", "Reverb Room", "Mixer"])
+        self.assertEqual(cells(seen, M.HOST_SET_NAME, 0, seen[M.HOST_SET_COUNT]),
+                         ["S0/S1", "S2/S3", "S4/S5", "S6/S7", "S8/S9", "S10/S11"])
+        self.assertEqual(cells(seen, M.HOST_CELL_NAME, 8, 8),
+                         ["p20", "mode2", "toggle2", "float2", "p30", "mode3", "toggle3", "float3"])
+        self.assertEqual(cells(seen, M.HOST_CELL_SET, 0, 48), [r for r in range(6) for _ in range(8)])
+        self.assertEqual(cells(seen, M.HOST_CELL_KIND, 48, 24), [0] * 24, "no context buttons")
+        gm = self.commands.host_pages.gm
+        self.assertEqual((gm.grid_columns, gm.grid_rows), (4, 2), "the Grid 4x2 layout's model")
+        # A turn on another set; a press: its page the active set, its pot row the model's row,
+        # the screen on its zynthian page (S3)
+        epoch = seen[M.HOST_PAGE_EPOCH]
+        synth = self.state.synth.controllers_dict
+        self.run_commands(f"int\thostpage\tcell/12/turn/detent/normal/{epoch}\t3")
+        self.assertEqual((synth["p30"].value, self.sel()[1]), (67, 0))
+        self.run_commands(f"int\thostpage\tcell/13/press/{epoch}\t1", f"int\thostpage\tcell/13/press/{epoch}\t0")
+        self.assertEqual((synth["mode3"].get_value2label(), self.sel(), self.seen[M.HOST_CELL_SELECTED]),
+                         ("square", (0, 1, 1, 0), 13))
+        self.assertEqual((gm.page, gm.row), (1, 1))
+        self.assertEqual(self.gd.shared_selection.get(1)[1:3], (3, 1))
+        # Pages and sets: the second host page, Mixer's one row of 4
+        self.run_commands("int\thostpage\tpage/first\t1")
+        self.assertEqual((self.sel(), self.seen[M.HOST_PAGE_ROWS]), ((1, 0, 0, 0), 1))
+        self.run_commands("int\thostpage\tpage/first\t3")
+        self.assertEqual(self.sel(), (3, 0, 0, 2))
+        self.assertEqual(cells(self.seen, M.HOST_CELL_NAME, 0, 8), ["level", "balance", "mute", "solo", "", "", "", ""])
+
+    def test_layout_switch_rebuilds(self):
+        """Chain control's layout (shared_selection.grid_layout, its signal one of the bridge's):
+        a change rebuilds the host pages, a new epoch; another layout than Grid 4x2 is the Grid's
+        6 x 6; without a report the configured layout"""
+        import os
+        from zyngine.ctrldev.dbm_zynthian.bridge import change_signals
+        from zyngine.zynthian_signal_manager import zynsigman
+        self.assertIn(zynsigman.SS_GUI_CONTROL_GRID_LAYOUT, [sub for _sig, sub, _trees in change_signals()])
+        selection = self.gd.shared_selection
+        geometry = lambda: (self.seen[M.HOST_PAGE_COLUMNS], self.seen[M.HOST_PAGE_COUNT])  # noqa: E731
+        saved = os.environ.pop("ZYNTHIAN_QT_CONTROL_LAYOUT", None)
+        try:
+            self.run_commands(GRID_SHOW)
+            self.report()
+            epoch = self.seen[M.HOST_PAGE_EPOCH]
+            self.assertEqual(geometry(), (6, 5))
+            os.environ["ZYNTHIAN_QT_CONTROL_LAYOUT"] = "grid4x2"
+            self.report()
+            self.assertEqual(geometry(), (8, 4), "no screen's report: the configured layout")
+            self.assertNotEqual(self.seen[M.HOST_PAGE_EPOCH], epoch)
+            for layout, expected in (("grid", (6, 5)), ("grid4x2", (8, 4)), ("v5", (6, 5)), ("grid8x6", (6, 5)),
+                                     ("grid4x2", (8, 4))):
+                epoch, before = self.seen[M.HOST_PAGE_EPOCH], geometry()
+                selection.report_grid_layout(layout)
+                self.report()
+                self.assertEqual(geometry(), expected, layout)
+                # (v5 after grid8x6 or the like: the same 6 x 6 pages, the same epoch)
+                self.assertEqual(self.seen[M.HOST_PAGE_EPOCH] != epoch, before != expected, layout)
+                self.assertEqual(self.seen[M.HOST_CELL_KIND | 40 << 16], 1 if expected[0] == 8 else 0,
+                                 "the places of the layout, none left over")
+            epoch = self.seen[M.HOST_PAGE_EPOCH]
+            self.report()
+            self.assertEqual(self.seen[M.HOST_PAGE_EPOCH], epoch, "the same layout: the same epoch")
+        finally:
+            os.environ.pop("ZYNTHIAN_QT_CONTROL_LAYOUT", None)
+            if saved is not None:
+                os.environ["ZYNTHIAN_QT_CONTROL_LAYOUT"] = saved
+
+    def test_row_shared_with_grid4x2(self):
+        """Chain control showing Grid 4x2: its (slot, page, row) is the set of that page (either
+        pot row), the surface's sets are requests for a page's first row; the shown layout is
+        followed even before chain control's own layout report"""
+        screen = FakeScreen(self.gd, self.state)
+        screen.grid_layout = "grid4x2"
+        selection = self.gd.shared_selection
+        selection.report_grid_row(1, 0, 3, 1, "grid4x2")
+        self.run_commands(GRID_SHOW)
+        self.assertEqual(self.sel(), (0, 3, 3, 0))
+        self.assertEqual(self.seen[M.HOST_PAGE_COLUMNS], 8)
+        self.assertEqual(self.seen[M.HOST_CELL_SELECTED], 28, "the Qt row's first cell: S7's p70")
+        self.assertEqual(self.seen[M.HOST_CELL_NAME | 28 << 16], "p70")
+        screen.queue.clear()
+        self.run_commands("int\thostpage\tset\t1", "int\thostpage\tpage/first\t1")
+        self.assertEqual(screen.queue, [("grid_row", 1, 1, 0, 0), ("grid_row", 1, 6, 0, 0)])
+        screen.apply()
+        self.assertEqual(self.sel(), (1, 0, 0, 0))
+        # The screen's 6 x 6 Grid layout: the host pages follow it
+        selection.report_grid_row(1, 0, 0, 2, "grid")
+        self.assertEqual(self.sel(), (0, 2, 2, 0))
+        self.assertEqual(self.seen[M.HOST_PAGE_COLUMNS], 6)
+
 
 MINI_FILE = zynstubs.UI_DIR / "tests" / "unit" / "data" / "anton" / "grid-test-mini-pages-native.json"
 MINI_SECTION = 1        # the Mini source's slot: after Helm
@@ -1513,6 +1612,40 @@ class JamEndToEndTest(unittest.TestCase):
         self.cc(93, 0)
         self.advance(100)
         self.assertEqual(selection.get(1).page, 6)
+
+    def test_grid4x2_surface(self):
+        """Chain control's layout Grid 4x2: the JAM's full surface shows each 4 x 2 page as a row
+        of 8 (pad rows 2-7, all 8 pad columns; strips 1-8 the active row's 8 cells)"""
+        self.gd.shared_selection.report_grid_layout("grid4x2")
+        surface = 39 if hasattr(protocol.Cmd, "SNAPSHOT_LOAD") else 30
+        for control, value in ((50, 127), (surface, 127), (surface, 0), (50, 0)):
+            self.cc(control, value)
+        self.advance(200)
+        pages = self.bridge.commands.host_pages
+        if not pages.grid_mode:
+            self.skipTest("the core's JAM surface has no Grid layout")
+        synth = self.state.synth.controllers_dict
+        self.assertEqual((pages.gm.grid_columns, pages.gm.grid_rows), (4, 2))
+        # Row 0 (S0/S1): pads 1-8 lit (S0's four, S1's four), rows 1-5 the next pages
+        self.assertTrue(all(self.led(x, 1) for x in range(8)), [self.led(x, 1) for x in range(8)])
+        self.assertTrue(all(self.led(x, 6) for x in range(8)), "row 5: S10/S11")
+        # Strip 1 turns p00, strip 8 S1's float1 (columns 1 and 8 are cells now)
+        self.strip(0)
+        self.assertGreater(synth["p00"].value, 64)
+        before = synth["float1"].value
+        self.strip(7)
+        self.assertNotEqual(synth["float1"].value, before)
+        # A press on mode1 (pad 6 of row 0): S1 on the screen, the list steps
+        self.pad(5, 1)
+        self.advance(100)
+        self.assertEqual(self.gd.shared_selection.get(1)[1:3], (1, 1))
+        self.assertEqual(synth["mode1"].get_value2label(), "square")
+        # Back to the 6 x 6 Grid: rows of 6 again, pad column 1 off
+        self.gd.shared_selection.report_grid_layout("grid")        # (its signal: a full pass)
+        self.advance(200)
+        self.assertEqual(pages.gm.grid_columns, 6)
+        self.assertFalse(self.led(0, 1), "pad column 1 off on a 6-column page")
+        self.assertEqual(self.bridge.core_errors(), [])
 
 
 class CoreCapabilityTest(unittest.TestCase):

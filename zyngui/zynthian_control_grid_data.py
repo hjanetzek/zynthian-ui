@@ -50,6 +50,7 @@ Shared with other consumers (a controller driver, e.g. DrivenByMoss's host pages
 import functools
 import logging
 import math
+import os
 import threading
 from collections import namedtuple
 
@@ -880,13 +881,18 @@ class SharedSelection:
     - **The Grid layout's active row** (report_grid_row, grid_row, request_grid_row): the row the
       encoders drive in chain control's Grid layouts (GridModel: slot, page of the slot, row),
       so a consumer building the same GridModel of the chain (the same size: the layout's name)
-      shows and moves the same row; SS_GUI_CONTROL_GRID_ROW with chain, slot, page, row, layout."""
+      shows and moves the same row; SS_GUI_CONTROL_GRID_ROW with chain, slot, page, row, layout.
+    - **Chain control's layout** (report_grid_layout, grid_layout): the layout the owner uses
+      ("grid", "grid4x2", "v5" ...), shown or not, so a consumer builds its Grid model of that
+      size for any chain; without an owner's report the configured one
+      (ZYNTHIAN_QT_CONTROL_LAYOUT); SS_GUI_CONTROL_GRID_LAYOUT with layout."""
 
     def __init__(self):
         self._lock = threading.Lock()
         self.owner = None
         self._state = Selection(None, -1, -1, 0, 0, "")
         self._grid_row = GridRow(None, -1, -1, -1, "")
+        self._grid_layout = None
 
     def set_owner(self, owner):
         self.owner = owner
@@ -946,6 +952,24 @@ class SharedSelection:
         if old != new and hasattr(zynsigman, "SS_GUI_CONTROL_GRID_ROW"):
             zynsigman.send(zynsigman.S_GUI, zynsigman.SS_GUI_CONTROL_GRID_ROW, chain=chain, slot=slot, page=page,
                            row=row, layout=layout)
+
+    def report_grid_layout(self, layout):
+        """Chain control's layout changed (its effective one: the user's choice, else the theme's)"""
+        with self._lock:
+            old = self._grid_layout
+            self._grid_layout = layout
+        if old != layout and hasattr(zynsigman, "SS_GUI_CONTROL_GRID_LAYOUT"):
+            zynsigman.send(zynsigman.S_GUI, zynsigman.SS_GUI_CONTROL_GRID_LAYOUT, layout=layout)
+
+    @property
+    def grid_layout(self):
+        """Chain control's layout as its owner reported it, else the configured one
+        (ZYNTHIAN_QT_CONTROL_LAYOUT, "" unset: the theme's default)"""
+        with self._lock:
+            layout = self._grid_layout
+        if layout is None:
+            layout = os.environ.get("ZYNTHIAN_QT_CONTROL_LAYOUT", "").strip()
+        return layout
 
     def grid_row(self, chain):
         """The Grid layout's active row of a chain (its chain_id), None if it is another chain's"""

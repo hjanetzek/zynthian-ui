@@ -526,6 +526,7 @@ class ChainControl(QObject):
             self.grid_pages.set_layout(self._layout)
         # The owner of the shared selection: drivers' requests come here (any thread)
         gd.shared_selection.set_owner(self)
+        gd.shared_selection.report_grid_layout(self._layout)
 
     # The layout: the page list and four controllers (v5) or a grid of pages
 
@@ -557,6 +558,7 @@ class ChainControl(QObject):
         self.pageChanged.emit()
         self.report_window()
         self.report_grid_row()
+        gd.shared_selection.report_grid_layout(layout)
 
     @Slot(str, bool)
     def setThemeLayout(self, default, grid):

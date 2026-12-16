@@ -887,11 +887,9 @@ class GridPagesModel(QObject):
             if held is None:
                 return False
             b = held
-            if b.switch and b.engine is not None:
-                self.model.push_send((b.engine, b.control, b.pot), False)
-            z = b.zctrl
-            if z is not None and getattr(z, "is_momentary", False):
-                z.press(False)
+            # (as GridModel.press_button: a button with a switch callback only pushed)
+            z = self.model.press_button(b, False)
+            if z is not None:
                 self.control.zctrl_changed(z)
             self.buttonsChanged.emit()
             return True

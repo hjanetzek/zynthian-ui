@@ -846,7 +846,7 @@ MINI_SECTION = 1        # the Mini source's slot: after Helm
 MINI_PAGE = 3           # its first host page: after Helm's three
 
 
-def anton_pages(copies=1):
+def anton_pages(copies=1, path=None):
     """anton-ctrl's Grid_Test_Mini (an Electra One Mini preset: Main, Upper, Lower, Empty) through
     the Anton engine's own functions (zynthian_engine_anton; its wrapper zynlibs.anton stubbed
     while it is imported): (params, screens, widgets, native pages); copies > 1: the pages again,
@@ -866,7 +866,7 @@ def anton_pages(copies=1):
     sys.modules.update({"zynlibs.anton": pkg, "zynlibs.anton.anton": lib})
     try:
         ee = importlib.import_module("zyngine.zynthian_engine_anton")
-        pages = json.loads(MINI_FILE.read_text())
+        pages = json.loads((path or MINI_FILE).read_text())
         params, screens = ee.params_from_pages(pages)
         widgets = ee.widgets_from_pages(pages, params)
         native = ee.native_pages(pages, params, widgets)
@@ -895,12 +895,12 @@ class MiniEngine(zynstubs.FakeEngine):
         self.presses.append((zctrl.symbol, on))
 
 
-def mini_processor(state, copies=1):
+def mini_processor(state, copies=1, path=None):
     """A Lua source with Grid_Test_Mini on the active chain after Helm: its zctrls with the
     recording's options, its engine's native pages, widgets, pushes (switch_control) and widget
     knobs (widget_pot) recorded"""
     from zyngine.zynthian_controller import zynthian_controller
-    params, screens, widgets, native = anton_pages(copies)
+    params, screens, widgets, native = anton_pages(copies, path)
     proc = state.add_processor(1, "Mini", [(title, list(symbols)) for title, symbols in screens], type="MIDI Tool")
     chain = state.chain_manager.get_active_chain()
     chain.processors.remove(proc)
@@ -932,8 +932,8 @@ class MiniSectionTest(unittest.TestCase):
     report = HostPagesTest.report
     sel = GridModeTest.sel
 
-    def mini(self, copies=1, show=GRID_SHOW):
-        self.proc = mini_processor(self.state, copies)
+    def mini(self, copies=1, show=GRID_SHOW, path=None):
+        self.proc = mini_processor(self.state, copies, path)
         self.z = self.proc.controllers_dict
         self.commands = handler(self.state)
         self.run_commands(show, f"int\thostpage\tsection\t{MINI_SECTION}")
@@ -1122,6 +1122,38 @@ class MiniSectionTest(unittest.TestCase):
         self.assertEqual((kind, pages[page].title), ("page", "Lower"))
         screen.apply()
         self.assertEqual(self.sel()[1], 2)
+
+    def test_euclid_drums(self):
+        """anton-ctrl's Euclid Drums (Mini layout): a voice's page a row of its six knobs (a push
+        mutes the voice: their switch callbacks) and its Ring, a display without input over pots
+        7-8 (disabled: no press, turn or push); its context buttons Mute, -, Prev, Next only
+        pushed (pads with a switch callback: a press as a pad too would act twice)"""
+        epoch = self.mini(path=ANTON_DATA / "euclid-drums-mini-pages-native.json")
+        seen = self.seen
+        self.assertEqual((seen[M.HOST_PAGE_COLUMNS], seen[M.HOST_PAGE_ROWS]), (8, 5))
+        self.assertEqual(cells(seen, M.HOST_SET_NAME, 0, 5), ["Kick", "Snare", "Hat", "Perc", "Setup"])
+        self.assertEqual(cells(seen, M.HOST_CELL_NAME, 0, 8), ["Hits", "Steps", "Rotate", "Note", "Vel", "Prob", "Ring", ""])
+        self.assertEqual(cells(seen, M.HOST_CELL_KIND, 0, 8), [1, 1, 1, 1, 1, 1, 5, 0])
+        self.assertEqual(cells(seen, M.HOST_CELL_ENABLED, 0, 8), [True] * 6 + [False, False])
+        self.assertEqual(cells(seen, M.HOST_CELL_NAME, 32, 5), ["Division", "Swing", "Channel", "Seed", "Rings"])
+        self.assertEqual(seen[M.HOST_CELL_ENABLED | 36 << 16], False, "Setup's rings: a display")
+        # Pads 1-6: a push on the knob (the voice muted by the script), the value stays
+        hits = self.z[self.gm().pages[0].cells[0].zctrl.symbol]
+        value = hits.value
+        self.cell(0, epoch, "press")
+        self.assertEqual((self.proc.switches, hits.value), ([(201, 1, True), (201, 1, False)], value))
+        # Pad 7, the Ring: nothing to play
+        self.proc.switches.clear()
+        self.cell(6, epoch, "press", "touch 1", "turn 2", "touch 0")
+        self.assertEqual((self.proc.switches, self.proc.pots), ([], []))
+        # The context buttons after the 5 rows: Kick's Mute (a toggle pad), none, Prev, Next
+        self.assertEqual(cells(seen, M.HOST_CELL_NAME, 40, 4), ["Mute", "", "Prev", "Next"])
+        self.assertEqual(cells(seen, M.HOST_CELL_KIND, 40, 4), [3, 0, 4, 4])
+        mute = self.gm().pages_of(MINI_SECTION)[0].buttons[0].zctrl
+        self.cell(40, epoch, "press")
+        self.cell(43, epoch, "press")
+        self.assertEqual(self.proc.switches, [(300, 9, True), (300, 9, False), (303, 12, True), (303, 12, False)])
+        self.assertEqual((mute.value, self.proc.zengine.presses), (0, []), "pushed, not pressed as pads too")
 
 
 ANTON_DATA = zynstubs.UI_DIR / "tests" / "unit" / "data" / "anton"
@@ -1339,15 +1371,18 @@ class AntonLiveTest(unittest.TestCase):
         self.assertEqual(cells(seen, M.HOST_CELL_COLOR, multi + 1, 3),
                          [self.button_color(n) for n in ("Clear", "Prev", "Next")], "momentary: their colours")
         self.assertEqual(cells(seen, M.HOST_CELL_ON, multi + 1, 3), [False] * 3, "actions: lit only while held")
-        self.cell(multi, epoch, "press")
-        self.assertEqual(self.engine.switches, [(300, 9, True), (300, 9, False)])
-        out = self.report(full=False)
-        self.assertEqual((out.get(M.HOST_CELL_ON | multi << 16), out.get(M.HOST_CELL_COLOR | multi << 16)), (True, color))
-        # The script turns MULTI off (its value event on every Multi): dimmed again
+        # A press is only a push (a pad with a switch callback: not pressed as a pad too); the
+        # script turns MULTI on (its value event on every Multi): lit
         z = next(b.zctrl for b in self.commands.host_pages.gm.pages_of(STEP_SECTION)[0].buttons if b.name == "Multi")
+        self.cell(multi, epoch, "press")
+        self.assertEqual((self.engine.switches, z.value), ([(300, 9, True), (300, 9, False)], 0))
+        z.set_value(1, False)
+        out = self.report(full=False)
+        self.assertEqual((out.get(M.HOST_CELL_ON | multi << 16), seen[M.HOST_CELL_COLOR | multi << 16]), (True, color))
+        # The script turns MULTI off: dimmed again
         z.set_value(0, False)
         out = self.report(full=False)
-        self.assertEqual((out.get(M.HOST_CELL_ON | multi << 16), out.get(M.HOST_CELL_COLOR | multi << 16)),
+        self.assertEqual((out.get(M.HOST_CELL_ON | multi << 16), seen[M.HOST_CELL_COLOR | multi << 16]),
                          (False, dimmed(color)))
         # A button recoloured in the page view (its "colors" event): the pad follows
         self.engine.recolor("Prev", "529DEC" if self.button_color("Prev") != (0x52, 0x9D, 0xEC) else "F45C51")

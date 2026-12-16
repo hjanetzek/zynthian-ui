@@ -312,8 +312,10 @@ class anton:
 		self.libanton = ctypes.cdll.LoadLibrary(path or library_path())
 		self.rt = None
 		self._declare()
-		if self.libanton.anton_api_version() != ANTON_API_VERSION:
-			raise RuntimeError("libanton API %d, the wrapper speaks %d" % (
+		# A newer libanton only adds to the API (17 -> 18: two port constants), so it is accepted; an older
+		# one may lack calls this wrapper uses. (anton-ctrl is to add an ABI number for breaking changes.)
+		if self.libanton.anton_api_version() < ANTON_API_VERSION:
+			raise RuntimeError("libanton API %d, the wrapper needs %d or newer" % (
 				self.libanton.anton_api_version(), ANTON_API_VERSION))
 		self._values = (anton_value_event * self.VALUES_RING)()
 		self._view = (anton_view_event * self.VIEW_RING)()

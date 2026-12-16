@@ -148,7 +148,12 @@ prepare() {
 	step "booting (SSH $SSH_PORT)"
 	start_vm "$work" "$work/disk.qcow2" -c "$(( $(nproc) / 2 ))"
 	step "SSH up: the SSH key, sudo and the VM settings (qemu_setup.sh)"
-	"$tools_dir/qemu_setup.sh" -p "$SSH_PORT" > /dev/null
+	# (a fresh boot can still drop the first connections: one retry; qemu_setup.sh is idempotent)
+	"$tools_dir/qemu_setup.sh" --distro nura -p "$SSH_PORT" > /dev/null 2>"$work/setup.log" || {
+		step "qemu_setup.sh failed ($(tail -1 "$work/setup.log")), again in 10 s"
+		sleep 10
+		"$tools_dir/qemu_setup.sh" --distro nura -p "$SSH_PORT" > /dev/null
+	}
 	vm_ssh "$SSH_PORT" 'sudo -n true' || die "no passwordless sudo after qemu_setup.sh"
 	# postmarketOS grows the root partition to the disk at boot; the filesystem online
 	vm_ssh "$SSH_PORT" 'sudo resize2fs /dev/vda2 >/dev/null 2>&1 || true'

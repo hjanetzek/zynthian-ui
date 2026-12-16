@@ -183,6 +183,11 @@ An mk2 preset in `grid4x2` is still packed in rows of 4.
   row's buttons. In `grid`, mk2 presets, packed pages and the mixer keep 6 columns; in
   `grid4x2` every page is 4 x 2 and shown so ("DrivenByMoss host pages: the layout" below).
   Live colours and detail pages: below, "DrivenByMoss host pages".
+- **Pressed or pushed, not both**: a context button that is a pad with a switch callback
+  (Euclid Drums' Mute, Prev, Next; Step Seq's Multi, Clear, Prev, Next) is only pushed
+  (`GridModel.press_button`: the switch callback's press and release, no pad press or toggle):
+  anton-ctrl's presets act on either, "the same either way" (its presets/README.md), so both acted
+  twice (Next two pages on, Mute toggled back). Touch, F1-F4 and the host pages alike.
 - **Next**: MENU / CONTEXT.
 
 ## Following the source's page
@@ -290,6 +295,9 @@ theme's default): 6 x 6, as before.
 - **The shared selection** with `grid4x2` on screen: the Qt Grid's (slot, page, row) is the set of
   that page whichever pot row is active; a set on the device asks for its page's first row with
   controls (`request_grid_row`).
+- **Display widgets**: a widget cell without input (its script has no knob and no switch
+  callback, e.g. Euclid Drums' Ring over pots 7-8) is reported disabled (`HostCellEnabled` 0,
+  dimmed): a press or turn can do nothing there.
 
 ## DrivenByMoss host pages: live colours and detail pages
 

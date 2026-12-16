@@ -19,3 +19,9 @@ read by the Anton engine and Grid layout tests (`tests/unit/test_anton_*.py`).
 
 Recordings of third-party presets that aren't freely licensed (e.g. Acid Machine) are not committed;
 record them locally with anton-ctrl's `tools/record_page_views.py PRESET -o OUT.json`.
+- `euclid-drums-mini-pages-native.json`: anton-ctrl's `presets/Sequencer/Euclid_Drums.eproj`, its Mini
+  layout (every page, as anton-ctrl's `tests/fixtures/presets-pages/euclid-drums-mini-pages-native.json`
+  at commit 9e71384, API 17): a voice page's six knobs with switch callbacks (a push mutes the voice),
+  its Ring a display widget without input, context buttons Mute / - / Prev / Next (pads with switch
+  callbacks). **Licence: GPL-3.0-only**, as above. Re-record in anton-ctrl with
+  `tools/record_page_views.py presets/Sequencer/Euclid_Drums.eproj --layout mini -o OUT.json`.

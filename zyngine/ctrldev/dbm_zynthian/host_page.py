@@ -123,6 +123,8 @@ source.
     a 4 x 2 page, so every section is shown as a Mini section (a page a row of 8, up to 6 a host
     page; context buttons only on Mini pages); the shared row is the Grid 4x2 layout's. A
     layout change builds the pages again (a new epoch).
+  - a widget cell without input (no knob or switch callback: a display, e.g. Euclid Drums'
+    Ring) is reported disabled.
 
   - **An Anton source's live colours and detail pages** (zynthian_engine_anton.view_listeners,
     zynthian-ui docs/qt-grid-layout.md "DrivenByMoss host pages: live colours and detail
@@ -283,6 +285,17 @@ def button_kind(gd, b):
     return "empty"
 
 
+def widget_has_input(gc):
+    """A widget cell (an Anton source's Lua widget) a surface can play: its script has knob
+    callbacks (a turn) or a switch callback (a press pushes); not a display only, e.g. Euclid
+    Drums' Ring (no inputs, no callbacks: a press or turn has no effect). Without the page
+    view's flags (an older Anton engine): playable"""
+    w = gc.widget or {}
+    if "pot_callback" not in w and "switch_callback" not in w:
+        return True
+    return bool(w.get("pot_callback") or w.get("switch_callback") or getattr(gc, "switch", False))
+
+
 class HostGridCell:
     """A place of Grid mode's host page (id: row * columns + column, a Mini section's context
     buttons after the grid): the Grid model's cell starting there (an envelope: the cell of each
@@ -339,7 +352,7 @@ class HostGridCell:
         if self.is_button:
             return self.kind != "empty"
         if self.is_widget:
-            return True
+            return widget_has_input(self.cell)
         return self.zctrl is not None and not getattr(self.zctrl, "readonly", False)
 
     @property

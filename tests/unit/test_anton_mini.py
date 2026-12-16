@@ -315,6 +315,25 @@ def test_context_buttons_press_pads_toggles_and_switches():
     assert m.button(1) is None and m.button_press(1, True) is None
 
 
+def test_context_button_pad_with_switch_callback_only_pushed():
+    """A pad with a switch callback (Euclid Drums' Mute, Prev, Next; Step Seq's Multi...): only
+    pushed, not pressed as a pad too (the preset acts on either: both would act twice)"""
+    m, proc = model_of()
+    eng = proc.engine
+    presses = []
+    eng.send_controller_press = lambda z, on: presses.append((z.symbol, on))
+    eng.send_controller_value = lambda z: None
+    run, tap, _mode, _next = m.buttons
+    for z in (run.zctrl, tap.zctrl):
+        z.engine = eng
+    for b, pot in ((run, 9), (tap, 10)):
+        pushed = em.GridButton(b.slot, pot, b.control, b.name, b.zctrl, b.kind, switch=True, engine=eng)
+        assert em.GridModel.press_button(pushed, True) is None
+        assert em.GridModel.press_button(pushed, False) is None
+    assert eng.switches == [(6, 9, True), (6, 9, False), (7, 10, True), (7, 10, False)]
+    assert run.zctrl.value == 0 and presses == []
+
+
 # ---------------------------------------------------------------------------
 # The engine: device, pushes (anton_switch_control), the layout option
 # ---------------------------------------------------------------------------

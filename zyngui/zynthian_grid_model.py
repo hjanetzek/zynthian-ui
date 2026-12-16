@@ -1589,11 +1589,15 @@ class GridModel:
     @classmethod
     def press_button(cls, b, down):
         """A context button (a GridButton of any Mini page, not only the current one's) pressed
-        (down) or let go, as button_press; the zctrl changed (None)"""
+        (down) or let go, as button_press; the zctrl changed (None). A button with a switch
+        callback is only pushed: a Mini preset's buttons are pads with a switch callback, pushed
+        or pressed as pads "the same either way" (anton-ctrl presets/README.md); both would act
+        twice (Euclid Drums' Next two pages on, its Mute toggled back)"""
         if b is None:
             return None
         if b.switch and b.engine is not None and hasattr(b.engine, "switch_control"):
             cls.push_send((b.engine, b.control, b.pot), down)
+            return None
         z = b.zctrl
         if z is None or getattr(z, "readonly", False):
             return None

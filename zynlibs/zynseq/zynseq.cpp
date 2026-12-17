@@ -158,9 +158,17 @@ struct metro_wav_t g_metro_pip;
 struct metro_wav_t g_metro_peep;
 struct metro_wav_t* g_pMetro = &g_metro_pip; // Pointer to the current metronome sound (pip/peep)
 
-char* g_pState = nullptr; // Pointer used for temporary transfer of state string
-
 using json = nlohmann::ordered_json;
+
+/** @brief  Copy a string into a new buffer for the caller, who frees it with freeState()
+    @note   One buffer per call, so getters may be called from several threads at once
+*/
+static char* newString(const std::string& str) {
+    char* pStr = (char*)malloc(str.size() + 1);
+    if (pStr)
+        std::memcpy(pStr, str.c_str(), str.size() + 1);
+    return pStr;
+}
 
 // ** Internal (non-public) functions  (not delcared in header so need to be in correct order in source file) **
 
@@ -915,7 +923,6 @@ void end() {
         jack_client_close(g_pJackClient);
     }
     g_pJackClient = NULL;
-    freeState();
 }
 
 // ** Library management functions **
@@ -1147,12 +1154,12 @@ void reset() {
         insertPhrase(g_nScene, phrase);
 }
 
-const char* convertToJson(const char* filename) {
+char* convertToJson(const char* filename) {
     uint32_t nVersion = 0;
     FILE* pFile;
     pFile = fopen(filename, "r");
     if (pFile == NULL)
-        return "{}";
+        return newString("{}");
     char sHeader[4];
     int bs;
     json j;
@@ -1164,13 +1171,13 @@ const char* convertToJson(const char* filename) {
             if (nBlockSize != 16) {
                 fclose(pFile);
                 // printf("Error reading vers block from sequence file\n");
-                return "{}";
+                return newString("{}");
             }
             nVersion = fileRead32(pFile);
             if (nVersion < 4 || nVersion > 10) {
                 fclose(pFile);
                 printf("Unsupported sequence file version %d. Not loading file.\n", nVersion);
-                return "{}";
+                return newString("{}");
             }
             j["tempo"] = fileRead16(pFile); //!@todo save and load tempo as fraction of BPM
             j["bpb"] = fileRead16(pFile);
@@ -1427,10 +1434,7 @@ const char* convertToJson(const char* filename) {
     }
     fclose(pFile);
     std::string json_str = j.dump();
-    free(g_pState);
-    g_pState = (char*)malloc(json_str.size() + 1);
-    std::strcpy(g_pState, json_str.c_str());
-    return g_pState;
+    return newString(json_str);
 }
 
 /** Replace the content of a pattern with the one described by a JSON pattern object
@@ -1539,12 +1543,9 @@ void setPattern(uint32_t id, const char* patn_state) {
     patternFromJson(g_seqMan.getPattern(id), jPattern);
 }
 
-const char* getPatternState(uint32_t id) {
+char* getPatternState(uint32_t id) {
     std::string json_str = patternToJson(g_seqMan.getPattern(id)).dump();
-    free(g_pState);
-    g_pState = (char*)malloc(json_str.size() + 1);
-    std::strcpy(g_pState, json_str.c_str());
-    return g_pState;
+    return newString(json_str);
 }
 
 bool setState(const char* state) {
@@ -1691,7 +1692,7 @@ bool setState(const char* state) {
     return true;
 }
 
-const char* getState() {
+char* getState() {
     uint8_t nScene = getScene();
     json jState;
     jState["tempo"] = g_dTempo;
@@ -1781,18 +1782,14 @@ const char* getState() {
     }
 
     std::string json_str = jState.dump();
-    free(g_pState);
-    g_pState = (char*)malloc(json_str.size() + 1);
-    std::strcpy(g_pState, json_str.c_str());
-    return g_pState;
+    return newString(json_str);
 }
 
-void freeState() {
-    free (g_pState);
-    g_pState = nullptr;
+void freeState(char* pState) {
+    free(pState);
 }
 
-const char* convertPattern(const char* filename) {
+char* convertPattern(const char* filename) {
     // Legacy binary format
     uint32_t nVersion = 0;
     FILE* pFile;
@@ -1922,10 +1919,7 @@ const char* convertPattern(const char* filename) {
     fclose(pFile);
     // printf("Ver: %d Loaded %lu pattern from file %s\n", nVersion, m_mPatterns.size(), filename);
     std::string json_str = jPattern.dump();
-    freeState();
-    g_pState = (char*)malloc(json_str.size() + 1);
-    std::strcpy(g_pState, json_str.c_str());
-    return g_pState;
+    return newString(json_str);
 }
 
 void savePatternSnapshot() {

@@ -89,19 +89,22 @@ void reset();
 
 /** @brief  Convert binary sequence file to json
     @param  filename Full path and filename
-    @retval const char* State as json string
+    @retval char* State as json string ("{}" on error)
+    @note   The caller owns the string: free it with freeState()
 */
-const char* convertToJson(const char* filename);
+char* convertToJson(const char* filename);
 
 /** @brief  Get sequences and patterns
     @retval state State as json string
+    @note   The caller owns the string: free it with freeState()
 */
-const char* getState();
+char* getState();
 
-/** @brief  Free buffer used to transfer state
-    @note   Should be called after getState
+/** @brief  Free a string returned by getState, getPatternState, convertToJson or convertPattern
+    @param  pState The string (NULL is ignored)
+    @note   Each of these calls returns a new string, so they may be called from several threads at once
 */
-void freeState();
+void freeState(char* pState);
 
 /** @brief  Set state of a pattern
     @param  id Pattern index
@@ -112,9 +115,9 @@ void setPattern(uint32_t id, const char* patn_state);
 /** @brief  Get state of a pattern
     @param  id Pattern index
     @retval const char* Pattern state as json string (same format as setPattern, see pattern.schema.json)
-    @note   Unlike getState, empty patterns are reported too. Call freeState after use
+    @note   Unlike getState, empty patterns are reported too. The caller owns the string: free it with freeState()
 */
-const char* getPatternState(uint32_t id);
+char* getPatternState(uint32_t id);
 
 /** @brief  Set sequences and patterns
     @param  state State as json string
@@ -133,8 +136,9 @@ bool load(const char* filename);
 /** @brief  Convert a legacy pattern from binary file
     @param  filename Full path and filename
     @retval char* JSON representation of pattern as c-string or null on error
+    @note   The caller owns the string: free it with freeState()
 */
-const char* convertPattern(const char* filename);
+char* convertPattern(const char* filename);
 
 /** @brief  Save sequences and patterns to file
     @param  filename Full path and filename

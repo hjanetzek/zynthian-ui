@@ -13,8 +13,8 @@ conflicted at upstream rebases in the Tk files upstream changes most (mixer, `zy
 control screen), and upstream reworks these parts itself (main-thread work, mixer drawing).
 
 - Moved to 01: `3691bb112`, `473b6348b` (Tk mixer strips without mixer widgets, with
-  tests/unit/test_mixer_strip_widgets.py), `aeada6fd6` (engine selector with a type without
-  engines), `75c66d8ec` (chain manager when a chain can't move), `7eda5d083` (top bar with a CPU
+  tests/unit/test_mixer_strip_widgets.py), `ca8976c62` (engine selector with a type without
+  engines), `d1d025cea` (chain manager when a chain can't move), `b5413dd87` (top bar with a CPU
   load above 100 %).
 - Dropped (on the archive branch): the mixer's layout cache, the grid selector's icon cache, the
   title scroll timer only while shown, the touch keypad LED changes (skip unchanged colours, draw
@@ -43,4 +43,4 @@ control screen), and upstream reworks these parts itself (main-thread work, mixe
   grid, chain options and routing in the control screen's list, no re-grid per selection
   (`b195a9bba`, `1e862afd7`, `9507a903b`, `79d8fafee`).
 - **Fixes:** the engine selector with a type without engines, the chain manager when a chain can't
-  move, the top bar with a CPU load above 100 % (`aeada6fd6`, `75c66d8ec`, `7eda5d083`).
+  move, the top bar with a CPU load above 100 % (`ca8976c62`, `d1d025cea`, `b5413dd87`).

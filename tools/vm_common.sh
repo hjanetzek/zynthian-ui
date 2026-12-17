@@ -172,19 +172,22 @@ arch_builds_dir=${ARCH_BUILDS_DIR:-$HOME/bastel/github/arch-builds}
 # Existing overlays keep their own distro (vm_distro_of): Nura ones have no VARIANT= in vm.env
 vm_default_distro=arch
 
-# check_distro VALUE: nura or arch (--distro, ZYN_VM_DISTRO)
+# check_distro VALUE: nura, arch or zynthianos (--distro, ZYN_VM_DISTRO)
 check_distro() {
 	case $1 in
-		nura | arch) ;;
-		*) die "unknown distro '$1' (nura or arch)" ;;
+		nura | arch | zynthianos) ;;
+		*) die "unknown distro '$1' (nura, arch or zynthianos)" ;;
 	esac
 }
 
-# vm_distro_of DIR: arch for an overlay of arch-builds' bases (vm.env with VARIANT=, or older ones
+# vm_distro_of DIR: zynthianos for an overlay of the ZynthianOS base (vm.env with
+# DISTRO=zynthianos), arch for an overlay of arch-builds' bases (vm.env with VARIANT=, or older ones
 # without it: BASE= one of its arch-base/arch-zynthian versions), else nura (Nura overlays, raw Nura
 # disks; ask only for a directory that has a VM)
 vm_distro_of() {
-	if grep -qs -e '^VARIANT=' -e '^BASE=.*/arch-\(base\|zynthian\)/arch-[^/]*$' "$1/vm.env"; then
+	if grep -qsx 'DISTRO=zynthianos' "$1/vm.env"; then
+		echo zynthianos
+	elif grep -qs -e '^VARIANT=' -e '^BASE=.*/arch-\(base\|zynthian\)/arch-[^/]*$' "$1/vm.env"; then
 		echo arch
 	else
 		echo nura
@@ -198,7 +201,8 @@ arch_vm() {
 	ARCH_BUILDS_VM_ROOT=${ARCH_BUILDS_VM_ROOT:-$vm_root} "$arch_builds_dir/tools/vm.sh" "$@"
 }
 
-# vm_port_of NAME [ssh|web|ws]: a port from an overlay's vm.env (either distro), default SSH
+# vm_port_of NAME [ssh|web|ws|kasm|osc]: a port from an overlay's vm.env (any distro; kasm and
+# osc: ZynthianOS), default SSH
 vm_port_of() {
 	f=$(vm_dir_of "$1")/vm.env
 	[ -f "$f" ] || die "$1: no VM ($f missing; tools/vm_new.sh list)"
@@ -206,9 +210,67 @@ vm_port_of() {
 		ssh) k=SSH_PORT ;;
 		web) k=WEB_PORT ;;
 		ws) k=WS_PORT ;;
-		*) die "vm_port_of: ssh, web or ws" ;;
+		kasm) k=KASM_PORT ;;
+		osc) k=OSC_PORT ;;
+		*) die "vm_port_of: ssh, web, ws, kasm or osc" ;;
 	esac
 	sed -n "s/^$k=//p" "$f" | head -n 1
+}
+
+# ZynthianOS VMs (docs/zynthianos-vm.md, "Base and overlays"): overlays of a base made from
+# upstream's virtual zynthian (zynthianos_vm.sh setup's disk, then vm_base.sh --distro zynthianos),
+# run by tools/zynthianos_vm.sh --vm NAME. Root login, the Tk UI on KasmVNC, OSC for CUIAs.
+#   zynthianos-base/zynthianos-base-YYYYMMDD[-N].qcow2   a version (read-only), .info, .packages
+#   zynthianos-base/base-current                         symlink to the newest version
+#   NAME/disk.qcow2, NAME/vm.env (DISTRO=zynthianos, BASE, SSH/WEB/KASM/OSC_PORT), NAME/OVMF_VARS.fd
+zos_base_dir=$vm_root/zynthianos-base
+zos_current=$zos_base_dir/base-current
+
+udp_port_free() { ! ss -Hlun "sport = :$1" 2>/dev/null | grep -q .; }
+
+# pick_zos_ports DIR: the first N where SSH 2800+N, webconf 9200+N, KasmVNC 9400+N (tcp) and OSC
+# 1800+N (udp) are free and in no other vm.env (Nura has 2400-2599/8200-8399/8600-8799, Arch
+# 2600-2799/8800-8999/9000-9199, the fixed ZynthianOS VM 2272/8172/8472/1372).
+# Sets SSH_PORT WEB_PORT KASM_PORT OSC_PORT
+pick_zos_ports() {
+	own=$1
+	reserved=$(for f in "$vm_root"/*/vm.env; do
+		[ -f "$f" ] && [ "$(dirname "$f")" != "$own" ] || continue
+		sed -n 's/^\(SSH\|WEB\|WS\|KASM\|OSC\)_PORT=//p' "$f"
+	done)
+	n=0
+	while :; do
+		ok=1
+		for p in $((2800 + n)) $((9200 + n)) $((9400 + n)); do
+			if ! port_free "$p" || echo "$reserved" | grep -qx "$p"; then
+				ok=0
+				break
+			fi
+		done
+		if [ $ok = 1 ] && { ! udp_port_free $((1800 + n)) || echo "$reserved" | grep -qx $((1800 + n)); }; then
+			ok=0
+		fi
+		[ $ok = 0 ] || break
+		n=$((n + 1))
+		[ $n -lt 100 ] || die "no free ports in 2800-2899 / 9200-9299 / 9400-9499 / udp 1800-1899"
+	done
+	SSH_PORT=$((2800 + n)) WEB_PORT=$((9200 + n)) KASM_PORT=$((9400 + n)) OSC_PORT=$((1800 + n))
+}
+
+# zos_env_write DIR: vm.env from BASE, SSH_PORT, WEB_PORT, KASM_PORT, OSC_PORT (DISTRO=zynthianos
+# marks it for vm_distro_of and zynthianos_vm.sh --vm)
+zos_env_write() {
+	cat > "$1/vm.env.tmp" <<EOF
+# a ZynthianOS overlay (tools/vm_new.sh --distro zynthianos; docs/zynthianos-vm.md)
+DISTRO=zynthianos
+BASE=$BASE
+SSH_PORT=$SSH_PORT
+WEB_PORT=$WEB_PORT
+KASM_PORT=$KASM_PORT
+OSC_PORT=$OSC_PORT
+CREATED=${CREATED:-$(date -Iseconds)}
+EOF
+	mv "$1/vm.env.tmp" "$1/vm.env"
 }
 
 # Password logins to the public images (tools/qemu_setup.sh, run_qemu.sh --desktop: no key in the

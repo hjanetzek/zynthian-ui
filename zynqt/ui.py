@@ -666,6 +666,87 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         """A screen is shown in the control pane of baseScreen (daw: chain control's menus)"""
         return self.presented()[1] is not None
 
+    # The control pane's breadcrumbs (its header, ChainControlScreen.qml): the screens of its stack
+    # from the one the side pane opened to the current one, a tap jumps back to that one; a
+    # processor's presets get the bank list before them when it has more than one bank (the bank
+    # list wasn't shown on the way: the switch rule opens it)
+    PANE_CRUMB_LABELS = {"chain_options": "Chain", "processor_options": "Options", "midi_in": "MIDI In",
+                         "midi_out": "MIDI Out", "audio_in": "Audio In", "audio_out": "Audio Out",
+                         "bank": "Bank", "preset": "Preset", "anton_ports": "Outputs", "option": "Options"}
+
+    def pane_stack(self):
+        """[(screen, history length when it is current, virtual)] of the control pane, [] without"""
+        host, pane, sheet = self.presented()
+        if pane is None or sheet is not None:
+            return []
+        history = self.screen_history
+        if host not in history:
+            return []
+        i = len(history) - 1 - history[::-1].index(host)
+        names = history[i + 1:] + [self.current_screen]
+        stack = []
+        for k, name in enumerate(names):
+            if name == "preset" and (not stack or stack[-1][0] != "bank") and self._many_banks():
+                stack.append(("bank", None, True))
+            stack.append((name, i + 1 + k, False))
+        return stack
+
+    def _many_banks(self):
+        proc = self.current_processor
+        try:
+            banks = proc.get_bank_list() if proc is not None else []
+        except Exception:
+            return False
+        return len([b for b in banks or [] if b and b[0] is not None and b[0] != "*FAVS*"]) > 1
+
+    @Property("QVariantList", notify=currentScreenChanged)
+    def paneCrumbs(self):
+        stack = self.pane_stack()
+        return [{"label": self.PANE_CRUMB_LABELS.get(name, name.replace("_", " ").title()),
+                 "current": k == len(stack) - 1} for k, (name, _, _) in enumerate(stack)]
+
+    @Slot(int)
+    def paneJump(self, k):
+        """Back to the control pane's crumb k (its screen current again); the virtual bank crumb:
+        back to the presets, then the switch rule (the bank list)"""
+        stack = self.pane_stack()
+        if not 0 <= k < len(stack) - 1:
+            return
+        name, depth, virtual = stack[k]
+        if virtual:
+            # the presets after it: back to them first (when deeper), then their switch rule
+            if k + 1 < len(stack) - 1:
+                self.paneJump(k + 1)
+            if self.current_screen == "preset":
+                self.zynswitch(1, "S")
+            return
+        for _ in range(20):
+            if self.current_screen == name and len(self.screen_history) == depth:
+                break
+            before = (self.current_screen, len(self.screen_history))
+            self.back()
+            if (self.current_screen, len(self.screen_history)) == before:
+                break
+
+    @Slot()
+    def paneBack(self):
+        """The control pane's back button: the kits' switch 1 (Tk's back key), not the BACK CUIA:
+        the screen's switch first (the presets go to the bank list when there is more than one,
+        zynthian_gui_preset.switch), else back"""
+        self.zynswitch(1, "S")
+
+    @Slot()
+    def closePane(self):
+        """The control pane's close button: BACK until no screen is shown in the pane (its back
+        button is one BACK, zyn.dismissSheet)"""
+        for _ in range(20):
+            if self.presented()[1] is None:
+                break
+            before = (self.current_screen, len(self.screen_history))
+            self._run_cuia("BACK", ["S"])
+            if (self.current_screen, len(self.screen_history)) == before:
+                break
+
     @Property(str, notify=currentScreenChanged)
     def paneScreen(self):
         return self.presented()[1] or ""
@@ -728,6 +809,11 @@ class ZynUI(QObject, zynthian_websocket_feedback):
             self.run_cuia_text(zynlayout.step_cuia(self.current_screen, self._last_step_screen))
             return
         short, bold = pair
+        if name == "chain" and self.current_screen in ("preset", "bank"):
+            # CHAIN: chain control <-> the presets, no cycle on to the bank list (the control
+            # pane's back button goes from the presets to the banks)
+            self.run_cuia_text(short)
+            return
         cuia = bold if bold and current_screen_switch({"S": short, "B": bold}, self.get_current_screen()) else short
         self.run_cuia_text(cuia)
 

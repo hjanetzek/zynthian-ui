@@ -144,6 +144,27 @@ arranger and the other screens have none yet.
 `MENU` CUIA) keeps zynthian's behaviour: the screen's menu, else the main menu. Later the options
 may move elsewhere (e.g. the presets' FAV / SAVE as buttons in the right side pane).
 
+## Presets and banks (2026-12-18)
+
+CHAIN goes from chain control to the presets and back (chain control → presets → chain control),
+no longer on to the bank list. The control pane's header (daw layout) shows where one is and the
+way back:
+
+```
+[←] [OPTIONS] [BANK] [PRESET]                                        [✖]
+```
+
+- ← one level back as the kits' back switch (`zyn.paneBack`, switch 1 short; not the BACK CUIA,
+  which goes from the presets to chain control as in Tk): from the presets to the banks when
+  there is more than one;
+- the breadcrumbs (`zyn.paneCrumbs`, `zyn.paneJump`): the pane's stack from the screen the side
+  pane opened (Chain, Options, MIDI In, ...) to the current one, lit; a tap jumps back there. A
+  processor's presets get a Bank crumb before them when it has more than one bank, also when the
+  bank list wasn't shown on the way (its tap: the switch rule, the bank list);
+- ✖ closes the pane (`zyn.closePane`). No title: the top bar shows it.
+
+The keypad layout keeps Tk's lists and the V5's CTRL cycle.
+
 ## The mechanism
 
 - **Screens declare their actions**: `bar_actions()` on the screen object (as `fkey_labels()`),

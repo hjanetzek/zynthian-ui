@@ -218,7 +218,7 @@ def test_the_drivers_hear_the_same_screens(monkeypatch):
 
 @pytest.mark.parametrize("panel, taps, screens", [
     ("mixer", 3, ["mixer", "launcher", "mixer"]),             # toggles as the custom switch rule says
-    ("chain", 2, ["chain_control", "bank"]),                  # the V5's CTRL: chain control, then presets
+    ("chain", 3, ["chain_control", "bank", "chain_control"]),  # chain control, then presets (here banks), back: no cycle on
     ("zs3", 2, ["zs3", "snapshot"]),                          # the V5's ZS3 key
     ("step", 3, ["pattern_editor", "arranger", "pattern_editor"]),   # the sequencer's two views in turn
 ])

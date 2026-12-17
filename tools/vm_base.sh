@@ -4,6 +4,8 @@ usage_text='The base VM: a prepared, read-only qcow2 that test VMs start from as
 base (ARCH_BUILDS_DIR, its tools/vm.sh base --variant zynthian; docs/qemu-testing.md "Arch VMs");
 --distro nura: the Nura base, made here from nura-builds'"'"' amd64 image (Nura'"'"'s package builds
 broke with Alpine edge'"'"'s libxml2 soname transition in 2026-12, hence Arch as the default).
+--distro zynthianos: upstream'"'"'s virtual zynthian on tomita (tools/zynthianos_base.sh -h:
+create from the fixed VM'"'"'s built disk, refresh = upstream'"'"'s update; docs/zynthianos-vm.md).
 
 Usage: vm_base.sh [options] COMMAND
 
@@ -42,7 +44,7 @@ Directory: $ZYN_VM_BASE/base (default /mnt/ssd860/qemu/base): zynthian-base-YYYY
 .info (metadata), .packages (apk info -v), base-current. While create/refresh run, the VM is
 $ZYN_VM_BASE/base-work (headless, free ports as vm_new.sh).
 
-  --distro D arch (default) or nura
+  --distro D arch (default), nura or zynthianos (-i, -f as above; zynthianos_base.sh -h)
 
 Who refreshes, and when: the main session, not agents: tools/vm_base.sh refresh after a release
 (new zynthian-ui packages for main: the local branch "packaged" moved, a rebase build; Arch: new
@@ -86,6 +88,14 @@ shift
 check_root
 distro=${distro:-$vm_default_distro}
 check_distro "$distro"
+# ZynthianOS: tools/zynthianos_base.sh (its own lock, work VM and versions in $vm_root/zynthianos-base)
+if [ "$distro" = zynthianos ]; then
+	[ "$size$cow" = 16G0 ] || die "-s, -C: Nura only"
+	set -- "$cmd" "$@"
+	[ $force = 0 ] || set -- -f "$@"
+	[ -z "$image" ] || set -- -i "$image" "$@"
+	exec "$tools_dir/zynthianos_base.sh" "$@"
+fi
 # Arch: arch-builds' vm.sh base (its own lock, work VM and versions in $vm_root/arch-zynthian)
 if [ "$distro" = arch ]; then
 	[ -z "$nura_opts" ] || die "-i, -s, -C: Nura only (--distro nura)"

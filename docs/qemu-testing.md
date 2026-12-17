@@ -262,6 +262,7 @@ nothing to unpack, QEMU 5.1 or newer.
 
 ```sh
 tools/run_qemu.sh                     # window, sound; downloads the image the first time
+tools/run_qemu.sh --desktop           # the desktop trial: 1280x800, touch DAW layout, Slate, software pointer
 tools/run_qemu.sh -D none -A silent -c 4 < /dev/null > run.log 2>&1 &   # headless
 tools/qemu_setup.sh -p 2222           # optional: your key, passwordless sudo, the websocket forward
 ```
@@ -284,6 +285,27 @@ tools/qemu_setup.sh -p 2222           # optional: your key, passwordless sudo, t
   the image with `-u`.
   Screenshots with grim in the guest (`XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0 grim
   shot.png`).
+- `--desktop` (also with `--distro nura` and `-D none`): the screen 1280x800 unless `-R` is given;
+  once the VM's SSH answers, `qemu_setup.sh --desktop` runs in the background beside QEMU (its
+  lines in the terminal and in `desktop.log` in the cache directory; it stops with QEMU). With the
+  password only (no key, no sudo rule), it waits for zynthian's first start (the first boot's
+  setup, minutes), then sets:
+  - `export ZYNTHIAN_QT_THEME="slate"` and `export ZYNTHIAN_QT_LAYOUT="daw"` where Admin > Theme /
+    Layout save them: `~/.config/zynthian/zynthian_envars.sh` (before `# Directory Paths`, as
+    `zynconf.save_config`), or `zynthian_custom_config.sh` if that already sets the variable (it is
+    sourced last and wins). Both distros; Admin shows and changes them as usual.
+  - `WLR_NO_HARDWARE_CURSORS=1` in `/etc/default/zynthian-cage` (sudo with the password): cage's
+    software pointer. In QEMU's window wlroots' hardware cursor (virtio-gpu's cursor plane, which
+    QEMU hands to the host window) is drawn upside down or not at all on some hosts (host
+    session, GPU, `gl=on`). The kiosks export that file's `VAR=value` lines before cage starts
+    and set this one by default under QEMU (arch-builds `tools/zynthian-kiosk.sh`, nura-builds
+    `postmarketos-ui-zynthian` r35); older Arch images ignore the file: the pointer fix needs a
+    newer image (`-u`). (The Nura image of 2026-12-13 already gives cage the software pointer,
+    `/etc/profile.d/10-wlr-no-hw-cursor.sh`.) The step's last line says which pointer cage got
+    (its `/proc/PID/environ`).
+
+  Then it restarts the session once (`greetd`, Nura `tinydm`) if it changed anything; a second run
+  changes nothing (`already set`). By hand on a running VM: `tools/qemu_setup.sh --desktop -p PORT`.
 - No factory content packs (about 2.1 GB): the SFZ chains of the factory snapshots stay silent until
   `sudo zynthian-factory-content`.
 - Agents: your usual VM is still `tools/vm_new.sh NAME` (an overlay of the prepared base); this

@@ -179,3 +179,31 @@ def test_restart_after_broken_pipe_leaves_one_output_thread(engine, caplog):
     assert cpu_percent(new_thread) < 20
     # The old jalv's end is logged once (proc_cmd or its output thread, whichever sees it first)
     assert caplog.text.count("signal SIGKILL") == 1
+
+
+def test_unexpected_clean_exit_is_logged_once(engine, caplog):
+    """A jalv that ends with status 0 without being stopped (e.g. a SIGTERM from outside: jalv's
+    handler exits cleanly) is logged with its status, once, before the restart"""
+    thread = start(engine)
+    old_proc = engine.proc
+    old_proc.end(0)
+    thread.join(5)
+    assert not thread.is_alive()
+    assert wait_for(lambda: engine.proc is not None and engine.proc is not old_proc)
+    assert caplog.text.count("ended unexpectedly with: exit status 0") == 1
+    assert "Restarting jalv process" in caplog.text
+    # The broken pipe path sees the same end: not logged again
+    engine.log_jalv_end(old_proc, "had ended before the command, with", unexpected=True)
+    assert caplog.text.count("exit status 0") == 1
+
+
+def test_normal_stop_logs_no_end(engine, caplog):
+    """Removing the processor: jalv ends cleanly when stopped, nothing about its end is logged"""
+    thread = start(engine)
+    proc = engine.proc
+    proc.terminate = lambda: proc.end(0)
+    engine.stop()
+    thread.join(5)
+    assert not thread.is_alive()
+    assert engine.proc is None and len(engine.procs) == 1
+    assert "ended" not in caplog.text and "Restarting" not in caplog.text

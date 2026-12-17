@@ -14,6 +14,7 @@ tools/test_vm.sh -d NAME-test setup   # the test suite in an Arch VM of your own
 tools/test_vm.sh -d NAME-test sync && tools/test_vm.sh -d NAME-test run all
 tools/vm_new.sh rm NAME; tools/vm_new.sh rm NAME-test   # when done
 tools/vm_new.sh --distro nura NAME    # a Nura VM instead (the rest the same)
+tools/vm_new.sh --distro zynthianos NAME   # upstream's own virtual zynthian (tomita): see "ZynthianOS VMs"
 ```
 
 The base (Arch: arch-builds' `arch-zynthian`; Nura: `base/`) is refreshed by the main session after
@@ -250,6 +251,27 @@ matches any command line containing `zynthian_qt_main.py`, also an SSH shell's: 
 `pgrep -f 'zynthian_qt_main[.]py'` in commands sent to the VM. Checked 2026-12-15 (base
 arch-zynthian-20261215-2): `vm_new.sh --distro arch` to SSH up 20 s, `sync_ui.sh --vm NAME -R` 6 s
 (ready after 4.4 s), `-r` and zynthian back, `zynctl.sh --vm`, `zyninject.sh --vm`, a screenshot.
+
+## ZynthianOS VMs
+
+Upstream's own x86_64 zynthian ("virtual zynthian", Debian trixie + zynthian-sys' setup, on
+tomita, Tk UI on KasmVNC) for testing upstream behaviour and upstream fixes without the port:
+overlays of the ZynthianOS base, as for Nura/Arch, but run by `tools/zynthianos_vm.sh --vm NAME`.
+Details: [zynthianos-vm.md](zynthianos-vm.md), "Base and overlays".
+
+```sh
+tools/vm_new.sh --distro zynthianos NAME           # ~20 s to zynthian up; root login; ports SSH 2800+N, webconf 9200+N, KasmVNC 9400+N, OSC udp 1800+N
+tools/zynthianos_vm.sh --vm NAME status            # usable: yes
+tools/zynthianos_vm.sh --vm NAME sync DIR && tools/zynthianos_vm.sh --vm NAME restart
+tools/zynthianos_vm.sh --vm NAME run-tests native  # upstream's run_tests.sh (default, gui, native)
+tools/zynthianos_vm.sh --vm NAME cuia SCREEN_ADMIN; tools/zynthianos_vm.sh --vm NAME shot x.png; tools/zynctl.sh --vm NAME
+tools/vm_new.sh rm NAME
+```
+
+`sync_ui.sh`, `screenshot.sh`, `test_vm.sh` & co. (the port's layout) refuse a ZynthianOS VM. The
+base (`$ZYN_VM_BASE/zynthianos-base/`) is refreshed by the main session when upstream's tomita moved:
+`tools/vm_base.sh --distro zynthianos refresh` (upstream's `update_zynthian.sh` in a work VM, ~6
+min), then `-f gc`. The fixed VM `zynthianos-x86` (SSH 2272) is the user's.
 
 ## Try the public image: `run_qemu.sh`
 

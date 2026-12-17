@@ -17,6 +17,73 @@ tools/zynthianos_vm.sh stop
 
 `zynthianos_vm.sh -h` has every command and option. It works from any checkout or worktree.
 
+That is the **fixed VM** (`/mnt/ssd860/qemu/zynthianos-x86`, SSH 2272): the user's. **Agents use
+overlays** of the ZynthianOS base instead (next section): a clean VM of their own in about 20 s,
+several in parallel.
+
+## Base and overlays (for agents)
+
+```sh
+tools/vm_new.sh --distro zynthianos NAME           # a clean ZynthianOS VM, started; waits until zynthian is up (~20 s)
+tools/zynthianos_vm.sh --vm NAME status            # last line: usable: yes
+tools/zynthianos_vm.sh --vm NAME sync [DIR]        # a checkout (a branch from origin/tomita) -> /zynthian/zynthian-ui
+tools/zynthianos_vm.sh --vm NAME restart           # restart zynthian, wait until it is up
+tools/zynthianos_vm.sh --vm NAME run-tests native  # upstream's run_tests.sh (default, gui, native; pytest args after it)
+tools/zynthianos_vm.sh --vm NAME cuia SCREEN_ADMIN # CUIAs over OSC
+tools/zynthianos_vm.sh --vm NAME shot FILE.png     # screenshot of the UI (800x480)
+tools/zynctl.sh --vm NAME                          # the screen as text, CUIAs (zynthian-operator skill; webconf's /zynws)
+tools/zynthianos_vm.sh --vm NAME log 100           # the UI's journal
+tools/vm_new.sh ssh NAME [CMD]                     # root shell (or: zynthianos_vm.sh --vm NAME ssh)
+tools/vm_new.sh rm NAME                            # when done
+```
+
+`ZYN_VM_DISTRO=zynthianos tools/vm_new.sh NAME` does the same as `--distro zynthianos`; the other
+`vm_new.sh` commands (`start`, `stop`, `rm`, `ssh`, `port NAME [ssh|web|kasm|osc]`, `list`) find the
+distro in the overlay's `vm.env`. Every `zynthianos_vm.sh` command works with `--vm NAME` (or `-d
+$ZYN_VM_BASE/NAME`) except `setup`; `reset` makes the disk a new overlay of the same base version
+(the newest base: `vm_new.sh rm NAME`, then a new one). The tools of `tools/common.sh` (`sync_ui.sh`,
+`screenshot.sh`, ...) and `test_vm.sh` are for the port's layout and refuse a ZynthianOS VM with a
+pointer here; `zynctl.sh --vm NAME` works (webconf's `/zynws` bridge on the VM's webconf port).
+
+**The base** (`$ZYN_VM_BASE/zynthianos-base/`, `tools/vm_base.sh --distro zynthianos
+create|refresh|list|path|info|gc`):
+
+| File | |
+|---|---|
+| `zynthianos-base-YYYYMMDD[-N].qcow2` | a version, read-only, standalone (no backing file), 64 GB virtual, ~11 GB allocated |
+| `zynthianos-base-YYYYMMDD[-N].info` | where it came from, Debian/kernel, the repositories' branches and commits (`vm_base.sh --distro zynthianos info`) |
+| `zynthianos-base-YYYYMMDD[-N].packages` | `dpkg-query -W` |
+| `base-current` | symlink to the newest version; `vm_new.sh` resolves it when it makes an overlay, so a refresh leaves existing overlays alone |
+
+- `create` converts a built disk (default the fixed VM's `zos-built.img`, which only `setup`
+  writes, so it is safe to read while the fixed VM runs; `-i IMAGE` another) to qcow2 and goes on
+  as `refresh`. No 1-2 h setup again.
+- `refresh` boots an overlay of base-current as the work VM (`$ZYN_VM_BASE/zynthianos-base-work`,
+  4 CPUs, 6G), runs **upstream's own update** (`zynthianos_vm.sh update`: zynthian-sys'
+  `scripts/update_zynthian.sh`, as the UI's and webconf's "Update": git pull of the repositories on
+  their branch (tomita), the recipes, zynthian-sys' system config, apt upgrade), reboots, makes sure
+  of the test venv, xvfb and a built `tests/native/build` (`zynthianos_vm.sh setup-tests`), records
+  the versions, cleans up (apt cache, journal, `fstrim`), powers off and flattens it into a new
+  standalone version; `base-current` moves to it. 2 minutes (nothing new upstream) to 6 (the first
+  one: an apt upgrade, new commits).
+- **cloud-init is disabled in the base** (`/etc/cloud/cloud-init.disabled`): the overlays have no
+  seed, and without a datasource cloud-init would take every overlay for a new instance and redo
+  its per-instance setup (host keys, users, root's `authorized_keys`). What it set up stays: hostname
+  `zynthian`, the netplan file (matched on QEMU's default MAC, the same in every VM), root's key and
+  password, snd-dummy. The key of whoever refreshes is added to root's `authorized_keys`.
+- **Who refreshes:** the main session, not agents: when upstream's tomita moved (weekly, or before a
+  round of upstream fixes), `tools/vm_base.sh --distro zynthianos refresh`, then
+  `tools/vm_base.sh --distro zynthianos -f gc` once no overlay uses the old versions (`gc` without
+  `-f` lists them). The fixed VM is not touched by any of this.
+
+**Overlays** (`$ZYN_VM_BASE/NAME/`): `disk.qcow2` (backed by the base version), `vm.env`
+(`DISTRO=zynthianos`, `BASE=`, the ports), `OVMF_VARS.fd` (a fresh copy per VM), `serial.log`,
+`qemu.pid`. Ports from their own range, free ones picked per VM (also free of every other
+`vm.env`): SSH **2800+N**, webconf **9200+N**, KasmVNC **9400+N**, OSC **udp 1800+N** (Nura has
+2400-2599/8200-8399/8600-8799, Arch 2600-2799/8800-8999/9000-9199, the fixed VM 2272/8172/8472/1372).
+Defaults 4 vCPUs, 4G (`-c`, `-m`), headless, UEFI. Several run in parallel: each has its own slirp
+network (same MAC and hostname, no LAN between them), own ports, own disk and OVMF variables.
+
 ## What it is
 
 Upstream runs a "virtual zynthian" (https://virtual.zynthian.org/, forum topic "Virtual Zynthian
@@ -137,8 +204,9 @@ tools/zynthianos_vm.sh restore && tools/zynthianos_vm.sh restart   # back to ups
   in this setup: `systemctl restart zynthian` from webconf and scripts does the same) and waits
   until the service is active and zynthian's OSC server is bound (UDP 1370).
 - To move the VM's repositories to a newer tomita: `zynthianos_vm.sh ssh 'cd /zynthian/zynthian-ui && git pull'`
-  (or upstream's own update, `/zynthian/zynthian-sys/scripts/update_zynthian.sh`, which updates all
-  repositories and runs their recipes) — after a `restore`.
+  (or upstream's own update, `zynthianos_vm.sh update`: `/zynthian/zynthian-sys/scripts/update_zynthian.sh`,
+  which updates all repositories and runs their recipes, then a reboot) — after a `restore`. For
+  overlays a refreshed base is the faster way (`vm_new.sh rm NAME`, a new one).
 
 ### Upstream's test suite
 
@@ -221,5 +289,12 @@ aren't installed, see Limits). KVM on a Threadripper: not a measure of a Pi.
 - Build (`setup` on a fresh disk): about 30 minutes (upstream's script 25 min with KVM, 8 vCPUs);
   disk 12 GB used of 64 GB (sparse), the same again for `zos-built.img`.
 - Boot to SSH: 12-16 s; to the running UI: about 9 s after the kernel starts.
-- Running two instances: copy `zos-built.img` to another directory and use `-d DIR -p PORT`
-  (e.g. `-p 2273`: webconf 8173, KasmVNC 8473, OSC 1373); checked.
+- Several instances: overlays of the base (see "Base and overlays"; checked 2026-12-17 with two in
+  parallel).
+- Base (2026-12-17, `zynthianos-base-20261217`): `create` from `zos-built.img` 6 min (convert 50 s,
+  boot, upstream's update 3.5 min, test setup, flatten 50 s); 11 GB allocated. A zstd-compressed
+  qcow2 was 6.5 GB instead of 12 GB but the overlays took 20 s instead of 15-16 s to SSH: not
+  compressed.
+- Overlay: `vm_new.sh --distro zynthianos NAME` to zynthian up 18 s (SSH 16 s); two at once the
+  same. `run-tests native` 42 s (374 passed, 18 xfailed), default 115 s (1058 passed, 4 skipped, 35
+  xfailed), both on tomita e3fe9d44 with 4 vCPUs; the two overlays' native runs in parallel 46 s.

@@ -88,3 +88,14 @@ def test_switch_2_toggles_the_favourites(app):
     ui.zynswitch(2, "S")
     assert fills == [True, False]
     assert ui.current_screen == "preset"
+
+
+def test_the_control_panes_back_button_is_the_back_switch(app):
+    """The daw layout's control pane: its back button is switch 1 (zyn.paneBack), so the presets
+    go to the banks there too (the BACK CUIA would go to chain control)"""
+    ui = preset_ui(banks=3)
+    ui.paneBack = ZynUI.paneBack.__get__(ui)
+    ui.show_screen("chain_control")
+    ui.show_screen("preset")
+    ui.paneBack()
+    assert ui.current_screen == "bank"

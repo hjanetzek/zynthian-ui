@@ -45,13 +45,19 @@ Rectangle {
 
     // The daw layout: a menu (Chain Options, MIDI input, audio output: zyn.paneList, the current
     // screen or the one under its sheet) in the control pane, right of the chain pane, instead of
-    // full screen; Main.qml puts its view into controlPaneBody. Its close button is BACK, as a
-    // sheet's (zyn.dismissSheet). The playground sets these to its fakes
+    // full screen; Main.qml puts its view into controlPaneBody. Its header: a back button (the
+    // kits' back switch: zyn.paneBack; the presets back to the banks), the breadcrumbs of where
+    // one is (Options > Bank > Preset: a tap jumps back there) and a close button (the whole
+    // pane: zyn.closePane); no title (the top bar has it). The playground sets these to its fakes
     property bool controlPaneShown: touchPane && zyn.paneShown === true
     property string controlPaneTitle: zyn.paneList ? zyn.paneList.title : ""
     // the pane screen the menu's stack started with (its node is marked in the chain pane)
     property string controlPaneScreen: controlPaneShown ? (zyn.paneRoot || zyn.paneScreen) : ""
-    property var closeControlPane: function () { zyn.dismissSheet() }
+    property var backControlPane: function () { zyn.paneBack() }
+    // the breadcrumbs: [{label, current}] of the pane's stack, a tap jumps back to that one
+    property var controlPaneCrumbs: zyn.paneCrumbs || []
+    property var jumpControlPane: function (i) { zyn.paneJump(i) }
+    property var closeControlPane: function () { zyn.closePane() }
     readonly property alias controlPaneBody: controlPaneBody
 
     color: Theme.background
@@ -284,8 +290,8 @@ Rectangle {
         }
     }
 
-    // The control pane: a menu over the control subscreen (the daw layout), a header with its
-    // title and the close button (BACK's plate, as the sheet's), the menu's view below
+    // The control pane: a menu over the control subscreen (the daw layout), a header with the back
+    // and the close buttons (BACK's plate, as the sheet's), the menu's view below
     Rectangle {
         id: controlPane
         objectName: "controlPane"
@@ -302,16 +308,48 @@ Rectangle {
             width: parent.width
             height: Math.max(Theme.fingerMinPx, Math.round(Theme.barHeight * 0.85))
             Rectangle { anchors.fill: parent; color: Theme.background }
-            Label {
+            BarButton {
+                id: paneBack
+                objectName: "controlPaneBack"
                 anchors.left: parent.left
-                anchors.leftMargin: Theme.listTextMargin
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                width: Math.max(height, Theme.fingerPx)
+                key: 12          // BACK's plate and LED
+                glyph: "\uf060"
+                onTapped: root.backControlPane()
+            }
+            // the breadcrumbs: the pane's stack, the current one lit
+            Row {
+                id: paneCrumbs
+                objectName: "controlPaneCrumbs"
+                anchors.left: paneBack.right
+                anchors.leftMargin: 2
                 anchors.right: paneClose.left
-                anchors.verticalCenter: parent.verticalCenter
-                elide: Text.ElideRight
-                text: root.controlPaneTitle
-                color: Theme.text
-                size: Theme.listTextSize
-                title: true
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                spacing: 2
+                clip: true
+                Repeater {
+                    model: root.controlPaneCrumbs
+                    BarButton {
+                        required property int index
+                        required property var modelData
+                        objectName: "controlPaneCrumb" + index
+                        height: paneCrumbs.height
+                        width: Math.max(Theme.fingerPx * 1.5, crumbMetrics.advanceWidth + 2 * Theme.listTextMargin)
+                        key: -1
+                        fillKey: 2       // CHAIN's plate
+                        label: modelData.label.toUpperCase()
+                        lit: modelData.current
+                        onTapped: if (!modelData.current) root.jumpControlPane(index)
+                        TextMetrics {
+                            id: crumbMetrics
+                            font.pixelSize: Math.round(paneCrumbs.height * 0.42)
+                            text: modelData.label.toUpperCase()
+                        }
+                    }
+                }
             }
             BarButton {
                 id: paneClose

@@ -439,6 +439,7 @@ Window {
     property alias fake: fake
     FakeChainControl {
         id: fake; objectName: "fake"; chainCount: 4; midiOnly: 0; items: 3; controlLayout: "grid"
+        property int backs: 0
         onChainSelected: (i) => activeChain = i
     }
     ChainControlScreen {
@@ -447,6 +448,7 @@ Window {
         controlPaneTitle: fake.openedScreen
         controlPaneScreen: fake.paneOpen ? fake.openedScreen : ""
         closeControlPane: function () { fake.closePane() }
+        backControlPane: function () { fake.backs += 1 }
     }
 }''').encode(), QUrl())
 w = c.create()
@@ -508,6 +510,8 @@ nodes = item("chainPaneNodes")
 click_item(nodes, 0.5, 0.03)              # Chain Options (the first item)
 cp = item("controlPane")
 out["menu"] = [fake.property("openedScreen"), cp.isVisible()]
+click_item(item("controlPaneBack"))       # one level back (the presets: the banks)
+out["back"] = [fake.property("backs"), cp.isVisible()]
 click_item(item("controlPaneClose"))
 out["closed"] = [fake.property("openedScreen"), cp.isVisible()]
 click_item(nodes, 0.5, 0.03)
@@ -597,6 +601,7 @@ def test_chain_pane_qml(tmp_path):
     assert r["swapped"] == [True, False]
     assert r["picked"] == [0, False]
     assert r["menu"] == ["chain_options", True]
+    assert r["back"] == [1, True]           # the back button: one BACK, the pane stays
     assert r["closed"] == ["", False]
     assert r["switchCloses"] == ["", 1]
     assert r["keypad"] == [False, False]

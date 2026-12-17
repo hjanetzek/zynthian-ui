@@ -924,3 +924,43 @@ def test_a_long_press_on_a_pad_fires_at_the_threshold_with_feedback(tmp_path, th
     assert r["ring"] is True and r["before"] == []
     assert r["held"] == ["long"] and r["released"] == ["long"] and r["ringAfter"] is False
     assert r["tap"] == ["tap"]
+
+
+# --- the control pane's breadcrumbs ----------------------------------------------------------------
+
+def crumb_ui(history, current, banks=3):
+    ui = SimpleNamespace(screen_history=list(history), current_screen=current, switched=[])
+    ui.current_processor = SimpleNamespace(get_bank_list=lambda: [[f"b{i}", i, f"Bank {i}"] for i in range(banks)])
+    ui.presented = lambda: ("chain_control", ui.current_screen, None) if "chain_control" in ui.screen_history \
+        else (ui.current_screen, None, None)
+    ui._many_banks = lambda: ZynUI._many_banks(ui)
+    ui.pane_stack = lambda: ZynUI.pane_stack(ui)
+    ui.paneJump = lambda k: ZynUI.paneJump(ui, k)
+    ui.PANE_CRUMB_LABELS = ZynUI.PANE_CRUMB_LABELS
+
+    def back():
+        ui.current_screen = ui.screen_history.pop()
+    ui.back = back
+    ui.zynswitch = lambda i, t: ui.switched.append((i, t))
+    return ui
+
+
+def test_the_panes_crumbs_and_jumps():
+    crumbs = ZynUI.paneCrumbs.fget
+    ui = crumb_ui(["mixer", "chain_control", "processor_options"], "preset")
+    # the presets opened from the options: the bank list before them (more than one bank)
+    assert [(c["label"], c["current"]) for c in crumbs(ui)] == \
+        [("Options", False), ("Bank", False), ("Preset", True)]
+    ZynUI.paneJump(ui, 1)                    # the bank crumb: the presets' switch rule
+    assert ui.switched == [(1, "S")] and ui.current_screen == "preset"
+    ZynUI.paneJump(ui, 0)                    # back to the options
+    assert ui.current_screen == "processor_options" and ui.screen_history == ["mixer", "chain_control"]
+    # through the bank list: no extra crumb; one bank: none
+    ui = crumb_ui(["mixer", "chain_control", "processor_options", "bank"], "preset")
+    assert [c["label"] for c in crumbs(ui)] == ["Options", "Bank", "Preset"]
+    ZynUI.paneJump(ui, 1)
+    assert ui.current_screen == "bank" and ui.switched == []
+    ui = crumb_ui(["mixer", "chain_control", "processor_options"], "preset", banks=1)
+    assert [c["label"] for c in crumbs(ui)] == ["Options", "Preset"]
+    # no pane: no crumbs
+    assert crumbs(crumb_ui(["mixer"], "preset")) == []

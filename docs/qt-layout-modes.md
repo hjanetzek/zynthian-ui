@@ -185,7 +185,7 @@ the bar's OPT (MENU) on chain control opens the processor's options at once inst
 | CHAIN OPTIONS    |                                                            |
 | MIDI INPUT CH#10 |   the control pane: the page list and controllers, the     |
 | EDRUMSYNTH  <sel>|   Grid layout, ... or a menu (Chain Options, MIDI Input,   |
-| MIXER            |   Audio Output) with its title and a close button          |
+| MIXER            |   Audio Output) with ←, breadcrumbs and a close (✖) button   |
 | AUDIO OUTPUT     |                                                            |
 |                  |                                                            |
 | [ < ] [ ≡ ] [ > ]|                                                            |
@@ -343,6 +343,10 @@ zynthian-stuff `results/2026-12-06-layout-modes.md` (5, 6).
 
 - OPT as a toggle (2026-12-17, docs/qt-daw-actions.md "OPT"): the screen's options only (no
   main menu), inactive (dimmed) / active / selected (lit), a second tap goes back.
+
+- Presets and banks (2026-12-18, docs/qt-daw-actions.md "Presets and banks"): CHAIN doesn't
+  cycle on to the bank list; the control pane's header: ← back (presets → banks), breadcrumbs
+  (Options > Bank > Preset: a tap jumps back), ✖ close.
 
 **Next**
 - Multitouch (docs/qt-touch.md "Next"): widget keys that latch without multitouch (uniwidgets'

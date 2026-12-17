@@ -120,6 +120,30 @@ keeps Tk's bold press = edit (kits, parity), with the ring as feedback; the shee
 
 docs/qt-arranger.md.
 
+## OPT (2026-12-17)
+
+The bar's OPT is a toggle of the current screen's options (its `show_menu`: the presets' FAV /
+SAVE ..., the pattern editor's menu, a processor's options in the control pane), never the main
+menu: that has its own button (☰). `zyn.optionsState`:
+
+| state | when | look |
+|---|---|---|
+| inactive | the screen has no options (or a dialog is shown) | dimmed, a tap does nothing |
+| active | it has | normal |
+| selected | its options are shown: the screen OPT opened, or one opened from it without options of its own | lit (the bar's indicator) |
+
+A tap while selected goes back to the screen OPT was pressed on (BACK's rules, level by level). A
+screen opened from the options that has options of its own (a processor's options → its presets)
+makes OPT active again: a tap opens those (a new toggle).
+
+Screens with options (their `show_menu`, 2026-12-17): the bank and preset lists, ZS3, snapshots,
+the MIDI recorder (the selected entry's options), chain control (the processor's options; in the
+daw layout in the control pane) and the pattern editor (its menu). The mixer, the launcher, the
+arranger and the other screens have none yet.
+`zyn.optionsToggle` (ui.py), the bar button in `DawBar.qml`. The keypad's OPT key (V5 sw0, the
+`MENU` CUIA) keeps zynthian's behaviour: the screen's menu, else the main menu. Later the options
+may move elsewhere (e.g. the presets' FAV / SAVE as buttons in the right side pane).
+
 ## The mechanism
 
 - **Screens declare their actions**: `bar_actions()` on the screen object (as `fkey_labels()`),

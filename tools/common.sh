@@ -19,6 +19,10 @@ vm_target() {
 	case $d in */*) ;; *) d=${ZYN_VM_BASE:-${NURA_QEMU_DRIVE:-/mnt/ssd860/qemu}}/$d ;; esac
 	port=$(sed -n 's/^SSH_PORT=//p' "$d/vm.env" 2>/dev/null | head -n 1)
 	[ -n "$port" ] || { echo "--vm $1: no VM ($d/vm.env; tools/vm_new.sh list)" >&2; exit 1; }
+	# ZynthianOS overlays: upstream's tree and services (/zynthian/zynthian-ui, Tk on KasmVNC),
+	# not the port's layout these tools expect: zynthianos_vm.sh drives them
+	! grep -qsx 'DISTRO=zynthianos' "$d/vm.env" ||
+		{ echo "--vm $1: a ZynthianOS VM: tools/zynthianos_vm.sh --vm $1 (sync, restart, shot, cuia, log, run-tests), tools/zynctl.sh --vm $1" >&2; exit 1; }
 	host=127.0.0.1; user=${user:-user}
 	ssh_opts="$ssh_opts -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR"
 }

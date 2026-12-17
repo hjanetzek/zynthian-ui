@@ -120,6 +120,7 @@ if [ -n "$dir" ] && { [ -f "$dir/vm.env" ] || [ -f "$dir/zynthian-qemu-amd64.img
 	distro=$d
 fi
 distro=${distro:-$vm_default_distro}
+[ "$distro" != zynthianos ] || die "ZynthianOS VMs: tools/zynthianos_vm.sh --vm NAME (start, run-tests, ...; docs/zynthianos-vm.md)"
 if [ "$distro" = arch ]; then
 	[ -z "$nura_only" ] || die "${nura_only# }: Nura only (--distro nura); arch-builds' vm.sh picks the Arch VM's ports"
 	port=

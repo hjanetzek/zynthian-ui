@@ -30,9 +30,15 @@ done
 if [ -n "$vm" ]; then
 	[ "$vm" != next ] || { echo "--vm: a VM name" >&2; exit 1; }
 	case $vm in */*) d=$vm ;; *) d=${ZYN_VM_BASE:-${NURA_QEMU_DRIVE:-/mnt/ssd860/qemu}}/$vm ;; esac
-	ws=$(sed -n 's/^WS_PORT=//p' "$d/vm.env" 2>/dev/null | head -n 1)
-	[ -n "$ws" ] || { echo "--vm $vm: no VM ($d/vm.env)" >&2; exit 1; }
-	set -- --host localhost --port "$ws" "$@"
+	if grep -qsx 'DISTRO=zynthianos' "$d/vm.env"; then
+		# ZynthianOS (tools/vm_new.sh --distro zynthianos): webconf's /zynws bridge on WEB_PORT
+		web=$(sed -n 's/^WEB_PORT=//p' "$d/vm.env" | head -n 1)
+		set -- --url "ws://127.0.0.1:$web/zynws" "$@"
+	else
+		ws=$(sed -n 's/^WS_PORT=//p' "$d/vm.env" 2>/dev/null | head -n 1)
+		[ -n "$ws" ] || { echo "--vm $vm: no VM ($d/vm.env)" >&2; exit 1; }
+		set -- --host localhost --port "$ws" "$@"
+	fi
 fi
 exec uv run -q --no-project --with websocket-client python3 \
 	"$here/../.claude/skills/zynthian-operator/scripts/zynctl.py" "$@"

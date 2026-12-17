@@ -134,6 +134,7 @@ shift $((OPTIND - 1))
 [ $# -le 1 ] || usage 1
 distro=${distro:-$vm_default_distro}
 check_distro "$distro"
+[ "$distro" != zynthianos ] || die "ZynthianOS VMs: tools/zynthianos_vm.sh --vm NAME (start, run-tests, ...; docs/zynthianos-vm.md)"
 
 # The release's image: its repository, file and cache directory
 if [ "$distro" = arch ]; then

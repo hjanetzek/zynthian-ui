@@ -223,6 +223,9 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         # The screen announced with SS_GUI_SHOW_SCREEN (its Tk name)
         self._sent_screen = None
         self.screen_history = []
+        # the daw bar's OPT: the history when it opened a screen's options (screen_history + the
+        # screen OPT was pressed on), None when closed (optionsState)
+        self._opt_stack = None
         self.current_processor = None
         self.wsleds = None
         self.alt_mode = False
@@ -736,11 +739,14 @@ class ZynUI(QObject, zynthian_websocket_feedback):
 
     @Slot(str, bool)
     def barPress(self, name, held=False):
-        """A button of the daw bar (LayoutDaw.qml): a panel switch, or the CUIA of the keypad key
-        it stands for (zynqt.layout.BAR_CUIAS; long press: the key's bold action where touch needs
-        it)"""
+        """A button of the daw bar (LayoutDaw.qml): a panel switch, OPT (a toggle of the screen's
+        options, optionsToggle), or the CUIA of the keypad key it stands for
+        (zynqt.layout.BAR_CUIAS; long press: the key's bold action where touch needs it)"""
         if name in zynlayout.PANEL_SWITCHES:
             self.panelSwitch(name)
+            return
+        if name == "options":
+            self.optionsToggle()
             return
         pair = zynlayout.BAR_CUIAS.get(name)
         if not pair:
@@ -748,6 +754,59 @@ class ZynUI(QObject, zynthian_websocket_feedback):
             return
         tap, hold = pair
         self.run_cuia_text(hold if held and hold else tap)
+
+    # The daw bar's OPT (docs/qt-daw-actions.md "OPT"): a toggle of the current screen's options
+    # (its show_menu), never the main menu (MENU has its own button). States: "inactive" (the
+    # screen has no options: dimmed), "active" (it has), "selected" (they are shown: the screen OPT
+    # opened, or one opened from it without options of its own; one with its own, e.g. the presets
+    # from a processor's options, is "active": OPT opens those)
+
+    def _opt_open(self):
+        stack = self._opt_stack
+        if stack is None:
+            return False
+        if self.screen_history[:len(stack)] == stack:
+            return True
+        self._opt_stack = None
+        return False
+
+    def _has_options(self):
+        return not self._overlay_shown() and callable(getattr(self._screen_obj(), "show_menu", None))
+
+    def _opt_here(self):
+        """OPT goes back from here: the screen it opened, or a deeper one without options"""
+        return self._opt_open() and (self.screen_history == self._opt_stack or not self._has_options())
+
+    @Property(str, notify=currentScreenChanged)
+    def optionsState(self):
+        if self._opt_here():
+            return "selected"
+        return "active" if self._has_options() else "inactive"
+
+    @Slot()
+    def optionsToggle(self):
+        """OPT: the screen's options, or back from them to the screen OPT was pressed on"""
+        if self._opt_here():
+            stack = self._opt_stack
+            self._opt_stack = None
+            # back until the screen OPT was pressed on is current again (BACK's own rules: a screen
+            # may close a level of its own first)
+            for _ in range(20):
+                if len(self.screen_history) < len(stack):
+                    break
+                self.back()
+            self.currentScreenChanged.emit()
+            return
+        if not self._has_options():
+            return
+        show_menu = getattr(self._screen_obj(), "show_menu", None)
+        stack = self.screen_history + [self.current_screen]
+        show_menu()
+        # the options opened as a screen of their own: OPT is selected while they (or a screen
+        # opened from them) are shown
+        if self.screen_history[:len(stack)] == stack:
+            self._opt_stack = stack
+            self.currentScreenChanged.emit()
 
     @Property(QObject, constant=True)
     def barActions(self):

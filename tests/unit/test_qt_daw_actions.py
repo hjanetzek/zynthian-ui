@@ -136,7 +136,7 @@ def test_more_lists_the_rest_and_runs_it(app):
 # --- zyn.barPress -----------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("name, held, sent", [
-    ("back", False, "BACK S"), ("back", True, "BACK B"), ("options", False, "MENU"),
+    ("back", False, "BACK S"), ("back", True, "BACK B"),
     ("alt", False, "TOGGLE_ALT_MODE"), ("tempo", False, "TEMPO"), ("record", False, "TOGGLE_RECORD"),
     ("stop", False, "STOP"), ("stop", True, "ALL_NOTES_OFF"), ("play", False, "TOGGLE_PLAY"),
     ("play", True, "TOGGLE_PLAY"), ("menu", False, "MAIN_MENU"), ("help", False, "HELP"),
@@ -157,6 +157,72 @@ def test_the_panel_buttons_are_panel_switches():
         ZynUI.barPress(ui, name, False)
     ZynUI.barPress(ui, "bogus", False)
     assert ui.panels == list(layout.PANEL_SWITCHES) and ui.sent == []
+
+
+def opt_ui(screens, current):
+    """A ZynUI stand-in for OPT: screens name -> has options (show_menu opens "option")"""
+    ui = SimpleNamespace(screen_history=[], current_screen=current, _opt_stack=None, overlay=False,
+                         emits=[], main_menu=[])
+    ui.currentScreenChanged = SimpleNamespace(emit=lambda: ui.emits.append(1))
+
+    def show_menu():
+        ui.screen_history.append(ui.current_screen)
+        ui.current_screen = "option"
+
+    def back():
+        ui.current_screen = ui.screen_history.pop()
+    ui._screen_obj = lambda: SimpleNamespace(show_menu=show_menu) if screens.get(ui.current_screen) else SimpleNamespace()
+    ui._overlay_shown = lambda: ui.overlay
+    ui._opt_open = lambda: ZynUI._opt_open(ui)
+    ui._has_options = lambda: ZynUI._has_options(ui)
+    ui._opt_here = lambda: ZynUI._opt_here(ui)
+    ui.back = back
+    ui.optionsToggle = lambda: ZynUI.optionsToggle(ui)
+    ui.panelSwitch = lambda name: None
+    ui.run_cuia_text = ui.main_menu.append
+    return ui
+
+
+def test_opt_is_a_toggle_of_the_screens_options_never_the_main_menu():
+    state = ZynUI.optionsState.fget
+    screens = {"preset": True, "mixer": False}
+    ui = opt_ui(screens, "mixer")
+    # no options: inactive, a press does nothing (no main menu)
+    assert state(ui) == "inactive"
+    ZynUI.barPress(ui, "options")
+    assert ui.current_screen == "mixer" and ui.main_menu == []
+    # options: active; a press shows them (selected), the next one goes back
+    ui.current_screen = "preset"
+    assert state(ui) == "active"
+    ZynUI.barPress(ui, "options")
+    assert ui.current_screen == "option" and state(ui) == "selected"
+    # a screen opened from the options: still selected; OPT goes back to where it was pressed
+    ui.screen_history.append(ui.current_screen)
+    ui.current_screen = "keyboard_like"
+    assert state(ui) == "selected"
+    ZynUI.barPress(ui, "options")
+    assert ui.current_screen == "preset" and ui.screen_history == [] and state(ui) == "active"
+    # options -> a screen with options of its own (a processor's options -> its presets): OPT
+    # active there, opens those; back from them to the presets
+    ZynUI.barPress(ui, "options")
+    ui.screen_history.append(ui.current_screen)
+    ui.current_screen = "preset_list"
+    screens["preset_list"] = True
+    assert state(ui) == "active"
+    ZynUI.barPress(ui, "options")
+    assert ui.current_screen == "option" and state(ui) == "selected"
+    ZynUI.barPress(ui, "options")
+    assert ui.current_screen == "preset_list" and state(ui) == "active"
+    ui.current_screen, ui.screen_history = "preset", []
+    # closed another way (BACK): no longer selected
+    ZynUI.barPress(ui, "options")
+    ui.back()
+    assert state(ui) == "active" and ui._opt_stack is None
+    # a dialog over the screen: inactive, nothing happens
+    ui.overlay = True
+    assert state(ui) == "inactive"
+    ZynUI.barPress(ui, "options")
+    assert ui.current_screen == "preset"
 
 
 def test_run_cuia_text_parses_the_parameters():

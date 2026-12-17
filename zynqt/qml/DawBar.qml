@@ -28,7 +28,7 @@ Rectangle {
         { id: "ctx2", ctx: 2, prio: 2.5 },
         { id: "ctx3", ctx: 3, prio: 3.5 },
         { id: "gap", spacer: true, prio: 0 },
-        { id: "options", label: "OPT", name: "Options", key: 0, prio: 0 },
+        { id: "options", label: "OPT", name: "Options", key: -1, fillKey: 0, prio: 0 },   // a toggle: lit while the options show
         { id: "alt", label: "ALT", name: "ALT", key: 4, prio: 4 },
         { id: "tempo", label: "TEMPO", name: "Tempo", key: 5, prio: 3 },
         { id: "record", glyph: "", name: "Record", key: 8, prio: 2 },
@@ -108,10 +108,12 @@ Rectangle {
                     glyph: it.glyph || ""
                     label: it.action || it.more ? (it.label || "") : bar.labelOf(it)
                     lit: it.action ? !!it.lit : (it.id ? bar.isLit(it.id) : false)
-                    // ← without a screen to go back to: grey and inactive (the slot stays: the panels
-                    // don't move)
-                    neutral: it.id === "back" && !zyn.canGoBack
-                    active: it.action ? it.active : (it.id !== "back" || zyn.canGoBack)
+                    // ← without a screen to go back to, OPT on a screen without options: grey and
+                    // inactive (the slot stays: the panels don't move)
+                    readonly property bool unavailable: (it.id === "back" && !zyn.canGoBack)
+                                                        || (it.id === "options" && zyn.optionsState === "inactive")
+                    neutral: unavailable
+                    active: it.action ? it.active : !unavailable
                     onTapped: bar.press(it, false)
                     onHeld: bar.press(it, true)
                     // actions that act while held (the launcher's COPY / PASTE): down and up
@@ -148,6 +150,9 @@ Rectangle {
     function isLit(id) {
         if (id === "mixer" || id === "chain" || id === "step" || id === "zs3")
             return zyn.layoutPanel === id
+        // OPT: lit (the indicator) while the screen's options are shown (its toggle)
+        if (id === "options")
+            return zyn.optionsState === "selected"
         if (id === "alt")
             return zyn.altMode
         const keys = { record: 8, stop: 9, play: 10 }

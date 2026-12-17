@@ -52,10 +52,9 @@ PANEL_SWITCHES = {
 }
 
 # The daw bar's other buttons: (tap, long press) CUIAs, the ones the V5 profile gives the keypad's
-# keys (zyn.barPress; the panel switches go by PANEL_SWITCHES). Long press "" = the tap's
+# keys (zyn.barPress; the panel switches go by PANEL_SWITCHES, OPT by zyn.optionsToggle). Long press "" = the tap's
 BAR_CUIAS = {
     "back": ("BACK S", "BACK B"),
-    "options": ("MENU", ""),
     "alt": ("TOGGLE_ALT_MODE", ""),
     "tempo": ("TEMPO", ""),
     "record": ("TOGGLE_RECORD", ""),

@@ -341,6 +341,9 @@ zynthian-stuff `results/2026-12-06-layout-modes.md` (5, 6).
   time, read and play; STEP shows the pattern editor and the arranger in turn; IMPORT turns a MIDI
   file into a song (a scene of its own, tempo map in the sequence's timebase).
 
+- OPT as a toggle (2026-12-17, docs/qt-daw-actions.md "OPT"): the screen's options only (no
+  main menu), inactive (dimmed) / active / selected (lit), a second tap goes back.
+
 **Next**
 - Multitouch (docs/qt-touch.md "Next"): widget keys that latch without multitouch (uniwidgets'
   `set_host_info` hook, its Momentary latches), the note view's keyboard, the state for Lua

@@ -12,18 +12,24 @@ Usage: vm_new.sh [options] NAME          create $ZYN_VM_BASE/NAME (overlay of th
        vm_new.sh list                    the overlays of both distros: distro, base version,
                                          size, running, ports (--distro D: only D'"'"'s)
        vm_new.sh ssh NAME [CMD...]       a shell (or CMD) in it
-       vm_new.sh port NAME [ssh|web|ws]  a forwarded port, default SSH (for scripts: ssh -p $(vm_new.sh port NAME) ...)
+       vm_new.sh port NAME [ssh|web|ws|kasm|osc]
+                                         a forwarded port, default SSH (for scripts: ssh -p $(vm_new.sh port NAME) ...)
 
 NAME: a directory name under $ZYN_VM_BASE (default /mnt/ssd860/qemu), or a path with a /.
 Only directories vm_new.sh made (disk.qcow2 + vm.env) are started, stopped or removed.
 
-  --distro D  arch (default; ZYN_VM_DISTRO) or nura. arch: an overlay of arch-builds'"'"' zynthian
+  --distro D  arch (default; ZYN_VM_DISTRO), nura or zynthianos. arch: an overlay of arch-builds'"'"' zynthian
               base, made and run by its tools/vm.sh (ARCH_BUILDS_DIR, default
               ~/bastel/github/arch-builds; docs/qemu-testing.md "Arch VMs"); ports from its
               allocator (SSH 2600+N, webconf 8800+N, websocket 9000+N). nura: an overlay of
               base/base-current (nura-builds'"'"' image; Alpine edge'"'"'s libxml2 soname transition broke
               Nura'"'"'s package builds in 2026-12, hence Arch as the default). Commands on an existing
-              overlay use its own distro (vm.env: VARIANT= for Arch), no --distro needed
+              overlay use its own distro (vm.env: VARIANT= for Arch), no --distro needed.
+              zynthianos: an overlay of upstream'"'"'s virtual zynthian on tomita
+              (zynthianos-base/base-current, tools/vm_base.sh --distro zynthianos), run by
+              tools/zynthianos_vm.sh --vm NAME (status, sync, restart, run-tests, cuia, shot, log
+              ...); root login; ports SSH 2800+N, webconf 9200+N, KasmVNC 9400+N, OSC udp
+              1800+N; new/start wait until zynthian is up (docs/zynthianos-vm.md)
   --no-start  create only
 Nura only (--distro nura):
   -B FILE     the base version (default: base-current, resolved to its version file at creation:
@@ -74,7 +80,7 @@ while [ $# -gt 0 ]; do
 				name_arg=$1
 				[ "$cmd" != ssh ] || { shift; break; }
 			elif [ "$cmd" = port ] && [ -z "$port_kind" ]; then
-				case $1 in ssh | web | ws) port_kind=$1 ;; *) usage 1 ;; esac
+				case $1 in ssh | web | ws | kasm | osc) port_kind=$1 ;; *) usage 1 ;; esac
 			else
 				usage 1
 			fi
@@ -114,6 +120,87 @@ arch_main() {
 	echo "  ws:      ws://localhost:$WS_PORT   (tools/zynctl.sh --vm $name_arg ...)"
 	echo "  tools:   tools/sync_ui.sh --vm $name_arg ...; done: tools/vm_new.sh rm $name_arg"
 }
+# ZynthianOS VMs: overlays of zynthianos-base/base-current, run by zynthianos_vm.sh --vm NAME
+# (UEFI, its own OVMF_VARS.fd copy; root login)
+zos_main() {
+	[ -z "$opt_ssh$opt_web$opt_ws" ] || die "-p, -w, -S: not for ZynthianOS (ports from the allocator)"
+	[ -n "$name_arg" ] || usage 1
+	dir=$(vm_dir_of "$name_arg")
+	name=$name_arg
+	zos_opts=
+	for o in $runopts; do
+		case $o in -R | -A | -D | [0-9]*x[0-9]* | silent | none | wav | gtk) ;; *) zos_opts="$zos_opts $o" ;; esac
+	done
+	case $runopts in *-R* | *-A* | *-D*) echo "(-R, -A, -g: not for ZynthianOS, ignored: KasmVNC's display, snd-dummy)" >&2 ;; esac
+	if [ "$cmd" != new ]; then
+		[ -f "$dir/disk.qcow2" ] && [ "$(vm_distro_of "$dir")" = zynthianos ] ||
+			die "$dir: not a ZynthianOS overlay made by vm_new.sh"
+	fi
+	case $cmd in
+		new)
+			need_qemu_img
+			[ ! -e "$dir/disk.qcow2" ] || die "$dir already has a disk (start it: vm_new.sh start $name; or vm_new.sh rm $name)"
+			[ -n "$base_file" ] || { [ -e "$zos_current" ] || die "no ZynthianOS base ($zos_current): tools/vm_base.sh --distro zynthianos create"; base_file=$zos_current; }
+			b=$(readlink -f "$base_file")
+			[ -f "$b" ] || die "base $b missing"
+			mkdir -p "$dir"
+			exec 8>"$vm_root/.zynthianos-ports.lock"
+			flock 8
+			qemu-img create -q -f qcow2 -b "$b" -F qcow2 "$dir/disk.qcow2"
+			BASE=$b CREATED=
+			pick_zos_ports "$dir"
+			zos_env_write "$dir"
+			flock -u 8
+			echo "$name: overlay of $(basename "$b")"
+			[ $start = 1 ] || return 0
+			;;
+		start) ;;
+		stop) "$tools_dir/zynthianos_vm.sh" --vm "$dir" stop; return ;;
+		rm)
+			pid=$(vm_pid "$dir") || pid=
+			[ -z "$pid" ] || kill_pid "$pid"
+			rm -rf "$dir"
+			echo "$name: removed"
+			return
+			;;
+		port)
+			case ${port_kind:-ssh} in
+				ssh | web | kasm | osc) vm_port_of "$dir" "${port_kind:-ssh}" ;;
+				ws) die "no websocket on ZynthianOS (upstream's Tk UI): ssh, web, kasm or osc" ;;
+			esac
+			return
+			;;
+		ssh)
+			p=$(vm_port_of "$dir" ssh)
+			# shellcheck disable=SC2086
+			if [ $# -eq 0 ]; then exec ssh $vm_ssh_opts -t -p "$p" root@127.0.0.1; fi
+			exec ssh $vm_ssh_opts -p "$p" root@127.0.0.1 "$@"
+			;;
+	esac
+	# start: vm.env's ports while free, else new ones
+	if [ -z "$(vm_pid "$dir")" ]; then
+		exec 8>"$vm_root/.zynthianos-ports.lock"
+		flock 8
+		# shellcheck disable=SC1091
+		. "$dir/vm.env"
+		keep=1
+		for p in "$SSH_PORT" "$WEB_PORT" "$KASM_PORT"; do port_free "$p" || keep=0; done
+		udp_port_free "$OSC_PORT" || keep=0
+		[ $keep = 1 ] || { pick_zos_ports "$dir"; zos_env_write "$dir"; }
+		flock -u 8
+	fi
+	t0=$(date +%s%N)
+	# shellcheck disable=SC2086 # several options
+	"$tools_dir/zynthianos_vm.sh" --vm "$dir" $zos_opts start
+	"$tools_dir/zynthianos_vm.sh" --vm "$dir" wait 300
+	t=$(( ($(date +%s%N) - t0) / 100000000 ))
+	# shellcheck disable=SC1091
+	. "$dir/vm.env"
+	echo "$name: ready in $((t / 10)).$((t % 10)) s (ZynthianOS, PID $(vm_pid "$dir"))"
+	echo "  ssh:     ssh -p $SSH_PORT root@127.0.0.1   (or: tools/vm_new.sh ssh $name)"
+	echo "  webconf: http://localhost:$WEB_PORT   KasmVNC: https://localhost:$KASM_PORT (root/opensynth)   OSC: udp $OSC_PORT"
+	echo "  tools:   tools/zynthianos_vm.sh --vm $name status|sync|restart|run-tests|cuia|shot|log; done: tools/vm_new.sh rm $name"
+}
 # The distro: an existing overlay's own, else --distro / ZYN_VM_DISTRO, else arch (vm_common.sh);
 # list shows both (--distro: one)
 list_distro=$distro
@@ -125,6 +212,10 @@ fi
 distro=${distro:-$vm_default_distro}
 if [ "$distro" = arch ] && [ "$cmd" != list ]; then
 	arch_main "$@"
+	exit 0
+fi
+if [ "$distro" = zynthianos ] && [ "$cmd" != list ]; then
+	zos_main "$@"
 	exit 0
 fi
 
@@ -249,7 +340,7 @@ case $cmd in
 		;;
 	list)
 		need_qemu_img
-		printf '%-24s %-6s %-30s %6s  %-8s %s\n' NAME DISTRO BASE SIZE STATE "PORTS (ssh web ws)"
+		printf '%-24s %-10s %-30s %6s  %-8s %s\n' NAME DISTRO BASE SIZE STATE "PORTS (ssh web ws | kasm osc)"
 		for f in "$vm_root"/*/disk.qcow2; do
 			[ -f "$f" ] || continue
 			dir=$(dirname "$f")
@@ -257,15 +348,17 @@ case $cmd in
 			d=$(vm_distro_of "$dir")
 			[ -z "$list_distro" ] || [ "$list_distro" = "$d" ] || continue
 			load_env
+			KASM_PORT= OSC_PORT=
+			[ "$d" != zynthianos ] || eval "$(grep -E '^(KASM|OSC)_PORT=' "$dir/vm.env")"
 			b=$(backing_of "$f")
 			state=stopped
 			[ -z "$(vm_pid "$dir")" ] || state=running
-			printf '%-24s %-6s %-30s %6s  %-8s %s %s %s\n' "$(basename "$dir")" "$d" "$(basename "${b:-?}")" \
-				"$(alloc_of "$f")" "$state" "$SSH_PORT" "$WEB_PORT" "$WS_PORT"
+			printf '%-24s %-10s %-30s %6s  %-8s %s %s %s\n' "$(basename "$dir")" "$d" "$(basename "${b:-?}")" \
+				"$(alloc_of "$f")" "$state" "$SSH_PORT" "$WEB_PORT" "${WS_PORT:-| $KASM_PORT $OSC_PORT}"
 		done
-		[ "$list_distro" = nura ] ||
-			echo "arch base: $(basename "$(arch_vm base --variant zynthian path 2>/dev/null || echo none)")"
-		[ "$list_distro" = arch ] ||
-			echo "nura base: $(basename "$(readlink -f "$current" 2>/dev/null || echo none)")"
+		# (the bases: all, or --distro's)
+		case ${list_distro:-arch} in arch) echo "arch base: $(basename "$(arch_vm base --variant zynthian path 2>/dev/null || echo none)")" ;; esac
+		case ${list_distro:-nura} in nura) echo "nura base: $(basename "$(readlink -f "$current" 2>/dev/null || echo none)")" ;; esac
+		case ${list_distro:-zynthianos} in zynthianos) echo "zynthianos base: $(basename "$(readlink -e "$zos_current" 2>/dev/null || echo none)")" ;; esac
 		;;
 esac

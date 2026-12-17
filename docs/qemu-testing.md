@@ -21,7 +21,8 @@ releases, `tools/vm_base.sh refresh` (`--distro nura refresh` for Nura's), not b
 this page describes the Nura VMs where not said otherwise; [Arch VMs](#arch-vms) has the
 differences. `run_qemu.sh` runs the public Arch image by default ([Try the public
 image](#try-the-public-image-run_qemush)); the raw Nura image with `run_qemu.sh --distro nura`
-([Start a VM](#start-a-vm)). `qemu_setup.sh` sets up either image; `qemu_compare.sh` is Nura only.
+([Start a VM](#start-a-vm)). `qemu_setup.sh` sets up either image; `qemu_compare.sh` runs its pair on Arch by default
+(`--distro nura`: the Nura pair).
 
 Test zynthian on Nura in a virtual machine on this desktop instead of in desktop mode on the
 user's session, headless on the host, or on the Duet: the VM runs the same Nura image and
@@ -84,8 +85,9 @@ one command starts both at the V5 kit's screen size.
   qemu_compare.sh, test_vm.sh, zynthianos_vm.sh, and uniwidgets' tools/vm) take their default
   directories from **`ZYN_VM_BASE`** (here `/mnt/ssd860/qemu`, set in the shell profile;
   unset: `~/.cache`). No symlinks in `~/.cache`; pass `-d $ZYN_VM_BASE/<name>` for your own VM.
-- **Reuse, don't multiply**: use the existing pairs instead of a new pair per task: compare
-  (`nura-builds-compare-*`, SSH 2242/2243), compare2 (2252/2253), widgetshim (2332/2333),
+- **Reuse, don't multiply**: use the existing pairs instead of a new pair per task: Arch's
+  compare pair 1 (`compare1-qt`/`-tk`, SSH 2242/2243, `qemu_compare.sh`), Nura's compare
+  (`nura-builds-compare-*`, the same ports), compare2 (2252/2253), widgetshim (2332/2333),
   widgetports (2342/2343). If you need a one-off VM, delete its directory when done.
 - **Headless, no audio**: `-D none -A none`. A window or sound on the user's desktop disturbs them.
 - **Stop it when done** (`kill $(cat DIR/qemu.pid)`); the disk stays for the next run.
@@ -192,8 +194,8 @@ upgrade about 110 s of it, the second boot 40 s), `refresh` 39 s without new pac
 (two at once), `test_vm.sh -b setup` on a new overlay 40 s, `qemu_compare.sh -b start` (a new pair,
 the Tk VM switched to zynthian-ui-tomita) 31 s. An overlay starts at a few hundred KB and grows with
 what the VM writes: 2 MB after the boot, 40-120 MB after a compare start or a full `run all`. The test suite in an overlay: `tools/test_vm.sh -b` (or `-d` a directory
-`vm_new.sh` made; [test-vm.md](test-vm.md#a-test-vm-from-the-base); both with `--distro nura`); a compare pair:
-`tools/qemu_compare.sh -b -d $ZYN_VM_BASE/<name> -p PORT -W PORT`. `run_qemu.sh` boots any `.qcow2`
+`vm_new.sh` made; [test-vm.md](test-vm.md#a-test-vm-from-the-base); both with `--distro nura`); a Nura compare pair:
+`tools/qemu_compare.sh --distro nura -b -d $ZYN_VM_BASE/<name> -p PORT -W PORT` (Arch's: `-n N`). `run_qemu.sh` boots any `.qcow2`
 given as the image in place (format from its header, `discard=unmap`: the guest's `fstrim` frees
 space in the file; `-s` grows it with `qemu-img resize`); raw disks work as before.
 
@@ -506,32 +508,82 @@ The tools take the port from `NURA_VM_PORT` with `-V` (`NURA_VM_PORT=2233 tools/
 
 ## Side by side: upstream zynthian and the Qt port
 
-`tools/qemu_compare.sh` runs two VMs from the same image at the V5 kit's screen size
-(800x480, its MIPI DSI panel; scale 1 in both): one with the Qt port (the image's `zynthian-ui`),
-one with upstream zynthian-ui, the Tk UI (`zynthian-ui-tomita` from nura-builds: upstream's
-tomita branch, which the Qt port is based on, with the port patches; `-T vangelis` for the stable
-branch).
-
-Nura only, also while Arch is the other tools' default: the Tk side's upstream packages exist only
-in nura-builds' repository, and a parity comparison needs both sides on the same platform (fonts,
-Mesa, kiosk), so a Qt side on Arch would compare distros as well as UIs. `--distro arch` is
-refused, `ZYN_VM_DISTRO` doesn't apply. The pairs keep working from their existing disks and the
-current Nura base (`-b`) while Nura's package builds are broken; new zynthian-ui code goes into the
-Qt VM with `sync_ui.sh` as always.
+`tools/qemu_compare.sh` runs two VMs at the V5 kit's screen size (800x480, its MIPI DSI panel;
+scale 1 in both): one with the Qt port, one with upstream zynthian-ui, the Tk UI (upstream's
+tomita branch, which the Qt port is based on, with the port patches). Default: **Arch**, two
+overlays of arch-builds' zynthian base ([Arch VMs](#arch-vms)); `--distro nura` runs the Nura pair
+as before ([below](#the-nura-pair)).
 
 ```sh
 cd ~/bastel/github/zynthian-ui
-tools/qemu_compare.sh start          # headless, silent: for agents (-g: windows and sound)
+tools/qemu_compare.sh start          # pair 1: compare1-qt + compare1-tk, headless (-g: windows)
 tools/qemu_compare.sh shot DIR       # DIR/qt.png, DIR/tk.png, DIR/side-by-side.png (Tk left)
-tools/qemu_compare.sh ssh tk 'journalctl -b --no-pager | tail'
-tools/qemu_compare.sh status
-tools/qemu_compare.sh stop
+tools/qemu_compare.sh ssh tk 'journalctl -t zynthian-kiosk --no-pager | tail'
+tools/qemu_compare.sh status         # PIDs, ports, the UI package and ZYNTHIAN_UI of each
+tools/qemu_compare.sh stop           # the overlays stay (rm: delete both)
+
+tools/sync_ui.sh --vm compare1-qt -R             # this checkout into the Qt VM, RESTART_UI
+tools/zynctl.sh --vm compare1-qt SCREEN_ADMIN    # CUIAs / screen state over the websocket
+tools/zynctl.sh --vm compare1-tk SCREEN_ADMIN    # the same in the Tk VM
+tools/screenshot.sh --vm compare1-tk -s 1 tk.png
+tools/zyninject.sh --vm compare1-qt script.py
 ```
 
-- Directories `~/.cache/nura-builds-compare-qt` and `-tk` (`-d BASE`), SSH ports 2242 (Qt) and 2243
-  (Tk), webconf 8100 and 8101 (taken by the builder VM 2240: `-W 8104`), websocket 8390 and 8391
-  (`-p PORT` moves them; check: `tools/zynctl.sh --host 127.0.0.1 --port 8390 state`): its own VMs, not the
-  user's or another agent's. The other tools reach them with `-V` and `NURA_VM_PORT=2242` / `2243`.
+- **Pair N** (`-n N`, default 1): overlays `$ZYN_VM_BASE/compareN-qt` and `compareN-tk` (`-d BASE`
+  for others: `BASE-qt`, `BASE-tk`), the names for the other tools' `--vm`. Fixed ports, kept in
+  each overlay's `vm.env` (the allocators of `vm_new.sh` and arch-builds' `vm.sh` skip them): pair 1
+  SSH **2242** (Qt) / **2243** (Tk), webconf 8100 / 8101, websocket 8390 / 8391; pair N the same
+  + 10 (N - 1) (pair 2: 2252/2253). `-p PORT` / `-W PORT` move them. So `-V` with
+  `NURA_VM_PORT=2242` / `2243` works as with the Nura pair. A taken port stops `start` with its
+  holder.
+- **First start** (or `-r`: new overlays of the current base): `vm.sh new`, then once per overlay
+  `pacman -Syu` and grim (both VMs at the same state of arch-builds' repository: the same
+  zynthian-data, factory snapshots, engines). Two new overlays to both UIs up: about 40 s.
+- **Each start**: the Qt VM gets `zynthian-ui` (the Qt port) and `ZYNTHIAN_UI=qt`; the Tk VM
+  arch-builds' **`zynthian-ui-tomita`** (replaces `zynthian-ui`, which it provides, so
+  zynthian-desktop, webconf and the rest stay) and `ZYNTHIAN_UI=tk`. Both `ZYNTHIAN_OUTPUT_SCALE=1`
+  and `ZYNTHIAN_UI_WS_BIND=0.0.0.0` in `/etc/default/zynthian`; the session (greetd) restarts when
+  any of it changed.
+- `-T port`: this repository's own Tk UI in the Tk VM instead (`zynthian-ui` with
+  `ZYNTHIAN_UI=tk`): not upstream's code. A later `start` without `-T` switches back to tomita.
+  `-T vangelis` is Nura only. If arch-builds' repository has no `zynthian-ui-tomita`, `start` says
+  so and stops (no silent fallback to `-T port`).
+- **The Tk VM's websocket**: upstream's UI ignores `ZYNTHIAN_UI_WS_BIND` and listens on
+  127.0.0.1:8370 only, which QEMU's forward doesn't reach. The script adds a systemd socket proxy
+  in the Tk VM (`zynthian-ws-proxy.socket`, the guest's 10.0.2.15:8370 to 127.0.0.1:8370; disabled
+  again with `-T port`, whose UI binds 0.0.0.0 itself), so `zynctl.sh --vm compare1-tk` works as in
+  the Qt VM. webconf's bridge works too: `tools/zynctl.sh --url ws://localhost:8101/zynws`.
+- `-g`: GTK windows (arch-builds' VMs have no host audio: silent either way). `-m` (default 4G) and
+  `-c` (default 4) per VM; `-R WxH` the screen. `-l` (a LAN between the VMs) and `-i` are Nura
+  only.
+- Both run the factory data and snapshots of the same packages; content packs aren't in the Arch
+  base ([Arch VMs](#arch-vms)), so the SFZ chains of the factory snapshots stay silent in both.
+- Driving both the same way (CUIAs, touch with `wlrctl`, keys with `wtype`): zynthian-stuff's
+  `ui-parity/TESTPLAN.md`. Inside the VMs: `pgrep -f 'zynthian_(qt_)?main[.]py'` (the Tk VM runs
+  `zynthian_main.py`), the session log `journalctl -t zynthian-kiosk`, packages with `pacman`.
+
+Checked 2026-12-17 (base arch-zynthian-20261217-3): pair 1 created and started, the Qt VM on
+zynthian-ui 2610_git20261215223711-1, the Tk VM on zynthian-ui-tomita 0_git20261213-2 (upstream
+tomita 606ecf3b + the 32 port patches), both 800x480, identical factory snapshots; `sync_ui.sh --vm
+compare1-qt -R`, `zynctl.sh --vm` on both, `-T port` and back.
+
+### The Nura pair
+
+`--distro nura` (or `-d` a directory with a Nura VM): two VMs from nura-builds' image or overlays
+of the Nura base (`-b`), the Tk VM with nura-builds' `zynthian-ui-tomita` (`-T vangelis` for the
+stable branch). Nura's image is only rebuilt weekly for the builder VMs, so this pair is for
+existing disks.
+
+```sh
+tools/qemu_compare.sh --distro nura start   # headless, silent (-g: windows and sound)
+NURA_VM_PORT=2242 tools/sync_ui.sh -V -r
+```
+
+- Directories `$ZYN_VM_BASE/nura-builds-compare-qt` and `-tk` (`-d BASE`; ZYN_VM_BASE unset:
+  `~/.cache`), SSH ports 2242 (Qt) and 2243 (Tk), webconf 8100 and 8101 (taken by the builder VM
+  2240: `-W 8104`), websocket 8390 and 8391 (`-p PORT` moves them): the same ports as Arch's pair
+  1, so only one of the two runs at a time. The other tools reach them with `-V` and
+  `NURA_VM_PORT=2242` / `2243`.
 - A new disk (first start, `-r`) links the user's downloaded image (`-i` for another), and is set up
   once: SSH key, sudo, no firewall and the sequencer's 1 ms timer (`qemu_setup.sh`), nura-builds' package repository (the image has none),
   `apk upgrade`, grim and font-dejavu, and
@@ -540,7 +592,6 @@ tools/qemu_compare.sh stop
 - The Tk VM needs `zynthian-ui-tomita` (or `-vangelis`) in nura-builds' **x86_64** release (its
   `upstream` stage, published by Run workflow > architecture `x86_64`). Until then `-T port` runs
   this repository's own Tk UI (`ZYNTHIAN_UI=tk`) in the Tk VM instead: not upstream's code.
-- Test your changes of the Qt port in the Qt VM: `NURA_VM_PORT=2242 tools/sync_ui.sh -V -r`.
 - Both VMs together: about 6 GB of memory (`-m` per VM, default 3G) and half of this machine's
   CPUs each.
 - Black Tk screen, the session restarting every few seconds (`journalctl -b | grep -c "Started

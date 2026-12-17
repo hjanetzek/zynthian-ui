@@ -12,13 +12,20 @@
 #        --distro nura, test_vm.sh --distro nura and qemu_compare.sh), unpacked once to the cache
 #        directory
 #
-#   tools/run_qemu.sh [--distro arch|nura] [options] [IMAGE]
+#   tools/run_qemu.sh [--distro arch|nura] [--desktop] [options] [IMAGE]
 #
 # IMAGE: a disk to boot instead of the download: a .qcow2 (booted in place, e.g. an overlay of the
 # base VM: tools/vm_new.sh, docs/qemu-testing.md "The base VM"; keep a copy, it is changed), an .img
 # (raw) or an .img.zst (unpacked to the cache directory).
 #
 #   --distro D  arch (default) or nura: the image downloaded, the cache directory, the hints printed
+#   --desktop   a desktop trial: the screen 1280x800 (-R wins), and once the VM is up (in the
+#               background, its progress here and in desktop.log in the cache directory) the Qt
+#               UI in the touch DAW layout with the Slate theme and the software mouse pointer
+#               (the hardware one is drawn upside down or not at all in some desktops' QEMU
+#               windows; images from 2026-12-17 on read the setting): tools/qemu_setup.sh
+#               --desktop, with the password, idempotent (the session restarts once when it
+#               changes something). Admin > Theme / Layout change them again
 #   -u          download the newest image (if the release has a newer one) and start from it
 #   -F          only download the newest image (as -u) to the cache directory, print its path and
 #               exit: no unpacking, no VM (nura: tools/vm_base.sh --distro nura create)
@@ -31,8 +38,9 @@
 #               resize2fs /dev/vda2 (docs/qemu-testing.md)
 #   -m MEM      memory (default 4G)
 #   -c CPUS     virtual CPUs (default: half of this machine's)
-#   -R WxH      the screen's resolution (default 800x480: the V5 kit's display), e.g. 1280x800
-#               (16:10 as the Duet: 1920x1200 at the kiosk's scale 1.5), 1024x600, 480x320 (v4).
+#   -R WxH      the screen's resolution (default 800x480: the V5 kit's display; --desktop 1280x800),
+#               e.g. 1280x800 (16:10 as the Duet: 1920x1200 at the kiosk's scale 1.5), 1024x600,
+#               480x320 (v4).
 #               With a window the kiosk sets it from SMBIOS (nura: postmarketos-ui-zynthian r21 or
 #               newer; arch: images from arch-builds 98b7746 on; older ones start at 640x480: set
 #               ZYNTHIAN_OUTPUT_MODE=WxH in the guest's /etc/default/zynthian, restart greetd)
@@ -84,8 +92,8 @@ usage() { sed -n '2,/^set -eu/{/^set -eu/d;s/^# \{0,1\}//;p}' "$0"; exit "${1:-0
 # check_distro, vm_default_distro (vm_common.sh)
 . "$(cd "$(dirname "$0")" && pwd)/vm_common.sh"
 
-cache= distro=${ZYN_VM_DISTRO:-}
-update=0 fetch=0 reset=0 size=8G mem=4G cpus= res=800x480 display=gtk gl=on audio=virtio usb= ssh_port= web_port= ws_port= lan_mac= list=0 size_given=0
+cache= distro=${ZYN_VM_DISTRO:-} desktop=0
+update=0 fetch=0 reset=0 size=8G mem=4G cpus= res= display=gtk gl=on audio=virtio usb= ssh_port= web_port= ws_port= lan_mac= list=0 size_given=0
 while getopts uFrs:m:c:R:D:nA:U:p:w:S:d:lL:h-: opt; do
 	case $opt in
 		u) update=1 ;;
@@ -113,6 +121,7 @@ while getopts uFrs:m:c:R:D:nA:U:p:w:S:d:lL:h-: opt; do
 					eval "distro=\${$OPTIND:-}"
 					OPTIND=$((OPTIND + 1))
 					;;
+				desktop) desktop=1 ;;
 				*) usage 1 ;;
 			esac
 			;;
@@ -120,6 +129,8 @@ while getopts uFrs:m:c:R:D:nA:U:p:w:S:d:lL:h-: opt; do
 	esac
 done
 shift $((OPTIND - 1))
+# The screen: -R, else 1280x800 for --desktop, else the V5 kit's
+[ -n "$res" ] || { [ $desktop = 1 ] && res=1280x800 || res=800x480; }
 [ $# -le 1 ] || usage 1
 distro=${distro:-$vm_default_distro}
 check_distro "$distro"
@@ -477,6 +488,20 @@ if [ "$distro" = arch ] && [ "$display" != none ] && [ $# -eq 0 ]; then
 	echo "         in the VM's /etc/default/zynthian, then sudo systemctl restart greetd; run_qemu.sh -u updates)"
 fi
 [ -z "$lan_mac" ] || echo "lan:     $lan_mac on ${NURA_QEMU_LAN:-230.0.0.1:12345}"
+# --desktop: the trial's settings once the VM's SSH answers (qemu_setup.sh --desktop), in the
+# background beside QEMU (this shell's PID is QEMU's after the exec: -P stops the step with it).
+# Its lines go here (with a carriage return: the serial console puts the terminal in raw mode)
+# and to desktop.log
+if [ $desktop = 1 ]; then
+	echo "desktop: Slate theme, touch DAW layout and the software pointer once the VM is up (log: $cache/desktop.log)"
+	qemu_pid=$$
+	echo "--- $(date '+%F %T') port $ssh_port" >> "$cache/desktop.log"
+	"$(dirname "$0")/qemu_setup.sh" --desktop -p "$ssh_port" -P "$qemu_pid" < /dev/null 2>&1 |
+		while IFS= read -r line; do
+			printf '%s\n' "$line" >> "$cache/desktop.log"
+			printf 'desktop: %s\r\n' "$line" >&2
+		done &
+fi
 if [ -n "$serial_log" ]; then
 	echo "serial:  $serial_log; stop: kill \$(cat $cache/qemu.pid)"
 else

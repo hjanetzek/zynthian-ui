@@ -2,6 +2,8 @@ name: tests
 
 on:
   push:
+    # packaged / packaged-arch: moved by the release jobs below (the commit of the published packages)
+    branches-ignore: [packaged, packaged-arch]
   pull_request:
 
 jobs:
@@ -65,3 +67,91 @@ jobs:
       # run the real router on a private `jackd -d dummy` started by the tests themselves.
       - name: Tests
         run: xvfb-run -a python -m pytest -ra
+
+  # The Qt port's packages: after the tests, nura-builds builds this commit (tools/nura-dispatch.sh;
+  # the secret ZYNTHIAN_NURA_DISPATCH_TOKEN, a fine-grained PAT on hjanetzek/nura-builds).
+  # testing: the zynthian-ui-testing package; a newer push cancels the build of the older one.
+  nura-builds-testing:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/testing' && github.repository == 'hjanetzek/zynthian-ui'
+    needs: tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    concurrency:
+      group: nura-builds-testing
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v5
+      - name: nura-builds zynthian-ui-testing
+        env:
+          TOKEN: ${{ secrets.ZYNTHIAN_NURA_DISPATCH_TOKEN }}
+          NURA_CANCELLED_OK: "1"
+        run: tools/nura-dispatch.sh zynthian-ui-testing zynthian-testing.yml all
+
+  # main: the zynthian-ui package from this commit (all arches, and nura-builds' QEMU image;
+  # nura-builds queues these builds, never cancels them); on success the branch `packaged` is moved
+  # to this commit. The event is called zynthian-ui-release, but a main push is no release: it writes
+  # no release manifest and sets no tags. Releases (ease-YYYY-MM-DD[-N], tags in this repository) are
+  # cut in hjanetzek/zynthian-ease (releases/README.md there;
+  # https://hjanetzek.github.io/zynthian-ease/releases/).
+  nura-builds-release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'hjanetzek/zynthian-ui'
+    needs: tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    permissions:
+      contents: write
+    concurrency:
+      group: nura-builds-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v5
+      - name: nura-builds zynthian-ui-release
+        env:
+          TOKEN: ${{ secrets.ZYNTHIAN_NURA_DISPATCH_TOKEN }}
+        run: tools/nura-dispatch.sh zynthian-ui-release zynthian-release.yml all
+      - name: move packaged to this commit
+        run: |
+          git push --force origin "$GITHUB_SHA:refs/heads/packaged"
+          echo "packaged → $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+  # The Arch Linux packages (hjanetzek/arch-builds: x86_64 and aarch64, with a snapshot test), in
+  # parallel to nura-builds and independent of it; secret ZYNTHIAN_ARCH_DISPATCH_TOKEN.
+  arch-builds-testing:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/testing' && github.repository == 'hjanetzek/zynthian-ui'
+    needs: tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    concurrency:
+      group: arch-builds-testing
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v5
+      - name: arch-builds zynthian-ui-testing
+        env:
+          TOKEN: ${{ secrets.ZYNTHIAN_ARCH_DISPATCH_TOKEN }}
+          DISPATCH_REPO: hjanetzek/arch-builds
+          NURA_CANCELLED_OK: "1"
+        run: tools/nura-dispatch.sh zynthian-ui-testing zynthian-testing.yml all
+
+  # main: arch-builds' zynthian-ui package from this commit (no release either, see above).
+  arch-builds-release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'hjanetzek/zynthian-ui'
+    needs: tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    permissions:
+      contents: write
+    concurrency:
+      group: arch-builds-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v5
+      - name: arch-builds zynthian-ui-release
+        env:
+          TOKEN: ${{ secrets.ZYNTHIAN_ARCH_DISPATCH_TOKEN }}
+          DISPATCH_REPO: hjanetzek/arch-builds
+        run: tools/nura-dispatch.sh zynthian-ui-release zynthian-release.yml all
+      - name: move packaged-arch to this commit
+        run: |
+          git push --force origin "$GITHUB_SHA:refs/heads/packaged-arch"
+          echo "packaged-arch → $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"

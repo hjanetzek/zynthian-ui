@@ -352,12 +352,10 @@ arch_start_vm() {
 	fi
 	if [ $reset = 1 ] && [ -f "$dir/disk.qcow2" ]; then
 		arch_vm rm "$dir"
-		rm -f "$dir.setup"
 	fi
 	if [ ! -f "$dir/disk.qcow2" ]; then
 		mkdir -p "$(dirname "$dir")"
 		arch_vm new "$dir" >/dev/null
-		rm -f "$dir.setup"
 	fi
 	arch_ports_free "$v"
 	arch_set_ports "$v"
@@ -389,25 +387,25 @@ arch_ui_package() {
 	fi
 	echo "$1: installing $2"
 	# (--ask 4: yes to removing the conflicting zynthian-ui package, which --noconfirm declines)
-	vm_ssh "$1" "sudo pacman -S --noconfirm --ask 4 $2" >"$(vm_dir "$1").pacman.log" 2>&1 || {
-		tail -n 20 "$(vm_dir "$1").pacman.log" >&2
-		die "$1: pacman -S $2 failed (log: $(vm_dir "$1").pacman.log)"
+	vm_ssh "$1" "sudo pacman -S --noconfirm --ask 4 $2" >"$(vm_dir "$1")/pacman.log" 2>&1 || {
+		tail -n 20 "$(vm_dir "$1")/pacman.log" >&2
+		die "$1: pacman -S $2 failed (log: $(vm_dir "$1")/pacman.log)"
 	}
 	changed=1
 }
 
-# Once per overlay ($dir.setup beside it): all packages up to date (both VMs at the same state of
+# Once per overlay (marker: its compare.setup): all packages up to date (both VMs at the same state of
 # arch-builds' repository: same zynthian-data, snapshots, plugins), grim for screenshots. Then each
 # start: the UI package and ZYNTHIAN_UI, the websocket on all addresses (the base has it), scale 1.
 arch_setup_vm() {
 	v=$1 dir=$(vm_dir "$1") changed=0
-	if [ ! -f "$dir.setup" ]; then
+	if [ ! -f "$dir/compare.setup" ]; then
 		echo "$v: upgrading the packages (once per overlay)"
-		vm_ssh "$v" "sudo pacman -Syu --noconfirm --needed grim" >"$dir.pacman.log" 2>&1 || {
-			tail -n 20 "$dir.pacman.log" >&2
-			die "$v: pacman -Syu failed (log: $dir.pacman.log)"
+		vm_ssh "$v" "sudo pacman -Syu --noconfirm --needed grim" >"$dir/pacman.log" 2>&1 || {
+			tail -n 20 "$dir/pacman.log" >&2
+			die "$v: pacman -Syu failed (log: $dir/pacman.log)"
 		}
-		date -Iseconds > "$dir.setup"
+		date -Iseconds > "$dir/compare.setup"
 		changed=1
 	else
 		vm_ssh "$v" "sudo pacman -Sy >/dev/null 2>&1" || true
@@ -485,7 +483,6 @@ arch_main() {
 			for v in qt tk; do
 				[ -f "$(vm_dir "$v")/vm.env" ] || { echo "$v: no VM ($(vm_dir "$v"))"; continue; }
 				arch_vm rm "$(vm_dir "$v")" 2>/dev/null
-				rm -f "$(vm_dir "$v").setup" "$(vm_dir "$v").pacman.log"
 				echo "$v: removed"
 			done
 			;;

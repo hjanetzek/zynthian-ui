@@ -225,6 +225,10 @@ zyncoder / zynlibs (C/C++):
 31. zynmixer: after any solo, `end()` (atexit) `free()`s JACK port buffers → the process crashes on exit. Proven in a
     child process (`test_exit.py`); the session fixture neutralises it so the suite itself exits cleanly.
     Fixed by "zynmixer: fix invalid free and stale buffers with solo, sends and period changes" (no xfail).
+32. zynseq: `getState()`, `getPatternState()`, `convertToJson()` and `convertPattern()` return their JSON in one global
+    buffer that the next of them and `freeState()` free; `zynseq.py` calls them from several threads without a lock,
+    so a thread may read a buffer that another one freed or replaced (wrong JSON, `UnicodeDecodeError`, double free).
+    Proven in a child process (`test_state_threads.py`).
 
 ## Roadmap
 

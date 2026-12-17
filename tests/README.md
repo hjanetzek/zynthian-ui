@@ -225,7 +225,8 @@ zyncoder / zynlibs (C/C++):
 33. zynseq: `getState()`, `getPatternState()`, `convertToJson()` and `convertPattern()` return their JSON in one global
     buffer that the next of them and `freeState()` free; `zynseq.py` calls them from several threads without a lock,
     so a thread may read a buffer that another one freed or replaced (wrong JSON, `UnicodeDecodeError`, double free).
-    Proven in a child process (`test_state_threads.py`).
+    Proven in a child process (`test_state_threads.py`). Fixed by "zynseq: every JSON getter call returns its own
+    string" (no xfail).
 
 ## Roadmap
 

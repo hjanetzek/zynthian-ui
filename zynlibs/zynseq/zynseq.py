@@ -31,6 +31,28 @@ from zyngine import zynthian_controller
 from zyngine.zynthian_signal_manager import zynsigman
 from zynlibs.zynaudioplayer import *
 
+def declare_string_functions(libseq):
+    """ctypes declarations of the libseq functions that return a new string per call, which the caller frees with
+    libseq.freeState() (see take_string()). The result is a c_void_p: a c_char_p would be copied and the pointer lost."""
+    for name in ("getState", "getPatternState", "convertToJson", "convertPattern"):
+        getattr(libseq, name).restype = ctypes.c_void_p
+    libseq.getPatternState.argtypes = [ctypes.c_uint32]
+    libseq.convertToJson.argtypes = [ctypes.c_char_p]
+    libseq.convertPattern.argtypes = [ctypes.c_char_p]
+    libseq.freeState.argtypes = [ctypes.c_void_p]
+    libseq.freeState.restype = None
+
+
+def take_string(libseq, ptr):
+    """The string at PTR, returned by a function declared by declare_string_functions(), decoded; frees it.
+    Returns None for NULL (convertPattern() on error)."""
+    if not ptr:
+        return None
+    try:
+        return ctypes.string_at(ptr).decode("utf-8")
+    finally:
+        libseq.freeState(ptr)
+
 # -------------------------------------------------------------------------------
 # Zynthian Step Sequencer Library Wrapper
 #
@@ -268,9 +290,7 @@ class zynseq(zynthian_engine):
             self.libseq.setSequenceFollowRepeat.argtypes = [ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8]
             self.libseq.getSequenceFollowRepeat.restype = ctypes.c_uint8
 
-            self.libseq.convertToJson.restype = ctypes.c_char_p
-            self.libseq.getState.restype = ctypes.c_char_p
-            self.libseq.getPatternState.restype = ctypes.c_char_p
+            declare_string_functions(self.libseq)
 
             self.PPQN = self.libseq.getPPQN()
             self.libseq.init(bytes("zynseq", "utf-8"))
@@ -509,8 +529,7 @@ class zynseq(zynthian_engine):
         except:
             try:
                 # Legacy binary file format
-                patn_str = self.libseq.convertPattern(bytes(filename, "utf-8")).decode("utf-8")
-                self.libseq.freeState()
+                patn_str = take_string(self.libseq, self.libseq.convertPattern(bytes(filename, "utf-8")))
                 patn = loads(patn_str)
             except:
                 return
@@ -550,9 +569,7 @@ class zynseq(zynthian_engine):
     def get_pattern_json(self, patnum):
         """Pattern content as a JSON string (format: pattern.schema.json), read from the library (self.state
         misses the pattern editor's edits and empty patterns)."""
-        patn_json = self.libseq.getPatternState(patnum).decode("utf-8")
-        self.libseq.freeState()
-        return patn_json
+        return take_string(self.libseq, self.libseq.getPatternState(patnum))
 
     # Check if pattern is empty
     # Returns: True is pattern is empty
@@ -879,15 +896,13 @@ class zynseq(zynthian_engine):
             zynsigman.send(zynsigman.S_STEPSEQ, zynsigman.SS_SEQ_BEAT, beat=beat)
 
     def refresh_state(self, send=True):
-        self.state = loads(self.libseq.getState().decode("utf-8"))
-        self.libseq.freeState()
+        self.state = loads(take_string(self.libseq, self.libseq.getState()))
         try:
             self.state["scenes"][0]["phrases"][0]
         except:
             logging.warning("Invalid zynseq - rebuilding default")
             self.libseq.reset()
-            self.state = loads(self.libseq.getState().decode("utf-8"))
-            self.libseq.freeState()
+            self.state = loads(take_string(self.libseq, self.libseq.getState()))
         self.phrases = len(self.state["scenes"][self.scene]["phrases"])
         try:
             if self.state["tempo"] != self.zctrl_tempo.value:

@@ -30,6 +30,7 @@ import base64
 from zyngine.zynthian_chain_manager import zynthian_chain_manager
 from zyngine import zynthian_state_manager
 from zyngui import zynthian_gui_config
+from zynlibs.zynseq.zynseq import take_string
 
 SNAPSHOT_SCHEMA_VERSION = 6
 
@@ -303,8 +304,8 @@ class zynthian_legacy_snapshot:
             binary_riff_data = base64.decodebytes(b64_bytes)
             with open(fpath, "wb") as fh:
                 fh.write(binary_riff_data)
-            a = self.state_manager.zynseq.libseq.convertToJson(bytes(fpath, "utf-8")).decode("utf-8")
-            self.state_manager.zynseq.libseq.freeState()
+            libseq = self.state_manager.zynseq.libseq
+            a = take_string(libseq, libseq.convertToJson(bytes(fpath, "utf-8")))
             self.snapshot["zynseq"] = loads(a)
             del self.snapshot["zynseq_riff_b64"]
             for scene in self.snapshot["zynseq"]["scenes"]:

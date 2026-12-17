@@ -1,6 +1,6 @@
 """jalv's output thread (proc_poll_thread_task) after jalv has ended: it must neither spin nor stay.
 
-Before strand 01's "the output thread stops when jalv ends", the thread kept reading the closed
+Before strand upstream's "the output thread stops when jalv ends", the thread kept reading the closed
 pipe and used a whole CPU until the engine was stopped. These cases check the ways jalv's output
 can end: a crash mid-line or mid-character, another process keeping the pipe open after jalv's
 end, and the restart after a broken pipe (proc_cmd), which starts a second thread for the engine.
@@ -12,6 +12,7 @@ import os
 import sys
 import threading
 import time
+from collections import deque
 from types import SimpleNamespace
 
 import pytest
@@ -75,11 +76,14 @@ def engine(monkeypatch, jalv_mod):
     engine.proc = None
     engine.proc_exit = False
     engine.proc_poll_thread = None
+    # upstream's restart after a crash (af039ebc2): set by the constructor
+    engine.restart_lock = threading.RLock()
+    engine.restart_times = deque()
     engine.command = ["jalv", "-n", "test", "urn:test:plugin"]
     engine.command_env = {}
     engine.command_cwd = None
     engine.command_prompt = ">"
-    engine.processors = [SimpleNamespace(preset_info=None)]
+    engine.processors = [SimpleNamespace(preset_info=None, controllers_dict={})]
     engine.set_preset = lambda processor, preset_info: None
     engine.lines = []
     engine.proc_poll_parse_line = engine.lines.append

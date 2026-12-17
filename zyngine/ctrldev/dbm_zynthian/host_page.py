@@ -1126,7 +1126,11 @@ class ZynHostPages:
                 self._place_cells(cells, d.page.cells, GRID_COLUMNS, GRID_ROWS, place, detail=True)
             self.g_cells = cells
         for c in self.g_cells:
-            c.base = base
+            # as the screen's Grid (GridPages.qml accent(cell.colorIndex)): a cell's colour is its
+            # section's in the theme's grid colours (gd.section_color, the same table the Qt UI
+            # passes with set_section_colors); the slot's colour where there's no cell
+            index = getattr(getattr(c, "cell", None), "color_index", None)
+            c.base = self.gd.section_color(index) if index is not None and hp is not None else base
 
     def _mini_fill(self, hp):
         """A Mini section's places: row r the Mini page hp.pages[r] (its upper row of pots in

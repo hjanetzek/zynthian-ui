@@ -624,8 +624,11 @@ class GridModeTest(unittest.TestCase):
         self.assertEqual(names, ["A0", "", "A1", "", "", "", "PATTERN", "", "", "", "A2", "", "", "", "", "", "", ""])
         kinds = cells(seen, M.HOST_CELL_KIND, 0, 18)
         self.assertEqual(kinds, [1, 0, 1, 0, 0, 0, 5, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0])
+        # A0 its own (page view) colour; the covered place dark; A1 (no own colour) its section's
+        # in the theme's grid colours, as the screen's Grid draws it (accent(cell.colorIndex))
+        a1 = next(c for c in self.commands.host_pages.gm.current_page.cells if c.name == "A1")
         self.assertEqual((seen[M.HOST_CELL_COLOR], seen[M.HOST_CELL_COLOR | 1 << 16], seen[M.HOST_CELL_COLOR | 2 << 16]),
-                         ((0xF4, 0x5C, 0x51), (0, 0, 0), self.gd.section_color(1)))
+                         ((0xF4, 0x5C, 0x51), (0, 0, 0), self.gd.section_color(a1.color_index)))
         self.assertEqual((seen[M.HOST_CELL_ENABLED | 6 << 16], seen[M.HOST_CELL_TEXT | 6 << 16]), (True, ""))
         # The sets: the rows with cells, the group's name, else the page's
         self.assertEqual(seen[M.HOST_SET_COUNT], 3)
@@ -1603,22 +1606,29 @@ class JamEndToEndTest(unittest.TestCase):
         column), the active row's cells on strips 2-7"""
         synth = self.state.synth.controllers_dict
         selection = self.gd.shared_selection
-        # Row 0 (S0: p00 mode0 toggle0 float0) active, its first cell selected (a level up),
-        # the other rows a level lower; pad columns 1 and 8 and the row's empty cells off
+        # Row 0 (S0: p00 mode0 toggle0 float0) active, its first cell selected (a level up); each
+        # row (one of Helm's screens, a section of its own) in its section's colour as on the
+        # screen; pad columns 1 and 8 and the row's
+        # empty cells off
+        # NI's palette: 4 shades a colour (index % 4 the shade), so rows in different section
+        # colours compare by shade: selected = active + 1, inactive = active - 1
         level = self.led(2, 1)
-        self.assertEqual((self.led(1, 1), self.led(2, 2)), (level + 1, level - 1), "row 0 active, p00 selected")
+        shade = lambda x, y: self.led(x, y) % 4      # noqa: E731
+        top = level % 4
+        self.assertEqual(self.led(1, 1), level + 1, "row 0 active, p00 selected")
+        self.assertNotEqual(self.led(2, 2), self.led(1, 1))
         self.assertEqual([self.led(x, 1) or 0 for x in (0, 5, 6, 7)], [0, 0, 0, 0])
         # A press on mode1 (cell 7: row 1, column 1): the screen selects S1 and the cell; the JAM follows
         self.pad(2, 2)
         self.advance(100)
         self.assertEqual(selection.get(1)[1:3], (1, 1))
         self.assertEqual(synth["mode1"].get_value2label(), "square", "a list steps")
-        self.assertEqual((self.led(2, 2), self.led(1, 2), self.led(1, 1)), (level + 1, level, level - 1),
+        self.assertEqual((shade(2, 2), shade(1, 2), shade(1, 1)), (top + 1, top, top - 1),
                          "row 1 active, mode1 selected")
         # The screen changes the selection (S2, its first cell): the JAM follows
         selection.report_page(1, 2, 0)
         self.advance(100)
-        self.assertEqual((self.led(1, 3), self.led(2, 3), self.led(2, 2)), (level + 1, level, level - 1))
+        self.assertEqual((shade(1, 3), shade(2, 3), shade(2, 2)), (top + 1, top, top - 1))
         # Strip 2 turns the active row's first cell (p20) by its travel; strips 1 and 8 nothing
         values = {name: zctrl.value for name, zctrl in synth.items()}
         for index in (0, 7):
@@ -1631,17 +1641,17 @@ class JamEndToEndTest(unittest.TestCase):
         self.cc(57, 1)
         self.advance(100)
         self.assertEqual(selection.get(1).page, 3)
-        self.assertEqual((self.led(1, 4), self.led(2, 4), self.led(1, 3)), (level + 1, level, level - 1))
+        self.assertEqual((shade(1, 4), shade(2, 4), shade(1, 3)), (top + 1, top, top - 1))
         selection.report_page(1, 5, 0)
         self.advance(100)
         self.cc(57, 1)
         self.advance(100)
         self.assertEqual(selection.get(1).page, 6, "the next page")
-        self.assertEqual(self.led(1, 1), level + 1, "its first row active")
+        self.assertEqual(shade(1, 1), top + 1, "its first row active")
         self.cc(57, 127)
         self.advance(100)
         self.assertEqual(selection.get(1).page, 5, "back: the previous page's last row")
-        self.assertEqual(self.led(1, 6), level + 1)
+        self.assertEqual(shade(1, 6), top + 1)
         # PAGE RIGHT: the next page (S6-S11), its first row on the screen
         self.cc(93, 127)
         self.cc(93, 0)

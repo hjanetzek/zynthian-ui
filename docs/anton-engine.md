@@ -491,9 +491,13 @@ continuity (`lane_seq`, `lost`) and 48-byte samples without the name (the wrappe
   reader's rules now), `lane_rule_sets` (changes), `lane_overflows`, `lane_lost`, `lane_skipped`,
   `lane_lag_us` (the oldest sample's age at the last read), `lane_lag_max_us`. Measured in the QEMU
   VM with API 13: 5.3 ms median, 10.5 ms p99 (docs/modulation.md "Timed sources").
-- **Old libraries**: the wrapper's version check is exact (`anton_api_version() ==
-  ANTON_API_VERSION`), so an older library is refused as any mismatch ("Anton engine
-  unavailable: ..."): zynthian with this wrapper needs the anton-ctrl package at API 17 (the wrapper is 53102c6's, unchanged; from API 16 the settle read is off: CHANGED comes for every page; from API 17 CHANGED is pushed and re-read unthrottled, "Live colours"). API 17's `anton_set_value` (step, reset) runs the value function at the next firmware pass instead of the map pass up to 25 ms later; nothing in the engine relies on that timing (a trigger's two values and a pad's press and release are queued calls as before; `FB_HOLD` is 0.3 s).
+- **Library versions**: the wrapper (anton-ctrl 71ab747's, unchanged) needs a library of API 19 or
+  newer (`anton_api_version() >= ANTON_API_VERSION`: a new API only adds) and exactly its ABI
+  (`anton_abi_version() == ANTON_ABI_VERSION`, 1; a library without the call is ABI 1: breaking
+  changes raise the ABI); anything else is refused ("Anton engine unavailable: ..."), so zynthian
+  needs the anton-ctrl package at API 19 or newer. The engine's API-dependent paths compare the
+  wrapper's constant (a minimum of the library's API: `settle_reads_needed`, `view_reread_min`;
+  from API 16 the settle read is off: CHANGED comes for every page; from API 17 CHANGED is pushed and re-read unthrottled, "Live colours"). API 17's `anton_set_value` (step, reset) runs the value function at the next firmware pass instead of the map pass up to 25 ms later; nothing in the engine relies on that timing (a trigger's two values and a pad's press and release are queued calls as before; `FB_HOLD` is 0.3 s).
 - The latest-value table is still filled by the library (`lane_rate`), and the default reader
   keeps its ring position; zynthian reads neither.
 

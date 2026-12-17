@@ -41,7 +41,10 @@ import json
 import os
 import struct
 
-ANTON_API_VERSION = 17
+# additions only: a library of this API or newer works (anton.h "Versions")
+ANTON_API_VERSION = 19
+# breaking changes: required exactly (a library without anton_abi_version is ABI 1)
+ANTON_ABI_VERSION = 1
 
 ANTON_OK = 0
 ANTON_EINVAL = -1
@@ -74,6 +77,8 @@ ANTON_PORT_PORT2 = 1
 ANTON_PORT_CTRL = 2
 ANTON_PORT_DIN1 = 3
 ANTON_PORT_DIN2 = 4
+ANTON_PORT_USBHOST1 = 5  # API 18: outputs only (the host-I/O output events' port)
+ANTON_PORT_USBHOST2 = 6
 ANTON_JACK_OUT_MERGE = -1
 
 ANTON_POT_FINE = 1
@@ -312,11 +317,11 @@ class anton:
 		self.libanton = ctypes.cdll.LoadLibrary(path or library_path())
 		self.rt = None
 		self._declare()
-		# A newer libanton only adds to the API (17 -> 18: two port constants), so it is accepted; an older
-		# one may lack calls this wrapper uses. (anton-ctrl is to add an ABI number for breaking changes.)
-		if self.libanton.anton_api_version() < ANTON_API_VERSION:
-			raise RuntimeError("libanton API %d, the wrapper needs %d or newer" % (
-				self.libanton.anton_api_version(), ANTON_API_VERSION))
+		api = self.libanton.anton_api_version()
+		abi = self.libanton.anton_abi_version() if hasattr(self.libanton, "anton_abi_version") else 1
+		if api < ANTON_API_VERSION or abi != ANTON_ABI_VERSION:
+			raise RuntimeError("libanton API %d ABI %d; the wrapper needs API >= %d, ABI %d" % (
+				api, abi, ANTON_API_VERSION, ANTON_ABI_VERSION))
 		self._values = (anton_value_event * self.VALUES_RING)()
 		self._view = (anton_view_event * self.VIEW_RING)()
 		self._log = (anton_log_line * self.LOG_RING)()

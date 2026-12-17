@@ -8,6 +8,19 @@ devices, profiling, screenshots) and its docs. File-disjoint from the code stran
 an update commit below the docs snapshot (see [README.md](README.md)). Hashes here name commits of
 this branch.
 
+## 2026-12-17: Arch VM tools: run_qemu.sh --desktop, qemu_compare.sh on Arch, vm_new.sh ports, vm_base.sh's Nura refresh
+
+- `24a94e7e9` vm_new.sh port NAME [ssh|web|ws]: the web and websocket ports too
+- `e12e79af8` run_qemu.sh, qemu-testing.md: the Arch image reads the screen size from arch-builds 98b7746 on
+- `84e35dd95` vm_base.sh: the Nura refresh names the distro for qemu_setup.sh, one retry, its errors logged
+- `839b9b967` qemu_setup.sh --desktop: Slate, touch DAW layout and the software pointer, with the password only
+- `4651a1c90` run_qemu.sh --desktop: a desktop trial (1280x800, qemu_setup.sh --desktop in the background)
+- `a96284a19` docs/qemu-testing.md: run_qemu.sh --desktop and where its settings live
+- `107b82267` qemu-testing.md: Nura's image is only built weekly for the builder VMs, no qcow2 any more
+- `d6098ea63` qemu_compare.sh: Arch as the default distro (--distro nura: the Nura pair as before)
+- `09e00914c` qemu-testing.md: side by side on Arch (compare pair 1), the Nura pair as a subsection
+- `0181eddb4` qemu_compare.sh: Arch's setup marker and pacman log inside the overlay directory
+
 ## 2026-12-15: devtools is a branch that keeps its history (never rewritten); main has it as a snapshot commit at the bottom of the strands, so every strand (and its CI) has the tools; the jackd test harness fix moved to strand upstream, the Nura-packaging pointer of desktop/setup_desktop.sh to strand port, the uniwidgets name of the QEMU setup came here from qt; push-strands.sh pushes the branches devtools and docs too
 
 - `35fb32238` qemu_setup.sh, qemu-testing.md: uniwidgets.hook, the widget library's new name

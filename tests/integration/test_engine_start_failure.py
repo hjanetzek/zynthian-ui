@@ -11,6 +11,7 @@ import os
 import sys
 import threading
 import time
+from collections import deque
 
 import pytest
 
@@ -111,6 +112,10 @@ def bare_engine(jalv_mod):
     engine.proc = None
     engine.proc_exit = False
     engine.proc_poll_thread = None
+    # upstream's restart after a crash (af039ebc2): set by the constructor
+    engine.restart_lock = threading.RLock()
+    engine.restart_times = deque()
+    engine.processors = []  # a restart restores their state
     engine.command = ["jalv", "-n", "broken", "urn:test:broken"]
     engine.command_env = {}
     engine.command_cwd = None

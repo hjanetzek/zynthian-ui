@@ -36,16 +36,13 @@ Checked 2026-11-08 (headless VM, sync, session restart, screenshot); side by sid
 
 The image (nura-builds 2026-12-13, not yet checked on a published build):
 
-- Rebuilt weekly (Sunday 05:00 UTC), after each push to zynthian-ui's `main` (a package build,
-  not a release) and in each EASE release (or by hand: Run workflow > architecture `x86_64` with
-  images), replaced in the GitHub release `zynthian-latest` without a gap. So `zynthian-latest` is
-  the newest build, not necessarily a release's image: the releases (`ease-YYYY-MM-DD[-N]`, cut in
-  hjanetzek/zynthian-ease, [releases/README.md](https://github.com/hjanetzek/zynthian-ease/blob/main/releases/README.md))
-  and their images' sha256 are listed on <https://hjanetzek.github.io/zynthian-ease/releases/>.
-- Next to the `.img.zst` the release gets `zynthian-qemu-amd64.qcow2` (zstd-compressed qcow2, QEMU
-  5.1 or newer, 8 GB virtual; left out if 2 GiB or larger). `run_qemu.sh --distro nura` still
-  downloads the `.img.zst` (`vm_base.sh create` and `qemu_compare.sh` take that file); a downloaded
-  qcow2 boots as IMAGE (`run_qemu.sh path/to/zynthian-qemu-amd64.qcow2`), in place: keep a copy.
+- Rebuilt only in nura-builds' weekly x86_64 run (Sunday; or by hand: Run workflow > architecture
+  `x86_64` with images), for the builder and test VMs, replaced in the GitHub release
+  `zynthian-latest` without a gap: no image after zynthian-ui releases any more (since nura-builds
+  32e4799, 2026-12-17). The public try-it image is arch-builds' (`run_qemu.sh` without `--distro`).
+- Only the `.img.zst`: the release's old `zynthian-qemu-amd64.qcow2` is no longer rebuilt (stale).
+  `run_qemu.sh --distro nura`, `vm_base.sh --distro nura create` and `qemu_compare.sh` take the
+  `.img.zst`.
 - Login: user `user`, password **`raspberry`** in images built since 2026-11-17, **`147147`** in
   older ones (the image of 2026-11-08); `qemu_setup.sh` tries both. Hostname `nura-zynthian`.
 - Ports in the guest: SSH 22, webconf **8080** (not 80), the UI websocket 8370 on the guest's

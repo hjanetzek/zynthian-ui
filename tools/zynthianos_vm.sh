@@ -11,11 +11,16 @@ Usage: zynthianos_vm.sh [options] COMMAND [ARGS...]
   stop               shut it down (poweroff, then kill)
   status             PID, ports, the repositories'"'"' branches and commits, zynthian'"'"'s state;
                      the last line is "usable: yes" when the VM is built and zynthian runs
-  setup              build the VM (idempotent, resumes): a disk from the Debian image, cloud-init
+  setup              build the fixed VM (idempotent, resumes): a disk from the Debian image, cloud-init
                      (root key, snd-dummy), upstream'"'"'s setup script (1-2 hours, log in the VM:
                      /root/zynthian-setup/setup.log), the test venv; then saves the built disk
                      as DIR/zos-built.img
-  reset              throw the VM'"'"'s changes away: back to the built disk (zos-built.img)
+  reset              throw the VM'"'"'s changes away: back to the built disk (zos-built.img); an
+                     overlay (--vm): a new overlay of its base version
+  wait [SECS]        wait until zynthian is up (default 300 s)
+  update             upstream'"'"'s update in the VM (zynthian-sys'"'"' scripts/update_zynthian.sh: git
+                     pull of the zynthian repositories, recipes, system config), then a reboot
+  setup-tests        the test venv and xvfb (idempotent; setup does it), and tests/native/build
   ssh [CMD...]       root shell (or CMD) in the VM
   sync [DIR]         copy the zynthian-ui checkout DIR (default: the current directory'"'"'s, else
                      this script'"'"'s) into the VM'"'"'s /zynthian/zynthian-ui; the first sync saves the
@@ -34,23 +39,30 @@ Usage: zynthianos_vm.sh [options] COMMAND [ARGS...]
   log [N]            the last N (default 50) lines of the UI'"'"'s journal
   versions           branch and commit of the zynthian repositories
 
-  -d DIR      the VM'"'"'s directory (ZOSVM_DIR, default $ZYN_VM_BASE/zynthianos-x86)
-  -p PORT     SSH port (default 2272); webconf PORT - 2272 + 8172, KasmVNC (https)
+  --vm NAME   an overlay of the ZynthianOS base ($ZYN_VM_BASE/NAME, made by tools/vm_new.sh
+              --distro zynthianos NAME): its disk.qcow2 and the ports of its vm.env; defaults
+              4G, 4 CPUs. -d DIR does the same for a directory with such a vm.env
+  -d DIR      the VM'"'"'s directory (ZOSVM_DIR, default $ZYN_VM_BASE/zynthianos-x86: the user'"'"'s
+              fixed VM, raw disks zos.img and zos-built.img)
+  -p PORT     fixed VM: SSH port (default 2272); webconf PORT - 2272 + 8172, KasmVNC (https)
               PORT - 2272 + 8472, OSC PORT - 2272 + 1372 (udp)
-  -m MEM      memory (default 6G)
-  -c CPUS     virtual CPUs (default 8)
+  -m MEM      memory (default 6G; overlays 4G)
+  -c CPUS     virtual CPUs (default 8; overlays 4)
   -b BRANCH   setup: the zynthian branch (default tomita; vangelis = stable)
 
 Example: tools/zynthianos_vm.sh start && tools/zynthianos_vm.sh status
-         tools/zynthianos_vm.sh sync ~/bastel/github/zynthian-ui-noticed && tools/zynthianos_vm.sh restart'
+         tools/zynthianos_vm.sh sync ~/bastel/github/zynthian-ui-noticed && tools/zynthianos_vm.sh restart
+         tools/vm_new.sh --distro zynthianos zos-fix && tools/zynthianos_vm.sh --vm zos-fix status'
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 
 usage() { printf '%s\n' "$usage_text"; exit "${1:-0}"; }
 
-dir=${ZOSVM_DIR:-${ZYN_VM_BASE:-/mnt/ssd860/qemu}/zynthianos-x86}
-port=2272 mem=6G cpus=8 branch=tomita
-while getopts d:p:m:c:b:h opt; do
+vm_root=${ZYN_VM_BASE:-${NURA_QEMU_DRIVE:-/mnt/ssd860/qemu}}
+dir=${ZOSVM_DIR:-$vm_root/zynthianos-x86}
+port= mem= cpus= branch=tomita
+# (-: long options: --vm NAME, --vm=NAME)
+while getopts d:p:m:c:b:h-: opt; do
 	case $opt in
 		d) dir=$OPTARG ;;
 		p) port=$OPTARG ;;
@@ -58,6 +70,20 @@ while getopts d:p:m:c:b:h opt; do
 		c) cpus=$OPTARG ;;
 		b) branch=$OPTARG ;;
 		h) usage ;;
+		-)
+			case $OPTARG in
+				vm=*) dir=${OPTARG#vm=} ;;
+				vm)
+					[ $OPTIND -le $# ] || usage 1
+					eval "dir=\${$OPTIND}"
+					OPTIND=$((OPTIND + 1))
+					;;
+				help) usage ;;
+				*) usage 1 ;;
+			esac
+			case $dir in */*) ;; *) dir=$vm_root/$dir ;; esac
+			[ -f "$dir/vm.env" ] || { echo "--vm: no VM $dir (tools/vm_new.sh --distro zynthianos NAME; tools/vm_new.sh list)" >&2; exit 1; }
+			;;
 		*) usage 1 ;;
 	esac
 done
@@ -65,10 +91,24 @@ shift $((OPTIND - 1))
 [ $# -ge 1 ] || usage 1
 cmd=$1
 shift
-web=$((port - 2272 + 8172))
-kasm=$((port - 2272 + 8472))
-osc=$((port - 2272 + 1372))
-disk=$dir/zos.img
+# An overlay of the ZynthianOS base (tools/vm_new.sh --distro zynthianos, vm_base.sh's work VM): a
+# qcow2 disk, the ports of its vm.env, no zos-built.img (its base is built), no cloud-init seed
+overlay=0
+if grep -qsx 'DISTRO=zynthianos' "$dir/vm.env"; then
+	overlay=1
+	[ -z "$port" ] || { echo "-p: not for an overlay (its ports are in $dir/vm.env)" >&2; exit 1; }
+	ov() { sed -n "s/^$1=//p" "$dir/vm.env" | head -n 1; }
+	port=$(ov SSH_PORT) web=$(ov WEB_PORT) kasm=$(ov KASM_PORT) osc=$(ov OSC_PORT) ov_base=$(ov BASE)
+	disk=$dir/disk.qcow2 fmt=qcow2
+	mem=${mem:-4G} cpus=${cpus:-4}
+else
+	port=${port:-2272}
+	web=$((port - 2272 + 8172))
+	kasm=$((port - 2272 + 8472))
+	osc=$((port - 2272 + 1372))
+	disk=$dir/zos.img fmt=raw
+	mem=${mem:-6G} cpus=${cpus:-8}
+fi
 built=$dir/zos-built.img
 base_url=https://cloud.debian.org/images/cloud/trixie/latest
 base=$dir/debian-13-generic-amd64.raw
@@ -160,16 +200,20 @@ start_vm() {
 		echo "running (PID $(vm_pid), SSH $port)"
 	else
 		fresh=1
-		[ -f "$disk" ] || new_disk
+		if [ $overlay = 1 ]; then
+			[ -f "$disk" ] || { echo "$disk missing (tools/vm_new.sh --distro zynthianos $(basename "$dir"))" >&2; exit 1; }
+		else
+			[ -f "$disk" ] || new_disk
+		fi
 		# UEFI (OVMF): the image's BIOS grub loops on this host (the kernel resets right away)
 		[ -f "$dir/OVMF_VARS.fd" ] || cp "$ovmf_vars" "$dir/OVMF_VARS.fd"
 		set -- -nodefaults -machine q35,accel=kvm -cpu host -smp "$cpus" -m "$mem" \
 			-drive "if=pflash,format=raw,readonly=on,file=$ovmf_code" -drive "if=pflash,format=raw,file=$dir/OVMF_VARS.fd" \
-			-drive "file=$disk,format=raw,if=none,id=disk,discard=unmap" -device virtio-blk-pci,drive=disk,bootindex=0 \
+			-drive "file=$disk,format=$fmt,if=none,id=disk,discard=unmap" -device virtio-blk-pci,drive=disk,bootindex=0 \
 			-netdev "user,id=net,hostname=zynthian,hostfwd=tcp:127.0.0.1:$port-:22,hostfwd=tcp:127.0.0.1:$web-:80,hostfwd=tcp:127.0.0.1:$kasm-:8443,hostfwd=udp:127.0.0.1:$osc-:1370" \
 			-device virtio-net-pci,netdev=net,romfile= -device virtio-rng-pci \
 			-display none -vga none -serial "file:$dir/serial.log" \
-			-name zynthianos-vm -pidfile "$dir/qemu.pid" -daemonize
+			-name "zynthianos-$(basename "$dir")" -pidfile "$dir/qemu.pid" -daemonize
 		[ ! -f "$dir/seed.img" ] || set -- "$@" -drive "file=$dir/seed.img,format=raw,if=virtio,readonly=on"
 		echo "starting (SSH $port, webconf http://127.0.0.1:$web, KasmVNC https://127.0.0.1:$kasm, OSC udp $osc, serial log $dir/serial.log)"
 		qemu-system-x86_64 "$@"
@@ -328,6 +372,34 @@ setup_vm() {
 	echo "ready"
 }
 
+# Upstream's update, as the UI's and webconf's "Update" run it: zynthian-sys'"'"'
+# scripts/update_zynthian.sh (git pull of the zynthian repositories on their branches, the recipes,
+# zynthian-sys' system config; a transient systemd unit, its log /tmp/zynthian_update.log, this
+# follows it), then a reboot (the update may ask for one) and wait for zynthian.
+update_zos() {
+	vm_ssh '[ -x /zynthian/zynthian-sys/scripts/update_zynthian.sh ]' || { echo "no /zynthian/zynthian-sys/scripts/update_zynthian.sh in the VM" >&2; exit 1; }
+	vm_ssh '[ ! -d /zynthian/zynthian-ui.orig ]' || { echo "a synced tree in the VM: restore first" >&2; exit 1; }
+	echo "upstream update (update_zynthian.sh; log in the VM: /tmp/zynthian_update.log)"
+	rc=0
+	vm_ssh 'export ZYNTHIAN_SYS_DIR=/zynthian/zynthian-sys; cd /zynthian/zynthian-sys && scripts/update_zynthian.sh' > "$dir/update.log" 2>&1 || rc=$?
+	tail -n 5 "$dir/update.log"
+	echo "update: exit $rc (full log: $dir/update.log)"
+	echo "rebooting"
+	boot=$(vm_ssh 'cat /proc/sys/kernel/random/boot_id')
+	vm_ssh 'systemctl reboot' 2>/dev/null || true
+	# (until the new boot answers: right after "systemctl reboot" the old one still does)
+	i=0
+	until [ "$(vm_ssh 'cat /proc/sys/kernel/random/boot_id' 2>/dev/null)" != "$boot" ] && vm_ssh true 2>/dev/null; do
+		i=$((i + 1))
+		[ $i -lt 120 ] || { echo "no new boot after 10 minutes (see $dir/serial.log)" >&2; exit 1; }
+		[ -n "$(vm_pid)" ] || { echo "QEMU exited (see $dir/serial.log)" >&2; exit 1; }
+		sleep 5
+	done
+	wait_up 600
+	versions
+	return $rc
+}
+
 versions() {
 	vm_ssh 'for r in zynthian-sys zynthian-ui zyncoder zynthian-webconf zynthian-data zynthian-help; do
 			printf "%-17s %s\n" "$r" "$(git -C /zynthian/$r log -1 --format="%h %cd" --date=short 2>/dev/null) $(git -C /zynthian/$r rev-parse --abbrev-ref HEAD 2>/dev/null)"
@@ -371,7 +443,7 @@ case $cmd in
 					vm_ssh '[ -d /zynthian/zynthian-ui.orig ] && echo "zynthian-ui: synced tree (original in /zynthian/zynthian-ui.orig)" || echo "zynthian-ui: original tree"'
 					if vm_ssh 'systemctl is-active -q virtual_zynthian && ss -lun | grep -q ":1370 "'; then
 						echo "zynthian: running"
-						[ -f "$built" ] && echo "usable: yes" || echo "usable: no (setup still finishing)"
+						[ $overlay = 1 ] || [ -f "$built" ] && echo "usable: yes" || echo "usable: no (setup still finishing)"
 					else
 						echo "zynthian: not running ($(vm_ssh 'systemctl is-active virtual_zynthian'))"
 						echo "usable: no"
@@ -389,12 +461,30 @@ case $cmd in
 			echo "usable: no"
 		fi
 		;;
-	setup) setup_vm ;;
+	setup)
+		[ $overlay = 0 ] || { echo "setup: for the fixed VM; an overlay's base is built (tools/vm_base.sh --distro zynthianos refresh|create)" >&2; exit 1; }
+		setup_vm ;;
 	reset)
-		[ -f "$built" ] || { echo "no built disk yet ($built): setup" >&2; exit 1; }
-		[ -z "$(vm_pid)" ] || stop_vm
-		cp --sparse=always "$built" "$disk"
-		echo "disk reset to $built" ;;
+		if [ $overlay = 1 ]; then
+			[ -f "$ov_base" ] || { echo "its base $ov_base is gone: tools/vm_new.sh rm $(basename "$dir"), then a new one" >&2; exit 1; }
+			[ -z "$(vm_pid)" ] || stop_vm
+			rm -f "$disk" "$dir/OVMF_VARS.fd"
+			qemu-img create -q -f qcow2 -b "$ov_base" -F qcow2 "$disk"
+			echo "disk reset: a new overlay of $(basename "$ov_base") (the current base: tools/vm_new.sh rm + new)"
+		else
+			[ -f "$built" ] || { echo "no built disk yet ($built): setup" >&2; exit 1; }
+			[ -z "$(vm_pid)" ] || stop_vm
+			cp --sparse=always "$built" "$disk"
+			echo "disk reset to $built"
+		fi ;;
+	wait) wait_up "${1:-300}" ;;
+	update) update_zos ;;
+	setup-tests)
+		setup_kasmvnc
+		setup_tests
+		echo "tests/native/build (tests/native/build_native.sh)"
+		vm_ssh 'cd /zynthian/zynthian-ui && tests/native/build_native.sh /zynthian/zyncoder >/dev/null' ||
+			{ echo "native build failed (tests/native/build/*/make.log in the VM)" >&2; exit 1; } ;;
 	ssh)
 		# shellcheck disable=SC2086
 		if [ $# -eq 0 ]; then ssh $ssh_opts -t -p "$port" root@127.0.0.1; else vm_ssh "$*"; fi ;;

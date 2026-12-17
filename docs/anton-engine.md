@@ -318,7 +318,8 @@ their control); `anton_pages` gives the `"device"`.
 
 - **The layout of a project** (the processor's, "Layout: ..." in the processor options next to
   Outputs, Qt and Tk): **Auto** (the default: the mk2 layout when the project has one with
-  controls, else the Mini's), **mk2** or **Mini**; the picker offers Auto and the layouts the
+  controls, else the Mini's; with chain control's layout Grid Mini 4x2 the Mini's when the
+  project has one, see below), **mk2** or **Mini**; the picker offers Auto and the layouts the
   preset file has (`project_layouts`: an editor project's layouts with controls; an older project
   or an `.epr` has the one it was made for). Set with `anton_source_layout` before **every** load
   (the library keeps it per slot), the state's first load too (an `.epr` ignores it). A choice
@@ -326,6 +327,21 @@ their control); `anton_pages` gives the `"device"`.
   the preset changed since) loads the project's own instead of nothing (logged).
 - **In the snapshot**: beside the plugin state as `zynthian_layout` (left out for Auto), as the
   port map; the library's state file doesn't get it (the state carries the converted preset).
+- **Auto follows chain control's layout** (`resolve_layout`, `control_grid_layout`): in Grid
+  Mini 4x2 (`AUTO_MINI_GRIDS`) a load passes "mini" when the project has a Mini layout, else
+  "auto" (the library's: mk2, packed into 4 x 2 pages by the Grid model as before); in any other
+  layout "auto". The layout is chain control's effective one as its screen reports it
+  (`shared_selection.grid_layout`), without a screen (Tk, headless) the configured
+  `ZYNTHIAN_QT_CONTROL_LAYOUT`. The picker says what Auto gives the loaded preset now: "Auto
+  (Mini)", "Auto (mk2)". A chosen mk2 or Mini stays as chosen.
+  **A layout switch** (Admin, the theme; `SS_GUI_CONTROL_GRID_LAYOUT`) reloads **at once**, on a
+  thread of the engine's own, every source on Auto whose layout it changes (`cb_grid_layout`:
+  the resolved layout differs from the one its last load passed), shown or not: the same reload
+  as a choice in the picker (its script starts again). Switches that don't change it (Grid <->
+  V5, a project without a Mini layout, a chosen layout) reload nothing. A snapshot keeps Auto as
+  Auto; its state carries the converted preset in the layout it was saved with, so a restored
+  source shows that layout until a switch changes Auto's layout (then the preset file is loaded
+  again) or the preset is loaded again.
 - **native_pages** gives each page its `grid` and, for a Mini preset, `buttons`: the four context
   buttons (control, name, colour, value symbols, pot 9-12, `switch`), apart from the grid's
   controls (and the label band over them apart from the groups). Every control has its knob

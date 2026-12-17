@@ -29,14 +29,16 @@
 
 import os
 import re
+import sys
 import json
 import logging
-from threading import Lock, Event, Timer
+from threading import Lock, Event, Timer, Thread
 from time import monotonic
 
 from zynconf import zynthian_paths
 from zyngine.zynthian_engine import zynthian_engine
 from zyngine import zynthian_anton_runtime as anton_runtime
+from zyngine.zynthian_signal_manager import zynsigman
 
 # zyngine/__init__ star-imports the engines: only the class
 __all__ = ["zynthian_engine_anton"]
@@ -50,8 +52,12 @@ UNLOAD_TIMEOUT_MS = 10000
 STATE_GET_TIMEOUT_MS = 10000
 VIEW_TIMEOUT_MS = 2000       # anton_pages / anton_page_view / anton_lanes
 # The layout of an editor project a load places (anton_source_layout, API 11): "auto" (the mk2
-# one when the project has one with controls, else the Electra One Mini's), "mk2", "mini"
+# one when the project has one with controls, else the Electra One Mini's; in chain control's
+# AUTO_MINI_GRIDS the Mini's when the project has one: resolve_layout), "mk2", "mini"
 SOURCE_LAYOUTS = ("auto", "mk2", "mini")
+# Chain control's layouts (ZYNTHIAN_QT_CONTROL_LAYOUT) in which Auto loads a project's Mini layout
+AUTO_MINI_GRIDS = ("grid4x2",)
+LAYOUT_TITLES = {"mk2": "mk2", "mini": "Mini"}
 SLOT = 1                     # The slot of a saved state's preset (and of the lane ids): one per engine
 FB_HOLD = 0.3                # Seconds a value change from zynthian has priority over value events
 TEXTS_MAX = 512              # Formatted texts kept per value (display value => text)
@@ -107,6 +113,18 @@ view_listeners = []
 # (port1, port2, din1, din2, ctrl, merge).
 JACK_OUT = os.environ.get("ZYNTHIAN_ANTON_JACK_OUT", "din1")
 JACK_OUT_CODES = {"port1": 0, "port2": 1, "ctrl": 2, "din1": 3, "din2": 4, "merge": -1}   # ANTON_PORT_*
+
+
+def control_grid_layout():
+    """Chain control's layout ("grid", "grid4x2", "v5" ...): as its screen reported it
+    (zyngui's shared_selection.grid_layout, SS_GUI_CONTROL_GRID_LAYOUT), else (no screen, or
+    the module not loaded: the Tk UI, headless) the configured one (ZYNTHIAN_QT_CONTROL_LAYOUT)"""
+    gd = sys.modules.get("zyngui.zynthian_control_grid_data")
+    selection = getattr(gd, "shared_selection", None)
+    layout = getattr(selection, "grid_layout", None)
+    if not isinstance(layout, str):
+        layout = os.environ.get("ZYNTHIAN_QT_CONTROL_LAYOUT", "").strip()
+    return layout
 
 
 def settle_reads_needed():
@@ -892,6 +910,7 @@ class zynthian_engine_anton(zynthian_engine):
         # The layout of an editor project the loads place (saved with the processor, applied with
         # anton_source_layout before each load; docs/anton-engine.md "Mini presets")
         self.source_layout = "auto"
+        self.loaded_layout = None       # the layout the last load passed (resolve_layout)
         self.device = "mk2"             # the loaded preset's device (anton_pages "device")
         self.current_page = None        # the source's current page (the script's; anton_pages)
         self.reset()
@@ -921,6 +940,8 @@ class zynthian_engine_anton(zynthian_engine):
         self.exit_flag = False
         self.instance_dir = self.get_instance_dir()
         os.makedirs(self.instance_dir, exist_ok=True)
+        if hasattr(zynsigman, "SS_GUI_CONTROL_GRID_LAYOUT"):
+            zynsigman.register(zynsigman.S_GUI, zynsigman.SS_GUI_CONTROL_GRID_LAYOUT, self.cb_grid_layout)
         logging.info(f"Anton {self.jackname}: source slot {slot} of the runtime")
 
     def stop(self):
@@ -931,6 +952,8 @@ class zynthian_engine_anton(zynthian_engine):
             return
         logging.info(f"Anton {self.jackname}: source slot {slot} ends")
         self.exit_flag = True
+        if hasattr(zynsigman, "SS_GUI_CONTROL_GRID_LAYOUT"):
+            zynsigman.unregister(zynsigman.S_GUI, zynsigman.SS_GUI_CONTROL_GRID_LAYOUT, self.cb_grid_layout)
         for timer in self.lane_timers:
             timer.cancel()
         self._unregister_lanes()
@@ -1518,16 +1541,18 @@ class zynthian_engine_anton(zynthian_engine):
         slot = self.lib_slot
         self._unregister_lanes()
         self.release_pads()
+        layout = self.resolve_layout(fpath)
         try:
-            self.lib.run(lambda ze: self._load(ze, slot, fpath, self.source_layout))
+            self.lib.run(lambda ze: self._load(ze, slot, fpath, layout))
         except Exception as e:
-            if self.source_layout == "auto" or isinstance(e, anton_runtime.AntonUnavailable):
+            if layout == "auto" or isinstance(e, anton_runtime.AntonUnavailable):
                 logging.error(f"Anton {self.jackname}: can't load {fpath} => {e}")
                 self.lib_loaded = False
                 return False
             # (a layout the project doesn't have: its own, rather than no source)
-            logging.warning(f"Anton {self.jackname}: can't load {fpath} with its {self.source_layout} "
+            logging.warning(f"Anton {self.jackname}: can't load {fpath} with its {layout} "
                             f"layout => {e}; loading its default layout")
+            layout = "auto"
             try:
                 self.lib.run(lambda ze: self._load(ze, slot, fpath, "auto"))
             except Exception as e:
@@ -1536,6 +1561,7 @@ class zynthian_engine_anton(zynthian_engine):
                 return False
         new_client = not self.lib_loaded
         self.lib_loaded = True
+        self.loaded_layout = layout
         self.preset_name = preset[2]
         self.loaded_preset = fpath
         try:
@@ -1557,11 +1583,54 @@ class zynthian_engine_anton(zynthian_engine):
     # The layout of an editor project (API 11; docs/anton-engine.md "Mini presets")
     # ---------------------------------------------------------------------------
 
+    def resolve_layout(self, fpath):
+        """The layout a load of fpath passes to anton_source_layout: a chosen mk2 / Mini as chosen;
+        Auto in chain control's Grid 4x2 (AUTO_MINI_GRIDS) "mini" when the project has a Mini
+        layout, else "auto" (the library's: the mk2 layout when the project has one)"""
+        if self.source_layout != "auto":
+            return self.source_layout
+        if fpath and control_grid_layout() in AUTO_MINI_GRIDS and "mini" in project_layouts(fpath):
+            return "mini"
+        return "auto"
+
+    def auto_layout(self):
+        """The layout Auto gives the loaded preset now ("mk2", "mini"; None without a preset)"""
+        have = project_layouts(self.loaded_preset) if self.loaded_preset else []
+        if not have:
+            return None
+        if control_grid_layout() in AUTO_MINI_GRIDS and "mini" in have:
+            return "mini"
+        return "mk2" if "mk2" in have else have[0]
+
     def get_layout_options(self):
         """[(layout, title, available)] for a picker: auto, mk2 and mini; available: the loaded
-        preset file has that layout (auto always)"""
+        preset file has that layout (auto always); Auto's title says what it gives ("Auto (Mini)")"""
         have = project_layouts(self.loaded_preset) if self.loaded_preset else []
-        return [("auto", "Auto", True), ("mk2", "mk2 (6x6)", "mk2" in have), ("mini", "Mini (4x2)", "mini" in have)]
+        auto = self.auto_layout()
+        return [("auto", f"Auto ({LAYOUT_TITLES[auto]})" if auto else "Auto", True),
+                ("mk2", "mk2 (6x6)", "mk2" in have), ("mini", "Mini (4x2)", "mini" in have)]
+
+    def cb_grid_layout(self, layout=None, **kwargs):
+        """Chain control's layout changed (SS_GUI_CONTROL_GRID_LAYOUT, the UI thread): a source on
+        Auto whose layout that changes is loaded again with it at once, on a thread of its own (its
+        script starts again, as with a choice in the picker); shown or not"""
+        if not self.lib or not self.lib_loaded or self.source_layout != "auto" or not self.loaded_preset:
+            return
+        if self.resolve_layout(self.loaded_preset) == self.loaded_layout:
+            return
+        Thread(target=self._follow_grid_layout, name=f"anton layout {self.jackname}", daemon=True).start()
+
+    def _follow_grid_layout(self):
+        processor = self.processor
+        fpath = self.loaded_preset
+        if processor is None or not processor.preset_info or not fpath or self.source_layout != "auto":
+            return
+        layout = self.resolve_layout(fpath)
+        if layout == self.loaded_layout:
+            return
+        logging.info(f"Anton {self.jackname}: chain control's layout is {control_grid_layout() or 'the default'}: "
+                     f"{fpath} loaded again with its {layout} layout")
+        self.set_preset(processor, processor.preset_info)
 
     def set_source_layout(self, processor, layout):
         """The layout the loads place (SOURCE_LAYOUTS); the loaded preset is loaded again with it
@@ -2335,6 +2404,9 @@ class zynthian_engine_anton(zynthian_engine):
         self._read_preset_devices(presets[0].get("epr") or {})
         if processor.preset_info:
             self.loaded_preset = processor.preset_info[0]
+        # The state carries its converted preset (in the layout it was saved with): it counts as
+        # Auto's current layout, a change of chain control's layout reloads from the file
+        self.loaded_layout = self.resolve_layout(self.loaded_preset) if self.loaded_preset else None
         self._apply_ports(after_load=True)
         self._after_load(processor, new_client)
         return True

@@ -54,7 +54,8 @@ class ProcessorOptions(SelectorScreen):
             title = dict((k, t) for k, t, _ in engine.get_layout_options()).get(engine.source_layout, "Auto")
             e.append(entry(f"Layout: {title}", lambda x: self.pick_layout(), icon="view_controllers.png", level=True,
                            info="Which layout of a preset made for both devices is loaded: the mk2's 6x6 grid or "
-                                "the Mini's 4x2 grid with its four buttons. Auto: the mk2's when the preset has one. "
+                                "the Mini's 4x2 grid with its four buttons. Auto: the mk2's when the preset has one, "
+                                "the Mini's in the Grid Mini 4x2 layout. "
                                 "A change loads the preset again."))
         if p.type not in ("MIDI Synth", "Audio Generator") and p.chain is not None \
                 and p.chain.get_processor_count(p.type) > 1:

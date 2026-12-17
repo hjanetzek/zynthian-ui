@@ -85,11 +85,11 @@ strands** (since 2026-12-15): one commit each, at the bottom and at the top:
 | `strand/qt` | the Qt Quick UI: `zynqt/`, `zynthian_qt_main.py`, Qt tests, the Qt docs (`qt-*.md`, `qt-port-plan.md`) |
 | `strand/ctrldev` | controller drivers: user driver folders, `ZYNTHIAN_CTRLDEV_PATH`, HID drivers; the DrivenByMoss (DBM) drivers (`zyngine/ctrldev/dbm_zynthian/`, `zynthian_ctrldev_*dbm*`, `tests/dbm/`, `docs/dbm/`; need DrivenByMoss) and their parts on chain control's grid and the Qt UI (host pages, controller views); needs 05 and 07 |
 | `strand/anton` | the Lua Sources engine: `zyngine/zynthian_engine_anton.py`, its runtime, `zynlibs/anton/`, the renderer of its Lua widgets (`zynqt/anton_widget.py`, `AntonWidget*.qml`), its port map and Outputs, `tools/sync_anton.sh`, anton-engine.md; the Grid layout, its layout rules (with their fixture tool and test) and widget cells and modulation are general chain control in 07; needs 07 |
-| `strand/docs` | snapshot of the branch `docs` (main's top): the shared logs and plans, upstream-candidates, rebase notes, architecture, plans (docs of one strand are in that strand); upstream's and tkfix's changelogs |
+| `strand/docs` | snapshot of the branch `docs` (main's top): the shared logs and plans, upstream-candidates and upstream-relevance, rebase notes, architecture, plans (docs of one strand are in that strand); upstream's and tkfix's changelogs |
 
 **Snapshot strands** (since 2026-12-15). The branches `devtools` and `docs` keep the full history
 and are **never rewritten**: new commits only, also for their changelogs and
-upstream-candidates.md (append-only). main has each as one commit: "devtools: snapshot of the
+the bare-hash living docs upstream-candidates.md and upstream-relevance.md (append-only). main has each as one commit: "devtools: snapshot of the
 devtools branch" right on tomita (`strand/devtools`) and "docs: snapshot of the docs branch" at
 the top (`strand/docs`); the message names the branch commit (`devtools@<hash>`,
 `docs@<hash>`), and the commit's changes are that branch commit's changes since its tomita base
@@ -104,8 +104,18 @@ them). The branches can sit on an older tomita.
   rebase onto tomita the update is folded into a new bottom snapshot.
 - **docs.** `strand-place.sh docs COMMIT...` appends to the branch docs and makes the docs
   snapshot again. After any rewrite of the code strands, the docs branch's hashes
-  (upstream-candidates.md, upstream.md, docs.md) are remapped by a new commit there and the docs
-  snapshot is made again (strand-place.sh and strand-changelog.sh do it).
+  (upstream-candidates.md, upstream-relevance.md, upstream.md, docs.md, tkfix.md) are remapped
+  by one new commit there and the docs snapshot is made again (strand-place.sh and
+  strand-changelog.sh do it).
+- **Living docs**, whose commit hashes the tools keep current: the changelogs
+  (`docs/changelog/<name>.md`, hashes in backticks) and the bare-hash docs
+  `docs/upstream-candidates.md` and `docs/upstream-relevance.md` (hashes as bare tokens; the
+  list is `BARE_DOCS` in zynthian-stuff `tools/history-reorder/changelog.py`, `changelog.py
+  bare-docs`, which the shell tools read). upstream-relevance.md, the triage of strand
+  upstream's fixes for upstream, lives on the docs branch next to upstream-candidates.md: it is
+  about strand upstream, whose changelog is on the docs branch too, and strand upstream has no
+  living commit of its own. A new living doc is added to that list, and placed into docs like
+  any docs commit.
 - Nothing in the code strands may change a file of devtools or docs (they would conflict with
   the next snapshot): a commit that does is split by file.
 - The fork has the branches too (`tools/push-strands.sh` pushes them, fast-forward only), so
@@ -170,8 +180,8 @@ goes to nura-builds, not here. Dependencies run upwards only: tkabs needs port, 
 and tkabs, qt needs everything below it,
 ctrldev needs qt and below. anton needs qt, and nothing below depends on it.
 
-**docs is the last strand**: the shared docs come after every strand, so upstream-candidates.md
-and upstream's changelog can name commits of all strands.
+**docs is the last strand**: the shared docs come after every strand, so upstream-candidates.md,
+upstream-relevance.md and upstream's changelog can name commits of all strands.
 
 **devtools is the first strand** (since 2026-12-15; before that right after loadopt): every strand
 and its CI have the tools and the fork's CI jobs. Generic VM, test, profiling and CI tooling is in
@@ -217,16 +227,17 @@ The helper scripts are in zynthian-stuff `tools/history-reorder/` (not in this r
   changelog commit, with a scripted `git rebase -i
   --update-refs` (no editor), and adds an entry for them to the strand's changelog (`-m`: its
   title, default the first commit's subject; `-n`: none). Every living commit the rebase
-  rewrites (the changelog commits and "docs: upstream candidates") gets its hashes remapped. It
-  checks that the tree is unchanged outside `docs/changelog/` and `docs/upstream-candidates.md`
+  rewrites (the changelog commits, and in the linear shape the bare-hash docs' commits) gets
+  its hashes remapped. It checks that the tree is unchanged outside the living docs
+  (`docs/changelog/`, `docs/upstream-candidates.md`, `docs/upstream-relevance.md`)
   afterwards (a pure reorder: main's CI result stays the same). Conflicts show
   up at the moved commit as in any rebase. Afterwards the docs branch's hashes are remapped (a
   new commit there) and the docs snapshot is made again. Example:
   `strand-place.sh -m "jalv: faster preset loads" strand/loadopt HEAD~1 HEAD`.
 - `strand-changelog.sh [-e STRAND=TITLE [-c COMMIT...]]...`: remaps the hashes in the changelogs
-  and `docs/upstream-candidates.md` after any other rewrite (upstream rebase, fixup, reword) and
+  and the bare-hash docs after any other rewrite (upstream rebase, fixup, reword) and
   adds entries: the code strands' changelog commits amended, the docs branch's files (upstream,
-  docs, tkfix, upstream-candidates) by a new commit there, then the docs snapshot again. After a
+  docs, tkfix, upstream-candidates, upstream-relevance) by a new commit there, then the docs snapshot again. After a
   squash `CHANGELOG_MAP=<file of "OLD NEW" lines>` gives the many-to-one map.
 - `snapshots.py check | devtools | docs | refresh | snapshot ...`: the snapshot strands (made,
   checked, the branches appended to); strand-place.sh, strand-changelog.sh and strand-check.sh
@@ -248,8 +259,8 @@ Each strand has a living changelog, `docs/changelog/<name>.md` ([README](changel
 dated entries, newest first, with the commits as hashes in backticks and the docs to read. In a
 code strand it is one commit, the strand's last, touching only its file; entries are added by
 amending it. devtools.md is on the branch devtools, docs.md, upstream.md (strand upstream is
-offered upstream as is: no changelog commit of its own), tkfix.md and upstream-candidates.md on
-the branch docs: **append-only** since 2026-12-15 (entries and hash remaps are new commits there;
+offered upstream as is: no changelog commit of its own), tkfix.md, upstream-candidates.md and
+upstream-relevance.md on the branch docs: **append-only** since 2026-12-15 (entries and hash remaps are new commits there;
 main gets them with the next snapshot).
 
 - Placing commits: `strand-place.sh` adds the entry; reword it later by amending the changelog
@@ -258,9 +269,10 @@ main gets them with the next snapshot).
 - Hashes go stale whenever main is rewritten below a changelog commit; `strand-place.sh` and
   `strand-changelog.sh` remap them (an old commit maps to the one with the same author date,
   author email and subject). Entries name commits of their strand or below only.
-- `docs/upstream-candidates.md` (branch docs) gets the same remap, for its bare hashes (commit
-  links, backticked and prose hashes), and leaves upstream commits and other repositories' links
-  and hashes alone. New rows are new commits on docs (from dev: `strand-place.sh docs`).
+- `docs/upstream-candidates.md` and `docs/upstream-relevance.md` (branch docs) get the same
+  remap, for their bare hashes (commit links, backticked and prose hashes), and leave upstream
+  commits and other repositories' links and hashes alone. A hash in prose needs a digit and a
+  letter to be found: one that would map to all digits or all letters is written longer. New rows are new commits on docs (from dev: `strand-place.sh docs`).
 - After an upstream rebase: `strand-changelog.sh` with an entry per affected strand (step 2 of
   the procedure).
 

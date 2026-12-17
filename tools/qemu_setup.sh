@@ -7,15 +7,26 @@
 # image's firewall off (nftables, masked; the Arch image has none). Only the VM: devices and
 # packages keep theirs.
 #
-#   tools/qemu_setup.sh [--distro arch|nura] [-p PORT] [-u USER] [-k PUBKEY] [-w PASSWORD]
+#   tools/qemu_setup.sh [--distro arch|nura] [--desktop] [-p PORT] [-u USER] [-k PUBKEY] [-w PASSWORD] [-P PID]
 #
 #   --distro D   the image's distro: arch (run_qemu.sh's default image) or nura. Default: what the
 #                VM's /etc/os-release says (ID=arch: arch, else nura)
+#   --desktop    instead: the desktop trial's settings (run_qemu.sh --desktop runs this in the
+#                background), with the password only (no key, no sudo rule, nothing else changed):
+#                the Qt UI's theme Slate and the touch DAW layout, saved as Admin > Theme / Layout
+#                save them (ZYNTHIAN_QT_THEME, ZYNTHIAN_QT_LAYOUT in ~/.config/zynthian/
+#                zynthian_envars.sh, or in zynthian_custom_config.sh where that sets them), and the
+#                software mouse pointer (WLR_NO_HARDWARE_CURSORS=1 in /etc/default/zynthian-cage:
+#                QEMU's window draws the guest's hardware cursor upside down or not at all on some
+#                desktops; kiosks read that file from the images after 2026-12-17 on). Waits for
+#                zynthian's first start (up to 15 minutes: the first boot's setup), then restarts
+#                the session (greetd, Nura tinydm) once if something changed. Idempotent
 #   -p PORT      the VM's SSH port on this machine (default 2222, as run-qemu.sh)
 #   -u USER      the VM's user (default user)
 #   -k PUBKEY    public key to install (default the first of ~/.ssh/id_ed25519.pub, id_rsa.pub)
 #   -w PASSWORD  the user's password in the image (default: raspberry, then 147147: images built
 #                since 2026-11-17 have raspberry, older ones 147147; NURA_IMAGE_PASSWORD in CI)
+#   -P PID       give up quietly when process PID is gone (run_qemu.sh: the VM's QEMU)
 #
 # Run it again after run-qemu.sh -r / -u (a fresh disk).
 #
@@ -51,14 +62,107 @@ ws_bind_arch='f=/etc/default/zynthian; if ! grep -qsx "ZYNTHIAN_UI_WS_BIND=0.0.0
 	sudo systemctl restart greetd
 fi; true'
 
+# --desktop (run_qemu.sh --desktop): the desktop trial's settings, run in the VM as its user (sh -s
+# PASSWORD; sudo with the password). Waits for zynthian's first start (the first boot's setup writes
+# the user's config, then the UI starts), sets the theme and layout where the UI saves them
+# (zynqt/theme.py save_theme, zynqt/ui.py setLayoutMode: zynthian_envars.sh as zynconf.save_config
+# writes it, or zynthian_custom_config.sh when that sets the variable: it is sourced last and wins)
+# and the software pointer for cage (/etc/default/zynthian-cage: VAR=value lines the kiosks export
+# before cage starts, arch-builds' and nura-builds' kiosks after 2026-12-17; older images ignore
+# it), then restarts the session once if something changed and waits for the UI again
+# shellcheck disable=SC2016 # (expanded in the VM)
+desktop_apply='set -u
+pw=$1
+# (sudo -v first: its first-use lecture not in the output)
+sudo_pw() {
+	printf "%s\n" "$pw" | sudo -S -p "" -v >/dev/null 2>&1
+	printf "%s\n" "$pw" | sudo -S -p "" "$@"
+}
+cfg=${ZYNTHIAN_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/zynthian}
+envars=$cfg/zynthian_envars.sh custom=$cfg/zynthian_custom_config.sh
+ui_pid() { pgrep -n -u "$(id -u)" -f "python3 .*zynthian_(qt_)?main\.py" || true; }
+# wait_ui [OLD PID]: until zynthian runs (another process than OLD), at most 15 minutes
+wait_ui() {
+	i=0 said=0
+	while :; do
+		p=$(ui_pid)
+		[ -f "$envars" ] && [ -n "$p" ] && [ "$p" != "${1:-}" ] && return 0
+		if [ $said = 0 ] && [ $i -ge 6 ]; then
+			echo "waiting for zynthian to start (the first boot sets it up: some minutes)"
+			said=1
+		fi
+		i=$((i + 1))
+		[ $i -lt 180 ] || { echo "zynthian did not start in 15 minutes: settings not applied" >&2; return 1; }
+		sleep 5
+	done
+}
+changed=0
+# set_var VAR VALUE: export VAR="VALUE" (zynconf.save_config'"'"'s form) in the file that wins
+set_var() {
+	f=$envars
+	grep -qs "^[[:space:]]*export $1=" "$custom" && f=$custom
+	line="export $1=\"$2\""
+	[ "$(grep "^[[:space:]]*export $1=" "$f" | sort -u)" != "$line" ] || return 0
+	if grep -q "^[[:space:]]*export $1=" "$f"; then
+		sed -i "s|^[[:space:]]*export $1=.*|$line|" "$f"
+	elif grep -q "^# Directory Paths" "$f"; then
+		sed -i "/^# Directory Paths/i $line" "$f"
+	else
+		echo "$line" >> "$f"
+	fi
+	echo "$1=$2 in $f"
+	changed=1
+}
+wait_ui || exit 1
+set_var ZYNTHIAN_QT_THEME slate
+set_var ZYNTHIAN_QT_LAYOUT daw
+f=/etc/default/zynthian-cage
+if ! grep -qsx "WLR_NO_HARDWARE_CURSORS=1" $f; then
+	sudo_pw sh -c "sed -i \"/^#* *WLR_NO_HARDWARE_CURSORS=/d\" $f 2>/dev/null; printf \"%s\n\" \"# tools/run_qemu.sh --desktop: software mouse pointer (QEMU windows draw the hardware cursor wrong)\" WLR_NO_HARDWARE_CURSORS=1 >> $f" || exit 1
+	echo "WLR_NO_HARDWARE_CURSORS=1 in $f"
+	changed=1
+fi
+if [ $changed = 1 ]; then
+	old=$(ui_pid)
+	if systemctl is-active -q greetd; then
+		s=greetd
+	elif systemctl is-active -q tinydm; then
+		s=tinydm
+	else
+		echo "no greetd or tinydm session running: restart the session yourself" >&2
+		exit 1
+	fi
+	echo "restarting the session ($s)"
+	sudo_pw systemctl restart $s || exit 1
+	wait_ui "$old" || exit 1
+fi
+ui=$(tr "\0" " " < /proc/$(ui_pid)/cmdline)
+case $ui in
+	*zynthian_qt_main.py*) ;;
+	*) echo "zynthian runs the Tk UI: theme and layout are the Qt UI'"'"'s (ZYNTHIAN_UI=qt in /etc/default/zynthian)" >&2 ;;
+esac
+c=$(pgrep -n -u "$(id -u)" -x cage || true)
+if [ -n "$c" ] && tr "\0" "\n" < /proc/$c/environ | grep -qx "WLR_NO_HARDWARE_CURSORS=1"; then
+	pointer="software pointer"
+else
+	pointer="hardware pointer (this image'"'"'s kiosk ignores $f: run_qemu.sh -u for a newer image)"
+fi
+[ $changed = 1 ] && what="applied" || what="already set"
+echo "$what: theme Slate, layout Touch DAW, $pointer"'
+
 usage() { sed -n '2,/^set -eu/{/^set -eu/d;s/^# \{0,1\}//;p}' "$0"; exit "${1:-0}"; }
-port=2222 user=user key= password= distro=
-while getopts p:u:k:w:h-: opt; do
+
+# vm_askpass_init, vm_pw_login, vm_pw_ssh (vm_common.sh)
+. "$(cd "$(dirname "$0")" && pwd)/vm_common.sh"
+
+port=2222 user=user key= password= distro= desktop=0 watch=
+while getopts p:u:k:w:P:h-: opt; do
 	case $opt in
 		p) port=$OPTARG ;;
 		u) user=$OPTARG ;;
 		k) key=$OPTARG ;;
 		w) password=$OPTARG ;;
+		P) watch=$OPTARG ;;
 		h) usage ;;
 		-)
 			case $OPTARG in
@@ -67,6 +171,7 @@ while getopts p:u:k:w:h-: opt; do
 					eval "distro=\${$OPTIND:-}"
 					OPTIND=$((OPTIND + 1))
 					;;
+				desktop) desktop=1 ;;
 				*) usage 1 ;;
 			esac
 			;;
@@ -77,45 +182,49 @@ case $distro in
 	'' | arch | nura) ;;
 	*) echo "unknown distro '$distro' (arch or nura)" >&2; exit 1 ;;
 esac
-if [ -z "$key" ]; then
-	for k in "$HOME/.ssh/id_ed25519.pub" "$HOME/.ssh/id_rsa.pub"; do
-		[ -f "$k" ] && { key=$k; break; }
-	done
+if [ $desktop = 0 ]; then
+	if [ -z "$key" ]; then
+		for k in "$HOME/.ssh/id_ed25519.pub" "$HOME/.ssh/id_rsa.pub"; do
+			[ -f "$k" ] && { key=$k; break; }
+		done
+	fi
+	[ -f "$key" ] || { echo "no SSH public key (-k)" >&2; exit 1; }
 fi
-[ -f "$key" ] || { echo "no SSH public key (-k)" >&2; exit 1; }
 
 # The VM's host key changes with every fresh disk: don't record it
-opts="-p $port -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR"
+opts="-p $port $vm_pw_opts"
 
-# The password for ssh through SSH_ASKPASS (OpenSSH 8.4+), no terminal needed; without -w the
-# images' passwords in turn (raspberry: nura-builds images since 2026-11-17; 147147 before)
-askpass=$(mktemp)
-trap 'rm -f "$askpass"' EXIT
-chmod 700 "$askpass"
-set_askpass() { printf '#!/bin/sh\necho %s\n' "'$1'" > "$askpass"; }
+# The password for ssh through SSH_ASKPASS, no terminal needed; without -w the images' passwords in
+# turn (raspberry: nura-builds images since 2026-11-17; 147147 before)
+vm_askpass_init
+trap 'rm -f "$vm_askpass"' EXIT
 # shellcheck disable=SC2015 # (set -- never fails)
 [ -n "$password" ] && set -- "$password" || set -- raspberry 147147
 
 echo "waiting for the VM's SSH on port $port"
-i=0 password=
-while [ -z "$password" ]; do
-	for pw in "$@"; do
-		set_askpass "$pw"
-		# shellcheck disable=SC2086 # $opts: several options
-		if SSH_ASKPASS=$askpass SSH_ASKPASS_REQUIRE=force DISPLAY=${DISPLAY:-:0} \
-			ssh $opts -o ConnectTimeout=5 -o NumberOfPasswordPrompts=1 "$user@127.0.0.1" true 2>/dev/null; then
-			password=$pw
-			break
-		fi
-	done
-	[ -n "$password" ] && break
-	i=$((i + 1))
-	[ $i -lt 60 ] || { echo "no SSH login on port $port (is the VM running? the password right? tried: $*)" >&2; exit 1; }
-	sleep 5
-done
+# (--desktop: from QEMU's start on, a first boot can take minutes)
+vm_pw_watch=$watch
+if ! vm_pw_login "$port" "$user" $([ $desktop = 1 ] && echo 120 || echo 60) "$@"; then
+	[ -z "$watch" ] || kill -0 "$watch" 2>/dev/null || exit 0
+	echo "no SSH login on port $port (is the VM running? the password right? tried: $*)" >&2
+	exit 1
+fi
+password=$vm_password
 
-# shellcheck disable=SC2086 # $opts: several options
-SSH_ASKPASS=$askpass SSH_ASKPASS_REQUIRE=force DISPLAY=${DISPLAY:-:0} ssh $opts "$user@127.0.0.1" \
+if [ $desktop = 1 ]; then
+	# (a session restart or the VM's shutdown can drop the connection: quiet when QEMU is gone)
+	if ! vm_pw_ssh "$port" "$user" "sh -s -- '$password'" <<EOF
+$desktop_apply
+EOF
+	then
+		[ -z "$watch" ] || kill -0 "$watch" 2>/dev/null || exit 0
+		echo "the desktop settings failed (run it again: tools/qemu_setup.sh --desktop -p $port)" >&2
+		exit 1
+	fi
+	exit 0
+fi
+
+vm_pw_ssh "$port" "$user" \
 	"set -e
 	mkdir -p ~/.ssh && chmod 700 ~/.ssh
 	grep -qxF '$(cat "$key")' ~/.ssh/authorized_keys 2>/dev/null || echo '$(cat "$key")' >> ~/.ssh/authorized_keys

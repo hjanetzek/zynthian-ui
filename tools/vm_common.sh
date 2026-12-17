@@ -210,3 +210,45 @@ vm_port_of() {
 	esac
 	sed -n "s/^$k=//p" "$f" | head -n 1
 }
+
+# Password logins to the public images (tools/qemu_setup.sh, run_qemu.sh --desktop: no key in the
+# VM yet) through SSH_ASKPASS (OpenSSH 8.4+), no terminal needed. The VM's host key changes with
+# every fresh disk: not recorded. vm_askpass_init makes the askpass script (the caller removes
+# $vm_askpass: trap 'rm -f "$vm_askpass"' EXIT)
+vm_pw_opts="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR"
+vm_askpass_init() {
+	vm_askpass=$(mktemp)
+	chmod 700 "$vm_askpass"
+}
+vm_askpass_set() { printf '#!/bin/sh\necho %s\n' "'$1'" > "$vm_askpass"; }
+
+# vm_pw_ssh PORT USER [SSH ARGS...]: ssh with the password of the last vm_askpass_set
+vm_pw_ssh() {
+	p=$1 u=$2
+	shift 2
+	# shellcheck disable=SC2086 # several options
+	SSH_ASKPASS=$vm_askpass SSH_ASKPASS_REQUIRE=force DISPLAY=${DISPLAY:-:0} \
+		ssh $vm_pw_opts -p "$p" "$u@127.0.0.1" "$@"
+}
+
+# vm_pw_login PORT USER TRIES PASSWORD...: wait for the VM's SSH (TRIES rounds, 5 s apart) and
+# find the password that logs in: vm_password, the askpass set to it. Fails after TRIES rounds, or
+# at once when $vm_pw_watch (a PID, e.g. the VM's QEMU) is set and gone
+vm_pw_login() {
+	lp=$1 lu=$2 tries=$3
+	shift 3
+	i=0 vm_password=
+	while :; do
+		for pw in "$@"; do
+			vm_askpass_set "$pw"
+			if vm_pw_ssh "$lp" "$lu" -o ConnectTimeout=5 -o NumberOfPasswordPrompts=1 true 2>/dev/null; then
+				vm_password=$pw
+				return 0
+			fi
+		done
+		[ -z "${vm_pw_watch:-}" ] || kill -0 "$vm_pw_watch" 2>/dev/null || return 1
+		i=$((i + 1))
+		[ $i -lt "$tries" ] || return 1
+		sleep 5
+	done
+}

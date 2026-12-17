@@ -223,13 +223,18 @@ class zynthian_engine_jalv_base(zynthian_engine):
             return f"exit status {rc} (its exit timed out: plugin stuck)"
         return f"exit status {rc}"
 
-    def log_jalv_end(self, proc, how):
-        """Log how a jalv ended if it wasn't a clean exit: the plugin, the JACK name and the exit
-        status or signal (which plugin crashed or hung isn't in jalv's own output)"""
+    def log_jalv_end(self, proc, how, unexpected=False):
+        """Log how a jalv ended, once per process: the plugin, the JACK name and the exit status or
+        signal (which plugin crashed or hung isn't in jalv's own output). A clean exit (status 0)
+        only if it was unexpected (not stopped by zynthian: e.g. a SIGTERM from outside)"""
         rc = proc.returncode
-        if rc == 0 or getattr(proc, "zyn_end_logged", False):
+        if rc == 0 and not unexpected:
             return
-        proc.zyn_end_logged = True
+        # The output thread and proc_cmd's broken pipe can see the same end
+        with self.restart_lock:
+            if getattr(proc, "zyn_end_logged", False):
+                return
+            proc.zyn_end_logged = True
         logging.warning(f"jalv {self.jackname} (plugin {self.plugin_url}, pid {proc.pid}) {how}:"
                         f" {self.jalv_status_text(rc)}")
 
@@ -277,7 +282,7 @@ class zynthian_engine_jalv_base(zynthian_engine):
         except BrokenPipeError:
             logging.error(f"Broken pipe when executing jalv command '{cmd}'")
             if self.proc.poll() is not None:
-                self.log_jalv_end(self.proc, "had ended before the command, with")
+                self.log_jalv_end(self.proc, "had ended before the command, with", unexpected=not self.proc_exit)
             self.restart_proc(self.proc)
         except Exception as e:
             logging.error(f"Can't execute jalv command '{cmd}' => {e}")
@@ -300,24 +305,6 @@ class zynthian_engine_jalv_base(zynthian_engine):
             elif line:
                 res += line + "\n"
         return res
-
-    def log_proc_exit(self, proc):
-        """Log an unexpected exit of the jalv process, with its exit code or signal"""
-        if self.proc_exit or proc is None:
-            return
-        try:
-            proc.wait(timeout=1)
-            code = proc.returncode
-        except Exception:
-            code = None
-        if code is not None and code < 0:
-            try:
-                reason = f"killed by {signal.Signals(-code).name}"
-            except ValueError:
-                reason = f"killed by signal {-code}"
-        else:
-            reason = f"exit code {code}"
-        logging.error(f"jalv process for '{self.jackname}' ended unexpectedly ({reason})")
 
     def restart_proc(self, dead_proc):
         """Restart jalv after an unexpected exit (sporadic crash) and restore the processor's state
@@ -380,7 +367,7 @@ class zynthian_engine_jalv_base(zynthian_engine):
                         proc.wait(timeout=PROC_KILL_TIMEOUT)
                     except TimeoutExpired:
                         pass
-                    self.log_jalv_end(proc, "ended unexpectedly with")
+                    self.log_jalv_end(proc, "ended unexpectedly with", unexpected=True)
                 # A new poll thread is started for the new process
                 self.restart_proc(proc)
                 break

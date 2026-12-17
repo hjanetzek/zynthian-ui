@@ -6,6 +6,10 @@ analyses, rebase notes). File-disjoint from the code strands. Since 2026-12-15 d
 carries it as one snapshot commit at its top (`strand/docs`, "docs: snapshot of the docs
 branch"), see [README.md](README.md). Hashes here name commits of main or of this branch.
 
+## 2026-12-17: notes of the rebase onto tomita af039ebc and the placement (2026-12-17)
+
+- `666478e54` docs: notes of the rebase onto tomita af039ebc and the placement of dev's commits (2026-12-17)
+
 ## 2026-12-17: upstream candidates of the placed commits (bank labels, value followers, Engine channel, PipeWire, JACK names, sidebar CUIAs, audio player seek)
 
 - `ee1d766de` docs: upstream candidate, bank labels without lv2:appliesTo

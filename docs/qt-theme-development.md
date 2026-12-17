@@ -13,7 +13,7 @@ committing.
 |---|---|---|
 | Offscreen preview on the host (`tools/qml_preview.py`) | a single component (a strip, a list row, a key) with mock data | instant (`--live`) or a PNG per run |
 | Desktop preview (`desktop/preview_qt.sh`) | whole screens with a real zynthian backend on this machine | hot reload or a UI restart |
-| QEMU VM (`tools/qemu_compare.sh`) | the Nura system at a device's screen size, side by side with the Tk UI | hot reload (`sync_ui.sh -q`) |
+| QEMU VM (`tools/qemu_compare.sh`) | the Arch system at a device's screen size, side by side with the Tk UI | hot reload (`sync_ui.sh -q`) |
 | A device (Duet, Pixel 3) | final look and touch, real performance and fonts | hot reload (`sync_ui.sh -q`) |
 
 Work outside-in: shape a component in the offscreen preview, fit it into its screen with hot reload
@@ -74,13 +74,13 @@ to start while another zynthian runs. They use your desktop zynthian's config an
 
 ## 3. QEMU VM, side by side with Tk
 
-`tools/qemu_compare.sh` runs two VMs from the Nura image at the V5 kit's 800x480: one with
-the Qt UI (SSH 2242), one with upstream's Tk UI as the reference (SSH 2243). See
-[qemu-testing.md](qemu-testing.md), "Side by side".
+`tools/qemu_compare.sh` runs two Arch VMs at the V5 kit's 800x480 (`compare1-qt` and
+`compare1-tk`): one with the Qt UI (SSH 2242), one with upstream's Tk UI as the reference (SSH 2243,
+arch-builds' `zynthian-ui-tomita`). See [qemu-testing.md](qemu-testing.md), "Side by side".
 
 ```sh
-tools/qemu_compare.sh -g start          # windows (and sound) on your desktop
-NURA_VM_PORT=2242 tools/sync_ui.sh -V -R  # your checkout into the Qt VM, restart the UI
+tools/qemu_compare.sh -g start          # windows on your desktop
+tools/sync_ui.sh --vm compare1-qt -R    # your checkout into the Qt VM, restart the UI
 tools/qemu_compare.sh shot DIR          # DIR/tk.png, DIR/qt.png, DIR/side-by-side.png
 ```
 

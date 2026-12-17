@@ -12,9 +12,9 @@ They were the first attempts at a faster, flicker-free Tk UI. Nothing above 02 u
 conflicted at upstream rebases in the Tk files upstream changes most (mixer, `zynthian_gui.py`,
 control screen), and upstream reworks these parts itself (main-thread work, mixer drawing).
 
-- Moved to 01: `3691bb112`, `473b6348b` (Tk mixer strips without mixer widgets, with
-  tests/unit/test_mixer_strip_widgets.py), `ca8976c62` (engine selector with a type without
-  engines), `d1d025cea` (chain manager when a chain can't move), `b5413dd87` (top bar with a CPU
+- Moved to 01: `7d7b80fe4`, `df0403180` (Tk mixer strips without mixer widgets, with
+  tests/unit/test_mixer_strip_widgets.py), `d6846a068` (engine selector with a type without
+  engines), `b3ab1b3a6` (chain manager when a chain can't move), `af96f4f7a` (top bar with a CPU
   load above 100 %).
 - Dropped (on the archive branch): the mixer's layout cache, the grid selector's icon cache, the
   title scroll timer only while shown, the touch keypad LED changes (skip unchanged colours, draw
@@ -35,7 +35,7 @@ control screen), and upstream reworks these parts itself (main-thread work, mixe
 - **Fewer redraws:** the mixer skips strips without mixer widgets and doesn't rebuild unchanged
   layouts, the grid selector caches its icons, the title scroll timer runs only while shown, the
   touch keypad LEDs skip unchanged colours and update right after a screen change
-  (`3691bb112`, `473b6348b`, `4c4e7830f`, `4208b8520`, `7341c9a0d`, `4451f94f7`, `15c06cfdf`,
+  (`7d7b80fe4`, `df0403180`, `4c4e7830f`, `4208b8520`, `7341c9a0d`, `4451f94f7`, `15c06cfdf`,
   `ba90cc800`).
 - **No flashing:** the panel colour behind screens, the main frame's gaps as divider lines, info
   icons blended onto their background (`a298768ef`, `a29be5246`, `adfabf722`).
@@ -43,4 +43,4 @@ control screen), and upstream reworks these parts itself (main-thread work, mixe
   grid, chain options and routing in the control screen's list, no re-grid per selection
   (`b195a9bba`, `1e862afd7`, `9507a903b`, `79d8fafee`).
 - **Fixes:** the engine selector with a type without engines, the chain manager when a chain can't
-  move, the top bar with a CPU load above 100 % (`ca8976c62`, `d1d025cea`, `b5413dd87`).
+  move, the top bar with a CPU load above 100 % (`d6846a068`, `b3ab1b3a6`, `af96f4f7a`).

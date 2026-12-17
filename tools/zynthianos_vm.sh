@@ -338,6 +338,14 @@ setup_tests() {
 # display. Upstream's setup leaves that to an interactive first run; here: an xstartup without a
 # desktop (the zynthian UI is the only X client) and KasmVNC's "desktop was selected" marker.
 setup_kasmvnc() {
+	# KasmVNC 1.5.2 (upstream's yaml: encoding.video_streaming_mode.codec auto) crashes in its
+	# WebCodecs video stream as soon as a browser connects (SIGSEGV in avcodec_send_frame from
+	# rfb::SoftwareEncoder::render): Xvnc dies, the UI loses :0 and the service restarts both, so
+	# the browser never shows zynthian. An empty codec turns the stream off (plain VNC encodings).
+	if ! vm_ssh 'grep -qs "^ *codec: \"\"" /root/.vnc/kasmvnc.yaml'; then
+		echo "KasmVNC: no WebCodecs video stream (its encoder crashes Xvnc)"
+		vm_ssh 'mkdir -p /root/.vnc && printf "%s\n" "# zynthianos_vm.sh: KasmVNC 1.5.2'"'"'s video stream crashes Xvnc when a browser connects" "encoding:" "  video_streaming_mode:" "    codec: \"\"" >> /root/.vnc/kasmvnc.yaml && { ! systemctl is-active -q virtual_zynthian || systemctl restart virtual_zynthian; }'
+	fi
 	vm_ssh '[ -f /root/.vnc/.de-was-selected ] && [ -x /root/.vnc/xstartup ]' && return 0
 	echo "KasmVNC: xstartup without a desktop"
 	vm_ssh 'mkdir -p /root/.vnc && cat > /root/.vnc/xstartup <<EOF

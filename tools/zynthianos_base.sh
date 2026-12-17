@@ -58,13 +58,16 @@ mkdir -p "$base_dir"
 work=$vm_root/zynthianos-base-work
 zvm() { "$tools_dir/zynthianos_vm.sh" -d "$work" "$@"; }
 
+# A version name is never used twice, also after gc deleted it (overlays and .info name their base
+# by it): $base_dir/.versions lists every name handed out
 new_version() {
 	v=zynthianos-base-$(date +%Y%m%d)
 	n=1
-	while [ -e "$base_dir/$v.qcow2" ]; do
+	while [ -e "$base_dir/$v.qcow2" ] || grep -qsx "$v" "$base_dir/.versions"; do
 		n=$((n + 1))
 		v=zynthianos-base-$(date +%Y%m%d)-$n
 	done
+	echo "$v" >> "$base_dir/.versions"
 	echo "$v"
 }
 

@@ -1,9 +1,10 @@
 """zynseq's JSON getters called from two threads at once.
 
-getState(), getPatternState(), convertToJson() and convertPattern() return their JSON in ONE buffer of the library,
-which the next such call and freeState() free. zynseq.py calls them from the UI thread (e.g. refresh_state() after a
-change in the sequencer) and from the thread that loads a snapshot (e.g. a program change on the master MIDI channel,
-handled in the MIDI thread). Each thread must get its own, complete JSON.
+zynseq.py calls getState(), getPatternState(), convertToJson() and convertPattern() from the UI thread (e.g.
+refresh_state() after a change in the sequencer) and from the thread that loads a snapshot (e.g. a program change on
+the master MIDI channel, handled in the MIDI thread). Each thread must get its own, complete JSON: each call returns
+a new string, which the caller frees with freeState(). (They used to return one shared buffer, which the next call
+and freeState() freed under the other thread.)
 
 A freed buffer may crash the process (double free), so the threads run in a child process: a crash fails the test
 instead of the test session.
@@ -29,12 +30,10 @@ SCRIPT = textwrap.dedent("""
     sys.path.insert(0, sys.argv[1])
     import tests.bootstrap                            # sandbox; the real library is opened below with CDLL
     import zyngine.zynthian_state_manager             # import order, see tests/conftest.py
-    from zynlibs.zynseq.zynseq import zynseq
+    from zynlibs.zynseq.zynseq import declare_string_functions, zynseq
     u8, u32, flt = ctypes.c_uint8, ctypes.c_uint32, ctypes.c_float
     lib = ctypes.CDLL(sys.argv[2])
-    lib.getState.restype = ctypes.c_char_p            # as zynseq.__init__() declares them
-    lib.getPatternState.restype = ctypes.c_char_p
-    lib.getPatternState.argtypes = [u32]
+    declare_string_functions(lib)                     # as zynseq.__init__() does
     lib.addNote.argtypes = [u32, u8, u8, flt, flt]
     lib.addNote.restype = ctypes.c_bool
     lib.init(b"zyntest_seq_threads")                  # connects to $JACK_DEFAULT_SERVER
@@ -84,12 +83,6 @@ SCRIPT = textwrap.dedent("""
 """)
 
 
-@pytest.mark.xfail(strict=True, reason="zynseq.cpp returns the JSON of getState()/getPatternState() in one global "
-                                       "buffer (g_pState) that the next getter and freeState() free; zynseq.py calls "
-                                       "them without a lock, so another thread frees or replaces the buffer while it "
-                                       "is read: wrong JSON, UnicodeDecodeError, double free. In the UI: a snapshot "
-                                       "loaded by MIDI program change while the UI refreshes the sequencer state "
-                                       "fails with 'Invalid snapshot'")
 def test_each_thread_gets_its_own_json(zynseq, jack_server):
     """refresh_state() in one thread and get_pattern_json() in two others: every result is complete and right"""
     result = subprocess.run([sys.executable, "-c", SCRIPT, str(REPO), str(lib_path("zynseq")), str(SECONDS)],

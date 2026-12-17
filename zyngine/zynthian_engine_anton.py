@@ -117,8 +117,8 @@ def settle_reads_needed():
 def view_reread_min():
     """Seconds between two reads of a page's view (request_view): none once the library pushes its
     view events (VIEW_PUSH_API) and coalesces them itself, VIEW_REREAD_MIN before. The wrapper's
-    version check is exact (anton_api_version() == ANTON_API_VERSION), so its constant is the
-    library's API."""
+    version check is a minimum (anton_api_version() >= ANTON_API_VERSION, API 19: additions only),
+    so a library has at least the API of its constant."""
     return VIEW_REREAD_MIN_PUSH if anton_runtime.anton.ANTON_API_VERSION >= VIEW_PUSH_API else VIEW_REREAD_MIN
 
 

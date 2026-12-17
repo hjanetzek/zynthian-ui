@@ -2,76 +2,88 @@
 usage_text='Run upstream zynthian (Tk UI) and the Qt port side by side in two QEMU VMs, at the V5 kit'"'"'s
 screen size, to compare them (docs/qemu-testing.md, "Side by side").
 
-Nura only: both VMs run nura-builds'"'"' image or Nura base overlays (the Tk side'"'"'s upstream
-zynthian-ui-tomita/-vangelis exist only as Nura packages, and a parity comparison needs the same
-platform, fonts and Mesa on both sides). ZYN_VM_DISTRO doesn'"'"'t apply; --distro arch is refused.
-For a single Arch VM: tools/vm_new.sh NAME (the default distro of the other VM tools).
+Default Arch (--distro arch): two overlays of arch-builds'"'"' zynthian base (tools/vm_new.sh, made and
+run by arch-builds'"'"' tools/vm.sh), the Qt VM with zynthian-ui (the Qt port, ZYNTHIAN_UI=qt), the Tk
+VM with arch-builds'"'"' zynthian-ui-tomita (upstream tomita with the port patches, ZYNTHIAN_UI=tk).
+--distro nura: the Nura pair as before (Nura-only options marked below).
 
-Usage: qemu_compare.sh [options] [start | stop | status | shot [DIR] | ssh qt|tk [CMD...]]
+Usage: qemu_compare.sh [options] [start | stop | status | shot [DIR] | ssh qt|tk [CMD...] | rm]
 
-  start       start both VMs (default): set them up on the first start (SSH key, sudo, grim) and
-              install the UI package each one runs
-  stop        shut both down (sudo poweroff, then kill)
+  start       start both VMs (default): Arch: create the overlays on the first start (with -r: new
+              ones), upgrade their packages once, install the UI package each one runs and set
+              ZYNTHIAN_UI. Nura: set them up on the first start (SSH key, sudo, grim) and install
+              the UI package each one runs
+  stop        shut both down (sudo poweroff, then kill); Arch: the overlays stay
   status      their ports, PIDs and installed zynthian-ui packages
   shot [DIR]  a screenshot of each (DIR/qt.png, DIR/tk.png, and DIR/side-by-side.png with
               ImageMagick on this machine); DIR default: the current directory
   ssh qt|tk   a shell (or CMD) in one of them
+  rm          Arch: delete both overlays (killed, no shutdown)
 
-  -g          windows and sound: GTK windows, audio through the desktop'"'"'s PipeWire (default:
-              headless, a silent sound card; screenshots with "shot")
-  -T BRANCH   the upstream zynthian-ui in the Tk VM: tomita (default: development, the branch the
-              Qt port is based on) or vangelis (stable); "port" for this repository'"'"'s own Tk UI
-              (ZYNTHIAN_UI=tk) instead
+  -n N        Arch: pair N (default 1): directories $ZYN_VM_BASE/compareN-qt and -tk (names for
+              the other tools'"'"' --vm: compareN-qt, compareN-tk), SSH ports 2242 + 10 (N - 1) and +1
+  -g          GTK windows (Nura: and sound through the desktop'"'"'s PipeWire; Arch: silent, arch-builds'"'"'
+              vm.sh has no host audio). Default: headless, a silent sound card; screenshots with "shot"
+  -T UI       the Tk VM'"'"'s UI: tomita (default: upstream'"'"'s development branch, which the Qt port is
+              based on; Arch: arch-builds'"'"' zynthian-ui-tomita), port (this repository'"'"'s own Tk UI,
+              ZYNTHIAN_UI=tk with zynthian-ui), Nura only: vangelis (stable)
   -R WxH      screen size (default 800x480: the V5 kit'"'"'s display)
-  -r          fresh disks from the image (discards both VMs'"'"' changes; overlays: new ones of the
-              current base)
-  -b          disks: overlays of the base VM (tools/vm_new.sh, docs/qemu-testing.md "The base VM")
-              instead of raw copies of the image: new in seconds, packages current. Default -d
-              then $ZYN_VM_BASE/compare-base (pass -p/-W when a pair runs on the default ports).
-              Directories with an overlay (disk.qcow2) are used as ones without -b too (Nura
-              base overlays: vm_new.sh --distro nura)
-  -i IMAGE    the image (.img.zst) for new disks (default: the user'"'"'s downloaded one,
+  -r          fresh disks (discards both VMs'"'"' changes; overlays: new ones of the current base)
+  -b          Nura: disks: overlays of the base VM (tools/vm_new.sh --distro nura,
+              docs/qemu-testing.md "The base VM") instead of raw copies of the image: new in seconds,
+              packages current. Default -d then $ZYN_VM_BASE/compare-base (pass -p/-W when a pair
+              runs on the default ports). Directories with an overlay (disk.qcow2) are used as ones
+              without -b too. Arch: always overlays (accepted, nothing to do)
+  -i IMAGE    Nura: the image (.img.zst) for new disks (default: the user'"'"'s downloaded one,
               ~/.cache/nura-builds/zynthian-qemu-amd64.img.zst, else run_qemu.sh downloads it)
-  -d BASE     directories BASE-qt and BASE-tk (default $ZYN_VM_BASE/nura-builds-compare, ZYN_VM_BASE defaults to ~/.cache)
+  -d BASE     directories BASE-qt and BASE-tk (Arch default $ZYN_VM_BASE/compare1, see -n;
+              Nura default $ZYN_VM_BASE/nura-builds-compare, ZYN_VM_BASE unset: ~/.cache/...;
+              Arch: ZYN_VM_BASE unset: /mnt/ssd860/qemu)
   -p PORT     SSH ports PORT (Qt) and PORT+1 (Tk), webconf 8080 + the same offset
-              (default 2242: 2242/2243, webconf 8100/8101)
+              (default 2242: 2242/2243, webconf 8100/8101; Arch: kept in each overlay'"'"'s vm.env)
   -W PORT     webconf ports PORT (Qt) and PORT+1 (Tk), when the default ones are taken (a taken
               port stops start with its holder; tools/run_qemu.sh -l lists the running VMs)
               The UI websocket (8370 in the VMs) is forwarded to 8370 + the SSH port - 2222
               (default 8390/8391; never 8370, a zynthian on this desktop uses it: 8369 then): ws://localhost:PORT, e.g. for the zynthian-operator skill
-              (setup sets ZYNTHIAN_UI_WS_BIND=0.0.0.0 in the VMs: zynthian-ui listens on localhost
+              (ZYNTHIAN_UI_WS_BIND=0.0.0.0 in the VMs: zynthian-ui listens on localhost
               only, the forward connects to the guest'"'"'s network address; upstream'"'"'s Tk UI in the
               Tk VM ignores it: ws://localhost:WEBCONF/zynws, webconf'"'"'s bridge, see qemu-testing.md)
-  -m MEM      memory per VM (default 3G)
-  -l          a LAN between the two VMs (run_qemu.sh -L: QEMU socket multicast, no root), static
+  -m MEM      memory per VM (default Nura 3G, Arch 4G)
+  -c CPUS     Arch: virtual CPUs per VM (default 4)
+  -l          Nura: a LAN between the two VMs (run_qemu.sh -L: QEMU socket multicast, no root), static
               addresses 192.168.77.1 (Qt VM) and 192.168.77.2 (Tk VM) on its NIC (NetworkManager
               connection "zynlan"), for several zynthians (docs/multi-zynthian-protocol.md).
               (VMs running without it: stop them first)
+  --distro D  arch (default; ZYN_VM_DISTRO) or nura. Existing directories keep their own distro
+              (their vm.env; a raw disk: Nura)
 
-The Qt VM runs the image'"'"'s zynthian-ui (the Qt port), the Tk VM zynthian-ui-tomita or -vangelis
-from nura-builds'"'"' x86_64 package repository (upstream zynthian-ui with the port patches). To
-test changes of this checkout in the Qt VM: NURA_VM_PORT=2242 tools/sync_ui.sh -V -r.
-
-  --distro D  nura only (accepted for symmetry with vm_new.sh/test_vm.sh); arch: refused'
+The other tools reach an Arch pair with --vm (tools/sync_ui.sh --vm compare1-qt -R,
+tools/zynctl.sh --vm compare1-qt ..., tools/screenshot.sh --vm compare1-tk ...) or, as for the
+Nura pair, -V with NURA_VM_PORT=2242 / 2243 (the same fixed ports). Nura: the Qt VM runs the
+image'"'"'s zynthian-ui (the Qt port), the Tk VM zynthian-ui-tomita or -vangelis from nura-builds'"'"'
+x86_64 package repository; test changes of this checkout there: NURA_VM_PORT=2242 tools/sync_ui.sh -V -r.'
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 
 usage() { printf '%s\n' "$usage_text"; exit "${1:-0}"; }
 
-gui=0 tk=tomita res=800x480 reset=0 base= port=2242 web= mem=3G lan=0 use_base=0
+gui=0 tk=tomita res=800x480 reset=0 base= port= web= mem= lan=0 use_base=0 pair= cpus= image_opt=
+distro=${ZYN_VM_DISTRO:-}
 image=${ZYN_VM_BASE:-${XDG_CACHE_HOME:-$HOME/.cache}}/nura-builds/zynthian-qemu-amd64.img.zst
-while getopts gT:R:rbi:d:p:W:m:lh-: opt; do
+while getopts gT:R:rbi:d:p:W:m:c:n:lh-: opt; do
 	case $opt in
 		g) gui=1 ;;
 		T) tk=$OPTARG ;;
 		R) res=$OPTARG ;;
 		r) reset=1 ;;
 		b) use_base=1 ;;
-		i) image=$OPTARG ;;
+		i) image=$OPTARG image_opt=1 ;;
 		d) base=$OPTARG ;;
 		p) port=$OPTARG ;;
 		W) web=$OPTARG ;;
 		m) mem=$OPTARG ;;
+		c) cpus=$OPTARG ;;
+		n) pair=$OPTARG ;;
 		l) lan=1 ;;
 		h) usage ;;
 		-)
@@ -84,11 +96,7 @@ while getopts gT:R:rbi:d:p:W:m:lh-: opt; do
 					else
 						d=${OPTARG#distro=}
 					fi
-					[ "$d" = nura ] || {
-						echo "qemu_compare.sh: Nura only (the Tk side's upstream packages are Nura's; see -h)." >&2
-						echo "An Arch VM for the Qt UI: tools/vm_new.sh NAME" >&2
-						exit 1
-					}
+					distro=$d
 					;;
 				help) usage ;;
 				*) usage 1 ;;
@@ -98,6 +106,32 @@ while getopts gT:R:rbi:d:p:W:m:lh-: opt; do
 	esac
 done
 shift $((OPTIND - 1))
+case ${distro:-arch} in arch | nura) ;; *) echo "qemu_compare.sh: --distro arch or nura" >&2; exit 1 ;; esac
+case $pair in '' | [1-9] | [1-9][0-9]) ;; *) usage 1 ;; esac
+# The distro: --distro / ZYN_VM_DISTRO, else that of existing directories (-d BASE), else arch
+if [ -z "$distro" ] && [ -n "$base" ]; then
+	for d in "$base-qt" "$base-tk"; do
+		if [ -f "$d/vm.env" ] && grep -qs '^VARIANT=' "$d/vm.env"; then distro=arch; break; fi
+		if [ -f "$d/vm.env" ] || [ -f "$d/zynthian-qemu-amd64.img" ]; then distro=nura; break; fi
+	done
+fi
+distro=${distro:-arch}
+if [ "$distro" = arch ]; then
+	. "$here/vm_common.sh"
+	pair=${pair:-1}
+	[ -n "$base" ] || base=$vm_root/compare$pair
+	[ -n "$port" ] || port=$((2242 + 10 * (pair - 1)))
+	mem=${mem:-4G} cpus=${cpus:-4}
+	[ $lan = 0 ] || { echo "qemu_compare.sh: -l (a LAN between the VMs) is Nura only (--distro nura)" >&2; exit 1; }
+	[ -z "$image_opt" ] || { echo "qemu_compare.sh: -i is Nura only (Arch: overlays of arch-builds' base)" >&2; exit 1; }
+	case $tk in tomita | port) ;; *)
+		echo "qemu_compare.sh: -T $tk: Arch has tomita (zynthian-ui-tomita) or port; vangelis: --distro nura" >&2; exit 1 ;;
+	esac
+else
+	[ -z "$pair" ] || { echo "qemu_compare.sh: -n is Arch only (Nura: -d and -p)" >&2; exit 1; }
+	[ -z "$cpus" ] || { echo "qemu_compare.sh: -c is Arch only" >&2; exit 1; }
+	port=${port:-2242} mem=${mem:-3G}
+fi
 if [ -z "$base" ]; then
 	if [ $use_base = 1 ]; then
 		base=${ZYN_VM_BASE:-/mnt/ssd860/qemu}/compare-base
@@ -281,6 +315,217 @@ setup_ui() {
 		}
 	fi
 }
+
+# Arch (the default): two overlays of arch-builds' zynthian base, made and run by its tools/vm.sh
+# (vm_common.sh's arch_vm). The fixed ports go into each overlay's vm.env (vm.sh keeps them while
+# they are free; the other allocators skip every port of a vm.env). vm_common.sh's helpers of the
+# same names (vm_pid, vm_ssh, start_vm, ...) are replaced by this script's ones above: these take
+# qt|tk, the directory's qemu.pid and the fixed SSH port work for both distros.
+
+# arch_ports_free V: the VM's three fixed ports are free (else: who holds them, and stop)
+arch_ports_free() {
+	for p in "$(vm_port "$1")" "$(vm_web "$1")" "$(vm_ws "$1")"; do
+		port_free "$p" && continue
+		echo "$1: port $p is taken:" >&2
+		ss -Hltnp "sport = :$p" >&2 2>/dev/null || true
+		echo "    (tools/vm_new.sh list; another pair: -n N, or -p PORT / -W PORT)" >&2
+		exit 1
+	done
+}
+
+# arch_set_ports V: the fixed ports into the overlay's vm.env (start keeps them)
+arch_set_ports() {
+	f=$(vm_dir "$1")/vm.env
+	sed -i -e "s/^SSH_PORT=.*/SSH_PORT=$(vm_port "$1")/" -e "s/^WEB_PORT=.*/WEB_PORT=$(vm_web "$1")/" \
+		-e "s/^WS_PORT=.*/WS_PORT=$(vm_ws "$1")/" "$f"
+}
+
+arch_start_vm() {
+	v=$1 dir=$(vm_dir "$1")
+	if [ -n "$(vm_pid "$v")" ]; then
+		echo "$v: running (PID $(vm_pid "$v"), SSH $(vm_port "$v"))"
+		return
+	fi
+	if [ -f "$dir/zynthian-qemu-amd64.img" ] || { [ -f "$dir/vm.env" ] && [ "$(vm_distro_of "$dir")" != arch ]; }; then
+		echo "$v: $dir is a Nura VM (--distro nura, or another -d / -n for Arch)" >&2
+		exit 1
+	fi
+	if [ $reset = 1 ] && [ -f "$dir/disk.qcow2" ]; then
+		arch_vm rm "$dir"
+		rm -f "$dir.setup"
+	fi
+	if [ ! -f "$dir/disk.qcow2" ]; then
+		mkdir -p "$(dirname "$dir")"
+		arch_vm new "$dir" >/dev/null
+		rm -f "$dir.setup"
+	fi
+	arch_ports_free "$v"
+	arch_set_ports "$v"
+	set -- -m "$mem" -c "$cpus" -R "$res"
+	[ $gui = 0 ] || set -- "$@" --gtk
+	echo "$v: starting $(basename "$dir") (SSH $(vm_port "$v"), webconf $(vm_web "$v"), websocket $(vm_ws "$v"), log $dir/run.log)"
+	arch_vm start "$dir" "$@" >/dev/null
+	[ "$(sed -n 's/^SSH_PORT=//p' "$dir/vm.env")" = "$(vm_port "$v")" ] ||
+		die "$v: vm.sh moved it to other ports (taken meanwhile?): $dir/vm.env"
+}
+
+# /etc/default/zynthian: KEY=VALUE, the session restarted later when it changed ($changed)
+arch_default() {
+	if ! vm_ssh "$1" "grep -qx '$2=$3' /etc/default/zynthian"; then
+		vm_ssh "$1" "sudo sed -i '/^#\\?$2=/d' /etc/default/zynthian; echo '$2=$3' | sudo tee -a /etc/default/zynthian >/dev/null"
+		changed=1
+	fi
+}
+
+# arch_ui_package V PKG: PKG installed in V, replacing the other zynthian-ui package (they
+# conflict; zynthian-ui-tomita provides zynthian-ui for zynthian-desktop and the rest)
+arch_ui_package() {
+	# (pacman -Q NAME also finds a package that provides NAME: the installed names)
+	vm_ssh "$1" "pacman -Qq | grep -qx '$2'" && return 0
+	if [ "$2" != zynthian-ui ] && ! vm_ssh "$1" "pacman -Si $2 >/dev/null 2>&1"; then
+		echo "$1: $2 isn't in arch-builds' package repository (pacman -Si $2)" >&2
+		echo "    -T port runs this repository's Tk UI instead (ZYNTHIAN_UI=tk with zynthian-ui)" >&2
+		exit 1
+	fi
+	echo "$1: installing $2"
+	# (--ask 4: yes to removing the conflicting zynthian-ui package, which --noconfirm declines)
+	vm_ssh "$1" "sudo pacman -S --noconfirm --ask 4 $2" >"$(vm_dir "$1").pacman.log" 2>&1 || {
+		tail -n 20 "$(vm_dir "$1").pacman.log" >&2
+		die "$1: pacman -S $2 failed (log: $(vm_dir "$1").pacman.log)"
+	}
+	changed=1
+}
+
+# Once per overlay ($dir.setup beside it): all packages up to date (both VMs at the same state of
+# arch-builds' repository: same zynthian-data, snapshots, plugins), grim for screenshots. Then each
+# start: the UI package and ZYNTHIAN_UI, the websocket on all addresses (the base has it), scale 1.
+arch_setup_vm() {
+	v=$1 dir=$(vm_dir "$1") changed=0
+	if [ ! -f "$dir.setup" ]; then
+		echo "$v: upgrading the packages (once per overlay)"
+		vm_ssh "$v" "sudo pacman -Syu --noconfirm --needed grim" >"$dir.pacman.log" 2>&1 || {
+			tail -n 20 "$dir.pacman.log" >&2
+			die "$v: pacman -Syu failed (log: $dir.pacman.log)"
+		}
+		date -Iseconds > "$dir.setup"
+		changed=1
+	else
+		vm_ssh "$v" "sudo pacman -Sy >/dev/null 2>&1" || true
+	fi
+	if [ "$v" = qt ] || [ "$tk" = port ]; then
+		arch_ui_package "$v" zynthian-ui
+	else
+		arch_ui_package "$v" "zynthian-ui-$tk"
+	fi
+	if [ "$v" = qt ]; then arch_default "$v" ZYNTHIAN_UI qt; else arch_default "$v" ZYNTHIAN_UI tk; fi
+	[ "$v" = qt ] || arch_ws_proxy "$v"
+	arch_default "$v" ZYNTHIAN_UI_WS_BIND 0.0.0.0
+	arch_default "$v" ZYNTHIAN_OUTPUT_SCALE 1
+	if [ $changed = 1 ]; then
+		echo "$v: restarting the session"
+		vm_ssh "$v" "sudo systemctl restart greetd"
+	fi
+	# (after the session: a UI of -T port before held 0.0.0.0:8370 until then; still one (a
+	# session left over from an interrupted switch): its session restarted)
+	if [ "$v" = tk ] && [ "$tk" = tomita ]; then
+		vm_ssh "$v" 'systemctl is-active -q zynthian-ws-proxy.socket && exit 0
+			if ss -Hltn "sport = :8370" | grep -q "0[.]0[.]0[.]0:8370"; then
+				echo "tk: restarting the session (a UI on 0.0.0.0:8370: not upstream'"'"'s)"
+				sudo systemctl restart greetd
+			fi
+			for i in $(seq 20); do
+				sudo systemctl restart zynthian-ws-proxy.socket 2>/dev/null && exit 0
+				sleep 1
+			done
+			echo "tk: the websocket proxy (zynthian-ws-proxy.socket) does not start: zynctl.sh --vm reaches only webconf'"'"'s bridge" >&2' || true
+	fi
+}
+
+# The Tk VM's websocket: upstream's UI ignores ZYNTHIAN_UI_WS_BIND and listens on 127.0.0.1:8370
+# only, which QEMU's forward (to the guest's 10.0.2.15) doesn't reach. tomita: a systemd socket
+# proxy on 10.0.2.15:8370 (beside the UI's 127.0.0.1:8370), so that zynctl.sh --vm works as in the
+# Qt VM; port (our UI binds 0.0.0.0:8370 itself): none
+arch_ws_proxy() {
+	if [ "$tk" = tomita ]; then
+		vm_ssh "$1" 'systemctl is-enabled -q zynthian-ws-proxy.socket 2>/dev/null && exit 0
+			printf "%s\n" "# tools/qemu_compare.sh: the Tk UI'"'"'s websocket (127.0.0.1:8370) for the host'"'"'s port forward (VM only)" \
+				"[Socket]" "ListenStream=10.0.2.15:8370" "FreeBind=yes" "[Install]" "WantedBy=sockets.target" |
+				sudo tee /etc/systemd/system/zynthian-ws-proxy.socket >/dev/null
+			printf "%s\n" "[Service]" "ExecStart=/usr/lib/systemd/systemd-socket-proxyd 127.0.0.1:8370" |
+				sudo tee /etc/systemd/system/zynthian-ws-proxy.service >/dev/null
+			sudo systemctl daemon-reload && sudo systemctl enable -q zynthian-ws-proxy.socket'
+	else
+		if vm_ssh "$1" 'systemctl is-enabled -q zynthian-ws-proxy.socket 2>/dev/null'; then
+			vm_ssh "$1" 'sudo systemctl disable -q --now zynthian-ws-proxy.socket zynthian-ws-proxy.service' || true
+			changed=1
+		fi
+	fi
+}
+
+arch_main() {
+	case $cmd in
+		start)
+			arch_start_vm qt
+			arch_start_vm tk
+			arch_setup_vm qt
+			arch_setup_vm tk
+			echo "ready: Qt port $(basename "$(vm_dir qt)") on SSH $(vm_port qt) (webconf http://localhost:$(vm_web qt), ws://localhost:$(vm_ws qt)),"
+			echo "       Tk ($tk) $(basename "$(vm_dir tk)") on SSH $(vm_port tk) (webconf http://localhost:$(vm_web tk), ws://localhost:$(vm_ws tk))"
+			echo "tools: --vm $(vm_dir qt | sed "s|^$vm_root/||") / --vm $(vm_dir tk | sed "s|^$vm_root/||"); screenshots: $0 shot DIR"
+			;;
+		stop)
+			for v in qt tk; do
+				[ -f "$(vm_dir "$v")/vm.env" ] || { echo "$v: no VM ($(vm_dir "$v"))"; continue; }
+				[ -n "$(vm_pid "$v")" ] || { echo "$v: not running"; continue; }
+				arch_vm stop "$(vm_dir "$v")" 2>/dev/null
+				echo "$v: stopped"
+			done
+			;;
+		rm)
+			for v in qt tk; do
+				[ -f "$(vm_dir "$v")/vm.env" ] || { echo "$v: no VM ($(vm_dir "$v"))"; continue; }
+				arch_vm rm "$(vm_dir "$v")" 2>/dev/null
+				rm -f "$(vm_dir "$v").setup" "$(vm_dir "$v").pacman.log"
+				echo "$v: removed"
+			done
+			;;
+		status)
+			for v in qt tk; do
+				if [ -z "$(vm_pid "$v")" ]; then
+					echo "$v: not running ($(vm_dir "$v"))"
+					continue
+				fi
+				ui=$(vm_ssh "$v" "pacman -Q | grep -E '^zynthian-ui(-tomita)? '; grep -h '^ZYNTHIAN_UI=' /etc/default/zynthian 2>/dev/null" 2>/dev/null | tr '\n' ' ') || true
+				echo "$v: $(basename "$(vm_dir "$v")"), PID $(vm_pid "$v"), SSH $(vm_port "$v"), webconf $(vm_web "$v"), websocket $(vm_ws "$v"), ${ui:-no SSH yet}"
+			done
+			;;
+		shot)
+			dir=${1:-.}
+			mkdir -p "$dir"
+			for v in qt tk; do
+				"$here/screenshot.sh" --vm "$(vm_dir "$v")" -s 1 "$dir/$v.png" > /dev/null
+			done
+			if command -v magick >/dev/null; then
+				magick "$dir/tk.png" "$dir/qt.png" +append "$dir/side-by-side.png"
+			elif command -v convert >/dev/null; then
+				convert "$dir/tk.png" "$dir/qt.png" +append "$dir/side-by-side.png"
+			fi
+			ls "$dir"/qt.png "$dir"/tk.png "$dir"/side-by-side.png 2>/dev/null
+			;;
+		ssh)
+			[ $# -ge 1 ] || usage 1
+			v=$1; shift
+			case $v in qt | tk) ;; *) usage 1 ;; esac
+			# shellcheck disable=SC2086
+			exec ssh $ssh_opts -t -p "$(vm_port "$v")" user@127.0.0.1 "$@"
+			;;
+		*) usage 1 ;;
+	esac
+}
+if [ "$distro" = arch ]; then
+	arch_main "$@"
+	exit 0
+fi
 
 case $cmd in
 	start)

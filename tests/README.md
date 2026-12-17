@@ -222,6 +222,10 @@ zyncoder / zynlibs (C/C++):
     the deleted one: the pattern functions read and write freed memory until the next `selectPattern()`. Proven in
     a child process (`test_selected_pattern.py`). Fixed by "zynseq: reset() and setState() clear the selected
     pattern" (no xfail).
+33. zynseq: `getState()`, `getPatternState()`, `convertToJson()` and `convertPattern()` return their JSON in one global
+    buffer that the next of them and `freeState()` free; `zynseq.py` calls them from several threads without a lock,
+    so a thread may read a buffer that another one freed or replaced (wrong JSON, `UnicodeDecodeError`, double free).
+    Proven in a child process (`test_state_threads.py`).
 
 ## Roadmap
 

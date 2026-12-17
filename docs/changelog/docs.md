@@ -6,6 +6,17 @@ analyses, rebase notes). File-disjoint from the code strands. Since 2026-12-15 d
 carries it as one snapshot commit at its top (`strand/docs`, "docs: snapshot of the docs
 branch"), see [README.md](README.md). Hashes here name commits of main or of this branch.
 
+## 2026-12-17: upstream candidates of the placed commits (bank labels, value followers, Engine channel, PipeWire, JACK names, sidebar CUIAs, audio player seek)
+
+- `ee1d766de` docs: upstream candidate, bank labels without lv2:appliesTo
+- `22b416c08` docs: upstream candidate, value followers for LV2 controls
+- `3cb5deb29` docs: the Engine channel controller, user note and upstream candidate
+- `f6d3af3a2` docs: upstream candidate, zyncoder's zmop_set_midi_chan() doesn't undo a channel translation
+- `8d0e9baa6` docs/upstream-candidates: PipeWire L/R swap, late ports after snapshot load
+- `5e287b578` docs/upstream-candidates: jalv JACK names under PipeWire (pw- placeholder, allocation)
+- `ba1224d27` docs: upstream candidates: the chain control sidebar CUIAs, widgets without the controller column
+- `dd42cd3b6` docs: upstream candidates: the audio player's lost seek after load
+
 ## 2026-12-15: docs is a branch that keeps its history (never rewritten): entries here, in upstream.md, tkfix.md and upstream-candidates.md and their hash remaps are new commits; main has it as a snapshot commit at its top (regenerated when the branch changes); the qt plans' hunks of the CUIA table and Nura packaging commits moved to strand qt; the code strands squashed into chunks (the old commits at the tags orig/<strand>-2026-12-15 in the backup repository; the hashes here name their chunks); rebased onto tomita 1c11b55a4: rebase-onto-tomita-2026-12-15.md, upstream-tomita-changes-2026-12-15.md
 
 ## 2026-12-15: Rebasing onto upstream: upstream picks between rebases

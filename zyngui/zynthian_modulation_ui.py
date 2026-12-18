@@ -210,7 +210,9 @@ def list_sources(manager, chain_id=None, tracker=None, chain_manager=None):
         return []
     names = chain_names(chain_manager)
     chain_order = {cid: i for i, cid in enumerate(names)}
-    entries = [source_entry(s, chain_id, tracker, names) for s in list(manager.sources.values())]
+    # Plugin port sources (PortSource) need the modulation renderer: not offered yet (docs/zynmod.md)
+    entries = [source_entry(s, chain_id, tracker, names) for s in list(manager.sources.values())
+               if not getattr(s, "native", False)]
 
     def key(e):
         g = GROUP_ORDER.index(e["group"])

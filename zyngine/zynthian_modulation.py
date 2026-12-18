@@ -80,6 +80,7 @@ class ModulationSource:
     stored = False
     timed = False           # True: the tick reads value_at(now - SAMPLE_DELAY) (SampledSource)
     computed = False        # True: get_value(t) is known ahead of t (deterministic, an LFO)
+    native = False          # True: only the modulation renderer reads it (PortSource, docs/zynmod.md)
     bound = False           # a binding uses it (kept by the manager, also for a dormant binding's id)
     on_bound = None         # owner's callable(source) when bound changes: called with the manager's
                             # lock held (and the caller's locks): only flag or queue there
@@ -267,7 +268,46 @@ class MidiCCSource(ModulationSource):
         return info
 
 
-SOURCE_TYPES = {"lfo": LFOSource, "midi_cc": MidiCCSource}
+class PortSource(ModulationSource):
+    """A plugin port as source (docs/zynmod.md): an LV2 CV output ("cv") or control output
+    ("ctl_out") of a processor (proc id, port symbol), id "proc:<id>:<symbol>". Its values never
+    pass through Python: only the modulation renderer (zynmod, a later phase) reads them, so
+    get_value() has none and the tick skips its bindings. Not offered by the UI yet.
+    range: the port's (min, max) for the normalisation (the TTL's; None: -1..1), bipolar if
+    min < 0 < max."""
+
+    stored = True
+    native = True           # needs the modulation renderer
+
+    def __init__(self, source_id, kind, proc, port, range=None, name=None):
+        if kind not in PORT_SOURCE_KINDS:
+            raise ValueError(f"Unknown port source kind '{kind}'")
+        self.kind = kind
+        self.proc = int(proc)
+        self.port = str(port)
+        self.range = tuple(range) if range else None
+        vmin, vmax = self.range or (-1.0, 1.0)
+        super().__init__(source_id, name or self.port, vmin < 0 < vmax)
+
+    @staticmethod
+    def make_id(proc, port):
+        return f"proc:{proc}:{port}"
+
+    def get_value(self, now):
+        return None
+
+    def get_state(self):
+        return {"type": self.kind, "name": self.name, "proc": self.proc, "port": self.port,
+                "range": list(self.range) if self.range else None}
+
+    def get_info(self):
+        info = super().get_info()
+        info.update(proc=self.proc, port=self.port, range=self.range, native=True)
+        return info
+
+
+PORT_SOURCE_KINDS = ("cv", "ctl_out")
+SOURCE_TYPES = {"lfo": LFOSource, "midi_cc": MidiCCSource, "cv": PortSource, "ctl_out": PortSource}
 
 
 def source_from_state(source_id, state):
@@ -277,6 +317,8 @@ def source_from_state(source_id, state):
         return LFOSource(source_id, **{k: v for k, v in state.items() if k in ("rate", "shape", "phase", "name")})
     if kind == "midi_cc":
         return MidiCCSource(source_id, **{k: v for k, v in state.items() if k in ("cc", "chan", "device", "name")})
+    if kind in PORT_SOURCE_KINDS:
+        return PortSource(source_id, kind, **{k: v for k, v in state.items() if k in ("proc", "port", "range", "name")})
     raise ValueError(f"Unknown modulation source type '{kind}'")
 
 
@@ -531,6 +573,8 @@ class ModulationManager:
                 owner = getattr(source, "owner", None)
                 if owner is not None and getattr(owner, "id", None) == proc_id:
                     self.unregister_source(sid)
+                elif isinstance(source, PortSource) and source.proc == proc_id:
+                    self.unregister_source(sid, remove_bindings=True)
 
     def reset(self):
         """Remove all bindings and built-in sources (a snapshot load)"""
@@ -659,7 +703,17 @@ class ModulationManager:
                 continue
             b = dict(b, target=[pid, b["target"][1]], source=remap_source(b["source"]))
             bindings.append(b)
-        return {"sources": dict(state.get("sources", {})), "bindings": bindings}
+        sources = {}
+        for sid, sstate in state.get("sources", {}).items():
+            if isinstance(sstate, dict) and sstate.get("type") in PORT_SOURCE_KINDS:
+                # A plugin port source follows its processor, or goes with it
+                pid = new_id(sstate.get("proc"))
+                if pid is None:
+                    continue
+                sstate = dict(sstate, proc=pid)
+                sid = PortSource.make_id(pid, sstate.get("port"))
+            sources[sid] = sstate
+        return {"sources": sources, "bindings": bindings}
 
     # --------------------------------------------------------------------------
     # Scheduler

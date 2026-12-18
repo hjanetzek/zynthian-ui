@@ -993,6 +993,48 @@ class zynthian_engine_jalv_base(zynthian_engine):
         """The symbols of the plugin's control outputs"""
         return zynthian_lv2.get_plugin_control_outputs(self.plugin_url)
 
+    # Modulation ports (docs/zynmod.md "Port metadata"): the plugin's CV ports and control outputs, for
+    # the modulation renderer's sources and targets. jalv registers a CV port as a JACK audio port named
+    # after its symbol (with JACK metadata signal-type=CV): autoconnect keeps them out of audio routes.
+
+    def get_modulation_ports(self):
+        """{'cv_in': [...], 'cv_out': [...], 'ctl_out': [...]}: the descriptions of
+        zynthian_lv2.get_plugin_mod_ports, each with 'port', its JACK port name (None for control
+        ports, and while jalv's client name isn't known)"""
+        ports = zynthian_lv2.get_plugin_mod_ports(self.plugin_url)
+        jackname = getattr(self, "jackname", None)
+        res = {'cv_in': [], 'cv_out': [], 'ctl_out': []}
+        for info in ports['cv']:
+            info['port'] = f"{jackname}:{info['symbol']}" if jackname else None
+            res['cv_in' if info['is_input'] else 'cv_out'].append(info)
+        for info in ports['ctl_out']:
+            info['port'] = None
+            res['ctl_out'].append(info)
+        return res
+
+    lv2_cv_symbols = ()     # the plugin's CV port symbols, set before jalv starts
+
+    def get_cv_port_names(self):
+        """The JACK names of the plugin's CV ports. Autoconnect calls it: it never queries LV2 data"""
+        jackname = getattr(self, "jackname", None)
+        if not jackname:
+            return []
+        return [f"{jackname}:{symbol}" for symbol in self.lv2_cv_symbols]
+
+    def log_modulation_ports(self):
+        """Log the plugin's CV ports and control outputs (a read-only view for debugging)"""
+        ports = self.get_modulation_ports()
+        if not any(ports.values()):
+            return
+
+        def fmt(p):
+            if p['min'] is None and p['max'] is None:
+                return p['symbol']
+            return f"{p['symbol']} [{p['min']}..{p['max']}]"
+        logging.info(f"jalv {self.jackname}: modulation ports: CV in {[fmt(p) for p in ports['cv_in']]},"
+                     f" CV out {[fmt(p) for p in ports['cv_out']]},"
+                     f" control out {[fmt(p) for p in ports['ctl_out'] if not p['is_latency']]}")
+
     def dyn_range_find(self):
         """Find the controllers with a dynamic range or a value to follow (before the controller screens are made:
         their <sym>_set triggers are not shown, the controller of <sym> stands for them)"""
@@ -1639,11 +1681,15 @@ class zynthian_engine_jalv(zynthian_engine_jalv_base):
             # Look for a custom GUI
             self.custom_gui_fpath = self.get_custom_gui_fpath()
 
+            # The CV ports, known before jalv registers them (autoconnect: get_cv_port_names)
+            self.lv2_cv_symbols = [p['symbol'] for p in zynthian_lv2.get_plugin_cv_ports(self.plugin_url)]
+
             # Instance jalv host with the plugin URI
             self.dyn_range_command()
             output = self.start()
             if not self.proc:
                 raise RuntimeError(f"Can't start jalv for plugin '{self.plugin_name}'")
+            self.log_modulation_ports()
 
         # Get bank & presets info
         self.load_preset_info()

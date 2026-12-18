@@ -6,6 +6,13 @@ analyses, rebase notes). File-disjoint from the code strands. Since 2026-12-15 d
 carries it as one snapshot commit at its top (`strand/docs`, "docs: snapshot of the docs
 branch"), see [README.md](README.md). Hashes here name commits of main or of this branch.
 
+## 2026-12-18: upstream candidates: the zynseq fixes placed into strand upstream (JSON getters, playing list lock, phrase children, pipewire-jack nframes); ZynthianOS check of strand upstream in rebasing-onto-upstream.md
+
+- `252a05d3e` docs: upstream candidates: zynseq JSON getters race, on the #619 branch
+- `7b5ad32dd` docs: upstream candidates: the zynseq playing list race, waiting phrase children, pipewire-jack nframes
+- `6200b489f` docs: upstream candidates: the placed zynseq fixes (JSON getters, playing list lock, phrase children)
+- `651bdfeaa` rebasing-onto-upstream.md: strand upstream's suite also in a ZynthianOS overlay, once per placement round
+
 ## 2026-12-17: notes of the rebase onto tomita af039ebc and the placement (2026-12-17)
 
 - `666478e54` docs: notes of the rebase onto tomita af039ebc and the placement of dev's commits (2026-12-17)

@@ -2471,6 +2471,27 @@ class zynthian_gui(zynthian_websocket_feedback):
         self.screens["add_chain"].set_chain_pos(pos)
         self.show_screen("add_chain")
 
+    def cuia_ctrl_page(self, params=None):
+        """Page the controllers as a control surface does (the window of Admin > Controller
+        Paging: 4 or 8 controllers, i.e. 1 or 2 screens): the active chain's current processor's
+        current controller screen moves by a window. Simulates the page buttons of the Maschine
+        Jam / Mk2 (DrivenByMoss); zynthian's screens and the plugin widgets show the new window.
+
+        Category: navigation
+
+        Params:
+            page (str): "next" (default) / "prev", "+N" / "-N" windows, or "N": window N (0-based).
+        """
+        from zyngui import zynthian_ctrl_paging
+        try:
+            proc = self.chain_manager.active_chain.current_processor
+        except AttributeError:
+            proc = None
+        proc = proc or self.get_current_processor()
+        if proc is not None:
+            step, index = zynthian_ctrl_paging.cuia_params(params)
+            zynthian_ctrl_paging.move_window(proc, step, index)
+
     def cuia_chain_control(self, params=None):
         """Show chain control view.
 

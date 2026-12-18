@@ -208,3 +208,35 @@ def test_qt_window_rows(size, qt_screen):
     s, zs = cc.ctrl_page_window(None)
     assert s == 8 and [z.symbol for z in zs] == [f"s{i}{j}" for i in (4, 5) for j in range(4)]
     assert cc.ctrl_page_show(helm, helm.screens["S9"][0]) and helm.get_current_screen_index() == 9
+
+
+@pytest.mark.parametrize("params, result", [
+    (None, (1, None)), (["next"], (1, None)), (["prev"], (-1, None)), (["+2"], (2, None)),
+    (["-1"], (-1, None)), (["3"], (0, 3)), (["junk"], (0, None)), ([2], (0, 2)),
+])
+def test_cuia_params(params, result):
+    assert cp.cuia_params(params) == result
+
+
+def test_move_window_pages_like_page_buttons(size):
+    p = Proc(5, current=1)
+    assert cp.move_window(p, 1) and p.current == 2          # paging 4: a screen
+    size(8)
+    assert cp.move_window(p, 1) and p.current == 4          # window 1 -> 2 (screen 4, the last)
+    assert not cp.move_window(p, 1) and p.current == 4      # clamped
+    assert cp.move_window(p, -1) and p.current == 2
+    assert cp.move_window(p, index=0) and p.current == 0
+    assert not cp.move_window(p, -1)
+    assert not cp.move_window(Proc(0), 1)
+
+
+def test_tk_cuia_ctrl_page(size):
+    from zyngui.zynthian_gui import zynthian_gui
+    size(8)
+    p = Proc(5, current=0)
+    gui = zynthian_gui.__new__(zynthian_gui)
+    gui.chain_manager = SimpleNamespace(active_chain=SimpleNamespace(current_processor=p))
+    gui.cuia_ctrl_page(["next"])
+    assert p.current == 2
+    gui.cuia_ctrl_page(["0"])
+    assert p.current == 0

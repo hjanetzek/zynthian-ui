@@ -172,6 +172,42 @@ def show_zctrl(processor, zctrl):
     return True
 
 
+def move_window(processor, step=0, index=None):
+    """Page the processor's window as a control surface's page buttons do: by `step` windows, or
+    to window `index` (0-based); the current screen becomes the window's first. Clamped to the
+    screens. Returns True if it moved (CUIA CTRL_PAGE)."""
+    count = len(_screens(processor))
+    if count <= 0:
+        return False
+    n = screens_per_window()
+    current = _current(processor)
+    current = current if current is not None and 0 <= current < count else 0
+    last = (count - 1) // n
+    target = int(index) if index is not None else current // n + int(step)
+    target = max(0, min(last, target))
+    if target * n == current:
+        return False
+    try:
+        processor.set_current_screen_index(target * n)
+    except Exception:
+        return False
+    return True
+
+
+def cuia_params(params):
+    """CTRL_PAGE's parameter: "+N" / "-N" (also "next", "prev") a step, "N" a window index;
+    (step, index)"""
+    p = str(params[0]).strip().lower() if params else "next"
+    if p in ("next", "+"):
+        return 1, None
+    if p in ("prev", "previous", "-"):
+        return -1, None
+    try:
+        return (int(p), None) if p[0] in "+-" else (0, int(p))
+    except (ValueError, IndexError):
+        return 0, None
+
+
 def window(processor):
     """(size, zctrls): the paging size and the processor's window controllers; what the control
     screens give the plugin widgets (uniwidgets: control.ctrl_page_window(processor))"""

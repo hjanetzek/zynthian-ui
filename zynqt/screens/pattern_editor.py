@@ -33,6 +33,38 @@ EDIT_PARAM_TITLES = ("Duration", "Velocity", "Offset", "Stutter speed", "Stutter
                      "Play frequency", "Play chance", "Stutter frequency", "Stutter chance")
 EDIT_PARAM_LAST_MULTI = 1
 
+# The note edit overlay's controls (docs/qt-daw-actions.md "Editing notes"), in its order. kind: "num"
+# (a slider sets every note to the value; − + nudge each note by `nudge`, the knob by `fine`),
+# "options" (‹ › step every note to the previous / next of the common value, the lowest when
+# mixed), "transpose" (− + only: every note a semitone down / up). Values in the shown units
+# (percent params in %, NOTE_PARAMS' "percent" stored 0..1).
+_PARAM = {p["key"]: p for p in NOTE_PARAMS}
+NOTE_EDIT_CONTROLS = (
+    {"key": "velocity", "name": "Velocity", "kind": "num", "min": 1, "max": 127, "step": 1, "nudge": 1, "fine": 1},
+    {"key": "duration", "name": "Duration", "kind": "num", "min": 0.1, "max": None, "step": 0.1, "nudge": 0.5,
+     "fine": 0.1},
+    {"key": "offset", "name": "Offset", "kind": "num", "min": 0, "max": 99, "step": 1, "nudge": 5, "fine": 1},
+    {"key": "transpose", "name": "Transpose", "kind": "transpose"},
+    {"key": "play_chance", "name": "Play chance", "kind": "num", "min": 0, "max": 100, "step": 1, "nudge": 5,
+     "fine": 1},
+    {"key": "play_freq", "name": "Play frequency", "kind": "options"},
+    {"key": "stut_speed", "name": "Stutter count", "kind": "num", "min": 0, "max": 32, "step": 1, "nudge": 1,
+     "fine": 1},
+    {"key": "stut_velfx", "name": "Stutter velocity", "kind": "options"},
+    {"key": "stut_ramp", "name": "Stutter ramp", "kind": "options"},
+    {"key": "stut_freq", "name": "Stutter frequency", "kind": "options"},
+    {"key": "stut_chance", "name": "Stutter chance", "kind": "num", "min": 0, "max": 100, "step": 1, "nudge": 5,
+     "fine": 1},
+)
+
+
+def _fill_key_buffer(keys):
+    """The event keys into zynseq.event_key_buffer (for libseq's change...List); their count"""
+    keys = sorted(keys)[:zynseq.event_key_buffer_size]
+    for i, k in enumerate(keys):
+        zynseq.event_key_buffer[i] = k
+    return len(keys)
+
 
 class PatternEditor(QObject):
     name = "pattern_editor"
@@ -48,6 +80,7 @@ class PatternEditor(QObject):
     modeChanged = Signal()          # edit mode, its parameter, the title
     zoomChanged = Signal()
     windowChanged = Signal()        # the controller's window to show (show_window)
+    noteEditChanged = Signal()      # the note edit overlay: shown, its values
 
     def __init__(self, ui, parent=None):
         super().__init__(parent)
@@ -90,7 +123,14 @@ class PatternEditor(QObject):
         self._block_start = None    # block selection with the knobs: start and end cell [step, row]
         self._block_end = None
         self._cp_offset = [0, 0]    # copied block moved by [steps, rows] (knobs)
-        self.selected_events = None  # selected notes ({event key: True}, zynseq.get_pattern_selection)
+        # The selected notes: a set of event keys (note * MAX_STEPS_PATTERN + step, as
+        # zynseq.get_pattern_selection's), built from rectangles (add / remove), taps (toggle) or
+        # the kit's block; copy, cut, delete, move and EDIT work on them (docs/qt-daw-actions.md)
+        self.selected_events = set()
+        self.select_remove = False  # select mode: a drag removes the notes in the rectangle
+        # The note edit overlay (EDIT, a long press on a note in the daw layout): its notes' keys,
+        # its row (the knobs), whether it changed the pattern, the transpose since it opened
+        self._nedit = None
         self.zoom = 0               # cell size change in pixels (knob 1), as Tk's set_grid_zoom
         self._view_rows = 16        # rows the grid shows (QML), Tk's view_rows
         self._grid_height = 0       # the grid's height in pixels (QML)
@@ -121,6 +161,8 @@ class PatternEditor(QObject):
         self._timer.start()
 
     def hide(self):
+        if self._nedit is not None:
+            self.close_note_edit(True)
         self._shown = False
         self._timer.stop()
         # As zynthian_gui_pated_base.hide: no recording into a pattern that isn't shown, no edit
@@ -239,7 +281,8 @@ class PatternEditor(QObject):
         self.ref_row = offset
         self.libseq.isPatternModified()   # reset the flag
         self._pending = False
-        self.selected_events = None
+        self.selected_events = set()
+        self._nedit = None
         self.copied = None
         # The pattern's zoom (Tk: set_grid_zoom(getPatternZoom()), within the grid's limits; a
         # pattern without one gives garbage)
@@ -255,6 +298,8 @@ class PatternEditor(QObject):
         self.eventsChanged.emit()
         self.cursorChanged.emit()
         self.ccChanged.emit()
+        self.blockChanged.emit()
+        self.noteEditChanged.emit()
         if window:
             self.windowChanged.emit()
 
@@ -382,7 +427,7 @@ class PatternEditor(QObject):
         return [{"step": e.position + e.offset, "row": row_of[e.val1_start], "duration": e.duration,
                  "velocity": e.val2_start, "label": note_label(e), "muted": note_muted(e),
                  "stutter": e.stut_speed, "stutterFx": e.stut_velfx, "stutterMuted": stutter_muted(e),
-                 "selected": bool(self.selected_events) and e.get_key() in self.selected_events}
+                 "selected": e.get_key() in self.selected_events}
                 for e in self._events if e.val1_start in row_of]
 
     @Property(int, notify=playheadChanged)
@@ -623,6 +668,12 @@ class PatternEditor(QObject):
     def _reload_events(self):
         self._events = note_events(self.libseq)
         self.libseq.isPatternModified()
+        # Notes removed (a tap, undo, a cut) leave the selection
+        if self.selected_events:
+            keys = {e.get_key() for e in self._events}
+            if not self.selected_events <= keys:
+                self.selected_events &= keys
+                self.blockChanged.emit()
         self.eventsChanged.emit()
         self.ccChanged.emit()
 
@@ -767,11 +818,22 @@ class PatternEditor(QObject):
             opts.append(("Reset offset, stutter and play settings to defaults", reset, None, None))
         self.ui.show_options("New notes", opts, selected)
 
-    # Block selection, copy / cut / paste (zynthian_gui_pated_base block edit)
+    # Selection, copy / cut / paste (zynthian_gui_pated_base block edit). The selection is a set of
+    # notes: the kit's knobs select a block (Tk); touch adds and removes rectangles and toggles
+    # single notes (select mode), see docs/qt-daw-actions.md "Selecting notes"
 
     @Property(bool, notify=blockChanged)
     def selectMode(self):
         return self.select_mode
+
+    @Property(bool, notify=blockChanged)
+    def selectRemove(self):
+        """Select mode: a drag removes the notes in its rectangle (else it adds them)"""
+        return self.select_remove
+
+    @Property(int, notify=blockChanged)
+    def selectedCount(self):
+        return len(self.selected_events)
 
     @Property("QVariantList", notify=blockChanged)
     def block(self):
@@ -783,35 +845,140 @@ class PatternEditor(QObject):
 
     @Slot()
     def toggleSelectMode(self):
-        """The block edit mode on / off (the Select key)"""
-        self.set_edit_mode(EDIT_MODE_NONE if self.edit_mode == EDIT_MODE_BLOCK else EDIT_MODE_BLOCK)
+        """The select mode on / off (a toolbar's SELECT): touch keeps the selection (to add to it)
+        and starts no block at the cursor (the kit's knob push does, as Tk)"""
+        self.set_edit_mode(EDIT_MODE_NONE if self.edit_mode == EDIT_MODE_BLOCK else EDIT_MODE_BLOCK, touch=True)
+
+    @Slot()
+    def toggleSelectRemove(self):
+        self.select_remove = not self.select_remove
+        self.blockChanged.emit()
 
     @Slot(int, int, int, int)
     def selectBlock(self, step1, row1, step2, row2):
-        """Select the cells between two corners (any order)"""
+        """Select the cells between two corners (any order): the kit's block (knobs)"""
         n_rows = len(self.keymap)
         s1, s2 = sorted((max(0, min(self.steps - 1, step1)), max(0, min(self.steps - 1, step2))))
         r1, r2 = sorted((max(0, min(n_rows - 1, row1)), max(0, min(n_rows - 1, row2))))
         self._block = [s1, r1, s2, r2]
         self.blockChanged.emit()
 
+    def notes_in_rect(self, step1, row1, step2, row2):
+        """The keys of the notes shown in the cells between two corners (any order, inclusive):
+        a note is in when it overlaps the rectangle's steps (its offset and duration included)
+        and its row is in it"""
+        s1, s2 = sorted((step1, step2))
+        r1, r2 = sorted((row1, row2))
+        row_of = {k["note"]: i for i, k in enumerate(self.keymap)}
+        keys = set()
+        for e in self._events:
+            row = row_of.get(e.val1_start)
+            if row is None or not r1 <= row <= r2:
+                continue
+            start = e.position + e.offset
+            end = start + max(e.duration, 0.01)
+            if start < s2 + 1 and end > s1:
+                keys.add(e.get_key())
+        return keys
+
+    @Slot(int, int, int, int, bool)
+    def selectRect(self, step1, row1, step2, row2, remove):
+        """A rectangle dragged in select mode: its notes added to the selection (remove: taken
+        out of it). The kit's block gives way to it"""
+        keys = self.notes_in_rect(step1, row1, step2, row2)
+        if remove:
+            self.selected_events -= keys
+        else:
+            self.selected_events |= keys
+        self._block = None
+        self._block_start = self._block_end = None
+        self.blockChanged.emit()
+        self.eventsChanged.emit()
+
+    @Slot(int, int, result=bool)
+    def toggleSelected(self, step, row):
+        """A tap on a note in select mode: in / out of the selection; False: no note there"""
+        note = self._note(row)
+        start = self.libseq.getNoteStart(step, note) if note is not None else -1
+        if start < 0:
+            return False
+        key = note * zynseq.MAX_STEPS_PATTERN + start
+        if key in self.selected_events:
+            self.selected_events.discard(key)
+        else:
+            self.selected_events.add(key)
+        self.blockChanged.emit()
+        self.eventsChanged.emit()
+        return True
+
+    @Slot()
+    def clearSelection(self):
+        """CLEAR: no note selected (also the kit's block)"""
+        self.selected_events = set()
+        self._block = None
+        self._block_start = self._block_end = None
+        self.blockChanged.emit()
+        self.eventsChanged.emit()
+
+    @Slot()
+    def selectAll(self):
+        """All notes (SELECT held; the kit's bold knob 2 push)"""
+        if self.edit_mode != EDIT_MODE_BLOCK:
+            self.set_edit_mode(EDIT_MODE_BLOCK, touch=True)
+        self.select_block_all()
+        self.blockChanged.emit()
+
     def _block_notes(self, block):
         notes = [self.keymap[r]["note"] for r in range(block[1], block[3] + 1)]
         return min(notes), max(notes)
 
+    def _working_keys(self):
+        """What copy, cut, delete and EDIT work on: the selected notes, else the notes in the
+        kit's block"""
+        if self.selected_events:
+            return set(self.selected_events)
+        if self._block:
+            return self.notes_in_rect(*self._block)
+        return set()
+
+    def _copy_keys(self, keys, cut):
+        """Copy (cut) the notes keys into libseq's pattern buffer. The buffer takes a rectangle
+        (copyPatternBuffer): the other notes in the keys' rectangle are taken out for the copy and
+        put back. Returns (notes copied, [step1, row1, step2, row2] of the copy)"""
+        self._events = note_events(self.libseq)
+        evs = [e for e in self._events if e.get_key() in keys]
+        if not evs:
+            return 0, None
+        s1, s2 = min(e.position for e in evs), max(e.position for e in evs)
+        n1, n2 = min(e.val1_start for e in evs), max(e.val1_start for e in evs)
+        others = [e for e in self._events if e.get_key() not in keys
+                  and s1 <= e.position <= s2 and n1 <= e.val1_start <= n2]
+        for e in others:
+            self.libseq.removeNote(e.position, e.val1_start)
+        n = self.libseq.copyPatternBuffer(self.pattern, s1, s2, n1, n2, cut)
+        for e in others:
+            self.libseq.addNote(e.position, e.val1_start, e.val2_start, e.duration, e.offset)
+            self.libseq.setNoteData(e.position, e.val1_start, e)
+        self.libseq.isPatternModified()
+        rows = [r for r in (self._row_of_note(e.val1_start) for e in evs) if r is not None]
+        rect = [s1, min(rows), s2, max(rows)] if rows else None
+        return n, rect
+
     @Slot(bool)
     def copyBlock(self, cut):
-        """Copy (or cut) the selected block's notes into the pattern buffer; then taps paste it"""
-        if not self._block:
+        """Copy (or cut) the selected notes (the kit's block without a selection) into the
+        pattern buffer; then taps paste it (the knobs move it, SELECT pastes it)"""
+        keys = self._working_keys()
+        if not keys:
+            self.ui.show_info("No notes selected")
             return
-        note1, note2 = self._block_notes(self._block)
         if cut:
             self._flush_pending()
-        n = self.libseq.copyPatternBuffer(self.pattern, self._block[0], self._block[2], note1, note2, cut)
-        if cut:
+        n, rect = self._copy_keys(keys, cut)
+        if cut and n:
             self._changed()
-        if n:
-            self.copied = list(self._block)
+        if n and rect:
+            self.copied = rect
             self._cp_offset = [0, 0]
             self.ui.show_info(f"{'Cut' if cut else 'Copied'} {n} notes: tap where to paste")
         else:
@@ -822,14 +989,19 @@ class PatternEditor(QObject):
 
     @Slot()
     def deleteBlock(self):
-        """Remove the selected block's notes (a cut without keeping the copy)"""
-        if self._block:
-            note1, note2 = self._block_notes(self._block)
-            self._flush_pending()
-            self.libseq.copyPatternBuffer(self.pattern, self._block[0], self._block[2], note1, note2, True)
-            self._changed()
-            self._block = None
-            self.blockChanged.emit()
+        """Remove the selected notes (the kit's block's without a selection)"""
+        keys = self._working_keys()
+        if not keys:
+            return
+        self._flush_pending()
+        for k in keys:
+            note, step = divmod(k, zynseq.MAX_STEPS_PATTERN)
+            self.libseq.removeNote(step, note)
+            self.libseq.playNote(note, 0, self.channel)   # silence it if sounding
+        self.selected_events = set()
+        self._block = None
+        self._changed()
+        self.blockChanged.emit()
 
     @Slot(int, int)
     def pasteAt(self, step, row):
@@ -842,6 +1014,264 @@ class PatternEditor(QObject):
         self._flush_pending()
         self.libseq.pastePatternBuffer(self.pattern, dstep, 0.0, max(-127, min(127, dnote)), False)
         self._changed()
+
+    # The note edit overlay (daw layout: EDIT, a long press on a note). Its controls apply live to
+    # all its notes, without undo snapshots; OK (Done, a tap outside) keeps the changes as one undo
+    # step, Cancel (BACK) restores the pattern as it was when the overlay opened
+
+    def is_daw(self):
+        return getattr(self.ui, "_layout_mode", "keypad") == "daw"
+
+    @Slot()
+    def editSelection(self):
+        """EDIT: the overlay for the selected notes (the kit's block's without a selection)"""
+        keys = self._working_keys()
+        if not keys:
+            self.ui.show_info("No notes selected")
+            return
+        self.open_note_edit(keys)
+
+    @Slot(int, int)
+    def editNoteAt(self, step, row):
+        """A long press on a cell (daw layout): a note's overlay (the selection's if the note is
+        selected in select mode); an empty cell: the new notes' values"""
+        note = self._note(row)
+        if note is None:
+            return
+        start = self.libseq.getNoteStart(step, note)
+        if start < 0:
+            self.entry_options()
+            return
+        self.cursor = [start, row]
+        self.cursorChanged.emit()
+        key = note * zynseq.MAX_STEPS_PATTERN + start
+        if self.select_mode and key in self.selected_events:
+            self.open_note_edit(set(self.selected_events))
+        else:
+            self.open_note_edit({key})
+
+    def open_note_edit(self, keys):
+        if self._nedit is not None:
+            self.close_note_edit(True)
+        self._flush_pending()
+        self._events = note_events(self.libseq)
+        keys = {e.get_key() for e in self._events} & set(keys)
+        if not keys:
+            return
+        self._nedit = {"keys": keys, "dirty": False, "row": 0, "transpose": 0,
+                       "selection": set(self.selected_events)}
+        self.noteEditChanged.emit()
+
+    @Slot(bool)
+    def noteEditClose(self, keep):
+        self.close_note_edit(keep)
+
+    def close_note_edit(self, keep):
+        ne = self._nedit
+        if ne is None:
+            return
+        self._nedit = None
+        if ne["dirty"]:
+            if keep:
+                self._snapshot()
+            else:
+                # Back to the snapshot taken when the overlay opened: the edits as a snapshot,
+                # then undo (the cancelled edit stays as a redo step until the next change)
+                self.libseq.savePatternSnapshot()
+                self.libseq.undoPattern()
+                self.selected_events = ne["selection"]
+                self._pending = False
+            self._reload_events()
+            self.cursorChanged.emit()
+            self.blockChanged.emit()
+        self.noteEditChanged.emit()
+
+    @Property(bool, notify=noteEditChanged)
+    def noteEditOpen(self):
+        return self._nedit is not None
+
+    def _nedit_events(self):
+        keys = self._nedit["keys"] if self._nedit else set()
+        return [e for e in self._events if e.get_key() in keys]
+
+    @Property(str, notify=noteEditChanged)
+    def noteEditTitle(self):
+        evs = self._nedit_events()
+        if len(evs) == 1:
+            e = evs[0]
+            return f"Note {note_name(e.val1_start)} at step {e.position + 1}"
+        return f"{len(evs)} notes"
+
+    @Property(int, notify=noteEditChanged)
+    def noteEditRow(self):
+        return self._nedit["row"] if self._nedit else 0
+
+    def _nedit_control(self, key):
+        return next((c for c in NOTE_EDIT_CONTROLS if c["key"] == key), None)
+
+    def _nedit_max(self, c):
+        return float(self.steps) if c["key"] == "duration" else c["max"]
+
+    @staticmethod
+    def _ev_value(e, key):
+        """A note's value of a control in the shown units"""
+        if key == "velocity":
+            return e.val2_start
+        if key == "duration":
+            return round(e.duration, 2)
+        if _PARAM[key]["kind"] == "percent":
+            return round(100 * getattr(e, key))
+        return getattr(e, key)
+
+    @staticmethod
+    def _fmt(c, v):
+        if c["key"] == "duration":
+            return f"{v:g}"
+        if c["key"] in _PARAM and _PARAM[c["key"]]["kind"] == "percent":
+            return f"{v}%"
+        return str(v)
+
+    @Property("QVariantList", notify=noteEditChanged)
+    def noteEditRows(self):
+        """The overlay's controls: {key, name, kind, text, mixed, value, lo, hi, min, max, step,
+        labels}; mixed: the notes differ (text "mixed lo–hi", the slider shows the range)"""
+        evs = self._nedit_events()
+        if not evs:
+            return []
+        rows = []
+        for c in NOTE_EDIT_CONTROLS:
+            key, kind = c["key"], c["kind"]
+            row = {"key": key, "name": c["name"], "kind": kind, "mixed": False, "value": 0, "lo": 0, "hi": 0,
+                   "min": 0, "max": 1, "step": 1, "labels": []}
+            if kind == "transpose":
+                t = self._nedit["transpose"]
+                row["text"] = f"{t:+d}" if t else "0"
+            else:
+                vals = [self._ev_value(e, key) for e in evs]
+                lo, hi = min(vals), max(vals)
+                row.update(mixed=lo != hi, value=lo, lo=lo, hi=hi)
+                if kind == "options":
+                    labels = list(_PARAM[key]["labels"])
+                    row.update(labels=labels, max=len(labels) - 1)
+                    row["text"] = labels[lo] if lo == hi and 0 <= lo < len(labels) else \
+                        f"mixed: {len(set(vals))} values"
+                else:
+                    row.update(min=c["min"], max=self._nedit_max(c), step=c["step"])
+                    row["text"] = self._fmt(c, lo) if lo == hi else f"mixed {self._fmt(c, lo)}–{self._fmt(c, hi)}"
+            rows.append(row)
+        return rows
+
+    def _set_note_value(self, e, key, v):
+        """Write a control's value (shown units) to the note e"""
+        pos, note = e.position, e.val1_start
+        if key == "velocity":
+            self.libseq.setNoteVelocity(pos, note, int(v))
+        elif key == "duration":
+            # addNote over the note keeps its settings (Pattern::addEvent)
+            self.libseq.addNote(pos, note, e.val2_start, float(v), e.offset)
+        else:
+            p = _PARAM[key]
+            set_note_param(self.libseq, pos, note, p, v / 100 if p["kind"] == "percent" else int(v))
+
+    def _nedit_apply(self, key, value_of):
+        """Every note's value of the control: value_of(current) (None: unchanged), clamped"""
+        c = self._nedit_control(key)
+        if self._nedit is None or c is None or c["kind"] == "transpose":
+            return
+        if c["kind"] == "options":
+            lo, hi = 0, len(_PARAM[key]["labels"]) - 1
+        else:
+            lo, hi = c["min"], self._nedit_max(c)
+        changed = False
+        for e in self._nedit_events():
+            cur = self._ev_value(e, key)
+            v = value_of(cur)
+            if v is None:
+                continue
+            v = max(lo, min(hi, v))
+            v = round(v, 2) if key == "duration" else int(round(v))
+            if v != cur:
+                self._set_note_value(e, key, v)
+                changed = True
+        if changed:
+            self._nedit["dirty"] = True
+            self._reload_events()
+            self.cursorChanged.emit()
+        self.noteEditChanged.emit()
+
+    @Slot(str, float)
+    def noteEditSet(self, key, value):
+        """A slider moved (num) or a choice (options): every note to that value (absolute)"""
+        self._nedit_apply(key, lambda cur: value)
+
+    @Slot(str, int)
+    def noteEditNudge(self, key, sign):
+        """− / + (‹ ›): num and transpose each note by its step (relative); options every note to
+        the step from the common (lowest) value"""
+        c = self._nedit_control(key)
+        if self._nedit is None or c is None or not sign:
+            return
+        sign = 1 if sign > 0 else -1
+        if c["kind"] == "transpose":
+            self._nedit_transpose(sign)
+        elif c["kind"] == "options":
+            base = min(self._ev_value(e, key) for e in self._nedit_events()) if self._nedit_events() else 0
+            self._nedit_apply(key, lambda cur: base + sign)
+        else:
+            self._nedit_apply(key, lambda cur: cur + sign * c["nudge"])
+
+    def _nedit_fine(self, key, d):
+        """A knob turn on the overlay's row: num by the fine step, else as − / +"""
+        c = self._nedit_control(key)
+        if c and c["kind"] == "num":
+            self._nedit_apply(key, lambda cur: cur + d * c["fine"])
+        else:
+            self.noteEditNudge(key, d)
+
+    def _nedit_transpose(self, d):
+        """The overlay's notes a semitone up / down; refused (no change) when a note would leave
+        0..127 or land on another note's start"""
+        ne = self._nedit
+        evs = self._nedit_events()
+        if not evs:
+            return
+        if any(not 0 <= e.val1_start + d <= 127 for e in evs):
+            return
+        others = {(e.position, e.val1_start) for e in self._events if e.get_key() not in ne["keys"]}
+        if any((e.position, e.val1_start + d) in others for e in evs):
+            self.ui.show_info("Can't transpose onto other notes")
+            return
+        for e in evs:
+            self.libseq.removeNote(e.position, e.val1_start)
+            self.libseq.playNote(e.val1_start, 0, self.channel)
+        shift = d * zynseq.MAX_STEPS_PATTERN
+        for e in evs:
+            self.libseq.addNote(e.position, e.val1_start + d, e.val2_start, e.duration, e.offset)
+            self.libseq.setNoteData(e.position, e.val1_start + d, e)
+        moved = {e.get_key() for e in evs}
+        ne["keys"] = {k + shift for k in moved}
+        if self.selected_events & moved:
+            self.selected_events = (self.selected_events - moved) | {k + shift for k in moved & self.selected_events}
+        ne["transpose"] += d
+        ne["dirty"] = True
+        self._reload_events()
+        self.cursorChanged.emit()
+        self.blockChanged.emit()
+        self.noteEditChanged.emit()
+
+    @Slot(int)
+    def setNoteEditRow(self, row):
+        if self._nedit is not None:
+            self._nedit["row"] = max(0, min(len(NOTE_EDIT_CONTROLS) - 1, row))
+            self.noteEditChanged.emit()
+
+    def _nedit_zynpot(self, i, d):
+        """The knobs on the overlay: 3 (and the arrows up / down) the row, 2 its value"""
+        if i == self._ctrl(3):
+            self.setNoteEditRow(self._nedit["row"] + d)
+        elif i == self._ctrl(2):
+            self._nedit_fine(NOTE_EDIT_CONTROLS[self._nedit["row"]]["key"], d)
+        return True
 
     # Edit modes and knobs as zynthian_gui_pated_base / _notes
 
@@ -938,15 +1368,19 @@ class PatternEditor(QObject):
             return f"Velocity: {val}"
         return f"{EDIT_PARAM_TITLES[i]}: {note_param_text(NOTE_PARAMS[i - 2], val)}"
 
-    def set_edit_mode(self, mode):
-        """zynthian_gui_pated_base.set_edit_mode: the block mode starts a block at the cursor;
-        back to none clears the block and the copy"""
+    def set_edit_mode(self, mode, touch=False):
+        """zynthian_gui_pated_base.set_edit_mode: the block mode starts a block at the cursor
+        (touch: keeps the selection, no block); back to none clears the block and the copy"""
         if self.cc_mode and mode in (EDIT_MODE_SINGLE, EDIT_MODE_MULTI, EDIT_MODE_BLOCK):
             mode = EDIT_MODE_NONE
         self.edit_mode = mode
         self.select_mode = mode == EDIT_MODE_BLOCK
-        if mode == EDIT_MODE_BLOCK and not self.copied:
-            self.selected_events = None
+        if mode == EDIT_MODE_BLOCK and touch and not self.copied:
+            self._block = None
+            self._block_start = self._block_end = None
+            self.blockChanged.emit()
+        elif mode == EDIT_MODE_BLOCK and not self.copied:
+            self.selected_events = set()
             self._block_start = list(self.cursor)
             self._block_end = list(self.cursor)
             self._update_block()
@@ -978,7 +1412,7 @@ class PatternEditor(QObject):
 
     def select_block_all(self):
         """All notes, the block their rows over the whole pattern (select_block_all)"""
-        self.selected_events = self.zynseq.get_pattern_selection(self.pattern, 0, self.steps, 0, 127)
+        self.selected_events = set(self.zynseq.get_pattern_selection(self.pattern, 0, self.steps, 0, 127))
         rows = [r for r in (self._row_of_note(k // zynseq.MAX_STEPS_PATTERN) for k in self.selected_events)
                 if r is not None]
         if rows:
@@ -992,14 +1426,15 @@ class PatternEditor(QObject):
         if not self._block:
             return
         note1, note2 = self._block_notes(self._block)
-        self.selected_events = self.zynseq.get_pattern_selection(self.pattern, self._block[0], self._block[2],
-                                                                 note1, note2)
+        self.selected_events = set(self.zynseq.get_pattern_selection(self.pattern, self._block[0], self._block[2],
+                                                                     note1, note2))
         self.eventsChanged.emit()
 
     def clean_selected_events(self):
         if self.selected_events:
-            self.selected_events = None
+            self.selected_events = set()
             self.eventsChanged.emit()
+            self.blockChanged.emit()
 
     def _row_of_note(self, note):
         for i, k in enumerate(self.keymap):
@@ -1188,7 +1623,7 @@ class PatternEditor(QObject):
         """Multi edit: duration (knob 1: 0.1 steps, knob 2: 1) or velocity of the selected notes"""
         if not self.selected_events:
             return
-        n = len(self.selected_events)
+        n = _fill_key_buffer(self.selected_events)
         self._flush_pending()
         if self.edit_param == 0:
             self.libseq.changeDurationList((0.1 if knob == 1 else 1) * dval, zynseq.event_key_buffer, n)
@@ -1222,6 +1657,10 @@ class PatternEditor(QObject):
     def touchBold(self, step, row):
         """A bold press on the grid (zynthian_gui_pated_notes.on_grid_release): the cell's note
         parameters (the selected notes' in an edit mode)"""
+        if self.is_daw() and not self.cc_mode:
+            # the daw layout: the note edit overlay instead of the knobs' parameter mode
+            self.editNoteAt(step, row)
+            return
         note = self._note(row)
         if note is None:
             return
@@ -1733,6 +2172,14 @@ class PatternEditor(QObject):
         return (self.ui.alt_mode and self.edit_mode == EDIT_MODE_NONE) or self.edit_mode == EDIT_MODE_HISTORY
 
     def navigate(self, what):
+        if self._nedit is not None:
+            if what in ("up", "down"):
+                self.setNoteEditRow(self._nedit["row"] + (-1 if what == "up" else 1))
+            elif what in ("left", "right"):
+                self._nedit_fine(NOTE_EDIT_CONTROLS[self._nedit["row"]]["key"], 1 if what == "right" else -1)
+            elif what in ("select", "select_bold"):
+                self.close_note_edit(True)
+            return
         if self.cc_mode:
             self._cc_navigate(what)
             return
@@ -1760,14 +2207,19 @@ class PatternEditor(QObject):
 
     def back(self):
         """BACK (zynthian_gui_pated_base.back_action): clears the selected notes, leaves the edit
-        mode; else the screen goes back"""
+        mode; else the screen goes back. The note edit overlay: Cancel"""
+        if self._nedit is not None:
+            self.close_note_edit(False)
+            return True
         if self.edit_mode == EDIT_MODE_NONE:
             if self.selected_events:
                 self.clean_selected_events()
                 return True
             self.libseq.updateSequenceInfo()
             return False
-        self.selected_events = None if self.edit_mode == EDIT_MODE_BLOCK else self.selected_events
+        if self.edit_mode == EDIT_MODE_BLOCK and not self.copied and self._block is not None:
+            # the kit's block (Tk: BACK drops it); a touch selection stays (CLEAR, BACK again)
+            self.selected_events = set()
         self.set_edit_mode(EDIT_MODE_NONE)
         self.eventsChanged.emit()
         return True
@@ -1779,6 +2231,8 @@ class PatternEditor(QObject):
     def zynpot(self, i, d):
         """Knob 1 zoom (or the duration while editing), 2 the row (block, parameter value), 3 the
         step (block, edit parameter, undo / redo)"""
+        if self._nedit is not None:
+            return self._nedit_zynpot(i, d)
         if self.cc_mode:
             return self._cc_zynpot(i, d)
         m = self.edit_mode
@@ -1820,6 +2274,9 @@ class PatternEditor(QObject):
     def switch_select(self, t="S"):
         """SELECT (zynthian_gui_pated_base.switch_select): short toggles the note / copies, pastes
         the block / ends the edit mode; bold the note's parameters (the selected notes')"""
+        if self._nedit is not None:
+            self.close_note_edit(True)
+            return True
         if self.cc_mode:
             # The CC editor has no block / note edit modes (zynthian_gui_pated_cc.set_edit_mode)
             if t == "S":
@@ -1889,10 +2346,14 @@ class PatternEditor(QObject):
         return {11: "CLIP 1", 15: "CLIP 2", 19: "BLOCK", 23: "NOTES" if self.cc_mode else "CC"}
 
     def bar_actions(self):
-        """The daw bar's context buttons (docs/qt-daw-actions.md) by edit mode: what the kit does
-        with knob pushes, BACK bold (undo / redo), ALT F3 / F4 and knob turns in the edit modes.
-        Touch already adds, removes and drags notes, long presses edit, drags select blocks in the
-        select mode and taps paste the copy; the menu (⋯) has the rest (length, clipboard, files)"""
+        """The daw bar's context buttons (docs/qt-daw-actions.md): what the pattern editor's
+        toolbar (PatternToolbar.qml, shown in the daw layout by every theme) doesn't have. The
+        toolbar has undo / redo, CC / NOTES, the entry values (the CC number), SELECT and the
+        selection's tools; OPT is the menu. Left here: the parameter knobs of the edit modes the kit
+        enters (bold SELECT) and, without multitouch, the zoom. Nothing while the note edit
+        overlay is open (it has its own buttons)"""
+        if self._nedit is not None:
+            return []
         m = self.edit_mode
         ctrl = self._ctrl
         if m in (EDIT_MODE_SINGLE, EDIT_MODE_MULTI):
@@ -1905,41 +2366,22 @@ class PatternEditor(QObject):
                 {"id": "dec", "glyph": "", "title": "Decrease the value", "tap": lambda: self.zynpot(ctrl(2), -1)},
                 {"id": "inc", "glyph": "", "title": "Increase the value", "tap": lambda: self.zynpot(ctrl(2), 1)},
             ]
-        select = {"id": "select", "label": "SELECT", "title": "Select a block (hold: all notes)",
-                  "tap": self.toggleSelectMode, "hold": "V5_ZYNPOT_SWITCH 2,B", "lit": m == EDIT_MODE_BLOCK}
-        if m == EDIT_MODE_BLOCK:
-            if self.copied:
-                # Taps paste the copy (the knobs move it, SELECT pastes it)
-                return [select]
-            block = bool(self._block)
-            return [
-                select,
-                {"id": "copy", "label": "COPY", "title": "Copy the block", "tap": lambda: self.copyBlock(False),
-                 "active": block},
-                {"id": "cut", "label": "CUT", "title": "Cut the block", "tap": "V5_ZYNPOT_SWITCH 2,S", "active": block},
-                {"id": "delete", "label": "DEL", "title": "Delete the block's notes", "tap": self.deleteBlock,
-                 "active": block},
-                {"id": "edit", "label": "EDIT", "title": "Edit the block's notes (duration, velocity)",
-                 "tap": lambda: self.switch_select("B"), "active": block},
-            ]
-        actions = [
-            {"id": "undo", "glyph": "", "title": "Undo (hold: undo all)", "tap": self.undo, "hold": self.undo_all},
-            {"id": "redo", "glyph": "", "title": "Redo (hold: redo all)", "tap": self.redo, "hold": self.redo_all},
-            {"id": "cc", "label": "NOTES" if self.cc_mode else "CC",
-             "title": "Note editor" if self.cc_mode else "CC editor", "tap": "V5_ZYNPOT_SWITCH 0,S"},
-        ]
-        if self.cc_mode:
-            actions.append({"id": "cc_num", "label": f"CC{self.cc_num}", "title": "CC number", "tap": self.pickCc})
-        else:
-            actions.append(select)
+        actions = []
         if not multitouch.current():
-            # no pinch (a mouse, a single-touch screen): the zoom on the bar (MORE's list
-            # when the slots are full), as the arranger's
+            # no pinch (a mouse, a single-touch screen): the zoom on the bar, as the arranger's
             actions += [
                 {"id": "zoom_out", "glyph": "", "title": "Zoom out", "tap": lambda: self.zoomBy(1 / 1.25)},
                 {"id": "zoom_in", "glyph": "", "title": "Zoom in", "tap": lambda: self.zoomBy(1.25)},
             ]
         return actions
+
+    @Slot()
+    def undoAll(self):
+        self.undo_all()
+
+    @Slot()
+    def redoAll(self):
+        self.redo_all()
 
     def cuia_v5_zynpot_switch(self, params):
         """Knob pushes: 0 the CC / note editor, 1 short reset the zoom, bold the length; 2 short

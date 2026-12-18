@@ -589,27 +589,23 @@ def pattern_editor(mode, cc=False, copied=None, block=None):
     return pe, pem
 
 
-def test_pattern_editor_actions_by_mode():
+def test_pattern_editor_actions_by_mode(monkeypatch):
+    """The toolbar (PatternTools.qml) has undo / redo, CC / NOTES, CC#, SELECT and the selection's
+    tools: the bar keeps the edit modes' knobs and, without multitouch, the zoom"""
     pe, pem = pattern_editor(0)
-    assert ids(pe.bar_actions()) == ["undo", "redo", "cc", "select"]
-    d = by_id(pe.bar_actions())
-    assert d["cc"]["tap"] == "V5_ZYNPOT_SWITCH 0,S" and d["cc"]["label"] == "CC"      # knob 0 push
-    assert d["select"]["hold"] == "V5_ZYNPOT_SWITCH 2,B" and d["select"]["lit"] is False   # knob 2 bold
-    assert d["undo"]["hold"] is not None and d["redo"]["hold"] is not None
-    pe, _ = pattern_editor(0, cc=True)
-    assert ids(pe.bar_actions()) == ["undo", "redo", "cc", "cc_num"]
-    assert by_id(pe.bar_actions())["cc"]["label"] == "NOTES" and by_id(pe.bar_actions())["cc_num"]["label"] == "CC7"
-    pe, _ = pattern_editor(pem.EDIT_MODE_BLOCK, block=[0, 0, 3, 2])
-    a = by_id(pe.bar_actions())
-    assert ids(pe.bar_actions()) == ["select", "copy", "cut", "delete", "edit"]
-    assert a["select"]["lit"] is True and a["cut"]["tap"] == "V5_ZYNPOT_SWITCH 2,S"      # knob 2 push: cut
-    assert all(a[k]["active"] for k in ("copy", "cut", "delete", "edit"))
-    pe, _ = pattern_editor(pem.EDIT_MODE_BLOCK)
-    assert not any(by_id(pe.bar_actions())[k]["active"] for k in ("copy", "cut", "delete", "edit"))
-    pe, _ = pattern_editor(pem.EDIT_MODE_BLOCK, copied=[0, 0, 1, 1])
-    assert ids(pe.bar_actions()) == ["select"]                          # taps paste
+    pe._nedit = None
+    monkeypatch.setattr(pem.multitouch, "current", lambda: True)
+    for mode, cc, copied, block in ((0, False, None, None), (0, True, None, None),
+                                    (pem.EDIT_MODE_BLOCK, False, None, [0, 0, 3, 2]),
+                                    (pem.EDIT_MODE_BLOCK, False, [0, 0, 1, 1], None)):
+        pe.edit_mode, pe.cc_mode, pe.copied, pe._block = mode, cc, copied, block
+        assert pe.bar_actions() == []
+    monkeypatch.setattr(pem.multitouch, "current", lambda: False)
+    pe.edit_mode = 0
+    assert ids(pe.bar_actions()) == ["zoom_out", "zoom_in"]
     for mode in (pem.EDIT_MODE_SINGLE, pem.EDIT_MODE_MULTI):
         pe, _ = pattern_editor(mode)
+        pe._nedit = None
         a = pe.bar_actions()
         assert ids(a) == ["param_prev", "param_next", "dec", "inc"]
         for x in a:

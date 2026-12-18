@@ -428,21 +428,74 @@ Rectangle {
                     border.color: Theme.select
                     border.width: root.selectThickness
                 }
+                // Select mode (docs/qt-daw-actions.md "Selecting notes"): a drag adds the notes
+                // in its rectangle to the selection (pe.selectRemove: removes them), a tap
+                // toggles a note, a long press edits (the note edit overlay in the daw layout);
+                // with a copy, a tap pastes it there
                 DragHandler {
-                    enabled: root.pe.selectMode
+                    id: rectDrag
+                    enabled: root.pe.selectMode && !root.pe.hasCopy
                     target: null
                     dragThreshold: 4
                     property var start: null
-                    onActiveChanged: if (active) start = [Math.floor(centroid.pressPosition.x / root.stepWidth),
-                                                          root.nRows - 1 - Math.floor(centroid.pressPosition.y / root.rowHeight)]
-                    onCentroidChanged: if (active && start) root.pe.selectBlock(start[0], start[1],
-                                                Math.floor(centroid.position.x / root.stepWidth),
-                                                root.nRows - 1 - Math.floor(centroid.position.y / root.rowHeight))
+                    property var end: null
+                    function cell(p) {
+                        return [Math.max(0, Math.min(root.steps - 1, Math.floor(p.x / root.stepWidth))),
+                                Math.max(0, Math.min(root.nRows - 1, root.nRows - 1 - Math.floor(p.y / root.rowHeight)))]
+                    }
+                    onActiveChanged: {
+                        if (active) {
+                            start = cell(centroid.pressPosition)
+                            end = cell(centroid.position)
+                        } else if (start && end) {
+                            root.pe.selectRect(start[0], start[1], end[0], end[1], root.pe.selectRemove)
+                            start = null
+                            end = null
+                        }
+                    }
+                    onCentroidChanged: if (active && start) end = cell(centroid.position)
+                }
+                // The rectangle being dragged: the selection's colours adding, the record
+                // colour removing (with its sign)
+                Rectangle {
+                    readonly property var s: rectDrag.start
+                    readonly property var e: rectDrag.end
+                    readonly property bool remove: root.pe.selectRemove
+                    visible: rectDrag.active && s !== null && e !== null
+                    x: s && e ? Math.min(s[0], e[0]) * root.stepWidth : 0
+                    y: s && e ? root.rowY(Math.max(s[1], e[1])) : 0
+                    width: s && e ? (Math.abs(e[0] - s[0]) + 1) * root.stepWidth : 0
+                    height: s && e ? (Math.abs(e[1] - s[1]) + 1) * root.rowHeight : 0
+                    color: remove ? Qt.rgba(Theme.buttonRecord.r, Theme.buttonRecord.g, Theme.buttonRecord.b, 0.25)
+                                  : Theme.selectionFill
+                    border.color: remove ? Theme.buttonRecord : Theme.selectionFrame
+                    border.width: root.selectThickness + 1
+                    Text {
+                        x: 4
+                        y: 2
+                        text: parent.remove ? "−" : "+"
+                        color: parent.border.color
+                        font.bold: true
+                        font.pixelSize: Math.max(12, Math.min(28, root.rowHeight))
+                    }
                 }
                 TapHandler {
-                    enabled: root.pe.selectMode && root.pe.hasCopy
-                    onTapped: (eventPoint) => root.pe.pasteAt(Math.floor(eventPoint.position.x / root.stepWidth),
-                        root.nRows - 1 - Math.floor(eventPoint.position.y / root.rowHeight))
+                    enabled: root.pe.selectMode
+                    longPressThreshold: 0.8
+                    function cell(p) {
+                        return [Math.floor(p.x / root.stepWidth), root.nRows - 1 - Math.floor(p.y / root.rowHeight)]
+                    }
+                    onTapped: (eventPoint) => {
+                        const c = cell(eventPoint.position)
+                        if (root.pe.hasCopy)
+                            root.pe.pasteAt(c[0], c[1])
+                        else
+                            root.pe.toggleSelected(c[0], c[1])
+                    }
+                    onLongPressed: {
+                        const c = cell(point.position)
+                        root.pe.touchBold(c[0], c[1])
+                    }
                 }
                 // zynthian_gui_pated_notes on_grid_press / drag / release: a tap toggles the
                 // note; held (800 ms) without moving: the note's parameters (edit mode); held,
@@ -606,5 +659,11 @@ Rectangle {
             steps: root.steps
             showTail: false
         }
+    }
+
+    // The note edit overlay (EDIT, a long press on a note in the daw layout) over the grid
+    PatternNoteEdit {
+        anchors.fill: parent
+        pe: root.pe
     }
 }

@@ -285,24 +285,30 @@ def test_a_processor_node_gets_its_engines_subtitle(grid):
     assert "\n" not in [n["title"] for n in cc.chainNodes if n["isProcessor"]][0]
 
 
-def test_long_press_daw_opens_the_processors_options_keypad_moves(grid):
+def test_long_press_daw_opens_the_processors_presets_keypad_moves(grid):
     cc, a, b, cm, closed = grid
     nodes = cc.chainNodes
     synth, mixer = (i for i, n in enumerate(nodes) if n["isProcessor"])
-    opened, moved = [], []
+    opened, moved, presets = [], [], []
     cc.ui.openChainScreen = opened.append
+    cc.ui.cuia_bank_preset = lambda: presets.append(cc.ui.current_processor)
     cc.ui.start_move_processor = lambda proc, stay=False: moved.append(proc)
     cm.can_move_processor = lambda proc: True
     cc.ui._layout_mode = "daw"
     cc.ui.control_pane_root = lambda: ""
-    cc.nodeLongPressed(mixer)                   # another processor: selected, its options
+    cc.nodeLongPressed(mixer)                   # another processor: selected, its options, then its presets
     assert cc.ui.current_processor is a.procs[1] and opened == ["processor_options"] and moved == []
+    assert presets == [a.procs[1]]
     assert closed == [1]                        # (a menu of the other one closed first)
     cc.ui.control_pane_root = lambda: "processor_options"
-    cc.nodeLongPressed(cc.chainNode)            # its options shown already: nothing
-    assert opened == ["processor_options"]
+    cc.ui.current_screen = "processor_options"
+    cc.nodeLongPressed(cc.chainNode)            # its options shown: its presets from there
+    assert opened == ["processor_options"] and presets == [a.procs[1]] * 2
+    cc.ui.current_screen = "preset"
+    cc.nodeLongPressed(cc.chainNode)            # its presets shown already: nothing
+    assert presets == [a.procs[1]] * 2
     cc.nodeLongPressed(0)                       # Chain Options: no long press
-    assert opened == ["processor_options"]
+    assert opened == ["processor_options"] and presets == [a.procs[1]] * 2
     cc.ui._layout_mode = "keypad"               # Tk's: move it
     cc.nodeLongPressed(synth)
     assert moved == [a.procs[0]] and opened == ["processor_options"]

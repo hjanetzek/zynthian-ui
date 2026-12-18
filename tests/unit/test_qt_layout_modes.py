@@ -217,8 +217,9 @@ def test_the_drivers_hear_the_same_screens(monkeypatch):
 # --- the daw bar's panel buttons -------------------------------------------------------------------------
 
 @pytest.mark.parametrize("panel, taps, screens", [
-    ("mixer", 3, ["mixer", "launcher", "mixer"]),             # toggles as the custom switch rule says
-    ("chain", 3, ["chain_control", "bank", "chain_control"]),  # chain control, then presets (here banks), back: no cycle on
+    ("mixer", 2, ["mixer", "mixer"]),                         # MIX, PADS, CHAIN: exclusive, the lit one does nothing
+    ("pads", 2, ["launcher", "launcher"]),
+    ("chain", 2, ["chain_control", "chain_control"]),
     ("zs3", 2, ["zs3", "snapshot"]),                          # the V5's ZS3 key
     ("step", 3, ["pattern_editor", "arranger", "pattern_editor"]),   # the sequencer's two views in turn
 ])
@@ -243,15 +244,26 @@ def test_step_from_elsewhere_goes_to_the_sequencer_view_shown_last(monkeypatch):
     assert layout.step_cuia("mixer") == "SCREEN_PATTERN_EDITOR"
 
 
-def test_a_panel_switch_over_a_sheet_leaves_it_as_the_keypad_key_does(monkeypatch):
+def test_a_panel_switch_over_a_sheet(monkeypatch):
     ui = nav_ui("daw", monkeypatch)
     open_options(ui, ("chain_control",))
-    ui.panelSwitch("chain")      # on the options list: CHAIN_CONTROL (not its own screen)
-    assert ui.current_screen == "chain_control"
+    ui.panelSwitch("chain")      # CHAIN is lit (the options over chain control): nothing
+    assert ui.current_screen == "option"
+    ui.panelSwitch("mixer")      # another panel: its screen
+    assert ui.current_screen == "mixer"
+
+
+def test_mix_pads_chain_are_exclusive(monkeypatch):
+    ui = nav_ui("daw", monkeypatch)
+    ui.show_screen("admin")
+    for panel, screen in (("pads", "launcher"), ("mixer", "mixer"), ("chain", "chain_control"),
+                          ("pads", "launcher")):
+        ui.panelSwitch(panel)
+        assert ui.current_screen == screen, panel
 
 
 @pytest.mark.parametrize("history, current, panel", [
-    ([], "mixer", "mixer"), (["mixer"], "launcher", "mixer"),
+    ([], "mixer", "mixer"), (["mixer"], "launcher", "pads"),
     (["mixer"], "chain_control", "chain"), (["mixer", "chain_control"], "preset", "chain"),
     (["mixer"], "pattern_editor", "step"), (["mixer"], "arranger", "step"),
     (["mixer"], "zs3", "zs3"), (["mixer"], "snapshot", "zs3"),

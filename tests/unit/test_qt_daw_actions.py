@@ -805,23 +805,23 @@ def test_the_bar_shows_the_screens_actions_and_overflows(tmp_path):
     import json
     line = next(x for x in out.stdout.splitlines() if x.startswith("RESULT "))
     r = json.loads(line[len("RESULT "):])
-    left = "back mixer chain step zs3"
+    left = "back mixer pads chain step zs3"
     right = "options alt tempo record stop play menu help"
     # 1280x800 at 100 %: every button, four slots for the screen's actions (75 px each)
-    assert r["1280x800@1/0"] == f"{left} [] [] [] [] {right} @75"
-    assert r["1280x800@1/2"] == f"{left} [a0] [a1] [] [] {right} @75"
-    assert r["1280x800@1/4"] == f"{left} [a0] [a1] [a2] [a3] {right} @75"
-    assert r["1280x800@1/6"] == f"{left} [a0] [a1] [a2] [more] {right} @75"
+    assert r["1280x800@1/0"] == f"{left} [] [] [] [] {right} @71"
+    assert r["1280x800@1/2"] == f"{left} [a0] [a1] [] [] {right} @71"
+    assert r["1280x800@1/4"] == f"{left} [a0] [a1] [a2] [a3] {right} @71"
+    assert r["1280x800@1/6"] == f"{left} [a0] [a1] [a2] [more] {right} @71"
     # 150 %: ALT, TEMPO and ⓘ left out: they take the free slots, else go under MORE
     right150 = "options record stop play menu"
-    assert r["1280x800@1.5/0"] == f"{left} [alt] [tempo] [help] {right150} @65"
-    assert r["1280x800@1.5/2"] == f"{left} [a0] [a1] [more] {right150} @65"
-    assert r["1280x800@1.5/6"] == f"{left} [a0] [a1] [more] {right150} @65"
+    assert r["1280x800@1.5/0"] == f"{left} [alt] [tempo] [help] {right150} @60"
+    assert r["1280x800@1.5/2"] == f"{left} [a0] [a1] [more] {right150} @60"
+    assert r["1280x800@1.5/6"] == f"{left} [a0] [a1] [more] {right150} @60"
     # 200 % (640x400): one slot, MORE
     assert r["1280x800@2/0"] == "back mixer chain step zs3 [more] options stop play menu @64"
     assert r["1280x800@2/4"] == "back mixer chain step zs3 [more] options stop play menu @64"
     # 800x480: all of them, narrower
-    assert r["800x480/4"] == f"{left} [a0] [a1] [a2] [a3] {right} @47"
+    assert r["800x480/4"] == f"{left} [a0] [a1] [a2] [a3] {right} @44"
     # taps: the action, its long press, the inactive one (nothing), MORE (the rest), STOP held, TEMPO
     assert r["log"] == "trigger:a0:0 trigger:a0:1 more:a3,a4,a5 press:stop:1 press:tempo:0"
     assert r["log150"] == "more:a2,a3,bar.alt,bar.tempo,bar.help"

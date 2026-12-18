@@ -68,7 +68,20 @@ While modulated, zynthian owns the base: a plugin GUI change of that parameter i
 - `SampledSource`: an external source with timestamped samples (the Anton lanes), "Timed
   sources" below.
 - `PortSource`: a plugin's LV2 CV output or control output (`proc:<id>:<symbol>`), stored, for
-  the native renderer only: no value in Python, not offered yet ([zynmod.md](zynmod.md)).
+  the native renderer only ([zynmod.md](zynmod.md)): never computed in Python (its value is the
+  renderer's monitor value, for the UI). CV outputs are offered while the renderer runs, as sources
+  of CV inputs (phase 1); control outputs later.
+
+## CV inputs as targets (the native renderer)
+
+With the native renderer (`zynlibs/zynmod`, [zynmod.md](zynmod.md) "Phase 1") a plugin's LV2 CV
+input is a target: a pseudo-controller (`CVTargetController`, symbol `cv:<port symbol>`, the TTL's
+range or −1..1, a base) the manager keeps (`cv_target(proc_id, symbol)`, `cv_targets_of(processor)`).
+A binding from a CV output to it is rendered per sample by the renderer, in the same JACK cycle,
+with the maths of this file; the tick never computes it. Depth and base changes go to the renderer
+at once (`set_binding_depth()`, the controller's value). Bindings that would close a loop in the
+JACK graph are refused (`binding_refusal()`, `last_refusal`). Without the renderer nothing of this
+is offered and the rest works as before.
 
 ## Timed sources
 
@@ -212,7 +225,10 @@ Every ZS3 (and so a snapshot's `zs3-0`) gets a `"modulation"` key, next to its M
 ```
 
 - Saved always, also empty, so recalling a ZS3 saved without bindings removes them.
-- Bases are the controllers' saved values, as before.
+- Bases are the controllers' saved values, as before. CV inputs (renderer targets) aren't
+  controllers of their processor: their bases are in `"cv_bases"` (`{"<proc id>:<port symbol>":
+  value}`, only when there are any), and their bindings' targets are `[proc id, "cv:<symbol>"]`
+  ([zynmod.md](zynmod.md) "Phase 1").
 - Only the manager's built-in sources are stored; engine sources are restored by their engine.
 - The plan said "in the chain state". MIDI learn actually lives at ZS3 level (`midi_capture`),
   and bindings may target chainless processors, so they are stored at ZS3 level. Recall still
@@ -242,6 +258,9 @@ Every ZS3 (and so a snapshot's `zs3-0`) gets a `"modulation"` key, next to its M
 | `add_binding(...)`, `remove_binding(b)`, `remove_bindings(target, source_id)`, `get_bindings(target=None, chain_id=None)` | bindings |
 | `is_modulated(zctrl)`, `get_effective_value(zctrl)`, `get_info(zctrl)` | a UI indicator: base, effective value, bindings |
 | `zctrl.supports_modulation()` | offer modulation only where it works |
+| `set_binding_depth(b, depth)` | a binding's depth (the renderer's fast path for its bindings) |
+| `binding_refusal(source, zctrl)`, `last_refusal` | why a source can't be bound to a target ("" if it can) |
+| `renderer_running()`, `refresh_port_sources()`, `cv_target(proc_id, symbol)`, `cv_targets_of(processor)`, `poll_renderer()`, `renderer_stats()` | the native renderer: CV sources and CV inputs ([zynmod.md](zynmod.md)) |
 | `stats` | ticks, sends, deferred sends, tick time |
 
 The Qt UI's learn UX is below ("UX"); scripts can drive the manager through `tools/zyninject.sh`.
@@ -272,9 +291,9 @@ The model, UI independent (`zyngui/zynthian_modulation_ui.py`, tests
 | `indicator(manager, zctrl)` | `(bound, fraction)`: the effective value's position 0..1 while modulated, else -1 |
 | `unsupported_reason(zctrl)` | "" or why a controller can't be modulated |
 | `SourceTracker(manager, window=0.6, threshold=0.04)` | `sample(now)`, `latest(id)`, `is_moving(id)`, `moving()`, `ready` |
-| `list_sources(manager, chain_id, tracker, chain_manager)` | picker entries in order: `chain`, `other` (by chain order), `lfo`, `midi_cc`, `external`; each id, name, kind, group, groupName, chainId, bipolar, value, moving |
+| `list_sources(manager, chain_id, tracker, chain_manager, target=None)` | picker entries in order: `chain`, `other` (by chain order), `lfo`, `midi_cc`, `external`; each id, name, kind, group, groupName, chainId, bipolar, value, moving. CV outputs while the renderer runs; with a target only the sources it can take |
 | `lanes_of(manager, processor)`, `provides_lanes(processor)` | a source processor's lanes (its sources by `owner`) |
-| `target_choices(processors)` | `[(processor, [zctrl])]`: the controllers that take modulation |
+| `target_choices(processors, manager=None, source=None)` | `[(processor, [zctrl])]`: the controllers that take modulation, with the manager also the CV inputs (renderer), with a source only those it can be bound to |
 | `ControllerModulation(manager, zctrl)` | `supported`, `reason`, `bindings()`, `infos(tracker)`, `add(source_id, depth=0.5, mode)`, `set_depth(i, d)`, `nudge_depth(i, steps)`, `set_mode(i, mode)` / `toggle_mode(i)` (keeps its place), `remove(i)`, `new_lfo(rate, shape)` |
 | `LearnModulation(manager, tracker, depth=0.5, on_bound, on_change)` | states `idle` / `target` / `source`: `start(target=None, source_id=None, chain_id=None)`, `set_target(zctrl)`, `pick_source(id)`, `midi_cc(chan, cc, val)`, `poll(now)` (the auto-pick), `candidates()`, `stop()`, `text()` |
 

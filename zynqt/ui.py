@@ -803,17 +803,17 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         if not pair:
             logging.warning(f"no panel '{name}'")
             return
+        if name in zynlayout.EXCLUSIVE_PANELS:
+            # MIX, PADS, CHAIN: their screen; the lit one does nothing
+            if ZynUI.layoutPanel.fget(self) != name:
+                self.run_cuia_text(pair[0])
+            return
         if name == "step":
             # STEP: the pattern editor and the arranger, one after the other; from elsewhere the
             # one shown last
             self.run_cuia_text(zynlayout.step_cuia(self.current_screen, self._last_step_screen))
             return
         short, bold = pair
-        if name == "chain" and self.current_screen in ("preset", "bank"):
-            # CHAIN: chain control <-> the presets, no cycle on to the bank list (the control
-            # pane's back button goes from the presets to the banks)
-            self.run_cuia_text(short)
-            return
         cuia = bold if bold and current_screen_switch({"S": short, "B": bold}, self.get_current_screen()) else short
         self.run_cuia_text(cuia)
 

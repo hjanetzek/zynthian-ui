@@ -29,8 +29,8 @@ ALT, sw0–sw2 Tk's switches (V5: sw0 = OPT, sw1 = BACK, sw2 = the knob 3 key).
 | **add chain** | K3 push (launcher: ALT F3) | main menu only | **ADD** |
 | **move chain** | bold K3 (launcher: bold ALT F3) | chain options → Move | **MOVE** |
 | **chain manager** | bold BACK, bold sw0 | none (← is hidden: the mixer has no history) | **CHAINS** |
-| **ALSA mixer** | bold MIX | main menu only (MIXER toggles the launcher) | **ALSA** |
-| launcher | BACK, PAD | MIXER | – |
+| **ALSA mixer** | bold MIX | main menu only | **ALSA** |
+| launcher | BACK, PAD | PADS | – |
 | main menu | bold sw1 | ≡ | – |
 
 ## Launcher (pads)
@@ -49,7 +49,7 @@ ALT, sw0–sw2 Tk's switches (V5: sw0 = OPT, sw1 = BACK, sw2 = the knob 3 key).
 | **move chain** | bold ALT F3, bold K3 | the mixer's chain options | **MOVE** |
 | **chain manager** | bold BACK, bold sw0 | none (no history: ← hidden) | **CHAINS** |
 | tempo | bold sw2, METRO | TEMPO | – |
-| mixer | BACK, MIX | MIXER (PADS) | – |
+| mixer | BACK, MIX | MIX | – |
 
 ### Copy and paste by touch
 

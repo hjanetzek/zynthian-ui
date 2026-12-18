@@ -1006,20 +1006,25 @@ class ChainControl(QObject):
     @Slot(int)
     def nodeLongPressed(self, i):
         """Long press on a processor node: move it (zynthian_side_chain.on_long_press). The daw
-        layout's chain pane: its options, in the control pane (moving is one of them)"""
+        layout's chain pane: its presets, in the control pane (a tap shows its options there: moving
+        is one of them), opened from its options as their Presets entry does (the pane's
+        breadcrumbs: Options > Bank > Preset)"""
         nodes = getattr(self, "_nodes", None) or self._chain_nodes()
         if 0 <= i < len(nodes) and not isinstance(nodes[i]["proc"], str):
             proc = nodes[i]["proc"]
             if getattr(self.ui, "_layout_mode", "keypad") == "daw":
                 root = getattr(self.ui, "control_pane_root", None)
-                if self.ui.current_processor is proc and callable(root) and root() == "processor_options":
-                    return      # (its options are shown already)
+                in_options = self.ui.current_processor is proc and callable(root) and root() == "processor_options"
+                if in_options and self.ui.current_screen in ("preset", "bank"):
+                    return      # (its presets are shown already)
                 if self.ui.current_processor is not proc:
-                    # (another processor's options shown: closed first, chain control rebuilt)
+                    # (another processor's menu shown: closed first, chain control rebuilt)
                     self._leave_control_pane()
                     if proc in self._processors:
                         self.selectProcessor(self._processors.index(proc))
-                self.ui.openChainScreen("processor_options")
+                if not in_options:
+                    self.ui.openChainScreen("processor_options")
+                self.ui.cuia_bank_preset()
                 return
             if proc in self._processors:
                 self.selectProcessor(self._processors.index(proc))

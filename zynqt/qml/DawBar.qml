@@ -19,7 +19,8 @@ Rectangle {
     // bar keeps one slot (for MORE) and leaves the others out with the buttons around them
     readonly property var buttons: [
         { id: "back", glyph: "", key: 12, prio: 0 },
-        { id: "mixer", label: "MIXER", key: -1, fillKey: 1, prio: 0 },
+        { id: "mixer", label: "MIX", key: -1, fillKey: 1, prio: 0 },
+        { id: "pads", label: "PADS", name: "Pads", key: -1, fillKey: 1, prio: 1.5 },   // a narrow bar: under MORE before STEP, ZS3 and the transport
         { id: "chain", label: "CHAIN", key: -1, fillKey: 2, prio: 0 },
         { id: "step", label: "STEP", name: "Step sequencer", key: -1, fillKey: 6, prio: 1 },
         { id: "zs3", label: "ZS3", name: "ZS3", key: -1, fillKey: 3, prio: 1 },
@@ -132,23 +133,19 @@ Rectangle {
         }
     }
 
-    // Labels: the tempo with the bpm; a panel switch on its second screen names that one (PADS,
-    // PRESET, SNAP: where the next tap goes back from)
+    // Labels: the tempo with the bpm; ZS3 on its second screen names that one (SNAP: where the
+    // next tap goes back from)
     function labelOf(b) {
         const base = zyn.baseScreen
         if (b.id === "tempo")
             return "TEMPO\n" + (zyn.status.tempo || 0).toFixed(1)
-        if (b.id === "mixer" && base === "launcher")
-            return "PADS"
-        if (b.id === "chain" && (base === "preset" || base === "bank"))
-            return base === "bank" ? "BANK" : "PRESET"
         if (b.id === "zs3" && base === "snapshot")
             return "SNAP"
         return b.label || ""
     }
 
     function isLit(id) {
-        if (id === "mixer" || id === "chain" || id === "step" || id === "zs3")
+        if (id === "mixer" || id === "pads" || id === "chain" || id === "step" || id === "zs3")
             return zyn.layoutPanel === id
         // OPT: lit (the indicator) while the screen's options are shown (its toggle)
         if (id === "options")

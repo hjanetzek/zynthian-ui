@@ -38,15 +38,16 @@ PANE_HOSTS = ("chain_control",)
 # Opened from chain control itself (the CHAIN button's presets) they are full size as before
 PANE_SUBSCREENS = ("bank", "preset", "anton_ports", "option")
 
-# The panel buttons of the daw bar: (short, bold) CUIA pairs applied with Tk's custom switch rule
-# (keypad_leds.current_screen_switch: a short press on the shown screen's key runs the bold
-# action), as the V5 keypad's keys. MIXER toggles mixer <-> launcher (the V5's MIX key goes to the
-# ALSA mixer from the mixer instead: the bar has no PAD key, the ALSA mixer is in the main menu);
-# CHAIN is the V5's CTRL key (chain control -> presets -> banks -> back); ZS3 the V5's ZS3 key
-# (ZS3 -> snapshots); STEP the pattern editor and the arranger (step_cuia)
+# The panel buttons of the daw bar: (short, bold) CUIA pairs. MIX, PADS and CHAIN are exclusive
+# (2026-12-18): each its screen (the mixer, the launcher, chain control), a tap on the lit one does
+# nothing (EXCLUSIVE_PANELS; the presets: the chain pane's long press, the control pane's
+# breadcrumbs). ZS3 and STEP apply Tk's custom switch rule (keypad_leds.current_screen_switch: a
+# short press on the shown screen's key runs the bold action), as the V5 keypad's keys: ZS3 the
+# V5's ZS3 key (ZS3 -> snapshots); STEP the pattern editor and the arranger (step_cuia)
 PANEL_SWITCHES = {
-    "mixer": ("SCREEN_AUDIO_MIXER", "SCREEN_LAUNCHER"),
-    "chain": ("CHAIN_CONTROL", "BANK_PRESET"),
+    "mixer": ("SCREEN_AUDIO_MIXER", ""),
+    "pads": ("SCREEN_LAUNCHER", ""),
+    "chain": ("CHAIN_CONTROL", ""),
     "step": ("SCREEN_PATTERN_EDITOR", "SCREEN_ARRANGER"),
     "zs3": ("SCREEN_ZS3", "SCREEN_SNAPSHOT"),
 }
@@ -63,6 +64,8 @@ BAR_CUIAS = {
     "menu": ("MAIN_MENU", ""),
     "help": ("HELP", ""),
 }
+
+EXCLUSIVE_PANELS = ("mixer", "pads", "chain")
 
 # The workflow (keypad_leds.current_workflow) or screen -> the panel button that is lit
 PANEL_OF_WORKFLOW = {"chain_control": "chain", "bank_preset": "chain", "audio_player": "chain",
@@ -141,8 +144,10 @@ def current_panel(workflow, current):
     """The daw bar's panel button that is lit for the screen shown: by the screen (mixer and
     launcher: "mixer", the arranger: "step") or by its workflow (keypad_leds.current_workflow), ""
     for none"""
-    if current in ("mixer", "launcher"):
+    if current == "mixer":
         return "mixer"
+    if current == "launcher":
+        return "pads"
     if current in ("arranger", "note_view"):
         return "step"
     return PANEL_OF_WORKFLOW.get(workflow or "", "")

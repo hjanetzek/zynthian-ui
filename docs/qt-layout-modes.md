@@ -51,30 +51,33 @@ layout the result is pixel-identical to the UI before the split.
 |                               the screen (full width)                                 |
 |                                                                                        |
 +----------------------------------------------------------------------------------------+
-| ← | MIXER | CHAIN | STEP | ZS3 |     (context)     | OPT | ALT | TEMPO | ● | ■ | ▶ | ≡ | ⓘ |  bar
+| ← | MIX | PADS | CHAIN | STEP | ZS3 |   (context)   | OPT | ALT | TEMPO | ● | ■ | ▶ | ≡ | ⓘ |  bar
 +----------------------------------------------------------------------------------------+
 ```
 
 | button | tap | long press | lit |
 |---|---|---|---|
 | ← | `BACK S` (the keypad's BACK key); grey and inactive without a history | `BACK B` (root) | – |
-| MIXER | mixer; on the mixer the launcher, on the launcher the mixer (label PADS there) | = tap | mixer, launcher |
-| CHAIN | chain control; there `BANK_PRESET` (the V5's CTRL key: presets, banks, back; label PRESET / BANK) | = tap | chain control, presets, the special processors' screens |
+| MIX | the mixer; lit: nothing (MIX, PADS, CHAIN are exclusive) | = tap | the mixer |
+| PADS | the launcher; lit: nothing | = tap | the launcher |
+| CHAIN | chain control; lit: nothing (the presets: the chain pane's long press, the control pane's breadcrumbs) | = tap | chain control, presets, the special processors' screens |
 | STEP | the pattern editor (`SCREEN_PATTERN_EDITOR`) | = tap | the pattern editor |
 | ZS3 | the ZS3 list; there the snapshots (the V5's ZS3 key; label SNAP) | = tap | ZS3, snapshots |
 | (context) | the screen's own actions (docs/qt-daw-actions.md: mixer, launcher, pattern editor), the bar's buttons left out, MORE | per action | per action |
-| OPT | `MENU`: the screen's options (the OPT key; the main menu where a screen has none) | = tap | the OPT key's LED |
+| OPT | a toggle of the screen's options (docs/qt-daw-actions.md "OPT"; never the main menu) | = tap | the options shown |
 | ALT | `TOGGLE_ALT_MODE` | = tap | ALT on |
 | TEMPO (bpm) | `TEMPO` (the METRO key) | = tap | – |
 | ● ■ ▶ | `TOGGLE_RECORD`, `STOP`, `TOGGLE_PLAY` (the screens' own handling first, as the keys) | ■: `ALL_NOTES_OFF` | the keys' LEDs (recording, playing) |
 | ≡ | `MAIN_MENU` | = tap | – |
 | ⓘ | `HELP` | = tap | – |
 
-- The panel switches (`zyn.panelSwitch(name)`, the pairs in `layout.PANEL_SWITCHES`) apply Tk's
-  custom switch rule (`keypad_leds.current_screen_switch`): a short press on the shown screen's
-  key runs its bold action, exactly as the keypad's keys and the kits'. MIXER deviates from the
-  V5's MIX key (whose bold action, on the mixer, is the ALSA mixer): the bar has no PAD key, so
-  MIXER toggles mixer and launcher; the ALSA mixer is in the main menu.
+- The panel switches (`zyn.panelSwitch(name)`, `layout.PANEL_SWITCHES`): MIX, PADS and CHAIN
+  are exclusive (2026-12-18, `layout.EXCLUSIVE_PANELS`): each its screen, a tap on the lit one
+  does nothing (no mixer / launcher toggle, no CTRL cycle to the presets and banks: the chain
+  pane's long press and the control pane's breadcrumbs go there). ZS3 and STEP apply Tk's custom
+  switch rule (`keypad_leds.current_screen_switch`): a short press on the shown screen's key runs
+  its bold action, as the keypad's keys. The ALSA mixer is in the main menu (and the mixer's
+  ALSA action).
 - The other buttons send CUIAs (not emulated switches), the same the V5 profile gives the keys
   (`zyn.barPress`, `layout.BAR_CUIAS`).
 - The lit panel: `zyn.layoutPanel` (the screen, or its workflow as the keypad LEDs know it; under
@@ -83,7 +86,7 @@ layout the result is pixel-identical to the UI before the split.
   screen scaling makes the touch targets larger, as Tk's auto font size), buttons at most
   `barButtonWidth`; a narrow window (or screen scaling, Ctrl +/-) shrinks them down to
   `barButtonMinWidth`, then leaves out buttons by priority: ALT first, then TEMPO and ⓘ, then ●,
-  then STEP, ZS3, ■, ▶; ←, MIXER, CHAIN, OPT and ≡ stay. The context area's four slots are
+  then PADS, then STEP, ZS3, ■, ▶; ←, MIX, CHAIN, OPT and ≡ stay. The context area's four slots are
   buttons with priorities in between (one always stays); buttons left out go into the context
   area or under its MORE button (docs/qt-daw-actions.md). On the Duet (1280x800 logical): all 13
   and four slots at 100 %; at 150 % ALT, TEMPO and ⓘ move into the context area; at 200 %
@@ -196,9 +199,10 @@ the bar's OPT (MENU) on chain control opens the processor's options at once inst
   Input, the chain controllers, the processors, MIDI / Audio Output), slim rows of at least the
   finger size (`Theme.fingerPx`, docs/qt-theming.md "Finger size") with the title and a smaller
   subtitle (the MIDI channel, the chain's name). Taps as before: a processor's pages (again: its
-  options), long press (0.5 s, the launcher pads' hold ring fills up meanwhile): its options in
-  the control pane (moving it is one of them; the keypad layout's side chain keeps Tk's long
-  press, move); the other nodes open their menus.
+  options), long press (0.5 s, the launcher pads' hold ring fills up meanwhile): its presets in
+  the control pane, opened from its options (2026-12-18; the breadcrumbs Options > Bank > Preset;
+  before: its options, which a tap shows; the keypad layout's side chain keeps Tk's long press,
+  move); the other nodes open their menus.
 - **The buttons** at the bottom (the finger size high, the theme's bar buttons on the ◀ / ▼ / ▶
   keys' plates): the previous and the next chain (`cc.chainStep`, as ◀ ▶ in control mode;
   dimmed at the ends) and **≡**, which swaps the items for the **list of the chains**
@@ -349,6 +353,8 @@ zynthian-stuff `results/2026-12-06-layout-modes.md` (5, 6).
   (Options > Bank > Preset: a tap jumps back), ✖ close.
 - The preset and bank options beside the lists (2026-12-18, same section): the selected entry's
   options in the info pane's place (the presets' without the rescan).
+- MIX, PADS, CHAIN exclusive (2026-12-18, "The daw layout" above): PADS its own button, a tap on
+  the lit one does nothing; the chain pane's long press opens a processor's presets.
 
 **Next**
 - Multitouch (docs/qt-touch.md "Next"): widget keys that latch without multitouch (uniwidgets'

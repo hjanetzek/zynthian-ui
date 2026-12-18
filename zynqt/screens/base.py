@@ -127,7 +127,8 @@ class SelectorScreen(QObject):
 
     name = ""
     kind = "list"       # "list" (with info pane) or "grid"
-    columns = 4         # grid only
+    columns = 4         # grid only: the screen's own columns (gridColumns: the theme starts from them)
+    grid_columns = 0    # the columns the theme shows (setGridLayout; 0: not reported yet)
     # zynthian_gui_selector's zselector: a counter widget (selcap, position / count of the
     # selectable entries) under the info pane, where Tk shows it (zsel_hidden=False); tiny_ctrls
     # as Tk's (its height). Themes decide whether to draw it (SelectorControls.qml).
@@ -222,7 +223,9 @@ class SelectorScreen(QObject):
         placeholder cells (fill_grid pads with them; the theme without: no empty rows to
         scroll to)"""
         if columns > 0:
-            self.columns = columns
+            # (not self.columns: that is the design value the theme starts from; overwritten, a
+            # theme switch read back the reduced count and reduced it again, 4 -> 3 for good)
+            self.grid_columns = columns
         if placeholders != self.grid_placeholders:
             self.grid_placeholders = placeholders
             self.fill()
@@ -435,7 +438,7 @@ class SelectorScreen(QObject):
         level (enters()), else nothing: it never loads, toggles or runs anything. For the touch
         keypads without switch 1, docs/qt-navigation.md. Grids move, category lists (the engine
         list) switch the category."""
-        step = self.columns if self.kind == "grid" else 1
+        step = (self.grid_columns or self.columns) if self.kind == "grid" else 1
         if what == "up":
             self.move(-step)
         elif what == "down":

@@ -86,26 +86,119 @@ keeps Tk's bold press = edit (kits, parity), with the ring as feedback; the shee
 
 ## Pattern editor (notes and CC)
 
+"now" since 2026-12-18: the toolbar (below) in the daw layout, the bar's context keeps the rest.
+
 | action | kit (V5) | before | now |
 |---|---|---|---|
 | cursor | K3 / K4 turn, arrows | tap a cell | – |
 | add / remove note (CC point) | SEL, K4 push | tap; CC: draw | – |
-| velocity / duration of a note | bold SEL (parameter mode), K2–K4 | hold and drag | – |
-| **note parameters (single edit)** | bold SEL, K4 parameter, K3 value, K2 fine | long press enters the mode; no way to change a value or leave but ← | **◀ ▶ − +** |
-| zoom | K2 turn | pinch | without multitouch: **zoom out / in** (docs/qt-touch.md) |
+| velocity / duration of a note | bold SEL (parameter mode), K2–K4 | hold and drag | – (hold and drag) |
+| **note parameters** | bold SEL, K4 parameter, K3 value, K2 fine | long press: the single edit mode, bar ◀ ▶ − + | long press: the **note edit overlay** |
+| note parameters, kit's edit modes | bold SEL | bar ◀ ▶ − + | bar **◀ ▶ − +** (kept) |
+| zoom | K2 turn | pinch | without multitouch: bar **zoom out / in** (docs/qt-touch.md) |
 | reset zoom / length | K2 push / bold K2 | menu (Grid zoom, Length) | – |
-| menu | OPT (sw0) | OPT | – |
-| play / record the pattern | sw2 / bold sw2, PLAY / REC | ▶ ● | – |
-| **undo / redo** | bold BACK + K4; ALT ← → (↑ ↓: all) | none (menu: Undo all) | **↺ ↻** (hold: all) |
-| **CC / note editor** | K1 push, ALT F4 | none (classic theme's toolbar only) | **CC / NOTES** |
-| **CC number** | K1 turn (CC); bold K1: all CCs | none (classic toolbar) | **CC#** (list) |
-| **block select** | K3 push, ALT F3; K3 / K4 the block | none (classic toolbar); then drag | **SELECT** (lit) |
-| **select all notes** | bold K3 | none | SELECT held |
-| **copy / cut / delete the block** | SEL / K3 push / – | none (classic toolbar) | **COPY CUT DEL** |
-| paste the copy | K3 / K4 move it, SEL | tap where | – |
-| **edit the block's notes (multi)** | bold SEL in the block, K4 / K3 | none | **EDIT**, then ◀ ▶ − + |
+| menu | OPT (sw0) | OPT | OPT |
+| play / record the pattern | sw2 / bold sw2, PLAY / REC | ▶ ● | ▶ ● (the bar's transport) |
+| **undo / redo** | bold BACK + K4; ALT ← → (↑ ↓: all) | bar ↺ ↻ (hold: all) | toolbar **UNDO REDO** (hold: all) |
+| **CC / note editor** | K1 push, ALT F4 | bar CC / NOTES | toolbar **CC / NOTES** |
+| **CC number** | K1 turn (CC); bold K1: all CCs | bar CC# | toolbar: the entry button shows it, a tap the list |
+| new note values | – | menu | toolbar: the entry button (Vel 100 Dur 1 ...) |
+| **select mode** | K3 push, ALT F3; K3 / K4 the block | bar SELECT, then drag a block | toolbar **SELECT** (lit; hold: all notes) |
+| **select notes** | K3 / K4 the block | one block (drag) | drag adds a rectangle, **+ ADD / − REMOVE**, tap toggles a note, **CLEAR** |
+| **copy / cut / delete** | SEL / K3 push / – | bar COPY CUT DEL (the block) | toolbar **COPY CUT DEL** (the selected notes) |
+| paste the copy | K3 / K4 move it, SEL | tap where | tap where |
+| **edit the selected notes** | bold SEL in the block, K4 / K3 | bar EDIT, then ◀ ▶ − + | toolbar **EDIT n**: the note edit overlay |
 | copy / paste the pattern (clipboard) | (bold) ALT F1 / F2 | menu | – (menu) |
-| leave an edit mode | BACK | ← | – (SELECT ends the block mode) |
+| leave an edit mode | BACK | ← | ← (BACK) |
+
+### The toolbar (2026-12-18)
+
+The classic theme's toolbar moved into a shared component, `PatternTools.qml`; every theme shows it
+in the daw layout (`PatternToolbar.qml`: tk / Slate / v4 only there; `+classic/PatternToolbar.qml`:
+classic, EASE and galactica also in the keypad layout, unchanged there, with ▶ ● and Menu):
+
+```
+[UNDO] [REDO] [CC] [Vel 100 Dur 1 ...] [SELECT]                         Pattern 1 (A1) — Chromatic
+[UNDO] [REDO] [CC] [SELECT] [+ ADD] [COPY] [CUT] [DEL] [EDIT 3] [CLEAR]       (selecting)
+```
+
+- No ▶ / ● (the bar's transport) and no Menu (the bar's OPT toggles the pattern menu).
+- Buttons at least `Theme.fingerPx` wide, `fingerMinPx` (at least 40 px) high, themed (Panel,
+  `keyBackground`, `buttonOn`, pill buttons where the theme has them). While selecting, the entry
+  values button makes room for the selection's tools.
+- Undo / redo held (0.8 s): undo all / redo all; SELECT held: select all notes.
+- **Moved from the bar to the toolbar** (no duplicates): undo / redo, CC / NOTES, CC# (the entry
+  button in the CC view), SELECT, COPY, CUT, DEL, EDIT. **Kept on the bar**: the kit's note
+  parameter modes' ◀ ▶ − + (entered with bold SELECT) and, without multitouch, zoom out / in. While
+  the note edit overlay is open the bar's context is empty (it has its own buttons).
+
+### Selecting notes (2026-12-18)
+
+The selection is a set of notes (event keys, `PatternEditor.selected_events`), not one block:
+
+- **SELECT** turns the select mode on (the grid doesn't scroll then). A **drag** adds the notes in
+  its rectangle to the selection: a note is in when its row is and it overlaps the rectangle's
+  steps (long notes count where they sound). The toolbar's **+ ADD / − REMOVE** toggle makes drags
+  take the notes out instead (lit, the record colour). Decided: a toolbar toggle, not a gesture
+  (two-finger or start-on-a-selected-note gestures are ambiguous with pinch and the single tap).
+- The rectangle being dragged shows what it does: the selection colours with **+** while adding,
+  the record colour with **−** while removing.
+- A **tap** on a note toggles it; on an empty cell it does nothing. **CLEAR** empties the selection.
+- Selected notes are framed in the text colour; while selecting with notes selected, the others
+  are dimmed.
+- The selection stays when SELECT is turned off (shown; EDIT and BACK still see it) and when it is
+  turned on again (to add to it); BACK leaves the select mode, a second BACK clears it. Notes removed
+  (a tap outside select mode, undo, a cut) leave it; transposed notes take it with them.
+- **COPY / CUT / DEL / EDIT** work on the selected notes. COPY and CUT then paste where tapped
+  (the copy's first step and lowest row there), as before; a move is CUT + tap. libseq's pattern
+  buffer only takes rectangles (`copyPatternBuffer`): the other notes inside the selection's box are
+  taken out for the copy and put back with all their settings (zynthian-stuff
+  `results/2026-12-18-pattern-editor-issues.txt` 1).
+- The kit is unchanged: K3 push starts Tk's block at the cursor (clearing the selection), the
+  knobs move it, SEL copies the block's notes (when nothing is selected), bold SEL edits them in the
+  MULTI mode; bold K3 selects all.
+
+### Editing notes: the note edit overlay (2026-12-18)
+
+**EDIT** (the selected notes) and, in the daw layout, a **long press on a note** (that note; in
+select mode on a selected note: the selection) open an overlay over the grid (`PatternNoteEdit.qml`,
+a sheet at the right, themed: sheet colours, plates, finger size). A long press on an empty cell opens
+the new notes' values (the options list). Decided: the keypad layout keeps Tk's single edit mode on
+a long press (the kits' knobs, parity); hold-and-drag (velocity / duration) stays as it was.
+
+| control | slider / value | − + (‹ ›) | knob 2 (fine) |
+|---|---|---|---|
+| Velocity (1–127) | absolute: all notes to the value | relative: each note ±1 | ±1 |
+| Duration (0.1–pattern steps) | absolute, 0.1 steps | relative: each ±0.5 | ±0.1 |
+| Offset (0–99 %) | absolute | relative: each ±5 % | ±1 % |
+| Transpose | – (shows the offset since opening, "+2") | relative: a semitone | a semitone |
+| Play chance (0–100 %) | absolute | relative: each ±5 % | ±1 % |
+| Play frequency (NEVER, ALWAYS, PLAY/2 ...) | the label | absolute: all to the previous / next of the common (lowest) value | as ‹ › |
+| Stutter count (0–32, retriggers) | absolute | relative: each ±1 | ±1 |
+| Stutter velocity, ramp, frequency | the label | as Play frequency | as ‹ › |
+| Stutter chance (0–100 %) | absolute | relative: each ±5 % | ±1 % |
+
+- **Mixed values**: the text "mixed 60–100" (numbers) or "mixed: 3 values" (options), in italics;
+  the slider shows the notes' range as a band. A slider touch sets all notes to that value.
+- **Transpose** moves each note a semitone (keymap rows don't matter: a scale's keymap may not show
+  the new note). Refused as a whole when a note would leave 0–127 or land on another note's start
+  ("Can't transpose onto other notes"). zynseq has no "stutter duration": the stutter's count,
+  velocity, ramp, frequency and chance are its parameters.
+- − and + repeat while held.
+- **Live, with a per-opening undo snapshot**: the changes go into the pattern as they are made, without
+  undo steps. **OK** (and a **tap outside**: the changes are live, as Anton's detail panel) keeps them
+  as **one** undo step; **Cancel** or **BACK** restore the pattern as it was when the overlay opened
+  (snapshot + undo: the cancelled edit stays as a redo step until the next change). The selection
+  and the cursor stay as they were (focus returns to the grid).
+- **Knobs and keys**: K4 (knob 3) and ↑ ↓ the row (lit), K3 (knob 2) and ← → its value (fine steps), SELECT
+  OK, BACK Cancel. The toolbar is disabled while it is open.
+- `pe.noteEditOpen`, `noteEditTitle`, `noteEditRows` ({key, name, kind, text, mixed, value, lo, hi,
+  min, max, step, labels}), `noteEditRow`; `editSelection()`, `editNoteAt(step, row)`,
+  `noteEditSet(key, value)`, `noteEditNudge(key, ±1)`, `setNoteEditRow(i)`, `noteEditClose(keep)`.
+- Tests: `tests/unit/test_qt_pattern_editor_selection.py` (selection, overlay, long press, bar),
+  `tests/native/zynseq/test_pattern_editor_selection.py` (copy of a non-rectangular selection, Cancel
+  and OK on the real libzynseq), `tests/unit/test_qt_pattern_toolbar.py` (the toolbar per theme and
+  layout offscreen, the overlay's taps).
 
 ## Arranger
 
@@ -219,7 +312,7 @@ The keypad layout keeps Tk's lists and the V5's CTRL cycle.
 - The launcher's view stays the launcher under a sheet (MixerScreen's launcherMode follows
   zyn.baseScreen; it showed the mixer under the phrase options before).
 - **Later, the same scheme** (an armed mode from a bar button, hold and tap for one-shot, a hint in
-  the top bar): the pattern editor's block copy (SELECT, COPY, then tap where), the mixer's MOVE
+  the top bar): the mixer's MOVE
   (tap the target position). Not done yet.
 - **TODO**: drag-select a range of pads in copy mode (a block of pads: phrases x chains), paste
   it at a target pad.

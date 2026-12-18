@@ -2565,6 +2565,16 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         except (TypeError, ValueError, IndexError):
             return None
 
+    def cuia_ctrl_page(self, params=None):
+        """CTRL_PAGE [next|prev|+N|-N|N]: as zynthian_gui.cuia_ctrl_page, the active chain's
+        current processor's window of controllers pages as a control surface's page buttons do"""
+        from zyngui import zynthian_ctrl_paging
+        chain = self.chain_manager.active_chain
+        proc = getattr(chain, "current_processor", None) or self.current_processor
+        if proc is not None:
+            step, index = zynthian_ctrl_paging.cuia_params(params)
+            zynthian_ctrl_paging.move_window(proc, step, index)
+
     def cuia_chain_control(self, params=None):
         """CHAIN_CONTROL [chain]: the active chain's controls; with a chain position (1-based, 0
         the main chain) that chain becomes the active one first, from every screen (upstream

@@ -157,11 +157,8 @@ class ZynseqBackend:
         return self.zynseq.libseq
 
     def state(self):
-        libseq = self.libseq
-        try:
-            return json.loads(libseq.getState().decode("utf-8"))
-        finally:
-            libseq.freeState()
+        from zynlibs.zynseq.zynseq import take_string  # the real UI only: the playground has its own backend
+        return json.loads(take_string(self.libseq, self.libseq.getState()))
 
     def chain_names(self):
         names = {}

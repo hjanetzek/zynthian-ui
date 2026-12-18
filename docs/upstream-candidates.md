@@ -306,6 +306,16 @@ widget) that letterboxes beside the four controllers.
 |---|---|---|
 | [87d62db6](https://github.com/hjanetzek/zynthian-ui/commit/87d62db6), Qt [e632e780](https://github.com/hjanetzek/zynthian-ui/commit/e632e780) | ready (strand upstream, the Qt part in strand qt; branch widget-sidebar; tests/unit/test_gui_control.py, test_qt_widget_sidebar.py, test VM; Qt VM with FM1Player) | **`SIDEBAR = False` on a widget class** (`zynthian_widget_base.SIDEBAR = True`): `zynthian_gui_control.apply_widget_sidebar()` hides the controller column while the widget is shown (`display_widget`) and brings its previous state back when it goes (`hide_widgets`: another processor or page, select mode; the screen's `hide()`). A `TOGGLE_SIDEBAR` meanwhile wins until the widget is left; the knobs keep their controllers. Needs the chain control fix above for the toggle on the chain control page. Qt: ChainControl does the same from the widget shim view's `sidebar` (uniwidgets 0.7: a declaration's `sidebar = False`, a Tk widget's `SIDEBAR`); collapsed, the column comes back too. Widgets without the attribute: unchanged. |
 
+## Features: controller paging of 8 (branch ctrl-page8)
+
+Control surfaces with 8 encoders (the Maschine Jam / Mk2 through DrivenByMoss here; upstream's
+drivers for 8-knob controllers could announce it too) turn two controller screens at once; the
+screens show which controllers are active.
+
+| Commit | Status | Change |
+|---|---|---|
+| [3989a9a9](https://github.com/hjanetzek/zynthian-ui/commit/3989a9a9), [fec202dc](https://github.com/hjanetzek/zynthian-ui/commit/fec202dc) | ready (branch ctrl-page8, not placed; tests/unit/test_ctrl_paging.py, Arch test VM) | **Admin > Controller Paging (4 / 8)** (`ZYNTHIAN_UI_CTRL_PAGE_SIZE`) and `zyngui/zynthian_ctrl_paging.py`: the paging size (a driver's `announce(owner, 8)` wins over the option), the window (the current screen and its neighbour, aligned on even screens), `show_zctrl()`. Tk's page list colours the window's rows, Qt's page list marks them, the grid layouts show the window's pages as selected; both control screens give plugin widgets `ctrl_page_window()` / `ctrl_page_show()` (uniwidgets API 0.10). For upstream: the module and the admin option stand alone; the Qt parts are the fork's. |
+
 ## Proposals: design ideas to discuss with upstream first (not implemented)
 
 | Area | State | Proposal |

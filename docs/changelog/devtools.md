@@ -8,6 +8,16 @@ devices, profiling, screenshots) and its docs. File-disjoint from the code stran
 an update commit below the docs snapshot (see [README.md](README.md)). Hashes here name commits of
 this branch.
 
+## 2026-12-18: ZynthianOS VMs: versioned bases and overlays (vm_base.sh / vm_new.sh --distro zynthianos), zynthianos_vm.sh --vm NAME, zynctl.sh via webconf, KasmVNC, docs
+
+- `6645a209a` vm_common.sh: distro zynthianos, its base dir and port allocator
+- `a4735a949` zynthianos_vm.sh: --vm NAME for overlays of the ZynthianOS base; wait, update, setup-tests
+- `506eb6a83` vm_base.sh --distro zynthianos: versioned ZynthianOS bases
+- `7a00ded52` vm_new.sh --distro zynthianos: ZynthianOS overlays
+- `4348a569d` --vm NAME of a ZynthianOS VM: zynctl.sh via webconf's /zynws; the port's tools refuse it
+- `01cad4afd` docs: ZynthianOS base and overlays for agents
+- `b51612e11` ZynthianOS VMs: KasmVNC without its WebCodecs video stream; base versions never reuse a name
+
 ## 2026-12-17: Arch VM tools: run_qemu.sh --desktop, qemu_compare.sh on Arch, vm_new.sh ports, vm_base.sh's Nura refresh
 
 - `24a94e7e9` vm_new.sh port NAME [ssh|web|ws]: the web and websocket ports too

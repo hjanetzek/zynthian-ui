@@ -52,6 +52,14 @@ desktop/run_checkout.sh --help
 Stop it with Ctrl+C or the UI's Power > Exit: zynthian saves its state (last_state) and stops its
 engines.
 
+**Screen scaling keys** (Qt UI): Ctrl+Plus (or Ctrl+=, the keypad's +) and Ctrl+Minus make the
+whole UI a step larger or smaller, laid out again as on a screen with larger or smaller pixels;
+Ctrl+0 goes back to Admin > Screen > Screen Scaling's value. Use it to see how a change looks on
+another screen without restarting: `--size 800x480` at 75 % is laid out as a 1067x640 screen, the
+kiosk size at 150 % as the Duet at output scale 2.25. The keys' changes aren't saved (the Admin
+entry is); the CUIAs are `UI_SCALE_UP`, `UI_SCALE_DOWN`, `UI_SCALE_RESET` (e.g. `tools/zynctl.sh
+ui_scale_up` for a headless preview). docs/qt-theming.md, "Screen scaling".
+
 What comes from where:
 
 | | `--runtime package` (default when installed) |
@@ -129,6 +137,8 @@ desktop/preview_qt.sh -- --native checkout                # more run_checkout.sh
 - `-s CUIA`: name and arguments separated by spaces; sent over the UI websocket with
   `tools/zynctl.sh` (port 8370, `NAME:arg,...`), with OSC (`oscsend`, port 1370) when the
   websocket isn't up or uv is missing; a screenshot 2 s after each (`FILE-1.png`, ...).
+- Screen scaling: `ZYNTHIAN_UI_SCREEN_SCALE=150 desktop/preview_qt.sh ...` starts at 150 % (when
+  zynthian_envars.sh doesn't set it), `-s ui_scale_up` / `-s ui_scale_down` step it at run time.
 - zynthian's output: `/tmp/zynthian-qt.log` (`ZYNTHIAN_QT_TIMING=1`: the screens' timings).
 - Without packages it runs a source setup (4.); with neither it says what is missing.
 
@@ -177,3 +187,56 @@ its presence means the directories are complete. Exit status 0 when they are the
 `sidechain.json` or a factory snapshot the user changed stays as it is, one that is missing (deleted,
 or new in zynthian-sys) is copied.
 
+## The theme playground: `desktop/theme_playground.sh`
+
+A dev tool, not zynthian: the Qt UI's real theme QML (`zynqt/qml` and its `+theme` directories,
+loaded with the theme's file selectors as zynthian does) with fake models
+(`zynqt/playground/fakes.py`, the same ones the offscreen QML tests use), no chain manager, JACK or
+OSC behind it, and a sidebar to change live:
+
+- view: theme (tk, classic, galactica, enterprise (shown as EASE), slate, v4), layout (keypad / daw; the daw bar is
+  a stand-in of its height), screen (launcher / mixer / chain_control), window size presets (800x480, 480x320,
+  1280x800, 1920x1200 @1.5 like the Duet, 2400x1080 @2.75 phone landscape, 1024x600) or width,
+  height and pixel ratio, UI scale (Admin > Screen Scaling), animations (Admin > Animations);
+- content: chains and how many of them are MIDI only (no fader / mute header), visible chains
+  (Admin > Visible Chains, 0 auto), phrases, visible pads, clip name length, the selected chain
+  and phrase (the view follows them as it follows the encoders);
+- chain control (`FakeChainControl.qml`): the control layout (v5, grid, grid4x2), the current
+  chain (of "Chains"), its processors, select mode, long names, the screen's pixels per mm and
+  the touch size (the finger size, docs/qt-theming.md); in the daw layout the chain pane, its
+  buttons and chains list work, and Chain Options / MIDI Input / Audio Output open a fake menu
+  (`FakeSelectorScreen.qml`) in the control pane; "Synth widget": the chain's synth gets a fake
+  third-party widget (`FakeTkWidgetArea.qml`, standing in for the widget shim's area) and the top
+  bar (the theme's real `TopBar.qml`, on chain control) its view button (daw layout; the keypad
+  layout shows the shim's strips instead; `--set ccWidget=true`, collapsed:
+  `--prop fakeCc.widgetCollapsed=true`); "Qt widget (filter)": a fake filter widget on the page (in the
+  Grid layout: in the chain pane's lower half; `--set ccQtWidget=true`); "Chain pane (daw)": the chain pane's toggle (also the
+  top bar's first button; `--set ccPane=false`), select mode off by default;
+- the scroll feel of the mixer and launcher (`zynqt/qml/SnapParams.qml`): start distance, axis
+  lock and its angle, snap duration and curve, snap-to-next fraction, flick speed, deceleration
+  and limits, velocity window, overshoot at the ends.
+
+The stage shows the screen at the window's logical size divided by the UI scale and drawn that
+much larger, as zynthian's window does (shrunk to fit when the preset is larger than the
+playground's window; the label above says how much). Drag on it with the mouse or touch.
+"Copy params" prints the current values (SnapParams as QML property lines to paste into
+`SnapParams.qml` as defaults, the rest as JSON) and puts them on the clipboard.
+
+The stage **reloads when a QML file changes** (the UI's or the playground's; the parameters are
+kept, a file that doesn't load leaves the last stage and is retried on the next save; `--no-reload`
+turns it off), so an edit shows without a restart.
+
+```sh
+desktop/theme_playground.sh                     # tk, the Duet's size
+desktop/theme_playground.sh --theme slate --preset 0
+desktop/theme_playground.sh --theme slate --preset 3 --screen chain_control
+# offscreen screenshots: the stage at 100 %, parameters and QML properties set first
+QT_QPA_PLATFORM=offscreen desktop/theme_playground.sh --theme tk --screen chain_control \
+    --set controlLayout='"v5"' --prop 'fakeCc.openedScreen="audio_out"' --shot /tmp/cc.png
+```
+
+It uses the system's python3 when that has PySide6, else `uv run` with PySide6 from PyPI
+(`PLAYGROUND_PYSIDE` sets the requirement). More screens (options list, selector)
+go into `SCREENS` in `zynqt/playground/playground.py`, a Component in `Playground.qml` and the
+models they read in `fakes.py`. `tests/unit/test_qt_playground.py` loads each theme offscreen
+(`playground.py --smoke`).

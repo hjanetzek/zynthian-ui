@@ -220,7 +220,8 @@ def renderer_running(manager):
 
 def can_bind(manager, source, zctrl):
     """True if source can be bound to zctrl (the manager's binding_refusal: CV outputs to CV inputs
-    only, through the renderer)"""
+    and to controllers of jalvs with an automation ring, through the renderer; one writer per
+    target: a controller the renderer drives takes no Python source, and the other way round)"""
     refusal = getattr(manager, "binding_refusal", None)
     if refusal is None:
         return not getattr(source, "native", False)
@@ -235,7 +236,8 @@ def list_sources(manager, chain_id=None, tracker=None, chain_manager=None, targe
     other chains' lanes (in chain order), the LFOs, the MIDI CC sources, others; by name within a
     group (lanes by processor, then lane). Plugin port sources (CV outputs) only while the
     modulation renderer runs (docs/zynmod.md); with a target only the sources it can take (a CV
-    input: CV outputs, without loops; another controller: no CV outputs)"""
+    input: CV outputs, without loops; a jalv controller with an automation ring: CV outputs or
+    Python sources, not both; another controller: no CV outputs)"""
     if manager is None:
         return []
     names = chain_names(chain_manager)
@@ -250,8 +252,7 @@ def list_sources(manager, chain_id=None, tracker=None, chain_manager=None, targe
         native = getattr(s, "native", False)
         if native and not (renderer and s.kind == "cv"):
             continue
-        if target is not None and (native or getattr(target, "is_cv_target", False)) \
-                and not can_bind(manager, s, target):
+        if target is not None and not can_bind(manager, s, target):
             continue
         entries.append(source_entry(s, chain_id, tracker, names))
 
@@ -280,7 +281,8 @@ def provides_lanes(processor):
 def target_choices(processors, manager=None, source=None):
     """[(processor, [zctrl])]: each processor's controllers that take modulation, in screen order
     (no repeats), for "bind to..."; with the manager its CV inputs too (while the renderer runs);
-    with a source only the targets it can be bound to"""
+    with a source only the targets it can be bound to (a CV output: CV inputs, and controllers of
+    jalvs with an automation ring)"""
     out = []
     for proc in processors or ():
         zctrls = []
@@ -288,9 +290,7 @@ def target_choices(processors, manager=None, source=None):
             for z in manager.cv_targets_of(proc):
                 if source is None or can_bind(manager, source, z):
                     zctrls.append(z)
-        if source is not None and getattr(source, "native", False):
-            if zctrls:
-                out.append((proc, zctrls))
+        if source is not None and getattr(source, "native", False) and manager is None:
             continue
         seen = set()
         try:
@@ -549,14 +549,13 @@ class LearnModulation:
         return self._bindable(self.tracker.moving())
 
     def _bindable(self, ids):
-        """The source ids the target can take (CV outputs to CV inputs only, docs/zynmod.md)"""
+        """The source ids the target can take (the manager's binding_refusal, docs/zynmod.md)"""
         if self.target is None or self.manager is None:
             return set(ids)
         out = set()
         for sid in ids:
             source = self.manager.get_source(sid)
-            if source is None or not (getattr(source, "native", False) or getattr(self.target, "is_cv_target", False)) \
-                    or can_bind(self.manager, source, self.target):
+            if source is None or can_bind(self.manager, source, self.target):
                 out.add(sid)
         return out
 

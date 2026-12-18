@@ -65,9 +65,12 @@ SAMPLE_KEEP = 0.25
 WATCH_TIME = 2.0
 
 # The native modulation renderer (zynmod, docs/zynmod.md): ZYNTHIAN_MODULATION_RENDERER=0 switches
-# it off (the Python paths only); its monitor table is read at most MONITOR_RATE times a second
+# it off (the Python paths only); its monitor table is read at most MONITOR_RATE times a second, its
+# configuration checked again every RESYNC_TIME seconds while it renders (the JACK graph may have
+# changed: loops, order edges; a jalv restarted with a new automation area)
 RENDERER_ENV = "ZYNTHIAN_MODULATION_RENDERER"
 MONITOR_RATE = 50
+RESYNC_TIME = 1.0
 # A plugin's CV input as a target: a pseudo-controller with the symbol "cv:<port symbol>"
 CV_PREFIX = "cv:"
 
@@ -534,6 +537,12 @@ class ModulationManager:
         self._r_loops = set()       # bindings left out of the renderer (loops), logged once
         self._r_watching = False
         self._mon_t = 0.0
+        self._resync_t = 0.0
+        # Ring targets (phase 2): jalv controllers the renderer writes through the automation ring
+        self._r_areas = {}          # id(engine) => (area slot, engine, tpi generation, fd)
+        self._r_rtargets = {}       # (proc_id, symbol) => (slot, config, zctrl)
+        self._r_owned = frozenset() # their keys: the tick leaves them alone (one writer per target)
+        self._r_edges = {}          # id(engine) => True with the order edge, False: +1 period (loop, no port)
 
     # --------------------------------------------------------------------------
     # Sources
@@ -926,6 +935,8 @@ class ModulationManager:
             self.renderer = renderer
             self._r_sources, self._r_targets, self._r_bindings = {}, {}, {}
             self._r_loops = set()
+            self._r_areas, self._r_rtargets, self._r_edges = {}, {}, {}
+            self._r_owned = frozenset()
         self.refresh_port_sources()
         with self.lock:
             self._sync_renderer()
@@ -935,7 +946,12 @@ class ModulationManager:
         with self.lock:
             renderer = self.renderer
             self.renderer = None
+            # (zynmod_end gives the ring targets their base and releases them)
+            for slot, config, z in self._r_rtargets.values():
+                self._disown(z)
             self._r_sources, self._r_targets, self._r_bindings = {}, {}, {}
+            self._r_areas, self._r_rtargets, self._r_edges = {}, {}, {}
+            self._r_owned = frozenset()
             self.renderer_routes = ()
             for z in self.cv_targets.values():
                 z.mod_offset = None
@@ -957,8 +973,20 @@ class ModulationManager:
 
     def get_renderer_routes(self):
         """(source port, destination port) pairs the renderer needs (autoconnect keeps them): a CV
-        source's port => the renderer's cv_in_N, its cv_out_N => a CV target's port. No lock: a tuple"""
+        source's port => the renderer's cv_in_N, its cv_out_N => a CV target's port, its order_out =>
+        the order port of a jalv it writes through the ring (where that closes no loop). No lock: a
+        tuple"""
         return self.renderer_routes
+
+    def renderer_area_info(self, proc_id):
+        """The renderer's view of the automation area of a processor's jalv (zynmod_area_info: edge,
+        delay, records, late...), None if it writes none there"""
+        proc = self._processor(proc_id)
+        entry = self._r_areas.get(id(getattr(proc, "engine", None)))
+        r = self.renderer
+        if entry is None or r is None:
+            return None
+        return r.area_info(entry[0])
 
     def renderer_stats(self):
         r = self.renderer
@@ -1067,21 +1095,92 @@ class ModulationManager:
     def _is_cv_source(source):
         return isinstance(source, PortSource) and source.kind == "cv"
 
+    # Ring targets (docs/zynmod.md "Phase 2"): a jalv controller with an automation ring, written
+    # by the renderer (its own ring, frame-stamped) when a CV source modulates it. One writer per
+    # target: a controller the renderer drives takes no Python source (LFO, MIDI CC, lane) and the
+    # tick leaves it alone; its base goes to the renderer (renderer_base_changed).
+
+    def _ring_engine(self, zctrl):
+        """zctrl's engine if the renderer can write zctrl through the engine's automation ring (a
+        jalv with an area, a plain value with a control index), else None"""
+        if zctrl is None or getattr(zctrl, "is_cv_target", False):
+            return None
+        engine = getattr(zctrl, "engine", None)
+        if not self._timed_engine(engine):
+            return None
+        try:
+            if engine.timed_automation_fd() < 0 or not engine.timed_target_ok(zctrl) \
+                    or not zctrl.supports_modulation():
+                return None
+        except Exception:
+            return None
+        return engine
+
+    def _target_sources(self, key, native, exclude=None):
+        """The ids of the present sources (native or Python ones) bound to the target key"""
+        out = []
+        for b in self.bindings:
+            if (b.proc_id, b.symbol) != key or b.source_id == exclude:
+                continue
+            source = self.sources.get(b.source_id)
+            if source is not None and bool(getattr(source, "native", False)) == native:
+                out.append(b.source_id)
+        return out
+
+    def renderer_owns(self, zctrl):
+        """True while the renderer writes zctrl through its engine's ring"""
+        try:
+            return (zctrl.processor.id, zctrl.symbol) in self._r_owned
+        except AttributeError:
+            return False
+
+    def renderer_base_changed(self, zctrl):
+        """A ring target's base changed (its engine's send_controller_value): the renderer's from the
+        next cycle on, nothing to the engine. False if the renderer doesn't drive zctrl"""
+        try:
+            entry = self._r_rtargets.get((zctrl.processor.id, zctrl.symbol))
+        except AttributeError:
+            return False
+        r = self.renderer
+        if entry is None or r is None or entry[2] is not zctrl:
+            return False
+        r.set_base(entry[0], zctrl.value)
+        return True
+
+    def _disown(self, z):
+        if getattr(z, "mod_renderer", None) is self:
+            z.mod_renderer = None
+            z.mod_offset = None
+            z.mod_limits = (0.0, 1.0)
+
     def binding_refusal(self, source, zctrl):
         """Why a source can't be bound to a target ("" when it can): CV sources and CV inputs need
-        the renderer; phase 1 renders CV => CV only; a binding mustn't close a loop in the graph"""
+        the renderer; CV sources modulate CV inputs and controllers of jalvs with an automation ring
+        (no loop refusal there: without the order edge one period later); one writer per
+        controller (CV sources or Python sources); a CV binding mustn't close a loop in the graph"""
         cv_target = getattr(zctrl, "is_cv_target", False)
         native = getattr(source, "native", False)
+        try:
+            key = (zctrl.processor.id, zctrl.symbol)
+        except AttributeError:
+            key = None
         if not (cv_target or native):
+            if key is not None and self._target_sources(key, True, exclude=source.id):
+                return "a CV source drives this controller (one writer per controller: remove that binding first)"
             return ""
         if not self.renderer_running():
             return "needs the modulation renderer (zynmod)"
         if native and source.kind != "cv":
             return "control outputs as sources come in a later version"
-        if native and not cv_target:
-            return "a CV output can modulate CV inputs only (for now)"
         if cv_target and not native:
             return "a CV input can be modulated by CV outputs only (for now)"
+        if native and not cv_target:
+            if self._ring_engine(zctrl) is None:
+                return "this controller can't take a CV source (its engine has no automation ring)"
+            if key is not None and self._target_sources(key, False, exclude=source.id):
+                return ("an LFO, MIDI CC or lane modulates this controller (one writer per controller: "
+                        "remove that binding first)")
+            return ""
         key = (source.id, zctrl.processor.id, zctrl.symbol)
         pairs = [p for k, p in self._renderer_pairs() if k != key]
         return self._loop_reason(self._source_client(source), self._target_client(zctrl), pairs, self._graph())
@@ -1198,6 +1297,46 @@ class ModulationManager:
             want_b[key] = (b, rank, source, z)
         self._r_loops = loops
 
+        # Ring targets: CV sources => controllers of jalvs with an automation ring
+        want_rb = {}    # binding key => (binding, rank, source, zctrl)
+        want_rt = {}    # (proc_id, symbol) => (zctrl, engine)
+        for rank, b in enumerate(self.bindings):
+            if is_cv_symbol(b.symbol):
+                continue
+            source = self.sources.get(b.source_id)
+            if not self._is_cv_source(source):
+                continue
+            z = self._resolve(b.proc_id, b.symbol)
+            engine = self._ring_engine(z)
+            sinfo = self._port_info(source.proc, "cv_out", source.port)
+            if engine is None or sinfo is None or not sinfo.get("port"):
+                continue
+            want_s[source.id] = (source, sinfo["port"])
+            want_rt[(b.proc_id, b.symbol)] = (z, engine)
+            want_rb[(b.source_id, b.proc_id, b.symbol)] = (b, rank, source, z)
+
+        # Their jalvs' areas, and the order edges: renderer => jalv, unless the jalv feeds one of
+        # the renderer's sources (the edge would close a loop): then its records are stamped one
+        # period ahead, as for a jalv without an order port (constant either way)
+        want_a = {}     # id(engine) => (engine, fd, generation, order port, edge)
+        if want_rt:
+            if graph is None:
+                graph = self._graph()
+            src_clients = {self._source_client(source) for source, _ in want_s.values()}
+            for z, engine in want_rt.values():
+                if id(engine) in want_a:
+                    continue
+                order_port = engine.timed_automation_order_port() \
+                    if hasattr(engine, "timed_automation_order_port") else None
+                client = order_port.split(":", 1)[0] if order_port else getattr(engine, "jackname", None)
+                edge = bool(order_port) and not (self._reachable(graph, client) & src_clients)
+                want_a[id(engine)] = (engine, engine.timed_automation_fd(), getattr(engine, "tpi_generation", 0),
+                                      order_port, edge)
+                if order_port and not edge and self._r_edges.get(id(engine)) is not False:
+                    logging.info(f"Modulation renderer => {client}: no order edge (it feeds a CV source of the "
+                                 f"renderer: a loop), its records one period ahead")
+        self._r_edges = {aid: a[4] for aid, a in want_a.items()}
+
         # Learn: while a UI watches the sources, every CV output that no target feeds
         self._r_watching = self.sources_watched()
         if self._r_watching:
@@ -1206,6 +1345,9 @@ class ModulationManager:
             fed = set()
             for _, t in pairs:
                 fed |= self._reachable(graph, t)
+            for engine, fd, gen, order_port, edge in want_a.values():
+                if edge:
+                    fed |= self._reachable(graph, order_port.split(":", 1)[0])
             for source in self.sources.values():
                 if len(want_s) >= zynmod.MAX_CV_IN:
                     break
@@ -1216,9 +1358,28 @@ class ModulationManager:
                     want_s[source.id] = (source, sinfo["port"])
 
         removed = False
-        for key in [k for k in self._r_bindings if k not in want_b]:
+        for key in [k for k in self._r_bindings if k not in want_b and k not in want_rb]:
             r.remove_binding(self._r_bindings.pop(key)[0])
             removed = True
+        # ring targets gone, or moved to another area (a restarted jalv) or control index
+        for tkey, (slot, config, z) in list(self._r_rtargets.items()):
+            want = want_rt.get(tkey)
+            area = self._r_areas.get(config[0])
+            if want is None or want[0] is not z or area is None or want_a.get(config[0]) is None \
+                    or want_a[config[0]][1:3] != (area[3], area[2]) or config[1] != z.graph_path:
+                r.remove_target(slot)
+                del self._r_rtargets[tkey]
+                for key in [k for k in self._r_bindings if (k[1], k[2]) == tkey]:
+                    del self._r_bindings[key]
+                self._disown(z)
+                removed = True
+        # areas no longer needed or replaced (a restarted jalv: a new area)
+        for aid, (slot, engine, gen, fd) in list(self._r_areas.items()):
+            want = want_a.get(aid)
+            if want is None or want[1:3] != (fd, gen):
+                r.close_area(slot)
+                del self._r_areas[aid]
+                removed = True
         for sid in [k for k in self._r_sources if k not in want_s]:
             removed = True
             r.remove_source(self._r_sources.pop(sid)[0])
@@ -1261,9 +1422,52 @@ class ModulationManager:
                     r.set_target_map(entry[0], zmap)
                     self._r_targets[tkey] = (entry[0], mkey)
                 r.set_base(entry[0], z.value)
-        for key, (b, rank, source, z) in want_b.items():
+        for aid, (engine, fd, gen, order_port, edge) in want_a.items():
+            if aid in self._r_areas:
+                continue
+            slot = r.open_area(fd, order_port)
+            if slot < 0:
+                logging.warning(f"The modulation renderer can't write the automation ring of "
+                                f"{getattr(engine, 'jackname', engine)} ({slot})")
+                continue
+            self._r_areas[aid] = (slot, engine, gen, fd)
+        for aid, (slot, engine, gen, fd) in self._r_areas.items():
+            # the edge decides the stamping only through the JACK connection (made or removed by
+            # autoconnect from the routes below); a loop: the order port isn't watched either
+            r.set_area_order(slot, -1 if want_a[aid][4] else 0)
+        for tkey, (z, engine) in want_rt.items():
+            area = self._r_areas.get(id(engine))
+            if area is None:
+                continue
+            zmap = zynmod.map_of(z)
+            flags = zynmod.tpi_flags_of(z)
+            config = (id(engine), z.graph_path, zmap.key(), flags)
+            entry = self._r_rtargets.get(tkey)
+            if entry is not None and entry[1][3] != flags:
+                r.remove_target(entry[0])
+                for key in [k for k in self._r_bindings if (k[1], k[2]) == tkey]:
+                    del self._r_bindings[key]
+                del self._r_rtargets[tkey]
+                entry = None
+                removed = True
+            if entry is None:
+                slot = r.add_tpi_target(area[0], z.graph_path, zmap, z.value, flags)
+                if slot < 0:
+                    logging.warning(f"The modulation renderer has no ring target left for {tkey}")
+                    continue
+                self._r_rtargets[tkey] = (slot, config, z)
+            else:
+                if entry[1] != config:
+                    r.set_target_map(entry[0], zmap)
+                    self._r_rtargets[tkey] = (entry[0], config, z)
+                r.set_base(entry[0], z.value)
+            z.mod_renderer = self
+        for key, (b, rank, source, z) in list(want_b.items()) + list(want_rb.items()):
             s_entry = self._r_sources.get(source.id)
-            t_entry = self._r_targets.get((b.proc_id, z.port_symbol))
+            if is_cv_symbol(b.symbol):
+                t_entry = self._r_targets.get((b.proc_id, z.port_symbol))
+            else:
+                t_entry = self._r_rtargets.get((b.proc_id, b.symbol))
             if s_entry is None or t_entry is None:
                 continue
             config = (b.curve, b.mode, b.lo, b.hi, rank, s_entry[0], t_entry[0])
@@ -1289,12 +1493,25 @@ class ModulationManager:
             timer.daemon = True
             timer.start()
 
+        self._r_owned = frozenset(self._r_rtargets)
+        self._resync_t = monotonic()
         routes = tuple(sorted((port, r.source_port(slot)) for slot, _, port in self._r_sources.values()))
         routes += tuple(sorted((r.target_port(slot), self.cv_targets[tkey].port)
                                for tkey, (slot, _) in self._r_targets.items() if tkey in self.cv_targets))
+        order_out = r.order_port() if hasattr(r, "order_port") else None
+        if order_out:
+            routes += tuple(sorted((order_out, want_a[aid][3]) for aid in self._r_areas
+                                   if want_a[aid][4] and want_a[aid][3]))
         if routes != self.renderer_routes:
             self.renderer_routes = routes
             self._request_routes()
+
+    @staticmethod
+    def _ring_fd(engine):
+        try:
+            return engine.timed_automation_fd()
+        except Exception:
+            return -1
 
     def _renderer_gc(self, renderer):
         if renderer is self.renderer:
@@ -1327,7 +1544,15 @@ class ModulationManager:
         if not force and 0 <= now - self._mon_t < 1.0 / MONITOR_RATE:
             return False
         self._mon_t = now
-        if self.sources_watched(now) != self._r_watching:
+        resync = self.sources_watched(now) != self._r_watching
+        if self._r_bindings and now - self._resync_t >= RESYNC_TIME:
+            # the graph may have changed (loops, order edges), a jalv restarted (a new area)
+            resync = True
+        for slot, engine, gen, fd in list(self._r_areas.values()):
+            if getattr(engine, "tpi_generation", None) != gen or self._ring_fd(engine) != fd:
+                resync = True
+        if resync:
+            self._resync_t = now
             with self.lock:
                 self._sync_renderer()
         try:
@@ -1352,9 +1577,11 @@ class ModulationManager:
         for (sid, pid, symbol), _ in list(self._r_bindings.items()):
             b = next((x for x in self.bindings if (x.source_id, x.proc_id, x.symbol) == (sid, pid, symbol)), None)
             if b is not None:
-                modes.setdefault((pid, symbol[len(CV_PREFIX):]), set()).add(b.mode)
-        for tkey, (slot, _) in list(self._r_targets.items()):
-            z = self.cv_targets.get(tkey)
+                tkey = (pid, symbol[len(CV_PREFIX):]) if is_cv_symbol(symbol) else ("ring", pid, symbol)
+                modes.setdefault(tkey, set()).add(b.mode)
+        targets = [(tkey, slot, self.cv_targets.get(tkey)) for tkey, (slot, _) in list(self._r_targets.items())]
+        targets += [(("ring",) + tkey, slot, z) for tkey, (slot, _, z) in list(self._r_rtargets.items())]
+        for tkey, slot, z in targets:
             m = mon_t.get(slot)
             if z is None or m is None or not m.active:
                 continue
@@ -1362,7 +1589,8 @@ class ModulationManager:
             if "set" in tmodes and m.base != z.value:
                 # the base a "set" binding made: kept (stored, shown), not sent back
                 z._set_value(m.base)
-                self.cv_bases[tkey] = z.value
+                if tkey[0] != "ring":
+                    self.cv_bases[tkey] = z.value
                 z.is_dirty = True
             if "modulate" in tmodes:
                 z.mod_offset = m.pos - z.value2pos(z.value)
@@ -1425,11 +1653,13 @@ class ModulationManager:
             now = monotonic()
         self.stats["ticks"] += 1
         sources = self.sources
+        owned = self._r_owned      # the renderer writes these through their rings: one writer
         ahead = now + TIMED_LEAD    # timed engines: when this tick's values take effect
         offsets = {}    # key => [zctrl, offset, lo, hi, timed (all its sources known for ahead)]
         for b in self.bindings:
             source = sources.get(b.source_id)
-            if source is None or getattr(source, "native", False) or is_cv_symbol(b.symbol):
+            if source is None or getattr(source, "native", False) or is_cv_symbol(b.symbol) \
+                    or (b.proc_id, b.symbol) in owned:
                 # the renderer's (or nobody's): never computed here
                 continue
             zctrl = self._resolve(b.proc_id, b.symbol)
@@ -1467,6 +1697,13 @@ class ModulationManager:
             entry = offsets.get(key)
             if entry is None or entry[0] is not zctrl:
                 del self.targets[key]
+                if key in owned:
+                    # Handed over to the renderer: nothing more from here (no release: the
+                    # renderer's records follow, every cycle while Python's may still be due)
+                    zctrl.tpi_slot = zctrl.tpi_t = zctrl.tpi_v = None
+                    for queue in list(self.ring_pending.values()) + list(self.pending.values()):
+                        queue.pop(key, None)
+                    continue
                 if zctrl.mod_offset is not None:
                     zctrl.mod_offset = None
                     zctrl.mod_limits = (0.0, 1.0)

@@ -117,7 +117,8 @@ def test_unlearn_option_without_processor():
                                             show_options=lambda title, opts, selected=0, help_fpath=None:
                                             menus.append(opts)),
                          exit_midi_learn=lambda: None, _is_key_range=lambda: False, refresh_bindings=lambda: None,
-                         midi_learn=lambda *a: None, midi_unlearn_action=lambda: None)
+                         midi_learn=lambda *a: None, midi_unlearn_action=lambda: None,
+                         midi_restore_defaults_action=lambda: None)
     co.show_controller_options(cc, 0)
     unlearn = next(action for label, action, *_ in menus[-1] if label == "Unlearn [CH1, CC22]")
     unlearn()

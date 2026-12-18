@@ -85,6 +85,8 @@ class ProcessorOptions(SelectorScreen):
                                info="Undo the last parameter randomization."))
         e.append(entry("Clean MIDI-learn", lambda x: self.midi_clean(), icon="delete_presets.png",
                        info="Remove CC bindings from all parameters in this processor."))
+        e.append(entry("Restore MIDI-learn Defaults", lambda x: self.midi_restore(), icon="delete_presets.png",
+                       info="Clear all CC bindings in this processor and re-apply its engine's default bindings."))
         e.append(entry("Info", lambda x: self.show_details(), icon="info.png",
                        info="Show information about this processor."))
 
@@ -245,3 +247,8 @@ class ProcessorOptions(SelectorScreen):
         p = self.processor
         self.ui.confirm(f"Do you want to clean MIDI-learn for ALL controls in {p.name}?",
                         lambda: self.chain_manager.clean_midi_binding(p))
+
+    def midi_restore(self):
+        p = self.processor
+        self.ui.confirm(f"Do you want to restore MIDI-learn to defaults for ALL controls in {p.name}?",
+                        lambda: self.chain_manager.restore_default_midi_binding(p))

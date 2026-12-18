@@ -2163,3 +2163,14 @@ class ChainControl(QObject):
             self.refresh_bindings()
         self.ui.confirm(question + "?", clean)
 
+    def midi_restore_defaults_action(self):
+        """Restore the engine's default MIDI bindings of all controllers of the current processor
+        (confirmed; zynthian_gui_control.midi_restore_defaults_action)"""
+        proc = self.ui.current_processor
+        if proc is None:
+            return
+
+        def restore():
+            self.chain_manager.restore_default_midi_binding(proc)
+            self.refresh_bindings()
+        self.ui.confirm(f"Do you want to restore default MIDI-learn for ALL controls in {proc.get_name()}?", restore)

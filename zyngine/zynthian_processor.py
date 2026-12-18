@@ -368,6 +368,9 @@ class zynthian_processor:
             preset_id = preset_info[0]
             preset_name = preset_info[2]
             preset_index = self.find_preset_index_by_id(preset_id)
+            # Favourites are keyed by the id's string (zynthian_engine.toggle_preset_fav); some
+            # engines' ids are lists (FluidSynth), which can't be dict keys
+            preset_id = str(preset_id)
         else:
             return False
 
@@ -911,6 +914,8 @@ class zynthian_processor:
                 for symbol, ctrl_state in state["controllers"].items():
                     if "value" in ctrl_state:
                         try:
+                            if self.controllers_dict[symbol].not_automatic:
+                                continue
                             self.controllers_dict[symbol].set_ignore_engine_fb(2.0)
                             #logging.debug(f"Ignoring next engine FB for {symbol}")
                         except Exception as e:
@@ -922,7 +927,9 @@ class zynthian_processor:
                     zctrl = self.controllers_dict[symbol]
                     reconfig = False
                     # (a trigger has no state: restoring a value would fire it)
-                    if "value" in ctrl_state and not zctrl.is_trigger:
+                    # Not restored when not to be automated (LV2 pprops:notAutomatic), also
+                    # from snapshots saved before the controller was marked so
+                    if "value" in ctrl_state and not zctrl.is_trigger and not zctrl.not_automatic:
                         zctrl.set_value(ctrl_state["value"], True)
                     if "midi_cc_momentary_switch" in ctrl_state:
                         zctrl.midi_cc_momentary_switch = ctrl_state['midi_cc_momentary_switch']

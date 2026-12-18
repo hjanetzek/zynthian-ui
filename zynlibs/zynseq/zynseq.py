@@ -31,6 +31,28 @@ from zyngine import zynthian_controller
 from zyngine.zynthian_signal_manager import zynsigman
 from zynlibs.zynaudioplayer import *
 
+def declare_string_functions(libseq):
+    """ctypes declarations of the libseq functions that return a new string per call, which the caller frees with
+    libseq.freeState() (see take_string()). The result is a c_void_p: a c_char_p would be copied and the pointer lost."""
+    for name in ("getState", "getPatternState", "convertToJson", "convertPattern"):
+        getattr(libseq, name).restype = ctypes.c_void_p
+    libseq.getPatternState.argtypes = [ctypes.c_uint32]
+    libseq.convertToJson.argtypes = [ctypes.c_char_p]
+    libseq.convertPattern.argtypes = [ctypes.c_char_p]
+    libseq.freeState.argtypes = [ctypes.c_void_p]
+    libseq.freeState.restype = None
+
+
+def take_string(libseq, ptr):
+    """The string at PTR, returned by a function declared by declare_string_functions(), decoded; frees it.
+    Returns None for NULL (convertPattern() on error)."""
+    if not ptr:
+        return None
+    try:
+        return ctypes.string_at(ptr).decode("utf-8")
+    finally:
+        libseq.freeState(ptr)
+
 # -------------------------------------------------------------------------------
 # Zynthian Step Sequencer Library Wrapper
 #
@@ -102,10 +124,15 @@ FOLLOW_ACTION_ABSOLUTE  = 2
 
 SEQ_MAX_COLUMNS = 8
 
+# Local transport clients: libzynseq keeps them as bits of a uint32_t, 255 means all of them
+TRANSPORT_CLIENT_IDS = {"zynseq": 1, "metro": 2}  # As in constants.h
+TRANSPORT_CLIENT_ALL = 255
+TRANSPORT_CLIENT_MAX = 31
+
 LAUNCHER_COLS = 33          # Quantity of launcher columns (16 MIDI channels 16 Clippy + phrase launchers)
 PHRASE_CHANNEL = 32
 
-CHANNEL_CHARS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P'
+CHANNEL_CHARS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P',
                  'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z', 'Γ', 'Δ', 'Λ', 'Π', 'Σ', 'Ω']
                  # 'Θ', 'Ξ', 'Φ', 'Ψ',
 
@@ -149,7 +176,7 @@ class event_data(ctypes.Structure):
 
     def set_values(self, pos, os, dur, cmd, v1s, v2s, v1e, v2e, sspd, svfx, srmp, pf, sf, pc, sc):
         self.position = pos
-        self.osffset = os
+        self.offset = os
         self.duration = dur
         self.command = cmd
         self.val1_start = v1s
@@ -236,6 +263,17 @@ class zynseq(zynthian_engine):
             self.libseq.getNoteStutterChance.restype = ctypes.c_float
 
             self.libseq.getTempo.restype = ctypes.c_double
+            self.libseq.setTempoFactor.argtypes = [ctypes.c_float]
+            self.libseq.getTempoFactor.restype = ctypes.c_float
+            seq3 = [ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8]
+            self.libseq.setSequenceHold.argtypes = seq3 + [ctypes.c_uint32]
+            self.libseq.getSequenceHold.argtypes = seq3
+            self.libseq.getSequenceHold.restype = ctypes.c_uint32
+            self.libseq.setSequenceLoop.argtypes = seq3 + [ctypes.c_uint32, ctypes.c_uint32]
+            self.libseq.getSequencePlayPosition.restype = ctypes.c_uint32
+            self.libseq.transportStart.argtypes = [ctypes.c_uint8]
+            self.libseq.transportStop.argtypes = [ctypes.c_uint8]
+            self.libseq.transportToggle.argtypes = [ctypes.c_uint8]
             self.libseq.setTempo.argtypes = [ctypes.c_double]
             self.libseq.getTempoAt.restype = ctypes.c_float
             self.libseq.getTempoAt.argtypes = [ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint16, ctypes.c_uint16]
@@ -249,9 +287,36 @@ class zynseq(zynthian_engine):
             # Pattern functions
             self.libseq.getPattern.restype = ctypes.c_uint32
             self.libseq.getPatternAt.restype = ctypes.c_uint32
-            self.libseq.convertPattern.argtypes = [ctypes.c_char_p]
-            self.libseq.convertPattern.restype = ctypes.c_char_p
             self.libseq.addLearnMapping.argtypes = [ctypes.c_uint32, ctypes.c_uint8]
+
+            # Functions returning uint8_t: without restype ctypes reads an int, whose upper bits
+            # aren't defined; "no value" (255) came back as -1, so getControlValue() <= 127 was
+            # true for steps without a CC event
+            for func in ("getNoteVelocity", "getControlValue", "getControlValueEnd", "getNoteStutterSpeed",
+                         "getNoteStutterVelfx", "getNoteStutterRamp", "getNotePlayFreq", "getNoteStutterFreq",
+                         "getProgramChange", "getNoteAtIndex", "getInputRest", "getTonic", "getRefNote",
+                         "getQuantizeNotes", "getScene", "getNumScenes", "getTrackOutput", "getChannel",
+                         "getSequenceMode", "getPlayState", "getSequenceRepeat", "getSequenceGroup",
+                         "getTimeSigAt", "getMidiLearnSequence", "getBpb", "getDefaultBpb", "getMetronomeMode",
+                         "getExtClockPPQN", "getNumPhrases", "getPhraseBPB"):
+                try:
+                    getattr(self.libseq, func).restype = ctypes.c_uint8
+                except AttributeError:
+                    pass   # declared in zynseq.h but not in every build (getMidiLearnSequence)
+            # int16_t: the same; a pattern zoom of -1 read as 65535, a pattern never
+            # zoomed as garbage (e.g. 1701077352)
+            self.libseq.getPatternZoom.restype = ctypes.c_int16
+            self.libseq.setPatternZoom.argtypes = [ctypes.c_int16]
+            # Functions returning bool: the same (only the low byte is defined)
+            for func in ("isModified", "setState", "load", "undoPattern", "redoPattern", "undoPatternAll",
+                         "redoPatternAll", "isMidiRecord", "addNote", "addControl", "addProgramChange",
+                         "isPatternModified", "isPatternEmpty", "getInterpolateCC", "setScene", "addPattern",
+                         "isMuted", "isEmpty", "hasSequenceChanged", "selectSequence", "isSolo",
+                         "isChannelEnabled"):
+                try:
+                    getattr(self.libseq, func).restype = ctypes.c_bool
+                except AttributeError:
+                    pass
 
             # Sequence functions
             self.libseq.setSequenceTempo.argtypes = [ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8, ctypes.c_float]
@@ -268,9 +333,7 @@ class zynseq(zynthian_engine):
             self.libseq.setSequenceFollowRepeat.argtypes = [ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8]
             self.libseq.getSequenceFollowRepeat.restype = ctypes.c_uint8
 
-            self.libseq.convertToJson.restype = ctypes.c_char_p
-            self.libseq.getState.restype = ctypes.c_char_p
-            self.libseq.getPatternState.restype = ctypes.c_char_p
+            declare_string_functions(self.libseq)
 
             self.PPQN = self.libseq.getPPQN()
             self.libseq.init(bytes("zynseq", "utf-8"))
@@ -509,8 +572,7 @@ class zynseq(zynthian_engine):
         except:
             try:
                 # Legacy binary file format
-                patn_str = self.libseq.convertPattern(bytes(filename, "utf-8")).decode("utf-8")
-                self.libseq.freeState()
+                patn_str = take_string(self.libseq, self.libseq.convertPattern(bytes(filename, "utf-8")))
                 patn = loads(patn_str)
             except:
                 return
@@ -524,6 +586,8 @@ class zynseq(zynthian_engine):
     # Returns: True on success
     def save_pattern(self, patnum, filename):
         try:
+            # self.state is only read on some changes (snapshots): edits since then were missing
+            self.refresh_state(send=False)
             state = {
                 "schema_version": self.state_manager.get_schema(),
                 "patn": self.state["patns"][str(patnum)]
@@ -550,9 +614,7 @@ class zynseq(zynthian_engine):
     def get_pattern_json(self, patnum):
         """Pattern content as a JSON string (format: pattern.schema.json), read from the library (self.state
         misses the pattern editor's edits and empty patterns)."""
-        patn_json = self.libseq.getPatternState(patnum).decode("utf-8")
-        self.libseq.freeState()
-        return patn_json
+        return take_string(self.libseq, self.libseq.getPatternState(patnum))
 
     # Check if pattern is empty
     # Returns: True is pattern is empty
@@ -763,21 +825,35 @@ class zynseq(zynthian_engine):
     # client: Name to register with transport to avoid other clients stopping whilst in use
     def transport_start(self, client):
         if self.libseq:
-            self.libseq.transportStart(bytes(client, "utf-8"))
+            self.libseq.transportStart(self.get_transport_client_id(client))
 
     # Request JACK transport stop
     # client: Name registered with transport when started
     # Note: Transport stops when all registered clients have requested stop
     def transport_stop(self, client):
         if self.libseq:
-            self.libseq.transportStop(bytes(client, "utf-8"))
+            self.libseq.transportStop(self.get_transport_client_id(client))
 
     # Toggle JACK transport
     # client: Name to register or was previously registered with transport when started
 
     def transport_toggle(self, client):
         if self.libseq:
-            self.libseq.transportToggle(bytes(client, "utf-8"))
+            self.libseq.transportToggle(self.get_transport_client_id(client))
+
+    # Get the id of a local transport client, registering a new name with the next free id
+    # client: Client name ("ALL" for all clients)
+    def get_transport_client_id(self, client):
+        if client == "ALL":
+            return TRANSPORT_CLIENT_ALL
+        try:
+            return TRANSPORT_CLIENT_IDS[client]
+        except KeyError:
+            client_id = max(TRANSPORT_CLIENT_IDS.values()) + 1
+            if client_id > TRANSPORT_CLIENT_MAX:
+                raise ValueError(f"Too many transport clients, can't register '{client}'")
+            TRANSPORT_CLIENT_IDS[client] = client_id
+            return client_id
 
     def set_tempo(self, tempo):
         self.zctrl_tempo.set_value(tempo)
@@ -879,15 +955,13 @@ class zynseq(zynthian_engine):
             zynsigman.send(zynsigman.S_STEPSEQ, zynsigman.SS_SEQ_BEAT, beat=beat)
 
     def refresh_state(self, send=True):
-        self.state = loads(self.libseq.getState().decode("utf-8"))
-        self.libseq.freeState()
+        self.state = loads(take_string(self.libseq, self.libseq.getState()))
         try:
             self.state["scenes"][0]["phrases"][0]
         except:
             logging.warning("Invalid zynseq - rebuilding default")
             self.libseq.reset()
-            self.state = loads(self.libseq.getState().decode("utf-8"))
-            self.libseq.freeState()
+            self.state = loads(take_string(self.libseq, self.libseq.getState()))
         self.phrases = len(self.state["scenes"][self.scene]["phrases"])
         try:
             if self.state["tempo"] != self.zctrl_tempo.value:

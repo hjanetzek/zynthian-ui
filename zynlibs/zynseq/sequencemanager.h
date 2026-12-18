@@ -364,6 +364,13 @@ class SequenceManager {
 
     private:
 
+    /** @brief  Stop the children of a phrase launcher that wait for it to start
+        @param  pPhrase Pointer to the phrase launcher
+        @note   setPlayState() sets them STARTING when the phrase starts; they join the playing sequences only when it
+                plays. A phrase that never starts (replaced, toggled off, stopped) would leave them STARTING for good
+    */
+    void stopStartingChildren(Sequence* pPhrase);
+
     int fileWrite32(uint32_t value, FILE* pFile);
     int fileWrite16(uint16_t value, FILE* pFile);
     int fileWrite8(uint8_t value, FILE* pFile);

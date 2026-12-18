@@ -32,7 +32,7 @@ import logging
 import traceback
 from time import sleep
 #from datetime import datetime
-from threading import Thread, Condition, RLock
+from threading import Thread, Condition, RLock, Timer
 from collections import deque
 from time import monotonic
 from subprocess import Popen, check_output, STDOUT, PIPE
@@ -55,6 +55,10 @@ class zynthian_engine_jalv_base(zynthian_engine):
     dyn_range_labels = {}  # Labels of a trigger's values (its scale points), indexed by its symbol (see dyn_range_monitor)
     RESTART_MAX = 3  # Automatic restarts allowed in RESTART_WINDOW seconds. More means the plugin crashes every time: give up
     RESTART_WINDOW = 60
+
+    # Seconds jalv gets to load the plugin and show its prompt (generous: some plugins take
+    # several seconds to load on a Raspberry Pi)
+    proc_start_timeout = 60
 
     # ----------------------------------------------------------------------------
     # Initialization
@@ -129,6 +133,8 @@ class zynthian_engine_jalv_base(zynthian_engine):
         # Instance jalv host with the plugin URI
         self.dyn_range_command()
         output = self.start()
+        if not self.proc:
+            raise RuntimeError(f"Can't start jalv for plugin '{self.plugin_name}'")
         # Get Plugin & Jack names from Jalv starting text ...
         if output:
             for line in output.split("\n"):
@@ -156,15 +162,44 @@ class zynthian_engine_jalv_base(zynthian_engine):
                 # Setting cwd is because we've set PWD above. Some engines doesn't
                 # care about the process's cwd, but it is more consistent to set
                 # cwd when PWD has been set.
+                # errors="replace": jalv's output (plugin messages, preset names) isn't always valid
+                # UTF-8, and a decoding error would end the output thread (nothing reads jalv's
+                # output any more: once the pipe is full, jalv blocks)
                 self.proc = Popen(self.command, env=self.command_env, cwd=self.command_cwd, shell=False,
-                                  text=True, bufsize=1, stdout=PIPE, stderr=STDOUT, stdin=PIPE)
-                output = self.proc_get_output()
+                                  text=True, errors="replace", bufsize=1, stdout=PIPE, stderr=STDOUT, stdin=PIPE)
+                # Kill a jalv that doesn't show its prompt in time: its output ends and the start fails
+                watchdog = Timer(self.proc_start_timeout, self.proc_start_timed_out, args=(self.proc,))
+                watchdog.daemon = True
+                watchdog.start()
+                try:
+                    output = self.proc_get_output()
+                finally:
+                    watchdog.cancel()
                 self.start_proc_poll_thread()
                 return output
 
             except Exception as err:
-                logging.error(
-                    "Can't start engine {} => {}".format(self.name, err))
+                exit_code = self.proc_start_cleanup()
+                logging.error(f"Can't start engine {self.name} => {err}, exit code {exit_code}")
+
+    def proc_start_timed_out(self, proc):
+        logging.error(f"Jalv engine '{self.name}' didn't start in {self.proc_start_timeout} s. Killing it!")
+        proc.kill()
+
+    def proc_start_cleanup(self):
+        """Reap a jalv that failed to start, so no process or JACK client is left behind.
+        Returns jalv's exit code"""
+        exit_code = None
+        if self.proc:
+            self.proc_exit = True
+            try:
+                self.proc.kill()
+                self.proc.communicate(timeout=5)
+                exit_code = self.proc.returncode
+            except Exception as e:
+                logging.error(f"Can't reap jalv engine '{self.name}' => {e}")
+            self.proc = None
+        return exit_code
 
     def stop(self):
         with self.restart_lock:
@@ -201,13 +236,15 @@ class zynthian_engine_jalv_base(zynthian_engine):
 
     def proc_get_output(self):
         res = ""
+        last_error = ""
         while not self.proc_exit:
             line = self.proc.stdout.readline()
             if not line:
-                # EOF: jalv has exited
-                self.log_proc_exit(self.proc)
-                break
+                # End of output before the prompt: jalv has ended (e.g. the plugin can't be loaded)
+                raise EOFError("jalv ended before its prompt" + (f" ({last_error})" if last_error else ""))
             line = line.strip()
+            if line.startswith("error:"):
+                last_error = line
             if line == self.command_prompt:
                 break
             elif line:
@@ -628,6 +665,8 @@ class zynthian_engine_jalv_base(zynthian_engine):
                         'filter': info['filter'],
                         'drawbar': info['drawbar']
                     })
+
+                zctrls[symbol].not_automatic = info.get('not_automatic', False)
 
                 if info['is_bypass']:
                     if self.bypass_zctrl is None:
@@ -1131,6 +1170,8 @@ class zynthian_engine_jalv(zynthian_engine_jalv_base):
             # Instance jalv host with the plugin URI
             self.dyn_range_command()
             output = self.start()
+            if not self.proc:
+                raise RuntimeError(f"Can't start jalv for plugin '{self.plugin_name}'")
             # Get Plugin & Jack names from Jalv starting text ...
             if output:
                 for line in output.split("\n"):

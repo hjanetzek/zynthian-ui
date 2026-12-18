@@ -59,6 +59,10 @@ class zynthian_gui_control(zynthian_gui_selector):
         self.widgets = {}
         self.current_widget = None
         self.widget_zctrl = None
+        # A widget with SIDEBAR = False hides the controller column while it is shown: the widget
+        # that hid it, and the column's state before (apply_widget_sidebar)
+        self.sidebar_widget = None
+        self.sidebar_restore = None
 
         self.screen_info = None
         self.screen_name = None
@@ -121,6 +125,7 @@ class zynthian_gui_control(zynthian_gui_selector):
             zynsigman.unregister(zynsigman.S_PROCESSOR, zynsigman.SS_PROCESSOR_CTRL_SCREENS, self.cb_ctrl_screens)
             zynsigman.unregister(zynsigman.S_MIDI, zynsigman.SS_MIDI_PC, self.cb_midi_pc)
             zynsigman.unregister(zynsigman.S_MIDI, zynsigman.SS_MIDI_CC, self.cb_midi_cc)
+            self.apply_widget_sidebar(None)
         super().hide()
 
     def show_sidebar(self, show):
@@ -390,6 +395,7 @@ class zynthian_gui_control(zynthian_gui_selector):
                             rowspan=widget.rows, padx=self.padx, sticky="news")
                 widget.show()
                 self.set_current_widget(widget)
+                self.apply_widget_sidebar(widget)
             else:
                 widget.grid_remove()
                 widget.hide()
@@ -400,8 +406,27 @@ class zynthian_gui_control(zynthian_gui_selector):
             widget.grid_remove()
             widget.hide()
         self.set_current_widget(None)
+        self.apply_widget_sidebar(None)
         self.listbox.grid_remove()
         self.listbox.grid(rowspan=4)
+
+    def apply_widget_sidebar(self, widget):
+        """The controller column for the shown widget (None: no widget shown). A widget class with
+        SIDEBAR = False gets the full width: the column hides when it is shown, and its previous
+        state comes back when the widget goes (another processor or page without it, the screen
+        left). A TOGGLE_SIDEBAR meanwhile stays until then. The knobs keep their controllers."""
+        if widget is not None and not getattr(widget, "SIDEBAR", True):
+            if widget is self.sidebar_widget:
+                return
+            if self.sidebar_widget is None:
+                self.sidebar_restore = self.sidebar_shown
+            self.sidebar_widget = widget
+            if self.sidebar_shown:
+                self.show_sidebar(False)
+        elif self.sidebar_widget is not None:
+            self.sidebar_widget = None
+            if self.sidebar_shown != self.sidebar_restore:
+                self.show_sidebar(self.sidebar_restore)
 
     def purge_widgets(self):
         """
@@ -560,7 +585,10 @@ class zynthian_gui_control(zynthian_gui_selector):
     # --------------------------------------------------------------------------
 
     def show_menu(self):
-        #curproc = self.zyngui.get_current_processor()
+        curproc = self.zyngui.get_current_processor()
+        # Special processors (ALSA mixer, audio player, tempo) have no processor options: stay
+        if curproc and curproc.id < -1:
+            return True
         self.zyngui.show_screen("processor_options")
         return True
 

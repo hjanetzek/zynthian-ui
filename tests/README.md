@@ -94,7 +94,7 @@ Directories classify by *scope*, markers by *environment need* (`unit`, `integra
 ### Integration (335)
 | File | Tests | Covers |
 |---|---:|---|
-| `test_imports.py` | 182 | Every core module imports; 14 import-first in a fresh interpreter (2 circular-import xfails); harness hermeticity |
+| `test_imports.py` | 182 | Every core module imports; 14 import-first in a fresh interpreter (the chain manager and legacy snapshot too, since the import cycle with the state manager is broken); harness hermeticity |
 | `test_state_manager.py` | 14 | Construction, chains, signals, `get_state` vs schema, snapshot round trip, slow-update callbacks |
 | `test_chain_manager.py` | 19 | Chain order, `move_chain` (main stays last, signal), navigation limits, MIDI channels (free / by channel / set), MIDI and audio howl-round detection |
 | `test_legacy_snapshot.py` | 25 | Each schema step on small synthetic snapshots: future schema refused, fractional versions, V0 layers → chains (+ note range), V2 CC pass-through, V4 mixer strips → processors / MIDI learn, V5 MIDI-learn key format and the gain → fader-position law |
@@ -182,7 +182,8 @@ Structural (refactoring targets):
 7. Absolute paths (`/zynthian/zynthian-ui/zynlibs/zynmixer/build/*.so`, `/zynthian/...`).
 8. `zynthian_headless.py` imports `autoconnect` (should be `zynautoconnect`). Not tested.
 9. Runtime packages missing from `requirements.txt` (OS-provided on a Zynthian). Not tested.
-10. Python 3.12 `SyntaxWarning: invalid escape sequence` in several modules (hidden in `pyproject.toml`).
+10. ~~Python 3.12 `SyntaxWarning: invalid escape sequence` in several modules (hidden in `pyproject.toml`).~~
+    **Fixed** (upstream 066ba51f/001ee44d and the sfz engine's disabled block); `test_syntax_warnings.py` guards it.
 
 Python:
 
@@ -193,6 +194,7 @@ Python:
     reported as a howl-round and the connection is refused.
 14. Legacy snapshots V0: crash without `note_range` (oldest files have `transpose`), and on MOD-UI layers with
     `midi_chan: null` (`zynthian_legacy_snapshot.py:432/452`); 15 such files in a local corpus fail to convert.
+    Fixed by "Legacy snapshots: load the oldest formats" (the two tests pass, no xfail).
 15. `convert_state()` leaves `schema_version` unchanged (characterization; harmless for the state manager).
 16. Controller drivers (11, `KNOWN_BROKEN` in `test_ctrldev_drivers.py`): launchkey_mini_mk4_37 cannot load
     (`SS_ZCTRL_SET_VALUE` does not exist); riband and launchkey_mk4_37 override `update_seq_state()` with an
@@ -223,10 +225,16 @@ zyncoder / zynlibs (C/C++):
 30. zynmixer: `toggleSolo()` / `togglePFL()` read `mute` instead of `solo` / `pfl`.
 31. zynmixer: after any solo, `end()` (atexit) `free()`s JACK port buffers → the process crashes on exit. Proven in a
     child process (`test_exit.py`); the session fixture neutralises it so the suite itself exits cleanly.
+    Fixed by "zynmixer: fix invalid free and stale buffers with solo, sends and period changes" (no xfail).
+32. zynseq: `getState()`, `getPatternState()`, `convertToJson()` and `convertPattern()` return their JSON in one global
+    buffer that the next of them and `freeState()` free; `zynseq.py` calls them from several threads without a lock,
+    so a thread may read a buffer that another one freed or replaced (wrong JSON, `UnicodeDecodeError`, double free).
+    Proven in a child process (`test_state_threads.py`). Fixed by "zynseq: every JSON getter call returns its own
+    string" (no xfail).
 
 ## Roadmap
 
 * Native: router pedals / MIDI learn / tuning / master channel; zynseq phrases, scenes, follow actions.
 * Engines (most need their external process): base `zynthian_engine` helpers, processor and chain objects.
-* Phase 2: config object injection to remove the `zyngui` imports from core; the layering ratchet and the two
-  circular-import xfails show when it works.
+* Phase 2: config object injection to remove the `zyngui` imports from core; the layering ratchet shows when it works
+  (the state manager import cycle is broken: chain manager and legacy snapshot import it on use).

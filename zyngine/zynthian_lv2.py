@@ -293,22 +293,29 @@ def load_engines():
     init_lilv()
     engines = {}
 
-    if os.path.exists(ENGINE_CONFIG_FILE):
-        fpath = ENGINE_CONFIG_FILE
+    # The engine config, or the one of old setups (jalv/plugins.json, nothing writes it any more);
+    # neither on a first run: the config is generated below
+    for fpath in (ENGINE_CONFIG_FILE, JALV_LV2_CONFIG_FILE):
+        if os.path.exists(fpath):
+            break
     else:
-        fpath = JALV_LV2_CONFIG_FILE
+        fpath = None
 
-    try:
-        with open(fpath) as f:
-            engines = json.load(f)
-        engines_mtime = os.stat(fpath).st_mtime
-        logging.debug(f'Loaded engine config with timestamp: {engines_mtime}')
-    except Exception as e:
-        logging.error('Loading engine config failed: {}'.format(e))
+    if fpath:
+        try:
+            with open(fpath) as f:
+                engines = json.load(f)
+            engines_mtime = os.stat(fpath).st_mtime
+            logging.debug(f'Loaded engine config with timestamp: {engines_mtime}')
+        except Exception as e:
+            logging.error('Loading engine config failed: {}'.format(e))
 
     # Regenerate config file if it doesn't exist or is an older version
     if not os.path.exists(ENGINE_CONFIG_FILE) or 'AE' in engines and "ID" not in engines['AE']:
         generate_engines_config_file(reset_rankings=1)
+
+    # Standalone engines added after the config was generated (e.g. "EL", the Electra source engine)
+    add_missing_standalone_engines()
 
     # Remove not supported engines
     for key in list(engines.keys()):
@@ -389,6 +396,33 @@ def update_engine_defaults(refresh=True):
         generate_engines_config_file(refresh=refresh)
 
 
+def add_missing_standalone_engines():
+    """Add the standalone engines that the loaded engine config doesn't list (engines added to
+    zynthian after the config was generated), with their default info, in memory only: a new
+    standalone engine shows up without regenerating the config (which needs the LV2 data)"""
+    if not engines:
+        return
+    for key, info in standalone_engine_info.items():
+        if key in engines:
+            continue
+        engines[key] = {
+            'ID': hashlib.sha1(key.encode()).hexdigest()[:10],
+            'NAME': info[0],
+            'TITLE': info[1],
+            'TYPE': info[2],
+            'CAT': info[3],
+            'ENABLED': info[4],
+            'INDEX': len(engines),
+            'URL': "",
+            'UI': "",
+            'DESCR': get_engine_description(key),
+            "QUALITY": 0,
+            "COMPLEX": 0,
+            "EDIT": 0
+        }
+        logging.info(f"Standalone engine '{key}' isn't in the engine config: added")
+
+
 def is_engine_enabled(key, default=False):
     try:
         return engines[key]['ENABLED']
@@ -442,6 +476,7 @@ def load_plugin_info_cache():
 
 def save_plugin_info_cache(cache):
     try:
+        os.makedirs(os.path.dirname(LV2_PLUGIN_INFO_CACHE_FILE), exist_ok=True)
         with open(LV2_PLUGIN_INFO_CACHE_FILE, 'w') as f:
             json.dump(cache, f, indent=0)
     except Exception as e:
@@ -783,7 +818,38 @@ def get_engines_by_type():
 # ------------------------------------------------------------------------------
 
 
+# UI classes zynthian knows, in order of preference (see zynthian_engine_jalv)
+UI_CLASSES = ("Qt5UI", "Qt4UI", "GtkUI", "X11UI")
+
+
 def get_plugin_ui(plugin):
+    # The UIs the plugin declares whose binary is installed (packagers may build a plugin without
+    # its GUI and leave the UI in the TTL)
+    try:
+        uis = plugin.get_uis()
+        declared = False
+        installed = set()
+        for ui in uis:
+            declared = True
+            binary = ui.get_binary_uri()
+            path = urllib.parse.unquote(str(binary)[7:]) if binary is not None else ""
+            if not path or not os.path.isfile(path):
+                continue
+            for cls in ui.get_classes():
+                installed.add(str(cls).rsplit("#", 1)[-1])
+        if declared:
+            for res in UI_CLASSES:
+                if res in installed:
+                    logging.debug(f"Plugin '{plugin.get_name()}' => Detected UI type: {res}")
+                    return res
+            logging.debug(f"Plugin '{plugin.get_name()}' declares no installed UI of a known type")
+            return None
+    except Exception as e:
+        logging.debug(f"Can't get the UIs of plugin {plugin.get_name()} from lilv => {e}")
+    return get_plugin_ui_from_ttl(plugin)
+
+
+def get_plugin_ui_from_ttl(plugin):
     for uri in plugin.get_data_uris():
         try:
             with open(urllib.parse.unquote(str(uri)[7:])) as f:
@@ -1043,7 +1109,9 @@ def _generate_plugin_presets_cache(plugin):
                 bank_label = banks_dict[str(bank)]
             except:
                 logging.debug(f"Bank <{bank}> doesn't exist. Adding it!")
-                bank_label = str(bank).split('#')[-1]
+                # A bank without lv2:appliesTo (not found above) may still have a label
+                bank_label = world.get(bank, world.ns.rdfs.label, None)
+                bank_label = str(bank_label) if bank_label is not None else str(bank).split('#')[-1]
                 banks_dict[str(bank)] = bank_label
                 presets_info[bank_label] = {
                     'bank_url': str(bank),
@@ -1128,6 +1196,8 @@ def save_plugin_presets_cache(plugin_name, presets_info):
     # Dump json to file
     fpath_cache = _get_plugin_preset_cache_fpath(plugin_name)
     try:
+        # jalv/ is missing in setups made before it was (desktop: setup_desktop.sh dirs)
+        os.makedirs(os.path.dirname(fpath_cache), exist_ok=True)
         with open(fpath_cache, 'w') as f:
             json.dump(presets_info, f, indent=0)
     except Exception as e:
@@ -1222,6 +1292,9 @@ def get_plugin_ports(plugin_url):
                     designation = None
 
             not_on_gui = control.has_property(world.ns.portprops.notOnGUI)
+            # pprops:notAutomatic: not to be automated, so not saved / restored by the host either
+            # (snapshots, ZS3s): e.g. a sequencer's edit ports (the selected step, its fields)
+            not_automatic = control.has_property(world.ns.portprops.notAutomatic)
             display_priority = control.get(world.ns.lv2.displayPriority)
             if display_priority is None:
                 display_priority = 0
@@ -1313,6 +1386,7 @@ def get_plugin_ports(plugin_url):
                 'is_bypass': is_bypass,
                 'bypass_value': bypass_value,
                 'not_on_gui': not_on_gui,
+                'not_automatic': not_automatic,
                 'display_priority': display_priority,
                 'scale_points': sp
             })
@@ -1493,7 +1567,9 @@ def test_lv2_plugin(plugin_info):
         else:
             command_env['DISPLAY'] = "X"
         command_prompt = ">"
-        proc = Popen(command, env=command_env, shell=False, text=True, bufsize=1, stdout=PIPE, stderr=STDOUT, stdin=PIPE)
+        # errors="replace": a plugin printing a non-UTF-8 byte doesn't fail the test
+        proc = Popen(command, env=command_env, shell=False, text=True, errors="replace", bufsize=1,
+                     stdout=PIPE, stderr=STDOUT, stdin=PIPE)
     except Exception as e:
         logging.error(f"\tCan't start jalv => {e}")
         return False

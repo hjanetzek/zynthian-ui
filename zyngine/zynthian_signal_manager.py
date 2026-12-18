@@ -70,6 +70,7 @@ class zynthian_signal_manager:
     SS_SAVE_ZS3 = 5
     SS_ALL_NOTES_OFF = 6
     SS_BUSY = 7
+    SS_ZS3_LIST = 8  # The ZS3 list changed: added, updated, removed, renamed, moved, re-id'd, replaced
 
     # zyngui
     SS_GUI_SHOW_SCREEN = 0
@@ -190,8 +191,8 @@ class zynthian_signal_manager:
     def unregister_all(self, callback):
         n = 0
         with self.register_lock:
-            for i in range(self.last_signal):
-                for j in range(self.last_subsignal):
+            for i in range(self.last_signal + 1):
+                for j in range(self.last_subsignal + 1):
                     rlist = self.signal_register[i][j]
                     new_rlist = [rdata for rdata in rlist if rdata[0] != callback]
                     if len(new_rlist) != len(rlist):

@@ -31,7 +31,7 @@ import pexpect
 import logging
 import alsaaudio
 import traceback
-from time import sleep
+from time import sleep, monotonic
 from threading import Thread
 
 # Zynthian specific modules
@@ -771,6 +771,78 @@ def _update_hw_midi_ports(force):
     return update
 
 
+def _port_name(port):
+    """Name of a port for log messages; a port that is gone (unregistered) has none: reading
+    .name raises, which left the device in its slot and failed every MIDI autoconnect"""
+    try:
+        return port.name
+    except Exception:
+        return "(gone)"
+
+
+def route_zynseq_record_inputs():
+    """Route the MIDI inputs to zmop_step (ZynMidiRouter:step_out => zynseq:input, what pattern
+    recording captures)"""
+
+    izmop = state_manager.get_zmop_step_index()
+    # The devices, as configured in zynseq_input_exclude_ports
+    for idev, port in enumerate(devices_in):
+        if idev >= max_num_devs:
+            break
+        if port:
+            if port.aliases and port.aliases[0] in zynseq_input_exclude_ports:
+                lib_zyncore.zmop_set_route_from(izmop, idev, 0)
+            else:
+                lib_zyncore.zmop_set_route_from(izmop, idev, 1)
+    # The notes played through the UI zmip too: ctrldev drivers which take the device's MIDI from
+    # the chains and play the notes themselves (ui_send_note_on, e.g. DrivenByMoss) and the
+    # websocket keyboard. init_zyncore routes ZMIP_FAKE_UI to the chain zmops only.
+    lib_zyncore.zmop_set_route_from(izmop, state_manager.get_zmip_ui_index(), 1)
+
+
+def chain_midi_input_ports(chain):
+    """The JACK MIDI input ports a chain is fed on (as chain-to-chain routing connects them): its
+    first MIDI processors', else its first synth's"""
+    if chain is None:
+        return []
+    procs = list(chain.midi_slots[0]) if chain.midi_slots else []
+    if not procs and chain.synth_slots:
+        procs = [chain.synth_slots[0][0]]
+    names = []
+    for proc in procs:
+        if proc.eng_code == "CL":
+            continue
+        ports = jclient.get_ports(proc.get_jackname(True), is_midi=True, is_input=True)
+        if ports:
+            names.append(ports[0].name)
+    return names
+
+
+def add_processor_port_routes(required_routes):
+    """Routes from processors' own MIDI outputs to destinations (engines with
+    get_midi_port_routes(): Anton's port map, docs/anton-engine.md "Port map"): a MIDI output
+    device by its uid (hardware outs, USB devices, the USB gadget) or another chain's input"""
+    for proc in list(chain_manager.processors.values()):
+        get_routes = getattr(getattr(proc, "engine", None), "get_midi_port_routes", None)
+        if not callable(get_routes):
+            continue
+        try:
+            routes = get_routes()
+        except Exception as e:
+            logger.warning(f"Can't get the MIDI port routes of {proc.get_jackname(True)} => {e}")
+            continue
+        for src, kind, arg in routes:
+            if kind == "dev":
+                dsts = [p.name for p in devices_out if p is not None and p.aliases and p.aliases[0] == arg]
+            elif kind == "to-chain":
+                dsts = chain_midi_input_ports(chain_manager.get_chain(arg))
+            else:
+                dsts = []
+            for dst in dsts:
+                if dst in required_routes:
+                    required_routes[dst].add(src)
+
+
 def midi_autoconnect():
     """Connect all expected MIDI routes"""
 
@@ -844,7 +916,7 @@ def _midi_autoconnect():
     for i in range(0, max_num_devs):
         # Delete disconnected input devices from list and unload driver
         if i not in busy_idevs and devices_in[i] is not None:
-            logger.debug(f"Disconnected MIDI-in device {i}: {devices_in[i].name}")
+            logger.debug(f"Disconnected MIDI-in device {i}: {_port_name(devices_in[i])}")
             if is_audio2midi_zmip(i):
                 state_manager.forget_audio2midi_port(i, devices_in[i].aliases[0])
             devices_in[i] = None
@@ -879,7 +951,7 @@ def _midi_autoconnect():
     # Delete disconnected output devices from list
     for i in range(0, max_num_devs):
         if i not in busy_odevs and devices_out[i] is not None:
-            logger.debug(f"Disconnected MIDI-out device {i}: {devices_out[i].name}")
+            logger.debug(f"Disconnected MIDI-out device {i}: {_port_name(devices_out[i])}")
             devices_out[i] = None
             devices_out_name[i] = None
 
@@ -967,6 +1039,9 @@ def _midi_autoconnect():
                             dst = dst_ports[0]
                             required_routes[dst.name].add(src.name)
 
+    # Processors with MIDI outputs of their own mapped to destinations (Anton's port map)
+    add_processor_port_routes(required_routes)
+
     # Add zynseq to MIDI input devices
     idev = state_manager.get_zmip_step_index()
     if devices_in[idev] is None:
@@ -979,15 +1054,7 @@ def _midi_autoconnect():
 
     # Connect ZynMidiRouter:step_out to zynseq input
     required_routes["zynseq:input"].add("ZynMidiRouter:step_out")
-    # Route/unroute the devices from zmop_step as configured in zynseq_input_exclude_ports
-    for idev, port in enumerate(devices_in):
-        if idev >= max_num_devs:
-            break
-        if port:
-            if port.aliases and port.aliases[0] in zynseq_input_exclude_ports:
-                lib_zyncore.zmop_set_route_from(state_manager.get_zmop_step_index(), idev, 0)
-            else:
-                lib_zyncore.zmop_set_route_from(state_manager.get_zmop_step_index(), idev, 1)
+    route_zynseq_record_inputs()
 
     # This doesn't work well!
     # Reverted to old behavior: ZynMidiRouter:step_out => zynseq:input
@@ -1779,6 +1846,7 @@ def start(sm):
     try:
         jclient = jack.Client("Zynthian_autoconnect")
         jclient.set_xrun_callback(cb_jack_xrun)
+        jclient.set_port_registration_callback(cb_jack_port_registration)
         jclient.set_property_change_callback(cb_jack_property_change)
         jclient.activate()
     except Exception as e:
@@ -1852,6 +1920,45 @@ def reset_xruns():
 
     global xruns
     xruns = 0
+
+def cb_jack_port_registration(port, register):
+    """A port appeared: autoconnect on the thread's next pass (deferred, in at most 2 s).
+
+    The routes are only made when requested, mostly right after a change (snapshot load, chain
+    edit). With PipeWire (pipewire-jack) the ports another client registers reach this client
+    asynchronously: an engine has started (jalv showed its prompt) before its ports are listed
+    here, so the pass right after a change can miss them, and nothing connected them until the
+    next request (factory snapshot 006-Tide in CI: the main chain's compressor, the last
+    processor started, never connected to the main output). jackd lists new ports at once; there
+    this is a redundant deferred pass. Runs in JACK's notification thread: only sets the flags."""
+    global deferred_audio_connect, deferred_midi_connect
+    if register:
+        deferred_audio_connect = True
+        deferred_midi_connect = True
+
+
+def wait_for_ports(names, timeout=2.0):
+    """Wait until each JACK port name pattern (a processor's jackname, as the routes use them)
+    matches a port, at most timeout seconds. With pipewire-jack a client's new ports are listed
+    here a while after the client registered them (cb_jack_port_registration); jackd lists them
+    at once. Returns the patterns still without a port."""
+    pending = [name for name in dict.fromkeys(names) if name]
+    if jclient is None:
+        return pending
+    deadline = monotonic() + timeout
+    while True:
+        still = []
+        for name in pending:
+            try:
+                if not jclient.get_ports(name):
+                    still.append(name)
+            except Exception:
+                pass
+        pending = still
+        if not pending or monotonic() >= deadline:
+            return pending
+        sleep(0.02)
+
 
 def cb_jack_xrun(delayed_usecs: float):
     """Jack xrun callback

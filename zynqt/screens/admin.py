@@ -182,6 +182,11 @@ class Admin(SelectorScreen):
         e.append(entry(f"Touch Navigation: {nav}", lambda x: self.touch_navigation_menu(), icon="settings.png",
                        info="Enable touch-screen V5 buttons."))
 
+        e.append(entry(f"Controller Paging ({cfg.ctrl_page_size})",
+                       lambda x: self.pick("Controller Paging", list(s.CTRL_PAGING_OPTIONS), cfg.ctrl_page_size,
+                                           s.set_ctrl_page_size),
+                       icon="settings.png", info=s.CTRL_PAGING_INFO))
+
         e.append(separator("> SCREEN"))
         e.append(entry(f"Theme ({zyntheme.display_name(self.running_theme())})", lambda x: self.theme_menu(),
                        icon="settings.png",

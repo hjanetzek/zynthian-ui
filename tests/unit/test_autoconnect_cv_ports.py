@@ -164,3 +164,36 @@ def test_processors_without_cv_port_names(monkeypatch):
     assert zac.get_cv_port_names() == {"A-01:cv"}
     monkeypatch.setattr(zac, "chain_manager", None)
     assert zac.get_cv_port_names() == set()
+
+
+class Renderer:
+    """The modulation manager's side autoconnect asks for the renderer's routes"""
+
+    def __init__(self, routes):
+        self.routes = routes
+
+    def get_renderer_routes(self):
+        return self.routes
+
+
+def test_the_renderers_cv_routes_are_made(connect, monkeypatch):
+    """The modulation renderer's routes (docs/zynmod.md, phase 1): a CV output => zynmod:cv_in_N,
+    zynmod:cv_out_N => a CV input; the chain audio routes stay as they are. Made by autoconnect so
+    they come back after an engine restarts; gone with the binding"""
+    zynmod = ins("zynmod", ("cv_in_0", 80)) + outs("zynmod", ("cv_out_0", 81))
+    routes = (("Synth-01:cv_env", "zynmod:cv_in_0"), ("zynmod:cv_out_0", "Fx-01:cv_rate"))
+    orig = zac._audio_autoconnect
+
+    def with_renderer(routes_now):
+        def run():
+            zac.state_manager.modulation = Renderer(routes_now)
+            orig()
+        return run
+    monkeypatch.setattr(zac, "_audio_autoconnect", with_renderer(routes))
+    routed = {}
+    conns = connect(SYNTH + FX + STRIP + zynmod, ROUTES, lv2=CV_PORTS, routed=routed)
+    assert conns == EXPECTED | set(routes)
+    # the binding removed: autoconnect takes its routes away
+    monkeypatch.setattr(zac, "_audio_autoconnect", with_renderer(()))
+    conns = connect(SYNTH + FX + STRIP + zynmod, ROUTES, lv2=CV_PORTS, connected=conns, routed=routed)
+    assert conns == EXPECTED

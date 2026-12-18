@@ -264,3 +264,35 @@ def test_controller_options_offer_modulation(world):
     assert any(o[0] == "Modulation..." for o in opts)
     world.ui.choose("Modulation...")
     assert cc.modulation.shown and cc.modulation.title == cc.controllers[0].zctrl.name
+
+
+def test_controller_options_offer_cv_inputs_with_the_renderer(world):
+    """docs/zynmod.md: while the modulation renderer runs, the controller options list the processor's
+    LV2 CV inputs; one opens the detail view of that CV input, whose sources are the CV outputs"""
+    from zynqt.screens.controller_options import show_controller_options
+    from tests.unit.test_modulation_renderer import FakeRenderer
+    cc = world.cc
+    cm = world.ui.chain_manager
+    cm.get_midi_binding_from_zctrl = lambda zctrl, *args, filter_automate=True: []
+    world.a.zctrls = []
+    proc = cc.controllers[0].zctrl.processor
+
+    def ports(jackname, cv_in=(), cv_out=()):
+        def info(sym, is_input):
+            return {"symbol": sym, "name": sym.title(), "is_input": is_input, "min": -1.0, "max": 1.0,
+                    "default": None, "port": f"{jackname}:{sym}"}
+        return lambda: {"cv_in": [info(s, True) for s in cv_in], "cv_out": [info(s, False) for s in cv_out],
+                        "ctl_out": []}
+    show_controller_options(cc, 0)
+    assert not any(o[0].startswith("CV inputs") for o in world.ui.options[-1][1])    # no renderer
+    proc.engine.get_modulation_ports = ports("Synth-01", cv_in=["cutoff_cv"])
+    world.src.engine.get_modulation_ports = ports("LFO-01", cv_out=["sine"])
+    world.mm.graph_fn = lambda: {}
+    world.mm.set_renderer(FakeRenderer())
+    show_controller_options(cc, 0)
+    world.ui.choose("CV inputs... (1)")
+    assert world.ui.options[-1][1][0][0] == "Cutoff_Cv"
+    world.ui.choose("Cutoff_Cv")
+    assert cc.modulation.shown and cc.modulation.title == "Cutoff_Cv"
+    ids = [e["id"] for e in cc.modulation._sources]
+    assert ids == [f"proc:{world.src.id}:sine"]

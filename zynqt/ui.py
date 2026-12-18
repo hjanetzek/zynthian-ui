@@ -2571,6 +2571,10 @@ class ZynUI(QObject, zynthian_websocket_feedback):
             return None
 
     def cuia_chain_control(self, params=None):
+        """CHAIN_CONTROL [chain]: the active chain's controls; with a chain position (1-based, 0
+        the main chain) that chain becomes the active one first, from every screen (upstream
+        d62a6805: Tk's mixer ignored it). A screen's own cuia_chain_control must leave the
+        parameter to this one (return False)"""
         self.chain_control(self._chain_id_param(params))
 
     cuia_screen_control = cuia_chain_control

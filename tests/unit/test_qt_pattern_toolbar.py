@@ -103,11 +103,20 @@ def make(layout, w, h, body):
 
 def buttons(win):
     bar = win.findChild(QQuickItem, "bar")
-    out = []
-    for it in bar.childItems():
-        if it.property("baseWidth") is not None and it.property("visible"):
-            out.append((it.property("text"), round(it.property("width"))))
-    return out, round(bar.property("height")), win.findChild(QObject, "finger").property("value")
+    def walk(it):
+        for ch in it.childItems():
+            if ch.property("baseWidth") is not None:
+                if ch.property("visible"):
+                    x = ch.mapToItem(bar, QPointF(0, 0)).x()
+                    yield (x, ch.property("text"), round(ch.property("width")))
+            else:
+                yield from walk(ch)
+    b = sorted(walk(bar))
+    right = round(b[-1][0] + b[-1][2]) if b else 0
+    # no overlap: each button ends before the next starts
+    overlap = any(b[i][0] + b[i][2] > b[i + 1][0] + 0.5 for i in range(len(b) - 1))
+    return [(t, w) for _, t, w in b], round(bar.property("height")), \
+        win.findChild(QObject, "finger").property("value"), right, overlap
 
 out = {}
 for layout in ("keypad", "daw"):
@@ -115,9 +124,9 @@ for layout in ("keypad", "daw"):
         pe.sel = sel
         win = make(layout, 800, 480, 'PatternToolbar { objectName: "bar"; width: 792 }\n'
                                       'QtObject { objectName: "finger"; property int value: Theme.fingerPx }')
-        b, h, finger = buttons(win)
+        b, h, finger, right, overlap = buttons(win)
         out[f"{layout}/{int(sel)}"] = {"texts": [t for t, _ in b], "minw": min([w for _, w in b] or [0]),
-                                       "h": h, "finger": finger}
+                                       "h": h, "finger": finger, "right": right, "overlap": overlap}
         win.close()
         spin(20)
 pe.sel = False
@@ -170,10 +179,13 @@ def run(tmp_path, theme):
 def test_the_toolbar_by_theme_and_layout(tmp_path, theme):
     r = run(tmp_path, theme)
     daw, sel = r["daw/0"], r["daw/1"]
-    # the daw layout: every theme, no transport or menu (the bar's), finger-sized
-    assert daw["texts"] == ["Undo", "Redo", "CC", "Vel 100  Dur 1", "Select"]
-    assert sel["texts"] == ["Undo", "Redo", "CC", "Select", "+ Add", "Copy", "Cut", "Del", "Edit 2", "Clear"]
+    # the daw layout: every theme, no transport or undo / redo (the bar's), finger-sized; the
+    # selection's tools at the left, [new notes] [CC] [PATTERN] right-aligned
+    assert daw["texts"] == ["Select", "Vel 100  Dur 1", "CC", "Pattern"]
+    assert sel["texts"] == ["Select", "+ Add", "Copy", "Cut", "Del", "Edit 2", "Clear", "Vel 100  Dur 1", "CC",
+                            "Pattern"]
     assert daw["minw"] >= daw["finger"] and daw["h"] >= 40
+    assert daw["right"] == sel["right"] == 792 and not daw["overlap"] and not sel["overlap"]
     if theme in ("classic", "enterprise", "galactica"):
         # the keypad layout: classic's toolbar as before (EASE and galactica build on classic)
         assert r["keypad/0"]["texts"] == ["▶ Play", "● Rec", "Undo", "Redo", "CC", "Vel 100  Dur 1", "Select",

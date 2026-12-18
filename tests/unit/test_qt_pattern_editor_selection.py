@@ -345,7 +345,8 @@ def test_long_press_opens_the_overlay_in_the_daw_layout(pe):
     assert pe.noteEditOpen and pe.noteEditTitle == "Note G4 at step 7"
     pe.noteEditClose(True)
     pe.touchBold(10, 50)                              # an empty cell: the new notes' values
-    assert not pe.noteEditOpen and pe.options[-1] == "New notes"
+    assert pe.noteEditOpen and pe.noteEditTitle == "New notes"
+    pe.noteEditClose(True)
     # select mode: a long press on a selected note edits the selection, on another only that note
     pe.toggleSelectMode()
     pe.selectRect(0, 60, 2, 62, False)
@@ -377,9 +378,55 @@ def test_the_knobs_on_the_overlay(pe):
 
 def test_the_bar_leaves_the_toolbars_tools_out(pe, monkeypatch):
     monkeypatch.setattr(pem.multitouch, "current", lambda: True)
-    assert pe.bar_actions() == []
+    assert [a["id"] for a in pe.bar_actions()] == ["undo", "redo"]
     monkeypatch.setattr(pem.multitouch, "current", lambda: False)
-    assert [a["id"] for a in pe.bar_actions()] == ["zoom_out", "zoom_in"]
+    assert [a["id"] for a in pe.bar_actions()] == ["undo", "redo", "zoom_out", "zoom_in"]
+    undo = pe.bar_actions()[0]
+    assert undo["glyph"] == "\uf0e2" and undo["hold"] == pe.undo_all
     pe.selectRect(0, 60, 0, 60, False)
     pe.editSelection()
     assert pe.bar_actions() == []                     # the overlay has its own buttons
+
+
+# --- the new notes' values in the overlay ------------------------------------------------------
+
+def test_the_entry_values_in_the_overlay(pe):
+    snaps = len(pe.lib.snaps)
+    pe.entryOptions()                                 # daw: the overlay, not the options list
+    assert pe.noteEditOpen and pe.noteEditTitle == "New notes" and pe.options == []
+    r = rows(pe)
+    assert "transpose" not in r and r["velocity"]["text"] == "100" and not r["velocity"]["mixed"]
+    assert r["duration"]["max"] == 64.0
+    pe.noteEditSet("velocity", 70)
+    pe.noteEditNudge("duration", 1)                   # +0.5
+    pe.noteEditNudge("play_freq", 1)
+    pe.noteEditSet("offset", 25)
+    assert (pe.velocity, pe.duration) == (70, 1.5)
+    assert pe.entry_params["play_freq"] == 2 and pe.entry_params["offset"] == 0.25
+    pe.noteEditClose(True)
+    assert len(pe.lib.snaps) == snaps                 # no pattern change, no undo step
+    assert pe.velocity == 70 and "Vel 70" in pe.entryText
+    pe.entryOptions()
+    pe.noteEditSet("velocity", 20)
+    pe.noteEditNudge("stut_speed", 1)
+    pe.noteEditClose(False)                           # Cancel: the values it opened with
+    assert pe.velocity == 70 and pe.entry_params["stut_speed"] == 0 and pe.entry_params["play_freq"] == 2
+    pe.toggleNote(12, 70)                             # new notes take the values
+    assert pe.lib.notes[(12, 70)].val2_start == 70
+
+
+def test_the_entry_values_in_the_keypad_layout_stay_a_list(pe):
+    pe.ui._layout_mode = "keypad"
+    pe.entryOptions()
+    assert not pe.noteEditOpen and pe.options[-1] == "New notes"
+
+
+def test_the_knobs_on_the_entry_overlay(pe):
+    pe._ctrl = lambda n: n
+    pe.entryOptions()
+    for _ in range(20):
+        pe.zynpot(3, 1)                               # the last row: no transpose row
+    assert pe.noteEditRow == len(pe.noteEditRows) - 1 == 9
+    pe.zynpot(3, -9)
+    pe.zynpot(2, -5)
+    assert pe.velocity == 95

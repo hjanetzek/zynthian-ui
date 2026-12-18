@@ -2,7 +2,8 @@
 long press on a controller): chain controller (the toggle: the next free slot; the slot picker:
 a page's slot, remove, the page manager: docs/chain-controller-pages.md), MIDI learn (chain or global), the learned
 binding's CC mode and value range, momentary/debounce for toggles, the step sequencer's
-automation, the input devices of the learned binding, unlearn, its modulation (the detail view).
+automation, the input devices of the learned binding, unlearn, the engine's default bindings
+(restore), its modulation (the detail view).
 
 """
 
@@ -130,7 +131,14 @@ def show_controller_options(cc, i, selected=0, select_text=None):
             cm.clear_zctrl_midi_binding(zctrl)
             cc.refresh_bindings()
         opts.append((unlearn_label(cm, ml), unlearn, *_info("unlearn")))
+    if zctrl.processor and zctrl.midi_cc is not None and zctrl.midi_autolearn:
+        # The engine's predefined binding (chain, all MIDI channels; upstream b6f32d3b)
+        def restore_default():
+            cm.restore_default_midi_binding(zctrl)
+            cc.refresh_bindings()
+        opts.append((f"Restore default [CC{zctrl.midi_cc}]", restore_default, *_info("restore_default")))
     opts.append(("Unlearn all controls", cc.midi_unlearn_action, *_info("unlearn_all")))
+    opts.append(("Restore all default bindings", cc.midi_restore_defaults_action, *_info("restore_all_defaults")))
     if select_text:
         selected = next((k for k, o in enumerate(opts) if select_text in o[0]), selected)
     ui.show_options(f"Control options: {zctrl.name}", opts, selected, help_fpath=CONTROL_OPTIONS_HELP)

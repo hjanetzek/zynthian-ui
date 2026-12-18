@@ -40,6 +40,9 @@ class ChainOptions(SelectorScreen):
             processors.append(entry("Clean MIDI Learn", lambda e: self.clean_midi_learn(),
                                     info="Remove CC bindings from all parameters of all processors in this chain.",
                                     icon="delete_presets.png"))
+            processors.append(entry("Restore MIDI Learn Defaults", lambda e: self.restore_midi_learn(),
+                                    info="Clear all CC bindings in this chain and re-apply the default bindings of its engines.",
+                                    icon="delete_presets.png"))
         entries = ([separator("> PROCESSORS")] + processors) if processors else []
         entries.append(separator("> MANAGE"))
         if chain.chain_id:
@@ -134,6 +137,12 @@ class ChainOptions(SelectorScreen):
         chain = self.chain_manager.get_active_chain()
         self.ui.confirm(f"Clean MIDI learn for all controls of all processors in chain {chain.get_name()}?",
                         lambda: self.chain_manager.clean_midi_binding(chain.chain_id))
+
+    def restore_midi_learn(self):
+        chain = self.chain_manager.get_active_chain()
+        self.ui.confirm(f"Do you want to restore MIDI CC bindings to defaults for ALL controls in ALL processors "
+                        f"within chain: {chain.get_name()}?",
+                        lambda: self.chain_manager.restore_default_midi_binding(chain.chain_id))
 
     def rename(self):
         chain = self.chain_manager.get_active_chain()

@@ -35,12 +35,14 @@ class ChainManager:
 def cc_with(zctrl):
     return SimpleNamespace(controllers=[SimpleNamespace(zctrl=zctrl)], ui=UI(), chain_manager=ChainManager(),
                            special_processor=object(), exit_midi_learn=lambda: None, _is_key_range=lambda: False,
-                           midi_learn=lambda *a: None, midi_unlearn_action=lambda: None, refresh_bindings=lambda: None)
+                           midi_learn=lambda *a: None, midi_unlearn_action=lambda: None, refresh_bindings=lambda: None,
+                           midi_restore_defaults_action=lambda: None)
 
 
 def zctrl(**kw):
     z = dict(name="Cutoff", is_path=False, is_toggle=False, midi_cc_mode=0, range_reversed=False,
-             processor=SimpleNamespace(), midi_cc_momentary_switch=0, midi_cc_debounce=0)
+             processor=SimpleNamespace(), midi_cc_momentary_switch=0, midi_cc_debounce=0, midi_cc=None,
+             midi_autolearn=True)
     z.update(kw)
     return SimpleNamespace(**z)
 
@@ -65,6 +67,7 @@ def test_control_options_info_and_help():
     assert e["Learned MIDI Inputs"] == tuple(CONTROL_OPTION_INFO["learned_inputs"])
     assert e["Unlearn [CH1, CC21]"] == tuple(CONTROL_OPTION_INFO["unlearn"])
     assert e["Unlearn all controls"] == tuple(CONTROL_OPTION_INFO["unlearn_all"])
+    assert e["Restore all default bindings"] == tuple(CONTROL_OPTION_INFO["restore_all_defaults"])
     assert all(info for info, icon in e.values())
 
 

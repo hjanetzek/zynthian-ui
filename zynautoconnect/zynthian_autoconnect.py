@@ -503,6 +503,43 @@ def get_audio_ports(*args, **kwargs):
     return port_registration_order(jclient.get_ports(*args, **kwargs))
 
 
+# JACK metadata key of a port's signal type: jalv sets "CV" on an LV2 CV port, which is a JACK audio port
+JACK_SIGNAL_TYPE = "http://jackaudio.org/metadata/signal-type"
+
+
+def get_cv_port_names():
+    """The JACK names of the processors' CV ports, from their LV2 descriptions (jalv engines:
+    get_cv_port_names), without asking the JACK server"""
+    names = set()
+    for proc in list(getattr(chain_manager, "processors", {}).values()):
+        get_names = getattr(getattr(proc, "engine", None), "get_cv_port_names", None)
+        if callable(get_names):
+            try:
+                names.update(get_names())
+            except Exception as e:
+                logger.warning(f"Can't get the CV ports of {proc.get_jackname(True)} => {e}")
+    return names
+
+
+def is_cv_port(port, cv_names=()):
+    """True if an audio port carries CV (an LV2 CV port, docs/zynmod.md): named in cv_names (the
+    processors' LV2 descriptions) or with the JACK metadata signal-type=CV. jalv registers CV ports
+    only where it was built with JACK metadata, and sets the type then; the LV2 description also
+    covers the moment before PipeWire passed the metadata on."""
+    if port.name in cv_names:
+        return True
+    try:
+        prop = jack.get_property(port.uuid, JACK_SIGNAL_TYPE)
+    except Exception:
+        return False
+    return prop is not None and prop[0] == b"CV"
+
+
+def without_cv_ports(ports, cv_names=()):
+    """The audio ports that carry audio: CV ports never get audio routes"""
+    return [port for port in ports if not is_cv_port(port, cv_names)]
+
+
 def update_system_audio_aliases():
     for dir in (False, True):
         ports = get_audio_ports("system:", is_audio=True, is_input=dir, is_output=not dir)
@@ -1300,7 +1337,8 @@ def _audio_autoconnect():
     for dst in all_audio_dst:
         required_routes[dst.name] = set()
 
-    # Chain audio routing
+    # Chain audio routing. The processors' CV ports are audio ports, but not part of the audio routes
+    cv_names = get_cv_port_names()
     for chain_id in chain_manager.chains:
         chain = chain_manager.get_chain(chain_id)
         if not chain.is_audio():
@@ -1333,7 +1371,7 @@ def _audio_autoconnect():
                 dst_ports = get_audio_ports(f"^{dst}$", is_input=True, is_audio=True)
             else:
                 # This may be a client name that will return all input ports, including side-chain inputs
-                dst_ports = get_audio_ports(dst, is_input=True, is_audio=True)
+                dst_ports = without_cv_ports(get_audio_ports(dst, is_input=True, is_audio=True), cv_names)
                 # Remove side-chain (no route) destinations
                 for port in list(dst_ports):
                     if port.name in sidechain_ports:
@@ -1341,7 +1379,7 @@ def _audio_autoconnect():
             dst_count = len(dst_ports)
 
             for src_name in routes[dst]:
-                src_ports = get_audio_ports(src_name, is_output=True, is_audio=True)
+                src_ports = without_cv_ports(get_audio_ports(src_name, is_output=True, is_audio=True), cv_names)
                 # Auto mono/stereo routing
                 source_count = len(src_ports)
                 if source_count and dst_count:

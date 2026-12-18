@@ -2,10 +2,12 @@
  * ZYNTHIAN PROJECT: zynmod, the native modulation renderer
  *
  * A JACK client in zynthian's process that applies modulation bindings per sample:
- * it reads its sources (phase 1: LV2 CV outputs through its cv_in_N ports), applies
- * each binding's depth and curve, the target's limits and value mapping (the maths
- * of zynthian_controller.get_modulated_value and ModulationManager.tick), and writes
- * its targets (phase 1: LV2 CV inputs through its cv_out_N ports).
+ * it reads its sources (LV2 CV outputs through its cv_in_N ports), applies each
+ * binding's depth and curve, the target's limits and value mapping (the maths of
+ * zynthian_controller.get_modulated_value and ModulationManager.tick), and writes
+ * its targets: LV2 CV inputs through its cv_out_N ports (phase 1), and jalv's
+ * control ports and LV2 parameters through jalv's timed automation rings (tpi.h,
+ * the renderer's ring TPI_SLOT_RENDERER, frame-stamped records; phase 2).
  *
  * Python (zynlibs/zynmod/zynmod.py, the ModulationManager) only configures it: slots
  * for sources, targets and bindings, a binding table swapped in lock-free at the
@@ -43,13 +45,17 @@ extern "C" {
 #endif
 
 /* The ABI version the Python wrapper checks (zynmod.py ZYNMOD_VERSION) */
-#define ZYNMOD_VERSION 1
+#define ZYNMOD_VERSION 2
 
 /* Limits (all memory is allocated before the callback uses it) */
 #define ZYNMOD_MAX_SOURCES 64   /* source slots; CV sources are at most ZYNMOD_MAX_CV_IN */
 #define ZYNMOD_MAX_CV_IN 32
-#define ZYNMOD_MAX_TARGETS 128  /* target slots; CV targets are at most ZYNMOD_MAX_CV_OUT */
+#define ZYNMOD_MAX_TARGETS 128  /* target slots: 0..ZYNMOD_MAX_CV_OUT-1 CV, the others ring targets */
 #define ZYNMOD_MAX_CV_OUT 32
+#define ZYNMOD_MAX_AREAS 32     /* jalv automation areas (one per jalv with ring targets) */
+#define ZYNMOD_TPI_MAX_STEPS 8  /* discrete ring targets: SETs per cycle at most (then the latest) */
+#define ZYNMOD_TPI_SETTLE_MS 50 /* a new ring target's records go every cycle for this long (hand-over) */
+#define ZYNMOD_TPI_STALL_MS 100 /* a reader that counts no cycle for this long isn't written to */
 #define ZYNMOD_MAX_BINDINGS 256
 #define ZYNMOD_MAX_TICKS 64     /* discrete targets: values of the positions */
 #define ZYNMOD_CHUNK 256        /* frames processed at once (longer periods in chunks) */
@@ -62,6 +68,12 @@ enum { ZYNMOD_MODE_MODULATE = 0, ZYNMOD_MODE_SET = 1 };
 /* A target's value mapping (zynthian_controller.value2pos / pos2value) */
 enum { ZYNMOD_MAP_LINEAR = 0, ZYNMOD_MAP_LOG = 1, ZYNMOD_MAP_TOGGLE = 2, ZYNMOD_MAP_TICKS = 3,
        ZYNMOD_MAP_FIXED = 4 /* no range (paths, triggers): the base, unmodulated */ };
+
+/* A ring target's flags (zynmod_target_tpi) */
+enum {
+    ZYNMOD_TPI_LOG = 1,         /* ramps geometric (TPI_LOG: a logarithmic controller with min > 0) */
+    ZYNMOD_TPI_DISCRETE = 2     /* SETs at the frames the value changes, no ramps (toggles, ticks, integers) */
+};
 
 /* A target's value mapping: the controller's range and kind (Python's zynmod.map_of) */
 typedef struct {
@@ -115,9 +127,26 @@ typedef struct {
     uint32_t acked_gen;             /* the table the callback runs */
     uint32_t n_sources, n_targets, n_bindings;   /* in the current table */
     uint32_t sample_rate, buffer_size;
-    uint32_t reserved;
+    uint32_t n_areas;               /* automation areas configured */
     uint32_t cb_hist[32];           /* callback times: bucket i counts [2^i, 2^(i+1)) ns */
 } zynmod_stats;
+
+/* A jalv automation area as the renderer writes it (zynmod_area_info) */
+typedef struct {
+    int32_t slot;
+    int32_t active;                 /* in the table the callback runs */
+    int32_t edge;                   /* the order edge exists: records due in the same cycle */
+    int32_t delay;                  /* frames the last cycle's records were stamped ahead (0 or the period) */
+    int32_t stalled;                /* the reader counted no cycle for ZYNMOD_TPI_STALL_MS: not written */
+    uint32_t stalls;                /* times it stalled */
+    uint32_t n_targets;             /* the reader's (0: no reader attached) */
+    uint32_t reader_alive;          /* the reader's cycle counter */
+    uint64_t records;               /* records the renderer wrote */
+    uint64_t lost;                  /* records that didn't fit (the ring full): resent */
+    uint32_t written, read;         /* the renderer's ring: write and read index */
+    uint32_t dropped, late, applied; /* its counters (dropped by the writer, late/applied by the reader) */
+    uint32_t reserved;
+} zynmod_area_stats;
 
 int zynmod_version(void);
 
@@ -125,6 +154,8 @@ int zynmod_version(void);
    without JACK: the caller fills the sources' buffers and runs cycles (tests, benchmarks) */
 int zynmod_init(const char* client_name);
 int zynmod_init_offline(uint32_t sample_rate, uint32_t max_frames);
+/* Close the client. The ring targets get their base and a RELEASE (ASAP) in their rings, the
+   areas are unmapped */
 void zynmod_end(void);
 int zynmod_running(void);
 const char* zynmod_client_name(void);
@@ -142,7 +173,27 @@ const char* zynmod_source_port(int slot);   /* "<client>:cv_in_N" */
 int zynmod_target_cv(const zynmod_map* map, double base);
 int zynmod_target_set_map(int slot, const zynmod_map* map);
 int zynmod_target_remove(int slot);         /* its bindings go too */
-const char* zynmod_target_port(int slot);   /* "<client>:cv_out_N" */
+const char* zynmod_target_port(int slot);   /* "<client>:cv_out_N", NULL for a ring target */
+
+/* jalv automation areas (tpi.h): the memfd zynthian made for a jalv (--automation-fd). The
+   renderer maps it (its own mapping, kept until the callback left it), claims the ring
+   TPI_SLOT_RENDERER and writes frame-stamped records there. order_port: the jalv's order
+   port (its automation_in, --automation-order) or NULL: with a connection zynmod:order_out =>
+   order_port the records are stamped with the cycle's frames (the jalv runs after zynmod),
+   without it one period ahead (constant either way). Returns the slot, < 0 on errors. */
+int zynmod_area_open(int fd, const char* order_port);
+int zynmod_area_close(int slot);            /* its targets (and their bindings) go too */
+/* The order edge: -1 from the JACK connections (default), 0 none, 1 there (tests, offline) */
+int zynmod_area_set_order(int slot, int mode);
+int zynmod_area_info(int slot, zynmod_area_stats* out);
+/* "<client>:order_out" (an output carrying zeros, connected to the jalvs' order ports), NULL offline */
+const char* zynmod_order_port(void);
+
+/* A ring target: the control index (jalv's "set N") in an area, its value mapping, base and
+   flags (ZYNMOD_TPI_*). Per cycle the renderer writes a SET of the value at the cycle's first
+   frame and a RAMP to the value at its last frame (when it changed), or SETs at the frames a
+   discrete value changes; a target removed gets a SET of its base and a RELEASE. */
+int zynmod_target_tpi(int area, uint32_t control, const zynmod_map* map, double base, uint32_t flags);
 
 /* Bindings. rank: the order of the bindings of a target (the manager's order: the offsets
    sum in it, the last "set" binding wins). Returns the slot. */

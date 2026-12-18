@@ -34,10 +34,19 @@
  * ports are unregistered and the slots reused.
  *
  * The maths mirrors zynthian_controller.get_modulated_value / value2pos / pos2value and the
- * ModulationManager's tick, in double precision like Python (tests/native/zynmod: parity). */
+ * ModulationManager's tick, in double precision like Python (tests/native/zynmod: parity).
+ *
+ * Ring targets (phase 2): jalv's timed automation areas (tpi.h). The renderer has its own mapping
+ * of each area's memfd and is the one writer of its ring TPI_SLOT_RENDERER: the callback writes
+ * all records (also a removed target's release, at the table swap); after zynmod_end() the
+ * configuration side writes the last releases (the callback is gone). Records are stamped with
+ * the cycle's frames (TPI_FRAMES): due in the same cycle while the jalv's order port is
+ * connected to zynmod:order_out (the jalv runs after zynmod), else one period ahead. */
 
 #define _GNU_SOURCE
 #include "zynmod.h"
+
+#include "../zyntpi/tpi.h"
 
 #include <jack/jack.h>
 #include <jack/metadata.h>
@@ -47,6 +56,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -87,15 +98,35 @@ typedef struct {
     zynmod_range range;
 } src_cfg;
 
+enum { TGT_CV = 0, TGT_TPI = 1 };
+
 typedef struct {
     int used;
     uint32_t zombie_gen;
     int removed;
+    int kind;               /* TGT_CV, TGT_TPI */
     jack_port_t* port;
     float* offline_buf;
     char name[128];
     zynmod_map map;
+    int area;               /* TGT_TPI: the area slot, its control index, ZYNMOD_TPI_* flags */
+    uint32_t control;
+    uint32_t tflags;
 } tgt_cfg;
+
+/* A jalv automation area: the renderer's own mapping of its memfd, its ring TPI_SLOT_RENDERER */
+typedef struct {
+    int used;
+    uint32_t zombie_gen;
+    int removed;
+    void* mem;
+    size_t size;
+    tpi_header* hdr;
+    tpi_ring_view view;
+    uint32_t claim_id;
+    int order_mode;         /* -1: the edge from the JACK connections, 0/1 forced */
+    char order_port[256];   /* the jalv's automation_in, "" without */
+} area_cfg;
 
 typedef struct {
     int used;
@@ -129,7 +160,18 @@ typedef struct {
     double lim_lo, lim_hi;  /* the "modulate" bindings' limits (Python's mod_limits) */
     jack_port_t* port;
     float* offline_buf;
+    int kind;               /* TGT_CV, TGT_TPI */
+    uint32_t control;       /* TGT_TPI: the control index, ZYNMOD_TPI_* flags */
+    uint32_t tflags;
 } t_tgt;
+
+typedef struct {
+    uint16_t slot;
+    uint32_t epoch;
+    tpi_header* hdr;
+    tpi_ring_view view;
+    uint16_t tg0, n_tg;     /* its targets in table.tgt (contiguous) */
+} t_area;
 
 typedef struct {
     uint16_t slot;          /* for its depth */
@@ -141,10 +183,11 @@ typedef struct {
 typedef struct table {
     struct table* next;     /* the retired list */
     uint32_t gen;
-    int n_src, n_tgt, n_bind;
+    int n_src, n_tgt, n_bind, n_area;
     t_src src[ZYNMOD_MAX_CV_IN];
-    t_tgt tgt[ZYNMOD_MAX_CV_OUT];
+    t_tgt tgt[ZYNMOD_MAX_TARGETS];  /* the CV targets, then each area's ring targets */
     t_bind bind[ZYNMOD_MAX_BINDINGS];
+    t_area area[ZYNMOD_MAX_AREAS];
 } table;
 
 /* ---------------------------------------------------------------------------------------------
@@ -181,8 +224,16 @@ static char client_name[64] = "";
 static src_cfg srcs[ZYNMOD_MAX_SOURCES];
 static tgt_cfg tgts[ZYNMOD_MAX_TARGETS];
 static bind_cfg binds[ZYNMOD_MAX_BINDINGS];
+static area_cfg areas[ZYNMOD_MAX_AREAS];
 static _Atomic uint32_t src_epoch[ZYNMOD_MAX_SOURCES];
 static _Atomic uint32_t tgt_epoch[ZYNMOD_MAX_TARGETS];
+static _Atomic uint32_t area_epoch[ZYNMOD_MAX_AREAS];
+static _Atomic int area_edge[ZYNMOD_MAX_AREAS];    /* the order edge exists (configuration side sets it) */
+static jack_port_t* order_out = NULL;
+static char order_out_name[128] = "";
+static _Atomic uint32_t graph_seq = 0;             /* JACK connections changed (a notification) */
+static uint32_t graph_seen = 0;                    /* the configuration side checked the edges at */
+static uint32_t rt_rate = 48000;                   /* the callback's sample rate */
 
 static _Atomic(table*) pending = NULL;
 static _Atomic(table*) retired = NULL;     /* a list through table.next */
@@ -210,10 +261,34 @@ typedef struct {
     double value, pos, base;
     int have;
     uint32_t updates;
+    /* ring targets: what the jalv has (held: the last record's end value), this cycle's values */
+    double held;
+    int held_valid;
+    int64_t settle;           /* frames left with records every cycle (a new target) */
+    double c_first, c_last, prev;
+    uint32_t n_steps;
+    uint32_t step_frame[ZYNMOD_TPI_MAX_STEPS];
+    double step_val[ZYNMOD_TPI_MAX_STEPS];
 } rt_tgt_state;
+
+/* The callback's state per area */
+typedef struct {
+    uint32_t epoch;
+    uint32_t last_alive;
+    uint64_t still_frames;    /* frames since the reader's counter last moved */
+    int stalled;
+    int resend;               /* every target's records again (a stall ended, records lost) */
+    int delay;
+} rt_area_state;
 
 static rt_src_state rt_src[ZYNMOD_MAX_SOURCES];
 static rt_tgt_state rt_tgt[ZYNMOD_MAX_TARGETS];
+static rt_area_state rt_area[ZYNMOD_MAX_AREAS];
+/* Per area, written by the callback, read by zynmod_area_info */
+static _Atomic uint64_t area_records[ZYNMOD_MAX_AREAS], area_lost[ZYNMOD_MAX_AREAS];
+static _Atomic uint32_t area_stalls[ZYNMOD_MAX_AREAS];
+static _Atomic int area_stalled[ZYNMOD_MAX_AREAS], area_delay[ZYNMOD_MAX_AREAS];
+static _Atomic uint32_t area_seen[ZYNMOD_MAX_AREAS];   /* the epoch the callback last wrote */
 static mon_src mon_s[ZYNMOD_MAX_SOURCES];
 static mon_tgt mon_t[ZYNMOD_MAX_TARGETS];
 static _Atomic uint32_t mon_reset_req = 0;
@@ -221,8 +296,11 @@ static uint32_t mon_reset_seen = 0;        /* the callback's */
 static _Atomic uint32_t mon_interval = 480;
 static uint32_t mon_countdown = 0;         /* the callback's */
 
-/* The callback's scratch: the sources' normalised values of a chunk */
+/* The callback's scratch: the sources' normalised values of a chunk; an area's records */
 static double nbuf[ZYNMOD_MAX_CV_IN][ZYNMOD_CHUNK];
+#define REC_MAX (ZYNMOD_MAX_TARGETS * (ZYNMOD_TPI_MAX_STEPS + 2))
+static tpi_event recbuf[REC_MAX];
+static int32_t recoff[REC_MAX];
 
 /* Stats (written by the callback; read without a lock: counters, not a snapshot) */
 static _Atomic uint64_t st_cycles, st_frames, st_swaps, st_ns_sum, st_ns_max, st_ns_last;
@@ -506,11 +584,158 @@ static inline double mon_load(_Atomic uint64_t* a) {
     return d;
 }
 
-static void take_pending(void) {
+/* ---------------------------------------------------------------------------------------------
+ * Ring targets: records per area (the callback is the one writer of each area's renderer ring)
+ * ------------------------------------------------------------------------------------------- */
+
+static inline int area_delay_of(const t_area* a, uint32_t nframes) {
+    return atomic_load_explicit(&area_edge[a->slot], memory_order_relaxed) ? 0 : (int)nframes;
+}
+
+static inline void rec_add(int* n, uint32_t f, int32_t off, uint16_t kind, uint16_t flags, uint32_t target,
+                           float value, uint32_t dur_us) {
+    if (*n >= REC_MAX)
+        return;
+    tpi_event* e = &recbuf[*n];
+    recoff[*n] = off;
+    e->t_us = 0;
+    e->t_frames = f + (uint32_t)off;
+    e->kind = kind;
+    e->flags = (uint16_t)(TPI_FRAMES | flags);
+    e->target = target;
+    e->value = value;
+    e->dur_us = dur_us;
+    e->tag = f;
+    ++*n;
+}
+
+/* Write an area's records of this cycle, in time order (a ring is read in order) */
+static void rec_flush(const t_area* a, int n) {
+    if (n <= 0)
+        return;
+    for (int i = 1; i < n; ++i) {
+        /* stable insertion sort by frame: nearly sorted (the targets' first records at frame 0) */
+        if (recoff[i - 1] <= recoff[i])
+            continue;
+        tpi_event e = recbuf[i];
+        int32_t o = recoff[i];
+        int j = i;
+        for (; j > 0 && recoff[j - 1] > o; --j) {
+            recbuf[j] = recbuf[j - 1];
+            recoff[j] = recoff[j - 1];
+        }
+        recbuf[j] = e;
+        recoff[j] = o;
+    }
+    uint32_t k = tpi_write(a->view, recbuf, (uint32_t)n);
+    atomic_fetch_add_explicit(&area_records[a->slot], k, memory_order_relaxed);
+    if (k < (uint32_t)n) {
+        /* the ring is full: everything again next cycle */
+        atomic_fetch_add_explicit(&area_lost[a->slot], (uint32_t)n - k, memory_order_relaxed);
+        rt_area[a->slot].resend = 1;
+    }
+}
+
+static inline int same_target(const t_tgt* a, const t_tgt* b) {
+    return a->slot == b->slot && a->epoch == b->epoch;
+}
+
+/* The ring targets of the table the callback ran that the new one hasn't: a SET of the base
+   and a RELEASE each (the hand-over to another writer, or the end of the modulation) */
+static void release_removed(const table* old, const table* t, uint32_t f0, uint32_t nframes) {
+    for (int a = 0; a < old->n_area; ++a) {
+        const t_area* ar = &old->area[a];
+        uint32_t f = f0 + (uint32_t)area_delay_of(ar, nframes);
+        int n = 0;
+        for (int k = ar->tg0; k < ar->tg0 + ar->n_tg; ++k) {
+            const t_tgt* tg = &old->tgt[k];
+            int kept = 0;
+            for (int j = 0; j < t->n_tgt && !kept; ++j)
+                kept = same_target(&t->tgt[j], tg);
+            const rt_tgt_state* st = &rt_tgt[tg->slot];
+            if (kept || st->epoch != tg->epoch)
+                continue;
+            double base = tg->n_set && st->have ? st->base : ad_load(&base_v[tg->slot]);
+            rec_add(&n, f, 0, TPI_SET, 0, tg->control, (float)base, 0);
+            rec_add(&n, f, 0, TPI_RELEASE, 0, tg->control, 0.0f, 0);
+        }
+        rec_flush(ar, n);
+    }
+}
+
+/* An area's records of this cycle (after its targets' values): per continuous target a SET of
+   the value at the first frame and a RAMP to the value at the last one, when it changed; per
+   discrete target a SET at each frame it changed. Stamped f0 + delay: 0 with the order edge,
+   the period without. Nothing while the reader stalls (it resends when it counts again). */
+static void write_area(const table* t, const t_area* ar, uint32_t f0, uint32_t nframes) {
+    rt_area_state* as = &rt_area[ar->slot];
+    uint32_t alive = atomic_load_explicit(&ar->hdr->reader_alive, memory_order_relaxed);
+    uint32_t ntg = atomic_load_explicit(&ar->hdr->n_targets, memory_order_relaxed);
+    if (as->epoch != ar->epoch) {
+        memset(as, 0, sizeof *as);
+        as->epoch = ar->epoch;
+        as->last_alive = alive;
+        as->resend = 1;
+    }
+    if (alive != as->last_alive || !ntg) {
+        as->last_alive = alive;
+        as->still_frames = 0;
+    } else {
+        as->still_frames += nframes;
+    }
+    int stalled = !ntg || as->still_frames > (uint64_t)rt_rate * ZYNMOD_TPI_STALL_MS / 1000;
+    if (stalled != as->stalled) {
+        as->stalled = stalled;
+        atomic_store_explicit(&area_stalled[ar->slot], stalled, memory_order_relaxed);
+        if (stalled && ntg)
+            atomic_fetch_add_explicit(&area_stalls[ar->slot], 1, memory_order_relaxed);
+        else if (!stalled)
+            as->resend = 1;
+    }
+    int d = area_delay_of(ar, nframes);
+    as->delay = d;
+    atomic_store_explicit(&area_delay[ar->slot], d, memory_order_relaxed);
+    atomic_store_explicit(&area_seen[ar->slot], ar->epoch, memory_order_relaxed);
+    if (stalled)
+        return;
+    uint32_t f = f0 + (uint32_t)d;
+    uint32_t dur_us = nframes > 1 ? (uint32_t)((double)(nframes - 1) * 1e6 / rt_rate + 0.5) : 0;
+    int resend = as->resend;
+    as->resend = 0;
+    int n = 0;
+    for (int k = ar->tg0; k < ar->tg0 + ar->n_tg; ++k) {
+        const t_tgt* tg = &t->tgt[k];
+        rt_tgt_state* st = &rt_tgt[tg->slot];
+        if (tg->control >= ntg)
+            continue;   /* not a control of this reader */
+        int force = resend || st->settle > 0 || !st->held_valid;
+        if (tg->tflags & ZYNMOD_TPI_DISCRETE) {
+            if (force)
+                rec_add(&n, f, 0, TPI_SET, 0, tg->control, (float)st->c_first, 0);
+            for (uint32_t i = 0; i < st->n_steps; ++i)
+                if (!force || st->step_frame[i] > 0)
+                    rec_add(&n, f, (int32_t)st->step_frame[i], TPI_SET, 0, tg->control, (float)st->step_val[i], 0);
+        } else if (force || st->c_first != st->held || st->c_last != st->c_first) {
+            rec_add(&n, f, 0, TPI_SET, 0, tg->control, (float)st->c_first, 0);
+            if (st->c_last != st->c_first && dur_us)
+                rec_add(&n, f, 0, TPI_RAMP, (tg->tflags & ZYNMOD_TPI_LOG) ? TPI_LOG : 0, tg->control,
+                        (float)st->c_last, dur_us);
+        }
+        st->held = st->c_last;
+        st->held_valid = 1;
+        if (st->settle > 0)
+            st->settle -= nframes;
+    }
+    rec_flush(ar, n);
+}
+
+static void take_pending(uint32_t f0, uint32_t nframes) {
     table* t = atomic_exchange_explicit(&pending, NULL, memory_order_acq_rel);
     if (!t)
         return;
     table* old = current;
+    if (old)
+        release_removed(old, t, f0, nframes);
     current = t;
     if (old) {
         /* push onto the retired list (the configuration side takes the whole list) */
@@ -577,12 +802,36 @@ static void publish(const table* t, uint64_t frame) {
     }
 }
 
+/* A ring target's values of a chunk at frames o..o+n-1: the cycle's first and last value (as
+   float: what a record carries), a discrete target's changes */
+static void tpi_chunk(const t_tgt* tg, rt_tgt_state* st, const double* vals, uint32_t o, uint32_t n) {
+    if (o == 0) {
+        st->c_first = (float)vals[0];
+        st->n_steps = 0;
+        st->prev = st->held_valid ? st->held : NAN;
+    }
+    st->c_last = (float)vals[n - 1];
+    if (!(tg->tflags & ZYNMOD_TPI_DISCRETE))
+        return;
+    double prev = st->prev;
+    for (uint32_t i = 0; i < n; ++i) {
+        double v = (float)vals[i];
+        if (v != prev) {
+            uint32_t j = st->n_steps < ZYNMOD_TPI_MAX_STEPS ? st->n_steps++ : ZYNMOD_TPI_MAX_STEPS - 1;
+            st->step_frame[j] = o + i;
+            st->step_val[j] = v;
+            prev = v;
+        }
+    }
+    st->prev = prev;
+}
+
 static void process_table(const table* t, uint32_t nframes, uint64_t frame) {
     float* in[ZYNMOD_MAX_CV_IN];
-    float* out[ZYNMOD_MAX_CV_OUT];
+    float* out[ZYNMOD_MAX_TARGETS];
     const zynmod_range* ranges[ZYNMOD_MAX_CV_IN];
     double dep[ZYNMOD_MAX_BINDINGS];
-    double base[ZYNMOD_MAX_CV_OUT], base_pos[ZYNMOD_MAX_CV_OUT];
+    double base[ZYNMOD_MAX_TARGETS], base_pos[ZYNMOD_MAX_TARGETS];
 
     for (int s = 0; s < t->n_src; ++s) {
         const t_src* ts = &t->src[s];
@@ -596,11 +845,17 @@ static void process_table(const table* t, uint32_t nframes, uint64_t frame) {
     }
     for (int k = 0; k < t->n_tgt; ++k) {
         const t_tgt* tg = &t->tgt[k];
-        out[k] = tg->port ? (float*)jack_port_get_buffer(tg->port, nframes) : tg->offline_buf;
+        if (tg->kind == TGT_CV)
+            out[k] = tg->port ? (float*)jack_port_get_buffer(tg->port, nframes) : tg->offline_buf;
+        else
+            out[k] = NULL;
         rt_tgt_state* st = &rt_tgt[tg->slot];
         if (st->epoch != tg->epoch) {
             memset(st, 0, sizeof *st);
             st->epoch = tg->epoch;
+            /* a new ring target: its records every cycle for a while (another writer's records
+               still due, e.g. the modulation tick's, end within that time) */
+            st->settle = (int64_t)rt_rate * ZYNMOD_TPI_SETTLE_MS / 1000;
         }
         base[k] = ad_load(&base_v[tg->slot]);
         base_pos[k] = value2pos(&tg->map, tg->range, base[k]);
@@ -632,13 +887,17 @@ static void process_table(const table* t, uint32_t nframes, uint64_t frame) {
         /* the targets */
         for (int k = 0; k < t->n_tgt; ++k) {
             const t_tgt* tg = &t->tgt[k];
-            float* y = out[k] + o;
             rt_tgt_state* st = &rt_tgt[tg->slot];
             double vals[ZYNMOD_CHUNK];
             double pos = base_pos[k], bv = base[k];
             render_chunk(tg, &t->bind[tg->b0], &dep[tg->b0], base[k], base_pos[k], nbuf, ranges, n, vals, &pos, &bv);
-            for (uint32_t i = 0; i < n; ++i)
-                y[i] = (float)vals[i];
+            if (out[k]) {
+                float* y = out[k] + o;
+                for (uint32_t i = 0; i < n; ++i)
+                    y[i] = (float)vals[i];
+            } else if (n) {
+                tpi_chunk(tg, st, vals, o, n);
+            }
             double v = n ? vals[n - 1] : base[k];
             if (n) {
                 st->value = v;
@@ -648,6 +907,8 @@ static void process_table(const table* t, uint32_t nframes, uint64_t frame) {
             }
         }
     }
+    for (int a = 0; a < t->n_area; ++a)
+        write_area(t, &t->area[a], (uint32_t)frame, nframes);
     if (mon_countdown <= nframes) {
         publish(t, frame);
         mon_countdown = atomic_load_explicit(&mon_interval, memory_order_relaxed);
@@ -661,7 +922,9 @@ static void run_cycle(uint32_t nframes, uint64_t frame) {
     if (probe)
         probe(1);
     uint64_t t0 = now_ns();
-    take_pending();
+    if (order_out)
+        memset(jack_port_get_buffer(order_out, nframes), 0, nframes * sizeof(float));
+    take_pending((uint32_t)frame, nframes);
     if (current)
         process_table(current, nframes, frame);
     uint64_t dt = now_ns() - t0;
@@ -685,6 +948,22 @@ static int on_process(jack_nframes_t nframes, void* arg) {
     return 0;
 }
 
+/* JACK's notification thread: connections changed (the order edges are checked on the
+   configuration side, zynmod_gc: no JACK calls and no locks here) */
+static void on_connect(jack_port_id_t a, jack_port_id_t b, int connect, void* arg) {
+    (void)a;
+    (void)b;
+    (void)connect;
+    (void)arg;
+    atomic_fetch_add_explicit(&graph_seq, 1, memory_order_release);
+}
+
+static int on_srate(jack_nframes_t rate, void* arg) {
+    (void)arg;
+    rt_rate = rate;
+    return 0;
+}
+
 /* ---------------------------------------------------------------------------------------------
  * Configuration
  * ------------------------------------------------------------------------------------------- */
@@ -697,6 +976,19 @@ static void reset_slots(void) {
     memset(srcs, 0, sizeof srcs);
     memset(tgts, 0, sizeof tgts);
     memset(binds, 0, sizeof binds);
+    memset(areas, 0, sizeof areas);
+    memset(rt_area, 0, sizeof rt_area);
+    for (int i = 0; i < ZYNMOD_MAX_AREAS; ++i) {
+        atomic_store(&area_edge[i], 0);
+        atomic_store(&area_records[i], 0);
+        atomic_store(&area_lost[i], 0);
+        atomic_store(&area_stalls[i], 0);
+        atomic_store(&area_stalled[i], 0);
+        atomic_store(&area_delay[i], 0);
+    }
+    order_out = NULL;
+    order_out_name[0] = 0;
+    graph_seen = atomic_load(&graph_seq) - 1;   /* check the edges at the next gc */
     current = NULL;
     atomic_store(&pending, NULL);
     atomic_store(&retired, NULL);
@@ -734,8 +1026,17 @@ int zynmod_init(const char* name) {
         return -1;
     }
     snprintf(client_name, sizeof client_name, "%s", jack_get_client_name(client));
-    atomic_store(&mon_interval, jack_get_sample_rate(client) / 100);
+    rt_rate = jack_get_sample_rate(client);
+    atomic_store(&mon_interval, rt_rate / 100);
     jack_set_process_callback(client, on_process, NULL);
+    jack_set_port_connect_callback(client, on_connect, NULL);
+    jack_set_sample_rate_callback(client, on_srate, NULL);
+    /* the order output: zeros, connected to the jalvs' order ports (automation_in) */
+    order_out = jack_port_register(client, "order_out", JACK_DEFAULT_AUDIO_TYPE, JackPortIsOutput, 0);
+    if (order_out) {
+        jack_set_property(client, jack_port_uuid(order_out), SIGNAL_TYPE_KEY, "order", "text/plain");
+        snprintf(order_out_name, sizeof order_out_name, "%s", jack_port_name(order_out));
+    }
     if (jack_activate(client)) {
         jack_client_close(client);
         client = NULL;
@@ -759,11 +1060,43 @@ int zynmod_init_offline(uint32_t sample_rate, uint32_t max_frames) {
     offline_rate = sample_rate ? sample_rate : 48000;
     offline_max_frames = max_frames && max_frames <= ZYNMOD_MAX_OFFLINE_FRAMES ? max_frames : ZYNMOD_MAX_OFFLINE_FRAMES;
     offline_frame = 0;
+    rt_rate = offline_rate;
     snprintf(client_name, sizeof client_name, "zynmod-offline");
     atomic_store(&mon_interval, offline_rate / 100);
     initialised = 1;
     pthread_mutex_unlock(&cfg_lock);
     return 0;
+}
+
+static void unmap_area(area_cfg* a) {
+    tpi_unclaim(a->hdr, TPI_SLOT_RENDERER, a->claim_id);
+    munmap(a->mem, a->size);
+    memset(a, 0, sizeof *a);
+}
+
+/* zynmod_end, after the callback stopped (the configuration side is the rings' writer now): the
+   ring targets the callback ran get the base and a RELEASE, as soon as their jalvs read them */
+static void release_all_locked(void) {
+    table* t = current;
+    if (!t)
+        return;
+    for (int a = 0; a < t->n_area; ++a) {
+        const t_area* ar = &t->area[a];
+        int n = 0;
+        for (int k = ar->tg0; k < ar->tg0 + ar->n_tg; ++k) {
+            const t_tgt* tg = &t->tgt[k];
+            const rt_tgt_state* st = &rt_tgt[tg->slot];
+            if (st->epoch != tg->epoch)
+                continue;
+            double base = tg->n_set && st->have ? st->base : ad_load(&base_v[tg->slot]);
+            rec_add(&n, 0, 0, TPI_SET, 0, tg->control, (float)base, 0);
+            rec_add(&n, 0, 0, TPI_RELEASE, 0, tg->control, 0.0f, 0);
+        }
+        for (int i = 0; i < n; ++i)
+            recbuf[i].flags = TPI_ASAP;   /* no frames: the first cycle that reads them */
+        if (n)
+            tpi_write(ar->view, recbuf, (uint32_t)n);
+    }
 }
 
 static void free_retired(void) {
@@ -786,6 +1119,10 @@ void zynmod_end(void) {
         jack_client_close(client); /* unregisters the ports */
         client = NULL;
     }
+    release_all_locked();
+    for (int i = 0; i < ZYNMOD_MAX_AREAS; ++i)
+        if (areas[i].mem)
+            unmap_area(&areas[i]);
     free(atomic_exchange(&pending, NULL));
     free_retired();
     free(current);
@@ -826,6 +1163,26 @@ static inline int acked(uint32_t gen) {
     return (int32_t)(atomic_load_explicit(&acked_gen, memory_order_acquire) - gen) >= 0;
 }
 
+/* The order edges: which areas' order ports zynmod:order_out is connected to (after a JACK
+   connection changed, or always with force). Areas with a forced mode take it (cfg_lock held) */
+static void update_edges_locked(int force) {
+    uint32_t seq = atomic_load_explicit(&graph_seq, memory_order_acquire);
+    if (!force && seq == graph_seen)
+        return;
+    graph_seen = seq;
+    for (int i = 0; i < ZYNMOD_MAX_AREAS; ++i) {
+        area_cfg* a = &areas[i];
+        if (!a->used)
+            continue;
+        int edge = 0;
+        if (a->order_mode >= 0)
+            edge = a->order_mode;
+        else if (client && order_out && a->order_port[0])
+            edge = jack_port_connected_to(order_out, a->order_port) ? 1 : 0;
+        atomic_store_explicit(&area_edge[i], edge, memory_order_relaxed);
+    }
+}
+
 /* Zombie slots the callback left: free them (cfg_lock held) */
 static void gc_locked(void) {
     if (!initialised)
@@ -852,6 +1209,12 @@ static void gc_locked(void) {
             memset(t, 0, sizeof *t);
         }
     }
+    for (int i = 0; i < ZYNMOD_MAX_AREAS; ++i) {
+        area_cfg* a = &areas[i];
+        if (a->zombie_gen && acked(a->zombie_gen))
+            unmap_area(a);
+    }
+    update_edges_locked(0);
 }
 
 void zynmod_gc(void) {
@@ -1015,6 +1378,173 @@ int zynmod_target_cv(const zynmod_map* map, double base) {
     return slot;
 }
 
+/* ---------------------------------------------------------------------------------------------
+ * Automation areas and ring targets
+ * ------------------------------------------------------------------------------------------- */
+
+static int slot_free_area(int i) {
+    return !areas[i].used && !areas[i].removed && !areas[i].zombie_gen && !areas[i].mem;
+}
+
+int zynmod_area_open(int fd, const char* order_port) {
+    if (fd < 0)
+        return -2;
+    struct stat st;
+    if (fstat(fd, &st) || st.st_size <= 0)
+        return -2;
+    size_t size = (size_t)st.st_size;
+    void* mem = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (mem == MAP_FAILED)
+        return -2;
+    tpi_header* hdr = tpi_check(mem, size);
+    if (!hdr) {
+        munmap(mem, size);
+        return -4;
+    }
+    /* our id in the ring: the process (the host's writer in the same process claims other rings) */
+    uint32_t id = (uint32_t)getpid();
+    pthread_mutex_lock(&cfg_lock);
+    int slot = -1;
+    if (initialised) {
+        gc_locked();
+        for (int i = 0; i < ZYNMOD_MAX_AREAS; ++i)
+            if (slot_free_area(i)) {
+                slot = i;
+                break;
+            }
+    }
+    if (slot >= 0) {
+        /* a free ring only (tpi_claim would take one this process holds: a second writer) */
+        uint32_t expected = 0;
+        if (!atomic_compare_exchange_strong(&hdr->rings[TPI_SLOT_RENDERER].claimed, &expected, id))
+            slot = -5;
+    }
+    if (slot < 0) {
+        pthread_mutex_unlock(&cfg_lock);
+        munmap(mem, size);
+        return slot;
+    }
+    area_cfg* a = &areas[slot];
+    a->used = 1;
+    a->mem = mem;
+    a->size = size;
+    a->hdr = hdr;
+    a->view = tpi_view(hdr, TPI_SLOT_RENDERER);
+    a->claim_id = id;
+    a->order_mode = -1;
+    snprintf(a->order_port, sizeof a->order_port, "%s", order_port ? order_port : "");
+    atomic_fetch_add(&area_epoch[slot], 1);
+    atomic_store(&area_records[slot], 0);
+    atomic_store(&area_lost[slot], 0);
+    atomic_store(&area_stalls[slot], 0);
+    atomic_store(&area_stalled[slot], 0);
+    update_edges_locked(1);
+    dirty = 1;
+    pthread_mutex_unlock(&cfg_lock);
+    return slot;
+}
+
+static void remove_target_locked(int slot);
+
+int zynmod_area_close(int slot) {
+    if (slot < 0 || slot >= ZYNMOD_MAX_AREAS)
+        return -1;
+    pthread_mutex_lock(&cfg_lock);
+    int res = -1;
+    if (areas[slot].used) {
+        for (int i = ZYNMOD_MAX_CV_OUT; i < ZYNMOD_MAX_TARGETS; ++i)
+            if (tgts[i].used && tgts[i].kind == TGT_TPI && tgts[i].area == slot)
+                remove_target_locked(i);
+        areas[slot].used = 0;
+        areas[slot].removed = 1;
+        dirty = 1;
+        res = 0;
+    }
+    pthread_mutex_unlock(&cfg_lock);
+    return res;
+}
+
+int zynmod_area_set_order(int slot, int mode) {
+    if (slot < 0 || slot >= ZYNMOD_MAX_AREAS || mode < -1 || mode > 1)
+        return -1;
+    pthread_mutex_lock(&cfg_lock);
+    int res = -1;
+    if (areas[slot].used) {
+        areas[slot].order_mode = mode;
+        update_edges_locked(1);
+        res = 0;
+    }
+    pthread_mutex_unlock(&cfg_lock);
+    return res;
+}
+
+int zynmod_area_info(int slot, zynmod_area_stats* out) {
+    if (slot < 0 || slot >= ZYNMOD_MAX_AREAS || !out)
+        return -1;
+    memset(out, 0, sizeof *out);
+    pthread_mutex_lock(&cfg_lock);
+    area_cfg* a = &areas[slot];
+    if (!a->used) {
+        pthread_mutex_unlock(&cfg_lock);
+        return -1;
+    }
+    update_edges_locked(0);
+    out->slot = slot;
+    out->active = atomic_load(&area_seen[slot]) == atomic_load(&area_epoch[slot]);
+    out->edge = atomic_load(&area_edge[slot]);
+    out->delay = atomic_load(&area_delay[slot]);
+    out->stalled = atomic_load(&area_stalled[slot]);
+    out->stalls = atomic_load(&area_stalls[slot]);
+    out->n_targets = atomic_load(&a->hdr->n_targets);
+    out->reader_alive = atomic_load(&a->hdr->reader_alive);
+    out->records = atomic_load(&area_records[slot]);
+    out->lost = atomic_load(&area_lost[slot]);
+    tpi_ring* r = a->view.ring;
+    out->written = atomic_load(&r->write_idx);
+    out->read = atomic_load(&r->read_idx);
+    out->dropped = atomic_load(&r->dropped);
+    out->late = atomic_load(&r->late);
+    out->applied = atomic_load(&r->applied);
+    pthread_mutex_unlock(&cfg_lock);
+    return 0;
+}
+
+const char* zynmod_order_port(void) {
+    return order_out_name[0] ? order_out_name : NULL;
+}
+
+int zynmod_target_tpi(int area, uint32_t control, const zynmod_map* map, double base, uint32_t flags) {
+    if (!valid_map(map) || area < 0 || area >= ZYNMOD_MAX_AREAS)
+        return -2;
+    pthread_mutex_lock(&cfg_lock);
+    int slot = -1;
+    if (initialised && areas[area].used) {
+        gc_locked();
+        for (int i = ZYNMOD_MAX_CV_OUT; i < ZYNMOD_MAX_TARGETS; ++i)
+            if (slot_free_tgt(i)) {
+                slot = i;
+                break;
+            }
+    }
+    if (slot >= 0) {
+        tgt_cfg* t = &tgts[slot];
+        t->used = 1;
+        t->kind = TGT_TPI;
+        t->map = *map;
+        t->area = area;
+        t->control = control;
+        t->tflags = flags;
+        snprintf(t->name, sizeof t->name, "area %d control %u", area, control);
+        ad_store(&base_v[slot], base);
+        atomic_fetch_add(&tgt_epoch[slot], 1);
+        atomic_store(&mon_t[slot].active, 0);
+        atomic_store(&mon_t[slot].updates, 0);
+        dirty = 1;
+    }
+    pthread_mutex_unlock(&cfg_lock);
+    return slot;
+}
+
 int zynmod_target_set_map(int slot, const zynmod_map* map) {
     if (slot < 0 || slot >= ZYNMOD_MAX_TARGETS || !valid_map(map))
         return -1;
@@ -1029,18 +1559,22 @@ int zynmod_target_set_map(int slot, const zynmod_map* map) {
     return res;
 }
 
+static void remove_target_locked(int slot) {
+    for (int i = 0; i < ZYNMOD_MAX_BINDINGS; ++i)
+        if (binds[i].used && binds[i].tgt == slot)
+            remove_binding_locked(i);
+    tgts[slot].used = 0;
+    tgts[slot].removed = 1;
+    dirty = 1;
+}
+
 int zynmod_target_remove(int slot) {
     if (slot < 0 || slot >= ZYNMOD_MAX_TARGETS)
         return -1;
     pthread_mutex_lock(&cfg_lock);
     int res = -1;
     if (tgts[slot].used) {
-        for (int i = 0; i < ZYNMOD_MAX_BINDINGS; ++i)
-            if (binds[i].used && binds[i].tgt == slot)
-                remove_binding_locked(i);
-        tgts[slot].used = 0;
-        tgts[slot].removed = 1;
-        dirty = 1;
+        remove_target_locked(slot);
         res = 0;
     }
     pthread_mutex_unlock(&cfg_lock);
@@ -1048,7 +1582,7 @@ int zynmod_target_remove(int slot) {
 }
 
 const char* zynmod_target_port(int slot) {
-    if (slot < 0 || slot >= ZYNMOD_MAX_TARGETS || !tgts[slot].used)
+    if (slot < 0 || slot >= ZYNMOD_MAX_TARGETS || !tgts[slot].used || tgts[slot].kind != TGT_CV)
         return NULL;
     return tgts[slot].name;
 }
@@ -1184,9 +1718,29 @@ int zynmod_commit(int wait_ms) {
         src_index[i] = t->n_src++;
     }
     int idx[ZYNMOD_MAX_BINDINGS];
-    for (int i = 0; i < ZYNMOD_MAX_TARGETS; ++i) {
-        if (!tgts[i].used || t->n_tgt >= ZYNMOD_MAX_CV_OUT)
+    /* the targets: the CV ones, then each area's ring targets (contiguous per area) */
+    int order[ZYNMOD_MAX_TARGETS], n_order = 0;
+    for (int i = 0; i < ZYNMOD_MAX_CV_OUT; ++i)
+        if (tgts[i].used && tgts[i].kind == TGT_CV)
+            order[n_order++] = i;
+    for (int a = 0; a < ZYNMOD_MAX_AREAS; ++a) {
+        if (!areas[a].used)
             continue;
+        t_area* ta = &t->area[t->n_area];
+        ta->slot = a;
+        ta->epoch = atomic_load(&area_epoch[a]);
+        ta->hdr = areas[a].hdr;
+        ta->view = areas[a].view;
+        ta->tg0 = n_order;
+        for (int i = ZYNMOD_MAX_CV_OUT; i < ZYNMOD_MAX_TARGETS; ++i)
+            if (tgts[i].used && tgts[i].kind == TGT_TPI && tgts[i].area == a)
+                order[n_order++] = i;
+        ta->n_tg = n_order - ta->tg0;
+        if (ta->n_tg)
+            t->n_area++;
+    }
+    for (int oi = 0; oi < n_order; ++oi) {
+        int i = order[oi];
         t_tgt* tg = &t->tgt[t->n_tgt++];
         tg->slot = i;
         tg->epoch = atomic_load(&tgt_epoch[i]);
@@ -1194,6 +1748,9 @@ int zynmod_commit(int wait_ms) {
         tg->range = tg->map.vmax - tg->map.vmin;
         tg->port = tgts[i].port;
         tg->offline_buf = tgts[i].offline_buf;
+        tg->kind = tgts[i].kind;
+        tg->control = tgts[i].control;
+        tg->tflags = tgts[i].tflags;
         tg->b0 = t->n_bind;
         tg->lim_lo = 0.0;
         tg->lim_hi = 1.0;
@@ -1239,6 +1796,11 @@ int zynmod_commit(int wait_ms) {
         if (binds[i].removed) {
             binds[i].removed = 0;
             binds[i].zombie_gen = t->gen;
+        }
+    for (int i = 0; i < ZYNMOD_MAX_AREAS; ++i)
+        if (areas[i].removed) {
+            areas[i].removed = 0;
+            areas[i].zombie_gen = t->gen;
         }
     dirty = 0;
     /* A table the callback never took is replaced (it never touched it) */
@@ -1367,6 +1929,8 @@ int zynmod_get_stats(zynmod_stats* out) {
         out->n_targets += tgts[i].used;
     for (int i = 0; i < ZYNMOD_MAX_BINDINGS; ++i)
         out->n_bindings += binds[i].used;
+    for (int i = 0; i < ZYNMOD_MAX_AREAS; ++i)
+        out->n_areas += areas[i].used;
     out->sample_rate = zynmod_sample_rate();
     out->buffer_size = zynmod_buffer_size();
     pthread_mutex_unlock(&cfg_lock);

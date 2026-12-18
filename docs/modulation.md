@@ -67,6 +67,8 @@ While modulated, zynthian owns the base: a plugin GUI change of that parameter i
   store them; their bindings stay while the source is away (dormant).
 - `SampledSource`: an external source with timestamped samples (the Anton lanes), "Timed
   sources" below.
+- `PortSource`: a plugin's LV2 CV output or control output (`proc:<id>:<symbol>`), stored, for
+  the native renderer only: no value in Python, not offered yet ([zynmod.md](zynmod.md)).
 
 ## Timed sources
 

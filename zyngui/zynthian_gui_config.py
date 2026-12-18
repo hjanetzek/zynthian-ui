@@ -817,6 +817,48 @@ for i, value in enumerate(LAUNCHER_COLOUR):
 # X11 Related Stuff
 # ------------------------------------------------------------------------------
 
+def init_zyncore():
+    """Initialise the zyncore library, the control I/O (switches, encoders, ...) and the MIDI
+    configuration. Called at start by the UI (zynthian_main.py, zynqt)."""
+    global lib_zyncore, num_zynswitches, last_zynswitch_index, num_zynpots
+
+    # ------------------------------------------------------------------------------
+    # Initialize and config control I/O subsystem: switches, analog I/O, ...
+    # ------------------------------------------------------------------------------
+    try:
+        lib_zyncore = lib_zyncore_init()
+    except Exception as e:
+        logging.error(f"lib_zyncore: {e.args[0]} ({e.args[1]})")
+        exit(200 + e.args[1])
+
+    try:
+        num_zynswitches = lib_zyncore.get_num_zynswitches()
+        last_zynswitch_index = lib_zyncore.get_last_zynswitch_index()
+        num_zynpots = lib_zyncore.get_num_zynpots()
+    except Exception as e:
+        logging.warning(f"Can't init control I/O subsytem: {e}")
+        num_zynswitches = 0
+        last_zynswitch_index = -1
+        num_zynpots = 0
+        #exit(200)
+
+    config_zynswitch_timing()
+    config_custom_switches()
+    config_zynpot2switch()
+    config_zynaptik()
+    config_zyntof()
+
+    # ------------------------------------------------------------------------------
+    # Load MIDI config
+    # ------------------------------------------------------------------------------
+
+    try:
+        set_midi_config()
+        set_mmc_config()
+    except Exception as e:
+        logging.error("ERROR configuring MIDI: {}".format(e))
+
+
 if "zynthian_main.py" in sys.argv[0]:
     # Tk and PIL are only needed by the main UI process. This module is also imported by processes
     # that have no display, such as zynthian_headless.py, so they are not imported at module level.
@@ -925,7 +967,14 @@ if "zynthian_main.py" in sys.argv[0]:
                 ui_scale = float(ui_scale)
             except ValueError:
                 ui_scale = 1.0
-        if ui_scale > 0 and ui_scale != 1.0:
+        if ui_scale <= 0:
+            ui_scale = 1.0
+        # Admin > Screen Scaling (ZYNTHIAN_UI_SCREEN_SCALE, percent; zynthian_ui_scale): the Qt UI
+        # scales everything by it at run time; Tk, which sizes from the font size, scales that
+        # at its start
+        from zyngui import zynthian_ui_scale
+        ui_scale *= zynthian_ui_scale.factor(zynthian_ui_scale.configured())
+        if ui_scale != 1.0:
             font_size = max(1, round(font_size * ui_scale))
             logging.info(f"UI scale {ui_scale:.2f} => font size {font_size}")
 
@@ -1013,41 +1062,7 @@ if "zynthian_main.py" in sys.argv[0]:
     except Exception as e:
         logging.error("ERROR initializing Tkinter graphic framework => {}".format(e))
 
-    # ------------------------------------------------------------------------------
-    # Initialize and config control I/O subsystem: switches, analog I/O, ...
-    # ------------------------------------------------------------------------------
-    try:
-        lib_zyncore = lib_zyncore_init()
-    except Exception as e:
-        logging.error(f"lib_zyncore: {e.args[0]} ({e.args[1]})")
-        exit(200 + e.args[1])
-
-    try:
-        num_zynswitches = lib_zyncore.get_num_zynswitches()
-        last_zynswitch_index = lib_zyncore.get_last_zynswitch_index()
-        num_zynpots = lib_zyncore.get_num_zynpots()
-    except Exception as e:
-        logging.warning(f"Can't init control I/O subsytem: {e}")
-        num_zynswitches = 0
-        last_zynswitch_index = -1
-        num_zynpots = 0
-        #exit(200)
-
-    config_zynswitch_timing()
-    config_custom_switches()
-    config_zynpot2switch()
-    config_zynaptik()
-    config_zyntof()
-
-    # ------------------------------------------------------------------------------
-    # Load MIDI config
-    # ------------------------------------------------------------------------------
-
-    try:
-        set_midi_config()
-        set_mmc_config()
-    except Exception as e:
-        logging.error("ERROR configuring MIDI: {}".format(e))
+    init_zyncore()
 
 # ------------------------------------------------------------------------------
 # Zynthian GUI object

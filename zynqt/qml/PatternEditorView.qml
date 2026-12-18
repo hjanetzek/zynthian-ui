@@ -2,13 +2,15 @@
 // content and touch; the colours are tokens, tk's as Tk's): the piano roll on the left (9 % of
 // the width), the grid (row bands gridRow / gridRowDark, tk none; row lines gridRowLine, the
 // tonic's gridRowLineTonic; step lines gridBar / gridBeat / gridStep), notes (noteHue >= 0: that
-// hue, lighter with velocity, framed noteFrame, selected selectionFrame; tk -1: grey by velocity,
-// selected blue, the moving copy green, as Tk), the cursor and the block in the selection colour
+// hue, lighter with velocity, framed noteFrame; tk -1: grey by velocity, selected blue, the moving
+// copy green, as Tk; selected notes framed in the text colour, the others dimmed while selecting),
+// the cursor and the kit's block in the selection colour
 // (the block filled selectionFill); below: the velocity bar (yellow) and the play ruler (beat
 // numbers, step ticks, the playhead marker); the playhead line with its tail moves smoothly over
 // the grid (PatternPlayhead, the clock below). Cell sizes from 16 x 16 cells plus the zoom (knob 1,
-// pinch). Tap toggles a note, a bold press edits it (the knobs, title bar), drag scrolls. The
-// toolbar (themes that have one) is the screen's (PatternEditorScreen).
+// pinch). Tap toggles a note, a bold press edits it (the knobs, title bar; the daw layout: the note
+// edit overlay, PatternNoteEdit), drag scrolls; select mode: drags add / remove rectangles of notes,
+// taps toggle one (docs/qt-daw-actions.md). The toolbar (PatternTools) is the screen's.
 import QtQuick
 
 Rectangle {
@@ -381,7 +383,12 @@ Rectangle {
                         height: root.rowHeight - 1
                         readonly property bool tkNotes: Theme.noteHue < 0
                         radius: tkNotes ? 0 : 2
-                        border.width: tkNotes ? 0 : (modelData.selected ? 2 : 1)
+                        // selected: a frame in the text colour (it stands out on every note
+                        // hue); while selecting, the others dimmed
+                        border.width: modelData.selected ? root.selectThickness + 1 : (tkNotes ? 0 : 1)
+                        border.color: modelData.selected ? Theme.text : Theme.noteFrame
+                        opacity: (modelData.muted ? 0.35 : 1)
+                                 * (root.pe.selectMode && root.pe.selectedCount > 0 && !modelData.selected ? 0.45 : 1)
                         readonly property int v: Math.min(255, modelData.velocity + 70)
                         fill: !tkNotes ? Qt.hsla(Theme.noteHue, 0.8, 0.25 + 0.45 * modelData.velocity / 127, 1)
                               : modelData.selected ? Qt.rgba(v / 510, v / 510, v / 255, 1) : root.grey(modelData.velocity)

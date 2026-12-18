@@ -362,6 +362,9 @@ zynthian-stuff `results/2026-12-06-layout-modes.md` (5, 6).
   the lit one does nothing; the chain pane's long press opens a processor's presets.
 - ← in the top bar (2026-12-18): the first of its view buttons in the daw layout (room in the bar;
   it is to go from the daw layout at some point).
+- Tile grids in the daw layout (2026-12-18, SelectorScreen.qml `dawBox`): the main menu and add
+  chain at most 4 columns, tiles of at most ~4.4 x 2.6 finger sizes; a grid smaller than the
+  screen is a box, centred. The keypad layout keeps Tk's full-screen grid.
 
 **Next**
 - Multitouch (docs/qt-touch.md "Next"): widget keys that latch without multitouch (uniwidgets'

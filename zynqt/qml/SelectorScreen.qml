@@ -221,8 +221,19 @@ Item {
         // gridSpacing: tiles with gaps, as zynthian_gui_selector_grid.update_geometry (the
         // spacing on the left and top, the cells tile + spacing); 0: cells fill the screen
         readonly property real sp: Theme.gridSpacing > 0 ? 2 * Math.floor(root.width * Theme.gridSpacing / columns) : 0
-        anchors.fill: parent
-        anchors.leftMargin: sp
+        // The daw layout (2026-12-18): at most 4 columns, tiles of at most ~4.4 x 2.6 finger sizes (tk: the title beside the icon); a
+        // grid smaller than the screen is a box, centred
+        readonly property bool dawBox: Theme.layoutMode === "daw"
+        readonly property real boxCellW: Math.floor(Math.min((root.width - sp) / columns, Theme.fingerPx * 4.4))
+        readonly property real boxCellH: Math.floor(Math.min((root.height - sp) / Math.max(1, Math.ceil(count / columns)),
+                                                             Theme.fingerPx * 2.6))
+        anchors.fill: dawBox ? undefined : parent
+        anchors.leftMargin: dawBox ? 0 : sp
+        width: dawBox ? Math.min(root.width, columns * boxCellW + sp) : undefined
+        height: dawBox ? Math.min(root.height, Math.ceil(count / Math.max(1, columns)) * boxCellH + sp) : undefined
+        x: dawBox ? Math.round((root.width - width) / 2) : 0
+        y: dawBox ? Math.round((root.height - height) / 2) : 0
+        leftMargin: dawBox ? sp : 0
         topMargin: sp
         visible: root.isGrid
         clip: true
@@ -232,8 +243,8 @@ Item {
             const c = name === "main_menu" ? Theme.mainMenuColumns : (name === "add_chain" ? Theme.addChainColumns : 0)
             return c > 0 ? c : (root.screen ? root.screen.gridColumns : 4)
         }
-        // fewer, larger tiles when the screen is scaled up (Theme.fitCount)
-        readonly property int columns: Theme.fitCount(baseColumns)
+        // fewer, larger tiles when the screen is scaled up (Theme.fitCount); the daw layout: 4 at most
+        readonly property int columns: dawBox ? Math.min(4, Theme.fitCount(baseColumns)) : Theme.fitCount(baseColumns)
         function reportLayout() { if (root.isGrid) root.screen.setGridLayout(columns, Theme.gridPlaceholders) }
         onColumnsChanged: reportLayout()
         Connections {
@@ -241,8 +252,8 @@ Item {
             function onScreenChanged() { grid.reportLayout() }
         }
         Component.onCompleted: { reportLayout(); Qt.callLater(showCurrent) }
-        cellWidth: sp > 0 ? 2 * Math.floor((root.width - sp) / (columns * 2)) : Math.floor(width / columns)
-        cellHeight: sp > 0 ? 2 * Math.floor((root.height - sp) / (columns * 2))
+        cellWidth: dawBox ? boxCellW : sp > 0 ? 2 * Math.floor((root.width - sp) / (columns * 2)) : Math.floor(width / columns)
+        cellHeight: dawBox ? boxCellH : sp > 0 ? 2 * Math.floor((root.height - sp) / (columns * 2))
                            // the rows fill the height; scaled up, as high as before scaling (the
                            // grid scrolls) rather than squeezed into more rows
                            : Math.floor(Math.min(height, Math.max(height / Math.max(1, Math.ceil(count / columns)),

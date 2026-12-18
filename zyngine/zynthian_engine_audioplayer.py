@@ -21,6 +21,7 @@
 #
 # ******************************************************************************
 
+from zynconf import zynthian_paths
 import os
 import copy
 import shutil
@@ -55,9 +56,8 @@ class zynthian_engine_audioplayer(zynthian_engine):
     root_bank_dirs = [
         ('User Audio', zynthian_engine.my_data_dir + "/files/Audio"),
         ('User Samples', zynthian_engine.my_data_dir + "/files/Samples"),
-        ('System Audio', zynthian_engine.data_dir + "/files/Audio"),
-        ('System Samples', zynthian_engine.data_dir + "/files/Samples")
-    ]
+    ] + [('System Audio', d) for d in zynthian_paths.system_data_paths("files/Audio")] \
+      + [('System Samples', d) for d in zynthian_paths.system_data_paths("files/Samples")]
 
     # ---------------------------------------------------------------------------
     # Initialization
@@ -74,7 +74,7 @@ class zynthian_engine_audioplayer(zynthian_engine):
         self.dur = 0.0
         self.zoom = 1.0
 
-        self.custom_gui_fpath = "/zynthian/zynthian-ui/zyngui/zynthian_widget_audio_file.py"
+        self.custom_gui_fpath = f"{zynthian_paths.ui_dir}/zyngui/zynthian_widget_audio_file.py"
 
         self.allow_preset_preload = False
 

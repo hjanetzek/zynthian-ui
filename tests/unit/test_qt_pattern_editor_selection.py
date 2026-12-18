@@ -430,3 +430,23 @@ def test_the_knobs_on_the_entry_overlay(pe):
     pe.zynpot(3, -9)
     pe.zynpot(2, -5)
     assert pe.velocity == 95
+
+
+# --- the pattern menu (shared with the launcher's pad sheet) -------------------------------------
+
+def test_the_editors_menu_keeps_its_own_entries(pe, monkeypatch):
+    from zynqt.screens import pattern_menu
+    monkeypatch.setattr(pattern_menu, "scale_names", lambda cm, chan: ["Custom - None", "Chromatic"])
+    pe.ui.chain_manager = None
+    pe.lib.getStepsPerBeat = lambda: 4
+    pe.lib.getProgramChange = lambda step: 0xFF
+    pe.lib.getBeatsInPattern = lambda pattern: 16
+    labels = [o[0] for o in pe.pattern_menu().options()]
+    assert labels[:4] == ["Edit CC", "Length (4 bars)", "Steps/Beat (4)", "Quantization (DISABLED)"]
+    for entry in ("Scale (Custom - None)", "Transpose pattern", "Grid zoom", "Clear pattern ALL", "Load pattern",
+                  "Export to SMF", "New note values", "Undo all"):
+        assert entry in labels
+    assert any(x.startswith("Chord mode") for x in labels)
+    pe.cc_mode = True
+    labels = [o[0] for o in pe.pattern_menu().options()]
+    assert labels[0] == "Edit Notes" and "Transpose pattern" not in labels and "Load pattern" not in labels

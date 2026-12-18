@@ -6,19 +6,17 @@ remove it, long press a note for its velocity and duration. Arrows move the curs
 the note at the cursor. The keymap, events and new note defaults are shared with the Tk editor
 (zyngui.zynthian_pated_data)."""
 
-import os
 
 from PySide6.QtCore import QObject, QTimer, Property, Signal, Slot
 
 from zyngui.zynthian_pated_data import (CHORD_MODES, CHORDS, NOTE_NAMES, NOTE_PARAM_DEFAULTS, NOTE_PARAMS,
-                                        STEPS_PER_BEAT, chord_intervals, default_note_evdata, load_keymap,
+                                        chord_intervals, default_note_evdata, load_keymap,
                                         note_events, note_label, note_muted, note_name, note_param_text,
-                                        scale_names, set_note_param, stutter_muted)
+                                        set_note_param, stutter_muted)
 from zyngui.zynthian_midi_learn_data import automate_zctrl
-from zyngui.zynthian_pated_smf import PATTERNS_DIR, SMF_EXPORT_DIR, analyze_smf, export_smf, import_smf
 from zynlibs.zynseq import zynseq
 from zynqt import multitouch
-from zynqt.screens.file_picker import FilePicker
+from zynqt.screens.pattern_menu import PatternMenu
 
 # Edit modes (zynthian_gui_pated_base): what the knobs and SELECT do
 EDIT_MODE_NONE = 0      # move the cursor, SELECT toggles the note
@@ -1849,117 +1847,14 @@ class PatternEditor(QObject):
     # editor or a list. Kept from the Qt editor (Tk lacks them): "Record MIDI", "New note values",
     # "Undo all".
 
-    def _seq_info(self):
-        zs = self.zynseq
-        try:
-            return zs.state["scenes"][zs.scene]["phrases"][self.phrase]["sequences"][self.sequence]
-        except Exception:
-            return {}
-
-    def _pattern_length_text(self, beats=None, bpb=4):
-        """zynthian_gui_pated_base.get_pattern_length (bars and beats of 4 beats per bar)"""
-        if beats is None:
-            beats = self.libseq.getBeatsInPattern(self.pattern)
-        bars = beats // bpb if bpb > 1 else 0
-        extra = beats % bpb
-        beats_text = "" if extra == 0 else ("1 beat" if extra == 1 else f"{extra} beats")
-        bars_text = "" if bars == 0 else ("1 bar" if bars == 1 else f"{bars} bars")
-        return f"{bars_text} + {beats_text}" if bars and extra else bars_text + beats_text
+    def pattern_menu(self):
+        """The shown pattern's menu (zynqt.screens.pattern_menu, shared with the launcher's pad
+        sheet)"""
+        return PatternMenu(self.ui, self.pattern, self.phrase, self.sequence, self.channel, self.bpb, editor=self)
 
     @Slot()
     def menu(self):
-        ls = self.libseq
-        zs = self.zynseq
-        info = self._seq_info()
-        opts = []
-
-        def head(t):
-            opts.append((f"> {t}", None, None, None))
-
-        def add(label, action):
-            opts.append((label, action, None, None))
-
-        # _SEQUENCE (no heading)
-        if info:
-            name = info.get("name") or ""
-            add(f"Rename ({name})" if name else "Rename", self._rename_sequence)
-            repeat = info.get("repeat", 0)
-            mode = ("LOOP" if repeat == 255 else "ONESHOT" if repeat == 1 else f"PLAY {repeat} TIMES") \
-                if repeat > 0 else "DISABLED"
-            add(f"Play mode ({mode})", self._pick_playmode)
-            pc = ls.getProgramChange(0)
-            add(f"Program Change ({pc if pc <= 127 else 'None'})", self._pick_program_change)
-        # _PATTERN (no heading)
-        add("Edit Notes" if self.cc_mode else "Edit CC", self.toggleCcMode)
-        add(f"Length ({self._pattern_length_text()})", self._pick_length)
-        add(f"Steps/Beat ({ls.getStepsPerBeat()})", self._pick_steps_per_beat)
-        qn = ls.getQuantizeNotes()
-        qval = "DISABLED" if qn <= 0 else ("1 step" if qn == 1 else f"1/{qn} step")
-        add(f"Quantization ({qval})", self._pick_quantization)
-        add(f"Swing Amount ({int(100.0 * ls.getSwingAmount())}%)", lambda: self.ui.edit_value(
-            "Swing Amount", int(100.0 * ls.getSwingAmount()), 0, 100, lambda v: ls.setSwingAmount(v / 100.0)))
-        add(f"Swing Divisor ({ls.getSwingDiv()})", lambda: self.ui.edit_value(
-            "Swing Divisor", ls.getSwingDiv(), 1, max(1, ls.getStepsPerBeat()), lambda v: ls.setSwingDiv(int(v))))
-        add(f"Time Humanization ({int(100.0 * ls.getHumanTime())})", lambda: self.ui.edit_value(
-            "Time Humanization", int(100.0 * ls.getHumanTime()), 0, 100, lambda v: ls.setHumanTime(v / 100.0)))
-        if self.cc_mode:
-            interp = bool(ls.getInterpolateCC(self.cc_num))
-            add(("\u2612" if interp else "\u2610") + f" Interpolate CC{self.cc_num} values",
-                lambda: (ls.setInterpolateCC(self.cc_num, not interp), self.ccChanged.emit()))
-            add(f"CC number ({self.cc_num})", self.pickCc)
-        else:
-            add(f"Velocity Humanization ({int(ls.getHumanVelo())})", lambda: self.ui.edit_value(
-                "Velocity Humanization", int(ls.getHumanVelo()), 0, 100, lambda v: ls.setHumanVelo(float(v))))
-            add(f"Note Play Chance ({round(100 * ls.getPlayChance())}%)", lambda: self.ui.edit_value(
-                "Note Play Chance", round(100 * ls.getPlayChance()), 0, 100, lambda v: ls.setPlayChance(v / 100)))
-            scales = scale_names(self.ui.chain_manager, self.channel)
-            scale = ls.getScale()
-            add(f"Scale ({scales[scale] if scale < len(scales) else scale})", lambda: self._pick(
-                "Scale", list(zip(scales, range(len(scales)))), scale, self._set_scale))
-            add(f"Tonic ({NOTE_NAMES[ls.getTonic() % 12]})", lambda: self._pick(
-                "Tonic", list(zip(NOTE_NAMES, range(12))), ls.getTonic(), self._set_tonic))
-        # EDIT
-        head("EDIT")
-        if not self.cc_mode:
-            rest = ls.getInputRest()
-            add(f"Rest-step note ({NOTE_NAMES[rest % 12]}{rest // 12 - 1})" if rest < 128 else "Rest note (None)",
-                self._pick_rest)
-            add(f"Chord mode ({CHORD_MODES[self.chord_mode]})", self._pick_chord_mode)
-            if self.chord_mode == 1:
-                add(f"Chord type ({CHORDS[self.chord_type][0]})", lambda: self._pick(
-                    "Chord type", [(c[0], i) for i, c in enumerate(CHORDS)], self.chord_type, self._set_chord_type))
-            elif self.chord_mode >= 2:
-                add(f"Diatonic key ({NOTE_NAMES[self.chord_tonic]})", lambda: self._pick(
-                    "Diatonic key", list(zip(NOTE_NAMES, range(12))), self.chord_tonic, self._set_chord_tonic))
-            add("Transpose pattern", lambda: self._pick(
-                "Transpose", [("down", -1), ("up", 1)], 0, self._transpose))
-        add("Grid zoom", lambda: self.ui.edit_value("Zoom", self.zoom, self._zoom_limits[0], self._zoom_limits[1],
-                                                   lambda v: self.setZoom(int(v))))
-        if info:
-            name = zs.get_sequence_name(zs.scene, self.phrase, self.sequence)
-            add(f"Copy this ({name}) to clipboard #1", lambda: self.cuia_copy([0]))
-            add(f"Copy this ({name}) to clipboard #2", lambda: self.cuia_copy([1]))
-            for i, src in enumerate(self.clipboard):
-                if src is not None and src[0] == "PAT" and src[3] != self.pattern:
-                    sname = zs.get_sequence_name(zs.scene, src[1], src[2])
-                    add(f"Paste {sname} from clipboard #{i + 1}", lambda i=i: self.cuia_paste([i]))
-        add("Clear pattern ALL", lambda: self.ui.confirm(f"Clear pattern {self.pattern}?", self._clear))
-        if self.cc_mode:
-            add(f"Clear pattern CC{self.cc_num}", lambda: self.ui.confirm(
-                f"Clear CC{self.cc_num} in pattern {self.pattern}?", self._clear_cc))
-        else:
-            add("Clear pattern notes", lambda: self.ui.confirm(
-                f"Clear notes in pattern {self.pattern}?", self._clear_notes))
-            add("Load pattern", self._load_pattern_file)
-            add("Save pattern", lambda: self._ask_file_name(PATTERNS_DIR, "zpat", self._save_pattern_file))
-            add("Import from SMF", self._import_smf)
-            add("Export to SMF", lambda: self._ask_file_name(SMF_EXPORT_DIR, "mid", self._export_smf))
-        # Qt only, after Tk's entries (Tk's list positions stay)
-        add(("\u2612" if ls.isMidiRecord() else "\u2610") + " Record MIDI", self.toggleRecording)
-        add("New note values", self.entryOptions)
-        add("Undo all", self._undo_all)
-        title = "Pattern options" + (f": {info['name']}" if info.get("name") else "")
-        self.ui.show_options(title, opts)
+        self.pattern_menu().show()
 
     def _set_chord_type(self, t):
         self.chord_type = t
@@ -1969,50 +1864,6 @@ class PatternEditor(QObject):
         self.chord_tonic = t
         self.entryChanged.emit()
 
-    def _rename_sequence(self):
-        zs = self.zynseq
-
-        def named(name):
-            zs.set_sequence_param(zs.scene, self.phrase, self.sequence, "name", name[:8])
-            self.patternChanged.emit()
-        self.ui.show_keyboard(named, zs.get_sequence_name(zs.scene, self.phrase, self.sequence), "Rename")
-
-    def _pick_playmode(self):
-        zs = self.zynseq
-        labels = ["DISABLED", "LOOP", "ONESHOT"] + [f"PLAY {i} TIMES" for i in range(2, 25)]
-        repeat = self._seq_info().get("repeat", 0)
-        value = 0 if repeat == 0 else (1 if repeat == 255 else 1 + repeat)
-
-        def apply(v):
-            zs.set_sequence_param(zs.scene, self.phrase, self.sequence, "repeat",
-                                  0 if v == 0 else (255 if v == 1 else v - 1))
-        self._pick("Playmode", list(zip(labels, range(len(labels)))), value, apply)
-
-    def _pick_program_change(self):
-        ls = self.libseq
-        program = ls.getProgramChange(0) + 1
-        if program > 128:
-            program = 0
-
-        def apply(v):
-            v -= 1
-            if v < 0 or v > 127:
-                ls.removeProgramChange(0)
-            else:
-                ls.addProgramChange(0, v)
-        self._pick("Program", [("None", 0)] + [(str(i), i + 1) for i in range(128)], program, apply)
-
-    def _pick_quantization(self):
-        divs = [0, 1, 2, 3, 4, 6, 8]
-        labels = ["DISABLED", "1 step", "1/2 step", "1/3 step", "1/4 step", "1/6 step", "1/8 step"]
-        self._pick("Quantization Divisor", list(zip(labels, divs)), self.libseq.getQuantizeNotes(),
-                   self.libseq.setQuantizeNotes)
-
-    def _clear_notes(self):
-        self._flush_pending()
-        self.libseq.clearNotes()
-        self._changed()
-
     @staticmethod
     def _rest_name(note):
         return note_name(note) if note < 128 else "None"
@@ -2021,82 +1872,6 @@ class PatternEditor(QObject):
         """The note that enters a rest step when recording from MIDI (zynthian_gui_pated_notes)"""
         choices = [("None", 128)] + [(note_name(n), n) for n in range(128)]
         self._pick("Rest-step note", choices, self.libseq.getInputRest(), self.libseq.setInputRest)
-
-    # Files (zynthian_gui_pated_base): patterns (.zpat) and Standard MIDI Files
-
-    def _ask_file_name(self, dirpath, ext, action):
-        """Name a file in dirpath; action(path), after asking before overwriting"""
-        def named(name):
-            name = name.strip()
-            if not name:
-                return
-            path = f"{dirpath}/{name}.{ext}"
-            if os.path.exists(path):
-                self.ui.confirm(f"Overwrite '{name}'?", lambda: action(path))
-            else:
-                action(path)
-        self.ui.show_keyboard(named, f"pattern_{self.pattern}", "File name")
-
-    def _save_pattern_file(self, path):
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        if self.zynseq.save_pattern(self.pattern, path):
-            self.ui.show_info(f"Saved {os.path.basename(path)}")
-        else:
-            self.ui.show_info(f"Can't save {os.path.basename(path)}")
-
-    def _load_pattern_file(self):
-        def load(path):
-            self.zynseq.load_pattern(self.pattern, path)
-            # As zynthian_gui_pated_base: needed when the steps/beat changed; no undo past loading
-            self.libseq.setBeatsInPattern(self.pattern, self.libseq.getBeatsInPattern(self.pattern))
-            self.libseq.resetPatternSnapshots()
-            self.load()
-
-        def chosen(path):
-            if self.zynseq.is_pattern_empty(self.pattern):
-                load(path)
-            else:
-                self.ui.confirm(f"Replace pattern {self.pattern} with {os.path.basename(path)}?", lambda: load(path))
-        FilePicker(self.ui).pick("Load pattern", ["zpat"], chosen)
-
-    def _import_smf(self):
-        FilePicker(self.ui).pick("Import MIDI file", ["mid"], self._import_smf_file,
-                                 self.last_smf_import.get(self.pattern))
-
-    def _import_smf_file(self, path):
-        info = analyze_smf(path, self.bpb)
-        if not info or not info[0]:
-            self.ui.show_info(f"No notes in {os.path.basename(path)}")
-            return
-        channels, n_bars = info
-        if len(channels) == 1:
-            self._do_import_smf(path, channels[0][0], n_bars)
-        else:
-            self.ui.show_options("MIDI file channel", [
-                (label, lambda chan=chan: self._do_import_smf(path, chan, n_bars), None, None)
-                for chan, label in channels])
-
-    def _do_import_smf(self, path, chan, n_bars):
-        """Notes and CCs of a channel of the file; the pattern's length from the file (up to 16
-        bars, as Tk)"""
-        self.last_smf_import[self.pattern] = path
-        beats = min(n_bars, 16) * self.bpb
-        if beats != self.libseq.getBeatsInPattern(self.pattern):
-            # No undo past a length change (zynthian_gui_pated_base)
-            self.libseq.setBeatsInPattern(self.pattern, beats)
-            self.libseq.resetPatternSnapshots()
-        else:
-            self._flush_pending()
-        n = import_smf(self.libseq, path, chan, self.bpb)
-        self._snapshot()
-        self.load()
-        self.ui.show_info(f"Imported {n} note{'' if n == 1 else 's'}" if n is not None else f"Can't read {os.path.basename(path)}")
-
-    def _export_smf(self, path):
-        if export_smf(self.libseq, path, self.channel):
-            self.ui.show_info(f"Exported {os.path.basename(path)}")
-        else:
-            self.ui.show_info(f"Can't write {os.path.basename(path)}")
 
     def _pick_chord_mode(self):
         def apply_mode(mode):
@@ -2132,44 +1907,8 @@ class PatternEditor(QObject):
                              selected)
 
     def _pick_length(self):
-        def apply(beats):
-            def do():
-                self.libseq.setBeatsInPattern(self.pattern, beats)
-                self.libseq.resetPatternSnapshots()
-                self.load()
-            if self.libseq.getLastStep() >= self.libseq.getStepsPerBeat() * beats:
-                self.ui.confirm("Reducing beats in pattern will truncate pattern", do)
-            else:
-                do()
-        # Tk's param editor 'Length' (menu_cb): the lengths as bars and beats
-        self._pick("Length", [(self._pattern_length_text(b, self.bpb), b) for b in range(1, 65)],
-                   self.libseq.getBeatsInPattern(self.pattern), apply)
-
-    def _pick_steps_per_beat(self):
-        def apply(spb):
-            def do():
-                self.libseq.setStepsPerBeat(spb)
-                self.libseq.resetPatternSnapshots()
-                self.load()
-            self.ui.confirm("Changing steps per beat may alter timing and/or lose notes?", do)
-        self._pick("Steps per beat", [(str(s), s) for s in STEPS_PER_BEAT], self.libseq.getStepsPerBeat(), apply)
-
-    def _set_scale(self, scale):
-        self.libseq.setScale(scale)
-        self.load()
-
-    def _set_tonic(self, tonic):
-        self.libseq.setTonic(tonic)
-        self.load()
-
-    def _transpose(self, offset):
-        self._flush_pending()
-        if self.libseq.getScale():
-            # Transposing works on the chromatic scale (as Tk)
-            self.libseq.setScale(0)
-            self.load()
-        self.libseq.transpose(offset)
-        self._changed()
+        """The length (the kit's bold K1 push; the menu's Length)"""
+        self.pattern_menu().pick_length()
 
     def _undo_all(self):
         self._flush_pending()

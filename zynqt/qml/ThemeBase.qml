@@ -10,6 +10,9 @@ import QtQuick
 QtObject {
     // Icons (white line art) tinted in the text colour
     property bool tintIcons: false
+    // The top bar's title inverted (text colour behind it) for the pattern editor's edit modes
+    // ("Select Block", "Paste") and the bar actions' hints, as Tk's set_edit_mode
+    property bool titleInverted: true
 
     // Colours
     property color background: "#000000"

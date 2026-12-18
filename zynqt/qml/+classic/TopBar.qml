@@ -129,7 +129,7 @@ Rectangle {
         anchors.top: parent.top
         anchors.bottom: parent.bottom
         anchors.bottomMargin: Theme.elbow ? Theme.elbowBar : 0
-        visible: root.barState.inverted
+        visible: root.barState.inverted && Theme.titleInverted
         color: Theme.text
     }
 
@@ -143,7 +143,7 @@ Rectangle {
         anchors.right: statusRow.left
         anchors.rightMargin: 10   // clear of the tempo at the status area's left edge
         text: root.barState.text
-        color: root.barState.inverted ? Theme.background : Theme.text
+        color: root.barState.inverted && Theme.titleInverted ? Theme.background : Theme.text
         size: Theme.titleSize
     }
 

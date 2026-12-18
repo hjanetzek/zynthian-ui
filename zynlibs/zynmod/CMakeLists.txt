@@ -1,0 +1,15 @@
+cmake_minimum_required(VERSION 3.20)
+project(zynmod C)
+
+# The native modulation renderer (docs/zynmod.md): a JACK client, C11 atomics
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+
+link_directories(/usr/local/lib)
+
+add_library(zynmod SHARED zynmod.c zynmod.h)
+add_definitions(-Werror)
+target_compile_options(zynmod PRIVATE -Wall -Wmisleading-indentation)
+target_link_libraries(zynmod jack m pthread)
+
+install(TARGETS zynmod LIBRARY DESTINATION lib)

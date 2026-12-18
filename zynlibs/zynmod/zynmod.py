@@ -1,0 +1,328 @@
+# ********************************************************************
+# ZYNTHIAN PROJECT: zynmod Python Wrapper
+#
+# The native modulation renderer (docs/zynmod.md): a JACK client in
+# zynthian's process applying modulation bindings per sample. Python
+# only configures it (slots, the binding table, base and depth) and
+# reads its monitor table; no modulation value passes through Python.
+#
+# Copyright (C) 2026 Hannes Janetzek
+#
+# ********************************************************************
+#
+# This program is free software; you can redistribute it and/or
+# modify it under the terms of the GNU General Public License as
+# published by the Free Software Foundation; either version 2 of
+# the License, or any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# For a full copy of the GNU General Public License see the LICENSE.txt file.
+#
+# ********************************************************************
+
+import ctypes
+import logging
+
+# zynmod.h
+ZYNMOD_VERSION = 1
+MAX_CV_IN = 32
+MAX_CV_OUT = 32
+MAX_BINDINGS = 256
+MAX_TICKS = 64
+
+CURVES = {"linear": 0, "exp": 1, "log": 2}
+MODES = {"modulate": 0, "set": 1}
+MAP_LINEAR, MAP_LOG, MAP_TOGGLE, MAP_TICKS, MAP_FIXED = range(5)
+
+
+class Map(ctypes.Structure):
+    """A target's value mapping (zynmod_map)"""
+    _fields_ = [("vmin", ctypes.c_double), ("vmax", ctypes.c_double), ("vmid", ctypes.c_double),
+                ("kind", ctypes.c_int32), ("integer", ctypes.c_int32), ("n_ticks", ctypes.c_int32),
+                ("reserved", ctypes.c_int32), ("ticks", ctypes.c_double * MAX_TICKS)]
+
+    def key(self):
+        return (self.vmin, self.vmax, self.vmid, self.kind, self.integer, tuple(self.ticks[:self.n_ticks]))
+
+
+class Range(ctypes.Structure):
+    """A source's normalisation (zynmod_range)"""
+    _fields_ = [("vmin", ctypes.c_double), ("vmax", ctypes.c_double), ("bipolar", ctypes.c_int32),
+                ("reserved", ctypes.c_int32)]
+
+
+class MonSource(ctypes.Structure):
+    _fields_ = [("slot", ctypes.c_int32), ("active", ctypes.c_int32), ("updates", ctypes.c_uint32),
+                ("reserved", ctypes.c_uint32), ("value", ctypes.c_double), ("vmin", ctypes.c_double),
+                ("vmax", ctypes.c_double), ("frame", ctypes.c_uint64), ("mono_us", ctypes.c_uint64)]
+
+
+class MonTarget(ctypes.Structure):
+    _fields_ = [("slot", ctypes.c_int32), ("active", ctypes.c_int32), ("updates", ctypes.c_uint32),
+                ("reserved", ctypes.c_uint32), ("value", ctypes.c_double), ("pos", ctypes.c_double),
+                ("base", ctypes.c_double), ("frame", ctypes.c_uint64), ("mono_us", ctypes.c_uint64)]
+
+
+class Stats(ctypes.Structure):
+    _fields_ = [("cycles", ctypes.c_uint64), ("frames", ctypes.c_uint64), ("swaps", ctypes.c_uint64),
+                ("cb_ns_sum", ctypes.c_uint64), ("cb_ns_max", ctypes.c_uint64), ("cb_ns_last", ctypes.c_uint64),
+                ("gen", ctypes.c_uint32), ("acked_gen", ctypes.c_uint32), ("n_sources", ctypes.c_uint32),
+                ("n_targets", ctypes.c_uint32), ("n_bindings", ctypes.c_uint32), ("sample_rate", ctypes.c_uint32),
+                ("buffer_size", ctypes.c_uint32), ("reserved", ctypes.c_uint32), ("cb_hist", ctypes.c_uint32 * 32)]
+
+
+RT_PROBE = ctypes.CFUNCTYPE(None, ctypes.c_int)
+
+_lib = None
+_lib_error = None
+
+
+def bind_lib(lib):
+    """Set a loaded libzynmod's signatures and check its version. Returns it"""
+    i32, u32, dbl, vp = ctypes.c_int, ctypes.c_uint32, ctypes.c_double, ctypes.c_void_p
+    sigs = {
+        "zynmod_version": (i32, []),
+        "zynmod_init": (i32, [ctypes.c_char_p]),
+        "zynmod_init_offline": (i32, [u32, u32]),
+        "zynmod_end": (None, []),
+        "zynmod_running": (i32, []),
+        "zynmod_client_name": (ctypes.c_char_p, []),
+        "zynmod_sample_rate": (u32, []),
+        "zynmod_buffer_size": (u32, []),
+        "zynmod_source_cv": (i32, [ctypes.POINTER(Range)]),
+        "zynmod_source_set_range": (i32, [i32, ctypes.POINTER(Range)]),
+        "zynmod_source_remove": (i32, [i32]),
+        "zynmod_source_port": (ctypes.c_char_p, [i32]),
+        "zynmod_target_cv": (i32, [ctypes.POINTER(Map), dbl]),
+        "zynmod_target_set_map": (i32, [i32, ctypes.POINTER(Map)]),
+        "zynmod_target_remove": (i32, [i32]),
+        "zynmod_target_port": (ctypes.c_char_p, [i32]),
+        "zynmod_binding": (i32, [i32, i32, dbl, i32, i32, dbl, dbl, i32]),
+        "zynmod_binding_update": (i32, [i32, i32, i32, dbl, dbl, i32]),
+        "zynmod_binding_remove": (i32, [i32]),
+        "zynmod_commit": (i32, [i32]),
+        "zynmod_gc": (None, []),
+        "zynmod_set_base": (None, [i32, dbl]),
+        "zynmod_get_base": (dbl, [i32]),
+        "zynmod_set_depth": (None, [i32, dbl]),
+        "zynmod_get_depth": (dbl, [i32]),
+        "zynmod_monitor_sources": (i32, [ctypes.POINTER(MonSource), i32, i32]),
+        "zynmod_monitor_targets": (i32, [ctypes.POINTER(MonTarget), i32]),
+        "zynmod_set_monitor_interval": (None, [u32]),
+        "zynmod_get_stats": (i32, [ctypes.POINTER(Stats)]),
+        "zynmod_reset_stats": (None, []),
+        "zynmod_offline_source_buffer": (ctypes.POINTER(ctypes.c_float), [i32]),
+        "zynmod_offline_target_buffer": (ctypes.POINTER(ctypes.c_float), [i32]),
+        "zynmod_offline_process": (i32, [u32]),
+        "zynmod_eval": (dbl, [ctypes.POINTER(Map), dbl, i32, ctypes.POINTER(dbl), ctypes.POINTER(Range),
+                              ctypes.POINTER(dbl), ctypes.POINTER(ctypes.c_int32), ctypes.POINTER(ctypes.c_int32),
+                              ctypes.POINTER(dbl), ctypes.POINTER(dbl)]),
+        "zynmod_value2pos": (dbl, [ctypes.POINTER(Map), dbl]),
+        "zynmod_pos2value": (dbl, [ctypes.POINTER(Map), dbl]),
+        "zynmod_normalise": (dbl, [ctypes.POINTER(Range), dbl]),
+        "zynmod_set_rt_probe": (None, [vp]),
+    }
+    for name, (restype, argtypes) in sigs.items():
+        func = getattr(lib, name)
+        func.restype, func.argtypes = restype, argtypes
+    version = lib.zynmod_version()
+    if version != ZYNMOD_VERSION:
+        raise RuntimeError(f"libzynmod has version {version}, this wrapper {ZYNMOD_VERSION}")
+    return lib
+
+
+def load_lib(path=None):
+    """libzynmod (ctypes), or None if it can't be loaded (then there is no renderer: the fallback)"""
+    global _lib, _lib_error
+    if _lib is not None or (_lib_error is not None and path is None):
+        return _lib
+    try:
+        if path is None:
+            from zynconf import zynthian_paths
+            path = zynthian_paths.native_lib("libzynmod.so", f"{zynthian_paths.ui_dir}/zynlibs/zynmod/build")
+        _lib = bind_lib(ctypes.cdll.LoadLibrary(path))
+    except Exception as e:
+        _lib_error = e
+        logging.info(f"No modulation renderer (libzynmod) => {e}")
+    return _lib
+
+
+def make_range(vmin=None, vmax=None, bipolar=None):
+    """A source range: (vmin, vmax), None: -1..1; bipolar if vmin < 0 < vmax unless given"""
+    if vmin is None or vmax is None or not vmax > vmin:
+        vmin, vmax = -1.0, 1.0
+    if bipolar is None:
+        bipolar = vmin < 0 < vmax
+    return Range(float(vmin), float(vmax), 1 if bipolar else 0, 0)
+
+
+def map_of(zctrl):
+    """A controller's value mapping (value2pos / pos2value of zynthian_controller)"""
+    m = Map()
+    vmin = zctrl.value_min if zctrl.value_min is not None else 0.0
+    vmax = zctrl.value_max if zctrl.value_max is not None else vmin
+    m.vmin, m.vmax = float(vmin), float(vmax)
+    m.vmid = float(zctrl.value_mid if zctrl.value_mid is not None else (vmin + vmax) / 2)
+    m.integer = 1 if zctrl.is_integer else 0
+    if getattr(zctrl, "is_path", False) or getattr(zctrl, "is_trigger", False) or not zctrl.value_range:
+        m.kind = MAP_FIXED
+    elif zctrl.ticks:
+        ticks = sorted(zctrl.ticks)[:MAX_TICKS]
+        m.kind = MAP_TICKS
+        m.n_ticks = len(ticks)
+        for i, t in enumerate(ticks):
+            m.ticks[i] = float(t)
+    elif zctrl.is_toggle:
+        m.kind = MAP_TOGGLE
+    elif zctrl.is_logarithmic:
+        m.kind = MAP_LOG
+    else:
+        m.kind = MAP_LINEAR
+    return m
+
+
+class Renderer:
+    """The renderer's JACK client and its slots (one per process: the library is a singleton)"""
+
+    def __init__(self, lib=None):
+        self.lib = lib or load_lib()
+        if self.lib is None:
+            raise RuntimeError("libzynmod not available")
+        self._probe = None
+
+    # Lifecycle
+
+    def start(self, name="zynmod"):
+        res = self.lib.zynmod_init(name.encode())
+        if res < 0:
+            logging.warning(f"Can't start the modulation renderer's JACK client ({res})")
+        return res == 0
+
+    def start_offline(self, rate=48000, max_frames=4096):
+        return self.lib.zynmod_init_offline(rate, max_frames) == 0
+
+    def stop(self):
+        self.lib.zynmod_end()
+
+    def running(self):
+        return bool(self.lib.zynmod_running())
+
+    def client_name(self):
+        name = self.lib.zynmod_client_name()
+        return name.decode() if name else ""
+
+    def sample_rate(self):
+        return self.lib.zynmod_sample_rate()
+
+    # Slots
+
+    def add_cv_source(self, rng):
+        """A CV input port for a source with its Range: the slot, or < 0"""
+        return self.lib.zynmod_source_cv(ctypes.byref(rng))
+
+    def set_source_range(self, slot, rng):
+        return self.lib.zynmod_source_set_range(slot, ctypes.byref(rng))
+
+    def remove_source(self, slot):
+        return self.lib.zynmod_source_remove(slot)
+
+    def source_port(self, slot):
+        name = self.lib.zynmod_source_port(slot)
+        return name.decode() if name else None
+
+    def add_cv_target(self, zmap, base):
+        return self.lib.zynmod_target_cv(ctypes.byref(zmap), float(base))
+
+    def set_target_map(self, slot, zmap):
+        return self.lib.zynmod_target_set_map(slot, ctypes.byref(zmap))
+
+    def remove_target(self, slot):
+        return self.lib.zynmod_target_remove(slot)
+
+    def target_port(self, slot):
+        name = self.lib.zynmod_target_port(slot)
+        return name.decode() if name else None
+
+    def add_binding(self, src, tgt, depth, curve="linear", mode="modulate", lo=0.0, hi=1.0, rank=0):
+        return self.lib.zynmod_binding(src, tgt, float(depth), CURVES[curve], MODES[mode], float(lo), float(hi),
+                                       int(rank))
+
+    def update_binding(self, slot, curve="linear", mode="modulate", lo=0.0, hi=1.0, rank=0):
+        return self.lib.zynmod_binding_update(slot, CURVES[curve], MODES[mode], float(lo), float(hi), int(rank))
+
+    def remove_binding(self, slot):
+        return self.lib.zynmod_binding_remove(slot)
+
+    def commit(self, wait_ms=0):
+        """Swap in the configuration: 0 taken by the callback, 1 pending, < 0 error"""
+        return self.lib.zynmod_commit(int(wait_ms))
+
+    def gc(self):
+        self.lib.zynmod_gc()
+
+    # Fast paths
+
+    def set_base(self, tgt, value):
+        self.lib.zynmod_set_base(tgt, float(value))
+
+    def get_base(self, tgt):
+        return self.lib.zynmod_get_base(tgt)
+
+    def set_depth(self, binding, depth):
+        self.lib.zynmod_set_depth(binding, float(depth))
+
+    def get_depth(self, binding):
+        return self.lib.zynmod_get_depth(binding)
+
+    # Monitor, stats
+
+    def monitor_sources(self, reset=True):
+        """{slot: MonSource} of the sources (min/max since the last read with reset)"""
+        buf = (MonSource * MAX_CV_IN)()
+        n = self.lib.zynmod_monitor_sources(buf, MAX_CV_IN, 1 if reset else 0)
+        return {buf[i].slot: buf[i] for i in range(n)}
+
+    def monitor_targets(self):
+        buf = (MonTarget * MAX_CV_OUT)()
+        n = self.lib.zynmod_monitor_targets(buf, MAX_CV_OUT)
+        return {buf[i].slot: buf[i] for i in range(n)}
+
+    def set_monitor_interval(self, frames):
+        self.lib.zynmod_set_monitor_interval(int(frames))
+
+    def stats(self):
+        st = Stats()
+        self.lib.zynmod_get_stats(ctypes.byref(st))
+        res = {name: getattr(st, name) for name, _ in Stats._fields_ if name not in ("reserved", "cb_hist")}
+        res["cb_hist"] = list(st.cb_hist)
+        return res
+
+    def reset_stats(self):
+        self.lib.zynmod_reset_stats()
+
+    # Offline mode (tests)
+
+    def offline_source(self, slot, n):
+        return self.lib.zynmod_offline_source_buffer(slot), n
+
+    def offline_process(self, nframes):
+        return self.lib.zynmod_offline_process(nframes)
+
+
+def evaluate(lib, zmap, base, bindings):
+    """The C maths for one target: bindings [(raw source value, Range, depth, curve, mode, lo, hi)]"""
+    n = len(bindings)
+    dbl_n = ctypes.c_double * max(n, 1)
+    int_n = ctypes.c_int32 * max(n, 1)
+    src = dbl_n(*[b[0] for b in bindings])
+    ranges = (Range * max(n, 1))(*[b[1] for b in bindings])
+    depth = dbl_n(*[b[2] for b in bindings])
+    curve = int_n(*[CURVES[b[3]] for b in bindings])
+    mode = int_n(*[MODES[b[4]] for b in bindings])
+    lo = dbl_n(*[b[5] for b in bindings])
+    hi = dbl_n(*[b[6] for b in bindings])
+    return lib.zynmod_eval(ctypes.byref(zmap), float(base), n, src, ranges, depth, curve, mode, lo, hi)

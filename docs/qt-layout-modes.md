@@ -365,6 +365,11 @@ zynthian-stuff `results/2026-12-06-layout-modes.md` (5, 6).
 - Tile grids in the daw layout (2026-12-18, SelectorScreen.qml `dawBox`): the main menu and add
   chain at most 4 columns, tiles of at most ~4.4 x 2.6 finger sizes; a grid smaller than the
   screen is a box, centred. The keypad layout keeps Tk's full-screen grid.
+- The pattern editor by touch (2026-12-18, docs/qt-daw-actions.md "Pattern editor"): classic's
+  toolbar shared by every theme in the daw layout (no ▶ ● / Menu: the bar's), the bar's context
+  without what the toolbar has; the selection a set of notes (drag adds / removes rectangles, tap
+  toggles, CLEAR); EDIT and a long press open the note edit overlay (live, one undo step, Cancel
+  restores).
 
 **Next**
 - Multitouch (docs/qt-touch.md "Next"): widget keys that latch without multitouch (uniwidgets'
@@ -377,7 +382,11 @@ zynthian-stuff `results/2026-12-06-layout-modes.md` (5, 6).
   control pane too (processor options as a pane screen); its look in classic / enterprise /
   galactica (today the default, tk's slim blocks).
 - Copy mode: drag-select a range of pads, paste the block at a target pad. The armed-mode scheme
-  for the pattern editor's block copy and the mixer's MOVE.
+  for the mixer's MOVE.
+- The pattern editor: hold feedback for the long press (as the pads' ring), the overlay for the new
+  notes' values too (instead of the options list), a scale-aware transpose (keymap rows), the
+  overlay in the keypad layout (decided against for now: Tk's knob mode), a libzynseq call to copy
+  a list of notes (instead of taking the others out of the box).
 - More screens' actions: chain control (MIDI learn, presets, options), ZS3 (save), chain manager,
   the audio player / MIDI recorder.
 - More view buttons: a processor's native plugin UI, the pattern editor's / launcher's views.

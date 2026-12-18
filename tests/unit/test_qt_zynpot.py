@@ -270,7 +270,7 @@ def test_chain_control_select_mode():
 def test_pattern_editor_knobs():
     from zynqt.screens import pattern_editor as pe_mod
     moved, zoom = [], []
-    pe = SimpleNamespace(cc_mode=False, edit_mode=pe_mod.EDIT_MODE_NONE, zoom=4,
+    pe = SimpleNamespace(cc_mode=False, edit_mode=pe_mod.EDIT_MODE_NONE, zoom=4, _nedit=None,
                          setZoom=zoom.append, move_cursor=lambda dx, dy: moved.append((dx, dy)))
     bind(pe, pe_mod.PatternEditor, "zynpot", "_ctrl")
     pe.zynpot(1, 1)     # zoom

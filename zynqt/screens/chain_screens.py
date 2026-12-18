@@ -292,13 +292,49 @@ class Bank(SelectorScreen):
         self.show_bank_options()
 
     def show_bank_options(self):
+        built = self.bank_options()
+        if built:
+            title, options = built
+            self.ui.show_options(title, options or [("No bank options!", None, None, None)])
+
+    # The bank options beside the list (the daw layout, as the presets'): the selected bank's
+    # options in the info pane's place when it has any (user banks: rename, delete)
+
+    def selection_changed(self):
+        self.sideChanged.emit()
+
+    def _side_options(self):
+        if getattr(self.ui, "_layout_mode", "") != "daw":
+            return []
+        try:
+            built = self.bank_options()
+        except Exception as e:
+            logging.error(f"bank options: {e}")
+            return []
+        return built[1] if built else []
+
+    def side_title(self):
+        return "Options" if self._side_options() else ""
+
+    def side_entries(self):
+        return [{"title": o[0], "current": False, "header": o[1] is None} for o in self._side_options()]
+
+    def side_select(self, i):
+        options = self._side_options()
+        if 0 <= i < len(options) and callable(options[i][1]):
+            options[i][1]()
+            self.sideChanged.emit()
+
+    def bank_options(self):
+        """(title, options) of the selected bank's options (show_options' entries), None for no
+        bank (the empty list's hint); options [] when the bank has none"""
         proc = self.ui.current_processor
         if proc is None or not 0 <= self._index < len(self.entries):
-            return
+            return None
         engine = proc.engine
         bank = copy.deepcopy(self.entries[self._index]["data"])
         if bank is None:
-            return   # the empty list's hint
+            return None   # the empty list's hint
         options = []
         user = False
         if bank and engine.is_preset_user(bank):
@@ -311,17 +347,17 @@ class Bank(SelectorScreen):
                     f"Do you really want to remove bank '{bank[2]}' and delete all of its presets?",
                     lambda: self._delete_bank(bank)), "Delete bank", "folder_delete.png"))
                 user = True
-        if not options:
-            options.append(("No bank options!", None, None, None))
-        self.ui.show_options(f"Bank options: {bank[2]}" if user else "Bank options", options)
+        return (f"Bank options: {bank[2]}" if user else "Bank options"), options
 
     def _rename_bank(self, bank, name):
         self.ui.current_processor.engine.rename_user_bank(bank, name)
         self.fill()
+        self.sideChanged.emit()
 
     def _delete_bank(self, bank):
         self.ui.current_processor.engine.delete_user_bank(bank)
         self.fill()
+        self.sideChanged.emit()
 
     def enters(self, index):
         """A bank (or the favourites, a sub-folder) opens the presets; not the empty list's hint"""
@@ -462,7 +498,9 @@ class Preset(SelectorScreen):
         return data[1] if self.flat else data
 
     def selection_changed(self):
-        # The flat list's title follows the selection: the processor and the selected preset's bank
+        # The side list follows the selection (the selected preset's options); the flat list's title
+        # too: the processor and the selected preset's bank
+        self.sideChanged.emit()
         if self.flat:
             proc = self.ui.current_processor
             bank = self._entry_bank(self._index)
@@ -593,9 +631,48 @@ class Preset(SelectorScreen):
         self.show_preset_options()
 
     def show_preset_options(self):
+        built = self.preset_options()
+        if built and built[1]:
+            self._from_options = True
+            self.ui.show_options(*built)
+
+    # The preset options beside the list (the daw layout, docs/qt-daw-actions.md "Presets and
+    # banks"): the selected preset's options (OPT's menu) in the info pane's place, without the
+    # rescan (OPT's menu keeps it); a tap runs the option there, no menu opens
+    SIDE_LEFT_OUT = ("Scan for new presets",)
+
+    def side_title(self):
+        return "Options" if self._side_options() else ""
+
+    def _side_options(self):
+        if getattr(self.ui, "_layout_mode", "") != "daw" or self.ui.current_processor is None:
+            return []
+        try:
+            built = self.preset_options(side=True)
+        except Exception as e:
+            logging.error(f"preset options: {e}")
+            return []
+        options = [o for o in (built[1] if built else []) if o[0] not in self.SIDE_LEFT_OUT]
+        # no section title without options under it
+        return [o for i, o in enumerate(options)
+                if o[1] is not None or (i + 1 < len(options) and options[i + 1][1] is not None)]
+
+    def side_entries(self):
+        return [{"title": o[0], "current": False, "header": o[1] is None} for o in self._side_options()]
+
+    def side_select(self, i):
+        options = self._side_options()
+        if 0 <= i < len(options) and callable(options[i][1]):
+            options[i][1]()
+            self.sideChanged.emit()
+
+    def preset_options(self, side=False):
+        """(title, options) of the selected preset's options menu (show_options' entries: label,
+        action or None for a section title, info, icon); side: run from the side list (the
+        favourite toggle doesn't open the menu again)"""
         proc = self.ui.current_processor
         if proc is None:
-            return
+            return None
         engine = proc.engine
         preset = None
         title = "Preset Options"
@@ -608,7 +685,7 @@ class Preset(SelectorScreen):
         options = []
         if preset:
             fav = engine.is_preset_fav(preset)
-            options.append(("\u2612 Favourite" if fav else "\u2610 Favourite", lambda: self._toggle_fav(preset, bank),
+            options.append(("\u2612 Favourite" if fav else "\u2610 Favourite", lambda: self._toggle_fav(preset, bank, side),
                             "Remove from favorites list" if fav else "Add to favorites list",
                             "favorite_remove.png" if fav else "favorite_add.png"))
             if engine.is_preset_user(preset):
@@ -638,16 +715,14 @@ class Preset(SelectorScreen):
                 info = param[1] if isinstance(param, list) and len(param) > 1 and isinstance(param[1], list) else None
                 options.append((label, lambda label=label, param=param: self._engine_option(label, param),
                                 info[0] if info else None, info[1] if info else None))
-        if options:
-            self._from_options = True
-            self.ui.show_options(title, options)
+        return title, options
 
     def _engine_option(self, label, param):
         cb = getattr(self.ui.current_processor.engine, "preset_options_cb", None)
         if callable(cb):
             cb(label, param[0] if isinstance(param, list) else param)
 
-    def _toggle_fav(self, preset, bank=None):
+    def _toggle_fav(self, preset, bank=None, side=False):
         proc = self.ui.current_processor
         # The engine records the processor's bank with the favourite: the preset's own (flat list)
         saved = proc.bank_info
@@ -659,7 +734,8 @@ class Preset(SelectorScreen):
             proc.bank_info = saved
         proc.load_preset_list()
         self.fill(keep=True)
-        self.show_preset_options()
+        if not side:
+            self.show_preset_options()
 
     def _rename_preset(self, preset, new_name, bank=None):
         proc = self.ui.current_processor

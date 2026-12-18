@@ -252,6 +252,8 @@ class zynthian_state_manager:
         self.chain_manager.add_chain(0)
         self.ctrldev_manager = zynthian_ctrldev_manager(self)
         zynautoconnect.start(self)
+        # The native modulation renderer (docs/zynmod.md): CV sources and targets only with it
+        self.modulation.start_renderer()
         self.jack_period = self.get_jackd_blocksize() / self.get_jackd_samplerate()
         self.main_mixbus_proc = self.chain_manager.add_processor(0, "MR", 0, MAIN_MIXBUS_ID)
         self.reload_midi_config()
@@ -291,6 +293,7 @@ class zynthian_state_manager:
         zynautoconnect.pause()
         self.chain_manager.remove_all_chains(True)
         self.modulation.reset()
+        self.modulation.stop_renderer()
         self.reset_zs3()
         self.zynseq.reset()
         self.ctrldev_manager.unload_all_drivers()
@@ -1132,6 +1135,10 @@ class zynthian_state_manager:
                     if "modulation" in state["zs3"][zs3]:
                         state["zs3"][zs3]["modulation"]["bindings"] = [
                             b for b in state["zs3"][zs3]["modulation"]["bindings"] if b["target"][0] in procs]
+                        if "cv_bases" in state["zs3"][zs3]["modulation"]:
+                            state["zs3"][zs3]["modulation"]["cv_bases"] = {
+                                k: v for k, v in state["zs3"][zs3]["modulation"]["cv_bases"].items()
+                                if k.split(":", 1)[0] in [str(p) for p in procs]}
                     for key in ["global", "midi_capture", "active_chain"]:
                         try:
                             del state["zs3"][zs3][key]
@@ -2089,6 +2096,10 @@ class zynthian_state_manager:
             if "modulation" in state:
                 state["modulation"]["bindings"] = [b for b in state["modulation"].get("bindings", [])
                                                    if int(b["target"][0]) in self.chain_manager.processors]
+                if "cv_bases" in state["modulation"]:
+                    state["modulation"]["cv_bases"] = {
+                        k: v for k, v in state["modulation"]["cv_bases"].items()
+                        if int(k.split(":", 1)[0]) in self.chain_manager.processors}
 
     def get_last_zs3_index(self):
         return list(self.zs3.keys()).index(self.last_zs3_id)

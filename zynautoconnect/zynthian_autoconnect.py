@@ -1431,6 +1431,16 @@ def _audio_autoconnect():
                 except:
                     pass
 
+    # The modulation renderer's CV routes (docs/zynmod.md): a CV source => zynmod:cv_in_N,
+    # zynmod:cv_out_N => a CV input. Kept here so they come back after an engine restarts.
+    try:
+        modulation = getattr(state_manager, "modulation", None)
+        for src, dst in (modulation.get_renderer_routes() if modulation is not None else ()):
+            if dst in required_routes:
+                required_routes[dst].add(src)
+    except Exception as e:
+        logger.warning(f"Can't get the modulation renderer's routes => {e}")
+
     # Remove mod-ui routes
     for dst in list(required_routes.keys()):
         if dst.startswith("mod-monitor:"):

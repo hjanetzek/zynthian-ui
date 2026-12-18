@@ -43,6 +43,19 @@ class ProcessorOptions(SelectorScreen):
                            lambda x: self.toggle_native_gui(), icon="view_controllers.png",
                            info="Show or hide the plugin's own window (on a workspace of its own; the "
                                 "overview switches between zynthian and the plugin windows)."))
+        if engine is not None and hasattr(engine, "get_port_outputs"):
+            # A Lua Sources (AT) processor's port map (docs/anton-engine.md "Port map")
+            e.append(entry("Outputs", lambda x: self.ui.show_screen("anton_ports"), icon="midi_output.png", level=True,
+                           info="Where each of the source's MIDI outputs goes: the chain, off, a MIDI device, "
+                                "the USB gadget or another chain."))
+        if engine is not None and hasattr(engine, "get_layout_options"):
+            # A Lua Sources (AT) processor's layout: an editor project's mk2 or Mini layout
+            # (docs/anton-engine.md "Mini presets")
+            title = dict((k, t) for k, t, _ in engine.get_layout_options()).get(engine.source_layout, "Auto")
+            e.append(entry(f"Layout: {title}", lambda x: self.pick_layout(), icon="view_controllers.png", level=True,
+                           info="Which layout of a preset made for both devices is loaded: the mk2's 6x6 grid or "
+                                "the Mini's 4x2 grid with its four buttons. Auto: the mk2's when the preset has one. "
+                                "A change loads the preset again."))
         if p.type not in ("MIDI Synth", "Audio Generator") and p.chain is not None \
                 and p.chain.get_processor_count(p.type) > 1:
             e.append(entry("Move", lambda x: self.ui.start_move_processor(p), icon="move_up_down.png",
@@ -87,6 +100,33 @@ class ProcessorOptions(SelectorScreen):
         if add:
             e += [separator("> Add to chain")] + add
         self.set_entries(e)
+
+    def pick_layout(self):
+        """The layouts of the Lua Sources processor's preset (Auto and those its file has: mk2,
+        Mini): a choice loads the preset again with it (on the runtime's worker, in the
+        background)"""
+        p = self.processor
+        engine = getattr(p, "engine", None)
+        if engine is None or not hasattr(engine, "get_layout_options"):
+            return
+        opts = []
+        for layout, title, available in engine.get_layout_options():
+            mark = "\u2612 " if layout == engine.source_layout else "\u2610 "
+            if available:
+                opts.append((mark + title, lambda lay=layout: self.set_layout(lay), None, None))
+        selected = next((i for i, o in enumerate(opts) if o[0].startswith("\u2612")), 0)
+        self.ui.show_options(f"{p.get_basepath()} > Layout", opts, selected)
+
+    def set_layout(self, layout):
+        p = self.processor
+        engine = p.engine
+
+        def done(error):
+            if error:
+                self.ui.show_info(f"Refused: {error}", 4000)
+            if self.ui.current_screen == self.name and self.processor is p:
+                self.fill()
+        self.ui.run_background(lambda: engine.set_source_layout(p, layout), done)
 
     def show_details(self):
         """Info (zynthian_gui_engine.show_details): the engine's name, type, quality, complexity

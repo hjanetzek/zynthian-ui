@@ -1,0 +1,95 @@
+/* zynmod's table swap under ThreadSanitizer / AddressSanitizer (tests/native/zynmod/test_stress.py):
+ * a "callback" thread runs offline cycles while a configuration thread adds and removes slots,
+ * commits, sets bases and depths and reads the monitor. Built from zynmod.c with -fsanitize. */
+#include "zynmod.h"
+
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+static atomic_int stop;
+static atomic_long cycles;
+
+static void* rt_thread(void* arg) {
+    (void)arg;
+    while (!atomic_load(&stop)) {
+        if (zynmod_offline_process(64) != 0)
+            abort();
+        atomic_fetch_add(&cycles, 1);
+    }
+    return NULL;
+}
+
+static double frand(unsigned* seed) {
+    return (double)rand_r(seed) / RAND_MAX;
+}
+
+int main(int argc, char** argv) {
+    long ops = argc > 1 ? atol(argv[1]) : 20000;
+    unsigned seed = 7;
+    if (zynmod_init_offline(48000, 256))
+        return 2;
+    zynmod_set_monitor_interval(64);
+    pthread_t th;
+    pthread_create(&th, NULL, rt_thread, NULL);
+    int srcs[64], tgts[64], binds[512];
+    int ns = 0, nt = 0, nb = 0;
+    zynmod_range range = {-1.0, 1.0, 1, 0};
+    zynmod_map map = {0};
+    map.vmin = -1.0;
+    map.vmax = 1.0;
+    map.kind = ZYNMOD_MAP_LINEAR;
+    zynmod_mon_source ms[64];
+    zynmod_mon_target mt[64];
+    for (long i = 0; i < ops; ++i) {
+        double r = frand(&seed);
+        if (r < 0.15 && ns < 30) {
+            int s = zynmod_source_cv(&range);
+            if (s >= 0)
+                srcs[ns++] = s;
+        } else if (r < 0.3 && nt < 30) {
+            int t = zynmod_target_cv(&map, 0.0);
+            if (t >= 0)
+                tgts[nt++] = t;
+        } else if (r < 0.5 && ns && nt && nb < 500) {
+            int b = zynmod_binding(srcs[rand_r(&seed) % ns], tgts[rand_r(&seed) % nt], frand(&seed) * 2 - 1,
+                                   rand_r(&seed) % 3, rand_r(&seed) % 2, 0.0, 1.0, (int)i);
+            if (b >= 0)
+                binds[nb++] = b;
+        } else if (r < 0.58 && ns) {
+            int k = rand_r(&seed) % ns;
+            zynmod_source_remove(srcs[k]);
+            srcs[k] = srcs[--ns];
+        } else if (r < 0.66 && nt) {
+            int k = rand_r(&seed) % nt;
+            zynmod_target_remove(tgts[k]);
+            tgts[k] = tgts[--nt];
+        } else if (r < 0.72 && nb) {
+            int k = rand_r(&seed) % nb;
+            zynmod_binding_remove(binds[k]);
+            binds[k] = binds[--nb];
+        } else if (r < 0.85) {
+            zynmod_commit(0);
+        } else if (r < 0.95) {
+            if (nb)
+                zynmod_set_depth(binds[rand_r(&seed) % nb], frand(&seed));
+            if (nt)
+                zynmod_set_base(tgts[rand_r(&seed) % nt], frand(&seed));
+        } else {
+            zynmod_monitor_sources(ms, 64, 1);
+            zynmod_monitor_targets(mt, 64);
+            zynmod_stats st;
+            zynmod_get_stats(&st);
+        }
+    }
+    zynmod_commit(1000);
+    atomic_store(&stop, 1);
+    pthread_join(th, NULL);
+    zynmod_stats st;
+    zynmod_get_stats(&st);
+    printf("ops %ld cycles %ld swaps %llu gen %u acked %u\n", ops, atomic_load(&cycles),
+           (unsigned long long)st.swaps, st.gen, st.acked_gen);
+    zynmod_end();
+    return st.gen == st.acked_gen ? 0 : 3;
+}

@@ -2,9 +2,10 @@
 # ZYNTHIAN PROJECT: zynmod Python Wrapper
 #
 # The native modulation renderer (docs/zynmod.md): a JACK client in
-# zynthian's process applying modulation bindings per sample. Python
-# only configures it (slots, the binding table, base and depth) and
-# reads its monitor table; no modulation value passes through Python.
+# zynthian's process applying modulation bindings per sample, to LV2 CV
+# inputs (its CV outputs) and jalv controls (jalv's automation rings).
+# Python only configures it (slots, the binding table, base and depth)
+# and reads its monitor table; no modulation value passes through Python.
 #
 # Copyright (C) 2026 Hannes Janetzek
 #
@@ -28,11 +29,18 @@ import ctypes
 import logging
 
 # zynmod.h
-ZYNMOD_VERSION = 1
+ZYNMOD_VERSION = 2
 MAX_CV_IN = 32
 MAX_CV_OUT = 32
+MAX_TARGETS = 128
 MAX_BINDINGS = 256
 MAX_TICKS = 64
+MAX_AREAS = 32
+TPI_SETTLE_MS = 50
+TPI_STALL_MS = 100
+# Ring targets (zynmod_target_tpi)
+TPI_LOG = 1         # ramps geometric
+TPI_DISCRETE = 2    # SETs at the frames of change, no ramps
 
 CURVES = {"linear": 0, "exp": 1, "log": 2}
 MODES = {"modulate": 0, "set": 1}
@@ -72,7 +80,17 @@ class Stats(ctypes.Structure):
                 ("cb_ns_sum", ctypes.c_uint64), ("cb_ns_max", ctypes.c_uint64), ("cb_ns_last", ctypes.c_uint64),
                 ("gen", ctypes.c_uint32), ("acked_gen", ctypes.c_uint32), ("n_sources", ctypes.c_uint32),
                 ("n_targets", ctypes.c_uint32), ("n_bindings", ctypes.c_uint32), ("sample_rate", ctypes.c_uint32),
-                ("buffer_size", ctypes.c_uint32), ("reserved", ctypes.c_uint32), ("cb_hist", ctypes.c_uint32 * 32)]
+                ("buffer_size", ctypes.c_uint32), ("n_areas", ctypes.c_uint32), ("cb_hist", ctypes.c_uint32 * 32)]
+
+
+class AreaStats(ctypes.Structure):
+    """A jalv automation area as the renderer writes it (zynmod_area_stats)"""
+    _fields_ = [("slot", ctypes.c_int32), ("active", ctypes.c_int32), ("edge", ctypes.c_int32),
+                ("delay", ctypes.c_int32), ("stalled", ctypes.c_int32), ("stalls", ctypes.c_uint32),
+                ("n_targets", ctypes.c_uint32), ("reader_alive", ctypes.c_uint32), ("records", ctypes.c_uint64),
+                ("lost", ctypes.c_uint64), ("written", ctypes.c_uint32), ("read", ctypes.c_uint32),
+                ("dropped", ctypes.c_uint32), ("late", ctypes.c_uint32), ("applied", ctypes.c_uint32),
+                ("reserved", ctypes.c_uint32)]
 
 
 RT_PROBE = ctypes.CFUNCTYPE(None, ctypes.c_int)
@@ -101,6 +119,12 @@ def bind_lib(lib):
         "zynmod_target_set_map": (i32, [i32, ctypes.POINTER(Map)]),
         "zynmod_target_remove": (i32, [i32]),
         "zynmod_target_port": (ctypes.c_char_p, [i32]),
+        "zynmod_area_open": (i32, [i32, ctypes.c_char_p]),
+        "zynmod_area_close": (i32, [i32]),
+        "zynmod_area_set_order": (i32, [i32, i32]),
+        "zynmod_area_info": (i32, [i32, ctypes.POINTER(AreaStats)]),
+        "zynmod_order_port": (ctypes.c_char_p, []),
+        "zynmod_target_tpi": (i32, [i32, u32, ctypes.POINTER(Map), dbl, u32]),
         "zynmod_binding": (i32, [i32, i32, dbl, i32, i32, dbl, dbl, i32]),
         "zynmod_binding_update": (i32, [i32, i32, i32, dbl, dbl, i32]),
         "zynmod_binding_remove": (i32, [i32]),
@@ -158,6 +182,17 @@ def make_range(vmin=None, vmax=None, bipolar=None):
     if bipolar is None:
         bipolar = vmin < 0 < vmax
     return Range(float(vmin), float(vmax), 1 if bipolar else 0, 0)
+
+
+def tpi_flags_of(zctrl):
+    """A ring target's flags, as the modulation tick's records have them (ModulationManager._ring_records):
+    discrete (toggles, ticks, labels, integers: SETs only), logarithmic with min > 0 (geometric ramps)"""
+    flags = 0
+    if zctrl.is_toggle or zctrl.ticks or zctrl.labels or zctrl.is_integer:
+        flags |= TPI_DISCRETE
+    elif zctrl.is_logarithmic and zctrl.value_min is not None and zctrl.value_min > 0:
+        flags |= TPI_LOG
+    return flags
 
 
 def map_of(zctrl):
@@ -247,6 +282,34 @@ class Renderer:
         name = self.lib.zynmod_target_port(slot)
         return name.decode() if name else None
 
+    # jalv automation areas and ring targets
+
+    def open_area(self, fd, order_port=None):
+        """Map a jalv's automation area (its memfd) and claim the renderer's ring: the slot, or < 0.
+        order_port: the jalv's automation_in (the order edge's destination), None without"""
+        return self.lib.zynmod_area_open(int(fd), order_port.encode() if order_port else None)
+
+    def close_area(self, slot):
+        return self.lib.zynmod_area_close(slot)
+
+    def set_area_order(self, slot, mode):
+        """The order edge: -1 from the JACK connections, 0 none (+1 period), 1 there (tests)"""
+        return self.lib.zynmod_area_set_order(slot, int(mode))
+
+    def area_info(self, slot):
+        st = AreaStats()
+        if self.lib.zynmod_area_info(slot, ctypes.byref(st)):
+            return None
+        return {name: getattr(st, name) for name, _ in AreaStats._fields_ if name != "reserved"}
+
+    def order_port(self):
+        name = self.lib.zynmod_order_port()
+        return name.decode() if name else None
+
+    def add_tpi_target(self, area, control, zmap, base, flags=0):
+        """A ring target: a control index of an area's jalv, its mapping, base and TPI_* flags"""
+        return self.lib.zynmod_target_tpi(area, int(control), ctypes.byref(zmap), float(base), int(flags))
+
     def add_binding(self, src, tgt, depth, curve="linear", mode="modulate", lo=0.0, hi=1.0, rank=0):
         return self.lib.zynmod_binding(src, tgt, float(depth), CURVES[curve], MODES[mode], float(lo), float(hi),
                                        int(rank))
@@ -287,8 +350,8 @@ class Renderer:
         return {buf[i].slot: buf[i] for i in range(n)}
 
     def monitor_targets(self):
-        buf = (MonTarget * MAX_CV_OUT)()
-        n = self.lib.zynmod_monitor_targets(buf, MAX_CV_OUT)
+        buf = (MonTarget * MAX_TARGETS)()
+        n = self.lib.zynmod_monitor_targets(buf, MAX_TARGETS)
         return {buf[i].slot: buf[i] for i in range(n)}
 
     def set_monitor_interval(self, frames):

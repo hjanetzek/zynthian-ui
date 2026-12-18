@@ -21,11 +21,12 @@
 #
 # ******************************************************************************
 
+import os
 import math
 import random
 import logging
 from bisect import bisect_right
-from threading import Thread, Event, RLock
+from threading import Thread, Event, RLock, Timer
 from time import monotonic, monotonic_ns
 
 from zynlibs.zyntpi.zyntpi import SET as TPI_SET, RAMP as TPI_RAMP, RELEASE as TPI_RELEASE, \
@@ -62,6 +63,18 @@ SAMPLE_KEEP = 0.25
 # watch_sources(): owners that read only their bound sources' samples (Anton's lane reader, API 14)
 # read all of them until WATCH_TIME after the last ask
 WATCH_TIME = 2.0
+
+# The native modulation renderer (zynmod, docs/zynmod.md): ZYNTHIAN_MODULATION_RENDERER=0 switches
+# it off (the Python paths only); its monitor table is read at most MONITOR_RATE times a second
+RENDERER_ENV = "ZYNTHIAN_MODULATION_RENDERER"
+MONITOR_RATE = 50
+# A plugin's CV input as a target: a pseudo-controller with the symbol "cv:<port symbol>"
+CV_PREFIX = "cv:"
+
+
+def is_cv_symbol(symbol):
+    """True for the symbol of a CV input target (CVTargetController)"""
+    return isinstance(symbol, str) and symbol.startswith(CV_PREFIX)
 
 
 # ------------------------------------------------------------------------------
@@ -271,30 +284,50 @@ class MidiCCSource(ModulationSource):
 class PortSource(ModulationSource):
     """A plugin port as source (docs/zynmod.md): an LV2 CV output ("cv") or control output
     ("ctl_out") of a processor (proc id, port symbol), id "proc:<id>:<symbol>". Its values never
-    pass through Python: only the modulation renderer (zynmod, a later phase) reads them, so
-    get_value() has none and the tick skips its bindings. Not offered by the UI yet.
+    pass through Python: only the modulation renderer (zynmod) reads them, and the tick skips
+    their bindings. get_value() is the renderer's monitor value (normalised, for a UI's display
+    and learn; None without one), mon_range its min/max since the last read.
     range: the port's (min, max) for the normalisation (the TTL's; None: -1..1), bipolar if
-    min < 0 < max."""
+    min < 0 < max. CV outputs are offered while the renderer runs (phase 1: to CV inputs only);
+    control outputs come later. auto: registered by refresh_port_sources(), stored only while
+    bound."""
 
     stored = True
     native = True           # needs the modulation renderer
 
-    def __init__(self, source_id, kind, proc, port, range=None, name=None):
+    def __init__(self, source_id, kind, proc, port, range=None, name=None, owner=None, auto=False):
         if kind not in PORT_SOURCE_KINDS:
             raise ValueError(f"Unknown port source kind '{kind}'")
         self.kind = kind
         self.proc = int(proc)
         self.port = str(port)
         self.range = tuple(range) if range else None
+        self.auto = auto
+        self.mon_range = None   # (min, max) of the monitor values since the last read
         vmin, vmax = self.range or (-1.0, 1.0)
-        super().__init__(source_id, name or self.port, vmin < 0 < vmax)
+        super().__init__(source_id, name or self.port, vmin < 0 < vmax, owner)
 
     @staticmethod
     def make_id(proc, port):
         return f"proc:{proc}:{port}"
 
+    def normalise(self, value):
+        """A port value as the source's value: -1..1 (bipolar) or 0..1 from the range (the renderer's
+        zynmod_normalise does the same)"""
+        vmin, vmax = self.range or (-1.0, 1.0)
+        span = vmax - vmin
+        if not span > 0:
+            return 0.0
+        if self.bipolar:
+            return min(1.0, max(-1.0, 2.0 * (value - vmin) / span - 1.0))
+        return min(1.0, max(0.0, (value - vmin) / span))
+
+    def push(self, value):
+        """Not for Python values: the renderer's monitor sets the value (ModulationManager.poll_renderer)"""
+        pass
+
     def get_value(self, now):
-        return None
+        return self._value
 
     def get_state(self):
         return {"type": self.kind, "name": self.name, "proc": self.proc, "port": self.port,
@@ -320,6 +353,61 @@ def source_from_state(source_id, state):
     if kind in PORT_SOURCE_KINDS:
         return PortSource(source_id, kind, **{k: v for k, v in state.items() if k in ("proc", "port", "range", "name")})
     raise ValueError(f"Unknown modulation source type '{kind}'")
+
+
+# ------------------------------------------------------------------------------
+# CV inputs as targets
+# ------------------------------------------------------------------------------
+
+_cv_target_class = None
+
+
+def cv_target_class():
+    """CVTargetController (a zynthian_controller subclass, made on first use: the controller module
+    loads zyncore)"""
+    global _cv_target_class
+    if _cv_target_class is not None:
+        return _cv_target_class
+    from zyngine.zynthian_controller import zynthian_controller
+
+    class CVTargetController(zynthian_controller):
+        """A plugin's LV2 CV input as a modulation target (docs/zynmod.md "CV inputs as targets"): a
+        pseudo-controller with the symbol "cv:<port symbol>", the port's range (the TTL's, else
+        -1..1) and a base (the TTL default, else 0), which the renderer outputs on the port, moved by
+        the bindings. It isn't one of the processor's controllers (not on its pages, not in its
+        state): the manager keeps it, and its base in the modulation state ("cv_bases").
+        Setting its value sets the renderer's base."""
+
+        is_cv_target = True
+
+        def __init__(self, manager, processor, info):
+            vmin, vmax = info.get("min"), info.get("max")
+            if vmin is None or vmax is None or not vmax > vmin:
+                vmin, vmax = -1.0, 1.0
+            default = info.get("default")
+            if default is None:
+                default = 0.0 if vmin <= 0.0 <= vmax else vmin
+            default = min(float(vmax), max(float(vmin), float(default)))
+            super().__init__(None, CV_PREFIX + info["symbol"], {
+                "name": info.get("name") or info["symbol"], "value_min": float(vmin), "value_max": float(vmax),
+                "value_default": default, "value": default, "is_integer": False})
+            self.processor = processor
+            self.manager = manager
+            self.port_symbol = info["symbol"]
+            self.port = info.get("port")       # the plugin's JACK port, None while unknown
+            self.group_symbol = "cv_in"
+            self.group_name = "CV inputs"
+
+        def supports_modulation(self):
+            return self.manager.renderer_running()
+
+        def send_value(self, send=True):
+            # the base goes to the renderer, not to an engine
+            self.manager._cv_base_changed(self)
+            self.send_feedback()
+
+    _cv_target_class = CVTargetController
+    return _cv_target_class
 
 
 # ------------------------------------------------------------------------------
@@ -377,6 +465,31 @@ class ModulationBinding:
         return f"<ModulationBinding {self.source_id} -> {self.proc_id}/{self.symbol} {self.mode} {self.depth:+.3f}>"
 
 
+def jack_client_graph(exclude=()):
+    """{client: {clients its output ports connect to}} of the JACK graph (autoconnect's client), for
+    the renderer's loop check; {} without JACK"""
+    try:
+        import zynautoconnect
+        jclient = zynautoconnect.zynthian_autoconnect.jclient
+    except Exception:
+        return {}
+    if jclient is None:
+        return {}
+    graph = {}
+    try:
+        for port in jclient.get_ports(is_output=True):
+            a = port.name.split(":", 1)[0]
+            if a in exclude:
+                continue
+            for dst in jclient.get_all_connections(port):
+                b = dst.name.split(":", 1)[0]
+                if b != a and b not in exclude:
+                    graph.setdefault(a, set()).add(b)
+    except Exception as e:
+        logging.warning(f"Can't read the JACK graph => {e}")
+    return graph
+
+
 # ------------------------------------------------------------------------------
 # Manager
 # ------------------------------------------------------------------------------
@@ -408,6 +521,19 @@ class ModulationManager:
                       "timed": 0, "asap": 0, "released": 0, "timed_deferred": 0, "timed_unsent": 0}
         self.next_lfo = 1
         self.next_cc = 1
+        # The native renderer (zynmod, docs/zynmod.md): CV sources and CV input targets
+        self.renderer = None        # zynmod.Renderer while it runs
+        self.cv_targets = {}        # (proc_id, port symbol) => CVTargetController
+        self.cv_bases = {}          # (proc_id, port symbol) => a CV target's base (stored)
+        self.graph_fn = None        # callable() => {client: {clients it feeds}} for the loop check (None: JACK's)
+        self.last_refusal = ""      # why the last add_binding() was refused
+        self.renderer_routes = ()   # (source port, destination port) pairs for autoconnect
+        self._r_sources = {}        # source id => (slot, range key, source port)
+        self._r_targets = {}        # (proc_id, port symbol) => (slot, map key)
+        self._r_bindings = {}       # (source id, proc_id, symbol) => (slot, config)
+        self._r_loops = set()       # bindings left out of the renderer (loops), logged once
+        self._r_watching = False
+        self._mon_t = 0.0
 
     # --------------------------------------------------------------------------
     # Sources
@@ -439,6 +565,7 @@ class ModulationManager:
         for source in gone:
             self._mark_bound(source, False)
         self._update_bound()
+        self._sync_renderer()
 
     def _update_bound(self):
         """Each source's bound flag after a change of the sources or the bindings (lock held)"""
@@ -527,6 +654,8 @@ class ModulationManager:
             return None
 
     def _resolve(self, proc_id, symbol):
+        if is_cv_symbol(symbol):
+            return self.cv_target(proc_id, symbol[len(CV_PREFIX):])
         processor = self._processor(proc_id)
         if processor is None:
             return None
@@ -543,8 +672,18 @@ class ModulationManager:
             zctrl = target
             proc_id, symbol = zctrl.processor.id, zctrl.symbol
         if zctrl is not None and not zctrl.supports_modulation():
-            logging.warning(f"Controller {proc_id}/{symbol} doesn't support modulation")
+            self.last_refusal = "needs the modulation renderer (zynmod)" if is_cv_symbol(symbol) else \
+                "doesn't support modulation"
+            logging.warning(f"Controller {proc_id}/{symbol} {self.last_refusal}")
             return None
+        source = self.sources.get(source_id)
+        if source is not None and zctrl is not None:
+            reason = self.binding_refusal(source, zctrl)
+            if reason:
+                self.last_refusal = reason
+                logging.warning(f"Modulation {source_id} => {proc_id}/{symbol} refused: {reason}")
+                return None
+        self.last_refusal = ""
         binding = ModulationBinding(source_id, proc_id, symbol, depth, mode, curve, lo, hi)
         with self.lock:
             bindings = [b for b in self.bindings
@@ -566,15 +705,20 @@ class ModulationManager:
                                              and (source_id is None or b.source_id == source_id))))
 
     def remove_processor(self, proc_id):
-        """A processor was removed: its bindings go (its id may be reused), and its sources"""
+        """A processor was removed: its bindings go (its id may be reused), its sources (a port
+        source with its bindings) and its CV targets"""
         with self.lock:
+            for key in [k for k in self.cv_targets if k[0] == proc_id]:
+                del self.cv_targets[key]
+            for key in [k for k in self.cv_bases if k[0] == proc_id]:
+                del self.cv_bases[key]
             self._set_bindings(tuple(b for b in self.bindings if b.proc_id != proc_id))
             for sid, source in list(self.sources.items()):
                 owner = getattr(source, "owner", None)
-                if owner is not None and getattr(owner, "id", None) == proc_id:
-                    self.unregister_source(sid)
-                elif isinstance(source, PortSource) and source.proc == proc_id:
+                if isinstance(source, PortSource) and source.proc == proc_id:
                     self.unregister_source(sid, remove_bindings=True)
+                elif owner is not None and getattr(owner, "id", None) == proc_id:
+                    self.unregister_source(sid)
 
     def reset(self):
         """Remove all bindings and built-in sources (a snapshot load)"""
@@ -582,6 +726,8 @@ class ModulationManager:
             self._set_bindings(())
             self._set_sources({sid: s for sid, s in self.sources.items() if not s.stored})
             self.next_lfo = self.next_cc = 1
+            self.cv_targets.clear()
+            self.cv_bases.clear()
 
     @staticmethod
     def _key(target):
@@ -620,9 +766,19 @@ class ModulationManager:
             "bindings": [b.get_state() for b in self.get_bindings(zctrl)]
         }
 
+    def set_binding_depth(self, binding, depth):
+        """A binding's depth (-1..1): the renderer's at once (its fast path). Returns it"""
+        with self.lock:
+            binding.depth = max(-1.0, min(1.0, float(depth)))
+            entry = self._r_bindings.get((binding.source_id, binding.proc_id, binding.symbol))
+            if entry is not None and self.renderer is not None:
+                self.renderer.set_depth(entry[0], binding.depth)
+        return binding.depth
+
     def _set_bindings(self, bindings):
         self.bindings = bindings
         self._update_bound()
+        self._sync_renderer()
         if bindings:
             self._start()
         else:
@@ -636,8 +792,14 @@ class ModulationManager:
         """{"sources": {id: state} of the built-in sources, "bindings": [state, ...]}, the
         bindings of the processors in proc_ids only, if given"""
         bindings = [b.get_state() for b in self.bindings if proc_ids is None or b.proc_id in proc_ids]
-        sources = {sid: s.get_state() for sid, s in self.sources.items() if s.stored}
-        return {"sources": sources, "bindings": bindings}
+        sources = {sid: s.get_state() for sid, s in self.sources.items()
+                   if s.stored and (s.bound or not getattr(s, "auto", False))}
+        state = {"sources": sources, "bindings": bindings}
+        cv_bases = {f"{pid}:{port}": value for (pid, port), value in self.cv_bases.items()
+                    if proc_ids is None or pid in proc_ids}
+        if cv_bases:
+            state["cv_bases"] = cv_bases
+        return state
 
     def set_state(self, state, restored=None):
         """Restore from get_state(): built-in sources are updated (an LFO keeps running) or
@@ -667,12 +829,23 @@ class ModulationManager:
                     continue
                 if restored is not None and not restored(binding.proc_id):
                     continue
+                # (CV targets are kept without the renderer too: dormant, stored again)
                 zctrl = self._resolve(binding.proc_id, binding.symbol)
-                if zctrl is not None and not zctrl.supports_modulation():
+                if zctrl is not None and not is_cv_symbol(binding.symbol) and not zctrl.supports_modulation():
                     logging.warning(f"Controller {binding.proc_id}/{binding.symbol} doesn't support modulation")
                     continue
                 keep.append(binding)
+            for key, value in state.get("cv_bases", {}).items():
+                try:
+                    pid, port = str(key).split(":", 1)
+                    pid = int(pid)
+                    if restored is not None and not restored(pid):
+                        continue
+                    self.set_cv_base(pid, port, float(value))
+                except Exception as e:
+                    logging.warning(f"Can't restore the base of CV input {key} => {e}")
             self._set_bindings(tuple(keep))
+        self.refresh_port_sources()
 
     @staticmethod
     def remap_state(state, proc_map):
@@ -713,7 +886,490 @@ class ModulationManager:
                 sstate = dict(sstate, proc=pid)
                 sid = PortSource.make_id(pid, sstate.get("port"))
             sources[sid] = sstate
-        return {"sources": sources, "bindings": bindings}
+        res = {"sources": sources, "bindings": bindings}
+        cv_bases = {}
+        for key, value in state.get("cv_bases", {}).items():
+            pid, _, port = str(key).partition(":")
+            pid = new_id(pid)
+            if pid is not None:
+                cv_bases[f"{pid}:{port}"] = value
+        if cv_bases:
+            res["cv_bases"] = cv_bases
+        return res
+
+    # --------------------------------------------------------------------------
+    # The native renderer (zynmod, docs/zynmod.md)
+    # --------------------------------------------------------------------------
+
+    def start_renderer(self, lib=None, name="zynmod"):
+        """Start the renderer's JACK client (state manager start). False without it (no libzynmod,
+        no JACK, ZYNTHIAN_MODULATION_RENDERER=0): CV sources and targets aren't offered then"""
+        if os.environ.get(RENDERER_ENV, "1") == "0":
+            logging.info(f"Modulation renderer off ({RENDERER_ENV}=0)")
+            return False
+        if self.renderer is not None:
+            return True
+        try:
+            from zynlibs.zynmod import zynmod
+            renderer = zynmod.Renderer(lib)
+        except Exception as e:
+            logging.info(f"No modulation renderer => {e}")
+            return False
+        if not renderer.start(name):
+            return False
+        logging.info(f"Modulation renderer running (JACK client {renderer.client_name()})")
+        return self.set_renderer(renderer)
+
+    def set_renderer(self, renderer):
+        """Use a started renderer (zynmod.Renderer or a test's stand-in)"""
+        with self.lock:
+            self.renderer = renderer
+            self._r_sources, self._r_targets, self._r_bindings = {}, {}, {}
+            self._r_loops = set()
+        self.refresh_port_sources()
+        with self.lock:
+            self._sync_renderer()
+        return True
+
+    def stop_renderer(self):
+        with self.lock:
+            renderer = self.renderer
+            self.renderer = None
+            self._r_sources, self._r_targets, self._r_bindings = {}, {}, {}
+            self.renderer_routes = ()
+            for z in self.cv_targets.values():
+                z.mod_offset = None
+            for s in self.sources.values():
+                if getattr(s, "native", False):
+                    s._value = None
+        if renderer is not None:
+            try:
+                renderer.stop()
+            except Exception as e:
+                logging.warning(f"Can't stop the modulation renderer => {e}")
+
+    def renderer_running(self):
+        r = self.renderer
+        try:
+            return r is not None and bool(r.running())
+        except Exception:
+            return False
+
+    def get_renderer_routes(self):
+        """(source port, destination port) pairs the renderer needs (autoconnect keeps them): a CV
+        source's port => the renderer's cv_in_N, its cv_out_N => a CV target's port. No lock: a tuple"""
+        return self.renderer_routes
+
+    def renderer_stats(self):
+        r = self.renderer
+        return r.stats() if r is not None else None
+
+    # CV inputs as targets
+
+    def _mod_ports(self, proc_id):
+        """A processor's modulation ports (engine.get_modulation_ports(), docs/zynmod.md), or None"""
+        proc = self._processor(proc_id)
+        get = getattr(getattr(proc, "engine", None), "get_modulation_ports", None)
+        if not callable(get):
+            return None
+        try:
+            return get()
+        except Exception as e:
+            logging.warning(f"Can't get the modulation ports of processor {proc_id} => {e}")
+            return None
+
+    def _port_info(self, proc_id, kind, symbol):
+        for info in (self._mod_ports(proc_id) or {}).get(kind, ()):
+            if info.get("symbol") == symbol:
+                return info
+        return None
+
+    def cv_target(self, proc_id, port):
+        """The CV input `port` (symbol) of a processor as a target (a CVTargetController), None if it
+        has none"""
+        key = (int(proc_id), port)
+        z = self.cv_targets.get(key)
+        if z is not None:
+            return z
+        info = self._port_info(key[0], "cv_in", port)
+        if info is None:
+            return None
+        z = cv_target_class()(self, self._processor(key[0]), info)
+        if key in self.cv_bases:
+            z._set_value(self.cv_bases[key])
+        self.cv_targets[key] = z
+        return z
+
+    def cv_targets_of(self, processor):
+        """A processor's CV inputs as targets, in port order (while the renderer runs)"""
+        if processor is None or not self.renderer_running():
+            return []
+        out = []
+        for info in (self._mod_ports(processor.id) or {}).get("cv_in", ()):
+            z = self.cv_target(processor.id, info["symbol"])
+            if z is not None:
+                z.port = info.get("port") or z.port
+                out.append(z)
+        return out
+
+    def set_cv_base(self, proc_id, port, value):
+        """A CV target's base (a ZS3 recall): kept for its controller, the renderer's at once"""
+        key = (int(proc_id), port)
+        self.cv_bases[key] = value
+        z = self.cv_targets.get(key)
+        if z is not None:
+            z.set_value(value)
+
+    def _cv_base_changed(self, z):
+        key = (z.processor.id if z.processor is not None else None, z.port_symbol)
+        self.cv_bases[key] = z.value
+        entry = self._r_targets.get(key)
+        r = self.renderer
+        if entry is not None and r is not None:
+            r.set_base(entry[0], z.value)
+
+    # CV outputs as sources
+
+    def refresh_port_sources(self):
+        """While the renderer runs: a PortSource ("cv") for each CV output of the processors (auto:
+        stored only while bound); the CV sources already there get their owner and range"""
+        if not self.renderer_running():
+            return
+        try:
+            procs = list(self.state_manager.chain_manager.processors.items())
+        except AttributeError:
+            return
+        with self.lock:
+            sources = dict(self.sources)
+            changed = False
+            for pid, proc in procs:
+                for info in (self._mod_ports(pid) or {}).get("cv_out", ()):
+                    sid = PortSource.make_id(pid, info["symbol"])
+                    vmin, vmax = info.get("min"), info.get("max")
+                    rng = (vmin, vmax) if vmin is not None and vmax is not None and vmax > vmin else None
+                    s = sources.get(sid)
+                    if isinstance(s, PortSource) and s.kind == "cv":
+                        s.owner = proc
+                        s.auto = True
+                        if s.range is None and rng is not None and not s.bound:
+                            s.range = tuple(rng)
+                            s.bipolar = rng[0] < 0 < rng[1]
+                        continue
+                    if s is not None:
+                        continue
+                    sources[sid] = PortSource(sid, "cv", pid, info["symbol"], rng, name=info.get("name"),
+                                              owner=proc, auto=True)
+                    changed = True
+            if changed:
+                self._set_sources(sources)
+
+    @staticmethod
+    def _is_cv_source(source):
+        return isinstance(source, PortSource) and source.kind == "cv"
+
+    def binding_refusal(self, source, zctrl):
+        """Why a source can't be bound to a target ("" when it can): CV sources and CV inputs need
+        the renderer; phase 1 renders CV => CV only; a binding mustn't close a loop in the graph"""
+        cv_target = getattr(zctrl, "is_cv_target", False)
+        native = getattr(source, "native", False)
+        if not (cv_target or native):
+            return ""
+        if not self.renderer_running():
+            return "needs the modulation renderer (zynmod)"
+        if native and source.kind != "cv":
+            return "control outputs as sources come in a later version"
+        if native and not cv_target:
+            return "a CV output can modulate CV inputs only (for now)"
+        if cv_target and not native:
+            return "a CV input can be modulated by CV outputs only (for now)"
+        key = (source.id, zctrl.processor.id, zctrl.symbol)
+        pairs = [p for k, p in self._renderer_pairs() if k != key]
+        return self._loop_reason(self._source_client(source), self._target_client(zctrl), pairs, self._graph())
+
+    # The loop check (docs/zynmod.md "Graph order and loops"): the renderer is one JACK node that
+    # must run after all its sources and before all its targets in each cycle. A target that feeds
+    # one of the sources (through any JACK connections, or being one) would close a loop, and in a
+    # loop one link is a period late, which one depends on the connection history: refused.
+
+    def _source_client(self, source):
+        info = self._port_info(source.proc, "cv_out", source.port)
+        port = info.get("port") if info else None
+        return port.split(":", 1)[0] if port else f"proc:{source.proc}"
+
+    def _target_client(self, zctrl):
+        port = getattr(zctrl, "port", None)
+        if port:
+            return port.split(":", 1)[0]
+        proc = getattr(zctrl, "processor", None)
+        return f"proc:{getattr(proc, 'id', None)}"
+
+    def _renderer_pairs(self):
+        """[(binding key, (source client, target client))] of the bindings the renderer renders"""
+        out = []
+        for key in self._r_bindings:
+            source = self.sources.get(key[0])
+            z = self.cv_targets.get((key[1], key[2][len(CV_PREFIX):]))
+            if source is not None and z is not None:
+                out.append((key, (self._source_client(source), self._target_client(z))))
+        return out
+
+    def _graph(self):
+        """{client: {clients its outputs connect to}}, without the renderer's own client"""
+        if self.graph_fn is not None:
+            return self.graph_fn()
+        own = ""
+        try:
+            own = self.renderer.client_name() if self.renderer is not None else ""
+        except Exception:
+            pass
+        return jack_client_graph(exclude=(own,) if own else ())
+
+    @staticmethod
+    def _reachable(graph, start):
+        seen = {start}
+        todo = [start]
+        while todo:
+            for nxt in graph.get(todo.pop(), ()):
+                if nxt not in seen:
+                    seen.add(nxt)
+                    todo.append(nxt)
+        return seen
+
+    def _loop_reason(self, src_client, tgt_client, pairs, graph):
+        sources = {s for s, _ in pairs} | {src_client}
+        targets = {t for _, t in pairs} | {tgt_client}
+        for t in sorted(targets):
+            hit = self._reachable(graph, t) & sources
+            if hit:
+                s = sorted(hit)[0]
+                if s == t:
+                    return (f"feedback loop: {t} would be a CV source and a CV target of the renderer at once "
+                            f"(one of the links would be a period late)")
+                return (f"feedback loop: {t} feeds {s}, so modulating {t} from {s} would close a loop "
+                        f"(one of the links would be a period late)")
+        return ""
+
+    def _sync_renderer(self):
+        """Configure the renderer from the bindings (lock held; at every change of the bindings or
+        sources): its CV sources, CV targets and bindings, committed in one table swap; the routes
+        autoconnect makes. The tick never computes these bindings."""
+        r = self.renderer
+        if r is None:
+            return
+        try:
+            self._sync_renderer_locked(r)
+        except Exception as e:
+            logging.exception(f"Can't configure the modulation renderer => {e}")
+
+    def _sync_renderer_locked(self, r):
+        from zynlibs.zynmod import zynmod
+        want_b = {}     # binding key => (binding, rank, source, zctrl)
+        want_s = {}     # source id => (source, port)
+        want_t = {}     # (proc_id, port symbol) => zctrl
+        pairs = []
+        graph = None
+        loops = set()
+        for rank, b in enumerate(self.bindings):
+            if not is_cv_symbol(b.symbol):
+                continue
+            source = self.sources.get(b.source_id)
+            if not self._is_cv_source(source):
+                continue
+            sinfo = self._port_info(source.proc, "cv_out", source.port)
+            z = self._resolve(b.proc_id, b.symbol)
+            if sinfo is None or z is None:
+                continue
+            z.port = (self._port_info(b.proc_id, "cv_in", z.port_symbol) or {}).get("port") or z.port
+            if not sinfo.get("port") or not z.port:
+                continue
+            key = (b.source_id, b.proc_id, b.symbol)
+            if graph is None:
+                graph = self._graph()
+            pair = (self._source_client(source), self._target_client(z))
+            reason = self._loop_reason(pair[0], pair[1], pairs, graph)
+            if reason:
+                loops.add(key)
+                if key not in self._r_loops:
+                    logging.warning(f"Modulation {b.source_id} => {b.proc_id}/{b.symbol} not rendered: {reason}")
+                continue
+            pairs.append(pair)
+            want_s[source.id] = (source, sinfo["port"])
+            want_t[(b.proc_id, z.port_symbol)] = z
+            want_b[key] = (b, rank, source, z)
+        self._r_loops = loops
+
+        # Learn: while a UI watches the sources, every CV output that no target feeds
+        self._r_watching = self.sources_watched()
+        if self._r_watching:
+            if graph is None:
+                graph = self._graph()
+            fed = set()
+            for _, t in pairs:
+                fed |= self._reachable(graph, t)
+            for source in self.sources.values():
+                if len(want_s) >= zynmod.MAX_CV_IN:
+                    break
+                if not self._is_cv_source(source) or source.id in want_s:
+                    continue
+                sinfo = self._port_info(source.proc, "cv_out", source.port)
+                if sinfo and sinfo.get("port") and self._source_client(source) not in fed:
+                    want_s[source.id] = (source, sinfo["port"])
+
+        removed = False
+        for key in [k for k in self._r_bindings if k not in want_b]:
+            r.remove_binding(self._r_bindings.pop(key)[0])
+            removed = True
+        for sid in [k for k in self._r_sources if k not in want_s]:
+            removed = True
+            r.remove_source(self._r_sources.pop(sid)[0])
+            source = self.sources.get(sid)
+            if source is not None:
+                source._value = None
+        for tkey in [k for k in self._r_targets if k not in want_t]:
+            removed = True
+            r.remove_target(self._r_targets.pop(tkey)[0])
+            z = self.cv_targets.get(tkey)
+            if z is not None:
+                z.mod_offset = None
+
+        for sid, (source, port) in want_s.items():
+            vmin, vmax = source.range or (None, None)
+            rng = zynmod.make_range(vmin, vmax, source.bipolar)
+            rkey = (rng.vmin, rng.vmax, rng.bipolar)
+            entry = self._r_sources.get(sid)
+            if entry is None:
+                slot = r.add_cv_source(rng)
+                if slot < 0:
+                    logging.warning(f"The modulation renderer has no CV input left for {sid}")
+                    continue
+                self._r_sources[sid] = (slot, rkey, port)
+            elif entry[1] != rkey or entry[2] != port:
+                r.set_source_range(entry[0], rng)
+                self._r_sources[sid] = (entry[0], rkey, port)
+        for tkey, z in want_t.items():
+            zmap = zynmod.map_of(z)
+            mkey = zmap.key()
+            entry = self._r_targets.get(tkey)
+            if entry is None:
+                slot = r.add_cv_target(zmap, z.value)
+                if slot < 0:
+                    logging.warning(f"The modulation renderer has no CV output left for {tkey}")
+                    continue
+                self._r_targets[tkey] = (slot, mkey)
+            else:
+                if entry[1] != mkey:
+                    r.set_target_map(entry[0], zmap)
+                    self._r_targets[tkey] = (entry[0], mkey)
+                r.set_base(entry[0], z.value)
+        for key, (b, rank, source, z) in want_b.items():
+            s_entry = self._r_sources.get(source.id)
+            t_entry = self._r_targets.get((b.proc_id, z.port_symbol))
+            if s_entry is None or t_entry is None:
+                continue
+            config = (b.curve, b.mode, b.lo, b.hi, rank, s_entry[0], t_entry[0])
+            entry = self._r_bindings.get(key)
+            if entry is not None and entry[1][5:] != config[5:]:
+                r.remove_binding(entry[0])
+                entry = None
+            if entry is None:
+                slot = r.add_binding(s_entry[0], t_entry[0], b.depth, b.curve, b.mode, b.lo, b.hi, rank)
+                if slot < 0:
+                    logging.warning(f"The modulation renderer has no binding left for {key}")
+                    continue
+                self._r_bindings[key] = (slot, config)
+            else:
+                if entry[1] != config:
+                    r.update_binding(entry[0], b.curve, b.mode, b.lo, b.hi, rank)
+                    self._r_bindings[key] = (entry[0], config)
+                r.set_depth(entry[0], b.depth)
+        r.commit(0)
+        if removed:
+            # the removed ports are unregistered once the callback ran the new table: soon, not here
+            timer = Timer(0.25, self._renderer_gc, (r,))
+            timer.daemon = True
+            timer.start()
+
+        routes = tuple(sorted((port, r.source_port(slot)) for slot, _, port in self._r_sources.values()))
+        routes += tuple(sorted((r.target_port(slot), self.cv_targets[tkey].port)
+                               for tkey, (slot, _) in self._r_targets.items() if tkey in self.cv_targets))
+        if routes != self.renderer_routes:
+            self.renderer_routes = routes
+            self._request_routes()
+
+    def _renderer_gc(self, renderer):
+        if renderer is self.renderer:
+            try:
+                renderer.gc()
+            except Exception as e:
+                logging.warning(f"Modulation renderer gc => {e}")
+
+    def _request_routes(self):
+        """Autoconnect makes the renderer's routes (get_renderer_routes) at once, from a thread of its
+        own (never with the manager's lock held)"""
+        try:
+            import zynautoconnect
+            if getattr(zynautoconnect.zynthian_autoconnect, "jclient", None) is None:
+                return
+            Thread(target=zynautoconnect.request_audio_connect, args=(True,), name="Modulation routes",
+                   daemon=True).start()
+        except Exception as e:
+            logging.warning(f"Can't request the modulation renderer's routes => {e}")
+
+    def poll_renderer(self, now=None, force=False):
+        """Read the renderer's monitor table (at most MONITOR_RATE times a second; the tick thread
+        and a UI's SourceTracker call it): the CV sources' values for the UI and learn, the CV
+        targets' effective values (the indicators) and the bases "set" bindings made. True if read"""
+        r = self.renderer
+        if r is None:
+            return False
+        if now is None:
+            now = monotonic()
+        if not force and 0 <= now - self._mon_t < 1.0 / MONITOR_RATE:
+            return False
+        self._mon_t = now
+        if self.sources_watched(now) != self._r_watching:
+            with self.lock:
+                self._sync_renderer()
+        try:
+            r.gc()
+            mon_s = r.monitor_sources(reset=True)
+            mon_t = r.monitor_targets()
+        except Exception as e:
+            logging.warning(f"Can't read the modulation renderer's monitor => {e}")
+            return False
+        for sid, (slot, _, _) in list(self._r_sources.items()):
+            source = self.sources.get(sid)
+            m = mon_s.get(slot)
+            if source is None:
+                continue
+            if m is not None and m.active:
+                source._value = m.value
+                source.mon_range = (m.vmin, m.vmax)
+            else:
+                source._value = None
+                source.mon_range = None
+        modes = {}
+        for (sid, pid, symbol), _ in list(self._r_bindings.items()):
+            b = next((x for x in self.bindings if (x.source_id, x.proc_id, x.symbol) == (sid, pid, symbol)), None)
+            if b is not None:
+                modes.setdefault((pid, symbol[len(CV_PREFIX):]), set()).add(b.mode)
+        for tkey, (slot, _) in list(self._r_targets.items()):
+            z = self.cv_targets.get(tkey)
+            m = mon_t.get(slot)
+            if z is None or m is None or not m.active:
+                continue
+            tmodes = modes.get(tkey, set())
+            if "set" in tmodes and m.base != z.value:
+                # the base a "set" binding made: kept (stored, shown), not sent back
+                z._set_value(m.base)
+                self.cv_bases[tkey] = z.value
+                z.is_dirty = True
+            if "modulate" in tmodes:
+                z.mod_offset = m.pos - z.value2pos(z.value)
+                z.mod_limits = (0.0, 1.0)
+            else:
+                z.mod_offset = None
+        return True
 
     # --------------------------------------------------------------------------
     # Scheduler
@@ -749,6 +1405,8 @@ class ModulationManager:
             t0 = monotonic()
             try:
                 self.tick(t0)
+                if self.renderer is not None:
+                    self.poll_renderer(t0)
             except Exception as e:
                 logging.exception(f"Modulation tick failed => {e}")
             self.stats["tick_time"] += monotonic() - t0
@@ -771,7 +1429,8 @@ class ModulationManager:
         offsets = {}    # key => [zctrl, offset, lo, hi, timed (all its sources known for ahead)]
         for b in self.bindings:
             source = sources.get(b.source_id)
-            if source is None:
+            if source is None or getattr(source, "native", False) or is_cv_symbol(b.symbol):
+                # the renderer's (or nobody's): never computed here
                 continue
             zctrl = self._resolve(b.proc_id, b.symbol)
             if zctrl is None:

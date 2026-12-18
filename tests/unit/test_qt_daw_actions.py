@@ -712,13 +712,13 @@ def make(w, h, scale):
                '  property alias bar: bar\n'
                '  DawBar { id: bar; width: parent.width; height: Theme.barHeight }\n'
                '  function shown() { const out = []; for (const b of bar.buttons) {\n'
-               '      if (b.spacer || b.prio > bar.maxPrio) continue\n'
+               '      if (b.spacer || b.group || b.prio > bar.maxPrio) continue\n'
                '      if (b.ctx !== undefined) { const it = bar.ctxItem(b.ctx); out.push("[" + (it ? it.id : "") + "]") }\n'
                '      else out.push(b.id) }\n'
                '    return out.join(" ") + " @" + bar.buttonWidth }\n'
                '  function slotX(id) { let x = 0; for (const b of bar.buttons) {\n'
                '      if (b.prio > bar.maxPrio) continue\n'
-               '      const w = b.spacer ? bar.spacerWidth : bar.buttonWidth\n'
+               '      const w = b.spacer ? bar.spacerWidth : b.group ? bar.groupGap : bar.buttonWidth\n'
                '      if (b.id === id) return x + w / 2\n'
                '      x += w }\n'
                '    return -1 } }') % (w, w, h, scale)).encode(), QUrl())
@@ -805,26 +805,27 @@ def test_the_bar_shows_the_screens_actions_and_overflows(tmp_path):
     import json
     line = next(x for x in out.stdout.splitlines() if x.startswith("RESULT "))
     r = json.loads(line[len("RESULT "):])
-    left = "mixer pads chain step zs3"
-    right = "options alt tempo record stop play menu help"
-    # 1280x800 at 100 %: every button, four slots for the screen's actions (75 px each)
-    assert r["1280x800@1/0"] == f"{left} [] [] [] [] {right} @75"
-    assert r["1280x800@1/2"] == f"{left} [a0] [a1] [] [] {right} @75"
-    assert r["1280x800@1/4"] == f"{left} [a0] [a1] [a2] [a3] {right} @75"
-    assert r["1280x800@1/6"] == f"{left} [a0] [a1] [a2] [more] {right} @75"
+    left = "menu mixer pads chain step"
+    right = "stop record play tempo alt options zs3 help"
+    # 1280x800 at 100 %: every button, four slots for the screen's actions (73 px each; the groups'
+    # gaps between them)
+    assert r["1280x800@1/0"] == f"{left} [] [] [] [] {right} @73"
+    assert r["1280x800@1/2"] == f"{left} [a0] [a1] [] [] {right} @73"
+    assert r["1280x800@1/4"] == f"{left} [a0] [a1] [a2] [a3] {right} @73"
+    assert r["1280x800@1/6"] == f"{left} [a0] [a1] [a2] [more] {right} @73"
     # 150 %: ALT, TEMPO and ⓘ left out: they take the free slots, else go under MORE
-    right150 = "options record stop play menu"
-    assert r["1280x800@1.5/0"] == f"{left} [alt] [tempo] [help] {right150} @65"
-    assert r["1280x800@1.5/2"] == f"{left} [a0] [a1] [more] {right150} @65"
-    assert r["1280x800@1.5/6"] == f"{left} [a0] [a1] [more] {right150} @65"
+    right150 = "stop record play options zs3"
+    assert r["1280x800@1.5/0"] == f"{left} [tempo] [alt] [help] {right150} @62"
+    assert r["1280x800@1.5/2"] == f"{left} [a0] [a1] [more] {right150} @62"
+    assert r["1280x800@1.5/6"] == f"{left} [a0] [a1] [more] {right150} @62"
     # 200 % (640x400): one slot, MORE
-    assert r["1280x800@2/0"] == "mixer chain step zs3 [more] options stop play menu @71"
-    assert r["1280x800@2/4"] == "mixer chain step zs3 [more] options stop play menu @71"
+    assert r["1280x800@2/0"] == "menu mixer chain step [more] stop play options zs3 @67"
+    assert r["1280x800@2/4"] == "menu mixer chain step [more] stop play options zs3 @67"
     # 800x480: all of them, narrower
-    assert r["800x480/4"] == f"{left} [a0] [a1] [a2] [a3] {right} @47"
+    assert r["800x480/4"] == f"{left} [a0] [a1] [a2] [a3] {right} @45"
     # taps: the action, its long press, the inactive one (nothing), MORE (the rest), STOP held, TEMPO
     assert r["log"] == "trigger:a0:0 trigger:a0:1 more:a3,a4,a5 press:stop:1 press:tempo:0"
-    assert r["log150"] == "more:a2,a3,bar.alt,bar.tempo,bar.help"
+    assert r["log150"] == "more:a2,a3,bar.tempo,bar.alt,bar.help"
     assert r["logpress"] == "pressed:a1:1 pressed:a1:0 pressed:a1:1 trigger:a1:1 pressed:a1:0"
 
 

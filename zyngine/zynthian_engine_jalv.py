@@ -1144,6 +1144,11 @@ class zynthian_engine_jalv_base(zynthian_engine):
     modulation_max_sends_per_tick = 16
 
     def send_controller_value(self, zctrl):
+        renderer = getattr(zctrl, "mod_renderer", None)
+        if renderer is not None and renderer.renderer_base_changed(zctrl):
+            # Driven by the modulation renderer (zynmod, through the ring): the base goes to the
+            # renderer, which writes the values (a value on stdin would fight it)
+            return
         if zctrl.mod_offset is not None and getattr(zctrl, "tpi_slot", None) is not None and self.tpi is not None \
                 and getattr(zctrl, "tpi_gen", None) == self.tpi_generation:
             # Automated through the ring: the modulation's next segment carries the new base (a
@@ -1219,16 +1224,22 @@ class zynthian_engine_jalv_base(zynthian_engine):
             self.proc_cmd("\n".join(cmds))
 
     # Timed automation (docs/modulation.md "Timed automation"): a shared memory area per jalv
-    # (zynlibs/zyntpi, jalv's tpi.h) for timed and ramped values, written by the modulation tick.
-    # jalv gets it as an inherited memfd (--automation-fd) and says "#AUT> ready v1 N" before its
-    # prompt; without the option (an older jalv), libzyntpi or that line, the values go to stdin.
+    # (zynlibs/zyntpi, jalv's tpi.h) for timed and ramped values, written by the modulation tick
+    # and the modulation renderer (zynmod, docs/zynmod.md: its own ring). jalv gets it as an
+    # inherited memfd (--automation-fd) and says "#AUT> ready v1 N" before its prompt; without the
+    # option (an older jalv), libzyntpi or that line, the values go to stdin. The area's fd stays
+    # open here: the renderer maps it when it has a target in this jalv. With --automation-order
+    # (newer jalvs) jalv registers its order port automation_in ("#AUT> order PORT"): the
+    # renderer's order_out connected to it runs the renderer first in each cycle.
     supports_timed_automation = True
     modulation_max_timed_per_tick = 256
     tpi = None                  # zyntpi.TpiArea, while jalv reads it
     tpi_generation = 0          # counts the areas: a restarted jalv has a new one
-    jalv_automation_support = {}  # Whether a jalv binary has --automation-fd, indexed by binary
+    tpi_order_port = None       # jalv's order port (automation_in), while it has one
+    jalv_automation_support = {}  # The automation options a jalv binary has (a set), indexed by binary
 
-    def jalv_has_automation_option(self):
+    def jalv_automation_options(self):
+        """The automation options of this jalv binary: a set of "--automation-fd", "--automation-order" """
         jalv_bin = self.command[0]
         try:
             return self.jalv_automation_support[jalv_bin]
@@ -1237,13 +1248,17 @@ class zynthian_engine_jalv_base(zynthian_engine):
         try:
             res = run([jalv_bin, "-h"], env=self.command_env, stdin=DEVNULL, stdout=PIPE, stderr=STDOUT,
                       text=True, timeout=5)
-            supported = "--automation-fd" in res.stdout
+            options = {o for o in ("--automation-fd", "--automation-order") if o in res.stdout}
         except Exception as e:
             logging.warning(f"Can't run '{jalv_bin} -h' => {e}")
-            supported = False
-        logging.info(f"'{jalv_bin}' {'has' if supported else 'has no'} timed automation (--automation-fd)")
-        self.jalv_automation_support[jalv_bin] = supported
-        return supported
+            options = set()
+        logging.info(f"'{jalv_bin}' {'has' if '--automation-fd' in options else 'has no'} timed automation"
+                     f" (--automation-fd){', with the order port' if '--automation-order' in options else ''}")
+        self.jalv_automation_support[jalv_bin] = options
+        return options
+
+    def jalv_has_automation_option(self):
+        return "--automation-fd" in self.jalv_automation_options()
 
     def timed_automation_wanted(self):
         """Timed automation for this jalv: not switched off (ZYNTHIAN_MODULATION_TIMED=0), jalv has
@@ -1258,6 +1273,8 @@ class zynthian_engine_jalv_base(zynthian_engine):
         if "--automation-fd" in self.command:
             i = self.command.index("--automation-fd")
             del self.command[i:i + 2]
+        if "--automation-order" in self.command:
+            self.command.remove("--automation-order")
 
     def timed_automation_prepare(self):
         """Before jalv starts: a new area and its --automation-fd argument. Returns the fds to
@@ -1273,6 +1290,8 @@ class zynthian_engine_jalv_base(zynthian_engine):
             logging.warning(f"jalv {self.jackname}: no timed automation => {e}")
             return ()
         self.command[-1:-1] = ["--automation-fd", str(area.fd())]
+        if "--automation-order" in self.jalv_automation_options():
+            self.command[-1:-1] = ["--automation-order"]
         self._tpi_starting = area
         return (area.fd(),)
 
@@ -1284,14 +1303,17 @@ class zynthian_engine_jalv_base(zynthian_engine):
         self._strip_automation_args()
         if area is None:
             return
-        area.close_fd()
+        # (the fd stays open: the modulation renderer maps the area from it)
         ready = re.search(r"^#AUT> ready v(\d+) (\d+)", output or "", re.MULTILINE)
+        order = re.search(r"^#AUT> order (\S+)", output or "", re.MULTILINE)
         if ready and int(ready.group(1)) == zyntpi.TPI_VERSION and area.claim(zyntpi.SLOT_HOST) \
                 and area.claim(zyntpi.SLOT_HOST_ASAP):
             with self.tpi_lock():
                 self.tpi = area
                 self.tpi_generation = next(_tpi_generations)
-            logging.info(f"jalv {self.jackname}: timed automation ({ready.group(2)} controls)")
+                self.tpi_order_port = order.group(1) if order else None
+            logging.info(f"jalv {self.jackname}: timed automation ({ready.group(2)} controls"
+                         f"{', order port ' + self.tpi_order_port if self.tpi_order_port else ''})")
         else:
             if output is not None:
                 error = re.search(r"^#AUT> error (.*)$", output, re.MULTILINE)
@@ -1304,6 +1326,7 @@ class zynthian_engine_jalv_base(zynthian_engine):
         with self.tpi_lock():
             area = self.tpi
             self.tpi = None
+            self.tpi_order_port = None
         if area is not None:
             area.free()
 
@@ -1316,6 +1339,15 @@ class zynthian_engine_jalv_base(zynthian_engine):
 
     def timed_automation_ready(self):
         return self.tpi is not None
+
+    def timed_automation_fd(self):
+        """The area's memfd for the modulation renderer (it maps it itself), -1 without an area"""
+        area = self.tpi
+        return area.fd() if area is not None else -1
+
+    def timed_automation_order_port(self):
+        """jalv's order port (automation_in), None without (an older jalv)"""
+        return self.tpi_order_port if self.tpi is not None else None
 
     def timed_target_ok(self, zctrl):
         """True if zctrl can be automated through the ring: a plain value with its control index

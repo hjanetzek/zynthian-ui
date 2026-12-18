@@ -22,6 +22,8 @@ ThemeBase {
     //   blue   the default control accent, solo, links
     //   purple MIDI, modulation
     //   white  main / chain, text
+    // The edit modes' titles plain, not inverted (Tk's white bar)
+    titleInverted: false
     // A pad: its colour x padIdle when idle, x padOn with the lit strip when on.
     readonly property real padIdle: 0.35
     readonly property real padOn: 0.55

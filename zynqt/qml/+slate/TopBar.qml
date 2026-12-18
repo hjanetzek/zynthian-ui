@@ -39,7 +39,7 @@ Rectangle {
 
     // The pattern editor's edit modes (set_edit_mode): their title inverted (color_header_bg on
     // color_panel_tx)
-    readonly property bool inverted: barState.inverted
+    readonly property bool inverted: barState.inverted && Theme.titleInverted
     Rectangle {
         anchors.left: viewButton.right
         anchors.right: statusArea.left

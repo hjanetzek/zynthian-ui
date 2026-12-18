@@ -385,6 +385,9 @@ class FakeChainManager:
     def clear_midi_binding(self, processor, symbol):
         pass
 
+    def add_default_midi_binding(self, zctrl, processor):
+        pass
+
 
 def lane(slot, lane_id, name, time_us, value, lane_seq, lost=False, seq=0):
     """An API 14 LaneSample (by keyword: the fields in their order)"""

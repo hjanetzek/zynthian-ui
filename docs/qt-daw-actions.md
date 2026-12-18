@@ -97,12 +97,12 @@ keeps Tk's bold press = edit (kits, parity), with the ring as feedback; the shee
 | note parameters, kit's edit modes | bold SEL | bar ◀ ▶ − + | bar **◀ ▶ − +** (kept) |
 | zoom | K2 turn | pinch | without multitouch: bar **zoom out / in** (docs/qt-touch.md) |
 | reset zoom / length | K2 push / bold K2 | menu (Grid zoom, Length) | – |
-| menu | OPT (sw0) | OPT | OPT |
+| menu (pattern options) | OPT (sw0) | OPT | OPT, toolbar **PATTERN** |
 | play / record the pattern | sw2 / bold sw2, PLAY / REC | ▶ ● | ▶ ● (the bar's transport) |
-| **undo / redo** | bold BACK + K4; ALT ← → (↑ ↓: all) | bar ↺ ↻ (hold: all) | toolbar **UNDO REDO** (hold: all) |
+| **undo / redo** | bold BACK + K4; ALT ← → (↑ ↓: all) | bar ↺ ↻ (hold: all) | bar **↺ ↻** (hold: all) |
 | **CC / note editor** | K1 push, ALT F4 | bar CC / NOTES | toolbar **CC / NOTES** |
 | **CC number** | K1 turn (CC); bold K1: all CCs | bar CC# | toolbar: the entry button shows it, a tap the list |
-| new note values | – | menu | toolbar: the entry button (Vel 100 Dur 1 ...) |
+| new note values | – | menu | toolbar: the entry button (Vel 100 Dur 1 ...): the note edit panel |
 | **select mode** | K3 push, ALT F3; K3 / K4 the block | bar SELECT, then drag a block | toolbar **SELECT** (lit; hold: all notes) |
 | **select notes** | K3 / K4 the block | one block (drag) | drag adds a rectangle, **+ ADD / − REMOVE**, tap toggles a note, **CLEAR** |
 | **copy / cut / delete** | SEL / K3 push / – | bar COPY CUT DEL (the block) | toolbar **COPY CUT DEL** (the selected notes) |
@@ -115,22 +115,26 @@ keeps Tk's bold press = edit (kits, parity), with the ring as feedback; the shee
 
 The classic theme's toolbar moved into a shared component, `PatternTools.qml`; every theme shows it
 in the daw layout (`PatternToolbar.qml`: tk / Slate / v4 only there; `+classic/PatternToolbar.qml`:
-classic, EASE and galactica also in the keypad layout, unchanged there, with ▶ ● and Menu):
+classic, EASE and galactica also in the keypad layout, unchanged there: ▶ ● Undo Redo CC, the entry
+values, Select, Copy Cut Del, Menu):
 
 ```
-[UNDO] [REDO] [CC] [Vel 100 Dur 1 ...] [SELECT]                         Pattern 1 (A1) — Chromatic
-[UNDO] [REDO] [CC] [SELECT] [+ ADD] [COPY] [CUT] [DEL] [EDIT 3] [CLEAR]       (selecting)
+[SELECT]  Pattern 1 (A1) — Chromatic                          [Vel 100 Dur 1] [CC] [PATTERN]
+[SELECT] [+ ADD] [COPY] [CUT] [DEL] [EDIT 3] [CLEAR]  Sel...  [Vel 100 Dur 1] [CC] [PATTERN]
 ```
 
-- No ▶ / ● (the bar's transport) and no Menu (the bar's OPT toggles the pattern menu).
+- Left: SELECT (held: all notes) and, while selecting, the selection's tools. Right-aligned:
+  the new notes' values (a tap: the note edit panel for them, below; the CC view: the CC lane, a
+  tap its list), CC / NOTES, **PATTERN** (the pattern options, as the bar's OPT). The title between
+  them (elided). While selecting, the entry button narrows (130 instead of 230 base width).
+- No ▶ ● (the bar's transport), no undo / redo (the bar's ↺ ↻, below).
 - Buttons at least `Theme.fingerPx` wide, `fingerMinPx` (at least 40 px) high, themed (Panel,
-  `keyBackground`, `buttonOn`, pill buttons where the theme has them). While selecting, the entry
-  values button makes room for the selection's tools.
-- Undo / redo held (0.8 s): undo all / redo all; SELECT held: select all notes.
-- **Moved from the bar to the toolbar** (no duplicates): undo / redo, CC / NOTES, CC# (the entry
-  button in the CC view), SELECT, COPY, CUT, DEL, EDIT. **Kept on the bar**: the kit's note
-  parameter modes' ◀ ▶ − + (entered with bold SELECT) and, without multitouch, zoom out / in. While
-  the note edit overlay is open the bar's context is empty (it has its own buttons).
+  `keyBackground`, `buttonOn`, pill buttons where the theme has them).
+- **The bar's context** (no duplicates with the toolbar): **↺ ↻** undo / redo (held: undo all /
+  redo all); in the kit's note parameter modes (bold SELECT) their ◀ ▶ − + first, then ↺ ↻; without
+  multitouch zoom out / in after them. Empty while the note edit panel is open (its own buttons).
+- Round 1 moved undo / redo, CC / NOTES, CC#, SELECT, COPY, CUT, DEL, EDIT from the bar to the
+  toolbar; round 2 (same day) moved undo / redo back to the bar as icons.
 
 ### Selecting notes (2026-12-18)
 
@@ -162,9 +166,15 @@ The selection is a set of notes (event keys, `PatternEditor.selected_events`), n
 
 **EDIT** (the selected notes) and, in the daw layout, a **long press on a note** (that note; in
 select mode on a selected note: the selection) open an overlay over the grid (`PatternNoteEdit.qml`,
-a sheet at the right, themed: sheet colours, plates, finger size). A long press on an empty cell opens
-the new notes' values (the options list). Decided: the keypad layout keeps Tk's single edit mode on
-a long press (the kits' knobs, parity); hold-and-drag (velocity / duration) stays as it was.
+a sheet at the right, themed: sheet colours, plates, finger size). Decided: the keypad layout keeps
+Tk's single edit mode on a long press (the kits' knobs, parity); hold-and-drag (velocity / duration)
+stays as it was.
+
+**New notes**: the toolbar's entry button, a long press on an empty cell and the menu's New note
+values open the same panel ("New notes") for the values new notes get: the same controls without
+transpose, single values (never mixed), duration up to 64 steps; − + step the value. They change no
+note and make no undo step; Cancel / BACK restore the values it opened with. The keypad layout keeps
+the options list (classic's toolbar).
 
 | control | slider / value | − + (‹ ›) | knob 2 (fine) |
 |---|---|---|---|
@@ -192,7 +202,7 @@ a long press (the kits' knobs, parity); hold-and-drag (velocity / duration) stay
   and the cursor stay as they were (focus returns to the grid).
 - **Knobs and keys**: K4 (knob 3) and ↑ ↓ the row (lit), K3 (knob 2) and ← → its value (fine steps), SELECT
   OK, BACK Cancel. The toolbar is disabled while it is open.
-- `pe.noteEditOpen`, `noteEditTitle`, `noteEditRows` ({key, name, kind, text, mixed, value, lo, hi,
+- `pe.noteEditOpen`, `noteEditTitle` ("New notes" for the entry values), `noteEditRows` ({key, name, kind, text, mixed, value, lo, hi,
   min, max, step, labels}), `noteEditRow`; `editSelection()`, `editNoteAt(step, row)`,
   `noteEditSet(key, value)`, `noteEditNudge(key, ±1)`, `setNoteEditRow(i)`, `noteEditClose(keep)`.
 - Tests: `tests/unit/test_qt_pattern_editor_selection.py` (selection, overlay, long press, bar),

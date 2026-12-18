@@ -370,6 +370,9 @@ zynthian-stuff `results/2026-12-06-layout-modes.md` (5, 6).
   without what the toolbar has; the selection a set of notes (drag adds / removes rectangles, tap
   toggles, CLEAR); EDIT and a long press open the note edit overlay (live, one undo step, Cancel
   restores).
+- The pattern editor, round 2 (2026-12-18): the new notes' values in the same panel; the toolbar
+  right-aligned [new notes / CC lane] [CC / NOTES] [PATTERN] (the options); undo / redo on the
+  bar as ↺ ↻; the edit modes' inverted title a theme choice (`Theme.titleInverted`, off in Slate).
 
 **Next**
 - Multitouch (docs/qt-touch.md "Next"): widget keys that latch without multitouch (uniwidgets'
@@ -383,8 +386,7 @@ zynthian-stuff `results/2026-12-06-layout-modes.md` (5, 6).
   galactica (today the default, tk's slim blocks).
 - Copy mode: drag-select a range of pads, paste the block at a target pad. The armed-mode scheme
   for the mixer's MOVE.
-- The pattern editor: hold feedback for the long press (as the pads' ring), the overlay for the new
-  notes' values too (instead of the options list), a scale-aware transpose (keymap rows), the
+- The pattern editor: hold feedback for the long press (as the pads' ring), a scale-aware transpose (keymap rows), the
   overlay in the keypad layout (decided against for now: Tk's knob mode), a libzynseq call to copy
   a list of notes (instead of taking the others out of the box).
 - More screens' actions: chain control (MIDI learn, presets, options), ZS3 (save), chain manager,

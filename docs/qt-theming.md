@@ -144,8 +144,10 @@ and the Python calls are the same. A theme changes only the look. So:
   touch; looks from `ChainNode`, `ControlPageRow`, `Controller` and the tokens
   `controllerColumn`, `controllerGap`, `sideChainBackground`), `PatternEditorScreen` (the theme's
   `PatternToolbar` above the shared `PatternEditorView` and `PatternCcLane`, colours from the
-  grid tokens), `SelectorControls` (the selector counter), `TopBarState` (what the top bar shows:
-  the title per screen, the inverted edit mode title, the tempo on the mixer),
+  grid tokens; the toolbar's buttons shared too: `PatternTools`, the note edit panel
+  `PatternNoteEdit`), `SelectorControls` (the selector counter), `TopBarState` (what the top bar
+  shows: the title per screen, the inverted edit mode title (inverted only with the token
+  `titleInverted`, default on as Tk; Slate off), the tempo on the mixer),
   `TopBarTitleTouch` (the title's tap: root / mixer <-> launcher, bold or long press: main menu;
   no other gestures), `ControllerTouch` (a controller's drag, tap, long press, wheel). v4
   keeps its own `ChainControlScreen` and `PatternEditorScreen` (frames, the knob hints) and uses

@@ -1376,55 +1376,33 @@ class ChainControl(QObject):
         self._apply_widget_sidebar()
 
     def _set_widget_type(self, proc, zctrls):
-        wtype, file_zctrl = wd.screen_type(zctrls) if proc else (None, None)
-        if wtype is None and proc is not None:
+        # As zynthian_gui_control.show_widget (upstream 26efa5fdc): the processor's own widget
+        # first, on every page; the page's generic widget (from its controllers' types: envelope,
+        # filter, drawbar, audio file) only for a processor without one the Qt UI can show
+        page_type, file_zctrl = wd.screen_type(zctrls) if proc else (None, None)
+        if proc is not None:
             # Widget bundles can be added, removed or updated while running (Tk's show_widget)
             try:
                 proc.engine.refresh_custom_gui()
             except Exception as e:
                 logging.warning(f"Can't refresh the widget of {proc.engine.name}: {e}")
-        plugin = wd.plugin_widget(proc) if wtype is None else None
-        if wtype == "drawbar" or plugin == "setbfree":
-            # LV2 drawbar controllers (Calf Organ) or setBfree's: the drawbars
-            setbfree = plugin == "setbfree"
-            wtype = "drawbar"
-            if self.drawbar_view.processor is not proc or self.drawbar_view.setbfree != setbfree:
-                self.drawbar_view.set_processor(proc, setbfree)
-        elif plugin == "euclidseq":
-            wtype = "euclid"
-            self.euclid_view.set_processor(proc)
-        elif plugin == "organelle":
-            wtype = "organelle"
-            if self.organelle_view.processor is not proc:
-                self.organelle_keys.reset()
-            self.organelle_view.set_processor(proc)
-            self.organelle_keys.selector = self.organelle_view.selector
-            if not self.organelle_keys.selector:
-                self.organelle_keys.set_select_mode(False)   # a preset without the selector
-            elif self.organelle_keys.select_mode:
-                self._organelle_select_mode(True)   # another page: the selector stays
-        elif plugin == "sooperlooper":
-            wtype = "sooperlooper"
-            if self.sl_view.processor is not proc:
-                self.sl_view.set_processor(proc)
-        elif plugin:
-            wtype = "plugin"
-            if self.plugin_view.processor is not proc or self.plugin_view.name != plugin:
-                self.plugin_view.set_processor(proc, plugin)
+        wtype = self._custom_widget_type(proc) if proc is not None else None
         unsupported = ""
-        if wtype is None and proc is not None:
-            gui = getattr(proc.engine, "custom_gui_fpath", None)
-            if afd.engine_type(proc) != afd.ENG_NONE or (gui and gui.endswith("zynthian_widget_audio_file.py")):
-                wtype = "audio_file"
-            elif (self.tk_view is not None and (wd.engine_widget(proc) or getattr(self.tk_view, "has_port", lambda p: False)(proc))
-                  and self.tk_view.set_processor(proc)):
-                # On the widget shim (also a manual QML port for a plugin without a widget)
-                wtype = "tk"
-            elif wd.engine_widget(proc):
-                # A zynthian widget the Qt UI has no view for (a user or external widget: Tk
-                # code): say so, the controllers stay
-                wtype = "unsupported"
+        if wtype == "unsupported":
+            # A zynthian widget the Qt UI has no view for (a user or external widget: Tk code):
+            # the page's generic widget if it has one, else say so (the controllers stay)
+            if page_type is not None:
+                wtype = None
+            else:
                 unsupported = f"zynthian_widget_{wd.engine_widget(proc)}"
+        if wtype is None:
+            wtype = page_type
+            if wtype == "drawbar":
+                # LV2 drawbar controllers (Calf Organ)
+                if self.drawbar_view.processor is not proc or self.drawbar_view.setbfree:
+                    self.drawbar_view.set_processor(proc, False)
+        elif wtype == "audio_file" and page_type != "audio_file":
+            file_zctrl = None
         self._unsupported_widget = unsupported
         if wtype != "tk" and self.tk_view is not None:
             self.tk_view.hide()
@@ -1440,6 +1418,47 @@ class ChainControl(QObject):
         else:
             self.audio_view.stop()
         self._widget_type = wtype or ""
+
+    def _custom_widget_type(self, proc):
+        """The widget type of a processor's own widget (its engine's custom widget, also a QML
+        port on the widget shim), its view set up; "unsupported" for one the Qt UI can't show,
+        None without one"""
+        plugin = wd.plugin_widget(proc)
+        if plugin == "setbfree":
+            if self.drawbar_view.processor is not proc or not self.drawbar_view.setbfree:
+                self.drawbar_view.set_processor(proc, True)
+            return "drawbar"
+        if plugin == "euclidseq":
+            self.euclid_view.set_processor(proc)
+            return "euclid"
+        if plugin == "organelle":
+            if self.organelle_view.processor is not proc:
+                self.organelle_keys.reset()
+            self.organelle_view.set_processor(proc)
+            self.organelle_keys.selector = self.organelle_view.selector
+            if not self.organelle_keys.selector:
+                self.organelle_keys.set_select_mode(False)   # a preset without the selector
+            elif self.organelle_keys.select_mode:
+                self._organelle_select_mode(True)   # another page: the selector stays
+            return "organelle"
+        if plugin == "sooperlooper":
+            if self.sl_view.processor is not proc:
+                self.sl_view.set_processor(proc)
+            return "sooperlooper"
+        if plugin:
+            if self.plugin_view.processor is not proc or self.plugin_view.name != plugin:
+                self.plugin_view.set_processor(proc, plugin)
+            return "plugin"
+        gui = getattr(proc.engine, "custom_gui_fpath", None)
+        if afd.engine_type(proc) != afd.ENG_NONE or (gui and gui.endswith("zynthian_widget_audio_file.py")):
+            return "audio_file"
+        if (self.tk_view is not None and (wd.engine_widget(proc) or getattr(self.tk_view, "has_port", lambda p: False)(proc))
+                and self.tk_view.set_processor(proc)):
+            # On the widget shim (also a manual QML port for a plugin without a widget)
+            return "tk"
+        if wd.engine_widget(proc):
+            return "unsupported"
+        return None
 
     @Property(str, notify=pageChanged)
     def widgetType(self):
@@ -2143,3 +2162,4 @@ class ChainControl(QObject):
             self.chain_manager.clean_midi_binding(proc)
             self.refresh_bindings()
         self.ui.confirm(question + "?", clean)
+

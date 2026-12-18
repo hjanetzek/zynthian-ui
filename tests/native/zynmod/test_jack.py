@@ -1,7 +1,9 @@
 """zynmod on the session's dummy jackd: its ports (CV metadata, registered and removed with the
-slots), the graph order (a CV source => zynmod => a recorder: the renderer's output at a frame is
-the source's value at that same frame, 0 frames of latency, bit exact for an identity binding), depth
-and curve applied per sample, the RT safety of the callback (no allocation, LD_PRELOAD counter)."""
+slots; the order output), the graph order (a CV source => zynmod => a recorder: the renderer's output
+at a frame is the source's value at that same frame, 0 frames of latency, bit exact for an identity
+binding), depth and curve applied per sample, ring targets (a reader client with an order port: the
+records due in its own cycle with the order edge, one period later without), the RT safety of the
+callback (no allocation, LD_PRELOAD counter)."""
 
 import ctypes
 import json
@@ -19,6 +21,7 @@ import pytest
 
 from tests.jacktest import FreewheelRunner, TestClient
 from tests.native.zynmod.conftest import linear_map
+from tests.native.zynmod.test_tpi import SET, FakeJalv
 from zynlibs.zynmod import zynmod
 
 pytestmark = [pytest.mark.native, pytest.mark.jack]
@@ -103,15 +106,20 @@ def test_ports_carry_cv_metadata_and_go_with_their_slots(rig):
     s = r.add_cv_source(zynmod.make_range())
     t = r.add_cv_target(linear_map(-1, 1), 0.0)
     names = {p.name for p in src.client.get_ports("zynmod_test:")}
-    assert names == {"zynmod_test:cv_in_0", "zynmod_test:cv_out_0"} and r.source_port(s) == "zynmod_test:cv_in_0"
+    assert names == {"zynmod_test:cv_in_0", "zynmod_test:cv_out_0", "zynmod_test:order_out"}
+    assert r.source_port(s) == "zynmod_test:cv_in_0"
     port = src.client.get_port_by_name(r.target_port(t))
     assert port.is_audio and port.is_output
     assert jack.get_property(port.uuid, "http://jackaudio.org/metadata/signal-type")[0] == b"CV"
+    # the order output (for jalvs' order ports): no CV, "order"
+    order = src.client.get_port_by_name(r.order_port())
+    assert order.is_audio and order.is_output
+    assert jack.get_property(order.uuid, "http://jackaudio.org/metadata/signal-type")[0] == b"order"
     r.remove_source(s)
     r.remove_target(t)
     assert r.commit(500) == 0
     r.gc()
-    assert not src.client.get_ports("zynmod_test:")
+    assert [p.name for p in src.client.get_ports("zynmod_test:")] == ["zynmod_test:order_out"]
 
 
 def test_latency_is_zero_frames_and_identity_bit_exact(rig, jack_server):
@@ -147,6 +155,75 @@ def test_depth_and_curve_per_sample(rig, jack_server):
         assert np.all(bufs["mod"] == 0)
 
 
+class RingReader(TestClient):
+    """jalv's part for a ring target: an order port "automation_in" (no data), and in each cycle the
+    renderer ring's records due in it, as jalv reads them (reader_alive counted): per cycle (frame,
+    records read)"""
+
+    def __init__(self, server, jalv, name="zyntest_ring_reader"):
+        super().__init__(server, name)
+        self.jalv = jalv
+        self.port = self.client.inports.register("automation_in")
+        self.lock = threading.Lock()
+        self.cycles = []
+
+    def process(self, frame, nframes):
+        recs = self.jalv.cycle(frame=frame, nframes=nframes)
+        with self.lock:
+            self.cycles.append((frame, nframes, recs))
+
+    def take(self):
+        with self.lock:
+            cycles, self.cycles = self.cycles, []
+        return cycles
+
+
+def test_ring_records_with_and_without_the_order_edge(rig, jack_server):
+    """FrameSource => zynmod (identity) => a ring target read by a client with an order port. Connected
+    (zynmod:order_out => its automation_in), the client runs after zynmod: each cycle the SET due at
+    its first frame has that frame's value (0 frames late). Not connected, the records are stamped a
+    period ahead: the SET due at its first frame has the value of the frame a period before (exactly
+    one period, whichever of the two runs first). No record is late."""
+    r, src, rec, runner = rig
+    jalv = FakeJalv()
+    reader = RingReader(jack_server, jalv)
+    reader.activate()
+    try:
+        order_port = f"{reader.client.name}:automation_in"
+        area = r.open_area(jalv.fd, order_port)
+        s = r.add_cv_source(zynmod.make_range(0.0, FULL))
+        t = r.add_tpi_target(area, 1, linear_map(0.0, FULL), 0.0, 0)
+        r.add_binding(s, t, 1.0)
+        assert r.commit(500) == 0
+        src.client.connect(src.port, r.source_port(s))
+        r.gc()
+        assert r.area_info(area)["edge"] == 0
+        for connected in (True, False):
+            if connected:
+                reader.client.connect(r.order_port(), order_port)
+            else:
+                reader.client.disconnect(r.order_port(), order_port)
+            r.gc()      # the configuration side checks the edges
+            info = r.area_info(area)
+            assert info["edge"] == (1 if connected else 0)
+            runner.run(256 * 8)
+            reader.take()
+            runner.run(256 * 64)
+            cycles = reader.take()
+            assert len(cycles) >= 60
+            ahead = 0 if connected else 256
+            for frame, nframes, recs in cycles[1:]:
+                sets = [e for e in recs if e["kind"] == SET]
+                assert sets, frame
+                assert sets[-1]["t"] == frame & 0xFFFFFFFF
+                assert sets[-1]["value"] == float((frame - ahead) % (1 << 24))
+            assert r.area_info(area)["delay"] == ahead
+        assert jalv.ring("late") == 0
+    finally:
+        reader.close()
+        jalv.close()
+
+
 RT_CHILD = r"""
 import ctypes, json, os, sys, time
 sys.path.insert(0, os.environ["ZYN_UI"])
@@ -160,17 +237,38 @@ r = zynmod.Renderer(lib)
 assert r.start("zynmod_rtcheck")
 m = zynmod.Map(); m.vmin, m.vmax, m.vmid, m.kind = -1.0, 1.0, 0.0, zynmod.MAP_LINEAR
 lm = zynmod.Map(); lm.vmin, lm.vmax, lm.vmid, lm.kind = 20.0, 20000.0, 10010.0, zynmod.MAP_LOG
+# a ring target's area (tpi.h v1, x86: plain stores) and its reader: alive, records consumed
+import mmap, struct
+size = 64 + 64 * 4 + 4 * 1024 * 32
+fd = os.memfd_create("rtcheck-tpi", 0)
+os.ftruncate(fd, size)
+mem = mmap.mmap(fd, size)
+struct.pack_into("<5I", mem, 0, 0x31495054, 1, 64 + 64 * 4, 32, size)
+for i in range(4):
+    struct.pack_into("<II", mem, 64 + 64 * i + 24, 1024, 64 + 64 * 4 + i * 1024 * 32)
+struct.pack_into("<I", mem, 20, 8)
+def read_ring():
+    alive = struct.unpack_from("<I", mem, 24)[0]
+    struct.pack_into("<I", mem, 24, alive + 1)
+    w = struct.unpack_from("<I", mem, 64 + 64 + 4)[0]
+    struct.pack_into("<I", mem, 64 + 64 + 8, w)
+area = r.open_area(fd, None)
+assert area >= 0
+r.set_area_order(area, 1)
 for k in range(4):
     srcs = [r.add_cv_source(zynmod.make_range(-1, 1)) for _ in range(8)]
     tgts = [r.add_cv_target(m if i % 2 else lm, 0.1) for i in range(8)]
+    tgts += [r.add_tpi_target(area, i, m if i % 2 else lm, 0.2, i % 3) for i in range(8)]
     binds = [r.add_binding(s, t, 0.3, curve, mode) for s in srcs for t in tgts[:4]
              for curve, mode in [("exp", "modulate")]]
     binds += [r.add_binding(srcs[0], tgts[5], 1.0, "log", "set")]
+    binds += [r.add_binding(s, t, 0.5, "linear", "modulate") for s in srcs[:2] for t in tgts[8:]]
     r.commit(500)
     for i in range(50):
-        r.set_base(tgts[i % 8], i / 50)
+        r.set_base(tgts[i % 16], i / 50)
         r.set_depth(binds[i % len(binds)], -i / 50)
-        r.monitor_sources(); r.monitor_targets()
+        r.monitor_sources(); r.monitor_targets(); r.area_info(area)
+        read_ring()
         time.sleep(0.002)
     for s in srcs:
         r.remove_source(s)
@@ -181,7 +279,7 @@ time.sleep(0.1)
 st = r.stats()
 lib.zynmod_set_rt_probe(None)
 print(json.dumps({"allocs": shim.rtcheck_allocs(), "frees": shim.rtcheck_frees(), "probes": shim.rtcheck_probes(),
-                  "cycles": st["cycles"], "swaps": st["swaps"]}))
+                  "cycles": st["cycles"], "swaps": st["swaps"], "records": r.area_info(area)["records"]}))
 r.stop()
 """
 
@@ -189,7 +287,7 @@ r.stop()
 def test_the_callback_never_allocates(zmlib, jack_server, tmp_path):
     """Allocations on the callback's thread while it runs (the RT probe marks it), counted by an
     LD_PRELOAD shim, in a child process on the session's jackd (real time, not freewheel): table swaps,
-    base and depth changes, monitor reads, slots added and removed"""
+    base and depth changes, monitor reads, slots added and removed, ring targets written and released"""
     cc = shutil.which("cc") or shutil.which("gcc")
     if cc is None:
         pytest.skip("no C compiler")
@@ -204,4 +302,5 @@ def test_the_callback_never_allocates(zmlib, jack_server, tmp_path):
     assert res.returncode == 0, res.stderr[-3000:]
     out = json.loads(res.stdout.strip().splitlines()[-1])
     assert out["probes"] > 50 and out["swaps"] >= 8, out
+    assert out["records"] > 0, out
     assert out["allocs"] == 0 and out["frees"] == 0, out

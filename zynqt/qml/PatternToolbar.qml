@@ -1,7 +1,10 @@
-// tk: no toolbar (Tk's pattern editor has the knobs, switches and the menu only)
+// The pattern editor's toolbar of every theme (PatternTools.qml, shared): only in the daw layout.
+// The keypad layout has none (tk: Tk's pattern editor has the knobs, switches and the menu only;
+// classic has its own, +classic/PatternToolbar.qml).
 import QtQuick
 
-Item {
-    property var pe: zyn.patternEditor
-    height: 0
+PatternTools {
+    touch: true
+    visible: Theme.layoutMode === "daw"
+    height: visible ? toolHeight : 0
 }

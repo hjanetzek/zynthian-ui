@@ -78,11 +78,36 @@ that pad and never starts or stops it:
 A long press on a pad (0.5 s, at the threshold while still held, so it's clear the tap won't fire;
 a ring and a strip fill up on the pad while held: PadHoldRing.qml) opens the pad's sheet in the daw
 layout: Edit pattern / clip (as the bold press: the pattern editor, the clip's controls), Copy to
-clipboard 1 / 2, Paste (each slot that fits), Clear pattern (confirmed), Length (the pattern
-editor's choices; shorter than a pattern with notes: confirmed), Rename, Sequence options (Tk's
-bold SELECT menu on a pad: the phrase menu of its channel: duration (= play mode), automate, tempo,
-beats per bar, ...). The phrase launchers keep their phrase options. Decided: the keypad layout
-keeps Tk's bold press = edit (kits, parity), with the ring as feedback; the sheet is daw only.
+clipboard 1 / 2, Paste (each slot that fits), Clear pattern (confirmed), Rename, Sequence options
+(Tk's bold SELECT menu on a pad: the phrase menu of its channel: duration (= play mode), automate,
+tempo, beats per bar, ...), Show in arranger, Show as notes, then the pattern's options (2026-12-18):
+
+- **> PATTERN**: Program Change, Length, Steps/Beat, Quantization, Swing Amount, Swing Divisor,
+  Time Humanization, Velocity Humanization, Note Play Chance, Scale, Tonic, Transpose pattern.
+- **> FILES**: Load pattern, Save pattern, Import from SMF, Export to SMF.
+- **Left out** (the editor's own): Edit CC / Notes, the CC view's Interpolate and CC number, Rest-step
+  note (MIDI recording), chord mode / type / diatonic key (note entry), Grid zoom, the clipboard
+  entries (the sheet has its own Copy / Paste), Clear pattern ALL / notes (the sheet's Clear
+  pattern), Record MIDI, New note values, Undo all; Rename and Play mode of the sequence (the
+  sheet's Rename; Sequence options has the play mode as Duration).
+- **Shared code**: `zynqt/screens/pattern_menu.py` (`PatternMenu`) builds the pattern editor's menu
+  (PATTERN, OPT there; Tk's entries and order, with the editor's own) and the sheet's entries
+  (`pattern_entries()`). libseq's pattern functions act on its selected pattern: the menu selects
+  the pad's pattern for every read and change. A change to the notes from the sheet (transpose, an
+  SMF import) is an undo step of that pattern (the editor's undo sees it); length, steps per beat,
+  loading a file reset its undo history (as in the editor).
+
+Decided: the keypad layout keeps Tk's bold press = edit (kits, parity), with the ring as feedback;
+the sheet is daw only.
+
+### OPT on the launcher (2026-12-18)
+
+In the daw layout the launcher has options (`Launcher.show_menu`), so OPT is active there (its toggle
+rules, "OPT" below): a pad selected, its sheet (as its long press); the main column (the phrase
+launchers), or a pad with nothing to edit (an audio chain without clips: no pattern, no clip), the
+selected phrase's options. The selection is the launcher's: the active chain and the selected phrase
+(a tap or a long press on a pad selects both). The keypad layout's MENU keeps Tk's behaviour (the
+main menu): `show_menu` is None there.
 
 ## Pattern editor (notes and CC)
 
@@ -241,8 +266,9 @@ makes OPT active again: a tap opens those (a new toggle).
 
 Screens with options (their `show_menu`, 2026-12-17): the bank and preset lists, ZS3, snapshots,
 the MIDI recorder (the selected entry's options), chain control (the processor's options; in the
-daw layout in the control pane) and the pattern editor (its menu). The mixer, the launcher, the
-arranger and the other screens have none yet.
+daw layout in the control pane), the pattern editor (its menu) and, since 2026-12-18, the launcher
+in the daw layout (the selected pad's sheet or phrase options, "OPT on the launcher" above). The
+mixer, the arranger and the other screens have none yet.
 `zyn.optionsToggle` (ui.py), the bar button in `DawBar.qml`. The keypad's OPT key (V5 sw0, the
 `MENU` CUIA) keeps zynthian's behaviour: the screen's menu, else the main menu. Later the options
 may move elsewhere (e.g. the presets' FAV / SAVE as buttons in the right side pane).

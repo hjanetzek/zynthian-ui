@@ -373,6 +373,10 @@ zynthian-stuff `results/2026-12-06-layout-modes.md` (5, 6).
 - The pattern editor, round 2 (2026-12-18): the new notes' values in the same panel; the toolbar
   right-aligned [new notes / CC lane] [CC / NOTES] [PATTERN] (the options); undo / redo on the
   bar as ↺ ↻; the edit modes' inverted title a theme choice (`Theme.titleInverted`, off in Slate).
+- The pads (2026-12-18, docs/qt-daw-actions.md "The pad's sheet", "OPT on the launcher"): the
+  pattern's options in the pad's sheet (shared with the pattern editor's menu:
+  `zynqt/screens/pattern_menu.py`); OPT on the launcher opens the selected pad's sheet or the
+  phrase's options.
 
 **Next**
 - Multitouch (docs/qt-touch.md "Next"): widget keys that latch without multitouch (uniwidgets'

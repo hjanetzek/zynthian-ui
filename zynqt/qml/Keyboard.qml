@@ -22,6 +22,8 @@ Rectangle {
     Connections {
         target: zyn
         function onKeyboardSubmit() { zyn.keyboardAccept(field.text) }
+        // KEYBOARD_TEXT (cuia_keyboard_text) sets the text while it is shown
+        function onKeyboardChanged() { if (root.visible && zyn.keyboardShown) field.text = zyn.keyboardText }
     }
 
     Column {

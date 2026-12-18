@@ -1331,6 +1331,20 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         self._keyboard_action = None
         self.keyboardChanged.emit()
 
+    @gui_thread
+    def cuia_keyboard_text(self, params=None):
+        """KEYBOARD_TEXT text [enter]: type text in the shown on-screen keyboard, replacing its text, as
+        zynthian_gui.cuia_keyboard_text; with enter (1, true, yes) the text is accepted (the action runs)"""
+        if self._keyboard_action is None or not params:
+            logging.warning("KEYBOARD_TEXT: the on-screen keyboard isn't shown")
+            return
+        text = str(params[0])
+        if len(params) > 1 and str(params[1]).strip().lower() in ("1", "true", "yes", "enter"):
+            self.keyboardAccept(text)
+        else:
+            self._keyboard_text = text
+            self.keyboardChanged.emit()
+
     # Value editor (Tk's param editor, for numeric values): action(value) when accepted
 
     @gui_thread

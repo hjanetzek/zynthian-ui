@@ -521,22 +521,28 @@ def get_cv_port_names():
     return names
 
 
+# jalv's order port (--automation-order, docs/zynmod.md "Graph order"): an audio input carrying
+# nothing, for the modulation renderer's order_out (signal-type "order")
+ORDER_PORT_SUFFIX = ":automation_in"
+
+
 def is_cv_port(port, cv_names=()):
-    """True if an audio port carries CV (an LV2 CV port, docs/zynmod.md): named in cv_names (the
-    processors' LV2 descriptions) or with the JACK metadata signal-type=CV. jalv registers CV ports
-    only where it was built with JACK metadata, and sets the type then; the LV2 description also
-    covers the moment before PipeWire passed the metadata on."""
-    if port.name in cv_names:
+    """True if an audio port carries no audio: CV (an LV2 CV port, docs/zynmod.md), named in cv_names
+    (the processors' LV2 descriptions) or with the JACK metadata signal-type=CV, or a jalv's order
+    port (automation_in, signal-type=order). jalv registers CV ports only where it was built with
+    JACK metadata, and sets the type then; the LV2 description and the order port's name also cover
+    the moment before PipeWire passed the metadata on."""
+    if port.name in cv_names or port.name.endswith(ORDER_PORT_SUFFIX):
         return True
     try:
         prop = jack.get_property(port.uuid, JACK_SIGNAL_TYPE)
     except Exception:
         return False
-    return prop is not None and prop[0] == b"CV"
+    return prop is not None and prop[0] in (b"CV", b"order")
 
 
 def without_cv_ports(ports, cv_names=()):
-    """The audio ports that carry audio: CV ports never get audio routes"""
+    """The audio ports that carry audio: CV ports and order ports never get audio routes"""
     return [port for port in ports if not is_cv_port(port, cv_names)]
 
 
@@ -1451,8 +1457,9 @@ def _audio_autoconnect():
                 except:
                     pass
 
-    # The modulation renderer's CV routes (docs/zynmod.md): a CV source => zynmod:cv_in_N,
-    # zynmod:cv_out_N => a CV input. Kept here so they come back after an engine restarts.
+    # The modulation renderer's routes (docs/zynmod.md): a CV source => zynmod:cv_in_N,
+    # zynmod:cv_out_N => a CV input, zynmod:order_out => a jalv's order port (automation_in). Kept
+    # here so they come back after an engine restarts.
     try:
         modulation = getattr(state_manager, "modulation", None)
         for src, dst in (modulation.get_renderer_routes() if modulation is not None else ()):

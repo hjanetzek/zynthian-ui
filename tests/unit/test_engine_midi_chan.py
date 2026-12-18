@@ -36,7 +36,9 @@ def make_engine(plugin_name="Test Synth", ctrl_screens=None, eng_type="MIDI Synt
     engine.lv2_zctrl_dict = {}
     engine.lv2_monitors_dict = {}
     engine.dyn_range_ctrls = {}
-    engine.state_manager = None
+    # no MIDI bindings: the chain manager's default binding is a no-op here
+    engine.state_manager = types.SimpleNamespace(chain_manager=types.SimpleNamespace(
+        add_default_midi_binding=lambda zctrl, processor: None, clear_midi_binding=lambda processor, symbol: None))
     engine.proc = types.SimpleNamespace(stdin=types.SimpleNamespace(writelines=lambda lines: None))
     if ctrl_screens is None:
         ctrl_screens = j.zynthian_engine_jalv.plugin_ctrl_info['ctrl_screens']['_default_synth']

@@ -375,7 +375,7 @@ def _init_lilv(reason):
     zyngui_widget_cache.clear()
     plugin_bundles_cache.clear()
     plugin_ports_cache.clear()
-    plugin_outputs_cache.clear()
+    plugin_mod_ports_cache.clear()
     logging.info(f"LV2 data loaded in {time.monotonic() - start:.2f} s ({reason}, thread '{_world_loader}',"
                  f" generation {lv2_generation})")
 
@@ -1553,30 +1553,108 @@ def get_plugin_ports(plugin_url):
     return copy.deepcopy(ports_info)
 
 
-plugin_outputs_cache = {}  # Control output port symbols indexed by plugin URI, cleared with plugin_ports_cache
+plugin_mod_ports_cache = {}  # Modulation port descriptions indexed by plugin URI, cleared with plugin_ports_cache
+
+LV2_CORE = "http://lv2plug.in/ns/lv2core#"
+LV2_LATENCY = LV2_CORE + "latency"
 
 
 def get_plugin_control_outputs(plugin_url):
     """The symbols of a plugin's control output ports (what jalv prints as #MON>), cached per plugin URI
     until the LV2 data is reloaded. The jalv engine looks for the <sym>_val / _min / _max outputs of a
     controller in them (zynthian_engine_jalv: dynamic range, value followers)."""
+    return [p['symbol'] for p in get_plugin_mod_ports(plugin_url)['ctl_out']]
+
+
+def get_plugin_cv_ports(plugin_url):
+    """A plugin's CV ports (lv2:CVPort), inputs and outputs: see get_plugin_mod_ports"""
+    return get_plugin_mod_ports(plugin_url)['cv']
+
+
+def get_plugin_control_output_ports(plugin_url):
+    """A plugin's control output ports (lv2:ControlPort, lv2:OutputPort): see get_plugin_mod_ports"""
+    return get_plugin_mod_ports(plugin_url)['ctl_out']
+
+
+def get_plugin_mod_ports(plugin_url):
+    """The ports a plugin offers to modulation (docs/zynmod.md "Port metadata"), cached per plugin URI
+    until the LV2 data is reloaded (init_lilv). Callers get their own deep copy.
+    Returns {'cv': [...], 'ctl_out': [...]}, each in port index order:
+    - 'cv': {'symbol', 'name', 'index', 'is_input', 'min', 'max', 'default'}; the range values are None
+      where the TTL declares none (many CV plugins don't);
+    - 'ctl_out': {'symbol', 'name', 'index', 'min', 'max', 'default', 'is_toggled', 'is_integer',
+      'is_enumeration', 'is_logarithmic', 'is_latency', 'scale_points'}; 'is_latency': the
+      lv2:reportsLatency / lv2:latency port (not a modulation source).
+    A plugin that can't be described (unknown URI, no LV2 data) gets empty lists, which aren't cached."""
     try:
-        return list(plugin_outputs_cache[plugin_url])
+        ports = plugin_mod_ports_cache[plugin_url]
     except KeyError:
-        pass
-    outputs = []
-    try:
-        world = get_world()
-        plugin = world.get_all_plugins()[plugin_url]
-        for i in range(plugin.get_num_ports()):
-            port = plugin.get_port_by_index(i)
-            if port.is_a(lilv.LILV_URI_OUTPUT_PORT) and port.is_a(lilv.LILV_URI_CONTROL_PORT):
-                outputs.append(str(port.get_symbol()))
-    except Exception as e:
-        logging.warning(f"Can't get the control outputs of '{plugin_url}' => {e}")
-        return []
-    plugin_outputs_cache[plugin_url] = outputs
-    return list(outputs)
+        try:
+            ports = _get_plugin_mod_ports(plugin_url)
+        except Exception as e:
+            logging.warning(f"Can't get the modulation ports of '{plugin_url}' => {e}")
+            return {'cv': [], 'ctl_out': []}
+        plugin_mod_ports_cache[plugin_url] = ports
+    return copy.deepcopy(ports)
+
+
+def _port_range_value(node):
+    """A range node's value as a number, None if not declared (or not a number)"""
+    if node is None:
+        return None
+    value = get_node_value(node)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value
+
+
+def _get_plugin_mod_ports(plugin_url):
+    world = get_world()
+    plugin = world.get_all_plugins()[plugin_url]
+    cv_class = world.new_uri(lilv.LILV_URI_CV_PORT)
+    latency_designation = world.new_uri(LV2_LATENCY)
+    reports_latency = world.new_uri(LV2_CORE + "reportsLatency")
+    cv = []
+    ctl_out = []
+    for i in range(plugin.get_num_ports()):
+        port = plugin.get_port_by_index(i)
+        is_input = port.is_a(lilv.LILV_URI_INPUT_PORT)
+        is_output = port.is_a(lilv.LILV_URI_OUTPUT_PORT)
+        if not is_input and not is_output:
+            continue
+        is_cv = port.is_a(cv_class)
+        if not is_cv and not (is_output and port.is_a(lilv.LILV_URI_CONTROL_PORT)):
+            continue
+        try:
+            vdef, vmin, vmax = port.get_range()
+        except Exception:
+            vdef = vmin = vmax = None
+        info = {
+            'symbol': str(port.get_symbol()),
+            'name': str(port.get_name()),
+            'index': i,
+            'min': _port_range_value(vmin),
+            'max': _port_range_value(vmax),
+            'default': _port_range_value(vdef)
+        }
+        if is_cv:
+            info['is_input'] = is_input
+            cv.append(info)
+            continue
+        sp = []
+        for p in port.get_scale_points():
+            sp.append({'label': str(p.get_label()), 'value': get_node_value(p.get_value())})
+        info.update({
+            'is_toggled': port.has_property(world.ns.lv2.toggled),
+            'is_integer': port.has_property(world.ns.lv2.integer),
+            'is_enumeration': port.has_property(world.ns.lv2.enumeration),
+            'is_logarithmic': port.has_property(world.ns.portprops.logarithmic),
+            'is_latency': (port.has_property(reports_latency)
+                           or str(port.get(world.ns.lv2.designation)) == LV2_LATENCY),
+            'scale_points': sorted(sp, key=lambda k: k['value'])
+        })
+        ctl_out.append(info)
+    return {'cv': cv, 'ctl_out': ctl_out}
 
 
 def _get_plugin_ports(plugin_url):
@@ -1999,6 +2077,10 @@ if __name__ == '__main__':
                 logging.info(get_plugin_ports(sys.argv[2]))
             else:
                 pass
+
+        elif sys.argv[1] == "mod_ports":
+            # The CV and control output ports of plugins, as JSON (docs/zynmod.md)
+            print(json.dumps({url: get_plugin_mod_ports(url) for url in sys.argv[2:]}, indent=1))
 
         elif sys.argv[1] == "all":
             generate_engines_config_file(refresh=False)

@@ -31,7 +31,6 @@ def phrases(seq, rig):  # noqa: F811
     return seq
 
 
-@pytest.mark.xfail(strict=True, reason="the children of a phrase replaced before it started stay STARTING")
 def test_children_of_a_phrase_replaced_before_it_started_stop(phrases, rig):  # noqa: F811
     phrases.setPlayState(0, 1, PHRASE_CHANNEL, STARTING)
     rig.run(0.2)
@@ -44,7 +43,6 @@ def test_children_of_a_phrase_replaced_before_it_started_stop(phrases, rig):  # 
     assert phrases.getPlayState(0, 0, CHILD) == STOPPED
 
 
-@pytest.mark.xfail(strict=True, reason="the children of a phrase toggled off before it started stay STARTING")
 def test_children_of_a_phrase_toggled_off_before_it_started_stop(phrases, rig):  # noqa: F811
     phrases.togglePlayState(0, 3, PHRASE_CHANNEL)                  # start ...
     rig.run(0.2)
@@ -56,7 +54,6 @@ def test_children_of_a_phrase_toggled_off_before_it_started_stop(phrases, rig): 
     assert phrases.getPlayState(0, 0, CHILD) == PLAYING            # the playing phrase goes on
 
 
-@pytest.mark.xfail(strict=True, reason="stop() leaves the children of a waiting phrase STARTING")
 def test_stop_stops_the_children_of_a_waiting_phrase(phrases, rig):  # noqa: F811
     phrases.setPlayState(0, 1, PHRASE_CHANNEL, STARTING)
     rig.run(0.2)

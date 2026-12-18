@@ -414,8 +414,11 @@ void SequenceManager::setPlayState(Sequence* pSequence, uint8_t state) {
             if (pSequence == pPlayingSequence)
                 bAddToList = false;
             else if (pPlayingSequence->getGroup() == pSequence->getGroup()) {
-                if (pPlayingSequence->getPlayState() == STARTING)
+                if (pPlayingSequence->getPlayState() == STARTING) {
                     pPlayingSequence->setPlayState(STOPPED);
+                    if (pPlayingSequence->isPhraseLauncher())
+                        stopStartingChildren(pPlayingSequence);
+                }
                 else if (pPlayingSequence->getPlayState() != STOPPED) {
                     pPlayingSequence->setPlayState(state == STARTING?STOPPING:STOPPED);
                 }
@@ -432,6 +435,8 @@ void SequenceManager::setPlayState(Sequence* pSequence, uint8_t state) {
         }
     }
     pSequence->setPlayState(state);
+    if (state == STOPPED && pSequence->isPhraseLauncher())
+        stopStartingChildren(pSequence);
 
     // Start child sequences
     if (state == STARTING) {
@@ -440,6 +445,15 @@ void SequenceManager::setPlayState(Sequence* pSequence, uint8_t state) {
                 pChildSequence->setPlayState(STARTING);
             }
         }
+    }
+}
+
+void SequenceManager::stopStartingChildren(Sequence* pPhrase) {
+    for (auto pChildSequence: pPhrase->m_aChildSequences) {
+        // A child started on its own (a pad press) is in the playing sequences and starts by itself
+        if (pChildSequence && pChildSequence->getPlayState() == STARTING &&
+                std::find(m_vPlayingSequences.begin(), m_vPlayingSequences.end(), pChildSequence) == m_vPlayingSequences.end())
+            pChildSequence->setPlayState(STOPPED);
     }
 }
 
@@ -493,6 +507,8 @@ size_t SequenceManager::getPlayingSequencesCount() { return m_vPlayingSequences.
 void SequenceManager::stop() {
     for (auto pSequence: m_vPlayingSequences) {
         pSequence->setPlayState(STOPPED);
+        if (pSequence->isPhraseLauncher())
+            stopStartingChildren(pSequence);
     }
     m_vPlayingSequences.clear();
 }

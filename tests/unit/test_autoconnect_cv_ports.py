@@ -197,3 +197,38 @@ def test_the_renderers_cv_routes_are_made(connect, monkeypatch):
     monkeypatch.setattr(zac, "_audio_autoconnect", with_renderer(()))
     conns = connect(SYNTH + FX + STRIP + zynmod, ROUTES, lv2=CV_PORTS, connected=conns, routed=routed)
     assert conns == EXPECTED
+
+
+def test_order_ports_get_no_audio_routes_but_the_renderers_order_route(connect, monkeypatch):
+    """A jalv's order port (automation_in, --automation-order, docs/zynmod.md "Phase 2") is an audio
+    input carrying nothing: never chain audio (by its name, before PipeWire passes the metadata on),
+    but the renderer's zynmod:order_out => it, and that goes with the binding"""
+    # a mono effect: paired by position, its order port would get the synth's right channel
+    fx = ins("Fx-01", ("in", 60), ("automation_in", 65)) + outs("Fx-01", ("out_l", 63), ("out_r", 64))
+    zynmod = outs("zynmod", ("order_out", 82))
+    routes = (("zynmod:order_out", "Fx-01:automation_in"),)
+    expected = {("Synth-01:out_l", "Fx-01:in"), ("Synth-01:out_r", "Fx-01:in"),
+                ("Fx-01:out_l", "zynmixer_chan:input_01a"), ("Fx-01:out_r", "zynmixer_chan:input_01b")}
+    orig = zac._audio_autoconnect
+
+    def with_renderer(routes_now):
+        def run():
+            zac.state_manager.modulation = Renderer(routes_now)
+            orig()
+        return run
+    monkeypatch.setattr(zac, "_audio_autoconnect", with_renderer(()))
+    routed = {}
+    conns = connect(SYNTH + fx + STRIP + zynmod, ROUTES, lv2=CV_PORTS, routed=routed)
+    assert conns == expected
+    monkeypatch.setattr(zac, "_audio_autoconnect", with_renderer(routes))
+    conns = connect(SYNTH + fx + STRIP + zynmod, ROUTES, lv2=CV_PORTS, connected=conns, routed=routed)
+    assert conns == expected | set(routes)
+    monkeypatch.setattr(zac, "_audio_autoconnect", with_renderer(()))
+    conns = connect(SYNTH + fx + STRIP + zynmod, ROUTES, lv2=CV_PORTS, connected=conns, routed=routed)
+    assert conns == expected
+
+
+def test_order_metadata_means_no_audio(monkeypatch):
+    ports = ins("Other-01", ("sync", 90), ("in_l", 91))
+    monkeypatch.setattr(zac.jack, "get_property", lambda subject, key: (b"order", "text/plain") if subject == 90 else None)
+    assert [p.name for p in zac.without_cv_ports(ports)] == ["Other-01:in_l"]

@@ -1,7 +1,9 @@
 """Timed automation, the jalv engine's side (docs/modulation.md "Timed automation"): the area and
 its --automation-fd argument, "#AUT> ready", packing records with the control index, the fallback
 to stdin (no option, no libzyntpi, no ready line, ZYNTHIAN_MODULATION_TIMED=0), no stdin for
-ring-automated controllers. Fakes for the area: no jalv, no libzyntpi."""
+ring-automated controllers; for the modulation renderer (docs/zynmod.md "Phase 2"): the area's fd
+kept, --automation-order and "#AUT> order PORT", base changes of renderer-driven controllers to the
+renderer. Fakes for the area: no jalv, no libzyntpi."""
 
 import struct
 import sys
@@ -97,11 +99,14 @@ def test_jalv_area_is_used_after_aut_ready(jalv, monkeypatch):
     area = FakeArea()
     monkeypatch.setattr(mod_jalv.zyntpi, "TpiArea", lambda: area)
     monkeypatch.setattr(engine, "timed_automation_wanted", lambda: True)
+    monkeypatch.setattr(engine, "jalv_automation_options", lambda: {"--automation-fd"})
     assert engine.timed_automation_prepare() == (42,)
     assert engine.command == ["jalv", "-n", "jalv-test", "--automation-fd", "42", "urn:plugin"]
     engine.timed_automation_started("JACK Name: x\n#AUT> ready v1 12\n")
     assert engine.tpi is area and engine.timed_automation_ready()
-    assert area.claimed == {HOST, HOST_ASAP} and area.fd_closed
+    # the fd stays open: the modulation renderer maps the area from it; no order port (older jalv)
+    assert area.claimed == {HOST, HOST_ASAP} and not area.fd_closed
+    assert engine.timed_automation_fd() == 42 and engine.timed_automation_order_port() is None
     assert engine.command == ["jalv", "-n", "jalv-test", "urn:plugin"]
     gen = engine.tpi_generation
     # A restart: a new area, a new generation; the old one freed
@@ -111,7 +116,45 @@ def test_jalv_area_is_used_after_aut_ready(jalv, monkeypatch):
     assert area.freed and engine.tpi is None
     engine.timed_automation_started("#AUT> ready v1 12\n")
     assert engine.tpi is area2 and engine.tpi_generation != gen
+    engine.timed_automation_release()
+    assert area2.freed and engine.timed_automation_fd() == -1
 
+
+def test_jalv_order_port(jalv, monkeypatch):
+    """A jalv with --automation-order: the option passed, its order port taken from "#AUT> order" """
+    mod_jalv, engine, z = jalv
+    area = FakeArea()
+    monkeypatch.setattr(mod_jalv.zyntpi, "TpiArea", lambda: area)
+    monkeypatch.setattr(engine, "timed_automation_wanted", lambda: True)
+    monkeypatch.setattr(engine, "jalv_automation_options", lambda: {"--automation-fd", "--automation-order"})
+    engine.timed_automation_prepare()
+    assert engine.command == ["jalv", "-n", "jalv-test", "--automation-fd", "42", "--automation-order", "urn:plugin"]
+    engine.timed_automation_started("#AUT> ready v1 12\n#AUT> order jalv-test:automation_in\n")
+    assert engine.timed_automation_order_port() == "jalv-test:automation_in"
+    assert engine.command == ["jalv", "-n", "jalv-test", "urn:plugin"]
+    engine.timed_automation_release()
+    assert engine.timed_automation_order_port() is None
+
+
+def test_jalv_base_of_a_renderer_driven_controller_goes_to_the_renderer(jalv):
+    mod_jalv, engine, z = jalv
+
+    class Owner:
+        def __init__(self):
+            self.bases = []
+            self.owns = True
+
+        def renderer_base_changed(self, zctrl):
+            if self.owns:
+                self.bases.append(zctrl.value)
+            return self.owns
+
+    z.mod_renderer = owner = Owner()
+    z.set_value(0.7)
+    assert owner.bases == [0.7] and engine.stdin_lines == []
+    owner.owns = False      # (not the renderer's any more)
+    z.set_value(0.2)
+    assert engine.stdin_lines == ["set 3 0.200000"]
 
 @pytest.mark.parametrize("output", ["JACK Name: x\n", "#AUT> error not a TPI v1 area\n", "#AUT> ready v2 3\n", None])
 def test_jalv_without_aut_ready_falls_back_to_stdin(jalv, monkeypatch, output):
@@ -144,6 +187,10 @@ def test_jalv_timed_automation_switch_and_option_probe(jalv, monkeypatch):
     monkeypatch.setattr(mod_jalv.zynthian_engine_jalv_base, "jalv_automation_support", {})
     monkeypatch.delenv("ZYNTHIAN_MODULATION_TIMED", raising=False)
     assert engine.timed_automation_wanted()
+    assert engine.jalv_automation_options() == {"--automation-fd"}
+    monkeypatch.setattr(mod_jalv.zynthian_engine_jalv_base, "jalv_automation_support", {})
+    help_text["text"] = "  --automation-fd FD\n  --automation-order\n"
+    assert engine.jalv_automation_options() == {"--automation-fd", "--automation-order"}
     monkeypatch.setenv("ZYNTHIAN_MODULATION_TIMED", "0")
     assert not engine.timed_automation_wanted()
     monkeypatch.delenv("ZYNTHIAN_MODULATION_TIMED")
@@ -152,7 +199,7 @@ def test_jalv_timed_automation_switch_and_option_probe(jalv, monkeypatch):
     help_text["text"] = "  -x   Exit if ...\n"
     assert not engine.timed_automation_wanted()
     # No libzyntpi
-    monkeypatch.setattr(mod_jalv.zynthian_engine_jalv_base, "jalv_automation_support", {"jalv": True})
+    monkeypatch.setattr(mod_jalv.zynthian_engine_jalv_base, "jalv_automation_support", {"jalv": {"--automation-fd"}})
     monkeypatch.setattr(mod_jalv.zyntpi, "load_lib", lambda: None)
     assert not engine.timed_automation_wanted()
 

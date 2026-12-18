@@ -250,7 +250,7 @@ def test_pickers_pair_cv_with_cv_only(manager, renderer, world):
 def test_incompatible_bindings_are_refused(manager, renderer, world):
     lfo = manager.add_lfo()
     assert manager.add_binding("proc:1:sine", (2, "cutoff")) is None
-    assert manager.last_refusal == "a CV output can modulate CV inputs only (for now)"
+    assert manager.last_refusal == "this controller can't take a CV source (its engine has no automation ring)"
     assert manager.add_binding(lfo, (2, "cv:freq")) is None
     assert manager.last_refusal == "a CV input can be modulated by CV outputs only (for now)"
     assert manager.bindings == ()

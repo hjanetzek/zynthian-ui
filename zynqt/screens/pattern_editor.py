@@ -1040,7 +1040,7 @@ class PatternEditor(QObject):
             return
         start = self.libseq.getNoteStart(step, note)
         if start < 0:
-            self.entry_options()
+            self.open_entry_edit()
             return
         self.cursor = [start, row]
         self.cursorChanged.emit()
@@ -1059,7 +1059,18 @@ class PatternEditor(QObject):
         if not keys:
             return
         self._nedit = {"keys": keys, "dirty": False, "row": 0, "transpose": 0,
-                       "selection": set(self.selected_events)}
+                       "selection": set(self.selected_events), "entry": False}
+        self.noteEditChanged.emit()
+
+    def open_entry_edit(self):
+        """The overlay for the new notes' values (the note-entry button, a long press on an empty
+        cell, the menu's New note values in the daw layout): the same controls without transpose;
+        Cancel restores the values it opened with"""
+        if self._nedit is not None:
+            self.close_note_edit(True)
+        self._nedit = {"keys": set(), "dirty": False, "row": 0, "transpose": 0, "entry": True,
+                       "selection": set(self.selected_events),
+                       "saved": (self.velocity, self.duration, dict(self.entry_params))}
         self.noteEditChanged.emit()
 
     @Slot(bool)
@@ -1071,7 +1082,11 @@ class PatternEditor(QObject):
         if ne is None:
             return
         self._nedit = None
-        if ne["dirty"]:
+        if ne["entry"]:
+            if not keep:
+                self.velocity, self.duration, self.entry_params = ne["saved"]
+                self.entryChanged.emit()
+        elif ne["dirty"]:
             if keep:
                 self._snapshot()
             else:
@@ -1094,8 +1109,42 @@ class PatternEditor(QObject):
         keys = self._nedit["keys"] if self._nedit else set()
         return [e for e in self._events if e.get_key() in keys]
 
+    _ENTRY = "entry"   # the overlay's target for the new notes' values (instead of notes)
+
+    def _nedit_targets(self):
+        """What the overlay sets: its notes, or the new notes' values"""
+        if self._nedit and self._nedit["entry"]:
+            return [self._ENTRY]
+        return self._nedit_events()
+
+    def _nedit_controls(self):
+        entry = bool(self._nedit and self._nedit["entry"])
+        return [c for c in NOTE_EDIT_CONTROLS if not (entry and c["kind"] == "transpose")]
+
+    def _value(self, t, key):
+        if t is not self._ENTRY:
+            return self._ev_value(t, key)
+        if key == "velocity":
+            return self.velocity
+        if key == "duration":
+            return round(self.duration, 2)
+        v = self.entry_params[key]
+        return round(100 * v) if _PARAM[key]["kind"] == "percent" else v
+
+    def _set_value(self, t, key, v):
+        if t is not self._ENTRY:
+            self._set_note_value(t, key, v)
+        elif key == "velocity":
+            self.velocity = int(v)
+        elif key == "duration":
+            self.duration = float(v)
+        else:
+            self.entry_params[key] = v / 100 if _PARAM[key]["kind"] == "percent" else int(v)
+
     @Property(str, notify=noteEditChanged)
     def noteEditTitle(self):
+        if self._nedit and self._nedit["entry"]:
+            return "New notes"
         evs = self._nedit_events()
         if len(evs) == 1:
             e = evs[0]
@@ -1110,7 +1159,10 @@ class PatternEditor(QObject):
         return next((c for c in NOTE_EDIT_CONTROLS if c["key"] == key), None)
 
     def _nedit_max(self, c):
-        return float(self.steps) if c["key"] == "duration" else c["max"]
+        if c["key"] == "duration":
+            # new notes as the entry options allowed (up to 64 steps); notes within the pattern
+            return 64.0 if self._nedit and self._nedit["entry"] else float(self.steps)
+        return c["max"]
 
     @staticmethod
     def _ev_value(e, key):
@@ -1135,11 +1187,11 @@ class PatternEditor(QObject):
     def noteEditRows(self):
         """The overlay's controls: {key, name, kind, text, mixed, value, lo, hi, min, max, step,
         labels}; mixed: the notes differ (text "mixed lo–hi", the slider shows the range)"""
-        evs = self._nedit_events()
-        if not evs:
+        targets = self._nedit_targets()
+        if not targets:
             return []
         rows = []
-        for c in NOTE_EDIT_CONTROLS:
+        for c in self._nedit_controls():
             key, kind = c["key"], c["kind"]
             row = {"key": key, "name": c["name"], "kind": kind, "mixed": False, "value": 0, "lo": 0, "hi": 0,
                    "min": 0, "max": 1, "step": 1, "labels": []}
@@ -1147,7 +1199,7 @@ class PatternEditor(QObject):
                 t = self._nedit["transpose"]
                 row["text"] = f"{t:+d}" if t else "0"
             else:
-                vals = [self._ev_value(e, key) for e in evs]
+                vals = [self._value(t, key) for t in targets]
                 lo, hi = min(vals), max(vals)
                 row.update(mixed=lo != hi, value=lo, lo=lo, hi=hi)
                 if kind == "options":
@@ -1183,17 +1235,19 @@ class PatternEditor(QObject):
         else:
             lo, hi = c["min"], self._nedit_max(c)
         changed = False
-        for e in self._nedit_events():
-            cur = self._ev_value(e, key)
+        for t in self._nedit_targets():
+            cur = self._value(t, key)
             v = value_of(cur)
             if v is None:
                 continue
             v = max(lo, min(hi, v))
             v = round(v, 2) if key == "duration" else int(round(v))
             if v != cur:
-                self._set_note_value(e, key, v)
+                self._set_value(t, key, v)
                 changed = True
-        if changed:
+        if changed and self._nedit["entry"]:
+            self.entryChanged.emit()
+        elif changed:
             self._nedit["dirty"] = True
             self._reload_events()
             self.cursorChanged.emit()
@@ -1215,7 +1269,8 @@ class PatternEditor(QObject):
         if c["kind"] == "transpose":
             self._nedit_transpose(sign)
         elif c["kind"] == "options":
-            base = min(self._ev_value(e, key) for e in self._nedit_events()) if self._nedit_events() else 0
+            targets = self._nedit_targets()
+            base = min(self._value(t, key) for t in targets) if targets else 0
             self._nedit_apply(key, lambda cur: base + sign)
         else:
             self._nedit_apply(key, lambda cur: cur + sign * c["nudge"])
@@ -1262,7 +1317,7 @@ class PatternEditor(QObject):
     @Slot(int)
     def setNoteEditRow(self, row):
         if self._nedit is not None:
-            self._nedit["row"] = max(0, min(len(NOTE_EDIT_CONTROLS) - 1, row))
+            self._nedit["row"] = max(0, min(len(self._nedit_controls()) - 1, row))
             self.noteEditChanged.emit()
 
     def _nedit_zynpot(self, i, d):
@@ -1270,7 +1325,7 @@ class PatternEditor(QObject):
         if i == self._ctrl(3):
             self.setNoteEditRow(self._nedit["row"] + d)
         elif i == self._ctrl(2):
-            self._nedit_fine(NOTE_EDIT_CONTROLS[self._nedit["row"]]["key"], d)
+            self._nedit_fine(self._nedit_controls()[self._nedit["row"]]["key"], d)
         return True
 
     # Edit modes and knobs as zynthian_gui_pated_base / _notes
@@ -1761,7 +1816,12 @@ class PatternEditor(QObject):
 
     @Slot()
     def entryOptions(self):
-        self.entry_options()
+        """The note-entry button: the overlay in the daw layout, the options list in the keypad
+        layout (classic's toolbar)"""
+        if self.is_daw():
+            self.open_entry_edit()
+        else:
+            self.entry_options()
 
     @Slot()
     def undo(self):
@@ -1896,7 +1956,7 @@ class PatternEditor(QObject):
             add("Export to SMF", lambda: self._ask_file_name(SMF_EXPORT_DIR, "mid", self._export_smf))
         # Qt only, after Tk's entries (Tk's list positions stay)
         add(("\u2612" if ls.isMidiRecord() else "\u2610") + " Record MIDI", self.toggleRecording)
-        add("New note values", self.entry_options)
+        add("New note values", self.entryOptions)
         add("Undo all", self._undo_all)
         title = "Pattern options" + (f": {info['name']}" if info.get("name") else "")
         self.ui.show_options(title, opts)
@@ -2176,7 +2236,7 @@ class PatternEditor(QObject):
             if what in ("up", "down"):
                 self.setNoteEditRow(self._nedit["row"] + (-1 if what == "up" else 1))
             elif what in ("left", "right"):
-                self._nedit_fine(NOTE_EDIT_CONTROLS[self._nedit["row"]]["key"], 1 if what == "right" else -1)
+                self._nedit_fine(self._nedit_controls()[self._nedit["row"]]["key"], 1 if what == "right" else -1)
             elif what in ("select", "select_bold"):
                 self.close_note_edit(True)
             return
@@ -2347,31 +2407,35 @@ class PatternEditor(QObject):
 
     def bar_actions(self):
         """The daw bar's context buttons (docs/qt-daw-actions.md): what the pattern editor's
-        toolbar (PatternToolbar.qml, shown in the daw layout by every theme) doesn't have. The
-        toolbar has undo / redo, CC / NOTES, the entry values (the CC number), SELECT and the
-        selection's tools; OPT is the menu. Left here: the parameter knobs of the edit modes the kit
-        enters (bold SELECT) and, without multitouch, the zoom. Nothing while the note edit
-        overlay is open (it has its own buttons)"""
+        toolbar (PatternTools.qml, every theme's in the daw layout) doesn't have. The toolbar has
+        SELECT and the selection's tools, the new notes' values (the CC lane), CC / NOTES and
+        PATTERN (the menu, as OPT). Here: undo / redo (held: all), the parameter knobs of the edit
+        modes the kit enters (bold SELECT; first, so they stay together in the slots) and, without
+        multitouch, the zoom. Nothing while the note edit overlay is open (its own buttons)"""
         if self._nedit is not None:
             return []
         m = self.edit_mode
         ctrl = self._ctrl
+        history = [
+            {"id": "undo", "glyph": "\uf0e2", "title": "Undo (hold: undo all)", "tap": self.undo, "hold": self.undo_all},
+            {"id": "redo", "glyph": "\uf01e", "title": "Redo (hold: redo all)", "tap": self.redo, "hold": self.redo_all},
+        ]
         if m in (EDIT_MODE_SINGLE, EDIT_MODE_MULTI):
             # The knobs of the note parameter editor (zynpot): 3 the parameter, 2 its value
             return [
-                {"id": "param_prev", "glyph": "", "title": "Previous parameter",
+                {"id": "param_prev", "glyph": "\uf053", "title": "Previous parameter",
                  "tap": lambda: self.zynpot(ctrl(3), -1)},
-                {"id": "param_next", "glyph": "", "title": "Next parameter",
+                {"id": "param_next", "glyph": "\uf054", "title": "Next parameter",
                  "tap": lambda: self.zynpot(ctrl(3), 1)},
-                {"id": "dec", "glyph": "", "title": "Decrease the value", "tap": lambda: self.zynpot(ctrl(2), -1)},
-                {"id": "inc", "glyph": "", "title": "Increase the value", "tap": lambda: self.zynpot(ctrl(2), 1)},
-            ]
-        actions = []
+                {"id": "dec", "glyph": "\uf068", "title": "Decrease the value", "tap": lambda: self.zynpot(ctrl(2), -1)},
+                {"id": "inc", "glyph": "\uf067", "title": "Increase the value", "tap": lambda: self.zynpot(ctrl(2), 1)},
+            ] + history
+        actions = history
         if not multitouch.current():
             # no pinch (a mouse, a single-touch screen): the zoom on the bar, as the arranger's
             actions += [
-                {"id": "zoom_out", "glyph": "", "title": "Zoom out", "tap": lambda: self.zoomBy(1 / 1.25)},
-                {"id": "zoom_in", "glyph": "", "title": "Zoom in", "tap": lambda: self.zoomBy(1.25)},
+                {"id": "zoom_out", "glyph": "\uf010", "title": "Zoom out", "tap": lambda: self.zoomBy(1 / 1.25)},
+                {"id": "zoom_in", "glyph": "\uf00e", "title": "Zoom in", "tap": lambda: self.zoomBy(1.25)},
             ]
         return actions
 

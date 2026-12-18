@@ -245,7 +245,7 @@ def test_host_info_reaches_the_hook(monkeypatch):
 def pattern_editor():
     from zynqt.screens import pattern_editor as pem
     pe = pem.PatternEditor.__new__(pem.PatternEditor)
-    pe.edit_mode, pe.cc_mode, pe.copied, pe._block, pe.cc_num = 0, False, None, None, 7
+    pe.edit_mode, pe.cc_mode, pe.copied, pe._block, pe.cc_num, pe._nedit = 0, False, None, None, 7, None
     pe.ui = SimpleNamespace()
     pe._ctrl = lambda n: n
     pe.zoom, pe._zoom_limits, pe._grid_height, pe._shown = 0, (-20, 40), 320, False
@@ -255,10 +255,11 @@ def pattern_editor():
 
 def test_pattern_editor_zoom_buttons_only_without_multitouch():
     pe = pattern_editor()
-    assert [a["id"] for a in pe.bar_actions()] == ["undo", "redo", "cc", "select"]
+    # (undo, redo, CC, SELECT: the toolbar's, PatternTools.qml)
+    assert pe.bar_actions() == []
     multitouch.set_current(False)
     a = {x["id"]: x for x in pe.bar_actions()}
-    assert list(a) == ["undo", "redo", "cc", "select", "zoom_out", "zoom_in"]
+    assert list(a) == ["zoom_out", "zoom_in"]
     a["zoom_in"]["tap"]()                       # rows of 20 px (320 / 16): 25
     assert pe.zoom == 5
     a["zoom_out"]["tap"]()

@@ -51,13 +51,13 @@ layout the result is pixel-identical to the UI before the split.
 |                               the screen (full width)                                 |
 |                                                                                        |
 +----------------------------------------------------------------------------------------+
-| ← | MIX | PADS | CHAIN | STEP | ZS3 |   (context)   | OPT | ALT | TEMPO | ● | ■ | ▶ | ≡ | ⓘ |  bar
+| MIX | PADS | CHAIN | STEP | ZS3 |     (context)     | OPT | ALT | TEMPO | ● | ■ | ▶ | ≡ | ⓘ |  bar
 +----------------------------------------------------------------------------------------+
 ```
 
 | button | tap | long press | lit |
 |---|---|---|---|
-| ← | `BACK S` (the keypad's BACK key); grey and inactive without a history | `BACK B` (root) | – |
+| ← (the top bar's first button since 2026-12-18, TopBarViewButton: room in the bar; to go from the daw layout later) | `BACK S` (the keypad's BACK key); grey and inactive without a history | `BACK B` (root) | – |
 | MIX | the mixer; lit: nothing (MIX, PADS, CHAIN are exclusive) | = tap | the mixer |
 | PADS | the launcher; lit: nothing | = tap | the launcher |
 | CHAIN | chain control; lit: nothing (the presets: the chain pane's long press, the control pane's breadcrumbs) | = tap | chain control, presets, the special processors' screens |
@@ -86,7 +86,7 @@ layout the result is pixel-identical to the UI before the split.
   screen scaling makes the touch targets larger, as Tk's auto font size), buttons at most
   `barButtonWidth`; a narrow window (or screen scaling, Ctrl +/-) shrinks them down to
   `barButtonMinWidth`, then leaves out buttons by priority: ALT first, then TEMPO and ⓘ, then ●,
-  then PADS, then STEP, ZS3, ■, ▶; ←, MIX, CHAIN, OPT and ≡ stay. The context area's four slots are
+  then PADS, then STEP, ZS3, ■, ▶; MIX, CHAIN, OPT and ≡ stay. The context area's four slots are
   buttons with priorities in between (one always stays); buttons left out go into the context
   area or under its MORE button (docs/qt-daw-actions.md). On the Duet (1280x800 logical): all 13
   and four slots at 100 %; at 150 % ALT, TEMPO and ⓘ move into the context area; at 200 %
@@ -100,6 +100,9 @@ layout the result is pixel-identical to the UI before the split.
   the shown screen declares one.
 
 ## The view button
+
+In the daw layout the top bar starts with ← (BACK, long press the root; grey without a history:
+moved here from the bottom bar, 2026-12-18), then the screen's view buttons.
 
 A screen can declare buttons at the left of the top bar, in front of the title, that switch
 what it shows (`view_button()` on the screen object: a dict or a list of them, polled by
@@ -355,6 +358,8 @@ zynthian-stuff `results/2026-12-06-layout-modes.md` (5, 6).
   options in the info pane's place (the presets' without the rescan).
 - MIX, PADS, CHAIN exclusive (2026-12-18, "The daw layout" above): PADS its own button, a tap on
   the lit one does nothing; the chain pane's long press opens a processor's presets.
+- ← in the top bar (2026-12-18): the first of its view buttons in the daw layout (room in the bar;
+  it is to go from the daw layout at some point).
 
 **Next**
 - Multitouch (docs/qt-touch.md "Next"): widget keys that latch without multitouch (uniwidgets'

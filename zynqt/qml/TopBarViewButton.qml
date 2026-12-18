@@ -5,6 +5,8 @@
 // starts where it did. The bar places it in its title area (left, top, bottom: areaHeight); each
 // button takes the finger size (Theme.fingerPx) wide and as much of the area's height, the bar's
 // button plate (BarButton) with the glyph of what a tap switches to, lit: a part that is shown.
+// In the daw layout the back button comes first (2026-12-18: moved here from the bottom bar, room
+// there): BACK S, long press BACK B (the root), grey and inactive without a history.
 import QtQuick
 
 Item {
@@ -23,19 +25,35 @@ Item {
     }
     // the first one
     readonly property var button: buttons.length ? buttons[0] : ({})
-    readonly property bool shown: buttons.length > 0
+    // the daw layout's back button (the bar's ← before)
+    readonly property bool backShown: Theme.layoutMode === "daw"
+    readonly property int count: buttons.length + (backShown ? 1 : 0)
+    readonly property bool shown: count > 0
     // (a property set by a test or the playground: tapped, it calls this instead)
     property var trigger: function (id) { zyn.barActions.triggerView(id) }
     readonly property real buttonWidth: Math.max(Theme.fingerMinPx, Math.min(Theme.fingerPx, Math.round(areaHeight * 1.25)))
     readonly property real gap: Math.max(2, Math.round(areaHeight * 0.08))
 
     objectName: "topBarViewButton"
-    width: shown ? buttons.length * buttonWidth + (buttons.length - 1) * gap : 0
+    width: shown ? count * buttonWidth + (count - 1) * gap : 0
     visible: shown
 
     Row {
         anchors.verticalCenter: parent.verticalCenter
         spacing: vb.gap
+        BarButton {
+            objectName: "topBarBack"
+            visible: vb.backShown
+            width: vb.buttonWidth
+            height: Math.min(vb.areaHeight - 2 * Math.max(1, Math.round(vb.areaHeight * 0.06)), Theme.fingerPx)
+            key: 12          // BACK's plate and LED
+            glyph: ""
+            glyphScale: 0.55
+            neutral: !zyn.canGoBack
+            active: !!zyn.canGoBack
+            onTapped: zyn.barPress("back", false)
+            onHeld: zyn.barPress("back", true)
+        }
         Repeater {
             model: vb.buttons
             BarButton {

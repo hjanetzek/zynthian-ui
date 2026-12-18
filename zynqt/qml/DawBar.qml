@@ -18,7 +18,6 @@ Rectangle {
     // screen's actions (zyn.barActions), in between (their prios: half steps), so a narrower
     // bar keeps one slot (for MORE) and leaves the others out with the buttons around them
     readonly property var buttons: [
-        { id: "back", glyph: "", key: 12, prio: 0 },
         { id: "mixer", label: "MIX", key: -1, fillKey: 1, prio: 0 },
         { id: "pads", label: "PADS", name: "Pads", key: -1, fillKey: 1, prio: 1.5 },   // a narrow bar: under MORE before STEP, ZS3 and the transport
         { id: "chain", label: "CHAIN", key: -1, fillKey: 2, prio: 0 },
@@ -109,7 +108,7 @@ Rectangle {
                     glyph: it.glyph || ""
                     label: it.action || it.more ? (it.label || "") : bar.labelOf(it)
                     lit: it.action ? !!it.lit : (it.id ? bar.isLit(it.id) : false)
-                    // ← without a screen to go back to, OPT on a screen without options: grey and
+                    // OPT on a screen without options (← is the top bar's now: TopBarViewButton): grey and
                     // inactive (the slot stays: the panels don't move)
                     readonly property bool unavailable: (it.id === "back" && !zyn.canGoBack)
                                                         || (it.id === "options" && zyn.optionsState === "inactive")

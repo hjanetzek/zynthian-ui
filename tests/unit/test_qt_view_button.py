@@ -253,7 +253,8 @@ def state():
     bar = item("fakeWidgetBar"); restore = item("fakeWidgetRestoreBar"); content = item("fakeWidgetContent")
     frame = item("fakeWidgetFrame")
     return {"shown": vb.isVisible(), "w": vb.width(), "plateH": plate().height() if plate() else 0, "vbRight": vb.x() + vb.width(),
-            "titleX": title.x(), "glyph": plate().property("glyph") if plate() else "", "collapsed": fake.property("widgetCollapsed"),
+            "titleX": title.x(), "back": bool(item("topBarBack") and item("topBarBack").isVisible()
+                                               and item("topBarBack").x() <= 0), "glyph": plate().property("glyph") if plate() else "", "collapsed": fake.property("widgetCollapsed"),
             "frame": frame is not None and frame.isVisible(), "bar": bar is not None and bar.isVisible(),
             "restore": restore is not None and restore.isVisible(),
             "contentY": content.y() if content is not None else None, "contentH": content.height() if content is not None else None,
@@ -303,12 +304,14 @@ def test_top_bar_view_button_and_the_shims_bars_qml(tmp_path, theme):
     title_area = r["barH"] - r["elbowBar"]
     # no widget: only the chain pane toggle, the title after it
     none = r["none"]
-    # (a chain: the chain pane's toggle is there; without the widget only it)
-    assert none["shown"] and finger_min <= none["w"] <= finger and none["titleX"] >= none["vbRight"], none
+    # (a chain: the chain pane's toggle is there; without the widget only it; the daw layout's back
+    # button first)
+    assert none["shown"] and 2 * finger_min <= none["w"] <= 2 * finger + r["barH"] * 0.2, none
+    assert none["titleX"] >= none["vbRight"] and none["back"], none
     # the daw layout with the widget shown: the button, the finger size within the bar, the title after it
     d = r["daw"]
-    # two: the pane toggle and the switch
-    assert d["shown"] and 2 * finger_min <= d["w"] <= 2 * finger + r["barH"] * 0.2, d
+    # three: back, the pane toggle and the switch
+    assert d["shown"] and 3 * finger_min <= d["w"] <= 3 * finger + r["barH"] * 0.3, d
     assert d["plateH"] <= min(finger, title_area), (d, title_area)
     assert d["titleX"] >= d["vbRight"], d
     assert d["glyph"] == "" and not d["collapsed"], d          # tap: the controllers
@@ -327,7 +330,7 @@ def test_top_bar_view_button_and_the_shims_bars_qml(tmp_path, theme):
     assert r["paneShown"]["pane"] and r["paneShown"]["frame"], r["paneShown"]
     # the keypad layout: no button, the shim's bars (above the widget; collapsed, at the bottom)
     k = r["keypad"]
-    assert not k["shown"] and k["w"] == 0 and k["bar"] and k["contentY"] > 0, k
+    assert not k["shown"] and k["w"] == 0 and k["bar"] and k["contentY"] > 0 and not k["back"], k
     kc = r["keypadCollapsed"]
     assert not kc["shown"] and kc["restore"] and not kc["frame"], kc
     assert "TypeError" not in out.stderr and "ReferenceError" not in out.stderr, out.stderr[-3000:]

@@ -1785,7 +1785,7 @@ class zynthian_chain_manager:
 
     def stop_engines(self, eng_keys):
         """Stop engines and remove them from the engine list. Several engines are stopped in
-        parallel: each stop waits for its process to end (jalv: 0.1-0.4 s, sfizz up to 1 s on a Pi).
+        parallel: each stop waits for its process to end (jalv: 0.1-0.4 s, sfizz up to 1 s: it acts on quit once a second).
 
         eng_keys : List of engine keys
         """

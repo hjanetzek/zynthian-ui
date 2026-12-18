@@ -21,7 +21,7 @@ import logging
 import zynconf
 import zynautoconnect
 from zyncoder.zyncore import lib_zyncore
-from zyngui import zynthian_gui_config, zynthian_ui_scale
+from zyngui import zynthian_gui_config, zynthian_ui_scale, zynthian_ctrl_paging
 
 
 def last_state_action(state_manager):
@@ -199,6 +199,23 @@ def set_visible_launchers(value):
 def set_mixer_toggle(symbol):
     zynthian_gui_config.mixer_toggle = symbol
     zynconf.save_config({"ZYNTHIAN_UI_MIXER_TOGGLE": symbol})
+
+
+# Admin > Controller Paging: label -> size
+CTRL_PAGING_OPTIONS = (("4 (zynthian's knobs)", 4), ("8 (Maschine Jam / Mk2)", 8))
+CTRL_PAGING_INFO = ("How many controllers a control surface pages at once. 8: two controller pages "
+                    "of 4 (1-2, 3-4, ...), as the Maschine Jam / Mk2 page them; the controller pages "
+                    "and plugin widgets highlight all of them as active.")
+
+
+def set_ctrl_page_size(size):
+    """Admin > Controller Paging: how many controllers a control surface pages at once (4 or 8),
+    saved as ZYNTHIAN_UI_CTRL_PAGE_SIZE; the screens follow at once (zynthian_ctrl_paging)"""
+    size = zynthian_ctrl_paging.normalize(size)
+    zynthian_gui_config.ctrl_page_size = size
+    zynconf.save_config({"ZYNTHIAN_UI_CTRL_PAGE_SIZE": str(size)})
+    zynthian_ctrl_paging.changed()
+    return size
 
 
 def set_screen_scale(percent):

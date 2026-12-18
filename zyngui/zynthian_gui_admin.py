@@ -235,6 +235,8 @@ class zynthian_gui_admin(zynthian_gui_selector_info):
             case _:
                 touch_navigation_option = "None"
         self.list_data.append((self.touch_navigation_menu, 0, f"Touch Navigation: {touch_navigation_option}", ["Enable touch-screen V5 buttons.", "settings.png"]))
+        self.list_data.append((self.ctrl_paging_menu, 0, f"Controller Paging ({zynthian_gui_config.ctrl_page_size})",
+                               [zynthian_admin_settings.CTRL_PAGING_INFO, "settings.png"]))
         #if self.zyngui.capture_log_fname:
         #    self.list_data.append((self.workflow_capture_stop, 0, "\u2612 Capture Workflow", ["End workflow capture session", "capture.png"]))
         #else:
@@ -501,6 +503,15 @@ class zynthian_gui_admin(zynthian_gui_selector_info):
                                              self.touch_navigation_cb,
                                              True)
         self.zyngui.show_screen('option')
+
+    def ctrl_paging_menu(self):
+        self.zyngui.screens['option'].config("Controller Paging", dict(zynthian_admin_settings.CTRL_PAGING_OPTIONS),
+                                             self.ctrl_paging_cb, True)
+        self.zyngui.show_screen('option')
+
+    def ctrl_paging_cb(self, option, value):
+        zynthian_admin_settings.set_ctrl_page_size(value)
+        self.update_list()
 
     def touch_navigation_cb(self, option, value):
         if value != zynthian_gui_config.touch_navigation:

@@ -87,6 +87,16 @@ def show_controller_options(cc, i, selected=0, select_text=None):
     if mod is not None and hasattr(cc, "show_modulation"):
         n = len(mod.get_bindings(zctrl))
         opts.append((f"Modulation... ({n})" if n else "Modulation...", lambda: cc.show_modulation(zctrl), None, None))
+        # The processor's LV2 CV inputs as targets (docs/zynmod.md), while the modulation renderer runs
+        cv_targets = mod.cv_targets_of(getattr(zctrl, "processor", None)) if hasattr(mod, "cv_targets_of") else []
+        if cv_targets:
+            def show_cv_inputs():
+                cv_opts = []
+                for z in cv_targets:
+                    k = len(mod.get_bindings(z))
+                    cv_opts.append((f"{z.name} ({k})" if k else z.name, lambda z=z: cc.show_modulation(z), None, None))
+                ui.show_options(f"CV inputs: {zctrl.processor.get_name()}", cv_opts, 0)
+            opts.append((f"CV inputs... ({len(cv_targets)})", show_cv_inputs, None, None))
 
     ml = cm.get_midi_binding_from_zctrl(zctrl, filter_automate=False)
     opts.append(("MIDI learn", None, None, None))

@@ -10,7 +10,8 @@ control shows and does for modulation (docs/modulation.md "UX", docs/qt-grid-lay
   picker shows them: the chain's lanes (its Anton processors'), the other chains' lanes, the
   built-in LFOs, the MIDI CC sources, other sources.
 - **lanes_of(manager, processor)**: a source processor's lanes (its slot's "Lanes" page).
-- **target_choices(chain)**: the controllers of a chain a lane can be bound to ("bind to...").
+- **target_choices(chain)**: the controllers of a chain a lane can be bound to ("bind to..."); with
+  the modulation renderer also the processors' CV inputs (CVTargetController, docs/zynmod.md).
 - **ControllerModulation**: one controller's modulation (the detail view): supported or why not,
   its bindings, add / depth / mode / remove, a new LFO.
 - **LearnModulation**: the "learn modulation" mode's state machine: a target (touched or
@@ -65,6 +66,8 @@ def unsupported_reason(zctrl):
             return ""
     except Exception:
         pass
+    if getattr(zctrl, "is_cv_target", False):
+        return "A CV input needs the modulation renderer (zynmod)."
     if getattr(zctrl, "is_path", False):
         return "A file controller can't be modulated."
     if getattr(zctrl, "is_trigger", False):
@@ -108,6 +111,9 @@ class SourceTracker:
         watch = getattr(self.manager, "watch_sources", None)
         if watch is not None:
             watch()     # sources read only while bound (Anton's lanes) are read while shown
+        poll = getattr(self.manager, "poll_renderer", None)
+        if poll is not None and getattr(self.manager, "renderer", None) is not None:
+            poll(now)   # the renderer's monitor: CV sources' values (and their min/max between reads)
         for sid in list(self.history):
             if sid not in sources:
                 del self.history[sid]
@@ -120,6 +126,11 @@ class SourceTracker:
             if hist is None:
                 hist = self.history[sid] = deque()
             if v is not None:
+                span = getattr(source, "mon_range", None)
+                if span is not None:
+                    # a CV source between two reads: its extremes (a fast LFO wouldn't alias)
+                    hist.append((now, span[0]))
+                    hist.append((now, span[1]))
                 hist.append((now, v))
             while hist and hist[0][0] < now - self.window:
                 hist.popleft()
@@ -202,17 +213,47 @@ def chain_names(chain_manager):
     return names
 
 
-def list_sources(manager, chain_id=None, tracker=None, chain_manager=None):
+def renderer_running(manager):
+    running = getattr(manager, "renderer_running", None)
+    return bool(running()) if callable(running) else False
+
+
+def can_bind(manager, source, zctrl):
+    """True if source can be bound to zctrl (the manager's binding_refusal: CV outputs to CV inputs
+    only, through the renderer)"""
+    refusal = getattr(manager, "binding_refusal", None)
+    if refusal is None:
+        return not getattr(source, "native", False)
+    try:
+        return not refusal(source, zctrl)
+    except Exception:
+        return False
+
+
+def list_sources(manager, chain_id=None, tracker=None, chain_manager=None, target=None):
     """The sources for a controller of chain chain_id, in picker order: the chain's lanes, the
     other chains' lanes (in chain order), the LFOs, the MIDI CC sources, others; by name within a
-    group (lanes by processor, then lane)"""
+    group (lanes by processor, then lane). Plugin port sources (CV outputs) only while the
+    modulation renderer runs (docs/zynmod.md); with a target only the sources it can take (a CV
+    input: CV outputs, without loops; another controller: no CV outputs)"""
     if manager is None:
         return []
     names = chain_names(chain_manager)
     chain_order = {cid: i for i, cid in enumerate(names)}
-    # Plugin port sources (PortSource) need the modulation renderer: not offered yet (docs/zynmod.md)
-    entries = [source_entry(s, chain_id, tracker, names) for s in list(manager.sources.values())
-               if not getattr(s, "native", False)]
+    renderer = renderer_running(manager)
+    if renderer:
+        refresh = getattr(manager, "refresh_port_sources", None)
+        if refresh is not None:
+            refresh()
+    entries = []
+    for s in list(manager.sources.values()):
+        native = getattr(s, "native", False)
+        if native and not (renderer and s.kind == "cv"):
+            continue
+        if target is not None and (native or getattr(target, "is_cv_target", False)) \
+                and not can_bind(manager, s, target):
+            continue
+        entries.append(source_entry(s, chain_id, tracker, names))
 
     def key(e):
         g = GROUP_ORDER.index(e["group"])
@@ -236,12 +277,21 @@ def provides_lanes(processor):
     return bool(getattr(engine, "provides_modulation_sources", False))
 
 
-def target_choices(processors):
+def target_choices(processors, manager=None, source=None):
     """[(processor, [zctrl])]: each processor's controllers that take modulation, in screen order
-    (no repeats), for "bind to..." """
+    (no repeats), for "bind to..."; with the manager its CV inputs too (while the renderer runs);
+    with a source only the targets it can be bound to"""
     out = []
     for proc in processors or ():
         zctrls = []
+        if manager is not None and hasattr(manager, "cv_targets_of"):
+            for z in manager.cv_targets_of(proc):
+                if source is None or can_bind(manager, source, z):
+                    zctrls.append(z)
+        if source is not None and getattr(source, "native", False):
+            if zctrls:
+                out.append((proc, zctrls))
+            continue
         seen = set()
         try:
             screens = proc.get_ctrl_screens()
@@ -257,7 +307,7 @@ def target_choices(processors):
                     continue
                 seen.add(id(z))
                 try:
-                    if z.supports_modulation():
+                    if z.supports_modulation() and (source is None or manager is None or can_bind(manager, source, z)):
                         zctrls.append(z)
                 except Exception:
                     pass
@@ -338,6 +388,9 @@ class ControllerModulation:
         b = self.binding(i)
         if b is None:
             return None
+        set_depth = getattr(self.manager, "set_binding_depth", None)
+        if set_depth is not None:
+            return set_depth(b, depth)
         with self.manager.lock:
             b.depth = max(-1.0, min(1.0, float(depth)))
         return b.depth
@@ -493,7 +546,19 @@ class LearnModulation:
 
     def candidates(self):
         """The moving sources (the list highlights them)"""
-        return self.tracker.moving()
+        return self._bindable(self.tracker.moving())
+
+    def _bindable(self, ids):
+        """The source ids the target can take (CV outputs to CV inputs only, docs/zynmod.md)"""
+        if self.target is None or self.manager is None:
+            return set(ids)
+        out = set()
+        for sid in ids:
+            source = self.manager.get_source(sid)
+            if source is None or not (getattr(source, "native", False) or getattr(self.target, "is_cv_target", False)) \
+                    or can_bind(self.manager, source, self.target):
+                out.add(sid)
+        return out
 
     def poll(self, now=None, sample=True):
         """At the UI's tick: sample the sources, auto-pick a moving one in the source stage. The
@@ -502,7 +567,7 @@ class LearnModulation:
             self.tracker.sample(now)
         if self.state != LEARN_SOURCE or not self.tracker.ready:
             return None
-        moving = self.tracker.moving()
+        moving = self._bindable(self.tracker.moving())
         if self.baseline is None:
             self.baseline = set(moving)
             if len(moving) == 1:
@@ -519,7 +584,7 @@ class LearnModulation:
         zctrl = self.target
         binding = self.manager.add_binding(source_id, zctrl, depth=self.depth) if zctrl is not None else None
         if binding is None:
-            self.message = unsupported_reason(zctrl) or "Can't bind"
+            self.message = unsupported_reason(zctrl) or getattr(self.manager, "last_refusal", "") or "Can't bind"
             self._changed()
             return None
         self.state = LEARN_IDLE

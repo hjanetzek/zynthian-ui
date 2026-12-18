@@ -160,11 +160,12 @@ class ModulationView(QObject):
             self._bindings = d.infos(self.tracker)
             bound = d.bound_sources()
             self._sources = [e for e in mui.list_sources(self.manager, self.chain_id(), self.tracker,
-                                                         self.control.chain_manager) if e["id"] not in bound]
+                                                         self.control.chain_manager, target=d.zctrl)
+                             if e["id"] not in bound]
         elif self.learn.active:
             self._bindings = []
             self._sources = mui.list_sources(self.manager, self.learn.chain_id or self.chain_id(), self.tracker,
-                                             self.control.chain_manager)
+                                             self.control.chain_manager, target=self.learn.target)
         else:
             self._bindings = []
             self._sources = []
@@ -482,7 +483,7 @@ class ModulationView(QObject):
         chains = [chain] if chain is not None else []
         chains += [c for c in list(cm.chains.values()) if c is not chain]
         for ch in chains:
-            choices = mui.target_choices(ch.get_processors())
+            choices = mui.target_choices(ch.get_processors(), self.manager, self.manager.get_source(source_id))
             if not choices:
                 continue
             if ch is not chain:

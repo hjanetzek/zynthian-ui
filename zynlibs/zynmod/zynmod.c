@@ -339,43 +339,95 @@ static inline double set_value_of(const zynmod_map* m, double v) {
     return clampd(v, m->vmin, m->vmax);
 }
 
-/* One target's value at sample i: binds (n_set "set" ones, then n_mod "modulate" ones), their
-   sources' normalised values nb[b->src][i], their depths dep[] */
-static inline double render(const t_tgt* tg, const t_bind* binds_, const double* dep, double base, double base_pos,
-                            double nb[][ZYNMOD_CHUNK], const zynmod_range* const* ranges, int i, double* pos_out,
-                            double* base_out) {
+/* One target over n samples (vals[i], double): binds = its n_set "set" bindings, then its n_mod
+   "modulate" ones, their sources' normalised values nb[b->src][i], their depths dep[]. Also the
+   last sample's position and base. The loops are per binding and per mapping kind (the curve and
+   the kind switched outside them), with the same operations in the same order as Python. */
+static void render_chunk(const t_tgt* tg, const t_bind* binds_, const double* dep, double base, double base_pos,
+                         double nb[][ZYNMOD_CHUNK], const zynmod_range* const* ranges, uint32_t n, double* vals,
+                         double* pos_last, double* base_last) {
     const zynmod_map* m = &tg->map;
     double range = tg->range;
-    double bv = base, bp = base_pos;
-    int k = 0;
+    double bvs[ZYNMOD_CHUNK], bps[ZYNMOD_CHUNK], off[ZYNMOD_CHUNK];
+    if (!n)
+        return;
     if (tg->n_set) {
-        for (; k < tg->n_set; ++k) {
-            const t_bind* b = &binds_[k];
-            /* ModulationManager.tick, mode "set" */
-            double v = apply_curve(b->curve, nb[b->src][i]);
-            if (ranges[b->src]->bipolar)
-                v = (v + 1) / 2;
-            if (dep[k] < 0)
-                v = 1 - v;
-            bv = set_value_of(m, pos2value(m, range, b->lo + (b->hi - b->lo) * clampd(v, 0.0, 1.0)));
+        for (uint32_t i = 0; i < n; ++i) {
+            double bv = base;
+            for (int k = 0; k < tg->n_set; ++k) {
+                const t_bind* b = &binds_[k];
+                /* ModulationManager.tick, mode "set" */
+                double v = apply_curve(b->curve, nb[b->src][i]);
+                if (ranges[b->src]->bipolar)
+                    v = (v + 1) / 2;
+                if (dep[k] < 0)
+                    v = 1 - v;
+                bv = set_value_of(m, pos2value(m, range, b->lo + (b->hi - b->lo) * clampd(v, 0.0, 1.0)));
+            }
+            bvs[i] = bv;
+            bps[i] = value2pos(m, range, bv);
         }
-        bp = value2pos(m, range, bv);
+    } else {
+        for (uint32_t i = 0; i < n; ++i) {
+            bvs[i] = base;
+            bps[i] = base_pos;
+        }
     }
-    *base_out = bv;
+    *base_last = bvs[n - 1];
     if (!tg->n_mod || m->kind == ZYNMOD_MAP_FIXED || range == 0.0) {
-        *pos_out = bp;
-        return bv;
+        memcpy(vals, bvs, n * sizeof *vals);
+        *pos_last = bps[n - 1];
+        return;
     }
     /* ModulationManager.tick: offset = sum of depth x curve(source), in the bindings' order */
-    const t_bind* b = &binds_[k];
-    double off = dep[k] * apply_curve(b->curve, nb[b->src][i]);
-    for (++k, ++b; k < tg->n_set + tg->n_mod; ++k, ++b)
-        off += dep[k] * apply_curve(b->curve, nb[b->src][i]);
+    for (int k = 0; k < tg->n_mod; ++k) {
+        const t_bind* b = &binds_[tg->n_set + k];
+        const double* x = nb[b->src];
+        double dk = dep[tg->n_set + k];
+#define ACCUM(EXPR)                                                                                                    \
+    do {                                                                                                               \
+        if (k == 0)                                                                                                    \
+            for (uint32_t i = 0; i < n; ++i) {                                                                         \
+                double v = x[i];                                                                                       \
+                off[i] = dk * (EXPR);                                                                                  \
+            }                                                                                                          \
+        else                                                                                                           \
+            for (uint32_t i = 0; i < n; ++i) {                                                                         \
+                double v = x[i];                                                                                       \
+                off[i] += dk * (EXPR);                                                                                 \
+            }                                                                                                          \
+    } while (0)
+        switch (b->curve) {
+        case ZYNMOD_CURVE_EXP:
+            ACCUM(copysign(v * v, v));
+            break;
+        case ZYNMOD_CURVE_LOG:
+            ACCUM(copysign(sqrt(fabs(v)), v));
+            break;
+        default:
+            ACCUM(v);
+            break;
+        }
+#undef ACCUM
+    }
     /* zynthian_controller.get_modulated_value */
-    double pos = bp + off;
-    pos = clampd(clampd(pos, 0.0, 1.0), tg->lim_lo, tg->lim_hi);
-    *pos_out = pos;
-    return pos2value(m, range, pos);
+    double lo = tg->lim_lo, hi = tg->lim_hi, pos = 0.0;
+    if (m->kind == ZYNMOD_MAP_LINEAR) {
+        double vmin = m->vmin, vmax = m->vmax;
+        for (uint32_t i = 0; i < n; ++i) {
+            pos = clampd(clampd(bps[i] + off[i], 0.0, 1.0), lo, hi);
+            double v = vmin + pos * range;
+            if (m->integer)
+                v = rint(v);
+            vals[i] = clampd(v, vmin, vmax);
+        }
+    } else {
+        for (uint32_t i = 0; i < n; ++i) {
+            pos = clampd(clampd(bps[i] + off[i], 0.0, 1.0), lo, hi);
+            vals[i] = pos2value(m, range, pos);
+        }
+    }
+    *pos_last = pos;
 }
 
 double zynmod_eval(const zynmod_map* map, double base, int n, const double* src, const zynmod_range* ranges,
@@ -425,8 +477,8 @@ double zynmod_eval(const zynmod_map* map, double base, int n, const double* src,
         rs[j] = &ranges[j];
         nb[j][0] = zynmod_normalise(&ranges[j], src[j]);
     }
-    double pos, bv;
-    double v = render(&tg, bs, dep, base, value2pos(map, tg.range, base), nb, rs, 0, &pos, &bv);
+    double pos, bv, v;
+    render_chunk(&tg, bs, dep, base, value2pos(map, tg.range, base), nb, rs, 1, &v, &pos, &bv);
     free(nb);
     return v;
 }
@@ -582,18 +634,12 @@ static void process_table(const table* t, uint32_t nframes, uint64_t frame) {
             const t_tgt* tg = &t->tgt[k];
             float* y = out[k] + o;
             rt_tgt_state* st = &rt_tgt[tg->slot];
-            double pos = base_pos[k], v = base[k], bv = base[k];
-            if (!tg->n_set && !tg->n_mod) {
-                for (uint32_t i = 0; i < n; ++i)
-                    y[i] = (float)v;
-            } else {
-                const t_bind* bs = &t->bind[tg->b0];
-                const double* d = &dep[tg->b0];
-                for (uint32_t i = 0; i < n; ++i) {
-                    v = render(tg, bs, d, base[k], base_pos[k], nbuf, ranges, i, &pos, &bv);
-                    y[i] = (float)v;
-                }
-            }
+            double vals[ZYNMOD_CHUNK];
+            double pos = base_pos[k], bv = base[k];
+            render_chunk(tg, &t->bind[tg->b0], &dep[tg->b0], base[k], base_pos[k], nbuf, ranges, n, vals, &pos, &bv);
+            for (uint32_t i = 0; i < n; ++i)
+                y[i] = (float)vals[i];
+            double v = n ? vals[n - 1] : base[k];
             if (n) {
                 st->value = v;
                 st->pos = pos;

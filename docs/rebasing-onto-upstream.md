@@ -150,6 +150,16 @@ right on tomita. Check that it applies there alone (`git merge-tree --write-tree
 origin/tomita C`); if it needs another upstream commit, it goes right after that one. The dated table of
 2026-11-29 and its todo editor are in zynthian-stuff `history/strand01-order-2026-11-29.md`.
 
+**Testing strand upstream on ZynthianOS** (since 2026-12-18). After a placement round into upstream,
+before pushing: besides the Arch test VMs (main, the strand tops, dev), run the suite once on
+`strand/upstream`'s top in a ZynthianOS overlay, upstream's real environment (Debian trixie,
+jackd2, no PipeWire): `tools/vm_new.sh --distro zynthianos <name>` (an overlay of the ZynthianOS
+base, docs/zynthianos-vm.md), a worktree of `strand/upstream`, `tools/zynthianos_vm.sh --vm <name>
+sync <worktree>`, `run-tests default` (gui and native if time allows), then `tools/vm_new.sh rm
+<name>`. Failures that come from our test infrastructure on jackd2 (conftest, the JACK test rig)
+are fixed in devtools; real upstream failures go to upstream-candidates.md. Not on the ZynthianOS ARM
+VMs (only when asked).
+
 Which strand a commit belongs to: by file first (`zynqt/` → qt, `tools/` → devtools, `desktop/` →
 port, strand-specific docs with their strand, other `docs/` → docs); code by what it does. Docs
 of one strand stay in that strand (since 2026-12-12; docs keeps the shared ones: logs, plans

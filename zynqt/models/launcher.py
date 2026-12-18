@@ -144,20 +144,21 @@ class Launcher(QObject):
                 self.ui.show_screen("pattern_editor")
 
     def pad_menu(self):
-        """The selected pad's sheet (a long press in the daw layout): edit it (as the bold press),
-        copy, paste, clear, its length and name, and Tk's options of the pad's sequence (the
-        phrase menu of its channel: duration, automate, ...). The phrase launchers: their phrase
-        options"""
+        """The selected pad's sheet (a long press in the daw layout, OPT): edit it (as the bold
+        press), copy, paste, clear, rename, Tk's options of the pad's sequence (the phrase menu of
+        its channel: duration, automate, ...) and the pattern's options (the pattern editor's menu
+        without the editor's own entries: zynqt.screens.pattern_menu). The phrase launchers: their
+        phrase options. False: the pad has nothing to edit (no pattern, no clip)"""
         chain = self.chain_manager.get_active_chain()
         if chain is None:
-            return
+            return False
         if chain.chain_id == 0:
             self.phrase_menu()
-            return
+            return True
         pattern = self.selected_pattern()
         proc = self.selected_clip_processor() if pattern is None else None
         if pattern is None and proc is None:
-            return
+            return False
         zs = self.zynseq
         chan, phrase = chain.midi_chan, zs.phrase
         name = zs.get_sequence_name(zs.scene, phrase, chan) or ""
@@ -173,9 +174,6 @@ class Launcher(QObject):
             opts.append(("Clear pattern", lambda: self.ui.confirm(f"Clear {name or 'the pattern'}?",
                                                                   lambda: self._clear_pattern(pattern, phrase, chan)),
                          None, None))
-            beats = zs.libseq.getBeatsInPattern(pattern)
-            opts.append((f"Length ({self._length_text(beats, phrase)})", lambda: self._pick_length(pattern, phrase),
-                         None, None))
             opts.append((f"Rename ({name})" if name else "Rename", lambda: self._rename(phrase, chan, name), None, None))
         opts.append(("Sequence options", lambda: self.phrase_menu(chan), None, None))
         if pattern is not None:
@@ -183,7 +181,27 @@ class Launcher(QObject):
                          None, None))
             opts.append(("Show as notes", lambda: self.ui.note_view.show_sequence((zs.scene, phrase, chan)),
                          None, None))
+            opts += self.pattern_menu(pattern, phrase, chan).pattern_entries()
         self.ui.show_options(f"Pad: {name}" if name else "Pad", opts)
+        return True
+
+    def pattern_menu(self, pattern, phrase, chan):
+        """The pad's pattern's options (shared with the pattern editor's menu)"""
+        from zynqt.screens.pattern_menu import PatternMenu
+        return PatternMenu(self.ui, pattern, phrase, chan, chan, self._bpb(phrase), changed=self.padsChanged.emit)
+
+    # OPT on the launcher (docs/qt-daw-actions.md "OPT"): the daw layout only (the keypad's MENU
+    # keeps Tk's: the main menu)
+
+    @property
+    def show_menu(self):
+        return self.options_menu if getattr(self.ui, "_layout_mode", "keypad") == "daw" else None
+
+    def options_menu(self):
+        """OPT: the selected pad's sheet (as its long press); the main column, or a pad with nothing
+        to edit: the selected phrase's options"""
+        if not self.pad_menu():
+            self.phrase_menu()
 
     def _bpb(self, phrase):
         zs = self.zynseq
@@ -191,31 +209,6 @@ class Launcher(QObject):
             return zs.state["scenes"][zs.scene]["phrases"][phrase]["bpb"] or zs.bpb or 4
         except Exception:
             return getattr(zs, "bpb", 4) or 4
-
-    def _length_text(self, beats, phrase):
-        bpb = self._bpb(phrase)
-        bars, extra = (beats // bpb if bpb > 1 else 0), beats % bpb
-        beats_text = "" if extra == 0 else ("1 beat" if extra == 1 else f"{extra} beats")
-        bars_text = "" if bars == 0 else ("1 bar" if bars == 1 else f"{bars} bars")
-        return f"{bars_text} + {beats_text}" if bars and extra else bars_text + beats_text
-
-    def _pick_length(self, pattern, phrase):
-        """The pattern's length (the pattern editor's Length), confirmed when it gets shorter
-        than a pattern with notes"""
-        libseq = self.zynseq.libseq
-        current = libseq.getBeatsInPattern(pattern)
-
-        def apply(beats):
-            def do():
-                libseq.setBeatsInPattern(pattern, beats)
-                self.padsChanged.emit()
-            if beats < current and not libseq.isPatternEmpty(pattern):
-                self.ui.confirm("Reducing beats in pattern will truncate pattern", do)
-            else:
-                do()
-        choices = [(self._length_text(b, phrase), b) for b in range(1, 65)]
-        self.ui.show_options("Length", [(label, lambda v=b: apply(v), None, None) for label, b in choices],
-                             max(0, current - 1))
 
     def _clear_pattern(self, pattern, phrase, chan):
         libseq = self.zynseq.libseq

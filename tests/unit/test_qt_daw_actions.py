@@ -288,6 +288,28 @@ class Libseq:
     def getPlayState(self, scene, phrase, chan):
         return 0
 
+    # the pattern options (zynqt.screens.pattern_menu) on the selected pattern
+    selected = None
+    snapshots = 0
+
+    def selectPattern(self, pattern):
+        self.selected = pattern
+
+    def getStepsPerBeat(self):
+        return 4
+
+    def getLastStep(self):
+        return -1
+
+    def getProgramChange(self, step):
+        return 0xFF
+
+    def savePatternSnapshot(self):
+        self.snapshots += 1
+
+    def __getattr__(self, name):
+        return lambda *args: 0
+
 
 def launcher_ui(chains, active, patterns, empty=(), alt=False):
     """The launcher and the pattern editor (its clipboard) on stand-ins"""
@@ -492,6 +514,12 @@ def test_the_kits_alt_keys_still_act_on_the_selected_pad(app, monkeypatch):
     assert lc.pad_mode == ""
 
 
+@pytest.fixture(autouse=True)
+def _scales(monkeypatch):
+    from zynqt.screens import pattern_menu
+    monkeypatch.setattr(pattern_menu, "scale_names", lambda cm, chan: ["Custom - None", "Chromatic", "Major"])
+
+
 def test_a_long_press_opens_the_pads_sheet_in_the_daw_layout(app, monkeypatch):
     ui, lc, toggled = armed_ui(monkeypatch)
     edited = []
@@ -502,8 +530,14 @@ def test_a_long_press_opens_the_pads_sheet_in_the_daw_layout(app, monkeypatch):
     labels = [o[0] for o in options]
     assert title == "Pad: seq0.1"
     assert labels == ["Edit pattern", "Copy to clipboard 1", "Copy to clipboard 2", "Clear pattern",
-                      "Length (4 bars)", "Rename (seq0.1)", "Sequence options", "Show in arranger",
-                      "Show as notes"]
+                      "Rename (seq0.1)", "Sequence options", "Show in arranger", "Show as notes",
+                      # the pattern's options (shared with the pattern editor's menu)
+                      "> PATTERN", "Program Change (None)", "Length (4 bars)", "Steps/Beat (4)",
+                      "Quantization (DISABLED)", "Swing Amount (0%)", "Swing Divisor (0)", "Time Humanization (0)",
+                      "Velocity Humanization (0)", "Note Play Chance (0%)", "Scale (Custom - None)", "Tonic (C)",
+                      "Transpose pattern", "> FILES", "Load pattern", "Save pattern", "Import from SMF",
+                      "Export to SMF"]
+    assert ui.state_manager.zynseq.libseq.selected == 11          # read from the pad's pattern
     ui._layout_mode = "keypad"                     # the keypad layout: edit at once, as Tk's bold press
     lc.longPressPad(2, 0)
     assert edited == [1]
@@ -537,6 +571,46 @@ def test_the_pads_sheet_actions(app, monkeypatch):
     assert phrase_menus == [1]
     lc.longPressPad(0, 0)                          # the phrase launchers: their phrase options
     assert phrase_menus == [1, None]
+
+
+def test_the_pads_sheet_pattern_options(app, monkeypatch):
+    ui, lc, toggled = armed_ui(monkeypatch)
+    libseq = ui.state_manager.zynseq.libseq
+    lc.longPressPad(2, 0)
+    opts = dict((o[0], o[1]) for o in ui.menus[-1][1])
+    # none of the editor's own entries
+    assert not {"Grid zoom", "Edit CC", "Undo all", "New note values", "\u2610 Record MIDI", "Clear pattern ALL"} & set(opts)
+    assert not any(k.startswith(("Chord mode", "Rest-step", "Play mode", "Copy this")) for k in opts)
+    emitted = len(ui.emitted)
+    opts["Length (4 bars)"]()
+    title, lengths = ui.menus[-1]
+    assert title == "Length" and lengths[7][0] == "2 bars"
+    libseq.selected = None
+    lengths[7][1]()                                # not shorter than the notes: at once
+    assert libseq.getBeatsInPattern(11) == 8 and libseq.selected == 11 and len(ui.emitted) > emitted
+    opts["Transpose pattern"]()
+    ui.menus[-1][1][1][1]()                        # up: an undo step of the pad's pattern
+    assert libseq.snapshots == 1
+
+
+def test_opt_on_the_launcher(app, monkeypatch):
+    ui, lc, toggled = armed_ui(monkeypatch)
+    phrase_menus = []
+    monkeypatch.setattr(lc, "phrase_menu", lambda chan=None: phrase_menus.append(chan))
+    ui._layout_mode = "keypad"
+    assert lc.show_menu is None                    # the keypad's MENU: Tk's main menu
+    ui._layout_mode = "daw"
+    assert callable(lc.show_menu)
+    lc.select(2, 0)
+    lc.show_menu()                                 # a pad: its sheet, as its long press
+    assert ui.menus[-1][0] == "Pad: seq0.1" and phrase_menus == []
+    lc.select(0, 0)
+    lc.show_menu()                                 # the main column: the phrase's options
+    assert phrase_menus == [None]
+    ui.chain_manager.chains[3] = chain(3, None)    # an audio chain: no pattern, no clip
+    lc.select(3, 0)
+    lc.show_menu()
+    assert phrase_menus == [None, None]
 
 
 def test_launcher_alt_f_keys_as_tk(app, monkeypatch):

@@ -31,6 +31,8 @@
 #include <vector>
 #include <map>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 
 #include <jack/jack.h>      // provides JACK interface
@@ -81,7 +83,7 @@ uint8_t g_nScene                    = 0;            // Index of currently select
 Pattern* g_pPattern                 = NULL;         // Pointer to currently edited pattern
 uint16_t g_nPhrase                  = 0;            // Index of currently edited phrase
 uint16_t g_nSequence                = 0;            // Index of currently edited sequence
-bool g_bMutex                       = false;        // Mutex lock for access to g_mSchedule
+std::atomic<bool> g_bMutex{false};                // Lock for access to g_mSchedule and the playing sequences (lockSeq)
 bool g_bDebug                       = false;        // True to output debug info
 bool g_bPatternModified             = false;        // True if pattern has changed since last check
 bool g_bDirty                       = false;        // True if anything has been modified
@@ -94,6 +96,17 @@ uint32_t g_nSustainStart            = 0;            // Step when sustain pedal w
 uint32_t g_nLastStepCC              = 0;            // Step when last => WARNING!! Doesn't work if capturing several CC at once!
 uint8_t g_nPlayingSequences         = 0;            // Bitwise flga of playing/starting sequences
 std::map<uint16_t, std::set<uint8_t>> g_amCCmap;    // Map of lists of automation CCs, indexed by learned CC 16-bit packed key [chan,cc]
+
+// Take the lock shared by the JACK process callback (which holds it while it clocks the sequences) and the API
+// calls that change the schedule or the list of playing sequences; wait: sleep between tries
+static void lockSeq(std::chrono::microseconds wait) {
+    while (g_bMutex.exchange(true, std::memory_order_acquire))
+        std::this_thread::sleep_for(wait);
+}
+
+static void unlockSeq() {
+    g_bMutex.store(false, std::memory_order_release);
+}
 
 char g_sName[256];                                  // Buffer to hold sequence name so that it can be sent back for Python to parse
 uint8_t g_nInputRest                = 0xFF;         // MIDI note number that creates rest in pattern
@@ -412,9 +425,7 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
     jack_midi_clear_buffer(pClippyBuffer);
 
     // Get mutex lock to protect access to MIDI output schedule
-    while (g_bMutex)
-        std::this_thread::sleep_for(std::chrono::microseconds(10));
-    g_bMutex = true;
+    lockSeq(std::chrono::microseconds(10));
 
     // Process MIDI input
     jack_midi_event_t midiEvent;
@@ -889,7 +900,7 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
         }
         g_mSchedule.map.erase(g_mSchedule.map.begin(), it);
     }
-    g_bMutex = false;
+    unlockSeq();
     return 0;
 }
 
@@ -1973,14 +1984,12 @@ int16_t getPatternZoom() {
 void sendMidiMsg(MIDI_MESSAGE& msg) {
     // Find first available time slot
     uint32_t tick = g_nBarStartTick + g_nTick;;
-    while (g_bMutex)
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    g_bMutex = true;
+    lockSeq(std::chrono::milliseconds(1));
     g_mSchedule.map.emplace(
         tick,
         SEQ_EVENT{tick, 0, msg}
     );
-    g_bMutex = false;
+    unlockSeq();
 }
 
 // Schedule a note off event after 'duration' ms
@@ -2822,7 +2831,8 @@ bool isEmpty(uint8_t scene, uint8_t phrase, uint8_t sequence) {
     return true;
 }
 
-void setPlayState(uint8_t scene, uint8_t phrase, uint8_t sequence, uint8_t state) {
+// setPlayState() with the lock held
+static void setPlayStateLocked(uint8_t scene, uint8_t phrase, uint8_t sequence, uint8_t state) {
     Sequence* pSequence = g_seqMan.getSequence(scene, phrase, sequence);
     if (pSequence == nullptr)
         return;
@@ -2839,7 +2849,15 @@ void setPlayState(uint8_t scene, uint8_t phrase, uint8_t sequence, uint8_t state
     g_seqMan.setPlayState(pSequence, state);
 }
 
-void togglePlayState(uint8_t scene, uint8_t phrase, uint8_t sequence) {
+// The list of playing sequences is also changed by the process thread (SequenceManager::clock): change it locked
+void setPlayState(uint8_t scene, uint8_t phrase, uint8_t sequence, uint8_t state) {
+    lockSeq(std::chrono::microseconds(10));
+    setPlayStateLocked(scene, phrase, sequence, state);
+    unlockSeq();
+}
+
+// togglePlayState() with the lock held
+static void togglePlayStateLocked(uint8_t scene, uint8_t phrase, uint8_t sequence) {
     Sequence* pSequence = g_seqMan.getSequence(scene, phrase, sequence);
     if (!pSequence)
         return;
@@ -2872,7 +2890,13 @@ void togglePlayState(uint8_t scene, uint8_t phrase, uint8_t sequence) {
             nState = STARTING;
             break;
     }
-    setPlayState(scene, phrase, sequence, nState);
+    setPlayStateLocked(scene, phrase, sequence, nState);
+}
+
+void togglePlayState(uint8_t scene, uint8_t phrase, uint8_t sequence) {
+    lockSeq(std::chrono::microseconds(10));
+    togglePlayStateLocked(scene, phrase, sequence);
+    unlockSeq();
 }
 
 uint32_t getSequenceState(uint8_t scene, uint8_t phrase, uint8_t sequence) {
@@ -2913,9 +2937,16 @@ uint32_t getBeat() {
     return g_nBeat;
 }
 
-void stop() {
+// stop() with the lock held
+static void stopLocked() {
     g_seqMan.stop();
     g_mSchedule.map.clear();
+}
+
+void stop() {
+    lockSeq(std::chrono::microseconds(10));
+    stopLocked();
+    unlockSeq();
 }
 
 uint32_t getSequencePlayPosition(uint8_t scene, uint8_t phrase, uint8_t sequence) {
@@ -3134,11 +3165,9 @@ void updateSequenceInfo() {
 // ** Scene management **
 
 bool setScene(uint8_t scene) {
-    while (g_bMutex)
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    g_bMutex = true;
+    lockSeq(std::chrono::milliseconds(10));
     bool bCreated = g_seqMan.setScene(scene);
-    g_bMutex = false;
+    unlockSeq();
     g_nScene = scene;
     return bCreated;
 }
@@ -3390,49 +3419,39 @@ uint8_t getNumPhrases(uint8_t scene) {
 
 void insertPhrase(uint8_t scene, uint8_t phrase)
 {
-    while (g_bMutex)
-        std::this_thread::sleep_for(std::chrono::microseconds(10));
-    g_bMutex = true;
+    lockSeq(std::chrono::microseconds(10));
     g_seqMan.insertPhrase(scene, phrase);
-    g_bMutex = false;
+    unlockSeq();
     g_bDirty = true;
 }
 
 void duplicatePhrase(uint8_t scene, uint8_t phrase)
 {
-    while (g_bMutex)
-        std::this_thread::sleep_for(std::chrono::microseconds(10));
-    g_bMutex = true;
+    lockSeq(std::chrono::microseconds(10));
     g_seqMan.duplicatePhrase(scene, phrase);
-    g_bMutex = false;
+    unlockSeq();
     g_bDirty = true;
 }
 
 void removePhrase(uint8_t scene, uint8_t phrase) {
-    while (g_bMutex)
-        std::this_thread::sleep_for(std::chrono::microseconds(10));
-    g_bMutex = true;
-    stop(); //!@todo Blunt stop everything to avoid pointers to events in deleted sequences segfault!
+    lockSeq(std::chrono::microseconds(10));
+    stopLocked(); //!@todo Blunt stop everything to avoid pointers to events in deleted sequences segfault!
     g_seqMan.removePhrase(scene, phrase);
-    g_bMutex = false;
+    unlockSeq();
     g_bDirty = true;
 }
 
 void nudgePhrase(uint8_t scene, uint8_t phrase, bool forward) {
-    while (g_bMutex)
-        std::this_thread::sleep_for(std::chrono::microseconds(10));
-    g_bMutex = true;
+    lockSeq(std::chrono::microseconds(10));
     g_seqMan.nudgePhrase(scene, phrase, forward);
-    g_bMutex = false;
+    unlockSeq();
     g_bDirty = true;
 }
 
 void setPhraseBPB(uint8_t scene, uint8_t phrase, uint8_t bpb) {
-    while (g_bMutex)
-        std::this_thread::sleep_for(std::chrono::microseconds(10));
-    g_bMutex = true;
+    lockSeq(std::chrono::microseconds(10));
     g_seqMan.setPhraseTimeSig(scene, phrase, bpb);
-    g_bMutex = false;
+    unlockSeq();
     g_bDirty = true;
 }
 

@@ -66,7 +66,6 @@ SCRIPT = textwrap.dedent("""
 """)
 
 
-@pytest.mark.xfail(strict=True, reason="setPlayState() walks the playing list while the process thread changes it")
 def test_pad_presses_while_the_process_thread_drops_stopped_sequences(zynseq, jack_server):
     """Clip switches from the UI thread while JACK clocks the sequencer: no crash"""
     # The child runs its own jackd: its libzynseq would take the session server's timebase master from the

@@ -347,6 +347,8 @@ zynthian-stuff `results/2026-12-06-layout-modes.md` (5, 6).
 - Presets and banks (2026-12-18, docs/qt-daw-actions.md "Presets and banks"): CHAIN doesn't
   cycle on to the bank list; the control pane's header: ← back (presets → banks), breadcrumbs
   (Options > Bank > Preset: a tap jumps back), ✖ close.
+- The preset and bank options beside the lists (2026-12-18, same section): the selected entry's
+  options in the info pane's place (the presets' without the rescan).
 
 **Next**
 - Multitouch (docs/qt-touch.md "Next"): widget keys that latch without multitouch (uniwidgets'

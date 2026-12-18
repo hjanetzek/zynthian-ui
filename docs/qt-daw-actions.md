@@ -163,6 +163,14 @@ way back:
   bank list wasn't shown on the way (its tap: the switch rule, the bank list);
 - ✖ closes the pane (`zyn.closePane`). No title: the top bar shows it.
 
+Beside the preset list, in the info pane's place: the selected preset's options (OPT's menu:
+Favourite, Save, Rename, Delete, Save new preset, the engine's own) without the rescan (Scan for
+new presets: OPT's menu keeps it); a tap runs the option there (the favourite toggle opens no
+menu). Likewise the bank list: the selected bank's options when it has any (a user bank of an LV2
+plugin or the audio player: Rename, Delete). Generic: a selector screen's side list
+(`sideEntries` [{title, current, header}], `sideTitle`, `sideSelect`, `SelectorSide.qml`), empty by
+default; `Preset.preset_options` / `Bank.bank_options` build both the menu and the side list.
+
 The keypad layout keeps Tk's lists and the V5's CTRL cycle.
 
 ## The mechanism

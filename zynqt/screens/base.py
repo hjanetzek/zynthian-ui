@@ -142,6 +142,7 @@ class SelectorScreen(QObject):
     knobHintsChanged = Signal()
     # A section title to show at the top of the list (a jump to a group: the flat preset list)
     showSection = Signal(int)
+    sideChanged = Signal()
 
     def __init__(self, ui, parent=None):
         super().__init__(parent)
@@ -316,6 +317,29 @@ class SelectorScreen(QObject):
     def currentInfo(self):
         e = self._current()
         return e["info"] if e else ""
+
+    # A side list in place of the info pane (the daw layout: the preset list's banks): entries
+    # [{"title", "current"}], none by default. SelectorScreen.qml shows it when it has entries
+    @Property("QVariantList", notify=sideChanged)
+    def sideEntries(self):
+        return self.side_entries()
+
+    @Property(str, notify=sideChanged)
+    def sideTitle(self):
+        return self.side_title()
+
+    @Slot(int)
+    def sideSelect(self, i):
+        self.side_select(i)
+
+    def side_entries(self):
+        return []
+
+    def side_title(self):
+        return ""
+
+    def side_select(self, i):
+        pass
 
     @Property(int, notify=indexChanged)
     def currentQuality(self):

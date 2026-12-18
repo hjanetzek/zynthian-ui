@@ -180,12 +180,23 @@ Item {
         anchors.top: parent.top
         anchors.bottom: controls.top
         width: root.isGrid || root.compact ? 0 : parent.width * (cats.visible ? Theme.categoryInfoWidth : Theme.infoWidth)
-        visible: !root.isGrid && !root.compact
+        visible: !root.isGrid && !root.compact && !sideList.shown
         icon: root.screen ? root.screen.currentIcon : ""
         info: root.screen ? root.screen.currentInfo : ""
         // Engines: quality stars and complexity gears (-1: none)
         quality: root.screen && root.screen.currentQuality !== undefined ? root.screen.currentQuality : -1
         complexity: root.screen && root.screen.currentComplexity !== undefined ? root.screen.currentComplexity : -1
+    }
+    // The screen's side list in the info pane's place (the presets' banks in the daw layout)
+    SelectorSide {
+        id: sideList
+        readonly property bool shown: !root.isGrid && !root.compact && entries.length > 0
+        visible: shown
+        screen: root.isGrid ? null : root.screen
+        x: info.x
+        anchors.top: parent.top
+        anchors.bottom: controls.top
+        width: info.width
     }
     // Controller widgets under the info pane (+<theme>/SelectorControls.qml; none by default)
     SelectorControls {

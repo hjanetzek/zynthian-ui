@@ -56,7 +56,7 @@ class ListState:
         if what == "select":
             return {"selected": s.index}
         if s.kind == "grid":
-            return {"items": selector_items(s.entries, grid=True), "selected": s.index, "columns": s.columns}
+            return {"items": selector_items(s.entries, grid=True), "selected": s.index, "columns": s.grid_columns or s.columns}
         state = {"items": selector_items(s.entries), "selected": s.index}
         if self.state_key == "zyngui_engine" and what == "all":
             state["categories"] = {"items": list(s.categories), "selected": s.categoryIndex}

@@ -17,31 +17,37 @@ Rectangle {
     // MORE button); name: their entry in MORE's list. ctx: the context area's slots for the
     // screen's actions (zyn.barActions), in between (their prios: half steps), so a narrower
     // bar keeps one slot (for MORE) and leaves the others out with the buttons around them
+    // Groups (2026-12-18): the main menu and the panels, the screen's context, the transport, TEMPO,
+    // ALT / OPT / ZS3 / help; "group": a fixed gap between groups (groupGap), "spacer": the
+    // free width (after the context)
     readonly property var buttons: [
+        { id: "menu", glyph: "", key: -1, fillKey: 0, prio: 0 },
         { id: "mixer", label: "MIX", key: -1, fillKey: 1, prio: 0 },
         { id: "pads", label: "PADS", name: "Pads", key: -1, fillKey: 1, prio: 1.5 },   // a narrow bar: under MORE before STEP, ZS3 and the transport
         { id: "chain", label: "CHAIN", key: -1, fillKey: 2, prio: 0 },
         { id: "step", label: "STEP", name: "Step sequencer", key: -1, fillKey: 6, prio: 1 },
-        { id: "zs3", label: "ZS3", name: "ZS3", key: -1, fillKey: 3, prio: 1 },
+        { id: "group_b", group: true, prio: 0 },
         { id: "ctx0", ctx: 0, prio: 0 },
         { id: "ctx1", ctx: 1, prio: 1.5 },
         { id: "ctx2", ctx: 2, prio: 2.5 },
         { id: "ctx3", ctx: 3, prio: 3.5 },
         { id: "gap", spacer: true, prio: 0 },
-        { id: "options", label: "OPT", name: "Options", key: -1, fillKey: 0, prio: 0 },   // a toggle: lit while the options show
-        { id: "alt", label: "ALT", name: "ALT", key: 4, prio: 4 },
-        { id: "tempo", label: "TEMPO", name: "Tempo", key: 5, prio: 3 },
-        { id: "record", glyph: "", name: "Record", key: 8, prio: 2 },
         { id: "stop", glyph: "", name: "Stop", key: 9, prio: 1 },
+        { id: "record", glyph: "", name: "Record", key: 8, prio: 2 },
         { id: "play", glyph: "", name: "Play", key: 10, prio: 1 },
-        { id: "menu", glyph: "", key: -1, fillKey: 0, prio: 0 },
+        { id: "group_c", group: true, prio: 0 },
+        { id: "tempo", label: "TEMPO", name: "Tempo", key: 5, prio: 3 },
+        { id: "group_d", group: true, prio: 0 },
+        { id: "alt", label: "ALT", name: "ALT", key: 4, prio: 4 },
+        { id: "options", label: "OPT", name: "Options", key: -1, fillKey: 0, prio: 0 },   // a toggle: lit while the options show
+        { id: "zs3", label: "ZS3", name: "ZS3", key: -1, fillKey: 3, prio: 1 },
         { id: "help", glyph: "", name: "Help", key: -1, fillKey: 4, prio: 3 }
     ]
     readonly property var prios: [4, 3.5, 3, 2.5, 2, 1.5, 1]
     // The highest prio that fits, the buttons shown and their width
     readonly property real maxPrio: {
         for (const p of prios) {
-            if (count(p) * Theme.barButtonMinWidth <= width)
+            if (count(p) * Theme.barButtonMinWidth <= buttonsWidth)
                 return p
         }
         return 0
@@ -49,12 +55,15 @@ Rectangle {
     function count(p) {
         let n = 0
         for (const b of buttons)
-            if (!b.spacer && b.prio <= p)
+            if (!b.spacer && !b.group && b.prio <= p)
                 n++
         return n
     }
-    readonly property real buttonWidth: Math.max(1, Math.min(Theme.barButtonWidth, Math.floor(width / count(maxPrio))))
-    readonly property real spacerWidth: Math.max(0, width - count(maxPrio) * buttonWidth)
+    readonly property int groupCount: buttons.filter(b => b.group).length
+    readonly property real groupGap: Math.max(4, Math.round(height * 0.18))
+    readonly property real buttonsWidth: Math.max(1, width - groupCount * groupGap)
+    readonly property real buttonWidth: Math.max(1, Math.min(Theme.barButtonWidth, Math.floor(buttonsWidth / count(maxPrio))))
+    readonly property real spacerWidth: Math.max(0, buttonsWidth - count(maxPrio) * buttonWidth)
 
     // The context area: the screen's actions, then the bar's buttons left out; when they're
     // more than the slots shown, the last slot is MORE (the rest, as an options list)
@@ -70,7 +79,7 @@ Rectangle {
         for (const a of zyn.barActions.items)
             items.push(Object.assign({ action: true }, a))
         for (const b of buttons)
-            if (!b.spacer && b.ctx === undefined && b.prio > maxPrio)
+            if (!b.spacer && !b.group && b.ctx === undefined && b.prio > maxPrio)
                 items.push(b)
         return items
     }
@@ -94,9 +103,9 @@ Rectangle {
                 // a context slot's content (an action, a bar button left out, MORE), or the
                 // button itself
                 readonly property var item: modelData.ctx !== undefined ? bar.ctxItem(modelData.ctx)
-                                            : modelData.spacer ? null : modelData
+                                            : modelData.spacer || modelData.group ? null : modelData
                 visible: shown
-                width: modelData.spacer ? bar.spacerWidth : bar.buttonWidth
+                width: modelData.spacer ? bar.spacerWidth : modelData.group ? bar.groupGap : bar.buttonWidth
                 height: bar.height
                 BarButton {
                     anchors.fill: parent

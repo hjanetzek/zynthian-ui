@@ -51,7 +51,7 @@ layout the result is pixel-identical to the UI before the split.
 |                               the screen (full width)                                 |
 |                                                                                        |
 +----------------------------------------------------------------------------------------+
-| MIX | PADS | CHAIN | STEP | ZS3 |     (context)     | OPT | ALT | TEMPO | ● | ■ | ▶ | ≡ | ⓘ |  bar
+| ≡ MIX PADS CHAIN STEP |  (context)  |      | ■ ● ▶ | TEMPO | ALT OPT ZS3 ⓘ |      bar
 +----------------------------------------------------------------------------------------+
 ```
 
@@ -86,7 +86,9 @@ layout the result is pixel-identical to the UI before the split.
   screen scaling makes the touch targets larger, as Tk's auto font size), buttons at most
   `barButtonWidth`; a narrow window (or screen scaling, Ctrl +/-) shrinks them down to
   `barButtonMinWidth`, then leaves out buttons by priority: ALT first, then TEMPO and ⓘ, then ●,
-  then PADS, then STEP, ZS3, ■, ▶; MIX, CHAIN, OPT and ≡ stay. The context area's four slots are
+  then PADS, then STEP, ZS3, ■, ▶; MIX, CHAIN, OPT and ≡ stay. The groups (2026-12-18): ≡ and the
+  panels, the context, the transport, TEMPO, ALT / OPT / ZS3 / ⓘ, with a gap between them
+  (`groupGap`, a fixed part of the bar's height; the free width after the context). The context area's four slots are
   buttons with priorities in between (one always stays); buttons left out go into the context
   area or under its MORE button (docs/qt-daw-actions.md). On the Duet (1280x800 logical): all 13
   and four slots at 100 %; at 150 % ALT, TEMPO and ⓘ move into the context area; at 200 %

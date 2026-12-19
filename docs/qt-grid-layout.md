@@ -365,8 +365,15 @@ driver's tick thread, built as the screen's (`GridModel(None, 6, 6, pack=False)`
     active set's.
   - **Pack for surface**: a host page holds as many of the section's sets as fit, the screen's
     pages one after the other (those it doesn't show included), flowing left to right in
-    shelves: the JAM two 4 x 2 windows side by side (12 screens a host page, paging 4 or 8), the
-    Mk2 2 x 4 x 2 = 4 x 4.
+    shelves. **The JAM: a pad row two screens**, each strip under its pad column (as an Anton
+    Mini page): with paging 8 a window is one pad row of 8 (its first screen in pad columns 1-4,
+    the second in 5-8; `screen_set` with the surface and the mode), with paging 4 (and the chain
+    controllers, never paged) two sets of 4 side by side (the right one on strips 5-8, strips
+    1-4 empty while it is active). Pad rows 2-7: 6 rows = 12 screens a host page, the same pads
+    with paging 4 and 8. **The Mk2** (4 columns: a window doesn't fit a row): a window 4 x 2
+    (encoders 1-4 its upper row, 5-8 the lower), two a host page (4 x 4).
+    (2026-12-20; before, the JAM's windows were 4 x 2 blocks side by side, so pads and strips
+    didn't line up.)
   - **An Anton source's pages are designed layouts: always mirrored** (`has_own_pages`).
 - **The Mini shape** (either mode): on a surface 8 wide one row of 8 a Mini page (pots 1-4, then
   5-8; up to 6 a host page on the JAM), the active Mini page's context buttons in the bottom row's

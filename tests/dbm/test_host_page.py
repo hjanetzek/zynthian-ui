@@ -1134,9 +1134,10 @@ class PlacementTest(unittest.TestCase):
         self.assertEqual((pad(self.seen, 0), self.seen[M.HOST_CELL_KIND | 112 << 16]), (None, 0))
 
     def test_jam_full_pack_paging_8(self):
-        """Pack for surface: 4 x 2 windows side by side, 6 a host page (Helm's S0-S11 across the
-        screen's pages 1-3); the set moves across the screen's pages in the same host page (the same
-        epoch)"""
+        """Pack for surface: a window one pad row of 8 (its first screen in pad columns 1-4, the
+        second in 5-8: each strip under its pad), 6 a host page in pad rows 2-7 (Helm's S0-S11
+        across the screen's pages 1-3); the set moves across the screen's pages in the same host
+        page (the same epoch)"""
         self.placement("pack")
         self.paging8()
         self.run_commands(show_line(FULL))
@@ -1145,8 +1146,10 @@ class PlacementTest(unittest.TestCase):
         self.assertEqual((seen[M.HOST_PAGE_COUNT], seen[M.HOST_SET_COUNT]), (4, 6))
         self.assertEqual(cells(seen, M.HOST_PAGE_NAME, 0, 2),
                          ["Helm S0/S1/S2/S3/S4/S5/S6/S7/S8/S9/S10/S11", "Helm S12/S13"])
-        self.assertEqual([pad(seen, 8 * s) for s in range(6)], [(0, 1), (4, 1), (0, 3), (4, 3), (0, 5), (4, 5)])
-        self.assertEqual(cells(seen, M.HOST_CELL_NAME, 40, 4), ["p100", "mode10", "toggle10", "float10"])
+        self.assertEqual([pad(seen, 8 * s) for s in range(6)], [(0, y) for y in range(1, 7)])
+        self.assertEqual([pad(seen, c) for c in range(8, 16)], [(x, 2) for x in range(8)], "S2 then S3")
+        self.assertEqual(cells(seen, M.HOST_CELL_NAME, 40, 8),
+                         ["p100", "mode10", "toggle10", "float10", "p110", "mode11", "toggle11", "float11"])
         self.assertEqual(set_slots(seen, 1), list(range(8, 16)))
         epoch = seen[M.HOST_PAGE_EPOCH]
         self.run_commands("int\thostpage\tset\t3")
@@ -1154,11 +1157,49 @@ class PlacementTest(unittest.TestCase):
         # A turn on a cell of another screen page: its controller
         self.cell(40, epoch, "turn 3")
         self.assertEqual(self.state.synth.controllers_dict["p100"].value, 67)
-        # Mirror again: a page a host page
+        # Mirror again: a page a host page, a window 4 x 2 as on the screen
         from zyngine import zynthian_ctrl_paging as paging
         paging.configure_placement(paging.MIRROR)
         self.report()
         self.assertEqual((seen[M.HOST_PAGE_COUNT], seen[M.HOST_SET_COUNT], self.sel()), (6, 2, (1, 1, 1, 0)))
+        self.assertEqual([pad(seen, c) for c in (0, 4, 8, 12)], [(0, 1), (0, 2), (0, 3), (0, 4)])
+
+    def test_pack_paging_4_chain_controllers_and_mk2(self):
+        """Pack with paging 4 on the JAM: a screen a set of 4, two a pad row (the same pads as
+        paging 8), each strip under its pad (strips 5-8 the right one's). The chain controllers
+        (a page a set of 4, not paged): the same, their pages side by side. The Mk2 with paging 8:
+        a window 4 x 2, encoders 1-4 its upper row, 5-8 the lower"""
+        self.placement("pack")
+        chain = HostPagesTest.zctrl_chain(self)
+        self.run_commands(show_line(FULL))
+        seen = self.seen
+        epoch = self.report()[M.HOST_PAGE_EPOCH]
+        pages = self.commands.host_pages
+        self.assertTrue(pages.assign(5, epoch, 2))      # mode1: chain page 1, slot 3
+        self.assertTrue(pages.assign(0, epoch, 4))      # p00: chain page 2, slot 1
+        self.assertEqual(len(chain.zctrl_pages.pages), 2)
+        self.report()
+        self.run_commands("int\thostpage\tsection\t1")
+        self.report()
+        self.assertEqual(seen[M.HOST_SET_COUNT], 12, "12 screens a host page")
+        self.assertEqual([pad(seen, 4 * s) for s in range(4)], [(0, 1), (4, 1), (0, 2), (4, 2)])
+        self.assertEqual((set_slots(seen, 0), set_slots(seen, 1)),
+                         ([0, 1, 2, 3, -1, -1, -1, -1], [-1, -1, -1, -1, 4, 5, 6, 7]))
+        # The chain controllers: two pages side by side in pad row 2
+        self.run_commands("int\thostpage\tsection\t0")
+        self.report()
+        self.assertEqual(seen[M.HOST_SET_COUNT], 2)
+        self.assertEqual([pad(seen, c) for c in (0, 3, 4, 7)], [(0, 1), (3, 1), (4, 1), (7, 1)])
+        self.assertEqual((seen[M.HOST_CELL_NAME | 2 << 16], seen[M.HOST_CELL_NAME | 4 << 16]), ("mode1", "p00"))
+        self.assertEqual(set_slots(seen, 1), [-1, -1, -1, -1, 4, 5, 6, 7], "strip 5: chain page 2's slot 1")
+        # The Mk2, paging 8: a window 4 x 2, two a host page
+        self.paging8()
+        self.run_commands(SHOW_OFF, show_line(MK2), "int\thostpage\tsection\t1")
+        seen = self.seen
+        self.report()
+        self.assertEqual(seen[M.HOST_SET_COUNT], 2)
+        self.assertEqual([pad(seen, c) for c in (0, 4, 7, 8, 15)], [(0, 0), (0, 1), (3, 1), (0, 2), (3, 3)])
+        self.assertEqual(set_slots(seen, 1), list(range(8, 16)))
 
     def test_mk2(self):
         """The Mk2's 4 x 4 pads: the screen's page, no navigation pads; encoders 1-4 a screen

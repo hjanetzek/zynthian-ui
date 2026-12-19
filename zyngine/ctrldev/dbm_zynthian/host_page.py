@@ -901,7 +901,7 @@ class ZynHostPages:
                 for group in pl.host_pages(run, surface, mode):
                     out.append(HostPage(s, [run[i] for i in group], mode))
             for p, page in enumerate(pages):
-                sets, k = self._page_sets(s, p, page)
+                sets, k = self._page_sets(s, p, page, mode)
                 if k != kind or not sets:
                     flush()
                     run, kind = [], k
@@ -912,9 +912,10 @@ class ZynHostPages:
             flush()
         self.g_pages = out
 
-    def _page_sets(self, slot, p, page):
+    def _page_sets(self, slot, p, page, mode):
         """A model page's sets and their kind ("mini", "screens", "rows"); [] for a page without
-        cells (no controllers, the Lanes)"""
+        cells (no controllers, the Lanes). ``mode``: the placement (a paging window packed on the
+        JAM: one pad row)"""
         pl = self.pl
         if self._row_page(page):
             return [pl.mini_set(p, self.surface)], "mini"
@@ -922,7 +923,8 @@ class ZynHostPages:
             sets = []
             row_sets = self._row_sets(slot, page)
             for w in range(max(row_sets) + 1 if row_sets else 0):
-                sets.append(pl.screen_set(p, [r for r, rs in enumerate(row_sets) if rs == w]))
+                sets.append(pl.screen_set(p, [r for r, rs in enumerate(row_sets) if rs == w], surface=self.surface,
+                                          mode=mode))
             return sets, "screens"
         if page.empty and not self._detail_on(slot, p):
             return [], None

@@ -9,17 +9,18 @@ STRIPS = gp.Surface(0, 0, 8)
 MK2 = gp.Surface(4, 4, 8)
 
 
-def screen_page(page, screens, paging=4):
+def screen_page(page, screens, paging=4, surface=None, mode=gp.MIRROR):
     """A screen page's sets: rows of 4, while 8 are paged two rows (the window)"""
     per = paging // 4
-    return [gp.screen_set(page, range(r, min(r + per, screens))) for r in range(0, screens, per)]
+    return [gp.screen_set(page, range(r, min(r + per, screens)), surface=surface, mode=mode)
+            for r in range(0, screens, per)]
 
 
-def slot_sets(screens, paging=4):
+def slot_sets(screens, paging=4, surface=None, mode=gp.MIRROR):
     """A slot of `screens` zynthian screens on 4 x 4 pages (4 screens a page)"""
     out = []
     for p, first in enumerate(range(0, screens, 4)):
-        out += screen_page(p, min(4, screens - first), paging)
+        out += screen_page(p, min(4, screens - first), paging, surface, mode)
     return out
 
 
@@ -53,18 +54,27 @@ def test_mirror_jam_paging_8_two_rows_a_set():
     assert p.slots[0] == list(range(8)), "encoders 1-4 the upper row, 5-8 the lower"
 
 
-def test_pack_jam_side_by_side():
-    """4 x 2 windows side by side on the JAM's 8 columns: 6 windows (12 screens) a host page,
-    across the model's pages"""
-    sets = slot_sets(14, paging=8)
+def test_pack_jam_rows_of_8():
+    """Paging 8 on the JAM's 8 columns: a window one pad row (its first screen in columns 1-4,
+    the second in 5-8), each strip under its pad; 6 windows (12 screens) a host page, across the
+    model's pages; a window of one screen (13 screens) 4 wide"""
+    sets = slot_sets(14, paging=8, surface=JAM, mode=gp.PACK)
     pages = gp.host_pages(sets, JAM, gp.PACK)
     assert [len(p) for p in pages] == [6, 1]
     p = gp.place([sets[i] for i in pages[0]], JAM, gp.PACK)
-    assert [pads[0] for pads in p.pads] == [(0, 1), (4, 1), (0, 3), (4, 3), (0, 5), (4, 5)]
+    assert p.pads[0] == [(x, 1) for x in range(8)] and p.pads[1] == [(x, 2) for x in range(8)]
+    assert [pads[0] for pads in p.pads] == [(0, y) for y in range(1, 7)]
     assert {s.page for s in (sets[i] for i in pages[0])} == {0, 1, 2}
-    assert p.slots[1] == list(range(8))
-    # paging 4: rows of 4, two a pad row, 12 a host page; a strip under each pad
-    sets = slot_sets(14)
+    assert sets[1].model == [(2, c) for c in range(4)] + [(3, c) for c in range(4)]
+    assert p.slots[1] == list(range(8)), "strips 1-4 the first screen, 5-8 the second"
+    sets = slot_sets(13, paging=8, surface=JAM, mode=gp.PACK)
+    p = gp.place([sets[i] for i in gp.host_pages(sets, JAM, gp.PACK)[1]], JAM, gp.PACK)
+    assert p.pads[0] == [(x, 1) for x in range(4)] and p.slots[0][:5] == [0, 1, 2, 3, None]
+    # mirror keeps the screen's page: the window 4 x 2
+    assert gp.screen_set(0, [0, 1], surface=JAM, mode=gp.MIRROR).places[4] == (0, 1)
+    # paging 4: rows of 4, two a pad row (the same pads as paging 8), 12 a host page; a strip
+    # under each pad
+    sets = slot_sets(14, surface=JAM, mode=gp.PACK)
     pages = gp.host_pages(sets, JAM, gp.PACK)
     assert [len(p) for p in pages] == [12, 2]
     p = gp.place([sets[i] for i in pages[0]], JAM, gp.PACK)
@@ -73,8 +83,9 @@ def test_pack_jam_side_by_side():
 
 
 def test_mk2_mirror_and_pack():
-    """The Mk2's 4 x 4: a screen page (mirror), 2 x 4 x 2 windows (pack); no navigation pads"""
-    sets = slot_sets(6, paging=8)
+    """The Mk2's 4 x 4: a screen page (mirror), 2 x 4 x 2 windows (pack: a window doesn't fit a
+    row of 4; encoders 1-4 its upper row, 5-8 the lower); no navigation pads"""
+    sets = slot_sets(6, paging=8, surface=MK2, mode=gp.PACK)
     assert [len(p) for p in gp.host_pages(sets, MK2, gp.MIRROR)] == [2, 1]
     assert [len(p) for p in gp.host_pages(sets, MK2, gp.PACK)] == [2, 1]
     p = gp.place(sets[:2], MK2, gp.PACK)

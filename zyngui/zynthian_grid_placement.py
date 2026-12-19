@@ -33,7 +33,8 @@ the result (HostCellPad, HostSetSlot); the core only draws it. docs/qt-grid-layo
   0 x 0 / 8, the Maschine Mk2 4 x 4 / 8.
 - **A control set** (SetShape): the places the encoders turn together, a block of the surface:
   a row of a screen page (``screen_set``: 4 places; while 8 are paged two rows, the paging
-  window), a row of an Anton mk2 page (``native_set``: 6), an Anton Mini page (``mini_set``: its
+  window: packed on a surface 8 pads wide one pad row of 8, the first screen's 4 then the
+  second's, so each strip is under its pad), a row of an Anton mk2 page (``native_set``: 6), an Anton Mini page (``mini_set``: its
   4 x 2 pots, on a surface 8 pads wide one row of 8, else 4 x 2 with its 4 context buttons
   below). Each place stands for a place of the model page (``model``: (row, column)).
 - **The frame** (frame): a surface 8 x 8 or larger has a **page row** (the top row: the section's
@@ -46,8 +47,10 @@ the result (HostCellPad, HostSetSlot); the core only draws it. docs/qt-grid-layo
     (a page wider than half the area centred: an mk2 page's 6 columns on the JAM's pads 2-7). A
     page taller than the area shows the rows from the active set's (as many as fit);
   - **pack**: a host page holds as many sets of the slot as fit, its pages one after the other
-    (the screen's pages not shown included): the sets flow left to right in shelves (the JAM:
-    two 4 x 2 windows side by side, 12 screens a host page; the Mk2: 2 x 4 x 2 = 4 x 4);
+    (the screen's pages not shown included): the sets flow left to right in shelves. The JAM: a
+    pad row two screens (paging 8: a window of two screens one row of 8; paging 4 and the chain
+    controllers: two sets of 4 side by side), 12 screens a host page, each strip under its pad;
+    the Mk2: a window 4 x 2 (encoders 1-4 its upper row, 5-8 the lower), two a host page;
   - **Mini pages** keep their own design in both: on 8 columns one row of 8 per Mini page, up to
     the area's rows a host page, the active one's context buttons in the section row; on fewer
     columns one Mini page a host page, 4 x 2 with its buttons below.
@@ -100,11 +103,15 @@ class SetShape:
         return f"SetShape({self.page}, {self.width}x{self.height} at {self.origin}{' mini' if self.mini else ''})"
 
 
-def screen_set(page, rows, columns=SCREEN_COLUMNS):
+def screen_set(page, rows, columns=SCREEN_COLUMNS, surface=None, mode=MIRROR):
     """A screen page's set: its rows (the paging window: one, or two while 8 are paged), each of
-    ``columns`` places"""
+    ``columns`` places; packed on a surface with pads wide enough for all its rows (the JAM's 8)
+    one pad row, the rows side by side (the strips under their pads)"""
     rows = list(rows)
-    places = [(c, i) for i, _r in enumerate(rows) for c in range(columns)]
+    if mode == PACK and surface is not None and surface.pads_y > 0 and 0 < len(rows) * columns <= surface.pads_x:
+        places = [(i * columns + c, 0) for i, _r in enumerate(rows) for c in range(columns)]
+    else:
+        places = [(c, i) for i, _r in enumerate(rows) for c in range(columns)]
     model = [(r, c) for r in rows for c in range(columns)]
     return SetShape(page, places, model, origin=(0, rows[0] if rows else 0))
 

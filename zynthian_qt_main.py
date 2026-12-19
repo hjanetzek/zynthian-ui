@@ -16,6 +16,7 @@
 
 import logging
 import glob
+import locale
 import os
 import signal
 import sys
@@ -400,6 +401,10 @@ def main():
         QQmlDebuggingEnabler.enableDebugging(True)
         logging.warning("QML debugging enabled (ZYNTHIAN_QT_QMLPREVIEW=1)")
     app = QGuiApplication(sys.argv)
+    # Qt sets the C locale from the environment (setlocale(LC_ALL, "")). C libraries in this process
+    # then format and parse numbers in it: with LC_NUMERIC=de_DE printf writes 0,5, and JSON from
+    # libanton's anton_stats (the Anton engine's port routes) became invalid. Numbers in C: "C".
+    locale.setlocale(locale.LC_NUMERIC, "C")
     app.setApplicationName("zynthian")
     # The Wayland app_id: compositors match windows by it (zynthian-niri's window rules)
     app.setDesktopFileName("zynthian")

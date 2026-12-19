@@ -1,4 +1,4 @@
-"""Chain control's electra layout (zynqt.screens.control_grid_pages, docs/qt-grid-layout.md): the
+"""Chain control's Grid layout (zynqt.screens.control_grid_pages, docs/qt-grid-layout.md): the
 Electra-like pages follow chain control's page, the four controller slots (encoders, MIDI learn,
 options) hold the active row's window, arrows walk the rows, touch selects rows, ZYNPOT 4/5 turn
 the row's last columns; the other layouts are unchanged."""
@@ -164,59 +164,62 @@ def test_layout_and_header(screen):
     em = cc.grid_pages
     assert [g["name"] for g in em.groups] == ["Lead", "Pad"] and em.groups[0]["current"]
     assert [(s["name"], s["kind"]) for s in em.slots] == [("Lead", "proc"), ("Mixer", "mixer")]
-    assert em.columns == 6 and em.rows == 6 and em.pageRows == 4    # 20 controls: rows of 6, 6, 6, 2
+    # zynthian's screens a row each, 4 a page: 5 screens on pages of 4 and 1 rows
+    assert em.columns == 4 and em.rows == 4 and em.pageRows == 4
+    assert len(em.pages) == 2
     # the four controllers: the active row's first window
     assert syms(cc) == ["c1_0_0", "c1_0_1", "c1_0_2", "c1_0_3"]
 
 
-def test_encoders_turn_the_window_and_zynpot_4_5_the_rest(screen):
+def test_encoders_turn_the_row(screen):
     cc, a, b, cm = screen
     z = a.procs[0].screens["Osc 0"][2]
     v = z.value
     cc.zynpot(2, 3)
     assert z.value > v and cc.grid_pages.model.selected == 2
-    z5 = a.procs[0].screens["Osc 1"][1]     # row 0, column 5
-    v = z5.value
+    # (a row of 4: ZYNPOT 4 and 5 have no column; nothing else turns)
+    others = [(x, x.value) for zs in a.procs[0].screens.values() for x in zs if x is not z]
     cc.zynpot(5, 1)
-    assert z5.value > v and cc.grid_pages.model.selected == 5
+    assert all(x.value == v0 for x, v0 in others)
 
 
-def test_arrows_walk_windows_rows_and_slots(screen):
+def test_arrows_walk_rows_pages_and_slots(screen):
     cc, a, b, cm = screen
-    cc.navigate("down")                     # row 0, columns 4-5
+    cc.navigate("down")                     # row 1: Osc 1 (a row of 4: one window)
     m = cc.grid_pages.model
-    assert (m.row, m.window) == (0, 1)
-    assert syms(cc) == ["c1_1_0", "c1_1_1", None, None]
-    # chain control's page follows: the window's first controller's screen (Osc 1)
+    assert (m.page, m.row, m.window) == (0, 1, 0)
+    assert syms(cc) == [f"c1_1_{j}" for j in range(4)]
+    # chain control's page follows: the row's screen
     assert cc.pages.entries[cc.page]["title"] == "Osc 1"
     cc.navigate("down")
-    assert (m.row, m.window) == (1, 0) and syms(cc) == ["c1_1_2", "c1_1_3", "c1_2_0", "c1_2_1"]
-    assert cc.pages.entries[cc.page]["title"] == "Osc 1"    # row 1 starts with Osc 1's controllers
-    for _ in range(10):
-        cc.navigate("down")
+    cc.navigate("down")
+    assert (m.page, m.row) == (0, 3) and cc.pages.entries[cc.page]["title"] == "Osc 3"
+    cc.navigate("down")                     # Osc 4: the next 4 x 4 page
+    assert (m.page, m.row) == (1, 0) and syms(cc) == [f"c1_4_{j}" for j in range(4)]
+    cc.navigate("down")
     assert m.slot == 1 and syms(cc) == ["m1_gain", "m1_level", None, None]
     assert cc.ui.current_processor is a.procs[1]
     cc.navigate("up")
-    assert m.slot == 0 and m.row == 3
+    assert (m.slot, m.page, m.row) == (0, 1, 0)
 
 
 def test_page_list_moves_the_model(screen):
     cc, a, b, cm = screen
     m = cc.grid_pages.model
     rows = [r for r, e in enumerate(cc.pages.entries) if not e["separator"]]
-    cc.setPage(rows[3])                     # Osc 3: starts at row 2, column 0
-    assert (m.row, m.window) == (2, 0) and syms(cc)[0] == "c1_3_0"
-    cc.setPage(rows[2])                     # Osc 2: row 1 column 2 (window 0)
-    assert (m.row, m.window) == (1, 0)
+    cc.setPage(rows[3])                     # Osc 3: row 3 of page 0
+    assert (m.page, m.row, m.window) == (0, 3, 0) and syms(cc)[0] == "c1_3_0"
+    cc.setPage(rows[4])                     # Osc 4: row 0 of page 1
+    assert (m.page, m.row) == (1, 0) and syms(cc)[0] == "c1_4_0"
 
 
 def test_touch_selects_the_row_and_presses(screen):
     cc, a, b, cm = screen
     proxies = cc.grid_pages.cells
     m = cc.grid_pages.model
-    proxies[3 * 6 + 1].tappedAt(0.0)        # row 3, column 1
-    assert m.row == 3 and syms(cc)[1] == "c1_4_3"
-    assert proxies[3 * 6 + 1].current and proxies[3 * 6 + 1].selected
+    proxies[3 * 4 + 1].tappedAt(0.0)        # row 3, column 1
+    assert m.row == 3 and syms(cc)[1] == "c1_3_1"
+    assert proxies[3 * 4 + 1].current and proxies[3 * 4 + 1].selected
     z = proxies[0].zctrl
     v = z.value
     proxies[0].nudgeAt(2, 0.0)              # a drag on another row: the active row stays
@@ -255,7 +258,7 @@ def test_switch_layouts_back(screen):
     cc.set_layout_setting("v5")
     assert cc.controlLayout == "v5" and not cc.gridPagesLayout and not cc.gridShown
     # the four controllers are the page's again
-    assert syms(cc) == [z.symbol for z in a.procs[0].screens["Osc 1"]]
+    assert syms(cc) == [z.symbol for z in a.procs[0].screens["Osc 2"]]
     cc.set_layout_setting("grid4x2")            # gone: the default (the theme's v5)
     assert cc.layout_setting == "" and cc.controlLayout == "v5"
     cc.set_layout_setting("grid")
@@ -300,17 +303,16 @@ def test_shared_grid_row(screen, app):
     cc, a, b, cm = screen
     sel = gd.shared_selection
     m = cc.grid_pages.model
-    assert sel.grid_row(1) == gd.GridRow(1, 0, 0, 0, "grid")
-    cc.navigate("down")
-    cc.navigate("down")                     # row 1 (windows of 4)
-    assert sel.grid_row(1)[1:] == (0, 0, 1, "grid")
+    assert sel.grid_row(1) == gd.GridRow(1, 0, 0, 0, "grid44")
+    cc.navigate("down")                     # row 1 (a screen a row)
+    assert sel.grid_row(1)[1:] == (0, 0, 1, "grid44")
     sel.request_grid_row(1, 0, 0, 3)
     end = time.monotonic() + 3
     while m.row != 3 and time.monotonic() < end:
         app.processEvents(QtCore.QEventLoop.AllEvents, 20)
-    assert m.row == 3 and sel.grid_row(1)[1:] == (0, 0, 3, "grid")
-    assert cc.pages.entries[cc.page]["title"] == "Osc 4"     # row 3 starts with Osc 4's controllers
-    sel.request_grid_row(1, 0, 0, 9)                          # no such row: nothing
+    assert m.row == 3 and sel.grid_row(1)[1:] == (0, 0, 3, "grid44")
+    assert cc.pages.entries[cc.page]["title"] == "Osc 3"     # row 3: Osc 3
+    sel.request_grid_row(1, 0, 0, 5)                          # no such row: nothing
     sel.request_grid_row(2, 0, 0, 1)                          # another chain: dropped
     for _ in range(5):
         app.processEvents(QtCore.QEventLoop.AllEvents, 20)
@@ -321,3 +323,29 @@ def test_shared_grid_row(screen, app):
     for _ in range(5):
         app.processEvents(QtCore.QEventLoop.AllEvents, 20)
     assert sel.grid_row(1) == gd.GridRow(1, -1, -1, -1, "")
+
+
+def test_paging_8_lights_two_rows_and_the_window_moves_the_rows(screen, monkeypatch):
+    """Controller paging 8 (zynthian_ctrl_paging): the active set is the window's two rows
+    (activeRows, the cells' selected); a page move elsewhere (CTRL_PAGE, a surface's page buttons:
+    move_window) moves chain control's screen and with it the rows and the 4 x 4 page"""
+    from zyngui import zynthian_ctrl_paging as paging
+    from zyngui import zynthian_gui_config
+    cc, a, b, cm = screen
+    em = cc.grid_pages
+    assert em.activeRows == [0]
+    monkeypatch.setattr(paging, "_announced", {})
+    monkeypatch.setattr(zynthian_gui_config, "ctrl_page_size", 8, raising=False)
+    cc._shown = True
+    em.poll()                               # (a paging change is seen at the next poll)
+    assert em.activeRows == [0, 1]
+    assert [p.selected for p in em.cells[:16:4]] == [True, True, False, False]
+    proc = a.procs[0]
+    assert paging.move_window(proc, 1) and proc.screen == 2
+    cc._refresh()
+    m = em.model
+    assert (m.page, m.row) == (0, 2) and em.activeRows == [2, 3]
+    assert cc.pages.entries[cc.page]["title"] == "Osc 2"
+    assert paging.move_window(proc, 1) and proc.screen == 4
+    cc._refresh()
+    assert (m.page, m.row) == (1, 0) and em.activeRows == [0]

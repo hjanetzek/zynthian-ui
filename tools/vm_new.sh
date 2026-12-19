@@ -4,19 +4,30 @@ usage_text='A fresh, up-to-date test VM in seconds: a copy-on-write overlay of t
 test dependencies, the SSH key and the VM settings; the overlay keeps only this VM'"'"'s changes.
 Default: Arch (arch-builds'"'"' zynthian base); Nura with --distro nura (see --distro).
 
-Usage: vm_new.sh [options] NAME          create $ZYN_VM_BASE/NAME (overlay of the current base) and
+Usage: vm_new.sh [options] --owner WHO --purpose TEXT [new] NAME
+                                         create $ZYN_VM_BASE/NAME (overlay of the current base) and
                                          start it headless (prints the ports)
        vm_new.sh [options] start NAME    start an existing one
        vm_new.sh stop NAME               shut it down (sudo poweroff, then kill)
        vm_new.sh rm NAME                 kill it (no shutdown) and delete its directory
-       vm_new.sh list                    the overlays of both distros: distro, base version,
-                                         size, running, ports (--distro D: only D'"'"'s)
+       vm_new.sh list (or ls)            the overlays of all distros: distro, owner, purpose, state,
+                                         created, last activity, ports (--distro D: only D'"'"'s)
+       vm_new.sh idle [HOURS]            running overlays without activity (serial console or disk
+                                         written) for HOURS (default 12); stops nothing
        vm_new.sh ssh NAME [CMD...]       a shell (or CMD) in it
        vm_new.sh port NAME [ssh|web|ws|kasm|osc]
                                          a forwarded port, default SSH (for scripts: ssh -p $(vm_new.sh port NAME) ...)
 
 NAME: a directory name under $ZYN_VM_BASE (default /mnt/ssd860/qemu), or a path with a /.
 Only directories vm_new.sh made (disk.qcow2 + vm.env) are started, stopped or removed.
+A new VM (all distros, as arch-builds'"'"' tools/vm.sh new): a descriptive NAME (6-40 characters of
+a-z 0-9 -, at least one hyphen, not first or last: qt6-compare-tk, mixer-fix-test; not ls, pc2,
+test), who runs it and why. Existing VMs keep working (only new checks the name; no owner: "?").
+
+  --owner WHO       who runs it: your session or agent name, A-Z a-z 0-9 . _ -, at most 40
+                    (default $ZYN_VM_OWNER, else $VM_OWNER); OWNER= in NAME/vm.env; new only
+  --purpose TEXT    one line, at most 200 characters, why it exists (default $ZYN_VM_PURPOSE),
+                    e.g. "Qt/Tk compare pair 2"; in NAME/purpose (never sourced); new only
 
   --distro D  arch (default; ZYN_VM_DISTRO), nura or zynthianos. arch: an overlay of arch-builds'"'"' zynthian
               base, made and run by its tools/vm.sh (ARCH_BUILDS_DIR, default
@@ -53,7 +64,7 @@ tools_dir=$(cd "$(dirname "$0")" && pwd)
 usage() { printf '%s\n' "$usage_text"; exit "${1:-0}"; }
 
 start=1 base_file= opt_ssh= opt_web= opt_ws= runopts=
-cmd= name_arg= port_kind= distro=${ZYN_VM_DISTRO:-} arch_opts=
+cmd= name_arg= port_kind= distro=${ZYN_VM_DISTRO:-} arch_opts= idle_hours=
 # Options anywhere (before or after NAME); after "ssh NAME" the rest is the command
 while [ $# -gt 0 ]; do
 	case $1 in
@@ -68,14 +79,24 @@ while [ $# -gt 0 ]; do
 		-g) runopts="$runopts -D gtk" arch_opts="$arch_opts --gtk" ;;
 		--distro) [ $# -ge 2 ] || usage 1; distro=$2; shift ;;
 		--distro=*) distro=${1#--distro=} ;;
+		--owner) [ $# -ge 2 ] || usage 1; vm_owner=$2; shift ;;
+		--owner=*) vm_owner=${1#--owner=} ;;
+		--purpose) [ $# -ge 2 ] || usage 1; vm_purpose=$2; shift ;;
+		--purpose=*) vm_purpose=${1#--purpose=} ;;
 		-h | --help) usage ;;
 		-*) usage 1 ;;
 		*)
 			if [ -z "$cmd" ]; then
 				case $1 in
-					start | stop | rm | list | ssh | port) cmd=$1 ;;
+					start | stop | rm | list | ssh | port | idle | new) cmd=$1 ;;
+					ls) cmd=list ;;
 					*) cmd=new name_arg=$1 ;;
 				esac
+			elif [ "$cmd" = idle ] && [ -z "$idle_hours" ]; then
+				case $1 in "" | *[!0-9]*) die "idle HOURS: a whole number of hours" ;; esac
+				idle_hours=$1
+			elif [ "$cmd" = list ] || [ "$cmd" = idle ]; then
+				usage 1
 			elif [ -z "$name_arg" ]; then
 				name_arg=$1
 				[ "$cmd" != ssh ] || { shift; break; }
@@ -91,6 +112,12 @@ done
 [ -n "$cmd" ] || usage 1
 check_root
 [ -z "$distro" ] || check_distro "$distro"
+# A new VM: a descriptive name, its owner and purpose (vm_common.sh)
+if [ "$cmd" = new ]; then
+	[ -n "$name_arg" ] || usage 1
+	vm_name_check "$name_arg"
+	vm_meta_check "$vm_owner" "$vm_purpose"
+fi
 
 # Arch VMs: arch-builds' tools/vm.sh does the work (the same VM root, overlays and vm.env format;
 # defaults as ours: 4G, 4 CPUs, 800x480, a silent sound card (vm.sh's own); later options win)
@@ -105,7 +132,7 @@ arch_main() {
 	case $cmd in
 		new)
 			# (vm.sh prints "NAME: overlay of ..." on stderr, the ports on stdout)
-			arch_vm new "$name_arg" >/dev/null
+			arch_vm_new "$name_arg" "$vm_owner" "$vm_purpose" >/dev/null
 			[ $start = 1 ] || return 0
 			;;
 		start) ;;
@@ -147,11 +174,12 @@ zos_main() {
 			exec 8>"$vm_root/.zynthianos-ports.lock"
 			flock 8
 			qemu-img create -q -f qcow2 -b "$b" -F qcow2 "$dir/disk.qcow2"
-			BASE=$b CREATED=
+			BASE=$b CREATED= OWNER=$vm_owner
 			pick_zos_ports "$dir"
 			zos_env_write "$dir"
+			printf '%s\n' "$vm_purpose" > "$dir/purpose"
 			flock -u 8
-			echo "$name: overlay of $(basename "$b")"
+			echo "$name: overlay of $(basename "$b") (owner $vm_owner: $vm_purpose)"
 			[ $start = 1 ] || return 0
 			;;
 		start) ;;
@@ -181,6 +209,7 @@ zos_main() {
 	if [ -z "$(vm_pid "$dir")" ]; then
 		exec 8>"$vm_root/.zynthianos-ports.lock"
 		flock 8
+		OWNER=
 		# shellcheck disable=SC1091
 		. "$dir/vm.env"
 		keep=1
@@ -202,7 +231,7 @@ zos_main() {
 	echo "  tools:   tools/zynthianos_vm.sh --vm $name status|sync|restart|run-tests|cuia|shot|log; done: tools/vm_new.sh rm $name"
 }
 # The distro: an existing overlay's own, else --distro / ZYN_VM_DISTRO, else arch (vm_common.sh);
-# list shows both (--distro: one)
+# list and idle show all (--distro: one)
 list_distro=$distro
 if [ -n "$name_arg" ] && [ "$cmd" != new ] && [ -f "$(vm_dir_of "$name_arg")/vm.env" ]; then
 	d=$(vm_distro_of "$(vm_dir_of "$name_arg")")
@@ -210,11 +239,11 @@ if [ -n "$name_arg" ] && [ "$cmd" != new ] && [ -f "$(vm_dir_of "$name_arg")/vm.
 	distro=$d
 fi
 distro=${distro:-$vm_default_distro}
-if [ "$distro" = arch ] && [ "$cmd" != list ]; then
+if [ "$distro" = arch ] && [ "$cmd" != list ] && [ "$cmd" != idle ]; then
 	arch_main "$@"
 	exit 0
 fi
-if [ "$distro" = zynthianos ] && [ "$cmd" != list ]; then
+if [ "$distro" = zynthianos ] && [ "$cmd" != list ] && [ "$cmd" != idle ]; then
 	zos_main "$@"
 	exit 0
 fi
@@ -230,7 +259,7 @@ need_overlay() {
 		die "$dir: not an overlay made by vm_new.sh (no disk.qcow2 + vm.env); fixed VMs aren't touched"
 }
 load_env() {
-	BASE= SSH_PORT= WEB_PORT= WS_PORT= CREATED=
+	BASE= SSH_PORT= WEB_PORT= WS_PORT= CREATED= OWNER=
 	# shellcheck disable=SC1091
 	. "$dir/vm.env"
 }
@@ -264,11 +293,12 @@ create() {
 	exec 8>"$base_dir/.ports.lock"
 	flock 8
 	qemu-img create -q -f qcow2 -b "$b" -F qcow2 "$dir/disk.qcow2"
-	BASE=$b SSH_PORT= WEB_PORT= WS_PORT= CREATED=
+	BASE=$b SSH_PORT= WEB_PORT= WS_PORT= CREATED= OWNER=$vm_owner
 	choose_ports
 	vm_env_write "$dir"
+	printf '%s\n' "$vm_purpose" > "$dir/purpose"
 	flock -u 8
-	echo "$name: overlay of $(basename "$b")"
+	echo "$name: overlay of $(basename "$b") (owner $vm_owner: $vm_purpose)"
 }
 
 do_start() {
@@ -338,10 +368,14 @@ case $cmd in
 		if [ $# -eq 0 ]; then exec ssh $vm_ssh_opts -t -p "$SSH_PORT" user@127.0.0.1; fi
 		exec ssh $vm_ssh_opts -p "$SSH_PORT" user@127.0.0.1 "$@"
 		;;
-	list)
-		need_qemu_img
-		printf '%-24s %-10s %-30s %6s  %-8s %s\n' NAME DISTRO BASE SIZE STATE "PORTS (ssh web ws | kasm osc)"
-		for f in "$vm_root"/*/disk.qcow2; do
+	list | idle)
+		# (arch-builds' vm.sh list columns plus DISTRO; idle: running VMs without activity for
+		# HOURS, default 12; it stops nothing)
+		if [ "$cmd" = idle ]; then
+			idle_hours=${idle_hours:-12}
+			limit=$(($(date +%s) - idle_hours * 3600))
+		fi
+		rows=$(for f in "$vm_root"/*/disk.qcow2; do
 			[ -f "$f" ] || continue
 			dir=$(dirname "$f")
 			[ -f "$dir/vm.env" ] || continue
@@ -350,12 +384,28 @@ case $cmd in
 			load_env
 			KASM_PORT= OSC_PORT=
 			[ "$d" != zynthianos ] || eval "$(grep -E '^(KASM|OSC)_PORT=' "$dir/vm.env")"
-			b=$(backing_of "$f")
 			state=stopped
 			[ -z "$(vm_pid "$dir")" ] || state=running
-			printf '%-24s %-10s %-30s %6s  %-8s %s %s %s\n' "$(basename "$dir")" "$d" "$(basename "${b:-?}")" \
-				"$(alloc_of "$f")" "$state" "$SSH_PORT" "$WEB_PORT" "${WS_PORT:-| $KASM_PORT $OSC_PORT}"
-		done
+			act=$(vm_activity "$dir")
+			if [ "$cmd" = idle ]; then
+				[ $state = running ] && [ "${act:-0}" -le "$limit" ] || continue
+			fi
+			p=$(vm_purpose_of "$dir") || p=
+			# tab-separated: purposes have spaces
+			printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(basename "$dir")" "$d" "${OWNER:-?}" "${p:--}" "$state" \
+				"$(vm_ago "$(vm_created "$dir")")" "$(vm_ago "$act")" "$SSH_PORT $WEB_PORT ${WS_PORT:-| $KASM_PORT $OSC_PORT}"
+		done)
+		if [ "$cmd" = idle ] && [ -z "$rows" ]; then
+			echo "no running VM idle for ${idle_hours}h or longer" >&2
+			exit 0
+		fi
+		{
+			printf 'NAME\tDISTRO\tOWNER\tPURPOSE\tSTATE\tCREATED\tLAST ACTIVITY\tPORTS (ssh web ws | kasm osc)\n'
+			[ -z "$rows" ] || printf '%s\n' "$rows"
+		} | awk -F '\t' '{ if (NR > 1 && length($4) > 40) $4 = substr($4, 1, 39) "~"
+			for (i = 1; i <= NF; i++) { c[NR, i] = $i; if (length($i) > w[i]) w[i] = length($i) } n = NF > n ? NF : n }
+			END { for (r = 1; r <= NR; r++) { line = ""; for (i = 1; i < n; i++) line = line sprintf("%-" w[i] "s  ", c[r, i]); print line c[r, n] } }'
+		[ "$cmd" = list ] || exit 0
 		# (the bases: all, or --distro's)
 		case ${list_distro:-arch} in arch) echo "arch base: $(basename "$(arch_vm base --variant zynthian path 2>/dev/null || echo none)")" ;; esac
 		case ${list_distro:-nura} in nura) echo "nura base: $(basename "$(readlink -f "$current" 2>/dev/null || echo none)")" ;; esac

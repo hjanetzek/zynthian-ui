@@ -229,17 +229,16 @@ layout", anton-ctrl's mini-plan), so a chain with an mk2 and a Mini source shows
   key's press and release, no long press while held. A slot without a control, ALT, select mode
   and every other page keep the keys' own action (the wiring's PROGRAM_CHANGE 1-4); as the
   Organelle's F3 / F4.
-- **DrivenByMoss host pages** (Grid mode, `zyngine/ctrldev/dbm_zynthian/host_page.py`): a Mini
-  source's pages are **Mini sections**, a Mini page a row of 8 cells (pots 1-4 columns 0-3, pots
-  5-8 columns 4-7; `HostPageColumns` 8, `HostPageRows` the Mini pages on the host page, at most 6,
-  the rest on the next one), a set a Mini page (named after it); its context buttons are cells
-  after the grid (`8 * rows + row * 4 + k`; kinds toggle 3, trigger 4 for a momentary pad or a
-  switch callback, list 2, an empty slot 0). Turns and pushes reach any page's controls. **The
-  shared selection**: the device's active row is the Grid layout's page (slot, page) of the
-  source, whichever of its two rows is active there; selecting a row on the device shows that
-  page here (its first row with controls). The JAM's full surface binds pad row 8 to the active
-  row's buttons. mk2 presets keep 6 columns, zynthian's screens 4 x 4 ("DrivenByMoss host
-  pages: the layout" below).
+- **DrivenByMoss host pages** (`zyngine/ctrldev/dbm_zynthian/host_page.py`): a Mini page is a
+  set of 8 cells (pots 1-4 then 5-8), named after it, its context buttons cells after the sets
+  (`8 * pages + page * 4 + k`; kinds toggle 3, trigger 4 for a momentary pad or a switch callback,
+  list 2, an empty slot 0). zynthian places them (the Mini shape): on the JAM a row of 8 a Mini
+  page, up to 6 a host page, the active page's buttons in the bottom row's pads 1-4; on the Mk2
+  one page 4 x 2 with its buttons below. Turns and pushes reach any page's controls. **The shared
+  selection**: the device's active set is the Grid layout's page (slot, page) of the source,
+  whichever of its two rows is active there; selecting a set on the device shows that page here
+  (its first row with controls). mk2 presets keep 6 columns, zynthian's screens 4 x 4
+  ("DrivenByMoss host pages: the placement" below).
   Live colours and detail pages: below, "DrivenByMoss host pages".
 - **Pressed or pushed, not both**: a context button that is a pad with a switch callback
   (Euclid Drums' Mute, Prev, Next; Step Seq's Multi, Clear, Prev, Next) is only pushed
@@ -333,42 +332,69 @@ them): the engine's `"colors"` view event updates the cells' and context buttons
 (`GridModel.update_colors`: the cells stay, a held pad stays held); the page shown is read again
 once when it becomes shown (`engine.page_shown`). See docs/anton-engine.md "Live colours".
 
-## DrivenByMoss host pages: the layout
+## DrivenByMoss host pages: the placement
 
-Status: 2026-12-19 (`zyngine/ctrldev/dbm_zynthian/host_page.py`, tests/dbm `GridModeTest`
-`test_rows_of_screen_pages`, `test_paging_8_sets_of_two_rows`, `test_layout_switch_rebuilds`,
-`test_row_shared_with_either_grid_name`, `JamEndToEndTest`; DrivenByMoss `doc/HOST_PAGE_PLAN.md`
-§3.9). The host pages (the JAM / Mk2) mirror the shapes: their own Grid model on the driver's
-tick thread is built as the screen's (`GridModel(None, 6, 6, pack=False)`), so each host page has
-its page's shape:
+Status: 2026-12-19, DrivenByMoss `host-page-placed` (`zyngine/ctrldev/dbm_zynthian/host_page.py`,
+`zyngui/zynthian_grid_placement.py`; tests: `tests/unit/test_grid_placement.py`, tests/dbm
+`PlacementTest`, `GridModeTest`, `MiniSectionTest`, `AntonLiveTest`, `JamEndToEndTest`;
+DrivenByMoss `doc/HOST_PAGE_PLAN.md`). **zynthian places every cell on the surface; the core only
+draws and sends the input.** The host pages (the JAM, the Mk2) keep their own Grid model on the
+driver's tick thread, built as the screen's (`GridModel(None, 6, 6, pack=False)`), so the
+**shapes** are the screen's; the **placement** is zynthian's.
 
-- **zynthian's screens** (the chain controllers, every processor but an Anton source, the mixer
-  strip): a 4 x 4 page, `HostPageColumns` 4, `HostPageRows` its screens (4 or fewer), cell
-  row * 4 + column (a short screen's gaps empty). **A set is the paging window** (the rows of the
-  screens of `zynthian_ctrl_paging.window_screens` with the model's paging size, as
-  `GridModel.active_rows`): with paging 8 (a JAM / Mk2 driver announces it while it runs) two
-  rows, with 4 one; the chain controllers one row a set. The JAM lights the set's rows as the
-  screen does; its strips and the Mk2's encoders 1-4 are the set's upper row, 5-8 its lower one;
-  the main encoder steps the sets.
-- **An Anton mk2 page**: 6 x 6, a set a row (as before).
-- **An Anton Mini page**: kept as the surfaces show it, one row of 8 a Mini page (up to 6 a host
-  page, the context buttons after the grid), not the screen's 4 x 2. A set is a Mini page with
-  either paging size; with paging 8 the screen lights the same 8 (both rows of the page).
+- **The surface** (`HostPageSurface`, right after every `HostPageShow` on; a switch between the
+  JAM's strips and its full surface is show off, then show on with the other surface): pads x, y
+  and encoders. The JAM's full surface 8 x 8 / 8 (all pads the host's: the core reserves no
+  row), its host page strips 0 x 0 / 8, the Mk2's parameters mode 4 x 4 / 8.
+- **Control sets** (`zynthian_grid_placement.SetShape`): **a screen page's paging window** (the
+  rows of the screens of `zynthian_ctrl_paging.window_screens` with the model's paging size, as
+  `GridModel.active_rows`: two rows with paging 8, one with 4; the chain controllers one row),
+  **a row of an Anton mk2 page** (6), **an Anton Mini page** (its 8 pots). `HostPageRows` is the
+  set count and `HostPageRow` the active set (the core's row stepping steps the sets).
+- **Cells**: ids by set (each set's places in reading order: a screen page with paging 4 or a
+  mirrored mk2 page row * columns + column, as before), then the Mini pages' context buttons
+  (4 a set), the navigation cells at 112 (pages) and 120 (sections). The ids don't depend on the
+  placement: a pad change (a mirrored page taller than the pads scrolling with the active set, a
+  Mini page's buttons following the active page) is a `HostCellPad` change, not a new epoch. All
+  128 cells are reported, the unused ones empty.
+- **The option** "Surface Placement" (admin, Tk and Qt: `ZYNTHIAN_UI_SURFACE_PLACEMENT`,
+  `zynthian_ctrl_paging.placement()`), one for every surface:
+  - **Mirror screen** (default): a host page is a page of the screen's Grid, its sets at their
+    places of the page (a page wider than half the pads centred: an mk2 page on the JAM's pads
+    2-7). A page taller than the pads (an mk2 page on the Mk2's 4 rows) shows the rows from the
+    active set's.
+  - **Pack for surface**: a host page holds as many of the section's sets as fit, the screen's
+    pages one after the other (those it doesn't show included), flowing left to right in
+    shelves: the JAM two 4 x 2 windows side by side (12 screens a host page, paging 4 or 8), the
+    Mk2 2 x 4 x 2 = 4 x 4.
+  - **An Anton source's pages are designed layouts: always mirrored** (`has_own_pages`).
+- **The Mini shape** (either mode): on a surface 8 wide one row of 8 a Mini page (pots 1-4, then
+  5-8; up to 6 a host page on the JAM), the active Mini page's context buttons in the bottom row's
+  pads 1-4; on 4 columns (the Mk2) one Mini page a host page, 4 x 2 with its buttons in row 3.
+  The strips: the 8 pots, no buttons.
+- **Navigation cells** (a surface 8 x 8 or larger): the top row the section's host pages (the
+  window of 8 holding the shown one), the bottom row the sections (on a Mini host page after its
+  context buttons): toggles (`on` the shown one) in the section's colour; a press selects the page
+  / section (`HostPageCellPress`, as the core's page and section commands). They are drawn as the
+  active set's (`HostCellSet` the active set). The Mk2 has none (its buttons page and step).
+- **Encoders** (`HostSetSlot`): a set on one pad row of a surface with an encoder per pad column
+  (the JAM): the strip under each pad; else the reading order (two rows: 1-4 the upper row, 5-8
+  the lower), one row wider than half the encoders centred (an mk2 row of 6 on 2-7).
 - **The layout followed** (`_grid_layout`): the name chain control reports for the active
   chain's Grid (`report_grid_row`), else its chosen layout (`shared_selection.grid_layout`), else
   the configured one: `grid44` or `grid44-mini` (`gd.GRID_NAMES`, the Anton Pages option), any
-  other layout `grid44`. The shared row is the Grid's with either name. A change while the surface
-  is shown builds the pages again (a new epoch; an Anton source on Auto may load its other
-  layout); a change of the paging size reports the new sets at the next full pass.
-- **The shared selection**: chain control's (slot, page, row) is the surface's active row (its set
-  the row's window); a set on the device asks for its first row (`request_grid_row`).
-- **Display widgets**: a widget cell without input (its script has no knob and no switch
-  callback, e.g. Euclid Drums' Ring over pots 7-8) is reported disabled (`HostCellEnabled` 0,
-  dimmed): a press or turn can do nothing there.
+  other layout `grid44`. A change while shown builds the pages again (a new epoch); a change of
+  the paging size, the surface or the option builds the host pages again at the next full pass.
+- **The shared selection**: chain control's (slot, page, row) is the active set; a set on the
+  device asks for its first row (`request_grid_row`).
+- **Display widgets**: a widget cell without input (no knob and no switch callback, e.g. Euclid
+  Drums' Ring) is reported disabled.
+- **Not on the surface**: a processor without pages (its empty page has no cells; the screen's
+  tap opens its banks / presets).
 
 ## DrivenByMoss host pages: live colours and detail pages
 
-Status: 2026-12-15 (`zyngine/ctrldev/dbm_zynthian/host_page.py`, Grid mode; tests/dbm
+Status: 2026-12-15 (`zyngine/ctrldev/dbm_zynthian/host_page.py`; tests/dbm
 `AntonLiveTest`). The host pages keep a Grid model of their own (the driver's tick thread), so
 they listen to the engine's view events too (`zynthian_engine_anton.view_listeners`, registered
 once the module is loaded): the worker thread's events are kept and taken by the next pass.
@@ -385,8 +411,8 @@ once the module is loaded): the worker thread's events are kept and taken by the
   (the current slot's source). While one shows over the host page's page, the **panel's places
   hold the detail page's cells in place of the page's** (a new epoch): on a Mini section the
   active Mini row is the detail's 4 x 2 (its set named after it) and its context buttons the
-  detail's (Multi, Close); on a 6-column page the panel's rows and columns (Step Seq mk2: rows
-  3-5). The geometry stays; every other place is reported disabled (the page under it, dimmed on
+  detail's (Multi, Close); on an mk2 page the panel's rows and columns (Step Seq mk2: rows 3-5,
+  sets for them even below the page's rows). The placement stays; every other place is reported disabled (the page under it, dimmed on
   the JAM as in the Qt Grid). Turns, touches, resets and presses reach the detail's zctrls; the
   active row moves within the panel only (the row and set commands outside it do nothing), shared
   with the Qt Grid as any row (`request_grid_row`; without the Grid layout the own model's

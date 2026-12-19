@@ -5,21 +5,22 @@ a grid of cells (UI independent) and the selection chain control shares with con
 (DrivenByMoss's host pages). The Qt UI's layouts that drew this grid on the screen (`grid4x6`,
 `grid8x6`: `ControlGrid.qml`, `zynqt/screens/control_grid.py`) were removed on 2026-12-19; chain
 control's layouts are now `v5` (the page list and four controllers in a column) and the Grid
-layout (`grid`: docs/qt-grid-layout.md). The model's `grid4x6` / `grid8x6` layouts
-stay: DrivenByMoss's host pages use them for surfaces that aren't in Grid mode.
+layout (`grid`: docs/qt-grid-layout.md). The model's own `grid4x6` / `grid8x6` grid (`ControlGrid`,
+`GridLayout`, `GridCell`) went with DrivenByMoss's placed host pages (2026-12-19): the host pages
+show the Grid layout's pages, placed by zynthian (docs/qt-grid-layout.md "DrivenByMoss host
+pages: the placement"); what is left here is the page list, the cells' kinds and values, the value
+math, the colours and the shared selection.
 
 ## The model (`zyngui/zynthian_control_grid_data.py`)
 
-UI independent (no Qt, no Tk). Its consumer is DrivenByMoss's zynthian adapter, which maps it onto
-a controller's pad grid (the Maschine JAM's host pages, below); the Qt UI builds its page list with
-`chain_page_items` and passes the theme's section colours.
+UI independent (no Qt, no Tk). Its consumers: DrivenByMoss's zynthian adapter (the host pages:
+the page list, the cells' values, the value math, the shared selection) and the Qt UI (its page
+list with `chain_page_items`, the theme's section colours).
 
 - `GridPage(key, title, section, section_index, zctrls, empty, kind, color_index)`: one
   controller page; `kind` "chain" (a chain controller page), "proc" or "empty"; `color_index` -1
   for the chain controllers (their own colour), else the processor sections counted from 0
   without them.
-- `LAYOUTS`: `GridLayout(name, columns, rows, pages_per_row)` for `grid4x6` (one page a row),
-  `grid8x6` (two pages a row): the host pages' surface shapes.
 - **Pages without Qt**: `chain_page_items(chain, processors, current_processor)` is chain
   control's page list (`PageItem(title, separator, header, data)`: the chain controllers' pages
   first under "CHAIN" (data `("chain", None, (page, zctrls))`), each processor's controller
@@ -35,32 +36,17 @@ a controller's pad grid (the Maschine JAM's host pages, below); the Qt UI builds
   (`ChainControl.setThemeGridColors` -> `set_section_colors`, `setThemeChainColor` ->
   `set_chain_color`); without it `ThemeBase`'s defaults (`DEFAULT_SECTION_COLORS`,
   `DEFAULT_CHAIN_COLOR`, the same as in `ThemeBase.qml`: keep both in step).
-- `ControlGrid(layout, paged=False)`: `pages`, `layout`, `first_row` (the window), `selected` (a page index),
-  `selected_row`, `selected_half`, `selected_zctrl` (the anchor: the selected page's first
-  controller, for views with other row widths), `cells` (rows × columns `GridCell`s in reading
-  order; cell id = row · columns + column).
-- `GridCell`: `row`, `column`, `id`, `slot` (0-3 in its page), `page` (-1: none), `zctrl`, and
-  `kind` (`empty`, `float`, `integer`, `list`, `toggle`, `trigger`, `path`), `name`, `value`,
-  `value_text` (the zctrl's label for its value), `fraction` (0..1), `items` (a list's labels and
-  values), `enabled` (has a controller, not read-only). The functions behind them (`cell_kind`,
-  `cell_value_text`, `cell_fraction`, `cell_origin`, `cell_list_index`, `cell_items`) are shared
-  with the Qt cells (the Grid layouts' `ControlCell`).
-- Events (`add_listener(cb)`): `("structure", None)` pages, layout or window changed (cells hold
-  other controllers), `("state", None)` only the selection changed, `("values", cells)` from
-  `poll(watcher)`.
+- **Cells**: `cell_kind` (`empty`, `float`, `integer`, `list`, `toggle`, `trigger`, `path`),
+  `cell_name`, `cell_value_text` (the zctrl's label for its value), `cell_fraction` (0..1),
+  `cell_origin`, `cell_list_index`, `cell_items` (a list's labels and values), `cell_steps`:
+  shared with the Qt cells (the Grid layout's `ControlCell`) and the host pages.
 - **Values are compared, not flagged**: `ValueWatcher` (one per consumer) remembers each cell's
   controller and value and returns the changed cells. The model never reads or resets
   `zctrl.is_dirty`: chain control's four controller slots consume that flag (as before), and two
-  consumers of it would steal each other's updates. Cost: 48 comparisons per 50 ms tick.
-- The selected cell: `selected_slot` (0-3 in the selected page, -1 none), `selected_cell` (its
-  id, -1 when not shown), `select_slot(slot)`, `select(page, slot=None)` (None: the page's first
-  controller, `first_slot(page)`). `paged=True` moves the window by whole windows (`first_row` a
-  multiple of `rows`, the last window may be partly empty: a controller's pages); `window`,
-  `window_count`, `first_page`, `shown_pages`.
-- Input methods: `select_page`, `select_row`, `select_cell` (through `on_select` when the owner
-  set it: chain control selects the page and the model follows), `turn(cell, delta, fine)` (an
-  encoder's detent: `zctrl.nudge`), `turn_travel(cell, delta, fine)`, `press(cell)`, `release`,
-  `touch`, `set_default`.
+  consumers of it would steal each other's updates. Cost: a comparison per shown cell per 50 ms tick.
+- **`ValueMath`** (one per consumer): `turn(zctrl, delta, fine)` (an encoder's detent:
+  `zctrl.nudge`), `turn_travel(zctrl, delta, fine)`, `press(zctrl)` (a toggle switches, a trigger
+  fires, a list steps, a file controller opens the file selector), `set_default(zctrl)`.
 - **`turn_travel`**: a strip's or fader's travel. The normalized value moves by delta / 127
   (`TRAVEL`; fine: a tenth, `FINE`), so a swipe over the whole strip is the whole range;
   logarithmic controllers in their logarithmic scale (as `nudge`). Stepped controllers
@@ -91,7 +77,7 @@ The screen owns it; a consumer shows it and asks for changes.
   `request_cell(chain, page, slot)`, `request_open(chain, page)` (as a tap on the page's header,
   `pageTapped`: selects it; on the selected page of a processor without pages, e.g. a
   soundfont player without soundfont or the audio player without a file, opens its banks /
-  presets; the JAM sends it for a press on such a page's cells, which have no controllers),
+  presets; the placed host pages have no cells on such a page: only the screen sends it),
   `request_window(chain, first_row)` (chain control ignores it: it shows no window); `request_show(chain)`: chain control of the active chain
   to the front if it isn't shown (the JAM switching to the host's pages or navigating them; not
   over a menu, a dialog, the keyboard, the file selector, a move or the busy screen; a page
@@ -119,10 +105,10 @@ The screen owns it; a consumer shows it and asks for changes.
   event of the model and every layout change; `SS_GUI_CONTROL_GRID_ROW` (chain, slot, page, row,
   layout); `grid_row(chain_id)` reads it. `request_grid_row(chain, slot, page, row)`: the owner
   shows the row (`GridModel.show_row`: the row's screen with it) while a Grid layout is shown,
-  else drops it; without an owner it is reported at once (layout ""). DrivenByMoss's Grid mode
-  (`host_page.py`, a surface of rows of 6: the Maschine JAM's strips, the Maschine mk2) builds
-  its own GridModel of the chain (6 x 6) and shares the row only with the "grid" layout; else it
-  keeps its own row, following the selected page. Tests: `tests/unit/test_qt_grid_layout.py`
+  else drops it; without an owner it is reported at once (layout ""). DrivenByMoss's host pages
+  (`host_page.py`: the Maschine JAM, the Maschine Mk2) build their own GridModel of the chain
+  (6 x 6, unpacked) and share the row only with the Grid layout; else they keep their own row,
+  following the selected page. Tests: `tests/unit/test_qt_grid_layout.py`
   (`test_shared_grid_row`), `tests/dbm/test_host_page.py` (`GridModeTest`).
 
 ## Chain types (checked 2026-11-25 in the QEMU VM, then with the grid8x6 screen layout, with the adapter's reports)
@@ -148,8 +134,7 @@ and `turn_travel` (level) work on all of them.
 
 ## Left for later
 
-- Other sizes (e.g. 6 or 8 columns with other page arrangements): add a `GridLayout` and, if a
-  page should not be one row, a placement rule in `ControlGrid._fill` / `page_at`.
+- Other surfaces: a placement rule in `zyngui/zynthian_grid_placement.py`.
 - Mapping the grid onto a control surface: done for DrivenByMoss's host pages (the JAM, see the
   shared selection above). MIDI-only and empty chains have no pages (nothing on the screen
   either); a page for them (the chain's MIDI options, or chain controllers) would be an idea. The JAM's touch (`HostPageCellTouch`) could later show the page's

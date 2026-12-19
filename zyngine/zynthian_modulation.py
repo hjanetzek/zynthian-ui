@@ -76,6 +76,20 @@ RESYNC_TIME = 1.0
 # A plugin's CV input as a target: a pseudo-controller with the symbol "cv:<port symbol>"
 CV_PREFIX = "cv:"
 
+# How a binding is evaluated (binding_path(), docs/modulation.md "The binding model"): its path and
+# latency. Paths: the renderer's CV output to a CV input (phase 1), the renderer through a jalv's
+# automation ring (phase 2), the Python tick; "routed" (a direct JACK connection) is reserved for
+# patch chains (design §3). Latencies: sample-exact in the cycle, one JACK period later (+P: a
+# ring target without the order edge), the tick's (about 10-25 ms); "" when the binding can't run
+# on its path (refused: the reason says why).
+PATH_CV = "renderer-cv"
+PATH_RING = "renderer-ring"
+PATH_TICK = "tick"
+PATH_ROUTED = "routed"
+LATENCY_EXACT = "exact"
+LATENCY_PERIOD = "+P"
+LATENCY_TICK = "tick"
+
 
 def is_cv_symbol(symbol):
     """True for the symbol of a CV input target (CVTargetController)"""
@@ -428,7 +442,7 @@ class ModulationManager:
         self._r_sources = {}        # source id => (slot, range key, source port)
         self._r_targets = {}        # (proc_id, port symbol) => (slot, map key)
         self._r_bindings = {}       # (source id, proc_id, symbol) => (slot, config)
-        self._r_loops = set()       # bindings left out of the renderer (loops), logged once
+        self._r_loops = {}          # bindings left out of the renderer (loops) => why, logged once
         self._r_watching = False
         self._mon_t = 0.0
         self._resync_t = 0.0
@@ -437,6 +451,13 @@ class ModulationManager:
         self._r_rtargets = {}       # (proc_id, symbol) => (slot, config, zctrl)
         self._r_owned = frozenset() # their keys: the tick leaves them alone (one writer per target)
         self._r_edges = {}          # id(engine) => True with the order edge, False: +1 period (loop, no port)
+        self._r_edge_reasons = {}   # id(engine) => why it has no order edge
+        # The change signal (docs/modulation.md "The binding model"): generation counts the changes
+        # of the bindings' structure (bindings, sources, holds, the renderer's configuration: paths,
+        # loops, edges); listeners are called after each, with the manager's lock held (any thread:
+        # only flag or queue there). Values (depths, source values) aren't changes: views poll them.
+        self.generation = 0
+        self.listeners = ()
         # Modulation chains (docs/modulation.md "Modulation chains"): their strips' hold, as the
         # renderer's table was made with (a change needs a new table; amount goes by the depth)
         self._strip_holds = set()   # ids of the strip processors that hold
@@ -471,6 +492,7 @@ class ModulationManager:
             self._mark_bound(source, False)
         self._update_bound()
         self._sync_renderer()
+        self._changed()
 
     def _update_bound(self):
         """Each source's bound flag after a change of the sources or the bindings (lock held)"""
@@ -636,6 +658,7 @@ class ModulationManager:
             if holds != self._strip_holds or strip is None:
                 self._strip_holds = holds
                 self._sync_renderer()
+                self._changed()     # (bindings held or back: their state)
             else:
                 r = self.renderer
                 if r is not None:
@@ -766,6 +789,81 @@ class ModulationManager:
             return [b for b in bindings if getattr(self._processor(b.proc_id), "chain_id", None) == chain_id]
         return list(bindings)
 
+    # The binding model for views (docs/modulation.md "The binding model", the matrix, the chain
+    # pane; zyngui/zynthian_mod_graph.py): how each binding is evaluated, and a change signal
+
+    def add_listener(self, fn):
+        """fn(manager) after each change of the bindings' structure (generation): bindings,
+        sources, a modulation chain's hold, the renderer's paths. Called with the manager's lock
+        held, from any thread: only flag or queue there"""
+        with self.lock:
+            if fn not in self.listeners:
+                self.listeners = self.listeners + (fn,)
+
+    def remove_listener(self, fn):
+        with self.lock:
+            self.listeners = tuple(f for f in self.listeners if f != fn)
+
+    def _changed(self):
+        """A structural change (lock held): the generation moves on, the listeners hear it"""
+        self.generation += 1
+        for fn in self.listeners:
+            try:
+                fn(self)
+            except Exception as e:
+                logging.warning(f"Modulation listener {fn}: {e}")
+
+    def binding_path(self, binding):
+        """How a binding is evaluated: (path, latency, reason), from the renderer's configuration
+        (the same that decides a ring target's order edge or +P):
+
+        - path: PATH_CV (a CV output to a CV input, the renderer), PATH_RING (a CV output to a jalv
+          controller through its automation ring, the renderer), PATH_TICK (a Python source, the tick);
+        - latency: LATENCY_EXACT, LATENCY_PERIOD (+P: a ring target without the order edge),
+          LATENCY_TICK; "" when the binding can't run (refused: a loop, no renderer, a target that
+          can't take its source, a second writer);
+        - reason: why it is refused, or why it is one period late; "" otherwise.
+
+        A held or dormant binding (its source away) gets the path it would take: its state is the
+        view's (zynthian_mod_graph)."""
+        source = self.sources.get(binding.source_id)
+        native = bool(getattr(source, "native", False))
+        key = (binding.source_id, binding.proc_id, binding.symbol)
+        running = self.renderer_running()
+        if is_cv_symbol(binding.symbol):
+            if key in self._r_bindings:
+                return PATH_CV, LATENCY_EXACT, ""
+            if key in self._r_loops:
+                return PATH_CV, "", self._r_loops[key]
+            if source is not None and not native:
+                return PATH_CV, "", "a CV input can be modulated by CV outputs only (for now)"
+            if not running:
+                return PATH_CV, "", "needs the modulation renderer (zynmod)"
+            return PATH_CV, LATENCY_EXACT, ""
+        if native:
+            if not running:
+                return PATH_RING, "", "needs the modulation renderer (zynmod)"
+            if getattr(source, "kind", "") != "cv":
+                return PATH_RING, "", "control outputs as sources come in a later version"
+            zctrl = self._resolve(binding.proc_id, binding.symbol)
+            engine = self._ring_engine(zctrl)
+            if zctrl is not None and engine is None:
+                return PATH_RING, "", "this controller can't take a CV source (its engine has no automation ring)"
+            if key not in self._r_bindings and self._target_sources(key[1:], False):
+                return PATH_RING, "", "an LFO, MIDI CC or lane modulates this controller too (one writer per controller)"
+            edge = self._r_edges.get(id(engine)) if engine is not None else None
+            if edge is None and engine is not None:
+                # (not configured: held, or before the next configuration) as it would be
+                port = engine.timed_automation_order_port() if hasattr(engine, "timed_automation_order_port") else None
+                if not port:
+                    return PATH_RING, LATENCY_PERIOD, "its jalv has no order port: one period later"
+            if edge is False:
+                return PATH_RING, LATENCY_PERIOD, self._r_edge_reasons.get(id(engine), "no order edge: one period later")
+            return PATH_RING, LATENCY_EXACT, ""
+        if (binding.proc_id, binding.symbol) in self._r_owned:
+            return PATH_TICK, "", "a CV source drives this controller (one writer per controller)"
+        return PATH_TICK, LATENCY_TICK, ""
+
     def is_modulated(self, zctrl):
         """True if zctrl has a "modulate" binding (for a UI indicator)"""
         key = self._key(zctrl)
@@ -801,6 +899,7 @@ class ModulationManager:
         self.bindings = bindings
         self._update_bound()
         self._sync_renderer()
+        self._changed()
         if bindings:
             self._start()
         else:
@@ -942,9 +1041,11 @@ class ModulationManager:
         with self.lock:
             self.renderer = renderer
             self._r_sources, self._r_targets, self._r_bindings = {}, {}, {}
-            self._r_loops = set()
+            self._r_loops = {}
             self._r_areas, self._r_rtargets, self._r_edges = {}, {}, {}
+            self._r_edge_reasons = {}
             self._r_owned = frozenset()
+            self._changed()
         self.refresh_port_sources()
         with self.lock:
             self._sync_renderer()
@@ -959,8 +1060,11 @@ class ModulationManager:
                 self._disown(z)
             self._r_sources, self._r_targets, self._r_bindings = {}, {}, {}
             self._r_areas, self._r_rtargets, self._r_edges = {}, {}, {}
+            self._r_edge_reasons = {}
+            self._r_loops = {}
             self._r_owned = frozenset()
             self.renderer_routes = ()
+            self._changed()
             for z in self.cv_targets.values():
                 z.mod_offset = None
             for s in self.sources.values():
@@ -1263,10 +1367,18 @@ class ModulationManager:
         r = self.renderer
         if r is None:
             return
+        before = self._paths_signature()
         try:
             self._sync_renderer_locked(r)
         except Exception as e:
             logging.exception(f"Can't configure the modulation renderer => {e}")
+        if self._paths_signature() != before:
+            self._changed()
+
+    def _paths_signature(self):
+        """What binding_path() reads from the renderer's configuration (a change: the paths changed)"""
+        return (frozenset(self._r_bindings), tuple(sorted(self._r_loops.items())),
+                tuple(sorted(self._r_edges.items())))
 
     def _sync_renderer_locked(self, r):
         from zynlibs.zynmod import zynmod
@@ -1275,7 +1387,7 @@ class ModulationManager:
         want_t = {}     # (proc_id, port symbol) => zctrl
         pairs = []
         graph = None
-        loops = set()
+        loops = {}
         for rank, b in enumerate(self.bindings):
             if not is_cv_symbol(b.symbol):
                 continue
@@ -1296,7 +1408,7 @@ class ModulationManager:
             pair = (self._source_client(source), self._target_client(z))
             reason = self._loop_reason(pair[0], pair[1], pairs, graph)
             if reason:
-                loops.add(key)
+                loops[key] = reason
                 if key not in self._r_loops:
                     logging.warning(f"Modulation {b.source_id} => {b.proc_id}/{b.symbol} not rendered: {reason}")
                 continue
@@ -1328,6 +1440,7 @@ class ModulationManager:
         # the renderer's sources (the edge would close a loop): then its records are stamped one
         # period ahead, as for a jalv without an order port (constant either way)
         want_a = {}     # id(engine) => (engine, fd, generation, order port, edge)
+        reasons = {}    # id(engine) => why no edge
         if want_rt:
             if graph is None:
                 graph = self._graph()
@@ -1338,13 +1451,20 @@ class ModulationManager:
                 order_port = engine.timed_automation_order_port() \
                     if hasattr(engine, "timed_automation_order_port") else None
                 client = order_port.split(":", 1)[0] if order_port else getattr(engine, "jackname", None)
-                edge = bool(order_port) and not (self._reachable(graph, client) & src_clients)
+                fed = self._reachable(graph, client) & src_clients if order_port else set()
+                edge = bool(order_port) and not fed
                 want_a[id(engine)] = (engine, engine.timed_automation_fd(), getattr(engine, "tpi_generation", 0),
                                       order_port, edge)
+                if not order_port:
+                    reasons[id(engine)] = "its jalv has no order port: one period later"
+                elif fed:
+                    reasons[id(engine)] = (f"{client} feeds {sorted(fed)[0]}, a CV source of the renderer: no order "
+                                           f"edge (it would close a loop), one period later")
                 if order_port and not edge and self._r_edges.get(id(engine)) is not False:
                     logging.info(f"Modulation renderer => {client}: no order edge (it feeds a CV source of the "
                                  f"renderer: a loop), its records one period ahead")
         self._r_edges = {aid: a[4] for aid, a in want_a.items()}
+        self._r_edge_reasons = reasons
 
         # Learn: while a UI watches the sources, every CV output that no target feeds
         self._r_watching = self.sources_watched()

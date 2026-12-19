@@ -833,6 +833,7 @@ class ChainControl(QObject):
         if not force and key == self._window_key:
             return
         self._window_key = key
+        self._follow_screen(proc, current)
         screens = set(zynthian_ctrl_paging.processor_window(proc, size)) if proc is not None and size > 4 else set()
         rows = [i for i, e in enumerate(self.pages.entries)
                 if screens and not e["separator"] and e["data"] and e["data"][0] == "proc"
@@ -840,6 +841,20 @@ class ChainControl(QObject):
         if rows != self._window_rows:
             self._window_rows = rows
             self.ctrlWindowChanged.emit()
+
+    def _follow_screen(self, proc, current):
+        """The processor's current screen changed elsewhere (a control surface's page buttons, the
+        CUIA CTRL_PAGE: zynthian_ctrl_paging.move_window) while chain control shows another
+        screen of it: chain control shows that screen (the Grid layout moves its rows with it)"""
+        if not self._shown or proc is None or current is None or not 0 <= self._page < len(self.pages.entries):
+            return
+        kind, shown_proc, arg = self.pages.entries[self._page]["data"]
+        if kind != "proc" or shown_proc is not proc or arg == current:
+            return
+        for row, e in enumerate(self.pages.entries):
+            if not e["separator"] and e["data"][0] == "proc" and e["data"][1] is proc and e["data"][2] == current:
+                self.setPage(row)
+                return
 
     @Property("QVariantList", notify=ctrlWindowChanged)
     def windowRows(self):

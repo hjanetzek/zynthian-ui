@@ -256,9 +256,10 @@ def test_switch_layouts_back(screen):
     assert cc.controlLayout == "v5" and not cc.gridPagesLayout and not cc.gridShown
     # the four controllers are the page's again
     assert syms(cc) == [z.symbol for z in a.procs[0].screens["Osc 1"]]
-    cc.set_layout_setting("grid4x2")
-    assert cc.gridPagesLayout and cc.grid_pages.columns == 4 and cc.grid_pages.rows == 2
-    assert all(c.span <= 4 for c in cc.grid_pages.model.cells)
+    cc.set_layout_setting("grid4x2")            # gone: the default (the theme's v5)
+    assert cc.layout_setting == "" and cc.controlLayout == "v5"
+    cc.set_layout_setting("grid")
+    assert cc.gridPagesLayout and cc.grid_pages.columns == 4 and cc.grid_pages.rows == 4
 
 
 def test_whole_row_without_a_kit(app, monkeypatch):

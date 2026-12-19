@@ -512,7 +512,7 @@ class ChainControl(QObject):
         self.modeChanged.connect(self.selectPathChanged)
         self.modeChanged.connect(self._apply_widget_sidebar)
         # The layout: "v5" (the page list and the four controllers in a column) or the Grid
-        # pages modelled on the Electra One (grid, grid4x2: docs/qt-grid-layout.md). The user's
+        # pages modelled on the Electra One (grid: docs/qt-grid-layout.md). The user's
         # choice is ZYNTHIAN_QT_CONTROL_LAYOUT ("" or unset: the theme's default,
         # Theme.controlLayout); themes without the grid (v4: Theme.controlGrid false) keep their
         # own layout
@@ -529,7 +529,7 @@ class ChainControl(QObject):
             self.grid_pages.set_layout(self._layout)
         # The owner of the shared selection: drivers' requests come here (any thread)
         gd.shared_selection.set_owner(self)
-        gd.shared_selection.report_grid_layout(self._layout)
+        gd.shared_selection.report_grid_layout(self.reported_layout())
 
     # The layout: the page list and four controllers (v5) or the Grid pages
 
@@ -558,7 +558,7 @@ class ChainControl(QObject):
         self.pageChanged.emit()
         self.report_window()
         self.report_grid_row()
-        gd.shared_selection.report_grid_layout(layout)
+        gd.shared_selection.report_grid_layout(self.reported_layout())
 
     @Slot(str, bool)
     def setThemeLayout(self, default, grid):
@@ -605,8 +605,32 @@ class ChainControl(QObject):
     def controlLayout(self):
         return self._layout
 
+    def reported_layout(self):
+        """The layout's name for the shared selection's consumers (the Anton engine, drivers): the
+        Grid layout's carries the Anton Pages option (zynthian_control_grid_data.reported_layout)"""
+        return gd.reported_layout(self._layout)
+
+    @property
+    def anton_pages(self):
+        """The Anton Pages option: which layout an Anton project with both an mk2 and a Mini one
+        loads on Auto in the Grid layout ("mk2", "mini"; ZYNTHIAN_QT_GRID_ANTON)"""
+        return gd.anton_pages()
+
+    def set_anton_pages(self, value):
+        """Admin > Anton Pages: saved in zynthian's config, applied at once (the Anton sources on
+        Auto whose layout that changes load again: SS_GUI_CONTROL_GRID_LAYOUT)"""
+        value = gd.anton_pages(value)
+        os.environ[gd.ANTON_PAGES_VAR] = value
+        try:
+            import zynconf
+            zynconf.save_config({gd.ANTON_PAGES_VAR: value})
+        except Exception as e:
+            logging.warning(f"Can't save the Anton pages option: {e}")
+        self.report_grid_row()
+        gd.shared_selection.report_grid_layout(self.reported_layout())
+
     def _is_grid_pages(self):
-        """A Grid layout modelled on the Electra One (grid, grid4x2)"""
+        """The Grid layout modelled on the Electra One (grid)"""
         return self._layout in self._grid_pages_layouts
 
     @Property(bool, notify=controlLayoutChanged)
@@ -1239,7 +1263,7 @@ class ChainControl(QObject):
         m = self.grid_pages.model
         chain = self._chain_id()
         if self._is_grid_pages() and chain is not None and m.current_page is not None:
-            gd.shared_selection.report_grid_row(chain, m.slot, m.page, m.row, self._layout)
+            gd.shared_selection.report_grid_row(chain, m.slot, m.page, m.row, self.reported_layout())
         else:
             gd.shared_selection.report_grid_row(chain, -1, -1, -1, "")
 

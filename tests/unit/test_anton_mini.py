@@ -4,7 +4,7 @@ pages in their own 4 x 2 grid in either layout (cells, spans, a tall widget, emp
 page), its four context buttons below the grid, knob pushes to its switch callbacks
 (anton_switch_control, API 12), the Grid following the source's own page switches
 (ANTON_VIEW_PAGE_SWITCHED, API 12), the layout option (auto / mk2 / mini, applied with anton_source_layout before
-each load, kept in the snapshot; Auto following chain control's Grid 4x2), and mk2 presets unchanged. Page views: anton-ctrl's
+each load, kept in the snapshot; Auto following chain control's Grid with Anton Pages "mini"), and mk2 presets unchanged. Page views: anton-ctrl's
 Grid_Test_Mini and Grid_Test (tests/unit/data/anton, GPL-3.0-only test data, README); the
 library is tests/unit/test_anton_engine.py's fake."""
 
@@ -497,7 +497,7 @@ def test_the_layout_round_trips_in_the_snapshot(lib, tmp_path):
     assert other.set_plugin_state(proc2, state) and other.source_layout == "auto"
 
 
-# Auto follows chain control's layout: Grid 4x2 loads a project's Mini layout
+# Auto follows chain control's layout: the Grid with Anton Pages "mini" loads a project's Mini layout
 
 @pytest.fixture
 def grid_layout(monkeypatch):
@@ -517,8 +517,8 @@ def auto_title(engine):
 
 
 @pytest.mark.parametrize("layout, dual, mk2_only", [
-    ("grid4x2", ("mini", "mini", "Auto (Mini)"), ("auto", "mk2", "Auto (mk2)")),
-    ("grid", ("auto", "mk2", "Auto (mk2)"), ("auto", "mk2", "Auto (mk2)")),
+    ("grid44-mini", ("mini", "mini", "Auto (Mini)"), ("auto", "mk2", "Auto (mk2)")),
+    ("grid44", ("auto", "mk2", "Auto (mk2)"), ("auto", "mk2", "Auto (mk2)")),
     ("v5", ("auto", "mk2", "Auto (mk2)"), ("auto", "mk2", "Auto (mk2)")),
 ])
 def test_auto_resolves_per_chain_controls_layout(lib, tmp_path, grid_layout, layout, dual, mk2_only):
@@ -539,16 +539,19 @@ def test_auto_resolves_per_chain_controls_layout(lib, tmp_path, grid_layout, lay
 
 def test_without_a_screen_the_configured_layout(grid_layout, monkeypatch):
     assert ee().control_grid_layout() == ""
-    monkeypatch.setenv("ZYNTHIAN_QT_CONTROL_LAYOUT", "grid4x2")
-    assert ee().control_grid_layout() == "grid4x2"
-    grid_layout("grid")                         # the screen's report wins
-    assert ee().control_grid_layout() == "grid"
+    monkeypatch.setenv("ZYNTHIAN_QT_CONTROL_LAYOUT", "grid")
+    monkeypatch.setenv("ZYNTHIAN_QT_GRID_ANTON", "mini")
+    assert ee().control_grid_layout() == "grid44-mini"
+    grid_layout("grid44")                       # the screen's report wins
+    assert ee().control_grid_layout() == "grid44"
     monkeypatch.delitem(sys.modules, "zyngui.zynthian_control_grid_data")    # no Qt UI (Tk, headless)
-    assert ee().control_grid_layout() == "grid4x2"
+    assert ee().control_grid_layout() == "grid44-mini"
+    monkeypatch.delenv("ZYNTHIAN_QT_GRID_ANTON")
+    assert ee().control_grid_layout() == "grid44"
 
 
-def test_an_explicit_choice_stays_in_grid_4x2(lib, tmp_path, grid_layout):
-    grid_layout("grid4x2")
+def test_an_explicit_choice_stays_with_mini_preferred(lib, tmp_path, grid_layout):
+    grid_layout("grid44-mini")
     engine = lib["make"]()
     processor = add_processor(engine)
     dual = mini_project(tmp_path)
@@ -559,8 +562,8 @@ def test_an_explicit_choice_stays_in_grid_4x2(lib, tmp_path, grid_layout):
     assert calls(lib, "source_layout")[-1] == (slot, "mk2") and lib["ze"].loaded_layouts[slot] == "mk2"
     assert auto_title(engine) == "Auto (Mini)"      # what Auto would give
     n = len(loads(lib, slot))
-    grid_layout("grid")
-    grid_layout("grid4x2")
+    grid_layout("grid44")
+    grid_layout("grid44-mini")
     assert len(loads(lib, slot)) == n               # a chosen layout: no reload
     # back to Auto: Mini
     assert engine.set_source_layout(processor, "auto") == ""
@@ -569,7 +572,7 @@ def test_an_explicit_choice_stays_in_grid_4x2(lib, tmp_path, grid_layout):
 
 
 def test_a_layout_switch_reloads_the_auto_sources_whose_layout_changes(lib, tmp_path, grid_layout):
-    grid_layout("grid")
+    grid_layout("grid44")
     dual = mini_project(tmp_path)
     auto = lib["make"]()
     p1 = add_processor(auto, 7)
@@ -584,7 +587,7 @@ def test_a_layout_switch_reloads_the_auto_sources_whose_layout_changes(lib, tmp_
     assert chosen.set_source_layout(p2, "mk2") == ""
     counts = {e: len(loads(lib, e.lib_slot)) for e in (auto, chosen, mk2_only)}
 
-    grid_layout("grid4x2")
+    grid_layout("grid44-mini")
     assert wait_for(lambda: lib["ze"].loaded_layouts[auto.lib_slot] == "mini")
     assert wait_for(lambda: auto.device == "mini" and auto.loaded_layout == "mini")
     assert len(loads(lib, auto.lib_slot)) == counts[auto] + 1
@@ -593,19 +596,19 @@ def test_a_layout_switch_reloads_the_auto_sources_whose_layout_changes(lib, tmp_
     assert len(loads(lib, chosen.lib_slot)) == counts[chosen]
     assert len(loads(lib, mk2_only.lib_slot)) == counts[mk2_only]
 
-    # Grid 4x2 -> V5: the mk2 layout again; V5 -> Grid: Auto's layout stays mk2, no reload
+    # Mini preferred -> V5: the mk2 layout again; V5 -> Grid: Auto's layout stays mk2, no reload
     grid_layout("v5")
     assert wait_for(lambda: lib["ze"].loaded_layouts[auto.lib_slot] == "mk2" and auto.loaded_layout == "auto")
     n = len(loads(lib, auto.lib_slot))
     assert n == counts[auto] + 2
-    grid_layout("grid")
+    grid_layout("grid44")
     assert len(loads(lib, auto.lib_slot)) == n
 
 
 def test_a_restored_auto_state_reloads_on_a_layout_switch(lib, tmp_path, grid_layout):
     """A snapshot's Auto source keeps the layout its state carries; a switch that changes Auto's
     layout loads the preset file again with it"""
-    grid_layout("grid")
+    grid_layout("grid44")
     engine = lib["make"]()
     processor = add_processor(engine)
     dual = mini_project(tmp_path)
@@ -618,7 +621,7 @@ def test_a_restored_auto_state_reloads_on_a_layout_switch(lib, tmp_path, grid_la
     assert other.set_plugin_state(proc2, state) and other.source_layout == "auto"
     assert other.loaded_layout == "auto"
     n = len(loads(lib, other.lib_slot))
-    grid_layout("grid4x2")
+    grid_layout("grid44-mini")
     assert wait_for(lambda: lib["ze"].loaded_layouts[other.lib_slot] == "mini" and other.loaded_layout == "mini")
     assert len(loads(lib, other.lib_slot)) == n + 1
 

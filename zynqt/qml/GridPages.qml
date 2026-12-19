@@ -1,4 +1,4 @@
-// Chain control's Grid layouts, modelled on the Electra One (ZYNTHIAN_QT_CONTROL_LAYOUT grid / grid4x2,
+// Chain control's Grid layout, modelled on the Electra One (ZYNTHIAN_QT_CONTROL_LAYOUT grid,
 // docs/qt-grid-layout.md), shared by every theme with the grid (looks: ControlCell,
 // GridEnvelopeCell and the controlGrid* tokens). At the top the page tabs of the current slot
 // (the chain and its slot, processor or mixer strip, are chosen in the chain options side bar);
@@ -280,7 +280,8 @@ Item {
             Rectangle {
                 id: rowIndex
                 required property int index
-                readonly property bool active: index === root.em.activeRow && !root.em.pageEmpty
+                // (the active set's rows: the paging window of 8 lights two)
+                readonly property bool active: root.em.activeRows.indexOf(index) >= 0 && !root.em.pageEmpty
                 x: page.indexX
                 y: index * page.rowHeight
                 width: page.indexWidth

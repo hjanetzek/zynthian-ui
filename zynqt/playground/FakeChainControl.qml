@@ -12,7 +12,7 @@ QtObject {
     property int chainCount: 9          // chains besides Main
     property int midiOnly: 0            // the last chains MIDI only
     property int items: 3               // processors in the current chain (a synth and effects)
-    property string controlLayout: "v5" // v5, grid, grid4x2
+    property string controlLayout: "v5" // v5, grid
     property bool selectMode: true
     property int activeChain: 0         // index in chains
     property bool longNames: false
@@ -150,7 +150,7 @@ QtObject {
     }
 
     // ---- v5 layout: the page list and four controllers ----
-    readonly property bool gridPagesLayout: controlLayout === "grid" || controlLayout === "grid4x2"
+    readonly property bool gridPagesLayout: controlLayout === "grid"
     readonly property bool gridShown: controlLayout !== "v5"
     readonly property bool sidebarShown: true
     // The widget shim (uniwidgets' TkWidgetView): the synth's widget over the content area
@@ -297,8 +297,9 @@ QtObject {
     // ---- The Grid layouts (control_grid_pages.GridPagesModel) ----
     readonly property QtObject gridPagesModel: QtObject {
         id: em
-        readonly property int columns: cc.controlLayout === "grid4x2" ? 4 : 6
-        readonly property int rows: cc.controlLayout === "grid4x2" ? 2 : 6
+        // (zynthian's screens on the Grid layout: 4 x 4, a screen a row)
+        readonly property int columns: 4
+        readonly property int rows: 4
         readonly property var groups: cc.chains.map((c, i) => ({ name: c.name, colorIndex: i, current: c.current,
                                                                  midi: c.chan }))
         readonly property var slots: cc.processors.map((p, i) => ({ name: p.name, kind: "proc",
@@ -314,6 +315,7 @@ QtObject {
         readonly property var lanesValues: []
         readonly property int pageRows: rows
         property int activeRow: 0
+        readonly property var activeRows: [activeRow]
         readonly property var labels: {
             const out = []
             for (let r = 0; r < rows; r++)

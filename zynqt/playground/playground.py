@@ -48,7 +48,7 @@ PRESETS = [
 ]
 SCREENS = ["launcher", "mixer", "chain_control", "arranger", "notes"]
 # Chain control's layouts the playground fakes (ZYNTHIAN_QT_CONTROL_LAYOUT)
-CONTROL_LAYOUTS = ["v5", "grid", "grid4x2"]
+CONTROL_LAYOUTS = ["v5", "grid"]
 
 
 class Playground(QObject):

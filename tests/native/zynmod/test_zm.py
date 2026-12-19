@@ -275,8 +275,9 @@ def test_synced_lfo_follows_the_tempo_like_python(offline, division):
 
 
 def transport_cycles(r, sources, cycles, n, bpm, start_tick=0.0, bpb=4, tpb=1920, state=1, bpm_at=None):
-    """Run cycles with a rolling transport advancing as a timebase master would (the BBT at each
-    cycle's start; bpm_at: {cycle: new bpm})"""
+    """Run cycles with a rolling transport advancing as zynseq does (the BBT at each cycle's start;
+    bpm_at: {cycle: new bpm}: as zynseq, its ticks run at the new tempo from the cycle before its BBT
+    shows it)"""
     vals = {s: [] for s in sources}
     ticks = start_tick
     for c in range(cycles):
@@ -289,7 +290,8 @@ def transport_cycles(r, sources, cycles, n, bpm, start_tick=0.0, bpb=4, tpb=1920
         for s in sources:
             vals[s] += r.offline_values(s, n)
         if state == 1:
-            ticks += n * bpm / 60.0 / RATE * tpb
+            tick_bpm = bpm_at.get(c + 1, bpm) if bpm_at else bpm
+            ticks += n * tick_bpm / 60.0 / RATE * tpb
     return vals
 
 
@@ -324,9 +326,12 @@ def test_tempo_change_without_a_jump_and_stop_free_runs(offline):
     r.set_zm_param(z, "division", 13)           # 1/16: fast enough to see a jump
     s = r.add_zm_source(z)
     r.commit()
-    vals = transport_cycles(r, [s], 60, 256, 120.0, bpm_at={20: 150.0, 40: 90.0})[s]
+    vals = transport_cycles(r, [s], 110, 256, 120.0, bpm_at={20: 150.0, 40: 90.0})[s]
     step = 2 * math.pi * (150.0 / 60.0 / 0.25) / RATE   # the largest change per frame of the sine at 150 bpm
     assert max(abs(a - b) for a, b in zip(vals, vals[1:])) < step * 1.05
+    # the lag behind the transport after a change (zynseq's ticks change tempo a cycle before its BBT
+    # shows it) is absorbed by the rate within about 0.1 s: aligned again (0.37 s after the last change)
+    assert abs(r.transport()["last_error"]) < 3e-4
     reloc = r.transport()["relocations"]
     # stopped: it runs on from its position at the last tempo (Python's, set_tempo), no jump
     r.set_tempo(90.0)
@@ -334,6 +339,35 @@ def test_tempo_change_without_a_jump_and_stop_free_runs(offline):
     more = transport_cycles(r, [s], 10, 256, 90.0, state=0)[s]
     assert abs(more[0] - before) < step and r.transport()["rolling"] == 0
     assert r.transport()["relocations"] == reloc
+
+
+def test_a_reposition_while_rolling_is_no_restart(offline):
+    """zynseq repositions the transport at each tempo change: one cycle in JackTransportStarting
+    (state 2) with the position it passed, then rolling again. The synced LFO runs on through it (no
+    relocation, no jump); a real start (stopped => rolling) relocates"""
+    r = offline
+    z, _ = lfo_pair(r, 3, 1.0)
+    r.set_zm_param(z, "sync", 1)
+    s = r.add_zm_source(z)
+    r.commit()
+    n, tpb = 256, 1920
+    vals, ticks, bpm = [], 0.0, 120.0
+    for c in range(40):
+        state = 2 if c == 20 else 1
+        if c == 20:
+            bpm = 150.0
+            reported = ticks - 0.6 * n * 120.0 / 60.0 / RATE * tpb      # stale: part of a cycle behind
+        else:
+            reported = ticks
+        beats = reported / tpb
+        r.offline_transport(state, int(beats // 4) + 1, int(beats % 4) + 1, (beats % 1.0) * tpb, bpm, 4, tpb)
+        r.offline_process(n)
+        vals += r.offline_values(s, n)
+        ticks += n * bpm / 60.0 / RATE * tpb
+    steps = np.diff(vals)
+    steps = steps[steps > -1.0]                 # (the ramp's wraps at the beats)
+    assert np.max(steps) < 2 * 150.0 / 60.0 / RATE * 1.01
+    assert r.transport()["relocations"] == 1    # the start only
 
 
 # ---------------------------------------------------------------------------

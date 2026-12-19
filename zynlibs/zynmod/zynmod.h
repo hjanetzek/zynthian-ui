@@ -293,7 +293,7 @@ float* zynmod_offline_target_buffer(int slot);
 int zynmod_offline_process(uint32_t nframes);
 /* A MIDI event for the next offline cycle at its frame (in time order), on a MIDI input slot */
 int zynmod_offline_midi(int slot, uint32_t frame, const uint8_t* data, uint32_t size);
-/* The transport the next offline cycles see: state (0 stopped, 1 rolling, -1 none: no BBT), the BBT
+/* The transport the next offline cycles see: state (0 stopped, 1 rolling, 2 starting, -1 none: no BBT), the BBT
    position at the cycle's start (bar and beat from 1, tick), tempo, beats per bar, ticks per beat */
 int zynmod_offline_transport(int state, int32_t bar, int32_t beat, double tick, double bpm, double beats_per_bar,
                              double ticks_per_beat);

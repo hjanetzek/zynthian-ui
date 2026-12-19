@@ -354,6 +354,7 @@ typedef struct {
     double bpf;             /* beats per frame in this cycle */
     int bpb;
     int rolling, bbt;
+    double bpm_bbt;         /* the BBT's tempo of the last rolling cycle (x factor) */
     uint32_t n;             /* this cycle's frames */
     uint32_t relocations;
     double last_error;
@@ -365,7 +366,7 @@ static _Atomic uint32_t tp_pub_reloc;
 /* A relocation: the transport's position differs from the renderer's by more than this (beats);
    smaller differences are corrected by TP_GAIN per cycle (the BBT's tick is quantised) */
 #define TP_JUMP 0.125
-#define TP_GAIN 0.1
+#define TP_SETTLE_S 0.1
 
 /* The callback's 64-bit frame counter (JACK's frame time wraps at 32 bits) */
 static uint64_t rt_frame64 = 0;
@@ -946,9 +947,16 @@ static void tpi_chunk(const t_tgt* tg, rt_tgt_state* st, const double* vals, uin
    Rolling with a BBT position (zynseq, the timebase master): the renderer's own position goes on
    with the tempo and is pulled towards the transport's (its tick is quantised), a larger difference
    (a start, a locate) is a relocation: the transport's position. Stopped or without BBT: it runs on
-   from the last position at the tempo (zynseq's, from Python; the BBT's while it has one). */
+   from the last position at the tempo (zynseq's, from Python; the BBT's while it has one).
+   A cycle in JackTransportStarting (a reposition: zynseq repositions at each tempo change, also
+   while rolling; or the start itself) runs on and keeps the rolling state: only stopped => rolling
+   is a start (a relocation), a reposition while rolling is corrected like any difference.
+   A difference below TP_JUMP is absorbed by the rate (the cycle's beats per frame), over about
+   TP_SETTLE_S, so the position stays continuous: zynseq's ticks run at a new tempo from the cycle
+   before its BBT shows it (measured: a period at the tempo difference), which the renderer can only
+   follow afterwards (its last cycle is rendered already): no jump, a short phase lag. */
 static void transport_cycle(uint32_t nframes) {
-    int rolling = 0, bbt = 0, bpb = atomic_load_explicit(&tempo_bpb, memory_order_relaxed);
+    int rolling = 0, starting = 0, bbt = 0, bpb = atomic_load_explicit(&tempo_bpb, memory_order_relaxed);
     double T = 0.0, bpm_t = 0.0;
     double factor = ad_load(&tempo_factor), bpm_py = ad_load(&tempo_bpm);
     if (!(factor > 0.0))
@@ -957,6 +965,7 @@ static void transport_cycle(uint32_t nframes) {
         jack_position_t pos;
         jack_transport_state_t state = jack_transport_query(client, &pos);
         rolling = state == JackTransportRolling;
+        starting = state == JackTransportStarting;
         if ((pos.valid & JackPositionBBT) && pos.beats_per_bar > 0 && pos.ticks_per_beat > 0 &&
             pos.beats_per_minute > 0) {
             bbt = 1;
@@ -968,6 +977,7 @@ static void transport_cycle(uint32_t nframes) {
         }
     } else if (off_tp.state >= 0) {
         rolling = off_tp.state == 1;
+        starting = off_tp.state == 2;
         bbt = off_tp.bpb > 0 && off_tp.tpb > 0 && off_tp.bpm > 0;
         if (bbt) {
             bpm_t = off_tp.bpm;
@@ -976,7 +986,7 @@ static void transport_cycle(uint32_t nframes) {
         }
     }
     double bpm;
-    if (rolling && bbt)
+    if ((rolling || (starting && rt_tp.rolling)) && bbt)
         bpm = bpm_t * factor;
     else if (bpm_py > 0.0)
         bpm = bpm_py * factor;
@@ -987,28 +997,31 @@ static void transport_cycle(uint32_t nframes) {
     if (bpb < 1)
         bpb = 1;
     double pred = rt_tp.init ? rt_tp.beat + rt_tp.n * rt_tp.bpf : 0.0;
-    double beat = pred;
+    double beat = pred, corr = 0.0;
     if (rolling && bbt) {
+        rt_tp.bpm_bbt = bpm_t * factor;
         double err = T - pred;
         if (!rt_tp.init || !(rt_tp.rolling && rt_tp.bbt) || fabs(err) > TP_JUMP) {
             beat = T;
             rt_tp.relocations++;
         } else {
-            beat = pred + TP_GAIN * err;
+            double gain = nframes / (TP_SETTLE_S * rt_rate);
+            corr = (gain < 0.5 ? gain : 0.5) * err / (nframes ? nframes : 1);
         }
         rt_tp.last_error = err;
     }
     rt_tp.init = 1;
     rt_tp.beat = beat;
-    rt_tp.bpf = bpm / 60.0 / rt_rate;
+    rt_tp.bpf = bpm / 60.0 / rt_rate + corr;
     rt_tp.bpb = bpb;
-    rt_tp.rolling = rolling;
+    if (!starting)
+        rt_tp.rolling = rolling;
     rt_tp.bbt = bbt;
     rt_tp.n = nframes;
     mon_store(&tp_pub_beat, beat);
     mon_store(&tp_pub_bpm, bpm);
     mon_store(&tp_pub_err, rt_tp.last_error);
-    atomic_store_explicit(&tp_pub_rolling, rolling, memory_order_relaxed);
+    atomic_store_explicit(&tp_pub_rolling, rt_tp.rolling, memory_order_relaxed);
     atomic_store_explicit(&tp_pub_bbt, bbt, memory_order_relaxed);
     atomic_store_explicit(&tp_pub_bpb, bpb, memory_order_relaxed);
     atomic_store_explicit(&tp_pub_reloc, rt_tp.relocations, memory_order_relaxed);
@@ -2677,7 +2690,7 @@ int zynmod_offline_transport(int state, int32_t bar, int32_t beat, double tick, 
                              double ticks_per_beat) {
     if (!offline)
         return -1;
-    off_tp.state = state < 0 ? -1 : (state ? 1 : 0);
+    off_tp.state = state < 0 ? -1 : (state > 2 ? 2 : state);
     off_tp.bar = bar;
     off_tp.beat = beat;
     off_tp.tick = tick;

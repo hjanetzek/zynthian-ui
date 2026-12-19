@@ -1100,6 +1100,16 @@ def get_engines_by_type():
 # True makes an engine a modulator, False never. The user's own list, MODULATOR_OVERRIDES_FILE
 # ({"<uri or key>": true/false}, next to the engine config), takes precedence.
 MODULATOR_OVERRIDES = {
+    # MIDI tools whose control outputs only report their state (a position, a chord): not sources
+    "urn:anton:lv2": False,
+    "https://dusk-audio.github.io/plugins/chord-analyzer-headless": False,
+    "https://dusk-audio.github.io/plugins/chord-analyzer-midi-2": False,
+    "http://gareus.org/oss/lv2/midimap": False,
+    "http://gareus.org/oss/lv2/midigen": False,
+    "http://gareus.org/oss/lv2/stepseq#s8n8": False,
+    "https://git.code.sf.net/p/qmidiarp/arp": False,
+    "https://git.code.sf.net/p/qmidiarp/lfo": False,
+    "https://git.code.sf.net/p/qmidiarp/seq": False,
 }
 MODULATOR_OVERRIDES_FILE = "{}/modulator_overrides.json".format(zynthian_paths.config_dir)
 _modulator_overrides = (None, {})   # (file mtime, the user's overrides)

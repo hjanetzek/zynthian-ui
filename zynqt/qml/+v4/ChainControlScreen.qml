@@ -161,7 +161,10 @@ Rectangle {
                     readonly property bool sectionLook: separator || (header && !current)
                     width: pages.width
                     height: Theme.listRowHeight
-                    color: sectionLook ? Theme.separator : (current ? Theme.select : Theme.listBackground)
+                    // (the paging window of 8: Tk's window colour, a third of the selection's)
+                    readonly property bool inWindow: root.cc.windowRows.indexOf(index) >= 0
+                    color: sectionLook ? Theme.separator : (current ? Theme.select
+                           : (inWindow ? Qt.tint(Theme.listBackground, Qt.rgba(Theme.select.r, Theme.select.g, Theme.select.b, 0.33)) : Theme.listBackground))
                     Label {
                         anchors.verticalCenter: parent.verticalCenter
                         anchors.left: parent.left

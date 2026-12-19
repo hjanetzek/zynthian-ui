@@ -31,6 +31,7 @@ from pathlib import Path
 import zynautoconnect
 from zyngine.zynthian_signal_manager import zynsigman
 from zyngui import zynthian_gui_config
+from zyngui import zynthian_ctrl_paging
 from zyngui.zynthian_gui_base import zynthian_gui_base
 from zyngui.zynthian_gui_selector import zynthian_gui_selector
 from zyngui.zynthian_widget_data import screen_type as widget_screen_type
@@ -44,6 +45,16 @@ from zyngui.zynthian_midi_learn_data import (MIDI_LEARNING_DISABLED, MIDI_LEARNI
 # Zynthian Instrument Controller GUI Class
 # ------------------------------------------------------------------------------
 
+
+
+def ctrl_window_color():
+    """The page list's colour of the pages in a paging window: the selection's colour, a third of it
+    over the list's background"""
+    def rgb(c):
+        c = c.lstrip("#")
+        return [int(c[i:i + 2], 16) for i in (0, 2, 4)] if len(c) == 6 else [0, 0, 0]
+    a, b = rgb(zynthian_gui_config.color_ctrl_bg_on), rgb(zynthian_gui_config.color_panel_bg)
+    return "#" + "".join(f"{round(b[i] + (a[i] - b[i]) / 3):02x}" for i in range(3))
 
 
 class zynthian_gui_control(zynthian_gui_selector):
@@ -71,6 +82,7 @@ class zynthian_gui_control(zynthian_gui_selector):
         self.screen_type = None
         self.screen_title = None
         self.n_screens_chain_ctrls = 0
+        self._ctrl_window_key = None    # what the page list's window marks show (mark_ctrl_window)
 
         super().__init__(selcap="Control Page", loading_anim=False, tiny_ctrls=False, parent=parent, topbar=topbar)
 
@@ -248,6 +260,45 @@ class zynthian_gui_control(zynthian_gui_selector):
             if val[0] is None:
                 # self.listbox.itemconfig(i, {'bg': zynthian_gui_config.color_off,'fg': zynthian_gui_config.color_tx_off})
                 self.listbox.itemconfig(i, {'bg': zynthian_gui_config.color_panel_hl, 'fg': zynthian_gui_config.color_tx_off})
+        self.mark_ctrl_window(force=True)
+
+    # --------------------------------------------------------------------------
+    # Controller paging (zynthian_ctrl_paging): the window of a control surface that pages 8
+    # --------------------------------------------------------------------------
+
+    def ctrl_page_window(self, processor=None):
+        """(size, zctrls): the paging size and the controllers of the processor's window (the
+        plugin widgets highlight them; uniwidgets API 0.10)"""
+        return zynthian_ctrl_paging.window(processor or self.get_current_processor())
+
+    def ctrl_page_show(self, processor, zctrl):
+        """A widget's control was touched: the window moves to its screen (paging 8)"""
+        if processor is None or zctrl is None:
+            return False
+        return zynthian_ctrl_paging.show_zctrl(processor, zctrl)
+
+    def mark_ctrl_window(self, force=False):
+        """Paging 8: the current processor's pages in the window get the window colour in the page
+        list (the selected one keeps the selection's)"""
+        curproc = self.get_current_processor()
+        size = zynthian_ctrl_paging.page_size()
+        try:
+            current = curproc.get_current_screen_index() if curproc else None
+        except Exception:
+            current = None
+        key = (id(curproc), current, size, zynthian_ctrl_paging.generation(), len(self.list_data))
+        if not force and key == self._ctrl_window_key:
+            return
+        self._ctrl_window_key = key
+        window = set(zynthian_ctrl_paging.processor_window(curproc, size)) if curproc and size > 4 else set()
+        for i, row in enumerate(self.list_data):
+            if row[0] is None or len(row) < 5 or row[1] == -1:
+                continue
+            bg = ctrl_window_color() if row[3] is curproc and row[4] in window else self.lb_bg
+            try:
+                self.listbox.itemconfig(i, {'bg': bg})
+            except Exception:
+                break
 
     def set_selector(self, zs_hiden=True):
         if self.mode == 'select':
@@ -683,6 +734,7 @@ class zynthian_gui_control(zynthian_gui_selector):
                     zgui_ctrl.calculate_plot_values()
                     zgui_ctrl.plot_value()
                     zgui_ctrl.zctrl.is_dirty = False
+        self.mark_ctrl_window()
         if self.mode == 'control':
             for k, widget in self.widgets.items():
                 if widget.shown:

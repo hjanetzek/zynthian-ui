@@ -204,6 +204,13 @@ Rectangle {
                         // Tk's section rows: "> Mixer"
                         text: row.separator || row.header ? "> " + row.title : row.title
                     }
+                    // The paging window of 8 (two pages a control surface turns): a bar at the left
+                    Rectangle {
+                        visible: root.cc.windowRows.indexOf(row.index) >= 0
+                        width: Math.max(3, Math.round(Theme.listRowHeight / 10))
+                        height: parent.height + pages.spacing
+                        color: Theme.select
+                    }
                     TapHandler {
                         enabled: !row.separator
                         onTapped: root.cc.pageTapped(row.index)

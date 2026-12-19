@@ -15,6 +15,7 @@ from PySide6.QtCore import QObject, QTimer, Property, Signal, Slot
 from zyngine.zynthian_controller import zynthian_controller
 from zyngine.zynthian_signal_manager import zynsigman
 from zyngui import zynthian_gui_config
+from zyngui import zynthian_ctrl_paging
 from zyngui import zynthian_audio_file_data as afd
 from zyngui import zynthian_widget_data as wd
 from zyngui import zynthian_control_grid_data as gd
@@ -420,6 +421,7 @@ class ChainControl(QObject):
     selectPathChanged = Signal()
     controlLayoutChanged = Signal()
     chainPaneChanged = Signal()
+    ctrlWindowChanged = Signal()
     # The Grid layouts: show the selected page's widget over its cells (name and value text of
     # the controller that changed; "": the page was selected; Theme.gridPagesWidgetOverlay)
     gridWidgetPoke = Signal(str, str)
@@ -477,6 +479,10 @@ class ChainControl(QObject):
         self.organelle_view.select_hook = self.organelle_keys.select
         self._organelle_selector = None   # the select mode's "Select" controller (slot 4)
         self._page_zctrls = []
+        # Controller paging (zyngui.zynthian_ctrl_paging): the page list rows of the current
+        # processor's window while 8 are paged, and what they were computed from
+        self._window_rows = []
+        self._window_key = None
         self.sl_view = SooperLooperView(ui, self)
         self._widget_type = ""      # "audio_file", "envelope", "filter" or "" (none)
         self._unsupported_widget = ""
@@ -752,6 +758,7 @@ class ChainControl(QObject):
             self._build()
 
     def _refresh(self):
+        self._update_ctrl_window()
         if self._is_grid_pages():
             # The grid's cells, by comparing values (the slots below keep zctrl.is_dirty)
             self.grid_pages.poll()
@@ -773,6 +780,51 @@ class ChainControl(QObject):
             self.sl_view.refresh()
         elif self._widget_type == "tk":
             self.tk_view.refresh()
+
+    # Controller paging (zyngui.zynthian_ctrl_paging): the window of a control surface that
+    # pages 8 (two screens of 4); the page list marks its rows, the plugin
+    # widgets its controllers (uniwidgets API 0.10: ctrl_page_window)
+
+    def _window_processor(self):
+        return self.special_processor or self.ui.current_processor
+
+    def ctrl_page_window(self, processor=None):
+        """(size, zctrls): the paging size and the controllers of the processor's window"""
+        return zynthian_ctrl_paging.window(processor or self._window_processor())
+
+    def ctrl_page_show(self, processor, zctrl):
+        """A widget's control was touched: the window moves to its screen (paging 8)"""
+        if processor is None or zctrl is None:
+            return False
+        return zynthian_ctrl_paging.show_zctrl(processor, zctrl)
+
+    def _update_ctrl_window(self, force=False):
+        proc = self._window_processor()
+        size = zynthian_ctrl_paging.page_size()
+        try:
+            current = proc.get_current_screen_index() if proc is not None else None
+        except Exception:
+            current = None
+        key = (id(proc), current, size, zynthian_ctrl_paging.generation(), len(self.pages.entries))
+        if not force and key == self._window_key:
+            return
+        self._window_key = key
+        screens = set(zynthian_ctrl_paging.processor_window(proc, size)) if proc is not None and size > 4 else set()
+        rows = [i for i, e in enumerate(self.pages.entries)
+                if screens and not e["separator"] and e["data"] and e["data"][0] == "proc"
+                and e["data"][1] is proc and e["data"][2] in screens]
+        if rows != self._window_rows:
+            self._window_rows = rows
+            self.ctrlWindowChanged.emit()
+
+    @Property("QVariantList", notify=ctrlWindowChanged)
+    def windowRows(self):
+        """The page list rows of the paging window (8 paged: the current processor's two screens),
+        [] while 4 are paged"""
+        return list(self._window_rows)
+
+    def window_rows(self):
+        return self._window_rows
 
     # Contents
 

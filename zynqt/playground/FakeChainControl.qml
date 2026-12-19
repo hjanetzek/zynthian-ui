@@ -305,7 +305,7 @@ QtObject {
         readonly property var slots: cc.processors.map((p, i) => ({ name: p.name, kind: "proc",
                                                                     current: i === cc.processor, pages: 3 }))
         property int pageIndex: 0
-        readonly property var pages: ["MIDI Controllers", "Bass Drum", "Bass Drum 2", "Tom", "Snare", "Cymbal"]
+        readonly property var pages: ["Bass Drum", "Bass Drum 2", "Tom", "Snare", "Cymbal", "MIDI Controllers"]
                                      .slice(0, cc.processor === 0 ? 6 : 2)
                                      .map((n, i) => ({ name: n, current: i === pageIndex }))
         readonly property string pageName: pages.length ? pages[Math.min(pageIndex, pages.length - 1)].name : ""

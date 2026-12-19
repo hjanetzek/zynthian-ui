@@ -1544,7 +1544,7 @@ class zynthian_engine_jalv(zynthian_engine_jalv_base):
 
     def add_engine_midi_chan_ctrl(self):
         """Add the "Engine channel" controller to the MIDI Controllers page (a page of its own if there is none or
-        it's full): the chain's MIDI channel is translated to it, e.g. to play a multitimbral plugin's part.
+        it's full; the MIDI Controllers pages go after the plugin's own, midi_ctrl_screens_last): the chain's MIDI channel is translated to it, e.g. to play a multitimbral plugin's part.
         The dsp56300 plugins (Osirus, ...) default to channel 1, the channel they play on."""
         value = 1 if self.plugin_name in self.dsp56300_plugins else 0
         # Copies: the lists may be a ctrlinfo module's, shared by all its engines
@@ -1566,6 +1566,15 @@ class zynthian_engine_jalv(zynthian_engine_jalv_base):
         n = sum(1 for screen in self._ctrl_screens if screen[0].startswith('MIDI Controllers'))
         name = 'MIDI Controllers' if n == 0 else f'MIDI Controllers {n + 1}'
         self._ctrl_screens.append([name, [ENGINE_MIDI_CHAN_SYMBOL]])
+
+    def midi_ctrl_screens_last(self):
+        """The MIDI Controllers pages (the standard MIDI controllers, the "Engine channel") after the
+        plugin's own pages: its pages come first, and with controller paging 8 the windows of two
+        screens pair the plugin's own pages (zynthian_ctrl_paging), not a leading MIDI page with them"""
+        screens = self._ctrl_screens or []
+        midi = [s for s in screens if s[0].startswith('MIDI Controllers')]
+        if midi:
+            self._ctrl_screens = [s for s in screens if not s[0].startswith('MIDI Controllers')] + midi
 
     # ----------------------------------------------------------------------------
     # ZynAPI variables
@@ -1730,6 +1739,7 @@ class zynthian_engine_jalv(zynthian_engine_jalv_base):
             self.lv2_zctrl_dict = self.get_lv2_controllers_dict()
             self.dyn_range_find()
             self.generate_ctrl_screens(self.lv2_zctrl_dict)
+            self.midi_ctrl_screens_last()
             self.has_lv2_state = zynthian_lv2.plugin_has_state(self.plugin_url)
 
             # Look for a custom GUI

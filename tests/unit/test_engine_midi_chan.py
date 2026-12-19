@@ -317,3 +317,55 @@ def test_engines_without_the_controller(zyncore):
 def test_audio_effects_get_no_controller(zyncore):
     engine = make_engine(eng_type="Audio Effect", ctrl_screens=[])
     assert all(c[0] != ENGINE_MIDI_CHAN_SYMBOL for c in engine._ctrls)
+
+
+# --- The MIDI Controllers pages go after the plugin's own ----------------------------------------------------
+
+def lv2_zctrls(groups):
+    """{symbol: zctrl} as generate_ctrl_screens reads them: groups [(group name, n controllers)]"""
+    out = {}
+    for g, n in groups:
+        for i in range(n):
+            out[f"{g}_{i}"] = types.SimpleNamespace(group_symbol=g, group_name=g, display_priority=0,
+                                                    not_on_gui=False)
+    return out
+
+
+def test_the_midi_controllers_page_comes_last(zyncore):
+    engine = make_engine()
+    engine.ignore_not_on_gui = False
+    engine.generate_ctrl_screens(lv2_zctrls([("Osc", 8), ("Filter", 4)]))
+    assert engine._ctrl_screens[0][0] == 'MIDI Controllers'    # (as __init__ had it before the move)
+    engine.midi_ctrl_screens_last()
+    assert [s[0] for s in engine._ctrl_screens] == ['Osc 1', 'Osc 2', 'Filter', 'MIDI Controllers']
+    # with paging 8, the windows pair the plugin's own pages
+    from zyngine import zynthian_ctrl_paging as paging
+    assert paging.aligned_windows(len(engine._ctrl_screens), 8) == [[0, 1], [2, 3]]
+
+
+def test_several_midi_pages_keep_their_order(zyncore):
+    engine = make_engine("VirtualJV", ctrl_screens=['modulation wheel', 'expression', 'reverb', 'chorus'])
+    engine.ignore_not_on_gui = False
+    engine.generate_ctrl_screens(lv2_zctrls([("Params", 3)]))
+    engine.midi_ctrl_screens_last()
+    assert [s[0] for s in engine._ctrl_screens] == ['Params', 'MIDI Controllers', 'MIDI Controllers 2']
+
+
+def test_ctrlinfo_pages_stay_first_and_the_midi_page_last(zyncore):
+    j = jalv()
+    engine = j.zynthian_engine_jalv.__new__(j.zynthian_engine_jalv)
+    engine.plugin_name = "Osirus"
+    engine.ignore_not_on_gui = False
+    engine._ctrls, engine._ctrl_screens = [['Cutoff', 74, 0]], [['Filter', ['Cutoff']]]
+    engine.add_engine_midi_chan_ctrl()
+    engine.generate_ctrl_screens(lv2_zctrls([("Out", 2)]))
+    engine.midi_ctrl_screens_last()
+    assert [s[0] for s in engine._ctrl_screens] == ['Filter', 'Out', 'MIDI Controllers']
+
+
+def test_without_midi_pages_nothing_moves(zyncore):
+    j = jalv()
+    engine = j.zynthian_engine_jalv.__new__(j.zynthian_engine_jalv)
+    engine._ctrl_screens = [['A', ['a']], ['B', ['b']]]
+    engine.midi_ctrl_screens_last()
+    assert engine._ctrl_screens == [['A', ['a']], ['B', ['b']]]

@@ -2,8 +2,8 @@
 
 **Where:** the chain's controller pages, page "MIDI Controllers" of an LV2 (jalv) synth, entry
 "Engine channel" (after the modulation wheel etc.; a page of its own for plugins without MIDI
-controllers, e.g. Dexed, and at the end of the pages of plugins with their own controller list,
-e.g. Osirus). Tk and Qt UIs show it like any other selector.
+controllers, e.g. Dexed). The MIDI Controllers page is the last of the plugin's pages (since
+2026-12-19; before, it came first). Tk and Qt UIs show it like any other selector.
 
 **What:** the MIDI channel the synth gets the chain's events on.
 

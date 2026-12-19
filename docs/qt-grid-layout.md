@@ -63,8 +63,18 @@ the content, page by page (`GridPage.grid`, `GridModel.page_size`):
   `em.activeRows`); the encoders of a kit still drive the active row. Paging the window
   (`CTRL_PAGE`, the JAM's page buttons) moves zynthian's screen, the layout follows: the two rows
   move, and to the next 4 x 4 page when the window leaves it. A paging change while shown (the
-  admin option, a driver) is seen at the next poll (`GridPagesModel.poll`). Anton pages and the
-  chain controllers: one row (their pages aren't zynthian's screens).
+  admin option, a driver) is seen at the next poll (`GridPagesModel.poll`). **An Anton Mini page**
+  (4 x 2, its 8 pots): paging 4, the active row; paging 8, **the whole page** (both rows: the
+  window of 8 is the Mini page, as on the Mini itself and as the DrivenByMoss host pages' set).
+  The source's windows are its pages (`zynthian_engine_anton.ctrl_page_windows`, through
+  `zynthian_ctrl_paging.engine_windows`): `CTRL_PAGE` steps the Mini pages, the plugin widgets'
+  window (`ctrl_page_window`) is the page's controllers, its context buttons included. The kit's
+  encoders still drive the active row. Anton mk2 pages and the chain controllers: one row (their
+  pages aren't zynthian's screens).
+- **The MIDI Controllers page last**: a jalv (LV2) synth's MIDI Controllers page (the standard
+  MIDI controllers, the "Engine channel") comes after the plugin's own pages
+  (`zynthian_engine_jalv.midi_ctrl_screens_last`), so with paging 8 the windows pair the plugin's
+  own pages (a leading MIDI page shifted every pair by one).
 - **Packing** stays the model's default (`GridModel(pack=True)`): the DrivenByMoss host pages
   build theirs so. An option to pack zynthian's screens again in the Grid layout would be a
   `pack` flag away (`GridPagesModel` passes `pack=False`); not offered.
@@ -342,7 +352,8 @@ its page's shape:
   the main encoder steps the sets.
 - **An Anton mk2 page**: 6 x 6, a set a row (as before).
 - **An Anton Mini page**: kept as the surfaces show it, one row of 8 a Mini page (up to 6 a host
-  page, the context buttons after the grid), not the screen's 4 x 2.
+  page, the context buttons after the grid), not the screen's 4 x 2. A set is a Mini page with
+  either paging size; with paging 8 the screen lights the same 8 (both rows of the page).
 - **The layout followed** (`_grid_layout`): the name chain control reports for the active
   chain's Grid (`report_grid_row`), else its chosen layout (`shared_selection.grid_layout`), else
   the configured one: `grid44` or `grid44-mini` (`gd.GRID_NAMES`, the Anton Pages option), any

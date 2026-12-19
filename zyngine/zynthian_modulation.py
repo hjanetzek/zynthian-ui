@@ -543,6 +543,9 @@ class ModulationManager:
         self._r_rtargets = {}       # (proc_id, symbol) => (slot, config, zctrl)
         self._r_owned = frozenset() # their keys: the tick leaves them alone (one writer per target)
         self._r_edges = {}          # id(engine) => True with the order edge, False: +1 period (loop, no port)
+        # Modulation chains (docs/modulation.md "Modulation chains"): their strips' hold, as the
+        # renderer's table was made with (a change needs a new table; amount goes by the depth)
+        self._strip_holds = set()   # ids of the strip processors that hold
 
     # --------------------------------------------------------------------------
     # Sources
@@ -670,6 +673,91 @@ class ModulationManager:
             return None
         return processor.controllers_dict.get(symbol)
 
+    # Modulation chains (docs/modulation.md "Modulation chains"): a source owned by a processor of
+    # a modulation chain is scaled by the chain's strip (MM): the binding's effective depth is its
+    # depth x the strip's amount; while the strip holds, the binding is left out (the target back
+    # at its base). Sources of other chains, and those without a processor, are unaffected.
+
+    def source_strip(self, source):
+        """The modulation strip (MM processor) of the chain that owns a source, or None"""
+        proc = getattr(source, "owner", None)
+        if proc is None and isinstance(source, PortSource):
+            proc = self._processor(source.proc)
+        chain = getattr(proc, "chain", None)
+        return getattr(chain, "modulation_proc", None)
+
+    def source_scale(self, source):
+        """A source's factor on its bindings' depth: its modulation chain's amount (1.0 outside
+        one), None while that chain holds"""
+        from zyngine.zynthian_engine_modulation_strip import strip_scale
+        return strip_scale(self.source_strip(source))
+
+    def effective_depth(self, binding):
+        """A binding's depth x the amount of its source's modulation chain (a "modulate" one: a
+        "set" binding's depth is only its direction, the amount leaves it alone); None while held"""
+        scale = self.source_scale(self.sources.get(binding.source_id))
+        return None if scale is None else self._scaled_depth(binding, scale)
+
+    @staticmethod
+    def _scaled_depth(binding, scale):
+        if scale is None:
+            return 0.0
+        return binding.depth if binding.mode == "set" else binding.depth * scale
+
+    def is_held(self, binding):
+        """True while the modulation chain of the binding's source holds (the binding suspended)"""
+        return self.source_scale(self.sources.get(binding.source_id)) is None
+
+    def strip_changed(self, strip):
+        """A modulation strip's amount or hold changed (or a strip came or went: strip None).
+        Hold: the renderer gets a new table (the held bindings out or back in), the tick drops or
+        takes them on its next run. Amount: the renderer's depths through its fast path (atomic, no
+        new table), the tick reads it on its next run."""
+        with self.lock:
+            # the strips that hold (those of the sources' chains, and this one)
+            strips = [self.source_strip(source) for source in self.sources.values()] + [strip]
+            holds = {mm.id for mm in strips if mm is not None and getattr(mm, "strip_hold", False)}
+            if holds != self._strip_holds or strip is None:
+                self._strip_holds = holds
+                self._sync_renderer()
+            else:
+                r = self.renderer
+                if r is not None:
+                    for key, (slot, _) in list(self._r_bindings.items()):
+                        source = self.sources.get(key[0])
+                        if self.source_strip(source) is not strip:
+                            continue
+                        b = next((x for x in self.bindings if (x.source_id, x.proc_id, x.symbol) == key), None)
+                        depth = self.effective_depth(b) if b is not None else None
+                        if depth is not None:
+                            r.set_depth(slot, depth)
+        if self.bindings:
+            self.wake.set()
+
+    def chain_activity(self, chain):
+        """A modulation chain's activity for its strip's meter: the largest |value| of the sources
+        its processors own (0..1; the renderer's monitor for CV outputs, the latest value for
+        Python ones), 0.0 without values"""
+        procs = set(id(p) for p in chain.get_processors()) if chain is not None else set()
+        level = 0.0
+        for source in list(self.sources.values()):
+            proc = getattr(source, "owner", None)
+            if proc is None and isinstance(source, PortSource):
+                proc = self._processor(source.proc)
+            if id(proc) not in procs:
+                continue
+            try:
+                value = source.get_value(monotonic())
+            except Exception:
+                value = None
+            if value is None:
+                continue
+            try:
+                level = max(level, min(1.0, abs(float(value))))
+            except (TypeError, ValueError):
+                pass
+        return level
+
     def add_binding(self, source_id, target, depth=0.5, mode="modulate", curve="linear", lo=0.0, hi=1.0):
         """Bind a source to a target controller: a zctrl, or (processor id, symbol).
         Replaces a binding of the same source to the same target. Returns the binding, or None
@@ -780,8 +868,9 @@ class ModulationManager:
         with self.lock:
             binding.depth = max(-1.0, min(1.0, float(depth)))
             entry = self._r_bindings.get((binding.source_id, binding.proc_id, binding.symbol))
-            if entry is not None and self.renderer is not None:
-                self.renderer.set_depth(entry[0], binding.depth)
+            depth = self.effective_depth(binding)
+            if entry is not None and self.renderer is not None and depth is not None:
+                self.renderer.set_depth(entry[0], depth)
         return binding.depth
 
     def _set_bindings(self, bindings):
@@ -1272,7 +1361,8 @@ class ModulationManager:
             if not is_cv_symbol(b.symbol):
                 continue
             source = self.sources.get(b.source_id)
-            if not self._is_cv_source(source):
+            if not self._is_cv_source(source) or self.source_scale(source) is None:
+                # (held: its modulation chain's strip holds, the target back at its base)
                 continue
             sinfo = self._port_info(source.proc, "cv_out", source.port)
             z = self._resolve(b.proc_id, b.symbol)
@@ -1304,7 +1394,7 @@ class ModulationManager:
             if is_cv_symbol(b.symbol):
                 continue
             source = self.sources.get(b.source_id)
-            if not self._is_cv_source(source):
+            if not self._is_cv_source(source) or self.source_scale(source) is None:
                 continue
             z = self._resolve(b.proc_id, b.symbol)
             engine = self._ring_engine(z)
@@ -1475,8 +1565,9 @@ class ModulationManager:
             if entry is not None and entry[1][5:] != config[5:]:
                 r.remove_binding(entry[0])
                 entry = None
+            depth = self._scaled_depth(b, self.source_scale(source))
             if entry is None:
-                slot = r.add_binding(s_entry[0], t_entry[0], b.depth, b.curve, b.mode, b.lo, b.hi, rank)
+                slot = r.add_binding(s_entry[0], t_entry[0], depth, b.curve, b.mode, b.lo, b.hi, rank)
                 if slot < 0:
                     logging.warning(f"The modulation renderer has no binding left for {key}")
                     continue
@@ -1485,7 +1576,7 @@ class ModulationManager:
                 if entry[1] != config:
                     r.update_binding(entry[0], b.curve, b.mode, b.lo, b.hi, rank)
                     self._r_bindings[key] = (entry[0], config)
-                r.set_depth(entry[0], b.depth)
+                r.set_depth(entry[0], depth)
         r.commit(0)
         if removed:
             # the removed ports are unregistered once the callback ran the new table: soon, not here
@@ -1656,11 +1747,18 @@ class ModulationManager:
         owned = self._r_owned      # the renderer writes these through their rings: one writer
         ahead = now + TIMED_LEAD    # timed engines: when this tick's values take effect
         offsets = {}    # key => [zctrl, offset, lo, hi, timed (all its sources known for ahead)]
+        scales = {}     # source id => its modulation chain's amount, None: held (once per tick)
         for b in self.bindings:
             source = sources.get(b.source_id)
             if source is None or getattr(source, "native", False) or is_cv_symbol(b.symbol) \
                     or (b.proc_id, b.symbol) in owned:
                 # the renderer's (or nobody's): never computed here
+                continue
+            scale = scales.get(b.source_id, scales)
+            if scale is scales:
+                scale = scales[b.source_id] = self.source_scale(source)
+            if scale is None:
+                # its modulation chain holds: left out, the target goes back to its base
                 continue
             zctrl = self._resolve(b.proc_id, b.symbol)
             if zctrl is None:
@@ -1682,10 +1780,11 @@ class ModulationManager:
                 continue
             key = (b.proc_id, b.symbol)
             entry = offsets.get(key)
+            depth = b.depth * scale     # x its modulation chain's amount
             if entry is None or entry[0] is not zctrl:
-                offsets[key] = [zctrl, b.depth * val, b.lo, b.hi, timed]
+                offsets[key] = [zctrl, depth * val, b.lo, b.hi, timed]
             else:
-                entry[1] += b.depth * val
+                entry[1] += depth * val
                 entry[2] = max(entry[2], b.lo)
                 entry[3] = min(entry[3], b.hi)
                 entry[4] = entry[4] and timed

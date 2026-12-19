@@ -59,6 +59,9 @@ class zynthian_chain:
         # Synth/generator/special slots (should be single slot)
         self.synth_slots = []
         self.audio_slots = []  # Audio subchain (list of lists of processors)
+        # Modulation chains (docs/modulation.md "Modulation chains"): the strip (MM) in the first
+        # slot, then one modulator per slot, side by side (the order is only for display)
+        self.mod_slots = []
 
         self.chain_id = chain_id  # Chain's ID
         # Chain's MIDI channel - None for purely audio chain, 0xffff for *All Chains*
@@ -67,6 +70,7 @@ class zynthian_chain:
         self.midi_thru = midi_thru  # True to pass MIDI if chain empty
         self.audio_thru = audio_thru  # True to pass audio if chain empty
         self.zynmixer_proc = None  # zynmixer (MI/MR) processor
+        self.modulation_proc = None  # modulation strip (MM) processor: a modulation chain
         # Mute / solo of a MIDI-only chain (no mixer strip): its MIDI input (zmop) drops notes
         # (zynthian_chain_manager.update_midi_mutes)
         self.midi_mute = False
@@ -132,11 +136,15 @@ class zynthian_chain:
             return self.midi_slots
         elif type == "Audio Effect":
             return self.audio_slots
+        elif type == "Modulator":
+            return self.mod_slots
         elif type is None:
-            return self.midi_slots + self.synth_slots + self.audio_slots
+            return self.midi_slots + self.synth_slots + self.audio_slots + self.mod_slots
         return self.synth_slots
 
     def get_type(self):
+        if self.modulation_proc is not None:
+            return "Modulation"
         if self.synth_slots:
             return "MIDI Synth"
         elif self.is_audio():
@@ -307,6 +315,8 @@ class zynthian_chain:
                     parts.append(f"Effect Return {self.zynmixer_proc.mixer_chan}")
                 else:
                     parts.append("Audio Input " + ','.join([str(i) for i in self.audio_in]))
+            elif self.modulation_proc is not None:
+                parts.append("Modulation")
             elif proc:
                 if basepath:
                     parts.append(proc.get_basepath())
@@ -332,6 +342,8 @@ class zynthian_chain:
         if not parts:
             if self.synth_slots:
                 chain_type = "Synth"
+            elif self.modulation_proc is not None:
+                chain_type = "Modulation"
             elif self.is_audio():
                 chain_type = "Audio"
             elif self.is_midi():
@@ -576,7 +588,8 @@ class zynthian_chain:
         """Returns True if chain has MIDI input and no mixer strip (MIDI tools, an empty MIDI
         chain): its mute and solo are the chain's MIDI input dropping notes"""
 
-        return self.zmop_index is not None and self.zmop_index >= 0 and self.zynmixer_proc is None
+        return self.zmop_index is not None and self.zmop_index >= 0 and self.zynmixer_proc is None \
+            and self.modulation_proc is None
 
     def is_synth(self):
         """Returns True if chain contains synth processor"""
@@ -597,6 +610,16 @@ class zynthian_chain:
         """Returns True if chain is an Aux Mixbus chain"""
 
         return self.zynmixer_proc and not self.synth_slots and self.zynmixer_proc.eng_code == "MR"
+
+    def is_modulation(self):
+        """Returns True if chain is a modulation chain (its strip is a modulation strip, MM)"""
+
+        return self.modulation_proc is not None
+
+    def get_modulators(self):
+        """The modulators of a modulation chain (its processors but the strip), in display order"""
+
+        return [proc for slot in self.mod_slots for proc in slot if proc is not self.modulation_proc]
 
     def is_audio_in(self):
         """Returns True if chain is a pure audio input"""
@@ -629,13 +652,15 @@ class zynthian_chain:
         """
 
         if type is None:
-            return len(self.midi_slots) + len(self.audio_slots) + len(self.synth_slots)
+            return len(self.midi_slots) + len(self.audio_slots) + len(self.synth_slots) + len(self.mod_slots)
         elif type == "MIDI Tool":
             return len(self.midi_slots)
         elif type == "Audio Effect":
             return len(self.audio_slots)
         elif type == "MIDI Synth":
             return len(self.synth_slots)
+        elif type == "Modulator":
+            return len(self.mod_slots)
         else:
             return 0
 
@@ -672,7 +697,7 @@ class zynthian_chain:
         processors = []
         if type is None:
             if slot is None:
-                for j in self.midi_slots + self.synth_slots + self.audio_slots:
+                for j in self.midi_slots + self.synth_slots + self.audio_slots + self.mod_slots:
                     processors += j
                 return processors
             if slot < len(self.midi_slots):
@@ -683,6 +708,9 @@ class zynthian_chain:
             slot -= len(self.synth_slots)
             if slot < len(self.audio_slots):
                 return self.audio_slots[slot]
+            slot -= len(self.audio_slots)
+            if slot < len(self.mod_slots):
+                return self.mod_slots[slot]
         else:
             slots = self.get_slots_by_type(type)
             if slot is None or slot < 0:
@@ -716,7 +744,13 @@ class zynthian_chain:
         """
 
         slots = self.get_slots_by_type(processor.type)
-        if len(slots) == 0:
+        if processor.type == "Modulator" and processor.eng_code == "MM":
+            # The modulation strip: always the first slot of mod_slots
+            slots.insert(0, [processor])
+        elif processor.type == "Modulator" and slot is not None and slots and slots[0][0].eng_code == "MM":
+            # A modulator never goes before the strip
+            slots.insert(max(1, min(slot, len(slots))), [processor])
+        elif len(slots) == 0:
             # Chain is empty so create a new slot for the processor
             slots.append([processor])
         else:
@@ -808,7 +842,9 @@ class zynthian_chain:
         self.purge_zctrls()
 
         if processor == self.current_processor:
-            if slots:
+            if slots and slots[0][0].eng_code == "MM" and len(slots) > 1:
+                self.current_processor = slots[1][0]
+            elif slots:
                 self.current_processor = slots[0][0]
             elif self.synth_slots:
                 self.current_processor = self.synth_slots[0][0]
@@ -816,6 +852,8 @@ class zynthian_chain:
                 self.current_processor = self.audio_slots[0][0]
             elif self.midi_slots:
                 self.current_processor = self.midi_slots[0][0]
+            elif self.mod_slots:
+                self.current_processor = self.mod_slots[0][0]
             else:
                 self.current_processor = None
         return True
@@ -836,6 +874,17 @@ class zynthian_chain:
             cur_slot = self.get_slot(processor)
             parallel = len(slots[cur_slot]) > 1
             is_mixer_strip = processor.eng_code in ("MI", "MR")
+            if processor.type == "Modulator":
+                # A modulation chain: the strip stays first, modulators move between themselves
+                if processor.eng_code == "MM":
+                    return False
+                first = 1 if slots and slots[0][0].eng_code == "MM" else 0
+                target = cur_slot - 1 if up else cur_slot + 1
+                if not first <= target < len(slots):
+                    return False
+                slots[cur_slot], slots[target] = slots[target], slots[cur_slot]
+                self.rebuild_graph()
+                return True
 
             if up:
                 if not parallel and cur_slot == 0:
@@ -974,7 +1023,8 @@ class zynthian_chain:
         """
 
         slots_states = []
-        for slot in self.midi_slots + self.synth_slots + self.audio_slots:
+        # (a modulation chain: the strip, MM, first, so it is restored before its modulators)
+        for slot in self.midi_slots + self.synth_slots + self.audio_slots + self.mod_slots:
             slot_state = {}
             for processor in slot:
                 slot_state[processor.id] = processor.eng_code

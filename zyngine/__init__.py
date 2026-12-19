@@ -27,6 +27,7 @@ __all__ = [
     "zynthian_lv2",
     "zynthian_engine",
     "zynthian_engine_audio_mixer",
+    "zynthian_engine_modulation_strip",
     "zynthian_engine_sfz",
     "zynthian_engine_zynaddsubfx",
     "zynthian_engine_linuxsampler",
@@ -55,6 +56,7 @@ from zyngine.zynthian_controller import *
 from zyngine.zynthian_lv2 import *
 from zyngine.zynthian_engine import *
 from zyngine.zynthian_engine_audio_mixer import *
+from zyngine.zynthian_engine_modulation_strip import *
 from zyngine.zynthian_engine_sfz import *
 from zyngine.zynthian_engine_zynaddsubfx import *
 from zyngine.zynthian_engine_linuxsampler import *

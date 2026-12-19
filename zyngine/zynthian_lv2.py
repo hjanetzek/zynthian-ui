@@ -58,6 +58,9 @@ class EngineType(Enum):
     AUDIO_GENERATOR = "Audio Generator"
     SPECIAL = "Special"
     GLOBAL = "Global"
+    # Processors of a modulation chain (docs/modulation.md "Modulation chains"): a view of other
+    # types' engines (get_modulator_engines), never an engine's own TYPE (but the strip's, MM)
+    MODULATOR = "Modulator"
     # UNKNOWN = "Unknown"
 
 
@@ -66,7 +69,8 @@ engine_type_title = {
     "Audio Effect": "Audio Effect",
     "MIDI Tool": "MIDI tool",
     "Audio Generator": "Audio Generator",
-    "Special": "Special"
+    "Special": "Special",
+    "Modulator": "Modulator"
 }
 
 lv2_plugin_classes = {
@@ -121,6 +125,16 @@ engine_categories = {
         "Patchbay",
         "Sampler",
         "Other"
+    ),
+    # Categories of the modulators (get_modulator_engines): by the plugin's name, Lua Sources
+    # (AT) on their own
+    "Modulator": (
+        "LFO",
+        "Envelope",
+        "Random",
+        "Sequencer",
+        "Utility",
+        "Lua Sources"
     )
 }
 
@@ -746,7 +760,7 @@ def get_plugin_info(plugin, cache):
     """
     sig = get_plugin_data_signature(plugin)
     info = cache.get(str(plugin.get_uri()))
-    if info and info.get('SIG') == sig:
+    if info and info.get('SIG') == sig and 'PORTS' in info:
         return info
     return {
         'SIG': sig,
@@ -754,7 +768,8 @@ def get_plugin_info(plugin, cache):
         'TYPE': get_plugin_type(plugin).value,
         'CAT': get_plugin_cat(plugin),
         'UI': get_plugin_ui(plugin),
-        'DESCR': get_plugin_description(plugin)
+        'DESCR': get_plugin_description(plugin),
+        'PORTS': get_plugin_port_summary(plugin)
     }
 
 
@@ -1034,6 +1049,9 @@ def generate_engines_config_file(refresh=True, reset_rankings=None):
             "COMPLEX": engine_complex,
             "EDIT": engine_edit
         }
+        if plugin_info.get('PORTS'):
+            # The port counts the Modulator rule needs (is_modulator)
+            genengines[key]['PORTS'] = plugin_info['PORTS']
         logging.debug("LV2 Plugin '{}' => {}".format(
             engine_name, genengines[key]))
 
@@ -1069,8 +1087,131 @@ def get_engines_by_type():
         del engines_by_type["Global"]
     except:
         pass
+    # The modulators: a view of the engines that qualify, whatever their type
+    engines_by_type["Modulator"] = get_modulator_engines()
 
     return engines_by_type
+
+# ------------------------------------------------------------------------------
+# Modulators (docs/modulation.md "Modulation chains")
+# ------------------------------------------------------------------------------
+
+# Misfits of the Modulator rule (is_modulator_ports), by plugin URI or engine key ("JV/<name>"):
+# True makes an engine a modulator, False never. The user's own list, MODULATOR_OVERRIDES_FILE
+# ({"<uri or key>": true/false}, next to the engine config), takes precedence.
+MODULATOR_OVERRIDES = {
+}
+MODULATOR_OVERRIDES_FILE = "{}/modulator_overrides.json".format(zynthian_paths.config_dir)
+_modulator_overrides = (None, {})   # (file mtime, the user's overrides)
+
+# A modulator's category from its name (the first match), else "Utility"
+MODULATOR_CATEGORY_RULES = (
+    ("LFO", re.compile(r"\blfo|oscillat", re.I)),
+    ("Envelope", re.compile(r"env|adsr|\bahdsr|\bdahdsr|\bar\b|follower", re.I)),
+    ("Random", re.compile(r"random|noise|s ?& ?h|sample.*hold|\bs&h|chaos|drunk", re.I)),
+    ("Sequencer", re.compile(r"seq|step|arp", re.I)),
+)
+
+
+def get_plugin_port_summary(plugin):
+    """Port counts of a lilv plugin for the Modulator rule: audio_in, audio_out, cv_in, cv_out,
+    ctl_out (control outputs that aren't the latency port), midi_in"""
+    world = get_world()
+    cv_class = world.new_uri(lilv.LILV_URI_CV_PORT)
+    audio_class = world.new_uri(lilv.LILV_URI_AUDIO_PORT)
+    reports_latency = world.new_uri(LV2_CORE + "reportsLatency")
+    summary = {"audio_in": 0, "audio_out": 0, "cv_in": 0, "cv_out": 0, "ctl_out": 0, "midi_in": 0}
+    for i in range(plugin.get_num_ports()):
+        port = plugin.get_port_by_index(i)
+        is_input = port.is_a(lilv.LILV_URI_INPUT_PORT)
+        is_output = port.is_a(lilv.LILV_URI_OUTPUT_PORT)
+        side = "in" if is_input else "out" if is_output else None
+        if side is None:
+            continue
+        if port.is_a(audio_class):
+            summary[f"audio_{side}"] += 1
+        elif port.is_a(cv_class):
+            summary[f"cv_{side}"] += 1
+        elif is_output and port.is_a(lilv.LILV_URI_CONTROL_PORT):
+            if not (port.has_property(reports_latency) or str(port.get(world.ns.lv2.designation)) == LV2_LATENCY):
+                summary["ctl_out"] += 1
+        elif is_input and (port.is_a(world.ns.atom.AtomPort) or port.is_a(world.ns.ev.EventPort)):
+            if port.supports_event(world.new_uri("http://lv2plug.in/ns/ext/midi#MidiEvent")):
+                summary["midi_in"] += 1
+    return summary
+
+
+def is_modulator_ports(summary):
+    """The Modulator rule: no audio ports and at least one CV or control output"""
+    if not summary:
+        return False
+    if summary.get("audio_in", 0) or summary.get("audio_out", 0):
+        return False
+    return summary.get("cv_out", 0) + summary.get("ctl_out", 0) >= 1
+
+
+def get_modulator_overrides():
+    """MODULATOR_OVERRIDES with the user's (MODULATOR_OVERRIDES_FILE) over them"""
+    global _modulator_overrides
+    try:
+        mtime = os.stat(MODULATOR_OVERRIDES_FILE).st_mtime
+    except OSError:
+        mtime = None
+    if mtime != _modulator_overrides[0]:
+        user = {}
+        if mtime is not None:
+            try:
+                with open(MODULATOR_OVERRIDES_FILE) as f:
+                    user = {str(k): bool(v) for k, v in json.load(f).items()}
+            except Exception as e:
+                logging.warning(f"Can't load the modulator overrides => {e}")
+        _modulator_overrides = (mtime, user)
+    return dict(MODULATOR_OVERRIDES, **_modulator_overrides[1])
+
+
+def is_modulator(key, info, overrides=None):
+    """Whether an engine can be added to a modulation chain: an LV2 plugin by the Modulator
+    rule from its port counts (info "PORTS", stored by a full rescan) or the overrides; the Lua
+    Sources (AT) entry and its presets of the Automation bank. Its own TYPE stays as it is."""
+    if overrides is None:
+        overrides = get_modulator_overrides()
+    if key == "AT":
+        return True
+    if key.startswith("AT/"):
+        return info.get("CAT") == "Automation"
+    if not key.startswith("JV/"):
+        return False
+    for k in (info.get("URL"), key):
+        if k and k in overrides:
+            return overrides[k]
+    return is_modulator_ports(info.get("PORTS"))
+
+
+def modulator_category(key, info):
+    """A modulator's category (engine_categories["Modulator"])"""
+    if key == "AT" or key.startswith("AT/"):
+        return "Lua Sources"
+    name = f"{info.get('TITLE') or ''} {info.get('NAME') or ''}"
+    for cat, rule in MODULATOR_CATEGORY_RULES:
+        if rule.search(name):
+            return cat
+    return "Utility"
+
+
+def get_modulator_engines():
+    """The engines that can be modulators, {key: info}: copies of their entries with the
+    modulator category as CAT (TYPE as it is), ENABLED read at the call"""
+    result = {}
+    if not engines:
+        return result
+    overrides = get_modulator_overrides()
+    for key, info in engines.items():
+        try:
+            if is_modulator(key, info, overrides):
+                result[key] = dict(info, CAT=modulator_category(key, info))
+        except Exception as e:
+            logging.warning(f"Can't classify engine {key} as modulator => {e}")
+    return result
 
 # ------------------------------------------------------------------------------
 # LV2 plugin info functions

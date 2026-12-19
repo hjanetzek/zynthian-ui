@@ -89,6 +89,7 @@ engine2class = {
     "IR": zynthian_engine_inet_radio,
     "MI": zynthian_engine_audio_mixer,
     "MR": zynthian_engine_audio_mixer,
+    "MM": zynthian_engine_modulation_strip,
     "MX": zynthian_engine_alsa_mixer,
     "TP": zynthian_engine_tempo,
     "AM": zynthian_engine_audio2midi,
@@ -237,6 +238,22 @@ class zynthian_chain_manager:
             "DESCR": "Audio mixer effect return strip. Provides: fader, balance, mute, solo, mono, phase reverse, M+S & multitrack record arm ",
             "QUALITY": 5,
             "COMPLEX": 2,
+            "EDIT": 0
+        }
+        # The modulation strip of a modulation chain (as MR of a mixbus; not user-listed)
+        cls.engine_info["MM"] = {
+            "ID": "2",
+            "NAME": "Modulation Strip",
+            "TITLE": "Modulation Strip",
+            "TYPE": "Modulator",
+            "CAT": None,
+            "ENABLED": False,
+            "INDEX": 2,
+            "URL": "",
+            "UI": "",
+            "DESCR": "Modulation chain strip. Provides: amount (scales all the chain's modulation bindings) and hold (suspends them).",
+            "QUALITY": 5,
+            "COMPLEX": 1,
             "EDIT": 0
         }
         cls.engine_info["MX"] = {
@@ -388,24 +405,7 @@ class zynthian_chain_manager:
         # Setup MIDI routing
         if isinstance(midi_chan, int) and (0 <= midi_chan < 16 or midi_chan == 0xffff):
             # Restore zmop_index if it's free for assignment
-            if zmop_index is None or not self.is_free_zmop_index(zmop_index):
-                zmop_index = self.get_next_free_zmop_index()
-            chain.set_zmop_index(zmop_index)
-            # Enable all MIDI input devices by default => TODO: Should we allow user to define default routing?
-            # except the audio to MIDI converter outputs: each costs CPU once routed, so they are routed manually
-            for zmip in range(MAX_NUM_MIDI_DEVS):
-                lib_zyncore.zmop_set_route_from(chain.zmop_index, zmip, not zynautoconnect.is_audio2midi_zmip(zmip))
-            # Enable StepSeq MIDI intput
-            lib_zyncore.zmop_set_route_from(chain.zmop_index, ZMIP_STEP_INDEX, True)
-            # Enable SMF sequencer MIDI intput
-            lib_zyncore.zmop_set_route_from(chain.zmop_index, ZMIP_SEQ_INDEX, True)
-            # Enable CV/Gate MIDI input (fake port zmip)
-            lib_zyncore.zmop_set_route_from(chain.zmop_index, ZMIP_INT_INDEX, True)
-            # Enable default native CC handling of pedals
-            cc_route_ct = (ctypes.c_uint8 * 128)()
-            for ccnum in (64, 66, 67, 69):
-                cc_route_ct[ccnum] = 1
-            lib_zyncore.zmop_set_cc_route(zmop_index, cc_route_ct)
+            self._init_chain_zmop(chain, zmop_index)
 
         chain.rebuild_graph()
         zynautoconnect.request_audio_connect(fast_refresh)
@@ -420,6 +420,82 @@ class zynthian_chain_manager:
             self.rebuild_optimisation_cache()
         self.state_manager.end_busy("add_chain")
         return chain_id
+
+    def _init_chain_zmop(self, chain, zmop_index=None):
+        """Give a chain a MIDI router output (zmop), the given one if it is free, with the default
+        routes: all MIDI inputs (but audio to MIDI), the sequencers, CV/Gate, the pedals' CCs"""
+        if zmop_index is None or not self.is_free_zmop_index(zmop_index):
+            zmop_index = self.get_next_free_zmop_index()
+        chain.set_zmop_index(zmop_index)
+        # Enable all MIDI input devices by default => TODO: Should we allow user to define default routing?
+        # except the audio to MIDI converter outputs: each costs CPU once routed, so they are routed manually
+        for zmip in range(MAX_NUM_MIDI_DEVS):
+            lib_zyncore.zmop_set_route_from(chain.zmop_index, zmip, not zynautoconnect.is_audio2midi_zmip(zmip))
+        # Enable StepSeq MIDI intput
+        lib_zyncore.zmop_set_route_from(chain.zmop_index, ZMIP_STEP_INDEX, True)
+        # Enable SMF sequencer MIDI intput
+        lib_zyncore.zmop_set_route_from(chain.zmop_index, ZMIP_SEQ_INDEX, True)
+        # Enable CV/Gate MIDI input (fake port zmip)
+        lib_zyncore.zmop_set_route_from(chain.zmop_index, ZMIP_INT_INDEX, True)
+        # Enable default native CC handling of pedals
+        cc_route_ct = (ctypes.c_uint8 * 128)()
+        for ccnum in (64, 66, 67, 69):
+            cc_route_ct[ccnum] = 1
+        lib_zyncore.zmop_set_cc_route(zmop_index, cc_route_ct)
+
+    # ------------------------------------------------------------------------
+    # Modulation chains (docs/modulation.md "Modulation chains")
+    # ------------------------------------------------------------------------
+
+    def get_modulation_chain_pos(self):
+        """Where a new modulation chain goes: after the other modulation chains, the instrument
+        and other chains, before the mixbuses and the pinned chains (main)"""
+        ids = list(self.chains)
+        end = self.get_pinned_pos()
+        pos = end
+        for i, chain_id in enumerate(ids[:end]):
+            if self.chains[chain_id].is_mixbus():
+                pos = i
+                break
+        return pos
+
+    def add_modulation_chain(self, midi_chan=None, title="", chain_pos=None, fast_refresh=True):
+        """Add a modulation chain: a chain whose strip is a modulation strip (MM: amount, hold), no
+        audio, a MIDI input (zmop) only with a MIDI channel. Returns its chain id, None on failure"""
+        if chain_pos is None:
+            chain_pos = self.get_modulation_chain_pos()
+        chain_id = self.add_chain(None, midi_chan, midi_thru=False, audio_thru=False, title=title,
+                                  chain_pos=chain_pos, fast_refresh=fast_refresh)
+        if chain_id is None:
+            return None
+        if self.add_processor(chain_id, "MM", fast_refresh=fast_refresh) is None:
+            self.remove_chain(chain_id)
+            return None
+        return chain_id
+
+    def get_modulation_chain_ids(self):
+        return [chain_id for chain_id, chain in self.chains.items() if chain.is_modulation()]
+
+    def set_modulation_midi_chan(self, chain_id, midi_chan):
+        """A modulation chain's optional MIDI channel: with one (0..15, 0xffff: all) the chain gets
+        a zmop and its modulators get its MIDI; None: no zmop, no MIDI"""
+        chain = self.chains.get(chain_id)
+        if chain is None or not chain.is_modulation():
+            return False
+        if midi_chan is None:
+            if chain.zmop_index is not None:
+                chain.free_zmop()
+            self.set_midi_chan(chain_id, None, send_signal=True)
+        else:
+            if chain.zmop_index is None:
+                self._init_chain_zmop(chain)
+            self.set_midi_chan(chain_id, midi_chan, send_signal=True)
+        chain.rebuild_graph()
+        self.update_midi_mutes()
+        zynautoconnect.request_midi_connect(True)
+        zynsigman.send_queued(zynsigman.S_CHAIN_MAN, zynsigman.SS_RENAME_CHAIN, chain_id=chain_id,
+                              title=chain.get_title())
+        return True
 
     def add_chain_from_state(self, chain_id, chain_state):
         if 'title' in chain_state:
@@ -471,6 +547,9 @@ class zynthian_chain_manager:
             return False
         if chain.zynmixer_proc:
             return bool(chain.zynmixer_proc.controllers_dict["mute"].value)
+        if chain.modulation_proc:
+            # A modulation chain's mute is its strip's hold
+            return bool(chain.modulation_proc.controllers_dict["hold"].value)
         return chain.midi_mute
 
     def set_chain_mute(self, chain_id, value):
@@ -481,6 +560,8 @@ class zynthian_chain_manager:
             return
         if chain.zynmixer_proc:
             chain.zynmixer_proc.controllers_dict["mute"].set_value(int(bool(value)))
+        elif chain.modulation_proc:
+            chain.modulation_proc.controllers_dict["hold"].set_value(int(bool(value)))
         elif chain.is_midi_only():
             chain.midi_mute = bool(value)
             self.update_midi_mutes()
@@ -1310,6 +1391,13 @@ class zynthian_chain_manager:
         logging.debug(f"Adding processor '{eng_code}' with ID '{proc_id}'")
         processor = zynthian_processor(eng_code, self.engine_info[eng_code], proc_id)
         processor.set_midi_autolearn(midi_autolearn)
+        if chain_id is not None and eng_code != "MM" and self.chains[chain_id].is_modulation():
+            # In a modulation chain every processor is a modulator, whatever its engine's type
+            processor.type = "Modulator"
+        elif eng_code == "MM" and chain_id is not None and self.chains[chain_id].modulation_proc is not None:
+            logging.error(f"Chain {chain_id} has a modulation strip already!")
+            self.state_manager.end_busy("add_processor")
+            return None
         # Add proc early to allow engines to add more as required, e.g. Aeolus
         self.processors[proc_id] = processor
 
@@ -1346,6 +1434,15 @@ class zynthian_chain_manager:
             chain.zynmixer_proc = processor
             # Add FX sends to existing chains
             self.refresh_mixbus_sends()
+        elif eng_code == "MM":
+            # A modulation chain: no audio (its sources reach targets through the modulation manager)
+            chain.modulation_proc = processor
+            chain.audio_out = []
+            chain.audio_in = []
+            chain.midi_thru = False
+            modulation = getattr(self.state_manager, "modulation", None)
+            if modulation is not None:
+                modulation.strip_changed(processor)
 
         # Update group chains
         for src_chain in self.chains.values():
@@ -1450,6 +1547,10 @@ class zynthian_chain_manager:
 
         if not processor or processor.type in ("MIDI Synth", "Audio Generator"):
             return False
+        if processor.type == "Modulator":
+            # Within its modulation chain only, the strip not at all
+            return processor.eng_code != "MM" and (len(processor.chain.get_modulators()) > 1
+                                                   or len(self.get_modulation_chain_ids()) > 1)
         if processor.type == "Audio Effect" and processor.eng_code not in ["MI", "MR"] and self.get_chain_count(True, False, True) > 1:
             return True
         elif processor.type == "MIDI Tool" and self.get_chain_count(False, True, True) > 1:
@@ -1503,6 +1604,10 @@ class zynthian_chain_manager:
                             continue
                     elif processor.type == "Audio Effect":
                         if not chain_dst.is_audio():
+                            continue
+                    elif processor.type == "Modulator":
+                        # A modulator moves to another modulation chain (the strip never moves)
+                        if processor.eng_code == "MM" or not chain_dst.is_modulation():
                             continue
                     chain.remove_processor(processor)
                     chain_dst.insert_processor(processor)
@@ -1577,6 +1682,10 @@ class zynthian_chain_manager:
                 self.chains[chain_id].zynmixer_proc = None
                 # Remove FX sends from existing chains
                 self.refresh_mixbus_sends()
+            elif processor.eng_code == "MM" and chain_id is not None:
+                self.chains[chain_id].modulation_proc = None
+                if modulation is not None:
+                    modulation.strip_changed(None)
 
             # Update chain routing (may have effected lots of chains); remove_all_chains does it once
             if not self._removing_all_chains:
@@ -1838,8 +1947,13 @@ class zynthian_chain_manager:
             # Add categories in right order
             for eng_cat in zynthian_lv2.engine_categories[etype]:
                 result[eng_cat] = {}
+            if etype == "Modulator":
+                # A view of other types' engines, made now (their ENABLED as it is now)
+                by_type = zynthian_lv2.get_modulator_engines()
+            else:
+                by_type = zynthian_lv2.engines_by_type[etype]
             # Add engines to each category
-            for eng_code, info in zynthian_lv2.engines_by_type[etype].items():
+            for eng_code, info in by_type.items():
                 eng_cat = info["CAT"]
                 if eng_cat in result:
                     hide_if_single_proc = eng_code not in self.single_processor_engines or eng_code not in self.zyngines

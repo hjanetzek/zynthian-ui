@@ -18,6 +18,7 @@
 
 DST_TYPES = ("MIDI Synth", "Audio Effect", "MIDI Tool", "Special", "midi_key_range", "add_midi_proc",
              "midi_output", "audio_out")
+# (modulators sit side by side: no lines between them; the strip neither)
 SRC_TYPES = ("MIDI Synth", "Audio Generator", "Audio Effect", "MIDI Tool", "Special", "midi_key_range",
              "midi_input", "add_midi_proc", "audio_in")
 
@@ -71,6 +72,20 @@ def build_chain_graph(chain_manager):
                 _add_node(nodes, chain_idx, row, processor.get_name(), chain_id, processor, slot_idx, proc_idx)
             if len(nodes[chain_idx]) > row:
                 row += 1
+        if chain.is_modulation():
+            # A modulation chain (docs/modulation.md "Modulation chains"): a row per modulator,
+            # then its strip (amount, hold) at the bottom, as a mixbus's
+            for slot_idx, slot in enumerate(chain.mod_slots):
+                for proc_idx, processor in enumerate(slot):
+                    if processor is chain.modulation_proc:
+                        continue
+                    _add_node(nodes, chain_idx, row, processor.get_name(), chain_id, processor, slot_idx, proc_idx)
+                if len(nodes[chain_idx]) > row:
+                    row += 1
+            _add_node(nodes, chain_idx, row, "Modulation Strip", chain_id, chain.modulation_proc, 0, 0)
+            row += 1
+            rows = max(rows, row)
+            continue
         if chain.synth_slots:
             # Synths
             for slot_idx, slot in enumerate(chain.synth_slots):
@@ -100,7 +115,8 @@ def build_chain_graph(chain_manager):
 
 
 def node_kind(node):
-    """Colour class of a node: "chain", "midi", "synth", "audio", "special" or "" (other)"""
+    """Colour class of a node: "chain", "midi", "synth", "audio", "special", "modulation" (a
+    modulation chain's modulators and strip) or "" (other)"""
     proc = node.get("proc")
     if isinstance(proc, str):
         match proc:
@@ -120,4 +136,6 @@ def node_kind(node):
             return "audio"
         case "Special":
             return "special"
+        case "Modulator":
+            return "modulation"
     return ""

@@ -934,6 +934,18 @@ def chain_midi_input_ports(chain):
     return names
 
 
+def chain_zmop_procs(chain):
+    """The processors a chain's MIDI input (its zmop) feeds: its first MIDI tools, else its first
+    synth, else (a modulation chain) all its modulators, side by side (those with a MIDI input get
+    it; docs/modulation.md "Modulation chains")"""
+    procs = chain.get_processors(type="MIDI Tool", slot=0)
+    if not procs:
+        procs = chain.get_processors(type="Synth", slot=0)
+    if not procs and chain.is_modulation():
+        procs = chain.get_modulators()
+    return procs
+
+
 def add_processor_port_routes(required_routes):
     """Routes from processors' own MIDI outputs to destinations (engines with
     get_midi_port_routes(): Anton's port map, docs/anton-engine.md "Port map"): a MIDI output
@@ -1156,10 +1168,7 @@ def _midi_autoconnect():
                 src_ports += jclient.get_ports(port_name, is_midi=True, is_output=True)
             if src_ports:
                 # Connect to first slot, excluding clippy
-                procs = chain.get_processors(type="MIDI Tool", slot=0)
-                if not procs:
-                    procs = chain.get_processors(type="Synth", slot=0)
-                for dst_proc in procs:
+                for dst_proc in chain_zmop_procs(chain):
                     if dst_proc.eng_code == "CL":
                         continue
                     dst_ports = jclient.get_ports(dst_proc.get_jackname(True), is_midi=True, is_input=True)

@@ -123,6 +123,8 @@ class zynthian_signal_manager:
 
     # Mixer
     SS_ZYNMIXER_SET_VALUE = 1
+    # A modulation strip's value (MM: amount, hold) => chain_id, symbol, value
+    SS_MODULATION_STRIP_VALUE = 2
 
     # Audio player
     SS_AUDIO_PLAYER_STATE = 1

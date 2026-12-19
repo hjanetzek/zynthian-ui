@@ -86,8 +86,9 @@ step() { echo "[$(elapsed) s] $*"; }
 prepare() {
 	qemu-img create -q -f qcow2 -b "$1" -F qcow2 "$work/disk.qcow2"
 	pick_zos_ports "$work"
-	BASE=$1 CREATED=
+	BASE=$1 CREATED= OWNER=vm-base
 	zos_env_write "$work"
+	echo "the ZynthianOS base's work VM (tools/vm_base.sh --distro zynthianos create/refresh)" > "$work/purpose"
 	step "booting (SSH $SSH_PORT; log $work/serial.log)"
 	zvm -c 4 -m 6G start
 	# Without a seed (the overlays), cloud-init would find no datasource, take the VM for a new

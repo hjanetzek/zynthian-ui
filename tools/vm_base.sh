@@ -153,8 +153,9 @@ step() { echo "[$(elapsed) s] $*"; }
 # The work VM's disk ($work/disk.qcow2): boot, set up, gather the metadata, power off
 prepare() {
 	pick_ports "$work"
-	BASE=$(backing_of "$work/disk.qcow2") CREATED=
+	BASE=$(backing_of "$work/disk.qcow2") CREATED= OWNER=vm-base
 	vm_env_write "$work"
+	echo "the Nura base's work VM (tools/vm_base.sh create/refresh)" > "$work/purpose"
 	step "booting (SSH $SSH_PORT)"
 	start_vm "$work" "$work/disk.qcow2" -c "$(( $(nproc) / 2 ))"
 	step "SSH up: the SSH key, sudo and the VM settings (qemu_setup.sh)"

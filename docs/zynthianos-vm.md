@@ -24,7 +24,8 @@ several in parallel.
 ## Base and overlays (for agents)
 
 ```sh
-tools/vm_new.sh --distro zynthianos NAME           # a clean ZynthianOS VM, started; waits until zynthian is up (~20 s)
+tools/vm_new.sh --distro zynthianos --owner <session> --purpose "<why>" <descriptive-name>
+                                                   # a clean ZynthianOS VM, started; waits until zynthian is up (~20 s)
 tools/zynthianos_vm.sh --vm NAME status            # last line: usable: yes
 tools/zynthianos_vm.sh --vm NAME sync [DIR]        # a checkout (a branch from origin/tomita) -> /zynthian/zynthian-ui
 tools/zynthianos_vm.sh --vm NAME restart           # restart zynthian, wait until it is up
@@ -37,8 +38,10 @@ tools/vm_new.sh ssh NAME [CMD]                     # root shell (or: zynthianos_
 tools/vm_new.sh rm NAME                            # when done
 ```
 
-`ZYN_VM_DISTRO=zynthianos tools/vm_new.sh NAME` does the same as `--distro zynthianos`; the other
-`vm_new.sh` commands (`start`, `stop`, `rm`, `ssh`, `port NAME [ssh|web|kasm|osc]`, `list`) find the
+A new overlay needs a descriptive name, `--owner` and `--purpose` like every VM
+([qemu-testing.md](qemu-testing.md#names-owners-purposes)): `OWNER=` in its `vm.env`, the purpose in
+`NAME/purpose`. `ZYN_VM_DISTRO=zynthianos tools/vm_new.sh ... NAME` does the same as `--distro zynthianos`; the other
+`vm_new.sh` commands (`start`, `stop`, `rm`, `ssh`, `port NAME [ssh|web|kasm|osc]`, `list`, `idle`) find the
 distro in the overlay's `vm.env`. Every `zynthianos_vm.sh` command works with `--vm NAME` (or `-d
 $ZYN_VM_BASE/NAME`) except `setup`; `reset` makes the disk a new overlay of the same base version
 (the newest base: `vm_new.sh rm NAME`, then a new one). The tools of `tools/common.sh` (`sync_ui.sh`,

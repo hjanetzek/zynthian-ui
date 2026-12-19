@@ -14,7 +14,7 @@ already holds a VM keeps its distro: an existing Nura test VM or overlay is used
 
 ```sh
 cd ~/bastel/github/zynthian-ui-<your worktree>
-tools/test_vm.sh setup               # the Arch VM test-arch: created and started if needed
+tools/test_vm.sh setup               # the Arch VM test-arch: created (needs --owner, below) and started if needed
 tools/test_vm.sh status              # running? (start / stop)
 tools/test_vm.sh sync                # this checkout -> the VM
 tools/test_vm.sh run all             # default + gui + native, with a summary per mode
@@ -26,15 +26,20 @@ tools/test_vm.sh shell               # a shell in the VM, in the synced tree
 of one checkout can sync another: `test_vm.sh sync DIR`).
 
 **Your own test VM from the base** (agents: preferred over the shared ones), see
-[Arch VMs](#arch-vms) (and [below](#a-test-vm-from-the-base) for Nura):
+[Arch VMs](#arch-vms) (and [below](#a-test-vm-from-the-base) for Nura). A new VM needs a
+descriptive name (6-40 characters of a-z 0-9 -, with a hyphen) and says who runs it and why:
+`--owner <session>` (or `ZYN_VM_OWNER` / `VM_OWNER`), `--purpose TEXT` (default "test suite");
+`-r` keeps the old VM's ([qemu-testing.md](qemu-testing.md#names-owners-purposes)). `tools/vm_new.sh
+list` shows every VM's owner, purpose and last activity, `tools/vm_new.sh idle` the running ones
+idle for 12 h.
 
 ```sh
 D=<name>-test                        # a name without /: $ZYN_VM_BASE/<name>-test
-tools/test_vm.sh -b -d $D setup      # Arch overlay (-b: implied for Arch, accepted), about 25 s to ready
+tools/test_vm.sh --owner <session> --purpose "<why>" -d $D setup   # Arch overlay, about 25 s to ready
 tools/test_vm.sh -d $D sync && tools/test_vm.sh -d $D run all
 tools/test_vm.sh -d $D run default -k "qt and layout"   # one mode, pytest arguments after it
 tools/vm_new.sh rm $D                # done: kill it and delete the directory
-tools/test_vm.sh --distro nura -b -d $D setup           # the same on Nura (a Nura base overlay)
+tools/test_vm.sh --distro nura --owner <session> -b -d $D setup   # the same on Nura (a Nura base overlay)
 ```
 
 ## The VM
@@ -220,7 +225,7 @@ arch-builds' `docs/test-vm.md`):
 
 ```sh
 D=<name>-test                         # $ZYN_VM_BASE/<name>-test; default: $ZYN_VM_BASE/test-arch
-tools/test_vm.sh -d $D setup          # vm.sh new + start, setup-deps, the kiosk off: about 25 s
+tools/test_vm.sh --owner <session> -d $D setup   # vm.sh new --owner --purpose + start, setup-deps, the kiosk off: about 25 s
 tools/test_vm.sh -d $D sync && tools/test_vm.sh -d $D run all
 tools/vm_new.sh rm $D                 # done
 ```

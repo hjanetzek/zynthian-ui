@@ -2,8 +2,9 @@
 
 **Run the tests in the test suite VM, not on the developer's machine:** `tools/test_vm.sh setup &&
 tools/test_vm.sh sync && tools/test_vm.sh run all` from your checkout or worktree (all modes, nothing
-skipped for a missing tool; an Arch VM by default, `--distro nura` for Nura; your own VM: `-d NAME`;
-see [docs/test-vm.md](../docs/test-vm.md)). The commands below are what it runs inside the VM.
+skipped for a missing tool; an Arch VM by default, `--distro nura` for Nura; your own VM:
+`--owner <session> -d <descriptive-name>-test`, a new VM records who runs it and why, `tools/vm_new.sh
+list` shows them; see [docs/test-vm.md](../docs/test-vm.md)). The commands below are what it runs inside the VM.
 
 ```
 ./run_tests.sh                 # everything that can run here (same as CI): ~90 s with the native libraries built

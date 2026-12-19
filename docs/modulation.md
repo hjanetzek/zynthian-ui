@@ -192,8 +192,9 @@ modulation chain one whose strip is an **MM** processor, the **modulation strip*
   (zynmod) gets depth × amount; `strip_changed()` (the engine calls it on each change) passes a new
   amount through the depth fast path (no table swap) and a hold change as a table update
   ([zynmod.md](zynmod.md) "Modulation chains").
-- **Activity:** `chain_activity(chain)`, the largest |value| of the chain's sources (the renderer's
-  monitor for CV outputs, the latest value for Python sources): the strip's meter.
+- **Activity:** `chain_activity(chain)`, the strip's meter as a mixer strip's after its fader: the
+  largest |value| of the chain's bound sources (the renderer's monitor for CV outputs, the latest
+  value for Python sources) × the amount; 0 while held.
 - **MIDI:** an optional channel. With one (`set_modulation_midi_chan(chain_id, chan)`), the chain
   gets a zmop as a MIDI chain and autoconnect feeds it to all its modulators that have a MIDI input
   (`zynautoconnect.chain_zmop_procs()`); `None` frees the zmop. No channel: no MIDI input.
@@ -213,7 +214,8 @@ modulation chain one whose strip is an **MM** processor, the **modulation strip*
   (`generate_engines_config_file()`: `"PORTS"` in the engine config and the plugin info cache); an
   engine config from before has none, so its plugins aren't offered until a rescan. In the AMS set
   the LFOs, the Multiphase LFO and the envelopes qualify, VCO/VCF/VCA don't.
-- **Overrides** for misfits both ways: `zynthian_lv2.MODULATOR_OVERRIDES` and the user's
+- **Overrides** for misfits both ways: `zynthian_lv2.MODULATOR_OVERRIDES` (built in: MIDI tools
+  whose control outputs only report their state, e.g. QMidiArp, x42's MIDI tools) and the user's
   `$ZYNTHIAN_CONFIG_DIR/modulator_overrides.json` (`{"<plugin URI or JV/<name>>": true/false}`).
 - **Lua Sources** (AT): the generic entry and the presets of the Automation bank.
 - Categories (`engine_categories["Modulator"]`, by the name): LFO, Envelope, Random, Sequencer,

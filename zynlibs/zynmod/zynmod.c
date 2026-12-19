@@ -41,15 +41,27 @@
  * all records (also a removed target's release, at the table swap); after zynmod_end() the
  * configuration side writes the last releases (the callback is gone). Records are stamped with
  * the cycle's frames (TPI_FRAMES): due in the same cycle while the jalv's order port is
- * connected to zynmod:order_out (the jalv runs after zynmod), else one period ahead. */
+ * connected to zynmod:order_out (the jalv runs after zynmod), else one period ahead.
+ *
+ * ZM modulators (M2b, zynmod_zm.c): the built-in LFO, Random, MIDI CC and MIDI note rendered per
+ * sample. Their outputs are sources like the CV inputs, their parameters targets like the CV
+ * outputs (a cascade: an LFO's rate modulated by another LFO); per chunk the modulators run in
+ * dependency order (each after the modulators its parameters' bindings read), each first rendering
+ * its parameter targets, then its outputs; then the other targets. MIDI comes from the renderer's
+ * MIDI inputs at its frames (a modulation chain's zmop, MIDI CC devices), the synced position
+ * from the JACK transport (zynseq is the timebase master), once per cycle. */
 
 #define _GNU_SOURCE
 #include "zynmod.h"
 
 #include "../zyntpi/tpi.h"
 
+#include "zynmod_zm.h"
+
 #include <jack/jack.h>
 #include <jack/metadata.h>
+#include <jack/midiport.h>
+#include <jack/transport.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -88,17 +100,21 @@ static inline void ad_store(adouble* a, double d) {
  * Configuration slots (configuration side, under cfg_lock)
  * ------------------------------------------------------------------------------------------- */
 
+enum { SRC_CV = 0, SRC_ZM = 1 };
+
 typedef struct {
     int used;               /* configured: in the next table */
     uint32_t zombie_gen;    /* removed: free once the callback runs this table (0: not removed) */
     int removed;            /* removed since the last commit (zombie_gen set at the commit) */
+    int kind;               /* SRC_CV (a port), SRC_ZM (a ZM modulator's output) */
     jack_port_t* port;
     float* offline_buf;
     char name[128];
     zynmod_range range;
+    int zm, output;         /* SRC_ZM */
 } src_cfg;
 
-enum { TGT_CV = 0, TGT_TPI = 1 };
+enum { TGT_CV = 0, TGT_TPI = 1, TGT_ZM = 2 };
 
 typedef struct {
     int used;
@@ -112,7 +128,26 @@ typedef struct {
     int area;               /* TGT_TPI: the area slot, its control index, ZYNMOD_TPI_* flags */
     uint32_t control;
     uint32_t tflags;
+    int zm, param;          /* TGT_ZM: a ZM modulator's parameter */
 } tgt_cfg;
+
+/* A ZM modulator */
+typedef struct {
+    int used;
+    uint32_t zombie_gen;
+    int removed;
+    int kind;               /* ZYNMOD_ZM_* */
+    int midi;               /* its MIDI input slot, -1 */
+} zm_cfg;
+
+/* A MIDI input port midi_in_N */
+typedef struct {
+    int used;
+    uint32_t zombie_gen;
+    int removed;
+    jack_port_t* port;
+    char name[128];
+} midi_cfg;
 
 /* A jalv automation area: the renderer's own mapping of its memfd, its ring TPI_SLOT_RENDERER */
 typedef struct {
@@ -148,6 +183,8 @@ typedef struct {
     zynmod_range r;
     jack_port_t* port;
     float* offline_buf;
+    int kind;               /* SRC_CV, SRC_ZM */
+    int16_t zm, output;     /* SRC_ZM: index into table.zm, the output */
 } t_src;
 
 typedef struct {
@@ -160,10 +197,25 @@ typedef struct {
     double lim_lo, lim_hi;  /* the "modulate" bindings' limits (Python's mod_limits) */
     jack_port_t* port;
     float* offline_buf;
-    int kind;               /* TGT_CV, TGT_TPI */
+    int kind;               /* TGT_CV, TGT_TPI, TGT_ZM */
     uint32_t control;       /* TGT_TPI: the control index, ZYNMOD_TPI_* flags */
     uint32_t tflags;
 } t_tgt;
+
+/* A ZM modulator in the table, in dependency order */
+typedef struct {
+    uint16_t slot;
+    uint32_t epoch;
+    int kind;
+    int16_t midi;                   /* index into table.midi, -1 */
+    int16_t out_src[ZYNMOD_ZM_OUTPUTS];   /* its outputs' sources (table.src), -1: not configured */
+    int16_t ptgt[ZYNMOD_ZP_COUNT];  /* its parameters' targets (table.tgt), -1: the plain parameter */
+} t_zm;
+
+typedef struct {
+    uint16_t slot;
+    jack_port_t* port;
+} t_midi;
 
 typedef struct {
     uint16_t slot;
@@ -183,11 +235,13 @@ typedef struct {
 typedef struct table {
     struct table* next;     /* the retired list */
     uint32_t gen;
-    int n_src, n_tgt, n_bind, n_area;
-    t_src src[ZYNMOD_MAX_CV_IN];
-    t_tgt tgt[ZYNMOD_MAX_TARGETS];  /* the CV targets, then each area's ring targets */
+    int n_src, n_tgt, n_bind, n_area, n_zm, n_midi;
+    t_src src[ZYNMOD_MAX_SOURCES];
+    t_tgt tgt[ZYNMOD_MAX_TARGETS];  /* the CV targets, then each area's ring targets, then ZM parameters */
     t_bind bind[ZYNMOD_MAX_BINDINGS];
     t_area area[ZYNMOD_MAX_AREAS];
+    t_zm zm[ZYNMOD_MAX_ZM];         /* in dependency order */
+    t_midi midi[ZYNMOD_MAX_MIDI_IN];
 } table;
 
 /* ---------------------------------------------------------------------------------------------
@@ -225,6 +279,9 @@ static src_cfg srcs[ZYNMOD_MAX_SOURCES];
 static tgt_cfg tgts[ZYNMOD_MAX_TARGETS];
 static bind_cfg binds[ZYNMOD_MAX_BINDINGS];
 static area_cfg areas[ZYNMOD_MAX_AREAS];
+static zm_cfg zms[ZYNMOD_MAX_ZM];
+static midi_cfg midis[ZYNMOD_MAX_MIDI_IN];
+static _Atomic uint32_t zm_epoch[ZYNMOD_MAX_ZM];
 static _Atomic uint32_t src_epoch[ZYNMOD_MAX_SOURCES];
 static _Atomic uint32_t tgt_epoch[ZYNMOD_MAX_TARGETS];
 static _Atomic uint32_t area_epoch[ZYNMOD_MAX_AREAS];
@@ -245,6 +302,10 @@ static int dirty = 0;                      /* configuration changed since the la
 
 static adouble base_v[ZYNMOD_MAX_TARGETS];
 static adouble depth_v[ZYNMOD_MAX_BINDINGS];
+static adouble zm_par[ZYNMOD_MAX_ZM][ZYNMOD_ZP_COUNT];    /* ZM parameters (fast path) */
+/* The tempo without a BBT position (zynseq's, set from Python), its factor, beats per bar */
+static adouble tempo_bpm, tempo_factor;
+static _Atomic int tempo_bpb = 4;
 
 /* The callback's state per slot (survives swaps) */
 typedef struct {
@@ -284,6 +345,46 @@ typedef struct {
 static rt_src_state rt_src[ZYNMOD_MAX_SOURCES];
 static rt_tgt_state rt_tgt[ZYNMOD_MAX_TARGETS];
 static rt_area_state rt_area[ZYNMOD_MAX_AREAS];
+static zm_state rt_zm[ZYNMOD_MAX_ZM];
+
+/* The transport as the synced modulators see it (the callback's; published for zynmod_transport_info) */
+typedef struct {
+    int init;
+    double beat;            /* at this cycle's first frame */
+    double bpf;             /* beats per frame in this cycle */
+    int bpb;
+    int rolling, bbt;
+    uint32_t n;             /* this cycle's frames */
+    uint32_t relocations;
+    double last_error;
+} rt_transport_state;
+static rt_transport_state rt_tp;
+static _Atomic uint64_t tp_pub_beat, tp_pub_bpm, tp_pub_err;
+static _Atomic int tp_pub_rolling, tp_pub_bbt, tp_pub_bpb;
+static _Atomic uint32_t tp_pub_reloc;
+/* A relocation: the transport's position differs from the renderer's by more than this (beats);
+   smaller differences are corrected by TP_GAIN per cycle (the BBT's tick is quantised) */
+#define TP_JUMP 0.125
+#define TP_GAIN 0.1
+
+/* The callback's 64-bit frame counter (JACK's frame time wraps at 32 bits) */
+static uint64_t rt_frame64 = 0;
+static uint32_t rt_last_frame32 = 0;
+static int rt_have_frame = 0;
+
+/* MIDI of a cycle per table MIDI input (read once per cycle) */
+static zm_midi_ev rt_midi_ev[ZYNMOD_MAX_MIDI_IN][ZYNMOD_MIDI_EVENTS];
+static int rt_midi_n[ZYNMOD_MAX_MIDI_IN];
+
+/* Offline mode: MIDI queued for the next cycle per MIDI slot, the transport, captured values */
+static zm_midi_ev off_midi[ZYNMOD_MAX_MIDI_IN][ZYNMOD_MIDI_EVENTS];
+static int off_midi_n[ZYNMOD_MAX_MIDI_IN];
+static struct {
+    int state;              /* -1 none (no BBT), 0 stopped, 1 rolling */
+    int32_t bar, beat;
+    double tick, bpm, bpb, tpb;
+} off_tp = {-1, 1, 1, 0.0, 120.0, 4.0, 1920.0};
+static double* off_vals = NULL;     /* [ZYNMOD_MAX_SOURCES][offline_max_frames] */
 /* Per area, written by the callback, read by zynmod_area_info */
 static _Atomic uint64_t area_records[ZYNMOD_MAX_AREAS], area_lost[ZYNMOD_MAX_AREAS];
 static _Atomic uint32_t area_stalls[ZYNMOD_MAX_AREAS];
@@ -296,8 +397,12 @@ static uint32_t mon_reset_seen = 0;        /* the callback's */
 static _Atomic uint32_t mon_interval = 480;
 static uint32_t mon_countdown = 0;         /* the callback's */
 
-/* The callback's scratch: the sources' normalised values of a chunk; an area's records */
-static double nbuf[ZYNMOD_MAX_CV_IN][ZYNMOD_CHUNK];
+/* The callback's scratch: the sources' normalised values of a chunk (and the first sample with a
+   value: a MIDI CC before its first CC has none), a modulator's parameter values; an area's records */
+static double nbuf[ZYNMOD_MAX_SOURCES][ZYNMOD_CHUNK];
+static int nvalid[ZYNMOD_MAX_SOURCES];
+static zynmod_range zm_ranges[ZYNMOD_MAX_SOURCES];
+static double pbuf[ZYNMOD_ZP_COUNT][ZYNMOD_CHUNK];
 #define REC_MAX (ZYNMOD_MAX_TARGETS * (ZYNMOD_TPI_MAX_STEPS + 2))
 static tpi_event recbuf[REC_MAX];
 static int32_t recoff[REC_MAX];
@@ -420,10 +525,13 @@ static inline double set_value_of(const zynmod_map* m, double v) {
 /* One target over n samples (vals[i], double): binds = its n_set "set" bindings, then its n_mod
    "modulate" ones, their sources' normalised values nb[b->src][i], their depths dep[]. Also the
    last sample's position and base. The loops are per binding and per mapping kind (the curve and
-   the kind switched outside them), with the same operations in the same order as Python. */
+   the kind switched outside them), with the same operations in the same order as Python.
+   fv (NULL: all have values): per source the first sample with a value; before it a "set" binding
+   is skipped (as the tick skips a source without a value) and a "modulate" one adds 0; a target
+   whose "modulate" bindings have no value in the chunk at all stays at its base (unlimited). */
 static void render_chunk(const t_tgt* tg, const t_bind* binds_, const double* dep, double base, double base_pos,
-                         double nb[][ZYNMOD_CHUNK], const zynmod_range* const* ranges, uint32_t n, double* vals,
-                         double* pos_last, double* base_last) {
+                         double nb[][ZYNMOD_CHUNK], const zynmod_range* const* ranges, const int* fv, uint32_t n,
+                         double* vals, double* pos_last, double* base_last) {
     const zynmod_map* m = &tg->map;
     double range = tg->range;
     double bvs[ZYNMOD_CHUNK], bps[ZYNMOD_CHUNK], off[ZYNMOD_CHUNK];
@@ -434,6 +542,8 @@ static void render_chunk(const t_tgt* tg, const t_bind* binds_, const double* de
             double bv = base;
             for (int k = 0; k < tg->n_set; ++k) {
                 const t_bind* b = &binds_[k];
+                if (fv && (int)i < fv[b->src])
+                    continue;
                 /* ModulationManager.tick, mode "set" */
                 double v = apply_curve(b->curve, nb[b->src][i]);
                 if (ranges[b->src]->bipolar)
@@ -452,7 +562,13 @@ static void render_chunk(const t_tgt* tg, const t_bind* binds_, const double* de
         }
     }
     *base_last = bvs[n - 1];
-    if (!tg->n_mod || m->kind == ZYNMOD_MAP_FIXED || range == 0.0) {
+    int any = 1;
+    if (fv && tg->n_mod) {
+        any = 0;
+        for (int k = 0; k < tg->n_mod && !any; ++k)
+            any = fv[binds_[tg->n_set + k].src] < (int)n;
+    }
+    if (!tg->n_mod || !any || m->kind == ZYNMOD_MAP_FIXED || range == 0.0) {
         memcpy(vals, bvs, n * sizeof *vals);
         *pos_last = bps[n - 1];
         return;
@@ -556,7 +672,7 @@ double zynmod_eval(const zynmod_map* map, double base, int n, const double* src,
         nb[j][0] = zynmod_normalise(&ranges[j], src[j]);
     }
     double pos, bv, v;
-    render_chunk(&tg, bs, dep, base, value2pos(map, tg.range, base), nb, rs, 1, &v, &pos, &bv);
+    render_chunk(&tg, bs, dep, base, value2pos(map, tg.range, base), nb, rs, NULL, 1, &v, &pos, &bv);
     free(nb);
     return v;
 }
@@ -826,17 +942,166 @@ static void tpi_chunk(const t_tgt* tg, rt_tgt_state* st, const double* vals, uin
     st->prev = prev;
 }
 
+/* The transport once per cycle: the beat at the cycle's first frame and the beats per frame.
+   Rolling with a BBT position (zynseq, the timebase master): the renderer's own position goes on
+   with the tempo and is pulled towards the transport's (its tick is quantised), a larger difference
+   (a start, a locate) is a relocation: the transport's position. Stopped or without BBT: it runs on
+   from the last position at the tempo (zynseq's, from Python; the BBT's while it has one). */
+static void transport_cycle(uint32_t nframes) {
+    int rolling = 0, bbt = 0, bpb = atomic_load_explicit(&tempo_bpb, memory_order_relaxed);
+    double T = 0.0, bpm_t = 0.0;
+    double factor = ad_load(&tempo_factor), bpm_py = ad_load(&tempo_bpm);
+    if (!(factor > 0.0))
+        factor = 1.0;
+    if (client) {
+        jack_position_t pos;
+        jack_transport_state_t state = jack_transport_query(client, &pos);
+        rolling = state == JackTransportRolling;
+        if ((pos.valid & JackPositionBBT) && pos.beats_per_bar > 0 && pos.ticks_per_beat > 0 &&
+            pos.beats_per_minute > 0) {
+            bbt = 1;
+            bpm_t = pos.beats_per_minute;
+            bpb = (int)pos.beats_per_bar;
+            T = (pos.bar - 1) * (double)pos.beats_per_bar + (pos.beat - 1) + pos.tick / pos.ticks_per_beat;
+            if (pos.valid & JackBBTFrameOffset)
+                T -= (double)pos.bbt_offset * bpm_t * factor / 60.0 / rt_rate;
+        }
+    } else if (off_tp.state >= 0) {
+        rolling = off_tp.state == 1;
+        bbt = off_tp.bpb > 0 && off_tp.tpb > 0 && off_tp.bpm > 0;
+        if (bbt) {
+            bpm_t = off_tp.bpm;
+            bpb = (int)off_tp.bpb;
+            T = (off_tp.bar - 1) * off_tp.bpb + (off_tp.beat - 1) + off_tp.tick / off_tp.tpb;
+        }
+    }
+    double bpm;
+    if (rolling && bbt)
+        bpm = bpm_t * factor;
+    else if (bpm_py > 0.0)
+        bpm = bpm_py * factor;
+    else if (bbt)
+        bpm = bpm_t * factor;
+    else
+        bpm = 120.0 * factor;
+    if (bpb < 1)
+        bpb = 1;
+    double pred = rt_tp.init ? rt_tp.beat + rt_tp.n * rt_tp.bpf : 0.0;
+    double beat = pred;
+    if (rolling && bbt) {
+        double err = T - pred;
+        if (!rt_tp.init || !(rt_tp.rolling && rt_tp.bbt) || fabs(err) > TP_JUMP) {
+            beat = T;
+            rt_tp.relocations++;
+        } else {
+            beat = pred + TP_GAIN * err;
+        }
+        rt_tp.last_error = err;
+    }
+    rt_tp.init = 1;
+    rt_tp.beat = beat;
+    rt_tp.bpf = bpm / 60.0 / rt_rate;
+    rt_tp.bpb = bpb;
+    rt_tp.rolling = rolling;
+    rt_tp.bbt = bbt;
+    rt_tp.n = nframes;
+    mon_store(&tp_pub_beat, beat);
+    mon_store(&tp_pub_bpm, bpm);
+    mon_store(&tp_pub_err, rt_tp.last_error);
+    atomic_store_explicit(&tp_pub_rolling, rolling, memory_order_relaxed);
+    atomic_store_explicit(&tp_pub_bbt, bbt, memory_order_relaxed);
+    atomic_store_explicit(&tp_pub_bpb, bpb, memory_order_relaxed);
+    atomic_store_explicit(&tp_pub_reloc, rt_tp.relocations, memory_order_relaxed);
+}
+
+/* A cycle's channel events of each MIDI input of the table (frames ascending) */
+static void read_midi(const table* t, uint32_t nframes) {
+    for (int k = 0; k < t->n_midi; ++k) {
+        const t_midi* mi = &t->midi[k];
+        int n = 0;
+        if (mi->port) {
+            void* buf = jack_port_get_buffer(mi->port, nframes);
+            uint32_t count = jack_midi_get_event_count(buf);
+            for (uint32_t j = 0; j < count && n < ZYNMOD_MIDI_EVENTS; ++j) {
+                jack_midi_event_t ev;
+                if (jack_midi_event_get(&ev, buf, j) || ev.size < 2)
+                    continue;
+                uint8_t st = ev.buffer[0];
+                if (st < 0x80 || st >= 0xF0)
+                    continue;
+                zm_midi_ev* e = &rt_midi_ev[k][n++];
+                e->frame = ev.time < nframes ? ev.time : nframes - 1;
+                e->status = st;
+                e->d1 = ev.buffer[1];
+                e->d2 = ev.size > 2 ? ev.buffer[2] : 0;
+            }
+        } else if (offline) {
+            int slot = mi->slot;
+            for (int j = 0; j < off_midi_n[slot] && n < ZYNMOD_MIDI_EVENTS; ++j)
+                if (off_midi[slot][j].frame < nframes)
+                    rt_midi_ev[k][n++] = off_midi[slot][j];
+        }
+        rt_midi_n[k] = n;
+    }
+    if (offline)
+        memset(off_midi_n, 0, sizeof off_midi_n);
+}
+
+/* A source's chunk statistics for the monitor (y: its values) */
+static inline void src_stats(rt_src_state* st, const double* y, uint32_t n) {
+    if (!n)
+        return;
+    double lo = st->have ? st->win_min : INFINITY, hi = st->have ? st->win_max : -INFINITY;
+    for (uint32_t i = 0; i < n; ++i) {
+        lo = y[i] < lo ? y[i] : lo;
+        hi = y[i] > hi ? y[i] : hi;
+    }
+    st->last = y[n - 1];
+    st->win_min = lo;
+    st->win_max = hi;
+    st->have = 1;
+}
+
+/* One target over a chunk: render, write (a CV port, a ring's values), its state */
+static void target_chunk(const table* t, int k, uint32_t o, uint32_t n, const double* dep, const double* base,
+                         const double* base_pos, const zynmod_range* const* ranges, float* outp, double* vals) {
+    const t_tgt* tg = &t->tgt[k];
+    rt_tgt_state* st = &rt_tgt[tg->slot];
+    double pos = base_pos[k], bv = base[k];
+    render_chunk(tg, &t->bind[tg->b0], &dep[tg->b0], base[k], base_pos[k], nbuf, ranges, nvalid, n, vals, &pos, &bv);
+    if (outp) {
+        float* y = outp + o;
+        for (uint32_t i = 0; i < n; ++i)
+            y[i] = (float)vals[i];
+    } else if (tg->kind == TGT_TPI && n) {
+        tpi_chunk(tg, st, vals, o, n);
+    }
+    if (n) {
+        st->value = vals[n - 1];
+        st->pos = pos;
+        st->base = bv;     /* the base after the "set" bindings: Python mirrors it */
+        st->have = 1;
+    }
+}
+
 static void process_table(const table* t, uint32_t nframes, uint64_t frame) {
-    float* in[ZYNMOD_MAX_CV_IN];
+    float* in[ZYNMOD_MAX_SOURCES];
     float* out[ZYNMOD_MAX_TARGETS];
-    const zynmod_range* ranges[ZYNMOD_MAX_CV_IN];
+    const zynmod_range* ranges[ZYNMOD_MAX_SOURCES];
     double dep[ZYNMOD_MAX_BINDINGS];
     double base[ZYNMOD_MAX_TARGETS], base_pos[ZYNMOD_MAX_TARGETS];
+    double zbase[ZYNMOD_MAX_ZM][ZYNMOD_ZP_COUNT];
 
     for (int s = 0; s < t->n_src; ++s) {
         const t_src* ts = &t->src[s];
-        in[s] = ts->port ? (float*)jack_port_get_buffer(ts->port, nframes) : ts->offline_buf;
-        ranges[s] = &ts->r;
+        if (ts->kind == SRC_CV) {
+            in[s] = ts->port ? (float*)jack_port_get_buffer(ts->port, nframes) : ts->offline_buf;
+            ranges[s] = &ts->r;
+        } else {
+            in[s] = NULL;
+            ranges[s] = &zm_ranges[s];
+        }
+        nvalid[s] = 0;
         rt_src_state* st = &rt_src[ts->slot];
         if (st->epoch != ts->epoch) {
             memset(st, 0, sizeof *st);
@@ -862,49 +1127,92 @@ static void process_table(const table* t, uint32_t nframes, uint64_t frame) {
     }
     for (int b = 0; b < t->n_bind; ++b)
         dep[b] = ad_load(&depth_v[t->bind[b].slot]);
+    for (int z = 0; z < t->n_zm; ++z) {
+        const t_zm* tz = &t->zm[z];
+        zm_state* zs = &rt_zm[tz->slot];
+        if (zs->epoch != tz->epoch) {
+            zs->epoch = tz->epoch;
+            zm_state_init(zs);
+        }
+        for (int p = 0; p < ZYNMOD_ZP_COUNT; ++p)
+            zbase[z][p] = ad_load(&zm_par[tz->slot][p]);
+    }
+    if (t->n_zm) {
+        transport_cycle(nframes);
+        read_midi(t, nframes);
+    }
 
+    double vals[ZYNMOD_CHUNK];
     for (uint32_t o = 0; o < nframes; o += ZYNMOD_CHUNK) {
         uint32_t n = nframes - o < ZYNMOD_CHUNK ? nframes - o : ZYNMOD_CHUNK;
-        /* the sources' normalised values */
+        /* the CV sources' normalised values */
         for (int s = 0; s < t->n_src; ++s) {
+            if (t->src[s].kind != SRC_CV)
+                continue;
             const float* x = in[s] + o;
             double* y = nbuf[s];
-            rt_src_state* st = &rt_src[t->src[s].slot];
-            double lo = st->have ? st->win_min : INFINITY, hi = st->have ? st->win_max : -INFINITY;
-            for (uint32_t i = 0; i < n; ++i) {
-                double v = zynmod_normalise(ranges[s], x[i]);
-                y[i] = v;
-                lo = v < lo ? v : lo;
-                hi = v > hi ? v : hi;
+            for (uint32_t i = 0; i < n; ++i)
+                y[i] = zynmod_normalise(ranges[s], x[i]);
+            src_stats(&rt_src[t->src[s].slot], y, n);
+        }
+        /* the ZM modulators in dependency order: their parameter targets, then their outputs */
+        for (int z = 0; z < t->n_zm; ++z) {
+            const t_zm* tz = &t->zm[z];
+            zm_params prm;
+            for (int p = 0; p < ZYNMOD_ZP_COUNT; ++p) {
+                prm.base[p] = zbase[z][p];
+                prm.pv[p] = NULL;
+                int k = tz->ptgt[p];
+                if (k >= 0) {
+                    target_chunk(t, k, o, n, dep, base, base_pos, ranges, NULL, pbuf[p]);
+                    prm.pv[p] = pbuf[p];
+                }
             }
-            if (n) {
-                st->last = y[n - 1];
-                st->win_min = lo;
-                st->win_max = hi;
-                st->have = 1;
+            zm_clock ck = {frame + o, (double)rt_rate, rt_tp.beat + (double)o * rt_tp.bpf, rt_tp.bpf, rt_tp.bpb};
+            const zm_midi_ev* ev = NULL;
+            int n_ev = 0, e0 = 0;
+            if (tz->midi >= 0) {
+                /* this chunk's events, their frames relative to the chunk */
+                static zm_midi_ev cev[ZYNMOD_MIDI_EVENTS];
+                const zm_midi_ev* all = rt_midi_ev[tz->midi];
+                int na = rt_midi_n[tz->midi];
+                while (e0 < na && all[e0].frame < o)
+                    ++e0;
+                for (int e = e0; e < na && all[e].frame < o + n; ++e) {
+                    cev[n_ev] = all[e];
+                    cev[n_ev].frame -= o;
+                    ++n_ev;
+                }
+                ev = cev;
+            }
+            double* outs[ZYNMOD_ZM_OUTPUTS] = {NULL, NULL, NULL, NULL};
+            int fv[ZYNMOD_ZM_OUTPUTS] = {0, 0, 0, 0};
+            for (int q = 0; q < ZYNMOD_ZM_OUTPUTS; ++q)
+                if (tz->out_src[q] >= 0)
+                    outs[q] = nbuf[tz->out_src[q]];
+            zm_render(tz->kind, &rt_zm[tz->slot], &prm, &ck, ev, n_ev, n, outs, fv);
+            for (int q = 0; q < ZYNMOD_ZM_OUTPUTS; ++q) {
+                int s = tz->out_src[q];
+                if (s < 0)
+                    continue;
+                int bip = zm_bipolar(tz->kind, q, &prm);
+                zm_ranges[s].vmin = bip ? -1.0 : 0.0;
+                zm_ranges[s].vmax = 1.0;
+                zm_ranges[s].bipolar = bip;
+                nvalid[s] = fv[q];
+                if (fv[q] < (int)n)
+                    src_stats(&rt_src[t->src[s].slot], nbuf[s] + fv[q], n - (uint32_t)fv[q]);
             }
         }
-        /* the targets */
+        if (off_vals) {
+            for (int s = 0; s < t->n_src; ++s)
+                memcpy(off_vals + (size_t)t->src[s].slot * offline_max_frames + o, nbuf[s], n * sizeof(double));
+        }
+        /* the targets (ZM parameters were rendered with their modulators) */
         for (int k = 0; k < t->n_tgt; ++k) {
-            const t_tgt* tg = &t->tgt[k];
-            rt_tgt_state* st = &rt_tgt[tg->slot];
-            double vals[ZYNMOD_CHUNK];
-            double pos = base_pos[k], bv = base[k];
-            render_chunk(tg, &t->bind[tg->b0], &dep[tg->b0], base[k], base_pos[k], nbuf, ranges, n, vals, &pos, &bv);
-            if (out[k]) {
-                float* y = out[k] + o;
-                for (uint32_t i = 0; i < n; ++i)
-                    y[i] = (float)vals[i];
-            } else if (n) {
-                tpi_chunk(tg, st, vals, o, n);
-            }
-            double v = n ? vals[n - 1] : base[k];
-            if (n) {
-                st->value = v;
-                st->pos = pos;
-                st->base = bv;     /* the base after the "set" bindings: Python mirrors it */
-                st->have = 1;
-            }
+            if (t->tgt[k].kind == TGT_ZM)
+                continue;
+            target_chunk(t, k, o, n, dep, base, base_pos, ranges, out[k], vals);
         }
     }
     for (int a = 0; a < t->n_area; ++a)
@@ -944,7 +1252,16 @@ static void run_cycle(uint32_t nframes, uint64_t frame) {
 
 static int on_process(jack_nframes_t nframes, void* arg) {
     (void)arg;
-    run_cycle(nframes, jack_last_frame_time(client));
+    /* JACK's frame time, extended to 64 bits (its low 32 bits stamp the ring records) */
+    uint32_t f32 = jack_last_frame_time(client);
+    if (!rt_have_frame) {
+        rt_frame64 = f32;
+        rt_have_frame = 1;
+    } else {
+        rt_frame64 += (uint32_t)(f32 - rt_last_frame32);
+    }
+    rt_last_frame32 = f32;
+    run_cycle(nframes, rt_frame64);
     return 0;
 }
 
@@ -977,7 +1294,23 @@ static void reset_slots(void) {
     memset(tgts, 0, sizeof tgts);
     memset(binds, 0, sizeof binds);
     memset(areas, 0, sizeof areas);
+    memset(zms, 0, sizeof zms);
+    memset(midis, 0, sizeof midis);
     memset(rt_area, 0, sizeof rt_area);
+    memset(rt_zm, 0, sizeof rt_zm);
+    memset(&rt_tp, 0, sizeof rt_tp);
+    memset(off_midi_n, 0, sizeof off_midi_n);
+    off_tp.state = -1;
+    off_tp.bar = off_tp.beat = 1;
+    off_tp.tick = 0.0;
+    off_tp.bpm = 120.0;
+    off_tp.bpb = 4.0;
+    off_tp.tpb = 1920.0;
+    rt_have_frame = 0;
+    rt_frame64 = 0;
+    ad_store(&tempo_bpm, 0.0);
+    ad_store(&tempo_factor, 1.0);
+    atomic_store(&tempo_bpb, 4);
     for (int i = 0; i < ZYNMOD_MAX_AREAS; ++i) {
         atomic_store(&area_edge[i], 0);
         atomic_store(&area_records[i], 0);
@@ -1061,6 +1394,7 @@ int zynmod_init_offline(uint32_t sample_rate, uint32_t max_frames) {
     offline_max_frames = max_frames && max_frames <= ZYNMOD_MAX_OFFLINE_FRAMES ? max_frames : ZYNMOD_MAX_OFFLINE_FRAMES;
     offline_frame = 0;
     rt_rate = offline_rate;
+    off_vals = calloc((size_t)ZYNMOD_MAX_SOURCES * offline_max_frames, sizeof(double));
     snprintf(client_name, sizeof client_name, "zynmod-offline");
     atomic_store(&mon_interval, offline_rate / 100);
     initialised = 1;
@@ -1131,6 +1465,8 @@ void zynmod_end(void) {
         free(srcs[i].offline_buf);
     for (int i = 0; i < ZYNMOD_MAX_TARGETS; ++i)
         free(tgts[i].offline_buf);
+    free(off_vals);
+    off_vals = NULL;
     reset_slots();
     initialised = 0;
     offline = 0;
@@ -1214,6 +1550,17 @@ static void gc_locked(void) {
         if (a->zombie_gen && acked(a->zombie_gen))
             unmap_area(a);
     }
+    for (int i = 0; i < ZYNMOD_MAX_ZM; ++i)
+        if (zms[i].zombie_gen && acked(zms[i].zombie_gen))
+            memset(&zms[i], 0, sizeof zms[i]);
+    for (int i = 0; i < ZYNMOD_MAX_MIDI_IN; ++i) {
+        midi_cfg* m = &midis[i];
+        if (m->zombie_gen && acked(m->zombie_gen)) {
+            if (m->port && client)
+                jack_port_unregister(client, m->port);
+            memset(m, 0, sizeof *m);
+        }
+    }
     update_edges_locked(0);
 }
 
@@ -1276,6 +1623,7 @@ int zynmod_source_cv(const zynmod_range* range) {
         }
         if (slot >= 0) {
             s->used = 1;
+            s->kind = SRC_CV;
             s->range = *range;
             atomic_fetch_add(&src_epoch[slot], 1);
             /* (the callback runs no table with this slot yet: its monitor entry starts over) */
@@ -1329,7 +1677,7 @@ int zynmod_source_remove(int slot) {
 }
 
 const char* zynmod_source_port(int slot) {
-    if (slot < 0 || slot >= ZYNMOD_MAX_SOURCES || !srcs[slot].used)
+    if (slot < 0 || slot >= ZYNMOD_MAX_SOURCES || !srcs[slot].used || srcs[slot].kind != SRC_CV)
         return NULL;
     return srcs[slot].name;
 }
@@ -1587,6 +1935,250 @@ const char* zynmod_target_port(int slot) {
     return tgts[slot].name;
 }
 
+/* ---------------------------------------------------------------------------------------------
+ * ZM modulators, MIDI inputs, the tempo
+ * ------------------------------------------------------------------------------------------- */
+
+/* The parameters' defaults: the ZM engine's controllers' (zynthian_engine_zynmod_modulators) */
+static const double zm_defaults[ZYNMOD_ZP_COUNT] = {
+    [ZYNMOD_ZP_RATE] = 1.0,       [ZYNMOD_ZP_SYNC] = 0.0,      [ZYNMOD_ZP_DIVISION] = 7.0, /* 1/4 */
+    [ZYNMOD_ZP_POLARITY] = 0.0,   [ZYNMOD_ZP_RETRIGGER] = 0.0, [ZYNMOD_ZP_SHAPE] = 0.0,
+    [ZYNMOD_ZP_PHASE] = 0.0,      [ZYNMOD_ZP_SMOOTHING] = 0.0, [ZYNMOD_ZP_SEED] = 0.0,
+    [ZYNMOD_ZP_CC] = 1.0,         [ZYNMOD_ZP_CHANNEL] = 0.0,   [ZYNMOD_ZP_PITCH_LOW] = 0.0,
+    [ZYNMOD_ZP_PITCH_HIGH] = 127.0};
+
+static int slot_free_zm(int i) {
+    return !zms[i].used && !zms[i].removed && !zms[i].zombie_gen;
+}
+
+int zynmod_zm_add(int kind) {
+    if (kind < ZYNMOD_ZM_LFO || kind > ZYNMOD_ZM_NOTE)
+        return -2;
+    pthread_mutex_lock(&cfg_lock);
+    int slot = -1;
+    if (initialised) {
+        gc_locked();
+        for (int i = 0; i < ZYNMOD_MAX_ZM; ++i)
+            if (slot_free_zm(i)) {
+                slot = i;
+                break;
+            }
+    }
+    if (slot >= 0) {
+        zms[slot].used = 1;
+        zms[slot].kind = kind;
+        zms[slot].midi = -1;
+        for (int p = 0; p < ZYNMOD_ZP_COUNT; ++p)
+            ad_store(&zm_par[slot][p], zm_defaults[p]);
+        atomic_fetch_add(&zm_epoch[slot], 1);
+        dirty = 1;
+    }
+    pthread_mutex_unlock(&cfg_lock);
+    return slot;
+}
+
+int zynmod_zm_remove(int slot) {
+    if (slot < 0 || slot >= ZYNMOD_MAX_ZM)
+        return -1;
+    pthread_mutex_lock(&cfg_lock);
+    int res = -1;
+    if (zms[slot].used) {
+        for (int i = ZYNMOD_MAX_CV_IN; i < ZYNMOD_MAX_SOURCES; ++i) {
+            if (!srcs[i].used || srcs[i].kind != SRC_ZM || srcs[i].zm != slot)
+                continue;
+            for (int j = 0; j < ZYNMOD_MAX_BINDINGS; ++j)
+                if (binds[j].used && binds[j].src == i)
+                    remove_binding_locked(j);
+            srcs[i].used = 0;
+            srcs[i].removed = 1;
+        }
+        for (int i = ZYNMOD_MAX_CV_OUT; i < ZYNMOD_MAX_TARGETS; ++i)
+            if (tgts[i].used && tgts[i].kind == TGT_ZM && tgts[i].zm == slot)
+                remove_target_locked(i);
+        zms[slot].used = 0;
+        zms[slot].removed = 1;
+        dirty = 1;
+        res = 0;
+    }
+    pthread_mutex_unlock(&cfg_lock);
+    return res;
+}
+
+int zynmod_zm_set_midi(int slot, int midi_in) {
+    if (slot < 0 || slot >= ZYNMOD_MAX_ZM || midi_in < -1 || midi_in >= ZYNMOD_MAX_MIDI_IN)
+        return -1;
+    pthread_mutex_lock(&cfg_lock);
+    int res = -1;
+    if (zms[slot].used && (midi_in < 0 || midis[midi_in].used)) {
+        if (zms[slot].midi != midi_in) {
+            zms[slot].midi = midi_in;
+            dirty = 1;
+        }
+        res = 0;
+    }
+    pthread_mutex_unlock(&cfg_lock);
+    return res;
+}
+
+void zynmod_zm_set_param(int slot, int param, double value) {
+    if (slot >= 0 && slot < ZYNMOD_MAX_ZM && param >= 0 && param < ZYNMOD_ZP_COUNT)
+        ad_store(&zm_par[slot][param], value);
+}
+
+double zynmod_zm_get_param(int slot, int param) {
+    if (slot >= 0 && slot < ZYNMOD_MAX_ZM && param >= 0 && param < ZYNMOD_ZP_COUNT)
+        return ad_load(&zm_par[slot][param]);
+    return NAN;
+}
+
+int zynmod_source_zm(int zm, int output) {
+    if (zm < 0 || zm >= ZYNMOD_MAX_ZM || output < 0 || output >= ZYNMOD_ZM_OUTPUTS)
+        return -2;
+    pthread_mutex_lock(&cfg_lock);
+    int slot = -1;
+    if (initialised && zms[zm].used && output < zm_outputs(zms[zm].kind)) {
+        gc_locked();
+        for (int i = ZYNMOD_MAX_CV_IN; i < ZYNMOD_MAX_SOURCES; ++i)
+            if (slot_free_src(i)) {
+                slot = i;
+                break;
+            }
+    }
+    if (slot >= 0) {
+        src_cfg* s = &srcs[slot];
+        s->used = 1;
+        s->kind = SRC_ZM;
+        s->zm = zm;
+        s->output = output;
+        s->range.vmin = -1.0;
+        s->range.vmax = 1.0;
+        s->range.bipolar = 1;
+        snprintf(s->name, sizeof s->name, "zm %d:%d", zm, output);
+        atomic_fetch_add(&src_epoch[slot], 1);
+        atomic_store(&mon_s[slot].active, 0);
+        atomic_store(&mon_s[slot].updates, 0);
+        dirty = 1;
+    }
+    pthread_mutex_unlock(&cfg_lock);
+    return slot;
+}
+
+int zynmod_target_zm(int zm, int param, const zynmod_map* map, double base) {
+    if (!valid_map(map) || zm < 0 || zm >= ZYNMOD_MAX_ZM || param < 0 || param >= ZYNMOD_ZP_COUNT)
+        return -2;
+    pthread_mutex_lock(&cfg_lock);
+    int slot = -1;
+    if (initialised && zms[zm].used) {
+        gc_locked();
+        for (int i = ZYNMOD_MAX_CV_OUT; i < ZYNMOD_MAX_TARGETS && slot < 0; ++i)
+            if (tgts[i].used && tgts[i].kind == TGT_ZM && tgts[i].zm == zm && tgts[i].param == param)
+                slot = -3;  /* one target per parameter */
+        if (slot == -1)
+            for (int i = ZYNMOD_MAX_CV_OUT; i < ZYNMOD_MAX_TARGETS; ++i)
+                if (slot_free_tgt(i)) {
+                    slot = i;
+                    break;
+                }
+    }
+    if (slot >= 0) {
+        tgt_cfg* t = &tgts[slot];
+        t->used = 1;
+        t->kind = TGT_ZM;
+        t->map = *map;
+        t->zm = zm;
+        t->param = param;
+        snprintf(t->name, sizeof t->name, "zm %d param %d", zm, param);
+        ad_store(&base_v[slot], base);
+        atomic_fetch_add(&tgt_epoch[slot], 1);
+        atomic_store(&mon_t[slot].active, 0);
+        atomic_store(&mon_t[slot].updates, 0);
+        dirty = 1;
+    }
+    pthread_mutex_unlock(&cfg_lock);
+    return slot;
+}
+
+static int slot_free_midi(int i) {
+    return !midis[i].used && !midis[i].removed && !midis[i].zombie_gen;
+}
+
+int zynmod_midi_in(void) {
+    pthread_mutex_lock(&cfg_lock);
+    int slot = -1;
+    if (initialised) {
+        gc_locked();
+        for (int i = 0; i < ZYNMOD_MAX_MIDI_IN; ++i)
+            if (slot_free_midi(i)) {
+                slot = i;
+                break;
+            }
+    }
+    if (slot >= 0) {
+        midi_cfg* m = &midis[slot];
+        char short_name[32];
+        snprintf(short_name, sizeof short_name, "midi_in_%d", slot);
+        if (client) {
+            m->port = jack_port_register(client, short_name, JACK_DEFAULT_MIDI_TYPE, JackPortIsInput, 0);
+            if (!m->port)
+                slot = -3;
+            else
+                snprintf(m->name, sizeof m->name, "%s", jack_port_name(m->port));
+        } else {
+            snprintf(m->name, sizeof m->name, "%s:%s", client_name, short_name);
+        }
+        if (slot >= 0) {
+            m->used = 1;
+            dirty = 1;
+        }
+    }
+    pthread_mutex_unlock(&cfg_lock);
+    return slot;
+}
+
+int zynmod_midi_in_remove(int slot) {
+    if (slot < 0 || slot >= ZYNMOD_MAX_MIDI_IN)
+        return -1;
+    pthread_mutex_lock(&cfg_lock);
+    int res = -1;
+    if (midis[slot].used) {
+        for (int i = 0; i < ZYNMOD_MAX_ZM; ++i)
+            if (zms[i].used && zms[i].midi == slot)
+                zms[i].midi = -1;
+        midis[slot].used = 0;
+        midis[slot].removed = 1;
+        dirty = 1;
+        res = 0;
+    }
+    pthread_mutex_unlock(&cfg_lock);
+    return res;
+}
+
+const char* zynmod_midi_in_port(int slot) {
+    if (slot < 0 || slot >= ZYNMOD_MAX_MIDI_IN || !midis[slot].used)
+        return NULL;
+    return midis[slot].name;
+}
+
+void zynmod_set_tempo(double bpm, double factor, int beats_per_bar) {
+    ad_store(&tempo_bpm, bpm > 0.0 ? bpm : 0.0);
+    ad_store(&tempo_factor, factor > 0.0 ? factor : 1.0);
+    atomic_store(&tempo_bpb, beats_per_bar > 0 ? beats_per_bar : 4);
+}
+
+int zynmod_transport_info(zynmod_transport* out) {
+    if (!out)
+        return -1;
+    memset(out, 0, sizeof *out);
+    out->rolling = atomic_load(&tp_pub_rolling);
+    out->bbt = atomic_load(&tp_pub_bbt);
+    out->beats = mon_load(&tp_pub_beat);
+    out->bpm = mon_load(&tp_pub_bpm);
+    out->beats_per_bar = atomic_load(&tp_pub_bpb);
+    out->relocations = atomic_load(&tp_pub_reloc);
+    out->last_error = mon_load(&tp_pub_err);
+    return 0;
+}
+
 static int valid_binding(int curve, int mode, double lo, double hi) {
     return curve >= ZYNMOD_CURVE_LINEAR && curve <= ZYNMOD_CURVE_LOG && (mode == ZYNMOD_MODE_MODULATE ||
            mode == ZYNMOD_MODE_SET) && lo >= 0.0 && hi <= 1.0 && hi >= lo;
@@ -1654,12 +2246,18 @@ int zynmod_binding_remove(int slot) {
     return res;
 }
 
-/* Bindings of a target, "set" first, then "modulate", each by rank (insertion sort: few) */
-static int collect_bindings(int tgt, int mode, int* out) {
+/* Bindings of a target, "set" first, then "modulate", each by rank (insertion sort: few).
+   src_index: the sources in the table (-1: not); zpos: the ZM modulators' positions in the
+   dependency order: a ZM parameter takes ZM sources of modulators before its own only (a cycle,
+   which Python refuses, leaves the binding out) */
+static int collect_bindings(int tgt, int mode, int* out, const int* src_index, const int* zpos) {
     int n = 0;
     for (int i = 0; i < ZYNMOD_MAX_BINDINGS; ++i) {
         bind_cfg* b = &binds[i];
-        if (!b->used || b->tgt != tgt || b->mode != mode || !srcs[b->src].used)
+        if (!b->used || b->tgt != tgt || b->mode != mode || !srcs[b->src].used || src_index[b->src] < 0)
+            continue;
+        if (tgts[tgt].kind == TGT_ZM && srcs[b->src].kind == SRC_ZM &&
+            zpos[srcs[b->src].zm] >= zpos[tgts[tgt].zm])
             continue;
         int j = n++;
         while (j > 0 && binds[out[j - 1]].rank > b->rank) {
@@ -1704,10 +2302,76 @@ int zynmod_commit(int wait_ms) {
     t->gen = ++next_gen;
     if (t->gen == 0)
         t->gen = ++next_gen; /* 0 means "none" */
+    /* The ZM modulators in dependency order (Kahn): a modulator after those whose outputs its
+       parameters' bindings read; ties by slot. A cycle (refused by Python) is appended by slot and
+       its bindings against the order are left out (collect_bindings) */
+    int zpos[ZYNMOD_MAX_ZM], zorder[ZYNMOD_MAX_ZM], n_z = 0;
+    {
+        int indeg[ZYNMOD_MAX_ZM] = {0};
+        uint8_t dep_on[ZYNMOD_MAX_ZM][ZYNMOD_MAX_ZM];   /* dep_on[a][b]: a reads b */
+        memset(dep_on, 0, sizeof dep_on);
+        for (int i = 0; i < ZYNMOD_MAX_ZM; ++i)
+            zpos[i] = ZYNMOD_MAX_ZM;
+        for (int i = 0; i < ZYNMOD_MAX_BINDINGS; ++i) {
+            bind_cfg* b = &binds[i];
+            if (!b->used || !srcs[b->src].used || !tgts[b->tgt].used || srcs[b->src].kind != SRC_ZM ||
+                tgts[b->tgt].kind != TGT_ZM)
+                continue;
+            int from = srcs[b->src].zm, to = tgts[b->tgt].zm;
+            if (from != to && zms[from].used && zms[to].used && !dep_on[to][from]) {
+                dep_on[to][from] = 1;
+                indeg[to]++;
+            }
+        }
+        int done[ZYNMOD_MAX_ZM] = {0};
+        for (int progress = 1; progress;) {
+            progress = 0;
+            for (int i = 0; i < ZYNMOD_MAX_ZM; ++i) {
+                if (!zms[i].used || done[i] || indeg[i])
+                    continue;
+                done[i] = 1;
+                zpos[i] = n_z;
+                zorder[n_z++] = i;
+                for (int j = 0; j < ZYNMOD_MAX_ZM; ++j)
+                    if (dep_on[j][i])
+                        indeg[j]--;
+                progress = 1;
+                break;  /* the lowest slot first again */
+            }
+        }
+        for (int i = 0; i < ZYNMOD_MAX_ZM; ++i)
+            if (zms[i].used && !done[i]) {
+                zpos[i] = n_z;
+                zorder[n_z++] = i;
+            }
+    }
+    int midi_index[ZYNMOD_MAX_MIDI_IN];
+    for (int i = 0; i < ZYNMOD_MAX_MIDI_IN; ++i) {
+        midi_index[i] = -1;
+        if (!midis[i].used)
+            continue;
+        t->midi[t->n_midi].slot = i;
+        t->midi[t->n_midi].port = midis[i].port;
+        midi_index[i] = t->n_midi++;
+    }
+    for (int z = 0; z < n_z; ++z) {
+        int i = zorder[z];
+        t_zm* tz = &t->zm[t->n_zm++];
+        tz->slot = i;
+        tz->epoch = atomic_load(&zm_epoch[i]);
+        tz->kind = zms[i].kind;
+        tz->midi = zms[i].midi >= 0 ? midi_index[zms[i].midi] : -1;
+        for (int q = 0; q < ZYNMOD_ZM_OUTPUTS; ++q)
+            tz->out_src[q] = -1;
+        for (int p = 0; p < ZYNMOD_ZP_COUNT; ++p)
+            tz->ptgt[p] = -1;
+    }
     int src_index[ZYNMOD_MAX_SOURCES];
     for (int i = 0; i < ZYNMOD_MAX_SOURCES; ++i) {
         src_index[i] = -1;
-        if (!srcs[i].used || t->n_src >= ZYNMOD_MAX_CV_IN)
+        if (!srcs[i].used)
+            continue;
+        if (srcs[i].kind == SRC_ZM && (!zms[srcs[i].zm].used || zpos[srcs[i].zm] >= n_z))
             continue;
         t_src* s = &t->src[t->n_src];
         s->slot = i;
@@ -1715,10 +2379,19 @@ int zynmod_commit(int wait_ms) {
         s->r = srcs[i].range;
         s->port = srcs[i].port;
         s->offline_buf = srcs[i].offline_buf;
+        s->kind = srcs[i].kind;
+        s->zm = -1;
+        s->output = 0;
+        if (s->kind == SRC_ZM) {
+            s->zm = (int16_t)zpos[srcs[i].zm];
+            s->output = (int16_t)srcs[i].output;
+            t->zm[s->zm].out_src[s->output] = (int16_t)t->n_src;
+        }
         src_index[i] = t->n_src++;
     }
     int idx[ZYNMOD_MAX_BINDINGS];
-    /* the targets: the CV ones, then each area's ring targets (contiguous per area) */
+    /* the targets: the CV ones, then each area's ring targets (contiguous per area), then the ZM
+       parameters (by their modulators' order) */
     int order[ZYNMOD_MAX_TARGETS], n_order = 0;
     for (int i = 0; i < ZYNMOD_MAX_CV_OUT; ++i)
         if (tgts[i].used && tgts[i].kind == TGT_CV)
@@ -1739,6 +2412,10 @@ int zynmod_commit(int wait_ms) {
         if (ta->n_tg)
             t->n_area++;
     }
+    for (int z = 0; z < n_z; ++z)
+        for (int i = ZYNMOD_MAX_CV_OUT; i < ZYNMOD_MAX_TARGETS; ++i)
+            if (tgts[i].used && tgts[i].kind == TGT_ZM && tgts[i].zm == zorder[z])
+                order[n_order++] = i;
     for (int oi = 0; oi < n_order; ++oi) {
         int i = order[oi];
         t_tgt* tg = &t->tgt[t->n_tgt++];
@@ -1751,11 +2428,13 @@ int zynmod_commit(int wait_ms) {
         tg->kind = tgts[i].kind;
         tg->control = tgts[i].control;
         tg->tflags = tgts[i].tflags;
+        if (tg->kind == TGT_ZM && zpos[tgts[i].zm] < n_z)
+            t->zm[zpos[tgts[i].zm]].ptgt[tgts[i].param] = (int16_t)(t->n_tgt - 1);
         tg->b0 = t->n_bind;
         tg->lim_lo = 0.0;
         tg->lim_hi = 1.0;
         for (int mode = ZYNMOD_MODE_SET; mode >= ZYNMOD_MODE_MODULATE; --mode) {
-            int n = collect_bindings(i, mode, idx);
+            int n = collect_bindings(i, mode, idx, src_index, zpos);
             for (int j = 0; j < n; ++j) {
                 bind_cfg* b = &binds[idx[j]];
                 t_bind* tb = &t->bind[t->n_bind++];
@@ -1801,6 +2480,16 @@ int zynmod_commit(int wait_ms) {
         if (areas[i].removed) {
             areas[i].removed = 0;
             areas[i].zombie_gen = t->gen;
+        }
+    for (int i = 0; i < ZYNMOD_MAX_ZM; ++i)
+        if (zms[i].removed) {
+            zms[i].removed = 0;
+            zms[i].zombie_gen = t->gen;
+        }
+    for (int i = 0; i < ZYNMOD_MAX_MIDI_IN; ++i)
+        if (midis[i].removed) {
+            midis[i].removed = 0;
+            midis[i].zombie_gen = t->gen;
         }
     dirty = 0;
     /* A table the callback never took is replaced (it never touched it) */
@@ -1970,6 +2659,41 @@ int zynmod_offline_process(uint32_t nframes) {
     run_cycle(nframes, offline_frame);
     offline_frame += nframes;
     return 0;
+}
+
+int zynmod_offline_midi(int slot, uint32_t frame, const uint8_t* data, uint32_t size) {
+    if (!offline || slot < 0 || slot >= ZYNMOD_MAX_MIDI_IN || !data || size < 2 ||
+        off_midi_n[slot] >= ZYNMOD_MIDI_EVENTS)
+        return -1;
+    zm_midi_ev* e = &off_midi[slot][off_midi_n[slot]++];
+    e->frame = frame;
+    e->status = data[0];
+    e->d1 = data[1];
+    e->d2 = size > 2 ? data[2] : 0;
+    return 0;
+}
+
+int zynmod_offline_transport(int state, int32_t bar, int32_t beat, double tick, double bpm, double beats_per_bar,
+                             double ticks_per_beat) {
+    if (!offline)
+        return -1;
+    off_tp.state = state < 0 ? -1 : (state ? 1 : 0);
+    off_tp.bar = bar;
+    off_tp.beat = beat;
+    off_tp.tick = tick;
+    off_tp.bpm = bpm;
+    off_tp.bpb = beats_per_bar;
+    off_tp.tpb = ticks_per_beat;
+    return 0;
+}
+
+int zynmod_offline_source_values(int slot, double* out, int n) {
+    if (!offline || !off_vals || !out || slot < 0 || slot >= ZYNMOD_MAX_SOURCES)
+        return -1;
+    if (n > (int)offline_max_frames)
+        n = (int)offline_max_frames;
+    memcpy(out, off_vals + (size_t)slot * offline_max_frames, (size_t)n * sizeof(double));
+    return n;
 }
 
 void zynmod_set_rt_probe(zynmod_rt_probe_fn fn) {

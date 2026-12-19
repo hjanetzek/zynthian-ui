@@ -2,7 +2,8 @@
 slots; the order output), the graph order (a CV source => zynmod => a recorder: the renderer's output
 at a frame is the source's value at that same frame, 0 frames of latency, bit exact for an identity
 binding), depth and curve applied per sample, ring targets (a reader client with an order port: the
-records due in its own cycle with the order edge, one period later without), the RT safety of the
+records due in its own cycle with the order edge, one period later without), ZM modulators (M2b: a
+MIDI note's gate through a CV output at the note's frame, in the same cycle), the RT safety of the
 callback (no allocation, LD_PRELOAD counter)."""
 
 import ctypes
@@ -19,7 +20,7 @@ import jack
 import numpy as np
 import pytest
 
-from tests.jacktest import FreewheelRunner, TestClient
+from tests.jacktest import FreewheelRunner, MidiSource, TestClient
 from tests.native.zynmod.conftest import linear_map
 from tests.native.zynmod.test_tpi import SET, FakeJalv
 from zynlibs.zynmod import zynmod
@@ -232,6 +233,44 @@ def test_ring_records_with_and_without_the_order_edge(rig, jack_server):
         jalv.close()
 
 
+def test_note_gate_at_the_notes_frame_through_jack(rig, jack_server):
+    """A MIDI source => zynmod:midi_in_N => a ZM MIDI note => its gate => zynmod:cv_out_N => a recorder:
+    the gate opens at the note on's frame and closes at the note off's, in the same cycle (anywhere
+    in the period, also at its first and last frame)"""
+    r, src, rec, runner = rig
+    midi = MidiSource(jack_server, "zyntest_zm_midi")
+    midi.activate()
+    try:
+        m = r.add_midi_in()
+        z = r.add_zm("Note")
+        r.set_zm_midi(z, m)
+        gate = r.add_zm_source(z, "gate")
+        t = r.add_cv_target(linear_map(0.0, 1.0), 0.0)
+        r.add_binding(gate, t, 1.0)
+        assert min(m, z, gate, t) >= 0 and r.commit(500) == 0
+        assert r.midi_in_port(m) == "zynmod_test:midi_in_0"
+        midi.client.connect(midi.port, r.midi_in_port(m))
+        rec.client.connect(r.target_port(t), rec.ports["mod"])
+        cycles = record(rec, runner, jack_server.period * 4)
+        f0 = cycles[-1][0] + 8 * jack_server.period
+        p = jack_server.period
+        notes = [(f0 + 3, f0 + p + 17), (f0 + 3 * p, f0 + 3 * p + p - 1), (f0 + 5 * p - 1, f0 + 7 * p + 100)]
+        events = []
+        for on, off in notes:
+            events += [(on, b"\x90\x3c\x64"), (off, b"\x80\x3c\x00")]
+        midi.schedule(events)
+        cycles = record(rec, runner, jack_server.period * 20)
+        assert midi.late == 0
+        frames = np.concatenate([np.arange(f, f + len(b["mod"])) for f, b in cycles])
+        y = np.concatenate([b["mod"] for _, b in cycles])
+        edges_on = frames[1:][(y[1:] == 1.0) & (y[:-1] == 0.0)]
+        edges_off = frames[1:][(y[1:] == 0.0) & (y[:-1] == 1.0)]
+        assert list(edges_on) == [on for on, _ in notes]
+        assert list(edges_off) == [off for _, off in notes]
+    finally:
+        midi.close()
+
+
 RT_CHILD = r"""
 import ctypes, json, os, sys, time
 sys.path.insert(0, os.environ["ZYN_UI"])
@@ -271,17 +310,33 @@ for k in range(4):
              for curve, mode in [("exp", "modulate")]]
     binds += [r.add_binding(srcs[0], tgts[5], 1.0, "log", "set")]
     binds += [r.add_binding(s, t, 0.5, "linear", "modulate") for s in srcs[:2] for t in tgts[8:]]
+    # ZM modulators (M2b): every kind, a MIDI input, their outputs to targets, a cascade
+    mi = r.add_midi_in()
+    zms = [r.add_zm(kind) for kind in ("LFO", "Random", "CC", "Note", "LFO")]
+    for z in zms:
+        r.set_zm_midi(z, mi)
+    r.set_zm_param(zms[0], "sync", 1)
+    r.set_zm_param(zms[4], "retrigger", 1)
+    zsrc = [r.add_zm_source(z) for z in zms]
+    rate = zynmod.Map(); rate.vmin, rate.vmax, rate.vmid, rate.kind = 0.01, 20.0, 10.0, zynmod.MAP_LOG
+    ptgt = r.add_zm_target(zms[4], "rate", rate, 1.0)
+    binds += [r.add_binding(zsrc[0], ptgt, 0.5)]
+    binds += [r.add_binding(zs, tgts[i], 0.2) for i, zs in enumerate(zsrc)]
     r.commit(500)
     for i in range(50):
         r.set_base(tgts[i % 16], i / 50)
         r.set_depth(binds[i % len(binds)], -i / 50)
         r.monitor_sources(); r.monitor_targets(); r.area_info(area)
+        r.set_zm_param(zms[i % 5], "rate", 0.5 + i / 10); r.set_tempo(100 + i, 1.0, 4); r.transport()
         read_ring()
         time.sleep(0.002)
     for s in srcs:
         r.remove_source(s)
     for t in tgts:
         r.remove_target(t)
+    for z in zms:
+        r.remove_zm(z)
+    r.remove_midi_in(mi)
     r.commit(500)
 time.sleep(0.1)
 st = r.stats()

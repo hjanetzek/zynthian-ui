@@ -33,8 +33,8 @@ int main(int argc, char** argv) {
     zynmod_set_monitor_interval(64);
     pthread_t th;
     pthread_create(&th, NULL, rt_thread, NULL);
-    int srcs[64], tgts[64], binds[512];
-    int ns = 0, nt = 0, nb = 0;
+    int srcs[64], tgts[128], binds[512], zms[32], midis[16];
+    int ns = 0, nt = 0, nb = 0, nz = 0, nm = 0;
     zynmod_range range = {-1.0, 1.0, 1, 0};
     zynmod_map map = {0};
     map.vmin = -1.0;
@@ -69,6 +69,40 @@ int main(int argc, char** argv) {
             int k = rand_r(&seed) % nb;
             zynmod_binding_remove(binds[k]);
             binds[k] = binds[--nb];
+        } else if (r < 0.76) {
+            /* ZM modulators (M2b): a modulator, its outputs as sources, a parameter as a target,
+               parameters, MIDI inputs */
+            double q = frand(&seed);
+            if (q < 0.2 && nz < 30) {
+                int z = zynmod_zm_add(rand_r(&seed) % 4);
+                if (z >= 0)
+                    zms[nz++] = z;
+            } else if (q < 0.4 && nz && ns < 60) {
+                int s = zynmod_source_zm(zms[rand_r(&seed) % nz], 0);
+                if (s >= 0)
+                    srcs[ns++] = s;
+            } else if (q < 0.55 && nz && nt < 120) {
+                int t = zynmod_target_zm(zms[rand_r(&seed) % nz], rand_r(&seed) % ZYNMOD_ZP_COUNT, &map, 0.5);
+                if (t >= 0)
+                    tgts[nt++] = t;
+            } else if (q < 0.7 && nz) {
+                zynmod_zm_set_param(zms[rand_r(&seed) % nz], rand_r(&seed) % ZYNMOD_ZP_COUNT, frand(&seed) * 10);
+            } else if (q < 0.8 && nm < 14) {
+                int m = zynmod_midi_in();
+                if (m >= 0)
+                    midis[nm++] = m;
+            } else if (q < 0.88 && nz && nm) {
+                zynmod_zm_set_midi(zms[rand_r(&seed) % nz], midis[rand_r(&seed) % nm]);
+            } else if (q < 0.94 && nm) {
+                int k = rand_r(&seed) % nm;
+                zynmod_midi_in_remove(midis[k]);
+                midis[k] = midis[--nm];
+            } else if (nz) {
+                /* (its sources and targets go too: the pools' slots may be stale, removing them is refused) */
+                int k = rand_r(&seed) % nz;
+                zynmod_zm_remove(zms[k]);
+                zms[k] = zms[--nz];
+            }
         } else if (r < 0.85) {
             zynmod_commit(0);
         } else if (r < 0.95) {
@@ -81,6 +115,9 @@ int main(int argc, char** argv) {
             zynmod_monitor_targets(mt, 64);
             zynmod_stats st;
             zynmod_get_stats(&st);
+            zynmod_transport tp;
+            zynmod_transport_info(&tp);
+            zynmod_set_tempo(60.0 + frand(&seed) * 120.0, 1.0, 4);
         }
     }
     zynmod_commit(1000);

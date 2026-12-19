@@ -7,7 +7,7 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 
 link_directories(/usr/local/lib)
 
-add_library(zynmod SHARED zynmod.c zynmod.h)
+add_library(zynmod SHARED zynmod.c zynmod.h zynmod_zm.c zynmod_zm.h zynmod_voices.c zynmod_voices.h)
 add_definitions(-Werror)
 target_compile_options(zynmod PRIVATE -Wall -Wmisleading-indentation)
 target_link_libraries(zynmod jack m pthread)

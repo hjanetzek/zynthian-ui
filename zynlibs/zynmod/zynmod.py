@@ -3,9 +3,11 @@
 #
 # The native modulation renderer (docs/zynmod.md): a JACK client in
 # zynthian's process applying modulation bindings per sample, to LV2 CV
-# inputs (its CV outputs) and jalv controls (jalv's automation rings).
-# Python only configures it (slots, the binding table, base and depth)
-# and reads its monitor table; no modulation value passes through Python.
+# inputs (its CV outputs) and jalv controls (jalv's automation rings),
+# rendering the ZM modulators (LFO, Random, MIDI CC, MIDI note) with MIDI
+# at its frames and the JACK transport. Python only configures it (slots,
+# the binding table, base, depth, the modulators' parameters) and reads
+# its monitor table; no modulation value passes through Python.
 #
 # Copyright (C) 2026 Hannes Janetzek
 #
@@ -29,8 +31,11 @@ import ctypes
 import logging
 
 # zynmod.h
-ZYNMOD_VERSION = 2
+ZYNMOD_VERSION = 3
+MAX_SOURCES = 64
 MAX_CV_IN = 32
+MAX_ZM = 32
+MAX_MIDI_IN = 16
 MAX_CV_OUT = 32
 MAX_TARGETS = 128
 MAX_BINDINGS = 256
@@ -41,6 +46,12 @@ TPI_STALL_MS = 100
 # Ring targets (zynmod_target_tpi)
 TPI_LOG = 1         # ramps geometric
 TPI_DISCRETE = 2    # SETs at the frames of change, no ramps
+
+# ZM modulators (zynmod.h ZYNMOD_ZM_*), their parameters (the controllers' symbols) and outputs
+ZM_KINDS = {"LFO": 0, "Random": 1, "CC": 2, "Note": 3}
+ZM_PARAMS = ("rate", "sync", "division", "polarity", "retrigger", "shape", "phase", "smoothing", "seed", "cc",
+             "channel", "pitch_low", "pitch_high")
+ZM_OUTPUTS = {"out": 0, "gate": 0, "velocity": 1, "pitch": 2, "aftertouch": 3}
 
 CURVES = {"linear": 0, "exp": 1, "log": 2}
 MODES = {"modulate": 0, "set": 1}
@@ -93,6 +104,13 @@ class AreaStats(ctypes.Structure):
                 ("reserved", ctypes.c_uint32)]
 
 
+class Transport(ctypes.Structure):
+    """The transport the synced modulators follow (zynmod_transport)"""
+    _fields_ = [("rolling", ctypes.c_int32), ("bbt", ctypes.c_int32), ("beats", ctypes.c_double),
+                ("bpm", ctypes.c_double), ("beats_per_bar", ctypes.c_int32), ("relocations", ctypes.c_uint32),
+                ("last_error", ctypes.c_double)]
+
+
 RT_PROBE = ctypes.CFUNCTYPE(None, ctypes.c_int)
 
 _lib = None
@@ -125,6 +143,18 @@ def bind_lib(lib):
         "zynmod_area_info": (i32, [i32, ctypes.POINTER(AreaStats)]),
         "zynmod_order_port": (ctypes.c_char_p, []),
         "zynmod_target_tpi": (i32, [i32, u32, ctypes.POINTER(Map), dbl, u32]),
+        "zynmod_zm_add": (i32, [i32]),
+        "zynmod_zm_remove": (i32, [i32]),
+        "zynmod_zm_set_midi": (i32, [i32, i32]),
+        "zynmod_zm_set_param": (None, [i32, i32, dbl]),
+        "zynmod_zm_get_param": (dbl, [i32, i32]),
+        "zynmod_source_zm": (i32, [i32, i32]),
+        "zynmod_target_zm": (i32, [i32, i32, ctypes.POINTER(Map), dbl]),
+        "zynmod_midi_in": (i32, []),
+        "zynmod_midi_in_remove": (i32, [i32]),
+        "zynmod_midi_in_port": (ctypes.c_char_p, [i32]),
+        "zynmod_set_tempo": (None, [dbl, dbl, i32]),
+        "zynmod_transport_info": (i32, [ctypes.POINTER(Transport)]),
         "zynmod_binding": (i32, [i32, i32, dbl, i32, i32, dbl, dbl, i32]),
         "zynmod_binding_update": (i32, [i32, i32, i32, dbl, dbl, i32]),
         "zynmod_binding_remove": (i32, [i32]),
@@ -142,12 +172,19 @@ def bind_lib(lib):
         "zynmod_offline_source_buffer": (ctypes.POINTER(ctypes.c_float), [i32]),
         "zynmod_offline_target_buffer": (ctypes.POINTER(ctypes.c_float), [i32]),
         "zynmod_offline_process": (i32, [u32]),
+        "zynmod_offline_midi": (i32, [i32, u32, ctypes.POINTER(ctypes.c_uint8), u32]),
+        "zynmod_offline_transport": (i32, [i32, ctypes.c_int32, ctypes.c_int32, dbl, dbl, dbl, dbl]),
+        "zynmod_offline_source_values": (i32, [i32, ctypes.POINTER(dbl), i32]),
         "zynmod_eval": (dbl, [ctypes.POINTER(Map), dbl, i32, ctypes.POINTER(dbl), ctypes.POINTER(Range),
                               ctypes.POINTER(dbl), ctypes.POINTER(ctypes.c_int32), ctypes.POINTER(ctypes.c_int32),
                               ctypes.POINTER(dbl), ctypes.POINTER(dbl)]),
         "zynmod_value2pos": (dbl, [ctypes.POINTER(Map), dbl]),
         "zynmod_pos2value": (dbl, [ctypes.POINTER(Map), dbl]),
         "zynmod_normalise": (dbl, [ctypes.POINTER(Range), dbl]),
+        "zynmod_splitmix64": (ctypes.c_uint64, [ctypes.c_uint64]),
+        "zynmod_hash_unit": (dbl, [ctypes.c_uint64, ctypes.c_int64]),
+        "zynmod_voice_seed": (u32, [u32, i32]),
+        "zynmod_shape": (dbl, [i32, dbl]),
         "zynmod_set_rt_probe": (None, [vp]),
     }
     for name, (restype, argtypes) in sigs.items():
@@ -327,6 +364,54 @@ class Renderer:
     def gc(self):
         self.lib.zynmod_gc()
 
+    # ZM modulators (docs/zynmod.md "M2b")
+
+    def add_zm(self, kind):
+        """A ZM modulator of kind ("LFO", "Random", "CC", "Note"): the slot, or < 0"""
+        return self.lib.zynmod_zm_add(ZM_KINDS[kind])
+
+    def remove_zm(self, slot):
+        return self.lib.zynmod_zm_remove(slot)
+
+    def set_zm_midi(self, slot, midi_in):
+        """A ZM modulator's MIDI input (a slot of add_midi_in, -1 none)"""
+        return self.lib.zynmod_zm_set_midi(slot, int(midi_in))
+
+    def set_zm_param(self, slot, symbol, value):
+        """A ZM modulator's parameter (a controller's symbol, its value): from the next cycle on"""
+        self.lib.zynmod_zm_set_param(slot, ZM_PARAMS.index(symbol), float(value))
+
+    def get_zm_param(self, slot, symbol):
+        return self.lib.zynmod_zm_get_param(slot, ZM_PARAMS.index(symbol))
+
+    def add_zm_source(self, zm, output="out"):
+        """A ZM modulator's output as a source: the slot, or < 0"""
+        return self.lib.zynmod_source_zm(zm, ZM_OUTPUTS[output])
+
+    def add_zm_target(self, zm, symbol, zmap, base):
+        """A ZM modulator's parameter as a target (a cascade inside the renderer): the slot, or < 0"""
+        return self.lib.zynmod_target_zm(zm, ZM_PARAMS.index(symbol), ctypes.byref(zmap), float(base))
+
+    def add_midi_in(self):
+        """A MIDI input port midi_in_N: the slot, or < 0"""
+        return self.lib.zynmod_midi_in()
+
+    def remove_midi_in(self, slot):
+        return self.lib.zynmod_midi_in_remove(slot)
+
+    def midi_in_port(self, slot):
+        name = self.lib.zynmod_midi_in_port(slot)
+        return name.decode() if name else None
+
+    def set_tempo(self, bpm, factor=1.0, beats_per_bar=4):
+        """The tempo while the transport has no BBT position or is stopped (zynseq's), its factor"""
+        self.lib.zynmod_set_tempo(float(bpm), float(factor), int(beats_per_bar))
+
+    def transport(self):
+        tp = Transport()
+        self.lib.zynmod_transport_info(ctypes.byref(tp))
+        return {name: getattr(tp, name) for name, _ in Transport._fields_}
+
     # Fast paths
 
     def set_base(self, tgt, value):
@@ -345,8 +430,8 @@ class Renderer:
 
     def monitor_sources(self, reset=True):
         """{slot: MonSource} of the sources (min/max since the last read with reset)"""
-        buf = (MonSource * MAX_CV_IN)()
-        n = self.lib.zynmod_monitor_sources(buf, MAX_CV_IN, 1 if reset else 0)
+        buf = (MonSource * MAX_SOURCES)()
+        n = self.lib.zynmod_monitor_sources(buf, MAX_SOURCES, 1 if reset else 0)
         return {buf[i].slot: buf[i] for i in range(n)}
 
     def monitor_targets(self):
@@ -374,6 +459,22 @@ class Renderer:
 
     def offline_process(self, nframes):
         return self.lib.zynmod_offline_process(nframes)
+
+    def offline_midi(self, slot, frame, data):
+        """A MIDI event (bytes) at a frame of the next offline cycle"""
+        buf = (ctypes.c_uint8 * len(data))(*data)
+        return self.lib.zynmod_offline_midi(slot, int(frame), buf, len(data))
+
+    def offline_transport(self, state, bar=1, beat=1, tick=0.0, bpm=120.0, beats_per_bar=4, ticks_per_beat=1920):
+        """The transport the next offline cycles see (state: 1 rolling, 0 stopped, -1 none)"""
+        return self.lib.zynmod_offline_transport(int(state), int(bar), int(beat), float(tick), float(bpm),
+                                                 float(beats_per_bar), float(ticks_per_beat))
+
+    def offline_values(self, slot, n):
+        """A source's normalised values of the last offline cycle (a list)"""
+        buf = (ctypes.c_double * n)()
+        k = self.lib.zynmod_offline_source_values(slot, buf, n)
+        return list(buf[:max(0, k)])
 
 
 def evaluate(lib, zmap, base, bindings):

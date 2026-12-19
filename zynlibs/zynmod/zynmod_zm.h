@@ -1,0 +1,104 @@
+/* ******************************************************************************
+ * ZYNTHIAN PROJECT: zynmod, the ZM modulators rendered natively (internal)
+ *
+ * The built-in modulators of the ZM engine (LFO, Random / S&H, MIDI CC, MIDI note), the maths of
+ * zyngine/zynmod_modulators.py (the reference: the same operations in the same order, double
+ * precision; tests/native/zynmod/test_zm_parity.py compares them), per sample, with MIDI at its
+ * frames and the tempo-synced position from the JACK transport (docs/zynmod.md "M2b").
+ *
+ * Parameters are shared by the voices, the state is per voice (design §4.3): positions, note
+ * states. Voice events come from the voice allocator (zynmod_voices.h).
+ *
+ * Copyright (C) 2026 Hannes Janetzek
+ *
+ * ******************************************************************************
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public License as
+ * published by the Free Software Foundation; either version 2 of
+ * the License, or any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU General Public License for more details.
+ *
+ * For a full copy of the GNU General Public License see the LICENSE.txt file.
+ *
+ * ******************************************************************************/
+
+#ifndef ZYNMOD_ZM_H
+#define ZYNMOD_ZM_H
+
+#include "zynmod.h"
+#include "zynmod_voices.h"
+
+#include <stdint.h>
+
+#define ZM_RATE_MIN 0.01        /* zynmod_modulators.RATE_MIN */
+#define ZM_N_SHAPES 6
+#define ZM_PI 3.14159265358979323846   /* math.pi */
+#define ZM_N_DIVISIONS 16
+
+/* A voice's position in its clock (VoicePosition): free running, anchored (t0, c0, cps0) in
+   seconds of the frame clock; synced, the transport's beats from b_off on */
+typedef struct {
+    double t0, c0, cps0;
+    double b_off;
+    int synced;                 /* the last sample's mode */
+    double c;                   /* the last sample's position (cycles) */
+} zm_pos;
+
+/* A note voice (NoteVoice) */
+typedef struct {
+    int gate;
+    int note;                   /* -1: none yet */
+    int velocity;
+    int pressure;
+} zm_note_voice;
+
+/* A modulator's state (the callback's, per slot; reset when the slot gets a new epoch) */
+typedef struct {
+    uint32_t epoch;
+    zm_allocator alloc;
+    zm_pos pos[ZYNMOD_ZM_MAX_VOICES];
+    zm_note_voice nv[ZYNMOD_ZM_MAX_VOICES];
+    int cc_have;
+    double cc_last;
+} zm_state;
+
+/* A channel event of a cycle, at its frame in the cycle */
+typedef struct {
+    uint32_t frame;
+    uint8_t status, d1, d2, pad;
+} zm_midi_ev;
+
+/* A chunk's parameters: per sample values (a parameter target's) or the base */
+typedef struct {
+    const double* pv[ZYNMOD_ZP_COUNT];
+    double base[ZYNMOD_ZP_COUNT];
+} zm_params;
+
+/* A chunk's clock: its first frame (64-bit, the renderer's), the sample rate, the transport's beat
+   at its first frame and beats per frame, beats per bar */
+typedef struct {
+    uint64_t frame;
+    double rate;
+    double beat0, bpf;
+    int bpb;
+} zm_clock;
+
+void zm_state_init(zm_state* st);
+int zm_outputs(int kind);
+/* A ZM output's polarity now (from its parameter at the chunk's first sample) */
+int zm_bipolar(int kind, int output, const zm_params* p);
+/* Render n samples of a modulator: events (frames relative to the chunk, ascending) applied at
+   their frame before its value; out[o] (NULL: not needed) the outputs' values; first_valid[o]
+   the first sample with a value (n: none: a MIDI CC before its first CC, velocity and pitch
+   before the first note) */
+void zm_render(int kind, zm_state* st, const zm_params* p, const zm_clock* ck, const zm_midi_ev* ev, int n_ev,
+               uint32_t n, double* const* out, int* first_valid);
+
+double zm_division_beats(int division, int beats_per_bar);
+
+#endif

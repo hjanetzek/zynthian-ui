@@ -45,11 +45,16 @@ extern "C" {
 #endif
 
 /* The ABI version the Python wrapper checks (zynmod.py ZYNMOD_VERSION) */
-#define ZYNMOD_VERSION 2
+#define ZYNMOD_VERSION 3
 
 /* Limits (all memory is allocated before the callback uses it) */
-#define ZYNMOD_MAX_SOURCES 64   /* source slots; CV sources are at most ZYNMOD_MAX_CV_IN */
+#define ZYNMOD_MAX_SOURCES 64   /* source slots: 0..ZYNMOD_MAX_CV_IN-1 CV inputs, the others ZM outputs */
 #define ZYNMOD_MAX_CV_IN 32
+#define ZYNMOD_MAX_ZM 32        /* ZM modulators (M2b: the built-in LFO, Random, MIDI CC, MIDI note) */
+#define ZYNMOD_ZM_OUTPUTS 4     /* outputs of a ZM modulator at most (MIDI note: gate, velocity, pitch, aftertouch) */
+#define ZYNMOD_ZM_MAX_VOICES 16 /* per-voice state of a ZM modulator (voice 0 only so far: mono) */
+#define ZYNMOD_MAX_MIDI_IN 16   /* MIDI inputs midi_in_N (a modulation chain's zmop, MIDI CC devices) */
+#define ZYNMOD_MIDI_EVENTS 256  /* channel events per MIDI input and cycle at most (the rest are ignored) */
 #define ZYNMOD_MAX_TARGETS 128  /* target slots: 0..ZYNMOD_MAX_CV_OUT-1 CV, the others ring targets */
 #define ZYNMOD_MAX_CV_OUT 32
 #define ZYNMOD_MAX_AREAS 32     /* jalv automation areas (one per jalv with ring targets) */
@@ -68,6 +73,40 @@ enum { ZYNMOD_MODE_MODULATE = 0, ZYNMOD_MODE_SET = 1 };
 /* A target's value mapping (zynthian_controller.value2pos / pos2value) */
 enum { ZYNMOD_MAP_LINEAR = 0, ZYNMOD_MAP_LOG = 1, ZYNMOD_MAP_TOGGLE = 2, ZYNMOD_MAP_TICKS = 3,
        ZYNMOD_MAP_FIXED = 4 /* no range (paths, triggers): the base, unmodulated */ };
+
+/* ZM modulators (zyngine/zynmod_modulators.py: the same maths, docs/zynmod.md "M2b") */
+enum { ZYNMOD_ZM_LFO = 0, ZYNMOD_ZM_RANDOM = 1, ZYNMOD_ZM_CC = 2, ZYNMOD_ZM_NOTE = 3 };
+/* Their parameters: the controllers' values (zctrl units: phase in degrees, list indexes...), as the
+   ZM engine's send_controller_value gets them */
+enum {
+    ZYNMOD_ZP_RATE = 0,         /* Hz (free) */
+    ZYNMOD_ZP_SYNC,             /* != 0: tempo synced (the JACK transport) */
+    ZYNMOD_ZP_DIVISION,         /* index into the divisions (8 bars ... 1/32) */
+    ZYNMOD_ZP_POLARITY,         /* 0 bipolar, 1 unipolar */
+    ZYNMOD_ZP_RETRIGGER,        /* != 0: a starting voice restarts the cycle */
+    ZYNMOD_ZP_SHAPE,            /* sine, triangle, saw, ramp, square, random */
+    ZYNMOD_ZP_PHASE,            /* degrees */
+    ZYNMOD_ZP_SMOOTHING,        /* 0..1 of a cycle */
+    ZYNMOD_ZP_SEED,             /* the hash's seed */
+    ZYNMOD_ZP_CC,               /* the CC number */
+    ZYNMOD_ZP_CHANNEL,          /* 0 any, 1..16 */
+    ZYNMOD_ZP_PITCH_LOW,        /* the notes the pitch output spans */
+    ZYNMOD_ZP_PITCH_HIGH,
+    ZYNMOD_ZP_COUNT
+};
+/* Outputs: LFO, Random, MIDI CC have one (0); MIDI note four */
+enum { ZYNMOD_ZO_GATE = 0, ZYNMOD_ZO_VELOCITY = 1, ZYNMOD_ZO_PITCH = 2, ZYNMOD_ZO_AFTERTOUCH = 3 };
+
+/* The transport the synced modulators follow (zynmod_transport_info) */
+typedef struct {
+    int32_t rolling;                /* the JACK transport rolls */
+    int32_t bbt;                    /* it has a BBT position (a timebase master: zynseq) */
+    double beats;                   /* the renderer's beat position at the last cycle's start */
+    double bpm;                     /* the effective tempo it advanced with (x the tempo factor) */
+    int32_t beats_per_bar;
+    uint32_t relocations;           /* jumps to the transport's position (starts, locates) */
+    double last_error;              /* the transport's position - the renderer's, last rolling cycle (beats) */
+} zynmod_transport;
 
 /* A ring target's flags (zynmod_target_tpi) */
 enum {
@@ -195,6 +234,31 @@ const char* zynmod_order_port(void);
    discrete value changes; a target removed gets a SET of its base and a RELEASE. */
 int zynmod_target_tpi(int area, uint32_t control, const zynmod_map* map, double base, uint32_t flags);
 
+/* ZM modulators: a modulator of a kind (ZYNMOD_ZM_*) with its per-voice state, its parameters
+   (defaults: the controllers'; zynmod_zm_set_param, a fast path), its MIDI input (a slot of
+   zynmod_midi_in, -1 none: note events for MIDI note and for retrigger, CCs for MIDI CC, at their
+   frames). Removing it removes its sources and parameter targets (and their bindings). */
+int zynmod_zm_add(int kind);
+int zynmod_zm_remove(int slot);
+int zynmod_zm_set_midi(int slot, int midi_in);
+void zynmod_zm_set_param(int slot, int param, double value);
+double zynmod_zm_get_param(int slot, int param);
+/* A ZM modulator's output as a source (no port): the slot, < 0 when none is free */
+int zynmod_source_zm(int zm, int output);
+/* A ZM modulator's parameter as a target (a cascade: a modulator modulated by others in the same
+   callback, in dependency order): its value mapping (the controller's) and base */
+int zynmod_target_zm(int zm, int param, const zynmod_map* map, double base);
+
+/* MIDI inputs: a port midi_in_N (N = the slot), fed by autoconnect. Returns the slot, < 0 */
+int zynmod_midi_in(void);
+int zynmod_midi_in_remove(int slot);        /* its modulators lose it (the port after the commit) */
+const char* zynmod_midi_in_port(int slot);  /* "<client>:midi_in_N" */
+
+/* The tempo while the JACK transport has no BBT position or is stopped (zynseq's tempo, its tempo
+   factor, its beats per bar); with a BBT position the transport's tempo x factor */
+void zynmod_set_tempo(double bpm, double factor, int beats_per_bar);
+int zynmod_transport_info(zynmod_transport* out);
+
 /* Bindings. rank: the order of the bindings of a target (the manager's order: the offsets
    sum in it, the last "set" binding wins). Returns the slot. */
 int zynmod_binding(int src, int tgt, double depth, int curve, int mode, double lo, double hi, int rank);
@@ -227,6 +291,14 @@ void zynmod_reset_stats(void);
 float* zynmod_offline_source_buffer(int slot);
 float* zynmod_offline_target_buffer(int slot);
 int zynmod_offline_process(uint32_t nframes);
+/* A MIDI event for the next offline cycle at its frame (in time order), on a MIDI input slot */
+int zynmod_offline_midi(int slot, uint32_t frame, const uint8_t* data, uint32_t size);
+/* The transport the next offline cycles see: state (0 stopped, 1 rolling, -1 none: no BBT), the BBT
+   position at the cycle's start (bar and beat from 1, tick), tempo, beats per bar, ticks per beat */
+int zynmod_offline_transport(int state, int32_t bar, int32_t beat, double tick, double bpm, double beats_per_bar,
+                             double ticks_per_beat);
+/* A source's normalised values in the last offline cycle (n at most): the number copied */
+int zynmod_offline_source_values(int slot, double* out, int n);
 
 /* The maths alone, for the parity tests against Python: n bindings of one target, sources'
    raw values src[i] with their ranges. The value the callback would write. */
@@ -236,6 +308,12 @@ double zynmod_eval(const zynmod_map* map, double base, int n, const double* src,
 double zynmod_value2pos(const zynmod_map* map, double value);
 double zynmod_pos2value(const zynmod_map* map, double pos);
 double zynmod_normalise(const zynmod_range* range, double value);
+/* The ZM maths alone (parity tests): splitmix64's step, the hash of (seed, n) in [0, 1), a voice's
+   seed, a periodic shape at x in [0, 1) */
+uint64_t zynmod_splitmix64(uint64_t x);
+double zynmod_hash_unit(uint64_t seed, int64_t n);
+uint32_t zynmod_voice_seed(uint32_t seed, int voice);
+double zynmod_shape(int shape, double x);
 
 /* RT-safety probe for tests: a function the callback calls on entry (1) and exit (0), when set
    (a test's allocation counter marks the thread). NULL: none */

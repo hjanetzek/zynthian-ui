@@ -373,8 +373,10 @@ class ModulationMatrix(QObject):
         cc.show_modulation(z, source_id=e.source.id, on_close=self._detail_closed)
 
     def _detail_closed(self):
+        # (instead of chain control, not BACK: showing chain control may have cut the history before
+        # the matrix, when chain control was in it already)
         if self.ui.current_screen == "chain_control":
-            self.ui.close_screen()
+            self.ui.show_screen(self.name, history=False)
 
     def pick_source(self, zctrl, chain_id=None):
         """The sources zctrl can take (list_sources with the target), grouped as the detail view's;

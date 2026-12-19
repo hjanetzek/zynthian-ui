@@ -198,6 +198,20 @@ def test_a_long_press_opens_the_bindings_detail(pane):
 
 
 
+def test_the_detail_stays_when_its_chain_becomes_active_later(pane):
+    """The matrix shows the target's chain, then its detail view; the chain's signal (queued by
+    zynsigman) comes after: the detail stays. Another chain: it goes"""
+    cc = pane.cc
+    z = pane.a.procs[0].controllers_dict["c1_0_0"]
+    cc._shown = True
+    cc.show_modulation(z)
+    cc._active_chain_changed()
+    assert cc.modulation.shown
+    pane.cm.set_active_chain_by_id(2)
+    cc._active_chain_changed()
+    assert not cc.modulation.shown
+
+
 # ---------------------------------------------------------------------------
 # QML offscreen
 # ---------------------------------------------------------------------------

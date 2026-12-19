@@ -197,7 +197,7 @@ def test_a_tap_opens_the_detail_view_and_closing_comes_back(mx, world):
     z, sid, on_close = mx.ui.detail[-1]
     assert z is world.chain_manager.processors[5].controllers_dict["vol"] and sid == "zm:10:out"
     on_close()
-    assert mx.ui.closed == 1 and mx.ui.current_screen == "modulation"
+    assert mx.ui.shown[-1] == "modulation" and mx.ui.current_screen == "modulation"
     # SELECT is the tap
     mx.selectRow(row_of(mx, "cutoff"))
     mx.navigate("select")

@@ -41,7 +41,8 @@ Item {
         }
         return Theme.paletteWhite
     }
-    implicitHeight: sub ? Math.max(Math.round(Theme.fingerPx * 0.7), Math.ceil(textPx * 1.25 + pad))
+    // (a sub item's title wraps to two lines: "AMS LFO: Sine → Frequency Mod" in a narrow pane)
+    implicitHeight: sub ? Math.max(Math.round(Theme.fingerPx * 0.7), Math.ceil(titleText.implicitHeight + pad))
                         : Math.max(Theme.fingerPx, Math.ceil(textPx * 1.25 + (subtitle ? subPx * 1.25 : 0) + 2 * pad))
 
     Rectangle {
@@ -63,10 +64,13 @@ Item {
             x: item.strip + 2 * item.pad
             width: parent.width - x - item.pad
             Text {
+                id: titleText
                 width: parent.width
                 text: item.title
+                wrapMode: item.sub ? Text.Wrap : Text.NoWrap
+                maximumLineCount: item.sub ? 2 : 1
                 // a long title shrinks a little before it is elided
-                fontSizeMode: Text.HorizontalFit
+                fontSizeMode: item.sub ? Text.FixedSize : Text.HorizontalFit
                 minimumPixelSize: Math.round(item.textPx * 0.75)
                 elide: Text.ElideRight
                 color: item.bypassed ? Theme.g4 : Theme.text

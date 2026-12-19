@@ -798,8 +798,14 @@ class ChainControl(QObject):
     def _active_chain_changed(self):
         if not self._shown or self.special_processor is not None:
             return
-        _mod(self).dismiss()
         chain = self.chain_manager.get_active_chain()
+        # the detail view goes, unless it shows a controller of the chain now active (opened with
+        # it: the modulation matrix shows the chain, then the detail; the chain's signal may come
+        # after, from zynsigman's queue)
+        detail = getattr(getattr(_mod(self), "detail", None), "zctrl", None)
+        if detail is None or getattr(getattr(detail, "processor", None), "chain_id", None) != \
+                getattr(chain, "chain_id", None):
+            _mod(self).dismiss()
         procs = chain.get_processors() if chain else []
         if chain and self.ui.current_processor not in procs:
             self.ui.set_current_processor(chain.current_processor)
@@ -1017,7 +1023,8 @@ class ChainControl(QObject):
                     if proc is not chain.modulation_proc:
                         add(proc.get_name(), proc, ("mod", i))
             if chain.modulation_proc is not None:
-                add(chain.modulation_proc.get_name(), chain.modulation_proc, ("mod", 0))
+                # (named as in the chain manager: the processor's own name is the chain's kind)
+                add("Modulation Strip", chain.modulation_proc, ("mod", 0))
             return nodes
         if chain.synth_slots:
             for i, slot in enumerate(chain.synth_slots):

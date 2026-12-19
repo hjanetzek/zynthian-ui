@@ -91,8 +91,7 @@ Shared tokens added for it (defaults keep the other themes as they were): `listR
   transparent, `frameWidth` 0): the unit marks structure by fills. 1 px outlines only where the
   unit draws them: the Grid layouts' unselected tabs (`tabFrame`, the page buttons) and empty
   slots (cells of a page without a controller, empty launcher pads). The selection is the filled
-  colour; the active chain's strip and the selected pad keep the red frame (the active marker);
-  the grid's selected cell a bar at its left (`controlGridCurrentCap`).
+  colour; the active chain's strip and the selected pad keep the red frame (the active marker).
 - **Lists**: plain rows on black (no card, no gap), the selected one in `select`, section headers
   `g2` bands; the presets counter an Electra card (`+slate/SelectorControls.qml`).
 - **Chain manager**: on black, no column lines, the chains' titles on one line shrunk to fit,
@@ -131,8 +130,7 @@ colours or another look.
 |---|---|
 | `zynqt/qml/+slate/Theme.qml` | the tokens (below) |
 | `+slate/Controller.qml` | chain control's controller slot as an Electra fader / pad |
-| `+slate/ControlCell.qml` | the grid4x6 / Grid layout cell: fader, list dots, pad |
-| `+slate/ControlGridPage.qml` | a grid page as an Electra group |
+| `+slate/ControlCell.qml` | the Grid layout cell: fader, list dots, pad |
 | `+slate/KeyPlate.qml`, `KeyFace.qml` | keypad keys as pads; tk's labels and icons in white, the LED as the lit strip |
 | `+slate/TopBar.qml` | tk's top bar with the page bar's strip and palette meters (a copy: keep it in step with `TopBar.qml`) |
 | `+slate/MixerScreen.qml` | tk's mixer and launcher restyled (a copy: keep it in step with `MixerScreen.qml`) |

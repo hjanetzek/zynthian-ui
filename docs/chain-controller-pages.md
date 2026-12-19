@@ -82,11 +82,11 @@ encoders) and adds Bitwig's positions and names.
 ## 4. Chain control
 
 The page list's first section is **CHAIN** (`zynthian_control_grid_data.chain_page_items`,
-shared by the Qt screen, the grid and DrivenByMoss's adapter): one page list entry and one grid
+shared by the Qt screen and DrivenByMoss's adapter): one page list entry and one grid
 page per chain controller page, its name the title, data `("chain", None, (page, zctrls))`.
 
-- **v5**: an entry per page; the four encoders turn it. **grid4x6**: a page a row.
-  **grid8x6**: two pages a row.
+- **v5**: an entry per page; the four encoders turn it. **Grid** layouts: the chain
+  controllers' slot (docs/qt-grid-layout.md).
 - **Colour**: the CHAIN section has a fixed colour of its own (`GridPage.kind` "chain",
   `color_index` -1; the theme token `controlGridChainColor`, `ThemeBase` `#d8d8d8`, the tk
   theme its text colour); the processors' sections count their colours from 0 without it, so a

@@ -14,7 +14,7 @@ their variant (below, "Native placement").
 Widget drags (2026-12-03): a drag on a widget cell with knob callbacks as a virtual knob (below,
 "Widget cells", Touch).
 
-A layout of chain control next to `v5`, `grid4x6` and `grid8x6` (docs/qt-control-grid.md), not a
+A layout of chain control next to `v5` (the page list and four controllers), not a
 screen of its own: navigation, encoder pushes, MIDI learn, the controller options, the side chain
 (select mode) and the page widgets are chain control's.
 
@@ -62,7 +62,7 @@ left for later.
   active row; the set follows. Not shown in select mode or on an empty or lanes page.
 - **Widgets**: a page's Qt widget (filter, drawbars, plugin views, ...) no longer pops over the
   active row after a change (2026-12-09: irritating on the Duet; `Theme.gridPagesWidgetOverlay`
-  brings it back, `controlGridWidgetMs` long, as the grid4x6 / 8x6 layouts still do). In the daw
+  brings it back, `controlGridWidgetMs` long). In the daw
   layout the chain pane shows it in its lower half while the pane is shown
   (docs/qt-layout-modes.md "The chain pane"); with the pane hidden, or in the keypad layout, the
   Grid layout shows no such widget. The envelope widget has its envelope cells. Third-party
@@ -212,7 +212,7 @@ thread; `GridPagesModel.source_page_switched` gets it in the UI thread:
   (`engine.page_screens`), unless the active row holds one already. Nothing moves on the
   processor's Lanes page (it isn't a page of the preset), for the page shown already, or for a
   page the model hasn't (a hidden page).
-- **Another layout shows the processor** (v5, grid4x6): nothing moves (those layouts show
+- **Another layout shows the processor** (v5): nothing moves (that layout shows
   zynthian's screens, not the source's pages).
 - **Otherwise** (chain control hidden, another chain, another slot of the chain): nothing moves,
   but the processor's current screen becomes the page's first (unless it is one of that page's
@@ -283,8 +283,8 @@ they follow (`host_page.py` `_grid_layout`): the one chain control shows for the
 `report_grid_row` layout), else chain control's chosen layout, shown or not
 (`shared_selection.grid_layout`: `report_grid_layout` from `ChainControl` at its start and on
 every layout change, `SS_GUI_CONTROL_GRID_LAYOUT`), else without a screen the configured one
-(`ZYNTHIAN_QT_CONTROL_LAYOUT`). `grid4x2`: 4 x 2; anything else (`grid`, v5, grid4x6 / grid8x6, the
-theme's default): 6 x 6, as before.
+(`ZYNTHIAN_QT_CONTROL_LAYOUT`). `grid4x2`: 4 x 2; anything else (`grid`, v5, the theme's default):
+6 x 6, as before.
 
 - **`grid4x2`**: every page is 4 x 2 (packed LV2 / chain controller / mixer pages, mk2 presets
   packed too, Mini pages natively), so every page is shown as a Mini page is: **one row of 8**
@@ -537,7 +537,7 @@ Checked in the compare Qt VM (electra-m4 snapshot, enterprise theme): Nekobi's C
 (`ModulationMarker`, colour `Theme.controlGridModulation`: the theme's `midiActivity` unless a
 theme sets it): dim track, the part between the base (what the cell shows) and the effective value,
 a marker at the effective value. Polled at chain control's 50 ms tick (`ControllerProxy.modBound` /
-`modFraction`, changed values only), in every layout: electra, grid4x6/8x6 and the controller
+`modFraction`, changed values only), in every layout: the Grid cells and the controller
 column. Envelope cells: the first stage's controller only.
 
 **The detail view** (`ModulationDetail`, over chain control; also from the controller options'

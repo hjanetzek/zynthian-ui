@@ -83,6 +83,10 @@ them the host-page commands stay undeclared (commands.py).
   (a press there closes it, as do page and section commands).
 - A widget cell without input (no knob or switch callback: a display, e.g. Euclid Drums' Ring)
   is reported disabled.
+- **Counted lists** (host pages, sections, sets): the core drops the items past a smaller count
+  (HostSetCount 0 on a page without sets, the Lanes); the reporter only sends changes, so the
+  items past it are forgotten (``collect_full``'s ``forget``) and reported again when the count
+  grows (else the next page's sets kept the values from before: the strips dark).
 - **Errors**: a chain whose pages fail to read is reported as none (``exists`` false, logged
   once); a failing command is logged (commands.py), the driver goes on.
 
@@ -109,6 +113,13 @@ NAV_PAGES = 112             # the navigation cells: the page row's
 NAV_SECTIONS = 120          # ... the section row's
 NAV_SIZE = 8
 SET_SLOTS = 8               # HostSetSlot's slots a set
+
+# The counted lists: a count's items (index << 16; HostSetSlot also slot << 32), dropped by the
+# core past a smaller count
+COUNTED = {M.HOST_PAGE_COUNT: (M.HOST_PAGE_NAME,),
+           M.HOST_SECTION_COUNT: (M.HOST_SECTION_NAME, M.HOST_SECTION_COLOR),
+           M.HOST_SET_COUNT: (M.HOST_SET_NAME, M.HOST_SET_SECTION, M.HOST_SET_COLOR) +
+           tuple(M.HOST_SET_SLOT | k << 32 for k in range(SET_SLOTS))}
 
 # The keys of a cell's values (cell << 16), built once
 CELL_VALUES = (M.HOST_CELL_KIND, M.HOST_CELL_NAME, M.HOST_CELL_COLOR, M.HOST_CELL_VALUE, M.HOST_CELL_TEXT,
@@ -421,6 +432,8 @@ class ZynHostPages:
         self._structure = None
         self._keys = [tuple(k | cell << 16 for k in CELL_VALUES) for cell in range(MAX_CELLS)]
         self.dropped = 0
+        self._counts = {}           # a counted list's count => the count reported last (COUNTED)
+        self._forget = None         # the pass's forget (collect_full)
         """Cell commands of another epoch (tests)."""
         self._failed_chain = None
         self._held = {}             # (cell, epoch) => the HostGridCell pressed: its release reaches it
@@ -453,12 +466,15 @@ class ZynHostPages:
 
     # Reports
 
-    def collect_full(self, put):
+    def collect_full(self, put, forget=None):
         """Everything (the full pass): the structure, the placement, the values, the selection. A
         chain whose pages can't be read (an exception from zynthian's objects) is reported as none
-        (``exists`` false) and logged once per chain, never failing the pass"""
+        (``exists`` false) and logged once per chain, never failing the pass. ``forget(key)``: the
+        reporter's (the items of a counted list past a smaller count reported again later)"""
         if not self.shown:
             return
+        self._forget = forget
+        put = self._counting(put)
         try:
             self.update()
         except Exception as e:
@@ -489,6 +505,21 @@ class ZynHostPages:
                 title = ""
         put(M.HOST_PAGE_TITLE, f"zynthian · {title}" if title else "zynthian")
         self._grid_collect(put)
+
+    def _counting(self, put):
+        """put, with the items of a counted list past a smaller count forgotten (COUNTED: the core
+        dropped them; reported again once the count grows)"""
+        def counted(k, value):
+            items = COUNTED.get(k)
+            if items is not None:
+                old = self._counts.get(k, 0)
+                self._counts[k] = value
+                if value < old and self._forget is not None:
+                    for i in range(max(0, value), old):
+                        for item in items:
+                            self._forget(item | i << 16)
+            put(k, value)
+        return counted
 
     def put_value(self, put, cell, kind=None):
         _, _, color, value, text, _, on, _, _, _ = self._keys[cell.id]

@@ -602,7 +602,7 @@ class ZynReporter(Reporter):
     def collect_host_pages(self):
         """The host's pages (host_page.py, doc/HOST_PAGE_PLAN.md §12.2), while shown"""
         if self.host_pages is not None:
-            self.host_pages.collect_full(self.put)
+            self.host_pages.collect_full(self.put, self.forget)
 
     def collect_snapshots(self):
         """zynthian's ZS3s as the host's snapshots (snapshots.py), with a binding that has them"""

@@ -186,19 +186,29 @@ class HostPagesTest(unittest.TestCase):
     def run_commands(self, *lines):
         if any("\tshow\t1" in line or "\tsurface\t" in line for line in lines):
             self.seen = {}      # the reporter forgets on show and surface: a dump
+            self.sent = {}
         self.commands.process_commands(drivenbymoss.messages_from_text("\n".join(lines)))
 
     def report(self, full=True):
+        """A pass: its reports (``out``); ``self.sent`` the reporter's last values (change-only,
+        its forget), ``self.seen`` the core's (a counted list's items past a smaller count dropped,
+        as the core's HostPage)"""
+        from zyngine.ctrldev.dbm_zynthian.host_page import COUNTED
         reporter = self.commands.reporter
         out = {}
         seen = self.__dict__.setdefault("seen", {})
+        sent = self.__dict__.setdefault("sent", {})
 
         def put(k, v):
             """change-only, as the reporter's put"""
-            if k not in seen or seen[k] != v or type(seen[k]) is not type(v):
-                seen[k] = out[k] = v
+            if k not in sent or sent[k] != v or type(sent[k]) is not type(v):
+                sent[k] = seen[k] = out[k] = v
+                items = COUNTED.get(k)
+                if items is not None:
+                    for key in [key for key in seen if (key & ~(0xFFFF << 16)) in items and key >> 16 & 0xFFFF >= v]:
+                        del seen[key]
         pages = reporter.host_pages
-        pages.collect_full(put) if full else pages.collect_fast(put)
+        pages.collect_full(put, lambda k: sent.pop(k, None)) if full else pages.collect_fast(put)
         return out
 
     def test_declared_only_with_the_grid_module(self):
@@ -1161,6 +1171,54 @@ class PlacementTest(unittest.TestCase):
         self.paging8()
         self.report()
         self.assertEqual(set_slots(seen, 1), list(range(8, 16)))
+
+    def test_sets_after_the_lanes_page(self):
+        """The Lanes page (no sets: HostSetCount 0, the core drops its sets) and back: the sets'
+        slots, names and colours reported again (they were the same as before: the strips stayed
+        dark until the next show)"""
+        for surface in (STRIPS, FULL, MK2):
+            self.setUp()
+            self.proc = mini_processor(self.state)
+            self.proc.engine.provides_modulation_sources = True
+            self.commands = handler(self.state)
+            self.run_commands(show_line(surface), f"int\thostpage\tsection\t{MINI_SECTION}")
+            seen = self.seen
+            self.report()
+            sets = seen[M.HOST_SET_COUNT]
+            slots = [set_slots(seen, s) for s in range(sets)]
+            names = cells(seen, M.HOST_SET_NAME, 0, sets)
+            self.assertNotEqual(slots[0], [-1] * 8, surface)
+            lanes = cells(seen, M.HOST_PAGE_NAME, 0, seen[M.HOST_PAGE_COUNT]).index("Mini Lanes")
+            self.run_commands(f"int\thostpage\tpage/first\t{lanes}")
+            self.report()
+            self.assertEqual((seen[M.HOST_PAGE_SELECTED], seen[M.HOST_SET_COUNT]), (lanes, 0), surface)
+            self.assertEqual(set_slots(seen, 0), [-1] * 8, "the core dropped the sets")
+            self.run_commands(f"int\thostpage\tpage/first\t{MINI_PAGE}")
+            self.report()
+            self.assertEqual(seen[M.HOST_SET_COUNT], sets, surface)
+            self.assertEqual([set_slots(seen, s) for s in range(sets)], slots, surface)
+            self.assertEqual(cells(seen, M.HOST_SET_NAME, 0, sets), names, surface)
+            self.assertEqual(cells(seen, M.HOST_SET_COLOR, 0, sets).count(None), 0, surface)
+
+    def test_counts_shrinking_and_growing(self):
+        """Any page change between shapes: Helm's last page (fewer sets), the first again (the
+        sets past the smaller count reported again), mirror and pack, the strips, the JAM, the Mk2"""
+        for surface, placement in ((STRIPS, "mirror"), (FULL, "mirror"), (FULL, "pack"), (MK2, "pack")):
+            self.setUp()
+            self.placement(placement)
+            self.run_commands(show_line(surface))
+            seen = self.seen
+            self.report()
+            sets = seen[M.HOST_SET_COUNT]
+            slots = [set_slots(seen, s) for s in range(sets)]
+            last = seen[M.HOST_PAGE_COUNT]
+            helm = [i for i in range(last) if seen[M.HOST_PAGE_NAME | i << 16].startswith("Helm")]
+            self.run_commands(f"int\thostpage\tpage/first\t{helm[-1]}")
+            self.report()
+            self.assertLess(seen[M.HOST_SET_COUNT], sets, (surface, placement))
+            self.run_commands("int\thostpage\tpage/first\t0")
+            self.report()
+            self.assertEqual([set_slots(seen, s) for s in range(seen[M.HOST_SET_COUNT])], slots, (surface, placement))
 
     def test_anton_mini_mirrored(self):
         """An Anton source's pages are designed layouts: mirrored with Pack too. On the JAM a row of

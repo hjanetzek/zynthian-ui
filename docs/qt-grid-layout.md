@@ -389,6 +389,11 @@ driver's tick thread, built as the screen's (`GridModel(None, 6, 6, pack=False)`
   device asks for its first row (`request_grid_row`).
 - **Display widgets**: a widget cell without input (no knob and no switch callback, e.g. Euclid
   Drums' Ring) is reported disabled.
+- **Counted lists**: the core drops a list's items past a smaller count (`HostSetCount` 0 on a
+  page without sets, the Lanes; fewer sets, host pages or sections); the reporter only sends
+  changes, so `collect_full` forgets the items past it (the reporter's `forget`) and they are
+  reported again when the count grows. (2026-12-20: before, the next page's set slots equal to
+  those before the Lanes page weren't sent: the JAM's strips stayed dark until the next show.)
 - **Not on the surface**: a processor without pages (its empty page has no cells; the screen's
   tap opens its banks / presets).
 

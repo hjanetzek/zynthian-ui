@@ -223,7 +223,7 @@ class ChainManager(QObject):
     @Slot(float, float, float, float)
     def setViewport(self, x, y, w, h):
         """The flickable's visible part (content coordinates): ends out of it become stubs"""
-        vp = (x, y, w, h)
+        vp = (x, y, w, h) if w > 0 and h > 0 else None     # (not laid out yet: all in view)
         if vp != self._viewport:
             self._viewport = vp
             if self._layer == LAYER_MODULATION:

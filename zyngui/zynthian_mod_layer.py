@@ -85,6 +85,9 @@ class Bundle:
         self.target_chain_id = dst.chain_id
         self.target_chain = dst.chain
         self.target_name = dst.proc_name
+        # a stub's label: the name and its chain (two chains may have a JC303 each)
+        self.source_label = f"{self.source_name} ({src.chain_name})" if src.chain_name else self.source_name
+        self.target_label = f"{self.target_name} ({dst.chain_name})" if dst.chain_name else self.target_name
         self.count = len({e.target.key for e in edges})
         self.weight = min(1.0, max(abs(_num(e.depth)) for e in edges))
         dashes = [_DASH_OF.get(e.latency, DASH_DOT) for e in edges]
@@ -307,8 +310,10 @@ def layout(bundles, nodes, metrics, viewport=None):
 
     An end is in view when its node's centre is in the viewport; with one end out of view the edge
     goes from the other to a stub at the viewport's edge (inset by metrics.margin) towards it,
-    labelled with its name; stubs along one side keep label_h apart. A source without a node (an
-    external one) is a stub to the left of its target. Both ends out of view: left out."""
+    labelled with its name and chain ("JC303 (Bass)"); the edges to or from one node out of view share its stub (its label on
+    the first of them: the others' label ""); stubs along one side keep label_h apart. A source
+    without a node (an external one) is a stub to the left of its target. Both ends out of view:
+    left out."""
     pos = node_positions(nodes)
     xs = column_x(nodes, metrics)
     inset = None
@@ -335,25 +340,37 @@ def layout(bundles, nodes, metrics, viewport=None):
             sx = x - max(metrics.block_w * 0.6, 3 * metrics.h_spacing)
             if inset is not None:
                 sx = max(inset[0], sx)
-            item["stub"] = {"x": sx, "y": y + h / 2, "side": LEFT, "label": b.source_name, "end": "source"}
+            item["stub"] = {"x": sx, "y": y + h / 2, "side": LEFT, "label": b.source_label, "end": "source"}
             item["sides"] = (None, LEFT)
         elif sin and drect is not None and not din:
             x, y, side = _exit_point(_center(srect), _center(drect), inset)
-            item["stub"] = {"x": x, "y": y, "side": side, "label": b.target_name, "end": "target"}
+            item["stub"] = {"x": x, "y": y, "side": side, "label": b.target_label, "end": "target"}
             item["sides"] = (_side_towards(srect, (x, y)), None)
         elif din and srect is not None and not sin:
             x, y, side = _exit_point(_center(drect), _center(srect), inset)
-            item["stub"] = {"x": x, "y": y, "side": side, "label": b.source_name, "end": "source"}
+            item["stub"] = {"x": x, "y": y, "side": side, "label": b.source_label, "end": "source"}
             item["sides"] = (None, _side_towards(drect, (x, y)))
         else:
             continue
         items.append(item)
 
-    # Stubs along one side of the viewport kept apart (by their position along it)
-    by_side = {}
+    # One stub per node out of view: the edges to or from it meet there, the first carries the label
+    shared = {}
     for it in items:
         st = it["stub"]
-        if st is not None and inset is not None:
+        if st is None:
+            continue
+        other = it["dst"] if st["end"] == "target" else it["src"]
+        key = (st["end"], tuple(other) if other is not None else ("ext", it["index"]))
+        first = shared.get(key)
+        if first is None:
+            shared[key] = st
+        else:
+            it["stub"] = st = first
+    # Stubs along one side of the viewport kept apart (by their position along it)
+    by_side = {}
+    for st in shared.values():
+        if inset is not None:
             by_side.setdefault(st["side"], []).append(st)
     for side, stubs in by_side.items():
         along = "y" if side in (LEFT, RIGHT) else "x"
@@ -392,6 +409,7 @@ def layout(bundles, nodes, metrics, viewport=None):
             it["p0" if which == "src" else "p3"] = (px, y + h * (k + 1) / (n + 1))
 
     out = []
+    labelled = set()
     for it in items:
         b = it["b"]
         st = it["stub"]
@@ -423,9 +441,15 @@ def layout(bundles, nodes, metrics, viewport=None):
             arrow = [(p3[0] - ox * a - oy * a / 2, p3[1] - oy * a - ox * a / 2), p3,
                      (p3[0] - ox * a + oy * a / 2, p3[1] - oy * a + ox * a / 2)]
         badge = _bezier(p0, c1, c2, p3, 0.5)
+        if st is not None:
+            # (a shared stub: its label once, on its first edge)
+            stub = dict(st, label=st["label"] if id(st) not in labelled else "")
+            labelled.add(id(st))
+        else:
+            stub = None
         out.append({"index": it["index"], "title": b.title, "src": list(it["src"]) if it["src"] is not None else None,
                     "dst": list(it["dst"]) if it["dst"] is not None else None, "p0": p0, "c1": c1, "c2": c2,
-                    "p3": p3, "arrow": arrow, "badge": badge, "stub": dict(st) if st is not None else None,
+                    "p3": p3, "arrow": arrow, "badge": badge, "stub": stub,
                     "count": b.count, "weight": b.weight, "dash": b.dash, "state": b.state, "reason": b.reason,
                     "color": b.color_key, "latency": b.latency, "sourceName": b.source_name,
                     "targetName": b.target_name})

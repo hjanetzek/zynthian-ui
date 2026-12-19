@@ -301,12 +301,15 @@ Item {
         readonly property real w: (Theme.modEdgeWidthMin + (Theme.modEdgeWidthMax - Theme.modEdgeWidthMin) * edge.weight)
                                   * Theme.uiScale * (highlighted ? Theme.modEdgeHighlightWidth : 1)
         readonly property bool hasStub: edge.stub !== undefined && edge.stub.side !== undefined
+        // the curve's and badge's opacity: faded (not the selected node's), pulsing with the value;
+        // the stub's label stays readable
+        readonly property real lineOpacity: (faded ? Theme.modEdgeOtherOpacity : 1)
+            * (value >= 0 ? Theme.modEdgeOpacityMin + (1 - Theme.modEdgeOpacityMin) * value : 0.85)
         anchors.fill: parent
-        opacity: (faded ? Theme.modEdgeOtherOpacity : 1)
-                 * (value >= 0 ? Theme.modEdgeOpacityMin + (1 - Theme.modEdgeOpacityMin) * value : 0.85)
 
         Shape {
             anchors.fill: parent
+            opacity: me.lineOpacity
             preferredRendererType: Shape.CurveRenderer
             ShapePath {
                 strokeColor: me.col
@@ -331,6 +334,7 @@ Item {
         // the controller count
         Rectangle {
             visible: me.edge.count > 1
+            opacity: Math.max(0.6, me.lineOpacity)
             readonly property real d: Math.round(root.stubTextSize * 1.35)
             x: me.edge.badge[0] - d / 2
             y: me.edge.badge[1] - d / 2
@@ -350,6 +354,7 @@ Item {
         // a stub: a dot at the visible edge and the other end's name
         Rectangle {
             visible: me.hasStub
+            opacity: me.lineOpacity
             readonly property real d: Math.max(6, me.w * 2.2)
             x: me.hasStub ? me.edge.stub.x - d / 2 : 0
             y: me.hasStub ? me.edge.stub.y - d / 2 : 0
@@ -360,7 +365,8 @@ Item {
         }
         Rectangle {
             id: stubLabel
-            visible: me.hasStub
+            visible: me.hasStub && me.edge.stub.label !== ""    // (a shared stub: labelled once)
+            opacity: me.faded ? 0.75 : 1
             readonly property string side: me.hasStub ? me.edge.stub.side : ""
             readonly property real gap: Math.max(6, me.w * 2)
             width: Math.min(stubText.implicitWidth + 10, root.blockWidth * 1.4)

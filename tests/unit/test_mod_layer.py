@@ -200,11 +200,14 @@ def test_ends_out_of_view_become_stubs_with_the_other_name(bound, world):
         st = e["stub"]
         assert st["end"] == "source" and st["side"] == ml.RIGHT and st["x"] == pytest.approx(110 - M.margin)
         assert tuple(e["p0"]) == (st["x"], st["y"])
+    # AMS LFO's two edges share its stub (labelled once)
     labels = sorted(e["stub"]["label"] for e in geoms)
-    assert labels == ["AMS LFO", "AMS LFO", "LFO 1"]
+    assert labels == ["", "AMS LFO (Mods)", "LFO 1 (Mods)"]
+    ams = [e for e in geoms if e["sourceName"] == "AMS LFO"]
+    assert ams[0]["p0"] == ams[1]["p0"]
     # stubs on one side kept label_h apart
-    ys = sorted(e["stub"]["y"] for e in geoms)
-    assert all(b - a >= M.label_h - 1e-6 for a, b in zip(ys, ys[1:]))
+    ys = sorted({e["stub"]["y"] for e in geoms})
+    assert len(ys) == 2 and all(b - a >= M.label_h - 1e-6 for a, b in zip(ys, ys[1:]))
     # the targets keep their arrows (into their right sides)
     assert all(e["arrow"][1] == e["p3"] for e in geoms)
 
@@ -212,7 +215,7 @@ def test_ends_out_of_view_become_stubs_with_the_other_name(bound, world):
 def test_targets_out_of_view(bound, world):
     # only Mods in view: stubs at the left edge towards the targets, the arrow out of view
     _, _, geoms = layer(bound, world, viewport=(220, 0, 110, 400))
-    assert {e["stub"]["label"] for e in geoms} == {"JC303", "Dexed", "VCF"}
+    assert {e["stub"]["label"] for e in geoms} == {"JC303 (Bass)", "Dexed (Bass)", "VCF (Bass)"}     # (three nodes: three stubs)
     for e in geoms:
         st = e["stub"]
         assert st["end"] == "target" and st["side"] == ml.LEFT and tuple(e["p3"]) == (st["x"], st["y"])
@@ -235,7 +238,7 @@ def test_a_stub_above_or_below(bound, world):
     _, _, geoms = layer(bound, world, viewport=(0, 160, 330, 300))
     e = next(e for e in geoms if e["targetName"] == "Dexed")
     st = e["stub"]
-    assert (st["side"], st["label"], st["end"]) == (ml.TOP, "LFO 1", "source") and st["y"] == 160 + M.margin
+    assert (st["side"], st["label"], st["end"]) == (ml.TOP, "LFO 1 (Mods)", "source") and st["y"] == 160 + M.margin
 
 
 def test_an_external_source_is_a_stub_left_of_its_target(manager, renderer, world):

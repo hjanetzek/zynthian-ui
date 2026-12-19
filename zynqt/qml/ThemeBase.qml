@@ -88,9 +88,9 @@ QtObject {
     property real modEdgeWidthMax: 6
     property var modEdgeDash: [4, 3]
     property var modEdgeDot: [1, 2]
-    property real modEdgeOpacityMin: 0.45
+    property real modEdgeOpacityMin: 0.5
     property real modEdgeHighlightWidth: 1.6
-    property real modEdgeOtherOpacity: 0.3
+    property real modEdgeOtherOpacity: 0.45
     property real modNodeDimOpacity: 0.4
     property color modStubBackground: overlay
     property color modStubText: text

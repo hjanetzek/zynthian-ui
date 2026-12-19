@@ -140,7 +140,7 @@ def test_rebuilt_only_on_the_generation_values_polled(screen, manager, lfo):
 def test_the_viewport_makes_stubs(screen):
     screen.setLayer("modulation")
     screen.setViewport(0, 0, 110, 400)          # only Bass
-    assert {e["stub"]["label"] for e in screen.modEdges} == {"AMS LFO", "LFO 1"}
+    assert {e["stub"]["label"] for e in screen.modEdges} - {""} == {"AMS LFO (Mods)", "LFO 1 (Mods)"}     # (AMS LFO's two: one label)
     edges = counter(screen.edgesChanged)
     screen.setViewport(0, 0, 110, 400)          # the same: nothing
     assert edges == []

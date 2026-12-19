@@ -198,6 +198,10 @@ class Admin(SelectorScreen):
                        lambda x: self.pick("Controller Paging", list(s.CTRL_PAGING_OPTIONS), zynthian_ctrl_paging.configured_size(),
                                            s.set_ctrl_page_size),
                        icon="settings.png", info=s.CTRL_PAGING_INFO))
+        e.append(entry(f"Surface Placement ({s.surface_placement_label()})",
+                       lambda x: self.pick("Surface Placement", list(s.SURFACE_PLACEMENT_OPTIONS),
+                                           zynthian_ctrl_paging.placement(), s.set_surface_placement),
+                       icon="settings.png", info=s.SURFACE_PLACEMENT_INFO))
 
         e.append(separator("> SCREEN"))
         e.append(entry(f"Theme ({zyntheme.display_name(self.running_theme())})", lambda x: self.theme_menu(),

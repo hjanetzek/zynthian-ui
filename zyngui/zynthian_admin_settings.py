@@ -217,6 +217,28 @@ def set_ctrl_page_size(size):
     return size
 
 
+# Admin > Surface Placement: label -> value (zynthian_ctrl_paging.placement)
+SURFACE_PLACEMENT_OPTIONS = (("Mirror screen", zynthian_ctrl_paging.MIRROR),
+                             ("Pack for surface", zynthian_ctrl_paging.PACK))
+SURFACE_PLACEMENT_INFO = ("How a control surface with pads (Maschine Jam / Mk2) shows chain control's "
+                          "pages. Mirror screen: the page the screen's Grid shows. Pack for surface: as "
+                          "many controllers as fit, pages the screen doesn't show included. Anton presets "
+                          "always keep their designed layout.")
+
+
+def surface_placement_label(value=None):
+    value = zynthian_ctrl_paging.placement() if value is None else value
+    return next((label for label, v in SURFACE_PLACEMENT_OPTIONS if v == value), SURFACE_PLACEMENT_OPTIONS[0][0])
+
+
+def set_surface_placement(value):
+    """Admin > Surface Placement: MIRROR or PACK, saved as ZYNTHIAN_UI_SURFACE_PLACEMENT; the
+    surfaces follow at once (zynthian_ctrl_paging.placement)"""
+    value = zynthian_ctrl_paging.configure_placement(value)
+    zynconf.save_config({"ZYNTHIAN_UI_SURFACE_PLACEMENT": value})
+    return value
+
+
 def set_screen_scale(percent):
     """Admin > Screen Scaling: the factor on top of the screen's own scale, in percent (100: none),
     saved as ZYNTHIAN_UI_SCREEN_SCALE (zyngui.zynthian_ui_scale). The Qt UI applies it at once,

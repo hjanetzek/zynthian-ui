@@ -238,6 +238,9 @@ class zynthian_gui_admin(zynthian_gui_selector_info):
         self.list_data.append((self.touch_navigation_menu, 0, f"Touch Navigation: {touch_navigation_option}", ["Enable touch-screen V5 buttons.", "settings.png"]))
         self.list_data.append((self.ctrl_paging_menu, 0, f"Controller Paging ({zynthian_ctrl_paging.configured_size()})",
                                [zynthian_admin_settings.CTRL_PAGING_INFO, "settings.png"]))
+        self.list_data.append((self.surface_placement_menu, 0,
+                               f"Surface Placement ({zynthian_admin_settings.surface_placement_label()})",
+                               [zynthian_admin_settings.SURFACE_PLACEMENT_INFO, "settings.png"]))
         #if self.zyngui.capture_log_fname:
         #    self.list_data.append((self.workflow_capture_stop, 0, "\u2612 Capture Workflow", ["End workflow capture session", "capture.png"]))
         #else:
@@ -512,6 +515,15 @@ class zynthian_gui_admin(zynthian_gui_selector_info):
 
     def ctrl_paging_cb(self, option, value):
         zynthian_admin_settings.set_ctrl_page_size(value)
+        self.update_list()
+
+    def surface_placement_menu(self):
+        self.zyngui.screens['option'].config("Surface Placement", dict(zynthian_admin_settings.SURFACE_PLACEMENT_OPTIONS),
+                                             self.surface_placement_cb, True)
+        self.zyngui.show_screen('option')
+
+    def surface_placement_cb(self, option, value):
+        zynthian_admin_settings.set_surface_placement(value)
         self.update_list()
 
     def touch_navigation_cb(self, option, value):

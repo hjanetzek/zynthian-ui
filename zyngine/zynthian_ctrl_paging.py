@@ -42,6 +42,13 @@ The window is per processor: its controller screens (``get_ctrl_screens()``) and
 one (``get_current_screen_index()``). Chain controller pages are not part of it. An engine may
 have windows of its own (``ctrl_page_windows(processor, size)``: lists of screen indexes, e.g.
 an Anton Mini source's pages, a 4 x 2 Mini page of 8 a window): :func:`processor_windows`.
+
+**Surface placement** (:func:`placement`): how a control surface with pads (DrivenByMoss's host
+pages: the Maschine JAM, Mk2) places chain control's Grid pages: ``"mirror"`` (the surface shows
+the screen's Grid page) or ``"pack"`` (as many of the slot's controllers as fit, pages the screen
+doesn't show included). The admin option "Surface Placement" (``ZYNTHIAN_UI_SURFACE_PLACEMENT``,
+:func:`configure_placement`), one for every surface. An Anton source's pages are designed
+layouts: always mirrored (zyngui.zynthian_grid_placement).
 """
 
 import os
@@ -54,6 +61,10 @@ _lock = threading.Lock()
 _announced = {}                 # owner -> size
 _gen = 0                        # bumped on every change of the size (announce, withdraw, set)
 _configured = os.environ.get("ZYNTHIAN_UI_CTRL_PAGE_SIZE", SCREEN_SIZE)    # the admin option
+
+MIRROR, PACK = "mirror", "pack"
+PLACEMENTS = (MIRROR, PACK)
+_placement = os.environ.get("ZYNTHIAN_UI_SURFACE_PLACEMENT", MIRROR)     # the admin option
 
 
 def configured_size():
@@ -110,6 +121,27 @@ def configure(size):
         _configured = size
         _gen += 1
     return size
+
+
+def normalize_placement(value):
+    value = str(value or "").strip().lower()
+    return value if value in PLACEMENTS else MIRROR
+
+
+def placement():
+    """How a control surface places the Grid pages on its pads: MIRROR or PACK (the admin option)"""
+    return normalize_placement(_placement)
+
+
+def configure_placement(value):
+    """The admin option's placement (zynthian_admin_settings.set_surface_placement); returns it,
+    normalized"""
+    global _placement, _gen
+    value = normalize_placement(value)
+    with _lock:
+        _placement = value
+        _gen += 1
+    return value
 
 
 def screens_per_window(size=None):

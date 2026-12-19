@@ -24,7 +24,8 @@ research/2026-12-19-modulation-chains-and-graph-design.md §2.1).
   binding's source that isn't registered (dormant) is a node too, `present` False.
 - **Targets**, grouped by chain, then processor: the bound controllers and CV inputs.
 - **Edges**, one per binding: depth, effective depth (× its modulation chain's amount), mode,
-  curve, range, and from the manager's binding_path(): `path` (renderer-cv, renderer-ring, tick),
+  curve, range, and from the manager's binding_path(): `path` (renderer-cv, renderer-ring,
+  renderer-param: a ZM modulator's controller inside the renderer, tick),
   `latency` (exact, +P, tick; "" refused), plus `state`: active, dormant (its source or target
   away), held (its modulation chain holds), refused (with the manager's reason).
 
@@ -37,7 +38,7 @@ view's poll. On top of it:
 - modulator_page(manager, chain_manager, source_id): the page that shows a source's modulator.
 """
 
-from zyngine.zynthian_modulation import (PATH_CV, PATH_RING, PATH_TICK, LATENCY_EXACT, LATENCY_PERIOD,
+from zyngine.zynthian_modulation import (PATH_CV, PATH_RING, PATH_PARAM, PATH_TICK, LATENCY_EXACT, LATENCY_PERIOD,
                                          LATENCY_TICK, CV_PREFIX, is_cv_symbol)
 
 # Edge states
@@ -63,8 +64,9 @@ PANE_MAX_ENTRIES = 3
 PAGE_CONTROLS = "controls"
 PAGE_LANES = "lanes"
 
-__all__ = ["build_mod_graph", "matrix_rows", "source_key", "pair_title", "pane_entries", "modulator_page", "ModGraph", "SourceNode",
-           "TargetNode", "Edge", "PATH_CV", "PATH_RING", "PATH_TICK", "LATENCY_EXACT", "LATENCY_PERIOD",
+__all__ = ["build_mod_graph", "matrix_rows", "source_key", "pair_title", "pane_entries", "modulator_page", "ModGraph",
+           "SourceNode", "TargetNode", "Edge", "PATH_CV", "PATH_RING", "PATH_PARAM", "PATH_TICK", "LATENCY_EXACT",
+           "LATENCY_PERIOD",
            "LATENCY_TICK"]
 
 

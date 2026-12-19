@@ -78,12 +78,14 @@ CV_PREFIX = "cv:"
 
 # How a binding is evaluated (binding_path(), docs/modulation.md "The binding model"): its path and
 # latency. Paths: the renderer's CV output to a CV input (phase 1), the renderer through a jalv's
-# automation ring (phase 2), the Python tick; "routed" (a direct JACK connection) is reserved for
-# patch chains (design §3). Latencies: sample-exact in the cycle, one JACK period later (+P: a
+# automation ring (phase 2), the renderer into a ZM modulator's controller (a cascade in the same
+# callback, M2b), the Python tick; "routed" (a direct JACK connection) is reserved for patch chains
+# (design §3). Latencies: sample-exact in the cycle, one JACK period later (+P: a
 # ring target without the order edge), the tick's (about 10-25 ms); "" when the binding can't run
 # on its path (refused: the reason says why).
 PATH_CV = "renderer-cv"
 PATH_RING = "renderer-ring"
+PATH_PARAM = "renderer-param"   # a ZM modulator's controller inside the renderer (a cascade, M2b)
 PATH_TICK = "tick"
 PATH_ROUTED = "routed"
 LATENCY_EXACT = "exact"
@@ -114,6 +116,9 @@ class ModulationSource:
     timed = False           # True: the tick reads value_at(now - SAMPLE_DELAY) (SampledSource)
     computed = False        # True: get_value(t) is known ahead of t (deterministic, an LFO)
     native = False          # True: only the modulation renderer reads it (PortSource, docs/zynmod.md)
+    renderable = False      # True: the renderer can compute it (a ZM modulator's output, docs/zynmod.md "M2b")
+    rendered = False        # True while the renderer computes it: its value is the renderer's monitor value
+                            # (the tick reads that for targets the renderer can't write)
     bound = False           # a binding uses it (kept by the manager, also for a dormant binding's id)
     on_bound = None         # owner's callable(source) when bound changes: called with the manager's
                             # lock held (and the caller's locks): only flag or queue there
@@ -452,6 +457,13 @@ class ModulationManager:
         self._r_owned = frozenset() # their keys: the tick leaves them alone (one writer per target)
         self._r_edges = {}          # id(engine) => True with the order edge, False: +1 period (loop, no port)
         self._r_edge_reasons = {}   # id(engine) => why it has no order edge
+        # ZM modulators (M2b): computed by the renderer while it runs
+        self._r_zm = {}             # proc id => (zm slot, (MIDI spec, MIDI slot), processor)
+        self._r_ptargets = {}       # (proc_id, symbol) => (slot, (zm slot, map key), zctrl): ZM parameters it drives
+        self._r_midi = {}           # MIDI spec (zm_midi_spec) => its MIDI input slot
+        self._r_extra_clients = frozenset()   # JACK clients it reads besides the bindings' CV sources
+        self._r_tempo = None        # the tempo last passed (bpm, factor, beats per bar)
+        self.renderer_midi_routes = ()  # (MIDI spec, renderer MIDI input port) pairs for autoconnect
         # The change signal (docs/modulation.md "The binding model"): generation counts the changes
         # of the bindings' structure (bindings, sources, holds, the renderer's configuration: paths,
         # loops, edges); listeners are called after each, with the manager's lock held (any thread:
@@ -817,17 +829,21 @@ class ModulationManager:
         """How a binding is evaluated: (path, latency, reason), from the renderer's configuration
         (the same that decides a ring target's order edge or +P):
 
-        - path: PATH_CV (a CV output to a CV input, the renderer), PATH_RING (a CV output to a jalv
-          controller through its automation ring, the renderer), PATH_TICK (a Python source, the tick);
+        - path: PATH_CV (a CV output to a CV input, the renderer), PATH_RING (to a jalv controller
+          through its automation ring, the renderer), PATH_PARAM (to a ZM modulator's controller,
+          a cascade in the renderer), PATH_TICK (the tick: a Python source, or a ZM modulator the
+          renderer computes driving a controller it can't write: the monitor's value);
         - latency: LATENCY_EXACT, LATENCY_PERIOD (+P: a ring target without the order edge),
           LATENCY_TICK; "" when the binding can't run (refused: a loop, no renderer, a target that
           can't take its source, a second writer);
         - reason: why it is refused, or why it is one period late; "" otherwise.
 
-        A held or dormant binding (its source away) gets the path it would take: its state is the
-        view's (zynthian_mod_graph)."""
+        The renderer's sources: CV outputs (native) and, while it runs, the ZM modulators' outputs
+        (rendered). A held or dormant binding (its source away) gets the path it would take: its
+        state is the view's (zynthian_mod_graph)."""
         source = self.sources.get(binding.source_id)
         native = bool(getattr(source, "native", False))
+        rendered = self._is_rendered(source)
         key = (binding.source_id, binding.proc_id, binding.symbol)
         running = self.renderer_running()
         if is_cv_symbol(binding.symbol):
@@ -835,22 +851,40 @@ class ModulationManager:
                 return PATH_CV, LATENCY_EXACT, ""
             if key in self._r_loops:
                 return PATH_CV, "", self._r_loops[key]
-            if source is not None and not native:
-                return PATH_CV, "", "a CV input can be modulated by CV outputs only (for now)"
+            if source is not None and not native and not rendered:
+                if not running and self._zm_proc(source) is not None:
+                    return PATH_CV, "", "needs the modulation renderer (zynmod)"
+                return PATH_CV, "", "a CV input can be modulated by CV outputs and ZM modulators only"
             if not running:
                 return PATH_CV, "", "needs the modulation renderer (zynmod)"
             return PATH_CV, LATENCY_EXACT, ""
-        if native:
-            if not running:
+        zctrl = self._resolve(binding.proc_id, binding.symbol)
+        if (binding.proc_id, binding.symbol) in self._r_ptargets or (zctrl is not None and self._zm_param_target(zctrl)):
+            # a ZM modulator's controller the renderer computes
+            if key in self._r_loops:
+                return PATH_PARAM, "", self._r_loops[key]
+            if native or rendered:
+                if key not in self._r_bindings and self._target_sources(key[1:], False):
+                    return PATH_PARAM, "", ("a Lua Source lane modulates this controller too "
+                                            "(one writer per controller)")
+                return PATH_PARAM, LATENCY_EXACT, ""
+            if self._target_sources(key[1:], True):
+                return PATH_TICK, "", "the renderer drives this controller (one writer per controller)"
+            return PATH_TICK, LATENCY_TICK, ""
+        if native or rendered:
+            if native and not running:
                 return PATH_RING, "", "needs the modulation renderer (zynmod)"
-            if getattr(source, "kind", "") != "cv":
+            if native and getattr(source, "kind", "") != "cv":
                 return PATH_RING, "", "control outputs as sources come in a later version"
-            zctrl = self._resolve(binding.proc_id, binding.symbol)
             engine = self._ring_engine(zctrl)
-            if zctrl is not None and engine is None:
-                return PATH_RING, "", "this controller can't take a CV source (its engine has no automation ring)"
+            if engine is None:
+                if rendered:
+                    # the tick drives it with the renderer's monitor value
+                    return PATH_TICK, LATENCY_TICK, ""
+                if zctrl is not None:
+                    return PATH_RING, "", "this controller can't take a CV source (its engine has no automation ring)"
             if key not in self._r_bindings and self._target_sources(key[1:], False):
-                return PATH_RING, "", "an LFO, MIDI CC or lane modulates this controller too (one writer per controller)"
+                return PATH_RING, "", "a Lua Source lane or another Python source modulates this controller too (one writer per controller)"
             edge = self._r_edges.get(id(engine)) if engine is not None else None
             if edge is None and engine is not None:
                 # (not configured: held, or before the next configuration) as it would be
@@ -861,7 +895,7 @@ class ModulationManager:
                 return PATH_RING, LATENCY_PERIOD, self._r_edge_reasons.get(id(engine), "no order edge: one period later")
             return PATH_RING, LATENCY_EXACT, ""
         if (binding.proc_id, binding.symbol) in self._r_owned:
-            return PATH_TICK, "", "a CV source drives this controller (one writer per controller)"
+            return PATH_TICK, "", "the renderer drives this controller (one writer per controller)"
         return PATH_TICK, LATENCY_TICK, ""
 
     def is_modulated(self, zctrl):
@@ -1045,6 +1079,9 @@ class ModulationManager:
             self._r_areas, self._r_rtargets, self._r_edges = {}, {}, {}
             self._r_edge_reasons = {}
             self._r_owned = frozenset()
+            self._r_zm, self._r_ptargets, self._r_midi = {}, {}, {}
+            self._r_extra_clients = frozenset()
+            self._r_tempo = None
             self._changed()
         self.refresh_port_sources()
         with self.lock:
@@ -1056,20 +1093,31 @@ class ModulationManager:
             renderer = self.renderer
             self.renderer = None
             # (zynmod_end gives the ring targets their base and releases them)
-            for slot, config, z in self._r_rtargets.values():
+            for slot, config, z in list(self._r_rtargets.values()) + list(self._r_ptargets.values()):
                 self._disown(z)
             self._r_sources, self._r_targets, self._r_bindings = {}, {}, {}
             self._r_areas, self._r_rtargets, self._r_edges = {}, {}, {}
             self._r_edge_reasons = {}
             self._r_loops = {}
             self._r_owned = frozenset()
+            self._r_zm, self._r_ptargets, self._r_midi = {}, {}, {}
+            self._r_extra_clients = frozenset()
+            self._r_tempo = None
             self.renderer_routes = ()
+            midi_routes = bool(self.renderer_midi_routes)
+            self.renderer_midi_routes = ()
+            for s in self.sources.values():
+                if getattr(s, "native", False) or getattr(s, "rendered", False):
+                    s._value = None
+                if getattr(s, "rendered", False):
+                    # back to Python's values (M2)
+                    s.rendered = False
+                    s.poll = None
             self._changed()
             for z in self.cv_targets.values():
                 z.mod_offset = None
-            for s in self.sources.values():
-                if getattr(s, "native", False):
-                    s._value = None
+            if midi_routes:
+                self._request_routes(midi=True)
         if renderer is not None:
             try:
                 renderer.stop()
@@ -1089,6 +1137,12 @@ class ModulationManager:
         the order port of a jalv it writes through the ring (where that closes no loop). No lock: a
         tuple"""
         return self.renderer_routes
+
+    def get_renderer_midi_routes(self):
+        """(MIDI spec, the renderer's MIDI input port) pairs (autoconnect resolves the spec to ports:
+        ("chain", id): the chain's zmop output (chain.midi_in), ("device", uid): that MIDI input
+        device, ("devices", None): all of them). No lock: a tuple"""
+        return self.renderer_midi_routes
 
     def renderer_area_info(self, proc_id):
         """The renderer's view of the automation area of a processor's jalv (zynmod_area_info: edge,
@@ -1228,16 +1282,25 @@ class ModulationManager:
             return None
         return engine
 
-    def _target_sources(self, key, native, exclude=None):
-        """The ids of the present sources (native or Python ones) bound to the target key"""
+    def _target_sources(self, key, renderer, exclude=None):
+        """The ids of the present sources bound to the target key that the renderer reads (CV
+        outputs, the ZM modulators it computes: renderer True) or that Python reads (False)"""
         out = []
         for b in self.bindings:
             if (b.proc_id, b.symbol) != key or b.source_id == exclude:
                 continue
             source = self.sources.get(b.source_id)
-            if source is not None and bool(getattr(source, "native", False)) == native:
+            if source is not None and self._renderer_source(source) == renderer:
                 out.append(b.source_id)
         return out
+
+    def _renderer_source(self, source):
+        """True if the renderer reads source: a CV output (native) or a ZM output it computes"""
+        return bool(getattr(source, "native", False)) or self._is_rendered(source)
+
+    @staticmethod
+    def _is_rendered(source):
+        return bool(getattr(source, "rendered", False))
 
     def renderer_owns(self, zctrl):
         """True while the renderer writes zctrl through its engine's ring"""
@@ -1247,12 +1310,14 @@ class ModulationManager:
             return False
 
     def renderer_base_changed(self, zctrl):
-        """A ring target's base changed (its engine's send_controller_value): the renderer's from the
-        next cycle on, nothing to the engine. False if the renderer doesn't drive zctrl"""
+        """A ring target's or a ZM parameter target's base changed (its engine's
+        send_controller_value): the renderer's from the next cycle on, nothing to the engine. False if
+        the renderer doesn't drive zctrl"""
         try:
-            entry = self._r_rtargets.get((zctrl.processor.id, zctrl.symbol))
+            key = (zctrl.processor.id, zctrl.symbol)
         except AttributeError:
             return False
+        entry = self._r_rtargets.get(key) or self._r_ptargets.get(key)
         r = self.renderer
         if entry is None or r is None or entry[2] is not zctrl:
             return False
@@ -1266,36 +1331,220 @@ class ModulationManager:
             z.mod_limits = (0.0, 1.0)
 
     def binding_refusal(self, source, zctrl):
-        """Why a source can't be bound to a target ("" when it can): CV sources and CV inputs need
-        the renderer; CV sources modulate CV inputs and controllers of jalvs with an automation ring
-        (no loop refusal there: without the order edge one period later); one writer per
-        controller (CV sources or Python sources); a CV binding mustn't close a loop in the graph"""
+        """Why a source can't be bound to a target ("" when it can):
+
+        - the renderer's sources: CV outputs (native: the renderer only) and, while it runs, the ZM
+          modulators' outputs (rendered); its targets: CV inputs, controllers of jalvs with an
+          automation ring, the controllers of the ZM modulators it computes (a cascade);
+        - CV inputs take the renderer's sources only, and only while it runs; CV outputs drive the
+          renderer's targets only; a rendered ZM output drives other controllers through the tick
+          (the monitor's value);
+        - one writer per controller: a renderer target takes the renderer's sources or Python's
+          (lanes), not both;
+        - no loops: a CV binding mustn't close one in the JACK graph (a ring target without the
+          order edge is one period later instead), ZM modulators mustn't modulate each other in a
+          circle (or themselves)."""
         cv_target = getattr(zctrl, "is_cv_target", False)
         native = getattr(source, "native", False)
+        rendered = self._is_rendered(source)
         try:
             key = (zctrl.processor.id, zctrl.symbol)
         except AttributeError:
             key = None
-        if not (cv_target or native):
+        zm_target = self._zm_param_target(zctrl) if not cv_target else None
+        if not (cv_target or native or rendered):
+            # a Python source (a lane, a ZM modulator without the renderer)
             if key is not None and self._target_sources(key, True, exclude=source.id):
-                return "a CV source drives this controller (one writer per controller: remove that binding first)"
+                if zm_target is not None or self._ring_engine(zctrl) is not None:
+                    return ("the renderer drives this controller (a CV source or a ZM modulator: one writer per "
+                            "controller, remove that binding first)")
             return ""
         if not self.renderer_running():
             return "needs the modulation renderer (zynmod)"
         if native and source.kind != "cv":
             return "control outputs as sources come in a later version"
-        if cv_target and not native:
-            return "a CV input can be modulated by CV outputs only (for now)"
-        if native and not cv_target:
+        if cv_target and not (native or rendered):
+            return "a CV input can be modulated by CV outputs and ZM modulators only"
+        if zm_target is not None:
+            if key is not None and self._target_sources(key, False, exclude=source.id):
+                return ("a Lua Source lane modulates this controller (one writer per controller: remove that "
+                        "binding first)")
+            return self._zm_cycle_reason(source, zctrl)
+        if not cv_target:
             if self._ring_engine(zctrl) is None:
+                if rendered:
+                    return ""   # the tick, with the monitor's value
                 return "this controller can't take a CV source (its engine has no automation ring)"
             if key is not None and self._target_sources(key, False, exclude=source.id):
-                return ("an LFO, MIDI CC or lane modulates this controller (one writer per controller: "
-                        "remove that binding first)")
+                return ("a Lua Source lane or another Python source modulates this controller (one writer per "
+                        "controller: remove that binding first)")
             return ""
         key = (source.id, zctrl.processor.id, zctrl.symbol)
         pairs = [p for k, p in self._renderer_pairs() if k != key]
-        return self._loop_reason(self._source_client(source), self._target_client(zctrl), pairs, self._graph())
+        return self._loop_reason(self._source_client(source), self._target_client(zctrl), pairs, self._graph(),
+                                 self._extra_source_clients())
+
+    # ZM modulators in the renderer (docs/zynmod.md "M2b"): while it runs, it computes the ZM
+    # modulators (one modulator slot per processor, its outputs as sources, its parameters as
+    # targets of a cascade), with the MIDI of the modulation chain's zmop (notes: MIDI note,
+    # retrigger) or of the devices (MIDI CC) at its frames, synced to the JACK transport. Python's
+    # model stays the configuration and, without the renderer, computes the values (M2).
+
+    @staticmethod
+    def _zm_proc(source):
+        """The ZM processor whose output source is (the ZM engine's), else None"""
+        if not getattr(source, "renderable", False):
+            return None
+        proc = getattr(source, "owner", None)
+        if getattr(proc, "zm_model", None) is None:
+            return None
+        if getattr(getattr(proc, "engine", None), "kind", None) not in ("LFO", "Random", "CC", "Note"):
+            return None
+        return proc
+
+    def _zm_param_target(self, zctrl):
+        """zctrl's ZM processor if zctrl is a parameter of a ZM modulator the renderer computes, else None"""
+        proc = getattr(zctrl, "processor", None)
+        pid = getattr(proc, "id", None)
+        if pid is None or pid not in self._r_zm or self._r_zm[pid][2] is not proc:
+            return None
+        from zynlibs.zynmod.zynmod import ZM_PARAMS
+        if zctrl.symbol not in ZM_PARAMS:
+            return None
+        try:
+            if not zctrl.supports_modulation():
+                return None
+        except Exception:
+            return None
+        return proc
+
+    @staticmethod
+    def zm_midi_spec(proc):
+        """Where a ZM modulator's MIDI comes from (the renderer's MIDI input routes): ("chain", chain
+        id) for notes (MIDI note, retrigger) from its modulation chain's zmop, ("device", uid) or
+        ("devices", None) for a MIDI CC's device or any; None without (a chain without a channel)"""
+        kind = getattr(getattr(proc, "engine", None), "kind", None)
+        if kind == "CC":
+            uid = getattr(proc, "zm_device", None)
+            return ("device", uid) if uid else ("devices", None)
+        chain = getattr(proc, "chain", None)
+        if chain is not None and getattr(chain, "zmop_index", None) is not None and getattr(chain, "midi_in", None):
+            return ("chain", chain.chain_id)
+        return None
+
+    def _zm_edges(self, exclude=None):
+        """{target proc id: {source proc ids}} of the bindings from ZM outputs to ZM parameters"""
+        edges = {}
+        for b in self.bindings:
+            if (b.source_id, b.proc_id, b.symbol) == exclude:
+                continue
+            sp = self._zm_proc(self.sources.get(b.source_id))
+            if sp is None or b.proc_id not in self._r_zm or is_cv_symbol(b.symbol):
+                continue
+            edges.setdefault(b.proc_id, set()).add(sp.id)
+        return edges
+
+    def _zm_cycle_reason(self, source, zctrl):
+        """Why binding a ZM output to a ZM parameter would close a circle ("" if it doesn't)"""
+        sp = self._zm_proc(source)
+        tp = getattr(zctrl, "processor", None)
+        if sp is None or tp is None:
+            return ""
+        if sp is tp:
+            return f"feedback loop: {sp.name} can't modulate its own controllers"
+        edges = self._zm_edges(exclude=(source.id, tp.id, zctrl.symbol))
+        # the source's modulator depends on the target's already?
+        seen, todo = {sp.id}, [sp.id]
+        while todo:
+            for nxt in edges.get(todo.pop(), ()):
+                if nxt == tp.id:
+                    return (f"feedback loop: {tp.name} modulates {sp.name} already (directly or through others), "
+                            "so modulating it from there would close a circle")
+                if nxt not in seen:
+                    seen.add(nxt)
+                    todo.append(nxt)
+        return ""
+
+    @staticmethod
+    def _zm_push_params(r, slot, proc):
+        """A ZM modulator's parameters: its controllers' send values (zm_param_changed keeps them)"""
+        from zynlibs.zynmod.zynmod import ZM_PARAMS
+        for symbol in ZM_PARAMS:
+            z = proc.controllers_dict.get(symbol)
+            if z is None:
+                continue
+            try:
+                r.set_zm_param(slot, symbol, float(z.get_send_value()))
+            except (TypeError, ValueError) as e:
+                logging.warning(f"ZM {proc.name}: {symbol} => {e}")
+
+    def zm_param_changed(self, zctrl):
+        """A ZM modulator's controller changed (the ZM engine's send_controller_value): the renderer's
+        parameter at once (fast path), a parameter target's base. False if the renderer doesn't
+        compute the modulator"""
+        r = self.renderer
+        proc = getattr(zctrl, "processor", None)
+        entry = self._r_zm.get(getattr(proc, "id", None))
+        if r is None or entry is None or entry[2] is not proc:
+            return False
+        from zynlibs.zynmod.zynmod import ZM_PARAMS
+        if zctrl.symbol in ZM_PARAMS:
+            try:
+                r.set_zm_param(entry[0], zctrl.symbol, float(zctrl.get_send_value()))
+            except (TypeError, ValueError):
+                pass
+        elif zctrl.symbol == "device" and self.zm_midi_spec(proc) != entry[1][0]:
+            self.zm_changed(proc)
+        self.renderer_base_changed(zctrl)
+        return True
+
+    def zm_changed(self, proc=None):
+        """A ZM modulator's MIDI may have changed (a MIDI CC's device, a chain's MIDI channel): the
+        renderer's configuration again"""
+        if self.renderer is None:
+            return
+        with self.lock:
+            self._sync_renderer()
+
+    def _renderer_tempo(self):
+        """(bpm, factor, beats per bar) of zynseq, None without"""
+        try:
+            zynseq = self.state_manager.zynseq
+            lib = zynseq.libseq
+            bpm = float(lib.getTempo())
+        except Exception:
+            return None
+        try:
+            factor = float(lib.getTempoFactor())
+        except Exception:
+            factor = 1.0
+        try:
+            bpb = int(zynseq.bpb) or 4
+        except Exception:
+            bpb = 4
+        return bpm, factor, bpb
+
+    def _push_tempo(self, r):
+        """The tempo the renderer's synced modulators run with while the transport is stopped (or has
+        no BBT position): zynseq's, when it changed"""
+        if not hasattr(r, "set_tempo"):
+            return
+        tempo = self._renderer_tempo()
+        if tempo is not None and tempo != self._r_tempo:
+            self._r_tempo = tempo
+            r.set_tempo(*tempo)
+
+    def _zm_resync_needed(self):
+        """A ZM modulator's MIDI spec moved (a chain got or lost its channel, a CC its device)"""
+        for pid, (slot, midi, proc) in list(self._r_zm.items()):
+            if self.zm_midi_spec(proc) != midi[0]:
+                return True
+        return False
+
+    def _extra_source_clients(self):
+        """JACK clients the renderer reads besides its bindings' CV sources: zmop MIDI
+        (ZynMidiRouter) for ZM modulators taking notes, CV outputs modulating ZM parameters"""
+        return frozenset(self._r_extra_clients)
 
     # The loop check (docs/zynmod.md "Graph order and loops"): the renderer is one JACK node that
     # must run after all its sources and before all its targets in each cycle. A target that feeds
@@ -1303,6 +1552,10 @@ class ModulationManager:
     # loop one link is a period late, which one depends on the connection history: refused.
 
     def _source_client(self, source):
+        proc = self._zm_proc(source)
+        if proc is not None:
+            spec = self.zm_midi_spec(proc)
+            return "ZynMidiRouter" if spec and spec[0] == "chain" else f"zm:{proc.id}"
         info = self._port_info(source.proc, "cv_out", source.port)
         port = info.get("port") if info else None
         return port.split(":", 1)[0] if port else f"proc:{source.proc}"
@@ -1346,8 +1599,8 @@ class ModulationManager:
                     todo.append(nxt)
         return seen
 
-    def _loop_reason(self, src_client, tgt_client, pairs, graph):
-        sources = {s for s, _ in pairs} | {src_client}
+    def _loop_reason(self, src_client, tgt_client, pairs, graph, extra_sources=()):
+        sources = {s for s, _ in pairs} | {src_client} | set(extra_sources)
         targets = {t for _, t in pairs} | {tgt_client}
         for t in sorted(targets):
             hit = self._reachable(graph, t) & sources
@@ -1383,58 +1636,152 @@ class ModulationManager:
     def _sync_renderer_locked(self, r):
         from zynlibs.zynmod import zynmod
         want_b = {}     # binding key => (binding, rank, source, zctrl)
-        want_s = {}     # source id => (source, port)
+        want_s = {}     # source id => (source, port: None for a ZM output)
         want_t = {}     # (proc_id, port symbol) => zctrl
         pairs = []
         graph = None
         loops = {}
+
+        # The ZM modulators it computes (M2b): every ZM processor with registered outputs (up to its
+        # limit; the others stay Python's), each output a renderer source (for the bindings and the
+        # monitor: the UI's values)
+        want_z = {}     # proc id => processor
+        if hasattr(r, "add_zm"):
+            for source in self.sources.values():
+                proc = self._zm_proc(source)
+                if proc is not None and proc.id not in want_z and len(want_z) < zynmod.MAX_ZM:
+                    want_z[proc.id] = proc
+        for source in self.sources.values():
+            proc = self._zm_proc(source)
+            if proc is not None and proc.id in want_z:
+                want_s[source.id] = (source, None)
+
+        def src_port(source):
+            """(ok, port): the renderer reads source: a CV output (its port), a ZM output it computes (None)"""
+            if self._is_cv_source(source):
+                sinfo = self._port_info(source.proc, "cv_out", source.port)
+                if sinfo and sinfo.get("port"):
+                    return True, sinfo["port"]
+                return False, None
+            proc = self._zm_proc(source)
+            return (proc is not None and proc.id in want_z), None
+
+        def zm_param(b):
+            return not is_cv_symbol(b.symbol) and b.proc_id in want_z and b.symbol in zynmod.ZM_PARAMS
+
+        # JACK clients the renderer reads besides the CV bindings' sources: ZynMidiRouter (a modulation
+        # chain's zmop) for modulators taking notes, the CV outputs modulating ZM parameters
+        extra = set()
+        for proc in want_z.values():
+            spec = self.zm_midi_spec(proc)
+            if spec and spec[0] == "chain":
+                extra.add("ZynMidiRouter")
+        for b in self.bindings:
+            source = self.sources.get(b.source_id)
+            if zm_param(b) and self._is_cv_source(source) and src_port(source)[0]:
+                extra.add(self._source_client(source))
+        self._r_extra_clients = frozenset(extra)
+
         for rank, b in enumerate(self.bindings):
             if not is_cv_symbol(b.symbol):
                 continue
             source = self.sources.get(b.source_id)
-            if not self._is_cv_source(source) or self.source_scale(source) is None:
+            ok, sport = src_port(source)
+            if not ok or self.source_scale(source) is None:
                 # (held: its modulation chain's strip holds, the target back at its base)
                 continue
-            sinfo = self._port_info(source.proc, "cv_out", source.port)
             z = self._resolve(b.proc_id, b.symbol)
-            if sinfo is None or z is None:
+            if z is None:
                 continue
             z.port = (self._port_info(b.proc_id, "cv_in", z.port_symbol) or {}).get("port") or z.port
-            if not sinfo.get("port") or not z.port:
+            if not z.port:
                 continue
             key = (b.source_id, b.proc_id, b.symbol)
             if graph is None:
                 graph = self._graph()
             pair = (self._source_client(source), self._target_client(z))
-            reason = self._loop_reason(pair[0], pair[1], pairs, graph)
+            reason = self._loop_reason(pair[0], pair[1], pairs, graph, extra)
             if reason:
                 loops[key] = reason
                 if key not in self._r_loops:
                     logging.warning(f"Modulation {b.source_id} => {b.proc_id}/{b.symbol} not rendered: {reason}")
                 continue
             pairs.append(pair)
-            want_s[source.id] = (source, sinfo["port"])
+            want_s[source.id] = (source, sport)
             want_t[(b.proc_id, z.port_symbol)] = z
             want_b[key] = (b, rank, source, z)
-        self._r_loops = loops
 
-        # Ring targets: CV sources => controllers of jalvs with an automation ring
+        # Ring targets: the renderer's sources => controllers of jalvs with an automation ring
         want_rb = {}    # binding key => (binding, rank, source, zctrl)
         want_rt = {}    # (proc_id, symbol) => (zctrl, engine)
         for rank, b in enumerate(self.bindings):
-            if is_cv_symbol(b.symbol):
+            if is_cv_symbol(b.symbol) or zm_param(b):
                 continue
             source = self.sources.get(b.source_id)
-            if not self._is_cv_source(source) or self.source_scale(source) is None:
+            ok, sport = src_port(source)
+            if not ok or self.source_scale(source) is None:
                 continue
             z = self._resolve(b.proc_id, b.symbol)
             engine = self._ring_engine(z)
-            sinfo = self._port_info(source.proc, "cv_out", source.port)
-            if engine is None or sinfo is None or not sinfo.get("port"):
+            if engine is None:
                 continue
-            want_s[source.id] = (source, sinfo["port"])
+            want_s[source.id] = (source, sport)
             want_rt[(b.proc_id, b.symbol)] = (z, engine)
             want_rb[(b.source_id, b.proc_id, b.symbol)] = (b, rank, source, z)
+
+        # ZM parameters: a cascade inside the renderer (the modulators in dependency order); a binding
+        # closing a circle between ZM modulators (or onto its own modulator) is left out
+        want_pb = {}    # binding key => (binding, rank, source, zctrl)
+        want_pt = {}    # (proc_id, symbol) => zctrl
+        zedges = {}     # proc id => {proc ids whose outputs its parameters read}
+        for rank, b in enumerate(self.bindings):
+            if not zm_param(b):
+                continue
+            source = self.sources.get(b.source_id)
+            ok, sport = src_port(source)
+            if not ok or self.source_scale(source) is None:
+                continue
+            z = want_z[b.proc_id].controllers_dict.get(b.symbol)
+            try:
+                if z is None or not z.supports_modulation():
+                    continue
+            except Exception:
+                continue
+            key = (b.source_id, b.proc_id, b.symbol)
+            sp = self._zm_proc(source)
+            if sp is not None:
+                reason = ""
+                if sp.id == b.proc_id:
+                    reason = f"feedback loop: {sp.name} can't modulate its own controllers"
+                else:
+                    seen, todo = {sp.id}, [sp.id]
+                    while todo and not reason:
+                        for nxt in zedges.get(todo.pop(), ()):
+                            if nxt == b.proc_id:
+                                reason = (f"feedback loop: {want_z[b.proc_id].name} modulates {sp.name} already "
+                                          f"(directly or through others), so modulating it from there would close "
+                                          f"a circle")
+                                break
+                            if nxt not in seen:
+                                seen.add(nxt)
+                                todo.append(nxt)
+                if reason:
+                    loops[key] = reason
+                    if key not in self._r_loops:
+                        logging.warning(f"Modulation {b.source_id} => {b.proc_id}/{b.symbol} not rendered: {reason}")
+                    continue
+                zedges.setdefault(b.proc_id, set()).add(sp.id)
+            want_s[source.id] = (source, sport)
+            want_pt[(b.proc_id, b.symbol)] = z
+            want_pb[key] = (b, rank, source, z)
+        self._r_loops = loops
+
+        # MIDI inputs: one per MIDI spec the modulators need (a modulation chain's zmop, a device, any)
+        want_m = set()
+        for proc in want_z.values():
+            spec = self.zm_midi_spec(proc)
+            if spec is not None:
+                want_m.add(spec)
 
         # Their jalvs' areas, and the order edges: renderer => jalv, unless the jalv feeds one of
         # the renderer's sources (the edge would close a loop): then its records are stamped one
@@ -1444,7 +1791,7 @@ class ModulationManager:
         if want_rt:
             if graph is None:
                 graph = self._graph()
-            src_clients = {self._source_client(source) for source, _ in want_s.values()}
+            src_clients = {self._source_client(source) for source, _ in want_s.values()} | extra
             for z, engine in want_rt.values():
                 if id(engine) in want_a:
                     continue
@@ -1477,18 +1824,50 @@ class ModulationManager:
             for engine, fd, gen, order_port, edge in want_a.values():
                 if edge:
                     fed |= self._reachable(graph, order_port.split(":", 1)[0])
+            n_cv = sum(1 for _, port in want_s.values() if port is not None)
             for source in self.sources.values():
-                if len(want_s) >= zynmod.MAX_CV_IN:
+                if n_cv >= zynmod.MAX_CV_IN:
                     break
                 if not self._is_cv_source(source) or source.id in want_s:
                     continue
                 sinfo = self._port_info(source.proc, "cv_out", source.port)
                 if sinfo and sinfo.get("port") and self._source_client(source) not in fed:
                     want_s[source.id] = (source, sinfo["port"])
+                    n_cv += 1
 
         removed = False
-        for key in [k for k in self._r_bindings if k not in want_b and k not in want_rb]:
+        for key in [k for k in self._r_bindings if k not in want_b and k not in want_rb and k not in want_pb]:
             r.remove_binding(self._r_bindings.pop(key)[0])
+            removed = True
+        # ZM parameter targets gone (or their modulator replaced)
+        for tkey, (slot, config, z) in list(self._r_ptargets.items()):
+            zentry = self._r_zm.get(tkey[0])
+            if want_pt.get(tkey) is not z or zentry is None or zentry[0] != config[0] \
+                    or want_z.get(tkey[0]) is not zentry[2]:
+                r.remove_target(slot)
+                del self._r_ptargets[tkey]
+                for key in [k for k in self._r_bindings if (k[1], k[2]) == tkey]:
+                    del self._r_bindings[key]
+                self._disown(z)
+                removed = True
+        # ZM modulators gone (their sources, parameter targets and bindings go with them)
+        for pid, (slot, midi, proc) in list(self._r_zm.items()):
+            if want_z.get(pid) is proc:
+                continue
+            r.remove_zm(slot)
+            del self._r_zm[pid]
+            for sid in [k for k, v in self._r_sources.items() if v[1][:2] == ("zm", slot)]:
+                del self._r_sources[sid]
+                for key in [k for k in self._r_bindings if k[0] == sid]:
+                    del self._r_bindings[key]
+            for tkey in [k for k in self._r_ptargets if k[0] == pid]:
+                z = self._r_ptargets.pop(tkey)[2]
+                for key in [k for k in self._r_bindings if (k[1], k[2]) == tkey]:
+                    del self._r_bindings[key]
+                self._disown(z)
+            removed = True
+        for spec in [k for k in self._r_midi if k not in want_m]:
+            r.remove_midi_in(self._r_midi.pop(spec))
             removed = True
         # ring targets gone, or moved to another area (a restarted jalv) or control index
         for tkey, (slot, config, z) in list(self._r_rtargets.items()):
@@ -1515,6 +1894,33 @@ class ModulationManager:
             source = self.sources.get(sid)
             if source is not None:
                 source._value = None
+
+        # New MIDI inputs and ZM modulators (their parameters, their MIDI)
+        for spec in sorted(want_m - set(self._r_midi), key=repr):
+            slot = r.add_midi_in()
+            if slot < 0:
+                logging.warning(f"The modulation renderer has no MIDI input left for {spec}")
+                continue
+            self._r_midi[spec] = slot
+        for pid, proc in want_z.items():
+            entry = self._r_zm.get(pid)
+            if entry is None:
+                slot = r.add_zm(proc.engine.kind)
+                if slot < 0:
+                    logging.warning(f"The modulation renderer has no ZM modulator left for {proc.name}")
+                    continue
+                entry = self._r_zm[pid] = (slot, (None, -1), proc)
+                self._zm_push_params(r, slot, proc)
+            spec = self.zm_midi_spec(proc)
+            midi = (spec, self._r_midi.get(spec, -1) if spec is not None else -1)
+            if midi != entry[1]:
+                r.set_zm_midi(entry[0], midi[1])
+                self._r_zm[pid] = (entry[0], midi, proc)
+        for source in self.sources.values():
+            if getattr(source, "renderable", False):
+                proc = self._zm_proc(source)
+                source.rendered = proc is not None and proc.id in self._r_zm and self._r_zm[proc.id][2] is proc
+                source.poll = self.poll_renderer if source.rendered else None
         for tkey in [k for k in self._r_targets if k not in want_t]:
             removed = True
             r.remove_target(self._r_targets.pop(tkey)[0])
@@ -1523,6 +1929,27 @@ class ModulationManager:
                 z.mod_offset = None
 
         for sid, (source, port) in want_s.items():
+            if port is None:
+                # a ZM modulator's output
+                proc = self._zm_proc(source)
+                zentry = self._r_zm.get(getattr(proc, "id", None))
+                if zentry is None:
+                    continue
+                rkey = ("zm", zentry[0], source.output)
+                entry = self._r_sources.get(sid)
+                if entry is not None and entry[1] == rkey:
+                    continue
+                if entry is not None:
+                    r.remove_source(entry[0])
+                    for key in [k for k in self._r_bindings if k[0] == sid]:
+                        r.remove_binding(self._r_bindings.pop(key)[0])
+                slot = r.add_zm_source(zentry[0], source.output)
+                if slot < 0:
+                    self._r_sources.pop(sid, None)
+                    logging.warning(f"The modulation renderer has no source left for {sid}")
+                    continue
+                self._r_sources[sid] = (slot, rkey, None)
+                continue
             vmin, vmax = source.range or (None, None)
             rng = zynmod.make_range(vmin, vmax, source.bipolar)
             rkey = (rng.vmin, rng.vmax, rng.bipolar)
@@ -1591,10 +2018,31 @@ class ModulationManager:
                     self._r_rtargets[tkey] = (entry[0], config, z)
                 r.set_base(entry[0], z.value)
             z.mod_renderer = self
-        for key, (b, rank, source, z) in list(want_b.items()) + list(want_rb.items()):
+        for tkey, z in want_pt.items():
+            zentry = self._r_zm.get(tkey[0])
+            if zentry is None:
+                continue
+            zmap = zynmod.map_of(z)
+            config = (zentry[0], zmap.key())
+            entry = self._r_ptargets.get(tkey)
+            if entry is None:
+                slot = r.add_zm_target(zentry[0], tkey[1], zmap, z.value)
+                if slot < 0:
+                    logging.warning(f"The modulation renderer has no target left for {tkey}")
+                    continue
+                self._r_ptargets[tkey] = (slot, config, z)
+            else:
+                if entry[1] != config:
+                    r.set_target_map(entry[0], zmap)
+                    self._r_ptargets[tkey] = (entry[0], config, z)
+                r.set_base(entry[0], z.value)
+            z.mod_renderer = self
+        for key, (b, rank, source, z) in list(want_b.items()) + list(want_rb.items()) + list(want_pb.items()):
             s_entry = self._r_sources.get(source.id)
             if is_cv_symbol(b.symbol):
                 t_entry = self._r_targets.get((b.proc_id, z.port_symbol))
+            elif key in want_pb:
+                t_entry = self._r_ptargets.get((b.proc_id, b.symbol))
             else:
                 t_entry = self._r_rtargets.get((b.proc_id, b.symbol))
             if s_entry is None or t_entry is None:
@@ -1623,9 +2071,15 @@ class ModulationManager:
             timer.daemon = True
             timer.start()
 
-        self._r_owned = frozenset(self._r_rtargets)
+        self._r_owned = frozenset(self._r_rtargets) | frozenset(self._r_ptargets)
         self._resync_t = monotonic()
-        routes = tuple(sorted((port, r.source_port(slot)) for slot, _, port in self._r_sources.values()))
+        self._push_tempo(r)
+        midi_routes = tuple(sorted(((spec, r.midi_in_port(slot)) for spec, slot in self._r_midi.items()), key=repr))
+        if midi_routes != self.renderer_midi_routes:
+            self.renderer_midi_routes = midi_routes
+            self._request_routes(midi=True)
+        routes = tuple(sorted((port, r.source_port(slot)) for slot, _, port in self._r_sources.values()
+                              if port is not None))
         routes += tuple(sorted((r.target_port(slot), self.cv_targets[tkey].port)
                                for tkey, (slot, _) in self._r_targets.items() if tkey in self.cv_targets))
         order_out = r.order_port() if hasattr(r, "order_port") else None
@@ -1650,15 +2104,15 @@ class ModulationManager:
             except Exception as e:
                 logging.warning(f"Modulation renderer gc => {e}")
 
-    def _request_routes(self):
-        """Autoconnect makes the renderer's routes (get_renderer_routes) at once, from a thread of its
-        own (never with the manager's lock held)"""
+    def _request_routes(self, midi=False):
+        """Autoconnect makes the renderer's routes (get_renderer_routes, get_renderer_midi_routes) at
+        once, from a thread of its own (never with the manager's lock held)"""
         try:
             import zynautoconnect
             if getattr(zynautoconnect.zynthian_autoconnect, "jclient", None) is None:
                 return
-            Thread(target=zynautoconnect.request_audio_connect, args=(True,), name="Modulation routes",
-                   daemon=True).start()
+            fn = zynautoconnect.request_midi_connect if midi else zynautoconnect.request_audio_connect
+            Thread(target=fn, args=(True,), name="Modulation routes", daemon=True).start()
         except Exception as e:
             logging.warning(f"Can't request the modulation renderer's routes => {e}")
 
@@ -1681,6 +2135,10 @@ class ModulationManager:
         for slot, engine, gen, fd in list(self._r_areas.values()):
             if getattr(engine, "tpi_generation", None) != gen or self._ring_fd(engine) != fd:
                 resync = True
+        if self._r_zm:
+            if self._zm_resync_needed():
+                resync = True
+            self._push_tempo(r)
         if resync:
             self._resync_t = now
             with self.lock:
@@ -1711,6 +2169,7 @@ class ModulationManager:
                 modes.setdefault(tkey, set()).add(b.mode)
         targets = [(tkey, slot, self.cv_targets.get(tkey)) for tkey, (slot, _) in list(self._r_targets.items())]
         targets += [(("ring",) + tkey, slot, z) for tkey, (slot, _, z) in list(self._r_rtargets.items())]
+        targets += [(("ring",) + tkey, slot, z) for tkey, (slot, _, z) in list(self._r_ptargets.items())]
         for tkey, slot, z in targets:
             m = mon_t.get(slot)
             if z is None or m is None or not m.active:

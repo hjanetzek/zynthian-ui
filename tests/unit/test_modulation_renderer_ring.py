@@ -83,8 +83,8 @@ class RingEngine(CvEngine):
 FLOAT = {"value_min": 0.0, "value_max": 1.0, "value": 0.5}
 
 
-@pytest.fixture
-def world():
+def make_world():
+    """The processors of these tests (also test_modulation_renderer_zm's)"""
     w = World()
     synth = RingEngine("SYN-01")
     old = RingEngine("OLD-01", order=False)
@@ -106,6 +106,11 @@ def world():
 
 
 @pytest.fixture
+def world():
+    return make_world()
+
+
+@pytest.fixture
 def graph():
     return {}
 
@@ -115,7 +120,7 @@ def manager(world, graph):
     m = mod().ModulationManager(world)
     m._start = lambda: None
     m.graph_fn = lambda: graph
-    m._request_routes = lambda: None
+    m._request_routes = lambda *a, **k: None
     return m
 
 
@@ -212,11 +217,11 @@ def test_one_writer_per_controller(manager, renderer, world):
     lfo = lfo_source(manager).id
     manager.add_binding(lfo, z, depth=0.5)
     assert manager.add_binding("proc:1:sine", z) is None
-    assert manager.last_refusal.startswith("an LFO, MIDI CC or lane modulates this controller")
+    assert manager.last_refusal.startswith("a Lua Source lane or another Python source modulates this controller")
     manager.remove_bindings(z)
     assert manager.add_binding("proc:1:sine", z) is not None
     assert manager.add_binding(lfo, z) is None
-    assert manager.last_refusal.startswith("a CV source drives this controller")
+    assert manager.last_refusal.startswith("the renderer drives this controller")
     # a state with both (restored): the renderer drives it, the tick leaves the LFO's binding alone
     state = {"bindings": [{"source": lfo, "target": [2, "cutoff"], "depth": 0.5},
                                          {"source": "proc:1:sine", "target": [2, "cutoff"], "depth": 0.2}]}

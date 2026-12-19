@@ -12,9 +12,14 @@
 #   ZM/Note    MIDI note: the chain's channel, last-note priority, legato               gate, velocity,
 #                                                                                       pitch, aftertouch
 #
-# The maths and the per-voice state are zynmod_modulators' (what zynmod renders natively
-# later, M2b). The values are Python's: the modulation tick reads the sources (LFO and Random
-# computed for the tick's time), the MIDI thread feeds the CC and note inputs.
+# The maths and the per-voice state are zynmod_modulators'. While the native renderer runs
+# (zynmod, docs/zynmod.md "M2b") it computes them per sample: MIDI at its frames (the
+# modulation chain's zmop, the CC's devices), synced to the JACK transport; their outputs drive
+# CV inputs, jalv rings and other ZM modulators' controllers in the renderer, and other
+# controllers through the tick with the renderer's monitor value. The Python model then stays the
+# configuration (send_controller_value passes each controller on) and the fallback: without the
+# renderer the values are Python's (M2), the tick reads the sources (LFO and Random computed for
+# the tick's time), the MIDI thread feeds the CC and note inputs.
 #
 # ******************************************************************************
 #
@@ -111,19 +116,28 @@ class ZynseqTempo(zm.Tempo):
 
 
 class ZMSource(ModulationSource):
-    """One output of a ZM modulator as a modulation source: its value is the model's (voice 0 in
-    M2), computed for any time for the clocked ones (LFO, Random: the tick reads them ahead for
-    timed engines), the latest for the MIDI ones. Its polarity follows the model's (an LFO switched
-    to unipolar). Not stored: the processor brings it back."""
+    """One output of a ZM modulator as a modulation source. While the renderer computes it
+    (rendered, set by the modulation manager) its value is the renderer's monitor value; else the
+    model's (voice 0), computed for any time for the clocked ones (LFO, Random: the tick reads them
+    ahead for timed engines), the latest for the MIDI ones. Its polarity follows the model's (an LFO
+    switched to unipolar). Not stored: the processor brings it back."""
 
     drop_bindings_with_owner = True     # removing the processor removes its bindings (ids may be reused)
+    renderable = True                   # the renderer can compute it (docs/zynmod.md "M2b")
+    poll = None                         # while rendered: the manager's poll_renderer
 
     def __init__(self, source_id, model, output="out", name=None, owner=None):
         self.model = model
         self.output = output
         super().__init__(source_id, name, model.is_bipolar(output), owner)
         self.kind = f"zm_{model.kind}"
-        self.computed = isinstance(model, zm.ClockedModulator)
+        self._computed = isinstance(model, zm.ClockedModulator)
+
+    @property
+    def computed(self):
+        """Known ahead (the tick reads it for a timed engine's time): Python's LFO and Random; not
+        while the renderer computes it (the monitor's value is the latest)"""
+        return self._computed and not self.rendered
 
     @property
     def bipolar(self):
@@ -138,6 +152,13 @@ class ZMSource(ModulationSource):
         pass
 
     def get_value(self, now):
+        if self.rendered:
+            # the renderer's monitor (read at most MONITOR_RATE times a second, also without a tick:
+            # a meter of an unbound modulator)
+            poll = self.poll
+            if poll is not None:
+                poll()
+            return self._value
         try:
             return self.model.value(self.output, now, 0)
         except Exception as e:
@@ -391,6 +412,10 @@ class zynthian_engine_zynmod_modulators(zynthian_engine):
                 model.pitch_high = int(value)
         except (TypeError, ValueError, IndexError) as e:
             logging.warning(f"ZM {processor.name}: {symbol} = {value} => {e}")
+        modulation = self._modulation()
+        if modulation is not None and hasattr(modulation, "zm_param_changed"):
+            # the renderer's parameter (and a parameter target's base) when it computes the modulator
+            modulation.zm_param_changed(zctrl)
 
     # MIDI CC devices
 
@@ -440,6 +465,10 @@ class zynthian_engine_zynmod_modulators(zynthian_engine):
         processor.zm_device = uid or None
         processor.zm_model.device = processor.zm_device
         self.refresh_devices(processor)
+        modulation = self._modulation()
+        if modulation is not None and hasattr(modulation, "zm_changed"):
+            # the renderer's MIDI input for the device
+            modulation.zm_changed(processor)
 
     # MIDI (the modulation manager's listeners: the MIDI thread)
 

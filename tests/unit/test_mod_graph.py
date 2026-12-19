@@ -86,7 +86,7 @@ def manager(world, graph):
     m = mod().ModulationManager(world)
     m._start = lambda: None
     m.graph_fn = lambda: graph
-    m._request_routes = lambda: None
+    m._request_routes = lambda *a, **k: None
     yield m
     m.stop()
 
@@ -152,7 +152,7 @@ def test_without_the_renderer_cv_bindings_are_refused(manager, world, lfo):
     assert manager.binding_path(b) == (mod().PATH_CV, "", "needs the modulation renderer (zynmod)")
     # a Python source on a CV input (a restored state): refused, it needs a CV output
     b2 = mod().ModulationBinding(lfo.id, 6, "cv:freq")
-    assert manager.binding_path(b2)[1:] == ("", "a CV input can be modulated by CV outputs only (for now)")
+    assert manager.binding_path(b2)[1:] == ("", "a CV input can be modulated by CV outputs and ZM modulators only")
 
 
 def test_a_python_source_on_a_controller_the_renderer_drives_is_refused(manager, renderer, world, lfo):

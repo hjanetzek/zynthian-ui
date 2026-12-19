@@ -971,6 +971,34 @@ def add_processor_port_routes(required_routes):
                     required_routes[dst].add(src)
 
 
+def add_renderer_midi_routes(required_routes):
+    """Routes into the modulation renderer's MIDI inputs (zynmod:midi_in_N, docs/zynmod.md "M2b"):
+    a modulation chain's zmop output (its ZM modulators taking notes), a MIDI input device or all of
+    them (MIDI CC modulators), resolved here so they follow zmops and devices coming and going"""
+    try:
+        modulation = getattr(state_manager, "modulation", None)
+        get = getattr(modulation, "get_renderer_midi_routes", None)
+        routes = get() if callable(get) else ()
+    except Exception as e:
+        logger.warning(f"Can't get the modulation renderer's MIDI routes => {e}")
+        return
+    for spec, dst in routes:
+        if not dst or dst not in required_routes:
+            continue
+        kind, arg = spec
+        srcs = []
+        if kind == "chain":
+            chain = chain_manager.get_chain(arg)
+            for port_name in (chain.midi_in if chain is not None else []):
+                srcs += [p.name for p in jclient.get_ports(port_name, is_midi=True, is_output=True)]
+        elif kind == "device":
+            srcs = [p.name for p in devices_in if p is not None and p.aliases and p.aliases[0] == arg]
+        elif kind == "devices":
+            srcs = [p.name for p in devices_in if p is not None]
+        for src in srcs:
+            required_routes[dst].add(src)
+
+
 def midi_autoconnect():
     """Connect all expected MIDI routes"""
 
@@ -1167,9 +1195,10 @@ def _midi_autoconnect():
             for port_name in chain.midi_in:
                 src_ports += jclient.get_ports(port_name, is_midi=True, is_output=True)
             if src_ports:
-                # Connect to first slot, excluding clippy
+                # Connect to first slot, excluding clippy and processors without a JACK client (ZM
+                # modulators, the MM strip: an empty name would match every MIDI input)
                 for dst_proc in chain_zmop_procs(chain):
-                    if dst_proc.eng_code == "CL":
+                    if dst_proc.eng_code == "CL" or not dst_proc.get_jackname(True):
                         continue
                     dst_ports = jclient.get_ports(dst_proc.get_jackname(True), is_midi=True, is_input=True)
                     if dst_ports:
@@ -1179,6 +1208,9 @@ def _midi_autoconnect():
 
     # Processors with MIDI outputs of their own mapped to destinations (Anton's port map)
     add_processor_port_routes(required_routes)
+
+    # The modulation renderer's MIDI inputs (ZM modulators, docs/zynmod.md "M2b")
+    add_renderer_midi_routes(required_routes)
 
     # Add zynseq to MIDI input devices
     idev = state_manager.get_zmip_step_index()

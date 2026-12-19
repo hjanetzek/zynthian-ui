@@ -61,6 +61,7 @@ class Chain:
     audio_thru = False
     zynmixer_proc = None
     zctrl_pages = None
+    audio_in = ()
 
     def __init__(self, chain_id, name, n_screens):
         self.chain_id = chain_id

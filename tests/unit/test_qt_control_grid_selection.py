@@ -62,6 +62,10 @@ class Chain:
     midi_chan = 0
     audio_thru = False
     zynmixer_proc = None
+    audio_in = ()
+
+    def synth_takes_audio(self):
+        return False
 
     def __init__(self):
         from zyngine.zynthian_zctrl_pages import ZctrlPages

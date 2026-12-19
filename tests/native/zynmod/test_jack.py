@@ -203,9 +203,17 @@ def test_ring_records_with_and_without_the_order_edge(rig, jack_server):
                 reader.client.connect(r.order_port(), order_port)
             else:
                 reader.client.disconnect(r.order_port(), order_port)
-            r.gc()      # the configuration side checks the edges
-            info = r.area_info(area)
-            assert info["edge"] == (1 if connected else 0)
+            # JACK applies a (dis)connection asynchronously: the configuration side sees it at a
+            # later check (as zynmod's own periodic gc does), so check until it shows or 2 s pass
+            want = 1 if connected else 0
+            deadline = time.monotonic() + 2.0
+            while True:
+                r.gc()
+                info = r.area_info(area)
+                if info["edge"] == want or time.monotonic() > deadline:
+                    break
+                time.sleep(0.01)
+            assert info["edge"] == want
             runner.run(256 * 8)
             reader.take()
             runner.run(256 * 64)

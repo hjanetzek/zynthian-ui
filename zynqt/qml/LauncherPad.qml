@@ -58,7 +58,9 @@ Item {
             Text {
                 visible: modelData.text !== ""
                 y: parent.height / 2 - 1
-                // within the loop's column (half the loop info's width), shrunk to it
+                // within the loop's column (half the loop info's width), shrunk to it; on a low
+                // pad the column is 7 px and two Audiowide digits need 4 px (at 5 px they ran 1 px
+                // over with hinted font metrics)
                 width: Math.max(1, Math.floor(pad.loopInfoWidth / 2))
                 height: parent.height / 2
                 text: modelData.text
@@ -66,7 +68,7 @@ Item {
                 font.family: Theme.fontFamily
                 font.pixelSize: pad.statePx
                 fontSizeMode: Text.Fit
-                minimumPixelSize: 5
+                minimumPixelSize: 4
             }
         }
     }

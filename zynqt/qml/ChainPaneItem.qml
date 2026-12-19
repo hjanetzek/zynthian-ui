@@ -3,7 +3,10 @@
 // list, a chain. A slim block in Tk's chain-manager colour of its kind (nodeMidi, ...; chains:
 // nodeOther), the title and a smaller subtitle (the channel, the chain's name; in nodeText, or
 // white / black where the block is too close to it), the selected one outlined (yellow while a processor is moved), the 2 px line to the next node in the gap. At
-// least fingerPx high, more when the text needs it. The pane places it and handles its touch;
+// least fingerPx high, more when the text needs it. A sub item (a processor's modulation, "LFO 1 →
+// Cutoff", docs/modulation.md "The chain pane"): indented, smaller (text and height), in the
+// modulation colour (nodeModulation), greyed like a bypassed node when not active (held, dormant,
+// refused). The pane places it and handles its touch;
 // themes replace this file (+<theme>/ChainPaneItem.qml, same properties).
 import QtQuick
 
@@ -12,21 +15,25 @@ Item {
 
     property string title: ""
     property string subtitle: ""
-    property string kind: "other"     // midi, synth, audio, special, other; chain (the chains list)
+    property string kind: "other"     // midi, synth, audio, special, modulation, other; chain (the chains list)
+    property bool sub: false          // a processor's modulation: indented, smaller
     property int colorIndex: 0        // a chain's index (its colour where the theme has chain colours)
     property bool bypassed: false
     property bool selected: false
     property string link: ""          // a line to the next item: "full", "half", "parallel", ""
     property real gap: Theme.chainPaneGap
 
-    readonly property real textPx: Theme.chainPaneTextPx
+    readonly property real textPx: sub ? Math.round(Theme.chainPaneTextPx * 0.8) : Theme.chainPaneTextPx
     readonly property real subPx: Math.round(textPx * 0.75)
     readonly property real pad: Math.round(textPx * 0.35)
-    implicitHeight: Math.max(Theme.fingerPx, Math.ceil(textPx * 1.25 + (subtitle ? subPx * 1.25 : 0) + 2 * pad))
+    readonly property real indent: sub ? Math.round(Theme.chainPaneTextPx * 1.1) : 0
+    implicitHeight: sub ? Math.max(Math.round(Theme.fingerPx * 0.7), Math.ceil(textPx * 1.25 + pad))
+                        : Math.max(Theme.fingerPx, Math.ceil(textPx * 1.25 + (subtitle ? subPx * 1.25 : 0) + 2 * pad))
 
     Rectangle {
         id: block
-        width: parent.width
+        x: item.indent
+        width: parent.width - item.indent
         height: item.height
         color: {
             switch (item.kind) {
@@ -34,6 +41,7 @@ Item {
             case "synth": return Theme.nodeSynth
             case "audio": return Theme.nodeAudio
             case "special": return Theme.nodeSpecial
+            case "modulation": return Theme.nodeModulation
             }
             return Theme.nodeOther
         }
@@ -51,8 +59,8 @@ Item {
 
         Column {
             anchors.verticalCenter: parent.verticalCenter
-            x: item.pad * 2
-            width: parent.width - 4 * item.pad
+            x: item.pad * (item.sub ? 1 : 2)
+            width: parent.width - (item.sub ? 2 : 4) * item.pad
             Text {
                 width: parent.width
                 text: item.title
@@ -60,7 +68,7 @@ Item {
                 fontSizeMode: Text.HorizontalFit
                 minimumPixelSize: Math.round(item.textPx * 0.75)
                 elide: Text.ElideRight
-                horizontalAlignment: Text.AlignHCenter
+                horizontalAlignment: item.sub ? Text.AlignLeft : Text.AlignHCenter
                 color: block.greyText ? Theme.textBypassed : block.ink
                 font.family: Theme.fontFamily
                 font.pixelSize: item.textPx

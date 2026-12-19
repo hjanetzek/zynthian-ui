@@ -121,6 +121,19 @@ def tk_plot(z):
     return text, -deg0, -degd, sample
 
 
+def _is_modulation(chain):
+    """A modulation chain (docs/modulation.md "Modulation chains"); False for None"""
+    try:
+        return bool(chain.is_modulation())
+    except AttributeError:
+        return False
+
+
+def em_page_lanes():
+    from zyngui.zynthian_grid_model import PAGE_LANES
+    return PAGE_LANES
+
+
 class _NoModulation:
     """Chain control's modulation view where there is none (test doubles of chain control)"""
     learn = type("NoLearn", (), {"active": False})()
@@ -424,6 +437,10 @@ class ChainControl(QObject):
     selectPathChanged = Signal()
     controlLayoutChanged = Signal()
     chainPaneChanged = Signal()
+    # The chain pane's items (chainPaneNodes: the chain's nodes and its processors' modulations)
+    # and the selected one
+    paneNodesChanged = Signal()
+    paneSelectionChanged = Signal()
     ctrlWindowChanged = Signal()
     # The Grid layouts: show the selected page's widget over its cells (name and value text of
     # the controller that changed; "": the page was selected; Theme.gridPagesWidgetOverlay)
@@ -510,6 +527,14 @@ class ChainControl(QObject):
         # learn modulation mode, the lanes of source processors
         from zynqt.screens.modulation import ModulationView
         self.mod = ModulationView(self)
+        # The modulation graph the chain pane shows (zyngui.zynthian_mod_graph), rebuilt when the
+        # manager's generation moved (polled at the tick) or the chain changed
+        self._mod_graph = None
+        self._pane_nodes = []
+        self.processorsChanged.connect(self._drop_mod_graph)
+        self.processorsChanged.connect(self.paneNodesChanged)
+        self.paneNodesChanged.connect(self.paneSelectionChanged)
+        self.pageChanged.connect(self.paneSelectionChanged)
         self.pageChanged.connect(self.selectPathChanged)
         self.learnChanged.connect(self.selectPathChanged)
         self.modeChanged.connect(self.selectPathChanged)
@@ -793,6 +818,7 @@ class ChainControl(QObject):
         else:
             proxies = []
         _mod(self).poll(self.controllers + proxies)
+        self._poll_mod_graph()
         for c in self.controllers:
             c.refresh()
         if self._widget_type == "envelope":
@@ -983,6 +1009,16 @@ class ChainControl(QObject):
         for i, slot in enumerate(chain.midi_slots):
             for proc in slot:
                 add(proc.get_name(), proc, ("midi", i))
+        if _is_modulation(chain):
+            # A modulation chain (docs/modulation.md "Modulation chains"): its modulators side by
+            # side, then its strip (amount, hold), as the chain manager's column
+            for i, slot in enumerate(chain.mod_slots):
+                for proc in slot:
+                    if proc is not chain.modulation_proc:
+                        add(proc.get_name(), proc, ("mod", i))
+            if chain.modulation_proc is not None:
+                add(chain.modulation_proc.get_name(), chain.modulation_proc, ("mod", 0))
+            return nodes
         if chain.synth_slots:
             for i, slot in enumerate(chain.synth_slots):
                 for proc in slot:
@@ -1013,7 +1049,8 @@ class ChainControl(QObject):
             else:
                 kind = {"MIDI Input": "midi", "MIDI Output": "midi", "MIDI Tool": "midi", "MIDI Synth": "synth",
                         "Audio Generator": "synth", "Audio Input": "audio", "Audio Output": "audio",
-                        "Audio Effect": "audio", "Special": "special"}.get(proc.type, "other")
+                        "Audio Effect": "audio", "Special": "special",
+                        "Modulator": "modulation"}.get(proc.type, "other")
                 try:
                     bypassed = bool(proc.is_bypassed())
                 except Exception:
@@ -1046,6 +1083,146 @@ class ChainControl(QObject):
             if node is None and n["proc"] is self.ui.current_processor:
                 return i
         return -1
+
+    # The chain pane's items (ChainSidePane.qml; docs/modulation.md "The chain pane"): the chain's
+    # nodes as chainNodes, and under each processor of an instrument chain its modulations (one
+    # item per binding, "LFO 1 → Cutoff", collapsed to a count when there are many: the model's
+    # pane_entries); a modulation chain's modulators with how many bindings they have
+
+    def _graph(self):
+        """The modulation graph (zyngui.zynthian_mod_graph), current with the manager's generation"""
+        from zyngui import zynthian_mod_graph as mg
+        manager = getattr(self.ui.state_manager, "modulation", None)
+        gen = getattr(manager, "generation", None)
+        if self._mod_graph is None or self._mod_graph.generation != gen or manager is None:
+            self._mod_graph = mg.build_mod_graph(manager, self.chain_manager)
+        return self._mod_graph
+
+    def _drop_mod_graph(self):
+        self._mod_graph = None
+
+    def _poll_mod_graph(self):
+        """At the tick: the pane's items again when the bindings changed"""
+        manager = getattr(self.ui.state_manager, "modulation", None)
+        if manager is None or self._mod_graph is None:
+            return
+        if self._mod_graph.generation != getattr(manager, "generation", None):
+            self._mod_graph = None
+            self.paneNodesChanged.emit()
+
+    def _pane_items(self):
+        """[(node index, None) or (node index, pane entry)]: each chain node, the modulations of a
+        processor after it"""
+        from zyngui import zynthian_mod_graph as mg
+        nodes = getattr(self, "_nodes", None) or self._chain_nodes()
+        self._nodes = nodes
+        chain = None if self.special_processor else self.chain_manager.get_active_chain()
+        modulation = _is_modulation(chain)
+        graph = self._graph() if chain is not None else None
+        items = []
+        for i, n in enumerate(nodes):
+            items.append((i, None))
+            proc = n["proc"]
+            if graph is None or modulation or isinstance(proc, str):
+                continue
+            for sub in mg.pane_entries(graph, proc.id):
+                items.append((i, sub))
+        return items
+
+    @Property("QVariantList", notify=paneNodesChanged)
+    def chainPaneNodes(self):
+        """chainNodes with the processors' modulations: sub (an item of a processor's
+        modulations), state (active, dormant, held, refused), reason"""
+        from zyngui import zynthian_mod_graph as mg
+        base = self.chainNodes
+        items = self._pane_items()
+        self._pane_nodes = items
+        chain = None if self.special_processor else self.chain_manager.get_active_chain()
+        graph = self._graph() if _is_modulation(chain) else None
+        out = []
+        for i, sub in items:
+            if sub is None:
+                node = dict(base[i], sub=False, state="", reason="")
+                proc = self._nodes[i]["proc"]
+                if graph is not None and not isinstance(proc, str) and proc is not chain.modulation_proc \
+                        and "\n" not in node["title"]:
+                    n = mg.modulator_counts(graph, proc.id)
+                    if n:
+                        node["title"] += f"\n\u2192 {n} target{'s' if n > 1 else ''}"
+                out.append(node)
+                continue
+            out.append({"title": sub["title"], "kind": "modulation", "link": "",
+                        "bypassed": sub["state"] != mg.STATE_ACTIVE, "isProcessor": False, "screen": "",
+                        "sub": True, "state": sub["state"], "reason": sub["reason"]})
+        return out
+
+    @Property(int, notify=paneSelectionChanged)
+    def chainPaneNode(self):
+        """The selected item of chainPaneNodes (the chainNode)"""
+        node = self.chainNode
+        for j, (i, sub) in enumerate(self._pane_nodes or self._pane_items()):
+            if sub is None and i == node:
+                return j
+        return -1
+
+    def _pane_item(self, j):
+        items = self._pane_nodes or self._pane_items()
+        return items[j] if 0 <= j < len(items) else (None, None)
+
+    @Slot(int)
+    def paneNodeTapped(self, j):
+        """A tap on an item of the chain pane: a node as nodeTapped; a modulation its modulator's
+        page (the source processor's controller page in its modulation chain, a Lua Source's
+        Lanes page), a collapsed one the matrix filtered to this chain"""
+        i, sub = self._pane_item(j)
+        if i is None:
+            return
+        if sub is None:
+            self.nodeTapped(i)
+            return
+        if sub["sourceId"] is None:
+            chain = self.chain_manager.get_active_chain()
+            self._leave_control_pane()
+            self.ui.show_modulation_matrix(chain.chain_id if chain is not None else None)
+            return
+        self.open_modulator(sub["sourceId"])
+
+    @Slot(int)
+    def paneNodeLongPressed(self, j):
+        """A long press: a node as nodeLongPressed; a modulation its controller's detail view"""
+        i, sub = self._pane_item(j)
+        if i is None:
+            return
+        if sub is None:
+            self.nodeLongPressed(i)
+            return
+        graph = self._graph()
+        e = graph.edges[sub["edge"]] if 0 <= sub["edge"] < len(graph.edges) else None
+        if e is not None and e.target.zctrl is not None:
+            self._leave_control_pane()
+            self.show_modulation(e.target.zctrl, source_id=e.source.id)
+
+    def open_modulator(self, source_id):
+        """The page of a source's modulator (zynthian_mod_graph.modulator_page): its processor's
+        controller page, in its chain (a modulation chain), or its Lanes page (a Lua Source, in
+        the Grid layout)"""
+        from zyngui import zynthian_mod_graph as mg
+        manager = getattr(self.ui.state_manager, "modulation", None)
+        target = mg.modulator_page(manager, self.chain_manager, source_id)
+        if target is None:
+            self.ui.show_info("This modulator has no page (it isn't in a chain).")
+            return False
+        chain_id, proc, page = target
+        self._leave_control_pane()
+        self.ui.chain_control(chain_id, proc)
+        if proc in self._processors:
+            self.selectProcessor(self._processors.index(proc))
+        if page == mg.PAGE_LANES and self._is_grid_pages():
+            model = self.grid_pages.model
+            lanes = next((n for n, p in enumerate(model.pages) if p.kind == em_page_lanes()), None)
+            if lanes is not None:
+                model.page_select(lanes)
+        return True
 
     @Slot(int)
     def nodeTapped(self, i):

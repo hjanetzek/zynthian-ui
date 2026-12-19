@@ -74,17 +74,25 @@ def empty_list_hint(proc, what="bank"):
 
 
 class Engine(SelectorScreen):
+    """The engine list ("Add instrument"), as zynthian_gui_engine. Each category ends with a
+    "Disabled (N)" entry that lists the category's disabled engines: picking one enables it
+    (saved at once, as the long press list's BACK saves) and returns to the enabled list with it
+    selected. The touch / DAW layout has no knob 4 or SELECT button for the long press list
+    (all engines, to enable or disable them), which stays as it was."""
     name = "engine"
 
     def __init__(self, ui, parent=None):
         super().__init__(ui, parent)
         self.engines_by_cat = {}
+        self.disabled_by_cat = {}
         self.category_by_type = {}
         self.show_all = False      # long press: all engines, to enable or disable them
+        self.disabled_cat = None   # the category whose disabled engines are listed ("Disabled (N)")
         self.engine_info_dirty = False
 
     def build(self):
         self.show_all = False
+        self.disabled_cat = None
         super().build()
 
     def _set_path_title(self):
@@ -97,56 +105,106 @@ class Engine(SelectorScreen):
         path = zynthian_lv2.engine_type_title.get(proc_type, proc_type)
         if self.categories:
             path += "/" + self.categories[self.categoryIndex]
+        if self.disabled_cat is not None:
+            path += "/Disabled"
         self.set_title(path)
 
-    def fill(self):
+    def fill(self, select=None):
+        """select: the engine code to select (an engine just enabled)"""
         proc_type = self.ui.chain_edit.status.get("type", "")
         self.chain_manager.get_engine_info()
-        self.engines_by_cat = self.chain_manager.filtered_engines_by_cat(proc_type, all=self.show_all)
+        # All engines, the disabled ones counted per category: a category whose engines are
+        # all disabled stays, with only its "Disabled (N)" entry
+        all_by_cat = self.chain_manager.filtered_engines_by_cat(proc_type, all=True)
         for exclude in ("MI", "MR", "MX"):
-            self.engines_by_cat.get("Other", {}).pop(exclude, None)
+            all_by_cat.get("Other", {}).pop(exclude, None)
+        if self.show_all:
+            self.engines_by_cat = all_by_cat
+            self.disabled_by_cat = {}
+        else:
+            self.engines_by_cat = {cat: {c: i for c, i in engines.items() if i["ENABLED"]}
+                                   for cat, engines in all_by_cat.items()}
+            self.disabled_by_cat = {cat: {c: i for c, i in engines.items() if not i["ENABLED"]}
+                                    for cat, engines in all_by_cat.items()}
         cats = list(self.engines_by_cat.keys())
-        self.set_categories(cats, self.category_by_type.get(proc_type, 0))
+        index = self.category_by_type.get(proc_type, 0)
+        if select is not None:
+            index = next((n for n, cat in enumerate(cats) if select in self.engines_by_cat[cat]), index)
+        self.set_categories(cats, index)
         self._set_path_title()
-        self._fill_category()
+        self._fill_category(select)
 
     def category_changed(self):
         self.category_by_type[self.ui.chain_edit.status.get("type", "")] = self.categoryIndex
+        self.disabled_cat = None
         self._set_path_title()
         self._fill_category()
 
-    def _fill_category(self):
+    def _engine_entry(self, code, info):
+        # zynthian_gui_engine.update_info: quality stars, complexity gears (the info
+        # pane draws them: currentQuality, currentComplexity), the description
+        title = info["TITLE"]
+        if self.show_all:
+            title = ("\u2612 " if info["ENABLED"] else "\u2610 ") + title
+        e = entry(title, data=code, info=info.get("DESCR", "") or "")
+        e["quality"] = int(info.get("QUALITY", 0) or 0)
+        e["complexity"] = int(info.get("COMPLEX", 0) or 0)
+        return e
+
+    def _fill_category(self, select=None):
         proc_type = self.ui.chain_edit.status.get("type", "")
         entries = []
+        cats = self.categories
+        cat = cats[self.categoryIndex] if cats else None
+        if self.disabled_cat is not None and cat == self.disabled_cat:
+            for code, info in self.disabled_by_cat.get(cat, {}).items():
+                e = self._engine_entry(code, info)
+                e["info"] = "Select to enable this engine.\n" + e["info"]
+                entries.append(e)
+            if not entries:
+                self.disabled_cat = None
+            else:
+                self.set_entries(entries, self.index)
+                return
+        self.disabled_cat = None
         if proc_type in ("MIDI Tool", "Audio Effect") and not self.show_all:
             entries.append(entry("None", info="No processor (empty chain)", data="None"))
-        cats = self.categories
-        if cats:
-            for code, info in self.engines_by_cat[cats[self.categoryIndex]].items():
-                # zynthian_gui_engine.update_info: quality stars, complexity gears (the info
-                # pane draws them: currentQuality, currentComplexity), the description
-                title = info["TITLE"]
-                if self.show_all:
-                    title = ("☒ " if info["ENABLED"] else "☐ ") + title
-                e = entry(title, data=code, info=info.get("DESCR", "") or "")
-                e["quality"] = int(info.get("QUALITY", 0) or 0)
-                e["complexity"] = int(info.get("COMPLEX", 0) or 0)
+        if cat is not None:
+            for code, info in self.engines_by_cat[cat].items():
+                entries.append(self._engine_entry(code, info))
+            disabled = len(self.disabled_by_cat.get(cat, {}))
+            if disabled:
+                e = entry(f"Disabled ({disabled})", level=True,
+                          info=f"{disabled} disabled engine{'s' if disabled > 1 else ''} in {cat}.\n"
+                               "Select to list them; selecting one enables it.")
+                e["disabled_group"] = cat
                 entries.append(e)
         if not entries:
             entries.append(entry("No engines available", enabled=False,
                                  info="No engine of this type is installed or enabled.\n"
                                       "Long press to enable some engines."))
-        self.set_entries(entries, self.index if self.show_all else 0)
+        index = 0
+        if self.show_all:
+            index = self.index
+        elif select is not None:
+            index = next((n for n, e in enumerate(entries) if e["data"] == select), 0)
+        self.set_entries(entries, index)
 
     def activate(self, index, t="S"):
         # Long press (also on "No engines available"): enable or disable engines
         if t == "B" and not self.show_all:
             self.show_all = True
+            self.disabled_cat = None
             self.fill()
             return
         super().activate(index, t)
 
     def back(self):
+        if self.disabled_cat is not None:
+            self.disabled_cat = None
+            self._set_path_title()
+            self._fill_category()
+            return True
         if self.show_all:
             if self.engine_info_dirty:
                 self.chain_manager.save_engine_info()
@@ -156,19 +214,36 @@ class Engine(SelectorScreen):
             return True
         return False
 
+    def up_level(self):
+        """ARROW_LEFT in the disabled list: back to the enabled list"""
+        return self.disabled_cat is not None and self.back()
+
     def select_action(self, index, t):
         if t != "S":
             return
-        code = self.entries[index]["data"]
+        e = self.entries[index]
+        if e.get("disabled_group"):
+            self.disabled_cat = e["disabled_group"]
+            self._set_path_title()
+            self._fill_category()
+            self.set_index(0)
+            return
+        code = e["data"]
         if code is None:
             return
-        if self.show_all:
+        if self.show_all or self.disabled_cat is not None:
             info = self.chain_manager.engine_info[code]
             info["ENABLED"] = not info["ENABLED"]
             if info.get("EDIT", 0) == 0:
                 info["EDIT"] = 1
-            self.engine_info_dirty = True
-            self.fill()
+            if self.show_all:
+                self.engine_info_dirty = True
+                self.fill()
+                return
+            # From "Disabled (N)": saved at once, back to the enabled list with it selected
+            self.chain_manager.save_engine_info()
+            self.disabled_cat = None
+            self.fill(select=code)
             return
         status = self.ui.chain_edit.status
         status["engine"] = code

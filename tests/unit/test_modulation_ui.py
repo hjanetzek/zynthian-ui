@@ -305,7 +305,8 @@ def test_dormant_binding_names_its_lane(world):
     d.add("proc:10:1.1.output")
     world.mm.unregister_source("proc:10:1.1.output")
     info = d.infos()[0]
-    assert not info["present"] and info["name"] == "1.1.output (away)"
+    # (its processor still there: named with it)
+    assert not info["present"] and info["name"] == "Send LFO: 1.1.output (away)"
 
 
 def test_indicator_follows_the_effective_value(world):

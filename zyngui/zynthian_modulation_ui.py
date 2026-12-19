@@ -256,6 +256,7 @@ def list_sources(manager, chain_id=None, tracker=None, chain_manager=None, targe
         refresh = getattr(manager, "refresh_port_sources", None)
         if refresh is not None:
             refresh()
+    _refresh_names(manager)
     entries = []
     for s in list(manager.sources.values()):
         native = getattr(s, "native", False)
@@ -271,6 +272,16 @@ def list_sources(manager, chain_id=None, tracker=None, chain_manager=None, targe
         return (g, chain_order.get(e["chainId"], 999) if per_chain else 0, _id_key(e["id"]))
     entries.sort(key=key)
     return entries
+
+
+def _refresh_names(manager):
+    """The sources named after their processors' current labels ("AMS LFO 2: Sine")"""
+    refresh = getattr(manager, "refresh_source_names", None)
+    if refresh is not None:
+        try:
+            refresh()
+        except Exception as e:
+            logging.debug(f"Modulation: can't name the sources => {e}")
 
 
 def _id_key(sid):
@@ -310,6 +321,7 @@ def modulator_outputs(manager, processor):
         refresh = getattr(manager, "refresh_port_sources", None)
         if refresh is not None:
             refresh()
+    _refresh_names(manager)
     out = [s for s in lanes_of(manager, processor)
            if not getattr(s, "native", False) or (renderer and s.kind == "cv")]
     # a plugin's CV outputs in port order (the plugin's first output first, not by symbol)
@@ -423,9 +435,22 @@ def source_name(manager, source_id):
     source = manager.get_source(source_id) if manager is not None else None
     if source is not None:
         return source.name
-    # a dormant binding: its source is away (an engine restarting, a preset changed)
+    # a dormant binding: its source is away (an engine restarting, a preset changed); named with
+    # its processor's label while that is there ("AMS LFO 2: Sine (away)")
     parts = str(source_id).split(":", 2)
-    return f"{parts[2]} (away)" if len(parts) == 3 and parts[0] == "proc" else f"{source_id} (away)"
+    if len(parts) == 3 and parts[0] in ("proc", "zm"):
+        label = None
+        labels = getattr(manager, "processor_labels", None)
+        if callable(labels):
+            try:
+                label = labels().get(int(parts[1]))
+            except Exception:
+                label = None
+        if label:
+            return f"{label}: {parts[2]} (away)"
+        if parts[0] == "proc":
+            return f"{parts[2]} (away)"
+    return f"{source_id} (away)"
 
 
 def depth_text(depth):

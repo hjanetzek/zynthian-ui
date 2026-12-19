@@ -412,3 +412,69 @@ def test_the_page_a_modulator_entry_opens(manager, renderer, world, lfo):
     # a dormant one: the processor its id names; none without one
     assert mg.modulator_page(manager, cm, "zm:10:gone")[1] is cm.processors[10]
     assert mg.modulator_page(manager, cm, fixed_source(manager, "ext", 0.1).id) is None
+
+
+# ---------------------------------------------------------------------------
+# Names: processors of one name told apart (the sources' ids stay)
+# ---------------------------------------------------------------------------
+
+def second_ams_lfo(world, pid=11):
+    engine = CvEngine("LFO-02", cv_out=[("sine", -1.0, 1.0)])
+    p = world.add(pid, engine)
+    p.engine = engine
+    named(p, "AMS LFO")
+    mods = world.chains[7]
+    mods.procs.append(p)
+    p.chain, p.chain_id = mods, 7
+    return p
+
+
+def test_two_plugin_modulators_of_one_name_are_told_apart(manager, renderer, world, lfo):
+    from zyngui import zynthian_modulation_ui as mui
+    second_ams_lfo(world)
+    manager.refresh_port_sources()
+    first, second = manager.get_source("proc:1:sine"), manager.get_source("proc:11:sine")
+    # the ids stay (stored in snapshots and ZS3s): only the names have the processor's label
+    assert (first.id, second.id) == ("proc:1:sine", "proc:11:sine")
+    assert (first.name, second.name) == ("AMS LFO: Sine", "AMS LFO 2: Sine")
+    assert (first.short_name, second.short_name) == ("Sine", "Sine")
+    # the picker's flat list
+    names = {e["id"]: e["name"] for e in mui.list_sources(manager, 1)}
+    assert names["proc:1:sine"] == "AMS LFO: Sine" and names["proc:11:sine"] == "AMS LFO 2: Sine"
+    # a ZM modulator's output keeps its name (numbered by its engine: "LFO 1")
+    assert names[lfo.id] == lfo.name == "LFO 1"
+    # the graph: nodes, the matrix's rows, the detail view's bindings
+    z = world.chain_manager.processors[2].controllers_dict["cutoff"]
+    manager.add_binding("proc:1:sine", z)
+    manager.add_binding("proc:11:sine", z)
+    g = mg.build_mod_graph(manager, world.chain_manager)
+    assert g.source("proc:11:sine").proc_name == "AMS LFO 2" and g.source("proc:11:sine").label == "AMS LFO 2: Sine"
+    assert g.source("proc:1:sine").label == "AMS LFO: Sine"
+    rows = rows_of(mg.matrix_rows(g, mg.BY_SOURCE))
+    assert ("processor", "AMS LFO", 1) in rows and ("processor", "AMS LFO 2", 1) in rows
+    assert ("binding", "AMS LFO: Sine", 2) in rows and ("binding", "AMS LFO 2: Sine", 2) in rows
+    assert [i["name"] for i in mui.ControllerModulation(manager, z).infos()] == ["AMS LFO: Sine", "AMS LFO 2: Sine"]
+    assert {e.source.label for e in g.edges} == {"AMS LFO: Sine", "AMS LFO 2: Sine"}
+    # stored by id
+    assert {b["source"] for b in manager.get_state()["bindings"]} == {"proc:1:sine", "proc:11:sine"}
+
+
+def test_a_dormant_port_source_is_named_with_its_processor(manager, renderer, world):
+    from zyngui import zynthian_modulation_ui as mui
+    second_ams_lfo(world)
+    manager.refresh_port_sources()
+    z = world.chain_manager.processors[2].controllers_dict["cutoff"]
+    manager.add_binding("proc:11:sine", z)
+    manager.unregister_source("proc:11:sine")
+    assert mui.source_name(manager, "proc:11:sine") == "AMS LFO 2: sine (away)"
+    assert mui.source_name(manager, "proc:99:sine") == "sine (away)"      # its processor gone too
+
+
+def test_names_follow_the_processors(manager, renderer, world):
+    second_ams_lfo(world)
+    manager.refresh_port_sources()
+    assert manager.get_source("proc:11:sine").name == "AMS LFO 2: Sine"
+    # the first one goes: the second needs no number
+    del world.chain_manager.processors[1]
+    manager.unregister_source("proc:1:sine")
+    assert manager.get_source("proc:11:sine").name == "AMS LFO: Sine"

@@ -92,3 +92,64 @@ def test_removing_the_processor_removes_its_port_sources_and_their_bindings(worl
     manager.add_binding(src.id, (3, "cutoff"))
     manager.remove_processor(7)
     assert manager.get_source(src.id) is None and manager.get_bindings() == []
+
+
+# ---------------------------------------------------------------------------
+# Names (the ids stay): "<processor label>: <port>", processors of one name numbered
+# ---------------------------------------------------------------------------
+
+class NamedEngine:
+    def __init__(self, subtitle=""):
+        self.subtitle = subtitle
+
+    def get_subtitle(self, proc):
+        return self.subtitle
+
+
+def named_proc(world, pid, name, subtitle=""):
+    import types
+    p = types.SimpleNamespace(id=pid, chain_id=1, controllers_dict={}, engine=NamedEngine(subtitle), name=name)
+    p.get_name = lambda: name
+    world.chain_manager.processors[pid] = p
+    return p
+
+
+def test_processor_labels_number_the_same_names_by_id(world):
+    a = named_proc(world, 12, "AMS LFO")
+    b = named_proc(world, 5, "AMS LFO")
+    c = named_proc(world, 7, "Lua Sources", subtitle="Basic LFO")      # a Lua Sources processor: its preset
+    d = named_proc(world, 9, "Lua Sources", subtitle="Basic LFO")
+    e = named_proc(world, 3, "Lua Sources")                             # no preset yet
+    labels = mod().processor_labels([a, b, c, d, e])
+    assert labels == {5: "AMS LFO", 12: "AMS LFO 2", 7: "Basic LFO", 9: "Basic LFO 2", 3: "Lua Sources"}
+    assert mod().processor_labels(world.chain_manager.processors) == labels
+
+
+def test_port_sources_are_named_with_their_processor(world, manager):
+    a = named_proc(world, 5, "AMS LFO")
+    b = named_proc(world, 12, "AMS LFO")
+    s1 = manager.register_source(port_source(proc=5, port="sine", name="Sine", owner=a))
+    s2 = manager.register_source(port_source(proc=12, port="sine", name="Sine", owner=b))
+    assert (s1.id, s2.id) == ("proc:5:sine", "proc:12:sine")
+    assert (s1.name, s2.name) == ("AMS LFO: Sine", "AMS LFO 2: Sine")
+    # a source without an owner keeps its name; ZM-like sources without a short name too
+    s3 = manager.register_source(port_source(proc=30, port="x", name="X"))
+    assert s3.name == "X"
+    lfo = lfo_source(manager)
+    assert lfo.short_name is None and lfo.name == "LFO lfo1"
+
+
+def test_a_lane_is_named_after_its_preset_numbered(world, manager):
+    # Lua Sources lanes (SampledSource with a short name): "<preset>: <lane>"
+    c = named_proc(world, 7, "Lua Sources", subtitle="Basic LFO")
+    d = named_proc(world, 9, "Lua Sources", subtitle="Basic LFO")
+    l1 = mod().SampledSource("proc:7:1.1.LFO", name="Basic LFO: LFO", owner=c)
+    l2 = mod().SampledSource("proc:9:1.1.LFO", name="Basic LFO: LFO", owner=d)
+    l1.short_name = l2.short_name = "LFO"
+    manager.register_source(l1)
+    manager.register_source(l2)
+    assert (l1.name, l2.name) == ("Basic LFO: LFO", "Basic LFO 2: LFO")
+    # a preset changed: refresh_source_names names them anew
+    d.engine.subtitle = "Euclidean"
+    manager.refresh_source_names()
+    assert (l1.name, l2.name) == ("Basic LFO: LFO", "Euclidean: LFO")

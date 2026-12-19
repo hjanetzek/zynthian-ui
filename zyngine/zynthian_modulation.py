@@ -122,6 +122,8 @@ class ModulationSource:
     bound = False           # a binding uses it (kept by the manager, also for a dormant binding's id)
     on_bound = None         # owner's callable(source) when bound changes: called with the manager's
                             # lock held (and the caller's locks): only flag or queue there
+    short_name = None       # set: the name without its processor (a plugin's port "Sine", a lane): the
+                            # manager names the source "<processor label>: <short_name>" (processor_labels)
 
     def __init__(self, source_id, name=None, bipolar=True, owner=None):
         self.id = source_id
@@ -241,6 +243,8 @@ class PortSource(ModulationSource):
         self.mon_range = None   # (min, max) of the monitor values since the last read
         vmin, vmax = self.range or (-1.0, 1.0)
         super().__init__(source_id, name or self.port, vmin < 0 < vmax, owner)
+        # the port's name alone ("Sine") is ambiguous: the manager prefixes its processor's label
+        self.short_name = name or self.port
 
     @staticmethod
     def make_id(proc, port):
@@ -275,6 +279,48 @@ class PortSource(ModulationSource):
 
 
 PORT_SOURCE_KINDS = ("cv", "ctl_out")
+
+
+def processor_label(proc):
+    """A processor's name as the modulation views show it: what it does where its name alone
+    says little (the engine's subtitle: a Lua Sources processor's preset), else its name"""
+    try:
+        subtitle = proc.engine.get_subtitle(proc) if proc.engine is not None else ""
+    except Exception:
+        subtitle = ""
+    if subtitle:
+        return subtitle
+    try:
+        name = proc.get_name()
+    except Exception:
+        name = None
+    return name or getattr(proc, "name", "") or f"Processor {getattr(proc, 'id', '?')}"
+
+
+def processor_labels(processors):
+    """processor id => label (processor_label), unambiguous: processors of the same label after
+    the first (by id) get a number ("AMS LFO", "AMS LFO 2"). processors: a dict id => processor or
+    an iterable of processors. Display only: the ids (sources, snapshots) don't change."""
+    procs = processors.values() if isinstance(processors, dict) else processors
+    by_id = {}
+    for p in procs:
+        pid = getattr(p, "id", None)
+        if pid is not None:
+            by_id[pid] = p
+
+    def order(pid):
+        try:
+            return (0, int(pid))
+        except (TypeError, ValueError):
+            return (1, str(pid))
+
+    labels, seen = {}, {}
+    for pid in sorted(by_id, key=order):
+        label = processor_label(by_id[pid])
+        n = seen.get(label, 0) + 1
+        seen[label] = n
+        labels[pid] = label if n == 1 else f"{label} {n}"
+    return labels
 
 
 _cv_target_class = None
@@ -500,6 +546,7 @@ class ModulationManager:
     def _set_sources(self, sources):
         gone = [s for sid, s in self.sources.items() if sources.get(sid) is not s]
         self.sources = sources
+        self._name_sources(sources)
         for source in gone:
             self._mark_bound(source, False)
         self._update_bound()
@@ -533,6 +580,42 @@ class ModulationManager:
 
     def get_source(self, source_id):
         return self.sources.get(source_id)
+
+    def processor_labels(self):
+        """processor id => its unambiguous label (processor_labels): the chain manager's
+        processors, else the sources' owners"""
+        try:
+            procs = dict(self.state_manager.chain_manager.processors)
+        except AttributeError:
+            procs = {}
+        for s in list(self.sources.values()):
+            owner = getattr(s, "owner", None)
+            pid = getattr(owner, "id", None)
+            if pid is not None and pid not in procs:
+                procs[pid] = owner
+        return processor_labels(procs)
+
+    def refresh_source_names(self):
+        """Name the sources with a short name after their processor again (processors added,
+        removed, a preset loaded): a UI calls it before it lists them"""
+        with self.lock:
+            self._name_sources(self.sources)
+
+    def _name_sources(self, sources):
+        """A source with a short name (a plugin's port, a lane) is named "<processor label>:
+        <short name>": two AMS LFOs' "Sine" outputs are "AMS LFO: Sine" and "AMS LFO 2: Sine".
+        Its id stays (stored in snapshots and ZS3s)"""
+        named = [s for s in sources.values() if getattr(s, "short_name", None) and getattr(s, "owner", None) is not None]
+        if not named:
+            return
+        try:
+            labels = self.processor_labels()
+        except Exception as e:
+            logging.debug(f"Modulation: no processor labels => {e}")
+            return
+        for s in named:
+            label = labels.get(getattr(s.owner, "id", None))
+            s.name = f"{label}: {s.short_name}" if label else s.short_name
 
     def get_sources(self):
         """Info dicts of all sources (for a UI's source list)"""
@@ -1256,6 +1339,8 @@ class ModulationManager:
                     changed = True
             if changed:
                 self._set_sources(sources)
+            else:
+                self._name_sources(self.sources)
 
     @staticmethod
     def _is_cv_source(source):

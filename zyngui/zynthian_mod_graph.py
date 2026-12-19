@@ -39,7 +39,7 @@ view's poll. On top of it:
 """
 
 from zyngine.zynthian_modulation import (PATH_CV, PATH_RING, PATH_PARAM, PATH_TICK, LATENCY_EXACT, LATENCY_PERIOD,
-                                         LATENCY_TICK, CV_PREFIX, is_cv_symbol)
+                                         LATENCY_TICK, CV_PREFIX, is_cv_symbol, processor_labels)
 
 # Edge states
 STATE_ACTIVE = "active"
@@ -75,7 +75,7 @@ class SourceNode:
     None: none) and chain (chain_id, chain_name), group (GROUP_*)"""
 
     def __init__(self, sid, name, kind="", bipolar=True, present=True, proc=None, chain=None, group=GROUP_EXTERNAL,
-                 chain_name="", output=""):
+                 chain_name="", output="", proc_name=None):
         self.id = sid
         self.name = name
         self.kind = kind
@@ -83,7 +83,8 @@ class SourceNode:
         self.present = present
         self.proc = proc
         self.proc_id = getattr(proc, "id", None)
-        self.proc_name = _proc_name(proc) if proc is not None else ""
+        # (proc_name: its unambiguous label, processor_labels: "AMS LFO 2")
+        self.proc_name = (proc_name or _proc_name(proc)) if proc is not None else ""
         self.chain_id = getattr(chain, "chain_id", None)
         self.chain_name = chain_name
         self.group = group
@@ -106,14 +107,14 @@ class TargetNode:
     """A bound target: key (proc_id, symbol), name, cv (a CV input), zctrl (None: away), its
     processor and chain"""
 
-    def __init__(self, key, name, zctrl=None, proc=None, chain=None, chain_name=""):
+    def __init__(self, key, name, zctrl=None, proc=None, chain=None, chain_name="", proc_name=None):
         self.key = key
         self.proc_id, self.symbol = key
         self.name = name
         self.zctrl = zctrl
         self.cv = is_cv_symbol(self.symbol)
         self.proc = proc
-        self.proc_name = _proc_name(proc) if proc is not None else f"Processor {self.proc_id}"
+        self.proc_name = (proc_name or _proc_name(proc)) if proc is not None else f"Processor {self.proc_id}"
         self.chain_id = getattr(proc, "chain_id", None)
         self.chain = chain
         self.chain_name = chain_name
@@ -271,7 +272,7 @@ def _source_proc(manager, source, sid, processors):
     return None
 
 
-def _source_node(manager, sid, processors, chains_by_id):
+def _source_node(manager, sid, processors, chains_by_id, labels=None):
     source = manager.sources.get(sid)
     proc = _source_proc(manager, source, sid, processors)
     chain = _chain_of(proc, chains_by_id) if proc is not None else None
@@ -288,10 +289,11 @@ def _source_node(manager, sid, processors, chains_by_id):
         parts = str(sid).split(":", 2)
         name = parts[2] if len(parts) == 3 else str(sid)
         if proc is not None and len(parts) == 3:
-            name = f"{_proc_name(proc)}: {name}"
+            name = f"{(labels or {}).get(getattr(proc, 'id', None)) or _proc_name(proc)}: {name}"
         kind, bipolar, output = "", True, ""
     return SourceNode(sid, name, kind, bipolar, source is not None, proc if chain is not None else None, chain, group,
-                      chain_title(chain) if chain is not None else "", output)
+                      chain_title(chain) if chain is not None else "", output,
+                      (labels or {}).get(getattr(proc, "id", None)) if proc is not None else None)
 
 
 def _target_name(zctrl, symbol):
@@ -330,6 +332,9 @@ def build_mod_graph(manager, chain_manager):
     g = ModGraph()
     if manager is None:
         return g
+    refresh = getattr(manager, "refresh_source_names", None)
+    if refresh is not None:
+        refresh()   # the sources' names after the processors' labels ("AMS LFO 2: Sine")
     with manager.lock:
         bindings = list(manager.bindings)
         source_ids = list(manager.sources)
@@ -339,6 +344,8 @@ def build_mod_graph(manager, chain_manager):
     chain_order = {c.chain_id: i for i, c in enumerate(chains)}
     g.chains = {c.chain_id: (chain_title(c), _is_modulation(c)) for c in chains}
     processors = _processors(chain_manager)
+    # processors of the same name told apart ("AMS LFO", "AMS LFO 2"): the sources' names have them
+    labels = processor_labels(processors)
     proc_order = {}
     for c in chains:
         for i, p in enumerate(_proc_order(c)):
@@ -352,10 +359,10 @@ def build_mod_graph(manager, chain_manager):
         s = manager.sources.get(sid)
         if s is None or (getattr(s, "native", False) and not (running and getattr(s, "kind", "") == "cv")):
             continue
-        nodes[sid] = _source_node(manager, sid, processors, chains_by_id)
+        nodes[sid] = _source_node(manager, sid, processors, chains_by_id, labels)
     for b in bindings:
         if b.source_id not in nodes:
-            nodes[b.source_id] = _source_node(manager, b.source_id, processors, chains_by_id)
+            nodes[b.source_id] = _source_node(manager, b.source_id, processors, chains_by_id, labels)
     lane_order = {}
     for node in nodes.values():
         source = manager.sources.get(node.id)
@@ -377,7 +384,8 @@ def build_mod_graph(manager, chain_manager):
             proc = processors.get(b.proc_id) or getattr(zctrl, "processor", None)
             chain = _chain_of(proc, chains_by_id) if proc is not None else None
             targets[key] = TargetNode(key, _target_name(zctrl, b.symbol), zctrl, proc, chain,
-                                      chain_title(chain) if chain is not None else "")
+                                      chain_title(chain) if chain is not None else "",
+                                      labels.get(getattr(proc, "id", None)) if proc is not None else None)
         target = targets[key]
         source = manager.sources.get(b.source_id)
         path, latency, reason = manager.binding_path(b)

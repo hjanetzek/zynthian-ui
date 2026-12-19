@@ -2196,6 +2196,8 @@ class zynthian_engine_anton(zynthian_engine):
             lane.source = SampledSource(self._source_id(lane), name=name,
                                         bipolar=lane.range == "-1..1", owner=self.processor)
             lane.source.lane = lane.key
+            # named "<preset>: <lane>" by the manager, numbered where two processors play one preset
+            lane.source.short_name = lane.name
             lane.source.on_bound = self._lane_bound
             modulation.register_source(lane.source)
         logging.info(f"Anton {self.jackname}: lane {lane.key} ({lane.range}) => source {lane.source.id}")

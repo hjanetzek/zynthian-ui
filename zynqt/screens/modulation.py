@@ -382,7 +382,8 @@ class ModulationView(QObject):
             self._bind_output(bindable[0].id, ctx)
         else:
             name = _proc_name(processor)
-            opts = [(s.name[len(name) + 2:] if s.name.startswith(f"{name}: ") else s.name,
+            # (the processor's outputs: their short names, "Sine", under its name in the title)
+            opts = [(getattr(s, "short_name", None) or (s.name[len(name) + 2:] if s.name.startswith(f"{name}: ") else s.name),
                      lambda sid=s.id: self._bind_output(sid, ctx), None, None) for s in bindable]
             self.ui.show_options(f"{name} output for {getattr(target, 'name', '')}", opts, 0)
 

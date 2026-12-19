@@ -435,6 +435,19 @@ decisions"): built-in modulators, one processor each, **in modulation chains onl
 config), one engine instance per kind for all its processors (`zyngines["ZM/LFO"]`). Processors
 are named by kind and number ("LFO 1", "LFO 2"; the lowest free number).
 
+**Source names** (display only: the ids `proc:<id>:<symbol>`, `zm:<id>:<output>` stay, snapshots
+and ZS3s store them): a source with a short name of its own (a plugin's CV output "Sine", a Lua
+Sources lane) is named `<processor label>: <short name>` by the manager
+(`ModulationManager._name_sources`, again on every change of the sources and in
+`refresh_source_names()`, which the pickers and the graph call). The label
+(`zynthian_modulation.processor_labels`) is the processor's name, or its engine's subtitle where
+that says what it does (a Lua Sources processor's preset); processors of one label after the
+first (by id) get a number: two AMS LFOs' outputs are "AMS LFO: Sine" and "AMS LFO 2: Sine", two
+Basic LFO presets' lanes "Basic LFO: LFO" and "Basic LFO 2: LFO". The graph's nodes (matrix,
+side pane, modulation layer) use the same labels. A ZM modulator's outputs keep their engine's
+names ("LFO 1", "Note 1: gate"), unique already. A picker under one processor ("Add Modulator"'s
+output choice, a slot's Lanes page) shows the short name.
+
 | Kind | Controllers | Outputs (sources) |
 |---|---|---|
 | LFO | shape (sine, triangle, saw, ramp, square, random), rate (0.01-20 Hz, log), tempo sync, division (8 bars ... 1/32, dotted, triplets), polarity (bipolar -1..1 / unipolar 0..1), phase (0-359°), retrigger | `out` |

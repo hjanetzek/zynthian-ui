@@ -381,8 +381,10 @@ class ModulationView(QObject):
         elif len(bindable) == 1:
             self._bind_output(bindable[0].id, ctx)
         else:
-            opts = [(s.name, lambda sid=s.id: self._bind_output(sid, ctx), None, None) for s in bindable]
-            self.ui.show_options(f"Modulate {getattr(target, 'name', '')} by", opts, 0)
+            name = _proc_name(processor)
+            opts = [(s.name[len(name) + 2:] if s.name.startswith(f"{name}: ") else s.name,
+                     lambda sid=s.id: self._bind_output(sid, ctx), None, None) for s in bindable]
+            self.ui.show_options(f"{name} output for {getattr(target, 'name', '')}", opts, 0)
 
     def _bind_output(self, source_id, ctx):
         target = ctx["target"]
@@ -417,6 +419,12 @@ class ModulationView(QObject):
         if ctx["new_chain"] and chain.is_modulation() and not chain.get_modulators():
             # the modulation chain made for it goes too
             cm.remove_chain(chain_id)
+        try:
+            import zynautoconnect
+            zynautoconnect.request_audio_connect(True)
+            zynautoconnect.request_midi_connect(True)
+        except Exception:
+            pass
         self._back_to_detail(ctx)
 
     def navigate(self, what):

@@ -274,11 +274,10 @@ def test_add_modulator_with_several_outputs_asks_which(world):
     pick_modulator(world, "MIDI Note", outputs=("gate", "velocity", "pitch", "aftertouch"))
     title, options = ui.options[-1]
     # the outputs in their order, the first selected (the options' default)
-    assert title == f"Modulate {z.name} by"
-    assert [o[0] for o in options] == ["MIDI Note: gate", "MIDI Note: velocity", "MIDI Note: pitch",
-                                       "MIDI Note: aftertouch"]
+    assert title == f"MIDI Note output for {z.name}"
+    assert [o[0] for o in options] == ["gate", "velocity", "pitch", "aftertouch"]
     assert not world.mm.bindings
-    ui.choose("MIDI Note: pitch")
+    ui.choose("pitch")
     assert [b.source_id for b in world.mm.bindings] == ["zm:200:pitch"]
     assert mv.shown and mv.selectedBinding == 0
 

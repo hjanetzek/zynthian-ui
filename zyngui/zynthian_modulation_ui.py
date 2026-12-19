@@ -302,7 +302,7 @@ def lanes_of(manager, processor):
 def modulator_outputs(manager, processor):
     """The outputs of a modulator just added, as sources a controller can be bound to, its main
     output first (a ZM modulator's in their order: gate, velocity, pitch, aftertouch; a plugin's CV
-    outputs, registered here while the renderer runs; no plugin ports without it)"""
+    outputs in port order, registered here while the renderer runs; no plugin ports without it)"""
     if manager is None or processor is None:
         return []
     renderer = renderer_running(manager)
@@ -310,8 +310,15 @@ def modulator_outputs(manager, processor):
         refresh = getattr(manager, "refresh_port_sources", None)
         if refresh is not None:
             refresh()
-    return [s for s in lanes_of(manager, processor)
-            if not getattr(s, "native", False) or (renderer and s.kind == "cv")]
+    out = [s for s in lanes_of(manager, processor)
+           if not getattr(s, "native", False) or (renderer and s.kind == "cv")]
+    # a plugin's CV outputs in port order (the plugin's first output first, not by symbol)
+    mod_ports = getattr(manager, "_mod_ports", None)
+    ports = (mod_ports(getattr(processor, "id", None)) or {}) if callable(mod_ports) else {}
+    order = [info.get("symbol") for info in ports.get("cv_out", ())]
+    if order:
+        out.sort(key=lambda s: order.index(s.port) if getattr(s, "port", None) in order else len(order))
+    return out
 
 
 def modulator_destinations(chain_manager, zctrl=None):
@@ -329,7 +336,29 @@ def modulator_destinations(chain_manager, zctrl=None):
     if current in ids:
         ids.remove(current)
         ids.insert(0, current)
-    return [(names.get(i, f"Chain {i}"), i) for i in ids] + [("New modulation chain...", None)]
+    titles = [names.get(i, f"Chain {i}") for i in ids]
+    labels = []
+    for i, title in zip(ids, titles):
+        if titles.count(title) > 1:
+            # chains of the same title ("Modulation"): told apart by their modulators
+            title = f"{title} ({_modulator_names(chain_manager, i) or 'empty'})"
+        labels.append(title)
+    return list(zip(labels, ids)) + [("New modulation chain...", None)]
+
+
+def _modulator_names(chain_manager, chain_id, most=3):
+    chain = getattr(chain_manager, "chains", {}).get(chain_id)
+    try:
+        procs = chain.get_modulators()
+    except AttributeError:
+        return ""
+    names = []
+    for p in procs:
+        try:
+            names.append(p.get_name())
+        except Exception:
+            names.append(getattr(p, "name", "?"))
+    return ", ".join(names[:most]) + (", ..." if len(names) > most else "")
 
 
 def binding_refusal(manager, source, zctrl):

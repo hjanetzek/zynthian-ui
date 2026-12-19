@@ -77,6 +77,9 @@ class Chain:
     def is_modulation(self):
         return self.modulation
 
+    def get_modulators(self):
+        return list(self.procs) if self.modulation else []
+
     def get_processors(self):
         return self.procs
 
@@ -241,6 +244,10 @@ def test_add_modulator_destination_no_one_or_several_modulation_chains(world):
     world.cm.chains[5] = Chain(5, "Wobble", [], modulation=True)
     world.cm.current_modulation = 5
     assert mui.modulator_destinations(world.cm, z) == [("Wobble", 5), ("Mods", 3), ("New modulation chain...", None)]
+    # the same title: told apart by their modulators
+    world.cm.chains[5].title = "Mods"
+    assert mui.modulator_destinations(world.cm, z) == [("Mods (empty)", 5), ("Mods (LFO 1, MIDI CC 1)", 3),
+                                                       ("New modulation chain...", None)]
     # none: a new one
     del world.cm.chains[5]
     world.cm.chains[3].modulation = False
@@ -258,6 +265,21 @@ def test_modulator_outputs_main_output_first(world):
         ["zm:40:gate", "zm:40:velocity", "zm:40:pitch", "zm:40:aftertouch"]
     assert mui.modulator_outputs(world.mm, world.syn1) == []
     assert mui.modulator_outputs(None, proc) == []
+
+
+def test_modulator_outputs_cv_outputs_in_port_order(world, monkeypatch):
+    from zyngine.zynthian_modulation import PortSource
+    proc = Proc(41, 3, "AMS LFO", [])
+    for port in ("rect", "sine", "tri"):
+        world.mm.register_source(PortSource(PortSource.make_id(41, port), "cv", 41, port, owner=proc))
+    monkeypatch.setattr(world.mm, "renderer_running", lambda: True)
+    monkeypatch.setattr(world.mm, "refresh_port_sources", lambda: None)
+    monkeypatch.setattr(world.mm, "_mod_ports", lambda pid: {"cv_out": [{"symbol": "sine"}, {"symbol": "tri"},
+                                                                        {"symbol": "rect"}]})
+    assert [s.port for s in mui.modulator_outputs(world.mm, proc)] == ["sine", "tri", "rect"]
+    # without the renderer: no plugin ports
+    monkeypatch.setattr(world.mm, "renderer_running", lambda: False)
+    assert mui.modulator_outputs(world.mm, proc) == []
 
 
 def test_binding_refusal_says_why(world):

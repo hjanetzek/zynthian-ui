@@ -273,11 +273,22 @@ Rectangle {
             }
         }
 
+        // A new modulator (SELECT), learn: always shown, above the sources (a long list scrolls)
+        Row {
+            id: addRow
+            visible: root.mv.supported
+            y: bindingsCol.height + root.m
+            width: parent.width
+            spacing: root.m
+            Btn { text: "Add Modulator"; lit: true; width: (addRow.width - root.m) / 2; onTapped: root.mv.addModulator() }
+            Btn { text: "Learn source..."; width: (addRow.width - root.m) / 2; onTapped: root.mv.learnSource() }
+        }
+
         // The sources to add
         Flickable {
             id: srcFlick
             visible: root.mv.supported
-            y: bindingsCol.height + root.m
+            y: addRow.y + addRow.height + root.m
             width: parent.width
             height: parent.height - y
             clip: true
@@ -337,8 +348,6 @@ Rectangle {
                         }
                     }
                 }
-                Btn { text: "Add Modulator"; lit: true; width: (srcFlow.width - root.m) / 2; onTapped: root.mv.addModulator() }
-                Btn { text: "Learn source..."; width: (srcFlow.width - root.m) / 2; onTapped: root.mv.learnSource() }
             }
         }
     }

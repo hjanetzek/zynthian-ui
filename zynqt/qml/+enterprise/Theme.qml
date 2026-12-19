@@ -143,17 +143,12 @@ ThemeBase {
     fontScale: 1.2
     motion: true
     minLabelPx: 10
-    // Chain control's grid: pill headers filled in the sections' colours (the keys' palette)
-    controlGridHeaderFilled: true
+    // Chain control's grid: the sections' colours (the keys' palette)
     controlGridColors: ["#fe972c", "#bbc6cb", "#8e6790", "#7e5edb", "#e5af46", "#b08bb2"]
     controlGridGap: 4
-    // A single-processor chain's voices apart: orange, then peach, lilac, lavender
-    controlGridGroupColors: ["#ffb366", "#b08bb2", "#a48ae6", "#fe972c"]
-    // The encoders' cell: a blue-gray frame and cap; page headers numbered
+    // The encoders' cell: a blue-gray frame
     controlGridCurrent: "#bbc6cb"
     controlGridCurrentWidth: 2
-    controlGridCurrentCap: 6
-    controlGridPageTag: "number"
     // Values large and pale (the number read on stage), names on one line
     controlCellValueScale: 1.3
     controlCellNameLines: 1

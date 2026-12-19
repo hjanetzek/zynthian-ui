@@ -150,7 +150,6 @@ QtObject {
     }
 
     // ---- v5 layout: the page list and four controllers ----
-    readonly property bool gridLayout: false
     readonly property bool gridPagesLayout: controlLayout === "grid" || controlLayout === "grid4x2"
     readonly property bool gridShown: controlLayout !== "v5"
     readonly property bool sidebarShown: true

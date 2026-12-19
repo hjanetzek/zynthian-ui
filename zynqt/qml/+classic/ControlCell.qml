@@ -1,11 +1,11 @@
 // classic (and galactica, enterprise: their plates, colours and the controlGrid* tokens): a cell of
-// chain control's grid (ControlGrid, docs/qt-control-grid.md) as a plate: the name at the top (two
+// chain control's Grid layouts (GridPages) as a plate: the name at the top (two
 // lines at most, elided), the MIDI binding at the top right, the value text above a bar along the
 // bottom in the page's section colour: continuous values from the zero of ranges across it (in
 // segments with controlCellSegments), a list one segment per label (the value's lit; long lists a
 // marker), a toggle a lamp lit when on, a trigger an outlined button. A slot of a page without a
 // controller is a recessed plate; a cell without a page is not drawn. Read-only controllers and
-// select mode are dimmed. Same properties as the tk cell; the touch is shared (ControlCellTouch).
+// select mode are dimmed. Same properties as the tk cell; the touch is shared (GridCellTouch).
 import QtQuick
 import ".."
 

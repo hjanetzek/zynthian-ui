@@ -1,5 +1,5 @@
 // Touch on a cell of chain control's Grid layouts (GridPages, docs/qt-grid-layout.md),
-// as ControlCellTouch with the place across a wide cell (an envelope: the stage under the
+// with the place across a wide cell (an envelope: the stage under the
 // finger): drag up / down changes it like an encoder (one step per 8 px; the active row stays),
 // a tap selects its row (and switches a toggle, presses a trigger, steps a list, opens a file
 // controller's file selector; while MIDI learning: learns it), a momentary pad is held while

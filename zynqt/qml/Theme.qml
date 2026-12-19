@@ -100,7 +100,6 @@ ThemeBase {
     paletteBlue: tkColor("midi", "#19b1f7")
     paletteGreen: tkColor("hl", "#00c000")
     palettePurple: tkColor("alt", "#ff00ff")
-    controlGridList: 0.2
 
     // Shapes and type: square plates, Audiowide
     radius: 0

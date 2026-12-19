@@ -1,10 +1,10 @@
-// slate: a cell of chain control's grid and of the Grid layouts (ControlGrid, GridPages)
+// slate: a cell of chain control's Grid layouts (GridPages)
 // drawn as the Electra's controls on a dark card (no outline): a continuous value in
 // large type over a fader bar (track: the page's colour at 30 %, the value from the origin in the
 // colour), the name in small caps below; a list its label over a row of dots (the current one
 // lit); a toggle / trigger an Electra pad (a dark shade of the colour, lighter with the lit strip
 // at its left when on) with the value inside. Same properties as tk's cell (ControlCell.qml),
-// the touch shared (ControlCellTouch).
+// the touch shared (GridCellTouch).
 import QtQuick
 import ".."
 

@@ -11,7 +11,7 @@ Rectangle {
     clip: true
 
     onViewChanged: if (view && wave.width > 0) view.setSize(wave.width, wave.height)
-    // (two views share the model: chain control's and the grid layouts' overlay, ControlGrid)
+    // (two views share the model: chain control's and the Grid layouts' overlay, GridPages)
     onVisibleChanged: if (visible && view && wave.width > 0) view.setSize(wave.width, wave.height)
 
     Item {

@@ -647,14 +647,16 @@ exact three-touch path and screenshots' context: docs/qt-grid-layout.md "Modulat
 - **"Add Modulator"** (the detail view, Qt): a new modulator bound to the controller.
   1. Where it goes (`modulator_destinations`, the one place of this rule): no modulation chain: a
      new one ("Modulation"); exactly one: that one; several: a choice, their titles with the
-     current one first, then "New modulation chain...".
+     current one first (chains of the same title with their modulators: "Modulation (LFO 1, AMS
+     LFO)"), then "New modulation chain...".
   2. The modulator picker: ADD → Modulation's engine list (its categories: LFO, Random, MIDI,
      Envelope, Sequencer, Utility, Lua Sources; the ZM built-ins and the LV2 modulators; the
      "Disabled (N)" entries), as chain options' "Add modulator" (`ui.modify_chain` with an
      `on_done` callback instead of showing the new processor).
   3. Back to chain control of the controller's chain (the processor shown before) and its detail
      view; the modulator's output (`modulator_outputs`: a ZM modulator's in their order, a
-     plugin's CV outputs while the renderer runs) bound at +0.50, modulate, and selected. Several
+     plugin's CV outputs in port order while the renderer runs) bound at +0.50, modulate, and
+     selected. Several
      outputs the controller can take (ZM Note: gate, velocity, pitch, aftertouch; a plugin's CV
      outputs): a choice, the first selected; BACK leaves the modulator unbound.
   4. Refused (`binding_refusal`: a Python source onto a CV input, one writer per controller,

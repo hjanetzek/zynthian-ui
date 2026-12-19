@@ -642,10 +642,11 @@ column. Envelope cells: the first stage's controller only.
   four slots (a long press puts it there; a "bind to..." from a lanes page doesn't);
 - right: its bindings, each a row: the source's name and live value (a tap: a ZM LFO's rate and
   shape), the depth as a bipolar fader (drag; the middle is 0, snaps there within ±0.03; wheel:
-  ±0.01), "Mod" / "Set" (mode), "✕" (remove); under them the sources not bound yet (a tap binds
-  at +0.50), "Add Modulator" (SELECT: a modulation chain if there are several, the modulator
-  picker of ADD → Modulation, its output bound and selected: docs/modulation.md "UX"), "Learn
-  source..." (the learn mode's source stage for this controller: move a lane or a MIDI CC);
+  ±0.01), "Mod" / "Set" (mode), "✕" (remove); under them, always shown, "Add Modulator"
+  (SELECT: a modulation chain if there are several, the modulator picker of ADD → Modulation,
+  its output bound and selected: docs/modulation.md "UX") and "Learn source..." (the learn
+  mode's source stage for this controller: move a lane or a MIDI CC); then the sources not bound
+  yet, a list that scrolls (a tap binds at +0.50);
 - a controller that can't be modulated says why (`unsupported_reason`: file, trigger, no range,
   "<engine> doesn't take modulation ...");
 - encoders while shown: 0 the base, 1 the selected binding's depth (0.01 per detent), 2 the

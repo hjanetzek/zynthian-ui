@@ -367,9 +367,10 @@ Python configures; no value passes through Python.
 
 ### jalv: the order port
 
-Our jalv fork, branch `automation-order` (on `automation`): with **`--automation-order`** jalv
-registers an audio input `automation_in` that carries nothing (never read; JACK metadata
-`signal-type` = `order`) and prints `#AUT> order <port>` before its prompt. A connection to it makes
+Our jalv fork, branch `ease` (since b899277, packaged as zynthian-jalv 1.12.1_git20261219; the
+work was on `automation-order`): with **`--automation-order`** jalv registers an audio input
+`automation_in` that carries nothing (never read; JACK metadata `signal-type` = `order` only with
+`--jack-metadata`, as for its other ports) and prints `#AUT> order <port>` before its prompt. A connection to it makes
 JACK and PipeWire run the writer first in each cycle. Autoconnect never gives it chain audio (by
 its name and the metadata; a mono plugin's order port would otherwise get the right channel).
 
@@ -458,11 +459,11 @@ Arch VM (4 vCPUs, Threadripper 3960X host), 48 kHz, jackd2 (dummy) and PipeWire 
 
 ### Packaging (phase 2)
 
-- **jalv**: the packages (nura-builds, arch-builds `zynthian-jalv`) need the branch
-  `automation-order` (on `automation`, which they have as 1.12.1_git20261215). Without it every ring
-  target runs at +1 period (measured: constant, correct).
-- `libzynmod.so` and `libzyntpi.so` aren't built by the recipes yet (phase 1 note): without
-  libzyntpi there's no ring at all, without libzynmod no renderer.
+- **jalv**: the order port is in jalv's `ease` branch since b899277, packaged as zynthian-jalv
+  1.12.1_git20261219 (Arch; Nura nura-builds 789b590). An older jalv has no order port: every ring
+  target then runs at +1 period (measured: constant, correct).
+- `libzynmod.so` and `libzyntpi.so` are built by both recipes' zynlibs loops (arch-builds ccbd9f4,
+  nura-builds 0306e74): without libzyntpi there's no ring at all, without libzynmod no renderer.
 
 ### Not in phase 2
 

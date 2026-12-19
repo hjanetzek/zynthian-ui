@@ -70,7 +70,8 @@ While modulated, zynthian owns the base: a plugin GUI change of that parameter i
 - `PortSource`: a plugin's LV2 CV output or control output (`proc:<id>:<symbol>`), stored, for
   the native renderer only ([zynmod.md](zynmod.md)): never computed in Python (its value is the
   renderer's monitor value, for the UI). CV outputs are offered while the renderer runs, as sources
-  of CV inputs (phase 1); control outputs later.
+  of CV inputs (phase 1) and of the controllers of jalvs with an automation ring (phase 2); control
+  outputs later.
 
 ## CV inputs as targets (the native renderer)
 
@@ -82,6 +83,21 @@ with the maths of this file; the tick never computes it. Depth and base changes 
 at once (`set_binding_depth()`, the controller's value). Bindings that would close a loop in the
 JACK graph are refused (`binding_refusal()`, `last_refusal`). Without the renderer nothing of this
 is offered and the rest works as before.
+
+## CV sources on jalv controllers (the native renderer)
+
+With the renderer ([zynmod.md](zynmod.md) "Phase 2") a CV output also modulates an ordinary
+controller of a jalv that has an automation ring (below, "Timed automation"): a control port or an
+LV2 parameter. The renderer writes the values into the jalv's ring itself (its own ring, records
+stamped with JACK frames, a SET and a ramp per cycle), with the maths of this file; the tick never
+computes such a binding.
+- **One writer per controller**: a controller a CV source drives takes no LFO, MIDI CC or lane,
+  and one modulated by those takes no CV source (`binding_refusal()`); remove the other binding
+  first. (A restored state with both: the renderer drives it, the Python sources' bindings wait.)
+- The base (the controller's value) goes to the renderer, not to jalv's stdin; the indicator shows
+  the renderer's effective value (`mod_offset`, from its monitor), as for CV inputs.
+- Without the ring (an older jalv, `ZYNTHIAN_MODULATION_TIMED=0`) a CV source isn't offered for
+  the controller; without the renderer the binding is dormant.
 
 ## Timed sources
 
@@ -175,6 +191,11 @@ seconds). jalvs with **`--automation-fd`** (our fork, branch `automation`: `src/
   at each (re)start (`tpi_generation`: the controllers' segments start over). Without the option
   in `jalv -h`, without libzyntpi, without `#AUT> ready`, or with
   `ZYNTHIAN_MODULATION_TIMED=0` the engine uses stdin as before.
+- **The modulation renderer** (zynmod, [zynmod.md](zynmod.md) "Phase 2") writes ring 1 itself, for
+  the controllers CV sources drive: the engine keeps the memfd open for it, and passes
+  `--automation-order` where `jalv -h` lists it (`#AUT> order PORT`: jalv's order port, connected
+  from `zynmod:order_out`, so its records are due in the same cycle). Such a controller is the
+  renderer's only: the tick leaves it alone (one writer per controller).
 - **Records.** One ring per writer and kind: timed records (ring 0), ASAP records (ring 2). The
   target is the control index of `set N` (`zctrl.graph_path`). `SET` (a value at a time),
   `RAMP` (from the value at its start to its value at start + duration; `LOG`: geometric, for
@@ -260,7 +281,7 @@ Every ZS3 (and so a snapshot's `zs3-0`) gets a `"modulation"` key, next to its M
 | `zctrl.supports_modulation()` | offer modulation only where it works |
 | `set_binding_depth(b, depth)` | a binding's depth (the renderer's fast path for its bindings) |
 | `binding_refusal(source, zctrl)`, `last_refusal` | why a source can't be bound to a target ("" if it can) |
-| `renderer_running()`, `refresh_port_sources()`, `cv_target(proc_id, symbol)`, `cv_targets_of(processor)`, `poll_renderer()`, `renderer_stats()` | the native renderer: CV sources and CV inputs ([zynmod.md](zynmod.md)) |
+| `renderer_running()`, `refresh_port_sources()`, `cv_target(proc_id, symbol)`, `cv_targets_of(processor)`, `poll_renderer()`, `renderer_stats()`, `renderer_owns(zctrl)`, `renderer_area_info(proc_id)` | the native renderer: CV sources, CV inputs, jalv controllers through the ring ([zynmod.md](zynmod.md)) |
 | `stats` | ticks, sends, deferred sends, tick time |
 
 The Qt UI's learn UX is below ("UX"); scripts can drive the manager through `tools/zyninject.sh`.

@@ -1,14 +1,14 @@
 # zynmod: LV2 CV and control-output modulation
 
 zynmod is the native modulation renderer (`zynlibs/zynmod`, a JACK client in zynthian's
-process). It reads modulation sources (phase 1: LV2 CV outputs; later jalv control outputs, Anton
-lanes, LFOs, MIDI CC), applies the bindings of [modulation.md](modulation.md) (depth, curve,
-limits, the target's value mapping) and writes the targets (phase 1: LV2 CV inputs; later jalv's
-automation ring, MIDI CC). The design and the phases are in zynthian-stuff
+process). It reads modulation sources (LV2 CV outputs; later jalv control outputs, Anton lanes,
+LFOs, MIDI CC), applies the bindings of [modulation.md](modulation.md) (depth, curve, limits, the
+target's value mapping) and writes the targets (LV2 CV inputs, phase 1; jalv's control ports and
+LV2 parameters through jalv's automation ring, phase 2; later MIDI CC). The design and the phases are in zynthian-stuff
 `research/2026-12-18-lv2-modulation-renderer-design.md`.
 
-This file describes what exists so far: phase 0 (metadata, autoconnect, the model) and phase 1
-(the renderer with CV => CV bindings).
+This file describes what exists so far: phase 0 (metadata, autoconnect, the model), phase 1
+(the renderer with CV => CV bindings) and phase 2 (CV => jalv controllers through the ring).
 
 ## Phase 0: port metadata, autoconnect, the model
 
@@ -305,4 +305,173 @@ Kept for later phases (the design's §7): jalv control and parameter targets thr
 (slot 1, phase 2), jalv's output ring and control-output sources (3), Anton lanes and native LFOs
 with a hash-based random S&H (4), MIDI CC sources and targets bypassing zmop (5), jalv sub-block
 splitting (6). Not built either: the design's "routed" shortcut (a direct JACK connection for an
-identity binding), a pool of spare ports for learn, order ports, ring targets with +P in loops.
+identity binding), a pool of spare ports for learn. (Ring targets, order ports and +P in loops:
+phase 2, below.)
+
+## Phase 2: CV => jalv controllers, through jalv's automation ring
+
+A CV output of any LV2 plugin modulates an ordinary controller of a jalv (a control port or an LV2
+parameter, `patch:Set`): the renderer writes the values into the jalv's timed automation ring
+([modulation.md](modulation.md) "Timed automation"; jalv's `src/tpi.h`) with JACK frames on them.
+Python configures; no value passes through Python.
+
+```
+  AMS_LFO-01:outSine ──► zynmod:cv_in_0 ─┐ callback: the maths per sample;         jalv (AMS_VCF-01)
+  (a CV source)                          └ per cycle a SET + RAMP per target ──► ring 1 ──► "freq" (control port)
+                         zynmod:order_out ───────────────────────────────────────► AMS_VCF-01:automation_in
+                                          (no data: runs zynmod before the jalv, records due in the same cycle)
+```
+
+### The library
+
+- **Areas.** `zynmod_area_open(fd, order_port)`: the memfd the jalv engine made for the jalv
+  (`--automation-fd`); zynmod maps it itself (its own mapping, unmapped only after the callback left
+  it, so a jalv restart or the engine freeing its area can't pull it away), checks it (`tpi_check`)
+  and claims ring 1 (`TPI_SLOT_RENDERER`) with its pid: a free ring only, so there is one writer
+  per ring. `zynmod_area_close(slot)` removes its targets too. 32 areas.
+- **Ring targets.** `zynmod_target_tpi(area, control, map, base, flags)`: a control index (jalv's
+  `set N`) with the controller's value mapping (`zynmod_map`, as phase 1) and base, flags
+  `ZYNMOD_TPI_LOG` (geometric ramps: a logarithmic controller with min > 0) and
+  `ZYNMOD_TPI_DISCRETE` (toggles, ticks, labels, integers: no ramps). Target slots 32..127 (the CV
+  targets keep 0..31).
+- **Records per cycle** (the callback, after computing every target's value per sample with the
+  phase 1 maths):
+  - a continuous target: `SET` of the value at the cycle's first frame, and a `RAMP` to the value
+    at its last frame (`dur_us` = P − 1 frames) when it moves within the cycle; nothing while the
+    value holds;
+  - a discrete target: a `SET` at each frame the (mapped) value changes, at most 8 per cycle (then
+    the latest at its frame);
+  - all `TPI_FRAMES`, stamped `f0 + d`: **d = 0 while the order edge exists, else d = P** (below);
+  - sorted by frame per area and written with one `tpi_write` per area and cycle.
+  
+  jalv evaluates the ring at each block start (its phase 1): the plugin sees the value of its
+  block's first frame, a staircase of P frames. The ramps are there for jalv's sub-block splitting
+  (the design's phase 6) and keep a segment going when the renderer stops.
+- **Hand-over and recovery.**
+  - A new target sends its records every cycle for `ZYNMOD_TPI_SETTLE_MS` (50 ms): records of
+    another writer still due (the modulation tick's, at most `TIMED_LEAD` = 15 ms ahead) can't
+    leave a stale value behind.
+  - A reader that isn't attached (`n_targets` 0) or whose `reader_alive` doesn't move for
+    `ZYNMOD_TPI_STALL_MS` (100 ms: jalv paused, e.g. during a state restore) isn't written to; when
+    it counts again everything is sent again. The same after a full ring (records lost are counted).
+  - A removed target gets a `SET` of its base and a `RELEASE` at the table swap (from the callback:
+    still the ring's only writer). `zynmod_end()` writes the same as ASAP records after the client
+    stopped, and unclaims the rings.
+- **The order output** `zynmod:order_out` (audio, zeros, `signal-type` = `order`), registered at
+  init. **The edge** of an area is the JACK connection `order_out` => its order port: zynmod checks
+  it on the configuration side (`zynmod_gc`, after a connection changed: JACK's port-connect
+  notification only bumps a counter) and the callback stamps by it. `zynmod_area_set_order(slot,
+  mode)`: −1 from the connection (default), 0 no edge, 1 edge (tests, offline). `zynmod_area_info`:
+  edge, delay, stalls, records, lost, and the ring's written/read/dropped/late/applied.
+- `ZYNMOD_VERSION` 2.
+
+### jalv: the order port
+
+Our jalv fork, branch `automation-order` (on `automation`): with **`--automation-order`** jalv
+registers an audio input `automation_in` that carries nothing (never read; JACK metadata
+`signal-type` = `order`) and prints `#AUT> order <port>` before its prompt. A connection to it makes
+JACK and PipeWire run the writer first in each cycle. Autoconnect never gives it chain audio (by
+its name and the metadata; a mono plugin's order port would otherwise get the right channel).
+
+### The manager
+
+- **What is offered** (`binding_refusal()`): a CV output binds to CV inputs (phase 1) and to every
+  controller of a jalv with an automation ring that the ring can automate
+  (`engine.timed_target_ok()`; `_ring_engine()`). Without the ring (an older jalv,
+  `ZYNTHIAN_MODULATION_TIMED=0`, no libzyntpi) a CV source isn't offered for the controller
+  ("its engine has no automation ring"). The pickers (`list_sources`, `target_choices`, learn) ask
+  the manager for every pair.
+- **One writer per controller.** A controller with a CV source's binding takes no Python source
+  (LFO, MIDI CC, lane) and the other way round. A state that has both (restored) is rendered: the
+  tick leaves the controller alone (`_r_owned`) and the Python sources' bindings wait.
+- **The configuration** (`_sync_renderer`): the CV sources, the jalvs' areas (opened from
+  `engine.timed_automation_fd()`, with `engine.timed_automation_order_port()`), the ring targets
+  (control index `zctrl.graph_path`, `zynmod.map_of`, `zynmod.tpi_flags_of`, the base), the
+  bindings; one commit; the routes (the CV ones and `zynmod:order_out` => the jalv's order port).
+  Checked again every second while the renderer renders and when a jalv's area changed (a restart:
+  the new area is opened, the old one closed).
+- **The edge or +1 period.** The renderer is one JACK node: an edge zynmod => jalv T closes a loop
+  when T reaches one of the renderer's CV sources through the JACK graph (or is one). Then there's
+  no route and the area is set to no edge: its records are stamped one period ahead, a constant
+  latency of P instead of 0. A jalv without an order port (an older package) gets the same. Ring
+  bindings are never refused for loops, and CV bindings' loop check (phase 1) counts only CV
+  targets.
+- **Base and echo.** The controller's value is the base: the jalv engine sends it to the renderer
+  (`zctrl.mod_renderer.renderer_base_changed()`), never to stdin. The monitor gives
+  `zctrl.mod_offset` (the indicator, `get_effective_value()`) and the base a "set" binding made
+  (kept and stored, not sent back), as for CV inputs. jalv prints no `#CTR>` for automated
+  controls, and `ignore_engine_fb_modulated()` holds while `mod_offset` is set.
+- **The jalv engine** keeps the area's memfd open (the renderer maps it from it), passes
+  `--automation-order` where `jalv -h` lists it and reads `#AUT> order`. Once the ring is ready it
+  asks jalv for its `controls` and learns every control index from the answer (values ignored):
+  before, an index was only known after the controller's first echo, and a controller that never
+  changed couldn't be written through the ring at all.
+- **Hand-over from the tick.** A controller the tick modulated (an LFO) that a CV source takes over
+  is dropped from the tick without a release; the renderer's records follow every cycle for 50 ms.
+  The other way (the CV binding removed): the renderer's base + `RELEASE`, then the tick starts
+  its own segments.
+- Without the renderer: dormant bindings (stored), as in phase 1.
+
+### Tests (phase 2)
+
+- `tests/native/zynmod/test_tpi.py` (offline, a memfd area and a fake reader): the records per
+  cycle with and without the edge, the values equal to `zynmod_eval` (log mapping, exp curve,
+  limits), nothing while a value holds after settling, discrete SETs at their frames, CV and ring
+  targets and two areas in one table, one writer per ring, no reader / a stall / a full ring,
+  releases (also of a "set" binding), `zynmod_end`'s ASAP releases.
+- `tests/native/zynmod/test_jack.py`: `order_out` and its metadata; a JACK client reading the ring
+  as jalv does: with the connection each cycle's SET carries its own first frame's value (0 frames),
+  without it the value of one period before, nothing late; the RT-safety check (no allocation in
+  the callback) with ring targets written and released.
+- `tests/unit/test_modulation_renderer_ring.py`: the manager (configuration, routes, one writer,
+  hand-over, base, monitor, loops and old jalvs without an edge, restarts, fallbacks, pickers).
+  `test_jalv_timed_automation.py`: the engine's fd, `--automation-order`, the base hook.
+  `test_autoconnect_cv_ports.py`: order ports get no audio, the order route.
+- jalv: `meson test` (`test_tpi_ring`, `test_tpi_time`) and `test/test_automation_e2e.py`, now with
+  the order port (a same-cycle writer: 0 frames connected, one period not connected, nothing late).
+
+### Measured (zynthian-stuff `results/2026-12-19-zynmod-p2`)
+
+Arch VM (4 vCPUs, Threadripper 3960X host), 48 kHz, jackd2 (dummy) and PipeWire 1.6.12, P = 128 and
+256; a frame-counter probe's CV => zynmod (identity) => tpi-probe's control port and parameter:
+
+| Case | Latency at each block start (frames) |
+|---|---|
+| order edge (jalv `--automation-order`, connected) | **0** at every block (1874-3748 blocks per run), control port and parameter |
+| no edge (not connected), the packaged jalv without an order port, a loop (no edge) | **P** at every block (256 / 128): constant |
+| the edge made anyway in a loop | 1 frame, every record late: why it is never made |
+
+- No jitter, no late, lost or dropped records (one VM xrun at P = 128: its cycle's records late).
+  jalv's per-block evaluation adds its staircase within each block (0..P−1 frames).
+- **Maths**: AMS LFO => exp curve, log mapping 20..20000 => the probe: the value at every block start
+  equals `zynmod_eval` of the LFO's sample at that frame (float32), control port and parameter.
+- **A real filter**: AMS LFO => AMS VCF's control `freq`: every record applied, none late.
+- **CPU** (the callback's mean): 64 ring bindings, each target changing every cycle (a SET and a
+  RAMP each): 27-33 µs at P = 128, 56-61 µs at P = 256, 1.0-1.2 % of the period (phase 1's 64 CV
+  bindings: 22-50 µs). The reading jalv: +0.06-0.1 % CPU for 32 records per cycle.
+- **jalv**: `meson test` and `test_automation_e2e.py` (with the order port) pass under
+  pipewire-jack and jackd2.
+- **In zynthian** (Qt UI, PipeWire): AMS LFO + AMS VCF, outSine bound to the VCF's `freq` through the
+  manager: the routes (CV and order edge) made by autoconnect, the order port has no other source,
+  edge on, records applied and none late, the base to the renderer, an LFO refused on `freq`; the
+  chain removed: everything gone.
+
+### Packaging (phase 2)
+
+- **jalv**: the packages (nura-builds, arch-builds `zynthian-jalv`) need the branch
+  `automation-order` (on `automation`, which they have as 1.12.1_git20261215). Without it every ring
+  target runs at +1 period (measured: constant, correct).
+- `libzynmod.so` and `libzyntpi.so` aren't built by the recipes yet (phase 1 note): without
+  libzyntpi there's no ring at all, without libzynmod no renderer.
+
+### Not in phase 2
+
+- jalv control outputs as sources (the output ring and `automation_out`, phase 3); native LFOs,
+  Anton lanes and MIDI CC in the renderer (4, 5): until then an LFO or MIDI CC on a jalv controller
+  goes the tick's way, and can't share a controller with a CV source.
+- The order edge is read from the JACK connections at the configuration side's next check (≤ 20 ms
+  after the connection changed): a few cycles around a change may be stamped with the old delay.
+- Continuous ring targets are computed per sample though only the first and last frame are written
+  (a saving for later); `TPI_DUR_FRAMES` (ramp durations in frames) isn't used: µs, rounded.
+- The renderer is still one JACK node: a jalv that is both a CV source and a ring target of the
+  renderer gets no edge (+P), and CV cascades stay refused (phase 1).

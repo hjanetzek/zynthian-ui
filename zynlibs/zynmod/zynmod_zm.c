@@ -250,65 +250,104 @@ static inline double pitch_value(int note, int lo, int hi) {
  * Rendering a chunk
  * ------------------------------------------------------------------------------------------- */
 
+/* A clocked modulator's parameters at a sample (from the parameters as the ZM engine converts them) */
+typedef struct {
+    zm_clockset cs;
+    int retrigger;
+    double phase;               /* LFO: 0..1 */
+    int shape;                  /* LFO */
+    uint32_t seed;              /* voice 0's */
+    double smoothing;           /* Random: 0..1 */
+    int unipolar;
+} zm_cset;
+
+static inline void cset_eval(zm_cset* s, const zm_params* p, uint32_t i, int bpb) {
+    clockset(&s->cs, p, i, bpb);
+    s->retrigger = par(p, ZYNMOD_ZP_RETRIGGER, i) != 0.0;
+    s->phase = pymod(par(p, ZYNMOD_ZP_PHASE, i), 360.0) / 360.0;
+    int shape = pyint(par(p, ZYNMOD_ZP_SHAPE, i));
+    s->shape = shape < 0 ? 0 : (shape >= ZM_N_SHAPES ? ZM_N_SHAPES - 1 : shape);
+    s->seed = zynmod_voice_seed((uint32_t)pyint(par(p, ZYNMOD_ZP_SEED, i)), 0);
+    double sm = par(p, ZYNMOD_ZP_SMOOTHING, i);
+    s->smoothing = sm < 0.0 ? 0.0 : (sm > 1.0 ? 1.0 : sm);
+    s->unipolar = pyint(par(p, ZYNMOD_ZP_POLARITY, i)) != 0;
+}
+
+static const int clocked_params[] = {ZYNMOD_ZP_RATE, ZYNMOD_ZP_SYNC, ZYNMOD_ZP_DIVISION, ZYNMOD_ZP_RETRIGGER,
+                                     ZYNMOD_ZP_PHASE, ZYNMOD_ZP_SHAPE, ZYNMOD_ZP_SEED, ZYNMOD_ZP_SMOOTHING,
+                                     ZYNMOD_ZP_POLARITY};
+
+/* Python's x % 1.0: the fraction x - floor(x) (exact in binary floating point: the same value) */
+static inline double frac1(double x) {
+    return x - floor(x);
+}
+
 static void render_clocked(int kind, zm_state* st, const zm_params* p, const zm_clock* ck, const zm_midi_ev* ev,
                            int n_ev, uint32_t n, double* out) {
     zm_pos* vp = &st->pos[0];
     zm_voice_event vev[ZM_ALLOC_MAX_EVENTS];
     int e = 0;
-    zm_clockset cs;
+    /* the parameters once per chunk, per sample only while one of them is a target (a cascade) */
+    int dynamic = 0;
+    for (unsigned k = 0; k < sizeof clocked_params / sizeof clocked_params[0]; ++k)
+        dynamic |= p->pv[clocked_params[k]] != NULL;
+    zm_cset s;
+    cset_eval(&s, p, 0, ck->bpb);
+    /* the hash of the last cycle numbers (the same value while the cycle and the seed are) */
+    int64_t h_n = INT64_MIN, h0_n = INT64_MIN;
+    uint32_t h_seed = 0, h0_seed = 0;
+    double h_v = 0.0, h0_v = 0.0;
+#define HASH(SEED, N, CN, CSEED, CV)                                                                                   \
+    ((CN) == (N) && (CSEED) == (SEED) ? (CV) : ((CN) = (N), (CSEED) = (SEED), (CV) = zynmod_hash_unit((SEED), (N))))
     for (uint32_t i = 0; i < n; ++i) {
         double t = (double)(ck->frame + i) / ck->rate;
         double B = ck->beat0 + (double)i * ck->bpf;
-        clockset(&cs, p, i, ck->bpb);
+        if (dynamic && i)
+            cset_eval(&s, p, i, ck->bpb);
         for (; e < n_ev && ev[e].frame <= i; ++e) {
             /* notes only while retrigger is on (notes_wanted) */
-            if (par(p, ZYNMOD_ZP_RETRIGGER, i) == 0.0)
+            if (!s.retrigger)
                 continue;
             int k = note_input(st, &ev[e], vev, 0);
             for (int j = 0; j < k; ++j) {
                 if (vev[j].kind != ZM_VEV_ON || vev[j].legato || vev[j].voice != 0)
                     continue;
                 if (kind == ZYNMOD_ZM_LFO)
-                    lfo_restart(vp, &cs, t, B);
+                    lfo_restart(vp, &s.cs, t, B);
                 else
-                    random_restart(vp, &cs, t, B);
+                    random_restart(vp, &s.cs, t, B);
             }
         }
-        double c = position(vp, &cs, t, B);
+        double c = position(vp, &s.cs, t, B);
         double v;
         if (kind == ZYNMOD_ZM_LFO) {
-            double phase = pymod(par(p, ZYNMOD_ZP_PHASE, i), 360.0) / 360.0;
-            int shape = pyint(par(p, ZYNMOD_ZP_SHAPE, i));
-            shape = shape < 0 ? 0 : (shape >= ZM_N_SHAPES ? ZM_N_SHAPES - 1 : shape);
-            double x = c + phase;
-            if (shape == ZM_N_SHAPES - 1) {
-                uint32_t seed = zynmod_voice_seed((uint32_t)pyint(par(p, ZYNMOD_ZP_SEED, i)), 0);
-                v = zynmod_hash_unit(seed, (int64_t)floor(x)) * 2.0 - 1.0;
-            } else {
-                v = zynmod_shape(shape, pymod(x, 1.0));
+            double x = c + s.phase;
+            if (s.shape == ZM_N_SHAPES - 1) {
+                int64_t nn = (int64_t)floor(x);
+                v = HASH(s.seed, nn, h_n, h_seed, h_v) * 2.0 - 1.0;
             }
+            else
+                v = zynmod_shape(s.shape, frac1(x));
         } else {
-            uint32_t seed = zynmod_voice_seed((uint32_t)pyint(par(p, ZYNMOD_ZP_SEED, i)), 0);
             double nf = floor(c);
             int64_t nn = (int64_t)nf;
-            v = zynmod_hash_unit(seed, nn) * 2.0 - 1.0;
-            double s = par(p, ZYNMOD_ZP_SMOOTHING, i);
-            s = s < 0.0 ? 0.0 : (s > 1.0 ? 1.0 : s);
-            if (s > 0.0) {
+            v = HASH(s.seed, nn, h_n, h_seed, h_v) * 2.0 - 1.0;
+            if (s.smoothing > 0.0) {
                 double f = c - nf;
-                if (f < s) {
-                    double v0 = zynmod_hash_unit(seed, nn - 1) * 2.0 - 1.0;
-                    double k = f / s;
+                if (f < s.smoothing) {
+                    double v0 = HASH(s.seed, nn - 1, h0_n, h0_seed, h0_v) * 2.0 - 1.0;
+                    double k = f / s.smoothing;
                     k = k * k * (3.0 - 2.0 * k);
                     v = v0 + (v - v0) * k;
                 }
             }
         }
-        if (pyint(par(p, ZYNMOD_ZP_POLARITY, i)) != 0)
+        if (s.unipolar)
             v = (v + 1.0) * 0.5;
         if (out)
             out[i] = v;
     }
+#undef HASH
 }
 
 static void render_cc(zm_state* st, const zm_params* p, const zm_midi_ev* ev, int n_ev, uint32_t n, double* out,

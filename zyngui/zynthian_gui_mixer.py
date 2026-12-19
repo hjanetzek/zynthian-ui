@@ -757,8 +757,9 @@ class zynthian_gui_mixer_strip():
                     else:
                         strip_txt = SPEAKER_ICON
                 elif self.chain.is_midi():
-                    if self.chain.audio_thru:
-                        strip_txt = f"{MICROPHONE_ICON}{QUAVER_ICON}"   # Add microphone icon for MIDI+Audio chains
+                    # Add microphone icon for MIDI+Audio chains, and synths with audio inputs once one is set
+                    if self.chain.audio_thru or self.chain.audio_in and self.chain.synth_takes_audio():
+                        strip_txt = f"{MICROPHONE_ICON}{QUAVER_ICON}"
                     else:
                         strip_txt = f"{QUAVER_ICON} "
                     if 0 <= self.chain.midi_chan < 16:

@@ -5,6 +5,7 @@ import os
 
 import zynautoconnect
 from zynqt.screens.base import SelectorScreen, entry, separator
+from zyngui.zynthian_audio_out_data import audio_inputs_label
 
 
 class ChainOptions(SelectorScreen):
@@ -36,6 +37,14 @@ class ChainOptions(SelectorScreen):
             processors.append(entry("Add MIDI-FX processor", lambda e: self.add_processor("MIDI Tool"), level=True,
                                     info="Add a MIDI effects processor to the end of this chain.",
                                     icon="midi_processor.png"))
+        if chain.synth_takes_audio():
+            # A synth with audio inputs (docs/architecture.md "Synths with audio inputs"): no input
+            # until one is picked
+            processors.append(entry(f"Audio input ({audio_inputs_label(chain)})...",
+                                    lambda e: self.ui.show_screen("audio_in"), level=True,
+                                    info="The audio inputs this chain's synth gets (its exciter, carrier or "
+                                         "external input). None by default.",
+                                    icon="audio_input.png"))
         if chain.is_audio():
             processors.append(entry("Add Audio-FX processor", lambda e: self.add_processor("Audio Effect"), level=True,
                                     info="Add an audio effects processor to the end of this chain.",

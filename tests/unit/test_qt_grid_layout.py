@@ -91,6 +91,9 @@ class Chain:
     def is_audio(self):
         return False
 
+    def synth_takes_audio(self):
+        return False
+
 
 class Bridge(QtCore.QObject):
     processorControllersChanged = QtCore.Signal()

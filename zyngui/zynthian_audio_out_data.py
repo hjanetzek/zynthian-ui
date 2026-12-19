@@ -109,6 +109,15 @@ def audio_in_list(chain, capture_ports):
     return list_data
 
 
+def audio_inputs_label(chain):
+    """The chain's audio inputs as a short label: "none", "1+2", "1+2, 3" (as get_input_pairs
+    pairs them)"""
+    inputs = [str(i) for i in chain.audio_in]
+    if not inputs:
+        return "none"
+    return ", ".join("+".join(inputs[i:i + 2]) for i in range(0, len(inputs), 2))
+
+
 def alsa_input_controls(state_manager, port_name):
     """Symbols of the ALSA mixer controls of capture port port_name ("system:capture_N"), for
     the audio levels screen; empty for other ports"""

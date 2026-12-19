@@ -171,6 +171,24 @@ Item {
                                             height: 2
                                             color: Theme.connector
                                         }
+                                        // A synth's audio input beside its MIDI input: down, then into
+                                        // the line to the synth below (as Tk's chain manager draws it)
+                                        Rectangle {
+                                            visible: node.modelData.mergeDown === true
+                                            x: parent.width / 2 - 1
+                                            y: parent.height
+                                            width: 2
+                                            height: root.vSpacing / 2 + 1
+                                            color: Theme.connector
+                                        }
+                                        Rectangle {
+                                            visible: node.modelData.mergeDown === true
+                                            x: -root.hSpacing - root.blockWidth / 2
+                                            y: parent.height + root.vSpacing / 2
+                                            width: root.blockWidth + root.hSpacing + 1
+                                            height: 2
+                                            color: Theme.connector
+                                        }
 
                                         Label {
                                             anchors.fill: parent

@@ -28,6 +28,7 @@ import os
 import zynautoconnect
 from zyngui import zynthian_gui_config
 from zyngui.zynthian_gui_selector_info import zynthian_gui_selector_info
+from zyngui.zynthian_audio_out_data import audio_inputs_label
 
 # ------------------------------------------------------------------------------
 # Zynthian Chain Options GUI Class
@@ -69,6 +70,12 @@ class zynthian_gui_chain_options(zynthian_gui_selector_info):
         if self.chain.is_midi():
             self.list_data.append((self.midifx_add, None, "Add MIDI-FX processor",
                                     ["Add a MIDI effects processor to this the end of this chain.", "midi_processor.png"]))
+
+        if self.chain.synth_takes_audio():
+            # A synth with audio inputs (docs/architecture.md "Synths with audio inputs")
+            self.list_data.append((self.audio_input, None, f"Audio input ({audio_inputs_label(self.chain)})...",
+                                   ["The audio inputs this chain's synth gets (its exciter, carrier or external input). None by default.",
+                                    "audio_input.png"]))
 
         if self.chain.is_audio():
             self.list_data.append((self.audiofx_add, None, "Add Audio-FX processor",
@@ -140,6 +147,10 @@ class zynthian_gui_chain_options(zynthian_gui_selector_info):
         self.zyngui.show_confirm(f"Do you want to restore MIDI CC bindings to defaults for ALL controls in ALL processors within chain: {self.chain.get_name()}?",
             self.zyngui.chain_manager.restore_default_midi_binding,
             self.chain.chain_id)
+
+    def audio_input(self):
+        self.zyngui.screens['audio_in'].set_chain(self.chain)
+        self.zyngui.show_screen('audio_in')
 
     def move_chain(self):
         if self.parent:

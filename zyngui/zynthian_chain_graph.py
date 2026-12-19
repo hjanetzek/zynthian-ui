@@ -52,7 +52,9 @@ def _add_node(nodes, chain_idx, row, title, chain_id, proc="", slot=None, idx=No
 def build_chain_graph(chain_manager):
     """The chains as graph: nodes[chain_idx][row] is the list of (parallel) nodes in that row.
     Rows: chain options, MIDI input, MIDI processors, synths or MIDI output, audio input, audio
-    processors, audio output. Returns (nodes, rows): rows is the largest number of rows."""
+    processors, audio output. A synth with audio inputs has its audio input beside the row above it
+    (the MIDI input or the last MIDI tool). Returns (nodes, rows): rows is the largest number of
+    rows."""
     nodes = []
     rows = 0
     for chain_idx, chain in enumerate(chain_manager.chains.values()):
@@ -87,6 +89,10 @@ def build_chain_graph(chain_manager):
             rows = max(rows, row)
             continue
         if chain.synth_slots:
+            if chain.synth_takes_audio() and row > 0:
+                # A synth with audio inputs (docs/architecture.md "Synths with audio inputs"): its
+                # audio input beside the MIDI input (or the last MIDI tool), both feeding the synth
+                _add_node(nodes, chain_idx, row - 1, "Audio Input", chain_id, "audio_in")
             # Synths
             for slot_idx, slot in enumerate(chain.synth_slots):
                 for proc_idx, processor in enumerate(slot):

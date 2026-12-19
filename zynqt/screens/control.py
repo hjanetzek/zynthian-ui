@@ -962,10 +962,12 @@ class ChainControl(QObject):
 
     @Property(bool, notify=processorsChanged)
     def hasAudioIn(self):
-        """Audio input routing (as the Tk sidebar: chains with audio thru, not the main chain)"""
+        """Audio input routing (as the Tk sidebar: chains with audio thru, not the main chain, and
+        chains whose synth has audio inputs)"""
         chain = self.chain_manager.get_active_chain()
-        return bool(self.special_processor is None and chain and chain.audio_thru and chain.zynmixer_proc
-                    and chain.zynmixer_proc.eng_code != "MR")
+        return bool(self.special_processor is None and chain
+                    and (chain.audio_thru and chain.zynmixer_proc and chain.zynmixer_proc.eng_code != "MR"
+                         or chain.synth_takes_audio()))
 
     @Property(bool, notify=processorsChanged)
     def isAudio(self):
@@ -1030,6 +1032,10 @@ class ChainControl(QObject):
                 add("Modulation Strip", chain.modulation_proc, ("mod", 0))
             return nodes
         if chain.synth_slots:
+            if chain.synth_takes_audio():
+                # A synth with audio inputs: its audio input just before it
+                # (docs/architecture.md "Synths with audio inputs")
+                add("Audio Input", "audio_in")
             for i, slot in enumerate(chain.synth_slots):
                 for proc in slot:
                     add(proc.get_name(), proc, ("synth", i))

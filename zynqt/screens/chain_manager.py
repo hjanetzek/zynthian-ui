@@ -93,10 +93,14 @@ class ChainManager(QObject):
         graph = []
         for chain_idx, column in enumerate(self.nodes):
             rows = []
-            for row in column:
+            for row_idx, row in enumerate(column):
+                below = len(column[row_idx + 1]) if row_idx + 1 < len(column) else 0
+                # (a synth's audio input, beside its MIDI input: a line into the synth below)
                 rows.append([{"title": n["title"], "kind": node_kind(n),
                               "bypassed": bool(not isinstance(n["proc"], str) and n["proc"].is_bypassed()),
-                              "isDst": n["is_dst"]} for n in row])
+                              "isDst": n["is_dst"],
+                              "mergeDown": n["proc"] == "audio_in" and 0 < below <= col}
+                             for col, n in enumerate(row)])
             chain_id = column[0][0]["chain_id"]
             chain = self.chain_manager.chains.get(chain_id)
             graph.append({"chainId": chain_id, "rows": rows, "pinned": chain_idx >= self._pinned,

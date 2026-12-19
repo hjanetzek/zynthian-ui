@@ -197,14 +197,21 @@ def test_renderer_amount_fast_path_and_hold_table(cv_world, cv_manager):
     assert r.bindings[slot]["depth"] == pytest.approx(-0.2)
 
 
-def test_chain_activity_is_the_largest_source_value(world, manager):
+def test_chain_activity_is_the_largest_bound_source_value_after_the_amount(world, manager):
+    world.add(1, FakeEngine(), cutoff={"value_min": 0.0, "value_max": 1.0, "value": 0.5})
     p1 = world.add(5, FakeEngine())
     p2 = world.add(6, FakeEngine())
     owned_source(manager, "a", p1, -0.75)
     owned_source(manager, "b", p2, 0.25)
+    owned_source(manager, "idle", p2, 1.0)                          # bound to nothing
     owned_source(manager, "c", world.add(7, FakeEngine()), 1.0)    # another chain's
-    chain = types.SimpleNamespace(get_processors=lambda: [p1, p2])
-    assert manager.chain_activity(chain) == pytest.approx(0.75)
+    for sid in ("a", "b", "c"):
+        manager.add_binding(sid, (1, "cutoff"), depth=0.1)
+    mm = strip(amount=0.5)
+    chain = types.SimpleNamespace(get_processors=lambda: [p1, p2], modulation_proc=mm)
+    assert manager.chain_activity(chain) == pytest.approx(0.375)    # 0.75 x 0.5
+    mm.strip_hold = True
+    assert manager.chain_activity(chain) == 0.0
     assert manager.chain_activity(types.SimpleNamespace(get_processors=lambda: [])) == 0.0
 
 

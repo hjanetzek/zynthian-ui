@@ -735,12 +735,22 @@ class ModulationManager:
             self.wake.set()
 
     def chain_activity(self, chain):
-        """A modulation chain's activity for its strip's meter: the largest |value| of the sources
-        its processors own (0..1; the renderer's monitor for CV outputs, the latest value for
-        Python ones), 0.0 without values"""
+        """A modulation chain's activity for its strip's meter, as a mixer strip's after its fader:
+        the largest |value| of the bound sources its processors own (those that modulate something;
+        the renderer's monitor for CV outputs, the latest value for Python ones) x the strip's
+        amount; 0.0 while it holds or without values"""
         procs = set(id(p) for p in chain.get_processors()) if chain is not None else set()
+        scale = 1.0
+        mm = getattr(chain, "modulation_proc", None)
+        if mm is not None:
+            from zyngine.zynthian_engine_modulation_strip import strip_scale
+            scale = strip_scale(mm)
+            if scale is None:
+                return 0.0
         level = 0.0
         for source in list(self.sources.values()):
+            if not source.bound:
+                continue
             proc = getattr(source, "owner", None)
             if proc is None and isinstance(source, PortSource):
                 proc = self._processor(source.proc)
@@ -756,7 +766,7 @@ class ModulationManager:
                 level = max(level, min(1.0, abs(float(value))))
             except (TypeError, ValueError):
                 pass
-        return level
+        return level * scale
 
     def add_binding(self, source_id, target, depth=0.5, mode="modulate", curve="linear", lo=0.0, hi=1.0):
         """Bind a source to a target controller: a zctrl, or (processor id, symbol).

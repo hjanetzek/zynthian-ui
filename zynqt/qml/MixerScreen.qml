@@ -459,7 +459,9 @@ Item {
                         anchors.bottom: parent.bottom
                         width: parent.width
                         height: parent.height * v
-                        color: v > 0.95 ? "#f00000" : (v > 0.8 ? "#c8c800" : "#00c800")
+                        // (a modulation chain's activity: not a level in dB, its own colour)
+                        color: strip.isModulation ? Qt.lighter(Theme.nodeModulation, 1.6)
+                             : v > 0.95 ? "#f00000" : (v > 0.8 ? "#c8c800" : "#00c800")
                     }
                 }
             }

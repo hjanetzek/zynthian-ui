@@ -543,7 +543,16 @@ Item {
                         width: parent.width
                         height: Math.round(parent.height * dpm.v)
                         clip: true
+                        Rectangle {   // a modulation chain's activity: not a level in dB
+                            visible: strip.isModulation
+                            anchors.bottom: parent.bottom
+                            width: dpm.width
+                            height: dpm.height
+                            radius: 2
+                            color: Qt.lighter(Theme.nodeModulation, 1.6)
+                        }
                         Rectangle {
+                            visible: !strip.isModulation
                             anchors.bottom: parent.bottom
                             width: dpm.width
                             height: dpm.height
@@ -566,6 +575,7 @@ Item {
                         color: dpm.h >= 0.97 ? Theme.meterHigh : (dpm.h >= 0.8 ? Theme.meterMid : Theme.meterLow)
                     }
                     Rectangle {   // clip lamp
+                        visible: !strip.isModulation
                         y: -dpm.lamp - 2
                         width: parent.width
                         height: dpm.lamp

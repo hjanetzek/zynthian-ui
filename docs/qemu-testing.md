@@ -547,7 +547,7 @@ tools/switch_ui.sh -V tomita    # upstream zynthian-ui (Tk) instead of the Qt UI
 - Without it (upstream's code, e.g. the Tk VM's `zynthian-ui-tomita`, which ignores the variable;
   or a device): webconf's bridge, `tools/zynctl.sh --url ws://localhost:WEBCONF/zynws state`
   (WEBCONF: the VM's forwarded webconf port; on a Nura device `ws://HOST.local:8080/zynws`, webconf
-  listens on 8080 there). Nura's webconf (zynthian-webconf `nura` branch) has the bridge without a
+  listens on 8080 there). Nura's webconf (zynthian-webconf `ease` branch, formerly `nura`) has the bridge without a
   login; upstream's webconf (tomita) asks for its login unless the root password is the default one
   (`--password`, see the zynthian-operator skill).
 

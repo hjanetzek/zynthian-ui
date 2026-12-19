@@ -5,7 +5,7 @@ as zynthian adds them; -e enables them.
 
 Usage: rescan_plugins.sh [-e PATTERN]... [-l]                    this desktop (desktop/run_checkout.sh'"'"'s
                                                                  configuration: ~/.config/zynthian)
-       rescan_plugins.sh [-c CONFIG] [-H HOST] [-u USER] [-P PORT] [-V] [-e PATTERN]... [-l]
+       rescan_plugins.sh [-c CONFIG] [-H HOST] [-u USER] [-P PORT] [-V | --vm NAME] [-e PATTERN]... [-l]
                                                                  a device or the QEMU VM (-V)
 
   -e PATTERN  enable the plugins whose engine key or URI contains PATTERN (case-insensitive;
@@ -30,7 +30,7 @@ tool_opt() {
 	esac
 }
 remote=0
-for a do case $a in -H* | -V | -P* | -c* | -u*) remote=1 ;; esac; done
+for a do case $a in -H* | -V | -P* | -c* | -u* | --vm | --vm=*) remote=1 ;; esac; done
 parse_common "$@"
 shift $((OPTIND - 1))
 [ $# -eq 0 ] || usage 1

@@ -233,7 +233,8 @@ modulation chain one whose strip is an **MM** processor, the **modulation strip*
 - **ADD → Modulation:** the modulators by category; the one chosen starts a new modulation chain
   (no MIDI channel).
 - **Chain options** of a modulation chain: "Add modulator", "MIDI channel (…)" (the list offers
-  "none").
+  "none"), "Modulation..." (the matrix filtered to the chain); of other chains "Modulated
+  by..." (the same, below).
 - **Chain manager:** a modulation chain is a column in its own colour (theme token
   `nodeModulation`): its header, a row per modulator, the strip ("Modulation Strip") at the bottom.
 - **Mixer:** its strip without a zynmixer channel: fader = amount, mute = hold, the meter its
@@ -244,7 +245,124 @@ modulation chain one whose strip is an **MM** processor, the **modulation strip*
   modulator"; their controllers on the chain's control pages; their outputs on the slot's
   "Lanes" page ("bind to...") and in the source picker, grouped by modulation chain. The detail
   view's "New LFO" and MIDI CC learn make them ("ZM modulators").
-- Not yet: presets of ZM modulators, a "Modulated by" view, the matrix and the graph layer.
+- **Chain pane** (chain control's side column, daw layout): a modulation chain's modulators (each
+  with how many targets it has) and its strip; under the processors of other chains their
+  modulations ("The chain pane", below).
+- **The modulation matrix** ("The modulation matrix", below): main menu "Modulation", the chain
+  options' "Modulated by..." / "Modulation...".
+- Not yet: presets of ZM modulators, the chain manager's modulation layer (M4/M5), the strip
+  optional in the mixer.
+
+## The binding model
+
+Views of the bindings (the matrix, the chain pane; later the chain manager's modulation layer)
+read one model, UI independent: `zyngui/zynthian_mod_graph.py` (design §2.1, step M3; tests
+`tests/unit/test_mod_graph.py`).
+
+- **How a binding is evaluated**, `ModulationManager.binding_path(b)` → `(path, latency, reason)`,
+  from the renderer's configuration (the same that decides a ring target's order edge or +P):
+
+  | path | when | latency |
+  |---|---|---|
+  | `renderer-cv` (`PATH_CV`) | a CV output to a CV input | `exact` |
+  | `renderer-ring` (`PATH_RING`) | a CV output to a jalv controller through its automation ring | `exact` with the order edge, `+P` without (no order port, or the jalv feeds one of the renderer's CV sources: a loop) |
+  | `tick` (`PATH_TICK`) | a Python source (ZM modulators, lanes, MIDI CC) | `tick` (about 10-25 ms) |
+  | `routed` (`PATH_ROUTED`) | reserved: a direct JACK connection (patch chains, design §3) | |
+
+  latency `""`: the binding can't run on its path (refused); `reason` says why (a feedback loop,
+  no renderer, a target its source can't drive, a second writer on a controller). For `+P` the
+  reason says why there is no edge. A held binding or one whose source is away gets the path it
+  would take.
+- **The change signal:** `manager.generation` counts the changes of the bindings' structure
+  (bindings, sources, a modulation chain's hold, the renderer's paths: a loop or an edge coming or
+  going on a resync); `add_listener(fn)` / `remove_listener(fn)`: `fn(manager)` after each, with
+  the manager's lock held, from any thread (only flag or queue there). Depths, the amount and the
+  sources' values aren't changes: views poll them (≤ 50 Hz). The Qt views compare the generation
+  at their tick and rebuild only when it moved.
+- **The graph:** `build_mod_graph(manager, chain_manager)` → `ModGraph`:
+  - `sources` (`SourceNode`: id, name, label, kind, bipolar, present, proc_id, proc_name,
+    chain_id, chain_name, group), in this order: the modulation chains' (`modulation`), the source
+    processors of other chains (`instrument`: lanes, CV outputs), then `external` ones (no
+    processor, or one that is gone); by chain, processor, output. CV outputs only while the
+    renderer runs (as the pickers). A binding's source that isn't registered is a node too
+    (`present` False, under the processor its id names);
+  - `targets` (`TargetNode`: key (proc id, symbol), name, label, cv, zctrl (None: away), proc,
+    chain), the bound controllers and CV inputs by chain, processor, controller order;
+  - `edges` (`Edge`), one per binding in the manager's order: source, target, binding, depth,
+    effective (depth × its modulation chain's amount; None while held), mode, curve, lo, hi, path,
+    latency and `state`: `active`, `dormant` (its source or target away), `held` (its modulation
+    chain holds: "<chain> holds"), `refused` (the reason from `binding_path`);
+  - `edges_of_source(id)`, `edges_of_target(key)`, `edges_of_processor(proc_id)`,
+    `edges_of_chain(chain_id)` (an end in the chain), `source(id)`, `target(key)`, `chains`
+    (chain id → (title, is modulation)), `generation` (the manager's when built).
+- **On top of it:** `matrix_rows(graph, by, chain_id)` (the matrix's rows), `pane_entries(graph,
+  proc_id, limit=3)` (a processor's modulations for the chain pane), `modulator_counts(graph,
+  proc_id)`, `modulator_page(manager, chain_manager, source_id)` → (chain id, processor, page): the
+  page that shows a source's modulator (`lanes` for a Lua Source's lanes, its slot's "Lanes" page;
+  else `controls`, its controller pages: a ZM modulator's, a plugin's).
+
+## The modulation matrix
+
+The screen "Modulation" (`zynqt/screens/modulation_matrix.py`, `zynqt/qml/ModulationMatrixScreen.qml`;
+design §2.2; tests `tests/unit/test_qt_modulation_matrix.py`), the main editor of the bindings:
+
+```
+ [By target] [By source]  [Chain: All chains ▾]
+ ▌Bass                                                                   [+]
+    JC303                                                                [+]
+      Cutoff        [+] ◀ LFO 1            ─────┼──█▌──  +0.45  mod  lin  (tick)
+      Accent        [+] ◀ AMS LFO: Sine    ─────┼█▌───   +0.25  mod  lin  (exact)
+    AMS VCF                                                              [+]
+      Frequency Mod [+] ◀ AMS LFO: Sine    ──▌──┼─────   +0.60  mod  lin  (exact)
+```
+
+- **Rows:** by target, the bound controllers and CV inputs grouped by chain and processor, a row
+  per binding (its source; several sources on one controller: a row each, the controller's name on
+  the first); by source, the sources grouped by chain and processor (modulation chains first), a
+  row per binding (its target), unbound sources as rows with "+". The **chain filter** keeps the
+  bindings with an end in the chain (a target in it, or a source of it): "Modulated by" for an
+  instrument chain.
+- **A binding row:** the other end, the depth bar (from the middle) with the live value's marker
+  (the source's value × depth), the depth, the mode (`mod` / `set`), the curve, the latency badge
+  (`exact`, `+P`, `tick`, `—` refused). Refused, dormant and held ones are greyed out with their
+  state and reason instead of the bar.
+- **Touch:** a tap on a binding opens its controller's detail view (chain control's
+  ModulationDetail on the target's chain, the binding selected); Close or BACK returns to the
+  matrix. A long press removes it (confirmed). "+" on a target: the source picker (`list_sources`
+  with the target, grouped as the detail view's; "New LFO"); on a processor: its controllers
+  (`target_choices`), then the source picker; on a chain (by target): its processors first; on a
+  source: the target picker (`target_choices` with the source, by chain and processor); on a
+  modulation chain (by source): "Add modulator". A tap on a header is its "+". The wheel: depth.
+- **Encoders and keys** (kits, the V5 keypad): the select knob / ↑ ↓ the row, knob 2 the selected
+  binding's depth (0.01 a detent), ← → the depth (0.05), SELECT a tap, bold SELECT a long press,
+  knob 1 the grouping, knob 0 the chain filter; OPT: by target / by source, the chain, remove the
+  selected binding.
+- **Opened from** the main menu ("Modulation", the cell of Tk's Capture Workflow, which the Qt UI
+  doesn't have), the chain options ("Modulated by..." of an instrument chain, "Modulation..." of a
+  modulation chain: filtered to the chain) and the chain pane (a processor's collapsed
+  modulations). `ui.show_modulation_matrix(chain_id=None, by=None)`.
+- **Updates:** the rows are rebuilt only when the manager's generation moved (polled at 20 Hz while
+  shown); the depths and live values are lists of their own, polled at the same rate, so the rows'
+  delegates stay.
+
+## The chain pane
+
+Chain control's side column in the daw layout (`ChainSidePane.qml`, `ChainControl.chainPaneNodes`;
+tests `tests/unit/test_qt_chain_pane_modulation.py`):
+
+- **A modulation chain:** Chain Options, its modulators (with "→ N targets": how many bindings
+  their outputs have) and the strip ("Modulation Strip"), in the modulation colour
+  (`nodeModulation`). The keypad layout's side chain (Tk's, `chainNodes`) lists them too.
+- **Other chains:** under each processor its modulations, one item per binding ("LFO 1 → Cutoff",
+  "AMS LFO: Sine → Frequency Mod"): indented, smaller (two lines at most), in `nodeModulation`
+  (tk: the block; Slate: the strip at the left, no caps); held, dormant or refused ones greyed
+  like a bypassed node. More than three under a processor collapse to one item, "N modulations".
+- **Touch:** a tap on a modulation opens its modulator's page: the source processor in its chain
+  (a ZM modulator's controller page, a plugin's pages; a Lua Source's "Lanes" page in the Grid
+  layout); a tap on a collapsed item the matrix filtered to the chain; a long press the binding's
+  detail view. The nodes keep their taps (`paneNodeTapped`, `paneNodeLongPressed` map the items to
+  `nodeTapped` / `nodeLongPressed`).
+- The items follow the manager's generation (chain control's 50 ms tick) and the chain's changes.
 
 ## ZM modulators
 
@@ -437,6 +555,7 @@ Every ZS3 (and so a snapshot's `zs3-0`) gets a `"modulation"` key, next to its M
 | `binding_refusal(source, zctrl)`, `last_refusal` | why a source can't be bound to a target ("" if it can) |
 | `renderer_running()`, `refresh_port_sources()`, `cv_target(proc_id, symbol)`, `cv_targets_of(processor)`, `poll_renderer()`, `renderer_stats()`, `renderer_owns(zctrl)`, `renderer_area_info(proc_id)` | the native renderer: CV sources, CV inputs, jalv controllers through the ring ([zynmod.md](zynmod.md)) |
 | `source_strip(source)`, `source_scale(source)`, `effective_depth(b)`, `is_held(b)`, `strip_changed(mm)`, `chain_activity(chain)` | modulation chains: a source's strip, its amount (None: held), a binding's effective depth, a strip changed, a chain's activity |
+| `binding_path(b)`, `generation`, `add_listener(fn)`, `remove_listener(fn)` | the binding model: a binding's path, latency and reason; the change signal ("The binding model") |
 | `stats` | ticks, sends, deferred sends, tick time |
 
 The Qt UI's learn UX is below ("UX"); scripts can drive the manager through `tools/zyninject.sh`.

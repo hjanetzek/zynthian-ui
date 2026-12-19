@@ -460,6 +460,9 @@ class zynthian_engine_jalv_base(zynthian_engine):
                 if line.startswith("error: invalid command"):
                     # A jalv without "save state" / "load state"?
                     self.state_cmd_feedback(None)
+                elif line.startswith("bypass=") and self.ctr_index_only_until:
+                    # (the end of the "controls" answer)
+                    self.ctr_index_only_until = 0.0
                 elif line == self.command_prompt:
                     logging.debug(f"PROMPT {self.jackname} >")
                 elif line:
@@ -486,7 +489,11 @@ class zynthian_engine_jalv_base(zynthian_engine):
                         logging.warning(f"Wrong controller value when parsing jalv output => {line}")
                         return
                 #logging.debug(f"#CTR> {symparts[1]} ({symparts[0]}) = {val}")
-                if zctrl.ignore_engine_fb_modulated():
+                if monotonic() < self.ctr_index_only_until:
+                    # The answer to learn_control_indices(): the indices only (its values may be
+                    # older than the bases zynthian has meanwhile sent)
+                    pass
+                elif zctrl.ignore_engine_fb_modulated():
                     # Modulated (or just was): the echo of an effective value must not become the base
                     pass
                 elif zctrl.get_ignore_engine_fb():
@@ -1294,6 +1301,7 @@ class zynthian_engine_jalv_base(zynthian_engine):
                 self.tpi_order_port = order.group(1) if order else None
             logging.info(f"jalv {self.jackname}: timed automation ({ready.group(2)} controls"
                          f"{', order port ' + self.tpi_order_port if self.tpi_order_port else ''})")
+            self.learn_control_indices()
         else:
             if output is not None:
                 error = re.search(r"^#AUT> error (.*)$", output, re.MULTILINE)
@@ -1319,6 +1327,20 @@ class zynthian_engine_jalv_base(zynthian_engine):
 
     def timed_automation_ready(self):
         return self.tpi is not None
+
+    ctr_index_only_until = 0.0  # until then (or the end of the answer) #CTR> lines give indices only
+
+    def learn_control_indices(self):
+        """Ask jalv for its controls ("controls"), to learn every control index (zctrl.graph_path)
+        at once: otherwise only an echo tells it, and a controller that never changed can't be
+        written through the ring (the modulation renderer's targets, the tick's timed records).
+        The answer's values are ignored"""
+        self.ctr_index_only_until = monotonic() + 2.0
+        try:
+            self.proc_cmd("controls")
+        except Exception as e:
+            self.ctr_index_only_until = 0.0
+            logging.warning(f"jalv {self.jackname}: can't ask for the control indices => {e}")
 
     def timed_automation_fd(self):
         """The area's memfd for the modulation renderer (it maps it itself), -1 without an area"""

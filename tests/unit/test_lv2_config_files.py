@@ -62,12 +62,18 @@ def load_engines_env(lv2, monkeypatch, tmp_path):
     return config, generated
 
 
+def without_zm(engines):
+    return {k: v for k, v in engines.items() if not k.startswith("ZM/")}
+
+
 def test_first_run_generates_the_engine_config_without_error(lv2, load_engines_env, caplog):
     config, generated = load_engines_env
     with caplog.at_level(logging.WARNING):
         engines = lv2.load_engines()
     assert generated == [{}]
-    assert engines == {"ZY": {"TITLE": "generated"}}
+    # (the ZM modulators' built-in entries come with every load)
+    assert without_zm(engines) == {"ZY": {"TITLE": "generated"}}
+    assert set(engines) - {"ZY"} == {"ZM/LFO", "ZM/Random", "ZM/CC", "ZM/Note"}
     assert not caplog.records
 
 
@@ -85,7 +91,7 @@ def test_engine_config_read_and_not_generated(lv2, load_engines_env):
     config, generated = load_engines_env
     (config / "engine_config.json").write_text(json.dumps({"AE": {"ID": "x", "TITLE": "a"}}))
     (config / "jalv" / "plugins.json").write_text(json.dumps({"OLD": {}}))
-    assert lv2.load_engines() == {"AE": {"ID": "x", "TITLE": "a"}}
+    assert without_zm(lv2.load_engines()) == {"AE": {"ID": "x", "TITLE": "a"}}
     assert generated == []
 
 

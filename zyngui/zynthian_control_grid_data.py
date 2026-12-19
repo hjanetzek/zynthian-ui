@@ -1,6 +1,6 @@
-"""Chain control's controller pages as a grid of cells (the Qt UI's grid layouts, inspired by the
-Electra One's control grid). UI independent: no Qt, no Tk, so other consumers (e.g. a later
-mapping onto a controller's pad grid) can share it. docs/qt-control-grid.md
+"""Chain control's controller pages as a grid of cells (first drawn by the Qt UI's grid4x6 /
+grid8x6 layouts, removed 2026-12-19; now DrivenByMoss's host pages map it onto a controller's
+pad grid). UI independent: no Qt, no Tk. docs/qt-control-grid.md
 
 The model:
 

@@ -32,6 +32,7 @@ from zynqt.screens.controller_options import show_controller_options
 
 
 LAYOUT_VAR = "ZYNTHIAN_QT_CONTROL_LAYOUT"
+LAYOUT_V5 = "v5"
 
 
 def tk_plot(z):
@@ -419,8 +420,8 @@ class ChainControl(QObject):
     selectPathChanged = Signal()
     controlLayoutChanged = Signal()
     chainPaneChanged = Signal()
-    # The grid layouts: show the selected page's widget over its cells (name and value text of
-    # the controller that changed; "": the page was selected)
+    # The Grid layouts: show the selected page's widget over its cells (name and value text of
+    # the controller that changed; "": the page was selected; Theme.gridPagesWidgetOverlay)
     gridWidgetPoke = Signal(str, str)
 
     def __init__(self, ui, parent=None):
@@ -504,35 +505,31 @@ class ChainControl(QObject):
         self.learnChanged.connect(self.selectPathChanged)
         self.modeChanged.connect(self.selectPathChanged)
         self.modeChanged.connect(self._apply_widget_sidebar)
-        # The layout (docs/qt-control-grid.md): "v5" (the page list and the four controllers in a
-        # column) or a grid of pages (grid4x6, grid8x6). The user's choice is
-        # ZYNTHIAN_QT_CONTROL_LAYOUT ("" or unset: the theme's default, Theme.controlLayout);
-        # themes without the grid (v4: Theme.controlGrid false) keep their own layout
-        # or the Grid pages modelled on the Electra One (grid, grid4x2: docs/qt-grid-layout.md)
-        from zynqt.screens.control_grid import ControlGridModel, LAYOUTS
+        # The layout: "v5" (the page list and the four controllers in a column) or the Grid
+        # pages modelled on the Electra One (grid, grid4x2: docs/qt-grid-layout.md). The user's
+        # choice is ZYNTHIAN_QT_CONTROL_LAYOUT ("" or unset: the theme's default,
+        # Theme.controlLayout); themes without the grid (v4: Theme.controlGrid false) keep their
+        # own layout
         from zynqt.screens.control_grid_pages import GridPagesModel, LAYOUTS as GRID_PAGES_LAYOUTS
         self._grid_pages_layouts = tuple(GRID_PAGES_LAYOUTS)
-        self._layouts = LAYOUTS + self._grid_pages_layouts
-        self.grid = ControlGridModel(self)
+        self._layouts = (LAYOUT_V5,) + self._grid_pages_layouts
         self.grid_pages = GridPagesModel(self)
         setting = os.environ.get(LAYOUT_VAR, "").strip()
         self._layout_setting = setting if setting in self._layouts else ""
-        self._theme_layout = "v5"
+        self._theme_layout = LAYOUT_V5
         self._theme_grid = True
         self._layout = self._effective_layout()
-        if self._is_grid():
-            self.grid.set_layout(self._layout)
-        elif self._is_grid_pages():
+        if self._is_grid_pages():
             self.grid_pages.set_layout(self._layout)
         # The owner of the shared selection: drivers' requests come here (any thread)
         gd.shared_selection.set_owner(self)
         gd.shared_selection.report_grid_layout(self._layout)
 
-    # The layout: the page list and four controllers (v5) or a grid of pages
+    # The layout: the page list and four controllers (v5) or the Grid pages
 
     def _effective_layout(self):
         if not self._theme_grid:
-            return "v5"
+            return LAYOUT_V5
         return self._layout_setting or self._theme_layout
 
     def _apply_layout(self):
@@ -540,10 +537,7 @@ class ChainControl(QObject):
         if layout == self._layout:
             return
         self._layout = layout
-        if self._is_grid():
-            self.grid.set_layout(layout)
-            self.grid.set_pages(self.pages.entries, self._page, self._cell)
-        elif self._is_grid_pages():
+        if self._is_grid_pages():
             self.grid_pages.set_layout(layout)
             if self._shown:
                 self._build()
@@ -563,7 +557,7 @@ class ChainControl(QObject):
     @Slot(str, bool)
     def setThemeLayout(self, default, grid):
         """The theme's default layout and whether it has the grid (Main.qml, at every QML load)"""
-        self._theme_layout = default if default in self._layouts else "v5"
+        self._theme_layout = default if default in self._layouts else LAYOUT_V5
         self._theme_grid = bool(grid)
         self._apply_layout()
 
@@ -605,17 +599,9 @@ class ChainControl(QObject):
     def controlLayout(self):
         return self._layout
 
-    def _is_grid(self):
-        """A grid layout of pages (grid4x6, grid8x6)"""
-        return self._layout in gd.LAYOUTS
-
     def _is_grid_pages(self):
         """A Grid layout modelled on the Electra One (grid, grid4x2)"""
         return self._layout in self._grid_pages_layouts
-
-    @Property(bool, notify=controlLayoutChanged)
-    def gridLayout(self):
-        return self._is_grid()
 
     @Property(bool, notify=controlLayoutChanged)
     def gridPagesLayout(self):
@@ -626,14 +612,14 @@ class ChainControl(QObject):
         return self.grid_pages
 
     def _grid_shown(self):
-        """A grid4x6/8x6 or Grid layout is shown instead of the page list and the controller column (a
-        page's widget shows over its cells for a while after a change: gridWidgetPoke)"""
-        return self._layout != "v5"
+        """A Grid layout is shown instead of the page list and the controller column (a page's
+        widget shows over its cells for a while after a change: gridWidgetPoke)"""
+        return self._layout != LAYOUT_V5
 
     def _poke_grid_widget(self, zctrl=None):
         """The selected page has a widget: show it over the page's cells in the grid, with the
         changed controller's name and value (none: the page was selected)"""
-        if self._layout == "v5" or not self._widget_type or not self._shown:
+        if self._layout == LAYOUT_V5 or not self._widget_type or not self._shown:
             return
         if zctrl is None:
             self.gridWidgetPoke.emit("", "")
@@ -644,19 +630,15 @@ class ChainControl(QObject):
     def gridShown(self):
         return self._grid_shown()
 
-    @Property(QObject, constant=True)
-    def gridModel(self):
-        return self.grid
-
     def zctrl_changed(self, zctrl):
         """A controller's value changed through one of the slots: every slot showing it"""
         for c in self.controllers:
             if c.zctrl is zctrl:
                 c.changed.emit()
-        if self._layout != "v5":
+        if self._layout != LAYOUT_V5:
             if self._widget_type and zctrl in self._page_zctrls:
                 self._poke_grid_widget(zctrl)
-            for p in (self.grid.proxies_of(zctrl) if self._is_grid() else self.grid_pages.proxies_of(zctrl)):
+            for p in self.grid_pages.proxies_of(zctrl):
                 p.changed.emit()
 
     # The processor list on the left (zynthian_gui_chain_control's sidebar): SHOW_SIDEBAR,
@@ -770,11 +752,8 @@ class ChainControl(QObject):
             self._build()
 
     def _refresh(self):
-        if self._is_grid():
+        if self._is_grid_pages():
             # The grid's cells, by comparing values (the slots below keep zctrl.is_dirty)
-            self.grid.poll()
-            proxies = self.grid.cells_shown()
-        elif self._is_grid_pages():
             self.grid_pages.poll()
             proxies = self.grid_pages.cells_shown()
         else:
@@ -830,9 +809,7 @@ class ChainControl(QObject):
         self._built_chain = chain
         self._page = -1
         self._cell = -1
-        if self._is_grid():
-            self.grid.set_pages(entries, -1 if page is None else page)
-        elif self._is_grid_pages():
+        if self._is_grid_pages():
             self.grid_pages.build(chain, processors, self.special_processor)
         if page is None:
             # No controller page (e.g. no audio levels on this device): empty slots
@@ -1182,8 +1159,6 @@ class ChainControl(QObject):
             logging.exception(f"widget of page '{entries[index]['title']}': {e}")
             self._widget_type = ""
             self._apply_widget_sidebar()
-        if self._is_grid():
-            self.grid.select_entry(index)
         self.pageChanged.emit()
         self._poke_grid_widget()
         self.ui.setup_zynpots(self)
@@ -1217,11 +1192,9 @@ class ChainControl(QObject):
             gd.shared_selection.report_grid_row(chain, -1, -1, -1, "")
 
     def report_window(self):
-        if not self._is_grid():
-            gd.shared_selection.report_window(self._chain_id(), 0, 0, "")
-        else:
-            g = self.grid.grid
-            gd.shared_selection.report_window(self._chain_id(), g.first_row, g.rows, self._layout)
+        """The shared selection's window: none (no layout scrolls a grid of pages by rows; the
+        Grid layout reports its row, report_grid_row)"""
+        gd.shared_selection.report_window(self._chain_id(), 0, 0, "")
 
     @property
     def cell(self):
@@ -1240,8 +1213,6 @@ class ChainControl(QObject):
         if not 0 <= slot < len(self._page_zctrls) or self._page_zctrls[slot] is None or slot == self._cell:
             return
         self._cell = slot
-        if self._is_grid():
-            self.grid.grid.select_slot(slot)
         self._report_page()
 
     # The Grid layouts (zynqt/screens/control_grid_pages.py): the model's selections show a
@@ -1343,8 +1314,7 @@ class ChainControl(QObject):
         if not self._shown or self._built_chain is not active:
             self._build()
         if kind == "window":
-            if self._is_grid():
-                self.grid.grid.scroll_to(first_row)
+            # (no layout scrolls a grid of pages by rows any more: nothing to move)
             return
         if kind == "grid_row":
             # shared_selection.request_grid_row: page is the slot's page, slot the Grid model's
@@ -1985,8 +1955,8 @@ class ChainControl(QObject):
     def refresh_bindings(self):
         for c in self.controllers:
             c.changed.emit()
-        if self._layout != "v5":
-            for c in (self.grid.cells if self._is_grid() else self.grid_pages.cells):
+        if self._layout != LAYOUT_V5:
+            for c in self.grid_pages.cells:
                 if c.zctrl is not None:
                     c.changed.emit()
 

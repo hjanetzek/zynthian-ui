@@ -160,7 +160,7 @@ def syms(cc):
 
 def test_layout_and_header(screen):
     cc, a, b, cm = screen
-    assert cc.controlLayout == "grid" and cc.gridPagesLayout and not cc.gridLayout and cc.gridShown
+    assert cc.controlLayout == "grid" and cc.gridPagesLayout and cc.gridShown
     em = cc.grid_pages
     assert [g["name"] for g in em.groups] == ["Lead", "Pad"] and em.groups[0]["current"]
     assert [(s["name"], s["kind"]) for s in em.slots] == [("Lead", "proc"), ("Mixer", "mixer")]
@@ -252,12 +252,10 @@ def test_switch_layouts_back(screen):
     cc, a, b, cm = screen
     cc.navigate("down")
     cc.navigate("down")
-    cc.set_layout_setting("grid4x6")
-    assert cc.gridLayout and not cc.gridPagesLayout
+    cc.set_layout_setting("v5")
+    assert cc.controlLayout == "v5" and not cc.gridPagesLayout and not cc.gridShown
     # the four controllers are the page's again
     assert syms(cc) == [z.symbol for z in a.procs[0].screens["Osc 1"]]
-    cc.set_layout_setting("v5")
-    assert cc.controlLayout == "v5"
     cc.set_layout_setting("grid4x2")
     assert cc.gridPagesLayout and cc.grid_pages.columns == 4 and cc.grid_pages.rows == 2
     assert all(c.span <= 4 for c in cc.grid_pages.model.cells)

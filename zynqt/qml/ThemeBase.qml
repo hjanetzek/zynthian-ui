@@ -387,24 +387,17 @@ QtObject {
     property color chainPaneBackground: sideChainBackground
     property real chainPaneGap: Math.max(2, Math.round(refHeight * 0.006))
     property real chainPaneTextPx: Math.max(10, Math.round(refHeight * 0.026))
-    // Chain control's grid layouts (ControlGrid, docs/qt-control-grid.md): the layout when the user
-    // chose none ("v5", "grid4x6", "grid8x6"), whether the theme has them (v4: false), the page
-    // list's part of the width beside the grid, the narrowest cell for which the list is shown,
-    // the gap between cells and pages, the sections' colours (by section: the chain's
-    // controllers, then each processor; empty: the selection colour), the page headers filled in
-    // the section's colour (dark text), the bar of continuous values in segments (0: one bar)
+    // Chain control's layouts: the layout when the user chose none ("v5", "grid", "grid4x2"),
+    // whether the theme has the Grid layouts (v4: false); the cells (ControlCell: GridPages,
+    // ModulationDetail): the gap between cells, the sections' colours (by section: the chain's
+    // controllers, then each processor; empty: the selection colour), the bar of continuous
+    // values in segments (0: one bar)
     property string controlLayout: "v5"
     property bool controlGrid: true
-    property real controlGridList: 0.18
-    property real controlCellMinWidth: 96
     property real controlGridGap: 3
     property var controlGridColors: ["#5a9ef0", "#f49500", "#03a598", "#c44795", "#f45c51"]
     // The chain controllers' section: a fixed colour of its own (the processors keep theirs)
     property color controlGridChainColor: "#d8d8d8"
-    property bool controlGridHeaderFilled: false
-    // A single-processor chain's voices / parts (pages grouped by their titles' first word,
-    // control_grid.page_groups) in these colours after the section's own (empty: one colour)
-    property var controlGridGroupColors: []
     property int controlCellSegments: 0
     // classic's cells: the value's size (times the classic size), the name's lines (1: shrunk
     // to fit one line, then elided)
@@ -412,12 +405,12 @@ QtObject {
     property int controlCellNameLines: 2
     // how long a page's widget shows over its cells after a change (ms)
     property int controlGridWidgetMs: 1800
-    // the Grid layouts (GridPages.qml): the page's widget over the active row after a change, as
-    // the grid4x6 / 8x6 layouts do. Off since 2026-12-09 (irritating on the Duet); in the daw
-    // layout the chain pane shows the widget in its lower half instead (ChainSidePane.qml)
+    // the Grid layouts (GridPages.qml): the page's widget over the active row after a change.
+    // Off since 2026-12-09 (irritating on the Duet); in the daw layout the chain pane shows the
+    // widget in its lower half instead (ChainSidePane.qml)
     property bool gridPagesWidgetOverlay: false
     // Third-party widgets (Tk code on the widget shim, zynqt/widget_shim.py) on chain control, in
-    // every layout (v5, grid4x6, grid8x6): "overlay" (over the page list / grid, collapsible),
+    // every layout (v5, grid, grid4x2): "overlay" (over the page list / grid, collapsible),
     // "lowerHalf" or "lowerThird" (that part of the screen; the list / grid above). The stock
     // widgets (envelope, filter, waveform, ...) keep their places. The setting
     // ZYNTHIAN_QT_THIRD_PARTY_WIDGET_PLACEMENT overrides it
@@ -426,10 +419,6 @@ QtObject {
     // controller drivers): a thin frame, subtle next to the page's frameActive
     property color controlGridCurrent: Qt.rgba(textOff.r, textOff.g, textOff.b, 0.5)
     property real controlGridCurrentWidth: 1
-    // the selected cell also gets a cap (a bar at its left edge) in controlGridCurrent: width, 0 none
-    property real controlGridCurrentCap: 0
-    // a page header's right side: the processor's name ("name") or the page's number ("number")
-    property string controlGridPageTag: "name"
     // Modulation (docs/modulation.md "UX"): a modulated controller's marker (the effective value
     // on a strip at the cell's bottom, ModulationMarker), the depth faders and live source values
     // of the detail view; the theme's MIDI activity colour unless a theme sets its own

@@ -5,10 +5,9 @@
 // of the screen width at the right; the side chain (zynthian_side_chain, a fifth of the width)
 // only in select mode. The page's widget below the list (audio file, envelope, filter: half of
 // it) or instead of it (the other widgets). The side chain's nodes other than processors open
-// their screens (Tk shows them as subscreens in place). In a grid layout (ZYNTHIAN_QT_CONTROL_LAYOUT
-// grid4x6 / grid8x6: ControlGrid, docs/qt-control-grid.md) the grid takes the page list's and the
-// controllers' place, except on pages with a widget; so do the Grid pages (grid,
-// grid4x2: GridPages, docs/qt-grid-layout.md). A controller's detail view (ModulationDetail:
+// their screens (Tk shows them as subscreens in place). In a Grid layout
+// (ZYNTHIAN_QT_CONTROL_LAYOUT grid, grid4x2: GridPages, docs/qt-grid-layout.md) the Grid pages
+// take the page list's and the controllers' place. A controller's detail view (ModulationDetail:
 // its modulation bindings and MIDI learn) covers it all while shown.
 import QtQuick
 
@@ -225,17 +224,6 @@ Rectangle {
             visible: root.cc.widgetType !== "" && root.cc.widgetType !== "tk" && !root.gridShown
         }
 
-        // The grid layouts: created when chosen
-        Loader {
-            id: gridView
-            width: parent.width
-            height: Math.floor(parent.height * (1 - root.tkReserve))
-            active: root.cc.gridLayout
-            enabled: !root.tkCovers && !root.cc.modulation.shown
-            visible: root.gridShown
-            sourceComponent: Component { ControlGrid { cc: root.cc } }
-        }
-
         // The Grid layouts: created when chosen
         Loader {
             id: gridPagesView
@@ -280,7 +268,7 @@ Rectangle {
         ControlOverlays {
             anchors.fill: parent
             cc: root.cc
-            area: root.cc.gridPagesLayout ? gridPagesView : root.gridShown ? gridView : listArea
+            area: root.cc.gridPagesLayout ? gridPagesView : listArea
         }
 
         // A controller's detail view (its modulation and MIDI learn): over everything here

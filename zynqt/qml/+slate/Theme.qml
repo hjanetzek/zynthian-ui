@@ -202,7 +202,6 @@ ThemeBase {
     readonly property int _infoSideWidth: Math.floor(infoWidth * (refWidth - (keypadShown ? keypadWidth * uiScale : 0)))
     infoTextSize: tkPx(Math.min(Math.max(Math.floor(0.7 * f), Math.floor(_infoSideWidth / 16)), f))
     controllerColumn: 0.25
-    controlGridList: 0.2
 
     // Spacing: dark tiles on black, apart
     listSpacing: 0
@@ -223,11 +222,9 @@ ThemeBase {
     controlGridColors: [paletteBlue, paletteOrange, paletteGreen, palettePurple, paletteRed]
     controlGridChainColor: paletteWhite
     controlGridGap: cardGap
-    // the selected cell: a red 4 px cap at its left (a fill, no outline)
+    // the selected cell: no outline
     controlGridCurrent: frameActive
     controlGridCurrentWidth: 0
-    controlGridCurrentCap: 4
-    controlGridPageTag: "name"
     controlGridModulation: palettePurple
 
     // The Grid layouts' frame: tabs in the name style (semibold caps 0.85F) as high as the top

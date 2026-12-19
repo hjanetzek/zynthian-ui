@@ -1,7 +1,7 @@
 """Chain control's shared selection (zyngui.zynthian_control_grid_data.shared_selection, docs/
-qt-control-grid.md): the Qt screen (zynqt.screens.control.ChainControl) reports its page, selected
-cell and window with a signal for every change, whatever the origin, and applies a driver's
-requests in the GUI thread. The grid's page list is the shared one."""
+qt-control-grid.md): the Qt screen (zynqt.screens.control.ChainControl) reports its page and
+selected cell with a signal for every change, whatever the origin, and applies a driver's requests
+in the GUI thread. Its page list is the shared one."""
 
 import threading
 import time
@@ -126,7 +126,7 @@ class UI(QtCore.QObject):
 @pytest.fixture
 def screen(app, monkeypatch):
     from zynqt.screens import control
-    monkeypatch.setenv(control.LAYOUT_VAR, "grid8x6")
+    monkeypatch.setenv(control.LAYOUT_VAR, "v5")
     chain = Chain()
     ui = UI(chain)
     cc = control.ChainControl(ui)
@@ -175,9 +175,9 @@ def test_build_reports_and_pages_are_the_shared_ones(screen):
     cc, chain, got = screen
     on_processor_page(cc)
     pages, selected = gd.chain_pages(chain, chain.procs, chain.current_processor)
-    assert [p.title for p in cc.grid.grid.pages] == [p.title for p in pages]
+    assert len(cc._page_rows) == len(pages)
     assert cc.page_index == selected == 1 and cc.cell == 0
-    assert gd.shared_selection.get(3) == gd.Selection(3, 1, 0, 0, 6, "grid8x6")
+    assert gd.shared_selection.get(3) == gd.Selection(3, 1, 0, 0, 0, "")
     assert ("PAGE", {"chain": 3, "page": 1, "slot": 0}) in got
 
 
@@ -186,17 +186,10 @@ def test_touch_and_encoders_move_the_cell(screen):
     on_processor_page(cc)
     got.clear()
     cc.controllers[2].nudge(1)                  # the controller column (v5's touch)
-    assert cc.cell == 2 and cc.grid.grid.selected_slot == 2
+    assert cc.cell == 2
     assert got == [("CELL", {"chain": 3, "page": 1, "slot": 2})]
     cc.zynpot(3, 1)                             # an encoder
     assert cc.cell == 3
-    proxies = cc.grid.cells
-    assert proxies[7].current and not proxies[6].current
-    proxies[0].nudge(1)                         # a drag on another page: the selection stays
-    assert (cc.page_index, cc.cell) == (1, 3)
-    proxies[1].tapped()                         # a tap: its page and the cell
-    assert (cc.page_index, cc.cell) == (0, 1)
-    assert gd.shared_selection.get(3).page == 0
     # a page without a controller in slot 0: its first one
     cc.setPage(cc._page_rows[31])
     assert (cc.page_index, cc.cell) == (31, 1)
@@ -212,14 +205,12 @@ def test_driver_requests_from_another_thread(app, screen):
     assert cc.page_index == 1                   # not yet: queued to the GUI thread
     assert wait_for(app, lambda: cc.page_index == 20)
     assert cc.cell == 2 and chain.procs[0].screen == 19
-    assert cc.grid.grid.first_row == 5          # the screen's window follows (by rows)
     assert ("PAGE", {"chain": 3, "page": 20, "slot": 0}) in got
     assert got[-1][0] == "CELL" or ("CELL", {"chain": 3, "page": 20, "slot": 2}) in got
-    assert ("WINDOW", {"chain": 3, "first_row": 5, "rows": 6, "layout": "grid8x6"}) in got
     gd.shared_selection.request_page(4, 2)      # another chain: dropped
-    gd.shared_selection.request_window(3, 0)
+    gd.shared_selection.request_window(3, 0)    # no layout scrolls a window: nothing moves
     app.processEvents()
-    assert cc.page_index == 20 and cc.grid.grid.first_row == 0
+    assert cc.page_index == 20
     assert gd.shared_selection.get(3).first_row == 0
 
 
@@ -258,7 +249,7 @@ def test_a_failing_widget_keeps_the_selection(app, screen, monkeypatch):
         raise KeyError("zoom")
     monkeypatch.setattr(cc, "_set_widget", fail)
     gd.shared_selection.request_page(3, 5)
-    assert cc.page_index == 5 and cc.grid.grid.selected == 5
+    assert cc.page_index == 5
     assert gd.shared_selection.get(3).page == 5 and cc.widgetType == ""
 
 
@@ -269,27 +260,6 @@ def test_theme_colors(screen):
         assert gd.section_color(1) == (0x40, 0x50, 0x60)
     finally:
         gd.set_section_colors(None)
-
-
-@pytest.mark.parametrize("layout", ["grid4x6", "grid8x6"])
-def test_driver_selections_are_always_on_screen(app, layout, monkeypatch):
-    """The screen is the driver's name display: whatever a driver selects, the selected page and
-    cell are in the grid's window (it scrolls by rows, not the driver's windows)"""
-    from zynqt.screens import control
-    monkeypatch.setenv(control.LAYOUT_VAR, layout)
-    chain = Chain()
-    cc = control.ChainControl(UI(chain))
-    try:
-        cc.build()
-        g = cc.grid.grid
-        for page, slot in ((25, 1), (0, 0), (31, 1), (12, 3), (2, 2), (30, 0)):
-            gd.shared_selection.request_cell(3, page, slot)
-            assert (cc.page_index, cc.cell) == (page, slot)
-            assert g.selected_row >= 0 and g.selected_cell >= 0
-            assert cc.grid.cells[g.selected_cell].current
-    finally:
-        gd.shared_selection.clear_owner(cc)
-        cc._timer.stop()
 
 
 def test_show_request_brings_chain_control_to_the_front(app, screen):

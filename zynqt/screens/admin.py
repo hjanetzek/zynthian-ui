@@ -17,8 +17,7 @@ from zynqt.screens.base import NOT_PORTED, SelectorScreen, entry, separator
 
 TEST_AUDIO = f"{zynthian_paths.data_dir}/files/Audio/Oya.mp3"
 TEST_MIDI = f"{zynthian_paths.data_dir}/files/Midi/roland_take5.mid"
-LAYOUT_LABELS = {"v5": "4 controllers", "grid4x6": "Grid 4x6", "grid8x6": "Grid 8x6", "grid": "Grid",
-                 "grid4x2": "Grid 4x2"}
+LAYOUT_LABELS = {"v5": "4 controllers", "grid": "Grid", "grid4x2": "Grid 4x2"}
 QML_DIR = os.path.join(os.path.dirname(os.path.abspath(zyntheme.__file__)), "qml")
 
 
@@ -249,7 +248,7 @@ class Admin(SelectorScreen):
         self.pick("Touch Navigation", [("None", ""), ("V5 keypad at left", "v5_keypad_left"),
                                        ("V5 keypad at right", "v5_keypad_right")], cfg.touch_navigation, apply)
 
-    # Chain control's layout (ZYNTHIAN_QT_CONTROL_LAYOUT, docs/qt-control-grid.md)
+    # Chain control's layout (ZYNTHIAN_QT_CONTROL_LAYOUT, docs/qt-grid-layout.md)
 
     def control_layout_menu(self):
         cc = self.ui.chain_control_screen

@@ -1,4 +1,4 @@
-// tk: a cell of chain control's grid (ControlGrid, docs/qt-control-grid.md) in the style of Tk's
+// tk: a cell of chain control's Grid layouts (GridPages) in the style of Tk's
 // controller: square, on color_panel_bg, the name at the top left (two lines at most, elided), the
 // value text at the bottom left (shrunk to fit, then elided), the MIDI binding at the top right; a
 // 300 degree arc at the right for continuous values (from the zero of ranges across it) in the
@@ -6,7 +6,7 @@
 // trigger a button frame. A slot of a page without a controller is a recessed plate; a cell
 // without a page is not drawn. Read-only controllers and select mode are dimmed. Themes replace
 // this file for another look (+<theme>/ControlCell.qml, same properties); the touch is shared
-// (ControlCellTouch, in ControlGrid).
+// (GridCellTouch, in GridPages).
 import QtQuick
 import QtQuick.Shapes
 

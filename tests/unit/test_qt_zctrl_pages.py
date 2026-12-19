@@ -64,7 +64,7 @@ class UI(base.UI):
 @pytest.fixture
 def screen(app, monkeypatch):
     from zynqt.screens import control
-    monkeypatch.setenv(control.LAYOUT_VAR, "grid8x6")
+    monkeypatch.setenv(control.LAYOUT_VAR, "v5")
     chain = Chain()
     ui = UI(chain)
     cc = control.ChainControl(ui)
@@ -95,8 +95,8 @@ def test_chain_section_first_and_selection_kept(screen):
     cc.build()
     titles = [e["title"] for e in cc.pages.entries[:3]]
     assert titles == ["CHAIN", "Perform", "Helm"]
-    g = cc.grid.grid
-    assert g.pages[0].section == "Chain" and g.pages[0].color_index == -1 and g.pages[1].color_index == 0
+    pages, _ = gd.chain_pages(chain, chain.procs, chain.current_processor)
+    assert pages[0].section == "Chain" and pages[0].color_index == -1 and pages[1].color_index == 0
     assert cc.page_index == 0                   # a chain opens on its chain controllers
     assert cc.controllers[1].zctrl is helm(chain, 5, 2) and cc.controllers[0].zctrl is None
     cc.setPage(cc._page_rows[1])                # Helm S0
@@ -112,7 +112,6 @@ def test_chain_section_first_and_selection_kept(screen):
     assert chain.zctrl_pages.shown is None
     cc.rebuild()
     assert cc.page_index == 5
-    assert cc.grid.blocks[0]["colorIndex"] == -1 and cc.grid.cells[1].colorIndex == -1
 
 
 def test_toggle_adds_to_the_next_free_slot(screen):

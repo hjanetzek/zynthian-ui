@@ -53,6 +53,7 @@ import zynautoconnect
 from zyncoder.zyncore import lib_zyncore
 from zyngine.zynthian_signal_manager import zynsigman
 from zyngine.ctrldev.zynthian_ctrldev_base import zynthian_ctrldev_base
+from zyngui import zynthian_ctrl_paging as paging
 from zyngine.ctrldev.dbm_zynthian.bridge import ZynBridge
 from zyngine.ctrldev.dbm_zynthian.add_chain import AddChainUI
 from zyngine.ctrldev.dbm_zynthian.browser import BrowserUI
@@ -133,6 +134,10 @@ class zynthian_ctrldev_base_dbm(zynthian_ctrldev_base):
     # Environment variables besides ZYNTHIAN_DBM_DEVICE_<MODEL> that override dev_ids
     # (device_ids_override)
     device_id_vars = ()
+    # The controllers the device pages at once, announced while the driver runs
+    # (zynthian_ctrl_paging.announce: zynthian's screens show the window of 8); None: zynthian's
+    # own paging
+    ctrl_paging = None
 
     def __init_subclass__(cls, **kwargs):
         """A driver's dev_ids from the environment (device_ids_override), if set"""
@@ -208,6 +213,8 @@ class zynthian_ctrldev_base_dbm(zynthian_ctrldev_base):
         self.unload_replaced_drivers()
         # Registers the chain and snapshot signals, which call refresh
         super().init()
+        if self.ctrl_paging:
+            paging.announce(self, self.ctrl_paging)
         self.exit_flag = False
         if self.in_process:
             self.open_nihost()
@@ -223,6 +230,7 @@ class zynthian_ctrldev_base_dbm(zynthian_ctrldev_base):
             self.thread.join(5)
         self.thread = None
         self.close_nihost()
+        paging.withdraw(self)
         super().end()
 
     # ---------------------------------------------------------------------------

@@ -48,6 +48,8 @@ class zynthian_ctrldev_dbm_maschine_jam(zynthian_ctrldev_base_dbm):
     driver_description = ("Native Instruments Maschine JAM (in-process or through dbm-nihost), run by DrivenByMoss: the clip launcher "
                           "on zynseq, the touch strips on the mixer and the parameters, the pads play the active chain")
     autoload_flag = True  # zynthian has no other driver for this device
+    # The strips / encoders page 8 controllers (two screens): zynthian's screens show that window
+    ctrl_paging = 8
     # In-process (zynthian's ctrldev manager with HID drivers): the driver drives the JAM itself
     # over hidraw with libdbm_nihost, the same host as dbm-nihost's, without its ports; dbm-nihost
     # must not run then (only one process can drive the device)

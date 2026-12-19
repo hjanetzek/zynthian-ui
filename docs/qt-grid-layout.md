@@ -226,8 +226,8 @@ An mk2 preset in `grid4x2` is still packed in rows of 4.
   shared selection**: the device's active row is the Grid layout's page (slot, page) of the
   source, whichever of its two rows is active there; selecting a row on the device shows that
   page here (its first row with controls). The JAM's full surface binds pad row 8 to the active
-  row's buttons. In `grid`, mk2 presets, packed pages and the mixer keep 6 columns; in
-  `grid4x2` every page is 4 x 2 and shown so ("DrivenByMoss host pages: the layout" below).
+  row's buttons. mk2 presets keep 6 columns, zynthian's screens 4 x 4 ("DrivenByMoss host
+  pages: the layout" below).
   Live colours and detail pages: below, "DrivenByMoss host pages".
 - **Pressed or pushed, not both**: a context button that is a pad with a switch callback
   (Euclid Drums' Mute, Prev, Next; Step Seq's Multi, Clear, Prev, Next) is only pushed
@@ -323,29 +323,32 @@ once when it becomes shown (`engine.page_shown`). See docs/anton-engine.md "Live
 
 ## DrivenByMoss host pages: the layout
 
-Since the shapes (2026-12-19) chain control reports `grid44` / `grid44-mini`, which the host
-pages don't mirror: their own 6 x 6 packed model follows zynthian's screen, as with `v5`
-(the shared row is ignored). Mirroring the per-page shapes is open. What follows describes the
-earlier `grid4x2` mirroring (still in host_page.py for a reported `grid4x2`).
+Status: 2026-12-19 (`zyngine/ctrldev/dbm_zynthian/host_page.py`, tests/dbm `GridModeTest`
+`test_rows_of_screen_pages`, `test_paging_8_sets_of_two_rows`, `test_layout_switch_rebuilds`,
+`test_row_shared_with_either_grid_name`, `JamEndToEndTest`; DrivenByMoss `doc/HOST_PAGE_PLAN.md`
+§3.9). The host pages (the JAM / Mk2) mirror the shapes: their own Grid model on the driver's
+tick thread is built as the screen's (`GridModel(None, 6, 6, pack=False)`), so each host page has
+its page's shape:
 
-Status: 2026-12-16 (tests/dbm `GridModeTest` `test_grid4x2_*`, `test_layout_switch_rebuilds`,
-`test_row_shared_with_grid4x2`). The host pages' own Grid model has the size of the Qt Grid layout
-they follow (`host_page.py` `_grid_layout`): the one chain control shows for the active chain (its
-`report_grid_row` layout), else chain control's chosen layout, shown or not
-(`shared_selection.grid_layout`: `report_grid_layout` from `ChainControl` at its start and on
-every layout change, `SS_GUI_CONTROL_GRID_LAYOUT`), else without a screen the configured one
-(`ZYNTHIAN_QT_CONTROL_LAYOUT`). `grid4x2`: 4 x 2; anything else (`grid`, v5, the theme's default):
-6 x 6, as before.
-
-- **`grid4x2`**: every page is 4 x 2 (packed LV2 / chain controller / mixer pages, mk2 presets
-  packed too, Mini pages natively), so every page is shown as a Mini page is: **one row of 8**
-  (pots 1-4 its upper row, 5-8 its lower one), up to 6 a host page (`HostPageColumns` 8), a set a
-  page; only Mini pages have context buttons. The JAM's full surface: pad rows 2-7, strips 1-8.
-- **A layout change** while the surface is shown: the bridge hears the signal, the next full pass
-  builds the pages again (a new epoch: the core forgets the old cells).
-- **The shared selection** with `grid4x2` on screen: the Qt Grid's (slot, page, row) is the set of
-  that page whichever pot row is active; a set on the device asks for its page's first row with
-  controls (`request_grid_row`).
+- **zynthian's screens** (the chain controllers, every processor but an Anton source, the mixer
+  strip): a 4 x 4 page, `HostPageColumns` 4, `HostPageRows` its screens (4 or fewer), cell
+  row * 4 + column (a short screen's gaps empty). **A set is the paging window** (the rows of the
+  screens of `zynthian_ctrl_paging.window_screens` with the model's paging size, as
+  `GridModel.active_rows`): with paging 8 (a JAM / Mk2 driver announces it while it runs) two
+  rows, with 4 one; the chain controllers one row a set. The JAM lights the set's rows as the
+  screen does; its strips and the Mk2's encoders 1-4 are the set's upper row, 5-8 its lower one;
+  the main encoder steps the sets.
+- **An Anton mk2 page**: 6 x 6, a set a row (as before).
+- **An Anton Mini page**: kept as the surfaces show it, one row of 8 a Mini page (up to 6 a host
+  page, the context buttons after the grid), not the screen's 4 x 2.
+- **The layout followed** (`_grid_layout`): the name chain control reports for the active
+  chain's Grid (`report_grid_row`), else its chosen layout (`shared_selection.grid_layout`), else
+  the configured one: `grid44` or `grid44-mini` (`gd.GRID_NAMES`, the Anton Pages option), any
+  other layout `grid44`. The shared row is the Grid's with either name. A change while the surface
+  is shown builds the pages again (a new epoch; an Anton source on Auto may load its other
+  layout); a change of the paging size reports the new sets at the next full pass.
+- **The shared selection**: chain control's (slot, page, row) is the surface's active row (its set
+  the row's window); a set on the device asks for its first row (`request_grid_row`).
 - **Display widgets**: a widget cell without input (its script has no knob and no switch
   callback, e.g. Euclid Drums' Ring over pots 7-8) is reported disabled (`HostCellEnabled` 0,
   dimmed): a press or turn can do nothing there.

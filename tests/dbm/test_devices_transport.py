@@ -97,6 +97,32 @@ class DeviceTest(unittest.TestCase):
         self.assertIsNone(device.zctrl(22), "The last screen has only two zctrls")
         self.assertIsNone(device.zctrl(24))
 
+    def test_pages_are_the_paging_windows(self):
+        """A page of 8 is a window of zynthian_ctrl_paging.window_screens (the pairing rule lives
+        there): its first screen selects it, any screen of it is the selected page"""
+        from zyngine.ctrldev.dbm_zynthian import device as dev
+        from zyngui import zynthian_ctrl_paging as paging
+        self.assertEqual(dev.page_windows(5), [[0, 1], [2, 3], [4]])
+        device = Host().model.devices.cursor()
+        processor = device.processor
+        processor.set_current_screen_index(3)
+        self.assertEqual(device.selected_page, 1)
+        device.select_page(2)
+        self.assertEqual((processor.get_current_screen_index(), device.selected_page), (4, 2))
+        # Another alignment of the windows: the pages follow it
+        saved = paging.window_screens
+
+        def odd(index, count, size=None):
+            """windows aligned on odd screens: 0, 1-2, 3-4"""
+            first = 0 if index == 0 else 1 + (index - 1) // 2 * 2
+            return list(range(first, min(count, first + (1 if first == 0 else 2))))
+        paging.window_screens = odd
+        try:
+            self.assertEqual(dev.page_windows(5), [[0], [1, 2], [3, 4]])
+            self.assertEqual(device.zctrl(8).symbol, device.screens()[1][1][0].symbol)
+        finally:
+            paging.window_screens = saved
+
     def test_report(self):
         host = Host()
         report = host.report()

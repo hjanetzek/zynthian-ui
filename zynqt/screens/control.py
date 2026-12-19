@@ -1032,8 +1032,8 @@ class ChainControl(QObject):
                 add("Modulation Strip", chain.modulation_proc, ("mod", 0))
             return nodes
         if chain.synth_slots:
-            if chain.synth_takes_audio():
-                # A synth with audio inputs: its audio input just before it
+            if chain.audio_in and chain.synth_takes_audio():
+                # A synth with audio inputs, once one is set: its audio input just before it
                 # (docs/architecture.md "Synths with audio inputs")
                 add("Audio Input", "audio_in")
             for i, slot in enumerate(chain.synth_slots):

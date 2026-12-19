@@ -285,9 +285,7 @@ class MixerModel(QAbstractListModel):
                     return f"{speaker} {CHANNEL_CHARS[chain.midi_chan]}"
                 return speaker
             if chain.is_midi():
-                # (a synth with audio inputs: the microphone once an input is set)
-                audio_in = chain.audio_thru or bool(chain.audio_in and chain.synth_takes_audio())
-                txt = (mic + quaver) if audio_in else quaver + " "
+                txt = (mic + quaver) if chain.audio_thru else quaver + " "
                 if chain.midi_chan is not None and 0 <= chain.midi_chan < 16:
                     return txt + str(chain.midi_chan + 1)
                 return txt + ("All" if chain.midi_chan == 0xffff else "Err")

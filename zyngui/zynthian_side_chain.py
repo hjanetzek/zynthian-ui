@@ -277,8 +277,8 @@ class zynthian_side_chain(tkinter.Canvas):
                 for proc_idx, processor in enumerate(slot):
                     self._add_node(processor.get_name(), processor, slot_idx, proc_idx)
             if self.chain.synth_slots:
-                if self.chain.synth_takes_audio():
-                    # A synth with audio inputs: its audio input just before it
+                if self.chain.audio_in and self.chain.synth_takes_audio():
+                    # A synth with audio inputs, once one is set: its audio input just before it
                     # (docs/architecture.md "Synths with audio inputs")
                     self._add_node("Audio Input", "audio_in")
                 # Add synth

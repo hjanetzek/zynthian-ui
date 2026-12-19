@@ -453,7 +453,8 @@ class zynthian_chain:
 
     def synth_takes_audio(self):
         """True if the chain's synth has audio inputs: the chain then has an audio input (audio_in,
-        empty by default), shown as an "Audio Input" node next to the synth's input"""
+        empty by default, picked in the chain options; once set, an "Audio Input" node next to the
+        synth's input)"""
         return bool(self.get_audio_input_synths())
 
     def get_input_pairs(self):

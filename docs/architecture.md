@@ -379,11 +379,13 @@ audio inputs nothing changes. "Special" processors keep their own path (audio th
   side-chain ports neither.
 - **Default: no input.** A synth chain is created without audio thru, so `audio_in` stays empty
   until the user picks inputs: no surprise feedback (a microphone into a loud instrument).
-- **UI**: chain options "Audio input (…)..." (Tk and Qt), the side chain and the chain manager's
-  "Audio Input" node (shown always for such a chain, so the inputs can be picked from there): in
-  the chain manager it sits beside the MIDI input (or the last MIDI tool) with a line into the
-  synth, in the side chain just before the synth. The mixer strip shows the microphone once an
-  input is set.
+- **UI**: chain options "Audio input (…)..." (Tk and Qt) pick the inputs. Once one is set, the
+  side chain and the chain manager show an "Audio Input" node (tap: the inputs): in the chain
+  manager beside the MIDI input (or the last MIDI tool) with a line into the synth, in the side
+  chain just before the synth. Not shown without an input: many synths have audio inputs nobody
+  uses (synthv1, samplv1, padthv1, Surge XT, and JUCE plugins' default input bus, e.g. jv880),
+  and a node on each of their chains would be noise. The mixer strip's legend stays the
+  synth's (it isn't refreshed when inputs change).
 - **State**: `audio_in` is stored per chain in ZS3s as for audio chains (`zynthian_state_manager`),
   so snapshots round-trip; old snapshots have `[]` there for synth chains: unchanged.
 - **Not (yet)**: other chains' outputs into the synth (chain sends: `audio_out_list` and

@@ -1,7 +1,7 @@
 """A synth with audio inputs on the real state manager (docs/architecture.md "Synths with audio
 inputs"): the chain's audio input reaches the synth, none by default; the chain manager's graph
-and the side chains show an "Audio Input" node for such chains (always: the inputs are picked
-there), not for other synths; the inputs round-trip through snapshots and ZS3s, older snapshots
+and the side chains show an "Audio Input" node for such chains once an input is set (many synths
+have audio inputs nobody uses: synthv1, Surge XT, JUCE default buses), never for other synths; the inputs round-trip through snapshots and ZS3s, older snapshots
 load unchanged; the chain options (Tk, Qt) offer "Audio input (...)..." for such chains only;
 the Qt chain manager draws the node's line into the synth."""
 
@@ -110,10 +110,17 @@ def graph_column(cm, chain_id):
     return next(col for col in nodes if col[0][0]["chain_id"] == chain_id)
 
 
-def test_graph_node_beside_the_midi_input(cm):
+def node_rows(cm, chain_id):
+    return [[n["proc"] if isinstance(n["proc"], str) else n["proc"].type for n in row]
+            for row in graph_column(cm, chain_id)]
+
+
+def test_graph_node_beside_the_midi_input_once_set(cm):
     chain, synth = synth_chain(cm)
+    assert not [r for r in node_rows(cm, chain.chain_id) if "audio_in" in r]     # no input: no node
+    chain.toggle_audio_in(1)
     col = graph_column(cm, chain.chain_id)
-    rows =[[n["proc"] if isinstance(n["proc"], str) else n["proc"].type for n in row] for row in col]
+    rows = [[n["proc"] if isinstance(n["proc"], str) else n["proc"].type for n in row] for row in col]
     assert rows[1] == ["midi_input", "audio_in"]
     assert rows[2] == ["MIDI Synth"]
     assert ["audio_in"] not in rows                     # not after the synth, as audio thru chains
@@ -123,6 +130,7 @@ def test_graph_node_beside_the_midi_input(cm):
 
 def test_graph_node_beside_the_last_midi_tool(cm, monkeypatch):
     chain, synth = synth_chain(cm)
+    chain.toggle_audio_in(1)
     tool = SimpleNamespace(type="MIDI Tool", get_name=lambda: "Arp", is_bypassed=lambda: False)
     monkeypatch.setattr(chain, "midi_slots", [[tool]])
     rows = [[n["proc"] if isinstance(n["proc"], str) else n["proc"].type for n in row]
@@ -132,6 +140,7 @@ def test_graph_node_beside_the_last_midi_tool(cm, monkeypatch):
 
 def test_no_graph_node_for_other_synths(cm):
     chain, synth = synth_chain(cm, "XP")
+    chain.toggle_audio_in(1)
     col = graph_column(cm, chain.chain_id)
     assert not [n for row in col for n in row if n["proc"] == "audio_in"]
 
@@ -178,12 +187,16 @@ def test_side_chain_node_just_before_the_synth(cm):
     from zynqt.screens.control import ChainControl
     chain, synth = synth_chain(cm)
     cc = SimpleNamespace(special_processor=None, chain_manager=cm)
+    assert "audio_in" not in [n["proc"] for n in ChainControl._chain_nodes(cc)]   # no input: no node
+    assert ChainControl.hasAudioIn.fget(cc)
+    chain.toggle_audio_in(1)
     nodes = ChainControl._chain_nodes(cc)
     procs = [n["proc"] if isinstance(n["proc"], str) else n["proc"].type for n in nodes]
     i = procs.index("audio_in")
     assert procs[i + 1] == "MIDI Synth" and procs.count("audio_in") == 1
     assert ChainControl.hasAudioIn.fget(cc)
     plain, _ = synth_chain(cm, "XP", chain_id=2)
+    plain.toggle_audio_in(1)
     nodes = ChainControl._chain_nodes(cc)
     assert "audio_in" not in [n["proc"] for n in nodes] and not ChainControl.hasAudioIn.fget(cc)
 
@@ -264,6 +277,7 @@ def test_qt_chain_manager_draws_the_line_into_the_synth(cm):
         activeChainChanged = Signal()
 
     chain, synth = synth_chain(cm)
+    chain.toggle_audio_in(1)
     synth_chain(cm, "XP", chain_id=2)
     screen = ChainManager(SimpleNamespace(chain_manager=cm, bridge=Bridge(), current_processor=None))
     screen.build()

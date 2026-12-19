@@ -131,8 +131,7 @@ override it with `+<theme>/TopBarViewButton.qml`.
   the Qt UI's own widget views (envelope, filter, waveform, drawbars, plugin views ...): they
   have no collapsed state to switch. In the v5 layout they show below the page list (envelope,
   filter, waveform, drawbars: half the height) or instead of it (plugin views, ...); in the Grid
-  layouts in the chain pane's lower half (daw, pane shown), the envelope in its own cells; in the
-  grid4x6 / 8x6 layouts over the cells for a moment after a change.
+  layouts in the chain pane's lower half (daw, pane shown), the envelope in its own cells.
 - **The old strips are gone in the daw layout**: the shim's bar above the widget ("eDrumSynth
   ▾") and the one at the bottom while collapsed ("▴ eDrumSynth"). `ChainControlScreen` tells the
   shim's area `hostViewSwitch: true` (uniwidgets' `TkWidgetArea.qml` leaves them out then; older

@@ -156,6 +156,85 @@ Bindings are resolved by (processor id, symbol) at every tick, so engines that r
 controllers (sfizz on preset load) keep them. Removing a processor removes its bindings (its id
 may be reused) and the sources it owns.
 
+## Modulation chains
+
+A **modulation chain** holds modulators: processors whose job is to produce modulation signals
+(design: zynthian-stuff `research/2026-12-19-modulation-chains-and-graph-design.md` §1; step M1).
+It is modelled on a mixbus: a mixbus is a chain whose strip is an MR processor (`is_mixbus()`), a
+modulation chain one whose strip is an **MM** processor, the **modulation strip**
+(`zyngine/zynthian_engine_modulation_strip.py`).
+
+- **The model** (`zynthian_chain`):
+  - `chain.modulation_proc` (the MM processor; not `zynmixer_proc`: no audio, no zynmixer channel),
+    `is_modulation()`, `get_type() == "Modulation"`;
+  - a fourth slot list, **`mod_slots`**: the strip in the first slot, then one modulator per slot,
+    side by side (they don't feed each other; the order is only for display), `get_modulators()`,
+    `get_slots_by_type("Modulator")`. Every processor in a modulation chain has the type
+    `"Modulator"`, whatever its engine's type (an LFO plugin stays an "Audio Generator" in the
+    engine list);
+  - no `synth_slots`, no `audio_slots`, no audio routes (`audio_out` is empty); modulators reach
+    their targets only through the modulation manager (bindings).
+- **The strip (MM)**, one engine for all strips, registered like MI/MR (not user-listed), no JACK
+  ports. Its controllers:
+  - **amount** (0..1, default 1): the effective depth of every `modulate` binding whose source is
+    owned by a processor of the chain is depth × amount (a `set` binding's depth is only its
+    direction: the amount leaves it alone). MIDI-learnable, and modulatable itself (by a Python
+    source);
+  - **hold** (the strip's mute, `set_chain_mute()`): the chain's bindings are suspended (stored,
+    shown, not evaluated) and their targets return to their bases.
+
+  A source belongs to a chain through its owner processor (`source.owner`; a CV output's
+  `PortSource.proc`): plugin CV outputs, Lua Sources' lanes. Sources of other chains, and the
+  manager's chainless built-in LFO / MIDI CC sources, are unaffected.
+- **In the maths** (`ModulationManager`): `source_strip()`, `source_scale()` (the amount, `None`
+  while held), `effective_depth()`, `is_held()`. The tick scales each binding (one factor per
+  source and tick) and skips held ones, so their targets go back to the base. The renderer
+  (zynmod) gets depth × amount; `strip_changed()` (the engine calls it on each change) passes a new
+  amount through the depth fast path (no table swap) and a hold change as a table update
+  ([zynmod.md](zynmod.md) "Modulation chains").
+- **Activity:** `chain_activity(chain)`, the largest |value| of the chain's sources (the renderer's
+  monitor for CV outputs, the latest value for Python sources): the strip's meter.
+- **MIDI:** an optional channel. With one (`set_modulation_midi_chan(chain_id, chan)`), the chain
+  gets a zmop as a MIDI chain and autoconnect feeds it to all its modulators that have a MIDI input
+  (`zynautoconnect.chain_zmop_procs()`); `None` frees the zmop. No channel: no MIDI input.
+- **Order:** `add_modulation_chain()` puts a new modulation chain after the other modulation chains
+  and the instrument chains, before the first mixbus and the pinned chains (main): in the mixer and
+  the chain manager they read as "instruments, modulation, buses".
+- **State:** no new chain key: the slots hold MM (first, so a snapshot restores the strip before
+  its modulators), the strip's amount and hold are its controllers in the ZS3's processor states
+  (ZS3 recall, snapshots, MIDI learn as any processor's), the MIDI channel is the chain's. Export
+  and merge work as for any chain (bindings follow their targets: a modulation chain exported
+  alone keeps no bindings to other chains' targets). Older snapshots load unchanged.
+
+### What is a modulator
+
+- **LV2 plugins** with **no audio ports and at least one CV or control output** (control outputs
+  other than the latency port). The port counts come from the LV2 data at a full rescan
+  (`generate_engines_config_file()`: `"PORTS"` in the engine config and the plugin info cache); an
+  engine config from before has none, so its plugins aren't offered until a rescan. In the AMS set
+  the LFOs, the Multiphase LFO and the envelopes qualify, VCO/VCF/VCA don't.
+- **Overrides** for misfits both ways: `zynthian_lv2.MODULATOR_OVERRIDES` and the user's
+  `$ZYNTHIAN_CONFIG_DIR/modulator_overrides.json` (`{"<plugin URI or JV/<name>>": true/false}`).
+- **Lua Sources** (AT): the generic entry and the presets of the Automation bank.
+- Categories (`engine_categories["Modulator"]`, by the name): LFO, Envelope, Random, Sequencer,
+  Utility, Lua Sources. `get_modulator_engines()` is a view (copies with that category), the
+  engines' own TYPE and CAT stay.
+
+### UI (Qt)
+
+- **ADD → Modulation:** the modulators by category; the one chosen starts a new modulation chain
+  (no MIDI channel).
+- **Chain options** of a modulation chain: "Add modulator", "MIDI channel (…)" (the list offers
+  "none").
+- **Chain manager:** a modulation chain is a column in its own colour (theme token
+  `nodeModulation`): its header, a row per modulator, the strip ("Modulation Strip") at the bottom.
+- **Mixer:** its strip without a zynmixer channel: fader = amount, mute = hold, the meter its
+  activity (at most 20 Hz), no balance, solo, record or sends; the legend shows a heartbeat icon
+  and the MIDI channel. Values follow `SS_MODULATION_STRIP_VALUE` (S_MIXER: chain_id, symbol,
+  value).
+- Not yet (M2 on): the ZM engine's native modulators (LFO, Random, MIDI CC, note) and the migration
+  of the built-in sources, a "Modulated by" view, the matrix and the graph layer.
+
 ## Rates
 
 - One thread ("Modulation") ticks at 100 Hz while bindings exist; without bindings it waits on an
@@ -282,6 +361,7 @@ Every ZS3 (and so a snapshot's `zs3-0`) gets a `"modulation"` key, next to its M
 | `set_binding_depth(b, depth)` | a binding's depth (the renderer's fast path for its bindings) |
 | `binding_refusal(source, zctrl)`, `last_refusal` | why a source can't be bound to a target ("" if it can) |
 | `renderer_running()`, `refresh_port_sources()`, `cv_target(proc_id, symbol)`, `cv_targets_of(processor)`, `poll_renderer()`, `renderer_stats()`, `renderer_owns(zctrl)`, `renderer_area_info(proc_id)` | the native renderer: CV sources, CV inputs, jalv controllers through the ring ([zynmod.md](zynmod.md)) |
+| `source_strip(source)`, `source_scale(source)`, `effective_depth(b)`, `is_held(b)`, `strip_changed(mm)`, `chain_activity(chain)` | modulation chains: a source's strip, its amount (None: held), a binding's effective depth, a strip changed, a chain's activity |
 | `stats` | ticks, sends, deferred sends, tick time |
 
 The Qt UI's learn UX is below ("UX"); scripts can drive the manager through `tools/zyninject.sh`.

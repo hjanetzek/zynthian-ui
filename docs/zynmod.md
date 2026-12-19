@@ -308,6 +308,19 @@ splitting (6). Not built either: the design's "routed" shortcut (a direct JACK c
 identity binding), a pool of spare ports for learn. (Ring targets, order ports and +P in loops:
 phase 2, below.)
 
+## Modulation chains: amount and hold
+
+A modulation chain's strip ([modulation.md](modulation.md) "Modulation chains") scales the bindings
+of its sources. The renderer needs nothing new for it:
+
+- **amount:** each binding gets depth × amount (`modulate` bindings; a `set` binding's depth is
+  only its sign in `render_chunk`, so it is passed unscaled). A new amount goes through the depth
+  fast path, `zynmod_set_depth()` (an atomic store), for each rendered binding of the chain: no
+  table swap (`ModulationManager.strip_changed()`).
+- **hold:** the chain's bindings are left out of `_sync_renderer()`: the table update removes them
+  (and their source and target slots when nothing else uses them), the targets get their bases
+  again. Released, the next table has them back with the current amount.
+
 ## Phase 2: CV => jalv controllers, through jalv's automation ring
 
 A CV output of any LV2 plugin modulates an ordinary controller of a jalv (a control port or an LV2

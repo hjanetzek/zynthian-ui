@@ -2,8 +2,9 @@
 # ZYNTHIAN PROJECT: Zynthian Modulation Manager (zynthian_modulation)
 #
 # Modulation bindings on zynthian controllers (docs/modulation.md): a modulation
-# source (a built-in LFO, a MIDI CC, later an engine's lanes) moves a controller's
-# value sent to the engine around its base, which stays the controller's value.
+# source (a ZM modulator's output: LFO, Random, MIDI CC, MIDI note; an engine's lanes;
+# a plugin's CV output) moves a controller's value sent to the engine around its base,
+# which stays the controller's value.
 #
 # ******************************************************************************
 #
@@ -22,8 +23,6 @@
 # ******************************************************************************
 
 import os
-import math
-import random
 import logging
 from bisect import bisect_right
 from threading import Thread, Event, RLock, Timer
@@ -47,7 +46,9 @@ TIMED_LEAD = 0.015
 
 MODES = ("modulate", "set")
 CURVES = ("linear", "exp", "log")
-LFO_SHAPES = ("sine", "triangle", "saw", "ramp", "square", "random")
+# Source types the ZS3 "sources" key of older snapshots held for the built-in LFOs and MIDI CCs,
+# dropped in M2 (docs/modulation.md "ZM modulators"): their bindings are dropped on load
+LEGACY_SOURCE_TYPES = ("lfo", "midi_cc")
 
 # Timed sources (SampledSource, docs/modulation.md "Timed sources"): the tick reads them at
 # now - SAMPLE_DELAY, so the samples around that time have arrived (an Anton lane's come with the
@@ -88,12 +89,13 @@ class ModulationSource:
     """A modulation source: a value in -1..1 (bipolar) or 0..1 (unipolar).
 
     Sources owned by someone else (an engine's lanes) push their latest value with
-    push(); the manager reads it at its tick rate. The manager stores only its own
-    built-in sources (stored=True) in ZS3s; others are registered by their owner.
+    push(); the manager reads it at its tick rate. Sources aren't stored: their owners
+    (processors) register them again; the ZS3s store the bindings.
     """
 
     kind = "external"
-    stored = False
+    drop_bindings_with_owner = False    # True: removing its owner (processor) removes its bindings too
+                                        # (else they wait, dormant, for a source with the same id)
     timed = False           # True: the tick reads value_at(now - SAMPLE_DELAY) (SampledSource)
     computed = False        # True: get_value(t) is known ahead of t (deterministic, an LFO)
     native = False          # True: only the modulation renderer reads it (PortSource, docs/zynmod.md)
@@ -195,95 +197,6 @@ def monotonic_us():
     return monotonic_ns() // 1000
 
 
-class LFOSource(ModulationSource):
-    """A free running LFO: rate (Hz), shape, phase (0..1 offset), bipolar -1..1"""
-
-    kind = "lfo"
-    stored = True
-    computed = True
-
-    def __init__(self, source_id, rate=1.0, shape="sine", phase=0.0, name=None):
-        super().__init__(source_id, name or f"LFO {source_id}", True)
-        self.t0 = monotonic()
-        self._rand = {}         # random: cycle number => its value
-        self._rand_seed = random.getrandbits(32)
-        self.configure(rate=rate, shape=shape, phase=phase)
-
-    def configure(self, rate=None, shape=None, phase=None, name=None):
-        if rate is not None:
-            rate = max(0.0, float(rate))
-            if hasattr(self, "rate"):
-                # Keep the current position: a new rate continues from it
-                now = monotonic()
-                pos = (now - self.t0) * self.rate
-                self.t0 = now - (pos / rate if rate else 0.0)
-            self.rate = rate
-        if shape is not None:
-            if shape not in LFO_SHAPES:
-                raise ValueError(f"Unknown LFO shape '{shape}'")
-            self.shape = shape
-        if phase is not None:
-            self.phase = float(phase) % 1.0
-        if name is not None:
-            self.name = name
-
-    def get_value(self, now):
-        cycles = (now - self.t0) * self.rate + self.phase
-        x = cycles % 1.0
-        shape = self.shape
-        if shape == "sine":
-            return math.sin(2 * math.pi * x)
-        if shape == "triangle":
-            return 1.0 - 4.0 * abs(x - 0.5)
-        if shape == "saw":
-            return 1.0 - 2.0 * x
-        if shape == "ramp":
-            return 2.0 * x - 1.0
-        if shape == "square":
-            return 1.0 if x < 0.5 else -1.0
-        # random: sample and hold, a new value each cycle. The value of a cycle is fixed by its
-        # number (seeded): read ahead (timed automation) and now, a cycle has one value
-        n = math.floor(cycles)
-        val = self._rand.get(n)
-        if val is None:
-            if len(self._rand) > 8:
-                self._rand.clear()
-            val = self._rand[n] = random.Random(self._rand_seed * 1000003 + n).uniform(-1.0, 1.0)
-        return val
-
-    def get_state(self):
-        return {"type": "lfo", "name": self.name, "rate": self.rate, "shape": self.shape, "phase": self.phase}
-
-    def get_info(self):
-        info = super().get_info()
-        info.update(rate=self.rate, shape=self.shape, phase=self.phase)
-        return info
-
-
-class MidiCCSource(ModulationSource):
-    """A MIDI CC as source (0..1): a device (uid, None: any), channel (None: any) and CC number
-    drive the source instead of setting a controller absolutely"""
-
-    kind = "midi_cc"
-    stored = True
-
-    def __init__(self, source_id, cc, chan=None, device=None, name=None):
-        if name is None:
-            name = f"CC{cc}" + (f" ch{chan + 1}" if chan is not None else "")
-        super().__init__(source_id, name, False)
-        self.cc = int(cc)
-        self.chan = chan
-        self.device = device
-
-    def get_state(self):
-        return {"type": "midi_cc", "name": self.name, "cc": self.cc, "chan": self.chan, "device": self.device}
-
-    def get_info(self):
-        info = super().get_info()
-        info.update(cc=self.cc, chan=self.chan, device=self.device)
-        return info
-
-
 class PortSource(ModulationSource):
     """A plugin port as source (docs/zynmod.md): an LV2 CV output ("cv") or control output
     ("ctl_out") of a processor (proc id, port symbol), id "proc:<id>:<symbol>". Its values never
@@ -292,10 +205,9 @@ class PortSource(ModulationSource):
     and learn; None without one), mon_range its min/max since the last read.
     range: the port's (min, max) for the normalisation (the TTL's; None: -1..1), bipolar if
     min < 0 < max. CV outputs are offered while the renderer runs (phase 1: to CV inputs only);
-    control outputs come later. auto: registered by refresh_port_sources(), stored only while
-    bound."""
+    control outputs come later. auto: registered by refresh_port_sources() (always, since M2:
+    the sources aren't stored)."""
 
-    stored = True
     native = True           # needs the modulation renderer
 
     def __init__(self, source_id, kind, proc, port, range=None, name=None, owner=None, auto=False):
@@ -343,24 +255,7 @@ class PortSource(ModulationSource):
 
 
 PORT_SOURCE_KINDS = ("cv", "ctl_out")
-SOURCE_TYPES = {"lfo": LFOSource, "midi_cc": MidiCCSource, "cv": PortSource, "ctl_out": PortSource}
 
-
-def source_from_state(source_id, state):
-    state = dict(state)
-    kind = state.pop("type", None)
-    if kind == "lfo":
-        return LFOSource(source_id, **{k: v for k, v in state.items() if k in ("rate", "shape", "phase", "name")})
-    if kind == "midi_cc":
-        return MidiCCSource(source_id, **{k: v for k, v in state.items() if k in ("cc", "chan", "device", "name")})
-    if kind in PORT_SOURCE_KINDS:
-        return PortSource(source_id, kind, **{k: v for k, v in state.items() if k in ("proc", "port", "range", "name")})
-    raise ValueError(f"Unknown modulation source type '{kind}'")
-
-
-# ------------------------------------------------------------------------------
-# CV inputs as targets
-# ------------------------------------------------------------------------------
 
 _cv_target_class = None
 
@@ -516,14 +411,12 @@ class ModulationManager:
         self.targets = {}           # (proc_id, symbol) => zctrl, the modulated targets (tick thread only)
         self.pending = {}           # engine => {(proc_id, symbol): zctrl} waiting to be sent (tick thread only)
         self.ring_pending = {}      # engine => {(proc_id, symbol): (zctrl, t_us, value, mode)}, timed engines (tick thread only)
-        self.cc_sources = ()        # MidiCCSource tuple, for the MIDI thread
+        self.midi_listeners = ()    # ((key, callable), ...): MIDI for the ZM modulators (the MIDI thread)
         self.thread = None
         self.wake = Event()
         self.exit_flag = False
         self.stats = {"ticks": 0, "sends": 0, "deferred": 0, "tick_time": 0.0,
                       "timed": 0, "asap": 0, "released": 0, "timed_deferred": 0, "timed_unsent": 0}
-        self.next_lfo = 1
-        self.next_cc = 1
         # The native renderer (zynmod, docs/zynmod.md): CV sources and CV input targets
         self.renderer = None        # zynmod.Renderer while it runs
         self.cv_targets = {}        # (proc_id, port symbol) => CVTargetController
@@ -573,7 +466,6 @@ class ModulationManager:
     def _set_sources(self, sources):
         gone = [s for sid, s in self.sources.items() if sources.get(sid) is not s]
         self.sources = sources
-        self.cc_sources = tuple(s for s in sources.values() if isinstance(s, MidiCCSource))
         for source in gone:
             self._mark_bound(source, False)
         self._update_bound()
@@ -611,41 +503,64 @@ class ModulationManager:
         """Info dicts of all sources (for a UI's source list)"""
         return [s.get_info() for s in self.sources.values()]
 
-    def add_lfo(self, rate=1.0, shape="sine", phase=0.0, name=None, source_id=None):
-        """Add a built-in LFO source, returns its id"""
-        with self.lock:
-            if source_id is None:
-                while f"lfo{self.next_lfo}" in self.sources:
-                    self.next_lfo += 1
-                source_id = f"lfo{self.next_lfo}"
-            self.register_source(LFOSource(source_id, rate, shape, phase, name))
-        return source_id
+    # MIDI to the ZM modulators (zynthian_engine_zynmod_modulators): the state manager's MIDI thread
+    # passes the channel events it reads (zynmidi) while there are listeners
 
-    def add_midi_cc_source(self, cc, chan=None, device=None, name=None, source_id=None):
-        """Add a MIDI CC source (device uid / channel None: any), returns its id"""
+    def add_midi_listener(self, key, fn):
+        """fn(key, izmip, evtype, chan, data1, data2, device_uid) for each channel event; device_uid:
+        a callable giving the event's MIDI input uid. Replaces key's listener"""
         with self.lock:
-            if source_id is None:
-                for s in self.cc_sources:
-                    if (s.cc, s.chan, s.device) == (cc, chan, device):
-                        return s.id
-                while f"cc{self.next_cc}" in self.sources:
-                    self.next_cc += 1
-                source_id = f"cc{self.next_cc}"
-            self.register_source(MidiCCSource(source_id, cc, chan, device, name))
-        return source_id
+            self.midi_listeners = tuple(l for l in self.midi_listeners if l[0] is not key) + ((key, fn),)
 
-    def midi_cc(self, izmip, chan, cc, val):
-        """A MIDI CC from the MIDI thread: update the CC sources it matches"""
-        device = None
-        for s in self.cc_sources:
-            if s.cc != cc or (s.chan is not None and s.chan != chan):
-                continue
-            if s.device is not None:
-                if device is None:
-                    device = self._device_uid(izmip)
-                if s.device != device:
-                    continue
-            s.push(val / 127)
+    def remove_midi_listener(self, key):
+        with self.lock:
+            self.midi_listeners = tuple(l for l in self.midi_listeners if l[0] is not key)
+
+    def midi_event(self, izmip, evtype, chan, data1, data2):
+        """A channel event (status high nibble evtype 0x8..0xE, chan 0..15) from the MIDI thread"""
+        uid = []
+
+        def device_uid():
+            if not uid:
+                uid.append(self._device_uid(izmip))
+            return uid[0]
+        for key, fn in self.midi_listeners:
+            try:
+                fn(key, izmip, evtype, chan, data1, data2, device_uid)
+            except Exception as e:
+                logging.warning(f"Modulation MIDI listener {key}: {e}")
+
+    # New ZM modulators from the modulation UI (docs/modulation.md "ZM modulators"): in the current
+    # modulation chain, or in a new one
+
+    def add_modulator(self, kind, chain_id=None, params=None):
+        """A new ZM modulator (kind: LFO, Random, CC, Note) with controller values params, in chain_id
+        or the current modulation chain (a new one without). Its processor, None"""
+        try:
+            cm = self.state_manager.chain_manager
+        except AttributeError:
+            return None
+        return cm.add_zm_modulator(kind, chain_id=chain_id, params=params)
+
+    def midi_cc_source(self, cc, chan=None, device=None):
+        """The source id of a ZM MIDI CC modulator for (cc, chan, device): an existing one's, or a new
+        one's in the current modulation chain (MIDI CC learn). None if it can't be made"""
+        for source in list(self.sources.values()):
+            model = getattr(source, "model", None)
+            if getattr(source, "kind", "") == "zm_cc" and model is not None and \
+                    (model.cc, model.chan, model.device) == (cc, chan, device):
+                return source.id
+        params = {"cc": cc, "channel": 0 if chan is None else chan + 1}
+        proc = self.add_modulator("CC", params=params)
+        if proc is None:
+            return None
+        if device is not None:
+            try:
+                proc.engine.set_device(proc, device)
+            except Exception as e:
+                logging.warning(f"MIDI CC modulator: can't set the device => {e}")
+        sources = getattr(proc, "zm_sources", None)
+        return sources[0].id if sources else None
 
     @staticmethod
     def _device_uid(izmip):
@@ -825,14 +740,12 @@ class ModulationManager:
                 if isinstance(source, PortSource) and source.proc == proc_id:
                     self.unregister_source(sid, remove_bindings=True)
                 elif owner is not None and getattr(owner, "id", None) == proc_id:
-                    self.unregister_source(sid)
+                    self.unregister_source(sid, remove_bindings=source.drop_bindings_with_owner)
 
     def reset(self):
-        """Remove all bindings and built-in sources (a snapshot load)"""
+        """Remove all bindings (a snapshot load); the sources stay with their owners"""
         with self.lock:
             self._set_bindings(())
-            self._set_sources({sid: s for sid, s in self.sources.items() if not s.stored})
-            self.next_lfo = self.next_cc = 1
             self.cv_targets.clear()
             self.cv_bases.clear()
 
@@ -897,37 +810,34 @@ class ModulationManager:
     # --------------------------------------------------------------------------
 
     def get_state(self, proc_ids=None):
-        """{"sources": {id: state} of the built-in sources, "bindings": [state, ...]}, the
-        bindings of the processors in proc_ids only, if given"""
+        """{"bindings": [state, ...]} (and "cv_bases": the CV inputs' bases), of the processors in
+        proc_ids only, if given. No sources: their owners (processors) bring them back"""
         bindings = [b.get_state() for b in self.bindings if proc_ids is None or b.proc_id in proc_ids]
-        sources = {sid: s.get_state() for sid, s in self.sources.items()
-                   if s.stored and (s.bound or not getattr(s, "auto", False))}
-        state = {"sources": sources, "bindings": bindings}
+        state = {"bindings": bindings}
         cv_bases = {f"{pid}:{port}": value for (pid, port), value in self.cv_bases.items()
                     if proc_ids is None or pid in proc_ids}
         if cv_bases:
             state["cv_bases"] = cv_bases
         return state
 
+    @staticmethod
+    def legacy_source_ids(state):
+        """The ids of the built-in LFO and MIDI CC sources an older state's "sources" key holds
+        (dropped in M2, no migration: their bindings go)"""
+        sources = state.get("sources") if isinstance(state, dict) else None
+        if not isinstance(sources, dict):
+            return set()
+        return {sid for sid, s in sources.items() if isinstance(s, dict) and s.get("type") in LEGACY_SOURCE_TYPES}
+
     def set_state(self, state, restored=None):
-        """Restore from get_state(): built-in sources are updated (an LFO keeps running) or
-        added; the bindings of the targets for which restored(proc_id) is True (default: all)
-        are replaced by the state's"""
+        """Restore from get_state(): the bindings of the targets for which restored(proc_id) is True
+        (default: all) are replaced by the state's. An older state's "sources" key is ignored; its
+        bindings to the built-in LFOs and MIDI CCs are dropped (one log line)"""
         if not state:
             return
+        legacy = self.legacy_source_ids(state)
+        dropped = 0
         with self.lock:
-            sources = dict(self.sources)
-            for sid, sstate in state.get("sources", {}).items():
-                try:
-                    source = sources.get(sid)
-                    if isinstance(source, LFOSource) and sstate.get("type") == "lfo":
-                        source.configure(rate=sstate.get("rate"), shape=sstate.get("shape"),
-                                         phase=sstate.get("phase"), name=sstate.get("name"))
-                    else:
-                        sources[sid] = source_from_state(sid, sstate)
-                except Exception as e:
-                    logging.warning(f"Can't restore modulation source {sid} => {e}")
-            self._set_sources(sources)
             keep = [b for b in self.bindings if restored is not None and not restored(b.proc_id)]
             for bstate in state.get("bindings", []):
                 try:
@@ -936,6 +846,9 @@ class ModulationManager:
                     logging.warning(f"Can't restore modulation binding {bstate} => {e}")
                     continue
                 if restored is not None and not restored(binding.proc_id):
+                    continue
+                if binding.source_id in legacy:
+                    dropped += 1
                     continue
                 # (CV targets are kept without the renderer too: dormant, stored again)
                 zctrl = self._resolve(binding.proc_id, binding.symbol)
@@ -953,13 +866,17 @@ class ModulationManager:
                 except Exception as e:
                     logging.warning(f"Can't restore the base of CV input {key} => {e}")
             self._set_bindings(tuple(keep))
+        if dropped:
+            logging.info(f"Modulation: {dropped} binding(s) to the former built-in LFO / MIDI CC sources dropped "
+                         "(use ZM modulators in a modulation chain)")
         self.refresh_port_sources()
 
     @staticmethod
     def remap_state(state, proc_map):
         """A state's processor references through proc_map (old id => new id, keys as str or
         int): bindings of processors not in the map are dropped; sources named after a
-        processor ("proc:<id>:...") follow"""
+        processor ("proc:<id>:...", "zm:<id>:...") follow; bindings to the former built-in
+        sources go"""
         def new_id(pid):
             for key in (pid, str(pid)):
                 if key in proc_map:
@@ -971,30 +888,21 @@ class ModulationManager:
 
         def remap_source(sid):
             parts = str(sid).split(":", 2)
-            if len(parts) == 3 and parts[0] == "proc":
+            if len(parts) == 3 and parts[0] in ("proc", "zm"):
                 pid = new_id(parts[1])
                 if pid is not None:
-                    return f"proc:{pid}:{parts[2]}"
+                    return f"{parts[0]}:{pid}:{parts[2]}"
             return sid
 
+        legacy = ModulationManager.legacy_source_ids(state)
         bindings = []
         for b in state.get("bindings", []):
             pid = new_id(b["target"][0])
-            if pid is None:
+            if pid is None or b.get("source") in legacy:
                 continue
             b = dict(b, target=[pid, b["target"][1]], source=remap_source(b["source"]))
             bindings.append(b)
-        sources = {}
-        for sid, sstate in state.get("sources", {}).items():
-            if isinstance(sstate, dict) and sstate.get("type") in PORT_SOURCE_KINDS:
-                # A plugin port source follows its processor, or goes with it
-                pid = new_id(sstate.get("proc"))
-                if pid is None:
-                    continue
-                sstate = dict(sstate, proc=pid)
-                sid = PortSource.make_id(pid, sstate.get("port"))
-            sources[sid] = sstate
-        res = {"sources": sources, "bindings": bindings}
+        res = {"bindings": bindings}
         cv_bases = {}
         for key, value in state.get("cv_bases", {}).items():
             pid, _, port = str(key).partition(":")
@@ -1158,8 +1066,8 @@ class ModulationManager:
     # CV outputs as sources
 
     def refresh_port_sources(self):
-        """While the renderer runs: a PortSource ("cv") for each CV output of the processors (auto:
-        stored only while bound); the CV sources already there get their owner and range"""
+        """While the renderer runs: a PortSource ("cv") for each CV output of the processors; the CV
+        sources already there get their owner and range"""
         if not self.renderer_running():
             return
         try:

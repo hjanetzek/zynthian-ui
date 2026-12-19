@@ -4,8 +4,8 @@
 // theme's ControlCell with the modulation marker; drag or wheel: the base value) and its MIDI
 // learn (chain / global learn, the options); at the right its modulation bindings (the source's
 // live value, depth as a bipolar fader, mode modulate / set, remove) and the sources to add
-// (this chain's lanes first, other chains' lanes, the LFOs and a new one, MIDI CC sources, learn:
-// move a source). A tap on a source binds it at depth 0.5. BACK or Close ends it. The model is
+// (this chain's lanes first, the modulation chains' ZM modulators, other chains' lanes, a new ZM
+// LFO, learn: move a source or a MIDI CC). A tap on a source binds it at depth 0.5. BACK or Close ends it. The model is
 // ChainControl.modulation (zynqt/screens/modulation.py).
 import QtQuick
 

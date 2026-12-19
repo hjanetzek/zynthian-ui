@@ -7,16 +7,18 @@ control shows and does for modulation (docs/modulation.md "UX", docs/qt-grid-lay
 - **SourceTracker**: the sources' latest values and which of them move (a short history per
   source), for live values in lists and the learn mode's auto-pick.
 - **list_sources(...)**: the sources a controller of a chain can be bound to, in the order a
-  picker shows them: the chain's lanes (its Anton processors'), the other chains' lanes, the
-  built-in LFOs, the MIDI CC sources, other sources.
+  picker shows them: the chain's own sources (its Anton processors' lanes), the modulation
+  chains' (their ZM modulators' outputs, their plugins' CV outputs: grouped by chain), the other
+  chains' lanes, other sources.
 - **lanes_of(manager, processor)**: a source processor's lanes (its slot's "Lanes" page).
 - **target_choices(chain)**: the controllers of a chain a lane can be bound to ("bind to..."); with
   the modulation renderer also the processors' CV inputs (CVTargetController, docs/zynmod.md).
 - **ControllerModulation**: one controller's modulation (the detail view): supported or why not,
-  its bindings, add / depth / mode / remove, a new LFO.
+  its bindings, add / depth / mode / remove, a new LFO (a ZM LFO in the current modulation chain,
+  or in a new one).
 - **LearnModulation**: the "learn modulation" mode's state machine: a target (touched or
   selected), then a source (a moving source picked by itself, a source picked from the list, or
-  a MIDI CC moved); or the reverse (a lane first, then the target).
+  a MIDI CC moved: a ZM MIDI CC modulator); or the reverse (a lane first, then the target).
 
 Not thread safe: use it from the GUI thread (the manager's own methods lock).
 """
@@ -31,12 +33,11 @@ DEFAULT_DEPTH = 0.5
 DEPTH_STEP = 0.01
 
 # Source groups, in the order a picker shows them
-GROUP_CHAIN = "chain"           # the chain's own lanes
+GROUP_CHAIN = "chain"           # the chain's own sources (lanes)
+GROUP_MODULATION = "modulation" # modulation chains' sources (ZM modulators, plugins' CV outputs), per chain
 GROUP_OTHER = "other"           # other chains' lanes
-GROUP_LFO = "lfo"
-GROUP_MIDI_CC = "midi_cc"
 GROUP_EXTERNAL = "external"     # other registered sources (chainless processors, ...)
-GROUP_ORDER = (GROUP_CHAIN, GROUP_OTHER, GROUP_LFO, GROUP_MIDI_CC, GROUP_EXTERNAL)
+GROUP_ORDER = (GROUP_CHAIN, GROUP_MODULATION, GROUP_OTHER, GROUP_EXTERNAL)
 
 
 # ------------------------------------------------------------------------------
@@ -163,14 +164,20 @@ def _owner_chain_id(source):
     return getattr(owner, "chain_id", None) if owner is not None else None
 
 
+def _owner_is_modulation(source):
+    chain = getattr(getattr(source, "owner", None), "chain", None)
+    try:
+        return bool(chain.is_modulation())
+    except AttributeError:
+        return False
+
+
 def _source_group(source, chain_id):
-    if source.kind == "lfo":
-        return GROUP_LFO
-    if source.kind == "midi_cc":
-        return GROUP_MIDI_CC
     owner_chain = _owner_chain_id(source)
     if owner_chain is not None and owner_chain == chain_id:
         return GROUP_CHAIN
+    if owner_chain is not None and _owner_is_modulation(source):
+        return GROUP_MODULATION
     if owner_chain is not None:
         return GROUP_OTHER
     return GROUP_EXTERNAL
@@ -183,10 +190,10 @@ def source_entry(source, chain_id=None, tracker=None, chain_names=None):
     owner_chain = _owner_chain_id(source)
     if group == GROUP_CHAIN:
         group_name = "This chain"
-    elif group == GROUP_OTHER:
+    elif group in (GROUP_MODULATION, GROUP_OTHER):
         group_name = (chain_names or {}).get(owner_chain) or f"Chain {owner_chain}"
     else:
-        group_name = {GROUP_LFO: "LFOs", GROUP_MIDI_CC: "MIDI CC", GROUP_EXTERNAL: "Other"}[group]
+        group_name = "Other"
     value = tracker.latest(source.id) if tracker is not None else None
     if value is None:
         value = source._value if source.kind == "external" else None
@@ -232,9 +239,9 @@ def can_bind(manager, source, zctrl):
 
 
 def list_sources(manager, chain_id=None, tracker=None, chain_manager=None, target=None):
-    """The sources for a controller of chain chain_id, in picker order: the chain's lanes, the
-    other chains' lanes (in chain order), the LFOs, the MIDI CC sources, others; by name within a
-    group (lanes by processor, then lane). Plugin port sources (CV outputs) only while the
+    """The sources for a controller of chain chain_id, in picker order: the chain's own (lanes),
+    the modulation chains' (ZM modulators' outputs, CV outputs), the other chains' lanes (both in
+    chain order, a group per chain), others; by id within a chain (by processor, then output). Plugin port sources (CV outputs) only while the
     modulation renderer runs (docs/zynmod.md); with a target only the sources it can take (a CV
     input: CV outputs, without loops; a jalv controller with an automation ring: CV outputs or
     Python sources, not both; another controller: no CV outputs)"""
@@ -258,9 +265,22 @@ def list_sources(manager, chain_id=None, tracker=None, chain_manager=None, targe
 
     def key(e):
         g = GROUP_ORDER.index(e["group"])
-        return (g, chain_order.get(e["chainId"], 999) if e["group"] == GROUP_OTHER else 0, e["id"])
+        per_chain = e["group"] in (GROUP_MODULATION, GROUP_OTHER)
+        return (g, chain_order.get(e["chainId"], 999) if per_chain else 0, _id_key(e["id"]))
     entries.sort(key=key)
     return entries
+
+
+def _id_key(sid):
+    """Source ids in a natural order: by processor id as a number ("zm:9:out" before "zm:10:out"),
+    the outputs in their order"""
+    parts = str(sid).split(":", 2)
+    if len(parts) == 3:
+        try:
+            return (parts[0], int(parts[1]), "", parts[2])
+        except ValueError:
+            pass
+    return (str(sid), 0, "", "")
 
 
 def lanes_of(manager, processor):
@@ -268,7 +288,12 @@ def lanes_of(manager, processor):
     if manager is None or processor is None:
         return []
     out = [s for s in list(manager.sources.values()) if getattr(s, "owner", None) is processor]
-    out.sort(key=lambda s: s.id)
+    outputs = list(getattr(getattr(processor, "zm_model", None), "outputs", ()))
+    if outputs:
+        # a ZM modulator's outputs in their order (gate, velocity, pitch, aftertouch)
+        out.sort(key=lambda s: outputs.index(s.output) if getattr(s, "output", None) in outputs else len(outputs))
+    else:
+        out.sort(key=lambda s: s.id)
     return out
 
 
@@ -428,10 +453,15 @@ class ControllerModulation:
         return b
 
     def new_lfo(self, rate=1.0, shape="sine", depth=DEFAULT_DEPTH):
-        """A new built-in LFO bound to the controller: (source id, binding)"""
+        """A new ZM LFO bound to the controller, in the current modulation chain (a new one without):
+        (source id, binding); (None, None) when it can't be made"""
         if not self.supported:
             return None, None
-        sid = self.manager.add_lfo(rate=rate, shape=shape)
+        proc = self.manager.add_modulator("LFO", params={"rate": rate, "shape": shape})
+        sources = getattr(proc, "zm_sources", None)
+        if not sources:
+            return None, None
+        sid = sources[0].id
         return sid, self.add(sid, depth)
 
     def fraction(self):
@@ -535,13 +565,19 @@ class LearnModulation:
         return self._bind(source_id)
 
     def midi_cc(self, chan, cc, val=None, device=None):
-        """A MIDI CC moved while waiting for a source: a CC source (any device) bound"""
+        """A MIDI CC moved while waiting for a source: a ZM MIDI CC modulator of that CC and
+        channel (any device; an existing one, else a new one in the current modulation chain) bound"""
         if self.state != LEARN_SOURCE or self.target is None or cc >= 120:
             return None
-        sid = self.manager.add_midi_cc_source(cc, chan, device)
+        sid = self.manager.midi_cc_source(cc, chan, device)
+        if sid is None:
+            self.message = "Can't make a MIDI CC modulator"
+            self._changed()
+            return None
         source = self.manager.get_source(sid)
-        if source is not None and val is not None:
-            source.push(val / 127)
+        model = getattr(source, "model", None)
+        if model is not None and val is not None:
+            model.control(val)
         return self._bind(sid)
 
     def candidates(self):

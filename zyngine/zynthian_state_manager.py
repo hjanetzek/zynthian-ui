@@ -849,6 +849,11 @@ class zynthian_state_manager:
 
                 # logging.info(f"MIDI EVENT: IZMIP={izmip}, TYPE={evtype}, CHAN={chan}")
 
+                # Channel events to the ZM modulators (MIDI CC, notes: docs/modulation.md "ZM modulators")
+                if self.modulation.midi_listeners and 0x8 <= evtype <= 0xE \
+                        and chan != zynthian_gui_config.master_midi_channel:
+                    self.modulation.midi_event(izmip, evtype, chan, ev[1] & 0x7F, ev[2] & 0x7F)
+
                 # System Messages (Common & RT)
                 if evtype == 0xF:
                     # SysEx
@@ -936,9 +941,6 @@ class zynthian_state_manager:
                     ccval = ev[2] & 0x7F
                     # logging.debug("MIDI CONTROL CHANGE: CH{}, CC{} => {}".format(chan, ccnum, ccval))
                     if ccnum < 120:
-                        if self.modulation.cc_sources:
-                            # MIDI CCs as modulation sources
-                            self.modulation.midi_cc(izmip, chan, ccnum, ccval)
                         if not self.midi_learn_zctrl:
                             self.chain_manager.midi_control_change(izmip, chan, ccnum, ccval)
                         zynsigman.send_queued(zynsigman.S_MIDI, zynsigman.SS_MIDI_CC,
@@ -1693,7 +1695,7 @@ class zynthian_state_manager:
 
         if "modulation" in zs3_state:
             # Bindings of the restored chains' processors (and of the chainless ones) are replaced
-            # by the ZS3's; built-in sources are updated. A ZS3 without "modulation" (older) keeps them.
+            # by the ZS3's. A ZS3 without "modulation" (older) keeps them.
             self.set_busy_details("restoring modulation")
             omitted = {int(pid) for pid, ps in zs3_state.get("processors", {}).items()
                        if isinstance(ps, dict) and not ps.get("restore", True)}
@@ -1909,11 +1911,17 @@ class zynthian_state_manager:
             # Add controllers
             for symbol, zctrl in processor.controllers_dict.items():
                 processor_state["controllers"][symbol] = zctrl.get_state()
+            # The engine's own state of the processor (a ZM MIDI CC's device)
+            get_processor_state = getattr(processor.engine, "get_processor_state", None)
+            if get_processor_state is not None:
+                engine_state = get_processor_state(processor)
+                if engine_state is not None:
+                    processor_state["engine_state"] = engine_state
             processor_states[id] = processor_state
         if processor_states:
             self.zs3[zs3_id]["processors"] = processor_states
 
-        # Add modulation bindings and built-in sources (always, so recalling the ZS3 restores none too)
+        # Add modulation bindings (always, so recalling the ZS3 restores none too)
         self.zs3[zs3_id]["modulation"] = self.modulation.get_state()
 
         # Add MIDI capture state

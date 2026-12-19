@@ -9,8 +9,9 @@ independent); this is its Qt face, owned by ChainControl and polled at its 50 ms
 - **Detail view** (ModulationView.shown): a long press on a cell of the Grid layout, or the
   controller options' "Modulation..." entry in every layout: a bigger control, its MIDI learn
   (chain / global learn, the options), its bindings (depth as a bipolar fader, mode, remove) and
-  the sources to add (the chain's lanes first, other chains' lanes, the LFOs and a new one, the
-  MIDI CC sources, "Learn source": a moving source or a MIDI CC).
+  the sources to add (the chain's lanes first, the modulation chains' ZM modulators and CV
+  outputs, other chains' lanes; "New LFO": a ZM LFO in the current modulation chain or a new one;
+  "Learn source": a moving source or a MIDI CC, which makes a ZM MIDI CC modulator).
 - **Learn modulation** (learning): a target touched / selected / turned, then a source moved
   (picked by itself when exactly one moves) or picked from the list; a binding opens the detail
   view of its target. Reverse: a lane's "bind to..." (a list, or "Touch a control").
@@ -28,8 +29,9 @@ from zyngui import zynthian_control_grid_data as gd
 from zyngui import zynthian_modulation_ui as mui
 from zynqt.screens.control import ControllerProxy
 
+from zyngine.zynmod_modulators import SHAPES as LFO_SHAPES
+
 LFO_RATES = (0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0)
-LFO_SHAPES = ("sine", "triangle", "saw", "ramp", "square", "random")
 
 
 def _display(value, bipolar):
@@ -329,15 +331,27 @@ class ModulationView(QObject):
 
     @Slot(int)
     def sourceOptions(self, i):
-        """A binding's source: an LFO's rate and shape"""
+        """A binding's source: a ZM LFO's or Random's rate (free), an LFO's shape (the modulator's
+        controllers; all of them on its chain's control pages)"""
         b = self.detail.binding(i) if self.detail is not None else None
         source = self.manager.get_source(b.source_id) if b is not None else None
-        if source is None or source.kind != "lfo":
+        proc = getattr(source, "owner", None)
+        ctrls = getattr(proc, "controllers_dict", None) or {}
+        if source is None or source.kind not in ("zm_lfo", "zm_random") or "rate" not in ctrls:
             return
-        opts = [(f"{'☒' if abs(source.rate - r) < 1e-6 else '☐'} Rate {r:g} Hz",
-                 lambda r=r: source.configure(rate=r), None, None) for r in LFO_RATES]
-        opts += [(f"{'☒' if source.shape == s else '☐'} {s.title()}",
-                  lambda s=s: source.configure(shape=s), None, None) for s in LFO_SHAPES]
+        rate, sync = ctrls["rate"], ctrls.get("sync")
+
+        def set_rate(r):
+            if sync is not None:
+                sync.set_value(0, True)
+            rate.set_value(r, True)
+        synced = sync is not None and bool(sync.value)
+        opts = [(f"{'☒' if not synced and abs(rate.value - r) < 1e-6 else '☐'} Rate {r:g} Hz",
+                 lambda r=r: set_rate(r), None, None) for r in LFO_RATES]
+        shape = ctrls.get("shape")
+        if shape is not None:
+            opts += [(f"{'☒' if shape.get_value2label() == s else '☐'} {s.title()}",
+                      lambda s=s: shape.set_value(s, True), None, None) for s in LFO_SHAPES]
         self.ui.show_options(f"{source.name}", opts, 0)
 
     @Slot()

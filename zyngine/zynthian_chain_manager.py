@@ -90,6 +90,7 @@ engine2class = {
     "MI": zynthian_engine_audio_mixer,
     "MR": zynthian_engine_audio_mixer,
     "MM": zynthian_engine_modulation_strip,
+    "ZM": zynthian_engine_zynmod_modulators,
     "MX": zynthian_engine_alsa_mixer,
     "TP": zynthian_engine_tempo,
     "AM": zynthian_engine_audio2midi,
@@ -182,6 +183,7 @@ class zynthian_chain_manager:
         self.active_chain = None  # Active chain object => This should NEVER be None!!!
         self.active_midi_chain = None # Chain currently receiving active MIDI input
         self._pinned_chains = 1 # Quantity of pinned chains (shown pinned to right edge of mixer in UI)
+        self.last_modulation_chain_id = None # The modulation chain active last (new ZM modulators go there)
         self._removing_all_chains = False # remove_all_chains running: per-chain work done once at the end
         self._unused_automate_zctrls = [] # zctrls whose automation binding is checked at the end of remove_all_chains
 
@@ -256,6 +258,9 @@ class zynthian_chain_manager:
             "COMPLEX": 1,
             "EDIT": 0
         }
+        # The ZM modulators (built in, modulation chains only; also in zynthian_lv2's list)
+        for key, info in zynthian_lv2.zm_engine_entries().items():
+            cls.engine_info.setdefault(key, info)
         cls.engine_info["MX"] = {
             "NAME": "Audio Levels",
             "TITLE": "Audio Levels",
@@ -472,6 +477,43 @@ class zynthian_chain_manager:
             self.remove_chain(chain_id)
             return None
         return chain_id
+
+    def get_current_modulation_chain_id(self):
+        """The modulation chain new modulators go to: the active chain if it is one, else the one
+        active last, else the first; None without modulation chains"""
+        ids = self.get_modulation_chain_ids()
+        if not ids:
+            return None
+        if self.active_chain is not None and self.active_chain.chain_id in ids:
+            return self.active_chain.chain_id
+        if self.last_modulation_chain_id in ids:
+            return self.last_modulation_chain_id
+        return ids[0]
+
+    def add_zm_modulator(self, kind, chain_id=None, params=None):
+        """A ZM modulator (kind: LFO, Random, CC, Note; zynthian_engine_zynmod_modulators) in a
+        modulation chain: chain_id, else the current one, else a new one. params: controller values
+        {symbol: value}. Returns its processor, None on failure (a new chain made for it goes again)"""
+        new_chain = False
+        if chain_id is None:
+            chain_id = self.get_current_modulation_chain_id()
+        if chain_id is None:
+            chain_id = self.add_modulation_chain()
+            new_chain = True
+        chain = self.chains.get(chain_id)
+        if chain is None or not chain.is_modulation():
+            logging.error(f"Chain {chain_id} isn't a modulation chain")
+            return None
+        processor = self.add_processor(chain_id, f"ZM/{kind}")
+        if processor is None:
+            if new_chain:
+                self.remove_chain(chain_id)
+            return None
+        for symbol, value in (params or {}).items():
+            zctrl = processor.controllers_dict.get(symbol)
+            if zctrl is not None:
+                zctrl.set_value(value, True)
+        return processor
 
     def get_modulation_chain_ids(self):
         return [chain_id for chain_id, chain in self.chains.items() if chain.is_modulation()]
@@ -1268,6 +1310,8 @@ class zynthian_chain_manager:
         if chain is None:
             chain = next(iter(self.chains.values()))
 
+        if chain.is_modulation():
+            self.last_modulation_chain_id = chain.chain_id
         if self.active_chain != chain:
             self.active_chain = chain
             if chain and chain.midi_chan is not None and chain.midi_chan < 16:
@@ -1396,6 +1440,11 @@ class zynthian_chain_manager:
             processor.type = "Modulator"
         elif eng_code == "MM" and chain_id is not None and self.chains[chain_id].modulation_proc is not None:
             logging.error(f"Chain {chain_id} has a modulation strip already!")
+            self.state_manager.end_busy("add_processor")
+            return None
+        elif eng_code[0:3] == "ZM/":
+            # The ZM modulators live in modulation chains only
+            logging.error(f"A ZM modulator ({eng_code}) goes into a modulation chain only!")
             self.state_manager.end_busy("add_processor")
             return None
         # Add proc early to allow engines to add more as required, e.g. Aeolus
@@ -1866,6 +1915,10 @@ class zynthian_chain_manager:
                 if eng_code[0:3] == "JV/":
                     eng_key = f"JV/{self.zyngine_counter}"
                     zyngine = zynthian_engine_class(eng_code, self.state_manager, False)
+                elif eng_code[0:3] == "ZM/":
+                    # one ZM engine per kind (its controllers and pages), shared by its processors
+                    eng_key = eng_code
+                    zyngine = zynthian_engine_class(self.state_manager, eng_code[3:])
                 elif eng_code in ("SF", "PD") or eng_code[0:2] == "AT":
                     # an Anton preset's entry "AT/<preset>" (zynthian_lv2.add_anton_preset_engines)
                     # too: one engine per processor, "AT/<n>"

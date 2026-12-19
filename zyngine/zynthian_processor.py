@@ -873,6 +873,12 @@ class zynthian_processor:
         # Get controller values
         for symbol in self.controllers_dict:
             state['controllers'][symbol] = self.controllers_dict[symbol].get_state()
+        # The engine's own state of the processor beyond its controllers (a ZM MIDI CC's device)
+        get_processor_state = getattr(self.engine, "get_processor_state", None)
+        if get_processor_state is not None:
+            engine_state = get_processor_state(self)
+            if engine_state is not None:
+                state['engine_state'] = engine_state
         return state
 
     def set_state(self, state):
@@ -922,6 +928,15 @@ class zynthian_processor:
             set_plugin_state = getattr(self.engine, "set_plugin_state", None)
             if set_plugin_state and set_plugin_state(self, state["lv2_state"]):
                 res = True
+
+        # The engine's own state of the processor (get_state's "engine_state"), before the controllers
+        if state.get("engine_state") is not None:
+            set_processor_state = getattr(self.engine, "set_processor_state", None)
+            if set_processor_state is not None:
+                try:
+                    set_processor_state(self, state["engine_state"])
+                except Exception as e:
+                    logging.warning(f"Can't restore the engine state of {self.get_basepath()}: {e}")
 
         # Set controller values
         if "controllers" in state:

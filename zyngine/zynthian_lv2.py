@@ -132,6 +132,7 @@ engine_categories = {
         "LFO",
         "Envelope",
         "Random",
+        "MIDI",
         "Sequencer",
         "Utility",
         "Lua Sources"
@@ -538,6 +539,8 @@ def load_engines():
     add_missing_standalone_engines()
     # The Anton presets as engines of their own
     add_anton_preset_engines()
+    # The ZM modulators (built in, modulation chains only)
+    add_zm_engines()
 
     # Remove not supported engines
     for key in list(engines.keys()):
@@ -560,8 +563,10 @@ def save_engines():
     global engines_mtime
 
     # Make a deep copy and remove not serializable objects (ENGINE)
-    # without the entries made at startup (the Anton presets', add_anton_preset_engines)
-    sengines = copy.deepcopy({key: info for key, info in engines.items() if "PRESET" not in info})
+    # without the entries made at startup (the Anton presets', add_anton_preset_engines; the ZM
+    # modulators', add_zm_engines)
+    sengines = copy.deepcopy({key: info for key, info in engines.items()
+                              if "PRESET" not in info and not info.get("BUILTIN")})
     for key, info in sengines.items():
         try:
             del info['ENGINE']
@@ -688,6 +693,44 @@ def add_anton_preset_engines():
         if "PRESET" not in info:
             result[key] = info
     engines = result
+
+
+def zm_engine_entries():
+    """The engine entries of the ZM modulators, "ZM/<kind>" (zynthian_engine_zynmod_modulators):
+    type "Modulator" (modulation chains only), their modulator category, BUILTIN (made at each
+    load, in memory only: save_engines leaves them out). docs/modulation.md "ZM modulators"."""
+    try:
+        from zyngine.zynthian_engine_zynmod_modulators import ZM_KINDS, zm_eng_code
+    except Exception as e:
+        logging.warning(f"Can't list the ZM modulators => {e}")
+        return {}
+    entries = {}
+    for i, (kind, (title, cat, descr)) in enumerate(ZM_KINDS.items()):
+        key = zm_eng_code(kind)
+        entries[key] = {
+            'ID': hashlib.sha1(key.encode()).hexdigest()[:10],
+            'NAME': title,
+            'TITLE': title,
+            'TYPE': "Modulator",
+            'CAT': cat,
+            'ENABLED': True,
+            'INDEX': i,
+            'URL': "",
+            'UI': "",
+            'DESCR': descr,
+            "QUALITY": 5,
+            "COMPLEX": 1,
+            "EDIT": 0,
+            "BUILTIN": True
+        }
+    return entries
+
+
+def add_zm_engines():
+    """The ZM modulators' entries into the engine list (zm_engine_entries)"""
+    if engines is None:
+        return
+    engines.update(zm_engine_entries())
 
 
 def is_engine_enabled(key, default=False):
@@ -1185,7 +1228,7 @@ def is_modulator(key, info, overrides=None):
     Sources (AT) entry and its presets of the Automation bank. Its own TYPE stays as it is."""
     if overrides is None:
         overrides = get_modulator_overrides()
-    if key == "AT":
+    if key == "AT" or key.startswith("ZM/"):
         return True
     if key.startswith("AT/"):
         return info.get("CAT") == "Automation"
@@ -1201,6 +1244,8 @@ def modulator_category(key, info):
     """A modulator's category (engine_categories["Modulator"])"""
     if key == "AT" or key.startswith("AT/"):
         return "Lua Sources"
+    if key.startswith("ZM/"):
+        return info.get("CAT") or "Utility"
     name = f"{info.get('TITLE') or ''} {info.get('NAME') or ''}"
     for cat, rule in MODULATOR_CATEGORY_RULES:
         if rule.search(name):

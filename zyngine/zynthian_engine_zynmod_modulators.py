@@ -1,0 +1,473 @@
+# ******************************************************************************
+# ZYNTHIAN PROJECT: Zynthian Engine (zynthian_engine_zynmod_modulators)
+#
+# The ZM engine: built-in modulators (docs/modulation.md "ZM modulators"), processors of
+# modulation chains only. Each processor is one modulator, its parameters zctrls (control
+# pages, MIDI learn, snapshots and ZS3s as any processor's; modulatable themselves), its
+# outputs modulation sources it owns, "zm:<proc id>:<output>":
+#
+#   ZM/LFO     LFO: shape, rate (Hz or a tempo division), polarity, phase, retrigger    out
+#   ZM/Random  Random / S&H: rate, smoothing, polarity, a stored seed, retrigger        out
+#   ZM/CC      MIDI CC: CC number, channel, device                                      out
+#   ZM/Note    MIDI note: the chain's channel, last-note priority, legato               gate, velocity,
+#                                                                                       pitch, aftertouch
+#
+# The maths and the per-voice state are zynmod_modulators' (what zynmod renders natively
+# later, M2b). The values are Python's: the modulation tick reads the sources (LFO and Random
+# computed for the tick's time), the MIDI thread feeds the CC and note inputs.
+#
+# ******************************************************************************
+#
+# This program is free software; you can redistribute it and/or
+# modify it under the terms of the GNU General Public License as
+# published by the Free Software Foundation; either version 2 of
+# the License, or any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# For a full copy of the GNU General Public License see the LICENSE.txt file.
+#
+# ******************************************************************************
+
+import logging
+import random
+from time import monotonic
+
+from zyngine.zynthian_engine import zynthian_engine
+from zyngine.zynthian_controller import zynthian_controller
+from zyngine.zynthian_modulation import ModulationSource
+from zyngine import zynmod_modulators as zm
+
+__all__ = ["zynthian_engine_zynmod_modulators", "ZMSource", "ZM_ENGINE", "ZM_KINDS", "ZM_SOURCE_PREFIX",
+           "zm_eng_code", "is_zm_eng_code", "zm_source_id"]
+
+# The engine code (engine keys "ZM/<kind>", one engine instance per kind)
+ZM_ENGINE = "ZM"
+ZM_SOURCE_PREFIX = "zm:"
+
+# kind => title, modulator category (engine_categories["Modulator"]), description
+ZM_KINDS = {
+    "LFO": ("LFO", "LFO", "Low frequency oscillator: sine, triangle, saw, ramp, square, random; a rate in Hz "
+            "or synced to the tempo; unipolar or bipolar; phase; retrigger on notes."),
+    "Random": ("Random", "Random", "Random values, sample and hold: a rate in Hz or synced to the tempo, "
+               "smoothing, a seed (the same seed, the same sequence)."),
+    "CC": ("MIDI CC", "MIDI", "A MIDI CC as a modulation source: CC number, channel, device."),
+    "Note": ("MIDI Note", "MIDI", "MIDI notes of the chain's channel as modulation sources: gate, velocity, "
+             "pitch, aftertouch (last-note priority, legato)."),
+}
+
+POLARITY_LABELS = ["bipolar", "unipolar"]
+NO_DEVICES = "(no inputs)"      # the MIDI CC's device list without inputs: any device
+CHANNEL_LABELS = ["any"] + [str(i) for i in range(1, 17)]
+
+
+def zm_eng_code(kind):
+    return f"{ZM_ENGINE}/{kind}"
+
+
+def is_zm_eng_code(eng_code):
+    return isinstance(eng_code, str) and eng_code.startswith(ZM_ENGINE + "/")
+
+
+def zm_source_id(proc_id, output):
+    return f"{ZM_SOURCE_PREFIX}{proc_id}:{output}"
+
+
+class ZynseqTempo(zm.Tempo):
+    """The tempo synced modulators follow: zynseq's (with its tempo factor), its beats per bar"""
+
+    def __init__(self, state_manager):
+        super().__init__()
+        self.state_manager = state_manager
+
+    def _libseq(self):
+        try:
+            return self.state_manager.zynseq.libseq
+        except AttributeError:
+            return None
+
+    def bpm(self):
+        lib = self._libseq()
+        if lib is None:
+            return self._bpm
+        try:
+            bpm = float(lib.getTempo())
+            try:
+                bpm *= float(lib.getTempoFactor())
+            except AttributeError:
+                pass
+            return bpm
+        except Exception:
+            return self._bpm
+
+    def beats_per_bar(self):
+        try:
+            return int(self.state_manager.zynseq.bpb) or self._bpb
+        except (AttributeError, TypeError, ValueError):
+            return self._bpb
+
+
+class ZMSource(ModulationSource):
+    """One output of a ZM modulator as a modulation source: its value is the model's (voice 0 in
+    M2), computed for any time for the clocked ones (LFO, Random: the tick reads them ahead for
+    timed engines), the latest for the MIDI ones. Its polarity follows the model's (an LFO switched
+    to unipolar). Not stored: the processor brings it back."""
+
+    drop_bindings_with_owner = True     # removing the processor removes its bindings (ids may be reused)
+
+    def __init__(self, source_id, model, output="out", name=None, owner=None):
+        self.model = model
+        self.output = output
+        super().__init__(source_id, name, model.is_bipolar(output), owner)
+        self.kind = f"zm_{model.kind}"
+        self.computed = isinstance(model, zm.ClockedModulator)
+
+    @property
+    def bipolar(self):
+        return self.model.is_bipolar(self.output)
+
+    @bipolar.setter
+    def bipolar(self, value):
+        pass
+
+    def push(self, value):
+        """Not for pushed values: the model has them"""
+        pass
+
+    def get_value(self, now):
+        try:
+            return self.model.value(self.output, now, 0)
+        except Exception as e:
+            logging.debug(f"ZM source {self.id}: {e}")
+            return None
+
+    def get_info(self):
+        info = super().get_info()
+        info.update(output=self.output, modulator=self.model.kind)
+        return info
+
+
+class zynthian_engine_zynmod_modulators(zynthian_engine):
+    """One engine per ZM kind (its controllers and pages), all processors of the kind. The
+    processor's model (processor.zm_model) holds the parameters (from the zctrls, by
+    send_controller_value: also their modulated values) and the per-voice state; its sources are
+    registered with the modulation manager while the processor exists."""
+
+    # The controllers take modulation (an LFO's rate by another LFO: send_controller_value gets
+    # the effective value); lists switch in steps
+    supports_modulation = True
+    modulation_max_sends_per_tick = 32
+    # Its outputs are sources: the processor's "Lanes" page and "bind to..." (zynthian_modulation_ui)
+    provides_modulation_sources = True
+
+    def __init__(self, state_manager=None, kind="LFO"):
+        super().__init__(state_manager)
+        if kind not in ZM_KINDS:
+            raise ValueError(f"Unknown ZM modulator '{kind}'")
+        self.kind = kind
+        self.title = ZM_KINDS[kind][0]
+        self.type = "Modulator"
+        self.name = self.title
+        self.nickname = ZM_ENGINE
+        self.jackname = ""
+        self.options['midi_chan'] = False
+        self.options['replace'] = False
+        self.tempo = ZynseqTempo(state_manager)
+        self._ctrl_screens = self._screens()
+
+    def start(self):
+        pass
+
+    def stop(self):
+        pass
+
+    def _modulation(self):
+        return getattr(self.state_manager, "modulation", None)
+
+    # Processors
+
+    def new_model(self):
+        if self.kind == "LFO":
+            return zm.LFOModel(tempo=self.tempo)
+        if self.kind == "Random":
+            return zm.RandomModel(tempo=self.tempo)
+        if self.kind == "CC":
+            return zm.CCModel()
+        return zm.NoteModel()
+
+    def _number(self, processor):
+        """The lowest number no other processor of the kind has ("LFO 1", "LFO 2", ...)"""
+        used = {getattr(p, "zm_number", None) for p in self.processors if p is not processor}
+        n = 1
+        while n in used:
+            n += 1
+        return n
+
+    def add_processor(self, processor):
+        self.processors.append(processor)
+        processor.jackname = ""     # no JACK client: nothing to route
+        processor.zm_model = self.new_model()
+        processor.zm_device = None  # MIDI CC: the device's uid (None: any)
+        processor.zm_number = self._number(processor)
+        processor.name = f"{self.title} {processor.zm_number}"
+        processor.refresh_controllers()
+        for zctrl in processor.controllers_dict.values():
+            zctrl.reset_value()
+            self.send_controller_value(zctrl)
+        if "seed" in processor.controllers_dict:
+            # a new modulator, a new sequence (a snapshot restores the stored seed over it)
+            processor.controllers_dict["seed"].set_value(random.randint(0, zm.SEED_MAX), True)
+        processor.zm_sources = [ZMSource(zm_source_id(processor.id, out), processor.zm_model, out,
+                                         self._source_name(processor, out), owner=processor)
+                                for out in processor.zm_model.outputs]
+        modulation = self._modulation()
+        if modulation is not None:
+            for source in processor.zm_sources:
+                modulation.register_source(source)
+            modulation.add_midi_listener(processor, self.midi_event)
+
+    def remove_processor(self, processor):
+        try:
+            self.processors.remove(processor)
+        except ValueError:
+            pass
+        modulation = self._modulation()
+        if modulation is not None:
+            modulation.remove_midi_listener(processor)
+            for source in getattr(processor, "zm_sources", ()):
+                modulation.unregister_source(source.id, remove_bindings=True)
+        processor.jackname = None
+
+    def _source_name(self, processor, output):
+        if len(processor.zm_model.outputs) == 1:
+            return processor.name
+        return f"{processor.name}: {output}"
+
+    def get_name(self, processor=None):
+        return processor.name if processor is not None else self.title
+
+    def get_path(self, processor=None):
+        return self.get_name(processor)
+
+    # Banks and presets: none (snapshots and ZS3s keep the controllers)
+
+    def get_bank_list(self, processor=None):
+        return [("", None, "", None)]
+
+    def set_bank(self, processor, bank):
+        return True
+
+    def get_preset_list(self, bank, processor=None):
+        return [("", None, "", None)]
+
+    def set_preset(self, processor, preset, preload=False):
+        return True
+
+    def cmp_presets(self, preset1, preset2):
+        return True
+
+    # The processor's own state beyond its controllers (zynthian_processor.get_state's
+    # "engine_state"): a MIDI CC's device uid
+
+    def get_processor_state(self, processor):
+        if self.kind == "CC":
+            return {"device": processor.zm_device}
+        return None
+
+    def set_processor_state(self, processor, state):
+        if self.kind == "CC" and isinstance(state, dict):
+            self.set_device(processor, state.get("device"))
+
+    # Controllers
+
+    def _screens(self):
+        if self.kind == "LFO":
+            return [["LFO", ["shape", "rate", "sync", "division"]],
+                    ["LFO options", ["polarity", "phase", "retrigger"]]]
+        if self.kind == "Random":
+            return [["Random", ["rate", "smoothing", "sync", "division"]],
+                    ["Random options", ["polarity", "seed", "retrigger"]]]
+        if self.kind == "CC":
+            return [["MIDI CC", ["cc", "channel", "device"]]]
+        return [["MIDI Note", ["pitch_low", "pitch_high"]]]
+
+    def _clock_ctrls(self, processor):
+        return {
+            "rate": {"name": "rate", "value_min": zm.RATE_MIN, "value_max": zm.RATE_MAX, "value_default": 1.0,
+                     "is_logarithmic": True, "processor": processor},
+            "sync": {"name": "tempo sync", "labels": ["off", "on"], "ticks": [0, 1], "value_default": 0,
+                     "processor": processor},
+            "division": {"name": "division", "labels": list(zm.DIVISION_LABELS),
+                         "ticks": list(range(len(zm.DIVISION_LABELS))), "value_default": zm.DEFAULT_DIVISION,
+                         "processor": processor},
+            "polarity": {"name": "polarity", "labels": list(POLARITY_LABELS), "ticks": [0, 1], "value_default": 0,
+                         "processor": processor},
+            "retrigger": {"name": "retrigger", "labels": ["off", "on"], "ticks": [0, 1], "value_default": 0,
+                          "processor": processor},
+        }
+
+    def get_controllers_dict(self, processor):
+        if processor.controllers_dict:
+            return processor.controllers_dict
+        specs = {}
+        if self.kind in ("LFO", "Random"):
+            specs.update(self._clock_ctrls(processor))
+        if self.kind == "LFO":
+            specs["shape"] = {"name": "shape", "labels": list(zm.SHAPES), "ticks": list(range(len(zm.SHAPES))),
+                              "value_default": 0, "processor": processor}
+            specs["phase"] = {"name": "phase", "value_min": 0, "value_max": 359, "value_default": 0,
+                              "processor": processor}
+        elif self.kind == "Random":
+            specs["smoothing"] = {"name": "smoothing", "value_min": 0.0, "value_max": 1.0, "value_default": 0.0,
+                                  "processor": processor}
+            specs["seed"] = {"name": "seed", "value_min": 0, "value_max": zm.SEED_MAX, "value_default": 0,
+                             "processor": processor}
+        elif self.kind == "CC":
+            specs["cc"] = {"name": "CC", "value_min": 0, "value_max": 119, "value_default": 1, "processor": processor}
+            specs["channel"] = {"name": "channel", "labels": list(CHANNEL_LABELS),
+                                "ticks": list(range(len(CHANNEL_LABELS))), "value_default": 0,
+                                "processor": processor}
+            # the device's uid is the processor's (engine_state): its list shows the inputs present
+            specs["device"] = {"name": "device", "labels": ["any", NO_DEVICES], "ticks": [0, 1], "value_default": 0,
+                               "not_automatic": True, "processor": processor}
+        else:
+            specs["pitch_low"] = {"name": "pitch low", "value_min": 0, "value_max": 127, "value_default": 0,
+                                  "processor": processor}
+            specs["pitch_high"] = {"name": "pitch high", "value_min": 0, "value_max": 127, "value_default": 127,
+                                   "processor": processor}
+        for symbol, options in specs.items():
+            if "value" not in options:
+                options["value"] = options["value_default"]
+            processor.controllers_dict[symbol] = zynthian_controller(self, symbol, options)
+        if self.kind == "CC":
+            self.refresh_devices(processor)
+        return processor.controllers_dict
+
+    def zctrl_supports_modulation(self, zctrl):
+        # (not the device list: its labels are the inputs present)
+        return zctrl.symbol != "device"
+
+    def send_controller_value(self, zctrl):
+        """A controller's (effective) value into the model"""
+        processor = zctrl.processor
+        model = getattr(processor, "zm_model", None)
+        if model is None:
+            return
+        symbol = zctrl.symbol
+        value = zctrl.get_send_value()
+        try:
+            if symbol == "rate":
+                model.clock.rate = max(zm.RATE_MIN, float(value))
+            elif symbol == "sync":
+                model.clock.sync = bool(value)
+            elif symbol == "division":
+                model.clock.division = int(value)
+            elif symbol == "polarity":
+                model.bipolar = int(value) == 0
+            elif symbol == "retrigger":
+                model.retrigger = bool(value)
+            elif symbol == "shape":
+                model.shape = zm.SHAPES[int(value)]
+            elif symbol == "phase":
+                model.phase = (float(value) % 360.0) / 360.0
+            elif symbol == "smoothing":
+                model.smoothing = max(0.0, min(1.0, float(value)))
+            elif symbol == "seed":
+                model.seed = int(value)
+            elif symbol == "cc":
+                model.cc = int(value)
+            elif symbol == "channel":
+                model.chan = None if int(value) == 0 else int(value) - 1
+            elif symbol == "device":
+                choices = getattr(processor, "zm_device_choices", [None])
+                i = int(value)
+                processor.zm_device = model.device = choices[i] if 0 <= i < len(choices) else None
+            elif symbol == "pitch_low":
+                model.pitch_low = int(value)
+            elif symbol == "pitch_high":
+                model.pitch_high = int(value)
+        except (TypeError, ValueError, IndexError) as e:
+            logging.warning(f"ZM {processor.name}: {symbol} = {value} => {e}")
+
+    # MIDI CC devices
+
+    @staticmethod
+    def _devices():
+        """[(uid, name)] of the MIDI inputs present"""
+        out = []
+        try:
+            import zynautoconnect
+            for i, port in enumerate(list(zynautoconnect.devices_in)):
+                uid = zynautoconnect.get_midi_in_uid(i)
+                if not uid or any(u == uid for u, _ in out):
+                    continue
+                try:
+                    name = zynautoconnect.get_port_friendly_name(uid) or uid
+                except Exception:
+                    name = uid
+                out.append((uid, name))
+        except Exception:
+            pass
+        return out
+
+    def refresh_devices(self, processor):
+        """The device list: any, the inputs present, and the processor's device when it isn't"""
+        zctrl = processor.controllers_dict.get("device")
+        if zctrl is None:
+            return
+        devices = self._devices()
+        uid = getattr(processor, "zm_device", None)
+        if uid is not None and all(u != uid for u, _ in devices):
+            devices.append((uid, f"{uid.split('/')[-1]} (away)"))
+        choices = [None] + [u for u, _ in devices]
+        labels = ["any"] + [n for _, n in devices]
+        if len(labels) < 2:
+            # (a list of one label would be a trigger)
+            choices.append(None)
+            labels.append(NO_DEVICES)
+        processor.zm_device_choices = choices
+        index = choices.index(uid) if uid in choices else 0
+        zctrl.set_options({"labels": labels, "ticks": list(range(len(labels))), "value_min": 0,
+                           "value_max": len(labels) - 1, "value": index, "is_trigger": False,
+                           "is_toggle": False})
+        zctrl._configure()
+
+    def set_device(self, processor, uid):
+        """A MIDI CC's device (a MIDI input's uid, None: any)"""
+        processor.zm_device = uid or None
+        processor.zm_model.device = processor.zm_device
+        self.refresh_devices(processor)
+
+    # MIDI (the modulation manager's listeners: the MIDI thread)
+
+    def midi_event(self, processor, izmip, evtype, chan, data1, data2, device_uid=None):
+        """A channel event: CCs to a MIDI CC modulator (its channel and device); notes, pressure
+        and all-notes-off of the chain's MIDI channel to the modulators that take notes (MIDI
+        note; LFO and Random with retrigger)"""
+        model = getattr(processor, "zm_model", None)
+        if model is None:
+            return
+        if isinstance(model, zm.CCModel):
+            if evtype == 0xB and model.matches(chan, data1, device_uid):
+                model.control(data2)
+            return
+        if not model.notes_wanted:
+            return
+        chain = getattr(processor, "chain", None)
+        chain_chan = getattr(chain, "midi_chan", None)
+        if chain_chan is None or (chain_chan != 0xffff and chan != chain_chan):
+            return
+        now = monotonic()
+        if evtype == 0x9 and data2 > 0:
+            model.note_on(data1, data2, now)
+        elif evtype == 0x8 or evtype == 0x9:
+            model.note_off(data1, now)
+        elif evtype == 0xD:
+            model.pressure(data1, now)
+        elif evtype == 0xA:
+            model.pressure(data2, now, note=data1)
+        elif evtype == 0xB and data1 in (120, 123):
+            model.all_off(now)

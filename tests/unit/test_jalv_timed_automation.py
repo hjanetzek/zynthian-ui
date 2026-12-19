@@ -241,3 +241,23 @@ def test_record_layout_matches_tpi_h():
     assert zyntpi.RECORD.size == 32
     rec = zyntpi.pack(RAMP, 7, 0.5, t_us=2 ** 40, dur_us=10000, flags=LOG, t_frames=3, tag=9)
     assert struct.unpack("<QIHHIfII", rec) == (2 ** 40, 3, RAMP, LOG, 7, 0.5, 10000, 9)
+
+
+def test_jalv_learns_the_control_indices_at_start(jalv, monkeypatch):
+    """With a ring, jalv is asked for its controls at once: every control index is known (a controller
+    that never changed can be a ring target), the answer's values don't touch the bases"""
+    mod_jalv, engine, z = jalv
+    z.graph_path = None
+    z.value = 0.25
+    engine.processors = []
+    monkeypatch.setattr(mod_jalv.zyntpi, "TpiArea", lambda: FakeArea())
+    monkeypatch.setattr(engine, "timed_automation_wanted", lambda: True)
+    monkeypatch.setattr(engine, "jalv_automation_options", lambda: {"--automation-fd"})
+    engine.timed_automation_prepare()
+    engine.timed_automation_started("#AUT> ready v1 12\n")
+    assert engine.stdin_lines == ["controls"]
+    engine.proc_poll_parse_line("#CTR> 7#cutoff=0.900000")
+    assert z.graph_path == 7 and z.value == 0.25
+    engine.proc_poll_parse_line("bypass=0")
+    engine.proc_poll_parse_line("#CTR> 7#cutoff=0.600000")     # a real echo again
+    assert z.value == 0.6

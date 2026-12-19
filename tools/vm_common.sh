@@ -5,7 +5,8 @@
 #   base/zynthian-base-YYYYMMDD[-N].qcow2   a base version (read-only), with .info (metadata)
 #   base/base-current                       symlink to the newest version
 #   NAME/disk.qcow2                         an overlay (vm_new.sh), its backing file a base version
-#   NAME/vm.env                             the overlay's base version and host ports
+#   NAME/vm.env                             the overlay's base version, host ports, OWNER= (who runs it)
+#   NAME/purpose                            one line: why it exists (read, never sourced; all distros)
 
 vm_root=${ZYN_VM_BASE:-${NURA_QEMU_DRIVE:-/mnt/ssd860/qemu}}
 base_dir=$vm_root/base
@@ -80,7 +81,82 @@ pick_ports() {
 	SSH_PORT=$((2400 + n)) WEB_PORT=$((8200 + n)) WS_PORT=$((8600 + n))
 }
 
-# vm_env_write DIR: vm.env from BASE, SSH_PORT, WEB_PORT, WS_PORT
+# Who runs a VM and why (docs/qemu-testing.md "Names, owners, purposes"; the user, 2026-12-19): the
+# same rule, flags and storage as arch-builds' tools/vm.sh (its vm-common.sh check_new_name,
+# check_owner, check_purpose): a new VM needs a descriptive name, an owner (--owner WHO, default
+# $ZYN_VM_OWNER, else $VM_OWNER; OWNER= in vm.env) and a purpose (--purpose TEXT, default
+# $ZYN_VM_PURPOSE; one line in NAME/purpose, read with head, never sourced). Existing VMs keep
+# working: only new checks the name; VMs without an owner show "?" in list.
+vm_owner=${ZYN_VM_OWNER:-${VM_OWNER:-}} vm_purpose=${ZYN_VM_PURPOSE:-}
+vm_new_example='e.g. tools/vm_new.sh --owner qt6-port --purpose "Qt vs Tk UI comparison" qt6-compare-tk'
+
+# vm_name_check NAME: dies unless NAME (a path: its last part) is a name for a new VM: 6-40
+# characters of a-z 0-9 -, at least one hyphen, not first or last
+vm_name_check() {
+	n=${1%/}
+	n=${n##*/}
+	case $n in
+		*[!a-z0-9-]* | -* | *-) ok=0 ;;
+		*-*) ok=1 ;;
+		*) ok=0 ;;
+	esac
+	[ "${#n}" -ge 6 ] && [ "${#n}" -le 40 ] || ok=0
+	[ "$ok" = 1 ] || die "'$n': not a name for a new VM. Names are 6-40 characters of a-z, 0-9 and '-',
+with at least one '-' (not first or last), and say what the VM is for: e.g. qt6-compare-tk or
+mixer-fix-test, not ls, pc2 or test. (Listing the VMs: tools/vm_new.sh list)"
+}
+
+# vm_meta_check OWNER PURPOSE: OWNER A-Z a-z 0-9 . _ - (at most 40), PURPOSE one line (at most 200)
+vm_meta_check() {
+	[ -n "$1" ] || die "--owner WHO is required (who runs this VM: your session or agent name; or
+set ZYN_VM_OWNER / VM_OWNER), $vm_new_example"
+	case $1 in *[!A-Za-z0-9._-]*) die "--owner '$1': only A-Z a-z 0-9 . _ - (a session or agent name)" ;; esac
+	[ "${#1}" -le 40 ] || die "--owner '$1': at most 40 characters"
+	[ -n "$(printf '%s' "$2" | tr -d '[:space:]')" ] ||
+		die "--purpose TEXT is required (one line: why this VM exists; or ZYN_VM_PURPOSE), $vm_new_example"
+	[ "$(printf '%s' "$2" | wc -l)" -eq 0 ] || die "--purpose: one line only"
+	[ "${#2}" -le 200 ] || die "--purpose: at most 200 characters"
+}
+
+# vm_owner_of DIR / vm_purpose_of DIR: OWNER= of vm.env, the first line of DIR/purpose (empty: none)
+vm_owner_of() { sed -n 's/^OWNER=//p' "$1/vm.env" 2>/dev/null | head -n 1; }
+vm_purpose_of() { [ -f "$1/purpose" ] && head -n 1 "$1/purpose" | tr -d '[:cntrl:]'; }
+
+# vm_meta_write DIR OWNER PURPOSE: OWNER= into vm.env (replaced), the purpose file
+vm_meta_write() {
+	{ grep -v '^OWNER=' "$1/vm.env"; echo "OWNER=$2"; } > "$1/vm.env.tmp"
+	mv "$1/vm.env.tmp" "$1/vm.env"
+	printf '%s\n' "$3" > "$1/purpose"
+}
+
+# vm_meta_reuse DIR: the old VM's owner and purpose unless given (a -r reset makes it again)
+vm_meta_reuse() {
+	[ -n "$vm_owner" ] || vm_owner=$(vm_owner_of "$1")
+	[ -n "$vm_purpose" ] || vm_purpose=$(vm_purpose_of "$1") || vm_purpose=
+}
+
+# vm_activity DIR: when the VM last did something: the newer mtime of serial.log and disk.qcow2
+# (epoch seconds; arch-builds' activity_of)
+vm_activity() { stat -c %Y "$1/serial.log" "$1/disk.qcow2" 2>/dev/null | sort -n | tail -n 1; }
+
+# vm_created DIR: CREATED= of vm.env (epoch seconds), else the directory's mtime
+vm_created() {
+	c=$(sed -n 's/^CREATED=//p' "$1/vm.env" 2>/dev/null | head -n 1)
+	{ [ -n "$c" ] && date -d "$c" +%s 2>/dev/null; } || stat -c %Y "$1"
+}
+
+# vm_ago EPOCH: "35s ago", "12m ago", "3h ago", "4d ago" (arch-builds' ago)
+vm_ago() {
+	[ -n "$1" ] || { echo '?'; return 0; }
+	d=$(($(date +%s) - $1))
+	[ "$d" -ge 0 ] || d=0
+	if [ "$d" -lt 60 ]; then echo "${d}s ago"
+	elif [ "$d" -lt 3600 ]; then echo "$((d / 60))m ago"
+	elif [ "$d" -lt 172800 ]; then echo "$((d / 3600))h ago"
+	else echo "$((d / 86400))d ago"; fi
+}
+
+# vm_env_write DIR: vm.env from BASE, SSH_PORT, WEB_PORT, WS_PORT, OWNER
 vm_env_write() {
 	cat > "$1/vm.env.tmp" <<EOF
 # tools/vm_new.sh: an overlay of the base VM (docs/qemu-testing.md, "The base VM")
@@ -89,6 +165,7 @@ SSH_PORT=$SSH_PORT
 WEB_PORT=$WEB_PORT
 WS_PORT=$WS_PORT
 CREATED=${CREATED:-$(date -Iseconds)}
+OWNER=${OWNER:-}
 EOF
 	mv "$1/vm.env.tmp" "$1/vm.env"
 }
@@ -201,6 +278,19 @@ arch_vm() {
 	ARCH_BUILDS_VM_ROOT=${ARCH_BUILDS_VM_ROOT:-$vm_root} "$arch_builds_dir/tools/vm.sh" "$@"
 }
 
+# arch_vm_new DIR|NAME OWNER PURPOSE: a new Arch overlay, vm.sh new --owner --purpose (prints its
+# ports; vm.sh checks the name, stores OWNER= and NAME/purpose). A directory in our VM root goes
+# by its name (vm.sh's name rule takes no paths); arch-builds before 93a3f03 has no --owner: stop
+arch_vm_new() {
+	an=${1%/}
+	[ "${an%/*}" != "$vm_root" ] || an=${an##*/}
+	vm_name_check "$an"
+	vm_meta_check "$2" "$3"
+	arch_vm --help 2>/dev/null | grep -q -e '--owner' ||
+		die "arch-builds' tools/vm.sh at $arch_builds_dir has no new --owner/--purpose: update it (git pull, 93a3f03 or later)"
+	arch_vm new --owner "$2" --purpose "$3" "$an"
+}
+
 # vm_port_of NAME [ssh|web|ws|kasm|osc]: a port from an overlay's vm.env (any distro; kasm and
 # osc: ZynthianOS), default SSH
 vm_port_of() {
@@ -269,6 +359,7 @@ WEB_PORT=$WEB_PORT
 KASM_PORT=$KASM_PORT
 OSC_PORT=$OSC_PORT
 CREATED=${CREATED:-$(date -Iseconds)}
+OWNER=${OWNER:-}
 EOF
 	mv "$1/vm.env.tmp" "$1/vm.env"
 }

@@ -30,11 +30,11 @@ class MainMenu(SelectorScreen):
             self.midi_rec_entry(),
             entry("MIDI\nPlayer", lambda e: ui.show_screen("midi_recorder"), icon="folder_midi.png"),
             entry("Admin", lambda e: ui.show_screen("admin"), icon="settings.png"),
-            # As zynthian_gui_main_menu: Audio Levels, Capture Workflow (not in the Qt UI: the
-            # entry says so), Power
+            # As zynthian_gui_main_menu: Audio Levels, (Capture Workflow: Modulation), Power
             entry("Audio\nLevels", lambda e: ui.cuia_screen_alsa_mixer(), icon="audio_options.png"),
-            entry("Capture\nWorkflow", icon="capture.png", enabled=False,
-                  info="Capturing a workflow (WORKFLOW_CAPTURE_START) is not in the Qt UI yet."),
+            # (Tk's Capture Workflow isn't in the Qt UI: its cell shows the modulation matrix,
+            # docs/modulation.md "The modulation matrix")
+            entry("Modulation", lambda e: ui.show_modulation_matrix(), icon="modulation.png"),
             entry("Power", lambda e: ui.cuia_power(), icon="poweroff.png"),
         ], pad=self.grid_placeholders))
 

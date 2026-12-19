@@ -17,7 +17,7 @@ Window {
                                         midi_key_range: "Note Range & Transpose",
                                         chain_manager: "Chain Manager", launcher: "Launcher",
                                         pattern_editor: "Pattern Editor", control_xy: "X-Y Touchpad",
-                                        arranger: "Arranger", note_view: "Notes" })
+                                        arranger: "Arranger", note_view: "Notes", modulation: "Modulation" })
 
     // Titles of the QML screens; the chain manager's as Tk's: "Chain: " and the selected node's chain
     function screenTitle(screen) {
@@ -26,6 +26,8 @@ Window {
             if (sel.length && g[sel[0]])
                 return "Chain: " + g[sel[0]].rows[0][0].title
         }
+        if (screen === "modulation" && zyn.modulationMatrix.chainFilter >= 0)
+            return "Modulation: " + zyn.modulationMatrix.chainName
         if (screen === "note_view" && zyn.noteViewModel.hasSong)
             return "Notes: " + zyn.noteViewModel.title
         if (screen === "arranger" && zyn.arrangerModel.hasSong)
@@ -97,7 +99,7 @@ Window {
             return "mixer"
         if (s === "pattern_editor" || s === "arranger" || s === "note_view")
             return "sequencer"
-        if (s === "chain_manager")
+        if (s === "chain_manager" || s === "modulation")
             return "menu"
         return "control"
     }
@@ -188,7 +190,8 @@ Window {
                        : screen === "pattern_editor" ? 4
                        : screen === "control_xy" ? 5
                        : screen === "arranger" ? 6
-                       : screen === "note_view" ? 7 : 1
+                       : screen === "note_view" ? 7
+                       : screen === "modulation" ? 8 : 1
             }
 
             // Each screen created when first shown, or after the first frame (Deferred), then kept
@@ -247,6 +250,10 @@ Window {
             Deferred {
                 needed: screens.currentIndex === 7
                 sourceComponent: Component { NoteViewScreen { shown: screens.currentIndex === 7 } }
+            }
+            Deferred {
+                needed: screens.currentIndex === 8
+                sourceComponent: Component { ModulationMatrixScreen { shown: screens.currentIndex === 8 } }
             }
         }
 

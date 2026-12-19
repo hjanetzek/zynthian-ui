@@ -39,6 +39,7 @@ class Chain:
 
 
 def named(proc, name, eng_code="JV/x"):
+    proc.name = name
     proc.get_name = lambda: name
     proc.eng_code = eng_code
     return proc

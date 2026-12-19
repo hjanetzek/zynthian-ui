@@ -40,6 +40,7 @@ from zynqt.chain_edit import ChainEdit
 from zynqt.screens.menus import AddChain, MainMenu
 from zynqt.screens.chain_screens import Bank, Engine, MidiChannel, Preset, has_bank_dirs
 from zynqt.models.control_xy import ControlXY
+from zynqt.screens.modulation_matrix import ModulationMatrix
 from zynqt.models.arranger import Arranger
 from zynqt.models.launcher import Launcher
 from zynqt.models.note_view import NoteView
@@ -69,7 +70,7 @@ from zynqt.ws_keys import WebsocketKeys
 # and audio2midi are chain control showing the state manager's tempo, ALSA mixer or audio to MIDI
 # converter processor
 QML_SCREENS = ("mixer", "launcher", "pattern_editor", "arranger", "note_view", "chain_manager", "chain_control", "tempo", "alsa_mixer", "audio2midi",
-               "audio_player", "midi_key_range", "control_xy")
+               "audio_player", "midi_key_range", "control_xy", "modulation")
 
 # Screens which are never in the history: the options list is a modal list over the screen which
 # opened it. A screen shown from it (MENU on the pattern editor's options: the main menu) returns
@@ -252,6 +253,8 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         self.arranger = Arranger(self, parent=self)
         self.note_view = NoteView(self, self.arranger, parent=self)
         self.control_xy = ControlXY(self, self)
+        # The modulation matrix (docs/modulation.md "The modulation matrix")
+        self.modulation_matrix = ModulationMatrix(self, self)
         # Stand-ins for the Tk screen objects some controller drivers use (zynqt.tk_screens)
         self.screens = TkScreens(self)
         # Screens with their own QML and Python object (build when shown, hide when left)
@@ -267,7 +270,8 @@ class ZynUI(QObject, zynthian_websocket_feedback):
                                    "audio2midi": self.chain_control_screen,
                                    "audio_player": self.chain_control_screen,
                                    "midi_key_range": self.chain_control_screen,
-                                   "control_xy": self.control_xy}
+                                   "control_xy": self.control_xy,
+                                   "modulation": self.modulation_matrix}
         for cls in (MainMenu, AddChain, Engine, MidiChannel, Bank, Preset, Options, Snapshots,
                     ChainOptions, AudioIn, AudioOut, MidiIn, MidiOut, ProcessorOptions, MidiDevicesIn,
                     MidiDevicesOut, ZS3, Admin, MidiRecorder, MidiCC, FileSelector, ControllerSettings,
@@ -1083,6 +1087,15 @@ class ZynUI(QObject, zynthian_websocket_feedback):
     @Property(QObject, constant=True)
     def controlXY(self):
         return self.control_xy
+
+    @Property(QObject, constant=True)
+    def modulationMatrix(self):
+        """The modulation matrix (zynqt/screens/modulation_matrix.py); QML: zyn.modulationMatrix"""
+        return self.modulation_matrix
+
+    def show_modulation_matrix(self, chain_id=None, by=None):
+        """The modulation matrix, filtered to chain_id (None: all chains)"""
+        self.modulation_matrix.open(chain_id, by)
 
     @Property(QObject, constant=True)
     def keypadLeds(self):

@@ -138,6 +138,9 @@ class _NoModulation:
     def close(self):
         pass
 
+    def dismiss(self):
+        pass
+
     def midi_cc(self, *args):
         pass
 
@@ -770,7 +773,7 @@ class ChainControl(QObject):
     def _active_chain_changed(self):
         if not self._shown or self.special_processor is not None:
             return
-        _mod(self).close()
+        _mod(self).dismiss()
         chain = self.chain_manager.get_active_chain()
         procs = chain.get_processors() if chain else []
         if chain and self.ui.current_processor not in procs:
@@ -2205,10 +2208,11 @@ class ChainControl(QObject):
         self.learnModulation()
         return True
 
-    def show_modulation(self, zctrl):
-        """The detail view of a controller (its modulation, MIDI learn)"""
+    def show_modulation(self, zctrl, source_id=None, on_close=None):
+        """The detail view of a controller (its modulation, MIDI learn); source_id: its binding of
+        that source selected; on_close: called when the user closes it (the modulation matrix)"""
         self.exit_midi_learn()
-        _mod(self).open(zctrl)
+        _mod(self).open(zctrl, source_id=source_id, on_close=on_close)
 
     def midi_unlearn_action(self):
         """Clean the MIDI learn of all controllers of the current processor (confirmed)"""

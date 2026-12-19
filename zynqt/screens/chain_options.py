@@ -55,6 +55,16 @@ class ChainOptions(SelectorScreen):
             processors.append(entry("Restore MIDI Learn Defaults", lambda e: self.restore_midi_learn(),
                                     info="Clear all CC bindings in this chain and re-apply the default bindings of its engines.",
                                     icon="delete_presets.png"))
+        if chain.is_modulation():
+            processors.append(entry("Modulation...", lambda e: self.ui.show_modulation_matrix(chain.chain_id),
+                                    level=True, icon="modulation.png",
+                                    info="The modulation matrix of this chain: what its modulators modulate, "
+                                         "depths, adding and removing bindings."))
+        else:
+            processors.append(entry("Modulated by...", lambda e: self.ui.show_modulation_matrix(chain.chain_id),
+                                    level=True, icon="modulation.png",
+                                    info="The modulation matrix of this chain: which sources modulate its "
+                                         "controllers, depths, adding and removing bindings."))
         entries = ([separator("> PROCESSORS")] + processors) if processors else []
         entries.append(separator("> MANAGE"))
         if chain.chain_id:

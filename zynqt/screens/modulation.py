@@ -107,6 +107,7 @@ class ModulationView(QObject):
         self._lanes = []            # lane entries of the Grid layout's lanes page
         self._lane_values = []
         self._learn_list = False    # the learn list shown (sources to pick)
+        self._on_close = None       # called when the user closes the detail (opened from the matrix)
 
     # The owner (ChainControl)
 
@@ -137,19 +138,34 @@ class ModulationView(QObject):
 
     # Detail view
 
-    def open(self, zctrl):
-        """Show the detail view of a controller"""
+    def open(self, zctrl, source_id=None, on_close=None):
+        """Show the detail view of a controller; source_id: its binding of that source selected;
+        on_close: called when the user closes it (the modulation matrix: back there)"""
         if zctrl is None:
             return
         self.learn.stop()
         self.detail = mui.ControllerModulation(self.manager, zctrl)
         self.cell.set_zctrl(zctrl)
         self._selected = 0
+        if source_id is not None:
+            ids = [b.source_id for b in self.detail.bindings()]
+            if source_id in ids:
+                self._selected = ids.index(source_id)
+        self._on_close = on_close
         self.tracker.sample()
         self._rebuild()
 
     @Slot()
     def close(self):
+        """Close the detail view (Close, BACK): back to where it was opened from"""
+        on_close = self._on_close
+        self.dismiss()
+        if on_close is not None:
+            on_close()
+
+    def dismiss(self):
+        """Close the detail view without going back (the chain changed, another one opened)"""
+        self._on_close = None
         if self.detail is not None:
             self.detail = None
             self.cell.set_zctrl(None)

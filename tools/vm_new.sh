@@ -26,7 +26,7 @@ test), who runs it and why. Existing VMs keep working (only new checks the name;
 
   --owner WHO       who runs it: your session or agent name, A-Z a-z 0-9 . _ -, at most 40
                     (default $ZYN_VM_OWNER, else $VM_OWNER); OWNER= in NAME/vm.env; new only
-  --purpose TEXT    one line, at most 200 characters, why it exists (default $ZYN_VM_PURPOSE),
+  --purpose TEXT    one line, at most 200 characters, why it exists (default $ZYN_VM_PURPOSE, else $VM_PURPOSE),
                     e.g. "Qt/Tk compare pair 2"; in NAME/purpose (never sourced); new only
 
   --distro D  arch (default; ZYN_VM_DISTRO), nura or zynthianos. arch: an overlay of arch-builds'"'"' zynthian

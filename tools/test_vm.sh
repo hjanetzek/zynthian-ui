@@ -34,7 +34,7 @@ Usage: test_vm.sh [options] COMMAND [ARGS...]
   --owner WHO       a new VM (the first start or setup, -r): who runs it, your session or agent
                     name (default $ZYN_VM_OWNER, else $VM_OWNER; required then; -r keeps the old
                     owner); tools/vm_new.sh list shows it
-  --purpose TEXT    its purpose (default "test suite"; $ZYN_VM_PURPOSE)
+  --purpose TEXT    its purpose (default "test suite"; $ZYN_VM_PURPOSE, $VM_PURPOSE)
   -m MEM      memory (default Arch: vm.sh'"'"'s 6G; Nura: 4G)
   -c CPUS     virtual CPUs (default Arch: vm.sh'"'"'s 4; Nura: 8)
   --distro D  arch (default; ZYN_VM_DISTRO) or nura. arch: an overlay of arch-builds'"'"' zynthian

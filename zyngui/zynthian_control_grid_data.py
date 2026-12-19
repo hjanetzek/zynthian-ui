@@ -842,6 +842,32 @@ class ValueWatcher:
         self._seen.clear()
 
 
+# The Grid layout's shapes (docs/qt-grid-layout.md "Shapes"): zynthian's controller screens one a
+# row of 4 x 4 pages, an Anton source's pages in the layout its preset is loaded with: an mk2
+# layout 6 x 6, a Mini layout 4 x 2 (a project has one or both: the Anton Pages option says which
+# a project with both loads on Auto, "mk2" or "mini"; the engine's per-source choice wins; no
+# repacking of one into the other). The layout's name as reported to the consumers
+# (report_grid_layout) carries the option: GRID_NAMES (a DrivenByMoss host page doesn't mirror it:
+# its own model follows zynthian's screen, as in v5)
+ANTON_PAGES_VAR = "ZYNTHIAN_QT_GRID_ANTON"
+ANTON_PAGES = ("mk2", "mini")
+GRID_NAMES = {"mk2": "grid44", "mini": "grid44-mini"}
+
+
+def anton_pages(value=None):
+    """The Anton Pages option ("mk2", "mini"; value None: ZYNTHIAN_QT_GRID_ANTON), "mk2" when unknown"""
+    if value is None:
+        value = os.environ.get(ANTON_PAGES_VAR, "")
+    value = str(value).strip().lower()
+    return value if value in ANTON_PAGES else "mk2"
+
+
+def reported_layout(layout, anton=None):
+    """The name chain control reports for its layout: the Grid layout's with the Anton Pages option
+    (GRID_NAMES), others as they are"""
+    return GRID_NAMES[anton_pages(anton)] if layout == "grid" else layout
+
+
 # The shared selection: chain control's, read and requested by other consumers
 
 Selection = namedtuple("Selection", "chain page slot first_row rows layout")
@@ -852,7 +878,7 @@ grid window; layout "" without a grid shown)"""
 GridRow = namedtuple("GridRow", "chain slot page row layout")
 """The Grid layout's active row (zyngui.zynthian_grid_model.GridModel of chain control's Grid
 layouts): chain (its chain_id), slot, page (of the slot), row; layout: the Grid layout's name
-("grid", "grid4x2"), "" when chain control shows no Grid layout (slot, page, row -1)"""
+(reported_layout: "grid44", "grid44-mini"), "" when chain control shows no Grid layout (slot, page, row -1)"""
 
 
 class SharedSelection:
@@ -883,7 +909,7 @@ class SharedSelection:
       so a consumer building the same GridModel of the chain (the same size: the layout's name)
       shows and moves the same row; SS_GUI_CONTROL_GRID_ROW with chain, slot, page, row, layout.
     - **Chain control's layout** (report_grid_layout, grid_layout): the layout the owner uses
-      ("grid", "grid4x2", "v5" ...), shown or not, so a consumer builds its Grid model of that
+      (reported_layout: "grid44", "grid44-mini", "v5" ...), shown or not, so a consumer builds its Grid model of that
       size for any chain; without an owner's report the configured one
       (ZYNTHIAN_QT_CONTROL_LAYOUT); SS_GUI_CONTROL_GRID_LAYOUT with layout."""
 
@@ -968,7 +994,7 @@ class SharedSelection:
         with self._lock:
             layout = self._grid_layout
         if layout is None:
-            layout = os.environ.get("ZYNTHIAN_QT_CONTROL_LAYOUT", "").strip()
+            layout = reported_layout(os.environ.get("ZYNTHIAN_QT_CONTROL_LAYOUT", "").strip())
         return layout
 
     def grid_row(self, chain):

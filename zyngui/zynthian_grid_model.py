@@ -57,6 +57,7 @@ from collections import namedtuple
 
 from zyngine import anton_layout as el
 from zyngui import zynthian_control_grid_data as gd
+from zyngui import zynthian_ctrl_paging as paging
 from zyngui.zynthian_modulation_ui import provides_lanes
 
 GridSize = namedtuple("GridSize", "name columns rows")
@@ -368,6 +369,8 @@ class GridPage:
         self.groups = groups    # a native page's Electra groups ({name, color, row, column, columns, rows}), None
         self.grid = grid
         self.buttons = buttons
+        self.row_screens = None     # an unpacked page (build_screen_pages): each row's screen index
+        self.screen_count = 0       # ... and how many screens its slot has
 
     @property
     def native(self):
@@ -749,11 +752,113 @@ def build_pages(slot, chain, columns, rows):
     return pages
 
 
+# Unpacked pages (the "grid4x4" layout, docs/qt-grid-layout.md "Grid 4x4"): zynthian's controller
+# screens one a row at fixed places, 4 rows a page; an Anton source's pages keep their own shape
+# (an mk2 preset's 6 x 6, a Mini preset's 4 x 2)
+
+SCREEN_GRID = (4, 4)        # an unpacked page: 4 screens of 4 controllers
+
+
+def all_screens(slot, chain):
+    """Every zynthian screen of a slot, empty ones too, at their indexes: [(index, title,
+    [zctrl or None])] (a processor's screens, or the chain controllers' pages)"""
+    out = []
+    if slot.kind == SLOT_CHAIN:
+        zpages = gd.chain_zctrl_pages(chain)
+        if zpages is None:
+            return out
+        for i, page in enumerate(list(zpages.pages)):
+            out.append((i, page.name, list(zpages.zctrls(i) or [])))
+        return out
+    try:
+        screens = slot.processor.get_ctrl_screens()
+    except Exception as e:
+        logging.error(f"controller screens of {slot}: {e}")
+        return out
+    for j, title in enumerate(screens):
+        try:
+            zctrls = list(slot.processor.get_ctrl_screen(title) or [])
+        except Exception:
+            zctrls = []
+        out.append((j, title, zctrls))
+    return out
+
+
+def has_own_pages(slot):
+    """A slot whose pages keep their own shape in the unpacked layout: an Anton source's (native
+    pages or Lua widgets)"""
+    if slot.processor is None:
+        return False
+    engine, widgets = slot_widgets(slot)
+    return bool(widgets) or bool(slot_native_pages(engine))
+
+
+def build_screen_pages(slot, chain, columns=SCREEN_GRID[0], rows=SCREEN_GRID[1]):
+    """A slot's pages without packing: screen i on page i // rows, row i % rows, controller k of
+    the screen in column k (an empty slot or screen leaves its cells empty); a screen that is
+    exactly an envelope one cell spanning its stages. Each page has its own grid (columns x rows,
+    GridPage.grid) and row_screens (the screen index of each row). One empty page without
+    screens; a source processor's Lanes page at the end."""
+    screens = all_screens(slot, chain)
+    controls = []       # per screen: [Control or None] (columns long at most)
+    for j, title, zctrls in screens:
+        cs = [zctrl_control(z, title, j) if z is not None else None for z in zctrls[:columns]]
+        if slot.kind == SLOT_CHAIN:
+            for c in cs:
+                if c is not None:
+                    c.group_key = c.group_name = title
+        controls.append(cs)
+    # sections (colours) as the shared rules group them
+    present = [(title, cs) for (j, title, _z), cs in zip(screens, controls) if any(cs)]
+    blocks = el.sections_of([(t, next(c for c in cs if c).group_key, next(c for c in cs if c).group_name,
+                              [c for c in cs if c]) for t, cs in present])
+    section_of = {}     # title => (section index, section name)
+    k = 0
+    for si, (name, _prefixed, bl) in enumerate(blocks):
+        for _b in bl:
+            section_of[id(present[k][1])] = (si, name)
+            k += 1
+    pages = []
+    total = len(screens)
+    for first in range(0, total, rows):
+        part = list(zip(screens[first:first + rows], controls[first:first + rows]))
+        page = GridPage("", rows=len(part), grid=(columns, rows))
+        page.row_screens = [j for (j, _t, _z), _cs in part]
+        page.screen_count = total
+        names = []
+        for r, ((j, title, _z), cs) in enumerate(part):
+            si, sname = section_of.get(id(cs), (0, title))
+            if sname not in names and any(cs):
+                names.append(sname)
+            used = [(col, c) for col, c in enumerate(cs) if c is not None]
+            if not used:
+                continue
+            cols = [col for col, _c in used]
+            env = el.envelope_type([c for _col, c in used])
+            if env is not None and cols == list(range(cols[0], cols[0] + len(cols))):
+                page.cells.append(GridCell(page, r, cols[0], len(cols), [c.zctrl for _col, c in used],
+                                           KIND_ENVELOPE, el.shorten(title, el.LABEL_NAME), used[0][1].group_name,
+                                           sname, si, [j] * len(cols), env))
+            else:
+                for col, c in used:
+                    page.cells.append(GridCell(page, r, col, 1, [c.zctrl], gd.cell_kind(c.zctrl), c.name,
+                                               c.group_name, sname, si, [j]))
+            page.labels.append((r, cols[0], cols[-1], el.shorten(title, el.LABEL_NAME)))
+        page.sections = names
+        page.name = el.page_title(names) if names else f"{first + 1}-{first + len(part)}"
+        pages.append(page)
+    if not pages:
+        pages.append(GridPage("No controllers"))
+    if slot.processor is not None and provides_lanes(slot.processor):
+        pages.append(GridPage("Lanes", kind=PAGE_LANES, processor=slot.processor))
+    return pages
+
+
 class GridModel:
     """The page model (see the module's doc). columns x rows: the grid (SIZES); encoders: how
     many drive the active row (None: columns)"""
 
-    def __init__(self, chain_manager=None, columns=6, rows=6, encoders=None):
+    def __init__(self, chain_manager=None, columns=6, rows=6, encoders=None, pack=True):
         self.chain_manager = chain_manager
         self.groups = []
         self.group = -1
@@ -770,7 +875,8 @@ class GridModel:
         self._detail_return = None  # (row, window, selected) of the page under it
         self.on_group = None        # f(chain_id): the owner activates the chain (and calls follow)
         self.on_screen = None       # f(slot, screen): the owner shows the screen (and calls follow)
-        self.set_size(columns, rows, encoders)
+        self.paging_size = None     # f(): controllers a control surface pages (None: zynthian_ctrl_paging's)
+        self.set_size(columns, rows, encoders, pack)
 
     # Notification
 
@@ -791,15 +897,19 @@ class GridModel:
 
     # Size
 
-    def set_size(self, columns, rows, encoders=None):
+    def set_size(self, columns, rows, encoders=None, pack=True):
         """The grid (columns x rows) and the encoders (None: columns); pages are built again. A
         page with a grid of its own (an Electra One Mini preset's 4 x 2, GridPage.grid) keeps it:
-        columns, rows, encoders and windows are the current page's (page_size)"""
+        columns, rows, encoders and windows are the current page's (page_size). pack False: the
+        zynthian screens unpacked, one a row of a 4 x 4 page (build_screen_pages); an Anton
+        source's pages keep their own shapes (an mk2 preset's on the columns x rows grid, a Mini
+        preset's 4 x 2)"""
         if columns < 1 or rows < 1:
             raise ValueError(f"grid {columns} x {rows}")
         self.grid_columns = columns
         self.grid_rows = rows
         self.grid_encoders = encoders
+        self.grid_pack = bool(pack)
         for g in self.groups:
             for s in g.slots or ():
                 s.pages = None
@@ -899,7 +1009,11 @@ class GridModel:
             return []
         slot = slots[slot_index]
         if slot.pages is None:
-            slot.pages = build_pages(slot, getattr(self, "_chain", None), self.grid_columns, self.grid_rows)
+            chain = getattr(self, "_chain", None)
+            if not self.grid_pack and not has_own_pages(slot):
+                slot.pages = build_screen_pages(slot, chain)
+            else:
+                slot.pages = build_pages(slot, chain, self.grid_columns, self.grid_rows)
         return slot.pages
 
     @property
@@ -989,14 +1103,40 @@ class GridModel:
     # The active set: what the active row's encoders drive (the Electra's dim / highlight of the
     # active control set; docs/qt-grid-layout.md "Active row")
 
+    def page_paging(self):
+        """Controllers a control surface pages at once (4, 8: zynthian_ctrl_paging)"""
+        try:
+            return self.paging_size() if self.paging_size is not None else paging.page_size()
+        except Exception:
+            return paging.SCREEN_SIZE
+
+    def active_rows(self):
+        """The rows of the active set: the active row; on an unpacked page (row_screens) of a
+        processor while a control surface pages more than a screen (8), the rows of the screens of
+        the active row's window (zynthian_ctrl_paging.window_screens: two screens, two rows)"""
+        page = self.current_page
+        slot = self.current_slot
+        if self.detail is not None or page is None or not page.row_screens or slot is None \
+                or slot.kind == SLOT_CHAIN or not 0 <= self.row < len(page.row_screens):
+            return [self.row]
+        size = self.page_paging()
+        if size <= paging.SCREEN_SIZE:
+            return [self.row]
+        window = set(paging.window_screens(page.row_screens[self.row], page.screen_count, size))
+        return [r for r, scr in enumerate(page.row_screens) if scr in window] or [self.row]
+
     def cell_active(self, cell):
         """A place of the active row's encoder window is the cell's: a control the encoders turn,
-        a widget spanning rows as a whole when the active row is one of its rows"""
+        a widget spanning rows as a whole when the active row is one of its rows; the other rows
+        of the active set whole (active_rows: the paging window of 8)"""
         if cell is None:
             return False
         if self.detail is not None and cell not in self.detail.page.cells:
             return False        # (the page under a detail page: dimmed)
-        return any(cell.covers(self.row, col) for col in self.window_columns())
+        if any(cell.covers(self.row, col) for col in self.window_columns()):
+            return True
+        return any(cell.covers(r, col) for r in self.active_rows() if r != self.row
+                   for col in range(self.columns))
 
     def active_cells(self):
         return [c for c in self.cells if self.cell_active(c)]
@@ -1218,11 +1358,16 @@ class GridModel:
                 return False    # (a detail page shows over it: the row stays in its panel)
             if any(c.row <= self.row < c.row + c.rows and screen in c.screens for c in page.cells):
                 return False
+            if page.row_screens and 0 <= self.row < len(page.row_screens) and page.row_screens[self.row] == screen:
+                return False
             # an empty row (a gap in a native page) of a page holding the screen: it stays
             # (selecting it showed the page's screen, _screen_of)
             if (not any(c.row <= self.row < c.row + c.rows for c in page.cells)
                     and any(screen in c.screens for c in page.cells)):
                 return False
+        place = self._screen_row(pages, screen)
+        if place is not None:
+            return self._set(s, *place)
         for p, page in enumerate(pages):
             for c in page.cells:
                 if screen in c.screens:
@@ -1282,6 +1427,15 @@ class GridModel:
                                                              column // self.page_encoders(pg)))
         return False
 
+    def _screen_row(self, pages, screen):
+        """(page, row, window) of a screen on an unpacked page (row_screens), None"""
+        for p, page in enumerate(pages):
+            if page.row_screens and screen in page.row_screens:
+                r = page.row_screens.index(screen)
+                first = min((c.column for c in page.cells if c.row == r), default=0)
+                return p, r, min(self.page_windows(page) - 1, first // self.page_encoders(page))
+        return None
+
     def _first_row(self, page):
         """A page's first row with cells (0)"""
         return min((c.row for c in page.cells), default=0)
@@ -1293,6 +1447,9 @@ class GridModel:
         pages = self.pages_of(slot)
         if not 0 <= page < len(pages):
             return None
+        if pages[page].row_screens:
+            rs = pages[page].row_screens
+            return rs[row] if 0 <= row < len(rs) else None
         cols = self.window_columns(window, pages[page])
         best = None
         for c in pages[page].cells:
@@ -1377,6 +1534,9 @@ class GridModel:
             except Exception:
                 screen = 0
             pages = self.pages_of(i)
+            place = self._screen_row(pages, screen)
+            if place is not None:
+                return self._go(i, *place)
             for p, page in enumerate(pages):
                 for c in page.cells:
                     if screen in c.screens:

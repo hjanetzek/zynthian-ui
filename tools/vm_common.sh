@@ -85,9 +85,9 @@ pick_ports() {
 # same rule, flags and storage as arch-builds' tools/vm.sh (its vm-common.sh check_new_name,
 # check_owner, check_purpose): a new VM needs a descriptive name, an owner (--owner WHO, default
 # $ZYN_VM_OWNER, else $VM_OWNER; OWNER= in vm.env) and a purpose (--purpose TEXT, default
-# $ZYN_VM_PURPOSE; one line in NAME/purpose, read with head, never sourced). Existing VMs keep
+# $ZYN_VM_PURPOSE, else $VM_PURPOSE; one line in NAME/purpose, read with head, never sourced). Existing VMs keep
 # working: only new checks the name; VMs without an owner show "?" in list.
-vm_owner=${ZYN_VM_OWNER:-${VM_OWNER:-}} vm_purpose=${ZYN_VM_PURPOSE:-}
+vm_owner=${ZYN_VM_OWNER:-${VM_OWNER:-}} vm_purpose=${ZYN_VM_PURPOSE:-${VM_PURPOSE:-}}
 vm_new_example='e.g. tools/vm_new.sh --owner qt6-port --purpose "Qt vs Tk UI comparison" qt6-compare-tk'
 
 # vm_name_check NAME: dies unless NAME (a path: its last part) is a name for a new VM: 6-40
@@ -113,7 +113,7 @@ set ZYN_VM_OWNER / VM_OWNER), $vm_new_example"
 	case $1 in *[!A-Za-z0-9._-]*) die "--owner '$1': only A-Z a-z 0-9 . _ - (a session or agent name)" ;; esac
 	[ "${#1}" -le 40 ] || die "--owner '$1': at most 40 characters"
 	[ -n "$(printf '%s' "$2" | tr -d '[:space:]')" ] ||
-		die "--purpose TEXT is required (one line: why this VM exists; or ZYN_VM_PURPOSE), $vm_new_example"
+		die "--purpose TEXT is required (one line: why this VM exists; or ZYN_VM_PURPOSE / VM_PURPOSE), $vm_new_example"
 	[ "$(printf '%s' "$2" | wc -l)" -eq 0 ] || die "--purpose: one line only"
 	[ "${#2}" -le 200 ] || die "--purpose: at most 200 characters"
 }

@@ -67,17 +67,28 @@ source.
   ``HostPageShow`` layout "grid"; the Maschine JAM's strips, the Maschine mk2; the field
   ``layout``, ``HostPageLayout`` DEFAULT / GRID, text ``show/6/1/6/1/grid``, is DBM's since
   fb16b47 and alone decides; a binding without it: a surface of 6 columns): the pages are the
-  Qt **Grid layout**'s (``zyngui.zynthian_grid_model.GridModel``, 6 x 6: an Anton source's
-  native pages, the packed rows of 6 of other processors), a GridModel of its own on the tick
-  thread (the model isn't thread safe; built again when chain_pages' signature changes):
+  Qt **Grid layout**'s, the shape by the processor: a GridModel of its own on the tick thread
+  built as the screen's (``zyngui.zynthian_grid_model.GridModel(pack=False)``; the model isn't
+  thread safe; built again when chain_pages' signature changes): zynthian's controller screens
+  unpacked (the chain controllers, every processor but an Anton source, the mixer strip: screen i
+  on row i % 4 of a 4 x 4 page, controller k in column k), an Anton source's mk2 pages 6 x 6 and
+  its Mini pages (below):
 
   - a host page is a page of a slot (the chain controllers, each processor, the mixer strip; in
     the model's order), its name the slot's and the page's; a section is a slot;
-  - **a set is a row of 6** (``HostSetCount`` the page's rows, at least 1), named after the
-    row's group labels (else the page's name); the cells of a row are cells row * 6 + column,
-    ``HostCellSet`` the row; a cell spanning columns (a Lua widget, a control of a native page)
-    is reported on its first column, the columns it covers are empty and dark (an envelope:
-    a fader per stage, its columns' controllers);
+  - **a 6 x 6 page** (an Anton mk2 page, a page without screens): ``HostPageColumns`` 6, **a set
+    is a row of 6** (``HostSetCount`` the page's rows, at least 1), named after the row's group
+    labels (else the page's name); the cells of a row are cells row * 6 + column, ``HostCellSet``
+    the row; a cell spanning columns (a Lua widget, a control of a native page) is reported on its
+    first column, the columns it covers are empty and dark (an envelope: a fader per stage, its
+    columns' controllers);
+  - **a 4 x 4 page of screens** (``GridPage.row_screens``): ``HostPageColumns`` 4,
+    ``HostPageRows`` its screens (4 or fewer), cell row * 4 + column (a short screen's gaps
+    empty); **a set is the paging window** (``zynthian_ctrl_paging.window_screens`` of the row's
+    screen with the model's paging size, ``GridModel.page_paging``: two rows while a surface
+    pages 8, else one; the chain controllers one row), named after its screens; ``HostCellSet``
+    the window of the cell's row (the empty places too), ``HostPageRow`` the active row. So the
+    surfaces light and turn the rows the screen lights (``GridModel.active_rows``);
   - **the active row is shared with the Grid layout** (``shared_selection.grid_row``, reported
     by chain control while it shows the Grid layout followed): set / page / section commands become
     ``request_grid_row`` (the screen moves its row, reports it, the core follows); without the
@@ -114,15 +125,13 @@ source.
       page's first row with cells, the row kept when it is the page shown), and the Qt Grid's
       page (either of its pot rows) is the active set. Without the Grid layout as above (the
       own model following zynthian's screen);
-    - the other sections (mk2 presets, packed pages, the mixer, a source's Lanes page) keep 6
-      columns; section and page commands cross between both kinds of host pages.
+    - the surfaces keep a Mini page a row of 8 (not the screen's 4 x 2); section and page
+      commands cross between the kinds of host pages.
 
-  - **The Grid 4x2 layout** (``_grid_layout``: the layout chain control shows for the chain,
-    else its chosen one, ``shared_selection.grid_layout``, else the configured
-    ZYNTHIAN_QT_CONTROL_LAYOUT; "grid4x2" or else "grid"): the own model is 4 x 2, every page
-    a 4 x 2 page, so every section is shown as a Mini section (a page a row of 8, up to 6 a host
-    page; context buttons only on Mini pages); the shared row is the Grid 4x2 layout's. A
-    layout change builds the pages again (a new epoch).
+  - **The layout followed** (``_grid_layout``: the name chain control reports for its Grid
+    layout, ``grid44`` / ``grid44-mini`` with the Anton Pages option, ``gd.GRID_NAMES``; else
+    ``grid44``): the shared row is the Grid layout's; a change builds the pages again (a new
+    epoch; an Anton source on Auto loads the other layout).
   - a widget cell without input (no knob or switch callback: a display, e.g. Euclid Drums'
     Ring) is reported disabled.
 
@@ -149,6 +158,7 @@ import threading
 import weakref
 
 from dbm_host.reporter import M
+from zyngine.ctrldev.dbm_zynthian.device import paging
 
 logger = logging.getLogger("dbm_zynthian")
 
@@ -182,9 +192,9 @@ def grid_model_module():
     return em if hasattr(em, "GridModel") and hasattr(em.GridModel, "place") else None
 
 
-GRID_LAYOUT = "grid"        # the Qt Grid layout the host's Grid mode mirrors by default (6 x 6)
-GRID_LAYOUTS = {"grid": (6, 6), "grid4x2": (4, 2)}     # the Qt Grid layouts: (columns, rows)
-GRID_COLUMNS = GRID_ROWS = 6
+GRID_LAYOUT = "grid44"      # the Grid layout's reported name followed without a report (gd.GRID_NAMES)
+GRID_COLUMNS = GRID_ROWS = 6    # the model's grid: an Anton mk2 page's 6 x 6
+SCREEN_COLUMNS = 4          # a page of zynthian's screens: a screen of 4 controllers a row
 MINI_COLUMNS = 8            # a Mini page's 4 x 2 pots in one row of a Mini section's host page
 MINI_ROWS = 6               # Mini pages a host page holds at most
 MINI_BUTTONS = 4            # context buttons a Mini page
@@ -244,25 +254,28 @@ def cell_steps(gd, zctrl, kind):
 
 
 class GridHostPage:
-    """A host page of Grid mode: a page of a slot (6 columns, a set a row), or a run of up to
-    MINI_ROWS 4 x 2 pages of a slot (``mini``: 8 columns, a set a page): a Mini section's pages,
-    or in the Grid 4x2 layout any slot's pages; pages: the slot's page indices"""
+    """A host page of Grid mode: a page of a slot (6 columns, a set a row), a page of zynthian's
+    screens (``screens``: its rows, 4 columns, a set the paging window), or a run of up to
+    MINI_ROWS 4 x 2 pages of a slot (``mini``: 8 columns, a set a page): a Mini section's pages;
+    pages: the slot's page indices"""
 
-    def __init__(self, slot, pages, mini=False):
+    def __init__(self, slot, pages, mini=False, screens=0):
         self.slot = slot
         self.pages = list(pages)
         self.mini = mini
+        self.screens = screens
 
     @property
     def columns(self):
-        return MINI_COLUMNS if self.mini else GRID_COLUMNS
+        return MINI_COLUMNS if self.mini else SCREEN_COLUMNS if self.screens else GRID_COLUMNS
 
     @property
     def rows(self):
-        return len(self.pages) if self.mini else GRID_ROWS
+        return len(self.pages) if self.mini else self.screens or GRID_ROWS
 
     def __repr__(self):
-        return f"GridHostPage({self.slot}, {self.pages}{' mini' if self.mini else ''})"
+        kind = " mini" if self.mini else f" screens {self.screens}" if self.screens else ""
+        return f"GridHostPage({self.slot}, {self.pages}{kind})"
 
 
 def button_kind(gd, b):
@@ -409,7 +422,7 @@ class ZynHostPages:
         self.grid = gd.ControlGrid("grid8x6", paged=True)
         # Grid mode (the Qt Grid layout's pages: a set a row of 6)
         self.grid_mode = False
-        self._layout = GRID_LAYOUT  # the Qt Grid layout followed (GRID_LAYOUTS: the model's size)
+        self._layout = GRID_LAYOUT  # the Grid layout's reported name followed (_grid_layout)
         self.gm = None
         """The Grid layout's model (zyngui.zynthian_grid_model.GridModel) of the active chain,
         Grid mode's own (the tick thread)"""
@@ -910,7 +923,12 @@ class ZynHostPages:
 
     def select_set(self, index):
         if self.grid_mode:
-            self.select_row(index)     # a set is a row
+            # a set is a row (a Mini page), on a page of screens the paging window: its first row
+            hp = self._host_page()
+            if hp is not None and not hp.mini and self._detail() is None:
+                row_sets = self._row_sets(hp)
+                index = row_sets.index(index) if index in row_sets else -1
+            self.select_row(index)
             return
         shown = self.grid.shown_pages
         if 0 <= index < len(shown):
@@ -990,7 +1008,8 @@ class ZynHostPages:
                             gm.follow(proc, arg if kind == "proc" else 0)
             # (a host page holds the same places whichever of its sets is active: a Mini
             # section's sets are its pages; a detail page over its page changes them)
-            structure = (chain.chain_id, signature, self._host_index(), self._detail_key())
+            # (the paging size: the sets of a page of screens)
+            structure = (chain.chain_id, signature, self._host_index(), self._detail_key(), gm.page_paging())
         if structure != self._structure:
             self._structure = structure
             self.epoch = (self.epoch + 1) & 0xFFFF
@@ -1003,7 +1022,8 @@ class ZynHostPages:
             self._grid_follow_cell(state)
 
     def _active_cells(self):
-        """The places of the active set (a row of 6, a Mini page's 8 pots)"""
+        """The places of the active set (a row of 6, a Mini page's 8 pots, a page of screens'
+        paging window)"""
         gm = self.gm
         hp = self._host_page()
         if hp is None:
@@ -1011,7 +1031,31 @@ class ZynHostPages:
         if hp.mini:
             r = hp.pages.index(gm.page)
             return self.g_cells[r * MINI_COLUMNS:(r + 1) * MINI_COLUMNS]
-        return self.g_cells[gm.row * GRID_COLUMNS:(gm.row + 1) * GRID_COLUMNS]
+        row_sets = self._row_sets(hp)
+        if not 0 <= gm.row < len(row_sets):
+            return []
+        return [c for c in self.g_cells[:hp.columns * hp.rows] if c.set == row_sets[gm.row]]
+
+    def _row_sets(self, hp):
+        """The set of each row of a host page (not a Mini one): a row a set on a 6 x 6 page (its
+        rows, at least 1); on a page of screens the paging window of the row's screen
+        (zynthian_ctrl_paging.window_screens with the model's paging size: two rows while a
+        surface pages 8; the chain controllers aren't paged: a row a set), the windows counted
+        from 0 on the page"""
+        gm = self.gm
+        page = gm.pages_of(hp.slot)[hp.pages[0]]
+        if not hp.screens:
+            return list(range(max(1, page.rows)))
+        chain = gm.slots[hp.slot].kind == self.em.SLOT_CHAIN
+        size = paging.SCREEN_SIZE if chain else gm.page_paging()
+        windows = []
+        out = []
+        for screen in page.row_screens:
+            window = tuple(paging.window_screens(screen, page.screen_count, size)) or (screen,)
+            if window not in windows:
+                windows.append(window)
+            out.append(windows.index(window))
+        return out
 
     def _grid_follow_cell(self, state):
         """Without the Grid layout on the screen: zynthian's selected cell (its page and slot,
@@ -1030,13 +1074,13 @@ class ZynHostPages:
             gm.select(pos)
 
     def _grid_build(self, chain, processors):
-        """The model of the chain's pages (the size of the Grid layout followed, _layout) and the
-        host pages: a page of a slot each, 4 x 2 pages (a Mini section's; all in Grid 4x2)
-        MINI_ROWS a host page"""
+        """The model of the chain's pages, as the screen's Grid layout builds it (GridModel
+        6 x 6, pack=False: zynthian's screens unpacked on 4 x 4 pages, an Anton source's own
+        pages), and the host pages: a page of a slot each (a page of screens with its rows), 4 x 2
+        pages (a Mini section's) MINI_ROWS a host page"""
         em = self.em
-        size = GRID_LAYOUTS[self._layout]
-        if self.gm is None or (self.gm.grid_columns, self.gm.grid_rows) != size:
-            self.gm = em.GridModel(None, *size)
+        if self.gm is None:
+            self.gm = em.GridModel(None, GRID_COLUMNS, GRID_ROWS, pack=False)
         gm = self.gm
         gm.build(chain, processors)
         hps = []
@@ -1052,7 +1096,7 @@ class ZynHostPages:
                 if run:
                     hps.append(GridHostPage(s, run, mini=True))
                     run = []
-                hps.append(GridHostPage(s, [p]))
+                hps.append(GridHostPage(s, [p], screens=len(page.row_screens) if page.row_screens else 0))
             if run:
                 hps.append(GridHostPage(s, run, mini=True))
         self.g_pages = hps
@@ -1105,25 +1149,26 @@ class ZynHostPages:
             self.g_cells = self._mini_fill(hp)
         else:
             page = gm.current_page if hp is not None else None
-            cells = [HostGridCell(i, self.gd) for i in range(GRID_CELLS)]
-            rows = max(1, page.rows) if page is not None else 0
+            columns, grid_rows = (hp.columns, hp.rows) if hp is not None else (GRID_COLUMNS, GRID_ROWS)
+            cells = [HostGridCell(i, self.gd, columns) for i in range(GRID_CELLS)]
+            row_sets = self._row_sets(hp) if hp is not None else []
             for c in cells:
-                if c.row < GRID_ROWS:
-                    c.set = c.row if c.row < rows else -1
+                if c.row < grid_rows:
+                    c.set = row_sets[c.row] if c.row < len(row_sets) else -1
                     if page is not None:
                         c.page, c.mrow, c.pos = gm.page, c.row, c.id
-            place = lambda r, k: r * GRID_COLUMNS + k     # noqa: E731
-            self._place_cells(cells, page.cells if page is not None else (), GRID_COLUMNS, GRID_ROWS, place)
+            place = lambda r, k: r * columns + k     # noqa: E731
+            self._place_cells(cells, page.cells if page is not None else (), columns, grid_rows, place)
             d = self._detail()
             if d is not None:
-                for c in cells[:GRID_COLUMNS * GRID_ROWS]:
+                for c in cells[:columns * grid_rows]:
                     if self.in_panel(d, c.row, c.column):
                         c.clear()
                         c.detail = True
                         c.set = c.row
                     else:
                         c.dimmed = True
-                self._place_cells(cells, d.page.cells, GRID_COLUMNS, GRID_ROWS, place, detail=True)
+                self._place_cells(cells, d.page.cells, columns, grid_rows, place, detail=True)
             self.g_cells = cells
         for c in self.g_cells:
             # as the screen's Grid (GridPages.qml accent(cell.colorIndex)): a cell's colour is its
@@ -1184,21 +1229,23 @@ class ZynHostPages:
         return state if state is not None and state.layout == self._layout else None
 
     def _grid_layout(self):
-        """The Grid layout the host pages follow: the one chain control shows for the chain (its
-        reported row), else chain control's chosen layout, shown or not (the configured one
-        without a screen: shared_selection.grid_layout); Grid 4x2, else Grid (6 x 6: also for
-        the other layouts)"""
+        """The Grid layout the host pages follow, by its reported name (gd.GRID_NAMES: the Anton
+        Pages option in it): the one chain control shows for the chain (its reported row), else
+        chain control's chosen layout, shown or not (the configured one without a screen:
+        shared_selection.grid_layout); else (another layout) the Grid's default name"""
+        names = tuple(self.gd.GRID_NAMES.values())
         selection = self.gd.shared_selection
         grid_row = getattr(selection, "grid_row", None)
         state = grid_row(self.chain_id) if grid_row is not None and self.chain_id is not None else None
-        if state is not None and state.layout in GRID_LAYOUTS:
+        if state is not None and state.layout in names:
             return state.layout
         layout = getattr(selection, "grid_layout", "")
-        return layout if layout in GRID_LAYOUTS else GRID_LAYOUT
+        return layout if layout in names else GRID_LAYOUT
 
-    def _row_page(self, page):
-        """A page shown as one row of 8 (its 4 x 2 places): a Mini page, any page in Grid 4x2"""
-        return getattr(page, "mini", False) or GRID_LAYOUTS[self._layout] == self.em.MINI_GRID
+    @staticmethod
+    def _row_page(page):
+        """A page shown as one row of 8 (its 4 x 2 places): a Mini page"""
+        return getattr(page, "mini", False)
 
     def slot_color(self, slot):
         """A slot's colour as chain_pages' sections: the chain controllers' own, the processors
@@ -1262,12 +1309,16 @@ class ZynHostPages:
             first = active * MINI_COLUMNS
             if d is not None:
                 names[active] = d.name
+            row = active
         else:
+            # a set a row, on a page of screens the paging window (_row_sets)
             page = gm.current_page
-            names = [self.set_name(d.page if d is not None and d.row <= r < d.row + d.rows else page, r)
-                     for r in range(max(1, page.rows))]
-            active = gm.row
-            first = gm.row * GRID_COLUMNS
+            row_sets = self._row_sets(hp)
+            names = [" / ".join(self.set_name(d.page if d is not None and d.row <= r < d.row + d.rows else page, r)
+                                for r, rs in enumerate(row_sets) if rs == s) for s in range(max(row_sets) + 1)]
+            active = row_sets[gm.row] if 0 <= gm.row < len(row_sets) else 0
+            row = gm.row
+            first = gm.row * hp.columns
         put(M.HOST_SET_COUNT, len(names))
         for r, name in enumerate(names):
             put(M.HOST_SET_NAME | r << 16, name)
@@ -1278,8 +1329,8 @@ class ZynHostPages:
         for cell in self.g_cells:
             self.put_grid_cell(put, cell, color)
         self.watcher.changed(self.g_cells)
-        put(M.HOST_PAGE_ROW, active)
-        # The selected cell: the model's, else the active set's first
+        put(M.HOST_PAGE_ROW, row)
+        # The selected cell: the model's, else the active row's first
         selected = None
         if gm.selected is not None and gm.selected >= 0:
             selected = self._grid_cell(first + gm.selected if hp.mini else gm.selected)

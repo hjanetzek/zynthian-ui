@@ -45,6 +45,8 @@ class zynthian_ctrldev_dbm_maschine_mk2(zynthian_ctrldev_base_dbm):
     driver_description = ("Native Instruments Maschine Mk2 (in-process or through dbm-nihost), run by DrivenByMoss: the displays show "
                           "the chains, devices and parameters; the pads play the active chain")
     autoload_flag = True  # zynthian has no other driver for this device
+    # The strips / encoders page 8 controllers (two screens): zynthian's screens show that window
+    ctrl_paging = 8
     # In-process (zynthian's ctrldev manager with HID drivers): the driver drives the Mk2 itself
     # over hidraw with libdbm_nihost, the same host as dbm-nihost's, without its ports; dbm-nihost
     # must not run then (only one process can drive the device)

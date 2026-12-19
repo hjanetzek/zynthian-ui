@@ -29,7 +29,7 @@ zynthian's own knobs turn the 4 controllers of a controller screen. Some control
 which controllers are active (the Tk controller pages, Qt's chain control, the plugin widgets)
 then show the **window**: the screens of the processor's current one, aligned on multiples of
 the window (8: screens 0-1, 2-3, ...), as the DrivenByMoss drivers page them
-(dbm_zynthian/device.py: page p = screens 2p and 2p+1, the selected page current_screen_index // 2).
+(dbm_zynthian/device.py: its pages of 8 are the windows of :func:`window_screens`).
 
 The size, :func:`page_size`:
 

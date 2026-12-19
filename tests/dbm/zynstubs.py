@@ -31,7 +31,8 @@
   not run, its modules import normally.
 - ``zyncoder.zyncore.lib_zyncore`` is a ``FakeZyncore`` that records what the drivers send.
 - ``zynautoconnect``, ``zynlibs.zynseq.zynseq``, ``pyliblo3`` and ``zyngui.zynthian_gui_config``
-  are small modules with what the imports need.
+  are small modules with what the imports need; ``zyngui.zynthian_ctrl_paging`` (UI independent)
+  is the real module.
 
 The zynthian objects themselves are real where it is cheap: ``zynthian_controller`` (the zctrls
 of the mixer, configured as ``zynthian_engine_audio_mixer`` does) and the signal manager.
@@ -152,6 +153,12 @@ def install():
     zyngui.zynthian_gui_config = _module("zyngui.zynthian_gui_config", LAUNCHER_COLOUR=[
         {"rgb": "#0000FF"}, {"rgb": "#BBBB00"}, {"rgb": "#FF00FF"}, {"rgb": "#23C497"},
     ])
+    # The controller paging (UI independent): the real module, which the drivers announce to
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("zyngui.zynthian_ctrl_paging", UI_DIR / "zyngui" / "zynthian_ctrl_paging.py")
+    zyngui.zynthian_ctrl_paging = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = zyngui.zynthian_ctrl_paging
+    spec.loader.exec_module(zyngui.zynthian_ctrl_paging)
 
 
 def lib_zyncore():

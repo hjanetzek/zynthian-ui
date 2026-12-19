@@ -30,9 +30,9 @@ doc/HOST_BRIDGE_GUIDE.md §3.5, §4.6).
 | device chain | the active chain's processors without the mixer strip (``MI``/``MR``), in chain order |
 | cursor device | ``chain.current_processor`` (if it is not the mixer strip), else the first processor |
 | name, bypass | ``processor.get_name()``, ``is_bypassed()``/``set_bypass()`` |
-| parameter page of 8 | two controller screens of 4 (``get_ctrl_screens()``, in their order): page ``p`` = screens ``2p`` and ``2p+1`` |
-| page name | the name of the first of the two screens |
-| selected page | ``current_screen_index // 2``; ``parameterPage p`` selects screen ``2p`` |
+| parameter page of 8 | a paging window of 8 (``zynthian_ctrl_paging.window_screens``: the window rule lives there, today two controller screens of 4, ``get_ctrl_screens()`` in their order, aligned on even screens); page ``p`` = the p-th window |
+| page name | the name of the window's first screen |
+| selected page | the window of ``current_screen_index``; ``parameterPage p`` selects its first screen |
 | parameter value | the zctrl, normalized: by index for zctrls with ticks/labels, else linear between ``value_min`` and ``value_max`` |
 | ``param/<i>/value/inc`` | stepped zctrls (ticks/labels, toggles, integers) by whole steps: the increments are summed up to a step, at the most ``MAX_STEP_DISTANCE`` (a toggle switches with a short turn in either direction); continuous ones linear |
 | parameter text | ``get_value2label()`` |
@@ -44,11 +44,31 @@ bypass and pages.
 Not mapped: window, expand, pinning, remove, duplicate, moving, layers, drum pads.
 """
 
+import importlib
+
 from zyngine.ctrldev.dbm_zynthian.model import ZctrlParameter
 
-PARAMS_PER_SCREEN = 4
-SCREENS_PER_PAGE = 2
-PARAMS_PER_PAGE = PARAMS_PER_SCREEN * SCREENS_PER_PAGE
+# zynthian's controller paging (UI independent, in zyngui: loaded as the grid modules are,
+# host_page.grid_module): the window rule of the device pages and the host pages
+paging = importlib.import_module("zyngui.zynthian_ctrl_paging")
+
+PARAMS_PER_SCREEN = paging.SCREEN_SIZE
+PARAMS_PER_PAGE = 8
+"""The core's parameter page: the paging window of 8 (the JAM / Mk2 drivers announce it)."""
+
+
+def page_windows(count):
+    """The parameter pages of a processor of ``count`` screens: the screen indexes of each
+    paging window of PARAMS_PER_PAGE (zynthian_ctrl_paging.window_screens), in order"""
+    windows = []
+    index = 0
+    while index < count:
+        window = paging.window_screens(index, count, PARAMS_PER_PAGE) or [index]
+        windows.append(window)
+        index = window[-1] + 1
+    return windows
+
+
 MIXER_ENGINES = ("MI", "MR")
 INSTRUMENT_TYPE = "MIDI Synth"
 MAX_STEP_DISTANCE = 0.05
@@ -207,27 +227,30 @@ class ProcessorDevice:
 
     def page_names(self):
         screens = self.screens()
-        return [screens[i][0] for i in range(0, len(screens), SCREENS_PER_PAGE)]
+        return [screens[window[0]][0] for window in page_windows(len(screens))]
 
     @property
     def selected_page(self):
         index = self.processor.get_current_screen_index()
-        return index // SCREENS_PER_PAGE if index is not None and index >= 0 else -1
+        if index is None or index < 0:
+            return -1
+        return next((p for p, window in enumerate(page_windows(len(self.screens()))) if index in window), -1)
 
     def select_page(self, page):
-        pages = self.page_names()
-        if pages:
-            page = max(0, min(int(page), len(pages) - 1))
-            self.processor.set_current_screen_index(page * SCREENS_PER_PAGE)
+        windows = page_windows(len(self.screens()))
+        if windows:
+            page = max(0, min(int(page), len(windows) - 1))
+            self.processor.set_current_screen_index(windows[page][0])
 
     def zctrl(self, index):
         """The zctrl of the flat parameter index (page index // 8), None if there is none."""
         screens = self.screens()
         page, slot = divmod(index, PARAMS_PER_PAGE)
-        screen = page * SCREENS_PER_PAGE + slot // PARAMS_PER_SCREEN
-        if screen >= len(screens):
+        windows = page_windows(len(screens))
+        window = windows[page] if page < len(windows) else []
+        if slot // PARAMS_PER_SCREEN >= len(window):
             return None
-        zctrls = screens[screen][1]
+        zctrls = screens[window[slot // PARAMS_PER_SCREEN]][1]
         position = slot % PARAMS_PER_SCREEN
         return zctrls[position] if position < len(zctrls) else None
 

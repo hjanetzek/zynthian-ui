@@ -57,7 +57,7 @@ from collections import namedtuple
 
 from zyngine import anton_layout as el
 from zyngui import zynthian_control_grid_data as gd
-from zyngui import zynthian_ctrl_paging as paging
+from zyngine import zynthian_ctrl_paging as paging
 from zyngui.zynthian_modulation_ui import provides_lanes
 
 GridSize = namedtuple("GridSize", "name columns rows")
@@ -750,7 +750,7 @@ def build_pages(slot, chain, columns, rows):
         # a source processor (the Anton source engine): its lanes on a page of their own
         pages.append(GridPage("Lanes", kind=PAGE_LANES, processor=slot.processor))
     return pages
-
+# Unpacked pages (the Grid layout, docs/qt-grid-layout.md "Shapes"): zynthian's controller
 
 # Unpacked pages (the "grid4x4" layout, docs/qt-grid-layout.md "Grid 4x4"): zynthian's controller
 # screens one a row at fixed places, 4 rows a page; an Anton source's pages keep their own shape

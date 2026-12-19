@@ -262,7 +262,7 @@ class MaschineMk2DriverTest(unittest.TestCase):
         """The Mk2 and the JAM page 8 controllers: announced while the driver runs
         (zynthian_ctrl_paging: zynthian's screens show the window of 8), withdrawn at its end;
         the other drivers announce nothing"""
-        from zyngui import zynthian_ctrl_paging as paging
+        from zyngine import zynthian_ctrl_paging as paging
         self.assertEqual((zynthian_ctrldev_dbm_maschine_jam.ctrl_paging, zynthian_ctrldev_dbm_launchcontrol_xl.ctrl_paging), (8, None))
         self.assertEqual(paging.page_size(), 8)
         self.driver.end()

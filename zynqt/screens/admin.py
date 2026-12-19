@@ -9,6 +9,7 @@ import subprocess
 
 import zynautoconnect
 from zyncoder.zyncore import lib_zyncore
+from zyngine import zynthian_ctrl_paging
 from zyngui import zynthian_admin_settings, zynthian_gui_config as cfg, zynthian_ui_scale
 import zynconf
 from zynconf import zynthian_paths
@@ -193,8 +194,8 @@ class Admin(SelectorScreen):
         e.append(entry(f"Touch Navigation: {nav}", lambda x: self.touch_navigation_menu(), icon="settings.png",
                        info="Enable touch-screen V5 buttons."))
 
-        e.append(entry(f"Controller Paging ({cfg.ctrl_page_size})",
-                       lambda x: self.pick("Controller Paging", list(s.CTRL_PAGING_OPTIONS), cfg.ctrl_page_size,
+        e.append(entry(f"Controller Paging ({zynthian_ctrl_paging.configured_size()})",
+                       lambda x: self.pick("Controller Paging", list(s.CTRL_PAGING_OPTIONS), zynthian_ctrl_paging.configured_size(),
                                            s.set_ctrl_page_size),
                        icon="settings.png", info=s.CTRL_PAGING_INFO))
 

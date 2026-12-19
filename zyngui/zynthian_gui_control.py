@@ -31,7 +31,7 @@ from pathlib import Path
 import zynautoconnect
 from zyngine.zynthian_signal_manager import zynsigman
 from zyngui import zynthian_gui_config
-from zyngui import zynthian_ctrl_paging
+from zyngine import zynthian_ctrl_paging
 from zyngui.zynthian_gui_base import zynthian_gui_base
 from zyngui.zynthian_gui_selector import zynthian_gui_selector
 from zyngui.zynthian_widget_data import screen_type as widget_screen_type

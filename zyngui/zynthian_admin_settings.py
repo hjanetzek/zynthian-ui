@@ -21,7 +21,8 @@ import logging
 import zynconf
 import zynautoconnect
 from zyncoder.zyncore import lib_zyncore
-from zyngui import zynthian_gui_config, zynthian_ui_scale, zynthian_ctrl_paging
+from zyngine import zynthian_ctrl_paging
+from zyngui import zynthian_gui_config, zynthian_ui_scale
 
 
 def last_state_action(state_manager):
@@ -211,10 +212,8 @@ CTRL_PAGING_INFO = ("How many controllers a control surface pages at once. 8: tw
 def set_ctrl_page_size(size):
     """Admin > Controller Paging: how many controllers a control surface pages at once (4 or 8),
     saved as ZYNTHIAN_UI_CTRL_PAGE_SIZE; the screens follow at once (zynthian_ctrl_paging)"""
-    size = zynthian_ctrl_paging.normalize(size)
-    zynthian_gui_config.ctrl_page_size = size
+    size = zynthian_ctrl_paging.configure(size)
     zynconf.save_config({"ZYNTHIAN_UI_CTRL_PAGE_SIZE": str(size)})
-    zynthian_ctrl_paging.changed()
     return size
 
 

@@ -1,7 +1,7 @@
 """The Grid layout's shapes (docs/qt-grid-layout.md "Shapes"): zynthian's controller screens
 unpacked, one a row of 4 x 4 pages at fixed places; an Anton source's pages in its preset's layout
 (mk2 6 x 6, Mini 4 x 2); the active set of one or two rows from the controller paging window
-(zyngui.zynthian_ctrl_paging)."""
+(zyngine.zynthian_ctrl_paging)."""
 
 from types import SimpleNamespace
 
@@ -9,8 +9,7 @@ import pytest
 
 from zyngine.zynthian_controller import zynthian_controller as Controller
 from zyngui import zynthian_control_grid_data as gd
-from zyngui import zynthian_ctrl_paging as paging
-from zyngui import zynthian_gui_config
+from zyngine import zynthian_ctrl_paging as paging
 from zyngui import zynthian_grid_model as em
 
 from tests.unit.test_anton_mini import Proc as AntonProc, MK2
@@ -74,7 +73,7 @@ def size(monkeypatch):
     monkeypatch.setattr(paging, "_announced", {})
 
     def set_size(n):
-        monkeypatch.setattr(zynthian_gui_config, "ctrl_page_size", n, raising=False)
+        monkeypatch.setattr(paging, "_configured", n)
     set_size(4)
     return set_size
 

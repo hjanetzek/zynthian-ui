@@ -36,6 +36,7 @@ from subprocess import check_output, run, Popen, PIPE, STDOUT, DEVNULL
 import zynconf
 import zynautoconnect
 from zyncoder.zyncore import lib_zyncore
+from zyngine import zynthian_ctrl_paging
 from zyngui import zynthian_gui_config
 from zyngui.zynthian_gui_selector_info import zynthian_gui_selector_info
 from zyngui.zynthian_gui_update_progress import update_running
@@ -234,7 +235,7 @@ class zynthian_gui_admin(zynthian_gui_selector_info):
             case _:
                 touch_navigation_option = "None"
         self.list_data.append((self.touch_navigation_menu, 0, f"Touch Navigation: {touch_navigation_option}", ["Enable touch-screen V5 buttons.", "settings.png"]))
-        self.list_data.append((self.ctrl_paging_menu, 0, f"Controller Paging ({zynthian_gui_config.ctrl_page_size})",
+        self.list_data.append((self.ctrl_paging_menu, 0, f"Controller Paging ({zynthian_ctrl_paging.configured_size()})",
                                [zynthian_admin_settings.CTRL_PAGING_INFO, "settings.png"]))
         #if self.zyngui.capture_log_fname:
         #    self.list_data.append((self.workflow_capture_stop, 0, "\u2612 Capture Workflow", ["End workflow capture session", "capture.png"]))

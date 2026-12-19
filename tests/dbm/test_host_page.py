@@ -607,7 +607,7 @@ class GridModeTest(unittest.TestCase):
         """While a surface pages 8 (zynthian_ctrl_paging.announce), a set is the paging window:
         the two rows of a window's screens (as the screen's Grid lights them); the set stepping
         moves by the window, a cell's set the window of its row"""
-        from zyngui import zynthian_ctrl_paging as paging
+        from zyngine import zynthian_ctrl_paging as paging
         owner = object()
         paging.announce(owner, 8)
         self.addCleanup(paging.withdraw, owner)
@@ -1670,7 +1670,7 @@ class JamEndToEndTest(unittest.TestCase):
         self.assertEqual(selection.get(1).page, 4)
         # Paging 8 (a driver announced it): a set the window's two rows, both lit; strip 5 the
         # lower row's first cell; the encoder steps by the window
-        from zyngui import zynthian_ctrl_paging as paging
+        from zyngine import zynthian_ctrl_paging as paging
         owner = object()
         paging.announce(owner, 8)
         self.addCleanup(paging.withdraw, owner)

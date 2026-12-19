@@ -648,9 +648,7 @@ audio_power_threshold = get_env_int('ZYNTHIAN_UI_AUDIO_POWER_THRESHOLD', -40)
 preset_preload = get_env_int('ZYNTHIAN_UI_PRESET_PRELOAD', 1)
 mixer_toggle = os.environ.get('ZYNTHIAN_UI_MIXER_TOGGLE', "record")
 main_menu_columns = get_env_int('ZYNTHIAN_UI_MAIN_MENU_COLUMNS', 0)
-# Controllers a control surface pages at once (4: zynthian's knobs, 8: e.g. the Maschine Jam / Mk2
-# through DrivenByMoss); the screens highlight that many as active (zyngui.zynthian_ctrl_paging)
-ctrl_page_size = get_env_int('ZYNTHIAN_UI_CTRL_PAGE_SIZE', 4)
+# Controllers a control surface pages at once (ZYNTHIAN_UI_CTRL_PAGE_SIZE): zyngine.zynthian_ctrl_paging
 
 # Mixer digital peak meter (DPM) and fader configuration. Values are dB and seconds.
 dpm_range_db = get_env_float('ZYNTHIAN_MIXER_DPM_RANGE_DB', 72.0, 24.0, 120.0)  # dB span of meter scale

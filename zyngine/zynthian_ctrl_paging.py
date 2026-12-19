@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # ******************************************************************************
-# ZYNTHIAN PROJECT: Zynthian GUI
+# ZYNTHIAN PROJECT: Zynthian Engine
 #
 # Controller paging: how many controllers a control surface pages at once
 #
@@ -35,16 +35,15 @@ The size, :func:`page_size`:
 
 - a driver that pages more than 4 announces it while it is active (:func:`announce` /
   :func:`withdraw`, e.g. in its init / end; the largest announced size wins), else
-- the admin option "Controller Paging" (``ZYNTHIAN_UI_CTRL_PAGE_SIZE``: 4 or 8,
-  ``zynthian_gui_config.ctrl_page_size``), until zynthian detects the controller itself.
+- the admin option "Controller Paging" (``ZYNTHIAN_UI_CTRL_PAGE_SIZE``: 4 or 8, read at the
+  start, :func:`configure` when the admin sets it), until zynthian detects the controller itself.
 
 The window is per processor: its controller screens (``get_ctrl_screens()``) and its current
 one (``get_current_screen_index()``). Chain controller pages are not part of it.
 """
 
+import os
 import threading
-
-from zyngui import zynthian_gui_config
 
 SIZES = (4, 8)
 SCREEN_SIZE = 4                 # the controllers of a zynthian controller screen
@@ -52,11 +51,12 @@ SCREEN_SIZE = 4                 # the controllers of a zynthian controller scree
 _lock = threading.Lock()
 _announced = {}                 # owner -> size
 _gen = 0                        # bumped on every change of the size (announce, withdraw, set)
+_configured = os.environ.get("ZYNTHIAN_UI_CTRL_PAGE_SIZE", SCREEN_SIZE)    # the admin option
 
 
 def configured_size():
     """The admin option's size (4 or 8)"""
-    return normalize(getattr(zynthian_gui_config, "ctrl_page_size", SCREEN_SIZE))
+    return normalize(_configured)
 
 
 def normalize(size):
@@ -100,11 +100,14 @@ def withdraw(owner):
             _gen += 1
 
 
-def changed():
-    """The admin option changed (zynthian_admin_settings.set_ctrl_page_size)"""
-    global _gen
+def configure(size):
+    """The admin option's size (zynthian_admin_settings.set_ctrl_page_size); returns it, normalized"""
+    global _configured, _gen
+    size = normalize(size)
     with _lock:
+        _configured = size
         _gen += 1
+    return size
 
 
 def screens_per_window(size=None):

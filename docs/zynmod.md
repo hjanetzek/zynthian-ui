@@ -489,3 +489,45 @@ Arch VM (4 vCPUs, Threadripper 3960X host), 48 kHz, jackd2 (dummy) and PipeWire 
   (a saving for later); `TPI_DUR_FRAMES` (ramp durations in frames) isn't used: µs, rounded.
 - The renderer is still one JACK node: a jalv that is both a CV source and a ring target of the
   renderer gets no edge (+P), and CV cascades stay refused (phase 1).
+
+## M2b: the ZM modulators natively (what to mirror)
+
+Modulation chains' step M2 built the **ZM modulators** (docs/modulation.md "ZM modulators") with
+Python values; M2b renders them in zynmod, **the note sources first** (design "Decisions" 4: a note
+gate must drive an envelope's CV gate input, which Python sources can't), then the LFOs and Random.
+What the C side mirrors, from `zyngine/zynmod_modulators.py` (the reference; its tests in
+`tests/unit/test_zm_modulators.py` pin the values a parity test compares):
+
+- **Per-voice state, shared parameters:** a modulator's parameters (shape, rate or division, sync,
+  phase, polarity, smoothing, seed, retrigger, pitch range) once; its state per voice instance:
+  the position (`VoicePosition`: anchor time, cycles, cycles per second; a new rate re-anchors at
+  the frame it takes effect, so the position goes on without a jump) or the note state (`NoteVoice`:
+  gate, note, velocity, pressure). Native: frames instead of CLOCK_MONOTONIC seconds, the anchor
+  mapped once per configuration (the phase 4 plan's t0 ↦ frame).
+- **The voice allocator** (`VoiceAllocator`: note on/off/all off → voice events "on" (voice, note,
+  velocity, legato) / "off" (voice); voice count; priority; `voice_of(note)`). M2's is
+  `MonoAllocator` (one voice, last-note priority, legato, return to the newest held note). In the
+  callback it runs on the frame-stamped MIDI of the chain's zmop (or R's own MIDI input, phase 5)
+  instead of the UI's MIDI path: sample-timed gates.
+- **Shapes** (`shape_value()`), polarity (unipolar = (v + 1) / 2), retrigger (a starting voice
+  restarts at its phase; legato notes don't; Random jumps to its next cycle).
+- **The hash:** `hash_unit(seed, n) = (splitmix64(splitmix64(seed) ^ (uint64_t)n) >> 11) * 0x1.0p-53`
+  with the standard splitmix64 step (`splitmix64(0) = 0xE220A8397B1DCDAF`); Random's value of cycle
+  n is `2·hash_unit(voice_seed(seed, voice), n) − 1`, smoothed over the first `smoothing` of a
+  cycle with smoothstep from cycle n−1's value. `voice_seed(seed, 0) = seed`, other voices
+  `splitmix64(seed + voice) & 0xFFFFFFFF`.
+- **Tempo sync:** the division's beats (bars × beats per bar) at the effective tempo (zynseq's ×
+  its factor). Python follows tempo changes without a jump but doesn't align to the bar; natively
+  the position comes from the JACK transport's BBT (phase 4 plan), aligned.
+- **Outputs as renderer sources:** a native ZM output becomes a renderer source like a CV output
+  (to CV inputs and to ring targets), keeping its id `zm:<proc id>:<output>`; bindings are
+  unchanged. The Python model then stays the configuration object and the UI's display (the monitor
+  value), as the phase 4 plan says for LFOs; the tick no longer computes its bindings.
+- **Modulated controllers** of ZM modulators (an LFO's rate by another LFO) become a cascade
+  inside the renderer: sources of one node evaluated in dependency order in the same callback
+  (design §1.2), no extra JACK stage.
+
+Open for M2b: where the note allocator gets its MIDI (the chain's zmop output into R, or R's own
+input per modulation chain); the gate's timing against envelope plugins' CV inputs (same cycle);
+the polyphonic allocator (an MPE channel per voice, design §4.2) and the reductions for mono
+bindings from poly chains (last voice, max, sum).

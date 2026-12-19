@@ -1,6 +1,7 @@
 # Modulation bindings on controllers
 
-A modulation source (a built-in LFO, a MIDI CC, the Anton engine's lanes) moves a
+A modulation source (a ZM modulator's output: LFO, Random, MIDI CC, MIDI note; the Anton
+engine's lanes; a plugin's CV output) moves a
 controller's value **around its base**, at up to 100 Hz, without changing the base. Learned MIDI
 CCs set a controller absolutely; a binding in `modulate` mode adds to it. Plan: electra-one
 `docs/zynthian-page-model.md` §5, §9 (milestone M2).
@@ -58,17 +59,21 @@ While modulated, zynthian owns the base: a plugin GUI change of that parameter i
 
 - `ModulationSource`: an id, a name, `bipolar` (-1..1) or unipolar (0..1), `push(value)` (any
   thread, any rate: only the latest value counts), an optional `owner` (the processor providing it).
-- `LFOSource` (`add_lfo(rate, shape, phase)`): free running, shapes sine, triangle, saw, ramp,
-  square, random (sample and hold per cycle); a new rate continues from the current position.
-- `MidiCCSource` (`add_midi_cc_source(cc, chan=None, device=None)`): a CC (any channel / any
-  device when None, device by its uid) drives the source, 0..1, from the state manager's MIDI
-  thread (`zynmidi_read()`); the CC still does whatever else it did (MIDI learn, chains).
-- External sources: `register_source(source)` / `unregister_source(id)`. The manager doesn't
-  store them; their bindings stay while the source is away (dormant).
+- `ZMSource`: an output of a **ZM modulator** (LFO, Random, MIDI CC, MIDI note), `zm:<proc
+  id>:<output>`, owned by its processor in a modulation chain ("ZM modulators" below). They
+  replace the manager's former built-in `LFOSource` and `MidiCCSource` (M2, no migration).
+- External sources: `register_source(source)` / `unregister_source(id)`. The manager stores no
+  sources (their owners register them again); a binding stays while its source is away (dormant),
+  unless the source drops its bindings with its owner (`drop_bindings_with_owner`: the ZM
+  sources).
+- MIDI for sources: `add_midi_listener(key, fn)` / `remove_midi_listener(key)`; the state
+  manager's MIDI thread (`zynmidi_read()`) passes every channel event (`midi_event(izmip, evtype,
+  chan, data1, data2)`, not the master channel's, not those a ctrldev driver took) while there
+  are listeners. The events still do whatever else they did (MIDI learn, chains).
 - `SampledSource`: an external source with timestamped samples (the Anton lanes), "Timed
   sources" below.
-- `PortSource`: a plugin's LV2 CV output or control output (`proc:<id>:<symbol>`), stored, for
-  the native renderer only ([zynmod.md](zynmod.md)): never computed in Python (its value is the
+- `PortSource`: a plugin's LV2 CV output or control output (`proc:<id>:<symbol>`), registered
+  by `refresh_port_sources()` while the renderer runs, for the native renderer only ([zynmod.md](zynmod.md)): never computed in Python (its value is the
   renderer's monitor value, for the UI). CV outputs are offered while the renderer runs, as sources
   of CV inputs (phase 1) and of the controllers of jalvs with an automation ring (phase 2); control
   outputs later.
@@ -131,8 +136,8 @@ of stepping to whatever sample came last.
   old latest-value read was off at 976 of 981 ticks (RMS 0.014, p99 0.029 of the -1..1 range at
   1 Hz, growing with the rate); zynthian-stuff results/2026-12-14-anton-tslanes. A sample later
   than the delay means the newest value held for that tick (no extrapolation).
-- Other sources (LFOs computed in zynthian, MIDI CC, plain `ModulationSource`) are read at now, as
-  before.
+- Other sources (ZM LFOs and Randoms computed in zynthian, ZM MIDI CC and note, plain
+  `ModulationSource`) are read at now, as before.
 
 Engines without a ring get the values at 100 Hz with the per-engine caps: a curve sampled every
 10 ms, applied at each engine's next block. jalv with a ring (below, "Timed automation") gets the
@@ -154,7 +159,7 @@ replaces it).
 
 Bindings are resolved by (processor id, symbol) at every tick, so engines that rebuild their
 controllers (sfizz on preset load) keep them. Removing a processor removes its bindings (its id
-may be reused) and the sources it owns.
+may be reused) and the sources it owns (a ZM modulator's with their bindings).
 
 ## Modulation chains
 
@@ -184,8 +189,8 @@ modulation chain one whose strip is an **MM** processor, the **modulation strip*
     shown, not evaluated) and their targets return to their bases.
 
   A source belongs to a chain through its owner processor (`source.owner`; a CV output's
-  `PortSource.proc`): plugin CV outputs, Lua Sources' lanes. Sources of other chains, and the
-  manager's chainless built-in LFO / MIDI CC sources, are unaffected.
+  `PortSource.proc`): ZM modulators' outputs, plugin CV outputs, Lua Sources' lanes. Sources of
+  other chains are unaffected.
 - **In the maths** (`ModulationManager`): `source_strip()`, `source_scale()` (the amount, `None`
   while held), `effective_depth()`, `is_held()`. The tick scales each binding (one factor per
   source and tick) and skips held ones, so their targets go back to the base. The renderer
@@ -217,9 +222,10 @@ modulation chain one whose strip is an **MM** processor, the **modulation strip*
 - **Overrides** for misfits both ways: `zynthian_lv2.MODULATOR_OVERRIDES` (built in: MIDI tools
   whose control outputs only report their state, e.g. QMidiArp, x42's MIDI tools) and the user's
   `$ZYNTHIAN_CONFIG_DIR/modulator_overrides.json` (`{"<plugin URI or JV/<name>>": true/false}`).
+- **ZM modulators** (`ZM/<kind>`, below): built in, modulation chains only.
 - **Lua Sources** (AT): the generic entry and the presets of the Automation bank.
-- Categories (`engine_categories["Modulator"]`, by the name): LFO, Envelope, Random, Sequencer,
-  Utility, Lua Sources. `get_modulator_engines()` is a view (copies with that category), the
+- Categories (`engine_categories["Modulator"]`, by the name): LFO, Envelope, Random, MIDI,
+  Sequencer, Utility, Lua Sources (the ZM modulators by their kind). `get_modulator_engines()` is a view (copies with that category), the
   engines' own TYPE and CAT stay.
 
 ### UI (Qt)
@@ -234,8 +240,73 @@ modulation chain one whose strip is an **MM** processor, the **modulation strip*
   activity (at most 20 Hz), no balance, solo, record or sends; the legend shows a heartbeat icon
   and the MIDI channel. Values follow `SS_MODULATION_STRIP_VALUE` (S_MIXER: chain_id, symbol,
   value).
-- Not yet (M2 on): the ZM engine's native modulators (LFO, Random, MIDI CC, note) and the migration
-  of the built-in sources, a "Modulated by" view, the matrix and the graph layer.
+- **ZM modulators** (M2): in ADD → Modulation's categories (LFO, Random, MIDI) and "Add
+  modulator"; their controllers on the chain's control pages; their outputs on the slot's
+  "Lanes" page ("bind to...") and in the source picker, grouped by modulation chain. The detail
+  view's "New LFO" and MIDI CC learn make them ("ZM modulators").
+- Not yet: presets of ZM modulators, a "Modulated by" view, the matrix and the graph layer.
+
+## ZM modulators
+
+The **ZM engine** (`zyngine/zynthian_engine_zynmod_modulators.py`, design §1.2 and "M2
+decisions"): built-in modulators, one processor each, **in modulation chains only**
+(`add_processor` refuses them elsewhere). Engine keys `ZM/LFO`, `ZM/Random`, `ZM/CC`, `ZM/Note`
+(type `"Modulator"`, built in: `zynthian_lv2.zm_engine_entries()`, never saved to the engine
+config), one engine instance per kind for all its processors (`zyngines["ZM/LFO"]`). Processors
+are named by kind and number ("LFO 1", "LFO 2"; the lowest free number).
+
+| Kind | Controllers | Outputs (sources) |
+|---|---|---|
+| LFO | shape (sine, triangle, saw, ramp, square, random), rate (0.01-20 Hz, log), tempo sync, division (8 bars ... 1/32, dotted, triplets), polarity (bipolar -1..1 / unipolar 0..1), phase (0-359°), retrigger | `out` |
+| Random (S&H) | rate, smoothing (0..1 of a cycle: smoothstep from the last value), tempo sync, division, polarity, seed (0-65535), retrigger | `out` |
+| MIDI CC | CC (0-119), channel (any, 1-16), device (any, the inputs present) | `out` (0..1) |
+| MIDI note | pitch low, pitch high (the range the pitch output spans) | `gate`, `velocity`, `pitch`, `aftertouch` (0..1) |
+
+- **Sources:** `zm:<proc id>:<output>`, `kind` `zm_lfo`, `zm_random`, `zm_cc`, `zm_note`, owned
+  by the processor (so the strip's amount and hold apply), named after it ("LFO 1", "MIDI Note 1:
+  gate"); their polarity follows the polarity controller. Registered when the processor is added,
+  unregistered with their bindings when it is removed. No presets: snapshots and ZS3s keep the
+  controllers (a MIDI CC's device uid in the processor state's `"engine_state"`, see
+  `zynthian_processor.get_state()`; its device list shows the inputs present and "(away)" for a
+  stored one that isn't).
+- **Values:** computed by Python, as the former built-ins were. LFO and Random are `computed`
+  (the tick reads them for its time, ahead for timed engines); MIDI CC and note are the latest
+  values, fed from the MIDI thread through the manager's MIDI listeners. The Python tick limits
+  useful rates to about 10 Hz. Like all Python sources they can't drive CV inputs (phase 1: CV
+  only with CV); the pickers offer what `binding_refusal()` allows.
+- **Modulatable controllers:** every controller but the CC's device takes modulation (an LFO's
+  rate by another LFO); the engine puts the effective value into the model.
+- **Tempo sync:** zynseq's tempo × its tempo factor, a bar = its beats per bar; a tempo change
+  continues from the current position (no jump). Not aligned to the bar or the transport yet (M2b:
+  the renderer takes the JACK transport's BBT).
+- **The hash:** random values (the LFO's random shape, Random) are `hash_unit(seed, cycle)`, from
+  splitmix64 (`splitmix64(splitmix64(seed) ^ cycle) >> 11` × 2⁻⁵³), as zynmod's C will compute it:
+  the same seed recalls the same sequence, read now or ahead. A new Random gets a random seed; the
+  LFO's random shape uses seed 0 (its sequence then depends only on its timing).
+- **MIDI:** the CC modulator matches its CC, channel and device (any thread, the device uid asked
+  only when needed). Note-driven ones (MIDI note; LFO and Random with retrigger) take the notes,
+  pressure and all-notes-off (CC 120/123) of the **chain's MIDI channel** (0xffff: all; no channel:
+  none) from any input the UI's MIDI path sees.
+- **Retrigger:** a voice that starts (a note on with the gate closed) restarts the LFO at its
+  phase; legato notes don't. Random takes its next value at once (the sequence goes on).
+
+### Voice-capable (design §4.3)
+
+The maths live in `zyngine/zynmod_modulators.py`, plain Python without zynthian imports: the
+module zynmod's native rendering (M2b, [zynmod.md](zynmod.md) "M2b") mirrors.
+
+- **Parameters shared, state per voice:** `Modulator.voices` holds one state per voice instance
+  (`VoicePosition`: an LFO's or Random's anchored position, so a new rate or tempo goes on without
+  a jump; `NoteVoice`: gate, note, velocity, pressure). `value(output, t, voice)`; M2 reads
+  voice 0. Random voices get their own seeds (`voice_seed(seed, voice)`; voice 0 has the seed).
+- **The voice allocator:** `VoiceAllocator` (`note_on(note, vel)`, `note_off(note)`, `all_off()`
+  → `VoiceEvent`s: "on" (voice, note, velocity, legato) or "off" (voice); `voice_count`,
+  `priority`, `voice_of(note)`). M2 has `MonoAllocator`: one voice, last-note priority, legato
+  (a note while another is held keeps the gate open; releasing the sounding note returns to the
+  newest one still held; the last release closes the gate). A polyphonic allocator (an MPE
+  channel per voice, design §4.2) replaces it later without touching the models.
+- **Binding storage unchanged:** polyphony is a property of the source's chain and its delivery,
+  not of the binding.
 
 ## Rates
 
@@ -319,10 +390,8 @@ Every ZS3 (and so a snapshot's `zs3-0`) gets a `"modulation"` key, next to its M
 
 ```json
 "modulation": {
-  "sources": {"lfo1": {"type": "lfo", "name": "LFO lfo1", "rate": 1.0, "shape": "sine", "phase": 0.0},
-              "cc1": {"type": "midi_cc", "name": "CC1 ch1", "cc": 1, "chan": 0, "device": null}},
-  "bindings": [{"source": "lfo1", "target": [1, "cutoff"], "depth": 0.3},
-               {"source": "cc1", "target": [3, "panning"], "depth": 0.5, "mode": "set", "curve": "exp", "range": [0.2, 0.8]}]
+  "bindings": [{"source": "zm:12:out", "target": [1, "cutoff"], "depth": 0.3},
+               {"source": "zm:13:out", "target": [3, "panning"], "depth": 0.5, "mode": "set", "curve": "exp", "range": [0.2, 0.8]}]
 }
 ```
 
@@ -331,18 +400,21 @@ Every ZS3 (and so a snapshot's `zs3-0`) gets a `"modulation"` key, next to its M
   controllers of their processor: their bases are in `"cv_bases"` (`{"<proc id>:<port symbol>":
   value}`, only when there are any), and their bindings' targets are `[proc id, "cv:<symbol>"]`
   ([zynmod.md](zynmod.md) "Phase 1").
-- Only the manager's built-in sources are stored; engine sources are restored by their engine.
+- **No sources** (since M2): their owners bring them back (a ZM modulator is a processor of its
+  modulation chain, with its controllers in the ZS3's processor states; plugin CV outputs come
+  from the port cache). Older snapshots' `"sources"` key (the former built-in LFOs and MIDI CCs,
+  also the port sources) is ignored, and their bindings to `lfo`/`midi_cc` sources are dropped
+  quietly (one log line per load; `legacy_source_ids()`), with no migration (design "Decisions" 2).
 - The plan said "in the chain state". MIDI learn actually lives at ZS3 level (`midi_capture`),
   and bindings may target chainless processors, so they are stored at ZS3 level. Recall still
   respects the chain and processor restore flags.
 - **ZS3 recall:**
   - replaces the bindings of the processors that are restored (restored chains' processors and
     chainless ones; not those with `"restore": false`) by the ZS3's;
-  - updates or adds its sources (a running LFO keeps its phase);
   - a ZS3 without the key (older zynthian) leaves the bindings as they are.
-- **Snapshot load:** resets all bindings and built-in sources, then recalls `zs3-0`.
+- **Snapshot load:** resets all bindings, then recalls `zs3-0`.
 - **Merge:** the bindings' processor ids follow the merge's new ids; sources named
-  `proc:<id>:...` too; bindings of processors not in the snapshot are dropped.
+  `proc:<id>:...` and `zm:<id>:...` too; bindings of processors not in the snapshot are dropped.
 - **Export chain:** keeps only the chain's bindings.
 - `purge_zs3()` drops bindings of removed processors from the stored ZS3s.
 - **Stock zynthian** ignores the key: checked with upstream tomita's Tk UI in the compare VM (the
@@ -355,8 +427,9 @@ Every ZS3 (and so a snapshot's `zs3-0`) gets a `"modulation"` key, next to its M
 | Method | Use |
 |---|---|
 | `get_sources()` | info dicts (id, name, kind, bipolar, parameters) for a source list |
-| `add_lfo(...)`, `add_midi_cc_source(...)`, `get_source(id)`, `unregister_source(id, remove_bindings)` | built-in sources (`LFOSource.configure(rate, shape, phase, name)`) |
-| `register_source(source)` | an engine's lanes |
+| `add_modulator(kind, chain_id=None, params=None)`, `midi_cc_source(cc, chan, device)` | a new ZM modulator in the current modulation chain (`chain_manager.add_zm_modulator()`: the active modulation chain, the one active last, the first, else a new one); a MIDI CC modulator's source id (an existing one's for the same CC, channel and device) |
+| `get_source(id)`, `register_source(source)`, `unregister_source(id, remove_bindings)` | sources: an engine's lanes, a ZM processor's outputs |
+| `add_midi_listener(key, fn)`, `remove_midi_listener(key)`, `midi_event(...)` | MIDI to sources (the ZM modulators) |
 | `add_binding(...)`, `remove_binding(b)`, `remove_bindings(target, source_id)`, `get_bindings(target=None, chain_id=None)` | bindings |
 | `is_modulated(zctrl)`, `get_effective_value(zctrl)`, `get_info(zctrl)` | a UI indicator: base, effective value, bindings |
 | `zctrl.supports_modulation()` | offer modulation only where it works |
@@ -377,12 +450,15 @@ exact three-touch path and screenshots' context: docs/qt-grid-layout.md "Modulat
   value's marker while a controller is modulated (polled at 50 ms).
 - **Detail view** of one controller (long press in the Grid layout, the controller options'
   "Modulation..." anywhere): its bindings with depth (bipolar fader), mode (modulate / set) and
-  remove; the sources to add, the chain's lanes first, then other chains' lanes, the LFOs (and a
-  new one), the MIDI CC sources, "Learn source..."; its MIDI learn; why not, for controllers that
-  can't be modulated (`zctrl.supports_modulation()`).
+  remove; the sources to add, the chain's lanes first, then the modulation chains' sources (ZM
+  modulators, CV outputs; a group per chain), other chains' lanes, "New LFO" (a ZM LFO in the
+  current modulation chain, or a new one), "Learn source..."; a ZM LFO's or Random's binding
+  offers its rate (and the LFO's shape); its MIDI learn; why not, for controllers that can't be
+  modulated (`zctrl.supports_modulation()`).
 - **Learn modulation** (`LEARN_MODULATION`, or the MIDI learn banner's "Modulation"): touch /
   turn the target, then move a source (picked by itself when exactly one moves) or pick it from a
-  list, or move a MIDI CC (a CC source is made); depth +0.50, then the detail view.
+  list, or move a MIDI CC (a ZM MIDI CC modulator for that CC and channel, an existing one or a
+  new one in the current modulation chain); depth +0.50, then the detail view.
 - **Lanes** of a source processor on its slot's "Lanes" page, with "bind to..." (a list of the
   chains' controllers, or touch one).
 
@@ -394,10 +470,10 @@ The model, UI independent (`zyngui/zynthian_modulation_ui.py`, tests
 | `indicator(manager, zctrl)` | `(bound, fraction)`: the effective value's position 0..1 while modulated, else -1 |
 | `unsupported_reason(zctrl)` | "" or why a controller can't be modulated |
 | `SourceTracker(manager, window=0.6, threshold=0.04)` | `sample(now)`, `latest(id)`, `is_moving(id)`, `moving()`, `ready` |
-| `list_sources(manager, chain_id, tracker, chain_manager, target=None)` | picker entries in order: `chain`, `other` (by chain order), `lfo`, `midi_cc`, `external`; each id, name, kind, group, groupName, chainId, bipolar, value, moving. CV outputs while the renderer runs; with a target only the sources it can take |
+| `list_sources(manager, chain_id, tracker, chain_manager, target=None)` | picker entries in order: `chain`, `modulation` and `other` (each by chain order, the chain's title as group name), `external`; each id, name, kind, group, groupName, chainId, bipolar, value, moving. CV outputs while the renderer runs; with a target only the sources it can take |
 | `lanes_of(manager, processor)`, `provides_lanes(processor)` | a source processor's lanes (its sources by `owner`) |
 | `target_choices(processors, manager=None, source=None)` | `[(processor, [zctrl])]`: the controllers that take modulation, with the manager also the CV inputs (renderer), with a source only those it can be bound to |
-| `ControllerModulation(manager, zctrl)` | `supported`, `reason`, `bindings()`, `infos(tracker)`, `add(source_id, depth=0.5, mode)`, `set_depth(i, d)`, `nudge_depth(i, steps)`, `set_mode(i, mode)` / `toggle_mode(i)` (keeps its place), `remove(i)`, `new_lfo(rate, shape)` |
+| `ControllerModulation(manager, zctrl)` | `supported`, `reason`, `bindings()`, `infos(tracker)`, `add(source_id, depth=0.5, mode)`, `set_depth(i, d)`, `nudge_depth(i, steps)`, `set_mode(i, mode)` / `toggle_mode(i)` (keeps its place), `remove(i)`, `new_lfo(rate, shape)` (a ZM LFO) |
 | `LearnModulation(manager, tracker, depth=0.5, on_bound, on_change)` | states `idle` / `target` / `source`: `start(target=None, source_id=None, chain_id=None)`, `set_target(zctrl)`, `pick_source(id)`, `midi_cc(chan, cc, val)`, `poll(now)` (the auto-pick), `candidates()`, `stop()`, `text()` |
 
 Auto-pick: once the tracker's history covers its window in the source stage, the sources moving

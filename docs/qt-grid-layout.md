@@ -580,8 +580,9 @@ The learn UX of modulation bindings (docs/modulation.md "UX"): the logic in
 layout showing the target's page:
 
 1. **long press** the target cell: its detail view opens; the sources to add are listed at the
-   right, the chain's own lanes first, then the other chains' lanes (under the chain's name), the
-   LFOs, the MIDI CC sources, each with its live value (moving ones framed);
+   right, the chain's own lanes first, then the modulation chains' sources (ZM modulators, CV
+   outputs) and the other chains' lanes (each under the chain's name), each with its live value
+   (moving ones framed);
 2. **tap the lane**: bound at depth +0.50 (mode modulate), the binding listed above the sources;
 3. **Close** (or BACK).
 
@@ -602,10 +603,11 @@ column. Envelope cells: the first stage's controller only.
   learn binding, "Chain learn" / "Global learn" (the existing learn of its controller slot) and
   "Options..." (the controller options); shown when the controller is in one of chain control's
   four slots (a long press puts it there; a "bind to..." from a lanes page doesn't);
-- right: its bindings, each a row: the source's name and live value (a tap: an LFO's rate and
+- right: its bindings, each a row: the source's name and live value (a tap: a ZM LFO's rate and
   shape), the depth as a bipolar fader (drag; the middle is 0, snaps there within ±0.03; wheel:
   ±0.01), "Mod" / "Set" (mode), "✕" (remove); under them the sources not bound yet (a tap binds
-  at +0.50), "+ New LFO" (a built-in LFO, 1 Hz sine, bound), "Learn source..." (the learn mode's
+  at +0.50), "+ New LFO" (a ZM LFO, 1 Hz sine, bound, in the current modulation chain or a new one:
+  docs/modulation.md "ZM modulators"), "Learn source..." (the learn mode's
   source stage for this controller: move a lane or a MIDI CC);
 - a controller that can't be modulated says why (`unsupported_reason`: file, trigger, no range,
   "<engine> doesn't take modulation ...");

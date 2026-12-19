@@ -8,14 +8,21 @@ package builds, so the Nura base can't follow the current zynthian-ui. Nura VMs 
 (their `vm.env` has no `VARIANT=`). The commands for agents:
 
 ```sh
-tools/vm_new.sh NAME                  # your VM: an Arch overlay, started headless; prints the ports
+tools/vm_new.sh --owner <session> --purpose "<why>" <descriptive-name>
+                                      # your VM: an Arch overlay, started headless; prints the ports
+tools/vm_new.sh list                  # all VMs: distro, owner, purpose, state, created, last activity, ports
+tools/vm_new.sh idle [HOURS]          # running VMs without activity for HOURS (default 12)
 tools/sync_ui.sh --vm NAME -R         # this checkout into it, RESTART_UI (also screenshot.sh, zynctl.sh, ... --vm NAME)
-tools/test_vm.sh -d NAME-test setup   # the test suite in an Arch VM of your own (default dir: test-arch)
+tools/test_vm.sh --owner <session> -d NAME-test setup   # the test suite in an Arch VM of your own (default dir: test-arch)
 tools/test_vm.sh -d NAME-test sync && tools/test_vm.sh -d NAME-test run all
 tools/vm_new.sh rm NAME; tools/vm_new.sh rm NAME-test   # when done
-tools/vm_new.sh --distro nura NAME    # a Nura VM instead (the rest the same)
-tools/vm_new.sh --distro zynthianos NAME   # upstream's own virtual zynthian (tomita): see "ZynthianOS VMs"
+tools/vm_new.sh --distro nura ... NAME     # a Nura VM instead (the rest the same)
+tools/vm_new.sh --distro zynthianos ... NAME   # upstream's own virtual zynthian (tomita): see "ZynthianOS VMs"
 ```
+
+Every new VM has a descriptive name and says who runs it and why ([Names, owners,
+purposes](#names-owners-purposes)); `ZYN_VM_OWNER` (or arch-builds' `VM_OWNER`) and `ZYN_VM_PURPOSE`
+set them for scripts.
 
 The base (Arch: arch-builds' `arch-zynthian`; Nura: `base/`) is refreshed by the main session after
 releases, `tools/vm_base.sh refresh` (`--distro nura refresh` for Nura's), not by agents. The rest of
@@ -73,9 +80,9 @@ one command starts both at the V5 kit's screen size.
 
 ## Rules
 
-- **Agents: your test VM from the base.** Create it with `tools/vm_new.sh NAME` (Arch; free ports
-  picked and printed; `--distro nura` for a Nura one), remove it with `tools/vm_new.sh rm NAME` when
-  done. A raw copy of the image
+- **Agents: your test VM from the base.** Create it with `tools/vm_new.sh --owner <session>
+  --purpose "<why>" <descriptive-name>` (Arch; free ports picked and printed; `--distro nura` for a
+  Nura one), remove it with `tools/vm_new.sh rm NAME` when done. A raw copy of the image
   (`run_qemu.sh --distro nura -d`, below) only for what the base can't do (an old image, a first-boot test).
 - **Your own VM**: its own cache directory (`-d`) and ports (`-p`, `-w`). The user's VM uses the
   defaults (`~/.cache/nura-builds`, SSH 2222, webconf 8080 or the next free port): never start,
@@ -162,14 +169,46 @@ refresh` for Arch, the commands below with `--distro nura` for Nura):
 Only one `create`/`refresh` runs at a time (a lock); agents don't refresh the base on their own
 unless their brief says so: overlays of a new version only start after it.
 
+### Names, owners, purposes
+
+The user's rule (2026-12-19; the same as arch-builds' `tools/vm.sh`, its docs/test-vm.md): several
+sessions share the VM root, so every new VM, of every distro, has
+
+- a descriptive **name**: 6-40 characters of `a-z`, `0-9` and `-`, with at least one hyphen (not
+  first or last), saying what it is for: `qt6-compare-tk`, `mixer-fix-test`; `ls`, `pc2`, `test`
+  are refused;
+- an **owner**, `--owner WHO`: the session or agent that runs it (`qt6-port`, `device-testing`;
+  default `$ZYN_VM_OWNER`, else `$VM_OWNER`), `A-Z a-z 0-9 . _ -`, at most 40 characters; stored as
+  `OWNER=` in `NAME/vm.env` (kept by every start);
+- a **purpose**, `--purpose TEXT`: one line, at most 200 characters (default `$ZYN_VM_PURPOSE`);
+  stored in `NAME/purpose`, only read (`head -n 1`), never sourced.
+
+Only `new` checks them: existing VMs keep working with their old names (`start`, `stop`, `rm`,
+`ssh`, `port`), and VMs without an owner show `?` in `list`. `vm_new.sh ls` is `list` (it used to
+create a VM named `ls`). Arch: `vm_new.sh` passes them to `vm.sh new --owner --purpose`.
+`qemu_compare.sh` and `test_vm.sh` take `--owner`/`--purpose` too, for the overlays they create
+(default purposes "Qt/Tk compare pair N" and "test suite"; `-r` keeps the old VM's); the base
+work VMs have owner `vm-base`.
+
+```sh
+tools/vm_new.sh --owner <session> --purpose "<why>" <descriptive-name>   # for agent briefs
+tools/vm_new.sh list     # NAME DISTRO OWNER PURPOSE STATE CREATED LAST-ACTIVITY PORTS
+tools/vm_new.sh idle 6   # running VMs without activity for 6 h (default 12); stops nothing
+```
+
+`LAST ACTIVITY` is the newer mtime of `serial.log` and `disk.qcow2` (the VM wrote something); `idle`
+lists candidates to ask their owner about (or to stop, if they are your own).
+
 ### Overlays: `vm_new.sh`
 
 (Nura with `--distro nura` at creation; `list`, `ssh`, `port`, `stop`, `start`, `rm` find an
 overlay's distro themselves.)
 
 ```sh
-tools/vm_new.sh --distro nura NAME   # $ZYN_VM_BASE/NAME: overlay of base-current, started headless
-tools/vm_new.sh list                 # overlays of both distros: distro, base version, allocated size, running, ports
+tools/vm_new.sh --distro nura --owner WHO --purpose TEXT NAME
+                                     # $ZYN_VM_BASE/NAME: overlay of base-current, started headless
+tools/vm_new.sh list                 # overlays of all distros: distro, owner, purpose, state, created, last activity, ports
+tools/vm_new.sh idle [HOURS]         # running ones without activity for HOURS (default 12)
 tools/vm_new.sh ssh NAME [CMD...]    # a shell or command in it
 tools/vm_new.sh port NAME            # its SSH port (the other tools: --vm NAME)
 tools/vm_new.sh stop NAME            # poweroff (the disk stays: vm_new.sh start NAME)
@@ -179,15 +218,17 @@ tools/vm_new.sh rm NAME              # kill it (no shutdown: the disk goes) + de
 Options: `--no-start`, `-p/-w/-S PORT` (SSH, webconf, websocket; default the first free set of
 2400+N, 8200+N, 8600+N, above the fixed VMs' ports; kept in `NAME/vm.env` for the next start while
 free), `-m MEM` (4G), `-c CPUS` (4), `-R WxH`, `-A AUDIO` (default silent), `-g` (a GTK window),
-`-B FILE` (another base version). `NAME/vm.env` has the base version and the ports; `run.log`,
+`-B FILE` (another base version). `NAME/vm.env` has the base version, the ports and `OWNER=`,
+`NAME/purpose` the purpose; `run.log`,
 `serial.log` and `qemu.pid` are in `NAME/` as with `run_qemu.sh`. `stop`, `rm` and `start` only
 act on directories `vm_new.sh` made (`disk.qcow2` + `vm.env`): the fixed VMs (builder, test,
 compare pairs, ZynthianOS) are never touched.
 
 ```sh
-tools/vm_new.sh --distro nura myvm    # prints: ready in 10 s, ssh -p 2400 ..., webconf, ws
-tools/sync_ui.sh --vm myvm -r
-tools/vm_new.sh rm myvm
+tools/vm_new.sh --distro nura --owner my-session --purpose "the mixer fix on Nura" mixer-fix-nura
+                                      # prints: ready in 10 s, ssh -p 2400 ..., webconf, ws
+tools/sync_ui.sh --vm mixer-fix-nura -r
+tools/vm_new.sh rm mixer-fix-nura
 ```
 
 Measured 2026-12-03 (8 vCPUs, KVM, the VM drive): `vm_base.sh create` 214 s (the first apk
@@ -216,7 +257,8 @@ session refreshes it after releases (new zynthian-ui packages in arch-builds' re
 Agents don't.
 
 ```sh
-tools/vm_new.sh NAME                  # vm.sh new + start: 4G, 4 CPUs, 800x480 (ours); prints the ports
+tools/vm_new.sh --owner WHO --purpose TEXT NAME
+                                      # vm.sh new --owner --purpose + start: 4G, 4 CPUs, 800x480 (ours); prints the ports
 tools/vm_new.sh list                  # all overlays, DISTRO column (--distro arch: only Arch's)
 tools/vm_new.sh ssh|port|stop|start|rm NAME   # an Arch overlay is recognised by its vm.env (VARIANT=, or BASE= in arch-base/arch-zynthian)
 tools/sync_ui.sh --vm NAME -R         # this checkout into /usr/share/zynthian/zynthian-ui, RESTART_UI
@@ -260,7 +302,7 @@ overlays of the ZynthianOS base, as for Nura/Arch, but run by `tools/zynthianos_
 Details: [zynthianos-vm.md](zynthianos-vm.md), "Base and overlays".
 
 ```sh
-tools/vm_new.sh --distro zynthianos NAME           # ~20 s to zynthian up; root login; ports SSH 2800+N, webconf 9200+N, KasmVNC 9400+N, OSC udp 1800+N
+tools/vm_new.sh --distro zynthianos --owner WHO --purpose TEXT NAME   # ~20 s to zynthian up; root login; ports SSH 2800+N, webconf 9200+N, KasmVNC 9400+N, OSC udp 1800+N
 tools/zynthianos_vm.sh --vm NAME status            # usable: yes
 tools/zynthianos_vm.sh --vm NAME sync DIR && tools/zynthianos_vm.sh --vm NAME restart
 tools/zynthianos_vm.sh --vm NAME run-tests native  # upstream's run_tests.sh (default, gui, native)
@@ -539,6 +581,7 @@ as before ([below](#the-nura-pair)).
 ```sh
 cd ~/bastel/github/zynthian-ui
 tools/qemu_compare.sh start          # pair 1: compare1-qt + compare1-tk, headless (-g: windows)
+tools/qemu_compare.sh --owner <session> -n 2 start   # a new pair of your own (compare2-qt, -tk)
 tools/qemu_compare.sh shot DIR       # DIR/qt.png, DIR/tk.png, DIR/side-by-side.png (Tk left)
 tools/qemu_compare.sh ssh tk 'journalctl -t zynthian-kiosk --no-pager | tail'
 tools/qemu_compare.sh status         # PIDs, ports, the UI package and ZYNTHIAN_UI of each
@@ -558,6 +601,9 @@ tools/zyninject.sh --vm compare1-qt script.py
   + 10 (N - 1) (pair 2: 2252/2253). `-p PORT` / `-W PORT` move them. So `-V` with
   `NURA_VM_PORT=2242` / `2243` works as with the Nura pair. A taken port stops `start` with its
   holder.
+- **Owner, purpose**: a new pair (first start, `-r`) needs `--owner <session>` (or
+  `ZYN_VM_OWNER` / `VM_OWNER`); purpose default "Qt/Tk compare pair N" (`--purpose TEXT`). `-r`
+  keeps the old overlays' owner and purpose. Pair 1 belongs to qt6-port.
 - **First start** (or `-r`: new overlays of the current base): `vm.sh new`, then once per overlay
   `pacman -Syu` and grim (both VMs at the same state of arch-builds' repository: the same
   zynthian-data, factory snapshots, engines). Two new overlays to both UIs up: about 40 s.

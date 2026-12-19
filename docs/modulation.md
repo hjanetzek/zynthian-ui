@@ -255,8 +255,8 @@ modulation chain one whose strip is an **MM** processor, the **modulation strip*
 
 ## The binding model
 
-Views of the bindings (the matrix, the chain pane; later the chain manager's modulation layer)
-read one model, UI independent: `zyngui/zynthian_mod_graph.py` (design §2.1, step M3; tests
+Views of the bindings (the matrix, the chain pane, the chain manager's modulation layer) read one
+model, UI independent: `zyngui/zynthian_mod_graph.py` (design §2.1, step M3; tests
 `tests/unit/test_mod_graph.py`).
 
 - **How a binding is evaluated**, `ModulationManager.binding_path(b)` → `(path, latency, reason)`,
@@ -299,7 +299,10 @@ read one model, UI independent: `zyngui/zynthian_mod_graph.py` (design §2.1, st
   proc_id, limit=3)` (a processor's modulations for the chain pane), `modulator_counts(graph,
   proc_id)`, `modulator_page(manager, chain_manager, source_id)` → (chain id, processor, page): the
   page that shows a source's modulator (`lanes` for a Lua Source's lanes, its slot's "Lanes" page;
-  else `controls`, its controller pages: a ZM modulator's, a plugin's).
+  else `controls`, its controller pages: a ZM modulator's, a plugin's). `source_key(source)` (its
+  processor's id, or `"src:<id>"` without one) and `matrix_rows(..., pair=(source key, target
+  proc id))`: the bindings of one source processor → target processor pair (`pair_title`: "LFO 1 →
+  JC303"), the modulation layer's bundles.
 
 ## The modulation matrix
 
@@ -339,11 +342,69 @@ design §2.2; tests `tests/unit/test_qt_modulation_matrix.py`), the main editor 
   selected binding.
 - **Opened from** the main menu ("Modulation", the cell of Tk's Capture Workflow, which the Qt UI
   doesn't have), the chain options ("Modulated by..." of an instrument chain, "Modulation..." of a
-  modulation chain: filtered to the chain) and the chain pane (a processor's collapsed
-  modulations). `ui.show_modulation_matrix(chain_id=None, by=None)`.
+  modulation chain: filtered to the chain), the chain pane (a processor's collapsed
+  modulations) and the chain manager's modulation layer (a tap on an edge: filtered to its pair,
+  "Pair: LFO 1 → JC303"; the chain filter's choices clear it, as its bindings going away).
+  `ui.show_modulation_matrix(chain_id=None, by=None, pair=None)`.
 - **Updates:** the rows are rebuilt only when the manager's generation moved (polled at 20 Hz while
   shown); the depths and live values are lists of their own, polled at the same rate, so the rows'
   delegates stay.
+
+## The modulation layer
+
+The chain manager's second layer (design §2.3, step M4; view only, editing in it is M5): the
+bindings drawn as edges over the chains' nodes. The model is UI independent,
+`zyngui/zynthian_mod_layer.py` (tests `tests/unit/test_mod_layer.py`); the Qt screen
+(`zynqt/screens/chain_manager.py`, `ChainManagerScreen.qml`; tests
+`tests/unit/test_qt_chain_manager_modulation.py`) only draws what it returns.
+
+```
+ Bass        Lead        Keys   ...                   Modulation
+ [JC303 ]◀┄┄┄[JC303 ]◀┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄(2)┄┄┄┄┄┄┄┄[LFO 1   ]
+     ▲◀┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄[Random 1]
+ [AMS VCF]◀━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━[AMS LFO ]
+                                              [Chains|Modulation]
+```
+
+- **The toggle:** Chains | Modulation at the bottom right (room for Audio and MIDI layers, design
+  §3), or knob 1; the grid scrolls its last row above it; hidden while moving a chain or
+  processor. The layer stays until switched back (not saved).
+- **Bundles** (`bundle_edges(graph)`): one edge per source processor → target processor; a
+  badge with the controller count when there are several. A source without a processor (an
+  external one) is its own end.
+- **Style:**
+
+  | | from |
+  |---|---|
+  | thickness | the largest \|depth\| of the bundle (`modEdgeWidthMin`..`Max`) |
+  | colour | a modulation chain's (or an external) source: `modEdge`; an instrument chain's source processor (a Lua Source, a plugin's CV output): its node colour, lightened (`modEdgeLighter`) |
+  | dash | the bundle's worst latency: solid `exact`, dashed `+P` (`modEdgeDash`), dotted `tick` (`modEdgeDot`) and refused |
+  | state | refused if any edge is (red, `modEdgeRefused`: a problem shows), else active if any is, else held or dormant (grey, `modEdgeInactive`) |
+
+  The nodes without an edge are dimmed (`modNodeDimOpacity`); the edges are drawn above the
+  nodes (they cross other chains' columns, which are only `hSpacing` apart).
+- **Geometry** (`layout(bundles, nodes, metrics, viewport)`): a cubic from the side of the source
+  node that faces the target to the target's facing side (within one column both on the right, a
+  loop); several ends on one side spread as ports, ordered by the other end's height; an arrow into
+  the target, the badge at the curve's middle. A target without a node of its own: the chain's
+  mixer → its Audio Output node, anything else → the chain's header.
+- **Ends out of view:** an end whose node's centre is outside the visible part becomes a **stub**
+  at the visible edge, where the line towards it leaves the view: a dot, and a label with the
+  other end's name and chain ("→ JC303 (Bass)", "LFO 1 (Modulation) →"; `modStub*`); edges to or
+  from one node out of view share its stub (one label); stubs on one side keep a label's height
+  apart. An external source: a stub left of its target. Both ends out of view: not drawn.
+- **Live:** the curve's opacity follows its strongest active edge's source value (bipolar −1..1
+  as 0..1; `modEdgeOpacityMin`..1), polled at 20 Hz while the layer is shown, rounded so small
+  moves don't redraw; no relayout. The geometry is rebuilt only when the manager's `generation`
+  moves, the chains change (added, moved, removed: the screen's rebuild) or the view scrolls or
+  resizes (QML sends the viewport at most every 60 ms while scrolling).
+- **Interaction (view only):** a tap on an edge (its curve, badge or stub) opens the matrix
+  filtered to its pair; a tap on a node that is an end of an edge is as in the chains layer (its
+  page); over a dimmed node an edge within reach wins, else the node. Long press on a node: move
+  it, as in the chains layer. Selecting a node (touch, arrows, knobs 2/3 as today) highlights its
+  edges (`modEdgeHighlightWidth`) and fades the others (`modEdgeOtherOpacity`).
+- **Not yet (M5):** drag from a source to a target to bind, the keypad's source-then-target
+  selection (`LearnModulation`), per-voice edges.
 
 ## The chain pane
 

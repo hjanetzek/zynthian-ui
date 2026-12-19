@@ -2573,7 +2573,7 @@ class ZynUI(QObject, zynthian_websocket_feedback):
     def cuia_ctrl_page(self, params=None):
         """CTRL_PAGE [next|prev|+N|-N|N]: as zynthian_gui.cuia_ctrl_page, the active chain's
         current processor's window of controllers pages as a control surface's page buttons do"""
-        from zyngui import zynthian_ctrl_paging
+        from zyngine import zynthian_ctrl_paging
         chain = self.chain_manager.active_chain
         proc = getattr(chain, "current_processor", None) or self.current_processor
         if proc is not None:

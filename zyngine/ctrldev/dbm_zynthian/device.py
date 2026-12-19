@@ -44,13 +44,9 @@ bypass and pages.
 Not mapped: window, expand, pinning, remove, duplicate, moving, layers, drum pads.
 """
 
-import importlib
-
+# paging: zynthian's controller paging, the window rule of the device pages and the host pages
+from zyngine import zynthian_ctrl_paging as paging
 from zyngine.ctrldev.dbm_zynthian.model import ZctrlParameter
-
-# zynthian's controller paging (UI independent, in zyngui: loaded as the grid modules are,
-# host_page.grid_module): the window rule of the device pages and the host pages
-paging = importlib.import_module("zyngui.zynthian_ctrl_paging")
 
 PARAMS_PER_SCREEN = paging.SCREEN_SIZE
 PARAMS_PER_PAGE = 8

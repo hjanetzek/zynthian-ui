@@ -329,13 +329,12 @@ def test_paging_8_lights_two_rows_and_the_window_moves_the_rows(screen, monkeypa
     """Controller paging 8 (zynthian_ctrl_paging): the active set is the window's two rows
     (activeRows, the cells' selected); a page move elsewhere (CTRL_PAGE, a surface's page buttons:
     move_window) moves chain control's screen and with it the rows and the 4 x 4 page"""
-    from zyngui import zynthian_ctrl_paging as paging
-    from zyngui import zynthian_gui_config
+    from zyngine import zynthian_ctrl_paging as paging
     cc, a, b, cm = screen
     em = cc.grid_pages
     assert em.activeRows == [0]
     monkeypatch.setattr(paging, "_announced", {})
-    monkeypatch.setattr(zynthian_gui_config, "ctrl_page_size", 8, raising=False)
+    monkeypatch.setattr(paging, "_configured", 8)
     cc._shown = True
     em.poll()                               # (a paging change is seen at the next poll)
     assert em.activeRows == [0, 1]

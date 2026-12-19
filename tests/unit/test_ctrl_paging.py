@@ -1,4 +1,4 @@
-"""Controller paging (zyngui/zynthian_ctrl_paging.py): a control surface that pages 8 controllers
+"""Controller paging (zyngine/zynthian_ctrl_paging.py): a control surface that pages 8 controllers
 (two screens of 4, as the DrivenByMoss Maschine drivers: dbm_zynthian/device.py) and what the
 screens highlight:
 
@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from zyngui import zynthian_ctrl_paging as cp
+from zyngine import zynthian_ctrl_paging as cp
 from zyngui import zynthian_gui_config
 
 pytestmark = pytest.mark.unit
@@ -43,7 +43,7 @@ def size(monkeypatch):
     monkeypatch.setattr(cp, "_announced", {})
 
     def set_size(n):
-        monkeypatch.setattr(zynthian_gui_config, "ctrl_page_size", n, raising=False)
+        monkeypatch.setattr(cp, "_configured", n)
     set_size(4)
     return set_size
 
@@ -113,7 +113,7 @@ def test_admin_saves_the_option(size, tmp_path, monkeypatch):
     gen = cp.generation()
     assert admin_settings.set_ctrl_page_size(8) == 8
     assert 'export ZYNTHIAN_UI_CTRL_PAGE_SIZE="8"' in path.read_text().splitlines()
-    assert zynthian_gui_config.ctrl_page_size == 8 and cp.page_size() == 8 and cp.generation() > gen
+    assert cp.configured_size() == 8 and cp.page_size() == 8 and cp.generation() > gen
     assert admin_settings.set_ctrl_page_size(4) == 4
     assert 'export ZYNTHIAN_UI_CTRL_PAGE_SIZE="4"' in path.read_text().splitlines()
     assert [v for _, v in admin_settings.CTRL_PAGING_OPTIONS] == [4, 8]

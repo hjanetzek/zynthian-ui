@@ -101,7 +101,7 @@ class DeviceTest(unittest.TestCase):
         """A page of 8 is a window of zynthian_ctrl_paging.window_screens (the pairing rule lives
         there): its first screen selects it, any screen of it is the selected page"""
         from zyngine.ctrldev.dbm_zynthian import device as dev
-        from zyngui import zynthian_ctrl_paging as paging
+        from zyngine import zynthian_ctrl_paging as paging
         self.assertEqual(dev.page_windows(5), [[0, 1], [2, 3], [4]])
         device = Host().model.devices.cursor()
         processor = device.processor

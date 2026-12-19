@@ -53,7 +53,7 @@ import zynautoconnect
 from zyncoder.zyncore import lib_zyncore
 from zyngine.zynthian_signal_manager import zynsigman
 from zyngine.ctrldev.zynthian_ctrldev_base import zynthian_ctrldev_base
-from zyngui import zynthian_ctrl_paging as paging
+from zyngine import zynthian_ctrl_paging as paging
 from zyngine.ctrldev.dbm_zynthian.bridge import ZynBridge
 from zyngine.ctrldev.dbm_zynthian.add_chain import AddChainUI
 from zyngine.ctrldev.dbm_zynthian.browser import BrowserUI

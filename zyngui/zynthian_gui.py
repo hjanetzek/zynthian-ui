@@ -2482,7 +2482,7 @@ class zynthian_gui(zynthian_websocket_feedback):
         Params:
             page (str): "next" (default) / "prev", "+N" / "-N" windows, or "N": window N (0-based).
         """
-        from zyngui import zynthian_ctrl_paging
+        from zyngine import zynthian_ctrl_paging
         try:
             proc = self.chain_manager.active_chain.current_processor
         except AttributeError:

@@ -158,7 +158,7 @@ import threading
 import weakref
 
 from dbm_host.reporter import M
-from zyngine.ctrldev.dbm_zynthian.device import paging
+from zyngine import zynthian_ctrl_paging as paging
 
 logger = logging.getLogger("dbm_zynthian")
 

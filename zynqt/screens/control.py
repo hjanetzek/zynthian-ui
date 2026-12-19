@@ -15,7 +15,7 @@ from PySide6.QtCore import QObject, QTimer, Property, Signal, Slot
 from zyngine.zynthian_controller import zynthian_controller
 from zyngine.zynthian_signal_manager import zynsigman
 from zyngui import zynthian_gui_config
-from zyngui import zynthian_ctrl_paging
+from zyngine import zynthian_ctrl_paging
 from zyngui import zynthian_audio_file_data as afd
 from zyngui import zynthian_widget_data as wd
 from zyngui import zynthian_control_grid_data as gd
@@ -479,7 +479,7 @@ class ChainControl(QObject):
         self.organelle_view.select_hook = self.organelle_keys.select
         self._organelle_selector = None   # the select mode's "Select" controller (slot 4)
         self._page_zctrls = []
-        # Controller paging (zyngui.zynthian_ctrl_paging): the page list rows of the current
+        # Controller paging (zyngine.zynthian_ctrl_paging): the page list rows of the current
         # processor's window while 8 are paged, and what they were computed from
         self._window_rows = []
         self._window_key = None
@@ -805,7 +805,7 @@ class ChainControl(QObject):
         elif self._widget_type == "tk":
             self.tk_view.refresh()
 
-    # Controller paging (zyngui.zynthian_ctrl_paging): the window of a control surface that
+    # Controller paging (zyngine.zynthian_ctrl_paging): the window of a control surface that
     # pages 8 (two screens of 4); the page list marks its rows, the plugin
     # widgets its controllers (uniwidgets API 0.10: ctrl_page_window)
 

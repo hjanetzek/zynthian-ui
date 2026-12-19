@@ -107,6 +107,14 @@ class FakeChainManager(SimpleNamespace):
         self.mm.register_source(src)
         return proc
 
+    def get_modulation_chain_ids(self):
+        return [i for i, c in self.chains.items() if c.is_modulation()]
+
+    def get_current_modulation_chain_id(self):
+        ids = self.get_modulation_chain_ids()
+        current = getattr(self, "current_modulation", None)
+        return current if current in ids else (ids[0] if ids else None)
+
 
 @pytest.fixture
 def world():
@@ -223,6 +231,40 @@ def test_a_new_lfo_cant_be_made_without_a_chain_manager(world):
     z = world.syn1.controllers_dict["cutoff"]
     assert mui.ControllerModulation(mm, z).new_lfo() == (None, None)
     mm.stop()
+
+
+def test_add_modulator_destination_no_one_or_several_modulation_chains(world):
+    z = world.syn1.controllers_dict["cutoff"]
+    # one modulation chain: that one, nothing to ask
+    assert mui.modulator_destinations(world.cm, z) == [("Mods", 3)]
+    # several: the current one first, then a new one
+    world.cm.chains[5] = Chain(5, "Wobble", [], modulation=True)
+    world.cm.current_modulation = 5
+    assert mui.modulator_destinations(world.cm, z) == [("Wobble", 5), ("Mods", 3), ("New modulation chain...", None)]
+    # none: a new one
+    del world.cm.chains[5]
+    world.cm.chains[3].modulation = False
+    assert mui.modulator_destinations(world.cm, z) == [("New modulation chain", None)]
+
+
+def test_modulator_outputs_main_output_first(world):
+    proc = Proc(40, 3, "MIDI Note 1", [])
+    proc.zm_model = SimpleNamespace(outputs=("gate", "velocity", "pitch", "aftertouch"))
+    for out in ("aftertouch", "pitch", "gate", "velocity"):
+        s = ModulationSource(f"zm:40:{out}", f"MIDI Note 1: {out}", False, proc)
+        s.output = out
+        world.mm.register_source(s)
+    assert [s.id for s in mui.modulator_outputs(world.mm, proc)] == \
+        ["zm:40:gate", "zm:40:velocity", "zm:40:pitch", "zm:40:aftertouch"]
+    assert mui.modulator_outputs(world.mm, world.syn1) == []
+    assert mui.modulator_outputs(None, proc) == []
+
+
+def test_binding_refusal_says_why(world):
+    z = world.syn1.controllers_dict["cutoff"]
+    assert mui.binding_refusal(world.mm, world.mm.get_source(world.lfo), z) == ""
+    cv = SimpleNamespace(id="proc:30:cv", native=True, kind="cv", owner=None, bipolar=True)
+    assert "renderer" in mui.binding_refusal(world.mm, cv, z)
 
 
 def test_unsupported_controller_says_why(world):

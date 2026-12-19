@@ -15,7 +15,9 @@ control shows and does for modulation (docs/modulation.md "UX", docs/qt-grid-lay
   the modulation renderer also the processors' CV inputs (CVTargetController, docs/zynmod.md).
 - **ControllerModulation**: one controller's modulation (the detail view): supported or why not,
   its bindings, add / depth / mode / remove, a new LFO (a ZM LFO in the current modulation chain,
-  or in a new one).
+  or in a new one; tests and scripts: the Qt detail view's "Add Modulator" picks any modulator).
+- **modulator_destinations / modulator_outputs**: "Add Modulator" of the detail view: the
+  modulation chain the new modulator goes to (the rule, one place), its outputs to bind.
 - **LearnModulation**: the "learn modulation" mode's state machine: a target (touched or
   selected), then a source (a moving source picked by itself, a source picked from the list, or
   a MIDI CC moved: a ZM MIDI CC modulator); or the reverse (a lane first, then the target).
@@ -295,6 +297,53 @@ def lanes_of(manager, processor):
     else:
         out.sort(key=lambda s: s.id)
     return out
+
+
+def modulator_outputs(manager, processor):
+    """The outputs of a modulator just added, as sources a controller can be bound to, its main
+    output first (a ZM modulator's in their order: gate, velocity, pitch, aftertouch; a plugin's CV
+    outputs, registered here while the renderer runs; no plugin ports without it)"""
+    if manager is None or processor is None:
+        return []
+    renderer = renderer_running(manager)
+    if renderer:
+        refresh = getattr(manager, "refresh_port_sources", None)
+        if refresh is not None:
+            refresh()
+    return [s for s in lanes_of(manager, processor)
+            if not getattr(s, "native", False) or (renderer and s.kind == "cv")]
+
+
+def modulator_destinations(chain_manager, zctrl=None):
+    """Where the detail view's "Add Modulator" puts the new modulator: [(label, chain_id)] in the
+    order a choice shows them, chain_id None for a new modulation chain. A single entry: nothing to
+    ask. The rule (this is the one place for it): no modulation chain: a new one; exactly one: that
+    one; several: their titles, the current one first, then "New modulation chain..."."""
+    ids = list(chain_manager.get_modulation_chain_ids()) if chain_manager is not None else []
+    if not ids:
+        return [("New modulation chain", None)]
+    names = chain_names(chain_manager)
+    if len(ids) == 1:
+        return [(names.get(ids[0], f"Chain {ids[0]}"), ids[0])]
+    current = chain_manager.get_current_modulation_chain_id()
+    if current in ids:
+        ids.remove(current)
+        ids.insert(0, current)
+    return [(names.get(i, f"Chain {i}"), i) for i in ids] + [("New modulation chain...", None)]
+
+
+def binding_refusal(manager, source, zctrl):
+    """Why source can't be bound to zctrl ("" when it can)"""
+    reason = unsupported_reason(zctrl)
+    if reason:
+        return reason
+    refusal = getattr(manager, "binding_refusal", None)
+    if refusal is None:
+        return "needs the modulation renderer (zynmod)" if getattr(source, "native", False) else ""
+    try:
+        return refusal(source, zctrl) or ""
+    except Exception as e:
+        return str(e)
 
 
 def provides_lanes(processor):

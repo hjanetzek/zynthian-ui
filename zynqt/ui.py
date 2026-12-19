@@ -1713,7 +1713,8 @@ class ZynUI(QObject, zynthian_websocket_feedback):
 
     @gui_thread
     def modify_chain(self, status=None):
-        """Next stage of adding a chain or processor (zynthian_gui.modify_chain)"""
+        """Next stage of adding a chain or processor (zynthian_gui.modify_chain). status["on_done"]:
+        called with (chain_id, processor) when done, instead of showing the processor"""
         if status is not None:
             self.chain_edit.start(status)
         step, result = self.chain_edit.next_step()
@@ -1726,6 +1727,12 @@ class ZynUI(QObject, zynthian_websocket_feedback):
             self.show_info(result)
         else:
             chain_id, processor = result
+            on_done = self.chain_edit.status.get("on_done")
+            if callable(on_done):
+                # the caller goes on (the modulation detail view's "Add Modulator": back to the
+                # controller, the new modulator bound)
+                on_done(chain_id, processor)
+                return
             new_chain = "chain_id" not in self.chain_edit.status
             if new_chain:
                 # As zynthian_gui.modify_chain: a new chain starts a new history, BACK from its

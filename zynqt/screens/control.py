@@ -142,6 +142,9 @@ class _NoModulation:
     def zynpot(self, i, d):
         return False
 
+    def navigate(self, what):
+        return False
+
     def target(self, zctrl):
         return False
 
@@ -1916,6 +1919,9 @@ class ChainControl(QObject):
         Organelle's menu select mode the short press selects the menu entry (as switch 3)"""
         if t == "S" and self._widget_type == "organelle" and self.organelle_keys.select():
             return True
+        if t == "S" and _mod(self).navigate("select"):
+            # the modulation detail view: "Add Modulator"
+            return True
         if t == "S":
             if self._mode == "select" and self._on_empty_page():
                 # Nothing to control: its banks / presets instead
@@ -2041,7 +2047,10 @@ class ChainControl(QObject):
 
     def navigate(self, what):
         """Arrows: up / down the page; left / right the processor in select mode, else the
-        chain; SELECT as switch_select"""
+        chain; SELECT as switch_select. The modulation detail view first (its bindings, "Add
+        Modulator")"""
+        if what != "select" and _mod(self).navigate(what):
+            return
         if what in ("up", "down") and self._is_grid_pages() and self._mode == "control":
             # the Grid layouts: the active row (window by window), on to the next page and slot
             self.grid_pages.model.row_step(-1 if what == "up" else 1)

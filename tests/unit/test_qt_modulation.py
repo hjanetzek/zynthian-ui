@@ -143,9 +143,11 @@ def test_detail_depth_mode_remove_and_encoders(world):
     z = world.a.procs[1].screens["Osc 0"][0]
     cc.show_modulation(z)
     mv.addSource(world.lane.id)
-    mv.newLfo()
+    add_modulator_setup(world)
+    mv.addModulator()
+    pick_modulator(world, "LFO")
     # a ZM LFO in the current modulation chain
-    assert world.ui.chain_manager.zm_added == [("LFO", {"rate": 1.0, "shape": "sine"})]
+    assert world.ui.chain_manager.zm_added == [("LFO", {})]
     assert [b["name"] for b in mv.bindings] == ["Send LFO: output", "LFO 1"] and mv.selectedBinding == 1
     assert world.mm.bindings[1].source_id == "zm:100:out"
     mv.setDepth(0, -0.25)
@@ -169,6 +171,192 @@ def test_detail_depth_mode_remove_and_encoders(world):
     assert world.ui.options == []
     # BACK closes the view
     assert cc.back() and not mv.shown
+
+
+# "Add Modulator": the modulator picker (ADD -> Modulation's engine list, here: pick_modulator),
+# in a modulation chain, its output bound
+
+def add_modulator_setup(world, mod_chains=1):
+    """mod_chains modulation chains 9, 10, ... (the last one current); the UI's modify_chain records
+    the picker's status, chain_control and show_info are recorded"""
+    ui, cm = world.ui, world.ui.chain_manager
+    ids = [9 + i for i in range(mod_chains)]
+    cm.get_modulation_chain_ids = lambda: list(ids)
+    cm.get_current_modulation_chain_id = lambda: ids[-1] if ids else None
+    made = {}
+    cm.get_chain = lambda cid: made.get(cid) or SimpleNamespace(is_modulation=lambda: True, get_modulators=lambda: [1])
+    cm.removed = []
+    cm.remove_processor = lambda cid, p: cm.removed.append(("processor", cid, p))
+    cm.remove_chain = lambda cid: cm.removed.append(("chain", cid))
+    ui.edits, ui.infos, ui.shown = [], [], []
+    ui.modify_chain = lambda status: ui.edits.append(status)
+    ui.show_info = lambda text, ms=2500: ui.infos.append(text)
+
+    def chain_control(chain_id=None, processor=None, force_bank_preset=False, history=True):
+        cm.set_active_chain_by_id(chain_id)
+        ui.set_current_processor(processor)
+        ui.shown.append(("chain_control", chain_id, processor))
+    ui.chain_control = chain_control
+    world.made_chains = made
+
+
+def pick_modulator(world, kind, outputs=None):
+    """The engine picked in the modulator picker: the modulator made (a ZM one; with outputs one with
+    those outputs), ChainEdit's "done" (on_done)"""
+    cm, status = world.ui.chain_manager, world.ui.edits[-1]
+    chain_id = status.get("chain_id", 11)
+    if status.get("modulation"):
+        world.made_chains[chain_id] = SimpleNamespace(is_modulation=lambda: True, get_modulators=lambda: [])
+    if outputs is None:
+        proc = cm.add_zm_modulator(kind, chain_id=chain_id)
+    else:
+        proc = SimpleNamespace(id=200, chain_id=chain_id, name=kind, zm_model=SimpleNamespace(outputs=outputs))
+        for out in reversed(outputs):
+            src = ModulationSource(f"zm:200:{out}", f"{kind}: {out}", False, proc)
+            src.output = out
+            world.mm.register_source(src)
+    status["on_done"](chain_id, proc)
+    return proc
+
+
+def test_add_modulator_with_one_modulation_chain_binds_it(world):
+    cc, mv, ui = world.cc, world.cc.modulation, world.ui
+    z = world.a.procs[1].screens["Osc 0"][0]
+    cc.show_modulation(z)
+    mv.addSource(world.lane.id)
+    add_modulator_setup(world)
+    mv.addModulator()
+    # one modulation chain: no choice, the picker for it at once
+    assert ui.options == [] and ui.edits[-1]["chain_id"] == 9 and ui.edits[-1]["type"] == "Modulator"
+    pick_modulator(world, "Random")
+    # back to the controller's chain (its processor shown), the detail view, the binding selected
+    assert ui.shown[-1] == ("chain_control", 1, world.a.procs[1])
+    assert mv.shown and mv.title == z.name
+    assert [(b.source_id, b.depth, b.mode) for b in world.mm.bindings][1] == ("zm:100:out", 0.5, "modulate")
+    assert mv.selectedBinding == 1
+
+
+def test_add_modulator_without_modulation_chain_makes_one(world):
+    cc, mv, ui = world.cc, world.cc.modulation, world.ui
+    z = world.a.procs[1].screens["Osc 0"][0]
+    cc.show_modulation(z)
+    add_modulator_setup(world, mod_chains=0)
+    mv.addModulator()
+    status = ui.edits[-1]
+    assert ui.options == [] and "chain_id" not in status
+    assert status["modulation"] and status["midi_chan"] is None and status["type"] == "Modulator"
+    pick_modulator(world, "LFO")
+    assert [b.source_id for b in world.mm.bindings] == ["zm:100:out"] and mv.selectedBinding == 0
+
+
+def test_add_modulator_with_several_modulation_chains_asks_where(world):
+    cc, mv, ui = world.cc, world.cc.modulation, world.ui
+    z = world.a.procs[1].screens["Osc 0"][0]
+    cc.show_modulation(z)
+    add_modulator_setup(world, mod_chains=2)
+    mv.addModulator()
+    title, options = ui.options[-1]
+    # the current one (10) first, then the other, then a new one
+    assert title == "Add Modulator to"
+    assert [o[0] for o in options] == ["Chain 10", "Chain 9", "New modulation chain..."]
+    ui.choose("Chain 9")
+    assert ui.edits[-1]["chain_id"] == 9
+    ui.choose("New modulation chain")
+    assert ui.edits[-1].get("modulation") and "chain_id" not in ui.edits[-1]
+
+
+def test_add_modulator_with_several_outputs_asks_which(world):
+    cc, mv, ui = world.cc, world.cc.modulation, world.ui
+    z = world.a.procs[1].screens["Osc 0"][0]
+    cc.show_modulation(z)
+    add_modulator_setup(world)
+    mv.addModulator()
+    pick_modulator(world, "MIDI Note", outputs=("gate", "velocity", "pitch", "aftertouch"))
+    title, options = ui.options[-1]
+    # the outputs in their order, the first selected (the options' default)
+    assert title == f"Modulate {z.name} by"
+    assert [o[0] for o in options] == ["MIDI Note: gate", "MIDI Note: velocity", "MIDI Note: pitch",
+                                       "MIDI Note: aftertouch"]
+    assert not world.mm.bindings
+    ui.choose("MIDI Note: pitch")
+    assert [b.source_id for b in world.mm.bindings] == ["zm:200:pitch"]
+    assert mv.shown and mv.selectedBinding == 0
+
+
+def test_add_modulator_refused_keeps_or_removes_it(world, monkeypatch):
+    cc, mv, ui = world.cc, world.cc.modulation, world.ui
+    z = world.a.procs[1].screens["Osc 0"][0]
+    cc.show_modulation(z)
+    add_modulator_setup(world)
+    monkeypatch.setattr(world.mm, "binding_refusal", lambda source, zctrl: "a loop", raising=False)
+    mv.addModulator()
+    proc = pick_modulator(world, "LFO")
+    title, options = ui.options[-1]
+    assert title == f"Can't bind {proc.name}" and [o[0] for o in options] == [f"Keep {proc.name}", f"Remove {proc.name}"]
+    assert "a loop" in options[0][2] and not world.mm.bindings and mv.shown
+    # keep: nothing removed
+    ui.choose("Keep")
+    assert world.ui.chain_manager.removed == []
+    # remove: the modulator goes (its chain was there before: it stays)
+    ui.choose("Remove")
+    assert world.ui.chain_manager.removed == [("processor", 9, proc)] and mv.shown
+
+
+def test_add_modulator_refused_in_a_new_chain_removes_the_chain_too(world, monkeypatch):
+    cc, mv, ui = world.cc, world.cc.modulation, world.ui
+    z = world.a.procs[1].screens["Osc 0"][0]
+    cc.show_modulation(z)
+    add_modulator_setup(world, mod_chains=0)
+    monkeypatch.setattr(world.mm, "binding_refusal", lambda source, zctrl: "a loop", raising=False)
+    mv.addModulator()
+    proc = pick_modulator(world, "LFO")
+    ui.choose("Remove")
+    assert world.ui.chain_manager.removed == [("processor", 11, proc), ("chain", 11)]
+
+
+def test_add_modulator_binding_refused_late_says_why(world, monkeypatch):
+    """can_bind said yes, add_binding refused (the manager's last_refusal)"""
+    cc, mv, ui = world.cc, world.cc.modulation, world.ui
+    z = world.a.procs[1].screens["Osc 0"][0]
+    cc.show_modulation(z)
+    add_modulator_setup(world)
+
+    def refuse(*args, **kwargs):
+        world.mm.last_refusal = "busy"
+        return None
+    monkeypatch.setattr(world.mm, "add_binding", refuse)
+    mv.addModulator()
+    pick_modulator(world, "LFO")
+    title, options = ui.options[-1]
+    assert title.startswith("Can't bind") and "busy" in options[0][2]
+
+
+def test_add_modulator_with_the_keypad(world):
+    cc, mv, ui = world.cc, world.cc.modulation, world.ui
+    z = world.a.procs[1].screens["Osc 0"][0]
+    cc.show_modulation(z)
+    mv.addSource(world.lane.id)
+    add_modulator_setup(world)
+    # SELECT: "Add Modulator"
+    cc.navigate("select")
+    assert len(ui.edits) == 1
+    pick_modulator(world, "LFO")
+    assert mv.selectedBinding == 1
+    # up / down the binding, left / right its depth
+    cc.navigate("up")
+    assert mv.selectedBinding == 0
+    cc.navigate("right")
+    assert world.mm.bindings[0].depth == pytest.approx(0.55)
+    cc.navigate("down")
+    cc.navigate("left")
+    assert mv.selectedBinding == 1 and world.mm.bindings[1].depth == pytest.approx(0.45)
+    # the SELECT button (switch_select) too
+    cc.switch_select("S")
+    assert len(ui.edits) == 2
+    # without the detail view the keys are chain control's again
+    mv.close()
+    cc.navigate("select")
+    assert len(ui.edits) == 2
 
 
 def test_indicator_on_the_cells(world):

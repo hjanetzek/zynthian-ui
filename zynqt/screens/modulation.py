@@ -10,7 +10,8 @@ independent); this is its Qt face, owned by ChainControl and polled at its 50 ms
   controller options' "Modulation..." entry in every layout: a bigger control, its MIDI learn
   (chain / global learn, the options), its bindings (depth as a bipolar fader, mode, remove) and
   the sources to add (the chain's lanes first, the modulation chains' ZM modulators and CV
-  outputs, other chains' lanes; "New LFO": a ZM LFO in the current modulation chain or a new one;
+  outputs, other chains' lanes; "Add Modulator": a modulator picked as ADD -> Modulation picks
+  it, in a modulation chain (mui.modulator_destinations), its output bound;
   "Learn source": a moving source or a MIDI CC, which makes a ZM MIDI CC modulator).
 - **Learn modulation** (learning): a target touched / selected / turned, then a source moved
   (picked by itself when exactly one moves) or picked from the list; a binding opens the detail
@@ -32,6 +33,13 @@ from zynqt.screens.control import ControllerProxy
 from zyngine.zynmod_modulators import SHAPES as LFO_SHAPES
 
 LFO_RATES = (0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0)
+
+
+def _proc_name(proc):
+    try:
+        return proc.get_name()
+    except Exception:
+        return getattr(proc, "name", "") or "The modulator"
 
 
 def _display(value, bipolar):
@@ -309,13 +317,125 @@ class ModulationView(QObject):
             self._selected = len(self.detail.bindings()) - 1
             self._rebuild()
 
+    # "Add Modulator": a modulator picked as ADD -> Modulation picks it, in a modulation chain
+    # (mui.modulator_destinations), its output bound to the controller shown
+
     @Slot()
-    def newLfo(self):
-        if self.detail is not None:
-            sid, b = self.detail.new_lfo()
-            if b is not None:
-                self._selected = len(self.detail.bindings()) - 1
-                self._rebuild()
+    def addModulator(self):
+        """Where the modulator goes (a choice only with several modulation chains), then the
+        modulator picker (the engine list of ADD -> Modulation)"""
+        d = self.detail
+        if d is None:
+            return
+        if not d.supported:
+            self.ui.show_info(d.reason)
+            return
+        ctx = {"target": d.zctrl, "processor": self.ui.current_processor, "on_close": self._on_close}
+        choices = mui.modulator_destinations(self.control.chain_manager, d.zctrl)
+        if len(choices) == 1:
+            self._pick_modulator(choices[0][1], ctx)
+            return
+        opts = [(label, lambda c=chain_id: self._pick_modulator(c, ctx),
+                 "A new modulation chain for it." if chain_id is None else "The modulator goes into this chain.",
+                 None) for label, chain_id in choices]
+        self.ui.show_options("Add Modulator to", opts, 0)
+
+    def _pick_modulator(self, chain_id, ctx):
+        """The modulator picker for chain_id (None: a new modulation chain)"""
+        status = {"type": "Modulator", "midi_thru": False, "audio_thru": False}
+        if chain_id is None:
+            status.update(modulation=True, midi_chan=None, pos=None)
+        else:
+            status.update(chain_id=chain_id, slot=None)
+        status["on_done"] = lambda cid, proc: self._modulator_added(cid, proc, chain_id is None, ctx)
+        self.ui.modify_chain(status)
+
+    def _back_to_detail(self, ctx):
+        """Chain control of the controller's chain (its processor shown before), the detail view"""
+        target = ctx["target"]
+        proc = getattr(target, "processor", None)
+        chain_id = getattr(proc, "chain_id", None)
+        shown = ctx["processor"]
+        if getattr(shown, "chain_id", None) != chain_id:
+            shown = proc
+        if chain_id is not None:
+            self.ui.chain_control(chain_id, shown)
+        else:
+            self.ui.show_screen("chain_control")
+        self.open(target, on_close=ctx["on_close"])
+
+    def _modulator_added(self, chain_id, processor, new_chain, ctx):
+        """The modulator made: back to the detail view; its output bound (a choice with several)"""
+        self._back_to_detail(ctx)
+        if processor is None:
+            return
+        target = ctx["target"]
+        ctx = dict(ctx, modulator=processor, chain_id=chain_id, new_chain=new_chain)
+        outputs = mui.modulator_outputs(self.manager, processor)
+        if not outputs:
+            self.ui.show_info(f"{_proc_name(processor)} has no output to bind yet: bind it from its lanes later.")
+            return
+        bindable = [s for s in outputs if mui.can_bind(self.manager, s, target)]
+        if not bindable:
+            self._refused(mui.binding_refusal(self.manager, outputs[0], target), ctx)
+        elif len(bindable) == 1:
+            self._bind_output(bindable[0].id, ctx)
+        else:
+            opts = [(s.name, lambda sid=s.id: self._bind_output(sid, ctx), None, None) for s in bindable]
+            self.ui.show_options(f"Modulate {getattr(target, 'name', '')} by", opts, 0)
+
+    def _bind_output(self, source_id, ctx):
+        target = ctx["target"]
+        b = mui.ControllerModulation(self.manager, target).add(source_id)
+        if b is None:
+            source = self.manager.get_source(source_id)
+            self._refused(getattr(self.manager, "last_refusal", "") or
+                          mui.binding_refusal(self.manager, source, target) or "Can't bind", ctx)
+            return
+        if self.detail is None or self.detail.zctrl is not target:
+            self.open(target, on_close=ctx["on_close"])
+        ids = [x.source_id for x in self.detail.bindings()] if self.detail is not None else []
+        if source_id in ids:
+            self._selected = ids.index(source_id)
+        self._rebuild()
+
+    def _refused(self, reason, ctx):
+        """The binding refused: the modulator stays (to bind it elsewhere), or goes again"""
+        name = _proc_name(ctx["modulator"])
+        info = f"Can't bind it: {reason}"
+        opts = [(f"Keep {name}", lambda: None, info + "\nBind it elsewhere: its lanes, the modulation matrix.", None),
+                (f"Remove {name}", lambda: self._remove_modulator(ctx), info, None)]
+        self.ui.show_options(f"Can't bind {name}", opts, 0)
+
+    def _remove_modulator(self, ctx):
+        cm = self.control.chain_manager
+        proc, chain_id = ctx["modulator"], ctx["chain_id"]
+        chain = cm.get_chain(chain_id)
+        if chain is None:
+            return
+        cm.remove_processor(chain_id, proc)
+        if ctx["new_chain"] and chain.is_modulation() and not chain.get_modulators():
+            # the modulation chain made for it goes too
+            cm.remove_chain(chain_id)
+        self._back_to_detail(ctx)
+
+    def navigate(self, what):
+        """Keys while the detail view is shown: up / down the binding, left / right its depth,
+        SELECT "Add Modulator". True when taken"""
+        if self.detail is None:
+            return False
+        if what in ("up", "down"):
+            if self._bindings:
+                step = -1 if what == "up" else 1
+                self.selectBinding(max(0, min(len(self._bindings) - 1, self._selected + step)))
+        elif what in ("left", "right"):
+            if self._bindings:
+                self.nudgeDepth(self._selected, -5 if what == "left" else 5)
+        elif what == "select":
+            self.addModulator()
+        else:
+            return False
+        return True
 
     @Slot(int, float)
     def setDepth(self, i, depth):

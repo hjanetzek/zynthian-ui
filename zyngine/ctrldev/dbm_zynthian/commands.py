@@ -79,7 +79,7 @@ from dbm_host.reporter import NUM_SIBLINGS, M, channel_key
 from drivenbymoss import protocol
 from drivenbymoss.protocol import ChKind, Cmd, Processor
 
-from zyngine.ctrldev.dbm_zynthian.host_page import ZynHostPages, grid_module
+from zyngine.ctrldev.dbm_zynthian.host_page import ZynHostPages, grid_model_module, grid_module, placement_module
 from zyngine.ctrldev.dbm_zynthian.views import VIEW_OTHER
 
 logger = logging.getLogger("dbm_zynthian")
@@ -119,21 +119,7 @@ def _page_end_last(view):
     return _PAGE_END_LAST is not None and end is not None and int(end) == int(_PAGE_END_LAST)
 
 
-# HostPageShow's layout (the core's HostPageLayout, from dbm-surface-link): Grid mode (host_page.py)
-_HOST_PAGE_LAYOUT_GRID = getattr(getattr(protocol, "HostPageLayout", None), "GRID", None)
-
-
-def host_grid_layout(view):
-    """HostPageShow asks for Grid mode (host_page.py: the Qt Grid layout's rows of 6): its layout
-    field is HostPageLayout.GRID; a binding without the field: a surface of 6 columns (the JAM's
-    strips, the Maschine mk2's encoders)"""
-    layout = getattr(view, "layout", None)
-    if _HOST_PAGE_LAYOUT_GRID is not None and layout is not None:
-        return int(layout) == int(_HOST_PAGE_LAYOUT_GRID)
-    return int(getattr(view, "columns", 0)) == 6
-
-
-HOST_PAGE_COMMANDS = (Cmd.HOST_PAGE_SHOW, Cmd.HOST_PAGE_CELL_TURN, Cmd.HOST_PAGE_CELL_PRESS, Cmd.HOST_PAGE_CELL_TOUCH,
+HOST_PAGE_COMMANDS = (Cmd.HOST_PAGE_SHOW, Cmd.HOST_PAGE_SURFACE, Cmd.HOST_PAGE_CELL_TURN, Cmd.HOST_PAGE_CELL_PRESS, Cmd.HOST_PAGE_CELL_TOUCH,
                       Cmd.HOST_PAGE_CELL_RESET, Cmd.HOST_PAGE_ROW, Cmd.HOST_PAGE_PAGE, Cmd.HOST_PAGE_SET, Cmd.HOST_PAGE_SECTION) \
     + ((HOST_PAGE_CELL_ASSIGN,) if HOST_PAGE_CELL_ASSIGN is not None else ())
 # The host's snapshots (snapshots.py: zynthian's ZS3s): only once the core has the commands
@@ -226,8 +212,8 @@ class ZynCommandHandler(CommandHandler):
         Cmd.GROOVE_PARAM,
         # The host's pages (doc/HOST_PAGE_PLAN.md §12): handled only with zynthian-ui's grid
         # module (HOST_PAGE_COMMANDS, host_page.py); a stock zynthian has none
-        Cmd.HOST_PAGE_SHOW, Cmd.HOST_PAGE_CELL_TURN, Cmd.HOST_PAGE_CELL_PRESS, Cmd.HOST_PAGE_CELL_TOUCH,
-        Cmd.HOST_PAGE_CELL_RESET, Cmd.HOST_PAGE_ROW, Cmd.HOST_PAGE_PAGE, Cmd.HOST_PAGE_SET, Cmd.HOST_PAGE_SECTION,
+        Cmd.HOST_PAGE_SHOW, Cmd.HOST_PAGE_SURFACE, Cmd.HOST_PAGE_CELL_TURN, Cmd.HOST_PAGE_CELL_PRESS,
+        Cmd.HOST_PAGE_CELL_TOUCH, Cmd.HOST_PAGE_CELL_RESET, Cmd.HOST_PAGE_ROW, Cmd.HOST_PAGE_PAGE, Cmd.HOST_PAGE_SET, Cmd.HOST_PAGE_SECTION,
         Cmd.HOST_PAGE_CELL_ASSIGN,
         # The controller's view and the edit window of its step sequencer (HOST_BRIDGE_GUIDE
         # §4.13): agreed, not implemented yet
@@ -259,12 +245,12 @@ class ZynCommandHandler(CommandHandler):
         r(CLIP_COMMANDS, self._clip)
         r((Cmd.CLIP_DUPLICATE,), lambda view, cmd: self.duplicate_cursor_slot())
         r(BROWSER_COMMANDS, self._browser)
-        # The host's pages: chain control's grid, with zynthian-ui's grid module only
+        # The host's pages: chain control's Grid, with zynthian-ui's grid modules only
         self.host_pages = None
-        gd = grid_module()
+        gd, em, pl = grid_module(), grid_model_module(), placement_module()
         chain_manager = getattr(self.daw, "chain_manager", None)
-        if gd is not None and chain_manager is not None:
-            self.host_pages = ZynHostPages(chain_manager, gd)
+        if gd is not None and em is not None and pl is not None and chain_manager is not None:
+            self.host_pages = ZynHostPages(chain_manager, gd, em, pl)
             self.host_pages.on_change = lambda: self.reporter.request_full({"page"})
             self.reporter.host_pages = self.host_pages
             r(HOST_PAGE_COMMANDS, self._host_page)
@@ -311,7 +297,10 @@ class ZynCommandHandler(CommandHandler):
         pages = self.host_pages
         id_ = view.h[0]
         if id_ == Cmd.HOST_PAGE_SHOW:
-            if pages.show(view.columns, view.value, grid=host_grid_layout(view)):
+            if pages.show(view.value):
+                self.reporter.forget_host_page()
+        elif id_ == Cmd.HOST_PAGE_SURFACE:
+            if pages.set_surface(view.value):
                 self.reporter.forget_host_page()
         elif id_ == Cmd.HOST_PAGE_CELL_TURN:
             pages.turn(view.cell, view.epoch, view.unit == protocol.TurnUnit.TRAVEL, view.resolution == protocol.Resolution.FINE,

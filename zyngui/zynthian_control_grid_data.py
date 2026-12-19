@@ -1,36 +1,19 @@
-"""Chain control's controller pages as a grid of cells (first drawn by the Qt UI's grid4x6 /
-grid8x6 layouts, removed 2026-12-19; now DrivenByMoss's host pages map it onto a controller's
-pad grid). UI independent: no Qt, no Tk. docs/qt-control-grid.md
-
-The model:
+"""Chain control's controller pages and cells, UI independent (no Qt, no Tk): the page list, the
+cells' kinds, values and value math, the section colours and the selection shared between chain
+control's screen and other consumers (DrivenByMoss's host pages, which place the Grid layout's
+pages on a controller's pads: zyngui.zynthian_grid_placement). docs/qt-control-grid.md
 
 - a **page** (GridPage) is one zynthian controller page: up to 4 controllers, in order, with its
   title and section (the chain's controllers, or the processor it belongs to). A processor
   without pages is a page without controllers (`empty`), so it stays selectable;
-- the **layout** (GridLayout) has `rows` grid rows of `pages_per_row` pages, each page 4 cells
-  wide: grid4x6 one page a row (24 cells), grid8x6 two (48 cells). A page never spans rows;
-  pages fill the rows in order (page p is in row p // pages_per_row);
-- the **window**: the `rows` grid rows shown, from `first_row`; it scrolls by rows to keep the
-  selected page in view;
-- the **selection**: one page (the one the four encoders turn);
-- **cells** (GridCell): rows x columns, in reading order; a cell holds its page's controller
-  (zctrl, name, kind, value, value text, enabled) or nothing;
-- **the anchor**: the selected page's first controller (`selected_zctrl`), which views with
-  other row widths keep in step with (page boundaries differ between 4x6 and 8x6);
-- **change notification**: listeners get ("structure", None) when the pages, the layout or the
-  window change (the cells hold other controllers), ("state", None) when only the selection
-  changes, ("values", cells) from poll() when shown controllers changed;
+- a **cell**'s kind, value text, fraction, steps (cell_kind, cell_value_text, ...): what a cell
+  shows of its controller;
 - **values** are watched by comparison (ValueWatcher: one per consumer), never through
   zctrl.is_dirty, which chain control's controller slots consume (two consumers of the flag
   would steal each other's updates). zynthian has no per-value signal, and some engines write
   zctrl.value directly;
-- **input**: turn, press, release, touch, set_default, select_page / select_row / select_cell,
-  as methods (the QML calls them through the Qt wrapper; other consumers would too). A
-  selection goes through `on_select` when set (the owner's page selection, which calls select()
-  back), else straight to select().
-
-Not thread safe: call it from one thread (the Qt UI's main thread); a provider on another thread
-needs a lock or the GUI thread (zynqt.gui_thread), or a ControlGrid of its own.
+- **the value math** (ValueMath): an encoder's detent (turn), a strip's travel (turn_travel), a
+  press, a reset (set_default) on a controller.
 
 Shared with other consumers (a controller driver, e.g. DrivenByMoss's host pages):
 
@@ -62,13 +45,6 @@ CELLS_PER_PAGE = 4
 # the fine resolution's divisor
 TRAVEL = 127.0
 FINE = 10.0
-
-GridLayout = namedtuple("GridLayout", "name columns rows pages_per_row")
-
-LAYOUTS = {
-    "grid4x6": GridLayout("grid4x6", 4, 6, 1),
-    "grid8x6": GridLayout("grid8x6", 8, 6, 2),
-}
 
 # Cell kinds: what a cell shows and what a tap does
 KIND_EMPTY = "empty"        # no controller
@@ -327,11 +303,6 @@ def chain_pages(chain, processors, current_processor=None):
     return pages, rows.index(selected) if selected in rows else -1
 
 
-def first_slot(page):
-    """The slot (0-3) of a page's first controller, -1 if it has none (the default selected cell)"""
-    return next((i for i, z in enumerate(page.zctrls) if z is not None), -1) if page is not None else -1
-
-
 # Section colours: the theme's controlGridColors (ThemeBase.qml's until the UI passes its theme's)
 
 DEFAULT_SECTION_COLORS = ("#5a9ef0", "#f49500", "#03a598", "#c44795", "#f45c51")
@@ -374,7 +345,7 @@ def chain_color():
 
 def section_color(index):
     """The RGB colour of a colour index (GridPage.color_index: -1 the chain controllers' own,
-    processors from 0, wrapping as ControlGrid.qml's accent)"""
+    processors from 0, wrapping as the Qt grid's accent)"""
     if int(index) < 0:
         return _rgb(_chain_color[0])
     colors = _section_colors[0]
@@ -408,317 +379,30 @@ class GridPage:
         return f"GridPage({self.section}/{self.title})"
 
 
-class GridCell:
-    """A cell: its place (row, column of the shown grid), the page it shows (or None) and the
-    page's controller at slot (column within the page), or none"""
+class ValueMath:
+    """The value math of cells on a controller's surface: an encoder's detent (turn), a strip's
+    travel (turn_travel), a press (press) and a reset (set_default), each on a controller; the
+    travel's rest is kept per controller (one ValueMath per consumer)"""
 
-    def __init__(self, row, column, columns):
-        self.row = row
-        self.column = column
-        self.id = row * columns + column
-        self.slot = column % CELLS_PER_PAGE
-        self.page = None        # the index of its page in ControlGrid.pages, or -1
-        self.zctrl = None
-
-    @property
-    def enabled(self):
-        return self.zctrl is not None and not getattr(self.zctrl, "readonly", False)
-
-    @property
-    def kind(self):
-        return cell_kind(self.zctrl)
-
-    @property
-    def name(self):
-        return cell_name(self.zctrl)
-
-    @property
-    def value(self):
-        return None if self.zctrl is None else self.zctrl.value
-
-    @property
-    def value_text(self):
-        return cell_value_text(self.zctrl)
-
-    @property
-    def fraction(self):
-        return cell_fraction(self.zctrl)
-
-    @property
-    def items(self):
-        return cell_items(self.zctrl)
-
-    def __repr__(self):
-        return f"GridCell({self.row},{self.column}: {self.name or '-'})"
-
-
-class ControlGrid:
-    """The grid: pages, layout, window, selection, cells. See the module's doc."""
-
-    def __init__(self, layout="grid4x6", paged=False):
-        self.layout = LAYOUTS.get(layout, LAYOUTS["grid4x6"])
-        # paged: the window moves by whole windows (first_row a multiple of rows, the last one
-        # may be partly empty), as a controller's pages; else by rows (the Qt UI)
-        self.paged = paged
-        self.pages = []
-        self.selected = -1
-        self.selected_slot = -1     # the selected cell's slot in the selected page (-1: none)
-        self.first_row = 0
-        self.cells = []
-        self._listeners = []
+    def __init__(self):
         self._travel = {}           # turn_travel: id(zctrl) -> (zctrl, value, the rest)
-        self.on_select = None   # f(page): the owner selects the page (and calls select())
-        self._make_cells()
 
-    # Notification
-
-    def add_listener(self, cb):
-        """cb(event, data): ("structure", None), ("state", None) or ("values", [GridCell])"""
-        self._listeners.append(cb)
-
-    def remove_listener(self, cb):
-        if cb in self._listeners:
-            self._listeners.remove(cb)
-
-    def _notify(self, event, data=None):
-        for cb in list(self._listeners):
-            try:
-                cb(event, data)
-            except Exception as e:
-                logging.exception(f"control grid listener: {e}")
-
-    # Layout and pages
-
-    @property
-    def columns(self):
-        return self.layout.columns
-
-    @property
-    def rows(self):
-        return self.layout.rows
-
-    @property
-    def pages_per_row(self):
-        return self.layout.pages_per_row
-
-    @property
-    def total_rows(self):
-        return (len(self.pages) + self.pages_per_row - 1) // self.pages_per_row
-
-    def _make_cells(self):
-        self.cells = [GridCell(r, c, self.columns) for r in range(self.rows) for c in range(self.columns)]
-
-    def set_layout(self, name):
-        layout = LAYOUTS.get(name)
-        if layout is None or layout == self.layout:
-            return False
-        self.layout = layout
-        self._make_cells()
-        self.first_row = 0
-        self._scroll_to_selected()
-        self._fill()
-        self._notify("structure")
-        return True
-
-    def set_pages(self, pages, selected=-1, slot=None):
-        """New pages (a chain or processor change, a rebuild), selected: the selected page's
-        index, slot: the selected cell's (None: the page's first controller)"""
-        self.pages = list(pages)
-        self.selected = selected if 0 <= selected < len(self.pages) else (0 if self.pages else -1)
-        self.selected_slot = self._slot_of(self.selected, slot)
-        self.first_row = self._clamp_first(self.first_row)
-        self._scroll_to_selected()
-        self._fill()
-        self._notify("structure")
-
-    # Selection and window
-
-    def row_of(self, page):
-        return page // self.pages_per_row if page >= 0 else -1
-
-    @property
-    def selected_row(self):
-        """The selected page's row in the window (-1: not shown)"""
-        r = self.row_of(self.selected) - self.first_row
-        return r if 0 <= r < self.rows else -1
-
-    @property
-    def selected_half(self):
-        """The selected page's place in its row (0, or 0 / 1 with two pages a row)"""
-        return self.selected % self.pages_per_row if self.selected >= 0 else 0
-
-    def page_at(self, row, part=0):
-        """The page shown at window row `row`, part `part` (0 or 1), or -1"""
-        p = (self.first_row + row) * self.pages_per_row + part
-        return p if 0 <= row < self.rows and 0 <= part < self.pages_per_row and p < len(self.pages) else -1
-
-    @property
-    def window(self):
-        """The window's number (first_row // rows; paged: the windows don't overlap)"""
-        return self.first_row // self.rows
-
-    @property
-    def window_count(self):
-        return max(1, math.ceil(self.total_rows / self.rows))
-
-    @property
-    def first_page(self):
-        """The index of the window's first page"""
-        return self.first_row * self.pages_per_row
-
-    @property
-    def shown_pages(self):
-        """The indices of the window's pages"""
-        return list(range(self.first_page, min(len(self.pages), self.first_page + self.rows * self.pages_per_row)))
-
-    def _slot_of(self, page, slot):
-        """A valid selected slot of a page: slot if it is one, else the page's first controller"""
-        if not 0 <= page < len(self.pages):
-            return -1
-        if slot is not None and 0 <= slot < CELLS_PER_PAGE:
-            return slot
-        return first_slot(self.pages[page])
-
-    @property
-    def selected_cell(self):
-        """The id of the selected cell (the selected page's selected slot), -1 if not shown"""
-        if self.selected_slot < 0:
-            return -1
-        return next((c.id for c in self.cells if c.page == self.selected and c.slot == self.selected_slot), -1)
-
-    def select_slot(self, slot):
-        """Select a cell of the selected page by its slot (0-3)"""
-        if not 0 <= slot < CELLS_PER_PAGE or slot == self.selected_slot or self.selected < 0:
-            return False
-        self.selected_slot = slot
-        self._notify("state")
-        return True
-
-    def select(self, page, slot=None):
-        """Select a page (scrolls the window to show it) and a cell of it (slot; None: its first
-        controller)"""
-        if not 0 <= page < len(self.pages):
-            return False
-        if page == self.selected:
-            return slot is not None and self.select_slot(slot)
-        self.selected = page
-        self.selected_slot = self._slot_of(page, slot)
-        if self._scroll_to_selected():
-            self._fill()
-            self._notify("structure")
-        else:
-            self._notify("state")
-        return True
-
-    @property
-    def selected_zctrl(self):
-        """The anchor: the selected page's first controller (None: none)"""
-        if 0 <= self.selected < len(self.pages):
-            return next((z for z in self.pages[self.selected].zctrls if z is not None), None)
-        return None
-
-    def page_of_zctrl(self, zctrl):
-        return next((i for i, p in enumerate(self.pages) if zctrl in p.zctrls), -1)
-
-    def move(self, step):
-        """The previous / next page (the window follows)"""
-        if not self.pages:
-            return False
-        return self.select(max(0, min(len(self.pages) - 1, self.selected + step)))
-
-    def _clamp_first(self, first):
-        if self.paged:
-            last = max(0, (self.total_rows - 1) // self.rows * self.rows)
-            return max(0, min(first // self.rows * self.rows, last))
-        return max(0, min(first, max(0, self.total_rows - self.rows)))
-
-    def _scroll_to_selected(self):
-        row = self.row_of(self.selected)
-        first = self.first_row
-        if row >= 0:
-            if self.paged:
-                first = row // self.rows * self.rows
-            elif row < first:
-                first = row
-            elif row >= first + self.rows:
-                first = row - self.rows + 1
-        first = self._clamp_first(first)
-        if first != self.first_row:
-            self.first_row = first
-            return True
-        return False
-
-    def scroll(self, rows):
-        """Scroll the window by rows (the selection stays; it may scroll out of view)"""
-        return self.scroll_to(self._clamp_first(self.first_row + rows))
-
-    def scroll_to(self, first):
-        first = self._clamp_first(first)
-        if first == self.first_row:
-            return False
-        self.first_row = first
-        self._fill()
-        self._notify("structure")
-        return True
-
-    # Cells
-
-    def _fill(self):
-        """Put the window's pages into the cells"""
-        for cell in self.cells:
-            part = cell.column // CELLS_PER_PAGE
-            p = self.page_at(cell.row, part)
-            cell.page = p
-            zctrls = self.pages[p].zctrls if p >= 0 else []
-            cell.zctrl = zctrls[cell.slot] if cell.slot < len(zctrls) else None
-
-    def page_cells(self, page):
-        return [c for c in self.cells if c.page == page and page >= 0]
-
-    def shown_zctrls(self):
-        return [c.zctrl for c in self.cells if c.zctrl is not None]
-
-    # Input (cells by id: row * columns + column)
-
-    def cell(self, cell_id):
-        return self.cells[cell_id] if 0 <= cell_id < len(self.cells) else None
-
-    def select_page(self, page):
-        """Select a page as input (through on_select when set)"""
-        if not 0 <= page < len(self.pages):
-            return False
-        if self.on_select is not None:
-            self.on_select(page)
-            return True
-        return self.select(page)
-
-    def select_row(self, row, part=0):
-        return self.select_page(self.page_at(row, part))
-
-    def select_cell(self, cell_id):
-        c = self.cell(cell_id)
-        return c is not None and self.select_page(c.page)
-
-    def turn(self, cell_id, delta, fine=False):
-        """Change a cell's controller by delta steps (as an encoder: zctrl.nudge); the changed
+    def turn(self, z, delta, fine=False):
+        """Change a controller by delta steps (as an encoder: zctrl.nudge); the changed
         controller, or None"""
-        c = self.cell(cell_id)
-        z = c.zctrl if c is not None else None
         if z is None or getattr(z, "readonly", False) or not delta or getattr(z, "is_path", False):
             return None
         z.nudge(delta, fine=fine)
         self._travel.pop(id(z), None)
         return z
 
-    def turn_travel(self, cell_id, delta, fine=False):
-        """Change a cell's controller by a strip's travel: the normalized value moves by
-        delta / TRAVEL (fine: a tenth of it), so a swipe across a strip of TRAVEL is the whole
-        range (logarithmic controllers in their logarithmic scale, as nudge). Stepped controllers
-        (lists, toggles, integers) accumulate the travel and step by one value at every
-        1 / (values - 1); the rest is kept per controller (dropped when the direction turns or the
-        value was changed elsewhere). The changed controller, or None"""
-        c = self.cell(cell_id)
-        z = c.zctrl if c is not None else None
+    def turn_travel(self, z, delta, fine=False):
+        """Change a controller by a strip's travel: the normalized value moves by delta / TRAVEL
+        (fine: a tenth of it), so a swipe across a strip of TRAVEL is the whole range (logarithmic
+        controllers in their logarithmic scale, as nudge). Stepped controllers (lists, toggles,
+        integers) accumulate the travel and step by one value at every 1 / (values - 1); the rest
+        is kept per controller (dropped when the direction turns or the value was changed
+        elsewhere). The changed controller, or None"""
         if z is None or getattr(z, "readonly", False) or not delta or getattr(z, "is_path", False) or z.is_trigger:
             return None
         amount = delta / TRAVEL / (FINE if fine else 1.0)
@@ -748,11 +432,10 @@ class ControlGrid:
             z.set_value(z.value + amount * rng)
         return z
 
-    def press(self, cell_id):
-        """Press a cell: a toggle switches, a trigger fires, a list steps to the next label
+    @staticmethod
+    def press(z):
+        """Press a controller: a toggle switches, a trigger fires, a list steps to the next label
         (wrapping), a file controller opens the file selector; the changed controller, or None"""
-        c = self.cell(cell_id)
-        z = c.zctrl if c is not None else None
         if z is None or getattr(z, "readonly", False):
             return None
         kind = cell_kind(z)
@@ -778,31 +461,12 @@ class ControlGrid:
             z.nudge(1)
         return None
 
-    def release(self, cell_id):
-        """A press ended (momentary controls: nothing yet)"""
-        return None
-
-    def touch(self, cell_id):
-        """A cell touched (a drag starts): nothing in the model (MIDI learn is the UI's)"""
-        return self.cell(cell_id)
-
-    def set_default(self, cell_id):
-        c = self.cell(cell_id)
-        z = c.zctrl if c is not None else None
+    @staticmethod
+    def set_default(z):
         if z is None or getattr(z, "readonly", False):
             return None
         z.reset_value()
         return z
-
-    # Values
-
-    def poll(self, watcher):
-        """The shown cells whose values changed since the watcher last looked (notifies
-        ("values", cells) when there are)"""
-        changed = watcher.changed(self.cells)
-        if changed:
-            self._notify("values", changed)
-        return changed
 
 
 def _shown_state(z):

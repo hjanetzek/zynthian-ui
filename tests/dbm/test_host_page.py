@@ -23,10 +23,11 @@
 # ******************************************************************************
 
 """The host's pages (dbm_zynthian/host_page.py, doc/HOST_PAGE_PLAN.md §12) with zynthian-ui's
-grid module (the ``electra-grid`` branch: this checkout or ``$ZYNTHIAN_UI_DIR`` must have it, else
-the tests are skipped): the reports, the commands with their epochs and the shared selection (with a
-fake screen as its owner, or none), the handled commands, and end to end with the Maschine JAM in
-the core as the reference host's tests (bindings/python/tests/test_host_page.py)."""
+grid modules (this checkout or ``$ZYNTHIAN_UI_DIR`` must have them, else the tests are skipped):
+the reports, the placement on the surface the core announces (HostPageSurface: pads, encoders;
+HostCellPad, HostSetSlot), the commands with their epochs and the shared selection (with a fake
+screen as its owner, or none), the handled commands, and end to end with the Maschine JAM in the
+core as the reference host's tests (bindings/python/tests/test_host_page.py)."""
 
 import logging
 import sys
@@ -45,16 +46,32 @@ GRID_FILE = zynstubs.UI_DIR / "zyngui" / "zynthian_control_grid_data.py"
 GRID_MODULE = "zyngui.zynthian_control_grid_data"
 M = protocol.Msg
 JAM = "72F32A83-A697-446B-9016-64AA3F9476E4"
-# HostPageShow's layout field (DBM fb16b47): the show lines need it once the binding has it
-HAS_LAYOUT = hasattr(protocol, "HostPageLayout")
+# The surfaces (HostPageSurface: pads x, y, encoders, colour, value LEDs, touch, display columns)
+STRIPS = "0 0 8 palette 1 1 0"      # the JAM's host page strips
+FULL = "8 8 8 palette 1 1 0"        # the JAM's full surface
+MK2 = "4 4 8 palette 0 1 8"         # the Maschine Mk2's parameters mode
+SHOW_OFF = "int\thostpage\tshow\t0"
 
 
-def show_line(columns=8, rows=6, encoders=None, rows_per_set=1, value=1, layout="default"):
-    """A hostpage show line for the binding: with the layout segment only if it has the field"""
-    path = f"show/{columns}/{rows}/{columns if encoders is None else encoders}/{rows_per_set}"
-    if HAS_LAYOUT:
-        path += f"/{layout}"
-    return f"int\thostpage\t{path}\t{value}"
+def show_line(surface=STRIPS):
+    """HostPageShow on and the surface after it (as the core sends them)"""
+    return f"int\thostpage\tshow\t1\nstring\thostpage\tsurface\t{surface}"
+
+
+def pad(seen, cell):
+    """A cell's pad (x, y) from its HostCellPad (y << 8 | x), None"""
+    value = seen.get(M.HOST_CELL_PAD | cell << 16, -1)
+    return None if value < 0 else (value & 0xFF, value >> 8)
+
+
+def set_slots(seen, s):
+    """The cells on encoders 1-8 of set s (HostSetSlot, -1 none)"""
+    return [seen.get(M.HOST_SET_SLOT | s << 16 | k << 32, -1) for k in range(8)]
+
+
+def first_slot(page):
+    """The slot (0-3) of a page's first controller, -1"""
+    return next((i for i, z in enumerate(page.zctrls) if z is not None), -1)
 
 
 def grid_available():
@@ -67,7 +84,7 @@ class GridModule:
     other tests see a stock zynthian)"""
 
     # the Grid layout's model and the modules it imports (each test gets the fresh grid module)
-    USERS = ("zyngui.zynthian_grid_model", "zyngui.zynthian_modulation_ui")
+    USERS = ("zyngui.zynthian_grid_model", "zyngui.zynthian_grid_placement", "zyngui.zynthian_modulation_ui")
 
     def __enter__(self):
         import zyngui
@@ -143,7 +160,7 @@ class FakeScreen:
             if kind == "window" or not 0 <= page < len(pages):
                 continue
             if kind == "page" or slot < 0:
-                slot = gd.first_slot(pages[page])
+                slot = first_slot(pages[page])
             # The screen (grid4x6, by rows) scrolls to show the selected page
             if page < self.first_row:
                 self.first_row = page
@@ -167,8 +184,8 @@ class HostPagesTest(unittest.TestCase):
         self.commands = handler(self.state)
 
     def run_commands(self, *lines):
-        if any("show/" in line for line in lines):
-            self.seen = {}      # the reporter forgets on show: a dump
+        if any("\tshow\t1" in line or "\tsurface\t" in line for line in lines):
+            self.seen = {}      # the reporter forgets on show and surface: a dump
         self.commands.process_commands(drivenbymoss.messages_from_text("\n".join(lines)))
 
     def report(self, full=True):
@@ -193,149 +210,61 @@ class HostPagesTest(unittest.TestCase):
         self.assertFalse(set(HOST_PAGE_COMMANDS) & stock.handled_commands())
         self.assertIsNone(stock.host_pages)
 
-    def test_reports(self):
+    def test_reports_and_show(self):
+        """Nothing while not shown; show on and the surface: the reports; change-only; the fast
+        pass the changed values; off: nothing more"""
         self.assertEqual(self.report(), {}, "nothing while not shown")
         self.run_commands(show_line())
         out = self.report()
-        # Pages: Helm's 14, the Reverb's, the mixer strip's: 16 pages, 8 rows of two, 2 windows
-        self.assertEqual((out[M.HOST_PAGE_COLUMNS], out[M.HOST_PAGE_ROWS], out[M.HOST_PAGE_COUNT]), (8, 6, 2))
         self.assertEqual(out[M.HOST_PAGE_TITLE], "zynthian · Synth")
-        self.assertEqual(out[M.HOST_PAGE_NAME | 1 << 16], "Helm S12")
-        self.assertEqual([out[M.HOST_SECTION_NAME | s << 16] for s in range(out[M.HOST_SECTION_COUNT])], ["Helm", "Reverb", "Mixer"])
-        self.assertEqual(out[M.HOST_SECTION_COLOR | 1 << 16], self.gd.section_color(1))
-        names = [out[M.HOST_CELL_NAME | c << 16] for c in range(8)]
-        self.assertEqual(names, ["p00", "mode0", "toggle0", "float0", "p10", "mode1", "toggle1", "float1"])
-        kinds = [out[M.HOST_CELL_KIND | c << 16] for c in range(4)]
-        self.assertEqual(kinds, [1, 2, 3, 1])
-        self.assertEqual([out[M.HOST_CELL_STEPS | c << 16] for c in range(4)], [128, 3, 2, 0])
-        self.assertEqual((out[M.HOST_CELL_TEXT | 1 << 16], out[M.HOST_CELL_SET | 5 << 16], out[M.HOST_SET_COUNT]), ("saw", 1, 12))
-        self.assertEqual((self.seen[M.HOST_SET_SELECTED], self.seen[M.HOST_PAGE_ROW], self.seen[M.HOST_CELL_SELECTED], self.seen[M.HOST_SECTION_SELECTED]), (0, 0, 0, 0))
+        # Helm's 14 screens on 4 pages of 4, the Reverb's, the mixer strip's; a set a screen
+        self.assertEqual((out[M.HOST_PAGE_COLUMNS], out[M.HOST_PAGE_ROWS], out[M.HOST_PAGE_COUNT]), (8, 4, 6))
         self.assertEqual(self.report(), {}, "change-only")
-        # The fast pass: a changed value and its text, nothing else
         self.state.synth.controllers_dict["p10"].set_value(100)
         out = self.report(full=False)
         self.assertEqual(sorted(out), sorted([M.HOST_CELL_VALUE | 4 << 16, M.HOST_CELL_TEXT | 4 << 16]))
-        self.assertEqual(out[M.HOST_CELL_TEXT | 4 << 16], "100")
-        # Off: nothing more
-        self.run_commands(show_line(value=0))
+        self.run_commands(SHOW_OFF)
         self.state.synth.controllers_dict["p10"].set_value(10)
         self.assertEqual(self.report(full=False), {})
 
     def test_commands_without_a_screen(self):
-        """No owner of the shared selection (the Tk UI): requests apply at once"""
+        """No owner of the shared selection (the Tk UI): requests apply at once; a cell command of
+        another epoch is dropped"""
         self.run_commands(show_line())
         epoch = self.report()[M.HOST_PAGE_EPOCH]
         synth = self.state.synth.controllers_dict
-        # A detent and a strip's travel; a fine travel
-        self.run_commands(f"int\thostpage\tcell/0/turn/detent/normal/{epoch}\t3")
-        self.assertEqual(synth["p00"].value, 67)
-        self.run_commands(f"int\thostpage\tcell/1/turn/travel/normal/{epoch}\t70")
-        self.assertEqual(synth["mode0"].get_value2label(), "square")
         self.run_commands(f"int\thostpage\tcell/3/turn/travel/fine/{epoch}\t127")
         self.assertAlmostEqual(synth["float0"].value, 0.6)
-        self.run_commands(f"noArg\thostpage\tcell/0/reset/{epoch}")
-        self.assertEqual(synth["p00"].value, 64)
-        # A press selects its page and cell (the screen's), then acts: a toggle switches
-        self.run_commands(f"int\thostpage\tcell/6/press/{epoch}\t1", f"int\thostpage\tcell/6/press/{epoch}\t0")
-        self.assertEqual(synth["toggle1"].get_value2label(), "on")
-        self.assertEqual(self.gd.shared_selection.get(1)[1:3], (1, 2))
-        out = self.report()
-        self.assertEqual((self.seen[M.HOST_SET_SELECTED], self.seen[M.HOST_PAGE_ROW], self.seen[M.HOST_CELL_SELECTED]), (1, 0, 6))
-        # Rows (the same half), sets, sections, pages (windows)
-        self.run_commands("int\thostpage\trow\t3")
-        self.assertEqual(self.gd.shared_selection.get(1).page, 7)
-        self.run_commands("int\thostpage\tset\t4")
-        self.assertEqual(self.gd.shared_selection.get(1).page, 4)
+        self.run_commands("int\thostpage\tset\t2")
+        self.assertEqual(self.gd.shared_selection.get(1).page, 2)
         self.run_commands("int\thostpage\tsection\t2")
         self.assertEqual(self.gd.shared_selection.get(1).page, 15)
         out = self.report()
-        self.assertEqual((self.seen[M.HOST_PAGE_SELECTED], self.seen[M.HOST_SET_SELECTED], self.seen[M.HOST_SECTION_SELECTED]), (1, 3, 2))
-        self.assertNotEqual(out[M.HOST_PAGE_EPOCH], epoch, "another window: a new epoch")
-        self.assertEqual(out[M.HOST_CELL_SET | 16 << 16], -1, "the last window is partly empty")
-        self.run_commands("int\thostpage\trow\t2")
-        self.assertEqual(self.gd.shared_selection.get(1).page, 15, "no page in that row: nothing")
-        self.run_commands("int\thostpage\tpage/first\t0")
-        self.assertEqual(self.gd.shared_selection.get(1).page, 0)
-        # A cell command of another epoch is dropped
-        new_epoch = self.report()[M.HOST_PAGE_EPOCH]
+        self.assertNotEqual(out[M.HOST_PAGE_EPOCH], epoch, "another host page: a new epoch")
         self.run_commands(f"int\thostpage\tcell/0/turn/detent/normal/{epoch}\t3")
-        self.assertEqual((synth["p00"].value, self.commands.host_pages.dropped), (64, 1))
-        self.run_commands(f"int\thostpage\tcell/0/turn/detent/normal/{new_epoch}\t3")
-        self.assertEqual(synth["p00"].value, 67)
-
-    def test_row_without_the_right_page(self):
-        self.state = synth_state(13)
-        self.commands = handler(self.state)
-        self.run_commands(show_line(), "int\thostpage\tset\t1")
-        self.report()
-        self.run_commands("int\thostpage\tpage/first\t1")
-        self.report()
-        self.run_commands("int\thostpage\tset\t1", "int\thostpage\trow\t1")
-        self.assertEqual(self.gd.shared_selection.get(1).page, 14, "no right page in that row: the left one")
-
-    def test_page_last_selects_the_windows_last_page(self):
-        """``<`` from a window's first set: HostPagePage with PageEnd.LAST (link protocol 1.4)"""
-        if not hasattr(drivenbymoss.protocol, "PageEnd"):
-            self.skipTest("binding without PageEnd")
-        self.state = synth_state(13)
-        self.commands = handler(self.state)
-        self.run_commands(show_line())
-        self.report()
-        self.run_commands("int\thostpage\tpage/first\t1")
-        self.assertEqual(self.gd.shared_selection.get(1).page, 12, "window 1's first page")
-        self.run_commands("int\thostpage\tpage/last\t0")
-        self.assertEqual(self.gd.shared_selection.get(1).page, 11, "window 0's last page (12 a window)")
-        self.run_commands("int\thostpage\tpage/last\t1")
-        self.assertEqual(self.gd.shared_selection.get(1).page, 14, "the last window is partly empty: its last page (15 pages)")
-        self.run_commands("int\thostpage\tpage/first\t0")
-        self.assertEqual(self.gd.shared_selection.get(1).page, 0)
+        self.assertEqual(self.commands.host_pages.dropped, 1)
 
     def test_selection_through_the_screen(self):
-        """With the screen as the owner: requests reach it, only its reports move the JAM; a
-        change on the screen (touch, encoders) is reported; the screen shows the selected page"""
-        screen = FakeScreen(self.gd, self.state)
-        self.run_commands(show_line())
-        out = self.report()
-        epoch = out[M.HOST_PAGE_EPOCH]
-        self.run_commands(f"int\thostpage\tcell/21/press/{epoch}\t1")     # row 2, right: page 5, slot 1
-        self.assertEqual(screen.queue, [("cell", 1, 5, 1, 0)])
-        self.assertNotIn(M.HOST_CELL_SELECTED, self.report(), "not before the screen applied it")
-        screen.apply()
-        out = self.report()
-        self.assertEqual((self.seen[M.HOST_SET_SELECTED], self.seen[M.HOST_PAGE_ROW], self.seen[M.HOST_CELL_SELECTED]), (5, 2, 21))
-        # From the screen: another page and cell
-        self.gd.shared_selection.report_page(1, 13, 3)
-        out = self.report()
-        self.assertEqual((self.seen[M.HOST_PAGE_SELECTED], self.seen[M.HOST_SET_SELECTED], self.seen[M.HOST_CELL_SELECTED]), (1, 1, 7))
-        # The JAM's selections: the screen's window always shows the selected page
-        for line in ("int\thostpage\tpage/first\t0", "int\thostpage\trow\t5", "int\thostpage\tsection\t2", "int\thostpage\tset\t0"):
-            self.run_commands(line)
-            screen.apply()
-            selection = self.gd.shared_selection.get(1)
-            self.assertTrue(selection.first_row <= selection.page < selection.first_row + selection.rows, (line, selection))
-        # Another chain: the screen's selection is the old one's, the default (current screen)
-        self.state.synth.current_screen_index = 3
-        piano = self.state.chain_manager.chains[2]
-        self.state.chain_manager.active_chain = piano
-        out = self.report()
-        self.assertEqual(out[M.HOST_PAGE_TITLE], "zynthian · Piano")
-        self.assertEqual(out[M.HOST_CELL_NAME | 0], "level")
-
-    def test_press_on_a_processor_without_pages_opens_it(self):
-        """A processor without pages (no soundfont, no file) is an empty page: a press on its
-        cells is the screen's tap on its header (request_open); a controller's cell selects it"""
-        self.state = synth_state(2)
-        self.state.add_processor(1, "Player", [], type="Audio Effect")
-        self.commands = handler(self.state)
+        """With the screen as the owner: requests reach it, only its reports move the surface; a
+        change on the screen is reported; another chain"""
         screen = FakeScreen(self.gd, self.state)
         self.run_commands(show_line())
         epoch = self.report()[M.HOST_PAGE_EPOCH]
-        pages = self.commands.host_pages.grid.pages
-        page = next(i for i, p in enumerate(pages) if p.empty)
-        self.assertEqual(pages[page].section, "Player")
-        cell = page // 2 * 8 + page % 2 * 4 + 1      # its second cell (no controller)
-        self.run_commands(f"int\thostpage\tcell/{cell}/press/{epoch}\t1", f"int\thostpage\tcell/1/press/{epoch}\t1")
-        self.assertEqual(screen.queue, [("open", 1, page, -1, 0), ("cell", 1, 0, 1, 0)])
+        self.run_commands(f"int\thostpage\tcell/9/press/{epoch}\t1")     # S2's mode2
+        self.assertEqual(screen.queue, [("cell", 1, 2, 1, 0)])
+        screen.apply()
+        self.report()
+        self.assertEqual((self.seen[M.HOST_SET_SELECTED], self.seen[M.HOST_CELL_SELECTED]), (2, 9))
+        # From the screen: another page and cell (S13, its float)
+        self.gd.shared_selection.report_page(1, 13, 3)
+        self.report()
+        self.assertEqual((self.seen[M.HOST_PAGE_SELECTED], self.seen[M.HOST_SET_SELECTED], self.seen[M.HOST_CELL_SELECTED]),
+                         (3, 1, 7))
+        # Another chain
+        self.state.chain_manager.active_chain = self.state.chain_manager.chains[2]
+        out = self.report()
+        self.assertEqual(out[M.HOST_PAGE_TITLE], "zynthian · Piano")
+        self.assertEqual(out[M.HOST_CELL_NAME | 0], "level")
 
     def zctrl_chain(self):
         """The active chain with chain controller pages (zynthian-ui's zyngine.zynthian_zctrl_pages)"""
@@ -357,34 +286,30 @@ class HostPagesTest(unittest.TestCase):
         self.assertEqual(out[M.HOST_SECTION_NAME], "Helm", "no chain controllers: no section")
         pages = self.commands.host_pages
         # No screen (the Tk UI): applied at once; the first page is created
+        mode1 = self.state.synth.controllers_dict["mode1"]
         self.assertTrue(pages.assign(5, epoch, 2))                  # mode1 to slot 3
         self.assertEqual(chain.zctrl_pages.pages[0].slots[2], (1, "mode1"))
+        self.report()
+        self.assertEqual([self.seen[M.HOST_SECTION_NAME | s << 16] for s in range(self.seen[M.HOST_SECTION_COUNT])],
+                         ["Chain", "Helm", "Reverb", "Mixer"])
+        self.run_commands("int\thostpage\tsection\t0")
         out = self.report()
         new_epoch = out[M.HOST_PAGE_EPOCH]
         self.assertNotEqual(new_epoch, epoch, "the cells hold other controllers")
-        self.assertEqual([self.seen[M.HOST_SECTION_NAME | s << 16] for s in range(self.seen[M.HOST_SECTION_COUNT])],
-                         ["Chain", "Helm", "Reverb", "Mixer"])
-        self.assertEqual(self.seen[M.HOST_SET_NAME], "Controllers 1")
         self.assertEqual((self.seen[M.HOST_CELL_NAME | 2 << 16], self.seen[M.HOST_CELL_KIND | 3 << 16]), ("mode1", 0))
-        self.assertEqual(self.seen[M.HOST_CELL_NAME | 4 << 16], "p00", "the processor's pages after it")
         # The chain controllers' own colour (the existing colour fields); the processors keep theirs
         chain_color = self.gd.section_color(-1)
-        self.assertEqual((self.seen[M.HOST_SECTION_COLOR], self.seen[M.HOST_SET_COLOR], self.seen[M.HOST_CELL_COLOR]),
-                         (chain_color, chain_color, chain_color))
+        self.assertEqual((self.seen[M.HOST_SECTION_COLOR], self.seen[M.HOST_SET_COLOR]), (chain_color, chain_color))
         self.assertEqual(self.seen[M.HOST_SECTION_COLOR | 1 << 16], self.gd.section_color(0))
-        self.assertEqual(self.seen[M.HOST_CELL_COLOR | 4 << 16], self.gd.section_color(0))
-        # Another epoch: dropped; strips 5-8 go to the next page; an empty cell clears its slot;
-        # -1 removes (an emptied default-named last page goes)
-        self.assertFalse(pages.assign(8, epoch, 0))
-        self.assertTrue(pages.assign(4, new_epoch, 7))              # p00 to slot 4 of page 2
-        self.assertEqual(chain.zctrl_pages.pages[1].slots[3], (1, "p00"))
-        self.assertTrue(pages.assign(3, new_epoch, 2))              # the empty cell 3: clears slot 3
-        self.assertEqual(chain.zctrl_pages.pages[0].slots[2], None)
-        self.assertTrue(pages.assign(4, new_epoch, -1))
-        self.assertEqual(chain.zctrl_pages.find(self.state.synth.controllers_dict["p00"]), [])
-        self.assertEqual(chain.zctrl_pages.pages, [])
+        # Another epoch: dropped; strips 5-8 go to the next page; -1 removes (an emptied
+        # default-named last page goes)
+        self.assertFalse(pages.assign(2, epoch, 0))
+        self.assertTrue(pages.assign(2, new_epoch, 7))              # mode1 to slot 4 of page 2
+        self.assertEqual(chain.zctrl_pages.pages[1].slots[3], (1, "mode1"))
+        self.assertTrue(pages.assign(2, new_epoch, -1))
+        self.assertEqual(chain.zctrl_pages.find(mode1), [])
         self.assertFalse(pages.assign(3, new_epoch, -1), "nothing to remove")
-        self.assertFalse(pages.assign(5, new_epoch, 8), "no such slot")
+        self.assertFalse(pages.assign(2, new_epoch, 8), "no such slot")
 
     def test_zctrl_assign_goes_through_the_screen(self):
         """With the screen as the owner, an assignment is applied in its thread"""
@@ -425,7 +350,7 @@ class HostPagesTest(unittest.TestCase):
         self.run_commands(f"int\thostpage\tcell/1/press/{epoch}\t1")
         self.assertEqual(log[0], ("show", 1))
         log.clear()
-        self.run_commands(show_line(value=0))
+        self.run_commands(SHOW_OFF)
         self.assertEqual(log, [], "off: the screen stays")
 
     def test_device_page_selects_the_screens_page(self):
@@ -459,8 +384,8 @@ class HostPagesTest(unittest.TestCase):
         def broken(*args, **kwargs):
             raise KeyError("zoom")
         chain.get_processors = broken
-        gd_chain_pages = self.gd.chain_pages
-        self.gd.chain_pages = lambda *args: broken()
+        gd_chain_page_items = self.gd.chain_page_items
+        self.gd.chain_page_items = lambda *args: broken()
         try:
             out = self.report()
             self.assertEqual(out[M.HOST_PAGE_EXISTS], False)
@@ -470,7 +395,7 @@ class HostPagesTest(unittest.TestCase):
             self.run_commands("int\thostpage\tset\t1")       # no pages: nothing, no exception
         finally:
             chain.get_processors = processors
-            self.gd.chain_pages = gd_chain_pages
+            self.gd.chain_page_items = gd_chain_page_items
         out = self.report()
         self.assertEqual(out[M.HOST_PAGE_EXISTS], True)
         self.assertEqual(self.seen[M.HOST_CELL_NAME | 0], "p00")
@@ -496,7 +421,7 @@ def cells(seen, key, first, count):
     return [seen.get(key | c << 16) for c in range(first, first + count)]
 
 
-GRID_SHOW = show_line(6, 1, layout="grid")     # the JAM strips' and the Mk2's shape: Grid mode
+GRID_SHOW = show_line()      # the JAM's strips: encoders only
 NATIVE_PAGES = [{"name": "Main", "controls": [
     {"control": 1, "name": "A0", "row": 0, "column": 0, "columns": 2, "rows": 1, "symbols": ["a0"], "color": "F45C51"},
     {"control": 2, "name": "A1", "row": 0, "column": 2, "symbols": ["a1"]},
@@ -509,8 +434,8 @@ NATIVE_WIDGETS = [{"control": 3, "name": "PATTERN", "symbols": ["a3"], "inputs":
 
 @unittest.skipUnless(grid_model_available(), f"no Grid model in {zynstubs.UI_DIR}")
 class GridModeTest(unittest.TestCase):
-    """Grid mode (HostPageShow's layout "grid", until then a surface of 6 columns): the Qt Grid
-    layout's pages, a set a row of 6, the row shared with the Grid layout"""
+    """The Qt Grid layout's pages on the JAM's strips (no pads): a set a screen (paging 4) or the
+    paging window, an mk2 page's row; the row shared with the Grid layout"""
 
     setUp = HostPagesTest.setUp
     run_commands = HostPagesTest.run_commands
@@ -521,56 +446,13 @@ class GridModeTest(unittest.TestCase):
         self.report()
         return tuple(self.seen[k] for k in (M.HOST_PAGE_SELECTED, M.HOST_SET_SELECTED, M.HOST_PAGE_ROW, M.HOST_SECTION_SELECTED))
 
-    def test_the_check(self):
-        """One check (commands.host_grid_layout): HostPageShow's layout field once the binding has
-        it (only the field), else 6 columns"""
-        from types import SimpleNamespace as V
-        from zyngine.ctrldev.dbm_zynthian import commands
-        check = commands.host_grid_layout
-        saved = commands._HOST_PAGE_LAYOUT_GRID
-        try:
-            commands._HOST_PAGE_LAYOUT_GRID = None      # an old binding: the shape
-            self.assertEqual([check(V(columns=c)) for c in (6, 8, 4)], [True, False, False])
-            self.assertTrue(check(V(columns=6, layout=0)), "no field in the binding: the layout is ignored")
-            commands._HOST_PAGE_LAYOUT_GRID = 1         # a binding with the field: only the field
-            self.assertEqual([check(V(columns=8, layout=1)), check(V(columns=6, layout=0)), check(V(columns=6))],
-                             [True, False, True])
-        finally:
-            commands._HOST_PAGE_LAYOUT_GRID = saved
-
-    def check_modes(self, shows):
-        pages = self.commands.host_pages
-        for line, mode, columns in shows:
-            self.run_commands(line)
-            self.report()
-            self.assertEqual((pages.grid_mode, self.seen[M.HOST_PAGE_COLUMNS]), (mode, columns), line)
-        return pages
-
-    @unittest.skipIf(HAS_LAYOUT, "the binding has HostPageShow's layout field")
-    def test_six_columns_without_the_field(self):
-        """An old binding: a surface of 6 columns is Grid mode; the other shapes keep grid8x6 / grid4x6"""
-        pages = self.check_modes(((GRID_SHOW, True, 6), (show_line(), False, 8), (show_line(4), False, 4),
-                                  (GRID_SHOW, True, 6)))
-        self.assertEqual(pages.grid.layout.name, "grid4x6", "the other layouts as before")
-
-    @unittest.skipUnless(HAS_LAYOUT, "the binding has no HostPageShow layout field")
-    def test_the_layout_field(self):
-        """The layout field alone: grid is Grid mode whatever the shape, default never (6 columns then grid4x6)"""
-        pages = self.check_modes(((GRID_SHOW, True, 4), (show_line(), False, 8), (show_line(6, 1), False, 4),
-                                  (show_line(8, 6, layout="grid"), True, 4), (show_line(4), False, 4),
-                                  (GRID_SHOW, True, 4)))
-        self.assertEqual(pages.grid.layout.name, "grid4x6", "the other layouts as before")
-        # The binary form: layout the high byte of the rows_per_set slot
-        (view,) = protocol.iter_commands(drivenbymoss.messages_from_text(GRID_SHOW))
-        self.assertEqual((view.columns, view.rows_per_set, view.layout), (6, 1, protocol.HostPageLayout.GRID))
-
     def test_rows_of_screen_pages(self):
         """zynthian's screens unpacked as the screen's Grid: a screen a row of a 4 x 4 page
         (controller k in column k), a set a row with paging 4"""
         self.run_commands(GRID_SHOW)
         out = self.report()
         seen = self.seen
-        self.assertEqual((out[M.HOST_PAGE_COLUMNS], out[M.HOST_PAGE_ROWS], out[M.HOST_PAGE_COUNT]), (4, 4, 6))
+        self.assertEqual((out[M.HOST_PAGE_COLUMNS], out[M.HOST_PAGE_ROWS], out[M.HOST_PAGE_COUNT]), (8, 4, 6))
         self.assertEqual(cells(seen, M.HOST_PAGE_NAME, 0, 6),
                          ["Helm S0/S1/S2/S3", "Helm S4/S5/S6/S7", "Helm S8/S9/S10/S11", "Helm S12/S13", "Reverb Room", "Mixer"])
         self.assertEqual(cells(seen, M.HOST_SECTION_NAME, 0, seen[M.HOST_SECTION_COUNT]), ["Helm", "Reverb", "Mixer"])
@@ -579,7 +461,9 @@ class GridModeTest(unittest.TestCase):
         self.assertEqual(seen[M.HOST_SET_COUNT], 4)
         self.assertEqual(cells(seen, M.HOST_SET_NAME, 0, 4), ["S0", "S1", "S2", "S3"])
         self.assertEqual((seen[M.HOST_SET_SECTION | 2 << 16], seen[M.HOST_SET_COLOR | 2 << 16]), (0, self.gd.section_color(0)))
-        # Cells: row * 4 + column, their set the row; the places below the page's rows none
+        # Cells: set * 4 + column, their set the row; none after the sets; no pads (the strips),
+        # encoders 1-4 a set's
+        self.assertEqual((pad(seen, 0), set_slots(seen, 1)), (None, [4, 5, 6, 7, -1, -1, -1, -1]))
         self.assertEqual(cells(seen, M.HOST_CELL_NAME, 4, 4), ["p10", "mode1", "toggle1", "float1"])
         self.assertEqual(cells(seen, M.HOST_CELL_KIND, 0, 4), [1, 2, 3, 1])
         self.assertEqual(cells(seen, M.HOST_CELL_SET, 0, 20), [r for r in range(4) for _ in range(4)] + [-1] * 4)
@@ -614,24 +498,25 @@ class GridModeTest(unittest.TestCase):
         self.run_commands(GRID_SHOW)
         seen = self.seen
         self.report()
-        self.assertEqual((seen[M.HOST_PAGE_COLUMNS], seen[M.HOST_PAGE_ROWS], seen[M.HOST_SET_COUNT]), (4, 4, 2))
+        self.assertEqual((seen[M.HOST_PAGE_COLUMNS], seen[M.HOST_PAGE_ROWS], seen[M.HOST_SET_COUNT]), (8, 2, 2))
         self.assertEqual(cells(seen, M.HOST_SET_NAME, 0, 2), ["S0 / S1", "S2 / S3"])
+        self.assertEqual(set_slots(seen, 1), list(range(8, 16)), "encoders 1-4 the upper row, 5-8 the lower")
         self.assertEqual(cells(seen, M.HOST_CELL_SET, 0, 16), [0] * 8 + [1] * 8)
         selection = self.gd.shared_selection
         # The second set: its first row, the screen on its first screen
         self.run_commands("int\thostpage\tset\t1")
-        self.assertEqual((self.sel(), selection.get(1).page), ((0, 1, 2, 0), 2))
+        self.assertEqual((self.sel(), selection.get(1).page), ((0, 1, 1, 0), 2))
         self.assertEqual(self.gd.shared_selection.get(1).page, 2)
         # A press in the lower row of the set: that row active, the set the same
         epoch = seen[M.HOST_PAGE_EPOCH]
         self.run_commands(f"int\thostpage\tcell/13/press/{epoch}\t1", f"int\thostpage\tcell/13/press/{epoch}\t0")
-        self.assertEqual((self.sel(), self.seen[M.HOST_CELL_SELECTED]), ((0, 1, 3, 0), 13))
+        self.assertEqual((self.sel(), self.seen[M.HOST_CELL_SELECTED], self.commands.host_pages.gm.row), ((0, 1, 1, 0), 13, 3))
         # Back from the first set: the previous page's last row (its last set); zynthian's
         # page changes elsewhere: the set follows
         self.run_commands("int\thostpage\tpage/last\t0")
-        self.assertEqual(self.sel()[:3], (0, 1, 3))
+        self.assertEqual(self.sel()[:3], (0, 1, 1))
         selection.report_page(1, 5, 0)
-        self.assertEqual(self.sel(), (1, 0, 1, 0))
+        self.assertEqual(self.sel(), (1, 0, 0, 0))
         # Helm S12/S13 one window, the Reverb (one screen) one set of one row
         self.run_commands("int\thostpage\tpage/first\t3")
         self.report()
@@ -825,7 +710,7 @@ class GridModeTest(unittest.TestCase):
                 self.report()
                 self.assertEqual(pages._layout, followed, layout)
                 self.assertEqual(self.seen[M.HOST_PAGE_EPOCH] != epoch, before != followed, layout)
-                self.assertEqual((self.seen[M.HOST_PAGE_COLUMNS], self.seen[M.HOST_PAGE_COUNT]), (4, 6), "zynthian's screens either way")
+                self.assertEqual((self.seen[M.HOST_PAGE_COLUMNS], self.seen[M.HOST_PAGE_COUNT]), (8, 6), "zynthian's screens either way")
             epoch = self.seen[M.HOST_PAGE_EPOCH]
             self.report()
             self.assertEqual(self.seen[M.HOST_PAGE_EPOCH], epoch, "the same layout: the same epoch")
@@ -844,7 +729,7 @@ class GridModeTest(unittest.TestCase):
         selection.report_grid_row(1, 0, 3, 1, "grid44-mini")
         self.run_commands(GRID_SHOW)
         self.assertEqual(self.sel(), (3, 1, 1, 0))
-        self.assertEqual((self.seen[M.HOST_PAGE_COLUMNS], self.seen[M.HOST_CELL_SELECTED]), (4, 4))
+        self.assertEqual((self.seen[M.HOST_PAGE_COLUMNS], self.seen[M.HOST_CELL_SELECTED]), (8, 4))
         self.assertEqual(self.seen[M.HOST_CELL_NAME | 4 << 16], "p130")
         screen.queue.clear()
         self.run_commands("int\thostpage\tset\t0", "int\thostpage\tpage/first\t1")
@@ -974,9 +859,9 @@ class MiniSectionTest(unittest.TestCase):
         self.run_commands(*out)
 
     def test_mini_host_page(self):
-        """A row of 8 a Mini page (pots 1-4 columns 0-3, 5-8 columns 4-7), named after it; its
-        context buttons at 8 * rows + row * 4 + k; the same on the full surface's show"""
-        for show in (GRID_SHOW, show_line(6, 6, layout="grid")):
+        """A set of 8 a Mini page (pots 1-4 then 5-8), named after it; its context buttons after
+        the sets (8 * pages + page * 4 + k); the same cells on the strips and the full surface"""
+        for show in (GRID_SHOW, show_line(FULL)):
             self.setUp()
             self.mini(show=show)
             seen = self.seen
@@ -1089,19 +974,19 @@ class MiniSectionTest(unittest.TestCase):
         geometry = lambda: (self.seen[M.HOST_PAGE_COLUMNS], self.seen[M.HOST_PAGE_ROWS])  # noqa: E731
         self.assertEqual(geometry(), (8, 4))
         self.run_commands("int\thostpage\tpage/last\t3")
-        self.assertEqual((self.sel(), geometry()), ((3, 1, 1, 0), (4, 2)))
+        self.assertEqual((self.sel(), geometry()), ((3, 1, 1, 0), (8, 2)))
         self.assertEqual(self.seen[M.HOST_CELL_KIND | 40 << 16], 0, "no button cells left over")
         self.run_commands("int\thostpage\tpage/first\t4")
         self.assertEqual((self.sel(), geometry()), ((4, 0, 0, 1), (8, 4)))
         self.run_commands("int\thostpage\tpage/last\t4")
         self.assertEqual(self.sel(), (4, 3, 3, 1), "the last Mini page")
         self.run_commands("int\thostpage\tpage/first\t5")
-        self.assertEqual((self.sel(), geometry()), ((5, 0, 0, 2), (4, 1)))
+        self.assertEqual((self.sel(), geometry()), ((5, 0, 0, 2), (8, 1)))
         self.assertEqual(self.seen[M.HOST_CELL_NAME], "steps0")
         self.run_commands("int\thostpage\tsection\t1", "int\thostpage\tset\t2")
         self.assertEqual((self.sel(), geometry()), ((4, 2, 2, 1), (8, 4)))
         self.run_commands("int\thostpage\tsection\t0")
-        self.assertEqual((self.sel(), geometry()), ((0, 0, 0, 0), (4, 4)))
+        self.assertEqual((self.sel(), geometry()), ((0, 0, 0, 0), (8, 4)))
 
     def test_selection_shared_with_the_grid_layout(self):
         """A Mini row is the Qt Grid layout's page (slot, page) of the source, either pot row"""
@@ -1169,6 +1054,138 @@ class MiniSectionTest(unittest.TestCase):
         self.cell(43, epoch, "press")
         self.assertEqual(self.proc.switches, [(300, 9, True), (300, 9, False), (303, 12, True), (303, 12, False)])
         self.assertEqual((mute.value, self.proc.zengine.presses), (0, []), "pushed, not pressed as pads too")
+
+
+@unittest.skipUnless(grid_model_available(), f"no Grid model in {zynstubs.UI_DIR}")
+class PlacementTest(unittest.TestCase):
+    """zynthian places the cells on the surface the core announces (HostPageSurface): each
+    cell's pad (HostCellPad), each set's encoders (HostSetSlot), the navigation cells of an 8 x 8
+    surface; the admin option Mirror screen / Pack for surface (an Anton source always mirrored)"""
+
+    setUp = HostPagesTest.setUp
+    run_commands = HostPagesTest.run_commands
+    report = HostPagesTest.report
+    sel = GridModeTest.sel
+    cell = MiniSectionTest.cell
+
+    def placement(self, value):
+        from zyngine import zynthian_ctrl_paging as paging
+        paging.configure_placement(value)
+        self.addCleanup(paging.configure_placement, paging.MIRROR)
+
+    def paging8(self):
+        from zyngine import zynthian_ctrl_paging as paging
+        owner = object()
+        paging.announce(owner, 8)
+        self.addCleanup(paging.withdraw, owner)
+
+    def test_jam_full_mirror(self):
+        """The screen's page in pad rows 2-5, columns 1-4; the section's host pages in row 1 and the
+        sections in row 8 (toggles, on: the shown one; a press selects it); a strip under each pad
+        of the active set"""
+        self.run_commands(show_line(FULL))
+        seen = self.seen
+        self.report()
+        self.assertEqual([pad(seen, c) for c in (0, 3, 4, 15, 16)], [(0, 1), (3, 1), (0, 2), (3, 4), None])
+        self.assertEqual((set_slots(seen, 0), set_slots(seen, 2)), ([0, 1, 2, 3, -1, -1, -1, -1], [8, 9, 10, 11, -1, -1, -1, -1]))
+        # Helm's 4 host pages in row 1, the 3 sections in row 8
+        self.assertEqual(cells(seen, M.HOST_CELL_NAME, 112, 5), ["Helm S0/S1/S2/S3", "Helm S4/S5/S6/S7", "Helm S8/S9/S10/S11",
+                                                                  "Helm S12/S13", ""])
+        self.assertEqual(cells(seen, M.HOST_CELL_KIND, 112, 5), [3, 3, 3, 3, 0])
+        self.assertEqual(cells(seen, M.HOST_CELL_ON, 112, 4), [True, False, False, False])
+        self.assertEqual([pad(seen, c) for c in range(112, 116)], [(x, 0) for x in range(4)])
+        self.assertEqual(cells(seen, M.HOST_CELL_NAME, 120, 4), ["Helm", "Reverb", "Mixer", ""])
+        self.assertEqual([pad(seen, c) for c in range(120, 123)], [(x, 7) for x in range(3)])
+        self.assertEqual(seen[M.HOST_CELL_COLOR | 121 << 16], self.commands.host_pages.slot_color(1), "the section's colour")
+        self.assertEqual(seen[M.HOST_CELL_SET | 112 << 16], 0, "drawn as the active set's")
+        # A press on a page's cell, a section's cell
+        epoch = seen[M.HOST_PAGE_EPOCH]
+        self.cell(114, epoch, "press")
+        self.assertEqual((self.sel(), self.gd.shared_selection.get(1).page), ((2, 0, 0, 0), 8))
+        self.assertEqual(cells(seen, M.HOST_CELL_ON, 112, 4), [False, False, True, False])
+        self.cell(121, seen[M.HOST_PAGE_EPOCH], "press")
+        self.assertEqual(self.sel(), (4, 0, 0, 1))
+        self.assertEqual(cells(seen, M.HOST_CELL_NAME, 112, 2), ["Reverb Room", ""], "the Reverb's host pages")
+        self.assertEqual(cells(seen, M.HOST_CELL_ON, 120, 3), [False, True, False])
+
+    def test_surface_switch(self):
+        """The strips, then the full surface (show off, show on + its surface): a new epoch, the
+        cells on pads; the strips again: none"""
+        self.run_commands(show_line())
+        self.report()
+        epoch = self.seen[M.HOST_PAGE_EPOCH]
+        self.assertEqual((pad(self.seen, 0), self.seen[M.HOST_CELL_KIND | 112 << 16]), (None, 0))
+        self.run_commands(SHOW_OFF, show_line(FULL))
+        self.report()
+        self.assertNotEqual(self.seen[M.HOST_PAGE_EPOCH], epoch)
+        self.assertEqual((pad(self.seen, 0), self.seen[M.HOST_CELL_KIND | 112 << 16]), ((0, 1), 3))
+        self.run_commands(SHOW_OFF, show_line())
+        self.report()
+        self.assertEqual((pad(self.seen, 0), self.seen[M.HOST_CELL_KIND | 112 << 16]), (None, 0))
+
+    def test_jam_full_pack_paging_8(self):
+        """Pack for surface: 4 x 2 windows side by side, 6 a host page (Helm's S0-S11 across the
+        screen's pages 1-3); the set moves across the screen's pages in the same host page (the same
+        epoch)"""
+        self.placement("pack")
+        self.paging8()
+        self.run_commands(show_line(FULL))
+        seen = self.seen
+        self.report()
+        self.assertEqual((seen[M.HOST_PAGE_COUNT], seen[M.HOST_SET_COUNT]), (4, 6))
+        self.assertEqual(cells(seen, M.HOST_PAGE_NAME, 0, 2),
+                         ["Helm S0/S1/S2/S3/S4/S5/S6/S7/S8/S9/S10/S11", "Helm S12/S13"])
+        self.assertEqual([pad(seen, 8 * s) for s in range(6)], [(0, 1), (4, 1), (0, 3), (4, 3), (0, 5), (4, 5)])
+        self.assertEqual(cells(seen, M.HOST_CELL_NAME, 40, 4), ["p100", "mode10", "toggle10", "float10"])
+        self.assertEqual(set_slots(seen, 1), list(range(8, 16)))
+        epoch = seen[M.HOST_PAGE_EPOCH]
+        self.run_commands("int\thostpage\tset\t3")
+        self.assertEqual((self.sel(), self.gd.shared_selection.get(1).page, seen[M.HOST_PAGE_EPOCH]), ((0, 3, 3, 0), 6, epoch))
+        # A turn on a cell of another screen page: its controller
+        self.cell(40, epoch, "turn 3")
+        self.assertEqual(self.state.synth.controllers_dict["p100"].value, 67)
+        # Mirror again: a page a host page
+        from zyngine import zynthian_ctrl_paging as paging
+        paging.configure_placement(paging.MIRROR)
+        self.report()
+        self.assertEqual((seen[M.HOST_PAGE_COUNT], seen[M.HOST_SET_COUNT], self.sel()), (6, 2, (1, 1, 1, 0)))
+
+    def test_mk2(self):
+        """The Mk2's 4 x 4 pads: the screen's page, no navigation pads; encoders 1-4 a screen
+        (paging 4), 1-8 the window (paging 8)"""
+        self.run_commands(show_line(MK2))
+        seen = self.seen
+        self.report()
+        self.assertEqual([pad(seen, c) for c in (0, 5, 15)], [(0, 0), (1, 1), (3, 3)])
+        self.assertEqual((seen[M.HOST_CELL_KIND | 112 << 16], set_slots(seen, 1)), (0, [4, 5, 6, 7, -1, -1, -1, -1]))
+        self.paging8()
+        self.report()
+        self.assertEqual(set_slots(seen, 1), list(range(8, 16)))
+
+    def test_anton_mini_mirrored(self):
+        """An Anton source's pages are designed layouts: mirrored with Pack too. On the JAM a row of
+        8 a Mini page, the active one's context buttons in row 8's pads 1-4, the sections in 5-8;
+        on the Mk2 a Mini page 4 x 2 with its buttons below"""
+        self.placement("pack")
+        epoch = MiniSectionTest.mini(self, show=show_line(FULL))
+        seen = self.seen
+        self.assertEqual(self.sel(), (2, 0, 0, MINI_SECTION), "Helm's 14 screens packed on 2 host pages")
+        self.assertEqual([pad(seen, c) for c in (0, 7, 8, 31)], [(0, 1), (7, 1), (0, 2), (7, 4)])
+        self.assertEqual([pad(seen, c) for c in range(32, 36)], [(x, 7) for x in range(4)], "Main's buttons")
+        self.assertEqual(pad(seen, 36), None, "Upper's: not the active set")
+        self.assertEqual([pad(seen, c) for c in range(120, 124)], [(x, 7) for x in range(4, 8)])
+        self.assertEqual(cells(seen, M.HOST_CELL_NAME, 120, 4), ["Helm", "Mini", "Reverb", "Mixer"])
+        self.assertEqual(set_slots(seen, 2), list(range(16, 24)))
+        # Lower the active set: its buttons on the pads
+        self.cell(20, epoch, "press")
+        self.report()
+        self.assertEqual(([pad(seen, c) for c in (32, 40)], seen[M.HOST_PAGE_EPOCH]), ([None, (0, 7)], epoch))
+        # The Mk2: Main 4 x 2, its buttons in row 3
+        self.run_commands(SHOW_OFF, show_line(MK2))
+        self.report()
+        self.assertEqual(self.seen[M.HOST_SET_COUNT], 1)
+        self.assertEqual([pad(self.seen, c) for c in (0, 3, 4, 7, 8, 11)], [(0, 0), (3, 0), (0, 1), (3, 1), (0, 2), (3, 2)])
+        self.assertEqual(cells(self.seen, M.HOST_CELL_NAME, 8, 1), ["L Pad"])
 
 
 ANTON_DATA = zynstubs.UI_DIR / "tests" / "unit" / "data" / "anton"
@@ -1477,7 +1494,7 @@ class AntonLiveTest(unittest.TestCase):
         epoch = self.source("mk2")
         gm = self.commands.host_pages.gm
         seen = self.seen
-        self.assertEqual((seen[M.HOST_PAGE_COLUMNS], seen[M.HOST_PAGE_SELECTED]), (6, STEP_PAGE))
+        self.assertEqual((seen[M.HOST_PAGE_COLUMNS], seen[M.HOST_PAGE_SELECTED]), (8, STEP_PAGE))
         self.assertEqual(cells(seen, M.HOST_CELL_NAME, 0, 6), [str(i) for i in range(1, 7)])
         self.assertEqual(cells(seen, M.HOST_CELL_COLOR, 0, 6), [ON, ON, ON, OFF, ON, ON])
         self.engine.recolor("2", "03A598")
@@ -1572,36 +1589,8 @@ class JamEndToEndTest(unittest.TestCase):
         self.advance(200)
         notifications = self.bridge.take_notifications()
         self.assertTrue(any(n.startswith("Surface: ") for n in notifications), notifications)
-        # The core's surface: the Grid layout (DBM b7c473e: HostPageShow 6/6/6/1/grid) or 8 x 6
-        if self.bridge.commands.host_pages.grid_mode:
-            self.grid_surface()
-        else:
-            self.default_surface()
+        self.full_surface()
         self.assertEqual(self.bridge.core_errors(), [])
-
-    def default_surface(self):
-        """The 8 x 6 surface (HostPageShow 8/6/8/1/default): zynthian's pages, two to a row"""
-        mixer, osc = self.led(1, 1), self.led(6, 1)
-        self.assertEqual(self.led(0, 1), mixer + 1, "the selected cell (page 0, its first)")
-        # A press on mode1 (cell 5): the screen selects page 1 and the cell; the JAM follows
-        self.pad(5, 1)
-        self.advance(100)
-        self.assertEqual(self.gd.shared_selection.get(1)[1:3], (1, 1))
-        self.assertEqual(self.led(5, 1), osc + 2, "mode1 is the selected cell")
-        self.assertEqual(self.state.synth.controllers_dict["mode1"].get_value2label(), "square", "a list steps")
-        # The screen changes the selection: the JAM follows
-        self.gd.shared_selection.report_page(1, 2, 0)
-        self.advance(100)
-        self.assertEqual(self.led(0, 2), osc + 2)
-        # Strip 1 turns row 2's first cell (p20) by its travel
-        p20 = self.state.synth.controllers_dict["p20"]
-        self.strip(0)
-        self.assertGreater(p20.value, 64)
-        # PAGE RIGHT: the second window, its first page on the screen
-        self.cc(93, 127)
-        self.cc(93, 0)
-        self.advance(100)
-        self.assertEqual(self.gd.shared_selection.get(1).page, 12)
 
     def strip(self, index):
         """A swipe up on strip index (0-7) by its travel"""
@@ -1612,10 +1601,11 @@ class JamEndToEndTest(unittest.TestCase):
         self.cc(20 + index, 0)
         self.advance(100)
 
-    def grid_surface(self):
-        """The Grid layout (HostPageShow 6/6/6/1/grid): zynthian's screens a row of a 4 x 4 page
-        (Helm's 14 screens: pages of 4 rows) in pad rows 2-5 x pad columns 1-4 (cell = row * 4 +
-        column), the active set's cells on strips 1-8 (1-4 its upper row, 5-8 its lower one)"""
+    def full_surface(self):
+        """The full surface (HostPageSurface 8 8 8), mirrored: zynthian's screens a row of a 4 x 4
+        page (Helm's 14 screens: pages of 4 rows) in pad rows 2-5 x pad columns 1-4, the section's
+        host pages in pad row 1, the sections in row 8; the active set's cells on strips 1-8 (one
+        row: the strips under its pads; two rows: 1-4 its upper row, 5-8 its lower one)"""
         synth = self.state.synth.controllers_dict
         selection = self.gd.shared_selection
         # Row 0 (S0: p00 mode0 toggle0 float0) active, its first cell selected (a level up); each

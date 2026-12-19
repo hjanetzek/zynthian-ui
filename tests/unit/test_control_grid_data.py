@@ -1,5 +1,5 @@
-"""zyngui.zynthian_control_grid_data: chain control's pages as a grid (layouts, window, selection,
-cells, polling)."""
+"""zyngui.zynthian_control_grid_data: chain control's pages, the cells' kinds and values, the value
+math, the value watcher, the section colours and the shared selection."""
 
 from zyngine.zynthian_controller import zynthian_controller as Controller
 from zyngui import zynthian_control_grid_data as g
@@ -31,151 +31,91 @@ def test_origin_and_list_index():
     assert g.cell_list_index(lst) == (1, 3)
 
 
-def test_4x6_window_follows_selection():
-    grid = g.ControlGrid("grid4x6")
-    grid.set_pages(pages(10), 0)
-    assert len(grid.cells) == 24 and grid.total_rows == 10 and grid.first_row == 0
-    assert grid.cells[0].zctrl.symbol == "p0c0" and grid.cells[23].zctrl.symbol == "p5c3"
-    grid.select(7)
-    assert grid.first_row == 2 and grid.selected_row == 5
-    grid.move(-1)
-    assert grid.first_row == 2 and grid.selected_row == 4
-    grid.select(0)
-    assert grid.first_row == 0
+class Cell:
+    """A consumer's cell (ValueWatcher: id and zctrl)"""
+
+    def __init__(self, id_, zctrl):
+        self.id = id_
+        self.zctrl = zctrl
 
 
-def test_8x6_two_pages_a_row():
-    grid = g.ControlGrid("grid8x6")
-    grid.set_pages(pages(15), 3)
-    assert len(grid.cells) == 48 and grid.total_rows == 8
-    assert grid.selected_row == 1 and grid.selected_half == 1
-    assert grid.cells[4].zctrl.symbol == "p1c0"     # row 0, right half: page 1
-    grid.select(14)
-    assert grid.first_row == 2 and grid.selected_row == 5 and grid.selected_half == 0
-    # page 15 does not exist: the last row's right half is empty
-    assert all(c.zctrl is None and c.page == -1 for c in grid.cells[44:48])
-
-
-def test_short_pages_and_few_pages():
-    grid = g.ControlGrid("grid4x6")
-    grid.set_pages(pages(2, per=2), 1)
-    assert grid.cells[1].zctrl is not None and grid.cells[2].zctrl is None
-    assert grid.cells[2].page == 0
-    assert all(c.page == -1 for c in grid.cells[8:])
-    assert grid.scroll(3) is False
-
-
-def test_layout_switch_keeps_selection():
-    grid = g.ControlGrid("grid4x6")
-    grid.set_pages(pages(20), 13)
-    grid.set_layout("grid8x6")
-    assert grid.selected == 13 and grid.selected_row >= 0 and len(grid.cells) == 48
+def cells_of(pp):
+    return [Cell(p * 4 + k, z) for p, page in enumerate(pp) for k, z in enumerate(page.zctrls)]
 
 
 def test_watcher_compares_values_and_leaves_is_dirty():
-    grid = g.ControlGrid("grid4x6")
     pp = pages(3)
-    grid.set_pages(pp, 0)
-    events = []
-    grid.add_listener(lambda e, d: events.append((e, d)))
+    cells = cells_of(pp)
     w = g.ValueWatcher()
-    assert grid.poll(w) == [] and events == []      # the first look: all seen
+    assert w.changed(cells) == []      # the first look: all seen
     pp[1].zctrls[2].set_value(64)
-    changed = grid.poll(w)
+    changed = w.changed(cells)
     assert [c.id for c in changed] == [6] and pp[1].zctrls[2].is_dirty   # the flag stays
-    assert events[0][0] == "values"
-    assert grid.poll(w) == []
+    assert w.changed(cells) == []
     w2 = g.ValueWatcher()
-    grid.poll(w2)
+    w2.changed(cells)
     pp[0].zctrls[0].set_value(5)
-    assert [c.id for c in grid.poll(w)] == [0] and [c.id for c in grid.poll(w2)] == [0]
-
+    assert [c.id for c in w.changed(cells)] == [0] and [c.id for c in w2.changed(cells)] == [0]
 
 
 def test_watcher_sees_an_engine_range_change_at_the_same_value():
     # upstream b7bf1201 / c615f57d: the jalv engine sets a dynamic range controller's range and
     # labels (zynthian_controller.set_engine_range); the value can stay while the cell's labels,
     # arc and text change
-    grid = g.ControlGrid("grid4x6")
-    pp = pages(1)
-    pp[0].zctrls[0] = z = ctrl("dyn", value_min=-1, value_max=1, value=0, value_default=0, is_trigger=True)
+    z = ctrl("dyn", value_min=-1, value_max=1, value=0, value_default=0, is_trigger=True)
     z.send_feedback = lambda: None
-    grid.set_pages(pp, 0)
+    cells = [Cell(0, z)]
     w = g.ValueWatcher()
-    assert grid.poll(w) == []
+    assert w.changed(cells) == []
     z.set_engine_range(0, 3, 0)                         # a range, the value stays 0
-    assert [c.id for c in grid.poll(w)] == [0]
-    assert grid.poll(w) == []
+    assert [c.id for c in w.changed(cells)] == [0]
+    assert w.changed(cells) == []
     z.set_engine_range(0, 3, 0, {0: "Sine", 1: "Saw", 2: "Square", 3: "Noise"})   # labelled now
     assert z.labels == ["Sine", "Saw", "Square", "Noise"]
-    assert [c.id for c in grid.poll(w)] == [0]
+    assert [c.id for c in w.changed(cells)] == [0]
     z.set_engine_range(0, 3, 0, {0: "Sine", 1: "Saw", 2: "Square", 3: "Noise"})   # the same again
-    assert grid.poll(w) == []
+    assert w.changed(cells) == []
     z.set_engine_range(None, None, None)                # a nudge again: value 0, trigger
-    assert [c.id for c in grid.poll(w)] == [0]
-
-def test_events_structure_and_state():
-    grid = g.ControlGrid("grid4x6")
-    grid.set_pages(pages(10), 0)
-    events = []
-    grid.add_listener(lambda e, d: events.append(e))
-    grid.select(3)
-    grid.select(8)
-    assert events == ["state", "structure"]
+    assert [c.id for c in w.changed(cells)] == [0]
 
 
-def test_input_and_anchor():
-    grid = g.ControlGrid("grid4x6")
-    pp = pages(4)
-    pp[1].zctrls[1] = ctrl("t", labels=["off", "on"])
-    grid.set_pages(pp, 0)
-    assert grid.selected_zctrl is pp[0].zctrls[0]
-    asked = []
-    grid.on_select = asked.append
-    grid.select_cell(5)
-    assert asked == [1] and grid.selected == 0      # the owner selects
-    grid.on_select = None
-    grid.select_row(2)
-    assert grid.selected == 2 and grid.page_of_zctrl(pp[2].zctrls[3]) == 2
-    assert grid.turn(0, 3) is pp[0].zctrls[0] and pp[0].zctrls[0].value > 0
-    v = pp[1].zctrls[1].value
-    grid.press(5)
-    assert pp[1].zctrls[1].value != v
-    assert g.cell_items(pp[1].zctrls[1])[1][0] == "on"
+def test_turn_and_press():
+    math = g.ValueMath()
+    z = ctrl("a")
+    assert math.turn(z, 3) is z and z.value > 0
+    t = ctrl("t", labels=["off", "on"])
+    v = t.value
+    math.press(t)
+    assert t.value != v
+    assert g.cell_items(t)[1][0] == "on"
+    assert math.press(None) is None and math.set_default(None) is None
 
 
 def test_press_steps_float_lists_and_wraps():
-    grid = g.ControlGrid("grid4x6")
-    pp = pages(1)
+    math = g.ValueMath()
     z = ctrl("w", labels=["a", "b", "c", "d"], ticks=[0.0, 0.10000000149011612, 0.20000000298023224,
                                                      0.30000001192092896], value=0.3, is_integer=False)
     z.set_value(0.3)
-    pp[0].zctrls[0] = z
-    grid.set_pages(pp, 0)
     assert z.get_value2label() == "d"
-    grid.press(0)
+    math.press(z)
     assert z.get_value2label() == "a"
-    grid.press(0)
+    math.press(z)
     assert z.get_value2label() == "b"
-
 
 
 def test_press_fires_triggers_without_ticks():
     # LV2 pprops:trigger ports since upstream 4a774b18: no labels, so no ticks; a nudge trigger
     # rests between its minimum and maximum
-    grid = g.ControlGrid("grid4x6")
-    pp = pages(1)
-    pp[0].zctrls[0] = nudge = ctrl("n", value_min=-1, value_max=1, value=0, value_default=0, is_trigger=True)
+    math = g.ValueMath()
+    nudge = ctrl("n", value_min=-1, value_max=1, value=0, value_default=0, is_trigger=True)
     # a one-shot as the jalv engine makes it (labels ["trig"], resting at its minimum)
-    pp[0].zctrls[1] = shot = ctrl("s", labels=["trig"], value_min=0, value_max=1, value=0, value_default=0,
-                                  is_trigger=True)
-    grid.set_pages(pp, 0)
+    shot = ctrl("s", labels=["trig"], value_min=0, value_max=1, value=0, value_default=0, is_trigger=True)
     sent = []
     for z in (nudge, shot):
         z.send_value = lambda send=True, z=z: sent.append((z.symbol, z.value))
     assert nudge.ticks is None and nudge.is_nudge_trigger()
-    assert grid.press(0) is nudge
-    assert grid.press(1) is shot
+    assert math.press(nudge) is nudge
+    assert math.press(shot) is shot
     assert sent == [("n", 1), ("s", 1)]
     assert nudge.value == 0     # rests again
 
@@ -264,7 +204,7 @@ def test_grid_pages_sections_and_rows():
     dicts = [{"title": i.title, "separator": i.separator, "header": i.header, "data": i.data} for i in items]
     assert [p.title for p in g.grid_pages(dicts)[0]] == [p.title for p in pages]
     pages, selected = g.chain_pages(chain, procs, procs[0])
-    assert selected == 2 and g.first_slot(pages[6]) == 0 and g.first_slot(pages[5]) == -1
+    assert selected == 2
 
 
 def test_processor_colours_without_chain_controllers():
@@ -292,100 +232,60 @@ def test_section_colors():
     assert g.chain_color() == g.DEFAULT_CHAIN_COLOR
 
 
-# The window by whole windows (a controller's pages), the selected cell
-
-def test_paged_window():
-    grid = g.ControlGrid("grid8x6", paged=True)
-    grid.set_pages(pages(27), 0)
-    assert grid.total_rows == 14 and grid.window_count == 3 and grid.window == 0
-    grid.select(12)
-    assert grid.first_row == 6 and grid.window == 1 and grid.shown_pages == list(range(12, 24))
-    grid.select(26)
-    assert grid.first_row == 12 and grid.shown_pages == [24, 25, 26]    # not clamped back to row 8
-    assert grid.scroll_to(7) and grid.first_row == 6
-    unpaged = g.ControlGrid("grid8x6")
-    unpaged.set_pages(pages(27), 26)
-    assert unpaged.first_row == 8
-
-
-def test_selected_slot():
-    grid = g.ControlGrid("grid8x6")
-    pp = pages(4)
-    pp[1].zctrls[0] = None
-    grid.set_pages(pp, 0)
-    assert grid.selected_slot == 0 and grid.selected_cell == 0
-    events = []
-    grid.add_listener(lambda e, d: events.append(e))
-    grid.select(1)
-    assert grid.selected_slot == 1 and grid.selected_cell == 5      # its first controller
-    assert grid.select_slot(3) and grid.selected_cell == 7 and events == ["state", "state"]
-    assert grid.select(1, 2) and grid.selected_slot == 2
-    assert grid.select(3, 1) and grid.selected_cell == 13
-    grid.set_pages(pp, 2, slot=3)
-    assert grid.selected_cell == 11
-
-
 # turn_travel: a strip's travel
 
 def test_turn_travel_continuous_and_fine():
-    grid = g.ControlGrid("grid4x6")
-    pp = pages(1)
-    pp[0].zctrls[0] = z = ctrl("f", value_min=0.0, value_max=2.0, value=0.0, is_integer=False)
-    grid.set_pages(pp, 0)
-    assert grid.turn_travel(0, 127) is z and z.value == 2.0
-    grid.turn_travel(0, -127, fine=True)
+    math = g.ValueMath()
+    z = ctrl("f", value_min=0.0, value_max=2.0, value=0.0, is_integer=False)
+    assert math.turn_travel(z, 127) is z and z.value == 2.0
+    math.turn_travel(z, -127, fine=True)
     assert abs(z.value - 1.8) < 1e-9
-    assert grid.turn_travel(0, 0) is None
+    assert math.turn_travel(z, 0) is None
 
 
 def test_turn_travel_integers_accumulate():
-    grid = g.ControlGrid("grid4x6")
-    pp = pages(1)
-    pp[0].zctrls[0] = z = ctrl("i", value_min=0, value_max=4, value=0)
-    grid.set_pages(pp, 0)
+    math = g.ValueMath()
+    z = ctrl("i", value_min=0, value_max=4, value=0)
     # 5 values: one step per 127 / 4 = 31.75 of travel
     for _ in range(3):
-        grid.turn_travel(0, 10)
+        math.turn_travel(z, 10)
     assert z.value == 0
-    grid.turn_travel(0, 2)
+    math.turn_travel(z, 2)
     assert z.value == 1
-    grid.turn_travel(0, -1)     # the direction turns: the rest is dropped
+    math.turn_travel(z, -1)     # the direction turns: the rest is dropped
     assert z.value == 1
-    grid.turn_travel(0, 127)
+    math.turn_travel(z, 127)
     assert z.value == 4
     # a full-range integer (0..127): one step per unit of travel
-    pp[0].zctrls[1] = w = ctrl("w")
-    grid.set_pages(pp, 0)
-    grid.turn_travel(1, 1)
+    w = ctrl("w")
+    math.turn_travel(w, 1)
     assert w.value == 1
-    grid.turn_travel(1, 1, fine=True)
+    math.turn_travel(w, 1, fine=True)
     assert w.value == 1
 
 
 def test_turn_travel_lists_toggles_triggers():
-    grid = g.ControlGrid("grid4x6")
-    pp = pages(1)
-    pp[0].zctrls[0] = wave = ctrl("l", labels=["a", "b", "c", "d", "e"])
-    pp[0].zctrls[1] = tog = ctrl("t", labels=["off", "on"])
-    pp[0].zctrls[2] = trig = ctrl("x", labels=["go"])
-    grid.set_pages(pp, 0)
-    grid.turn_travel(0, 20)
+    math = g.ValueMath()
+    wave = ctrl("l", labels=["a", "b", "c", "d", "e"])
+    tog = ctrl("t", labels=["off", "on"])
+    trig = ctrl("x", labels=["go"])
+    math.turn_travel(wave, 20)
     assert wave.get_value2label() == "a"
-    grid.turn_travel(0, 12)     # 32 > 127 / 4
+    math.turn_travel(wave, 12)     # 32 > 127 / 4
     assert wave.get_value2label() == "b"
     wave.set_value(wave.ticks[3])   # changed elsewhere: no rest
-    grid.turn_travel(0, 31)
+    math.turn_travel(wave, 31)
     assert wave.get_value2label() == "d"
-    grid.turn_travel(1, 100)
+    math.turn_travel(tog, 100)
     assert tog.get_value2label() == "off"
-    grid.turn_travel(1, 30)
+    math.turn_travel(tog, 30)
     assert tog.get_value2label() == "on"
-    assert grid.turn_travel(2, 127) is None and trig.value == trig.value_min
+    assert math.turn_travel(trig, 127) is None and trig.value == trig.value_min
     # a detent drops the rest
-    grid.turn_travel(0, 31)
-    grid.turn(0, -1)
+    math.turn_travel(wave, 31)
+    math.turn(wave, -1)
     v = wave.value
-    grid.turn_travel(0, 1)
+    math.turn_travel(wave, 1)
     assert wave.value == v
 
 
@@ -475,10 +375,6 @@ def test_chain_controller_pages_named_with_gaps():
     assert [(p.title, p.section, p.section_index) for p in pages[:3]] == [
         ("Perform", "Chain", 0), ("Empty", "Chain", 0), ("S0", "Helm", 1)]
     assert pages[0].zctrls == [synth.controllers_dict["s21"], None, None, fx.controllers_dict["wet"]]
-    # grid8x6: two pages a row
-    grid = g.ControlGrid("grid8x6")
-    grid.set_pages(pages, 0)
-    assert grid.page_at(0, 0) == 0 and grid.page_at(0, 1) == 1 and grid.page_at(1, 0) == 2
     # the page shown is selected when the list is built again
     rp.set_shown(1)
     assert g.chain_page_items(chain, procs, synth)[1] == 2

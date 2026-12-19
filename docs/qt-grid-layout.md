@@ -643,13 +643,14 @@ column. Envelope cells: the first stage's controller only.
 - right: its bindings, each a row: the source's name and live value (a tap: a ZM LFO's rate and
   shape), the depth as a bipolar fader (drag; the middle is 0, snaps there within ±0.03; wheel:
   ±0.01), "Mod" / "Set" (mode), "✕" (remove); under them the sources not bound yet (a tap binds
-  at +0.50), "+ New LFO" (a ZM LFO, 1 Hz sine, bound, in the current modulation chain or a new one:
-  docs/modulation.md "ZM modulators"), "Learn source..." (the learn mode's
-  source stage for this controller: move a lane or a MIDI CC);
+  at +0.50), "Add Modulator" (SELECT: a modulation chain if there are several, the modulator
+  picker of ADD → Modulation, its output bound and selected: docs/modulation.md "UX"), "Learn
+  source..." (the learn mode's source stage for this controller: move a lane or a MIDI CC);
 - a controller that can't be modulated says why (`unsupported_reason`: file, trigger, no range,
   "<engine> doesn't take modulation ...");
 - encoders while shown: 0 the base, 1 the selected binding's depth (0.01 per detent), 2 the
-  selected binding; BACK closes.
+  selected binding; keys: ↑ ↓ the binding, ← → its depth (0.05), SELECT "Add Modulator"; BACK
+  closes.
 
 **Learn modulation** (in zynthian's learn flow): the CUIA `LEARN_MODULATION` (chain control's
 `cuia_learn_modulation`), or "Modulation" on the MIDI learn banner while MIDI learning. The banner

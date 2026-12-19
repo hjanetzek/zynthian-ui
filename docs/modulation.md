@@ -244,7 +244,7 @@ modulation chain one whose strip is an **MM** processor, the **modulation strip*
 - **ZM modulators** (M2): in ADD → Modulation's categories (LFO, Random, MIDI) and "Add
   modulator"; their controllers on the chain's control pages; their outputs on the slot's
   "Lanes" page ("bind to...") and in the source picker, grouped by modulation chain. The detail
-  view's "New LFO" and MIDI CC learn make them ("ZM modulators").
+  view's "Add Modulator" (any modulator) and MIDI CC learn make them ("ZM modulators").
 - **Chain pane** (chain control's side column, daw layout): a modulation chain's modulators (each
   with how many targets it has) and its strip; under the processors of other chains their
   modulations ("The chain pane", below).
@@ -639,10 +639,29 @@ exact three-touch path and screenshots' context: docs/qt-grid-layout.md "Modulat
 - **Detail view** of one controller (long press in the Grid layout, the controller options'
   "Modulation..." anywhere): its bindings with depth (bipolar fader), mode (modulate / set) and
   remove; the sources to add, the chain's lanes first, then the modulation chains' sources (ZM
-  modulators, CV outputs; a group per chain), other chains' lanes, "New LFO" (a ZM LFO in the
-  current modulation chain, or a new one), "Learn source..."; a ZM LFO's or Random's binding
+  modulators, CV outputs; a group per chain), other chains' lanes, "Add Modulator" (below),
+  "Learn source..."; a ZM LFO's or Random's binding
   offers its rate (and the LFO's shape); its MIDI learn; why not, for controllers that can't be
-  modulated (`zctrl.supports_modulation()`).
+  modulated (`zctrl.supports_modulation()`). Keys: SELECT "Add Modulator", ↑ ↓ the binding, ← →
+  its depth (0.05); encoders 0 the base, 1 the depth, 2 the binding; BACK closes.
+- **"Add Modulator"** (the detail view, Qt): a new modulator bound to the controller.
+  1. Where it goes (`modulator_destinations`, the one place of this rule): no modulation chain: a
+     new one ("Modulation"); exactly one: that one; several: a choice, their titles with the
+     current one first, then "New modulation chain...".
+  2. The modulator picker: ADD → Modulation's engine list (its categories: LFO, Random, MIDI,
+     Envelope, Sequencer, Utility, Lua Sources; the ZM built-ins and the LV2 modulators; the
+     "Disabled (N)" entries), as chain options' "Add modulator" (`ui.modify_chain` with an
+     `on_done` callback instead of showing the new processor).
+  3. Back to chain control of the controller's chain (the processor shown before) and its detail
+     view; the modulator's output (`modulator_outputs`: a ZM modulator's in their order, a
+     plugin's CV outputs while the renderer runs) bound at +0.50, modulate, and selected. Several
+     outputs the controller can take (ZM Note: gate, velocity, pitch, aftertouch; a plugin's CV
+     outputs): a choice, the first selected; BACK leaves the modulator unbound.
+  4. Refused (`binding_refusal`: a Python source onto a CV input, one writer per controller,
+     loops; no output the controller can take): "Can't bind <name>" with the reason, "Keep
+     <name>" (selected: it stays, to bind elsewhere: its lanes, the modulation matrix) or "Remove
+     <name>" (its modulation chain too when that was made for it and is empty now). A modulator
+     without outputs yet (a Lua Source registers its lanes later) stays, with a note.
 - **Learn modulation** (`LEARN_MODULATION`, or the MIDI learn banner's "Modulation"): touch /
   turn the target, then move a source (picked by itself when exactly one moves) or pick it from a
   list, or move a MIDI CC (a ZM MIDI CC modulator for that CC and channel, an existing one or a
@@ -660,8 +679,11 @@ The model, UI independent (`zyngui/zynthian_modulation_ui.py`, tests
 | `SourceTracker(manager, window=0.6, threshold=0.04)` | `sample(now)`, `latest(id)`, `is_moving(id)`, `moving()`, `ready` |
 | `list_sources(manager, chain_id, tracker, chain_manager, target=None)` | picker entries in order: `chain`, `modulation` and `other` (each by chain order, the chain's title as group name), `external`; each id, name, kind, group, groupName, chainId, bipolar, value, moving. CV outputs while the renderer runs; with a target only the sources it can take |
 | `lanes_of(manager, processor)`, `provides_lanes(processor)` | a source processor's lanes (its sources by `owner`) |
+| `modulator_outputs(manager, processor)` | a new modulator's outputs to bind, the main one first (CV outputs registered while the renderer runs) |
+| `modulator_destinations(chain_manager, zctrl)` | `[(label, chain_id)]` for "Add Modulator", `None` a new modulation chain; one entry: nothing to ask |
+| `binding_refusal(manager, source, zctrl)` | "" or why the source can't be bound to the controller |
 | `target_choices(processors, manager=None, source=None)` | `[(processor, [zctrl])]`: the controllers that take modulation, with the manager also the CV inputs (renderer), with a source only those it can be bound to |
-| `ControllerModulation(manager, zctrl)` | `supported`, `reason`, `bindings()`, `infos(tracker)`, `add(source_id, depth=0.5, mode)`, `set_depth(i, d)`, `nudge_depth(i, steps)`, `set_mode(i, mode)` / `toggle_mode(i)` (keeps its place), `remove(i)`, `new_lfo(rate, shape)` (a ZM LFO) |
+| `ControllerModulation(manager, zctrl)` | `supported`, `reason`, `bindings()`, `infos(tracker)`, `add(source_id, depth=0.5, mode)`, `set_depth(i, d)`, `nudge_depth(i, steps)`, `set_mode(i, mode)` / `toggle_mode(i)` (keeps its place), `remove(i)`, `new_lfo(rate, shape)` (a ZM LFO; the matrix's "New LFO", tests) |
 | `LearnModulation(manager, tracker, depth=0.5, on_bound, on_change)` | states `idle` / `target` / `source`: `start(target=None, source_id=None, chain_id=None)`, `set_target(zctrl)`, `pick_source(id)`, `midi_cc(chan, cc, val)`, `poll(now)` (the auto-pick), `candidates()`, `stop()`, `text()` |
 
 Auto-pick: once the tracker's history covers its window in the source stage, the sources moving

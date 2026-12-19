@@ -1113,9 +1113,14 @@ class GridModel:
     def active_rows(self):
         """The rows of the active set: the active row; on an unpacked page (row_screens) of a
         processor while a control surface pages more than a screen (8), the rows of the screens of
-        the active row's window (zynthian_ctrl_paging.window_screens: two screens, two rows)"""
+        the active row's window (zynthian_ctrl_paging.window_screens: two screens, two rows); on
+        an Anton Mini page (GridPage.mini) while 8 are paged, the page's rows (the window of 8 is
+        the 4 x 2 page: the source's ctrl_page_windows, the host pages' set)"""
         page = self.current_page
         slot = self.current_slot
+        if self.detail is None and page is not None and page.mini and slot is not None \
+                and slot.kind != SLOT_CHAIN and self.page_paging() > paging.SCREEN_SIZE:
+            return list(range(max(1, page.rows)))
         if self.detail is not None or page is None or not page.row_screens or slot is None \
                 or slot.kind == SLOT_CHAIN or not 0 <= self.row < len(page.row_screens):
             return [self.row]

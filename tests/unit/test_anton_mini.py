@@ -10,6 +10,7 @@ library is tests/unit/test_anton_engine.py's fake."""
 
 import json
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -37,6 +38,7 @@ class FakeEngine:
         self.widgets = ee().widgets_from_pages(pages, self.params)
         self.native = ee().native_pages(pages, self.params, self.widgets)
         self.name = name
+        self.widget_lock = threading.Lock()
         self.switches = []      # (control, pot, down)
         self.watches = []
         self.touches = []
@@ -51,6 +53,9 @@ class FakeEngine:
 
     def get_anton_pages(self):
         return self.native
+
+    def ctrl_page_windows(self, processor, size):
+        return ee().zynthian_engine_anton.ctrl_page_windows(self, processor, size)
 
     def page_screens(self, page):
         by_symbol = {p.symbol: p for p in self.params}
@@ -217,6 +222,82 @@ def test_mk2_presets_keep_the_6x6_grid():
     # an mk2 preset in the 4 x 2 layout: packed rows, as before
     m4, _ = model_of(4, 2, views_file=MK2)
     assert not any(p.native for p in m4.pages)
+
+
+# ---------------------------------------------------------------------------
+# Controller paging 8: a Mini page is the window of 8
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def size(monkeypatch):
+    """The controller paging size (the admin option; no driver announced)"""
+    from zyngine import zynthian_ctrl_paging as paging
+    monkeypatch.setattr(paging, "_announced", {})
+
+    def set_size(n):
+        monkeypatch.setattr(paging, "_configured", n)
+    set_size(4)
+    return set_size
+
+
+def test_paging_4_lights_one_row_of_a_mini_page(size):
+    m, proc = model_of()
+    assert m.active_rows() == [0]
+    m.row_select(1)
+    assert m.active_rows() == [1]
+
+
+def test_paging_8_lights_the_whole_mini_page(size):
+    size(8)
+    m, proc = model_of()
+    assert m.active_rows() == [0, 1]
+    assert {c.row for c in m.active_cells()} == {c.row for c in m.page_cells}
+    m.row_select(1)         # the encoders' row moves, the window stays the page
+    assert m.active_rows() == [0, 1] and m.row == 1
+
+
+def test_paging_8_windows_are_the_mini_pages(size):
+    from zyngine import zynthian_ctrl_paging as paging
+    m, proc = model_of()
+    eng = proc.engine
+    pages = [eng.page_screens(np["page_id"]) for np in eng.native]
+    count = len(eng.screens)
+    # paging 4: a screen a window, as before
+    assert paging.processor_windows(proc) == [[i] for i in range(count)]
+    size(8)
+    expected = sorted([w for w in pages if w], key=lambda w: w[0])
+    assert paging.processor_windows(proc) == expected
+    # (the Main page holds more than two screens: its pots and its context buttons)
+    assert len(expected[0]) > 2
+    proc.screen = expected[0][-1]
+    assert paging.processor_window(proc) == expected[0]
+    zs = paging.window_zctrls(proc)
+    screens = list(proc.get_ctrl_screens().values())
+    assert zs == [z for i in expected[0] for z in screens[i]]
+
+
+def test_paging_8_ctrl_page_steps_the_mini_pages(size):
+    from zyngine import zynthian_ctrl_paging as paging
+    size(8)
+    m, proc = model_of()
+    windows = paging.processor_windows(proc)
+    assert paging.move_window(proc, 1) and proc.screen == windows[1][0]
+    m.follow(proc, proc.screen)
+    assert m.pages[m.page].page_id == m.pages[1].page_id and m.active_rows() == [0, 1]
+    assert paging.move_window(proc, index=len(windows) - 1) and proc.screen == windows[-1][0]
+    assert not paging.move_window(proc, 1)
+    assert paging.move_window(proc, -len(windows)) and proc.screen == 0
+    m.follow(proc, 0)
+    assert m.page == 0
+
+
+def test_an_mk2_source_keeps_the_aligned_windows(size):
+    from zyngine import zynthian_ctrl_paging as paging
+    size(8)
+    m, proc = model_of(views_file=MK2)
+    count = len(proc.engine.screens)
+    assert paging.processor_windows(proc) == paging.aligned_windows(count, 8)
+    assert m.active_rows() == [m.row]
 
 
 def test_following_a_screen_of_buttons_only_shows_their_page():

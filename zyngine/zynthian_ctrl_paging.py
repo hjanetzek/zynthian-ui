@@ -39,7 +39,9 @@ The size, :func:`page_size`:
   start, :func:`configure` when the admin sets it), until zynthian detects the controller itself.
 
 The window is per processor: its controller screens (``get_ctrl_screens()``) and its current
-one (``get_current_screen_index()``). Chain controller pages are not part of it.
+one (``get_current_screen_index()``). Chain controller pages are not part of it. An engine may
+have windows of its own (``ctrl_page_windows(processor, size)``: lists of screen indexes, e.g.
+an Anton Mini source's pages, a 4 x 2 Mini page of 8 a window): :func:`processor_windows`.
 """
 
 import os
@@ -138,17 +140,58 @@ def _current(processor):
         return None
 
 
+def aligned_windows(count, size=None):
+    """The windows of `count` screens (window_screens), in order"""
+    windows = []
+    index = 0
+    while index < count:
+        window = window_screens(index, count, size) or [index]
+        windows.append(window)
+        index = window[-1] + 1
+    return windows
+
+
+def engine_windows(processor, count, size=None):
+    """The windows of the processor's engine (its ctrl_page_windows(processor, size): lists of
+    screen indexes), while more than a screen is paged; None: the aligned windows. Screens of no
+    engine window are windows of their own; the windows in the order of their first screens."""
+    if screens_per_window(size) <= 1:
+        return None
+    getter = getattr(getattr(processor, "engine", None), "ctrl_page_windows", None)
+    if not callable(getter):
+        return None
+    try:
+        own = getter(processor, page_size() if size is None else size)
+    except Exception:
+        return None
+    if not own:
+        return None
+    windows, seen = [], set()
+    for w in own:
+        w = sorted({i for i in w if 0 <= i < count} - seen)
+        if w:
+            windows.append(w)
+            seen.update(w)
+    windows += [[i] for i in range(count) if i not in seen]
+    return sorted(windows, key=lambda w: w[0])
+
+
+def processor_windows(processor, size=None):
+    """The processor's windows: its engine's (engine_windows), else the aligned ones"""
+    count = len(_screens(processor))
+    return engine_windows(processor, count, size) or aligned_windows(count, size)
+
+
 def processor_window(processor, size=None):
     """The screen indexes of the processor's window (its current screen's)"""
-    screens = _screens(processor)
-    return window_screens(_current(processor), len(screens), size)
+    current = _current(processor)
+    return next((w for w in processor_windows(processor, size) if current in w), [])
 
 
 def window_zctrls(processor, size=None):
     """The controllers of the processor's window, in screen order (empty slots dropped)"""
     screens = _screens(processor)
-    return [z for i in window_screens(_current(processor), len(screens), size)
-            for z in screens[i] if z is not None]
+    return [z for i in processor_window(processor, size) for z in screens[i] if z is not None]
 
 
 def screen_of(processor, zctrl):
@@ -179,19 +222,19 @@ def move_window(processor, step=0, index=None):
     """Page the processor's window as a control surface's page buttons do: by `step` windows, or
     to window `index` (0-based); the current screen becomes the window's first. Clamped to the
     screens. Returns True if it moved (CUIA CTRL_PAGE)."""
-    count = len(_screens(processor))
-    if count <= 0:
+    windows = processor_windows(processor)
+    if not windows:
         return False
-    n = screens_per_window()
     current = _current(processor)
-    current = current if current is not None and 0 <= current < count else 0
-    last = (count - 1) // n
-    target = int(index) if index is not None else current // n + int(step)
-    target = max(0, min(last, target))
-    if target * n == current:
+    here = next((w for w, window in enumerate(windows) if current in window), None)
+    if here is None:
+        current, here = 0, 0
+    target = int(index) if index is not None else here + int(step)
+    target = max(0, min(len(windows) - 1, target))
+    if windows[target][0] == current:
         return False
     try:
-        processor.set_current_screen_index(target * n)
+        processor.set_current_screen_index(windows[target][0])
     except Exception:
         return False
     return True

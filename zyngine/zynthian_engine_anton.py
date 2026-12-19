@@ -1292,6 +1292,17 @@ class zynthian_engine_anton(zynthian_engine):
                 out.append(i)
         return out
 
+    def ctrl_page_windows(self, processor, size):
+        """The controller paging windows (zynthian_ctrl_paging.engine_windows) while more than a
+        screen is paged: a Mini source's pages, each its screens (a 4 x 2 Mini page of 8 is the
+        window of 8, as the Grid layout and the DrivenByMoss host pages show it), None: the aligned
+        windows (an mk2 source, zynthian's screens)"""
+        with self.widget_lock:
+            native = list(self.native)
+        if not native or not all((np.get("grid") or {}).get("device") == "mini" for np in native):
+            return None
+        return [w for w in (self.page_screens(np.get("page_id")) for np in native) if w]
+
     def on_lib_lane_samples(self, samples):
         """The runtime's poller: this slot's timestamped lane samples (anton.LaneSample, read by
         attribute), oldest first, as its lane reader read them (API 14: the bound lanes'). A

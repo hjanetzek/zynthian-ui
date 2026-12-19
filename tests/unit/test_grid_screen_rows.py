@@ -237,11 +237,15 @@ def test_paging_size_from_a_driver(size):
     assert m.active_rows() == [0]
 
 
-def test_anton_pages_one_active_row(size):
+def test_anton_pages_with_paging_8(size):
+    """An mk2 page: one active row; a Mini page: the whole 4 x 2 (the window of 8, test_anton_mini)"""
     size(8)
-    m = model_with(AntonProc())
+    m = model_with(AntonProc(views_file=MK2))
     m.page = 0
     assert m.active_rows() == [m.row]
+    m = model_with(AntonProc())
+    m.page = 0
+    assert m.active_rows() == [0, 1]
 
 
 # ---------------------------------------------------------------------------

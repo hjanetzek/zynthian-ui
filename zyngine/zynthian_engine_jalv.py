@@ -1020,6 +1020,12 @@ class zynthian_engine_jalv_base(zynthian_engine):
         return res
 
     lv2_cv_symbols = ()     # the plugin's CV port symbols, set before jalv starts
+    lv2_audio_in_symbols = ()   # the plugin's audio input port symbols (not CV), set before jalv starts
+
+    def has_audio_inputs(self):
+        """The plugin has audio inputs (lv2:AudioPort; CV ports aren't): a synth with an exciter or
+        carrier input gets its chain's audio input (zynthian_engine.has_audio_inputs)"""
+        return bool(self.lv2_audio_in_symbols)
 
     def get_cv_port_names(self):
         """The JACK names of the plugin's CV ports. Autoconnect calls it: it never queries LV2 data"""
@@ -1747,6 +1753,8 @@ class zynthian_engine_jalv(zynthian_engine_jalv_base):
 
             # The CV ports, known before jalv registers them (autoconnect: get_cv_port_names)
             self.lv2_cv_symbols = [p['symbol'] for p in zynthian_lv2.get_plugin_cv_ports(self.plugin_url)]
+            # The audio inputs (a synth with audio inputs gets its chain's audio input)
+            self.lv2_audio_in_symbols = zynthian_lv2.get_plugin_audio_inputs(self.plugin_url)
 
             # Instance jalv host with the plugin URI
             self.dyn_range_command()

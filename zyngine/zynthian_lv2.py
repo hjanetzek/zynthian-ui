@@ -391,6 +391,7 @@ def _init_lilv(reason):
     plugin_bundles_cache.clear()
     plugin_ports_cache.clear()
     plugin_mod_ports_cache.clear()
+    plugin_audio_inputs_cache.clear()
     logging.info(f"LV2 data loaded in {time.monotonic() - start:.2f} s ({reason}, thread '{_world_loader}',"
                  f" generation {lv2_generation})")
 
@@ -1807,6 +1808,35 @@ def get_plugin_mod_ports(plugin_url):
             return {'cv': [], 'ctl_out': []}
         plugin_mod_ports_cache[plugin_url] = ports
     return copy.deepcopy(ports)
+
+
+plugin_audio_inputs_cache = {}  # Audio input port symbols indexed by plugin URI, cleared with plugin_ports_cache
+
+
+def get_plugin_audio_inputs(plugin_url):
+    """The symbols of a plugin's audio input ports (lv2:AudioPort, lv2:InputPort), in port index
+    order, cached per plugin URI until the LV2 data is reloaded (init_lilv). CV ports (lv2:CVPort)
+    aren't audio ports: they never count. A synth with audio inputs (an exciter, a vocoder's
+    carrier) gets its chain's audio input (docs/architecture.md "Synths with audio inputs").
+    A plugin that can't be described gets an empty list, which isn't cached."""
+    try:
+        return list(plugin_audio_inputs_cache[plugin_url])
+    except KeyError:
+        pass
+    try:
+        world = get_world()
+        plugin = world.get_all_plugins()[plugin_url]
+        audio_class = world.new_uri(lilv.LILV_URI_AUDIO_PORT)
+        symbols = []
+        for i in range(plugin.get_num_ports()):
+            port = plugin.get_port_by_index(i)
+            if port.is_a(lilv.LILV_URI_INPUT_PORT) and port.is_a(audio_class):
+                symbols.append(str(port.get_symbol()))
+    except Exception as e:
+        logging.warning(f"Can't get the audio inputs of '{plugin_url}' => {e}")
+        return []
+    plugin_audio_inputs_cache[plugin_url] = symbols
+    return list(symbols)
 
 
 def _port_range_value(node):

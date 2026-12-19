@@ -345,6 +345,13 @@ class zynthian_engine(zynthian_basic_engine):
     def get_jackname(self):
         return self.jackname
 
+    def has_audio_inputs(self):
+        """True if the engine's processors take audio (real audio: not CV). A synth slot's processor
+        with audio inputs gets its chain's audio input (zynthian_chain.synth_takes_audio, docs/
+        architecture.md "Synths with audio inputs"). Engines that know their ports say so (jalv: the
+        LV2 description); the others: False"""
+        return False
+
     def config_remote_display(self):
         if 'ZYNTHIAN_X11_SSH' in os.environ and 'SSH_CLIENT' in os.environ and 'DISPLAY' in os.environ:
             return True

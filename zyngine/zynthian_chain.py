@@ -420,6 +420,11 @@ class zynthian_chain:
                 sources = self.get_input_pairs()
                 self.audio_routes[processor.get_jackname()] = sources
 
+        # A synth with audio inputs (an exciter, a vocoder's carrier) gets the chain's audio input
+        # (docs/architecture.md "Synths with audio inputs"): none until the user picks one
+        for processor in self.get_audio_input_synths():
+            self.audio_routes[processor.get_jackname()] = self.get_input_pairs()
+
         # Connect end of chain
         # Use end of post fader chain
 
@@ -428,6 +433,28 @@ class zynthian_chain:
 
         zynautoconnect.release_lock()
         zynautoconnect.request_audio_connect()
+
+    def get_audio_input_synths(self):
+        """The synth slot's processors with audio inputs (real audio, not CV: the engine's
+        has_audio_inputs), which get the chain's audio input. "Special" processors are left out:
+        they get it as audio thru chains (rebuild_audio_graph)."""
+        procs = []
+        if self.synth_slots:
+            for processor in self.synth_slots[0]:
+                if processor.type not in ("MIDI Synth", "Audio Generator"):
+                    continue
+                engine = getattr(processor, "engine", None)
+                try:
+                    if engine is not None and engine.has_audio_inputs():
+                        procs.append(processor)
+                except Exception as e:
+                    logging.warning(f"Can't tell whether {processor.get_jackname()} has audio inputs => {e}")
+        return procs
+
+    def synth_takes_audio(self):
+        """True if the chain's synth has audio inputs: the chain then has an audio input (audio_in,
+        empty by default), shown as an "Audio Input" node next to the synth's input"""
+        return bool(self.get_audio_input_synths())
 
     def get_input_pairs(self):
         """Get jack regexp for pairs of system:capture ports

@@ -243,7 +243,7 @@ def test_qt_audio_in_screen_toggles_the_synth_chains_inputs(cm):
     assert chain.audio_in == [1] and chain.audio_routes[synth.get_jackname()] == ["^system:capture_1$"]
 
 
-def test_tk_chain_options_audio_input(cm):
+def test_tk_chain_options_audio_input(cm, monkeypatch):
     from zyngui.zynthian_gui_chain_options import zynthian_gui_chain_options
     chain, synth = synth_chain(cm)
     screen = zynthian_gui_chain_options.__new__(zynthian_gui_chain_options)
@@ -251,12 +251,9 @@ def test_tk_chain_options_audio_input(cm):
     screen.list_data = []
     screen.zyngui = SimpleNamespace(chain_manager=cm)
     import zyngui.zynthian_gui_selector_info as base
-    orig = base.zynthian_gui_selector_info.fill_list
-    try:
-        base.zynthian_gui_selector_info.fill_list = lambda self: None
-        zynthian_gui_chain_options.fill_list(screen)
-    finally:
-        base.zynthian_gui_selector_info.fill_list = orig
+    # (monkeypatch: the class inherits fill_list, so it must be deleted again, not set back)
+    monkeypatch.setattr(base.zynthian_gui_selector_info, "fill_list", lambda self: None)
+    zynthian_gui_chain_options.fill_list(screen)
     rows = [r for r in screen.list_data if r[2].startswith("Audio input")]
     assert [r[2] for r in rows] == ["Audio input (none)..."]
     shown = []

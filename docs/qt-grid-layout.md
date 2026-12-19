@@ -20,8 +20,54 @@ screen of its own: navigation, encoder pushes, MIDI learn, the controller option
 
 | Layout | Grid | Encoders |
 |---|---|---|
-| `grid` | 6 columns x 6 rows (the Electra One mk2's: 3 control sets of 2 rows) | the whole active row; with a V4 / V5 kit's 4 encoders (`ZYNTHIAN_KIT_VERSION` V4* / V5*): columns 0-3, then 4-5 |
-| `grid4x2` | 4 x 2 (the Mini's; mk2 presets and other processors packed in rows of 4) | the active row (4 columns: one window) |
+| `grid` | by the processor (below, "Shapes"): zynthian's screens 4 x 4, a screen a row; an Anton mk2 preset 6 x 6 (the Electra One mk2's: 3 control sets of 2 rows); an Anton Mini preset 4 x 2 | the whole active row; with a V4 / V5 kit's 4 encoders (`ZYNTHIAN_KIT_VERSION` V4* / V5*): columns 0-3, then 4-5 (on 6 columns) |
+
+Before 2026-12-19 there were two layouts, `grid` (6 x 6, everything packed) and `grid4x2` (4 x 2,
+everything packed in rows of 4). They are one now; a saved `grid4x2` is an unknown value (the
+theme's default), no migration.
+
+## Shapes
+
+Status: 2026-12-19 (branch `grid4x4`; tests/unit/test_grid_screen_rows.py). The shape goes by
+the content, page by page (`GridPage.grid`, `GridModel.page_size`):
+
+- **zynthian controller screens** (every processor except an Anton source, the mixer strip, the
+  chain controllers): **4 x 4, one screen a row, no packing** (`GridModel(pack=False)`,
+  `build_screen_pages`): screen i is row i % 4 of page i // 4, controller k of the screen in
+  column k. A screen with fewer than 4 controllers (or an empty slot) leaves its places empty, an
+  empty screen leaves its row empty, the last page may have fewer rows. A screen that is exactly an
+  envelope is one envelope cell over its stages. A label per row: the screen's title; colours by
+  section (the shared rules' `sections_of`). Each page knows its rows' screens
+  (`GridPage.row_screens`), so following zynthian's screen, selecting a row and the row's screen
+  are direct (`_screen_row`, `_screen_of`). The pattern is the same on every screen: helpful to
+  learn on a control surface (the JAM's 8 strips: two screens).
+- **Anton sources** (the Lua Sources engine: native pages or Lua widgets, `has_own_pages`): their
+  preset's layout. An **mk2** layout natively on **6 x 6**, a **Mini** layout natively on its
+  **4 x 2** with the context buttons. Nothing is repacked from one into the other. A project
+  (`.eproj`) has an mk2 layout, a Mini layout or both (`layouts[].targetDevice`,
+  `zynthian_engine_anton.project_layouts`); which one a project with both loads:
+  - the source's own choice (the engine's layout option: Auto, mk2, Mini; a layout the project
+    hasn't is refused), and on Auto
+  - **Admin > Anton Pages** (`ZYNTHIAN_QT_GRID_ANTON`): **Mk2 preferred** (default; the mk2
+    layout if the project has one, else its Mini) or **Mini preferred** (the Mini layout if it has
+    one, else its mk2). The library's own Auto is the mk2 one, so "Mk2 preferred" is the plain Auto;
+    there is no third, project-defined default.
+  - The option is passed in the layout's reported name (`zynthian_control_grid_data.reported_layout`:
+    `grid44`, `grid44-mini`; the engine's `AUTO_MINI_GRIDS`), so a change reloads the Auto sources
+    whose layout changes (`SS_GUI_CONTROL_GRID_LAYOUT`, as a layout switch did).
+- **The active set with controller paging** (`zyngui/zynthian_ctrl_paging.py`, Admin >
+  Controller Paging, or a driver's announcement): paging 4, the active row; paging **8**, the rows
+  of the window's two screens (`GridModel.active_rows`: `zynthian_ctrl_paging.window_screens` of
+  the active row's screen, even-aligned over the processor's screens, so the alignment changes in
+  one place). Both rows' cells and labels are undimmed and both row numbers lit (QML
+  `em.activeRows`); the encoders of a kit still drive the active row. Paging the window
+  (`CTRL_PAGE`, the JAM's page buttons) moves zynthian's screen, the layout follows: the two rows
+  move, and to the next 4 x 4 page when the window leaves it. A paging change while shown (the
+  admin option, a driver) is seen at the next poll (`GridPagesModel.poll`). Anton pages and the
+  chain controllers: one row (their pages aren't zynthian's screens).
+- **Packing** stays the model's default (`GridModel(pack=True)`): the DrivenByMoss host pages
+  build theirs so. An option to pack zynthian's screens again in the Grid layout would be a
+  `pack` flag away (`GridPagesModel` passes `pack=False`); not offered.
 
 **Encoders** (2026-12-08): without a V4 / V5 kit set explicitly (touch, desktop: `CUSTOM`), the
 active row is one window of all its columns (`control_grid_pages.encoders()` None), so the
@@ -276,6 +322,11 @@ them): the engine's `"colors"` view event updates the cells' and context buttons
 once when it becomes shown (`engine.page_shown`). See docs/anton-engine.md "Live colours".
 
 ## DrivenByMoss host pages: the layout
+
+Since the shapes (2026-12-19) chain control reports `grid44` / `grid44-mini`, which the host
+pages don't mirror: their own 6 x 6 packed model follows zynthian's screen, as with `v5`
+(the shared row is ignored). Mirroring the per-page shapes is open. What follows describes the
+earlier `grid4x2` mirroring (still in host_page.py for a reported `grid4x2`).
 
 Status: 2026-12-16 (tests/dbm `GridModeTest` `test_grid4x2_*`, `test_layout_switch_rebuilds`,
 `test_row_shared_with_grid4x2`). The host pages' own Grid model has the size of the Qt Grid layout
@@ -582,8 +633,9 @@ them, the UI doesn't set them); the Tk UI.
 
 ## Choosing it
 
-`ZYNTHIAN_QT_CONTROL_LAYOUT=grid` (or `grid4x2`), or Admin > User Interface > Chain Control
-Layout > Grid / Grid 4x2.
+`ZYNTHIAN_QT_CONTROL_LAYOUT=grid`, or Admin > User Interface > Chain Control Layout > Grid; the
+Anton pages with Admin > Anton Pages (shown with the Grid layout; `ZYNTHIAN_QT_GRID_ANTON` mk2 /
+mini).
 
 ## Left for later
 

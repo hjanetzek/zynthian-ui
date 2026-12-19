@@ -299,7 +299,7 @@ is port-specific.
 |---|---|---|
 | 360421c5 | ready (tests/unit/test_electra_layout.py with electra-one's fixture; `zyngine/anton_layout.py` since R4) | **`zyngine/electra_layout.py`**: electra-one's layout rules (sections by name prefix, page and control names, envelope detection) plus row packing (`pack_rows`: rows x columns pages, a section a new row, envelope cells spanning their stages); `tools/electra_layout_fixture.py` makes the drift-check fixture. |
 | 360421c5, 87c12a3c | ready (tests/unit/test_electra_model.py) | **`zyngui/zynthian_electra_model.py`**: `ElectraModel`, chains as groups, chain controllers / processors / the mixer strip as slots, row-packed pages, the active row and encoder windows, state following zynthian's screen, the input API, polling by value. Uses `zynthian_control_grid_data` (fork) for cell helpers and chain controller pages. |
-| 360421c5 | port-specific (Qt UI) | The `grid` / `grid4x2` layouts of the Qt chain control (modelled on the Electra One; `electra` / `electra4x2` before 2026-12-06). |
+| 636781f5 | port-specific (Qt UI) | The `grid` layout of the Qt chain control (modelled on the Electra One; `electra` / `electra4x2` before 2026-12-06; `grid4x2` merged into it 2026-12-19, branch grid4x4: zynthian's screens 4 x 4 a screen a row, Anton presets mk2 6 x 6 / Mini 4 x 2, Admin > Anton Pages). |
 
 ## Features: the learn UX of modulation (branch electra-ui, M5)
 
@@ -340,7 +340,7 @@ screens show which controllers are active.
 
 | Commit | Status | Change |
 |---|---|---|
-| [3989a9a9](https://github.com/hjanetzek/zynthian-ui/commit/3989a9a9), [fec202dc](https://github.com/hjanetzek/zynthian-ui/commit/fec202dc), [0cc08b0d](https://github.com/hjanetzek/zynthian-ui/commit/0cc08b0d) (CUIA CTRL_PAGE) | ready (branch ctrl-page8, not placed; tests/unit/test_ctrl_paging.py, Arch test VM) | **Admin > Controller Paging (4 / 8)** (`ZYNTHIAN_UI_CTRL_PAGE_SIZE`) and `zyngui/zynthian_ctrl_paging.py`: the paging size (a driver's `announce(owner, 8)` wins over the option), the window (the current screen and its neighbour, aligned on even screens), `show_zctrl()`. Tk's page list colours the window's rows, Qt's page list marks them, the grid layouts show the window's pages as selected; both control screens give plugin widgets `ctrl_page_window()` / `ctrl_page_show()` (uniwidgets API 0.10). For upstream: the module and the admin option stand alone; the Qt parts are the fork's. |
+| [3989a9a9](https://github.com/hjanetzek/zynthian-ui/commit/3989a9a9), [fec202dc](https://github.com/hjanetzek/zynthian-ui/commit/fec202dc), [0cc08b0d](https://github.com/hjanetzek/zynthian-ui/commit/0cc08b0d) (CUIA CTRL_PAGE) | ready (branch ctrl-page8, not placed; tests/unit/test_ctrl_paging.py, Arch test VM) | **Admin > Controller Paging (4 / 8)** (`ZYNTHIAN_UI_CTRL_PAGE_SIZE`) and `zyngui/zynthian_ctrl_paging.py`: the paging size (a driver's `announce(owner, 8)` wins over the option), the window (the current screen and its neighbour, aligned on even screens), `show_zctrl()`. Tk's page list colours the window's rows, Qt's page list marks them (and, branch grid4x4, follows a screen changed by `move_window`), the Grid layout lights the window's two rows; both control screens give plugin widgets `ctrl_page_window()` / `ctrl_page_show()` (uniwidgets API 0.10). For upstream: the module and the admin option stand alone; the Qt parts are the fork's. |
 
 ## Proposals: design ideas to discuss with upstream first (not implemented)
 

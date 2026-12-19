@@ -362,6 +362,33 @@ from all devices + step/seq/int, sets the active chain), `remove_chain` (:393-48
 `set_active_chain_by_id` (:979-1013: `lib_zyncore.set_active_chain(zmop)`, zynseq channel,
 `SS_SET_ACTIVE_CHAIN`).
 
+#### Synths with audio inputs
+
+A synth slot gets the chain's audio input when its processor has audio inputs: a "MIDI Synth" or
+"Audio Generator" whose engine's `has_audio_inputs()` is true (jalv: the plugin has
+`lv2:AudioPort` inputs, from the LV2 description, `zynthian_lv2.get_plugin_audio_inputs`; CV ports
+are no audio ports and never count). Examples: a modal resonator struck by audio (Amyx's
+modal_res instrument), vocoders, synths with an external input. Other engines say False; without
+audio inputs nothing changes. "Special" processors keep their own path (audio thru chains).
+
+- **Routing** (`zynthian_chain.get_audio_input_synths`, `rebuild_audio_graph`): the chain's
+  `audio_in` (capture inputs, 1-based) go to the synth as `get_input_pairs()` pairs them, the same
+  as audio chains: two inputs make a stereo pair (L/R), an odd one is mono. Autoconnect pairs by
+  position: a mono input feeds both inputs of a stereo synth, a stereo pair is summed into a mono
+  one. CV ports and jalv's order port (`automation_in`) never get audio (`is_cv_port`),
+  side-chain ports neither.
+- **Default: no input.** A synth chain is created without audio thru, so `audio_in` stays empty
+  until the user picks inputs: no surprise feedback (a microphone into a loud instrument).
+- **UI**: chain options "Audio input (…)..." (Tk and Qt), the side chain and the chain manager's
+  "Audio Input" node (shown always for such a chain, so the inputs can be picked from there): in
+  the chain manager it sits beside the MIDI input (or the last MIDI tool) with a line into the
+  synth, in the side chain just before the synth. The mixer strip shows the microphone once an
+  input is set.
+- **State**: `audio_in` is stored per chain in ZS3s as for audio chains (`zynthian_state_manager`),
+  so snapshots round-trip; old snapshots have `[]` there for synth chains: unchanged.
+- **Not (yet)**: other chains' outputs into the synth (chain sends: `audio_out_list` and
+  autoconnect's chain destinations know audio thru and Special chains only); side-chain UIs.
+
 #### zynmixer
 
 Two builds of `zynlibs/zynmixer/mixer.c` (`CMakeLists.txt:9-15`): `zynmixer_chan` (channel

@@ -6,7 +6,7 @@
 // only in select mode. The page's widget below the list (audio file, envelope, filter: half of
 // it) or instead of it (the other widgets). The side chain's nodes other than processors open
 // their screens (Tk shows them as subscreens in place). In a Grid layout
-// (ZYNTHIAN_QT_CONTROL_LAYOUT grid, grid4x2: GridPages, docs/qt-grid-layout.md) the Grid pages
+// (ZYNTHIAN_QT_CONTROL_LAYOUT grid: GridPages, docs/qt-grid-layout.md) the Grid pages
 // take the page list's and the controllers' place. A controller's detail view (ModulationDetail:
 // its modulation bindings and MIDI learn) covers it all while shown.
 import QtQuick

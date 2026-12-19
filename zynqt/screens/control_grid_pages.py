@@ -1,5 +1,10 @@
-"""Chain control's "Grid" layouts (ZYNTHIAN_QT_CONTROL_LAYOUT grid / grid4x2, modelled on the
-Electra One's screen): the page model (zyngui.zynthian_grid_model) for QML. docs/qt-grid-layout.md
+"""Chain control's "Grid" layout (ZYNTHIAN_QT_CONTROL_LAYOUT grid, modelled on the Electra One's
+screen): the page model (zyngui.zynthian_grid_model) for QML. docs/qt-grid-layout.md
+
+The shape goes by the processor: zynthian's controller screens one a row of 4 x 4 pages (no
+packing), an Anton source's pages in its preset's layout (an mk2 layout 6 x 6, a Mini layout
+4 x 2; ZYNTHIAN_QT_GRID_ANTON: which one a project with both loads). While a control surface pages
+8 controllers (zynthian_ctrl_paging) the active set is two rows: the window's two screens.
 
 GridPagesModel is the model as QML sees it: the group bar (chains), the slot tiles (the chain
 controllers, the processors, the mixer strip), the page tabs of the current slot, the grid's
@@ -27,10 +32,10 @@ from zyngui import zynthian_gui_config
 from zyngui import zynthian_grid_model as em
 from zynqt.screens.control import ControllerProxy
 
-# The layouts: name -> (columns, rows)
+# The layouts: name -> (columns, rows) of the model's grid: an Anton mk2 preset's 6 x 6 (zynthian's
+# screens on 4 x 4 pages, a Mini preset's on 4 x 2 ones: GridPage.grid)
 LAYOUTS = {
-    "grid": (6, 6),             # as the Electra One mk2's grid
-    "grid4x2": (4, 2),          # as the Electra Mini's
+    "grid": (6, 6),
 }
 # (an Electra One Mini preset's pages keep their own 4 x 2 grid and context buttons in either
 # layout: GridPage.grid / .buttons, docs/qt-grid-layout.md "Mini presets")
@@ -623,7 +628,7 @@ class GridPagesModel(QObject):
         self.control = control
         self.name = "grid"
         columns, rows = LAYOUTS[self.name]
-        self.model = em.GridModel(control.chain_manager, columns, rows, encoders())
+        self.model = em.GridModel(control.chain_manager, columns, rows, encoders(), pack=False)
         self.model.on_group = self._on_group
         self.model.on_screen = self._on_screen
         self.model.add_listener(self._event)
@@ -637,6 +642,7 @@ class GridPagesModel(QObject):
         self._pot_holds = {}        # (engine, control, pot) => fingers dragging it (WidgetGestures)
         self._buttons_held = {}     # context button (0-3) => (its zctrl, push target) while held
         self._buttons_seen = None   # the buttons' values last shown
+        self._active_rows = None    # the active set's rows last shown (the paging size may change)
         self._relay = _FrameRelay(self)
         self._relay.frame.connect(self._on_frame)
         module = _electra_engine_module()
@@ -656,7 +662,7 @@ class GridPagesModel(QObject):
         if name in LAYOUTS and name != self.name:
             self.name = name
             columns, rows = LAYOUTS[name]
-            self.model.set_size(columns, rows, encoders())
+            self.model.set_size(columns, rows, encoders(), pack=False)
             self._sync()
             self.layoutChanged.emit()
 
@@ -865,6 +871,13 @@ class GridPagesModel(QObject):
     def poll(self):
         if self.control.mod.lanes_poll():
             self.lanesChanged.emit()
+        rows = tuple(self.model.active_rows())
+        if rows != self._active_rows:
+            # (the paging size changed: a driver announced it, the admin option)
+            self._active_rows = rows
+            for p in self._cells + self._detail_cells:
+                p.stateChanged.emit()
+            self.stateChanged.emit()
         seen = self._buttons_state()
         if seen != self._buttons_seen:
             self._buttons_seen = seen
@@ -971,6 +984,7 @@ class GridPagesModel(QObject):
 
     def _event(self, event, data):
         if event == "structure":
+            self._active_rows = tuple(self.model.active_rows())
             self._buttons_seen = None
             self.buttonsChanged.emit()
             self._sync()
@@ -982,6 +996,7 @@ class GridPagesModel(QObject):
             self.control.grid_pages_state_changed()
             self._can_back_changed()
         elif event == "state":
+            self._active_rows = tuple(self.model.active_rows())
             for p in self._cells + self._detail_cells:
                 p.stateChanged.emit()
             self.stateChanged.emit()
@@ -1112,6 +1127,11 @@ class GridPagesModel(QObject):
     @Property(int, notify=stateChanged)
     def activeRow(self):
         return self.model.row
+
+    @Property("QVariantList", notify=stateChanged)
+    def activeRows(self):
+        """The rows of the active set: the active row, the paging window's rows (8 paged: two)"""
+        return list(self.model.active_rows())
 
     @Property(int, notify=stateChanged)
     def windowFirst(self):

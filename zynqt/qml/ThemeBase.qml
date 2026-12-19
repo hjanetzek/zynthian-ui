@@ -387,7 +387,7 @@ QtObject {
     property color chainPaneBackground: sideChainBackground
     property real chainPaneGap: Math.max(2, Math.round(refHeight * 0.006))
     property real chainPaneTextPx: Math.max(10, Math.round(refHeight * 0.026))
-    // Chain control's layouts: the layout when the user chose none ("v5", "grid", "grid4x2"),
+    // Chain control's layouts: the layout when the user chose none ("v5", "grid"),
     // whether the theme has the Grid layouts (v4: false); the cells (ControlCell: GridPages,
     // ModulationDetail): the gap between cells, the sections' colours (by section: the chain's
     // controllers, then each processor; empty: the selection colour), the bar of continuous
@@ -410,7 +410,7 @@ QtObject {
     // widget in its lower half instead (ChainSidePane.qml)
     property bool gridPagesWidgetOverlay: false
     // Third-party widgets (Tk code on the widget shim, zynqt/widget_shim.py) on chain control, in
-    // every layout (v5, grid, grid4x2): "overlay" (over the page list / grid, collapsible),
+    // every layout (v5, grid): "overlay" (over the page list / grid, collapsible),
     // "lowerHalf" or "lowerThird" (that part of the screen; the list / grid above). The stock
     // widgets (envelope, filter, waveform, ...) keep their places. The setting
     // ZYNTHIAN_QT_THIRD_PARTY_WIDGET_PLACEMENT overrides it

@@ -56,7 +56,8 @@ VIEW_TIMEOUT_MS = 2000       # anton_pages / anton_page_view / anton_lanes
 # AUTO_MINI_GRIDS the Mini's when the project has one: resolve_layout), "mk2", "mini"
 SOURCE_LAYOUTS = ("auto", "mk2", "mini")
 # Chain control's layouts (ZYNTHIAN_QT_CONTROL_LAYOUT) in which Auto loads a project's Mini layout
-AUTO_MINI_GRIDS = ("grid4x2",)
+# (the Grid layout with Anton Pages "mini": zyngui.zynthian_control_grid_data.reported_layout)
+AUTO_MINI_GRIDS = ("grid44-mini",)
 LAYOUT_TITLES = {"mk2": "mk2", "mini": "Mini"}
 SLOT = 1                     # The slot of a saved state's preset (and of the lane ids): one per engine
 FB_HOLD = 0.3                # Seconds a value change from zynthian has priority over value events
@@ -116,7 +117,7 @@ JACK_OUT_CODES = {"port1": 0, "port2": 1, "ctrl": 2, "din1": 3, "din2": 4, "merg
 
 
 def control_grid_layout():
-    """Chain control's layout ("grid", "grid4x2", "v5" ...): as its screen reported it
+    """Chain control's layout ("grid44", "grid44-mini", "v5" ...): as its screen reported it
     (zyngui's shared_selection.grid_layout, SS_GUI_CONTROL_GRID_LAYOUT), else (no screen, or
     the module not loaded: the Tk UI, headless) the configured one (ZYNTHIAN_QT_CONTROL_LAYOUT)"""
     gd = sys.modules.get("zyngui.zynthian_control_grid_data")
@@ -124,6 +125,10 @@ def control_grid_layout():
     layout = getattr(selection, "grid_layout", None)
     if not isinstance(layout, str):
         layout = os.environ.get("ZYNTHIAN_QT_CONTROL_LAYOUT", "").strip()
+        if layout == "grid":
+            # (as reported_layout: the Grid layout's name carries the Anton Pages option)
+            mini = os.environ.get("ZYNTHIAN_QT_GRID_ANTON", "").strip().lower() == "mini"
+            layout = "grid44-mini" if mini else "grid44"
     return layout
 
 
@@ -1585,7 +1590,7 @@ class zynthian_engine_anton(zynthian_engine):
 
     def resolve_layout(self, fpath):
         """The layout a load of fpath passes to anton_source_layout: a chosen mk2 / Mini as chosen;
-        Auto in chain control's Grid 4x2 (AUTO_MINI_GRIDS) "mini" when the project has a Mini
+        Auto in chain control's Grid with Anton Pages "Mini preferred" (AUTO_MINI_GRIDS) "mini" when the project has a Mini
         layout, else "auto" (the library's: the mk2 layout when the project has one)"""
         if self.source_layout != "auto":
             return self.source_layout

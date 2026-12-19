@@ -63,7 +63,7 @@ PANE_MAX_ENTRIES = 3
 PAGE_CONTROLS = "controls"
 PAGE_LANES = "lanes"
 
-__all__ = ["build_mod_graph", "matrix_rows", "pane_entries", "modulator_page", "ModGraph", "SourceNode",
+__all__ = ["build_mod_graph", "matrix_rows", "source_key", "pair_title", "pane_entries", "modulator_page", "ModGraph", "SourceNode",
            "TargetNode", "Edge", "PATH_CV", "PATH_RING", "PATH_TICK", "LATENCY_EXACT", "LATENCY_PERIOD",
            "LATENCY_TICK"]
 
@@ -361,10 +361,10 @@ def build_mod_graph(manager, chain_manager):
         out = getattr(source, "output", None)
         lane_order[node.id] = outputs.index(out) if out in outputs else len(outputs)
 
-    def source_key(n):
+    def _order(n):
         return (SOURCE_GROUP_ORDER.index(n.group), chain_order.get(n.chain_id, 999),
                 proc_order.get(id(n.proc), 999) if n.proc is not None else 0, lane_order.get(n.id, 0), _id_key(n.id))
-    g.sources = sorted(nodes.values(), key=source_key)
+    g.sources = sorted(nodes.values(), key=_order)
 
     # Targets and edges
     targets = {}
@@ -411,7 +411,23 @@ def _row(kind, title="", level=0, **kw):
     return row
 
 
-def matrix_rows(graph, by=BY_TARGET, chain_id=None):
+def source_key(source):
+    """A source's processor end (the modulation layer's bundles, a pair filter): its processor's
+    id, or "src:<id>" for a source without one"""
+    return source.proc_id if source.proc_id is not None else f"src:{source.id}"
+
+
+def pair_title(graph, pair):
+    """A pair filter's title, "LFO 1 → JC303" (None: "")"""
+    if not pair:
+        return ""
+    e = next((e for e in graph.edges if (source_key(e.source), e.target.proc_id) == tuple(pair)), None)
+    if e is None:
+        return "?"
+    return f"{e.source.proc_name or e.source.label} → {e.target.proc_name}"
+
+
+def matrix_rows(graph, by=BY_TARGET, chain_id=None, pair=None):
     """The matrix's rows, in order. Each row a dict: kind, title, level (indent), and
 
     - "chain": a chain's header (chainId, modulation);
@@ -424,16 +440,22 @@ def matrix_rows(graph, by=BY_TARGET, chain_id=None):
     unbound ones as "item" rows), grouped by chain and processor (modulation chains first, then
     the instrument chains' source processors, then external ones under the header "Other").
     chain_id: only the edges with an end in that chain (a target in it or a source of it); by
-    source also the chain's own sources without bindings."""
+    source also the chain's own sources without bindings. pair (source key, target processor
+    id; source_key()): only the edges from that source processor to that target processor (the
+    modulation layer's tap on an edge), no unbound sources."""
     edges = graph.edges
     index = {id(e): i for i, e in enumerate(edges)}
     keep = (lambda e: True) if chain_id is None else (lambda e: chain_id in (e.target.chain_id, e.source.chain_id))
+    if pair:
+        pair = tuple(pair)
+        in_chain = keep
+        keep = lambda e: in_chain(e) and (source_key(e.source), e.target.proc_id) == pair  # noqa: E731
     rows = []
     if by == BY_SOURCE:
         last_chain, last_proc = object(), object()
         for s in graph.sources:
             sedges = [e for e in edges if e.source is s and keep(e)]
-            if not sedges and chain_id is not None and s.chain_id != chain_id:
+            if not sedges and (pair or (chain_id is not None and s.chain_id != chain_id)):
                 continue
             if s.chain_id != last_chain:
                 last_chain, last_proc = s.chain_id, object()

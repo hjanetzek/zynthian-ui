@@ -11,6 +11,8 @@ import types
 
 import pytest
 
+from tests.unit.zm_helpers import lfo_source
+
 from tests.unit.test_modulation import FakeEngine, World, mod
 
 
@@ -183,7 +185,7 @@ def test_without_the_renderer_nothing_is_offered(world, manager):
     assert manager.add_binding("proc:1:sine", z) is None
     assert "renderer" in manager.last_refusal
     # the rest works as before
-    lfo = manager.add_lfo()
+    lfo = lfo_source(manager).id
     assert manager.add_binding(lfo, (2, "cutoff")) is not None
     assert [e["id"] for e in mui.list_sources(manager)] == [lfo]
 
@@ -213,8 +215,8 @@ def test_cv_outputs_become_sources(manager, renderer, world):
     assert s.kind == "cv" and s.bipolar and s.range == (-1.0, 1.0) and s.owner is world.chain_manager.processors[1]
     assert not e.bipolar and e.range == (0.0, 10.0)
     assert cv(manager, 3, "out_env") is not None
-    # unbound ones aren't stored
-    assert manager.get_state()["sources"] == {}
+    # sources aren't stored (M2): refresh_port_sources brings them back
+    assert "sources" not in manager.get_state()
 
 
 def test_cv_inputs_become_targets(manager, renderer, world):
@@ -230,7 +232,7 @@ def test_cv_inputs_become_targets(manager, renderer, world):
 
 def test_pickers_pair_cv_with_cv_only(manager, renderer, world):
     from zyngui import zynthian_modulation_ui as mui
-    lfo = manager.add_lfo()
+    lfo = lfo_source(manager).id
     z = manager.cv_target(2, "freq")
     cutoff = world.chain_manager.processors[2].controllers_dict["cutoff"]
     ids = [e["id"] for e in mui.list_sources(manager, 1, target=z)]
@@ -248,7 +250,7 @@ def test_pickers_pair_cv_with_cv_only(manager, renderer, world):
 
 
 def test_incompatible_bindings_are_refused(manager, renderer, world):
-    lfo = manager.add_lfo()
+    lfo = lfo_source(manager).id
     assert manager.add_binding("proc:1:sine", (2, "cutoff")) is None
     assert manager.last_refusal == "this controller can't take a CV source (its engine has no automation ring)"
     assert manager.add_binding(lfo, (2, "cv:freq")) is None
@@ -425,7 +427,6 @@ def test_state_round_trip(manager, renderer, world):
     z.set_value(1.5)
     state = manager.get_state()
     assert state == {
-        "sources": {"proc:1:sine": {"type": "cv", "name": "Sine", "proc": 1, "port": "sine", "range": [-1.0, 1.0]}},
         "bindings": [{"source": "proc:1:sine", "target": [2, "cv:freq"], "depth": 0.4, "curve": "log"}],
         "cv_bases": {"2:freq": 1.5},
     }
@@ -447,7 +448,7 @@ def test_state_restores_cv_bindings_without_the_renderer(manager, world):
 
 
 def test_remap_state_moves_cv_bases():
-    state = {"sources": {}, "bindings": [{"source": "proc:1:sine", "target": [2, "cv:freq"], "depth": 0.1}],
+    state = {"bindings": [{"source": "proc:1:sine", "target": [2, "cv:freq"], "depth": 0.1}],
              "cv_bases": {"2:freq": 0.5, "9:gone": 1.0}}
     new = mod().ModulationManager.remap_state(state, {"1": 11, "2": 12})
     assert new["cv_bases"] == {"12:freq": 0.5}
@@ -456,5 +457,5 @@ def test_remap_state_moves_cv_bases():
 
 def test_zs3_recall_of_other_processors_keeps_their_bases(manager, renderer):
     manager.cv_target(2, "freq").set_value(1.0)
-    manager.set_state({"sources": {}, "bindings": [], "cv_bases": {"2:freq": 3.0}}, restored=lambda pid: pid != 2)
+    manager.set_state({"bindings": [], "cv_bases": {"2:freq": 3.0}}, restored=lambda pid: pid != 2)
     assert manager.cv_target(2, "freq").value == 1.0

@@ -91,6 +91,35 @@ def test_add_modulation_lists_modulators_and_makes_a_modulation_chain(state_mana
     assert cm.active_chain is chain
 
 
+def test_add_modulation_offers_the_zm_modulators(state_manager, plugins):
+    """ADD -> Modulation: the ZM modulators in their categories (LFO, Random, MIDI); one chosen
+    makes a modulation chain with it, its sources registered; "Add modulator" adds another"""
+    cm = plugins
+    cm.add_chain(1, midi_chan=0)
+    cats = cm.filtered_engines_by_cat("Modulator")
+    assert "ZM/LFO" in cats["LFO"] and "ZM/Random" in cats["Random"] and set(cats["MIDI"]) == {"ZM/CC", "ZM/Note"}
+    screen, entries = add_chain_entries(cm)
+    e = entries["Modulation"]
+    e["action"](e)
+    [status] = screen.ui.modified
+    from zynqt.chain_edit import ChainEdit
+    ce = ChainEdit(state_manager)
+    ce.start(status)
+    assert ce.next_step() == ("engine", None)
+    ce.status["engine"] = "ZM/LFO"
+    step, (chain_id, lfo) = ce.next_step()
+    assert step == "done" and cm.get_chain(chain_id).get_modulators() == [lfo]
+    assert lfo.eng_code == "ZM/LFO" and state_manager.modulation.get_source(f"zm:{lfo.id}:out").owner is lfo
+    # chain options: "Add modulator" -> a MIDI note modulator in the same chain
+    ce = ChainEdit(state_manager)
+    ce.start({"chain_id": chain_id, "type": "Modulator", "midi_thru": False, "audio_thru": False, "slot": None})
+    assert ce.next_step() == ("engine", None)
+    ce.status["engine"] = "ZM/Note"
+    step, (cid, note) = ce.next_step()
+    assert step == "done" and cid == chain_id and cm.get_chain(chain_id).get_modulators() == [lfo, note]
+    assert len(note.zm_sources) == 4
+
+
 def test_chain_options_of_a_modulation_chain(plugins):
     from zynqt.screens.chain_options import ChainOptions
     cm = plugins

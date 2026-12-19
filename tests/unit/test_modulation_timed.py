@@ -9,6 +9,7 @@ import pytest
 
 from zyngine.zynthian_controller import zynthian_controller as Controller
 from zynlibs.zyntpi import zyntpi
+from tests.unit.zm_helpers import lfo_source
 
 SET, RAMP, RELEASE = zyntpi.SET, zyntpi.RAMP, zyntpi.RELEASE
 ASAP, LOG = zyntpi.ASAP, zyntpi.LOG
@@ -153,9 +154,7 @@ class FakeTimedSource:
 
 
 def lfo_at(m, sid, t0, rate=1.0, shape="sine"):
-    m.add_lfo(rate=rate, shape=shape, source_id=sid)
-    m.get_source(sid).t0 = t0
-    return m.get_source(sid)
+    return lfo_source(m, sid, rate=rate, shape=shape, t0=t0)
 
 
 # ---------------------------------------------------------------------------
@@ -206,7 +205,7 @@ def test_unchanged_value_holds_and_the_next_ramp_starts_at_the_last_tick(world, 
     for _ in range(4):
         clock.tick(manager)
     assert e.take() == []       # held: nothing new
-    lfo.configure(phase=0.25)   # sine at 0.25: a new value
+    lfo.model.phase = 0.25      # sine at 0.25: a new value
     t = clock.t
     clock.tick(manager)
     (rec,) = e.take()
@@ -353,7 +352,7 @@ def test_full_ring_retries_the_next_tick(world, manager):
     e = TimedEngine()
     z = world.add(1, e, cutoff=FLOAT).controllers_dict["cutoff"]
     lfo_at(manager, "l", 100.0, rate=0.0)
-    manager.get_source("l").configure(phase=0.1)
+    manager.get_source("l").model.phase = 0.1
     manager.add_binding("l", z, depth=0.4)
     e.full = True
     manager.tick(100.0)
@@ -381,8 +380,8 @@ def test_restarted_engine_starts_fresh_segments(world, manager):
 
 
 def test_random_lfo_has_one_value_per_cycle_read_ahead_or_now():
-    lfo = mod().LFOSource("r", rate=1.0, shape="random")
-    t0 = lfo.t0
+    t0 = 50.0
+    lfo = lfo_source(None, "r", rate=1.0, shape="random", t0=t0, seed=7)
     ahead = lfo.get_value(t0 + 1.5)
     now = lfo.get_value(t0 + 0.5)
     assert lfo.get_value(t0 + 1.2) == ahead

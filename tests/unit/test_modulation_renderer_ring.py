@@ -12,6 +12,8 @@ import types
 
 import pytest
 
+from tests.unit.zm_helpers import lfo_source
+
 from tests.unit.test_modulation import World, mod
 from tests.unit.test_modulation_renderer import CvEngine, FakeRenderer, mon
 
@@ -207,7 +209,7 @@ def test_the_monitor_shows_the_effective_value_and_set_bases(manager, renderer, 
 
 def test_one_writer_per_controller(manager, renderer, world):
     z = ctl(world, 2, "cutoff")
-    lfo = manager.add_lfo()
+    lfo = lfo_source(manager).id
     manager.add_binding(lfo, z, depth=0.5)
     assert manager.add_binding("proc:1:sine", z) is None
     assert manager.last_refusal.startswith("an LFO, MIDI CC or lane modulates this controller")
@@ -216,7 +218,7 @@ def test_one_writer_per_controller(manager, renderer, world):
     assert manager.add_binding(lfo, z) is None
     assert manager.last_refusal.startswith("a CV source drives this controller")
     # a state with both (restored): the renderer drives it, the tick leaves the LFO's binding alone
-    state = {"sources": {}, "bindings": [{"source": lfo, "target": [2, "cutoff"], "depth": 0.5},
+    state = {"bindings": [{"source": lfo, "target": [2, "cutoff"], "depth": 0.5},
                                          {"source": "proc:1:sine", "target": [2, "cutoff"], "depth": 0.2}]}
     manager.set_state(state)
     assert len(manager.bindings) == 2 and manager.renderer_owns(z)
@@ -228,7 +230,7 @@ def test_hand_over_from_the_tick_writes_nothing_more(manager, renderer, world):
     """An LFO drove the controller through the tick (the engine's ring); its binding replaced by a CV
     source's: the tick forgets the target without a release (the renderer's records follow)"""
     z = ctl(world, 2, "cutoff")
-    lfo = manager.add_lfo()
+    lfo = lfo_source(manager).id
     manager.add_binding(lfo, z, depth=0.5)
     manager.tick()
     assert (2, "cutoff") in manager.targets
@@ -253,7 +255,7 @@ def test_removed_binding_gives_the_controller_back(manager, renderer, world):
     assert renderer.areas == {}     # its last target gone: the area too
     assert manager.get_renderer_routes() == ()
     # Python sources again
-    assert manager.add_binding(manager.add_lfo(), z) is not None
+    assert manager.add_binding(lfo_source(manager).id, z) is not None
 
 
 # ---------------------------------------------------------------------------
@@ -345,7 +347,7 @@ def test_without_the_renderer_ring_bindings_are_dormant(manager, renderer, world
 
 def test_pickers_offer_cv_sources_for_ring_controllers(manager, renderer, world):
     from zyngui import zynthian_modulation_ui as mui
-    lfo = manager.add_lfo()
+    lfo = lfo_source(manager).id
     z = ctl(world, 2, "cutoff")
     ids = [e["id"] for e in mui.list_sources(manager, 1, target=z)]
     assert "proc:1:sine" in ids and lfo in ids
@@ -367,7 +369,7 @@ def test_learn_takes_only_bindable_sources(manager, renderer, world):
     from zyngui import zynthian_modulation_ui as mui
     z = ctl(world, 2, "cutoff")
     manager.add_binding("proc:1:sine", z)
-    lfo = manager.add_lfo()
+    lfo = lfo_source(manager).id
     tracker = types.SimpleNamespace(moving=lambda: {lfo, "proc:1:sine"})
     learn = mui.LearnModulation.__new__(mui.LearnModulation)
     learn.manager, learn.target, learn.tracker = manager, z, tracker

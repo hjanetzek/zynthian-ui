@@ -15,6 +15,7 @@ from zyngine.zynthian_modulation import ModulationManager, ModulationSource  # n
 from zyngui import zynthian_control_grid_data as gd  # noqa: E402
 from zyngui import zynthian_modulation_ui as mui  # noqa: E402
 from tests.unit import test_qt_grid_layout as base  # noqa: E402
+from tests.unit.zm_helpers import lfo_source, cc_source  # noqa: E402
 
 
 class Engine:
@@ -78,6 +79,23 @@ def world(app, monkeypatch):
     cm.processors = {p.id: p for c in (a, b) for p in c.procs}
     ui = UI(cm)
     mm = ModulationManager(SimpleNamespace(chain_manager=cm))
+    # new ZM modulators (new LFO, MIDI CC learn) go to a modulation chain, 9 "Mods"
+    mods = SimpleNamespace(chain_id=9, is_modulation=lambda: True)
+    cm.zm_added = []
+
+    def add_zm_modulator(kind, chain_id=None, params=None):
+        params = params or {}
+        pid = 100 + len(cm.zm_added)
+        cm.zm_added.append((kind, params))
+        owner = SimpleNamespace(id=pid, chain_id=9, chain=mods, name=f"{kind} {len(cm.zm_added)}")
+        if kind == "LFO":
+            src = lfo_source(mm, f"zm:{pid}:out", rate=params.get("rate", 1.0), owner=owner)
+        else:
+            chan = params.get("channel", 0)
+            src = cc_source(mm, f"zm:{pid}:out", params.get("cc", 1), chan - 1 if chan else None, owner=owner)
+        owner.zm_sources = [src]
+        return owner
+    cm.add_zm_modulator = add_zm_modulator
     ui.state_manager = SimpleNamespace(get_midi_learn_zctrl=lambda: None, modulation=mm,
                                        enable_learn_cc=lambda z: None, disable_learn_cc=lambda: None,
                                        zctrl_x=None, zctrl_y=None)
@@ -126,7 +144,10 @@ def test_detail_depth_mode_remove_and_encoders(world):
     cc.show_modulation(z)
     mv.addSource(world.lane.id)
     mv.newLfo()
-    assert [b["name"] for b in mv.bindings] == ["Send LFO: output", "LFO lfo1"] and mv.selectedBinding == 1
+    # a ZM LFO in the current modulation chain
+    assert world.ui.chain_manager.zm_added == [("LFO", {"rate": 1.0, "shape": "sine"})]
+    assert [b["name"] for b in mv.bindings] == ["Send LFO: output", "LFO 1"] and mv.selectedBinding == 1
+    assert world.mm.bindings[1].source_id == "zm:100:out"
     mv.setDepth(0, -0.25)
     assert world.mm.bindings[0].depth == pytest.approx(-0.25) and mv.bindingDepths[0] == pytest.approx(-0.25)
     # encoders: 1 the selected binding's depth (setDepth selected 0), 2 the selection, 0 the base
@@ -210,7 +231,9 @@ def test_learn_modulation_picked_source_and_midi_cc(world):
     cell(cc, 1).tappedAt(0.0)
     world.ui.bridge.midiCc.emit(0, 3, 74, 100)
     src = world.mm.get_source(world.mm.bindings[-1].source_id)
-    assert src.kind == "midi_cc" and src.cc == 74 and src.chan == 3
+    # a ZM MIDI CC modulator in the current modulation chain
+    assert src.kind == "zm_cc" and src.model.cc == 74 and src.model.chan == 3
+    assert world.ui.chain_manager.zm_added[-1] == ("CC", {"cc": 74, "channel": 4}) and src.owner.chain_id == 9
     # BACK stops learning
     mv.close()
     cc.learnModulation()
@@ -296,3 +319,18 @@ def test_controller_options_offer_cv_inputs_with_the_renderer(world):
     assert cc.modulation.shown and cc.modulation.title == "Cutoff_Cv"
     ids = [e["id"] for e in cc.modulation._sources]
     assert ids == [f"proc:{world.src.id}:sine"]
+
+
+def test_the_picker_lists_modulation_chains_sources_by_chain(world):
+    cc, mv = world.cc, world.cc.modulation
+    lfo = world.ui.chain_manager.add_zm_modulator("LFO")
+    z = world.a.procs[1].screens["Osc 0"][2]
+    cc.show_modulation(z)
+    entries = {s["id"]: s for s in mv.sources}
+    sid = lfo.zm_sources[0].id
+    assert entries[sid]["group"] == "modulation" and entries[sid]["name"] == "LFO 1"
+    # after the chain's own lane, before the other chains' lanes
+    ids = [s["id"] for s in mv.sources]
+    assert ids.index(world.lane.id) < ids.index(sid) < ids.index(world.other.id)
+    mv.addSource(sid)
+    assert world.mm.bindings[-1].source_id == sid and mv.bindings[-1]["kind"] == "zm_lfo"

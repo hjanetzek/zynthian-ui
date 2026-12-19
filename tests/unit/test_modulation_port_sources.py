@@ -5,6 +5,8 @@ the manager's state and follow their processor."""
 
 import pytest
 
+from tests.unit.zm_helpers import lfo_source
+
 from tests.unit.test_modulation import FakeEngine, World, mod
 
 
@@ -41,17 +43,15 @@ def test_state_round_trip(world, manager):
     world.add(3, FakeEngine(), cutoff={"value_min": 0.0, "value_max": 1.0})
     cv = manager.register_source(port_source(range=(-1, 1)))
     ctl = manager.register_source(port_source("ctl_out", 9, "env_out", name="Env"))
-    manager.add_binding(cv.id, (3, "cutoff"), depth=0.4, curve="exp")
-    state = manager.get_state()
-    assert state["sources"] == {
-        "proc:7:lane_1": {"type": "cv", "name": "lane_1", "proc": 7, "port": "lane_1", "range": [-1, 1]},
-        "proc:9:env_out": {"type": "ctl_out", "name": "Env", "proc": 9, "port": "env_out", "range": None},
-    }
+    # (refused without the renderer: restored from a state, it waits)
+    state = {"bindings": [{"source": cv.id, "target": [3, "cutoff"], "depth": 0.4, "curve": "exp"}]}
+    manager.set_state(state)
+    # M2: sources aren't stored; refresh_port_sources registers the CV outputs while the renderer runs
+    assert manager.get_state() == state
     manager.reset()
+    assert manager.get_source(ctl.id) is ctl      # a reset keeps the sources with their owners
     manager.set_state(state)
     assert manager.get_state() == state
-    restored = manager.get_source(ctl.id)
-    assert isinstance(restored, mod().PortSource) and restored.native and restored.kind == "ctl_out"
 
 
 def test_the_tick_skips_them(world, manager):
@@ -67,25 +67,23 @@ def test_the_tick_skips_them(world, manager):
 def test_info_says_native():
     info = port_source(range=(0, 1)).get_info()
     assert info["kind"] == "cv" and info["native"] and info["proc"] == 7 and info["range"] == (0, 1)
-    assert not mod().LFOSource("l").native
+    assert not lfo_source().native
 
 
 def test_not_offered_by_the_source_picker(manager):
     from zyngui.zynthian_modulation_ui import list_sources
     manager.register_source(port_source())
-    lfo = manager.add_lfo()
+    lfo = lfo_source(manager).id
     assert [e["id"] for e in list_sources(manager)] == [lfo]
 
 
 def test_remap_state_moves_port_sources_with_their_processor():
-    state = {"sources": {"lfo1": {"type": "lfo"},
-                         "proc:3:lane_1": {"type": "cv", "proc": 3, "port": "lane_1"},
+    # an older state's "sources" (port sources were stored too) is left out
+    state = {"sources": {"proc:3:lane_1": {"type": "cv", "proc": 3, "port": "lane_1"},
                          "proc:9:env": {"type": "ctl_out", "proc": 9, "port": "env"}},
              "bindings": [{"source": "proc:3:lane_1", "target": [4, "b"], "depth": 0.1}]}
     new = mod().ModulationManager.remap_state(state, {"3": 13, "4": 14})
-    assert new["sources"] == {"lfo1": {"type": "lfo"},
-                              "proc:13:lane_1": {"type": "cv", "proc": 13, "port": "lane_1"}}
-    assert new["bindings"] == [{"source": "proc:13:lane_1", "target": [14, "b"], "depth": 0.1}]
+    assert new == {"bindings": [{"source": "proc:13:lane_1", "target": [14, "b"], "depth": 0.1}]}
 
 
 def test_removing_the_processor_removes_its_port_sources_and_their_bindings(world, manager):

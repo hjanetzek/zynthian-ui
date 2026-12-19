@@ -11,6 +11,7 @@ from zyngine.zynthian_controller import zynthian_controller as Controller
 from zyngine.zynthian_modulation import ModulationManager, ModulationSource
 from zyngui import zynthian_modulation_ui as mui
 from zyngui import zynthian_grid_model as em
+from tests.unit.zm_helpers import lfo_source, cc_source
 
 
 class Engine:
@@ -60,40 +61,77 @@ class Proc:
 
 
 class Chain:
-    def __init__(self, chain_id, title, procs):
+    def __init__(self, chain_id, title, procs, modulation=False):
         self.chain_id = chain_id
         self.title = title
         self.procs = procs
         self.midi_chan = chain_id - 1
         self.zctrl_pages = None
+        self.modulation = modulation
+        for p in procs:
+            p.chain = self
 
     def get_title(self):
         return self.title
+
+    def is_modulation(self):
+        return self.modulation
 
     def get_processors(self):
         return self.procs
 
 
+class FakeChainManager(SimpleNamespace):
+    """The chain manager's add_zm_modulator: a ZM LFO or MIDI CC (a fake processor with the real
+    model and source) in the modulation chain 3, "Mods" (or a new one, 4, when there is none)"""
+
+    def add_zm_modulator(self, kind, chain_id=None, params=None):
+        params = params or {}
+        self.added.append((kind, chain_id, params))
+        mods = next((c for c in self.chains.values() if c.is_modulation()), None)
+        if mods is None:
+            mods = self.chains[4] = Chain(4, "Modulation", [], modulation=True)
+        pid = max(self.processors) + 1
+        proc = Proc(pid, mods.chain_id, f"{kind} {pid}", [])
+        proc.chain = mods
+        sid = f"zm:{pid}:out"
+        if kind == "LFO":
+            src = lfo_source(None, sid, rate=params.get("rate", 1.0), shape=params.get("shape", "sine"), owner=proc)
+        else:
+            chan = params.get("channel", 0)
+            src = cc_source(None, sid, params.get("cc", 1), None if not chan else chan - 1, owner=proc)
+        proc.zm_model = src.model
+        proc.zm_sources = [src]
+        self.processors[pid] = proc
+        mods.procs.append(proc)
+        self.mm.register_source(src)
+        return proc
+
+
 @pytest.fixture
 def world():
-    """Two chains: 1 "Lead" (an Anton source with two lanes, a synth), 2 "Bass" (a source with a
-    lane, a synth); an LFO and a MIDI CC source"""
+    """Three chains: 1 "Lead" (an Anton source with two lanes, a synth), 2 "Bass" (a source with a
+    lane, a synth), 3 "Mods" (a modulation chain: a ZM LFO, a ZM MIDI CC)"""
     src_engine = Engine("Anton")
     src_engine.provides_modulation_sources = True
     src1 = Proc(10, 1, "Send LFO", ["e1"], src_engine)
     syn1 = Proc(11, 1, "Nekobi", ["cutoff", "reso"])
     src2 = Proc(20, 2, "Euclidean", ["e2"], src_engine)
     syn2 = Proc(21, 2, "Bass", ["cutoff"])
-    chains = {1: Chain(1, "Lead", [src1, syn1]), 2: Chain(2, "Bass", [src2, syn2])}
-    procs = {p.id: p for p in (src1, syn1, src2, syn2)}
-    cm = SimpleNamespace(chains=chains, processors=procs)
+    lfo1 = Proc(30, 3, "LFO 1", [])
+    cc1 = Proc(31, 3, "MIDI CC 1", [])
+    chains = {1: Chain(1, "Lead", [src1, syn1]), 2: Chain(2, "Bass", [src2, syn2]),
+              3: Chain(3, "Mods", [lfo1, cc1], modulation=True)}
+    procs = {p.id: p for p in (src1, syn1, src2, syn2, lfo1, cc1)}
+    cm = FakeChainManager(chains=chains, processors=procs, added=[])
     sm = SimpleNamespace(chain_manager=cm)
     mm = ModulationManager(sm)
+    cm.mm = mm
     mm.register_source(ModulationSource("proc:10:1.1.output", "Send LFO: output", True, src1))
     mm.register_source(ModulationSource("proc:10:1.2.env", "Send LFO: env", False, src1))
     mm.register_source(ModulationSource("proc:20:1.1.gate", "Euclidean: gate", False, src2))
-    lfo = mm.add_lfo(rate=1.0)
-    cc = mm.add_midi_cc_source(74, 0)
+    lfo = lfo_source(mm, "zm:30:out", rate=1.0, owner=lfo1).id
+    cc = cc_source(mm, "zm:31:out", 74, 0, owner=cc1).id
     yield SimpleNamespace(mm=mm, cm=cm, src1=src1, syn1=syn1, src2=src2, syn2=syn2, lfo=lfo, cc=cc)
     mm.stop()
 
@@ -104,14 +142,25 @@ def world():
 
 def test_sources_listed_per_chain_this_chain_first(world):
     entries = mui.list_sources(world.mm, 1, chain_manager=world.cm)
-    assert [e["id"] for e in entries] == ["proc:10:1.1.output", "proc:10:1.2.env", "proc:20:1.1.gate",
-                                          world.lfo, world.cc]
-    assert [e["group"] for e in entries] == ["chain", "chain", "other", "lfo", "midi_cc"]
-    assert entries[0]["groupName"] == "This chain" and entries[2]["groupName"] == "Bass"
+    assert [e["id"] for e in entries] == ["proc:10:1.1.output", "proc:10:1.2.env", world.lfo, world.cc,
+                                          "proc:20:1.1.gate"]
+    assert [e["group"] for e in entries] == ["chain", "chain", "modulation", "modulation", "other"]
+    assert entries[0]["groupName"] == "This chain" and entries[4]["groupName"] == "Bass"
+    # the modulation chains' sources: grouped by chain
+    assert entries[2]["groupName"] == entries[3]["groupName"] == "Mods" and entries[2]["chainId"] == 3
     # from the other chain's point of view
     entries = mui.list_sources(world.mm, 2, chain_manager=world.cm)
     assert entries[0]["id"] == "proc:20:1.1.gate" and entries[0]["group"] == "chain"
-    assert entries[1]["group"] == "other" and entries[1]["groupName"] == "Lead"
+    assert entries[3]["group"] == "other" and entries[3]["groupName"] == "Lead"
+
+
+def test_modulation_chains_are_grouped_in_chain_order(world):
+    mods2 = Chain(5, "Bass mods", [Proc(50, 5, "LFO 2", [])], modulation=True)
+    world.cm.chains[5] = mods2
+    lfo_source(world.mm, "zm:50:out", owner=mods2.procs[0])
+    entries = [e for e in mui.list_sources(world.mm, 1, chain_manager=world.cm) if e["group"] == "modulation"]
+    assert [(e["id"], e["groupName"]) for e in entries] == [(world.lfo, "Mods"), (world.cc, "Mods"),
+                                                            ("zm:50:out", "Bass mods")]
 
 
 def test_lanes_of_a_source_processor(world):
@@ -147,7 +196,7 @@ def test_controller_bindings_add_depth_mode_remove(world):
     assert b.depth == mui.DEFAULT_DEPTH and b.mode == "modulate"
     d.add(world.lfo, depth=0.2)
     infos = d.infos()
-    assert [i["name"] for i in infos] == ["Send LFO: output", "LFO lfo1"]
+    assert [i["name"] for i in infos] == ["Send LFO: output", "LFO 1"]
     assert infos[0]["depthText"] == "+0.50" and infos[1]["depth"] == pytest.approx(0.2)
     assert d.set_depth(0, -0.3) == pytest.approx(-0.3) and world.mm.bindings[0].depth == pytest.approx(-0.3)
     assert d.set_depth(0, 7) == 1.0
@@ -160,10 +209,20 @@ def test_controller_bindings_add_depth_mode_remove(world):
     assert d.bound_sources() == {world.lfo}
 
 
-def test_a_new_lfo_is_bound(world):
+def test_a_new_lfo_is_a_zm_lfo_in_the_current_modulation_chain(world):
     z = world.syn1.controllers_dict["cutoff"]
-    sid, b = mui.ControllerModulation(world.mm, z).new_lfo()
-    assert sid == "lfo2" and b.source_id == sid and world.mm.get_source(sid).kind == "lfo"
+    sid, b = mui.ControllerModulation(world.mm, z).new_lfo(rate=2.0)
+    assert world.cm.added == [("LFO", None, {"rate": 2.0, "shape": "sine"})]
+    src = world.mm.get_source(sid)
+    assert sid == "zm:32:out" and b.source_id == sid and src.kind == "zm_lfo"
+    assert src.owner.chain is world.cm.chains[3] and src.model.clock.rate == 2.0
+
+
+def test_a_new_lfo_cant_be_made_without_a_chain_manager(world):
+    mm = ModulationManager(SimpleNamespace())
+    z = world.syn1.controllers_dict["cutoff"]
+    assert mui.ControllerModulation(mm, z).new_lfo() == (None, None)
+    mm.stop()
 
 
 def test_unsupported_controller_says_why(world):
@@ -204,7 +263,7 @@ def test_indicator_follows_the_effective_value(world):
 # ---------------------------------------------------------------------------
 
 def _lfo_still(world):
-    world.mm.get_source(world.lfo).configure(rate=0.0)
+    world.mm.get_source(world.lfo).model.clock.rate = 0.0
 
 
 def test_learn_target_then_picked_source(world):
@@ -245,10 +304,14 @@ def test_learn_midi_cc_as_source(world):
     assert learn.state == mui.LEARN_SOURCE
     b = learn.midi_cc(2, 21, 64)
     src = world.mm.get_source(b.source_id)
-    assert src.kind == "midi_cc" and (src.cc, src.chan) == (21, 2) and learn.state == mui.LEARN_IDLE
-    # an existing CC source is reused
+    # a ZM MIDI CC modulator, made in the current modulation chain, its value the CC's
+    assert world.cm.added == [("CC", None, {"cc": 21, "channel": 3})]
+    assert src.kind == "zm_cc" and (src.model.cc, src.model.chan) == (21, 2) and learn.state == mui.LEARN_IDLE
+    assert src.owner.chain is world.cm.chains[3] and src.get_value(0) == pytest.approx(64 / 127)
+    # an existing one is reused
     learn.start(target=world.syn2.controllers_dict["cutoff"])
     assert learn.midi_cc(0, 74, 1).source_id == world.cc
+    assert len(world.cm.added) == 1
 
 
 def _feed(learn, t0, values, dt=0.05):

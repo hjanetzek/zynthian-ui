@@ -9,6 +9,7 @@ import types
 import pytest
 
 from zyngine.zynthian_controller import zynthian_controller as Controller
+from tests.unit.zm_helpers import lfo_source, cc_source
 
 
 def mod():
@@ -496,34 +497,18 @@ def test_remove_processor_drops_its_bindings_and_sources(world, manager):
     assert manager.get_source("proc:1:lane1") is None
 
 
-def test_lfo_shapes():
-    lfo = mod().LFOSource("l", rate=1.0, shape="sine")
-    t0 = lfo.t0
-    assert lfo.get_value(t0) == pytest.approx(0.0)
-    assert lfo.get_value(t0 + 0.25) == pytest.approx(1.0)
-    lfo.configure(shape="square")
-    assert lfo.get_value(t0 + 0.1) == 1.0 and lfo.get_value(t0 + 0.6) == -1.0
-    lfo.configure(shape="triangle")
-    assert lfo.get_value(t0 + 0.5) == pytest.approx(1.0)
-    lfo.configure(shape="ramp", phase=0.5)
-    assert lfo.get_value(t0) == pytest.approx(0.0)
-    lfo.configure(shape="random")
-    v = lfo.get_value(t0 + 0.1)
-    assert -1.0 <= v <= 1.0 and lfo.get_value(t0 + 0.2) == v
-    with pytest.raises(ValueError):
-        lfo.configure(shape="wobble")
-
-
 def test_midi_cc_source_drives_its_value(manager):
-    sid = manager.add_midi_cc_source(74, chan=2)
-    assert manager.add_midi_cc_source(74, chan=2) == sid    # the same CC: the same source
-    src = manager.get_source(sid)
-    manager.midi_cc(0, 3, 74, 127)      # another channel
+    # (a ZM MIDI CC: tests/unit/test_zm_modulators.py has the engine's)
+    src = cc_source(manager, "cc1", 74, chan=2)
+    manager.midi_event(0, 0xB, 3, 74, 127)      # another channel
     assert src.get_value(0) is None
-    manager.midi_cc(0, 2, 74, 127)
+    manager.midi_event(0, 0xB, 2, 74, 127)
     assert src.get_value(0) == 1.0
-    any_chan = manager.get_source(manager.add_midi_cc_source(1))
-    manager.midi_cc(5, 9, 1, 0)
+    any_chan = cc_source(manager, "cc2", 1)
+    manager.midi_event(5, 0xB, 9, 1, 0)
+    assert any_chan.get_value(0) == 0.0
+    manager.remove_midi_listener(any_chan)
+    manager.midi_event(5, 0xB, 9, 1, 127)
     assert any_chan.get_value(0) == 0.0
 
 
@@ -531,58 +516,79 @@ def test_state_round_trip(world, manager):
     e = FakeEngine()
     world.add(1, e, cutoff={"value_min": 0.0, "value_max": 1.0})
     world.add(2, e, cutoff={"value_min": 0.0, "value_max": 1.0})
-    lfo = manager.add_lfo(rate=2.0, shape="triangle")
-    cc = manager.add_midi_cc_source(11, chan=0)
+    lfo = lfo_source(manager, "zm:5:out", rate=2.0, shape="triangle").id
+    cc = cc_source(manager, "zm:6:out", 11, chan=0).id
     manager.add_binding(lfo, (1, "cutoff"), depth=-0.3, curve="exp", lo=0.1, hi=0.9)
     manager.add_binding(cc, (2, "cutoff"), mode="set")
     state = manager.get_state()
-    assert state["sources"][lfo] == {"type": "lfo", "name": "LFO lfo1", "rate": 2.0, "shape": "triangle", "phase": 0.0}
+    # no sources: their processors bring them back
+    assert set(state) == {"bindings"}
     assert state["bindings"][0] == {"source": lfo, "target": [1, "cutoff"], "depth": -0.3, "curve": "exp",
                                     "range": [0.1, 0.9]}
     assert state["bindings"][1] == {"source": cc, "target": [2, "cutoff"], "depth": 0.5, "mode": "set"}
     manager.reset()
-    assert manager.get_bindings() == [] and manager.get_sources() == []
+    assert manager.get_bindings() == []
+    assert len(manager.get_sources()) == 2      # the sources stay with their owners
     manager.set_state(state)
     assert manager.get_state() == state
+
+
+def test_an_older_state_loads_without_its_built_in_sources(world, manager, caplog):
+    """M2 dropped the built-in LFO and MIDI CC sources (no migration): an older ZS3's "sources" key
+    is ignored, its bindings to them go quietly (one log line), the others stay"""
+    e = FakeEngine()
+    world.add(1, e, cutoff={"value_min": 0.0, "value_max": 1.0})
+    world.add(2, e, cutoff={"value_min": 0.0, "value_max": 1.0})
+    state = {"sources": {"lfo1": {"type": "lfo", "name": "LFO lfo1", "rate": 2.0, "shape": "sine", "phase": 0.0},
+                         "cc1": {"type": "midi_cc", "name": "CC74", "cc": 74, "chan": 0, "device": None},
+                         "proc:3:out": {"type": "cv", "proc": 3, "port": "out", "range": [-1, 1]}},
+             "bindings": [{"source": "lfo1", "target": [1, "cutoff"], "depth": 0.3},
+                          {"source": "cc1", "target": [2, "cutoff"], "depth": 0.5, "mode": "set"},
+                          {"source": "proc:3:out", "target": [2, "cv:freq"], "depth": 0.1},
+                          {"source": "lane", "target": [2, "cutoff"], "depth": 0.2}]}
+    with caplog.at_level("INFO"):
+        manager.set_state(state)
+    assert [(b.source_id, b.proc_id) for b in manager.get_bindings()] == [("proc:3:out", 2), ("lane", 2)]
+    assert manager.get_sources() == []
+    assert len([r for r in caplog.records if "former built-in" in r.getMessage()]) == 1
+    assert set(manager.get_state()) == {"bindings"}
 
 
 def test_set_state_replaces_only_the_restored_processors_bindings(world, manager):
     e = FakeEngine()
     world.add(1, e, cutoff={"value_min": 0.0, "value_max": 1.0})
     world.add(2, e, cutoff={"value_min": 0.0, "value_max": 1.0})
-    lfo = manager.add_lfo()
+    lfo = lfo_source(manager).id
     manager.add_binding(lfo, (1, "cutoff"), depth=0.1)
     manager.add_binding(lfo, (2, "cutoff"), depth=0.2)
-    state = {"sources": {}, "bindings": [{"source": lfo, "target": [1, "cutoff"], "depth": 0.9},
+    state = {"bindings": [{"source": lfo, "target": [1, "cutoff"], "depth": 0.9},
                                          {"source": lfo, "target": [2, "cutoff"], "depth": 0.9}]}
     manager.set_state(state, restored=lambda pid: pid == 1)
     depths = {b.proc_id: b.depth for b in manager.get_bindings()}
     assert depths == {1: 0.9, 2: 0.2}
 
 
-def test_lfo_keeps_running_when_its_state_is_restored(manager):
-    lfo = manager.add_lfo(rate=1.0)
-    t0 = manager.get_source(lfo).t0
-    manager.set_state({"sources": {lfo: {"type": "lfo", "rate": 1.0, "shape": "saw", "phase": 0.0}}})
-    src = manager.get_source(lfo)
-    assert src.t0 == t0 and src.shape == "saw"
-
-
 def test_remap_state_for_a_merged_snapshot():
-    state = {"sources": {"lfo1": {"type": "lfo"}},
-             "bindings": [{"source": "lfo1", "target": [3, "a"], "depth": 0.1},
+    state = {"bindings": [{"source": "zm:5:out", "target": [3, "a"], "depth": 0.1},
                           {"source": "proc:3:out", "target": [4, "b"], "depth": 0.1},
-                          {"source": "lfo1", "target": [9, "c"], "depth": 0.1}]}
-    new = mod().ModulationManager.remap_state(state, {"3": 13, "4": 14})
+                          {"source": "zm:5:gate", "target": [9, "c"], "depth": 0.1}]}
+    new = mod().ModulationManager.remap_state(state, {"3": 13, "4": 14, "5": 15})
     assert [b["target"] for b in new["bindings"]] == [[13, "a"], [14, "b"]]
-    assert new["bindings"][1]["source"] == "proc:13:out"
+    assert [b["source"] for b in new["bindings"]] == ["zm:15:out", "proc:13:out"]
+    assert set(new) == {"bindings"}
+    # an older state: its bindings to the built-in sources go
+    old = {"sources": {"lfo1": {"type": "lfo"}},
+           "bindings": [{"source": "lfo1", "target": [3, "a"], "depth": 0.1},
+                        {"source": "proc:3:out", "target": [4, "b"], "depth": 0.1}]}
+    new = mod().ModulationManager.remap_state(old, {"3": 13, "4": 14})
+    assert [b["source"] for b in new["bindings"]] == ["proc:13:out"] and set(new) == {"bindings"}
 
 
 def test_scheduler_thread_ticks_at_its_rate_and_idles_without_bindings(world):
     m = mod().ModulationManager(world, tick_rate=100)
     e = FakeEngine()
     world.add(1, e, cutoff={"value_min": 0.0, "value_max": 1.0, "value": 0.5})
-    lfo = m.add_lfo(rate=5.0)
+    lfo = lfo_source(m, rate=5.0, t0=time.monotonic()).id
     try:
         m.add_binding(lfo, (1, "cutoff"), depth=0.5)
         time.sleep(0.5)
@@ -679,8 +685,7 @@ def test_other_sources_are_read_at_now(world, manager):
     e = FakeEngine()
     world.add(1, e, cutoff={"value_min": 0.0, "value_max": 1.0, "value": 0.5},
               res={"value_min": 0.0, "value_max": 1.0, "value": 0.5})
-    lfo = manager.add_lfo(rate=1.0, shape="ramp")
-    manager.get_source(lfo).t0 = 0.0
+    lfo = lfo_source(manager, rate=1.0, shape="ramp", t0=0.0).id
     fixed_source(manager, "ext", 0.5)
     assert not manager.get_source(lfo).timed and not manager.get_source("ext").timed
     manager.add_binding(lfo, (1, "cutoff"), depth=0.5)

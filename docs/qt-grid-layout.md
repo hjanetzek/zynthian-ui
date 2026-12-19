@@ -55,7 +55,7 @@ the content, page by page (`GridPage.grid`, `GridModel.page_size`):
   - The option is passed in the layout's reported name (`zynthian_control_grid_data.reported_layout`:
     `grid44`, `grid44-mini`; the engine's `AUTO_MINI_GRIDS`), so a change reloads the Auto sources
     whose layout changes (`SS_GUI_CONTROL_GRID_LAYOUT`, as a layout switch did).
-- **The active set with controller paging** (`zyngui/zynthian_ctrl_paging.py`, Admin >
+- **The active set with controller paging** (`zyngine/zynthian_ctrl_paging.py`, Admin >
   Controller Paging, or a driver's announcement): paging 4, the active row; paging **8**, the rows
   of the window's two screens (`GridModel.active_rows`: `zynthian_ctrl_paging.window_screens` of
   the active row's screen, even-aligned over the processor's screens, so the alignment changes in
@@ -118,8 +118,8 @@ left for later.
 ## Native placement (Anton sources)
 
 An Anton source (engine AT, `zyngine/zynthian_engine_anton.py`) shows its pages **as the Electra
-shows them** in the `grid` layout (6 x 6, the mk2's grid); every other processor keeps the
-packing below. Checked in the compare Qt VM against the emulator (electra-one fd44042, Euclidean
+shows them** in the `grid` layout (6 x 6, the mk2's grid); every other processor shows
+zynthian's screens unpacked (above, "Shapes"). Checked in the compare Qt VM against the emulator (electra-one fd44042, Euclidean
 1.2: Patterns, Config, Ch 1-3; zynthian-stuff `screenshots/electra-native/`).
 
 - **One zynthian page = one Electra page** (the page tabs: the preset's shown pages, then "Lanes").
@@ -154,7 +154,10 @@ packing below. Checked in the compare Qt VM against the emulator (electra-one fd
   span, colour, symbols, knob, and its groups); the model's `build_native_pages` (GridPage
   `groups`, `native`; GridCell `color`); the shared rules (`zyngine/anton_layout.py`) are not
   involved.
-- Other grids (`grid4x2`): still packed (the Mini's own placement comes later).
+- Other shapes: a Mini preset on its own 4 x 2 grid (below, "Mini presets"), zynthian's screens
+  4 x 4 (above, "Shapes"). The model still packs an mk2 preset into a grid of another size (its
+  API: `GridModel` with other columns / rows), the Grid layout never asks for one; before
+  2026-12-19 the `grid4x2` layout did (since merged into the Grid layout).
 
 **Colours**: each cell's accent (value bar, arc, toggle and button frames) is its Electra
 control's colour, the groups' lines, frames and texts their group's (QML `GridPagesCellProxy.
@@ -185,13 +188,12 @@ Status: 2026-12-14 (Anton library API 11; docs/anton-engine.md "Mini presets"); 
 VM at 800x480 and 1280x800 with anton-ctrl's Grid_Test_Mini and HARP 2.4 in its Mini layout
 (zynthian-stuff `screenshots/anton-mini/`).
 
-An Electra One Mini preset's pages are shown **as the Mini shows them, in both layouts**: in
-`grid` (6 x 6) and in `grid4x2` alike, a Mini page has its own 4 x 2 grid (`GridPage.grid`),
-drawn over the whole page area, with its four context buttons in a row below it. Placing the
+An Electra One Mini preset's pages are shown **as the Mini shows them**: in the Grid layout a
+Mini page has its own 4 x 2 grid (`GridPage.grid`), drawn over the whole page area, with its four context buttons in a row below it. Placing the
 4 x 2 page as a block inside the 6 x 6 grid would leave a third of the width and two thirds of the
 height empty and shrink every cell; a source keeps its own device's grid ("each source in its own
-layout", anton-ctrl's mini-plan), so a chain with an mk2 and a Mini source shows each in its own.
-An mk2 preset in `grid4x2` is still packed in rows of 4.
+layout", anton-ctrl's mini-plan), so a chain with an mk2 and a Mini source shows each in its own
+(until 2026-12-19 the `grid4x2` layout packed an mk2 preset in rows of 4; merged into the Grid).
 
 - **Cells**: at the page view's places (cells, spans, a widget over both rows), empty places
   empty, the page's groups; the whole grid is drawn (its two rows numbered, an empty one too);
@@ -254,7 +256,7 @@ thread; `GridPagesModel.source_page_switched` gets it in the UI thread:
   native page is the page with that id (`GridPage.page_id`). **The row**: the active row and
   window stay when the new page has a controller there (as the Electra keeps the active control
   set), else the page's first stop (its first row with a controller; an empty page its row 0).
-  Packed pages (an mk2 preset in `grid4x2`): the first row holding a screen of that page
+  Packed pages (a source without native pages, only Lua widgets): the first row holding a screen of that page
   (`engine.page_screens`), unless the active row holds one already. Nothing moves on the
   processor's Lanes page (it isn't a page of the preset), for the page shown already, or for a
   page the model hasn't (a hidden page).
@@ -643,7 +645,6 @@ mini).
 ## Left for later
 
 - Widget cells: MIDI learn of a widget's values from the cell; the Tk UI.
-- The 4x2 layout for other processors is there but not tuned (texts, header height); Mini
-  presets: above, "Mini presets".
+- Mini presets' 4 x 2 pages: above, "Mini presets".
 - Sections of one small screen each take a row of their own (ZynAddSubFX: 11 screens of 2-4
   controllers on 10 rows); packing short sections together is a rule change for electra-one.

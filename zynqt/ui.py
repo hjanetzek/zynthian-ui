@@ -1093,9 +1093,10 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         """The modulation matrix (zynqt/screens/modulation_matrix.py); QML: zyn.modulationMatrix"""
         return self.modulation_matrix
 
-    def show_modulation_matrix(self, chain_id=None, by=None):
-        """The modulation matrix, filtered to chain_id (None: all chains)"""
-        self.modulation_matrix.open(chain_id, by)
+    def show_modulation_matrix(self, chain_id=None, by=None, pair=None):
+        """The modulation matrix, filtered to chain_id (None: all chains) or to a source processor
+        -> target processor pair (the chain manager's modulation layer: a tap on an edge)"""
+        self.modulation_matrix.open(chain_id, by, pair=pair)
 
     @Property(QObject, constant=True)
     def keypadLeds(self):

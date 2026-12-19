@@ -72,6 +72,29 @@ QtObject {
     property color statusLine: "#f0f000"    // status text under a list (MIDI learn waiting)
     property color nodeText: text            // the label on a processor block
     property real nodeBypassedOpacity: 1     // a bypassed block (1: its label in textBypassed)
+    // The chain manager's modulation layer (docs/modulation.md "The modulation layer"): an edge
+    // per source processor -> target processor, coloured as its source (a modulation chain's or an
+    // external one: modEdge; an instrument chain's: its node colour lightened by modEdgeLighter),
+    // greyed when held or dormant, red when refused; as thick as its largest |depth| (min..max px),
+    // solid for exact, dashed (modEdgeDash, in stroke widths) for +P, dotted (modEdgeDot) for tick;
+    // its opacity pulses with its source's value (modEdgeOpacityMin..1); the nodes without an edge
+    // dimmed (modNodeDimOpacity); the selected node's edges modEdgeHighlightWidth times as thick,
+    // the others at modEdgeOtherOpacity. Stubs (an end out of view): a dot and a label (modStub*)
+    property color modEdge: Qt.lighter(nodeModulation, 1.7)
+    property real modEdgeLighter: 1.5
+    property color modEdgeInactive: "#8a8a8a"
+    property color modEdgeRefused: alert
+    property real modEdgeWidthMin: 1.5
+    property real modEdgeWidthMax: 6
+    property var modEdgeDash: [4, 3]
+    property var modEdgeDot: [1, 2]
+    property real modEdgeOpacityMin: 0.45
+    property real modEdgeHighlightWidth: 1.6
+    property real modEdgeOtherOpacity: 0.3
+    property real modNodeDimOpacity: 0.4
+    property color modStubBackground: overlay
+    property color modStubText: text
+    property color modBadgeText: "#000000"
 
     // Pattern editor: grid rows (black keys darker) and lines, notes (hue; lighter with
     // velocity), the selected block, CC bars; toolbar buttons switched on, recording

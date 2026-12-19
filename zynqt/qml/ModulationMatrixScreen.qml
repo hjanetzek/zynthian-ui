@@ -66,11 +66,11 @@ Rectangle {
         }
         Btn {
             objectName: "modMatrixChain"
-            text: "Chain: " + root.mx.chainName + "  ▾"
+            text: (root.mx.pairFilter ? "Pair: " : "Chain: ") + root.mx.chainName + "  ▾"
             lit: root.mx.chainFilter >= 0
             width: Math.min(implicitWidth, root.width * 0.4)
             readonly property real implicitWidth: chainMetrics.width + 2 * root.m + 8
-            TextMetrics { id: chainMetrics; font.family: Theme.fontFamily; font.pixelSize: root.ts; text: "Chain: " + root.mx.chainName + "  ▾" }
+            TextMetrics { id: chainMetrics; font.family: Theme.fontFamily; font.pixelSize: root.ts; text: (root.mx.pairFilter ? "Pair: " : "Chain: ") + root.mx.chainName + "  ▾" }
             onTapped: root.mx.chooseChain()
         }
     }

@@ -5,7 +5,8 @@ zyngui.zynthian_mod_graph (UI independent); this is the Qt face, ModulationMatri
 - **Rows** by target (chains, processors, the bound controllers and CV inputs, a binding per row:
   its source) or, toggled, by source (chains, processors, the sources, a binding per row: its
   target; unbound sources too). A chain filter: all, or one chain (an instrument chain's "Modulated
-  by...": the bindings with an end in it).
+  by...": the bindings with an end in it), or one source processor -> target processor pair (the
+  chain manager's modulation layer: a tap on an edge; the chain filter's choices clear it).
 - **Each binding:** the other end, a depth bar with the live value (the source's value x depth),
   the depth, the mode (mod / set), the curve and a latency badge (exact, +P, tick); refused,
   dormant and held ones are greyed out with their reason.
@@ -63,6 +64,7 @@ class ModulationMatrix(QObject):
         self.tracker = mui.SourceTracker(self.manager)
         self.by = mg.BY_TARGET
         self.chain_id = None        # the filter: None all
+        self.pair = None            # or (source key, target processor id): zynthian_mod_graph.source_key
         self.graph = mg.ModGraph()
         self._rows = []
         self._values = ([], [])     # depths, values (per row; 0 for others)
@@ -90,9 +92,11 @@ class ModulationMatrix(QObject):
     def back(self):
         return False
 
-    def open(self, chain_id=None, by=None):
-        """Show the matrix, filtered to chain_id (None: all)"""
+    def open(self, chain_id=None, by=None, pair=None):
+        """Show the matrix, filtered to chain_id (None: all), or to pair (source key, target
+        processor id)"""
         self.chain_id = chain_id
+        self.pair = tuple(pair) if pair else None
         if by in (mg.BY_TARGET, mg.BY_SOURCE):
             self.by = by
         self._selected = 0
@@ -109,7 +113,9 @@ class ModulationMatrix(QObject):
     def _rebuild(self):
         self.graph = mg.build_mod_graph(self.manager, self.chain_manager)
         self._generation = self.graph.generation
-        self._rows = mg.matrix_rows(self.graph, self.by, self.chain_id)
+        if self.pair and not any((mg.source_key(e.source), e.target.proc_id) == self.pair for e in self.graph.edges):
+            self.pair = None    # (its bindings are gone)
+        self._rows = mg.matrix_rows(self.graph, self.by, None if self.pair else self.chain_id, pair=self.pair)
         self._selected = max(0, min(self._selected, len(self._rows) - 1))
         self.tracker.sample()
         self.rowsChanged.emit()
@@ -158,13 +164,21 @@ class ModulationMatrix(QObject):
 
     @Property(str, notify=rowsChanged)
     def chainName(self):
+        if self.pair:
+            return mg.pair_title(self.graph, self.pair)
         if self.chain_id is None:
             return "All chains"
         return self.graph.chains.get(self.chain_id, ("Chain", False))[0]
 
     @Property(int, notify=rowsChanged)
     def chainFilter(self):
+        """The filtered chain (a pair: its target's chain), -1 all"""
         return -1 if self.chain_id is None else int(self.chain_id)
+
+    @Property(bool, notify=rowsChanged)
+    def pairFilter(self):
+        """Filtered to a source -> target processor pair (chainName names it)"""
+        return bool(self.pair)
 
     @Property("QVariantList", notify=rowsChanged)
     def rows(self):
@@ -239,8 +253,9 @@ class ModulationMatrix(QObject):
     @Slot(int)
     def setChainFilter(self, chain_id):
         chain_id = None if chain_id is None or chain_id < 0 else chain_id
-        if chain_id != self.chain_id:
+        if chain_id != self.chain_id or self.pair:
             self.chain_id = chain_id
+            self.pair = None
             self._selected = 0
             self._rebuild()
 
@@ -257,9 +272,14 @@ class ModulationMatrix(QObject):
     def chooseChain(self):
         """The chain filter as an options list"""
         names = mg.chain_title
-        opts = [(f"{'☒' if self.chain_id is None else '☐'} All chains", lambda: self.setChainFilter(-1), None, None)]
+        cur = None if self.pair else self.chain_id
+        opts = []
+        if self.pair:
+            opts.append((f"☒ {self.chainName}", None, None, None))
+        opts.append((f"{'☒' if cur is None and not self.pair else '☐'} All chains", lambda: self.setChainFilter(-1),
+                     None, None))
         for cid, chain in list(getattr(self.chain_manager, "chains", {}).items()):
-            opts.append((f"{'☒' if cid == self.chain_id else '☐'} {names(chain)}",
+            opts.append((f"{'☒' if cid == cur else '☐'} {names(chain)}",
                          lambda cid=cid: self.setChainFilter(cid), None, None))
         self.ui.show_options("Modulation: chain", opts, 0)
 

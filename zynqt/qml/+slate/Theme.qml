@@ -114,6 +114,13 @@ ThemeBase {
     pinnedBackground: g1
     divider: "transparent"      // no column lines in the chain manager
     connector: g4
+    // the modulation layer: edges in the palette's purple (the modulation colour of the controls),
+    // an instrument chain's in its pad colour at full strength, red refused
+    modEdge: palettePurple
+    modEdgeLighter: 2.2
+    modEdgeInactive: g4Selected
+    modEdgeRefused: paletteRed
+    modStubBackground: g1
 
     // Pattern editor
     gridRow: "#161616"

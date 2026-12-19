@@ -31,6 +31,7 @@ Item {
             case "synth": return Theme.nodeSynth
             case "audio": return Theme.nodeAudio
             case "special": return Theme.nodeSpecial
+            case "modulation": return Theme.nodeModulation
             }
             return Theme.nodeOther
         }

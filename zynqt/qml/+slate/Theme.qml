@@ -109,6 +109,7 @@ ThemeBase {
     nodeSynth: shade(paletteBlue, 0.45)
     nodeAudio: shade(paletteGreen, 0.5)
     nodeSpecial: shade(paletteOrange, 0.45)
+    nodeModulation: shade(paletteRed, 0.45)
     nodeOther: g2
     pinnedBackground: g1
     divider: "transparent"      // no column lines in the chain manager

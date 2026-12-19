@@ -18,6 +18,7 @@ class Bridge(QObject):
     chainsChanged = Signal()
     snapshotLoaded = Signal()
     mixerValueChanged = Signal(bool, int, str, float)
+    modulationStripChanged = Signal(int, str, float)
     activeChainChanged = Signal()
 
 

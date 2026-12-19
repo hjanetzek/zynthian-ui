@@ -90,10 +90,16 @@ class AddChain(SelectorScreen):
             ("Special", "special_chain.png", {"type": "Special", "midi_thru": True, "audio_thru": True}),
             ("Mixbus", "effects_loop.png",
              {"type": "Audio Effect", "midi_thru": False, "audio_thru": True, "mixbus": True}),
+            # A modulation chain (docs/modulation.md "Modulation chains"): modulators (LFOs,
+            # envelopes, Lua Sources...) and the strip, placed after the instrument chains; no
+            # MIDI channel at first (chain options: "MIDI channel")
+            ("Modulation", "modulation.png",
+             {"type": "Modulator", "modulation": True, "midi_thru": False, "audio_thru": False,
+              "midi_chan": None}),
         ]
         entries = []
         for title, icon, status in types:
-            status = dict(status, pos=pos)
+            status = dict(status, pos=None if status.get("modulation") else pos)
             entries.append(entry(title, lambda e, s=status: self.ui.modify_chain(s), icon=icon))
         if self.chain_manager.get_processor_count(eng_code="CL") > 15:
             entries[2] = entry("Clip Launcher\nMax. 16 reached!", icon="audio.png", enabled=False,

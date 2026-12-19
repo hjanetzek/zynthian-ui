@@ -64,6 +64,7 @@ QtObject {
     property color nodeSynth: "#32a893"
     property color nodeAudio: "#505080"
     property color nodeSpecial: "#708050"
+    property color nodeModulation: "#7a4f94"  // a modulation chain's modulators, strip and column
     property color nodeOther: "#505050"
     property color pinnedBackground: "#333333"
     property color divider: "#666666"

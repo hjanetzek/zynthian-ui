@@ -25,6 +25,7 @@ Item {
         case "synth": return Theme.nodeSynth
         case "audio": return Theme.nodeAudio
         case "special": return Theme.nodeSpecial
+        case "modulation": return Theme.nodeModulation
         default: return Theme.nodeOther
         }
     }
@@ -62,7 +63,9 @@ Item {
                     width: cols * (root.blockWidth + root.hSpacing)
                     height: m.fullHeight ? Math.max(flick.height, nodes.height + root.vSpacing)
                                          : root.maxRows * (root.blockHeight + root.vSpacing)
-                    color: modelData.pinned ? Theme.pinnedBackground : "transparent"
+                    // a modulation chain's column tinted in its colour (docs/modulation.md)
+                    color: modelData.pinned ? Theme.pinnedBackground
+                         : modelData.modulation ? Qt.rgba(Theme.nodeModulation.r, Theme.nodeModulation.g, Theme.nodeModulation.b, 0.25) : "transparent"
                     border.color: zyn.movingChain && modelData.active ? Theme.marker : "transparent"
                     border.width: 3
 
@@ -99,7 +102,8 @@ Item {
 
                                         width: root.blockWidth
                                         height: root.blockHeight
-                                        color: root.kindColor(modelData.kind)
+                                        color: root.kindColor(modelData.kind === "chain" && column.modelData.modulation
+                                                              ? "modulation" : modelData.kind)
                                         borderColor: selected ? (zyn.movingProcessor ? Theme.marker : m.selectColor) : color
                                         borderWidth: selected ? m.selectWidth : 1
                                         opacity: node.modelData.bypassed ? Theme.nodeBypassedOpacity : 1
@@ -134,7 +138,7 @@ Item {
                                             minimumPixelSize: 10
                                             text: node.modelData.title
                                             color: node.modelData.bypassed && Theme.nodeBypassedOpacity >= 1 ? Theme.textBypassed
-                                                   : (["midi", "synth", "audio", "special"].indexOf(node.modelData.kind) >= 0
+                                                   : (["midi", "synth", "audio", "special", "modulation"].indexOf(node.modelData.kind) >= 0
                                                       ? Theme.nodeText : Theme.text)
                                             title: m.displayFont
                                             size: node.modelData.kind === "chain" ? m.chainTextSize : m.textSize

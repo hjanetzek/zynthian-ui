@@ -159,6 +159,7 @@ Item {
         required property bool hasMixer
         required property bool hasMute      // MIDI-only chains too (their MIDI input)
         required property bool hasToggle
+        required property bool isModulation     // a modulation chain's strip: amount, hold, activity
         required property bool activeMidi
         property var lv: []   // levels of all strips (MixerMeters.levels)
         property var meters: null
@@ -291,7 +292,7 @@ Item {
         // Balance: a bar from the centre
         Item {
             id: balanceBar
-            visible: strip.hasMixer
+            visible: strip.hasMixer && !strip.isModulation
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: nameText.bottom

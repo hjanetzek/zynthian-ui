@@ -122,7 +122,7 @@ def test_processor_options_restore_defaults():
 
 def test_chain_options_restore_defaults():
     chain = SimpleNamespace(chain_id=2, get_name=lambda: "Synth", get_processor_count=lambda t=None: 1,
-                            is_midi=lambda: True, is_audio=lambda: True,
+                            is_midi=lambda: True, is_audio=lambda: True, is_modulation=lambda: False,
                             zctrl_pages=SimpleNamespace(pages=[]))
     cm = ChainManager()
     cm.get_active_chain = lambda: chain
@@ -140,7 +140,8 @@ def test_chain_options_restore_defaults():
 
 def test_chain_options_no_restore_without_processors():
     chain = SimpleNamespace(chain_id=2, get_name=lambda: "Synth", get_processor_count=lambda t=None: 0,
-                            is_midi=lambda: False, is_audio=lambda: False, zctrl_pages=SimpleNamespace(pages=[]))
+                            is_midi=lambda: False, is_audio=lambda: False, is_modulation=lambda: False,
+                            zctrl_pages=SimpleNamespace(pages=[]))
     cm = ChainManager()
     cm.get_active_chain = lambda: chain
     entries = []

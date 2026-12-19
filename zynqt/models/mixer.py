@@ -10,11 +10,16 @@ the Tk mixer's update_dpm_states) and exposed as one list property, which the QM
 
 import logging
 import os
+from time import monotonic
 
 from zyngui import zynthian_gui_config
 
 from PySide6.QtCore import (QAbstractListModel, QModelIndex, QObject, QTimer, Qt, Property, Signal,
                             Slot)
+
+# A modulation chain's activity meter (docs/modulation.md "Modulation chains"): read this often at most
+MODULATION_METER_HZ = 20
+
 
 def meter_fraction(pos):
     """Meter height fraction of a zynmixer DPM value (getDpm/getDpmHold: inverted meter position,
@@ -46,8 +51,8 @@ def fader_label_lines(chain):
 class MixerModel(QAbstractListModel):
     ChainIdRole, NameRole, MidiChanRole, LevelRole, BalanceRole, MuteRole, SoloRole, RecordRole, \
         IsMixbusRole, MeterIndexRole, ActiveRole, ToggleRole, ToggleLabelRole, DescriptionRole, \
-        LegendRole, HasMixerRole, ActiveMidiRole, DescriptionShortRole, HasMuteRole, HasToggleRole = \
-        range(Qt.UserRole + 1, Qt.UserRole + 21)
+        LegendRole, HasMixerRole, ActiveMidiRole, DescriptionShortRole, HasMuteRole, HasToggleRole, \
+        IsModulationRole = range(Qt.UserRole + 1, Qt.UserRole + 22)
 
     _ROLE_NAMES = {ChainIdRole: b"chainId", NameRole: b"name", MidiChanRole: b"midiChan",
                    LevelRole: b"level", BalanceRole: b"balance", MuteRole: b"mute",
@@ -56,9 +61,13 @@ class MixerModel(QAbstractListModel):
                    ToggleRole: b"toggle", ToggleLabelRole: b"toggleLabel",
                    DescriptionRole: b"description", LegendRole: b"legend", HasMixerRole: b"hasMixer",
                    ActiveMidiRole: b"activeMidi", DescriptionShortRole: b"descriptionShort",
-                   HasMuteRole: b"hasMute", HasToggleRole: b"hasToggle"}
+                   HasMuteRole: b"hasMute", HasToggleRole: b"hasToggle",
+                   IsModulationRole: b"isModulation"}
     _SYMBOL_ROLES = {"level": LevelRole, "balance": BalanceRole, "mute": MuteRole,
                      "solo": SoloRole, "record": RecordRole}
+    # A modulation chain's strip (MM, docs/modulation.md "Modulation chains"): the fader is its
+    # amount, the mute its hold; no balance, solo, record or sends
+    _MODULATION_SYMBOLS = {"level": "amount", "mute": "hold"}
 
     countChanged = Signal()
     activeRowChanged = Signal()
@@ -71,6 +80,7 @@ class MixerModel(QAbstractListModel):
         bridge.chainsChanged.connect(self.reload)
         bridge.snapshotLoaded.connect(self.update_rows)
         bridge.mixerValueChanged.connect(self._mixer_value)
+        bridge.modulationStripChanged.connect(self._modulation_value)
         bridge.activeChainChanged.connect(self._active_chain)
         self.reload()
 
@@ -173,8 +183,16 @@ class MixerModel(QAbstractListModel):
     def _controller(chain, symbol):
         proc = chain.zynmixer_proc if chain else None
         if proc is None:
-            return None
+            mm = getattr(chain, "modulation_proc", None) if chain else None
+            if mm is None or symbol not in MixerModel._MODULATION_SYMBOLS:
+                return None
+            return mm.controllers_dict.get(MixerModel._MODULATION_SYMBOLS[symbol])
         return proc.controllers_dict.get(symbol)
+
+    @staticmethod
+    def _strip(chain):
+        """The chain's strip processor: its mixer strip, or a modulation chain's (MM)"""
+        return chain.zynmixer_proc or getattr(chain, "modulation_proc", None)
 
     def data(self, index, role=Qt.DisplayRole):
         chain = self.chain(index.row()) if index.isValid() else None
@@ -190,7 +208,9 @@ class MixerModel(QAbstractListModel):
             return bool(chain.zynmixer_proc and chain.zynmixer_proc.eng_code == "MR")
         if role == self.MeterIndexRole:
             return index.row()
-        if chain.zynmixer_proc is None and role in (self.MuteRole, self.SoloRole, self.ToggleRole,
+        if role == self.IsModulationRole:
+            return getattr(chain, "modulation_proc", None) is not None
+        if self._strip(chain) is None and role in (self.MuteRole, self.SoloRole, self.ToggleRole,
                                                     self.ToggleLabelRole, self.HasMuteRole, self.HasToggleRole):
             # A MIDI-only chain (no strip): its mute and solo are its MIDI input's (the chain
             # manager's); the toggle only when it is solo (recording is audio)
@@ -208,7 +228,7 @@ class MixerModel(QAbstractListModel):
                 return midi
             return solo_toggle
         if role == self.HasMuteRole:
-            return chain.zynmixer_proc is not None
+            return self._strip(chain) is not None
         if role == self.HasToggleRole:
             return self._controller(chain, zynthian_gui_config.mixer_toggle) is not None
         if role in (self.ToggleRole, self.ToggleLabelRole):
@@ -228,7 +248,8 @@ class MixerModel(QAbstractListModel):
         if role == self.LegendRole:
             return self._legend(chain)
         if role == self.HasMixerRole:
-            return chain.zynmixer_proc is not None
+            # (a modulation chain's strip: its fader and meter, no balance: isModulation)
+            return self._strip(chain) is not None
         if role == self.ActiveRole:
             active = self.chain_manager.active_chain
             return bool(active and active.chain_id == chain.chain_id)
@@ -252,6 +273,11 @@ class MixerModel(QAbstractListModel):
         if chain.chain_id == 0:
             return "Main"
         try:
+            if getattr(chain, "modulation_proc", None) is not None:
+                # A modulation chain: forkawesome's heartbeat, its MIDI channel if it has one
+                if chain.midi_chan is not None and 0 <= chain.midi_chan < 16:
+                    return f"\uf21e {chain.midi_chan + 1}"
+                return "\uf21e" + (" All" if chain.midi_chan == 0xffff else "")
             if chain.is_generator():
                 # Clip launcher chains (MIDI channels 16-31): the launcher column's letter
                 if chain.midi_chan is not None and 15 < chain.midi_chan < 32:
@@ -300,6 +326,15 @@ class MixerModel(QAbstractListModel):
         row = self.strip_for(mixbus, chan) if roles else None
         if row is not None:
             i = self.index(row)
+            self.dataChanged.emit(i, i, roles)
+
+    @Slot(int, str, float)
+    def _modulation_value(self, chain_id, symbol, value):
+        if self._loading():
+            return
+        roles = {"amount": [self.LevelRole], "hold": [self.MuteRole]}.get(symbol)
+        if roles and chain_id in self.chain_ids:
+            i = self.index(self.chain_ids.index(chain_id))
             self.dataChanged.emit(i, i, roles)
 
     # Changes from the UI: through the processor's controllers, as the Tk mixer does, so MIDI
@@ -365,6 +400,7 @@ class MixerMeters(QObject):
         self._progress = []
         self._midi = []
         self._active = False
+        self._mod_activity = {}     # chain id => (time, a modulation chain's activity)
         hz = int(os.environ.get("ZYNTHIAN_QT_METER_HZ", 30))
         self._timer = QTimer(self, interval=max(10, round(1000 / hz)), timerType=Qt.PreciseTimer)
         self._timer.timeout.connect(self.update)
@@ -404,6 +440,24 @@ class MixerMeters(QObject):
             self._progress = progress
             self._midi = midi
             self.activityChanged.emit()
+
+    def _modulation_activity(self, chain):
+        """A modulation chain's activity for its strip's meter (ModulationManager.chain_activity),
+        read at most MODULATION_METER_HZ times a second (the meters' timer runs faster)"""
+        now = monotonic()
+        cached = self._mod_activity.get(chain.chain_id)
+        if cached is not None and now - cached[0] < 1.0 / MODULATION_METER_HZ:
+            return cached[1]
+        value = 0.0
+        modulation = getattr(self.state_manager, "modulation", None)
+        if modulation is not None:
+            try:
+                modulation.poll_renderer(now)   # (rate-limited: the CV outputs' monitor values)
+                value = float(modulation.chain_activity(chain))
+            except Exception as e:
+                logging.debug(f"Modulation activity: {e}")
+        self._mod_activity[chain.chain_id] = (now, value)
+        return value
 
     def _get_active(self):
         return self._active
@@ -451,6 +505,11 @@ class MixerMeters(QObject):
         for row in range(self.model.rowCount()):
             chain = self.model.chain(row)
             proc = chain.zynmixer_proc if chain else None
+            if proc is None and getattr(chain, "modulation_proc", None) is not None:
+                # A modulation chain: its activity (both bars), at most MODULATION_METER_HZ
+                act = self._modulation_activity(chain)
+                levels += [act, act, 0.0, 0.0]
+                continue
             if proc is None or proc.mixer_chan is None:
                 levels += [0.0, 0.0, 0.0, 0.0]
                 continue

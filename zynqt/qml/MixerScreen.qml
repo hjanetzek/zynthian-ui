@@ -214,6 +214,9 @@ Item {
         required property bool hasMixer
         required property bool hasMute      // MIDI-only chains too (their MIDI input)
         required property bool hasToggle
+        // A modulation chain's strip (docs/modulation.md): fader = amount, mute = hold, the meter
+        // its activity; no balance, no 0 dB line
+        required property bool isModulation
         required property int meterIndex
         required property bool activeMidi
         property var stripModel
@@ -276,7 +279,7 @@ Item {
         // Balance
         Rectangle {
             id: balanceBar
-            visible: strip.hasMixer
+            visible: strip.hasMixer && !strip.isModulation
             x: 1; y: root.balanceY
             width: strip.width - 2; height: root.balanceHeight
             color: "#888888"
@@ -462,7 +465,7 @@ Item {
             }
             // 0 dB line
             Rectangle {
-                visible: strip.hasMixer
+                visible: strip.hasMixer && !strip.isModulation
                 x: strip.faderWidth; y: Math.round(fader.height * 0.2)
                 width: strip.wwidth - strip.faderWidth; height: 1
                 color: "#c8c8c8"
@@ -535,7 +538,8 @@ Item {
             width: strip.width
             height: root.legendHeight
             color: strip.active ? root.legendHl
-                                : (strip.chainId === 0 ? "#550000" : (strip.isMixbus ? "#000055" : root.panelBg))
+                                : (strip.chainId === 0 ? "#550000" : (strip.isMixbus ? "#000055"
+                                   : (strip.isModulation ? Theme.nodeModulation : root.panelBg)))
             Text {
                 anchors.centerIn: parent
                 anchors.verticalCenterOffset: 2

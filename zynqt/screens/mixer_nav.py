@@ -65,8 +65,12 @@ class MixerNav:
         return False
 
     def _mixer_ctrl(self, chain, symbol):
-        if chain is None or not chain.zynmixer_proc:
+        if chain is None:
             return None
+        if not chain.zynmixer_proc:
+            # A modulation chain's strip: level is its amount, mute its hold
+            from zynqt.models.mixer import MixerModel
+            return MixerModel._controller(chain, symbol)
         return chain.zynmixer_proc.controllers_dict.get(symbol)
 
     def _toggle(self, symbol):
@@ -172,9 +176,9 @@ class MixerNav:
         elif what == "right":
             cm.next_chain()
         elif what in ("up", "down"):
-            chain = cm.get_active_chain()
-            if chain is not None and chain.zynmixer_proc:
-                chain.zynmixer_proc.controllers_dict["level"].nudge(1 if what == "up" else -1)
+            zctrl = self._mixer_ctrl(cm.get_active_chain(), "level")
+            if zctrl is not None:
+                zctrl.nudge(1 if what == "up" else -1)
         elif what == "select":
             self.ui.chain_control()
         elif what == "select_bold":
@@ -185,6 +189,9 @@ class MixerNav:
         2 the main level, 3 the main balance"""
         cm = self.chain_manager
         chain = cm.get_active_chain() if i < 2 else cm.get_chain(0)
+        if chain is not None and i == 0 and chain.is_modulation():
+            chain.modulation_proc.controllers_dict["amount"].set_value(val)
+            return True
         if chain is None or not chain.zynmixer_proc:
             return True
         ctrls = chain.zynmixer_proc.controllers_dict

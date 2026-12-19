@@ -36,6 +36,8 @@ class ChainEdit:
 
     def _add_chain(self):
         s = self.status
+        if s.get("modulation"):
+            return self._add_modulation_chain()
         cm = self.chain_manager
         self.state_manager.start_busy("modify_chain", "Creating new chain")
         try:
@@ -64,6 +66,29 @@ class ChainEdit:
         except Exception as e:
             logging.exception(f"creating chain {s}: {e}")
             return ("failed", f"Failed to create chain: {e}")
+        finally:
+            self.state_manager.end_busy("modify_chain")
+
+    def _add_modulation_chain(self):
+        """A new modulation chain (docs/modulation.md "Modulation chains") with the modulator
+        chosen: its strip (MM), no audio, a MIDI channel only if the status has one"""
+        s = self.status
+        cm = self.chain_manager
+        self.state_manager.start_busy("modify_chain", "Creating modulation chain")
+        try:
+            chain_id = cm.add_modulation_chain(s.get("midi_chan"), chain_pos=s.get("pos"))
+            if chain_id is None:
+                return ("failed", "Failed to create the modulation chain")
+            processor = cm.add_processor(chain_id, s["engine"])
+            if processor is None:
+                cm.remove_chain(chain_id)
+                return ("failed", "Failed to create the modulator")
+            zynautoconnect.request_midi_connect(True)
+            cm.set_active_chain_by_id(chain_id)
+            return ("done", (chain_id, processor))
+        except Exception as e:
+            logging.exception(f"creating modulation chain {s}: {e}")
+            return ("failed", f"Failed to create the modulation chain: {e}")
         finally:
             self.state_manager.end_busy("modify_chain")
 

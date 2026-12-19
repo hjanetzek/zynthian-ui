@@ -20,7 +20,19 @@ class ChainOptions(SelectorScreen):
         midi_procs = chain.get_processor_count("MIDI Tool")
         audio_procs = max(0, chain.get_processor_count("Audio Effect") - 1)
         processors = []
-        if chain.is_midi():
+        if chain.is_modulation():
+            # A modulation chain (docs/modulation.md "Modulation chains"): modulators side by side,
+            # an optional MIDI channel; amount and hold are on its strip
+            processors.append(entry("Add modulator", lambda e: self.add_processor("Modulator"), level=True,
+                                    info="Add a modulator (LFO, envelope, Lua Source...) to this modulation chain.",
+                                    icon="modulation.png"))
+            chan = chain.midi_chan
+            label = "none" if chan is None else "all" if chan == 0xffff else str(chan + 1)
+            processors.append(entry(f"MIDI channel ({label})", lambda e: self.ui.set_midi_channel(), level=True,
+                                    info="The MIDI channel the modulators get notes and CCs from (envelopes, "
+                                         "MIDI-synced LFOs, Lua Sources), or none.",
+                                    icon="midi_logo.png"))
+        elif chain.is_midi():
             processors.append(entry("Add MIDI-FX processor", lambda e: self.add_processor("MIDI Tool"), level=True,
                                     info="Add a MIDI effects processor to the end of this chain.",
                                     icon="midi_processor.png"))
@@ -106,6 +118,10 @@ class ChainOptions(SelectorScreen):
 
     def add_processor(self, proc_type):
         chain = self.chain_manager.get_active_chain()
+        if proc_type == "Modulator":
+            self.ui.modify_chain({"chain_id": chain.chain_id, "type": "Modulator", "midi_thru": False,
+                                  "audio_thru": False, "slot": None})
+            return
         slot = None
         if proc_type == "Audio Effect" and chain.zynmixer_proc:
             # Before the mixer processor (pre-fader)

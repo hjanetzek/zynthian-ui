@@ -64,8 +64,11 @@ class ChainManager(QObject):
                               "bypassed": bool(not isinstance(n["proc"], str) and n["proc"].is_bypassed()),
                               "isDst": n["is_dst"]} for n in row])
             chain_id = column[0][0]["chain_id"]
+            chain = self.chain_manager.chains.get(chain_id)
             graph.append({"chainId": chain_id, "rows": rows, "pinned": chain_idx >= self._pinned,
-                          "active": bool(active and active.chain_id == chain_id)})
+                          "active": bool(active and active.chain_id == chain_id),
+                          # a modulation chain's column: in its own colour
+                          "modulation": bool(chain is not None and chain.is_modulation())})
         self._graph = graph
         self.graphChanged.emit()
 

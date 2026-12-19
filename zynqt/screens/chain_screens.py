@@ -204,6 +204,12 @@ class MidiChannel(SelectorScreen):
         entries = [entry(("\u2612 " if current == 0xffff else "") + "ALL MIDI CHANNELS", data=0xffff,
                          info="Multitimbral or unfiltered control of the engine.")]
         index = 0
+        chain = cm.get_active_chain() if self.mode == "SET" else None
+        if chain is not None and chain.is_modulation():
+            # A modulation chain's MIDI channel is optional: none, no MIDI input
+            entries.insert(0, entry(("\u2612 " if current is None else "") + "NONE (NO MIDI)", data=-1,
+                                    info="No MIDI input: the modulators run free."))
+            index = 0 if current is None else 1
         for chan in range(16):
             if chan == zynthian_gui_config.master_midi_channel:
                 continue
@@ -220,7 +226,12 @@ class MidiChannel(SelectorScreen):
             return
         chan = self.entries[index]["data"]
         if self.mode == "SET":
-            self.chain_manager.set_midi_chan(self.chain_manager.active_chain.chain_id, chan)
+            chain = self.chain_manager.active_chain
+            if chain is not None and chain.is_modulation():
+                # its zmop comes and goes with the channel
+                self.chain_manager.set_modulation_midi_chan(chain.chain_id, None if chan == -1 else chan)
+            else:
+                self.chain_manager.set_midi_chan(chain.chain_id, chan)
             zynautoconnect.request_midi_connect(True)
             self.ui.back()
         else:

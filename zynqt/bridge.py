@@ -19,6 +19,8 @@ class SignalBridge(QObject):
     activeChainChanged = Signal()
     # A mixer strip value: mixbus, channel, symbol (level, balance, mute, solo, ...), value
     mixerValueChanged = Signal(bool, int, str, float)
+    # A modulation strip value (SS_MODULATION_STRIP_VALUE): chain id, symbol (amount, hold), value
+    modulationStripChanged = Signal(int, str, float)
     snapshotLoaded = Signal()
     processorControllersChanged = Signal()
     recorderStateChanged = Signal()
@@ -53,6 +55,7 @@ class SignalBridge(QObject):
             self._register(zynsigman.S_CHAIN_MAN, ss, self._cb_chains)
         self._register(zynsigman.S_CHAIN_MAN, zynsigman.SS_SET_ACTIVE_CHAIN, self._cb_active_chain)
         self._register(zynsigman.S_MIXER, zynsigman.SS_ZYNMIXER_SET_VALUE, self._cb_mixer_value)
+        self._register(zynsigman.S_MIXER, zynsigman.SS_MODULATION_STRIP_VALUE, self._cb_modulation_strip)
         self._register(zynsigman.S_STATE_MAN, zynsigman.SS_LOAD_SNAPSHOT, self._cb_snapshot)
         self._register(zynsigman.S_PROCESSOR, zynsigman.SS_PROCESSOR_CTRL_SCREENS,
                        self._cb_ctrl_screens)
@@ -96,6 +99,14 @@ class SignalBridge(QObject):
             self.mixerValueChanged.emit(bool(mixbus), int(chan), str(symbol), float(value))
         except (TypeError, ValueError) as e:
             logging.debug(f"mixer value {symbol}={value!r}: {e}")
+
+    def _cb_modulation_strip(self, chain_id=None, symbol=None, value=None, **kwargs):
+        if chain_id is None or symbol is None:
+            return
+        try:
+            self.modulationStripChanged.emit(int(chain_id), str(symbol), float(value))
+        except (TypeError, ValueError) as e:
+            logging.debug(f"modulation strip {symbol}={value!r}: {e}")
 
     def _cb_midi_cc(self, izmip=0, chan=0, num=0, val=0, **kwargs):
         self.midiCc.emit(int(izmip), int(chan), int(num), int(val))

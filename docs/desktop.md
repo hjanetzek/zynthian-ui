@@ -201,7 +201,7 @@ OSC behind it, and a sidebar to change live:
 - content: chains and how many of them are MIDI only (no fader / mute header), visible chains
   (Admin > Visible Chains, 0 auto), phrases, visible pads, clip name length, the selected chain
   and phrase (the view follows them as it follows the encoders);
-- chain control (`FakeChainControl.qml`): the control layout (v5, grid, grid4x2), the current
+- chain control (`FakeChainControl.qml`): the control layout (v5, grid), the current
   chain (of "Chains"), its processors, select mode, long names, the screen's pixels per mm and
   the touch size (the finger size, docs/qt-theming.md); in the daw layout the chain pane, its
   buttons and chains list work, and Chain Options / MIDI Input / Audio Output open a fake menu

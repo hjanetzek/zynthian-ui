@@ -5,7 +5,7 @@ a grid of cells (UI independent) and the selection chain control shares with con
 (DrivenByMoss's host pages). The Qt UI's layouts that drew this grid on the screen (`grid4x6`,
 `grid8x6`: `ControlGrid.qml`, `zynqt/screens/control_grid.py`) were removed on 2026-12-19; chain
 control's layouts are now `v5` (the page list and four controllers in a column) and the Grid
-layouts (`grid`, `grid4x2`: docs/qt-grid-layout.md). The model's `grid4x6` / `grid8x6` layouts
+layout (`grid`: docs/qt-grid-layout.md). The model's `grid4x6` / `grid8x6` layouts
 stay: DrivenByMoss's host pages use them for surfaces that aren't in Grid mode.
 
 ## The model (`zyngui/zynthian_control_grid_data.py`)
@@ -115,7 +115,7 @@ The screen owns it; a consumer shows it and asks for changes.
   `ChainControl`).
 - **The Grid layout's active row** (`GridRow(chain, slot, page, row, layout)`, docs/qt-grid-layout.md):
   `ChainControl.report_grid_row` reports its Grid model's slot, page (of the slot) and row with
-  the layout's name ("grid", "grid4x2"; "" and -1s in other layouts) on every structure / state
+  the layout's name (the reported name: "grid44", "grid44-mini"; "" and -1s in other layouts) on every structure / state
   event of the model and every layout change; `SS_GUI_CONTROL_GRID_ROW` (chain, slot, page, row,
   layout); `grid_row(chain_id)` reads it. `request_grid_row(chain, slot, page, row)`: the owner
   shows the row (`GridModel.show_row`: the row's screen with it) while a Grid layout is shown,

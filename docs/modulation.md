@@ -264,9 +264,10 @@ model, UI independent: `zyngui/zynthian_mod_graph.py` (design §2.1, step M3; te
 
   | path | when | latency |
   |---|---|---|
-  | `renderer-cv` (`PATH_CV`) | a CV output to a CV input | `exact` |
-  | `renderer-ring` (`PATH_RING`) | a CV output to a jalv controller through its automation ring | `exact` with the order edge, `+P` without (no order port, or the jalv feeds one of the renderer's CV sources: a loop) |
-  | `tick` (`PATH_TICK`) | a Python source (ZM modulators, lanes, MIDI CC) | `tick` (about 10-25 ms) |
+  | `renderer-cv` (`PATH_CV`) | a CV output or a rendered ZM output to a CV input | `exact` |
+  | `renderer-ring` (`PATH_RING`) | a CV output or a rendered ZM output to a jalv controller through its automation ring | `exact` with the order edge, `+P` without (no order port, or the jalv feeds one of the renderer's sources: a loop) |
+  | `renderer-param` (`PATH_PARAM`) | a rendered ZM output or a CV output to a ZM modulator's controller (a cascade inside the renderer, [zynmod.md](zynmod.md) "M2b") | `exact` |
+  | `tick` (`PATH_TICK`) | a Python source (lanes; ZM modulators without the renderer), or a rendered ZM output to a controller the renderer can't write (the monitor's value) | `tick` (about 10-25 ms) |
   | `routed` (`PATH_ROUTED`) | reserved: a direct JACK connection (patch chains, design §3) | |
 
   latency `""`: the binding can't run on its path (refused); `reason` says why (a feedback loop,
@@ -448,16 +449,23 @@ are named by kind and number ("LFO 1", "LFO 2"; the lowest free number).
   controllers (a MIDI CC's device uid in the processor state's `"engine_state"`, see
   `zynthian_processor.get_state()`; its device list shows the inputs present and "(away)" for a
   stored one that isn't).
-- **Values:** computed by Python, as the former built-ins were. LFO and Random are `computed`
-  (the tick reads them for its time, ahead for timed engines); MIDI CC and note are the latest
-  values, fed from the MIDI thread through the manager's MIDI listeners. The Python tick limits
-  useful rates to about 10 Hz. Like all Python sources they can't drive CV inputs (phase 1: CV
-  only with CV); the pickers offer what `binding_refusal()` allows.
+- **Values (M2b):** while the native renderer runs, **it computes them** per sample
+  ([zynmod.md](zynmod.md) "M2b"): MIDI at its frames from the modulation chain's zmop (notes) or
+  the CC's devices, synced ones from the JACK transport. Their outputs drive CV inputs (a note's
+  gate into an envelope's gate) and jalv rings exactly, other ZM modulators' controllers as a
+  cascade in the same callback, and other controllers through the tick with the renderer's
+  monitor value (`source.rendered`). Without the renderer Python computes them (M2): LFO and Random
+  `computed` (the tick reads them for its time, ahead for timed engines), MIDI CC and note the
+  latest values from the MIDI thread; then useful rates stay about 10 Hz and CV inputs aren't
+  offered. The pickers offer what `binding_refusal()` allows.
 - **Modulatable controllers:** every controller but the CC's device takes modulation (an LFO's
-  rate by another LFO); the engine puts the effective value into the model.
+  rate by another LFO); the engine puts the effective value into the model and the renderer's
+  parameter. Rendered, a ZM or CV source on a ZM controller is a cascade inside the renderer;
+  circles between modulators (and a modulator onto itself) are refused.
 - **Tempo sync:** zynseq's tempo × its tempo factor, a bar = its beats per bar; a tempo change
-  continues from the current position (no jump). Not aligned to the bar or the transport yet (M2b:
-  the renderer takes the JACK transport's BBT).
+  continues from the current position (no jump). Rendered (M2b) the position is the JACK
+  transport's (zynseq's BBT): aligned to the bar at a start, all synced modulators in phase,
+  running on at the tempo while stopped. Python's (the fallback) isn't aligned.
 - **The hash:** random values (the LFO's random shape, Random) are `hash_unit(seed, cycle)`, from
   splitmix64 (`splitmix64(splitmix64(seed) ^ cycle) >> 11` × 2⁻⁵³), as zynmod's C will compute it:
   the same seed recalls the same sequence, read now or ahead. A new Random gets a random seed; the

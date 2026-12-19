@@ -1,14 +1,15 @@
 # zynmod: LV2 CV and control-output modulation
 
 zynmod is the native modulation renderer (`zynlibs/zynmod`, a JACK client in zynthian's
-process). It reads modulation sources (LV2 CV outputs; later jalv control outputs, Anton lanes,
-LFOs, MIDI CC), applies the bindings of [modulation.md](modulation.md) (depth, curve, limits, the
+process). It reads modulation sources (LV2 CV outputs; the ZM modulators it computes itself:
+LFO, Random, MIDI CC, MIDI note; later jalv control outputs, Anton lanes), applies the bindings of [modulation.md](modulation.md) (depth, curve, limits, the
 target's value mapping) and writes the targets (LV2 CV inputs, phase 1; jalv's control ports and
 LV2 parameters through jalv's automation ring, phase 2; later MIDI CC). The design and the phases are in zynthian-stuff
 `research/2026-12-18-lv2-modulation-renderer-design.md`.
 
 This file describes what exists so far: phase 0 (metadata, autoconnect, the model), phase 1
-(the renderer with CV => CV bindings) and phase 2 (CV => jalv controllers through the ring).
+(the renderer with CV => CV bindings), phase 2 (CV => jalv controllers through the ring) and
+M2b (the ZM modulators rendered natively, with MIDI at its frames and the JACK transport).
 
 ## Phase 0: port metadata, autoconnect, the model
 
@@ -480,9 +481,8 @@ Arch VM (4 vCPUs, Threadripper 3960X host), 48 kHz, jackd2 (dummy) and PipeWire 
 
 ### Not in phase 2
 
-- jalv control outputs as sources (the output ring and `automation_out`, phase 3); native LFOs,
-  Anton lanes and MIDI CC in the renderer (4, 5): until then an LFO or MIDI CC on a jalv controller
-  goes the tick's way, and can't share a controller with a CV source.
+- jalv control outputs as sources (the output ring and `automation_out`, phase 3); Anton lanes in
+  the renderer (4); MIDI CC targets (5). (The ZM LFOs, Random, MIDI CC and note sources: M2b, below.)
 - The order edge is read from the JACK connections at the configuration side's next check (≤ 20 ms
   after the connection changed): a few cycles around a change may be stamped with the old delay.
 - Continuous ring targets are computed per sample though only the first and last frame are written
@@ -490,44 +490,142 @@ Arch VM (4 vCPUs, Threadripper 3960X host), 48 kHz, jackd2 (dummy) and PipeWire 
 - The renderer is still one JACK node: a jalv that is both a CV source and a ring target of the
   renderer gets no edge (+P), and CV cascades stay refused (phase 1).
 
-## M2b: the ZM modulators natively (what to mirror)
+## M2b: the ZM modulators natively
 
-Modulation chains' step M2 built the **ZM modulators** (docs/modulation.md "ZM modulators") with
-Python values; M2b renders them in zynmod, **the note sources first** (design "Decisions" 4: a note
-gate must drive an envelope's CV gate input, which Python sources can't), then the LFOs and Random.
-What the C side mirrors, from `zyngine/zynmod_modulators.py` (the reference; its tests in
-`tests/unit/test_zm_modulators.py` pin the values a parity test compares):
+Modulation chains' ZM modulators ([modulation.md](modulation.md) "ZM modulators": LFO, Random /
+S&H, MIDI CC, MIDI note) are computed by the renderer, per sample, while it runs. Their outputs are
+renderer sources like CV outputs: a MIDI note's gate drives an envelope's CV gate input in the same
+cycle, at the note's frame; synced LFOs follow the JACK transport. Python's model
+(`zyngine/zynmod_modulators.py`) stays the configuration, the display and the fallback.
 
-- **Per-voice state, shared parameters:** a modulator's parameters (shape, rate or division, sync,
-  phase, polarity, smoothing, seed, retrigger, pitch range) once; its state per voice instance:
-  the position (`VoicePosition`: anchor time, cycles, cycles per second; a new rate re-anchors at
-  the frame it takes effect, so the position goes on without a jump) or the note state (`NoteVoice`:
-  gate, note, velocity, pressure). Native: frames instead of CLOCK_MONOTONIC seconds, the anchor
-  mapped once per configuration (the phase 4 plan's t0 ↦ frame).
-- **The voice allocator** (`VoiceAllocator`: note on/off/all off → voice events "on" (voice, note,
-  velocity, legato) / "off" (voice); voice count; priority; `voice_of(note)`). M2's is
-  `MonoAllocator` (one voice, last-note priority, legato, return to the newest held note). In the
-  callback it runs on the frame-stamped MIDI of the chain's zmop (or R's own MIDI input, phase 5)
-  instead of the UI's MIDI path: sample-timed gates.
-- **Shapes** (`shape_value()`), polarity (unipolar = (v + 1) / 2), retrigger (a starting voice
-  restarts at its phase; legato notes don't; Random jumps to its next cycle).
-- **The hash:** `hash_unit(seed, n) = (splitmix64(splitmix64(seed) ^ (uint64_t)n) >> 11) * 0x1.0p-53`
-  with the standard splitmix64 step (`splitmix64(0) = 0xE220A8397B1DCDAF`); Random's value of cycle
-  n is `2·hash_unit(voice_seed(seed, voice), n) − 1`, smoothed over the first `smoothing` of a
-  cycle with smoothstep from cycle n−1's value. `voice_seed(seed, 0) = seed`, other voices
-  `splitmix64(seed + voice) & 0xFFFFFFFF`.
-- **Tempo sync:** the division's beats (bars × beats per bar) at the effective tempo (zynseq's ×
-  its factor). Python follows tempo changes without a jump but doesn't align to the bar; natively
-  the position comes from the JACK transport's BBT (phase 4 plan), aligned.
-- **Outputs as renderer sources:** a native ZM output becomes a renderer source like a CV output
-  (to CV inputs and to ring targets), keeping its id `zm:<proc id>:<output>`; bindings are
-  unchanged. The Python model then stays the configuration object and the UI's display (the monitor
-  value), as the phase 4 plan says for LFOs; the tick no longer computes its bindings.
-- **Modulated controllers** of ZM modulators (an LFO's rate by another LFO) become a cascade
-  inside the renderer: sources of one node evaluated in dependency order in the same callback
-  (design §1.2), no extra JACK stage.
+```
+  ZynMidiRouter:ch0_out ─► zynmod:midi_in_0 ─┐ ZM modulators (dependency order): their     ┌─► zynmod:cv_out_0 ─► AMS_Envelope-01:gate
+  (the modulation chain's zmop)              │ parameter targets, then their outputs       │
+  JACK transport (zynseq's BBT) ─────────────┘ => bindings, as CV sources' ────────────────┴─► jalv rings, ZM parameters, the monitor
+```
 
-Open for M2b: where the note allocator gets its MIDI (the chain's zmop output into R, or R's own
-input per modulation chain); the gate's timing against envelope plugins' CV inputs (same cycle);
-the polyphonic allocator (an MPE channel per voice, design §4.2) and the reductions for mono
-bindings from poly chains (last voice, max, sum).
+### The library
+
+- **Units:** `zynmod_zm.c` (the modulators' maths, mirroring `zynmod_modulators.py`: the same
+  operations in the same order, double precision), `zynmod_voices.c` (the voice allocator, its own
+  unit: notes in, voice events out; the mono last-note allocator with legato is the one there is,
+  a polyphonic one goes behind the same functions, design §4.2). ABI version 3.
+- **Modulators:** `zynmod_zm_add(kind)` (`ZYNMOD_ZM_LFO`, `_RANDOM`, `_CC`, `_NOTE`; up to 32),
+  `zynmod_zm_remove()`. Parameters are the controllers' values (zctrl units: phase in degrees,
+  list indexes), `zynmod_zm_set_param(slot, ZYNMOD_ZP_*, value)`, an atomic fast path (no table).
+  The state is per voice (`ZYNMOD_ZM_MAX_VOICES`, voice 0 used): a position (free: anchored as
+  Python's `VoicePosition`, so a new rate goes on without a jump; synced: the transport's beat from
+  the voice's offset), a note voice (gate, note, velocity, pressure); the parameters are shared.
+- **Sources:** `zynmod_source_zm(zm, output)` (slots 32..63, no port; MIDI note: gate, velocity,
+  pitch, aftertouch). Bipolar LFO/Random by their polarity parameter, the others unipolar. A MIDI
+  CC before its first CC and velocity/pitch before the first note have no value: a "set" binding
+  skips them (as the tick skips a source without a value), a "modulate" one adds nothing.
+- **Cascades:** `zynmod_target_zm(zm, param, map, base)` makes a modulator's parameter a target
+  (an LFO's rate modulated by another LFO, or by a CV output). The commit orders the modulators by
+  their dependencies (Kahn; a modulator after those its parameters' bindings read); per chunk each
+  modulator first renders its parameter targets (per sample, the target's value mapping), then its
+  outputs; then the other targets. Same callback, same frame, no extra JACK stage. A circle (refused
+  by the manager) is left out: the binding against the order is skipped.
+- **MIDI:** `zynmod_midi_in()` registers a MIDI input `midi_in_N` (up to 16),
+  `zynmod_zm_set_midi(zm, slot)` gives a modulator its input. The callback reads each input's
+  channel events once per cycle (up to 256); a modulator applies them at their frame, before that
+  frame's value: notes through the allocator (MIDI note; LFO and Random while retrigger is on: a
+  starting voice restarts the LFO at its phase, Random takes its next value; legato notes don't),
+  pressure and poly pressure, all notes off (CC 120/123); CCs by number and channel (MIDI CC).
+- **Transport:** once per cycle `jack_transport_query()` (zynseq is the timebase master, BBT with
+  1920 ticks per beat). The renderer keeps its own beat position:
+  - rolling with BBT: a start (stopped => rolling) or a difference over 1/8 beat (a locate) jumps
+    to the transport's position (a relocation: synced modulators align to the bar); a smaller
+    difference changes the rate for a while (time constant 0.1 s), so the position stays continuous.
+    zynseq repositions the transport at every tempo change (one cycle in JackTransportStarting),
+    which is no start; and its ticks run at a new tempo a cycle before its BBT shows it, which the
+    renderer follows afterwards: no jump, a lag of about one period for 0.2 s;
+  - stopped or without BBT: it runs on from the last position at zynseq's tempo
+    (`zynmod_set_tempo(bpm, factor, beats_per_bar)`, from Python; the BBT's tempo × the factor while
+    rolling).
+
+  `zynmod_transport_info()` (rolling, BBT, beats, bpm, relocations, the last difference). All synced
+  modulators read the same position: two LFOs at 1/4 are in phase whenever they were made.
+- **For tests:** `zynmod_offline_midi()`, `zynmod_offline_transport()` (a fake transport per cycle),
+  `zynmod_offline_source_values()` (a source's values of the last cycle), and the maths alone:
+  `zynmod_splitmix64` (`splitmix64(0) = 0xE220A8397B1DCDAF`), `zynmod_hash_unit`,
+  `zynmod_voice_seed`, `zynmod_shape`.
+
+### The manager
+
+- **What it computes:** while the renderer runs (and has ZM support), every ZM processor is a
+  renderer modulator (`_r_zm`), its outputs renderer sources (all of them, bound or not: the
+  monitor gives the UI's values), `source.rendered` set. `send_controller_value` of the ZM engine
+  passes each controller on (`zm_param_changed()`: the fast path; a parameter target's base).
+- **MIDI:** `zm_midi_spec(proc)`: notes (MIDI note; LFO and Random for retrigger) from the
+  modulation chain's zmop (`("chain", id)`, the chain's `midi_in`), a MIDI CC from its device
+  (`("device", uid)`) or all inputs (`("devices", None)`); one renderer MIDI input per spec.
+  `get_renderer_midi_routes()`: autoconnect resolves the specs at every MIDI run
+  (`add_renderer_midi_routes`), so they follow zmops and devices. A chain's MIDI channel or a CC's
+  device changing: the next poll configures again.
+- **Routing** (`binding_refusal`, `binding_path`; the pickers follow):
+
+  | source | target | path | latency |
+  |---|---|---|---|
+  | ZM output (rendered) | CV input | `renderer-cv` | exact |
+  | ZM output (rendered) | jalv controller with a ring | `renderer-ring` | exact / +P |
+  | ZM output or CV output | a rendered ZM modulator's controller | `renderer-param` | exact |
+  | ZM output (rendered) | any other controller | `tick` (the monitor's value) | tick |
+  | Python source (a lane) | a ZM controller | `tick` (into the parameter through the engine) | tick |
+
+  Refused: circles between ZM modulators (or a modulator onto its own controllers); a second
+  writer on a renderer target (a lane and a ZM or CV source); a CV loop through ZynMidiRouter (the
+  note modulators read it: a CV target feeding it would close a loop). Amount and hold as for CV
+  sources (depth fast path; hold takes the bindings out, the modulators stay for the meters).
+- **Tempo:** zynseq's tempo, factor and beats per bar to the renderer when they change (at the
+  configuration and the ≤ 50 Hz poll).
+- **Values for the UI:** a rendered source's value is the monitor's (`poll_renderer`, ≤ 50 Hz;
+  `get_value()` polls rate-limited itself, so a meter of an unbound modulator moves without a
+  tick). Python's models still get their MIDI from the UI's path (they're the fallback).
+- **Fallback:** without libzynmod, without JACK, `ZYNTHIAN_MODULATION_RENDERER=0`, or a library
+  without ZM support: Python computes the ZM modulators as in M2 (the tick; no CV inputs).
+
+### Limits
+
+- **Patch cables:** an envelope plugin gated by a ZM note (a CV target of the renderer) can't also
+  be a CV source of the renderer (zynmod is one JACK node: refused as a loop). Its output reaches a
+  VCA through a direct JACK connection (a patch cable, kept by autoconnect but not stored in
+  snapshots: patch chains, design §3).
+- **CPU:** LFOs are computed per sample with libm's `sin` for exact parity with Python (about
+  21 ns per LFO and sample in the VM, below); evaluating them per grain and interpolating
+  (design §3.4d) would cut it at the cost of exact parity.
+
+### Tests
+
+- `tests/native/zynmod/test_zm.py` (offline): the hash pinned and equal to Python's; shapes; LFO
+  (all shapes, rates, phases, polarity, a rate change, retrigger at the note's frame), Random
+  (seeds, smoothing, retrigger), MIDI CC (channel filter) and MIDI note (random note streams with
+  legato, pressure, poly pressure, all notes off) **frame by frame equal to the Python models**;
+  synced LFOs at all 16 divisions within 1e-9; two synced LFOs in phase and aligned at the start;
+  tempo changes without a jump; a reposition while rolling is no restart; the gate's edge at the
+  note's frame through a CV target; a "set" binding waiting for the first CC; a cascade equal to
+  Python's model fed with the binding's rate per frame; a circle left out; the monitor.
+- `test_jack.py`: a MIDI source => `midi_in` => the gate => `cv_out` => a recorder: the edges at the
+  notes' frames, in the same cycle; the RT allocation check with ZM modulators, MIDI inputs and a
+  cascade; `stress.c` (TSan, ASan) with modulators, their sources, parameter targets and MIDI inputs.
+- `tests/unit/test_modulation_renderer_zm.py`: the configuration, parameters, MIDI specs and
+  routes, the paths, refusals, amount and hold, pickers, the graph model, the fallback,
+  autoconnect's resolution.
+
+### Measured (zynthian-stuff `results/2026-12-19-modchains-m2b`)
+
+Arch VM (4 vCPUs, KVM), PipeWire, 48 kHz, 1024 frames; zynthian with this branch, a modulation
+chain on MIDI channel 1 (ZM MIDI note, AMS Envelope, two ZM LFOs synced to 1/4), AMS VCO2 => AMS
+VCA Lin; notes through a virtual ALSA MIDI device:
+
+- **Gate:** 18 notes (legato among them): every gate edge on `zynmod:cv_out_0` at exactly the frame
+  of its note event on the zmop's output (offsets 207..973 in the cycle), legato notes without an
+  edge; the AMS envelope's output starts in the same frame; the pitch output at the note's frame.
+- **Transport:** the two LFOs identical at every frame; at the start relocated to the transport's
+  position; phase error against zynseq's BBT median 7 frames (its tick, 1/1920 beat); tempo
+  changes 120 => 150 => 90 bpm without a jump (the largest deviation from the slope 4e-5 per
+  frame), the lag after a change (up to a period) settled in 0.19 and 0.26 s; stopped: runs on.
+- **CPU** (zynmod's callback time, `cpu-result.json`): an empty callback 1.5 µs; per modulator and
+  1024-frame cycle (21.3 ms) an LFO 21-23 µs (about 0.1 % of the period; libm's `sin` per sample),
+  Random 10 µs, MIDI note 3 µs; a binding to a CV input about 3 µs more. 32 LFOs: 0.67 ms per cycle
+  (3 % of a core on this x86 host; a Pi is several times slower: measure there).

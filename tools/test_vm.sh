@@ -31,6 +31,10 @@ Usage: test_vm.sh [options] COMMAND [ARGS...]
               $ZYN_VM_BASE/test-arch (ZYN_VM_BASE default /mnt/ssd860/qemu); a NAME without / is
               $ZYN_VM_BASE/NAME (as vm_new.sh) unless ./NAME exists. A directory with a VM is used
               as the distro it has (no --distro needed)
+  --owner WHO       a new VM (the first start or setup, -r): who runs it, your session or agent
+                    name (default $ZYN_VM_OWNER, else $VM_OWNER; required then; -r keeps the old
+                    owner); tools/vm_new.sh list shows it
+  --purpose TEXT    its purpose (default "test suite"; $ZYN_VM_PURPOSE)
   -m MEM      memory (default Arch: vm.sh'"'"'s 6G; Nura: 4G)
   -c CPUS     virtual CPUs (default Arch: vm.sh'"'"'s 4; Nura: 8)
   --distro D  arch (default; ZYN_VM_DISTRO) or nura. arch: an overlay of arch-builds'"'"' zynthian
@@ -59,8 +63,9 @@ Nura only (--distro nura):
               holder (another VM pair may use 2262/8162; tools/run_qemu.sh -l lists the VMs)
 
 Example (from a worktree): tools/test_vm.sh setup && tools/test_vm.sh sync && tools/test_vm.sh run all
-An agent'"'"'s own VM: -d NAME, e.g. tools/test_vm.sh -d mytask-test setup (then sync, run with the
-same -d); remove it when done: tools/vm_new.sh rm mytask-test.'
+An agent'"'"'s own VM: -d NAME (descriptive: 6-40 characters of a-z 0-9 -, with a hyphen), e.g.
+tools/test_vm.sh --owner my-session -d mytask-test setup (then sync, run with the same -d); remove
+it when done: tools/vm_new.sh rm mytask-test.'
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 # (vm_common.sh: the distro helpers, arch_vm; this script's own vm_ssh, vm_pid, start_vm and stop_vm
@@ -93,6 +98,13 @@ while getopts t:rbBi:d:p:m:c:h-: opt; do
 				distro)
 					[ $OPTIND -le $# ] || usage 1
 					eval "distro=\${$OPTIND}"
+					OPTIND=$((OPTIND + 1))
+					;;
+				owner=*) vm_owner=${OPTARG#owner=} ;;
+				purpose=*) vm_purpose=${OPTARG#purpose=} ;;
+				owner | purpose)
+					[ $OPTIND -le $# ] || usage 1
+					eval "vm_$OPTARG=\${$OPTIND}"
 					OPTIND=$((OPTIND + 1))
 					;;
 				help) usage ;;
@@ -189,8 +201,12 @@ start_arch() {
 		echo "running (PID $(vm_pid), SSH $port)"
 		return
 	fi
-	[ $reset = 0 ] || [ ! -f "$dir/vm.env" ] || arch_vm rm "$dir"
-	[ -f "$dir/disk.qcow2" ] || arch_vm new "$dir" >/dev/null
+	# (a new overlay: --owner / --purpose or the environment; -r: the old VM's)
+	if [ $reset = 1 ] && [ -f "$dir/vm.env" ]; then
+		vm_meta_reuse "$dir"
+		arch_vm rm "$dir"
+	fi
+	[ -f "$dir/disk.qcow2" ] || arch_vm_new "$dir" "$vm_owner" "${vm_purpose:-test suite}" >/dev/null
 	set --
 	[ -z "$mem_given" ] || set -- "$@" -m "$mem"
 	[ -z "$cpus_given" ] || set -- "$@" -c "$cpus"
@@ -208,10 +224,11 @@ start_vm() {
 	elif [ $overlay = 1 ]; then
 		# vm_new.sh: a new overlay of the current base (-r: instead of the old one), started headless
 		# with this script's memory and CPUs, ports from vm.env (-p: that SSH port)
-		[ $reset = 0 ] || rm -f "$dir/disk.qcow2"
+		[ $reset = 0 ] || { vm_meta_reuse "$dir"; rm -f "$dir/disk.qcow2"; }
 		set -- -m "$mem" -c "$cpus" -A none
 		[ -z "$port_given" ] || set -- "$@" -p "$port"
-		[ -f "$dir/disk.qcow2" ] || "$here/vm_new.sh" --distro nura --no-start "$@" "$dir"
+		[ -f "$dir/disk.qcow2" ] ||
+			"$here/vm_new.sh" --distro nura --no-start ${vm_owner:+--owner "$vm_owner"} --purpose "${vm_purpose:-test suite}" "$@" "$dir"
 		"$here/vm_new.sh" --distro nura start "$@" "$dir"
 		port=$(sed -n 's/^SSH_PORT=//p' "$dir/vm.env")
 	else

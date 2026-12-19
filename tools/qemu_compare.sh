@@ -56,6 +56,10 @@ Usage: qemu_compare.sh [options] [start | stop | status | shot [DIR] | ssh qt|tk
               (VMs running without it: stop them first)
   --distro D  arch (default; ZYN_VM_DISTRO) or nura. Existing directories keep their own distro
               (their vm.env; a raw disk: Nura)
+  --owner WHO       new overlays (the first start, -r): who runs the pair, your session or agent
+                    name (default $ZYN_VM_OWNER, else $VM_OWNER; required then; -r keeps the old
+                    owner); tools/vm_new.sh list shows it
+  --purpose TEXT    their purpose (default "Qt/Tk compare pair N"; Nura "Qt/Tk compare pair (Nura)")
 
 The other tools reach an Arch pair with --vm (tools/sync_ui.sh --vm compare1-qt -R,
 tools/zynctl.sh --vm compare1-qt ..., tools/screenshot.sh --vm compare1-tk ...) or, as for the
@@ -67,6 +71,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 
 usage() { printf '%s\n' "$usage_text"; exit "${1:-0}"; }
 
+cmp_owner= cmp_purpose=
 gui=0 tk=tomita res=800x480 reset=0 base= port= web= mem= lan=0 use_base=0 pair= cpus= image_opt=
 distro=${ZYN_VM_DISTRO:-}
 image=${ZYN_VM_BASE:-${XDG_CACHE_HOME:-$HOME/.cache}}/nura-builds/zynthian-qemu-amd64.img.zst
@@ -97,6 +102,14 @@ while getopts gT:R:rbi:d:p:W:m:c:n:lh-: opt; do
 						d=${OPTARG#distro=}
 					fi
 					distro=$d
+					;;
+				owner=* | purpose=*)
+					eval "cmp_${OPTARG%%=*}=\${OPTARG#*=}"
+					;;
+				owner | purpose)
+					[ $OPTIND -le $# ] || usage 1
+					eval "cmp_$OPTARG=\${$OPTIND}"
+					OPTIND=$((OPTIND + 1))
 					;;
 				help) usage ;;
 				*) usage 1 ;;
@@ -177,8 +190,10 @@ start_vm() {
 		# An overlay of the base VM (vm_new.sh; -r: a new one of the current base)
 		[ ! -f "$dir/zynthian-qemu-amd64.img" ] || { echo "$v: $dir has a raw disk: another -d for -b" >&2; exit 1; }
 		[ $reset = 0 ] || rm -f "$dir/disk.qcow2"
+		# (an owner: --owner, else vm_new.sh's ZYN_VM_OWNER / VM_OWNER)
 		[ -f "$dir/disk.qcow2" ] ||
-			"$here/vm_new.sh" --distro nura --no-start -p "$(vm_port "$v")" -w "$(vm_web "$v")" -S "$(vm_ws "$v")" "$dir"
+			"$here/vm_new.sh" --distro nura --no-start -p "$(vm_port "$v")" -w "$(vm_web "$v")" -S "$(vm_ws "$v")" \
+				${cmp_owner:+--owner "$cmp_owner"} --purpose "${cmp_purpose:-Qt/Tk compare pair (Nura)}" "$dir"
 		disk=$dir/disk.qcow2
 	else
 		# A new disk from the image: run_qemu.sh unpacks the .img.zst it finds in its directory (a link
@@ -350,12 +365,15 @@ arch_start_vm() {
 		echo "$v: $dir is a Nura VM (--distro nura, or another -d / -n for Arch)" >&2
 		exit 1
 	fi
+	# (owner and purpose of new overlays: --owner / --purpose, the environment, -r: the old ones)
+	vm_owner=${cmp_owner:-$vm_owner} vm_purpose=$cmp_purpose
 	if [ $reset = 1 ] && [ -f "$dir/disk.qcow2" ]; then
+		vm_meta_reuse "$dir"
 		arch_vm rm "$dir"
 	fi
 	if [ ! -f "$dir/disk.qcow2" ]; then
 		mkdir -p "$(dirname "$dir")"
-		arch_vm new "$dir" >/dev/null
+		arch_vm_new "$dir" "$vm_owner" "${vm_purpose:-Qt/Tk compare pair $pair}" >/dev/null
 	fi
 	arch_ports_free "$v"
 	arch_set_ports "$v"

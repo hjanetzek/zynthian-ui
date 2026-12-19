@@ -52,7 +52,8 @@ Usage: zynthianos_vm.sh [options] COMMAND [ARGS...]
 
 Example: tools/zynthianos_vm.sh start && tools/zynthianos_vm.sh status
          tools/zynthianos_vm.sh sync ~/bastel/github/zynthian-ui-noticed && tools/zynthianos_vm.sh restart
-         tools/vm_new.sh --distro zynthianos zos-fix && tools/zynthianos_vm.sh --vm zos-fix status'
+         tools/vm_new.sh --distro zynthianos --owner my-session --purpose "the fix of X" zos-fix-x &&
+           tools/zynthianos_vm.sh --vm zos-fix-x status'
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 

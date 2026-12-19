@@ -48,7 +48,7 @@ the content, page by page (`GridPage.grid`, `GridModel.page_size`):
   `zynthian_engine_anton.project_layouts`); which one a project with both loads:
   - the source's own choice (the engine's layout option: Auto, mk2, Mini; a layout the project
     hasn't is refused), and on Auto
-  - **Admin > Anton Pages** (`ZYNTHIAN_QT_GRID_ANTON`): **Mk2 preferred** (default; the mk2
+  - **Admin > Lua Sources Pages** (`ZYNTHIAN_QT_GRID_ANTON`): **Mk2 preferred** (default; the mk2
     layout if the project has one, else its Mini) or **Mini preferred** (the Mini layout if it has
     one, else its mk2). The library's own Auto is the mk2 one, so "Mk2 preferred" is the plain Auto;
     there is no third, project-defined default.
@@ -382,7 +382,7 @@ driver's tick thread, built as the screen's (`GridModel(None, 6, 6, pack=False)`
   the lower), one row wider than half the encoders centred (an mk2 row of 6 on 2-7).
 - **The layout followed** (`_grid_layout`): the name chain control reports for the active
   chain's Grid (`report_grid_row`), else its chosen layout (`shared_selection.grid_layout`), else
-  the configured one: `grid44` or `grid44-mini` (`gd.GRID_NAMES`, the Anton Pages option), any
+  the configured one: `grid44` or `grid44-mini` (`gd.GRID_NAMES`, the Lua Sources Pages option), any
   other layout `grid44`. A change while shown builds the pages again (a new epoch); a change of
   the paging size, the surface or the option builds the host pages again at the next full pass.
 - **The shared selection**: chain control's (slot, page, row) is the active set; a set on the
@@ -680,7 +680,7 @@ them, the UI doesn't set them); the Tk UI.
 ## Choosing it
 
 `ZYNTHIAN_QT_CONTROL_LAYOUT=grid`, or Admin > User Interface > Chain Control Layout > Grid; the
-Anton pages with Admin > Anton Pages (shown with the Grid layout; `ZYNTHIAN_QT_GRID_ANTON` mk2 /
+Anton pages with Admin > Lua Sources Pages (shown with the Grid layout; `ZYNTHIAN_QT_GRID_ANTON` mk2 /
 mini).
 
 ## Left for later

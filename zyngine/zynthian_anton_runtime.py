@@ -68,8 +68,8 @@ VIEW_FRAME_READY = 6        # ANTON_VIEW_FRAME_READY: arg the control whose widg
 MAX_SOURCES = 16            # The firmware's presets in memory
 SLOTS = 72
 
-MSG_UNAVAILABLE = "Anton engine unavailable: {}"
-MSG_DEAD = "Anton runtime stopped, restart the UI"   # one runtime per process: a snapshot can't bring it back
+MSG_UNAVAILABLE = "Lua Sources engine unavailable: {}"
+MSG_DEAD = "Lua Sources runtime stopped, restart the UI"   # one runtime per process: a snapshot can't bring it back
 # A preset's Lua running longer than this in one main-loop pass gets a Lua error (the library's
 # watchdog, API 7: the other sources go on; logged as a warning, counted in anton_stats luaWatchdog)
 LUA_WATCHDOG_MS = 250

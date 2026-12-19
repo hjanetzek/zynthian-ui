@@ -222,8 +222,8 @@ SURFACE_PLACEMENT_OPTIONS = (("Mirror screen", zynthian_ctrl_paging.MIRROR),
                              ("Pack for surface", zynthian_ctrl_paging.PACK))
 SURFACE_PLACEMENT_INFO = ("How a control surface with pads (Maschine Jam / Mk2) shows chain control's "
                           "pages. Mirror screen: the page the screen's Grid shows. Pack for surface: as "
-                          "many controllers as fit, pages the screen doesn't show included. Anton presets "
-                          "always keep their designed layout.")
+                          "many controllers as fit, pages the screen doesn't show included. Lua Sources "
+                          "presets always keep their designed layout.")
 
 
 def surface_placement_label(value=None):

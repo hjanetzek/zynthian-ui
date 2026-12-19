@@ -198,7 +198,7 @@ standalone_engine_info = {
     "SL": ["SooperLooper", "SooperLooper", "Audio Effect", "Delay", True],
     'SX': ["SysEx", "SysEx Manager", "MIDI Tool", "Other", True],
     'MC': ["MIDI Control", "MIDI Control External", "MIDI Tool", "Other", True],
-    'AT': ["Anton", ANTON_TITLE, "MIDI Tool", "Sequencer", True],
+    'AT': [ANTON_TITLE, ANTON_TITLE, "MIDI Tool", "Sequencer", True],
     'IR': ["InternetRadio", "Internet Radio", "Audio Generator", "Other", True],
     'PD': ["PureData", "PureData - Visual Programming", "Special", "Language", True],
     'MD': ["MOD-UI", "MOD-UI - Plugin Host", "Special", "Language", True]
@@ -662,6 +662,7 @@ def add_anton_preset_engines():
     if not engines or "AT" not in engines:
         return
     generic = engines["AT"]
+    generic["NAME"] = ANTON_TITLE    # (an engine config written before: "Anton", user-facing as the processor's name)
     generic["TITLE"] = ANTON_TITLE
     generic["DESCR"] = ANTON_DESCR
     try:

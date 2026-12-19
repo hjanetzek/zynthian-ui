@@ -589,11 +589,11 @@ def test_one_runtime_created_on_the_worker_with_the_options(lib):
                                    AntonError("anton_create", -7, "the firmware did not boot")])
 def test_a_library_that_cant_be_used_makes_no_processor_and_says_so_once(lib, error):
     lib["fail"] = error
-    with pytest.raises(rtmod.AntonUnavailable, match="Anton engine unavailable"):
+    with pytest.raises(rtmod.AntonUnavailable, match="Lua Sources engine unavailable"):
         lib["make"]()
-    with pytest.raises(rtmod.AntonUnavailable, match="Anton engine unavailable"):
+    with pytest.raises(rtmod.AntonUnavailable, match="Lua Sources engine unavailable"):
         lib["make"]("anton-02")
-    assert len(lib["notices"]) == 1 and lib["notices"][0].startswith("Anton engine unavailable: ")
+    assert len(lib["notices"]) == 1 and lib["notices"][0].startswith("Lua Sources engine unavailable: ")
     assert str(error).split(":")[0] in lib["notices"][0] or "firmware" in lib["notices"][0]
 
 
@@ -1057,6 +1057,32 @@ def test_the_preset_is_the_processors_subtitle(lib, tmp_path):
     assert zynthian_engine.get_subtitle(engine, processor) == ""
 
 
+def test_the_user_facing_name_is_lua_sources(lib, tmp_path):
+    # no "Anton" in the UI (neutral names): the engine and its processors are "Lua Sources", the
+    # preset the second line; ids, JACK names and files keep "anton"
+    engine = lib["make"]("anton-01")
+    processor = add_processor(engine)
+    assert engine.name == "Lua Sources" and processor.get_name() == "Lua Sources"
+    assert engine.nickname == "AT" and engine.jackname == "anton-01"
+    engine.set_preset(processor, preset(tmp_path, "Basic LFO"))
+    from zyngine.zynthian_modulation import processor_label
+    assert processor_label(processor) == "Basic LFO"
+
+
+def test_lanes_are_named_preset_and_lane(lib, tmp_path):
+    engine = lib["make"]("anton-03")
+    processor = add_processor(engine)
+    ze = lib["ze"]
+    ze.lane_info = [{"slot": 2, "bank": 1, "bankSlot": 3, "name": "output", "samples": 9, "min": -0.9, "max": 0.95,
+                     "range": "-1..1"}]
+    engine.set_preset(processor, preset(tmp_path, "Send LFO"))
+    modulation = engine.state_manager.modulation
+    sid = "proc:7:1.1.output"
+    assert wait_for(lambda: modulation.get_source(sid) is not None)
+    source = modulation.get_source(sid)
+    assert source.name == "Send LFO: output" and source.short_name == "output" and source.id == sid
+
+
 def test_state_round_trip_in_the_portable_form(lib, tmp_path):
     engine = lib["make"]("anton-04")
     processor = add_processor(engine)
@@ -1265,7 +1291,7 @@ def test_the_runtime_is_created_with_api_3s_widget_options(lib):
     created = lib["ze"].created
     assert (created["widget_op_cap"], created["widget_rate"]) == (4096, 30)
     assert created["view_coalesce_ms"] == rtmod.VIEW_COALESCE_MS == 5     # API 17's pushed view events
-    assert rtmod.MSG_DEAD == "Anton runtime stopped, restart the UI"
+    assert rtmod.MSG_DEAD == "Lua Sources runtime stopped, restart the UI"
 
 
 def test_a_reset_ends_the_poller_at_once(lib):

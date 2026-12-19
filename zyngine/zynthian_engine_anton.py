@@ -845,7 +845,8 @@ class zynthian_engine_anton(zynthian_engine):
 
     def __init__(self, state_manager=None, jackname=None):
         super().__init__(state_manager)
-        self.name = "Anton"
+        # the user-facing name (zynthian_lv2.ANTON_TITLE): "Anton" is the code's, never shown
+        self.name = "Lua Sources"
         self.nickname = "AT"
         self.type = "MIDI Tool"
         self.options['midi_chan'] = False
@@ -939,7 +940,7 @@ class zynthian_engine_anton(zynthian_engine):
         slot = runtime.attach(self, int(match.group(1)) - 1 if match else None)
         if slot is None:
             raise anton_runtime.AntonUnavailable(anton_runtime.MSG_UNAVAILABLE.format(
-                f"{anton_runtime.MAX_SOURCES} Anton sources run already"))
+                f"{anton_runtime.MAX_SOURCES} Lua Sources processors run already"))
         self.lib = runtime
         self.lib_slot = slot
         self.exit_flag = False
@@ -1483,7 +1484,7 @@ class zynthian_engine_anton(zynthian_engine):
         return self.name
 
     def get_subtitle(self, processor=None):
-        """The preset (Basic LFO, Euclidean, ...): "Anton" alone doesn't say what it does"""
+        """The preset (Basic LFO, Euclidean, ...): "Lua Sources" alone doesn't say what it does"""
         return self.preset_name or ""
 
     # ---------------------------------------------------------------------------

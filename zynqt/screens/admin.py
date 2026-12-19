@@ -21,7 +21,7 @@ TEST_MIDI = f"{zynthian_paths.data_dir}/files/Midi/roland_take5.mid"
 LAYOUT_LABELS = {"v5": "4 controllers", "grid": "Grid"}
 # The Grid layout's Anton pages (ZYNTHIAN_QT_GRID_ANTON): the layout a project with both loads on Auto
 ANTON_PAGES_LABELS = {"mk2": "Mk2 preferred (6x6)", "mini": "Mini preferred (4x2)"}
-ANTON_PAGES_INFO = ("The Grid layout shows an Anton (Lua Sources) preset's Mk2 pages 6x6 and its Mini pages 4x2. "
+ANTON_PAGES_INFO = ("The Grid layout shows a Lua Sources preset's Mk2 pages 6x6 and its Mini pages 4x2. "
                     "A preset with both loads the preferred one; a source's own layout choice wins.")
 QML_DIR = os.path.join(os.path.dirname(os.path.abspath(zyntheme.__file__)), "qml")
 
@@ -177,11 +177,11 @@ class Admin(SelectorScreen):
             e.append(entry(f"Chain Control Layout ({LAYOUT_LABELS.get(cc.controlLayout, cc.controlLayout)})",
                            lambda x: self.control_layout_menu(), icon="settings.png",
                            info="How chain control shows the controller pages: the page list and four "
-                           "controllers, or a grid (zynthian's pages a row each, four rows a screen; Anton "
-                           "presets in their Mk2 6x6 or Mini 4x2 pages). Saved."))
+                           "controllers, or a grid (zynthian's pages a row each, four rows a screen; Lua "
+                           "Sources presets in their Mk2 6x6 or Mini 4x2 pages). Saved."))
             if cc.controlLayout == "grid":
-                e.append(entry(f"Anton Pages ({ANTON_PAGES_LABELS[cc.anton_pages]})",
-                               lambda x: self.pick("Anton Pages", [(_check(v == cc.anton_pages) + label, v)
+                e.append(entry(f"Lua Sources Pages ({ANTON_PAGES_LABELS[cc.anton_pages]})",
+                               lambda x: self.pick("Lua Sources Pages", [(_check(v == cc.anton_pages) + label, v)
                                                                   for v, label in ANTON_PAGES_LABELS.items()],
                                                    cc.anton_pages, cc.set_anton_pages),
                                icon="settings.png", info=ANTON_PAGES_INFO))

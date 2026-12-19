@@ -69,6 +69,8 @@ def test_an_entry_per_preset_before_the_generic_one(banks, monkeypatch, tmp_path
     assert euclid["CAT"] == "Sequencer"
     assert lv2.engines["AT/Arp"]["CAT"] == "Arpeggiator"
     assert lv2.engines["AT"]["TITLE"] == lv2.ANTON_TITLE
+    # an engine config written before says "Anton": the processor's name is the neutral one
+    assert lv2.engines["AT"]["NAME"] == lv2.ANTON_TITLE == "Lua Sources"
     assert lv2.engines["AT"]["DESCR"] == lv2.ANTON_DESCR
     # Made again (a reload): the same, not twice
     lv2.add_anton_preset_engines()

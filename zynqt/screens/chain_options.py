@@ -8,6 +8,26 @@ from zynqt.screens.base import SelectorScreen, entry, separator
 from zyngui.zynthian_audio_out_data import audio_inputs_label
 
 
+POLY_INFO = ("Poly: this modulation chain becomes an MPE expander in the attached chain's MIDI path. Every note "
+             "gets a voice (an MPE channel); the chain's ZM modulators (LFO, Random, MIDI note) run per voice and "
+             "modulate the synth's MPE pitch, pressure and timbre per voice. LV2 modulators stay mono (shared by the "
+             "voices).")
+
+
+def poly_label(chain, mod):
+    """A modulation chain's voice mode for its options: "mono", "poly: <chain>, N"""
+    mm = getattr(chain, "modulation_proc", None)
+    if mm is None or not getattr(mm, "strip_poly", False):
+        return "mono"
+    target = None
+    try:
+        target = mod.state_manager.chain_manager.get_chain(mm.poly_chain_id)
+    except Exception:
+        pass
+    name = target.get_name() if target is not None else "no chain"
+    return f"poly: {name}, {getattr(mm, 'strip_voices', 4)}"
+
+
 class ChainOptions(SelectorScreen):
     name = "chain_options"
     default_icon = "zynthian_logo.png"   # Tk's selector_info default
@@ -33,10 +53,23 @@ class ChainOptions(SelectorScreen):
                                     info="The MIDI channel the modulators get notes and CCs from (envelopes, "
                                          "MIDI-synced LFOs, Lua Sources), or none.",
                                     icon="midi_logo.png"))
+            mod = getattr(getattr(self, "state_manager", None), "modulation", None)
+            if mod is not None and hasattr(mod, "poly_supported") and mod.poly_supported():
+                processors.append(entry(f"Voices ({poly_label(chain, mod)})...", lambda e: self.show_voices(chain),
+                                        level=True, icon="modulation.png", info=POLY_INFO))
         elif chain.is_midi():
             processors.append(entry("Add MIDI-FX processor", lambda e: self.add_processor("MIDI Tool"), level=True,
                                     info="Add a MIDI effects processor to the end of this chain.",
                                     icon="midi_processor.png"))
+        is_synth = getattr(chain, "is_synth", None)
+        if callable(is_synth) and is_synth() and chain.synth_slots and hasattr(self.chain_manager, "engine_takes_mpe"):
+            code = chain.synth_slots[0][0].eng_code
+            mpe = self.chain_manager.engine_takes_mpe(code)
+            processors.append(entry(f"{'☒' if mpe else '☐'} MPE synth", lambda e: self.toggle_mpe(code, not mpe),
+                                    info="This synth takes MPE (a channel per note): its MPE zone is set up, and a "
+                                         "modulation chain in poly mode can be attached to it. Applies to the engine "
+                                         "everywhere.",
+                                    icon="midi_logo.png"))
         if chain.synth_takes_audio():
             # A synth with audio inputs (docs/architecture.md "Synths with audio inputs"): no input
             # until one is picked
@@ -93,6 +126,55 @@ class ChainOptions(SelectorScreen):
             entries.append(entry("Remove chain", lambda e: self.remove_chain(),
                                  info="Remove this chain and all its processors.", icon="delete_chains.png"))
         self.set_entries(entries)
+
+    def toggle_mpe(self, code, value):
+        self.chain_manager.set_engine_mpe(code, value)
+        self.fill()
+
+    def show_voices(self, chain):
+        """A modulation chain's voice mode (docs/zynmod.md "MPE expander"): mono, or poly attached to an
+        instrument chain whose synth takes MPE; the voice count; legato"""
+        mm = chain.modulation_proc
+        mod = getattr(getattr(self, "state_manager", None), "modulation", None)
+        if mm is None or mod is None:
+            return
+        ctrls = mm.controllers_dict
+        mm.engine.refresh_chains(mm)
+
+        def set_mono():
+            ctrls["voice_mode"].set_value(0, True)
+
+        def set_poly(cid):
+            mm.engine.set_poly_chain(mm, cid)
+            ctrls["voice_mode"].set_value(1, True)
+
+        poly = bool(getattr(mm, "strip_poly", False))
+        cur = getattr(mm, "poly_chain_id", None)
+        opts = [(f"{'☐' if poly else '☒'} Mono", lambda: set_mono(), "One voice: the modulators' values are "
+                 "the same for every note.", None),
+                ("Poly: attach to", None, None, None)]
+        chains = mod.mpe_chains()
+        for cid, title in chains:
+            if cid == chain.chain_id:
+                continue
+            opts.append((f"{'☒' if poly and cur == cid else '☐'} {title}", lambda cid=cid: set_poly(cid), POLY_INFO,
+                         None))
+        if not chains:
+            opts.append(("(no chain with an MPE synth)", None, "Set an engine's MPE flag in its chain options "
+                         "(\"MPE synth\").", None))
+        opts.append(("Voices", None, None, None))
+        voices = ctrls["voices"]
+        for n in (1, 2, 4, 6, 8, 15):
+            opts.append((f"{'☒' if int(voices.value) == n else '☐'} {n} voices", lambda n=n: voices.set_value(n, True),
+                         "As many as the synth's polyphony: its voices and the expander's stay together.", None))
+        legato = ctrls["legato"]
+        opts.append((f"{'☒' if legato.value else '☐'} Legato", lambda: legato.set_value(0 if legato.value else 1, True),
+                     "Steals don't restart the modulators; a released voice returns to a stolen note still held.",
+                     None))
+        reason = mod.poly_refusal(chain.chain_id)
+        if reason:
+            opts.append((f"Not running: {reason}", None, None, None))
+        self.ui.show_options(f"{chain.get_name()}: voices", opts, 0)
 
     def chain_controller_pages(self, chain):
         """The page manager of the chain controllers (as from the controller options)"""

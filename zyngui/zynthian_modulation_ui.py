@@ -405,6 +405,10 @@ def target_choices(processors, manager=None, source=None):
             for z in manager.cv_targets_of(proc):
                 if source is None or can_bind(manager, source, z):
                     zctrls.append(z)
+        if manager is not None and hasattr(manager, "mpe_targets_of"):
+            for z in manager.mpe_targets_of(proc):
+                if source is None or can_bind(manager, source, z):
+                    zctrls.append(z)
         if source is not None and getattr(source, "native", False) and manager is None:
             continue
         seen = set()

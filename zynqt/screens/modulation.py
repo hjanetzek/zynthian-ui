@@ -482,7 +482,17 @@ class ModulationView(QObject):
         source = self.manager.get_source(b.source_id) if b is not None else None
         proc = getattr(source, "owner", None)
         ctrls = getattr(proc, "controllers_dict", None) or {}
+        # a poly source (an MPE expander's modulator) to a mono target: which voices it reads
+        # (docs/zynmod.md "MPE expander")
+        reduce_opts = []
+        is_poly = getattr(self.manager, "is_poly_source", None)
+        if source is not None and callable(is_poly) and is_poly(source) and not str(b.symbol).startswith("mpe:"):
+            for red, text in (("last", "newest voice"), ("max", "max of the voices"), ("sum", "sum of the voices")):
+                reduce_opts.append((f"{'☒' if getattr(b, 'reduce', 'last') == red else '☐'} Voices: {text}",
+                                    lambda red=red: self.manager.set_binding_reduce(b, red), None, None))
         if source is None or source.kind not in ("zm_lfo", "zm_random") or "rate" not in ctrls:
+            if reduce_opts:
+                self.ui.show_options(f"{source.name}", reduce_opts, 0)
             return
         rate, sync = ctrls["rate"], ctrls.get("sync")
 
@@ -497,7 +507,7 @@ class ModulationView(QObject):
         if shape is not None:
             opts += [(f"{'☒' if shape.get_value2label() == s else '☐'} {s.title()}",
                       lambda s=s: shape.set_value(s, True), None, None) for s in LFO_SHAPES]
-        self.ui.show_options(f"{source.name}", opts, 0)
+        self.ui.show_options(f"{source.name}", opts + reduce_opts, 0)
 
     @Slot()
     def learnSource(self):

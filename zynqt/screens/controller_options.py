@@ -97,6 +97,16 @@ def show_controller_options(cc, i, selected=0, select_text=None):
                     cv_opts.append((f"{z.name} ({k})" if k else z.name, lambda z=z: cc.show_modulation(z), None, None))
                 ui.show_options(f"CV inputs: {zctrl.processor.get_name()}", cv_opts, 0)
             opts.append((f"CV inputs... ({len(cv_targets)})", show_cv_inputs, None, None))
+        # A synth's per-voice targets while an MPE expander runs in its chain (docs/zynmod.md "MPE expander")
+        mpe_targets = mod.mpe_targets_of(getattr(zctrl, "processor", None)) if hasattr(mod, "mpe_targets_of") else []
+        if mpe_targets:
+            def show_mpe_targets():
+                mpe_opts = []
+                for z in mpe_targets:
+                    k = len(mod.get_bindings(z))
+                    mpe_opts.append((f"{z.name} ({k})" if k else z.name, lambda z=z: cc.show_modulation(z), None, None))
+                ui.show_options(f"MPE targets (per voice): {zctrl.processor.get_name()}", mpe_opts, 0)
+            opts.append((f"MPE targets... ({len(mpe_targets)})", show_mpe_targets, None, None))
 
     ml = cm.get_midi_binding_from_zctrl(zctrl, filter_automate=False)
     opts.append(("MIDI learn", None, None, None))

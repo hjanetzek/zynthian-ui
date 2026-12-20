@@ -555,7 +555,8 @@ def add_engine(path, enable=True, force=False):
                         if platform.machine() not in result.stdout.strip():
                             return f"LV2 plugin is for a different operating system (expecting {platform.system()})"
                         break
-                for uri, info in get_info_from_ttl(src).items():
+                plugins = get_info_from_ttl(src)
+                for uri, info in plugins.items():
                     if not force and f"JV/{info['name']}" in engines:
                         existing_version = new_version = ""
                         try:
@@ -573,6 +574,8 @@ def add_engine(path, enable=True, force=False):
                     shutil.copytree(src, dst, dirs_exist_ok=force)
                 except:
                     return "Plugin already installed."
+                if not plugins:
+                    continue  # No plugin in the bundle (e.g. presets): nothing to register
 
                 try:
                     init_lilv()

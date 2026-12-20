@@ -1146,11 +1146,11 @@ def get_engines_by_type():
     return engines_by_type
 
 # ------------------------------------------------------------------------------
-# MPE (docs/zynmod.md "MPE expander")
+# MPE (docs/zynmod.md "Per-note modulation")
 # ------------------------------------------------------------------------------
 
 # Engines that take MPE (the MCM, RPN 6, opens a zone with a member channel per note), by engine key or
-# plugin URI: init_MPE configures their zone, an MPE expander can be attached to their chains. The
+# plugin URI: init_MPE configures their zone, their chains offer per-note modulation. The
 # engine config's "MPE" (true/false, set from the UI: set_engine_mpe) takes precedence.
 MPE_ENGINES = {
     "JV/Surge XT", "JV/OB-Xf", "JV/TAL U-No-LX-V2", "PT",

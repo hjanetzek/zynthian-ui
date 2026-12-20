@@ -333,7 +333,7 @@ class zynthian_chain_manager:
 
     def set_engine_mpe(self, eng_code, value):
         """Set an engine's MPE flag (the engine config's "MPE", saved): its chains' MPE zones and the MPE
-        expanders follow (docs/zynmod.md "MPE expander")"""
+        expanders follow (docs/zynmod.md "Per-note modulation")"""
         info = (self.engine_info or {}).get(eng_code)
         if info is None:
             return False

@@ -10,7 +10,7 @@
 #   ZM/Random  Random / S&H: rate, smoothing, polarity, a stored seed, retrigger        out
 #   ZM/CC      MIDI CC: CC number, channel, input (any, the chain, a device), smoothing  out
 #   ZM/Note    MIDI note: the chain's channel, last-note priority, legato               gate, velocity,
-#              (per voice in an MPE expander)                                           pitch, aftertouch,
+#              (per voice with per-note modulation)                                     pitch, aftertouch,
 #                                                                                       keytrack, release_vel,
 #                                                                                       age, random
 #   ZM/Envelope  AHDSR envelope gated by the chain's notes: times, curves, velocity,    out
@@ -69,9 +69,9 @@ ZM_KINDS = {
            "the chain's MIDI, a device), smoothing."),
     "Note": ("MIDI Note", "MIDI", "MIDI notes of the chain's channel as modulation sources: gate, velocity, "
              "pitch, aftertouch, key tracking, release velocity, note age, a random value per note "
-             "(last-note priority, legato; per voice in an MPE expander)."),
-    "Envelope": ("Envelope", "Envelope", "An AHDSR envelope gated by the chain's notes (per voice in an MPE "
-                 "expander): attack, hold, decay, sustain, release with curves, velocity, key tracking, "
+             "(last-note priority, legato; per voice with per-note modulation)."),
+    "Envelope": ("Envelope", "Envelope", "An AHDSR envelope gated by the chain's notes (per voice with "
+                 "per-note modulation): attack, hold, decay, sustain, release with curves, velocity, key tracking, "
                  "retrigger modes, AD one-shot and AR modes."),
     "Slew": ("Slew", "Utility", "A slew limiter (lag): its input follows any source bound to it, the output "
              "moves there at the rise and fall times, linear or exponential. Smooths steps, CCs, random "

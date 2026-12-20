@@ -255,11 +255,9 @@ modulation chain one whose strip is an **MM** processor, the **modulation strip*
   below).
 - **The modulation matrix** ("The modulation matrix", below): main menu "Modulation", the chain
   options' "Modulated by..." / "Modulation...".
-- **Voices (poly):** chain options "Voices (...)" of a modulation chain: mono, or poly attached to an
-  instrument chain whose synth has the MPE flag (an MPE expander, [zynmod.md](zynmod.md) "MPE
-  expander"), the voice count, legato; offered while the renderer can run expanders. The synth then
-  has per-voice targets ("MPE pitch", "MPE pressure", "MPE timbre (CC74)": controller options "MPE
-  targets..."). An instrument chain's options toggle its engine's MPE flag ("MPE synth").
+- **Per note:** modulation chains are mono and shared; per-voice modulation is an instrument chain's
+  option ("Per-note modulation", [below](#per-note-modulation)). An instrument chain's options
+  toggle its engine's MPE flag ("MPE synth").
 - Not yet: presets of ZM modulators, the strip optional in the mixer.
 
 ## Local modulators
@@ -287,10 +285,10 @@ instrument chain's own modulators are its **local modulators**; modulation chain
   input (`chain_zmop_procs`: the first MIDI tools or synth, and the modulators), the ZM modulators
   take the notes of the chain's channel (MIDI note, retrigger; Python's MIDI thread), the native
   renderer reads the chain's zmop (`zm_midi_spec`: `("chain", id)`, [zynmod.md](zynmod.md) "M2b").
-- **Mono:** local modulators run mono in this step. An MPE expander (a poly modulation chain
-  attached to the instrument chain, [zynmod.md](zynmod.md) "MPE expander") works as before; its
-  core doesn't depend on where the modulators live, so **local poly modulators** (the chain's own
-  ZM modulators following its expander) are the natural follow-up.
+- **Mono or per note:** local modulators run mono (the chain's notes through the mono allocator:
+  last-note priority, legato), unless the chain's **per-note modulation** is on
+  ([below](#per-note-modulation), [zynmod.md](zynmod.md) "Per-note modulation"): then its ZM LFO,
+  Random, MIDI note and Envelope (and a Slew of them) run **per voice**.
 - **Display:**
   - chain manager (Chains layer): a row per local modulator **below the chain's audio output**
     (after its MIDI output, for a MIDI chain), in the modulation colour, without lines: the
@@ -306,6 +304,33 @@ instrument chain's own modulators are its **local modulators**; modulation chain
   bindings in the ZS3s' `"modulation"` as any. Merge remaps the ids. **Export chain carries them
   and their bindings** (a source of the chain, a target in it), unlike a modulation chain's
   modulators, which stay behind with their chain.
+
+### Per-note modulation
+
+An instrument chain whose synth has the MPE flag ("MPE synth" in its chain options) offers
+**"Per-note modulation..."** (decided 2026-12-20, replacing the poly mode of modulation chains;
+[zynmod.md](zynmod.md) "Per-note modulation" has the details):
+
+- **On:** an MPE expander in the chain's MIDI path gives every note a voice (an MPE member channel to
+  the synth); the chain's local ZM modulators run per voice and drive the synth's per-voice targets
+  ("MPE pitch", "MPE pressure", "MPE timbre (CC74)") per note: an envelope per note, an LFO
+  retriggered per note, a note's key tracking on its own timbre. **LV2 modulators and Lua Sources
+  in the chain stay mono** (shared by the voices); the page says so.
+- **Settings** (the page): on/off; **voices** (the synth's polyphony when it tells, else 4; or
+  1..15: as many as the synth's voices, so the two stay together); **legato**; **MPE controller
+  input** (off: the chain keeps its MIDI channel, a keyboard's or the sequencer's notes; on: the
+  chain takes all channels and reads them as MPE, channel 1 the master). Stored in the chain state
+  and every ZS3 (`"per_note"`); export carries it with the chain's modulators.
+- **Modulation chains are mono and shared:** their modulators can still drive a per-voice target,
+  as the same value on every voice (a global offset), or any mono target.
+- **Mono targets from a per-voice source** (a per-note Envelope on a filter cutoff) read the voices
+  by the binding's **reduction**: last (the newest note, default), max, sum or **mean** (the
+  source options of the detail view).
+- **Without the MPE flag** the entry says "needs an MPE synth" and its page offers the flag; the
+  local modulators run mono there (also per note in the musical sense: the last note's envelope).
+- **Display:** the chain options "Per-note modulation (4 voices)...", the side pane "Per-note: 4
+  voices" under the synth and "LFO 1 ×4" for a per-voice modulator (the chain manager's rows too),
+  the matrix "LFO 1 ×4 · per voice" (or "· mean" for a mono target).
 
 ### "Add Modulator"'s destinations
 
@@ -399,7 +424,7 @@ model, UI independent: `zyngui/zynthian_mod_graph.py` (design §2.1, step M3; te
   | `renderer-cv` (`PATH_CV`) | a CV output or a rendered ZM output to a CV input | `exact` |
   | `renderer-ring` (`PATH_RING`) | a CV output or a rendered ZM output to a jalv controller through its automation ring | `exact` with the order edge, `+P` without (no order port, or the jalv feeds one of the renderer's sources: a loop) |
   | `renderer-param` (`PATH_PARAM`) | a rendered ZM output or a CV output to a ZM modulator's controller (a cascade inside the renderer, [zynmod.md](zynmod.md) "M2b") | `exact` |
-  | `renderer-mpe` (`PATH_MPE`) | a rendered ZM output or a CV output to a synth's per-voice target (an MPE expander: per voice from its poly modulators, [zynmod.md](zynmod.md) "MPE expander") | `exact` |
+  | `renderer-mpe` (`PATH_MPE`) | a rendered ZM output or a CV output to a synth's per-voice target (per-note modulation: per voice from the chain's per-voice modulators, the same on every voice from a mono source, [zynmod.md](zynmod.md) "Per-note modulation") | `exact` |
   | `tick` (`PATH_TICK`) | a Python source (lanes; ZM modulators without the renderer), or a rendered ZM output to a controller the renderer can't write (the monitor's value) | `tick` (about 10-25 ms) |
   | `routed` (`PATH_ROUTED`) | reserved: a direct JACK connection (patch chains, design §3) | |
 
@@ -661,7 +686,7 @@ output choice, a slot's Lanes page) shows the short name.
 - **Retrigger:** a voice that starts (a note on with the gate closed) restarts the LFO at its
   phase; legato notes don't. Random takes its next value at once (the sequence goes on).
 - **MIDI note's per-note outputs** (the native set, design §2.5; [zynmod.md](zynmod.md) "Note outputs
-  and Slew"), mono through the mono allocator, per voice in an MPE expander:
+  and Slew"), mono through the mono allocator, per voice with per-note modulation:
   - **key tracking** `keytrack`: `(note − key centre) / key span`, bipolar, clamped to −1..1 (centre
     C4 and a span of 60 semitones by default: C-1 → −1, C9 → +1). Not the `pitch` output, which is
     unipolar over pitch low..high;
@@ -684,7 +709,7 @@ output choice, a slot's Lanes page) shows the short name.
   input with **depth 0.5** (the −1..1 range from base 0, as a CV input), unipolar or bipolar.
   - It smooths any source: a Random's steps, a clip CC's 7-bit staircase, a key tracking's jumps
     (per-voice glide, a portamento for modulation), an encoder.
-  - **Per voice** when its input is per voice: in a poly modulation chain whose expander runs, a
+  - **Per voice** when its input is per voice: in a chain whose per-note modulation runs, a
     Slew bound from one of the chain's per-voice modulators (a note's key tracking, an LFO, another
     per-voice Slew) runs per voice, each voice's input the binding with that voice's values;
     otherwise it is mono (one input). A voice not sounding keeps its state and catches up from it
@@ -692,7 +717,7 @@ output choice, a slot's Lanes page) shows the short name.
   - Replace keeps its bindings as any modulator's (`out` to the main output: an LFO replaced by a
     Slew keeps its targets; the bindings onto its controllers by symbol).
 - **Envelope** ([zynmod.md](zynmod.md) "The ZM Envelope"): gated by the chain's notes (local
-  modulator, a modulation chain's MIDI) with last-note priority, per voice in an MPE expander. Its
+  modulator, a modulation chain's MIDI) with last-note priority, per voice with per-note modulation. Its
   page "Envelope" draws the envelope (the controllers' `envelope` phases: the widget of LV2
   envelopes, `EnvelopeView`; a time list by its position, so milliseconds and seconds share the
   width); dragging a phase changes it. Category "Envelope" in Add Modulator and ADD → Modulation.
@@ -719,7 +744,7 @@ module zynmod's native rendering (M2b, [zynmod.md](zynmod.md) "M2b") mirrors.
 - **Poly (the MPE expander):** `PolyAllocator` (N voices, an MPE member channel each; oldest free
   voice, else the oldest note stolen; sustain; legato option) and `ExpanderInput` (the expander's
   voice events) mirror the native ones for the parity tests; poly modulators run natively only
-  ([zynmod.md](zynmod.md) "MPE expander").
+  ([zynmod.md](zynmod.md) "Per-note modulation").
 
 ## Rates
 
@@ -857,7 +882,7 @@ Every ZS3 (and so a snapshot's `zs3-0`) gets a `"modulation"` key, next to its M
 | `source_strip(source)`, `source_scale(source)`, `effective_depth(b)`, `is_held(b)`, `strip_changed(mm)`, `chain_activity(chain)` | modulation chains: a source's strip (None for a local modulator's: amount 1, never held), its amount (None: held), a binding's effective depth, a strip changed, a chain's activity |
 | `modulator_moved(processor)` | a modulator moved to another chain (`chain_manager.move_modulator`): the renderer again, the generation |
 | `binding_path(b)`, `generation`, `add_listener(fn)`, `remove_listener(fn)` | the binding model: a binding's path, latency and reason; the change signal ("The binding model") |
-| `poly_supported()`, `mpe_chains()`, `poly_configs()`, `poly_changed()`, `expander_of(chain_id)`, `expander_info(mod_chain_id)`, `poly_refusal(mod_chain_id)`, `is_poly_source(source)`, `mpe_target(proc_id, name)`, `mpe_targets_of(processor)`, `set_binding_reduce(b, reduce)`, `get_renderer_expander_routes()` | MPE expanders: poly modulation chains, per-voice targets, reductions ([zynmod.md](zynmod.md) "MPE expander") |
+| `poly_supported()`, `poly_configs()`, `poly_changed()`, `expander_of(chain_id)`, `expander_info(chain_id)`, `poly_refusal(chain_id)`, `per_note_status(chain)`, `processor_voices(proc)`, `is_poly_source(source)`, `mpe_target(proc_id, name)`, `mpe_targets_of(processor)`, `set_binding_reduce(b, reduce)`, `get_renderer_expander_routes()`; `chain_manager.set_chain_per_note(chain_id, on, voices, legato, mpe_input)` | Per-note modulation: the chains' expanders, per-voice targets, reductions ([zynmod.md](zynmod.md) "Per-note modulation") |
 | `stats` | ticks, sends, deferred sends, tick time |
 
 The Qt UI's learn UX is below ("UX"); scripts can drive the manager through `tools/zyninject.sh`.

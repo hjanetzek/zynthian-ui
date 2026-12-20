@@ -88,7 +88,7 @@ PATH_CV = "renderer-cv"
 PATH_RING = "renderer-ring"
 PATH_PARAM = "renderer-param"   # a ZM modulator's controller inside the renderer (a cascade, M2b)
 PATH_TICK = "tick"
-PATH_MPE = "renderer-mpe"       # a per-voice target of an MPE expander (docs/zynmod.md "MPE expander")
+PATH_MPE = "renderer-mpe"       # a per-voice target of an MPE expander (docs/zynmod.md "Per-note modulation")
 PATH_ROUTED = "routed"
 LATENCY_EXACT = "exact"
 LATENCY_PERIOD = "+P"
@@ -415,7 +415,7 @@ def mpe_target_class():
     from zyngine.zynthian_controller import zynthian_controller
 
     class MPETargetController(zynthian_controller):
-        """A per-voice target of an MPE expander on its synth (docs/zynmod.md "MPE expander"): a
+        """A per-voice target of an MPE expander on its synth (docs/zynmod.md "Per-note modulation"): a
         pseudo-controller "mpe:<name>" ("MPE pitch", "MPE pressure", "MPE timbre (CC74)"), its range
         and a base the voices share. Bindings from the expander's poly sources apply per voice (each
         voice's member channel), others the same to every voice. Not one of the processor's

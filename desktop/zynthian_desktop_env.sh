@@ -19,6 +19,14 @@
 # zynthian runs as an application, it doesn't manage the system (see zynconf.desktop_mode)
 export ZYNTHIAN_DESKTOP=1
 
+# Plugin GUIs on demand (Processor options > Plugin GUI; jalv.gtk3 from zynthian-jalv-gtk, X11 UIs
+# only): on a desktop zynthian is a window and the plugins' windows open beside it on the X11
+# display (XWayland or X11). Not in a kiosk (ZYNTHIAN_FULLSCREEN=1: one full-screen window; Nura's
+# niri session sets it itself). An explicit ZYNTHIAN_NATIVE_GUI (0 or 1) wins.
+if [ -z "${ZYNTHIAN_NATIVE_GUI+x}" ] && [ "${ZYNTHIAN_FULLSCREEN:-0}" != 1 ] && [ -n "${DISPLAY:-}" ]; then
+	export ZYNTHIAN_NATIVE_GUI=1
+fi
+
 _zd_ui_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 export ZYNTHIAN_UI_DIR="${ZYNTHIAN_UI_DIR:-$_zd_ui_dir}"

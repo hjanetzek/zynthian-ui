@@ -1113,8 +1113,9 @@ class zynthian_state_manager:
         """
         self.start_busy("export chain", "exporting chain")
         try:
-            # Get state
-            state = self.get_state()
+            # Get state (a copy: get_state() returns the live ZS3s, which the filtering below must not
+            # touch: it would drop the other ZS3s and zs3-0's active_chain from the running state)
+            state = deepcopy(self.get_state())
             procs = []
             for id in list(state["chains"]):
                 if id != chain_id:

@@ -251,6 +251,19 @@ def test_export_and_merge(state_manager, cm, tmp_path):
     assert new.modulation_proc.controllers_dict["amount"].value == pytest.approx(0.4)
 
 
+def test_export_leaves_the_running_zs3s_alone(state_manager, cm, tmp_path):
+    """Exporting a chain filters a copy of the state: the running ZS3s (another ZS3, zs3-0's
+    active_chain) stay, and loading a snapshot afterwards works"""
+    sm = state_manager
+    chain, (lfo,) = mod_chain(cm)
+    sm.save_zs3("zs3-1", title="other")
+    sm.export_chain(str(tmp_path / "chain.zss"), chain.chain_id)
+    assert "zs3-1" in sm.zs3 and "active_chain" in sm.zs3["zs3-0"]
+    path = tmp_path / "all.zss"
+    sm.save_snapshot(str(path))
+    assert sm.load_snapshot(str(path))
+
+
 def test_an_older_snapshot_loads_unchanged(state_manager, cm, tmp_path):
     """A snapshot without modulation chains: no chain becomes one, slots as before"""
     sm = state_manager

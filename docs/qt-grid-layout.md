@@ -75,9 +75,10 @@ the content, page by page (`GridPage.grid`, `GridModel.page_size`):
   MIDI controllers, the "Engine channel") comes after the plugin's own pages
   (`zynthian_engine_jalv.midi_ctrl_screens_last`), so with paging 8 the windows pair the plugin's
   own pages (a leading MIDI page shifted every pair by one).
-- **Packing** stays the model's default (`GridModel(pack=True)`): the DrivenByMoss host pages
-  build theirs so. An option to pack zynthian's screens again in the Grid layout would be a
-  `pack` flag away (`GridPagesModel` passes `pack=False`); not offered.
+- **Packing** of controls into rows stays the model's default (`GridModel(pack=True)`), but
+  neither the screen's Grid (`GridPagesModel`) nor the DrivenByMoss host pages use it: both pass
+  `pack=False`. Packing for a control surface is the placement's job ("Pack for surface", see
+  the DrivenByMoss host pages), not this flag.
 
 **Encoders** (2026-12-08): without a V4 / V5 kit set explicitly (touch, desktop: `CUSTOM`), the
 active row is one window of all its columns (`control_grid_pages.encoders()` None), so the

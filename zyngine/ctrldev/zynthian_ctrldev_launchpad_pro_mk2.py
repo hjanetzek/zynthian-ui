@@ -797,7 +797,7 @@ class zynthian_ctrldev_launchpad_pro_mk2(zynthian_ctrldev_zynpad, zynthian_ctrld
         if self.mode != MODE_SESSION:
             return  # Only light pads in session mode
         chan = 0
-        color = 0 # AKA velocity
+        vel = 0  # LED off
         note = 10 * (8 - row) + col + 1
         try:
             state = pad_info["state"]

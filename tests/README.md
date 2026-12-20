@@ -199,8 +199,9 @@ Python:
 16. Controller drivers (11, `KNOWN_BROKEN` in `test_ctrldev_drivers.py`): launchkey_mini_mk4_37 cannot load
     (`SS_ZCTRL_SET_VALUE` does not exist); riband and launchkey_mk4_37 override `update_seq_state()` with an
     incompatible signature (every refresh raises); launchkey_mini_mk3 calls the removed `zynseq.select_bank()`;
-    fostex_mixtab calls `get_param()` without `midi_chan`; launchpad_pro_mk2 leaves `vel` unbound for disabled
-    sequences; apc_40_mk2 crashes on a pad over a column without chain; mackiecontrol (pitch bend above channel 8)
+    fostex_mixtab calls `get_param()` without `midi_chan`; launchpad_pro_mk2's Session button needs the Tk UI
+    (`zyngui.screens`; its `vel` unbound for disabled sequences is fixed: the LED is off); apc_40_mk2 crashes
+    on a pad over a column without chain; mackiecontrol (pitch bend above channel 8)
     and nanokontrol2 (foreign SysEx) crash on unexpected input; both APC Key25 SooperLooper drivers leave
     self-rescheduling non-daemon `Timer`s running after `end()` (which also blocks process exit).
 17. `zynseq.py` appears to call `addPattern` with 6 arguments where the library takes 7 (not verified at runtime).

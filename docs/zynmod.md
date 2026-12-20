@@ -863,6 +863,18 @@ keyboard or the sequencer), recorded at `ZynMidiRouter:ch0_out` (the expander's 
   the chain exported (`"per_note"` in the chain and zs3-0 states, 3 of its bindings) and merged as a
   second chain with its own expander.
 
+### Clip lanes into the voices: poly pressure (zynthian-stuff `results/2026-12-20-clip-lanes`)
+
+The sequencer's per-note curves (note lanes, docs/qt-daw-actions.md "Note lanes") play their lane 1 as
+polyphonic key pressure; the expander gives a key's poly pressure to the voice playing it, so each voice's MPE
+pressure follows its own note's curve without modulators or MPE hardware. Measured in an Arch VM (AMYX Modal Synth,
+4 voices, per-note modulation on, no modulators; the demo pattern: swell, rise, vibrato, a two-note chord sharing
+one "fall" set, a note without curves): every poly pressure value zynseq sent equals round(127 x curve) at its tick
+(0 errors over 1256 values), on the 1920/beat tick grid (within half a frame), only on change, from the note-on's
+frame to before the note-off; each one reached the note's voice as channel pressure on its member channel in the
+same frame (0 missing, 0 frames lag). Multi-lane, full-resolution curves as per-voice sources are the next step
+(design §3.3: curve handles over a same-cycle ring).
+
 ### Measured with the poly modulation chain (zynthian-stuff `results/2026-12-20-mpe-expander`)
 
 The expander's measurements before it moved into the instrument chain (its core is unchanged):

@@ -1,13 +1,25 @@
 /* ******************************************************************************
- * ZYNTHIAN PROJECT: zynmod, the voice allocator of the ZM modulators
+ * ZYNTHIAN PROJECT: zynmod, the voice allocators of the ZM modulators and the MPE expander
  *
- * Notes in, voice events out (zyngine/zynmod_modulators.py VoiceAllocator, MonoAllocator):
- * a note on or off gives the voice events the modulators' voices take ("on": a voice takes a note,
- * legato when its gate was open already; "off": a voice's gate closes). The modulators keep their
- * state per voice (design: zynthian-stuff research/2026-12-19-modulation-chains-and-graph-design.md
- * §4.3); the allocator decides which voice plays which note. Today's is the one-voice allocator,
- * last-note priority (MonoAllocator); a polyphonic one (an MPE channel per voice, §4.2) comes later
- * behind the same functions.
+ * Notes in, voice events out (zyngine/zynmod_modulators.py MonoAllocator, PolyAllocator): a note
+ * on or off gives the voice events the modulators' voices take ("on": a voice takes a note,
+ * legato when its gate was open already; "off": a voice's gate closes; "keyup": the key of a
+ * voice's note was released while the sustain pedal holds it, the gate stays open). The
+ * modulators keep their state per voice (design: zynthian-stuff
+ * research/2026-12-19-modulation-chains-and-graph-design.md §4.3); the allocator decides which
+ * voice plays which note.
+ *
+ * - ZM_ALLOC_MONO: one voice, last-note priority, legato (a mono modulation chain).
+ * - ZM_ALLOC_POLY: N voices (the MPE expander, design §4.2: one MPE member channel per voice).
+ *   A note takes the oldest free voice (released longest ago; never used counts as oldest); with
+ *   none free it steals the voice whose note started first (held or sustained alike). This is the
+ *   order of synths that allocate "oldest released, then oldest held" (AMYX), so with the same
+ *   voice count the expander's voices and the synth's stay together. A note already held (the same
+ *   key: input channel and note) restarts its voice. The sustain pedal keeps released keys'
+ *   voices busy (their gates open) until it lifts. Option ZM_ALLOC_LEGATO: a steal is legato (the
+ *   modulators don't restart) and a voice whose note is released takes the newest stolen note
+ *   still held (legato), as the mono allocator returns to a held note. docs/zynmod.md "MPE
+ *   expander".
  *
  * Plain C, no allocation, no locks: the callback runs it on the MIDI events of a cycle.
  *
@@ -34,33 +46,69 @@
 
 #include <stdint.h>
 
-/* Voice events per allocator call at most */
-#define ZM_ALLOC_MAX_EVENTS 4
+/* Voices of an allocator at most (ZYNMOD_ZM_MAX_VOICES; MPE has 15 member channels) */
+#define ZM_ALLOC_MAX_VOICES 16
+/* Voice events per allocator call at most (the pedal lifted with the legato return: two per voice) */
+#define ZM_ALLOC_MAX_EVENTS (2 * ZM_ALLOC_MAX_VOICES + 2)
+/* Stolen notes kept for the legato return (the newest) */
+#define ZM_ALLOC_MAX_STOLEN 32
 
-enum { ZM_ALLOC_MONO = 0 };              /* one voice, last-note priority, legato */
-enum { ZM_VEV_ON = 1, ZM_VEV_OFF = 2 };
+enum { ZM_ALLOC_MONO = 0, ZM_ALLOC_POLY = 1 };
+/* Options (poly) */
+enum { ZM_ALLOC_LEGATO = 1 };
+/* Voice events; ZM_VEV_PRESSURE comes from the expander (a voice's aftertouch), not the allocator */
+enum { ZM_VEV_ON = 1, ZM_VEV_OFF = 2, ZM_VEV_KEYUP = 3, ZM_VEV_PRESSURE = 4 };
+/* A poly voice's state */
+enum { ZM_VS_IDLE = 0, ZM_VS_HELD = 1, ZM_VS_SUSTAINED = 2, ZM_VS_RELEASED = 3 };
 
 typedef struct {
     uint8_t kind;                        /* ZM_VEV_* */
     uint8_t voice;
-    uint8_t note, velocity;              /* "on" */
-    uint8_t legato;                      /* "on": the voice's gate was open (no restart) */
+    uint8_t note, velocity;              /* ON; OFF, KEYUP (poly): the note */
+    uint8_t legato;                      /* ON: the voice's gate was open (no restart) */
+    uint8_t chan;                        /* poly: the note's input channel */
+    uint8_t value;                       /* PRESSURE: 0..127 */
+    uint8_t steal;                       /* poly ON/OFF: a steal (OFF: the stolen note's) */
 } zm_voice_event;
 
 typedef struct {
     int kind;                            /* ZM_ALLOC_* */
     int voice_count;
-    int n_held;                          /* the notes held, oldest first (each note once) */
+    int options;                         /* ZM_ALLOC_LEGATO */
+    /* mono: the notes held, oldest first (each note once) */
+    int n_held;
     uint8_t held_note[128], held_vel[128];
+    /* poly: per voice its key (chan << 7 | note), velocity, state, start and release time */
+    uint16_t v_key[ZM_ALLOC_MAX_VOICES];
+    uint8_t v_vel[ZM_ALLOC_MAX_VOICES];
+    uint8_t v_state[ZM_ALLOC_MAX_VOICES];
+    uint32_t v_on[ZM_ALLOC_MAX_VOICES], v_off[ZM_ALLOC_MAX_VOICES];
+    uint32_t clock;                      /* counts the allocator's events (the times above) */
+    int sustain;
+    int last_voice;                      /* the voice of the newest "on" (0 before any) */
+    /* poly, legato: keys whose voice was stolen while they were held, oldest first */
+    int n_stolen;
+    uint16_t st_key[ZM_ALLOC_MAX_STOLEN];
+    uint8_t st_vel[ZM_ALLOC_MAX_STOLEN];
 } zm_allocator;
 
 void zm_alloc_init(zm_allocator* a, int kind);
+/* A poly allocator of voices (1..ZM_ALLOC_MAX_VOICES) with options; every voice idle */
+void zm_alloc_init_poly(zm_allocator* a, int voices, int options);
 int zm_alloc_voice_count(const zm_allocator* a);
-/* Each returns the number of events written to out (ZM_ALLOC_MAX_EVENTS at most) */
+/* Each returns the number of events written to out (ZM_ALLOC_MAX_EVENTS at most). chan: the
+   note's input channel (poly: a key is channel and note; mono ignores it) */
 int zm_alloc_note_on(zm_allocator* a, uint8_t note, uint8_t velocity, zm_voice_event* out);
 int zm_alloc_note_off(zm_allocator* a, uint8_t note, zm_voice_event* out);
+int zm_alloc_note_on_ch(zm_allocator* a, uint8_t chan, uint8_t note, uint8_t velocity, zm_voice_event* out);
+int zm_alloc_note_off_ch(zm_allocator* a, uint8_t chan, uint8_t note, zm_voice_event* out);
+/* The sustain pedal (poly; mono ignores it) */
+int zm_alloc_sustain(zm_allocator* a, int on, zm_voice_event* out);
 int zm_alloc_all_off(zm_allocator* a, zm_voice_event* out);
-/* The voice playing note now, -1 none */
+/* The voice playing note now (held or sustained), -1 none */
 int zm_alloc_voice_of(const zm_allocator* a, uint8_t note);
+int zm_alloc_voice_of_ch(const zm_allocator* a, uint8_t chan, uint8_t note);
+/* Poly: a voice's state (ZM_VS_*) */
+int zm_alloc_voice_state(const zm_allocator* a, int voice);
 
 #endif

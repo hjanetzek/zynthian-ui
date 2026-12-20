@@ -168,46 +168,62 @@ class VoicePosition:
 
 class VoiceEvent:
     """What a voice allocator tells the voices: kind "on" (a voice takes a note: legato when
-    its gate was open already), "off" (a voice's gate closes)"""
+    its gate was open already), "off" (a voice's gate closes), "keyup" (poly: the note's key was
+    released while the sustain pedal holds it: the gate stays open); "pressure" (the MPE expander:
+    a voice's aftertouch, value 0..127). Poly events also carry the note's input channel (chan)
+    and whether they are a steal's."""
 
-    __slots__ = ("kind", "voice", "note", "velocity", "legato")
+    __slots__ = ("kind", "voice", "note", "velocity", "legato", "chan", "steal", "value")
 
-    def __init__(self, kind, voice, note=None, velocity=None, legato=False):
+    def __init__(self, kind, voice, note=None, velocity=None, legato=False, chan=0, steal=False, value=0):
         self.kind = kind
         self.voice = voice
         self.note = note
         self.velocity = velocity
         self.legato = legato
+        self.chan = chan
+        self.steal = steal
+        self.value = value
+
+    def key(self):
+        return (self.kind, self.voice, self.note, self.velocity, self.legato, self.chan, self.steal, self.value)
 
     def __repr__(self):
-        return f"VoiceEvent({self.kind}, v{self.voice}, note={self.note}, vel={self.velocity}, legato={self.legato})"
+        extra = f", chan={self.chan}" if self.chan else ""
+        extra += ", steal" if self.steal else ""
+        extra += f", value={self.value}" if self.kind == "pressure" else ""
+        return f"VoiceEvent({self.kind}, v{self.voice}, note={self.note}, vel={self.velocity}, legato={self.legato}{extra})"
 
     def __eq__(self, other):
-        return isinstance(other, VoiceEvent) and (self.kind, self.voice, self.note, self.velocity, self.legato) == \
-            (other.kind, other.voice, other.note, other.velocity, other.legato)
+        return isinstance(other, VoiceEvent) and self.key() == other.key()
 
 
 class VoiceAllocator:
     """The interface: notes in, voice events out. voice_count voices (0..n-1); priority the rule
-    choosing the sounding note(s). Subclasses: MonoAllocator (one voice); later a polyphonic one
-    (design §4.2: an MPE channel per voice)."""
+    choosing the sounding note(s). MonoAllocator (one voice: a mono modulation chain),
+    PolyAllocator (N voices: the MPE expander, design §4.2: an MPE channel per voice). The C
+    allocators (zynlibs/zynmod/zynmod_voices.c) mirror both."""
 
     voice_count = 1
     priority = "last"
 
-    def note_on(self, note, velocity):
+    def note_on(self, note, velocity, chan=0):
         """[VoiceEvent]"""
         raise NotImplementedError
 
-    def note_off(self, note):
+    def note_off(self, note, chan=0):
         """[VoiceEvent]"""
         raise NotImplementedError
+
+    def sustain(self, on):
+        """[VoiceEvent]: the sustain pedal (poly; mono ignores it)"""
+        return []
 
     def all_off(self):
         """[VoiceEvent]: every voice's gate closed, the held notes forgotten"""
         raise NotImplementedError
 
-    def voice_of(self, note):
+    def voice_of(self, note, chan=0):
         """The voice playing note now, None"""
         raise NotImplementedError
 
@@ -223,13 +239,13 @@ class MonoAllocator(VoiceAllocator):
     def __init__(self):
         self.held = []          # [(note, velocity)], oldest first
 
-    def note_on(self, note, velocity):
+    def note_on(self, note, velocity, chan=0):
         legato = bool(self.held)
         self.held = [h for h in self.held if h[0] != note]
         self.held.append((note, velocity))
         return [VoiceEvent("on", 0, note, velocity, legato)]
 
-    def note_off(self, note):
+    def note_off(self, note, chan=0):
         if not self.held:
             return []
         sounding = self.held[-1][0]
@@ -247,8 +263,216 @@ class MonoAllocator(VoiceAllocator):
         self.held = []
         return [VoiceEvent("off", 0)] if was else []
 
-    def voice_of(self, note):
+    def voice_of(self, note, chan=0):
         return 0 if self.held and self.held[-1][0] == note else None
+
+
+# Poly voice states (zynmod_voices.h ZM_VS_*)
+VS_IDLE, VS_HELD, VS_SUSTAINED, VS_RELEASED = range(4)
+POLY_MAX_VOICES = 16
+POLY_MAX_STOLEN = 32
+
+
+class PolyAllocator(VoiceAllocator):
+    """N voices (the MPE expander: one member channel per voice), notes keyed by (input channel,
+    note). A note takes the oldest free voice (released longest ago; never used counts as oldest,
+    the lowest index first); with none free it steals the voice whose note started first (held or
+    sustained alike): "oldest released, then oldest held", the order of synths such as AMYX, so the
+    expander's voices and the synth's stay together at the same voice count. The same key again
+    restarts its voice. The sustain pedal keeps released keys' voices (gates open, "keyup") until
+    it lifts. legato: a steal is legato (no restart) and a voice whose note is released takes the
+    newest stolen note still held (legato), as MonoAllocator returns to a held note.
+
+    The same rules and order of events as zynmod_voices.c (ZM_ALLOC_POLY); the parity tests
+    compare them event by event."""
+
+    priority = "oldest-steal"
+
+    def __init__(self, voices=4, legato=False):
+        self.voice_count = max(1, min(POLY_MAX_VOICES, int(voices)))
+        self.legato = bool(legato)
+        n = self.voice_count
+        self.v_key = [0] * n
+        self.v_vel = [0] * n
+        self.v_state = [VS_IDLE] * n
+        self.v_on = [0] * n
+        self.v_off = [0] * n
+        self.clock = 0
+        self.sustained = False
+        self.last_voice = 0
+        self.stolen = []            # [(key, velocity)] oldest first (legato only)
+
+    @staticmethod
+    def _key(chan, note):
+        return ((int(chan) & 0x0F) << 7) | (int(note) & 0x7F)
+
+    def _ev(self, kind, voice, key, velocity, legato=False, steal=False):
+        return VoiceEvent(kind, voice, key & 0x7F, velocity, bool(legato), key >> 7, bool(steal))
+
+    def _voice_of_key(self, key):
+        for v in range(self.voice_count):
+            if self.v_state[v] in (VS_HELD, VS_SUSTAINED) and self.v_key[v] == key:
+                return v
+        return None
+
+    def _unsteal(self, key):
+        for i, (k, _) in enumerate(self.stolen):
+            if k == key:
+                del self.stolen[i]
+                return True
+        return False
+
+    def _take(self, v, key, velocity):
+        self.v_key[v] = key
+        self.v_vel[v] = velocity
+        self.v_state[v] = VS_HELD
+        self.v_on[v] = self.clock
+        self.last_voice = v
+
+    def _release(self, v):
+        out = [self._ev("off", v, self.v_key[v], self.v_vel[v])]
+        if self.legato and self.stolen:
+            key, vel = self.stolen.pop()
+            self._take(v, key, vel)
+            out.append(self._ev("on", v, key, vel, legato=True))
+            return out
+        self.v_state[v] = VS_RELEASED
+        self.v_off[v] = self.clock
+        return out
+
+    def note_on(self, note, velocity, chan=0):
+        key = self._key(chan, note)
+        self.clock += 1
+        v = self._voice_of_key(key)
+        if v is not None:
+            out = [self._ev("off", v, self.v_key[v], self.v_vel[v])]
+            self._take(v, key, velocity)
+            return out + [self._ev("on", v, key, velocity)]
+        self._unsteal(key)
+        free = [i for i in range(self.voice_count) if self.v_state[i] in (VS_IDLE, VS_RELEASED)]
+        if free:
+            best = min(free, key=lambda i: (0 if self.v_state[i] == VS_IDLE else self.v_off[i], i))
+            self._take(best, key, velocity)
+            return [self._ev("on", best, key, velocity)]
+        best = min(range(self.voice_count), key=lambda i: (self.v_on[i], i))
+        if self.legato and self.v_state[best] == VS_HELD:
+            self._unsteal(self.v_key[best])
+            if len(self.stolen) == POLY_MAX_STOLEN:
+                del self.stolen[0]
+            self.stolen.append((self.v_key[best], self.v_vel[best]))
+        out = [self._ev("off", best, self.v_key[best], self.v_vel[best], steal=True)]
+        self._take(best, key, velocity)
+        return out + [self._ev("on", best, key, velocity, legato=self.legato, steal=True)]
+
+    def note_off(self, note, chan=0):
+        key = self._key(chan, note)
+        self.clock += 1
+        if self._unsteal(key):
+            return []
+        v = next((i for i in range(self.voice_count) if self.v_state[i] == VS_HELD and self.v_key[i] == key), None)
+        if v is None:
+            return []
+        if self.sustained:
+            self.v_state[v] = VS_SUSTAINED
+            return [self._ev("keyup", v, key, self.v_vel[v])]
+        return self._release(v)
+
+    def sustain(self, on):
+        on = bool(on)
+        if on == self.sustained:
+            return []
+        self.sustained = on
+        if on:
+            return []
+        out = []
+        for v in range(self.voice_count):
+            if self.v_state[v] == VS_SUSTAINED:
+                self.clock += 1
+                out += self._release(v)
+        return out
+
+    def all_off(self):
+        out = []
+        self.stolen = []
+        for v in range(self.voice_count):
+            if self.v_state[v] in (VS_HELD, VS_SUSTAINED):
+                self.clock += 1
+                out.append(self._ev("off", v, self.v_key[v], self.v_vel[v]))
+                self.v_state[v] = VS_RELEASED
+                self.v_off[v] = self.clock
+        return out
+
+    def voice_of(self, note, chan=0):
+        return self._voice_of_key(self._key(chan, note))
+
+    def voice_state(self, voice):
+        return self.v_state[voice] if 0 <= voice < self.voice_count else VS_IDLE
+
+
+class ExpanderInput:
+    """The MPE expander's input as its poly modulators see it (zynmod.c x_input_event, the voice
+    events): MIDI events through a PolyAllocator, plus "pressure" events (a voice's aftertouch: its
+    note's channel pressure, also at a note on when the channel has some (a new note starts at 0),
+    poly pressure of its key; an MPE input's master channel pressure to every voice with an open
+    gate). mpe: the input's channel 0 is an MPE master (lower zone). For the parity tests; the
+    expander itself runs natively only."""
+
+    def __init__(self, voices=4, legato=False, mpe=False):
+        self.allocator = PolyAllocator(voices, legato)
+        self.mpe = mpe
+        self.ch_pressure = [0.0] * 16
+
+    def _pressure(self, voice, p):
+        return VoiceEvent("pressure", voice, value=max(0, min(127, int(round(p * 127.0)))))
+
+    def _notes(self, events):
+        out = []
+        for ev in events:
+            out.append(ev)
+            if ev.kind == "on":
+                p = self.ch_pressure[ev.chan]
+                if ev.legato or p > 0.0:
+                    out.append(self._pressure(ev.voice, p))
+        return out
+
+    def _sounding(self, chan=None):
+        a = self.allocator
+        return [v for v in range(a.voice_count)
+                if a.v_state[v] in (VS_HELD, VS_SUSTAINED) and (chan is None or a.v_key[v] >> 7 == chan)]
+
+    def _channel_pressure(self, chan, p):
+        self.ch_pressure[chan] = p
+        return [self._pressure(v, p) for v in self._sounding(chan)]
+
+    def event(self, data):
+        """[VoiceEvent] for one MIDI event (bytes)"""
+        status = data[0]
+        if status < 0x80 or status >= 0xF0 or len(data) < 2:
+            return []
+        kind, chan = status & 0xF0, status & 0x0F
+        d1 = data[1] & 0x7F
+        d2 = data[2] & 0x7F if len(data) > 2 else 0
+        master = self.mpe and chan == 0
+        a = self.allocator
+        if kind == 0x90 and d2 > 0:
+            return self._notes(a.note_on(d1, d2, chan))
+        if kind in (0x80, 0x90):
+            return self._notes(a.note_off(d1, chan))
+        if kind == 0xA0:
+            v = a.voice_of(d1, chan)
+            return [] if v is None else [self._pressure(v, d2 / 127.0)]
+        if kind == 0xD0:
+            if master:
+                return [self._pressure(v, d1 / 127.0) for v in self._sounding()]
+            return self._channel_pressure(chan, d1 / 127.0)
+        if kind == 0xB0:
+            if d1 == 64:
+                return self._notes(a.sustain(d2 >= 64))
+            if d1 in (120, 123):
+                return self._notes(a.all_off())
+            if d1 == 121 and not master:
+                return self._channel_pressure(chan, 0.0)
+        return []
 
 
 # ------------------------------------------------------------------------------
@@ -283,12 +507,16 @@ class Modulator:
 
     # Note input
 
-    def note_on(self, note, velocity, t):
-        for ev in self.allocator.note_on(note, velocity):
+    def note_on(self, note, velocity, t, chan=0):
+        for ev in self.allocator.note_on(note, velocity, chan):
             self.voice_event(ev, t)
 
-    def note_off(self, note, t):
-        for ev in self.allocator.note_off(note):
+    def note_off(self, note, t, chan=0):
+        for ev in self.allocator.note_off(note, chan):
+            self.voice_event(ev, t)
+
+    def sustain(self, on, t):
+        for ev in self.allocator.sustain(on):
             self.voice_event(ev, t)
 
     def all_off(self, t):
@@ -483,6 +711,9 @@ class NoteModel(Modulator):
             v.velocity = ev.velocity
         elif ev.kind == "off":
             v.gate = False
+        elif ev.kind == "pressure":
+            # the MPE expander: the voice's aftertouch (its note's channel or poly pressure)
+            v.pressure = max(0, min(127, int(ev.value)))
 
     def pressure(self, value, t, note=None):
         value = max(0, min(127, int(value)))

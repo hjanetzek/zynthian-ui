@@ -4,7 +4,7 @@
 # The native modulation renderer (docs/zynmod.md): a JACK client in
 # zynthian's process applying modulation bindings per sample, to LV2 CV
 # inputs (its CV outputs) and jalv controls (jalv's automation rings),
-# rendering the ZM modulators (LFO, Random, MIDI CC, MIDI note) with MIDI
+# rendering the ZM modulators (LFO, Random, MIDI CC, MIDI note, Envelope) with MIDI
 # at its frames and the JACK transport, and the MPE expanders (a poly
 # modulation chain's voices: notes and per-voice expression on MPE member
 # channels to a synth). Python only configures it (slots,
@@ -33,7 +33,7 @@ import ctypes
 import logging
 
 # zynmod.h
-ZYNMOD_VERSION = 4
+ZYNMOD_VERSION = 5
 MAX_SOURCES = 64
 MAX_CV_IN = 32
 MAX_ZM = 32
@@ -64,9 +64,12 @@ ALLOC_LEGATO = 1
 VEV_KINDS = {1: "on", 2: "off", 3: "keyup", 4: "pressure"}
 
 # ZM modulators (zynmod.h ZYNMOD_ZM_*), their parameters (the controllers' symbols) and outputs
-ZM_KINDS = {"LFO": 0, "Random": 1, "CC": 2, "Note": 3}
+ZM_KINDS = {"LFO": 0, "Random": 1, "CC": 2, "Note": 3, "Envelope": 4}
 ZM_PARAMS = ("rate", "sync", "division", "polarity", "retrigger", "shape", "phase", "smoothing", "seed", "cc",
-             "channel", "pitch_low", "pitch_high")
+             "channel", "pitch_low", "pitch_high",
+             # the Envelope's
+             "mode", "attack", "hold", "decay", "sustain", "release", "attack_curve", "decay_curve",
+             "release_curve", "vel_amount", "key_track", "key_center")
 ZM_OUTPUTS = {"out": 0, "gate": 0, "velocity": 1, "pitch": 2, "aftertouch": 3}
 
 CURVES = {"linear": 0, "exp": 1, "log": 2}
@@ -234,6 +237,7 @@ def bind_lib(lib):
         "zynmod_hash_unit": (dbl, [ctypes.c_uint64, ctypes.c_int64]),
         "zynmod_voice_seed": (u32, [u32, i32]),
         "zynmod_shape": (dbl, [i32, dbl]),
+        "zynmod_env_shape": (dbl, [dbl, dbl]),
         "zynmod_set_rt_probe": (None, [vp]),
     }
     for name, (restype, argtypes) in sigs.items():
@@ -416,7 +420,7 @@ class Renderer:
     # ZM modulators (docs/zynmod.md "M2b")
 
     def add_zm(self, kind):
-        """A ZM modulator of kind ("LFO", "Random", "CC", "Note"): the slot, or < 0"""
+        """A ZM modulator of kind ("LFO", "Random", "CC", "Note", "Envelope"): the slot, or < 0"""
         return self.lib.zynmod_zm_add(ZM_KINDS[kind])
 
     def remove_zm(self, slot):

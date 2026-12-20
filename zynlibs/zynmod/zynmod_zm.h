@@ -1,7 +1,7 @@
 /* ******************************************************************************
  * ZYNTHIAN PROJECT: zynmod, the ZM modulators rendered natively (internal)
  *
- * The built-in modulators of the ZM engine (LFO, Random / S&H, MIDI CC, MIDI note), the maths of
+ * The built-in modulators of the ZM engine (LFO, Random / S&H, MIDI CC, MIDI note, Envelope), the maths of
  * zyngine/zynmod_modulators.py (the reference: the same operations in the same order, double
  * precision; tests/native/zynmod/test_zm_parity.py compares them), per sample, with MIDI at its
  * frames and the tempo-synced position from the JACK transport (docs/zynmod.md "M2b").
@@ -57,12 +57,21 @@ typedef struct {
     int pressure;
 } zm_note_voice;
 
+/* An envelope voice (EnvVoice): triggered at t_on from level_on, released at t_rel from level_rel */
+typedef struct {
+    int started, released;
+    double t_on, level_on, t_rel, level_rel;
+    int note, velocity;
+} zm_env_voice;
+
 /* A modulator's state (the callback's, per slot; reset when the slot gets a new epoch) */
 typedef struct {
     uint32_t epoch;
     zm_allocator alloc;
     zm_pos pos[ZYNMOD_ZM_MAX_VOICES];
     zm_note_voice nv[ZYNMOD_ZM_MAX_VOICES];
+    zm_env_voice env[ZYNMOD_ZM_MAX_VOICES];
+    uint32_t env_busy;          /* Envelope: the voices not idle at the last rendered sample (a bit each) */
     int cc_have;
     double cc_last;
 } zm_state;
@@ -109,10 +118,11 @@ typedef struct {
 
 /* Render n samples of a modulator's voices (an MPE expander's: docs/zynmod.md "MPE expander"):
    the voice events (frames ascending) of all voices, each applied to its voice at its frame
-   before that frame's value (on: retrigger, a note's gate, velocity, pitch; off; pressure); only
-   the voices in active (a bit per voice) are rendered. out[voice * ZYNMOD_ZM_OUTPUTS + o],
-   first_valid likewise. LFO, Random, MIDI note; parameters shared, a Random voice's seed
-   zynmod_voice_seed(seed, voice) */
+   before that frame's value (on: retrigger, a note's gate, velocity, pitch, an envelope's trigger;
+   off: an envelope's release; pressure); only the voices in active (a bit per voice) are rendered.
+   out[voice * ZYNMOD_ZM_OUTPUTS + o], first_valid likewise. LFO, Random, MIDI note, Envelope;
+   parameters shared, a Random voice's seed zynmod_voice_seed(seed, voice). An Envelope's
+   st->env_busy then has the voices whose envelope isn't idle (the expander's release tail) */
 void zm_render_poly(int kind, zm_state* st, const zm_params* p, const zm_clock* ck, const zm_vev_at* ev, int n_ev,
                     int voices, uint32_t active, uint32_t n, double* const* out, int* first_valid);
 

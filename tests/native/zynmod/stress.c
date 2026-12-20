@@ -84,7 +84,7 @@ int main(int argc, char** argv) {
                parameters, MIDI inputs */
             double q = frand(&seed);
             if (q < 0.2 && nz < 30) {
-                int z = zynmod_zm_add(rand_r(&seed) % 4);
+                int z = zynmod_zm_add(rand_r(&seed) % 5);
                 if (z >= 0)
                     zms[nz++] = z;
             } else if (q < 0.4 && nz && ns < 60) {

@@ -2,7 +2,7 @@
 # ZYNTHIAN PROJECT: the ZM modulators' maths (zynmod_modulators)
 #
 # The built-in modulators of the ZM engine (zynthian_engine_zynmod_modulators,
-# docs/modulation.md "ZM modulators"): LFO, Random / S&H, MIDI CC, MIDI note. Plain
+# docs/modulation.md "ZM modulators"): LFO, Random / S&H, MIDI CC, MIDI note, Envelope. Plain
 # Python, no zynthian imports: the state a native renderer (zynmod, docs/zynmod.md "M2b")
 # mirrors in C, the same maths, the same hash.
 #
@@ -745,3 +745,190 @@ class NoteModel(Modulator):
         if output == "pitch":
             return None if v.note is None else self.pitch_value(v.note)
         raise ValueError(f"Unknown output '{output}'")
+
+
+# ------------------------------------------------------------------------------
+# Envelope (AHDSR): the first of the native set (zynthian-stuff research/2026-12-20-per-note-
+# modulation-and-clip-lanes-design.md §2.4). Closed form per stage: value(t) for any t from the
+# voice's last event (a trigger or a release), no stepping, so the tick may read ahead and zynmod's
+# C (zynmod_zm.c) computes the same values per sample.
+# ------------------------------------------------------------------------------
+
+ENV_MODES = ("AHDSR", "AD", "AR")       # AD: one-shot (attack, hold, decay to 0; the release ignored)
+ENV_MODE_LABELS = ("AHDSR", "AD one-shot", "AR")    # AR: sustain at the peak (no decay)
+ENV_AHDSR, ENV_AD, ENV_AR = range(3)
+ENV_RETRIGGERS = ("from current", "reset", "legato")
+ENV_FROM_CURRENT, ENV_RESET, ENV_LEGATO = range(3)
+ENV_CURVE_K = 6.0                       # a curve of 1: (1 - e^-6x) / (1 - e^-6)
+
+# The time controllers' values (seconds): 0 (instant: one sample) and 1 ms ... 30 s in steps a
+# controller's list can step through (zynthian's log mapping is too coarse for ms at 30 s)
+ENV_TIMES = (0.0, 0.001, 0.002, 0.003, 0.005, 0.007, 0.01, 0.015, 0.02, 0.03, 0.04, 0.05, 0.06, 0.08,
+             0.1, 0.12, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 1.0, 1.2, 1.5, 2.0, 2.5, 3.0,
+             4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 15.0, 20.0, 25.0, 30.0)
+
+
+def env_time_label(seconds):
+    if seconds <= 0.0:
+        return "0"
+    if seconds < 1.0:
+        ms = seconds * 1000.0
+        return f"{ms:.0f} ms"
+    return f"{seconds:g} s"
+
+
+ENV_TIME_LABELS = tuple(env_time_label(t) for t in ENV_TIMES)
+
+
+def env_shape(x, c):
+    """A stage's shape at x in [0, 1]: 0..1. c (-1..1): 0 linear; > 0 starts fast (an RC charge,
+    "exponential"), < 0 starts slow (mirrored). The order of operations is zynmod_zm.c's."""
+    if c == 0.0:
+        return x
+    if c > 0.0:
+        k = ENV_CURVE_K * c
+        return (1.0 - math.exp(-k * x)) / (1.0 - math.exp(-k))
+    k = -ENV_CURVE_K * c
+    return 1.0 - (1.0 - math.exp(-k * (1.0 - x))) / (1.0 - math.exp(-k))
+
+
+class EnvVoice:
+    """An envelope voice: triggered at t_on from level_on (the attack's start), released at t_rel
+    from level_rel; the note and velocity of its trigger"""
+
+    __slots__ = ("started", "released", "t_on", "level_on", "t_rel", "level_rel", "note", "velocity")
+
+    def __init__(self):
+        self.started = False
+        self.released = False
+        self.t_on = self.level_on = 0.0
+        self.t_rel = self.level_rel = 0.0
+        self.note = 60
+        self.velocity = 127
+
+
+class EnvModel(Modulator):
+    """An AHDSR envelope per voice, gated by its notes (the voice allocator: mono, last-note
+    priority, or the MPE expander's voices). Times in seconds (attack, hold, decay, release: 0 is
+    instant), sustain 0..1 of the peak; per-segment curves (attack, decay, release: -1..1, 0
+    linear). The release starts at the current level and lasts its time (fixed time, not rate).
+    Peak = 1 - v + v * velocity / 127 (v: velocity amount). Key tracking: every time scaled by
+    2^(-k * (note - key_center) / 12) (k = 1: an octave up halves them). Modes: AHDSR, AD one-shot
+    (attack, hold, decay to 0; the note off ignored), AR (the peak held until the note off).
+    Retrigger: from current (a new note's attack starts at the current level: no click), reset
+    (from 0), legato (a note while the gate is open doesn't restart). Unipolar 0..1 (bipolar:
+    -1..1). Zero before the first note."""
+
+    kind = "envelope"
+
+    def __init__(self, allocator=None):
+        self.mode = ENV_AHDSR
+        self.attack = 0.01
+        self.hold = 0.0
+        self.decay = 0.3
+        self.sustain = 0.7
+        self.release = 0.5
+        self.attack_curve = 0.0
+        self.decay_curve = 0.5
+        self.release_curve = 0.5
+        self.vel_amount = 0.5
+        self.key_track = 0.0
+        self.key_center = 60
+        self.retrigger = ENV_FROM_CURRENT
+        self.bipolar = False
+        super().__init__(allocator)
+
+    def new_voice(self):
+        return EnvVoice()
+
+    @property
+    def notes_wanted(self):
+        return True
+
+    def is_bipolar(self, output="out"):
+        return self.bipolar
+
+    def _scale(self, v):
+        """The voice's time scale (key tracking)"""
+        return 2.0 ** (-self.key_track * (v.note - self.key_center) / 12.0)
+
+    def _peak(self, v):
+        va = self.vel_amount
+        return 1.0 - va + va * v.velocity / 127.0
+
+    def level(self, t, voice=0):
+        """The unipolar level 0..1 at t (C: env_level)"""
+        v = self.voices[voice]
+        if not v.started:
+            return 0.0
+        kt = self._scale(v)
+        peak = self._peak(v)
+        if v.released:
+            r = self.release * kt
+            x = t - v.t_rel
+            if x < 0.0:
+                x = 0.0
+            if r > 0.0 and x < r:
+                return v.level_rel - v.level_rel * env_shape(x / r, self.release_curve)
+            return 0.0
+        a = self.attack * kt
+        x = t - v.t_on
+        if x < 0.0:
+            x = 0.0
+        if a > 0.0 and x < a:
+            return v.level_on + (peak - v.level_on) * env_shape(x / a, self.attack_curve)
+        x = x - a
+        h = self.hold * kt
+        if x < h:
+            return peak
+        if self.mode == ENV_AR:
+            return peak
+        x = x - h
+        target = 0.0 if self.mode == ENV_AD else self.sustain * peak
+        d = self.decay * kt
+        if d > 0.0 and x < d:
+            return peak + (target - peak) * env_shape(x / d, self.decay_curve)
+        return target
+
+    def busy(self, t, voice=0):
+        """True while the voice's envelope moves or sustains (not idle at t): a released voice's
+        expression goes on until it is idle (the MPE expander's tail)"""
+        v = self.voices[voice]
+        if not v.started:
+            return False
+        kt = self._scale(v)
+        if v.released:
+            x = t - v.t_rel
+            return x < self.release * kt
+        if self.mode != ENV_AD:
+            return True
+        x = t - v.t_on
+        return x < self.attack * kt + self.hold * kt + self.decay * kt
+
+    def value(self, output, t, voice=0):
+        y = self.level(t, voice)
+        return y * 2.0 - 1.0 if self.bipolar else y
+
+    def _trigger(self, v, voice, ev, t):
+        level = self.level(t, voice) if self.retrigger != ENV_RESET else 0.0
+        v.started = True
+        v.released = False
+        v.t_on = t
+        v.level_on = level
+        v.note = ev.note
+        v.velocity = ev.velocity
+
+    def voice_event(self, ev, t):
+        if not 0 <= ev.voice < len(self.voices):
+            return
+        v = self.voices[ev.voice]
+        if ev.kind == "on":
+            # legato: no restart while the gate is open (a legato steal follows its "off": it starts)
+            if self.retrigger == ENV_LEGATO and ev.legato and v.started and not v.released:
+                return
+            self._trigger(v, ev.voice, ev, t)
+        elif ev.kind == "off":
+            if v.started and not v.released and self.mode != ENV_AD:
+                v.level_rel = self.level(t, ev.voice)
+                v.t_rel = t
+                v.released = True

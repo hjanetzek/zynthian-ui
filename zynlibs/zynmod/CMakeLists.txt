@@ -9,7 +9,9 @@ link_directories(/usr/local/lib)
 
 add_library(zynmod SHARED zynmod.c zynmod.h zynmod_zm.c zynmod_zm.h zynmod_voices.c zynmod_voices.h)
 add_definitions(-Werror)
-target_compile_options(zynmod PRIVATE -Wall -Wmisleading-indentation)
+# -ffp-contract=off: no fused multiply-adds (aarch64 contracts by default), so the ZM maths round as
+# Python's (zyngine/zynmod_modulators.py) and the parity holds on every target
+target_compile_options(zynmod PRIVATE -Wall -Wmisleading-indentation -ffp-contract=off)
 target_link_libraries(zynmod jack m pthread)
 
 install(TARGETS zynmod LIBRARY DESTINATION lib)

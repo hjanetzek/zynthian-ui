@@ -1604,7 +1604,13 @@ static void x_chunk_begin(const table* t, int xi, uint32_t o, uint32_t n, uint64
     uint64_t tail = tail_ms > 0.0 ? (uint64_t)(tail_ms * rt_rate / 1000.0) : 0;
     int voices = x->voices;
     int e = x->vev_pos;
-    uint32_t sounding = 0, active = 0;
+    uint32_t sounding = 0, active = 0, evv = 0;
+    /* the voices whose envelope (a ZM Envelope following the expander) hasn't finished: their
+       release goes on past the tail (as of the last chunk: an envelope finishing ends it) */
+    uint32_t busy = 0;
+    for (int z = 0; z < t->n_zm; ++z)
+        if (t->zm[z].exp == xi && t->zm[z].kind == ZYNMOD_ZM_ENV)
+            busy |= rt_zm[t->zm[z].slot].env_busy;
     x->n_cvev = 0;
     for (uint32_t i = 0; i < n; ++i) {
         uint32_t F = o + i;
@@ -1617,6 +1623,7 @@ static void x_chunk_begin(const table* t, int xi, uint32_t o, uint32_t n, uint64
             x->n_cvev++;
             if (v >= XV)
                 continue;
+            evv |= 1u << v;
             if (ev->kind == ZM_VEV_ON) {
                 x->vstate[v] = ZM_VS_HELD;
                 x->vchan[v] = ev->chan;
@@ -1631,7 +1638,7 @@ static void x_chunk_begin(const table* t, int xi, uint32_t o, uint32_t n, uint64
         }
         for (int v = 0; v < voices; ++v) {
             int g = x->vstate[v] == ZM_VS_HELD || x->vstate[v] == ZM_VS_SUSTAINED;
-            int a = g || (x->vstate[v] == ZM_VS_RELEASED && frame + F - x->vrel[v] < tail);
+            int a = g || (x->vstate[v] == ZM_VS_RELEASED && (frame + F - x->vrel[v] < tail || ((busy >> v) & 1u)));
             x->gate[v][i] = (uint8_t)g;
             x->act[v][i] = (uint8_t)a;
             x->force[v][i] = (uint8_t)((on >> v) & 1u);
@@ -1643,7 +1650,8 @@ static void x_chunk_begin(const table* t, int xi, uint32_t o, uint32_t n, uint64
     }
     x->vev_pos = e;
     x->sounding = sounding;
-    x->active = sounding | active;
+    /* (a voice with an event is rendered: its modulators see the event, also without a tail) */
+    x->active = sounding | active | evv;
 }
 
 /* A poly modulator's outputs for mono targets: the newest voice's (the source's own row, its
@@ -2894,14 +2902,19 @@ static const double zm_defaults[ZYNMOD_ZP_COUNT] = {
     [ZYNMOD_ZP_POLARITY] = 0.0,   [ZYNMOD_ZP_RETRIGGER] = 0.0, [ZYNMOD_ZP_SHAPE] = 0.0,
     [ZYNMOD_ZP_PHASE] = 0.0,      [ZYNMOD_ZP_SMOOTHING] = 0.0, [ZYNMOD_ZP_SEED] = 0.0,
     [ZYNMOD_ZP_CC] = 1.0,         [ZYNMOD_ZP_CHANNEL] = 0.0,   [ZYNMOD_ZP_PITCH_LOW] = 0.0,
-    [ZYNMOD_ZP_PITCH_HIGH] = 127.0};
+    [ZYNMOD_ZP_PITCH_HIGH] = 127.0,
+    /* the Envelope's (zynmod_modulators.EnvModel; its polarity: unipolar, set at the add) */
+    [ZYNMOD_ZP_ENV_MODE] = 0.0,   [ZYNMOD_ZP_ATTACK] = 0.01,   [ZYNMOD_ZP_HOLD] = 0.0,
+    [ZYNMOD_ZP_DECAY] = 0.3,      [ZYNMOD_ZP_SUSTAIN] = 0.7,   [ZYNMOD_ZP_RELEASE] = 0.5,
+    [ZYNMOD_ZP_ATTACK_CURVE] = 0.0, [ZYNMOD_ZP_DECAY_CURVE] = 0.5, [ZYNMOD_ZP_RELEASE_CURVE] = 0.5,
+    [ZYNMOD_ZP_VEL_AMOUNT] = 0.5, [ZYNMOD_ZP_KEY_TRACK] = 0.0, [ZYNMOD_ZP_KEY_CENTER] = 60.0};
 
 static int slot_free_zm(int i) {
     return !zms[i].used && !zms[i].removed && !zms[i].zombie_gen;
 }
 
 int zynmod_zm_add(int kind) {
-    if (kind < ZYNMOD_ZM_LFO || kind > ZYNMOD_ZM_NOTE)
+    if (kind < ZYNMOD_ZM_LFO || kind > ZYNMOD_ZM_ENV)
         return -2;
     pthread_mutex_lock(&cfg_lock);
     int slot = -1;
@@ -2920,6 +2933,8 @@ int zynmod_zm_add(int kind) {
         zms[slot].exp = -1;
         for (int p = 0; p < ZYNMOD_ZP_COUNT; ++p)
             ad_store(&zm_par[slot][p], zm_defaults[p]);
+        if (kind == ZYNMOD_ZM_ENV)
+            ad_store(&zm_par[slot][ZYNMOD_ZP_POLARITY], 1.0);
         atomic_fetch_add(&zm_epoch[slot], 1);
         dirty = 1;
     }

@@ -376,7 +376,7 @@ for k in range(4):
     binds += [r.add_binding(s, t, 0.5, "linear", "modulate") for s in srcs[:2] for t in tgts[8:]]
     # ZM modulators (M2b): every kind, a MIDI input, their outputs to targets, a cascade
     mi = r.add_midi_in()
-    zms = [r.add_zm(kind) for kind in ("LFO", "Random", "CC", "Note", "LFO")]
+    zms = [r.add_zm(kind) for kind in ("LFO", "Random", "CC", "Note", "LFO", "Envelope")]
     for z in zms:
         r.set_zm_midi(z, mi)
     r.set_zm_param(zms[0], "sync", 1)
@@ -385,6 +385,9 @@ for k in range(4):
     rate = zynmod.Map(); rate.vmin, rate.vmax, rate.vmid, rate.kind = 0.01, 20.0, 10.0, zynmod.MAP_LOG
     ptgt = r.add_zm_target(zms[4], "rate", rate, 1.0)
     binds += [r.add_binding(zsrc[0], ptgt, 0.5)]
+    # the Envelope's attack modulated per sample (its dynamic path)
+    att = zynmod.Map(); att.vmin, att.vmax, att.vmid, att.kind = 0.0, 0.05, 0.025, zynmod.MAP_LINEAR
+    binds += [r.add_binding(zsrc[1], r.add_zm_target(zms[5], "attack", att, 0.01), 0.5)]
     binds += [r.add_binding(zs, tgts[i], 0.2) for i, zs in enumerate(zsrc)]
     # an MPE expander: poly modulators, per-voice targets, reductions, notes from a JACK client
     x = r.add_expander()
@@ -394,6 +397,7 @@ for k in range(4):
     pt = [r.add_mpe_target(x, d, 74 if d == 2 else 0, m, 0.0) for d in range(3)]
     pt.append(r.add_mpe_target(x, 2, 71, m, 0.0))
     binds += [r.add_binding(zsrc[i % 4], pt[i], 0.3) for i in range(4)]
+    binds += [r.add_binding(zsrc[5], pt[1], 0.3)]
     rb = r.add_binding(zsrc[3], tgts[6], 0.3)
     r.set_binding_reduce(rb, "max")
     rb = r.add_binding(zsrc[1], tgts[7], 0.3)

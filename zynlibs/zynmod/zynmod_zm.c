@@ -117,7 +117,7 @@ static inline double par(const zm_params* p, int k, uint32_t i) {
 
 int zm_bipolar(int kind, int output, const zm_params* p) {
     (void)output;
-    if (kind == ZYNMOD_ZM_LFO || kind == ZYNMOD_ZM_RANDOM)
+    if (kind == ZYNMOD_ZM_LFO || kind == ZYNMOD_ZM_RANDOM || kind == ZYNMOD_ZM_ENV)
         return pyint(par(p, ZYNMOD_ZP_POLARITY, 0)) == 0;
     return 0;
 }
@@ -244,6 +244,211 @@ static inline double pitch_value(int note, int lo, int hi) {
         return note >= hi ? 1.0 : 0.0;
     double v = (double)(note - lo) / (double)(hi - lo);
     return v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v);
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * Envelope (zynmod_modulators.EnvModel): closed form per stage from the voice's last event
+ * ------------------------------------------------------------------------------------------- */
+
+#define ZM_ENV_K 6.0            /* ENV_CURVE_K */
+enum { ZM_ENV_AHDSR = 0, ZM_ENV_AD = 1, ZM_ENV_AR = 2 };
+enum { ZM_ENV_FROM_CURRENT = 0, ZM_ENV_RESET = 1, ZM_ENV_LEGATO = 2 };
+
+/* A curve's constants: k and the denominator 1 - e^-k (env_shape's, computed once) */
+typedef struct {
+    double c, k, den;
+} zm_curve;
+
+static inline void curve_set(zm_curve* cv, double c) {
+    cv->c = c;
+    cv->k = c > 0.0 ? ZM_ENV_K * c : -ZM_ENV_K * c;
+    cv->den = c != 0.0 ? 1.0 - exp(-cv->k) : 1.0;
+}
+
+static inline double curve_shape(const zm_curve* cv, double x) {
+    if (cv->c == 0.0)
+        return x;
+    if (cv->c > 0.0)
+        return (1.0 - exp(-cv->k * x)) / cv->den;
+    return 1.0 - (1.0 - exp(-cv->k * (1.0 - x))) / cv->den;
+}
+
+double zynmod_env_shape(double x, double c) {
+    zm_curve cv;
+    curve_set(&cv, c);
+    return curve_shape(&cv, x);
+}
+
+static inline double clamp01(double v) {
+    return v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v);
+}
+
+static inline double clamp11(double v) {
+    return v < -1.0 ? -1.0 : (v > 1.0 ? 1.0 : v);
+}
+
+static inline double nonneg(double v) {
+    return v > 0.0 ? v : 0.0;
+}
+
+/* The Envelope's parameters at a sample (as the ZM engine converts the controllers) */
+typedef struct {
+    int mode, retrigger, unipolar, center;
+    double attack, hold, decay, sustain, release, vel_amount, key_track;
+    zm_curve ac, dc, rc;
+} zm_eset;
+
+static const int env_params[] = {ZYNMOD_ZP_ENV_MODE, ZYNMOD_ZP_ATTACK, ZYNMOD_ZP_HOLD, ZYNMOD_ZP_DECAY,
+                                 ZYNMOD_ZP_SUSTAIN, ZYNMOD_ZP_RELEASE, ZYNMOD_ZP_ATTACK_CURVE,
+                                 ZYNMOD_ZP_DECAY_CURVE, ZYNMOD_ZP_RELEASE_CURVE, ZYNMOD_ZP_VEL_AMOUNT,
+                                 ZYNMOD_ZP_KEY_TRACK, ZYNMOD_ZP_KEY_CENTER, ZYNMOD_ZP_RETRIGGER,
+                                 ZYNMOD_ZP_POLARITY};
+
+static inline int clampi(int v, int lo, int hi) {
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+static void eset_eval(zm_eset* s, const zm_params* p, uint32_t i) {
+    s->mode = clampi(pyint(par(p, ZYNMOD_ZP_ENV_MODE, i)), 0, 2);
+    s->retrigger = clampi(pyint(par(p, ZYNMOD_ZP_RETRIGGER, i)), 0, 2);
+    s->unipolar = pyint(par(p, ZYNMOD_ZP_POLARITY, i)) != 0;
+    s->center = clampi(pyint(par(p, ZYNMOD_ZP_KEY_CENTER, i)), 0, 127);
+    s->attack = nonneg(par(p, ZYNMOD_ZP_ATTACK, i));
+    s->hold = nonneg(par(p, ZYNMOD_ZP_HOLD, i));
+    s->decay = nonneg(par(p, ZYNMOD_ZP_DECAY, i));
+    s->release = nonneg(par(p, ZYNMOD_ZP_RELEASE, i));
+    s->sustain = clamp01(par(p, ZYNMOD_ZP_SUSTAIN, i));
+    s->vel_amount = clamp01(par(p, ZYNMOD_ZP_VEL_AMOUNT, i));
+    s->key_track = clamp11(par(p, ZYNMOD_ZP_KEY_TRACK, i));
+    double c;
+    c = clamp11(par(p, ZYNMOD_ZP_ATTACK_CURVE, i));
+    if (c != s->ac.c || s->ac.den == 0.0)
+        curve_set(&s->ac, c);
+    c = clamp11(par(p, ZYNMOD_ZP_DECAY_CURVE, i));
+    if (c != s->dc.c || s->dc.den == 0.0)
+        curve_set(&s->dc, c);
+    c = clamp11(par(p, ZYNMOD_ZP_RELEASE_CURVE, i));
+    if (c != s->rc.c || s->rc.den == 0.0)
+        curve_set(&s->rc, c);
+}
+
+static int env_dynamic(const zm_params* p) {
+    int dynamic = 0;
+    for (unsigned k = 0; k < sizeof env_params / sizeof env_params[0]; ++k)
+        dynamic |= p->pv[env_params[k]] != NULL;
+    return dynamic;
+}
+
+/* A voice's time scale (key tracking) and peak (velocity): EnvModel._scale, _peak */
+typedef struct {
+    double kt, peak;
+} zm_evc;
+
+static inline void evc_eval(zm_evc* c, const zm_eset* s, const zm_env_voice* v) {
+    c->kt = pow(2.0, -s->key_track * (double)(v->note - s->center) / 12.0);
+    double va = s->vel_amount;
+    c->peak = 1.0 - va + va * (double)v->velocity / 127.0;
+}
+
+/* EnvModel.level: the unipolar level at t */
+static double env_level(const zm_eset* s, const zm_env_voice* v, const zm_evc* c, double t) {
+    if (!v->started)
+        return 0.0;
+    double kt = c->kt, peak = c->peak;
+    if (v->released) {
+        double r = s->release * kt;
+        double x = t - v->t_rel;
+        if (x < 0.0)
+            x = 0.0;
+        if (r > 0.0 && x < r)
+            return v->level_rel - v->level_rel * curve_shape(&s->rc, x / r);
+        return 0.0;
+    }
+    double a = s->attack * kt;
+    double x = t - v->t_on;
+    if (x < 0.0)
+        x = 0.0;
+    if (a > 0.0 && x < a)
+        return v->level_on + (peak - v->level_on) * curve_shape(&s->ac, x / a);
+    x = x - a;
+    double h = s->hold * kt;
+    if (x < h)
+        return peak;
+    if (s->mode == ZM_ENV_AR)
+        return peak;
+    x = x - h;
+    double target = s->mode == ZM_ENV_AD ? 0.0 : s->sustain * peak;
+    double d = s->decay * kt;
+    if (d > 0.0 && x < d)
+        return peak + (target - peak) * curve_shape(&s->dc, x / d);
+    return target;
+}
+
+/* EnvModel.busy: not idle at t */
+static int env_busy(const zm_eset* s, const zm_env_voice* v, const zm_evc* c, double t) {
+    if (!v->started)
+        return 0;
+    if (v->released)
+        return t - v->t_rel < s->release * c->kt;
+    if (s->mode != ZM_ENV_AD)
+        return 1;
+    return t - v->t_on < s->attack * c->kt + s->hold * c->kt + s->decay * c->kt;
+}
+
+/* EnvModel.voice_event (on: a trigger; off: the release) */
+static void env_voice_event(const zm_eset* s, zm_env_voice* v, zm_evc* c, const zm_voice_event* e, double t) {
+    if (e->kind == ZM_VEV_ON) {
+        if (s->retrigger == ZM_ENV_LEGATO && e->legato && v->started && !v->released)
+            return;
+        double level = s->retrigger != ZM_ENV_RESET ? env_level(s, v, c, t) : 0.0;
+        v->started = 1;
+        v->released = 0;
+        v->t_on = t;
+        v->level_on = level;
+        v->note = e->note;
+        v->velocity = e->velocity;
+        evc_eval(c, s, v);
+    } else if (e->kind == ZM_VEV_OFF) {
+        if (v->started && !v->released && s->mode != ZM_ENV_AD) {
+            v->level_rel = env_level(s, v, c, t);
+            v->t_rel = t;
+            v->released = 1;
+        }
+    }
+}
+
+static inline double env_out(const zm_eset* s, double y) {
+    return s->unipolar ? y : y * 2.0 - 1.0;
+}
+
+static void render_env(zm_state* st, const zm_params* p, const zm_clock* ck, const zm_midi_ev* ev, int n_ev,
+                       uint32_t n, double* out) {
+    zm_voice_event vev[ZM_ALLOC_MAX_EVENTS];
+    zm_env_voice* v = &st->env[0];
+    int dynamic = env_dynamic(p);
+    zm_eset s;
+    memset(&s, 0, sizeof s);
+    eset_eval(&s, p, 0);
+    zm_evc c;
+    evc_eval(&c, &s, v);
+    int e = 0;
+    double t = 0.0;
+    for (uint32_t i = 0; i < n; ++i) {
+        t = (double)(ck->frame + i) / ck->rate;
+        if (dynamic && i) {
+            eset_eval(&s, p, i);
+            evc_eval(&c, &s, v);
+        }
+        for (; e < n_ev && ev[e].frame <= i; ++e) {
+            int k = note_input(st, &ev[e], vev, 0);
+            for (int j = 0; j < k; ++j)
+                if (vev[j].voice == 0)
+                    env_voice_event(&s, v, &c, &vev[j], t);
+        }
+        if (out)
+            out[i] = env_out(&s, env_level(&s, v, &c, t));
+    }
+    st->env_busy = n && env_busy(&s, v, &c, t) ? 1u : 0u;
 }
 
 /* ---------------------------------------------------------------------------------------------
@@ -448,6 +653,10 @@ void zm_render(int kind, zm_state* st, const zm_params* p, const zm_clock* ck, c
     case ZYNMOD_ZM_NOTE:
         render_note(st, p, ev, n_ev, n, out, first_valid);
         break;
+    case ZYNMOD_ZM_ENV:
+        first_valid[0] = 0;
+        render_env(st, p, ck, ev, n_ev, n, out[0]);
+        break;
     default:
         for (int o = 0; o < ZYNMOD_ZM_OUTPUTS; ++o) {
             first_valid[o] = (int)n;
@@ -512,6 +721,42 @@ void zm_render_poly(int kind, zm_state* st, const zm_params* p, const zm_clock* 
             f[ZYNMOD_ZO_PITCH] = fv;
             f[ZYNMOD_ZO_AFTERTOUCH] = 0;
         }
+        return;
+    }
+    if (kind == ZYNMOD_ZM_ENV) {
+        int dynamic = env_dynamic(p);
+        zm_eset s;
+        memset(&s, 0, sizeof s);
+        eset_eval(&s, p, 0);
+        uint32_t busy = 0;
+        for (int vo = 0; vo < voices; ++vo) {
+            if (!(active & (1u << vo)))
+                continue;
+            zm_env_voice* v = &st->env[vo];
+            double* y = out[vo * ZYNMOD_ZM_OUTPUTS];
+            first_valid[vo * ZYNMOD_ZM_OUTPUTS] = 0;
+            zm_evc c;
+            if (dynamic)
+                eset_eval(&s, p, 0);
+            evc_eval(&c, &s, v);
+            int e = 0;
+            double t = 0.0;
+            for (uint32_t i = 0; i < n; ++i) {
+                t = (double)(ck->frame + i) / ck->rate;
+                if (dynamic && i) {
+                    eset_eval(&s, p, i);
+                    evc_eval(&c, &s, v);
+                }
+                for (; e < n_ev && ev[e].frame <= i; ++e)
+                    if (ev[e].ev.voice == vo)
+                        env_voice_event(&s, v, &c, &ev[e].ev, t);
+                if (y)
+                    y[i] = env_out(&s, env_level(&s, v, &c, t));
+            }
+            if (n && env_busy(&s, v, &c, t))
+                busy |= 1u << vo;
+        }
+        st->env_busy = busy;
         return;
     }
     if (kind != ZYNMOD_ZM_LFO && kind != ZYNMOD_ZM_RANDOM)

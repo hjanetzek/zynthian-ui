@@ -1182,7 +1182,7 @@ class NotePadHandler(ModeHandlerBase):
                 pad = self._saved_state.pad_notes.index(note)
                 self._pressed_pads.pop(pad, None)
             except ValueError:
-                pass
+                pad = None  # not a pad's note, e.g. the keybed on the same channel
 
             playing = self._notes_to_change.pop(pad, None)
             if playing:

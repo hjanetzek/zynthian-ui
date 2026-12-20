@@ -3967,6 +3967,7 @@ class zynthian_gui:
 
         while not self.exit_flag:
             cuia = "unknown"
+            params = None
             try:
                 # Check for long press before release
                 if not self.zynswitch_autolong_disabled:

@@ -409,6 +409,9 @@ for k in range(4):
     rb = r.add_binding(zsrc[1], tgts[7], 0.3)
     r.set_binding_reduce(rb, "sum")
     binds += [rb]
+    rb = r.add_binding(zsrc[2], tgts[5], 0.2)
+    r.set_binding_reduce(rb, "mean")
+    binds += [rb]
     r.commit(500)
     try:
         src_client.connect(src_out, r.expander_ports(x)[0])

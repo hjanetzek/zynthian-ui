@@ -51,7 +51,7 @@ extern "C" {
 #endif
 
 /* The ABI version the Python wrapper checks (zynmod.py ZYNMOD_VERSION) */
-#define ZYNMOD_VERSION 7
+#define ZYNMOD_VERSION 8
 
 /* Limits (all memory is allocated before the callback uses it) */
 #define ZYNMOD_MAX_SOURCES 96   /* source slots: 0..ZYNMOD_MAX_CV_IN-1 CV inputs, the others ZM outputs */
@@ -77,7 +77,7 @@ extern "C" {
 #define ZYNMOD_MPE_DIMS 6       /* per-voice outputs of an expander: pitch, pressure, timbre (CC74), 3 more CCs */
 #define ZYNMOD_MPE_EVENTS 1024  /* MIDI events an expander sends per cycle at most (the rest are counted, dropped) */
 #define ZYNMOD_MPE_IN_EVENTS 512 /* MIDI events an expander reads per cycle at most */
-#define ZYNMOD_MAX_REDUCED 32   /* a poly source's reductions (max, sum) the bindings to mono targets use */
+#define ZYNMOD_MAX_REDUCED 32   /* a poly source's reductions (max, sum, mean) the bindings to mono targets use */
 
 /* A binding's curve, on the normalised source value (ModulationBinding.apply_curve) */
 enum { ZYNMOD_CURVE_LINEAR = 0, ZYNMOD_CURVE_EXP = 1, ZYNMOD_CURVE_LOG = 2 };
@@ -142,7 +142,8 @@ enum { ZYNMOD_MPE_PITCH = 0,    /* the member channel's pitch bend: the target's
 /* How a binding from a poly source (an expander's ZM modulator) to a mono target reads the voices */
 enum { ZYNMOD_REDUCE_LAST = 0,  /* the voice of the newest note (the source's own value, the monitor's) */
        ZYNMOD_REDUCE_MAX = 1,   /* the largest value of the voices with an open gate (none: 0) */
-       ZYNMOD_REDUCE_SUM = 2 }; /* their sum (none: 0; may leave the range: the target's limits clamp) */
+       ZYNMOD_REDUCE_SUM = 2,   /* their sum (none: 0; may leave the range: the target's limits clamp) */
+       ZYNMOD_REDUCE_MEAN = 3 };/* their mean (none: 0) */
 /* An expander's parameters (zynmod_expander_set_param; fast path, any thread) */
 enum {
     ZYNMOD_EP_VOICES = 0,       /* 1..ZYNMOD_MPE_MAX_VOICES (the synth's polyphony); a change ends the notes */

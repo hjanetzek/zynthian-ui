@@ -436,7 +436,7 @@ def test_incoming_mpe_is_combined_with_the_modulation(offline):
 
 
 def test_reductions_for_mono_targets(offline):
-    """A poly source to mono CV targets: last (the newest voice), max and sum over the open gates"""
+    """A poly source to mono CV targets: last (the newest voice), max, sum and mean over the open gates"""
     r = offline
     x = expander(r, voices=3)
     z = r.add_zm("Note")
@@ -445,23 +445,30 @@ def test_reductions_for_mono_targets(offline):
     r.offline_capture_voices(vel)
     gate = r.add_zm_source(z, "gate")
     r.offline_capture_voices(gate)
-    tl, tm, ts = (r.add_cv_target(linear_map(0.0, 4.0), 0.0) for _ in range(3))
+    tl, tm, ts, ta = (r.add_cv_target(linear_map(0.0, 4.0), 0.0) for _ in range(4))
     bl = r.add_binding(vel, tl, 1.0, mode="set")
     bm = r.add_binding(vel, tm, 1.0, mode="set")
     bs = r.add_binding(gate, ts, 0.25)
+    ba = r.add_binding(vel, ta, 1.0, mode="set")
     assert r.set_binding_reduce(bm, "max") == 0 and r.set_binding_reduce(bs, "sum") == 0
+    assert r.set_binding_reduce(ba, "mean") == 0
+    assert r.set_binding_reduce(ba, 4) == -1
     r.commit()
     events = {10: [b"\x90\x3c\x7f"], 20: [b"\x90\x3e\x40"], 30: [b"\x90\x40\x20"], 300: [b"\x80\x3c\x00"]}
     assert r.offline_expander_midi(x, 0, b"\xfe") == 0
     out, vals = run(r, x, 1, events=events, sources=[vel, gate], voices=3)
     buf = lambda t: np.ctypeslib.as_array(r.lib.zynmod_offline_target_buffer(t), shape=(N,)).copy()
-    yl, ym, ys = buf(tl), buf(tm), buf(ts)
+    yl, ym, ys, ya = buf(tl), buf(tm), buf(ts), buf(ta)
     # last: the newest voice's velocity (set mode: lo + v x 4)
     assert yl[25] == pytest.approx(4 * 64 / 127, abs=1e-6) and yl[40] == pytest.approx(4 * 32 / 127, abs=1e-6)
     # max over open gates: 127 until 60's off at 300, then 64
     assert ym[40] == pytest.approx(4.0, abs=1e-6) and ym[310] == pytest.approx(4 * 64 / 127, abs=1e-6)
     # sum of the gates x 0.25 of the range: 3 voices => 0.75 x 4 = 3, after one off 2
     assert ys[40] == pytest.approx(3.0, abs=1e-6) and ys[310] == pytest.approx(2.0, abs=1e-6)
+    # mean of the open gates' velocities: (127 + 64 + 32) / 3, after 60's off (64 + 32) / 2; one voice: its own
+    assert ya[40] == pytest.approx(4 * (127 + 64 + 32) / 3 / 127, abs=1e-6)
+    assert ya[310] == pytest.approx(4 * (64 + 32) / 2 / 127, abs=1e-6)
+    assert ya[15] == pytest.approx(4.0, abs=1e-6)
     # a system message passes unchanged
     assert (0, b"\xfe\x00\x00") in out
 

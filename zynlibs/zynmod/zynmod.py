@@ -33,7 +33,7 @@ import ctypes
 import logging
 
 # zynmod.h
-ZYNMOD_VERSION = 7
+ZYNMOD_VERSION = 8
 MAX_SOURCES = 96
 MAX_CV_IN = 32
 MAX_ZM = 32
@@ -54,7 +54,7 @@ MPE_MAX_VOICES = 15
 MPE_DIMS = 6
 MAX_REDUCED = 32
 MPE_PITCH, MPE_PRESSURE, MPE_CC = range(3)
-REDUCE = {"last": 0, "max": 1, "sum": 2}
+REDUCE = {"last": 0, "max": 1, "sum": 2, "mean": 3}
 # expander parameters (zynmod.h ZYNMOD_EP_*)
 EXP_PARAMS = ("voices", "legato", "bend_range", "in_bend_range", "in_mpe_bend_range", "input", "step", "tail_ms")
 EXP_INPUT = {"auto": 0, "plain": 1, "mpe": 2}
@@ -496,7 +496,7 @@ class Renderer:
         return self.lib.zynmod_target_mpe(expander, int(dim), int(cc), ctypes.byref(zmap), float(base))
 
     def set_binding_reduce(self, slot, reduce):
-        """A binding's reduction of a poly source for a mono target ("last", "max", "sum")"""
+        """A binding's reduction of a poly source for a mono target ("last", "max", "sum", "mean")"""
         return self.lib.zynmod_binding_reduce(slot, REDUCE[reduce] if isinstance(reduce, str) else int(reduce))
 
     def offline_expander_midi(self, slot, frame, data):

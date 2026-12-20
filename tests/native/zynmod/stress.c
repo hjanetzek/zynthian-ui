@@ -136,7 +136,7 @@ int main(int argc, char** argv) {
                 zynmod_expander_set_param(exps[rand_r(&seed) % nx], rand_r(&seed) % ZYNMOD_EP_COUNT,
                                           1.0 + frand(&seed) * 15);
             } else if (q < 0.85 && nb) {
-                zynmod_binding_reduce(binds[rand_r(&seed) % nb], rand_r(&seed) % 3);
+                zynmod_binding_reduce(binds[rand_r(&seed) % nb], rand_r(&seed) % 4);
             } else if (nx) {
                 zynmod_expander_send_mcm(exps[rand_r(&seed) % nx]);
                 zynmod_expander_stats xs;

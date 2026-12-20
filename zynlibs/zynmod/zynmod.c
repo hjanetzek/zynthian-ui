@@ -110,7 +110,7 @@ static inline void ad_store(adouble* a, double d) {
  * Configuration slots (configuration side, under cfg_lock)
  * ------------------------------------------------------------------------------------------- */
 
-enum { SRC_CV = 0, SRC_ZM = 1, SRC_REDUCED = 2 /* (table only: a poly source's max or sum) */ };
+enum { SRC_CV = 0, SRC_ZM = 1, SRC_REDUCED = 2 /* (table only: a poly source's max, sum or mean) */ };
 
 typedef struct {
     int used;               /* configured: in the next table */
@@ -241,7 +241,7 @@ typedef struct {
     int16_t out_src[ZYNMOD_ZM_OUTPUTS];   /* its outputs' sources (table.src), -1: not configured */
     int16_t ptgt[ZYNMOD_ZP_COUNT];  /* its parameters' targets (table.tgt), -1: the plain parameter */
     int16_t exp;                    /* poly: the expander whose voices it follows (table.exp), -1 */
-    int16_t red[ZYNMOD_ZM_OUTPUTS][2];    /* poly: its outputs' max and sum rows (table.src), -1 */
+    int16_t red[ZYNMOD_ZM_OUTPUTS][3];    /* poly: its outputs' max, sum and mean rows (table.src), -1 */
 } t_zm;
 
 /* An MPE expander in the table: its ports, its per-voice dimensions (the fixed three, then CCs of
@@ -1653,7 +1653,7 @@ static void x_chunk_begin(const table* t, int xi, uint32_t o, uint32_t n, uint64
 }
 
 /* A poly modulator's outputs for mono targets: the newest voice's (the source's own row, its
-   monitor value), and the max and sum rows its bindings use (over the voices with an open gate) */
+   monitor value), and the max, sum and mean rows its bindings use (over the voices with an open gate) */
 static void x_reduce(const table* t, const t_zm* tz, const rt_exp_state* x, uint32_t n) {
     for (int q = 0; q < ZYNMOD_ZM_OUTPUTS; ++q) {
         int s = tz->out_src[q];
@@ -1669,7 +1669,7 @@ static void x_reduce(const table* t, const t_zm* tz, const rt_exp_state* x, uint
                 fv = (int)i;
         }
         nvalid[s] = fv;
-        for (int r = 0; r < 2; ++r) {
+        for (int r = 0; r < 3; ++r) {
             int rs = tz->red[q][r];
             if (rs < 0)
                 continue;
@@ -1685,9 +1685,9 @@ static void x_reduce(const table* t, const t_zm* tz, const rt_exp_state* x, uint
                         acc = any ? (val > acc ? val : acc) : val;
                     else
                         acc += val;
-                    any = 1;
+                    ++any;
                 }
-                z[i] = any ? acc : 0.0;
+                z[i] = !any ? 0.0 : r == 2 ? acc / any : acc;
             }
             nvalid[rs] = 0;
         }
@@ -2072,7 +2072,7 @@ static void process_table(const table* t, uint32_t nframes, uint64_t frame) {
                     zm_ranges[s].vmin = bip ? -1.0 : 0.0;
                     zm_ranges[s].vmax = 1.0;
                     zm_ranges[s].bipolar = bip;
-                    for (int r = 0; r < 2; ++r)
+                    for (int r = 0; r < 3; ++r)
                         if (tz->red[q][r] >= 0)
                             zm_ranges[tz->red[q][r]] = zm_ranges[s];
                     if (off_vals)
@@ -3356,7 +3356,7 @@ int zynmod_target_mpe(int expander, int dim, int cc, const zynmod_map* map, doub
 }
 
 int zynmod_binding_reduce(int slot, int reduce) {
-    if (slot < 0 || slot >= ZYNMOD_MAX_BINDINGS || reduce < ZYNMOD_REDUCE_LAST || reduce > ZYNMOD_REDUCE_SUM)
+    if (slot < 0 || slot >= ZYNMOD_MAX_BINDINGS || reduce < ZYNMOD_REDUCE_LAST || reduce > ZYNMOD_REDUCE_MEAN)
         return -1;
     pthread_mutex_lock(&cfg_lock);
     int res = -1;
@@ -3606,7 +3606,7 @@ int zynmod_commit(int wait_ms) {
         tz->exp = zms[i].exp >= 0 && zms[i].kind != ZYNMOD_ZM_CC ? (int16_t)exp_index[zms[i].exp] : -1;
         for (int q = 0; q < ZYNMOD_ZM_OUTPUTS; ++q) {
             tz->out_src[q] = -1;
-            tz->red[q][0] = tz->red[q][1] = -1;
+            tz->red[q][0] = tz->red[q][1] = tz->red[q][2] = -1;
         }
         for (int p = 0; p < ZYNMOD_ZP_COUNT; ++p)
             tz->ptgt[p] = -1;
@@ -3710,7 +3710,7 @@ int zynmod_commit(int wait_ms) {
                 const t_src* ts = &t->src[tb->src];
                 int per_voice = tg->kind == TGT_MPE && ts->exp == tg->exp;
                 if (ts->poly && !per_voice && b->reduce != ZYNMOD_REDUCE_LAST) {
-                    /* a poly source to a mono target: its max or sum row */
+                    /* a poly source to a mono target: its max, sum or mean row */
                     int16_t* red = &t->zm[ts->zm].red[ts->output][b->reduce - 1];
                     if (*red < 0 && t->n_red < ZYNMOD_MAX_REDUCED) {
                         int r = t->n_src + t->n_red++;

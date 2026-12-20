@@ -608,3 +608,16 @@ def test_envelope_notes_through_the_managers_midi_path(world, manager):
     assert src.get_value(time.monotonic()) == 0.0
     manager.midi_event(0, 0x9, 0, 60, 100)
     assert src.get_value(time.monotonic()) == 1.0
+
+
+def test_a_time_lists_bar_is_its_position(world, manager):
+    """Chain control's bar of a list with uneven values (the Envelope's times) is the list position"""
+    pytest.importorskip("PySide6.QtCore")
+    from zynqt.screens.control import ControllerProxy
+    p = zm_proc(world, "Envelope", 92)
+    z = p.controllers_dict["decay"]
+    z.set_value(0.3)
+    cell = ControllerProxy(0, None)
+    cell.set_zctrl(z)
+    assert cell.valueText == "300 ms"
+    assert cell.fraction == pytest.approx(zm.ENV_TIMES.index(0.3) / (len(zm.ENV_TIMES) - 1))

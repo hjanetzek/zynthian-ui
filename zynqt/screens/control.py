@@ -254,6 +254,9 @@ class ControllerProxy(QObject):
             if z.value in labels and len(labels) > 1:
                 return labels.index(z.value) / (len(labels) - 1)
             return 0.0
+        if z.ticks and len(z.ticks) > 2 and z.labels:
+            # a list: its position (uneven values, the ZM Envelope's times, step evenly)
+            return max(0.0, min(1.0, z.value2pos(z.value)))
         try:
             return max(0.0, min(1.0, z.get_ctrl_midi_val() / 127))
         except Exception:

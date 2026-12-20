@@ -104,14 +104,18 @@ class ChainEdit:
             return ("done", (chain_id, None))
         self.state_manager.start_busy("modify_chain",
                                       "Replacing processor" if old_processor else "Adding processor")
+        # a modulator into an instrument chain: a local modulator (docs/modulation.md "Local
+        # modulators"); in a modulation chain every processor is one anyway
+        as_modulator = s.get("type") == "Modulator"
         try:
             if old_processor:
-                processor = cm.add_processor(chain_id, s["engine"], chain.get_slot(old_processor))
+                processor = cm.add_processor(chain_id, s["engine"], chain.get_slot(old_processor),
+                                             as_modulator=as_modulator)
                 if processor:
                     cm.remove_processor(chain_id, old_processor)
                     chain.rebuild_graph()
             else:
-                processor = cm.add_processor(chain_id, s["engine"], s.get("slot"))
+                processor = cm.add_processor(chain_id, s["engine"], s.get("slot"), as_modulator=as_modulator)
             if not processor:
                 return ("failed", "Failed to create processor")
             zynautoconnect.autoconnect()

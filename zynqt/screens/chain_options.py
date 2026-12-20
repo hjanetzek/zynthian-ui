@@ -14,6 +14,11 @@ POLY_INFO = ("Poly: this modulation chain becomes an MPE expander in the attache
              "voices).")
 
 
+LOCAL_MODULATOR_INFO = ("Add a modulator (LFO, envelope, Lua Source...) to this chain: it gets the chain's notes, "
+                        "and has no modulation strip (amount 1, never held). For a modulator shared by several "
+                        "chains, move it to a modulation chain (its processor options).")
+
+
 def poly_label(chain, mod):
     """A modulation chain's voice mode for its options: "mono", "poly: <chain>, N"""
     mm = getattr(chain, "modulation_proc", None)
@@ -82,6 +87,11 @@ class ChainOptions(SelectorScreen):
             processors.append(entry("Add Audio-FX processor", lambda e: self.add_processor("Audio Effect"), level=True,
                                     info="Add an audio effects processor to the end of this chain.",
                                     icon="audio_processor.png"))
+        takes_local = getattr(chain, "takes_local_modulators", None)
+        if callable(takes_local) and takes_local():
+            # Local modulators (docs/modulation.md "Local modulators"): the chain's own, mono, no strip
+            processors.append(entry("Add modulator", lambda e: self.add_processor("Modulator"), level=True,
+                                    info=LOCAL_MODULATOR_INFO, icon="modulation.png"))
         if midi_procs:
             processors.append(entry("Remove all MIDI-FX", lambda e: self.remove_all("MIDI Tool"),
                                     info="Remove all MIDI-FX processors from this chain.",

@@ -52,7 +52,7 @@ def _add_node(nodes, chain_idx, row, title, chain_id, proc="", slot=None, idx=No
 def build_chain_graph(chain_manager):
     """The chains as graph: nodes[chain_idx][row] is the list of (parallel) nodes in that row.
     Rows: chain options, MIDI input, MIDI processors, synths or MIDI output, audio input, audio
-    processors, audio output. A synth with audio inputs has its audio input, once one is set,
+    processors, audio output, local modulators (a modulation chain: its modulators, its strip). A synth with audio inputs has its audio input, once one is set,
     beside the row above it (the MIDI input or the last MIDI tool). Returns (nodes, rows): rows is
     the largest number of rows."""
     nodes = []
@@ -117,13 +117,20 @@ def build_chain_graph(chain_manager):
         if chain.is_audio():
             _add_node(nodes, chain_idx, row, "Audio Output", chain_id, "audio_out")
             row += 1
+        # Local modulators (docs/modulation.md "Local modulators"): below the chain's flow, a row
+        # each, in the modulation colour, without lines (they feed nothing in the chain)
+        for slot_idx, slot in enumerate(getattr(chain, "mod_slots", None) or ()):
+            for proc_idx, processor in enumerate(slot):
+                _add_node(nodes, chain_idx, row, processor.get_name(), chain_id, processor, slot_idx, proc_idx)
+            if len(nodes[chain_idx]) > row:
+                row += 1
         rows = max(rows, row)
     return nodes, rows
 
 
 def node_kind(node):
     """Colour class of a node: "chain", "midi", "synth", "audio", "special", "modulation" (a
-    modulation chain's modulators and strip) or "" (other)"""
+    modulation chain's modulators and strip, an instrument chain's local modulators) or "" (other)"""
     proc = node.get("proc")
     if isinstance(proc, str):
         match proc:

@@ -234,8 +234,17 @@ class ModulationMatrix(QObject):
         if kind == "processor":
             return self.by == mg.BY_TARGET
         if kind == "chain":
-            return r.get("chainId") is not None and (self.by == mg.BY_TARGET or bool(r.get("modulation")))
+            return r.get("chainId") is not None and (self.by == mg.BY_TARGET or bool(r.get("modulation"))
+                                                     or self._takes_local(r.get("chainId")))
         return False
+
+    def _takes_local(self, chain_id):
+        """By source, an instrument chain's "+": a local modulator (docs/modulation.md "Local modulators")"""
+        chain = getattr(self.chain_manager, "chains", {}).get(chain_id)
+        try:
+            return bool(chain.takes_local_modulators())
+        except AttributeError:
+            return False
 
     # Grouping and filter
 
@@ -497,7 +506,8 @@ class ModulationMatrix(QObject):
         self.ui.show_options(f"Bind to {mg._proc_name(proc)}", opts, 0)
 
     def add_modulator(self, chain_id):
-        """A modulation chain's "+" (by source): a new modulator in it (chain options' "Add modulator")"""
+        """A chain's "+" (by source): a new modulator in it (chain options' "Add modulator"), a
+        modulation chain's or an instrument chain's local one"""
         self.ui.modify_chain({"chain_id": chain_id, "type": "Modulator", "midi_thru": False,
                               "audio_thru": False, "slot": None})
 

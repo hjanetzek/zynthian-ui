@@ -73,7 +73,22 @@ class ProcessorOptions(SelectorScreen):
                 e.append(entry(f"Reload {p.name}", lambda x: self.reload(), icon="replace_processor.png",
                                info="Reload this processor, keeping its position, preset, parameters and MIDI-learn.\n\n"
                                     "Use it to load an updated plugin or widget, or to recover a plugin that stopped working."))
-            if p.type in ("MIDI Tool", "Audio Effect"):
+            if p.type == "Modulator" and p.eng_code != "MM" and p.chain is not None:
+                # Moving a modulator between an instrument chain and a modulation chain, keeping
+                # its id, state and bindings (docs/modulation.md "Moving a modulator")
+                if p.chain.is_modulation():
+                    e.append(entry("Move to chain...", lambda x: self.move_modulator(), icon="move_left_right.png",
+                                   level=True,
+                                   info="Move this modulator into an instrument chain, as its local modulator: "
+                                        "it gets that chain's notes, and has no strip (amount 1, never held). "
+                                        "Its settings and bindings stay."))
+                else:
+                    e.append(entry("Move to modulation chain...", lambda x: self.move_modulator(),
+                                   icon="move_left_right.png", level=True,
+                                   info="Move this local modulator into a modulation chain (or a new one): "
+                                        "its strip's amount and hold apply then, and its MIDI is that chain's. "
+                                        "Its settings and bindings stay."))
+            if p.type in ("MIDI Tool", "Audio Effect") or (p.type == "Modulator" and p.eng_code != "MM"):
                 e.append(entry("Remove", lambda x: self.remove(), icon="delete.png",
                                info="Remove this processor from the chain."))
         if p.type == "MIDI Synth":
@@ -192,6 +207,32 @@ class ProcessorOptions(SelectorScreen):
                 self.ui.chain_control(chain_id)
 
         self.ui.run_background(task, done)
+
+    def move_modulator(self):
+        """A modulator's destinations (zynthian_modulation_ui.move_destinations): a local
+        modulator's the modulation chains and a new one, a modulation chain's modulator's the
+        instrument chains; then the modulator in its new chain"""
+        from zyngui import zynthian_modulation_ui as mui
+        p = self.processor
+        choices = mui.move_destinations(self.chain_manager, p)
+        if not choices:
+            self.ui.show_info("No chain to move it to: add an instrument chain first.")
+            return
+        to_mod = not p.chain.is_modulation()
+        opts = [(label, lambda c=chain_id: self._move_modulator(p, c),
+                 "A new modulation chain for it." if chain_id is None else
+                 "Into this modulation chain: its amount and hold apply." if to_mod else
+                 "Into this chain, as its local modulator: its notes, no strip (amount 1, never held).", None)
+                for label, chain_id in choices]
+        self.ui.show_options(f"Move {p.get_name()} to", opts, 0)
+
+    def _move_modulator(self, p, chain_id):
+        dst = self.chain_manager.move_modulator(p, chain_id)
+        if dst is None:
+            self.ui.show_info(f"Can't move {p.get_name()}")
+            return
+        self.ui.purge_history("processor_options")
+        self.ui.chain_control(dst, p)
 
     def remove(self):
         p = self.processor

@@ -1055,6 +1055,11 @@ class ChainControl(QObject):
                 add(proc.get_name(), proc, ("audio", i))
         if chain.is_audio():
             add("Audio Output", "audio_out")
+        # Local modulators (docs/modulation.md "Local modulators"): after the chain's flow, as the
+        # chain manager's column
+        for i, slot in enumerate(getattr(chain, "mod_slots", None) or ()):
+            for proc in slot:
+                add(proc.get_name(), proc, ("mod", i))
         return nodes
 
     @Property("QVariantList", notify=processorsChanged)
@@ -1161,14 +1166,16 @@ class ChainControl(QObject):
         items = self._pane_items()
         self._pane_nodes = items
         chain = None if self.special_processor else self.chain_manager.get_active_chain()
-        graph = self._graph() if _is_modulation(chain) else None
+        # (the modulators' target counts: a modulation chain's, an instrument chain's local ones)
+        graph = self._graph() if chain is not None and (_is_modulation(chain) or getattr(chain, "mod_slots", None)) \
+            else None
         out = []
         for i, sub in items:
             if sub is None:
                 node = dict(base[i], sub=False, state="", reason="")
                 proc = self._nodes[i]["proc"]
-                if graph is not None and not isinstance(proc, str) and proc is not chain.modulation_proc \
-                        and "\n" not in node["title"]:
+                if graph is not None and not isinstance(proc, str) and getattr(proc, "type", None) == "Modulator" \
+                        and proc is not chain.modulation_proc and "\n" not in node["title"]:
                     n = mg.modulator_counts(graph, proc.id)
                     if n:
                         node["title"] += f"\n\u2192 {n} target{'s' if n > 1 else ''}"

@@ -258,3 +258,25 @@ def test_a_sub_item_is_smaller_indented_in_the_modulation_colour(tmp_path):
     assert p.returncode == 0, p.stderr[-3000:]
     out = json.loads(p.stdout.strip().splitlines()[-1])
     assert out == {"subSmaller": True, "subIndented": True, "colour": "#7a4f94"}, (out, p.stderr[-2000:])
+
+
+def test_an_instrument_chains_local_modulators_after_its_flow(pane):
+    """Local modulators (docs/modulation.md "Local modulators"): listed after the chain's nodes, in the
+    modulation colour, with their target counts; separate from the processors' modulation sub items"""
+    from tests.unit.zm_helpers import lfo_source
+    cc, a = pane.cc, pane.a
+    local = base.Proc("LFO 2", [("LFO", [base.ctrl("rate2")])], a, "ZM/LFO")
+    local.type, local.id, local.chain_id, local.name = "Modulator", 50, 1, "LFO 2"
+    a.procs.append(local)
+    a.mod_slots = [[local]]
+    pane.cm.processors[50] = local
+    src = lfo_source(pane.mgr, "zm:50:out", owner=local)
+    pane.mgr.add_binding(src.id, a.procs[0].controllers_dict["c1_0_0"])
+    cc.build()
+    cc._refresh()
+    t = titles(cc)
+    assert t[2:4] == [("Lead", "synth", False), ("LFO 2 → c1_0_0", "modulation", True)]
+    assert t[-1] == ("LFO 2\n→ 1 target", "modulation", False)
+    assert t.index(("LFO 2\n→ 1 target", "modulation", False)) > [x[0] for x in t].index("Mixer")
+    # the keypad layout's side chain too (without the count)
+    assert [n["title"] for n in cc.chainNodes][-1] == "LFO 2"

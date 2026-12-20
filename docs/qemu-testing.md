@@ -299,10 +299,12 @@ is rewritten by arch-builds' `vm.sh` at every start), `list` shows `[testing]` b
 Discovery: the pacman group **`zynthian-testing`** (arch-builds' rule: every `*-testing` package
 provides and conflicts its release package and joins the group; today only `zynthian-ui-testing`,
 from zynthian-ui's branch `testing`, which CI builds from `dev`). Before the group is published:
-every arch-builds package named `*-testing`; the output says which was used. Not included:
-`zynthian-ui-tomita` (upstream's Tk UI) and the separate testing repositories
-(`[anton-ctrl-testing]`, `[mdt-testing]`, arch-builds `docs/ci.md`: same package names, a pacman
-repository above `[arch-builds]`). Back to the release: a new overlay (or
+every arch-builds package named `*-testing`; the output says which was used. Also the separate
+testing repository **`[anton-ctrl-testing]`** (anton-ctrl from its testing branch, release package
+names; arch-builds `docs/ci.md`): `--testing` adds it above `[arch-builds]` in the VM's
+`/etc/pacman.conf`, so the upgrade takes anton-ctrl from there. Not included: `zynthian-ui-tomita`
+(upstream's Tk UI) and `[mdt-testing]` (the last pushed testing-* feature branch of mdt, not one
+integration line). Back to the release: a new overlay (or
 `yes | sudo pacman -S zynthian-ui`). Nura and ZynthianOS overlays refuse `--testing`.
 
 Checked 2026-12-20 (base arch-zynthian-20261219-2, no group yet): `vm_new.sh --testing` to ready

@@ -408,7 +408,8 @@ vm_pw_login() {
 
 # Testing builds on Arch overlays (tools/vm_new.sh --testing / testing NAME; docs/qemu-testing.md
 # "Testing packages"): arch-builds publishes the testing builds of dev work (zynthian-ui-testing,
-# from zynthian-ui's branch testing, with the dev-only native libs) into its repository; each
+# from zynthian-ui's branch testing, with the dev-only native libs) into its repository, plus
+# anton-ctrl's testing branch in the separate repository anton-ctrl-testing (release names); each
 # provides and conflicts its release package and is in the pacman group zynthian-testing (arch-builds
 # d3aec56, device-testing's rule). Discovery: the group's members; while the group isn't published,
 # every arch-builds package named *-testing. Installed by name (not the group: pacman's group prompt
@@ -425,6 +426,19 @@ vm_testing_group=zynthian-testing
 vm_testing_script() {
 	echo "set -eu; group=$vm_testing_group"
 	cat <<'SCRIPT'
+# The testing repositories with release package names (arch-builds docs/ci.md): anton-ctrl from its
+# testing branch. Above [arch-builds] (pacman takes a package from the first repository that has
+# it), with [arch-builds]' SigLevel. mdt-testing stays out: the last pushed testing-* feature branch.
+conf=/etc/pacman.conf
+for r in anton-ctrl-testing; do
+	grep -q "^\[$r\]" "$conf" && continue
+	sig=$(awk '/^\[arch-builds\]/{f=1;next} /^\[/{f=0} f && /^SigLevel/{print;exit}' "$conf")
+	awk -v r="$r" -v sig="$sig" '/^\[arch-builds\]/ && !done {
+		print "[" r "]"; if (sig != "") print sig
+		print "Server = https://github.com/hjanetzek/arch-builds/releases/download/" r "-$arch"
+		print ""; done = 1 } { print }' "$conf" > "$conf.new" && mv "$conf.new" "$conf"
+	echo "repository [$r] added above [arch-builds]"
+done
 pacman -Sy >/dev/null
 pkgs=$(pacman -Sgq "$group" 2>/dev/null || true)
 src="group $group"
@@ -451,7 +465,7 @@ if [ $greetd = 1 ]; then
 else
 	echo "kiosk session (greetd) wasn't running: left stopped"
 fi
-echo "TESTING-PKGS: $(pacman -Q $pkgs | tr '\n' ' ' | sed 's/ $//')"
+echo "TESTING-PKGS: $(pacman -Q $pkgs $(pacman -Qq anton-ctrl 2>/dev/null) | tr '\n' ' ' | sed 's/ $//')"
 SCRIPT
 }
 

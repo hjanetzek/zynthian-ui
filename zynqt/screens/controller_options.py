@@ -97,7 +97,7 @@ def show_controller_options(cc, i, selected=0, select_text=None):
                     cv_opts.append((f"{z.name} ({k})" if k else z.name, lambda z=z: cc.show_modulation(z), None, None))
                 ui.show_options(f"CV inputs: {zctrl.processor.get_name()}", cv_opts, 0)
             opts.append((f"CV inputs... ({len(cv_targets)})", show_cv_inputs, None, None))
-        # A synth's per-voice targets while an MPE expander runs in its chain (docs/zynmod.md "MPE expander")
+        # A synth's per-voice targets while an MPE expander runs in its chain (docs/zynmod.md "Per-note modulation")
         mpe_targets = mod.mpe_targets_of(getattr(zctrl, "processor", None)) if hasattr(mod, "mpe_targets_of") else []
         if mpe_targets:
             def show_mpe_targets():

@@ -1151,9 +1151,19 @@ class ChainControl(QObject):
         modulation = _is_modulation(chain)
         graph = self._graph() if chain is not None else None
         items = []
+        manager = getattr(self.ui.state_manager, "modulation", None)
+        synth = chain.synth_slots[0][0] if chain is not None and getattr(chain, "synth_slots", None) \
+            and chain.synth_slots[0] else None
         for i, n in enumerate(nodes):
             items.append((i, None))
             proc = n["proc"]
+            if proc is synth and getattr(chain, "per_note", False) and hasattr(manager, "per_note_status"):
+                # per-note modulation (docs/zynmod.md "Per-note modulation"): its state under the synth
+                status = manager.per_note_status(chain)
+                running = not status.startswith("not running")
+                items.append((i, {"title": f"Per-note: {status}", "state": mg.STATE_ACTIVE if running
+                                  else mg.STATE_REFUSED, "reason": "" if running else status, "sourceId": None,
+                                  "edge": -1, "perNote": True}))
             if graph is None or modulation or isinstance(proc, str):
                 continue
             for sub in mg.pane_entries(graph, proc.id):
@@ -1180,6 +1190,10 @@ class ChainControl(QObject):
                 if graph is not None and not isinstance(proc, str) and getattr(proc, "type", None) == "Modulator" \
                         and proc is not chain.modulation_proc and "\n" not in node["title"]:
                     n = mg.modulator_counts(graph, proc.id)
+                    voices = self._modulator_voices(proc)
+                    if voices:
+                        # (a per-voice modulator of a per-note chain)
+                        node["title"] += f" \u00d7{voices}"
                     if n:
                         node["title"] += f"\n\u2192 {n} target{'s' if n > 1 else ''}"
                 out.append(node)
@@ -1188,6 +1202,14 @@ class ChainControl(QObject):
                         "bypassed": sub["state"] != mg.STATE_ACTIVE, "isProcessor": False, "screen": "",
                         "sub": True, "state": sub["state"], "reason": sub["reason"]})
         return out
+
+    def _modulator_voices(self, proc):
+        """A modulator's voices (a per-note chain's per-voice ZM modulator), 0: mono"""
+        manager = getattr(self.ui.state_manager, "modulation", None)
+        try:
+            return int(manager.processor_voices(proc)) if manager is not None else 0
+        except (AttributeError, TypeError):
+            return 0
 
     @Property(int, notify=paneSelectionChanged)
     def chainPaneNode(self):
@@ -1212,6 +1234,12 @@ class ChainControl(QObject):
             return
         if sub is None:
             self.nodeTapped(i)
+            return
+        if sub.get("perNote"):
+            chain = self.chain_manager.get_active_chain()
+            self._leave_control_pane()
+            self.ui.show_screen("chain_options")
+            self.ui.list_screens["chain_options"].show_per_note(chain)
             return
         if sub["sourceId"] is None:
             chain = self.chain_manager.get_active_chain()

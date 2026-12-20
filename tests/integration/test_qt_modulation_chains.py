@@ -181,40 +181,73 @@ def test_chain_manager_screen_columns(plugins):
     assert [r[0]["title"] for r in col["rows"]][1:] == ["Fake LFO", "Modulation Strip"]
 
 
-def test_chain_options_voices_with_expander_support(plugins):
-    """A modulation chain's "Voices (mono)..." while the renderer can run MPE expanders: mono, the MPE
-    chains to attach to in poly mode, the voice count, legato (docs/zynmod.md "MPE expander")"""
+def test_chain_options_per_note_modulation(plugins):
+    """An instrument chain's "Per-note modulation (off)..." while the renderer can run MPE expanders and its
+    synth has the MPE flag: on/off, voices (the synth's or a count), legato, MPE controller input; a synth
+    without the flag offers setting it; a modulation chain has no voices any more (docs/zynmod.md
+    "Per-note modulation")"""
     from zynqt.screens.chain_options import ChainOptions
+    from zyngine.zynthian_processor import zynthian_processor
     cm = plugins
-    chain_id = cm.add_modulation_chain()
-    mm = cm.get_chain(chain_id).modulation_proc
-    calls = []
-    modulation = SimpleNamespace(poly_supported=lambda: True, mpe_chains=lambda: [(5, "Modal")],
-                                 poly_refusal=lambda cid: "", poly_changed=lambda strip=None: calls.append(strip),
-                                 state_manager=SimpleNamespace(chain_manager=cm))
-    mm.engine.state_manager = SimpleNamespace(modulation=modulation)
-    mm.refresh_controllers()
+    cm.add_chain(1, midi_chan=0)
+    chain = cm.get_chain(1)
+    synth = zynthian_processor("JV/AMYX Modal Synth", {"TYPE": "MIDI Synth", "NAME": "AMYX Modal Synth", "TITLE": "",
+                                                       "CAT": "", "URL": "https://github.com/hjanetzek/amyx/dsp/"
+                                                                         "modal_res_synth"})
+    chain.synth_slots = [[synth]]
+    mpe = {"flag": True}
+    modulation = SimpleNamespace(poly_supported=lambda: True, poly_refusal=lambda cid: "",
+                                 per_note_status=lambda c: f"{c.get_per_note_voices()} voices" if c.per_note else "")
+    proxy = SimpleNamespace(get_active_chain=lambda: chain, engine_takes_mpe=lambda code: mpe["flag"],
+                            set_engine_mpe=lambda code, v: mpe.update(flag=v),
+                            set_chain_per_note=cm.set_chain_per_note)
     entries, shown = [], []
     ui = UI()
-    ui.show_options = lambda title, opts, sel=0: shown.append((title, opts))
-    screen = SimpleNamespace(chain_manager=cm, set_title=lambda t: None, set_entries=entries.extend, ui=ui,
-                             state_manager=SimpleNamespace(modulation=modulation),
-                             add_processor=lambda t: None)
-    screen.show_voices = lambda c: ChainOptions.show_voices(screen, c)
+    ui.show_options = lambda title, opts, sel=0: shown.append((title, opts, sel))
+    screen = SimpleNamespace(chain_manager=proxy, set_title=lambda t: None, set_entries=entries.extend, ui=ui,
+                             state_manager=SimpleNamespace(modulation=modulation), add_processor=lambda t: None)
+    screen.show_per_note = lambda c, selected=0: ChainOptions.show_per_note(screen, c, selected)
     ChainOptions.fill(screen)
     titles = {e["title"]: e for e in entries}
-    assert "Voices (mono)..." in titles and "LV2 modulators stay mono" in titles["Voices (mono)..."]["info"]
-    titles["Voices (mono)..."]["action"](None)
-    title, opts = shown[-1]
+    entry = titles["Per-note modulation (off)..."]
+    assert "LV2 modulators, Lua Sources and modulation chains stay mono" in entry["info"]
+    entry["action"](None)
+    title, opts, sel = shown[-1]
     labels = [o[0] for o in opts]
-    assert "☒ Mono" in labels and "☐ Modal" in labels and "☒ 4 voices" in labels
-    dict((o[0], o[1]) for o in opts)["☐ Modal"]()
-    assert mm.strip_poly and mm.poly_chain_id == 5 and calls
-    # without expander support: no entry
+    assert labels[0] == "☐ Per-note modulation" and "☒ The synth's (4)" in labels and "☐ Legato" in labels
+    assert "☐ MPE controller input" in labels
+    opts[0][1]()
+    assert chain.per_note and shown[-1][2] == 0
+    act = dict((o[0], o[1]) for o in shown[-1][1])
+    act["☐ 6 voices"]()
+    act = dict((o[0], o[1]) for o in shown[-1][1])
+    assert "☒ 6 voices" in act and chain.get_per_note_voices() == 6
+    act["☐ MPE controller input"]()
+    assert chain.mpe_input and "☒ MPE controller input" in [o[0] for o in shown[-1][1]]
+    entries.clear()
+    ChainOptions.fill(screen)
+    assert "Per-note modulation (6 voices, MPE input)..." in [e["title"] for e in entries]
+    # a synth without the MPE flag: the entry offers setting it
+    chain.per_note = False
+    mpe["flag"] = False
+    synth.eng_info["URL"] = "urn:other"
+    entries.clear()
+    ChainOptions.fill(screen)
+    titles = {e["title"]: e for e in entries}
+    titles["Per-note modulation (needs an MPE synth)..."]["action"](None)
+    labels = [o[0] for o in shown[-1][1]]
+    assert labels == ["Needs an MPE synth", "☐ MPE synth: set the flag"]
+    # without expander support: no entry; a modulation chain: no voices
     modulation.poly_supported = lambda: False
     entries.clear()
     ChainOptions.fill(screen)
-    assert not [e for e in entries if e["title"].startswith("Voices")]
+    assert not [e for e in entries if e["title"].startswith("Per-note")]
+    modulation.poly_supported = lambda: True
+    mc = cm.get_chain(cm.add_modulation_chain())
+    proxy.get_active_chain = lambda: mc
+    entries.clear()
+    ChainOptions.fill(screen)
+    assert not [e for e in entries if e["title"].startswith(("Voices", "Per-note"))]
 
 
 def test_a_local_midi_cc_takes_its_chains_midi(state_manager, plugins):

@@ -196,6 +196,10 @@ class ModulationMatrix(QObject):
                     label = f"{other.proc_name}: {other.label}" if other.proc_name else other.label
                 else:
                     label = other.label
+                # (a per-voice source: "per voice" or its reduction for a mono target)
+                badge = mg.voice_badge(e)
+                if badge:
+                    label = f"{label} \u00b7 {badge}"
                 row.update(other=label, mode=MODE_TEXT.get(e.mode, e.mode), curve=CURVE_TEXT.get(e.curve, e.curve),
                            latency=mg.latency_badge(e), state=e.state, reason=e.reason,
                            bipolar=bool(e.source.bipolar), active=e.state == mg.STATE_ACTIVE)

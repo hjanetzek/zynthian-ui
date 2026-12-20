@@ -49,6 +49,15 @@ def _add_node(nodes, chain_idx, row, title, chain_id, proc="", slot=None, idx=No
     })
 
 
+def _modulator_voices(chain_manager, processor):
+    """A local modulator's voices while its chain's per-note modulation runs it per voice, else 0"""
+    modulation = getattr(getattr(chain_manager, "state_manager", None), "modulation", None)
+    try:
+        return int(modulation.processor_voices(processor)) if modulation is not None else 0
+    except (AttributeError, TypeError):
+        return 0
+
+
 def build_chain_graph(chain_manager):
     """The chains as graph: nodes[chain_idx][row] is the list of (parallel) nodes in that row.
     Rows: chain options, MIDI input, MIDI processors, synths or MIDI output, audio input, audio
@@ -118,10 +127,15 @@ def build_chain_graph(chain_manager):
             _add_node(nodes, chain_idx, row, "Audio Output", chain_id, "audio_out")
             row += 1
         # Local modulators (docs/modulation.md "Local modulators"): below the chain's flow, a row
-        # each, in the modulation colour, without lines (they feed nothing in the chain)
+        # each, in the modulation colour, without lines (they feed nothing in the chain); a per-voice
+        # one (per-note modulation, docs/zynmod.md) with its voices: "LFO 1 ×4"
         for slot_idx, slot in enumerate(getattr(chain, "mod_slots", None) or ()):
             for proc_idx, processor in enumerate(slot):
-                _add_node(nodes, chain_idx, row, processor.get_name(), chain_id, processor, slot_idx, proc_idx)
+                name = processor.get_name()
+                voices = _modulator_voices(chain_manager, processor)
+                if voices:
+                    name = f"{name} \u00d7{voices}"
+                _add_node(nodes, chain_idx, row, name, chain_id, processor, slot_idx, proc_idx)
             if len(nodes[chain_idx]) > row:
                 row += 1
         rows = max(rows, row)

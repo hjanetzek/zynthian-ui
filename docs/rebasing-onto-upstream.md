@@ -161,20 +161,21 @@ origin/tomita C`); if it needs another upstream commit, it goes right after that
 2026-11-29 and its todo editor are in zynthian-stuff `history/strand01-order-2026-11-29.md`.
 
 **Features on dev, then down** (since 2026-12-20, the user). Several features are worked on in
-parallel, so dev records which feature each commit belongs to: a git note `feature: NAME` in
-`refs/notes/features` (shown by `git log`; the repository's `notes.rewriteRef` /
-`notes.rewrite.rebase` carry it through rebases and amends). `tools/dev-integrate.sh BRANCH`
-puts a finished branch on dev (fast-forward, or cherry-picking its own commits when dev moved on)
-and records the branch name; `-m NAME COMMIT|RANGE` records it for commits that got onto dev
-otherwise, `-l` lists main..dev with their features. A placement then works in two steps:
+parallel, so dev marks where each feature ends: a local branch **`feature/NAME`** at the last
+commit of the feature's segment (its commits: those after the previous marker, or main); a feature
+that comes back later gets `feature/NAME.2`, ... (readable in gitk like the strand markers). The
+repository config `rebase.updateRefs=true` moves the markers along when dev is rebased.
+`tools/dev-integrate.sh BRANCH` puts a finished branch on dev (fast-forward, or cherry-picking its
+own commits when dev moved on) and sets the marker from the branch name; `-m NAME` marks the
+commits since the previous marker for commits that got onto dev otherwise, `-l` lists main..dev
+with their features. A placement then works in two steps:
 1. sort dev into one **feature strand per feature on top of main** (the notes give the groups;
    a commit without a note is asked about, not guessed), each strand testable on its own
    (suite at its top);
 2. per feature strand, check whether it (or a part) can move further down into an existing
    strand (it depends only on what's below; strand-check and the suite at each affected top),
    and move the groups that can; the rest stays a feature strand (or a follow-up strand after
-   the strand it needs) until it can.
-Back up `refs/notes/features` with the other refs before a rewrite (the backups repo).
+   the strand it needs) until it can. Placed features' markers are deleted.
 
 **Testing strand upstream on ZynthianOS** (since 2026-12-18). After a placement round into upstream,
 before pushing: besides the Arch test VMs (main, the strand tops, dev), run the suite once on

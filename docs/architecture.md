@@ -195,7 +195,10 @@ TouchOSC, ZynMaster and aubio ports count as hardware (:717-729). Chain zmops `c
 to the chain's first MIDI processor (:944-960); zynseq `output → step_in`, `step_out →
 zynseq:input` (:962-982); clock (:999-1011); `ctrl_in` from engines with `ctrl_fb` (:1032-1044).
 Device names/uids: `build_midi_port_name` (:1553-1653), PipeWire `Midi-Bridge:` ports through
-`zynautoconnect/zynthian_pipewire_ports.py`.
+`zynautoconnect/zynthian_pipewire_ports.py`. A device going away leaves its slot remembered by uid
+(`last_zmip_by_uid`): it gets the same zmip when it comes back, if free (`take_free_zmip`). The
+ease-mpe keygrid's `ease-mpe*:mpe_out` ports are internal devices ("MPE keygrid", MULTI mode:
+[modulation.md](modulation.md#the-mpe-keygrid-device)).
 
 #### The UI queue → Python (`zynmidi_read`)
 

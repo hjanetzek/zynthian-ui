@@ -335,9 +335,10 @@ An instrument chain whose synth has the MPE flag ("MPE synth" in its chain optio
 ### Screens that send MPE
 
 A screen that plays a chain itself (an MPE touch keygrid, a pad grid) sends through the **UI MIDI
-input** (`lib_zyncore.ui_send_*`, `ui_send_midi_event`: ZynMidiRouter's `ZMIP_FAKE_UI`) and asks
-**`chain_manager.mpe_input_mode(chain)`** (chain, chain id or None: the active chain) how; channels
-0-based:
+input** (`lib_zyncore.ui_send_*`, `ui_send_midi_event`: ZynMidiRouter's `ZMIP_FAKE_UI`) or, like
+the ease-mpe keygrid, through a **JACK MIDI output of its own** ("The MPE keygrid device", below),
+and asks **`chain_manager.mpe_input_mode(chain)`** (chain, chain id or None: the active chain) how;
+channels 0-based:
 
 - `{"mode": "mpe", "master": 0, "members": [1, …, 15], "channel": None, "shared": {…}}` when the
   chain takes MPE: an MPE synth on **all channels** (init_MPE's lower zone, 15 members) or
@@ -363,6 +364,46 @@ What the router does with the UI input (checked in an Arch VM, 2026-12-20, AMYX 
   controller input) plays that member's notes too, whatever chain is active. `shared` lists them by
   channel (`{1: [chain_id, …]}`); a screen may leave those members out (MPE senders can use fewer
   members, notes then share a channel's expression).
+
+#### The MPE keygrid device
+
+The ease-mpe keygrid (its library `libeasempe`, loaded by its Qt screen, runs an evdev thread
+and a JACK client in zynthian's process) sends through its own JACK MIDI output, a MIDI input
+device of zynthian's (`zynautoconnect`: `is_mpe_keygrid_port_name`, `mpe_keygrid_name`; the
+state manager's `forget_mpe_keygrid_port` / `restore_mpe_keygrid_port`):
+
+- **Recognised by name:** a JACK client whose name starts with **`ease-mpe`** (`ease-mpe`, further
+  instances `ease-mpe-2`, …) with the MIDI output **`mpe_out`**. Matched on the port name, not on
+  JACK metadata (`JACK_METADATA_PRETTY_NAME` isn't reliable under PipeWire). The library connects
+  nothing: autoconnect does, whenever the client exists (port registration → the next pass, at
+  most ~2 s).
+- **The device:** uid = the port name (`ease-mpe:mpe_out`), name **"MPE keygrid"**, the client's
+  suffix appended for further instances (`ease-mpe-2` → "MPE keygrid 2"). Listed under
+  "INTERNAL DEVICES" in the MIDI config (Tk and Qt), with its own zmip (`ZynMidiRouter:devN_in`).
+- **MULTI mode by default** (not active chain mode), routed to all chains, SysEx off: the member
+  channels reach every chain unchanged, nothing is moved onto the active chain's channel, and the
+  active chain doesn't matter. The mode stays user-editable in the MIDI config; a MIDI capture
+  reset (`reset_midi_in_dev_all`) sets it to MULTI again (other devices: active chain).
+- **Lifecycle:** the client may come and go (the screen opened and closed, zynthian restarted).
+  When it goes, its mode, SysEx flag and routing are kept by uid (`state_manager.mpe_keygrid_states`,
+  also in the snapshot's MIDI capture state while it's away) and its zmip gets the defaults of
+  other devices; when it comes back it takes its **last zmip** again (new devices take other free
+  slots first; `zynautoconnect.take_free_zmip`, for every device) with those settings. A state in
+  the ZS3 wins over the default. No device entry stays behind.
+- **The router's usual rules** apply as to a hardware MPE controller: the MIDI master channel is
+  dropped (a member on it loses only that member: `mpe_input_mode` leaves it out), and a **synth
+  chain drops CCs from devices** unless they are in the chain's **MIDI CC** list (`cc_route`,
+  default 64/66/67/69: `FLAG_ZMOP_DROPCC`, the UI input is exempt). So **CC74 (slide/timbre) needs
+  74 in the chain's MIDI CC list**, for the synth and for the MPE expander (fed from the zmop);
+  notes, pitch bend and channel pressure pass as they are.
+
+Checked in an Arch VM (2026-12-20, AMYX Modal Synth, a stand-in `ease-mpe` client sending master 0
+and members 1-3 with notes, bend, CC74 and pressure): a chain on all channels and a chain with
+per-note modulation + "MPE controller input" (its expander) get members 1-3 intact whatever chain
+is active; a chain on channel 2 only member 1's; the master channel on member 2 drops member 2
+only; CC74 arrives (and the expander applies it per voice) once 74 is in the chains' MIDI CC list.
+The client removed and re-created took the same zmip with its routing; `ease-mpe-2` came up as
+"MPE keygrid 2" on its own zmip.
 
 ### "Add Modulator"'s destinations
 

@@ -219,8 +219,8 @@ def test_chain_options_voices_with_expander_support(plugins):
 
 def test_a_local_midi_cc_takes_its_chains_midi(state_manager, plugins):
     """A local ZM MIDI CC in an instrument chain (the real chain manager and engine): its input list
-    offers "chain" after "any"; chosen, the renderer's MIDI spec is the chain's zmop (a clip's CCs on
-    the chain drive it); the smoothing controller is on its page"""
+    offers "chain" after "any"; chosen, the renderer's MIDI spec is the devices routed to the chain on
+    its channel (a clip's CCs on the chain drive it); the smoothing controller is on its page"""
     from zyngine import zynmod_modulators as zm
     cm = plugins
     cm.add_chain(1, midi_chan=0)
@@ -232,7 +232,7 @@ def test_a_local_midi_cc_takes_its_chains_midi(state_manager, plugins):
     dev.set_value(1)
     assert proc.zm_device == zm.CC_DEVICE_CHAIN
     chain = cm.get_chain(1)
-    assert state_manager.modulation.zm_midi_spec(proc) == ("chain", 1) and chain.midi_in
+    assert state_manager.modulation.zm_midi_spec(proc) == ("chain_cc", (1, 0)) and chain.zmop_index is not None
     assert proc.get_state()["engine_state"] == {"device": zm.CC_DEVICE_CHAIN}
     screens = proc.engine._ctrl_screens
     assert screens == [["MIDI CC", ["cc", "channel", "device", "smooth_time"]]]

@@ -338,24 +338,60 @@ def test_midi_inputs_follow_the_chain_and_the_cc_device(world, manager, renderer
     assert renderer.zms[zm_entry(manager, note)[0]]["midi"] == -1
 
 
-def test_a_cc_with_the_chain_input_reads_its_chains_zmop(world, manager, renderer):
+def test_a_cc_with_the_chain_input_reads_the_devices_routed_to_its_chain(world, manager, renderer):
+    """The chain input: the input devices routed to the chain's zmop, on the chain's channel (a synth
+    chain's zmop drops CCs, so not its output); the renderer's channel follows the chain's while the
+    CC's own channel is any"""
     from zyngine import zynmod_modulators as zmm
     chain = mod_chain(zmop=None)
     cc = zm_proc(world, "CC", 52, chain)
     cc.engine.set_device(cc, zmm.CC_DEVICE_CHAIN)
     assert manager.zm_midi_spec(cc) is None                 # no channel, no input
     assert manager.get_renderer_midi_routes() == ()
-    chain.zmop_index, chain.midi_in = 4, ["ZynMidiRouter:ch4_out"]
+    chain.zmop_index, chain.midi_in, chain.midi_chan = 4, ["ZynMidiRouter:ch4_out"], 2
     manager.poll_renderer(force=True)
-    assert manager.zm_midi_spec(cc) == ("chain", 7)
+    spec = ("chain_cc", (7, 2))
+    assert manager.zm_midi_spec(cc) == spec
     routes = dict(manager.get_renderer_midi_routes())
-    assert set(routes) == {("chain", 7)}
-    assert renderer.zms[zm_entry(manager, cc)[0]]["midi"] == int(routes[("chain", 7)].rsplit("_", 1)[1])
-    # it reads the chain's zmop: ZynMidiRouter in the loop check, as the note modulators
-    assert manager._source_client(manager.get_source("zm:52:out")) == "ZynMidiRouter"
-    # back to any device
+    assert set(routes) == {spec}
+    slot = zm_entry(manager, cc)[0]
+    assert renderer.zms[slot]["midi"] == int(routes[spec].rsplit("_", 1)[1])
+    assert renderer.zms[slot]["params"]["channel"] == 3.0   # the chain's channel 3 (index 2)
+    # it reads input devices: no ZynMidiRouter in the loop check
+    assert manager._source_client(manager.get_source("zm:52:out")) == "zm:52"
+    # the chain's channel changes: the spec and the renderer's channel follow
+    chain.midi_chan = 5
+    manager.poll_renderer(force=True)
+    assert manager.zm_midi_spec(cc) == ("chain_cc", (7, 5)) and renderer.zms[slot]["params"]["channel"] == 6.0
+    # its own channel wins over the chain's
+    cc.controllers_dict["channel"].set_value("10")
+    assert renderer.zms[slot]["params"]["channel"] == 10.0
+    cc.controllers_dict["channel"].set_value("any")
+    assert renderer.zms[slot]["params"]["channel"] == 6.0
+    # back to any device: its channel "any" again
     cc.engine.set_device(cc, None)
     assert set(dict(manager.get_renderer_midi_routes())) == {("devices", None)}
+    assert renderer.zms[slot]["params"]["channel"] == 0.0
+
+
+def test_autoconnect_resolves_a_cc_chain_input_to_the_devices_routed_to_the_chain(monkeypatch):
+    from zynautoconnect import zynthian_autoconnect as zac
+    chain = types.SimpleNamespace(zmop_index=3, midi_in=["ZynMidiRouter:ch3_out"])
+    devs = [types.SimpleNamespace(name=f"a2j:{i}", aliases=[f"ALSA:/dev/{i}/in"]) for i in range(3)]
+    devs += [None, zac.fake_port("CV/Gate")]
+    routed = {(3, 0), (3, 2), (3, 4)}
+    monkeypatch.setattr(zac, "chain_manager", types.SimpleNamespace(get_chain=lambda cid: chain if cid == 7 else None),
+                        raising=False)
+    monkeypatch.setattr(zac, "devices_in", devs, raising=False)
+    monkeypatch.setattr(zac, "lib_zyncore", types.SimpleNamespace(
+        zmop_get_route_from=lambda iz, i: 1 if (iz, i) in routed else 0), raising=False)
+    routes = ((("chain_cc", (7, 0)), "zynmod:midi_in_0"), (("chain_cc", (8, 0)), "zynmod:midi_in_1"))
+    monkeypatch.setattr(zac, "state_manager",
+                        types.SimpleNamespace(modulation=types.SimpleNamespace(get_renderer_midi_routes=lambda: routes)),
+                        raising=False)
+    required = {"zynmod:midi_in_0": set(), "zynmod:midi_in_1": set()}
+    zac.add_renderer_midi_routes(required)
+    assert required == {"zynmod:midi_in_0": {"a2j:0", "a2j:2"}, "zynmod:midi_in_1": set()}
 
 
 def test_cc_smoothing_is_a_renderer_parameter(world, manager, renderer):

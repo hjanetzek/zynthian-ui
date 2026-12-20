@@ -629,13 +629,17 @@ output choice, a slot's Lanes page) shows the short name.
     zynthian's internal sources by what they are (**"Step sequencer"** for `zynseq:output`, **"SMF
     player"** for `zynsmf:midi_out`), else the port's friendly alias; a stored device that isn't
     present shows "(away)";
-  - **"chain":** the CC from the modulator's own chain's MIDI, the chain's zmop as the note
-    modulators hear it (a local modulator's instrument chain, a modulation chain's channel): a clip
-    playing on that chain drives it without picking a device, and nothing from other channels does.
-    Stored as the device `":chain"` (`zm.CC_DEVICE_CHAIN`, engine_state); the renderer's MIDI spec is
-    `("chain", id)`, none while the chain has no MIDI channel; Python's fallback takes the CCs of the
-    chain's channel from any input. A CC the chain's zmop filters (one MIDI-learned from zynseq
-    becomes "UI only" in the router) doesn't reach it;
+  - **"chain":** the CC from the modulator's own chain's MIDI: the input devices routed to the
+    chain (the chain's MIDI input routing, `zmop_get_route_from`) on the chain's channel (a local
+    modulator's instrument chain, a modulation chain's channel; "all channels": any). A clip playing
+    on that chain drives it without picking a device, and nothing from other channels does. Not the
+    zmop's output: a synth chain's zmop drops CCs (`FLAG_ZMOP_DROPCC`, also zynseq's; they reach the
+    synth's learned controllers through the UI path). Stored as the device `":chain"`
+    (`zm.CC_DEVICE_CHAIN`, engine_state); the renderer's MIDI spec is `("chain_cc", (chain id,
+    channel))`, none while the chain has no zmop or channel; while the CC's own channel is "any" the
+    renderer's channel parameter is the chain's (`_zm_param_value`), so a chain's channel change
+    follows at the next poll. Python's fallback takes the CCs of the chain's channel from any input
+    (without the routing).
   - **"any":** every input device, zynseq and the SMF player included **from the first autoconnect
     run** (`add_internal_midi_devices()` puts them into `devices_in` before the renderer's MIDI
     routes are resolved; CV/Gate's stand-in has no JACK port and isn't routed);

@@ -563,8 +563,9 @@ cycle, at the note's frame; synced LFOs follow the JACK transport. Python's mode
   zmop of the modulator's chain (`("chain", id)`, the chain's `midi_in`: a modulation chain's, or
   an instrument chain's for its local modulators, [modulation.md](modulation.md) "Local
   modulators"), a MIDI CC from its device
-  (`("device", uid)`), all inputs (`("devices", None)`) or, with the input "chain", its chain's zmop
-  as the notes; one renderer MIDI input per spec.
+  (`("device", uid)`), all inputs (`("devices", None)`) or, with the input "chain", the inputs
+  routed to its chain on the chain's channel (`("chain_cc", (id, channel))`: a synth chain's zmop
+  drops CCs, so not the zmop's output); one renderer MIDI input per spec.
   `get_renderer_midi_routes()`: autoconnect resolves the specs at every MIDI run
   (`add_renderer_midi_routes`), so they follow zmops and devices. A chain's MIDI channel or a CC's
   device changing: the next poll configures again.

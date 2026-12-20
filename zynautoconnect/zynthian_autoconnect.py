@@ -993,8 +993,9 @@ def add_internal_midi_devices():
 
 def add_renderer_midi_routes(required_routes):
     """Routes into the modulation renderer's MIDI inputs (zynmod:midi_in_N, docs/zynmod.md "M2b"):
-    a modulation chain's zmop output (its ZM modulators taking notes), a MIDI input device or all of
-    them (MIDI CC modulators), resolved here so they follow zmops and devices coming and going"""
+    a modulation chain's zmop output (its ZM modulators taking notes), a MIDI input device, all of
+    them, or the ones routed to a chain (MIDI CC modulators), resolved here so they follow zmops,
+    devices and routing coming and going"""
     try:
         modulation = getattr(state_manager, "modulation", None)
         get = getattr(modulation, "get_renderer_midi_routes", None)
@@ -1017,6 +1018,20 @@ def add_renderer_midi_routes(required_routes):
         elif kind == "devices":
             # (not CV/Gate's stand-in: no JACK port)
             srcs = [p.name for p in devices_in if p is not None and not isinstance(p, fake_port)]
+        elif kind == "chain_cc":
+            # a MIDI CC's chain input: the devices routed to the chain's zmop (the modulator filters
+            # the chain's channel; the zmop's own output drops CCs in synth chains)
+            chain = chain_manager.get_chain(arg[0])
+            iz = getattr(chain, "zmop_index", None)
+            if iz is not None and iz >= 0:
+                for i, p in enumerate(devices_in):
+                    if p is None or isinstance(p, fake_port):
+                        continue
+                    try:
+                        if lib_zyncore.zmop_get_route_from(iz, i) > 0:
+                            srcs.append(p.name)
+                    except Exception:
+                        pass
         for src in srcs:
             required_routes[dst].add(src)
 

@@ -1830,15 +1830,22 @@ class ModulationManager:
     @staticmethod
     def zm_midi_spec(proc):
         """Where a ZM modulator's MIDI comes from (the renderer's MIDI input routes): ("chain", chain
-        id) for notes (MIDI note, retrigger) and a MIDI CC whose input is "chain" from its chain's
-        zmop, ("device", uid) or ("devices", None) for a MIDI CC's device or any; None without (a
-        chain without a channel)"""
+        id) for notes (MIDI note, retrigger) from its chain's zmop; ("device", uid) or ("devices",
+        None) for a MIDI CC's device or any; ("chain_cc", (chain id, MIDI channel)) for a MIDI CC whose
+        input is "chain": the devices routed to the chain, its channel; None without (a chain without
+        a channel)"""
         kind = getattr(getattr(proc, "engine", None), "kind", None)
-        uid = getattr(proc, "zm_device", None) if kind == "CC" else None
-        if kind == "CC" and uid != CC_DEVICE_CHAIN:
-            return ("device", uid) if uid else ("devices", None)
-        # (notes, and a MIDI CC whose input is its chain: the chain's zmop)
         chain = getattr(proc, "chain", None)
+        if kind == "CC":
+            uid = getattr(proc, "zm_device", None)
+            if uid != CC_DEVICE_CHAIN:
+                return ("device", uid) if uid else ("devices", None)
+            # its chain's MIDI: the input devices routed to the chain's zmop, on the chain's channel (not
+            # the zmop's output: a synth chain's zmop drops CCs, FLAG_ZMOP_DROPCC)
+            chan = getattr(chain, "midi_chan", None)
+            if chain is None or getattr(chain, "zmop_index", None) is None or chan is None:
+                return None
+            return ("chain_cc", (chain.chain_id, chan))
         if chain is not None and getattr(chain, "zmop_index", None) is not None and getattr(chain, "midi_in", None):
             return ("chain", chain.chain_id)
         return None
@@ -1876,8 +1883,17 @@ class ModulationManager:
                     todo.append(nxt)
         return ""
 
-    @staticmethod
-    def _zm_push_params(r, slot, proc):
+    def _zm_param_value(self, proc, symbol, zctrl):
+        """A ZM parameter's value for the renderer: the controller's send value; a MIDI CC whose input
+        is its chain listens to the chain's channel while its own channel is any"""
+        value = float(zctrl.get_send_value())
+        if symbol == "channel" and value == 0:
+            spec = self.zm_midi_spec(proc)
+            if spec and spec[0] == "chain_cc" and 0 <= spec[1][1] < 16:
+                return float(spec[1][1] + 1)
+        return value
+
+    def _zm_push_params(self, r, slot, proc):
         """A ZM modulator's parameters: its controllers' send values (zm_param_changed keeps them)"""
         from zynlibs.zynmod.zynmod import ZM_PARAMS
         for symbol in ZM_PARAMS:
@@ -1885,7 +1901,7 @@ class ModulationManager:
             if z is None:
                 continue
             try:
-                r.set_zm_param(slot, symbol, float(z.get_send_value()))
+                r.set_zm_param(slot, symbol, self._zm_param_value(proc, symbol, z))
             except (TypeError, ValueError) as e:
                 logging.warning(f"ZM {proc.name}: {symbol} => {e}")
 
@@ -1901,7 +1917,7 @@ class ModulationManager:
         from zynlibs.zynmod.zynmod import ZM_PARAMS
         if zctrl.symbol in ZM_PARAMS:
             try:
-                r.set_zm_param(entry[0], zctrl.symbol, float(zctrl.get_send_value()))
+                r.set_zm_param(entry[0], zctrl.symbol, self._zm_param_value(proc, zctrl.symbol, zctrl))
             except (TypeError, ValueError):
                 pass
         elif zctrl.symbol == "device" and self.zm_midi_spec(proc) != entry[1][0]:
@@ -2412,6 +2428,10 @@ class ModulationManager:
             if midi != entry[1]:
                 r.set_zm_midi(entry[0], midi[1])
                 self._r_zm[pid] = (entry[0], midi, proc)
+                z = proc.controllers_dict.get("channel")
+                if z is not None:
+                    # (a CC with the chain input follows the chain's channel)
+                    r.set_zm_param(entry[0], "channel", self._zm_param_value(proc, "channel", z))
         # New expanders, their parameters; the poly modulators follow them
         for mcid, (ichain, synth, cfg) in want_x.items():
             entry = self._r_exp.get(mcid)

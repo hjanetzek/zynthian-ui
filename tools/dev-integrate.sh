@@ -1,22 +1,23 @@
 #!/bin/sh
-usage_text='Put a finished feature branch on dev and record which feature its commits belong to, so a
-placement can first sort dev into one strand per feature on top of main and then check which
-groups can move further down (docs/rebasing-onto-upstream.md "Strands").
+usage_text='Put a finished feature branch on dev and mark where it ends, so a placement can first sort
+dev into one strand per feature on top of main and then check which groups can move further
+down (docs/rebasing-onto-upstream.md "Strands").
 
-Usage: dev-integrate.sh [-n FEATURE] BRANCH          fast-forward dev to BRANCH, or cherry-pick
-                                                     BRANCH'"'"'s own commits onto dev when dev moved on
-       dev-integrate.sh -m FEATURE COMMIT|RANGE...   only record FEATURE for commits already on dev
-       dev-integrate.sh -l [RANGE]                   dev'"'"'s commits with their feature (default main..dev)
+Usage: dev-integrate.sh [-n FEATURE] BRANCH     fast-forward dev to BRANCH, or cherry-pick BRANCH'"'"'s
+                                                own commits onto dev when dev moved on
+       dev-integrate.sh -m FEATURE [COMMIT]     mark the commits since the previous marker (up to
+                                                COMMIT, default dev'"'"'s head) as FEATURE
+       dev-integrate.sh -l [RANGE]              dev'"'"'s commits with their feature (default main..dev)
 
-  -n FEATURE  the feature name to record (default: the branch name)
+  -n FEATURE  the feature name (default: the branch name)
 
-The feature is a git note in refs/notes/features ("feature: NAME"); the repository config
-(notes.rewriteRef, notes.rewrite.rebase/amend) carries it through rebases and amends, and
-notes.displayRef shows it in git log. Run in the worktree that has dev checked out; its working
-tree must be clean (untracked files are fine). Pushes nothing.'
+A feature marker is a local branch feature/NAME at the last commit of the feature'"'"'s segment on
+dev; its commits are those after the previous marker (or main). A feature that comes back later
+gets feature/NAME.2, .3, ... The repository config rebase.updateRefs=true moves the markers along
+when dev is rebased. Run in the worktree that has dev checked out; its working tree must be clean
+(untracked files are fine). Pushes nothing.'
 set -eu
 usage() { echo "$usage_text"; exit "${1:-0}"; }
-ref=refs/notes/features
 feature= mode=integrate
 while getopts n:m:lh o; do
 	case $o in
@@ -29,28 +30,35 @@ while getopts n:m:lh o; do
 done
 shift $((OPTIND - 1))
 
-mark() { # COMMIT...: record $feature
-	for c do git notes --ref=$ref add -f -m "feature: $feature" "$c" >/dev/null; done
-}
-commits() { # ARG: a commit or a range (A..B)
-	case $1 in *..*) git rev-list --reverse "$1" ;; *) git rev-parse --verify -q "$1^{commit}" ;; esac
+# marker FEATURE COMMIT: feature/FEATURE, or .N when that name already marks another segment
+marker() {
+	name=feature/$1 n=1
+	while git rev-parse -q --verify "refs/heads/$name" >/dev/null &&
+		[ "$(git rev-parse "refs/heads/$name")" != "$(git rev-parse "$2")" ]; do
+		n=$((n + 1)) name=feature/$1.$n
+	done
+	git branch -f "$name" "$2" >/dev/null
+	echo "$name"
 }
 
 case $mode in
 list)
-	for c in $(git rev-list --reverse "${1:-main..dev}"); do
-		f=$(git notes --ref=$ref show "$c" 2>/dev/null | sed -n 's/^feature: //p' | head -n 1)
-		printf '%-28s %s\n' "${f:--}" "$(git log -1 --format='%h %s' "$c")"
+	range=${1:-main..dev}
+	marks=$(git for-each-ref --format='%(objectname) %(refname:strip=3)' 'refs/heads/feature/')
+	pending=
+	for c in $(git rev-list --reverse "$range"); do
+		pending="$pending $c"
+		f=$(echo "$marks" | awk -v c="$c" '$1 == c { print $2; exit }')
+		[ -n "$f" ] || continue
+		for p in $pending; do printf '%-30s %s\n' "$f" "$(git log -1 --format='%h %s' "$p")"; done
+		pending=
 	done
+	for p in $pending; do printf '%-30s %s\n' "-" "$(git log -1 --format='%h %s' "$p")"; done
 	exit 0 ;;
 mark)
-	[ $# -ge 1 ] || usage 1
-	for a do
-		cs=$(commits "$a") || { echo "dev-integrate.sh: no commit $a" >&2; exit 1; }
-		# shellcheck disable=SC2086
-		mark $cs
-	done
-	echo "feature $feature recorded on $(for a do commits "$a"; done | wc -l) commit(s)"
+	[ $# -le 1 ] || usage 1
+	c=$(git rev-parse --verify -q "${1:-dev}^{commit}") || { echo "dev-integrate.sh: no commit ${1:-dev}" >&2; exit 1; }
+	echo "$(marker "$feature" "$c") -> $(git rev-parse --short "$c")"
 	exit 0 ;;
 esac
 
@@ -63,8 +71,7 @@ feature=${feature:-$branch}
 tip=$(git rev-parse --verify -q "$branch^{commit}") || { echo "dev-integrate.sh: no branch $branch" >&2; exit 1; }
 old=$(git rev-parse dev)
 if git merge-base --is-ancestor dev "$tip"; then
-	new=$(git rev-list --reverse "$old..$tip")
-	[ -n "$new" ] || { echo "dev-integrate.sh: $branch has nothing beyond dev"; exit 0; }
+	[ "$tip" != "$old" ] || { echo "dev-integrate.sh: $branch has nothing beyond dev"; exit 0; }
 	git merge -q --ff-only "$tip"
 	how=fast-forward
 else
@@ -73,12 +80,9 @@ else
 	[ -n "$picks" ] || { echo "dev-integrate.sh: $branch has nothing beyond dev"; exit 0; }
 	# shellcheck disable=SC2086
 	git cherry-pick $picks >/dev/null || {
-		echo "dev-integrate.sh: the cherry-pick stopped (conflict): resolve and git cherry-pick --continue," >&2
-		echo "then record the feature: dev-integrate.sh -m $feature $old..dev" >&2
+		echo "dev-integrate.sh: the cherry-pick stopped (conflict): resolve, git cherry-pick --continue," >&2
+		echo "then mark it: dev-integrate.sh -m $feature" >&2
 		exit 1; }
-	new=$(git rev-list --reverse "$old..dev")
 	how="cherry-picked (dev had moved on: new hashes)"
 fi
-# shellcheck disable=SC2086
-mark $new
-echo "dev $(git rev-parse --short "$old") -> $(git rev-parse --short dev): $branch, $(echo "$new" | wc -l) commit(s), $how; feature $feature recorded"
+echo "dev $(git rev-parse --short "$old") -> $(git rev-parse --short dev): $branch, $(git rev-list --count "$old..dev") commit(s), $how; $(marker "$feature" dev)"

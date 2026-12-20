@@ -1135,8 +1135,13 @@ class zynthian_state_manager:
                         if id != chain_id:
                             del state["zs3"][zs3]["chains"][id]
                     if "modulation" in state["zs3"][zs3]:
+                        # The chain's bindings: a target in the chain and a source of it (its local
+                        # modulators, docs/modulation.md "Local modulators"; its Lua Sources' lanes)
+                        # or of no processor; sources of other chains' processors would name
+                        # nothing (or another processor) where the chain is loaded
                         state["zs3"][zs3]["modulation"]["bindings"] = [
-                            b for b in state["zs3"][zs3]["modulation"]["bindings"] if b["target"][0] in procs]
+                            b for b in state["zs3"][zs3]["modulation"]["bindings"]
+                            if b["target"][0] in procs and self._source_in(b.get("source"), procs)]
                         if "cv_bases" in state["zs3"][zs3]["modulation"]:
                             state["zs3"][zs3]["modulation"]["cv_bases"] = {
                                 k: v for k, v in state["zs3"][zs3]["modulation"]["cv_bases"].items()
@@ -1170,6 +1175,15 @@ class zynthian_state_manager:
             return False
 
         self.end_busy("export chain")
+        return True
+
+    @staticmethod
+    def _source_in(source_id, procs):
+        """True if a binding's source belongs to one of procs (processor ids), or names no
+        processor ("proc:<id>:...", "zm:<id>:..." name one)"""
+        parts = str(source_id).split(":", 2)
+        if len(parts) == 3 and parts[0] in ("proc", "zm"):
+            return parts[1] in {str(p) for p in procs}
         return True
 
     def save_snapshot(self, fpath, extra_data=None):
@@ -1296,6 +1310,11 @@ class zynthian_state_manager:
                                     proc_map[old_proc_id] = new_proc_id
                                     new_proc_id += 1
                                 chain_state["slots"][slot] = new_procs
+                        # Local modulators (docs/modulation.md "Local modulators"): their processor ids
+                        for chain_state in state["chains"].values():
+                            if "modulators" in chain_state:
+                                chain_state["modulators"] = [proc_map[str(pid)] for pid in chain_state["modulators"]
+                                                             if str(pid) in proc_map]
                         # Chain controllers: their references by processor id
                         for chain_state in state["chains"].values():
                             if "zctrls" in chain_state:

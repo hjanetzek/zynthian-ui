@@ -508,11 +508,14 @@ class Modulator:
     # Note input
 
     def note_on(self, note, velocity, t, chan=0):
-        for ev in self.allocator.note_on(note, velocity, chan):
+        # (the channel only where it matters: allocators of the first interface take none)
+        evs = self.allocator.note_on(note, velocity, chan) if chan else self.allocator.note_on(note, velocity)
+        for ev in evs:
             self.voice_event(ev, t)
 
     def note_off(self, note, t, chan=0):
-        for ev in self.allocator.note_off(note, chan):
+        evs = self.allocator.note_off(note, chan) if chan else self.allocator.note_off(note)
+        for ev in evs:
             self.voice_event(ev, t)
 
     def sustain(self, on, t):

@@ -4,7 +4,7 @@
 # The native modulation renderer (docs/zynmod.md): a JACK client in
 # zynthian's process applying modulation bindings per sample, to LV2 CV
 # inputs (its CV outputs) and jalv controls (jalv's automation rings),
-# rendering the ZM modulators (LFO, Random, MIDI CC, MIDI note, Envelope) with MIDI
+# rendering the ZM modulators (LFO, Random, MIDI CC, MIDI note, Envelope, Slew) with MIDI
 # at its frames and the JACK transport, and the MPE expanders (a poly
 # modulation chain's voices: notes and per-voice expression on MPE member
 # channels to a synth). Python only configures it (slots,
@@ -33,8 +33,8 @@ import ctypes
 import logging
 
 # zynmod.h
-ZYNMOD_VERSION = 6
-MAX_SOURCES = 64
+ZYNMOD_VERSION = 7
+MAX_SOURCES = 96
 MAX_CV_IN = 32
 MAX_ZM = 32
 MAX_MIDI_IN = 16
@@ -64,15 +64,20 @@ ALLOC_LEGATO = 1
 VEV_KINDS = {1: "on", 2: "off", 3: "keyup", 4: "pressure"}
 
 # ZM modulators (zynmod.h ZYNMOD_ZM_*), their parameters (the controllers' symbols) and outputs
-ZM_KINDS = {"LFO": 0, "Random": 1, "CC": 2, "Note": 3, "Envelope": 4}
+ZM_KINDS = {"LFO": 0, "Random": 1, "CC": 2, "Note": 3, "Envelope": 4, "Slew": 5}
 ZM_PARAMS = ("rate", "sync", "division", "polarity", "retrigger", "shape", "phase", "smoothing", "seed", "cc",
              "channel", "pitch_low", "pitch_high",
              # the Envelope's
              "mode", "attack", "hold", "decay", "sustain", "release", "attack_curve", "decay_curve",
              "release_curve", "vel_amount", "key_track", "key_center",
              # the MIDI CC's
-             "smooth_time")
-ZM_OUTPUTS = {"out": 0, "gate": 0, "velocity": 1, "pitch": 2, "aftertouch": 3}
+             "smooth_time",
+             # the MIDI note's (key tracking, note age)
+             "key_span", "age_time",
+             # the Slew's
+             "input", "rise", "fall", "slew_mode")
+ZM_OUTPUTS = {"out": 0, "gate": 0, "velocity": 1, "pitch": 2, "aftertouch": 3, "keytrack": 4, "release_vel": 5,
+              "age": 6, "random": 7}
 
 CURVES = {"linear": 0, "exp": 1, "log": 2}
 MODES = {"modulate": 0, "set": 1}
@@ -142,10 +147,10 @@ class ExpanderStats(ctypes.Structure):
 
 
 class VoiceEventC(ctypes.Structure):
-    """zm_voice_event (8 bytes)"""
+    """zm_voice_event (9 bytes)"""
     _fields_ = [("kind", ctypes.c_uint8), ("voice", ctypes.c_uint8), ("note", ctypes.c_uint8),
                 ("velocity", ctypes.c_uint8), ("legato", ctypes.c_uint8), ("chan", ctypes.c_uint8),
-                ("value", ctypes.c_uint8), ("steal", ctypes.c_uint8)]
+                ("value", ctypes.c_uint8), ("steal", ctypes.c_uint8), ("rvel", ctypes.c_uint8)]
 
 
 RT_PROBE = ctypes.CFUNCTYPE(None, ctypes.c_int)
@@ -422,7 +427,7 @@ class Renderer:
     # ZM modulators (docs/zynmod.md "M2b")
 
     def add_zm(self, kind):
-        """A ZM modulator of kind ("LFO", "Random", "CC", "Note", "Envelope"): the slot, or < 0"""
+        """A ZM modulator of kind ("LFO", "Random", "CC", "Note", "Envelope", "Slew"): the slot, or < 0"""
         return self.lib.zynmod_zm_add(ZM_KINDS[kind])
 
     def remove_zm(self, slot):
@@ -600,7 +605,7 @@ class Renderer:
 
 def alloc_run(lib, kind, voices, options, events, max_out=4096):
     """The C allocator alone: events [(status, d1, d2)] => [dict(kind, voice, note, velocity, legato,
-    chan, value, steal)]"""
+    chan, value, steal, rvel)]"""
     n = len(events)
     buf = (ctypes.c_uint8 * max(1, 3 * n))(*[b for e in events for b in e])
     out = (VoiceEventC * max_out)()

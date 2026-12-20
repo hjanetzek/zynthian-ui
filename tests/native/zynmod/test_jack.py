@@ -376,7 +376,7 @@ for k in range(4):
     binds += [r.add_binding(s, t, 0.5, "linear", "modulate") for s in srcs[:2] for t in tgts[8:]]
     # ZM modulators (M2b): every kind, a MIDI input, their outputs to targets, a cascade
     mi = r.add_midi_in()
-    zms = [r.add_zm(kind) for kind in ("LFO", "Random", "CC", "Note", "LFO", "Envelope")]
+    zms = [r.add_zm(kind) for kind in ("LFO", "Random", "CC", "Note", "LFO", "Envelope", "Slew")]
     for z in zms:
         r.set_zm_midi(z, mi)
     r.set_zm_param(zms[0], "sync", 1)
@@ -389,6 +389,12 @@ for k in range(4):
     att = zynmod.Map(); att.vmin, att.vmax, att.vmid, att.kind = 0.0, 0.05, 0.025, zynmod.MAP_LINEAR
     binds += [r.add_binding(zsrc[1], r.add_zm_target(zms[5], "attack", att, 0.01), 0.5)]
     binds += [r.add_binding(zs, tgts[i], 0.2) for i, zs in enumerate(zsrc)]
+    # the Note's new outputs; a Slew following an expander with its input per voice (the note's key
+    # tracking), a mono one would read the same input
+    nsrc = [r.add_zm_source(zms[3], o) for o in ("keytrack", "release_vel", "age", "random")]
+    sin = zynmod.Map(); sin.vmin, sin.vmax, sin.vmid, sin.kind = -1.0, 1.0, 0.0, zynmod.MAP_LINEAR
+    binds += [r.add_binding(nsrc[0], r.add_zm_target(zms[6], "input", sin, 0.0), 0.5)]
+    binds += [r.add_binding(nsrc[i], tgts[8 + i], 0.2) for i in range(4)]
     # an MPE expander: poly modulators, per-voice targets, reductions, notes from a JACK client
     x = r.add_expander()
     r.set_expander_param(x, "voices", 4)

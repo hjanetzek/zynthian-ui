@@ -103,12 +103,14 @@ void zm_state_init(zm_state* st) {
     memset(st, 0, sizeof *st);
     st->epoch = epoch;
     zm_alloc_init(&st->alloc, ZM_ALLOC_MONO);
-    for (int v = 0; v < ZYNMOD_ZM_MAX_VOICES; ++v)
+    for (int v = 0; v < ZYNMOD_ZM_MAX_VOICES; ++v) {
         st->nv[v].note = -1;
+        st->nv[v].rvel = -1;
+    }
 }
 
 int zm_outputs(int kind) {
-    return kind == ZYNMOD_ZM_NOTE ? 4 : 1;
+    return kind == ZYNMOD_ZM_NOTE ? 8 : 1;
 }
 
 static inline double par(const zm_params* p, int k, uint32_t i) {
@@ -116,9 +118,15 @@ static inline double par(const zm_params* p, int k, uint32_t i) {
 }
 
 int zm_bipolar(int kind, int output, const zm_params* p) {
-    (void)output;
-    if (kind == ZYNMOD_ZM_LFO || kind == ZYNMOD_ZM_RANDOM || kind == ZYNMOD_ZM_ENV)
+    if (kind == ZYNMOD_ZM_LFO || kind == ZYNMOD_ZM_RANDOM || kind == ZYNMOD_ZM_ENV || kind == ZYNMOD_ZM_SLEW)
         return pyint(par(p, ZYNMOD_ZP_POLARITY, 0)) == 0;
+    if (kind == ZYNMOD_ZM_NOTE) {
+        /* NoteModel.is_bipolar: key tracking always, the random output by its polarity */
+        if (output == ZYNMOD_ZO_KEYTRACK)
+            return 1;
+        if (output == ZYNMOD_ZO_RANDOM)
+            return pyint(par(p, ZYNMOD_ZP_POLARITY, 0)) == 0;
+    }
     return 0;
 }
 
@@ -205,7 +213,7 @@ static int note_input(zm_state* st, const zm_midi_ev* e, zm_voice_event* out, in
     if (type == 0x90 && d2 > 0)
         return zm_alloc_note_on(&st->alloc, d1, d2, out);
     if (type == 0x80 || type == 0x90)
-        return zm_alloc_note_off(&st->alloc, d1, out);
+        return zm_alloc_note_off(&st->alloc, d1, type == 0x80 ? d2 : ZM_RELEASE_VEL, out);
     if (type == 0xB0 && (d1 == 120 || d1 == 123))
         return zm_alloc_all_off(&st->alloc, out);
     if (!is_note_model)
@@ -222,19 +230,26 @@ static int note_input(zm_state* st, const zm_midi_ev* e, zm_voice_event* out, in
     return 0;
 }
 
-/* NoteModel.voice_event */
-static void note_voice_event(zm_state* st, const zm_voice_event* ev) {
-    if (ev->voice >= zm_alloc_voice_count(&st->alloc) || ev->voice >= ZYNMOD_ZM_MAX_VOICES)
-        return;
-    zm_note_voice* v = &st->nv[ev->voice];
-    if (ev->kind == ZM_VEV_ON) {
-        if (!ev->legato)
+/* NoteModel.voice_event: on: the gate, the note, its velocity, its time, a new note count (age and
+   random restart; a legato note keeps the pressure); off: the gate closes, the release velocity
+   (not a steal's); keyup (the pedal holds the gate): the release velocity; pressure (poly) */
+static void note_apply(zm_note_voice* v, const zm_voice_event* x, double t) {
+    if (x->kind == ZM_VEV_ON) {
+        if (!x->legato)
             v->pressure = 0;
         v->gate = 1;
-        v->note = ev->note;
-        v->velocity = ev->velocity;
-    } else if (ev->kind == ZM_VEV_OFF) {
+        v->note = x->note;
+        v->velocity = x->velocity;
+        v->t_on = t;
+        v->count++;
+    } else if (x->kind == ZM_VEV_OFF) {
         v->gate = 0;
+        if (!x->steal)
+            v->rvel = x->rvel;
+    } else if (x->kind == ZM_VEV_KEYUP) {
+        v->rvel = x->rvel;
+    } else if (x->kind == ZM_VEV_PRESSURE) {
+        v->pressure = x->value > 127 ? 127 : x->value;
     }
 }
 
@@ -244,6 +259,75 @@ static inline double pitch_value(int note, int lo, int hi) {
         return note >= hi ? 1.0 : 0.0;
     double v = (double)(note - lo) / (double)(hi - lo);
     return v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v);
+}
+
+static inline int clampi(int v, int lo, int hi) {
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+/* NoteModel.value: voice vo's outputs at sample i (time t) into o[] (NULL: not needed) */
+static inline void note_write(const zm_note_voice* v, int vo, const zm_params* p, uint32_t i, double t,
+                              double* const* o) {
+    int have = v->note >= 0;
+    if (o[ZYNMOD_ZO_GATE])
+        o[ZYNMOD_ZO_GATE][i] = v->gate ? 1.0 : 0.0;
+    if (o[ZYNMOD_ZO_VELOCITY])
+        o[ZYNMOD_ZO_VELOCITY][i] = have ? v->velocity / 127.0 : 0.0;
+    if (o[ZYNMOD_ZO_PITCH])
+        o[ZYNMOD_ZO_PITCH][i] = have ? pitch_value(v->note, pyint(par(p, ZYNMOD_ZP_PITCH_LOW, i)),
+                                                   pyint(par(p, ZYNMOD_ZP_PITCH_HIGH, i)))
+                                     : 0.0;
+    if (o[ZYNMOD_ZO_AFTERTOUCH])
+        o[ZYNMOD_ZO_AFTERTOUCH][i] = v->pressure / 127.0;
+    if (o[ZYNMOD_ZO_KEYTRACK]) {
+        double y = 0.0;
+        if (have) {
+            int center = clampi(pyint(par(p, ZYNMOD_ZP_KEY_CENTER, i)), 0, 127);
+            double span = par(p, ZYNMOD_ZP_KEY_SPAN, i);
+            if (!(span > 0.0))
+                span = 1.0;
+            y = (double)(v->note - center) / span;
+            y = y < -1.0 ? -1.0 : (y > 1.0 ? 1.0 : y);
+        }
+        o[ZYNMOD_ZO_KEYTRACK][i] = y;
+    }
+    if (o[ZYNMOD_ZO_RELEASE_VEL])
+        o[ZYNMOD_ZO_RELEASE_VEL][i] = v->rvel >= 0 ? v->rvel / 127.0 : 0.0;
+    if (o[ZYNMOD_ZO_AGE]) {
+        double y = 0.0;
+        if (have) {
+            double T = par(p, ZYNMOD_ZP_AGE_TIME, i);
+            if (T > 0.0) {
+                y = (t - v->t_on) / T;
+                y = y >= 1.0 ? 1.0 : y;
+            } else
+                y = 1.0;
+        }
+        o[ZYNMOD_ZO_AGE][i] = y;
+    }
+    if (o[ZYNMOD_ZO_RANDOM]) {
+        double y = 0.0;
+        if (have) {
+            uint32_t seed = zynmod_voice_seed((uint32_t)pyint(par(p, ZYNMOD_ZP_SEED, i)), vo);
+            y = zynmod_hash_unit(seed, (int64_t)v->count);
+            if (pyint(par(p, ZYNMOD_ZP_POLARITY, i)) == 0)
+                y = y * 2.0 - 1.0;
+        }
+        o[ZYNMOD_ZO_RANDOM][i] = y;
+    }
+}
+
+/* The first samples with a value: gate and aftertouch always; release velocity after the first
+   release; the others after the first note */
+static inline void note_first_valid(int* f, int fv, int fr) {
+    f[ZYNMOD_ZO_GATE] = 0;
+    f[ZYNMOD_ZO_VELOCITY] = fv;
+    f[ZYNMOD_ZO_PITCH] = fv;
+    f[ZYNMOD_ZO_AFTERTOUCH] = 0;
+    f[ZYNMOD_ZO_KEYTRACK] = fv;
+    f[ZYNMOD_ZO_RELEASE_VEL] = fr;
+    f[ZYNMOD_ZO_AGE] = fv;
+    f[ZYNMOD_ZO_RANDOM] = fv;
 }
 
 /* ---------------------------------------------------------------------------------------------
@@ -303,10 +387,6 @@ static const int env_params[] = {ZYNMOD_ZP_ENV_MODE, ZYNMOD_ZP_ATTACK, ZYNMOD_ZP
                                  ZYNMOD_ZP_DECAY_CURVE, ZYNMOD_ZP_RELEASE_CURVE, ZYNMOD_ZP_VEL_AMOUNT,
                                  ZYNMOD_ZP_KEY_TRACK, ZYNMOD_ZP_KEY_CENTER, ZYNMOD_ZP_RETRIGGER,
                                  ZYNMOD_ZP_POLARITY};
-
-static inline int clampi(int v, int lo, int hi) {
-    return v < lo ? lo : (v > hi ? hi : v);
-}
 
 static void eset_eval(zm_eset* s, const zm_params* p, uint32_t i) {
     s->mode = clampi(pyint(par(p, ZYNMOD_ZP_ENV_MODE, i)), 0, 2);
@@ -621,36 +701,84 @@ static void render_cc(zm_state* st, const zm_params* p, const zm_clock* ck, cons
     first_valid[0] = fv;
 }
 
-static void render_note(zm_state* st, const zm_params* p, const zm_midi_ev* ev, int n_ev, uint32_t n,
-                        double* const* out, int* first_valid) {
+static void render_note(zm_state* st, const zm_params* p, const zm_clock* ck, const zm_midi_ev* ev, int n_ev,
+                        uint32_t n, double* const* out, int* first_valid) {
     zm_voice_event vev[ZM_ALLOC_MAX_EVENTS];
     zm_note_voice* v = &st->nv[0];
     int e = 0;
-    int fv = v->note >= 0 ? 0 : (int)n;
+    int fv = v->note >= 0 ? 0 : (int)n, fr = v->rvel >= 0 ? 0 : (int)n;
     for (uint32_t i = 0; i < n; ++i) {
+        double t = (double)(ck->frame + i) / ck->rate;
         for (; e < n_ev && ev[e].frame <= i; ++e) {
             int k = note_input(st, &ev[e], vev, 1);
             for (int j = 0; j < k; ++j)
-                note_voice_event(st, &vev[j]);
+                if (vev[j].voice == 0)
+                    note_apply(v, &vev[j], t);
         }
         if (v->note >= 0 && fv == (int)n)
             fv = (int)i;
-        if (out[ZYNMOD_ZO_GATE])
-            out[ZYNMOD_ZO_GATE][i] = v->gate ? 1.0 : 0.0;
-        if (out[ZYNMOD_ZO_VELOCITY])
-            out[ZYNMOD_ZO_VELOCITY][i] = v->note >= 0 ? v->velocity / 127.0 : 0.0;
-        if (out[ZYNMOD_ZO_PITCH])
-            out[ZYNMOD_ZO_PITCH][i] =
-                v->note >= 0 ? pitch_value(v->note, pyint(par(p, ZYNMOD_ZP_PITCH_LOW, i)),
-                                           pyint(par(p, ZYNMOD_ZP_PITCH_HIGH, i)))
-                             : 0.0;
-        if (out[ZYNMOD_ZO_AFTERTOUCH])
-            out[ZYNMOD_ZO_AFTERTOUCH][i] = v->pressure / 127.0;
+        if (v->rvel >= 0 && fr == (int)n)
+            fr = (int)i;
+        note_write(v, 0, p, i, t, out);
     }
-    first_valid[ZYNMOD_ZO_GATE] = 0;
-    first_valid[ZYNMOD_ZO_VELOCITY] = fv;
-    first_valid[ZYNMOD_ZO_PITCH] = fv;
-    first_valid[ZYNMOD_ZO_AFTERTOUCH] = 0;
+    note_first_valid(first_valid, fv, fr);
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * Slew (zynmod_modulators.SlewModel): the output moves to its input at the rise / fall time,
+ * linear or exponential; closed form from the last input change (x, y0, t0)
+ * ------------------------------------------------------------------------------------------- */
+
+static inline double slew_value(const zm_slew_voice* v, double rise, double fall, int expo, double t) {
+    double d = v->x - v->y0;
+    if (d == 0.0)
+        return v->x;
+    double T = d > 0.0 ? rise : fall;
+    if (!(T > 0.0))
+        return v->x;
+    if (!expo) {
+        double step = (t - v->t0) / T;
+        if (d > 0.0) {
+            double y = v->y0 + step;
+            return y < v->x ? y : v->x;
+        }
+        double y = v->y0 - step;
+        return y > v->x ? y : v->x;
+    }
+    return v->x + (v->y0 - v->x) * exp(-(t - v->t0) / T);
+}
+
+/* SlewModel.set_input: a new input re-anchors at the current value (no jump); the first one is
+   taken at once */
+static inline void slew_input(zm_slew_voice* v, double x, double rise, double fall, int expo, double t) {
+    if (!v->have) {
+        v->have = 1;
+        v->x = v->y0 = x;
+        v->t0 = t;
+        return;
+    }
+    if (x != v->x) {
+        v->y0 = slew_value(v, rise, fall, expo, t);
+        v->t0 = t;
+        v->x = x;
+    }
+}
+
+/* One slew voice over n samples (its input: in, NULL: the parameter) */
+static void render_slew_voice(zm_slew_voice* v, const zm_params* p, const zm_clock* ck, const double* in,
+                              uint32_t n, double* out) {
+    for (uint32_t i = 0; i < n; ++i) {
+        double t = (double)(ck->frame + i) / ck->rate;
+        double rise = nonneg(par(p, ZYNMOD_ZP_RISE, i)), fall = nonneg(par(p, ZYNMOD_ZP_FALL, i));
+        int expo = pyint(par(p, ZYNMOD_ZP_SLEW_MODE, i)) != 0;
+        double x = clamp11(in ? in[i] : par(p, ZYNMOD_ZP_SLEW_IN, i));
+        slew_input(v, x, rise, fall, expo, t);
+        double y = slew_value(v, rise, fall, expo, t);
+        if (pyint(par(p, ZYNMOD_ZP_POLARITY, i)) != 0)
+            y = clamp01(y);
+        if (out)
+            out[i] = y;
+    }
 }
 
 void zm_render(int kind, zm_state* st, const zm_params* p, const zm_clock* ck, const zm_midi_ev* ev, int n_ev,
@@ -665,11 +793,15 @@ void zm_render(int kind, zm_state* st, const zm_params* p, const zm_clock* ck, c
         render_cc(st, p, ck, ev, n_ev, n, out[0], first_valid);
         break;
     case ZYNMOD_ZM_NOTE:
-        render_note(st, p, ev, n_ev, n, out, first_valid);
+        render_note(st, p, ck, ev, n_ev, n, out, first_valid);
         break;
     case ZYNMOD_ZM_ENV:
         first_valid[0] = 0;
         render_env(st, p, ck, ev, n_ev, n, out[0]);
+        break;
+    case ZYNMOD_ZM_SLEW:
+        first_valid[0] = 0;
+        render_slew_voice(&st->slew[0], p, ck, NULL, n, out[0]);
         break;
     default:
         for (int o = 0; o < ZYNMOD_ZM_OUTPUTS; ++o) {
@@ -695,45 +827,29 @@ void zm_render_poly(int kind, zm_state* st, const zm_params* p, const zm_clock* 
                 continue;
             zm_note_voice* v = &st->nv[vo];
             double* const* o = &out[vo * ZYNMOD_ZM_OUTPUTS];
-            int fv = v->note >= 0 ? 0 : (int)n;
+            int fv = v->note >= 0 ? 0 : (int)n, fr = v->rvel >= 0 ? 0 : (int)n;
             int e = 0;
             for (uint32_t i = 0; i < n; ++i) {
-                for (; e < n_ev && ev[e].frame <= i; ++e) {
-                    const zm_voice_event* x = &ev[e].ev;
-                    if (x->voice != vo)
-                        continue;
-                    if (x->kind == ZM_VEV_ON) {
-                        /* NoteModel.voice_event */
-                        if (!x->legato)
-                            v->pressure = 0;
-                        v->gate = 1;
-                        v->note = x->note;
-                        v->velocity = x->velocity;
-                    } else if (x->kind == ZM_VEV_OFF) {
-                        v->gate = 0;
-                    } else if (x->kind == ZM_VEV_PRESSURE) {
-                        v->pressure = x->value > 127 ? 127 : x->value;
-                    }
-                }
+                double t = (double)(ck->frame + i) / ck->rate;
+                for (; e < n_ev && ev[e].frame <= i; ++e)
+                    if (ev[e].ev.voice == vo)
+                        note_apply(v, &ev[e].ev, t);
                 if (v->note >= 0 && fv == (int)n)
                     fv = (int)i;
-                if (o[ZYNMOD_ZO_GATE])
-                    o[ZYNMOD_ZO_GATE][i] = v->gate ? 1.0 : 0.0;
-                if (o[ZYNMOD_ZO_VELOCITY])
-                    o[ZYNMOD_ZO_VELOCITY][i] = v->note >= 0 ? v->velocity / 127.0 : 0.0;
-                if (o[ZYNMOD_ZO_PITCH])
-                    o[ZYNMOD_ZO_PITCH][i] =
-                        v->note >= 0 ? pitch_value(v->note, pyint(par(p, ZYNMOD_ZP_PITCH_LOW, i)),
-                                                   pyint(par(p, ZYNMOD_ZP_PITCH_HIGH, i)))
-                                     : 0.0;
-                if (o[ZYNMOD_ZO_AFTERTOUCH])
-                    o[ZYNMOD_ZO_AFTERTOUCH][i] = v->pressure / 127.0;
+                if (v->rvel >= 0 && fr == (int)n)
+                    fr = (int)i;
+                note_write(v, vo, p, i, t, o);
             }
-            int* f = &first_valid[vo * ZYNMOD_ZM_OUTPUTS];
-            f[ZYNMOD_ZO_GATE] = 0;
-            f[ZYNMOD_ZO_VELOCITY] = fv;
-            f[ZYNMOD_ZO_PITCH] = fv;
-            f[ZYNMOD_ZO_AFTERTOUCH] = 0;
+            note_first_valid(&first_valid[vo * ZYNMOD_ZM_OUTPUTS], fv, fr);
+        }
+        return;
+    }
+    if (kind == ZYNMOD_ZM_SLEW) {
+        for (int vo = 0; vo < voices; ++vo) {
+            if (!(active & (1u << vo)))
+                continue;
+            first_valid[vo * ZYNMOD_ZM_OUTPUTS] = 0;
+            render_slew_voice(&st->slew[vo], p, ck, p->pv_in ? p->pv_in[vo] : NULL, n, out[vo * ZYNMOD_ZM_OUTPUTS]);
         }
         return;
     }

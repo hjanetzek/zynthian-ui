@@ -1344,19 +1344,17 @@ static void x_reset(rt_exp_state* x, int slot) {
     x->init = 1;
 }
 
-/* The allocator's voice events of an input event at frame f: the member channels' notes, the
-   voices' incoming expression at a note on (its channel's), the poly modulators' events. relvel:
-   the note off's velocity for its key (-1: none) */
-static void x_note_events(rt_exp_state* x, int slot, uint32_t f, const zm_voice_event* ev, int k, int relvel,
-                          uint16_t relkey) {
+/* The allocator's voice events of an input event at frame f: the member channels' notes (a note
+   off with its release velocity: the event's rvel, X_RELEASE_VEL for a steal), the voices' incoming
+   expression at a note on (its channel's), the poly modulators' events */
+static void x_note_events(rt_exp_state* x, int slot, uint32_t f, const zm_voice_event* ev, int k) {
     for (int j = 0; j < k; ++j) {
         const zm_voice_event* e = &ev[j];
         int v = e->voice;
         uint8_t ch = (uint8_t)((v + 1) & 0x0F);
-        uint16_t key = (uint16_t)((e->chan << 7) | e->note);
         if (e->kind == ZM_VEV_OFF || e->kind == ZM_VEV_KEYUP) {
             if (x->midi_note[v] >= 0) {
-                int vel = relvel >= 0 && key == relkey && !e->steal ? relvel : X_RELEASE_VEL;
+                int vel = e->steal ? X_RELEASE_VEL : e->rvel;
                 x_out3(x, slot, f, 0, (uint8_t)(0x80 | ch), (uint8_t)x->midi_note[v], (uint8_t)vel, 3);
                 x->midi_note[v] = -1;
             }
@@ -1421,13 +1419,13 @@ static void x_input_event(rt_exp_state* x, int slot, uint32_t f, const uint8_t* 
         if (d2 > 0) {
             atomic_fetch_add_explicit(&xs_notes_in[slot], 1, memory_order_relaxed);
             k = zm_alloc_note_on_ch(&x->alloc, c, d1, d2, ev);
-            x_note_events(x, slot, f, ev, k, -1, 0);
+            x_note_events(x, slot, f, ev, k);
             return;
         }
         /* fall through: a note off */
     case 0x80:
-        k = zm_alloc_note_off_ch(&x->alloc, c, d1, ev);
-        x_note_events(x, slot, f, ev, k, type == 0x80 ? d2 : X_RELEASE_VEL, (uint16_t)((c << 7) | d1));
+        k = zm_alloc_note_off_ch(&x->alloc, c, d1, type == 0x80 ? d2 : X_RELEASE_VEL, ev);
+        x_note_events(x, slot, f, ev, k);
         return;
     case 0xA0: {
         int v = zm_alloc_voice_of_ch(&x->alloc, c, d1);
@@ -1462,13 +1460,13 @@ static void x_input_event(rt_exp_state* x, int slot, uint32_t f, const uint8_t* 
             return;
         case 64:
             k = zm_alloc_sustain(&x->alloc, d2 >= 64, ev);
-            x_note_events(x, slot, f, ev, k, -1, 0);
+            x_note_events(x, slot, f, ev, k);
             x_out3(x, slot, f, 0, 0xB0, d1, d2, 3);
             return;
         case 120:
         case 123:
             k = zm_alloc_all_off(&x->alloc, ev);
-            x_note_events(x, slot, f, ev, k, -1, 0);
+            x_note_events(x, slot, f, ev, k);
             x_out3(x, slot, f, 0, 0xB0, d1, d2, 3);
             return;
         case 121:
@@ -1541,7 +1539,7 @@ static void x_cycle_begin(const table* t, int xi, uint32_t nframes) {
     if (voices != x->voices || legato != x->legato) {
         /* a new voice count or mode: the notes end, the voices start over */
         int k = zm_alloc_all_off(&x->alloc, ev);
-        x_note_events(x, slot, 0, ev, k, -1, 0);
+        x_note_events(x, slot, 0, ev, k);
         int was = x->voices;
         x_configure(x, slot);
         if (voices != was)
@@ -1727,18 +1725,34 @@ static inline int x_message(int dim, int cc, double value, double bend_range, ui
    expander's poly sources: the voice's values; other sources: their own), plus its incoming
    expression's deviation from rest; an event where it changed at the update frames (every
    ZYNMOD_EP_STEP frames), always at a note on, and where the incoming value changed */
+/* A voice's view of the rows (the callback's): the expander xi's poly sources with that voice's values,
+   the other sources as they are */
+static const double* xv_rows[N_ROWS];
+static int xv_fv[N_ROWS];
+
+static void x_voice_rows(const table* t, int xi, int v) {
+    int nrows = t->n_src + t->n_red;
+    for (int s = 0; s < nrows; ++s) {
+        const t_src* ts = &t->src[s];
+        if (ts->kind == SRC_ZM && ts->poly && ts->exp == xi) {
+            xv_rows[s] = pvbuf[ts->pslot][v];
+            xv_fv[s] = pvvalid[ts->pslot][v];
+        } else {
+            xv_rows[s] = rows[s];
+            xv_fv[s] = nvalid[s];
+        }
+    }
+}
+
 static void x_chunk_output(const table* t, int xi, uint32_t o, uint32_t n, uint64_t frame, const double* dep,
                            const double* base, const double* base_pos, const zynmod_range* const* ranges) {
     static double xvals[ZYNMOD_MPE_DIMS][ZYNMOD_CHUNK];
-    static const double* vrows[N_ROWS];
-    static int vfv[N_ROWS];
     const t_exp* te = &t->exp[xi];
     int slot = te->slot;
     rt_exp_state* x = &rt_exp[slot];
     double sp = x_par(slot, ZYNMOD_EP_STEP);
     uint64_t step = sp >= 1.0 ? (uint64_t)sp : 1;
     double bend_range = x_par(slot, ZYNMOD_EP_BEND_RANGE);
-    int nrows = t->n_src + t->n_red;
     int xc0 = x->xc_pos;
     while (xc0 < x->n_xc && x->xc[xc0].frame < o)
         ++xc0;
@@ -1752,22 +1766,13 @@ static void x_chunk_output(const table* t, int xi, uint32_t o, uint32_t n, uint6
                     x->in_val[v][x->xc[j].dim] = x->xc[j].value;
             continue;
         }
-        for (int s = 0; s < nrows; ++s) {
-            const t_src* ts = &t->src[s];
-            if (ts->kind == SRC_ZM && ts->poly && ts->exp == xi) {
-                vrows[s] = pvbuf[ts->pslot][v];
-                vfv[s] = pvvalid[ts->pslot][v];
-            } else {
-                vrows[s] = rows[s];
-                vfv[s] = nvalid[s];
-            }
-        }
+        x_voice_rows(t, xi, v);
         for (int d = 0; d < te->n_dims; ++d) {
             int k = te->tgt[d];
             if (k >= 0) {
                 const t_tgt* tg = &t->tgt[k];
                 double pos = base_pos[k], bv = base[k];
-                render_chunk(tg, &t->bind[tg->b0], &dep[tg->b0], base[k], base_pos[k], vrows, ranges, vfv, n,
+                render_chunk(tg, &t->bind[tg->b0], &dep[tg->b0], base[k], base_pos[k], xv_rows, ranges, xv_fv, n,
                              xvals[d], &pos, &bv);
                 if (v == newest) {
                     rt_tgt_state* st = &rt_tgt[tg->slot];
@@ -2014,6 +2019,7 @@ static void process_table(const table* t, uint32_t nframes, uint64_t frame) {
         for (int z = 0; z < t->n_zm; ++z) {
             const t_zm* tz = &t->zm[z];
             zm_params prm;
+            prm.pv_in = NULL;
             for (int p = 0; p < ZYNMOD_ZP_COUNT; ++p) {
                 prm.base[p] = zbase[z][p];
                 prm.pv[p] = NULL;
@@ -2035,6 +2041,24 @@ static void process_table(const table* t, uint32_t nframes, uint64_t frame) {
                         pouts[v * ZYNMOD_ZM_OUTPUTS + q] = s >= 0 ? pvbuf[t->src[s].pslot][v] : NULL;
                         pfv[v * ZYNMOD_ZM_OUTPUTS + q] = (int)n;
                     }
+                if (tz->kind == ZYNMOD_ZM_SLEW && tz->ptgt[ZYNMOD_ZP_SLEW_IN] >= 0) {
+                    /* a poly Slew: its input per voice, the binding with each voice's sources (the
+                       expander's poly sources per voice, the others as they are), as an MPE target */
+                    static double slew_in[ZYNMOD_ZM_MAX_VOICES][ZYNMOD_CHUNK];
+                    static const double* slew_rows[ZYNMOD_ZM_MAX_VOICES];
+                    int k = tz->ptgt[ZYNMOD_ZP_SLEW_IN];
+                    const t_tgt* tg = &t->tgt[k];
+                    for (int v = 0; v < x->voices && v < ZYNMOD_ZM_MAX_VOICES; ++v) {
+                        slew_rows[v] = slew_in[v];
+                        if (!((x->active >> v) & 1u))
+                            continue;
+                        x_voice_rows(t, tz->exp, v);
+                        double pos = base_pos[k], bv = base[k];
+                        render_chunk(tg, &t->bind[tg->b0], &dep[tg->b0], base[k], base_pos[k], xv_rows, ranges, xv_fv,
+                                     n, slew_in[v], &pos, &bv);
+                    }
+                    prm.pv_in = slew_rows;
+                }
                 zm_render_poly(tz->kind, &rt_zm[tz->slot], &prm, &ck, x->cvev, x->n_cvev, x->voices, x->active, n,
                                pouts, pfv);
                 for (int q = 0; q < ZYNMOD_ZM_OUTPUTS; ++q) {
@@ -2907,14 +2931,19 @@ static const double zm_defaults[ZYNMOD_ZP_COUNT] = {
     [ZYNMOD_ZP_ENV_MODE] = 0.0,   [ZYNMOD_ZP_ATTACK] = 0.01,   [ZYNMOD_ZP_HOLD] = 0.0,
     [ZYNMOD_ZP_DECAY] = 0.3,      [ZYNMOD_ZP_SUSTAIN] = 0.7,   [ZYNMOD_ZP_RELEASE] = 0.5,
     [ZYNMOD_ZP_ATTACK_CURVE] = 0.0, [ZYNMOD_ZP_DECAY_CURVE] = 0.5, [ZYNMOD_ZP_RELEASE_CURVE] = 0.5,
-    [ZYNMOD_ZP_VEL_AMOUNT] = 0.5, [ZYNMOD_ZP_KEY_TRACK] = 0.0, [ZYNMOD_ZP_KEY_CENTER] = 60.0};
+    [ZYNMOD_ZP_VEL_AMOUNT] = 0.5, [ZYNMOD_ZP_KEY_TRACK] = 0.0, [ZYNMOD_ZP_KEY_CENTER] = 60.0,
+    /* the MIDI CC's, the MIDI note's (its polarity, the random output's: unipolar, set at the add) */
+    [ZYNMOD_ZP_SMOOTH_TIME] = 0.0, [ZYNMOD_ZP_KEY_SPAN] = 60.0, [ZYNMOD_ZP_AGE_TIME] = 1.0,
+    /* the Slew's (zynmod_modulators.SlewModel) */
+    [ZYNMOD_ZP_SLEW_IN] = 0.0,    [ZYNMOD_ZP_RISE] = 0.1,      [ZYNMOD_ZP_FALL] = 0.1,
+    [ZYNMOD_ZP_SLEW_MODE] = 1.0};
 
 static int slot_free_zm(int i) {
     return !zms[i].used && !zms[i].removed && !zms[i].zombie_gen;
 }
 
 int zynmod_zm_add(int kind) {
-    if (kind < ZYNMOD_ZM_LFO || kind > ZYNMOD_ZM_ENV)
+    if (kind < ZYNMOD_ZM_LFO || kind > ZYNMOD_ZM_SLEW)
         return -2;
     pthread_mutex_lock(&cfg_lock);
     int slot = -1;
@@ -2933,7 +2962,7 @@ int zynmod_zm_add(int kind) {
         zms[slot].exp = -1;
         for (int p = 0; p < ZYNMOD_ZP_COUNT; ++p)
             ad_store(&zm_par[slot][p], zm_defaults[p]);
-        if (kind == ZYNMOD_ZM_ENV)
+        if (kind == ZYNMOD_ZM_ENV || kind == ZYNMOD_ZM_NOTE)
             ad_store(&zm_par[slot][ZYNMOD_ZP_POLARITY], 1.0);
         atomic_fetch_add(&zm_epoch[slot], 1);
         dirty = 1;
@@ -4035,13 +4064,13 @@ int zynmod_alloc_run(int kind, int voices, int options, const uint8_t* events, i
         if (type == 0x90 && d2 > 0)
             k = zm_alloc_note_on_ch(&a, c, d1, d2, ev);
         else if (type == 0x80 || type == 0x90)
-            k = zm_alloc_note_off_ch(&a, c, d1, ev);
+            k = zm_alloc_note_off_ch(&a, c, d1, type == 0x80 ? d2 : ZM_RELEASE_VEL, ev);
         else if (type == 0xB0 && d1 == 64)
             k = zm_alloc_sustain(&a, d2 >= 64, ev);
         else if (type == 0xB0 && (d1 == 120 || d1 == 123))
             k = zm_alloc_all_off(&a, ev);
         for (int j = 0; j < k && total < max_out; ++j)
-            memcpy(&out[8 * total++], &ev[j], 8);
+            memcpy(&out[sizeof(zm_voice_event) * total++], &ev[j], sizeof(zm_voice_event));
     }
     return total;
 }

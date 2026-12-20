@@ -69,7 +69,12 @@ typedef struct {
     uint8_t chan;                        /* poly: the note's input channel */
     uint8_t value;                       /* PRESSURE: 0..127 */
     uint8_t steal;                       /* poly ON/OFF: a steal (OFF: the stolen note's) */
+    uint8_t rvel;                        /* OFF, KEYUP: the release velocity (the note off's; 64 without one:
+                                            a note on with velocity 0, steals, all notes off, a restart) */
 } zm_voice_event;
+
+/* A note off's release velocity without one (MIDI: a note on with velocity 0 means 64) */
+#define ZM_RELEASE_VEL 64
 
 typedef struct {
     int kind;                            /* ZM_ALLOC_* */
@@ -81,6 +86,7 @@ typedef struct {
     /* poly: per voice its key (chan << 7 | note), velocity, state, start and release time */
     uint16_t v_key[ZM_ALLOC_MAX_VOICES];
     uint8_t v_vel[ZM_ALLOC_MAX_VOICES];
+    uint8_t v_rvel[ZM_ALLOC_MAX_VOICES];   /* a sustained voice's key's release velocity (for its OFF) */
     uint8_t v_state[ZM_ALLOC_MAX_VOICES];
     uint32_t v_on[ZM_ALLOC_MAX_VOICES], v_off[ZM_ALLOC_MAX_VOICES];
     uint32_t clock;                      /* counts the allocator's events (the times above) */
@@ -97,11 +103,12 @@ void zm_alloc_init(zm_allocator* a, int kind);
 void zm_alloc_init_poly(zm_allocator* a, int voices, int options);
 int zm_alloc_voice_count(const zm_allocator* a);
 /* Each returns the number of events written to out (ZM_ALLOC_MAX_EVENTS at most). chan: the
-   note's input channel (poly: a key is channel and note; mono ignores it) */
+   note's input channel (poly: a key is channel and note; mono ignores it); rvel: the note off's
+   release velocity (ZM_RELEASE_VEL for a note on with velocity 0), carried by its OFF / KEYUP */
 int zm_alloc_note_on(zm_allocator* a, uint8_t note, uint8_t velocity, zm_voice_event* out);
-int zm_alloc_note_off(zm_allocator* a, uint8_t note, zm_voice_event* out);
+int zm_alloc_note_off(zm_allocator* a, uint8_t note, uint8_t rvel, zm_voice_event* out);
 int zm_alloc_note_on_ch(zm_allocator* a, uint8_t chan, uint8_t note, uint8_t velocity, zm_voice_event* out);
-int zm_alloc_note_off_ch(zm_allocator* a, uint8_t chan, uint8_t note, zm_voice_event* out);
+int zm_alloc_note_off_ch(zm_allocator* a, uint8_t chan, uint8_t note, uint8_t rvel, zm_voice_event* out);
 /* The sustain pedal (poly; mono ignores it) */
 int zm_alloc_sustain(zm_allocator* a, int on, zm_voice_event* out);
 int zm_alloc_all_off(zm_allocator* a, zm_voice_event* out);

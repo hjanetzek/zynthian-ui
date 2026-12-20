@@ -84,11 +84,11 @@ int main(int argc, char** argv) {
                parameters, MIDI inputs */
             double q = frand(&seed);
             if (q < 0.2 && nz < 30) {
-                int z = zynmod_zm_add(rand_r(&seed) % 5);
+                int z = zynmod_zm_add(rand_r(&seed) % (ZYNMOD_ZM_SLEW + 1));
                 if (z >= 0)
                     zms[nz++] = z;
             } else if (q < 0.4 && nz && ns < 60) {
-                int s = zynmod_source_zm(zms[rand_r(&seed) % nz], 0);
+                int s = zynmod_source_zm(zms[rand_r(&seed) % nz], rand_r(&seed) % ZYNMOD_ZM_OUTPUTS);
                 if (s >= 0)
                     srcs[ns++] = s;
             } else if (q < 0.55 && nz && nt < 120) {

@@ -22,15 +22,18 @@ RATE = 48000
 N = 512
 
 
-def py_events(evs):
-    return [(e.kind, e.voice, e.note, e.velocity, bool(e.legato), e.chan, bool(e.steal)) for e in evs]
+def py_events(evs, rvel=False):
+    return [(e.kind, e.voice, e.note, e.velocity, bool(e.legato), e.chan, bool(e.steal))
+            + ((e.rvel if e.kind in ("off", "keyup") else None,) if rvel else ()) for e in evs]
 
 
-def c_events(evs):
+def c_events(evs, rvel=False):
+    """(the release velocity only with rvel, and only for "off" and "keyup")"""
     out = []
     for e in evs:
         kind = zynmod.VEV_KINDS[e["kind"]]
-        out.append((kind, e["voice"], e["note"], e["velocity"], bool(e["legato"]), e["chan"], bool(e["steal"])))
+        out.append((kind, e["voice"], e["note"], e["velocity"], bool(e["legato"]), e["chan"], bool(e["steal"]))
+                   + ((e["rvel"] if kind in ("off", "keyup") else None,) if rvel else ()))
     return out
 
 
@@ -70,7 +73,7 @@ def python_alloc(alloc, stream):
         if kind == 0x90 and d2 > 0:
             out += alloc.note_on(d1, d2, c)
         elif kind in (0x80, 0x90):
-            out += alloc.note_off(d1, c)
+            out += alloc.note_off(d1, c, d2 if kind == 0x80 else zm.RELEASE_VEL)
         elif kind == 0xB0 and d1 == 64:
             out += alloc.sustain(d2 >= 64)
         elif kind == 0xB0 and d1 in (120, 123):
@@ -89,8 +92,8 @@ def test_poly_allocator_parity(zmlib, voices, legato):
     for run in range(20):
         stream = random_stream(rng, 300, chans=(0, 1, 2) if run % 2 else (0,))
         c = c_events(zynmod.alloc_run(zmlib, zynmod.ALLOC_POLY, voices, zynmod.ALLOC_LEGATO if legato else 0, stream,
-                                      max_out=4096))
-        p = py_events(python_alloc(zm.PolyAllocator(voices, legato), stream))
+                                      max_out=4096), rvel=True)
+        p = py_events(python_alloc(zm.PolyAllocator(voices, legato), stream), rvel=True)
         assert c == p, (voices, legato, run)
 
 
@@ -98,9 +101,11 @@ def test_mono_allocator_parity(zmlib):
     rng = random.Random(7)
     for _ in range(20):
         stream = [e for e in random_stream(rng, 300, sustain=False)]
-        c = [(k, v, n if k == "on" else None, vel if k == "on" else None, lg)
-             for (k, v, n, vel, lg, _, _) in c_events(zynmod.alloc_run(zmlib, zynmod.ALLOC_MONO, 1, 0, stream))]
-        p = [(e.kind, e.voice, e.note, e.velocity, bool(e.legato)) for e in python_alloc(zm.MonoAllocator(), stream)]
+        c = [(k, v, n if k == "on" else None, vel if k == "on" else None, lg, rv)
+             for (k, v, n, vel, lg, _, _, rv) in c_events(zynmod.alloc_run(zmlib, zynmod.ALLOC_MONO, 1, 0, stream),
+                                                           rvel=True)]
+        p = [(e.kind, e.voice, e.note, e.velocity, bool(e.legato), e.rvel if e.kind == "off" else None)
+             for e in python_alloc(zm.MonoAllocator(), stream)]
         assert c == p
 
 
@@ -352,8 +357,8 @@ def test_per_voice_note_outputs_parity_with_pressure(offline):
     py = python_voices(lambda a: zm.NoteModel(a), 4, cycles * N, events)
     for o, s in srcs.items():
         cv = [[a for a in vv] for vv in vals[s]]
-        if o in ("velocity", "pitch"):
-            # (C: 0.0 before the voice's first note, where Python has None: no value)
+        if o not in ("gate", "aftertouch"):
+            # (C: 0.0 before the voice's first note or release, where Python has None: no value)
             for v in range(4):
                 for f in range(len(cv[v])):
                     if py[o][v][f] is None:

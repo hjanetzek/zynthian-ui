@@ -51,13 +51,14 @@ extern "C" {
 #endif
 
 /* The ABI version the Python wrapper checks (zynmod.py ZYNMOD_VERSION) */
-#define ZYNMOD_VERSION 6
+#define ZYNMOD_VERSION 7
 
 /* Limits (all memory is allocated before the callback uses it) */
-#define ZYNMOD_MAX_SOURCES 64   /* source slots: 0..ZYNMOD_MAX_CV_IN-1 CV inputs, the others ZM outputs */
+#define ZYNMOD_MAX_SOURCES 96   /* source slots: 0..ZYNMOD_MAX_CV_IN-1 CV inputs, the others ZM outputs */
 #define ZYNMOD_MAX_CV_IN 32
-#define ZYNMOD_MAX_ZM 32        /* ZM modulators (M2b: the built-in LFO, Random, MIDI CC, MIDI note, Envelope) */
-#define ZYNMOD_ZM_OUTPUTS 4     /* outputs of a ZM modulator at most (MIDI note: gate, velocity, pitch, aftertouch) */
+#define ZYNMOD_MAX_ZM 32        /* ZM modulators (the built-in LFO, Random, MIDI CC, MIDI note, Envelope, Slew) */
+#define ZYNMOD_ZM_OUTPUTS 8     /* outputs of a ZM modulator at most (MIDI note: gate, velocity, pitch, aftertouch,
+                                   key tracking, release velocity, note age, per-note random) */
 #define ZYNMOD_ZM_MAX_VOICES 16 /* per-voice state of a ZM modulator (voice 0: mono; an MPE expander's voices: poly) */
 #define ZYNMOD_MAX_MIDI_IN 16   /* MIDI inputs midi_in_N (a modulation chain's zmop, MIDI CC devices) */
 #define ZYNMOD_MIDI_EVENTS 256  /* channel events per MIDI input and cycle at most (the rest are ignored) */
@@ -87,7 +88,8 @@ enum { ZYNMOD_MAP_LINEAR = 0, ZYNMOD_MAP_LOG = 1, ZYNMOD_MAP_TOGGLE = 2, ZYNMOD_
        ZYNMOD_MAP_FIXED = 4 /* no range (paths, triggers): the base, unmodulated */ };
 
 /* ZM modulators (zyngine/zynmod_modulators.py: the same maths, docs/zynmod.md "M2b") */
-enum { ZYNMOD_ZM_LFO = 0, ZYNMOD_ZM_RANDOM = 1, ZYNMOD_ZM_CC = 2, ZYNMOD_ZM_NOTE = 3, ZYNMOD_ZM_ENV = 4 };
+enum { ZYNMOD_ZM_LFO = 0, ZYNMOD_ZM_RANDOM = 1, ZYNMOD_ZM_CC = 2, ZYNMOD_ZM_NOTE = 3, ZYNMOD_ZM_ENV = 4,
+       ZYNMOD_ZM_SLEW = 5 };
 /* Their parameters: the controllers' values (zctrl units: phase in degrees, list indexes...), as the
    ZM engine's send_controller_value gets them */
 enum {
@@ -116,13 +118,22 @@ enum {
     ZYNMOD_ZP_RELEASE_CURVE,
     ZYNMOD_ZP_VEL_AMOUNT,       /* 0..1: the peak is 1 - v + v * velocity / 127 */
     ZYNMOD_ZP_KEY_TRACK,        /* -1..1: times x 2^(-k * (note - centre) / 12) */
-    ZYNMOD_ZP_KEY_CENTER,       /* the note of unscaled times */
+    ZYNMOD_ZP_KEY_CENTER,       /* the note of unscaled times; MIDI note: key tracking's centre */
     /* MIDI CC */
     ZYNMOD_ZP_SMOOTH_TIME,      /* seconds, 0 off: each new CC approached with this time constant */
+    /* MIDI note's outputs (zynmod_modulators.NoteModel; its random output: ZP_SEED, ZP_POLARITY) */
+    ZYNMOD_ZP_KEY_SPAN,         /* semitones: key tracking = (note - centre) / span, clamped to -1..1 */
+    ZYNMOD_ZP_AGE_TIME,         /* seconds: note age = time since the note on / this, capped at 1 (0: 1) */
+    /* Slew (zynmod_modulators.SlewModel) */
+    ZYNMOD_ZP_SLEW_IN,          /* the input (-1..1): a binding target, any source drives it (a cascade) */
+    ZYNMOD_ZP_RISE,             /* seconds: upwards (linear: a change of 1; exponential: the time constant) */
+    ZYNMOD_ZP_FALL,             /* seconds: downwards */
+    ZYNMOD_ZP_SLEW_MODE,        /* 0 linear, 1 exponential */
     ZYNMOD_ZP_COUNT
 };
-/* Outputs: LFO, Random, MIDI CC, Envelope have one (0); MIDI note four */
-enum { ZYNMOD_ZO_GATE = 0, ZYNMOD_ZO_VELOCITY = 1, ZYNMOD_ZO_PITCH = 2, ZYNMOD_ZO_AFTERTOUCH = 3 };
+/* Outputs: LFO, Random, MIDI CC, Envelope, Slew have one (0); MIDI note eight */
+enum { ZYNMOD_ZO_GATE = 0, ZYNMOD_ZO_VELOCITY = 1, ZYNMOD_ZO_PITCH = 2, ZYNMOD_ZO_AFTERTOUCH = 3,
+       ZYNMOD_ZO_KEYTRACK = 4, ZYNMOD_ZO_RELEASE_VEL = 5, ZYNMOD_ZO_AGE = 6, ZYNMOD_ZO_RANDOM = 7 };
 
 /* MPE expanders (docs/zynmod.md "MPE expander"): a per-voice target's dimension */
 enum { ZYNMOD_MPE_PITCH = 0,    /* the member channel's pitch bend: the target's value in semitones */
@@ -398,7 +409,7 @@ int zynmod_offline_capture_voices(int slot);
 int zynmod_offline_source_voice_values(int slot, int voice, double* out, int n);
 /* The allocators alone (parity tests): n MIDI events of 3 bytes (note on/off of any channel, CC64,
    CC120/123) through a fresh allocator (ZM_ALLOC_MONO: voices ignored; ZM_ALLOC_POLY), the voice
-   events into out (8 bytes each: zm_voice_event), max_out at most. Returns their number */
+   events into out (9 bytes each: zm_voice_event), max_out at most. Returns their number */
 int zynmod_alloc_run(int kind, int voices, int options, const uint8_t* events, int n, uint8_t* out, int max_out);
 
 /* The maths alone, for the parity tests against Python: n bindings of one target, sources'

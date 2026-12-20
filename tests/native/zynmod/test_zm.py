@@ -91,7 +91,7 @@ def python_values(model, output, frames, events=None, params=None):
             if ev == 0x9 and d2 > 0:
                 model.note_on(d1, d2, t)
             elif ev in (0x8, 0x9):
-                model.note_off(d1, t)
+                model.note_off(d1, t, rvel=d2 if ev == 0x8 else 64)
             elif ev == 0xD:
                 model.pressure(d1, t)
             elif ev == 0xA:

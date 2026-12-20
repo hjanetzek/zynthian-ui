@@ -79,7 +79,7 @@ def py_env_values(model, frames, events, f0=0):
             if status >> 4 == 0x9 and d2 > 0:
                 model.note_on(d1, d2, t)
             elif status >> 4 in (0x8, 0x9):
-                model.note_off(d1, t)
+                model.note_off(d1, t, rvel=d2 if status >> 4 == 0x8 else 64)
             elif status >> 4 == 0xB and d1 in (120, 123):
                 model.all_off(t)
         vals.append(model.value("out", t, 0))

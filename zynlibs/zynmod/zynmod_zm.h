@@ -55,7 +55,16 @@ typedef struct {
     int note;                   /* -1: none yet */
     int velocity;
     int pressure;
+    int rvel;                   /* the last release's velocity, -1: none yet */
+    double t_on;                /* the last note on's time (note age) */
+    uint32_t count;             /* note ons so far (per-note random: the hash's cycle) */
 } zm_note_voice;
+
+/* A slew voice (SlewModel): the input it moves to (x), from y0 at t0 */
+typedef struct {
+    int have;
+    double x, y0, t0;
+} zm_slew_voice;
 
 /* An envelope voice (EnvVoice): triggered at t_on from level_on, released at t_rel from level_rel */
 typedef struct {
@@ -71,6 +80,7 @@ typedef struct {
     zm_pos pos[ZYNMOD_ZM_MAX_VOICES];
     zm_note_voice nv[ZYNMOD_ZM_MAX_VOICES];
     zm_env_voice env[ZYNMOD_ZM_MAX_VOICES];
+    zm_slew_voice slew[ZYNMOD_ZM_MAX_VOICES];
     uint32_t env_busy;          /* Envelope: the voices not idle at the last rendered sample (a bit each) */
     int cc_have;
     double cc_last;             /* MIDI CC: the latest CC's value (the target) */
@@ -87,6 +97,8 @@ typedef struct {
 typedef struct {
     const double* pv[ZYNMOD_ZP_COUNT];
     double base[ZYNMOD_ZP_COUNT];
+    /* poly Slew: its input per voice (the binding rendered with each voice's sources), NULL: pv / base */
+    const double* const* pv_in;
 } zm_params;
 
 /* A chunk's clock: its first frame (64-bit, the renderer's), the sample rate, the transport's beat
@@ -121,7 +133,8 @@ typedef struct {
    the voice events (frames ascending) of all voices, each applied to its voice at its frame
    before that frame's value (on: retrigger, a note's gate, velocity, pitch, an envelope's trigger;
    off: an envelope's release; pressure); only the voices in active (a bit per voice) are rendered.
-   out[voice * ZYNMOD_ZM_OUTPUTS + o], first_valid likewise. LFO, Random, MIDI note, Envelope;
+   out[voice * ZYNMOD_ZM_OUTPUTS + o], first_valid likewise. LFO, Random, MIDI note, Envelope, Slew
+   (its input per voice: p->pv_in);
    parameters shared, a Random voice's seed zynmod_voice_seed(seed, voice). An Envelope's
    st->env_busy then has the voices whose envelope isn't idle (the expander's release tail) */
 void zm_render_poly(int kind, zm_state* st, const zm_params* p, const zm_clock* ck, const zm_vev_at* ev, int n_ev,

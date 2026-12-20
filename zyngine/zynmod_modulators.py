@@ -9,7 +9,7 @@
 # Voice-capable (design §4.3): a modulator's parameters are shared, its state lives per
 # voice instance (an LFO's phase, the S&H's position, a note's gate, velocity, pitch,
 # aftertouch). Note events reach the voices through a voice allocator (note on/off =>
-# voice index; voice count; priority). M2 has one voice: the mono last-note allocator.
+# voice index; voice count; priority): mono last-note (M2) or poly (the MPE expander).
 #
 # ******************************************************************************
 #
@@ -166,16 +166,23 @@ class VoicePosition:
 # Voice allocation
 # ------------------------------------------------------------------------------
 
+# A note off's release velocity without one (MIDI: a note on with velocity 0 means 64; steals, all
+# notes off and a key's restart use it too)
+RELEASE_VEL = 64
+
+
 class VoiceEvent:
     """What a voice allocator tells the voices: kind "on" (a voice takes a note: legato when
     its gate was open already), "off" (a voice's gate closes), "keyup" (poly: the note's key was
     released while the sustain pedal holds it: the gate stays open); "pressure" (the MPE expander:
     a voice's aftertouch, value 0..127). Poly events also carry the note's input channel (chan)
-    and whether they are a steal's."""
+    and whether they are a steal's. "off" and "keyup" carry the release velocity (rvel: the note
+    off's, RELEASE_VEL without one)."""
 
-    __slots__ = ("kind", "voice", "note", "velocity", "legato", "chan", "steal", "value")
+    __slots__ = ("kind", "voice", "note", "velocity", "legato", "chan", "steal", "value", "rvel")
 
-    def __init__(self, kind, voice, note=None, velocity=None, legato=False, chan=0, steal=False, value=0):
+    def __init__(self, kind, voice, note=None, velocity=None, legato=False, chan=0, steal=False, value=0,
+                 rvel=RELEASE_VEL):
         self.kind = kind
         self.voice = voice
         self.note = note
@@ -184,14 +191,17 @@ class VoiceEvent:
         self.chan = chan
         self.steal = steal
         self.value = value
+        self.rvel = rvel
 
     def key(self):
-        return (self.kind, self.voice, self.note, self.velocity, self.legato, self.chan, self.steal, self.value)
+        return (self.kind, self.voice, self.note, self.velocity, self.legato, self.chan, self.steal, self.value,
+                self.rvel if self.kind in ("off", "keyup") else None)
 
     def __repr__(self):
         extra = f", chan={self.chan}" if self.chan else ""
         extra += ", steal" if self.steal else ""
         extra += f", value={self.value}" if self.kind == "pressure" else ""
+        extra += f", rvel={self.rvel}" if self.kind in ("off", "keyup") else ""
         return f"VoiceEvent({self.kind}, v{self.voice}, note={self.note}, vel={self.velocity}, legato={self.legato}{extra})"
 
     def __eq__(self, other):
@@ -211,8 +221,8 @@ class VoiceAllocator:
         """[VoiceEvent]"""
         raise NotImplementedError
 
-    def note_off(self, note, chan=0):
-        """[VoiceEvent]"""
+    def note_off(self, note, chan=0, rvel=RELEASE_VEL):
+        """[VoiceEvent]; rvel: the note off's release velocity"""
         raise NotImplementedError
 
     def sustain(self, on):
@@ -245,7 +255,7 @@ class MonoAllocator(VoiceAllocator):
         self.held.append((note, velocity))
         return [VoiceEvent("on", 0, note, velocity, legato)]
 
-    def note_off(self, note, chan=0):
+    def note_off(self, note, chan=0, rvel=RELEASE_VEL):
         if not self.held:
             return []
         sounding = self.held[-1][0]
@@ -256,7 +266,7 @@ class MonoAllocator(VoiceAllocator):
         if self.held:
             note, velocity = self.held[-1]
             return [VoiceEvent("on", 0, note, velocity, True)]
-        return [VoiceEvent("off", 0)]
+        return [VoiceEvent("off", 0, rvel=rvel)]
 
     def all_off(self):
         was = bool(self.held)
@@ -294,6 +304,7 @@ class PolyAllocator(VoiceAllocator):
         n = self.voice_count
         self.v_key = [0] * n
         self.v_vel = [0] * n
+        self.v_rvel = [RELEASE_VEL] * n
         self.v_state = [VS_IDLE] * n
         self.v_on = [0] * n
         self.v_off = [0] * n
@@ -331,6 +342,7 @@ class PolyAllocator(VoiceAllocator):
 
     def _release(self, v):
         out = [self._ev("off", v, self.v_key[v], self.v_vel[v])]
+        out[0].rvel = self.v_rvel[v]
         if self.legato and self.stolen:
             key, vel = self.stolen.pop()
             self._take(v, key, vel)
@@ -364,7 +376,7 @@ class PolyAllocator(VoiceAllocator):
         self._take(best, key, velocity)
         return out + [self._ev("on", best, key, velocity, legato=self.legato, steal=True)]
 
-    def note_off(self, note, chan=0):
+    def note_off(self, note, chan=0, rvel=RELEASE_VEL):
         key = self._key(chan, note)
         self.clock += 1
         if self._unsteal(key):
@@ -372,9 +384,12 @@ class PolyAllocator(VoiceAllocator):
         v = next((i for i in range(self.voice_count) if self.v_state[i] == VS_HELD and self.v_key[i] == key), None)
         if v is None:
             return []
+        self.v_rvel[v] = rvel
         if self.sustained:
             self.v_state[v] = VS_SUSTAINED
-            return [self._ev("keyup", v, key, self.v_vel[v])]
+            ev = self._ev("keyup", v, key, self.v_vel[v])
+            ev.rvel = rvel
+            return [ev]
         return self._release(v)
 
     def sustain(self, on):
@@ -457,7 +472,7 @@ class ExpanderInput:
         if kind == 0x90 and d2 > 0:
             return self._notes(a.note_on(d1, d2, chan))
         if kind in (0x80, 0x90):
-            return self._notes(a.note_off(d1, chan))
+            return self._notes(a.note_off(d1, chan, d2 if kind == 0x80 else RELEASE_VEL))
         if kind == 0xA0:
             v = a.voice_of(d1, chan)
             return [] if v is None else [self._pressure(v, d2 / 127.0)]
@@ -513,8 +528,8 @@ class Modulator:
         for ev in evs:
             self.voice_event(ev, t)
 
-    def note_off(self, note, t, chan=0):
-        evs = self.allocator.note_off(note, chan) if chan else self.allocator.note_off(note)
+    def note_off(self, note, t, chan=0, rvel=RELEASE_VEL):
+        evs = self.allocator.note_off(note, chan, rvel)
         for ev in evs:
             self.voice_event(ev, t)
 
@@ -692,25 +707,38 @@ class CCModel(Modulator):
 
 class NoteVoice:
     """A note voice's state: the gate (open while a note is held), the note's velocity and pitch
-    (held after the gate closes), aftertouch"""
+    (held after the gate closes), aftertouch, the last release's velocity (None before), the note
+    on's time (note age) and the note ons so far (per-note random)"""
 
-    __slots__ = ("gate", "note", "velocity", "pressure")
+    __slots__ = ("gate", "note", "velocity", "pressure", "rvel", "t_on", "count")
 
     def __init__(self):
         self.gate = False
         self.note = None
         self.velocity = 0
         self.pressure = 0
+        self.rvel = None
+        self.t_on = 0.0
+        self.count = 0
 
 
-NOTE_OUTPUTS = ("gate", "velocity", "pitch", "aftertouch")
+NOTE_OUTPUTS = ("gate", "velocity", "pitch", "aftertouch", "keytrack", "release_vel", "age", "random")
+# Display names of the outputs whose ids aren't words
+NOTE_OUTPUT_LABELS = {"keytrack": "key tracking", "release_vel": "release velocity", "age": "note age",
+                      "random": "note random"}
 
 
 class NoteModel(Modulator):
     """MIDI notes as sources, through the voice allocator: gate (0/1), velocity (0..1), pitch
     (0..1 across pitch_low..pitch_high, clamped), aftertouch (0..1: channel pressure, or the
-    sounding note's poly pressure). Legato keeps the gate open; velocity and pitch hold after the
-    gate closes (None until the first note)."""
+    sounding note's poly pressure); key tracking ((note - key_center) / key_span, bipolar,
+    clamped to -1..1); release velocity (the last note off's, 0..1, held until the next release;
+    none before the first; a steal's off doesn't count); note age (the time since the note on /
+    age_time, capped at 1; a time of 0: 1); per-note random (a new value at each note on:
+    hash_unit(voice_seed(seed, voice), the voice's note count), unipolar or bipolar). Every "on" is
+    a new note for age and random (legato notes too: per note, not per gate). Legato keeps the gate
+    open; velocity, pitch, key tracking, age and random hold after the gate closes (None until the
+    first note)."""
 
     kind = "note"
     outputs = NOTE_OUTPUTS
@@ -718,6 +746,11 @@ class NoteModel(Modulator):
     def __init__(self, allocator=None):
         self.pitch_low = 0
         self.pitch_high = 127
+        self.key_center = 60
+        self.key_span = 60.0
+        self.age_time = 1.0
+        self.seed = 0
+        self.bipolar = False        # the random output's polarity
         super().__init__(allocator)
 
     def new_voice(self):
@@ -728,6 +761,10 @@ class NoteModel(Modulator):
         return True
 
     def is_bipolar(self, output="out"):
+        if output == "keytrack":
+            return True
+        if output == "random":
+            return self.bipolar
         return False
 
     def voice_event(self, ev, t):
@@ -740,8 +777,14 @@ class NoteModel(Modulator):
             v.gate = True
             v.note = ev.note
             v.velocity = ev.velocity
+            v.t_on = t
+            v.count += 1
         elif ev.kind == "off":
             v.gate = False
+            if not ev.steal:
+                v.rvel = ev.rvel
+        elif ev.kind == "keyup":
+            v.rvel = ev.rvel
         elif ev.kind == "pressure":
             # the MPE expander: the voice's aftertouch (its note's channel or poly pressure)
             v.pressure = max(0, min(127, int(ev.value)))
@@ -763,16 +806,33 @@ class NoteModel(Modulator):
         return max(0.0, min(1.0, (note - lo) / (hi - lo)))
 
     def value(self, output, t, voice=0):
+        if output not in NOTE_OUTPUTS:
+            raise ValueError(f"Unknown output '{output}'")
         v = self.voices[voice]
         if output == "gate":
             return 1.0 if v.gate else 0.0
         if output == "aftertouch":
             return v.pressure / 127.0
+        if output == "release_vel":
+            return None if v.rvel is None else v.rvel / 127.0
+        if v.note is None:
+            return None
         if output == "velocity":
-            return None if v.note is None else v.velocity / 127.0
+            return v.velocity / 127.0
         if output == "pitch":
-            return None if v.note is None else self.pitch_value(v.note)
-        raise ValueError(f"Unknown output '{output}'")
+            return self.pitch_value(v.note)
+        if output == "keytrack":
+            span = float(self.key_span) if self.key_span > 0 else 1.0
+            y = (v.note - self.key_center) / span
+            return -1.0 if y < -1.0 else (1.0 if y > 1.0 else y)
+        if output == "age":
+            T = self.age_time
+            if T > 0.0:
+                y = (t - v.t_on) / T
+                return 1.0 if y >= 1.0 else y
+            return 1.0
+        y = hash_unit(voice_seed(self.seed, voice), v.count)
+        return y * 2.0 - 1.0 if self.bipolar else y
 
 
 # ------------------------------------------------------------------------------
@@ -960,3 +1020,92 @@ class EnvModel(Modulator):
                 v.level_rel = self.level(t, ev.voice)
                 v.t_rel = t
                 v.released = True
+
+
+# ------------------------------------------------------------------------------
+# Slew (lag): the native set's smoothing block (design §2.5). Its input is a controller ("input",
+# -1..1) that any source drives through a binding (a cascade in the renderer); the output moves to
+# the input at the rise / fall time, linear (a change of 1 takes the time) or exponential (the time
+# constant). Closed form from the last input change, as the CC's smoothing.
+# ------------------------------------------------------------------------------
+
+SLEW_MODES = ("linear", "exponential")
+SLEW_LINEAR, SLEW_EXP = range(2)
+
+
+def slew_value(x, y0, t0, rise, fall, mode, t):
+    """The slewed value at t moving from y0 (at t0) to x (zynmod_zm.c slew_value)"""
+    d = x - y0
+    if d == 0.0:
+        return x
+    T = rise if d > 0.0 else fall
+    if not T > 0.0:
+        return x
+    if mode == SLEW_LINEAR:
+        step = (t - t0) / T
+        if d > 0.0:
+            y = y0 + step
+            return y if y < x else x
+        y = y0 - step
+        return y if y > x else x
+    return x + (y0 - x) * math.exp(-(t - t0) / T)
+
+
+class SlewVoice:
+    """A slew voice: its input (x), the value y0 when it came, at t0 (have: an input came)"""
+
+    __slots__ = ("have", "x", "y0", "t0")
+
+    def __init__(self):
+        self.have = False
+        self.x = self.y0 = self.t0 = 0.0
+
+
+class SlewModel(Modulator):
+    """A slew limiter / lag: set_input(x, t) per voice (x clamped to -1..1; a new input continues
+    from the current value, the first one is taken at once), value(t) the output: bipolar -1..1,
+    or unipolar (clamped to 0..1). rise, fall: seconds (0: at once); mode linear or exponential.
+    Per voice when its input is per voice (a poly source of the MPE expander)."""
+
+    kind = "slew"
+
+    def __init__(self, allocator=None):
+        self.rise = 0.1
+        self.fall = 0.1
+        self.mode = SLEW_EXP
+        self.bipolar = True
+        self.input = 0.0
+        super().__init__(allocator)
+
+    def new_voice(self):
+        return SlewVoice()
+
+    def is_bipolar(self, output="out"):
+        return self.bipolar
+
+    def _raw(self, v, t):
+        return slew_value(v.x, v.y0, v.t0, max(0.0, self.rise), max(0.0, self.fall), self.mode, t)
+
+    def set_input(self, x, t, voice=0):
+        x = -1.0 if x < -1.0 else (1.0 if x > 1.0 else float(x))
+        if voice == 0:
+            self.input = x
+        v = self.voices[voice]
+        if not v.have:
+            v.have = True
+            v.x = v.y0 = x
+            v.t0 = t
+            return
+        if x != v.x:
+            v.y0 = self._raw(v, t)
+            v.t0 = t
+            v.x = x
+
+    def value(self, output, t, voice=0):
+        v = self.voices[voice]
+        if not v.have:
+            self.set_input(self.input, t, voice)
+        y = self._raw(v, t)
+        if not self.bipolar:
+            y = 0.0 if y < 0.0 else (1.0 if y > 1.0 else y)
+        return y

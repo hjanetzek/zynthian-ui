@@ -1,6 +1,6 @@
 # Modulation bindings on controllers
 
-A modulation source (a ZM modulator's output: LFO, Random, MIDI CC, MIDI note; the Anton
+A modulation source (a ZM modulator's output: LFO, Random, MIDI CC, MIDI note, Envelope; the Anton
 engine's lanes; a plugin's CV output) moves a
 controller's value **around its base**, at up to 100 Hz, without changing the base. Learned MIDI
 CCs set a controller absolutely; a binding in `modulate` mode adds to it. Plan: electra-one
@@ -59,7 +59,7 @@ While modulated, zynthian owns the base: a plugin GUI change of that parameter i
 
 - `ModulationSource`: an id, a name, `bipolar` (-1..1) or unipolar (0..1), `push(value)` (any
   thread, any rate: only the latest value counts), an optional `owner` (the processor providing it).
-- `ZMSource`: an output of a **ZM modulator** (LFO, Random, MIDI CC, MIDI note), `zm:<proc
+- `ZMSource`: an output of a **ZM modulator** (LFO, Random, MIDI CC, MIDI note, Envelope), `zm:<proc
   id>:<output>`, owned by its processor in a modulation chain or an instrument chain ("ZM
   modulators", "Local modulators" below). They
   replace the manager's former built-in `LFOSource` and `MidiCCSource` (M2, no migration).
@@ -523,7 +523,7 @@ tests `tests/unit/test_qt_chain_pane_modulation.py`):
 
 The **ZM engine** (`zyngine/zynthian_engine_zynmod_modulators.py`, design §1.2 and "M2
 decisions"): built-in modulators, one processor each, **in modulation chains and instrument
-chains** (local modulators; `add_processor` refuses them in Main, mixbuses and without a chain). Engine keys `ZM/LFO`, `ZM/Random`, `ZM/CC`, `ZM/Note`
+chains** (local modulators; `add_processor` refuses them in Main, mixbuses and without a chain). Engine keys `ZM/LFO`, `ZM/Random`, `ZM/CC`, `ZM/Note`, `ZM/Envelope`
 (type `"Modulator"`, built in: `zynthian_lv2.zm_engine_entries()`, never saved to the engine
 config), one engine instance per kind for all its processors (`zyngines["ZM/LFO"]`). Processors
 are named by kind and number ("LFO 1", "LFO 2"; the lowest free number).
@@ -547,6 +547,7 @@ output choice, a slot's Lanes page) shows the short name.
 | Random (S&H) | rate, smoothing (0..1 of a cycle: smoothstep from the last value), tempo sync, division, polarity, seed (0-65535), retrigger | `out` |
 | MIDI CC | CC (0-119), channel (any, 1-16), device (any, the inputs present) | `out` (0..1) |
 | MIDI note | pitch low, pitch high (the range the pitch output spans) | `gate`, `velocity`, `pitch`, `aftertouch` (0..1) |
+| Envelope (AHDSR) | attack, hold, decay, release (a list: 0, 1 ms ... 30 s), sustain (0..1), attack / decay / release curve (−1..1: 0 linear, + fast start, − slow start), mode (AHDSR, AD one-shot, AR), retrigger (from current, reset, legato), velocity (0..1: its part of the peak), polarity (unipolar by default), key tracking (−1..1 of an octave's halving), key centre | `out` (0..1) |
 
 - **Sources:** `zm:<proc id>:<output>`, `kind` `zm_lfo`, `zm_random`, `zm_cc`, `zm_note`, owned
   by the processor (so the strip's amount and hold apply), named after it ("LFO 1", "MIDI Note 1:
@@ -582,6 +583,12 @@ output choice, a slot's Lanes page) shows the short name.
   none) from any input the UI's MIDI path sees.
 - **Retrigger:** a voice that starts (a note on with the gate closed) restarts the LFO at its
   phase; legato notes don't. Random takes its next value at once (the sequence goes on).
+- **Envelope** ([zynmod.md](zynmod.md) "The ZM Envelope"): gated by the chain's notes (local
+  modulator, a modulation chain's MIDI) with last-note priority, per voice in an MPE expander. Its
+  page "Envelope" draws the envelope (the controllers' `envelope` phases: the widget of LV2
+  envelopes, `EnvelopeView`; a time list by its position, so milliseconds and seconds share the
+  width); dragging a phase changes it. Category "Envelope" in Add Modulator and ADD → Modulation.
+  Without the renderer Python computes it (`computed`: for any time, until the next note).
 
 ### Voice-capable (design §4.3)
 

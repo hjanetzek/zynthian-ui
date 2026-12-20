@@ -2,7 +2,7 @@
 
 zynmod is the native modulation renderer (`zynlibs/zynmod`, a JACK client in zynthian's
 process). It reads modulation sources (LV2 CV outputs; the ZM modulators it computes itself:
-LFO, Random, MIDI CC, MIDI note; later jalv control outputs, Anton lanes), applies the bindings of [modulation.md](modulation.md) (depth, curve, limits, the
+LFO, Random, MIDI CC, MIDI note, Envelope; later jalv control outputs, Anton lanes), applies the bindings of [modulation.md](modulation.md) (depth, curve, limits, the
 target's value mapping) and writes the targets (LV2 CV inputs, phase 1; jalv's control ports and
 LV2 parameters through jalv's automation ring, phase 2; later MIDI CC). The design and the phases are in zynthian-stuff
 `research/2026-12-18-lv2-modulation-renderer-design.md`.
@@ -494,7 +494,7 @@ Arch VM (4 vCPUs, Threadripper 3960X host), 48 kHz, jackd2 (dummy) and PipeWire 
 ## M2b: the ZM modulators natively
 
 Modulation chains' ZM modulators ([modulation.md](modulation.md) "ZM modulators": LFO, Random /
-S&H, MIDI CC, MIDI note) are computed by the renderer, per sample, while it runs. Their outputs are
+S&H, MIDI CC, MIDI note, and the Envelope, [below](#the-zm-envelope)) are computed by the renderer, per sample, while it runs. Their outputs are
 renderer sources like CV outputs: a MIDI note's gate drives an envelope's CV gate input in the same
 cycle, at the note's frame; synced LFOs follow the JACK transport. Python's model
 (`zyngine/zynmod_modulators.py`) stays the configuration, the display and the fallback.
@@ -680,8 +680,9 @@ Design: zynthian-stuff `research/2026-12-19-modulation-chains-and-graph-design.m
   note's frame, at the LFO's phase), Random a seed per voice (`zynmod_voice_seed(seed, voice)`, from
   the chain's stored seed), MIDI note gate, velocity, pitch and aftertouch per voice. Parameters are
   shared. MIDI CC stays mono (a CC is the channel's). Only the voices that sound (held, sustained, in
-  their release tail) and the newest voice are rendered; the others' clocks are kept as Python's
-  (anchored at their first read).
+  their release tail), the newest voice and a voice with an event in the chunk are rendered; the
+  others' clocks are kept as Python's (anchored at their first read). The Envelope runs per voice
+  too ([below](#the-zm-envelope)).
 - **Per-voice targets:** `zynmod_target_mpe(x, dim, cc, map, base)`: pitch (the value in semitones,
   sent as the member channel's bend over the synth's bend range), pressure and CCs (0..1; CC74 is
   timbre), up to 3 more CCs per expander. A binding from the expander's poly source applies **per
@@ -709,7 +710,9 @@ Design: zynthian-stuff `research/2026-12-19-modulation-chains-and-graph-design.m
   JACK cycle, after the zmop, before the synth). A voice's expression goes before its note on at the
   same frame (MPE's order), then at the update frames (every `step` frames of the JACK frame time)
   when its 14- or 7-bit value changed, and at an incoming change's frame; for `tail_ms` after the
-  release, then nothing (no traffic from idle voices). At one frame: note offs and passed events,
+  release, **or longer while a ZM Envelope following the expander hasn't finished that voice's
+  release** (the envelope's per-voice busy bits, as of the last chunk), then nothing (no traffic from
+  idle voices). A steal still cuts the release (the synth restarts the voice anyway). At one frame: note offs and passed events,
   expression, note ons.
 - **Removing an expander** ends its sounding notes (note offs and centred bends at the table swap).
   Its output port stays registered until the callback left it (a JACK2 port not written in a cycle
@@ -804,3 +807,60 @@ audio:
 - **Snapshot and ZS3 round trip:** the scene saved, the chains removed (the expander and its routes
   gone), the snapshot loaded: the poly chain attached again, the expander running with its routes,
   both bindings `renderer-mpe` exact; ZS3s with 2 and 4 voices recalled.
+
+## The ZM Envelope
+
+The first of the native set (zynthian-stuff `research/2026-12-20-per-note-modulation-and-clip-lanes-design.md`
+§2.4, §2.5; the user's decisions of 2026-12-20): an AHDSR envelope as a ZM modulator,
+`ZYNMOD_ZM_ENV` (engine key `ZM/Envelope`, [modulation.md](modulation.md) "ZM modulators"). Mono in
+a modulation chain or as a local modulator (gated by the chain's notes through the mono allocator:
+last-note priority), per voice in an MPE expander (each voice its own envelope, gated by its note).
+
+- **Maths** (`zynmod_modulators.EnvModel`, the reference; `zynmod_zm.c` `env_level`): closed form
+  per stage from the voice's last event, so Python computes `value(t)` for any t (the tick reads
+  ahead) and the C per sample with the same operations in the same order (double precision, libm's
+  `exp` and `pow`): **exactly equal frame by frame**.
+  - A voice keeps its trigger (`t_on`, `level_on`: the attack's start level), its release (`t_rel`,
+    `level_rel`) and its trigger's note and velocity.
+  - Stages: attack from `level_on` to the peak, hold at the peak, decay to the sustain level (sustain
+    × peak), sustain; the release from the current level to 0 in the release time (fixed time, not
+    fixed rate). A stage of time 0 is skipped (instant: an attack of 0 is the peak at the note's
+    frame).
+  - **Curves** per segment (attack, decay, release; −1..1): `shape(x, c) = x` for 0; for c > 0
+    `(1 − e^(−6c·x)) / (1 − e^(−6c))` (fast start, the RC charge's "exponential" look), for c < 0 the
+    mirrored form (slow start). One continuous control instead of lin/exp/log lists.
+  - **Peak** `1 − v + v·velocity/127` (velocity amount v, default 0.5); **key tracking**: all times
+    × `2^(−k·(note − centre)/12)` (k −1..1; 1: an octave up halves them; centre default C4).
+  - **Modes:** AHDSR; **AD one-shot** (attack, hold, decay to 0, the note off ignored); **AR**
+    (the peak held until the note off).
+  - **Retrigger:** **from current** (default: a new note's attack starts at the current level, no
+    click, the attack keeps its time), **reset** (from 0), **legato** (a note while the gate is open
+    doesn't restart; the mono allocator's return to a held note neither; after the release the next
+    note starts from the current level). In the first two modes every note on restarts it, also a
+    legato one.
+  - Output `out`, unipolar 0..1 (default) or bipolar −1..1; 0 before the first note.
+- **Parameters** (`ZYNMOD_ZP_ENV_MODE`, `_ATTACK`, `_HOLD`, `_DECAY`, `_SUSTAIN`, `_RELEASE`,
+  `_ATTACK_CURVE`, `_DECAY_CURVE`, `_RELEASE_CURVE`, `_VEL_AMOUNT`, `_KEY_TRACK`, `_KEY_CENTER`; the
+  retrigger mode in `_RETRIGGER`, the polarity in `_POLARITY`, unipolar by default for this kind).
+  Evaluated once per chunk, per sample while one of them is a target (a cascade: an LFO onto the
+  attack). Curve constants (`1 − e^(−k)`) are computed when a curve changes, so a moving stage costs
+  one `exp` per sample, a sustained or linear one none.
+- **Per voice** (`zm_render_poly`): the expander's voice events at their frames (on: a trigger; off:
+  the release; keyup with the pedal: the gate stays open; a steal: the old note's off then the new
+  note's on at the same frame, so "from current" restarts at the release's level, as the synth
+  restarts its voice). After each chunk the envelope's **busy bits** (the voices not idle at the
+  chunk's last sample) tell the expander to keep rendering a released voice past `tail_ms` until its
+  release ends ([MPE expander](#mpe-expander-polyphonic-modulation-through-mpe) "Frames and order").
+- **Release velocity** isn't used (no control takes it yet): it comes with the Note outputs of the
+  next native block (key tracking, release velocity, note age, per-note random; design §2.5).
+- **Tests** (`tests/native/zynmod/test_zm_envelope.py`, offline): the stage shape equal to Python's;
+  mono parity frame by frame for every mode × retrigger mode over random note streams (legato
+  overlaps, all notes off), curves 0, ±1 and mixed, bipolar, velocity, key tracking, zero and long
+  times, parameter changes and the attack modulated by an LFO per sample; the attack's first value
+  at the note's frame through a CV target, in any chunk; zero attack; velocity and sustain levels;
+  key tracking; the retrigger modes (no jump from current, 0 on reset, no restart legato); the
+  release in fixed time; AD ignoring the note off. Per voice: parity with `ExpanderInput` for each
+  retrigger mode, with and without the legato option; each voice its own envelope, a steal
+  restarting it from current; a 200 ms release past a 10 ms tail (MPE pressure updated to the end,
+  then quiet); a release shorter than the tail. The RT allocation check (`test_jack.py`) and
+  `stress.c` (TSan, ASan) include envelopes, mono and per voice, with the attack as a target.

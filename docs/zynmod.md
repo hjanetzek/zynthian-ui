@@ -2,7 +2,7 @@
 
 zynmod is the native modulation renderer (`zynlibs/zynmod`, a JACK client in zynthian's
 process). It reads modulation sources (LV2 CV outputs; the ZM modulators it computes itself:
-LFO, Random, MIDI CC, MIDI note, Envelope; later jalv control outputs, Anton lanes), applies the bindings of [modulation.md](modulation.md) (depth, curve, limits, the
+LFO, Random, MIDI CC, MIDI note, Envelope, Slew; later jalv control outputs, Anton lanes), applies the bindings of [modulation.md](modulation.md) (depth, curve, limits, the
 target's value mapping) and writes the targets (LV2 CV inputs, phase 1; jalv's control ports and
 LV2 parameters through jalv's automation ring, phase 2; later MIDI CC). The design and the phases are in zynthian-stuff
 `research/2026-12-18-lv2-modulation-renderer-design.md`.
@@ -517,8 +517,10 @@ cycle, at the note's frame; synced LFOs follow the JACK transport. Python's mode
   The state is per voice (`ZYNMOD_ZM_MAX_VOICES`, voice 0 used): a position (free: anchored as
   Python's `VoicePosition`, so a new rate goes on without a jump; synced: the transport's beat from
   the voice's offset), a note voice (gate, note, velocity, pressure); the parameters are shared.
-- **Sources:** `zynmod_source_zm(zm, output)` (slots 32..63, no port; MIDI note: gate, velocity,
-  pitch, aftertouch). Bipolar LFO/Random by their polarity parameter, the others unipolar. A MIDI
+- **Sources:** `zynmod_source_zm(zm, output)` (slots 32..95, no port; MIDI note: gate, velocity,
+  pitch, aftertouch, key tracking, release velocity, note age, per-note random:
+  `ZYNMOD_ZM_OUTPUTS` 8). Bipolar LFO/Random/Envelope/Slew and the note's random output by their
+  polarity parameter, key tracking always, the others unipolar. A MIDI
   CC before its first CC and velocity/pitch before the first note have no value: a "set" binding
   skips them (as the tick skips a source without a value), a "modulate" one adds nothing.
 - **Cascades:** `zynmod_target_zm(zm, param, map, base)` makes a modulator's parameter a target
@@ -854,8 +856,8 @@ last-note priority), per voice in an MPE expander (each voice its own envelope, 
   restarts its voice). After each chunk the envelope's **busy bits** (the voices not idle at the
   chunk's last sample) tell the expander to keep rendering a released voice past `tail_ms` until its
   release ends ([MPE expander](#mpe-expander-polyphonic-modulation-through-mpe) "Frames and order").
-- **Release velocity** isn't used (no control takes it yet): it comes with the Note outputs of the
-  next native block (key tracking, release velocity, note age, per-note random; design §2.5).
+- **Release velocity** reaches it in the voice events (`rvel`, [below](#note-outputs-and-slew)); the
+  Envelope doesn't use it yet (a "release velocity → release time" control would).
 - **Tests** (`tests/native/zynmod/test_zm_envelope.py`, offline): the stage shape equal to Python's;
   mono parity frame by frame for every mode × retrigger mode over random note streams (legato
   overlaps, all notes off), curves 0, ±1 and mixed, bipolar, velocity, key tracking, zero and long
@@ -890,3 +892,99 @@ Arch VM (4 vCPUs, KVM), PipeWire, 48 kHz, 1024 frames; zynthian with this branch
   179 µs (5.5 µs each). Per voice in the expander: one envelope bound to MPE pressure adds about 18 µs
   per sounding voice (with the target), an unbound one in a curved stage about 13 µs; 15 voices with
   one envelope and one LFO 691 µs (3.2 % of the period).
+
+## Note outputs and Slew
+
+The native set's next blocks (zynthian-stuff `research/2026-12-20-per-note-modulation-and-clip-lanes-design.md`
+§2.5; the user's principle: basic building blocks native in zynmod). Python's models
+(`zynmod_modulators.NoteModel`, `SlewModel`) are the reference; the C has the same operations in
+the same order (double precision): **exactly equal frame by frame**, mono and per voice. ABI
+version 7.
+
+### Release velocity in the voice events
+
+- `zm_voice_event` gets **`rvel`** (9 bytes now; `zynmod_alloc_run` writes `sizeof(zm_voice_event)`
+  per event): an OFF's and a KEYUP's release velocity. The allocators' note off functions take it
+  (`zm_alloc_note_off_ch(a, chan, note, rvel, out)`; Python `note_off(note, chan, rvel)`): a note
+  off's velocity, **64** (`ZM_RELEASE_VEL`, MIDI's convention) for a note on with velocity 0, a
+  steal, all notes off, a key's restart.
+- **Poly:** a KEYUP (the pedal holds the gate) carries the key's release velocity, and the OFF when
+  the pedal lifts carries the same (`v_rvel` per voice).
+- **The expander's output** takes the note off's velocity from the event now (steals: 64), the same
+  as before (its own `relvel` bookkeeping is gone).
+
+### MIDI note: four more outputs
+
+`ZYNMOD_ZO_KEYTRACK` (4), `_RELEASE_VEL` (5), `_AGE` (6), `_RANDOM` (7); parameters
+`ZYNMOD_ZP_KEY_CENTER` (shared with the Envelope's key tracking), `_KEY_SPAN`, `_AGE_TIME`, `_SEED`,
+`_POLARITY` (the random output's, unipolar by default for this kind).
+
+| output | value | before it has one |
+|---|---|---|
+| `keytrack` | `(note − centre) / span` (span ≤ 0: 1), clamped to −1..1, bipolar | the first note |
+| `release_vel` | `rvel / 127` of the last OFF (not a steal's) or KEYUP, held | the first release |
+| `age` | `(t − t_on) / age_time`, capped at 1 (`x >= 1 → 1`); age time 0: 1 | the first note |
+| `random` | `hash_unit(voice_seed(seed, voice), count)` (×2 − 1 when bipolar); `count`: the voice's note ons | the first note |
+
+- A note voice keeps `rvel` (−1: none), `t_on` and `count`; every ON (legato too) sets `t_on` and
+  counts. `first_valid` per output as the table says (a "set" binding waits for it).
+- Per voice (`zm_render_poly`) the same with the expander's voice events; a voice's random sequence
+  is its own (`voice_seed`).
+
+### The ZM Slew
+
+`ZYNMOD_ZM_SLEW` (5), one output. Parameters `ZYNMOD_ZP_SLEW_IN` (the input, −1..1), `_RISE`,
+`_FALL` (seconds), `_SLEW_MODE` (0 linear, 1 exponential), `_POLARITY` (0 bipolar, 1 unipolar:
+clamped to 0..1).
+
+- **The input model (decided): a parameter target, the cascade model.** The Slew's input is its
+  controller `input`; a source drives it through an ordinary binding, which the renderer renders as
+  a ZM parameter target (`renderer-param`): the commit's dependency order (Kahn) puts the Slew after
+  its sources, so the input is the source's value at the same frame. No new routing, no source
+  selection control: any number of sources can sum into it with their depths and curves, the matrix
+  and the pickers show it as any binding, a Python source (a lane) drives it through the tick, and
+  the replace and the state code need nothing new. A source maps 1:1 at depth 0.5 (the input's
+  −1..1 from base 0).
+- **Maths** (closed form from the last input change, as the CC's smoothing): a voice keeps the input
+  `x` it moves to and `y0` at `t0`. Per sample: the input (clamped to −1..1); a new value re-anchors
+  (`y0` = the current value, `t0` = now; the first one is taken at once); the value at t: `d = x −
+  y0`, `T` = rise if `d > 0` else fall; `T = 0` or `d = 0`: x; linear `y0 ± (t − t0)/T` stopped at x;
+  exponential `x + (y0 − x)·e^(−(t − t0)/T)`. A parameter change applies from the anchor (as Python).
+- **Per voice:** a Slew following an expander (`zynmod_zm_set_expander`) with its input a target
+  renders the input **per voice**: the target's bindings with each voice's rows (the expander's poly
+  sources per voice, the others as they are: `x_voice_rows`, the same as the MPE targets'), into
+  `zm_params.pv_in`. The manager makes a Slew of a poly chain follow the expander only when a binding
+  into its input comes from one of the chain's per-voice modulators (`poly_procs`, transitively for a
+  Slew of a Slew); otherwise it stays mono. A voice that isn't rendered keeps its state; the closed
+  form catches it up when it sounds again.
+- **CPU:** linear: a division per sample; exponential: one `exp` per sample while it moves (no
+  shortcut once it is there, for the exact parity).
+
+### The manager and the UI
+
+- `ZM_RENDER_KINDS` has Slew; its MIDI spec is None (no MIDI input). `POLY_ZM_KINDS` stays LFO,
+  Random, Note, Envelope; Slews join `poly_procs` by their input (above). `is_poly_source` counts a
+  per-voice Slew.
+- The engine: `ZM/Slew` ("Slew", category **Utility**: ADD → Modulation and Add Modulator list it
+  there), pages "Slew" (input, rise, fall, mode) and "Slew options" (polarity). The MIDI note's
+  pages "MIDI Note" (pitch low/high, key centre, key span) and "Note age & random" (age time, random
+  polarity, seed; a new modulator gets a random seed). Source names "MIDI Note 1: key tracking",
+  "…: release velocity", "…: note age", "…: note random"; Add Modulator's output choice and the
+  pickers show them with the others. Python's MIDI path passes the release velocity.
+- Replacing a modulator moves the new outputs' bindings by name (`keytrack` to `keytrack`).
+
+### Tests
+
+- `tests/native/zynmod/test_zm_note_slew.py` (offline): the new note outputs mono with
+  non-default parameters (and the age time changed mid-run), release velocity and age at their
+  frames; the poly allocator's `rvel` with the pedal, steals, all notes off; the expander's note offs
+  with their velocities and the voice's output; per-voice note outputs parity with parameters; the
+  Slew's parity for both modes and polarities with input steps and a time changed mid-glide; a
+  Random into the Slew as a cascade (parity, no jumps); a CC's step gliding from its frame; a
+  per-voice Slew of key tracking parity per voice. `test_mpe.py`'s allocator parity compares `rvel`;
+  `test_zm.py` and `test_mpe.py` compare all eight note outputs.
+- `test_jack.py`'s RT allocation check and `stress.c` (TSan, ASan) include the Slew (per voice, its
+  input a cascade) and the new outputs.
+- `tests/unit/test_zm_note_slew.py`: the models, the engine (controllers, names, pages, the MIDI
+  path's release velocity, the fallback through the tick), the Slew's cascade path, per voice only
+  with a per-voice input, replace by name, Add Modulator's category.

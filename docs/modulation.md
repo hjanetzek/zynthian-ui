@@ -588,12 +588,14 @@ output choice, a slot's Lanes page) shows the short name.
 | LFO | shape (sine, triangle, saw, ramp, square, random), rate (0.01-20 Hz, log), tempo sync, division (8 bars ... 1/32, dotted, triplets), polarity (bipolar -1..1 / unipolar 0..1), phase (0-359°), retrigger | `out` |
 | Random (S&H) | rate, smoothing (0..1 of a cycle: smoothstep from the last value), tempo sync, division, polarity, seed (0-65535), retrigger | `out` |
 | MIDI CC | CC (0-119), channel (any, 1-16), device (any, chain, the inputs present), smoothing (a list: 0 off, 1 ms ... 30 s) | `out` (0..1) |
-| MIDI note | pitch low, pitch high (the range the pitch output spans) | `gate`, `velocity`, `pitch`, `aftertouch` (0..1) |
+| MIDI note | pitch low, pitch high (the range the pitch output spans), key centre, key span (semitones), age time (a list: 0, 1 ms ... 30 s), random polarity, seed | `gate`, `velocity`, `pitch`, `aftertouch`, `release_vel` (0..1), `keytrack` (−1..1), `age` (0..1), `random` (unipolar by default) |
 | Envelope (AHDSR) | attack, hold, decay, release (a list: 0, 1 ms ... 30 s), sustain (0..1), attack / decay / release curve (−1..1: 0 linear, + fast start, − slow start), mode (AHDSR, AD one-shot, AR), retrigger (from current, reset, legato), velocity (0..1: its part of the peak), polarity (unipolar by default), key tracking (−1..1 of an octave's halving), key centre | `out` (0..1) |
+| Slew (lag) | input (−1..1: a binding target, any source drives it), rise, fall (a list: 0, 1 ms ... 30 s), mode (linear, exponential), polarity (bipolar by default; unipolar clamps to 0..1) | `out` |
 
-- **Sources:** `zm:<proc id>:<output>`, `kind` `zm_lfo`, `zm_random`, `zm_cc`, `zm_note`, owned
-  by the processor (so the strip's amount and hold apply), named after it ("LFO 1", "MIDI Note 1:
-  gate"); their polarity follows the polarity controller. Registered when the processor is added,
+- **Sources:** `zm:<proc id>:<output>`, `kind` `zm_lfo`, `zm_random`, `zm_cc`, `zm_note`,
+  `zm_envelope`, `zm_slew`, owned by the processor (so the strip's amount and hold apply), named
+  after it ("LFO 1", "MIDI Note 1: gate", "MIDI Note 1: key tracking": the note's new outputs by
+  their display names, `zm.NOTE_OUTPUT_LABELS`); their polarity follows the polarity controller. Registered when the processor is added,
   unregistered with their bindings when it is removed. No presets: snapshots and ZS3s keep the
   controllers (a MIDI CC's device uid in the processor state's `"engine_state"`, see
   `zynthian_processor.get_state()`; its device list shows the inputs present and "(away)" for a
@@ -658,6 +660,37 @@ output choice, a slot's Lanes page) shows the short name.
     difference 3e-8, float32).
 - **Retrigger:** a voice that starts (a note on with the gate closed) restarts the LFO at its
   phase; legato notes don't. Random takes its next value at once (the sequence goes on).
+- **MIDI note's per-note outputs** (the native set, design §2.5; [zynmod.md](zynmod.md) "Note outputs
+  and Slew"), mono through the mono allocator, per voice in an MPE expander:
+  - **key tracking** `keytrack`: `(note − key centre) / key span`, bipolar, clamped to −1..1 (centre
+    C4 and a span of 60 semitones by default: C-1 → −1, C9 → +1). Not the `pitch` output, which is
+    unipolar over pitch low..high;
+  - **release velocity** `release_vel`: the note off's velocity /127 (a note on with velocity 0:
+    64), held until the next release; none before the first release. With the sustain pedal (per
+    voice) the key's release counts; a steal isn't a release;
+  - **note age** `age`: the time since the note on / age time, capped at 1 (age time 0: 1 at once):
+    a ramp per note, a slow "bloom" without an envelope;
+  - **per-note random** `random`: a new value at each note on, `hash_unit(voice_seed(seed, voice),
+    the voice's note count)`: a stored seed recalls the same sequence; unipolar (default) or
+    bipolar ("random polarity").
+  - Every note on is a new note for age and random, a legato one too (per note, not per gate: the
+    Envelope's legato mode is the per-gate tool).
+- **Slew** (lag, category Utility; [zynmod.md](zynmod.md) "Note outputs and Slew"): its **input** is
+  a controller (−1..1, base 0) that any source drives through a binding: rendered, a cascade inside
+  the renderer (`renderer-param`, exact, the same frame), else the tick. The output moves to the
+  input at the **rise** time going up and the **fall** time going down: **linear** (a change of 1
+  takes the time: −1..1 takes twice) or **exponential** (the time constant: 63 % there after it); 0
+  is at once. A new input continues from the current value (no jump). A source maps 1:1 onto the
+  input with **depth 0.5** (the −1..1 range from base 0, as a CV input), unipolar or bipolar.
+  - It smooths any source: a Random's steps, a clip CC's 7-bit staircase, a key tracking's jumps
+    (per-voice glide, a portamento for modulation), an encoder.
+  - **Per voice** when its input is per voice: in a poly modulation chain whose expander runs, a
+    Slew bound from one of the chain's per-voice modulators (a note's key tracking, an LFO, another
+    per-voice Slew) runs per voice, each voice's input the binding with that voice's values;
+    otherwise it is mono (one input). A voice not sounding keeps its state and catches up from it
+    when it sounds again.
+  - Replace keeps its bindings as any modulator's (`out` to the main output: an LFO replaced by a
+    Slew keeps its targets; the bindings onto its controllers by symbol).
 - **Envelope** ([zynmod.md](zynmod.md) "The ZM Envelope"): gated by the chain's notes (local
   modulator, a modulation chain's MIDI) with last-note priority, per voice in an MPE expander. Its
   page "Envelope" draws the envelope (the controllers' `envelope` phases: the widget of LV2

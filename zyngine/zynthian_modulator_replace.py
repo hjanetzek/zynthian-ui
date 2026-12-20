@@ -46,7 +46,7 @@ def is_modulator(processor):
 
 
 def _name(processor):
-    return getattr(processor, "name", None) or getattr(processor, "eng_code", "?")
+    return getattr(processor, "name", None) or getattr(processor, "eng_code", None) or f"#{getattr(processor, 'id', '?')}"
 
 
 def _key(source_id):
@@ -133,7 +133,8 @@ def _target_name(manager, b):
 
 class ReplacePlan:
     """What replacing old by new does to the bindings: moves [(binding, its state for the new
-    modulator)], changes [(binding, text)] (kept: a polarity change), drops [(binding, text)]"""
+    modulator)], changes [(binding, target text, new source bipolar)] (kept: a polarity change),
+    drops [(binding, text)]"""
 
     def __init__(self, old, new):
         self.old, self.new = old, new
@@ -155,11 +156,17 @@ class ReplacePlan:
         """A short text for the question before replacing (800x480: a few lines)"""
         old, new = _name(self.old), _name(self.new)
         lines = [f"Replace {old} with {new}?"]
-        if self.changes:
-            lines.append(_listed("Polarity changes", [t for _, t in self.changes], limit))
+        for bipolar in (False, True):
+            names = [what for _, what, pn in self.changes if pn == bipolar]
+            if not names:
+                continue
+            how = "both ways (±depth, not 0..+depth)" if bipolar else "one way (0..+depth, not ±depth)"
+            verb = "moves" if len(names) == 1 else "move"
+            lines.append(_listed(f"{new} is {'bipolar' if bipolar else 'unipolar'}", names, limit, ", ") +
+                         f" {verb} {how}.")
         if self.drops:
             lines.append(_listed(f"Dropped ({len(self.drops)} of {len(self.drops) + len(self.moves)})",
-                                 [t for _, t in self.drops], limit))
+                                 [t for _, t in self.drops], limit) + ".")
         return "\n".join(lines)
 
     def notice(self):
@@ -170,10 +177,10 @@ class ReplacePlan:
         return f"{_name(self.old)} → {_name(self.new)}: {n} binding{'s' if n > 1 else ''} moved"
 
 
-def _listed(title, items, limit):
+def _listed(title, items, limit, sep="; "):
     shown = items[:limit]
     more = len(items) - len(shown)
-    return f"{title}: " + "; ".join(shown) + (f" (+{more} more)" if more > 0 else "")
+    return f"{title}: " + sep.join(shown) + (f" (+{more} more)" if more > 0 else "")
 
 
 def _refusal(manager, source, zctrl, hide):
@@ -226,11 +233,7 @@ def plan_replace(manager, old, new):
                 continue
             po, pn = _polarity(old_src[b.source_id]), _polarity(new_src.get(nid))
             if po is not None and pn is not None and po != pn:
-                if po:
-                    text = f"{what}: {nname} is unipolar, it moves one way (0..+depth, not ±depth)"
-                else:
-                    text = f"{what}: {nname} is bipolar, it moves both ways (±depth, not 0..+depth)"
-                plan.changes.append((b, text))
+                plan.changes.append((b, what, pn))
             plan.moves.append((b, state))
         else:
             # onto old's controller: new's controller of the same symbol

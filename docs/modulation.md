@@ -373,9 +373,10 @@ and maybe warn when the connections are incompatible").
     moves one way, 0..+depth instead of ±depth; the other way round both ways).
 - **The question** (Qt): a clean replace moves the bindings at once and shows a notice ("LFO 1 →
   Random 1: 2 bindings moved"). Otherwise the YES/NO dialog asks first (chosen over a notice after
-  the fact: the user decides before anything is lost), in a few lines that fit 800×480: "Replace LFO 1
-  with Envelope 1? Polarity changes: JC303 Cutoff: Envelope 1 is unipolar, it moves one way
-  (0..+depth, not ±depth)", "Dropped (2 of 3): ..." (three items at most, "+N more"). **YES**
+  the fact: the user decides before anything is lost), in a few lines that fit 800×480: "Replace
+  Random 1 with Envelope 4? / Envelope 4 is unipolar: JC303 Resonance, Envelope 1 attack move one way
+  (0..+depth, not ±depth). / Dropped (1 of 3): JC303 Cutoff (no output for 'velocity')." (three
+  items per line at most, "+N more"). **YES**
   replaces anyway: the bindings that can move move, the others are dropped, the old modulator goes.
   **NO** (or BACK) cancels: the new modulator is removed again, the old one stays with its bindings
   ("LFO 1 kept"). The confirm dialog has an action for NO for this (`ZynUI.confirm(text, action,

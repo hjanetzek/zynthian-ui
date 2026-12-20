@@ -65,14 +65,15 @@ def test_lfo_to_envelope_warns_of_the_polarity(cv_world, manager, renderer):
     plan = mrep.plan_replace(manager, lfo, env)
     assert not plan.clean and len(plan.moves) == 1 and not plan.drops
     text = plan.summary()
-    assert text.startswith("Replace LFO 1 with Envelope 1?") and "Polarity changes" in text
-    assert "unipolar, it moves one way" in text and ("Cutoff" in text or "cutoff" in text)
+    assert text.startswith("Replace LFO 1 with Envelope 1?")
+    assert text.splitlines()[1] == "Envelope 1 is unipolar: #2 cutoff moves one way (0..+depth, not ±depth)."
+    assert plan.changes[0][1:] == ("#2 cutoff", False)
     mrep.apply_replace(manager, plan)
     assert states(manager) == [{"source": "zm:51:out", "target": [2, "cutoff"], "depth": 0.3}]
     # back: a unipolar source to a bipolar one
     lfo2 = zm(cv_world, "LFO", 52)
     plan = mrep.plan_replace(manager, env, lfo2)
-    assert "bipolar, it moves both ways" in plan.summary()
+    assert "LFO 2 is bipolar: #2 cutoff moves both ways (±depth, not 0..+depth)." in plan.summary()
 
 
 def test_note_to_lfo_several_outputs_to_one(cv_world, manager, renderer):

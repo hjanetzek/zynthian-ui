@@ -46,7 +46,7 @@ def test_a_polarity_change_asks_yes_replaces(cm, synth, m, edit):
     lfo = cm.add_zm_modulator("LFO", chain_id=1)
     m.add_binding(f"zm:{lfo.id}:out", synth.controllers_dict["level"], depth=0.4)
     step, text = replace(edit, lfo, "ZM/Envelope")
-    assert step == "confirm" and text.startswith("Replace LFO 1 with Envelope 1?") and "Polarity" in text
+    assert step == "confirm" and text.startswith("Replace LFO 1 with Envelope 1?") and "Envelope 1 is unipolar" in text
     # both exist while it asks; the old one still has its binding
     assert lfo.id in cm.processors and sources(m)[0][0] == f"zm:{lfo.id}:out"
     step, (_, env) = edit.finish_replace()

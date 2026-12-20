@@ -442,8 +442,10 @@ class ZynHostPages:
         self._colors_dirty = False  # the shown cells' colours and on states again in the next pass
         self._filled_detail = None  # the model's detail page the places were filled with
         self.notices = notify.Notices()
-        """The notifications on zynthian's screen (notify.py): the mapping"""
+        """The notifications on zynthian's screen (notify.py): the mapping, a touched value"""
         self._mapping_key = None    # (surface, chain, text) of the mapping notified last
+        self._touched = {}          # cell id => (HostGridCell, its value text at the touch)
+        self._turned = {}           # cell id => (value text before the turns, time of the last)
         # An Anton source's view changes (zynthian_engine_anton.view_listeners: "colors",
         # "detail"), from its worker thread: kept until the tick thread's next pass
         self._view_lock = threading.Lock()
@@ -603,6 +605,7 @@ class ZynHostPages:
         dump); the surface comes with HostPageSurface (set_surface)"""
         self.shown = bool(on)
         if not on:
+            self._release_all()
             return False   # the screen stays where it is
         self._mapping_key = None
         self._signature = None
@@ -657,10 +660,13 @@ class ZynHostPages:
             return
         if c.is_widget:
             self._widget_turn(c, travel, fine, delta)
-        elif travel:
+            return
+        start = self._turn_start(c)
+        if travel:
             self.math.turn_travel(c.zctrl, delta, fine)
         else:
             self.math.turn(c.zctrl, delta, fine)
+        self._notify_value(c, start, held=c.id in self._touched)
 
     def press(self, cell, epoch, pressed):
         # A release reaches the place its press did, of whatever epoch: a pad held while the host
@@ -679,8 +685,22 @@ class ZynHostPages:
             self.math.set_default(c.zctrl)
 
     def touch(self, cell, epoch, on):
-        """``hostpage cell/{cell}/touch``: a Lua widget's knob touched; other cells: nothing"""
+        """``hostpage cell/{cell}/touch``: a Lua widget's knob touched; another cell's value
+        notified while it is held (a release reaches the cell its touch did, whatever the
+        epoch)"""
+        if not on and cell in self._touched:
+            c, start = self._touched.pop(cell)
+            self._notify_value(c, start, held=False, ms=notify.RELEASE_MS)
+            if not c.is_widget:
+                return
         c = self._cell(cell, epoch)
+        if c is not None and on and not c.is_widget and c.zctrl is not None and not c.dimmed \
+                and c.nav is None and not c.is_button:
+            start = c.value_text
+            self._touched[cell] = (c, start)
+            self._turned.pop(cell, None)
+            self._notify_value(c, start, held=True)
+            return
         if c is None or not c.is_widget or c.dimmed:
             return
         target = self._widget_pot(c)
@@ -690,7 +710,44 @@ class ZynHostPages:
             if not on:
                 self._pot_rest.pop((id(engine), control, pot), None)
 
-    # Notifications (notify.py): the mapping
+    # Notifications (notify.py): a value, the mapping
+
+    def _turn_start(self, c):
+        """A cell's value text before this turn: at its touch while held, else at the first of
+        turns closer than TURN_BURST (the Mk2: no touch)"""
+        touched = self._touched.get(c.id)
+        if touched is not None:
+            return touched[1]
+        now = self.notices.clock()
+        turned = self._turned.get(c.id)
+        start = turned[0] if turned is not None and now - turned[1] < notify.TURN_BURST else c.value_text
+        self._turned[c.id] = (start, now)
+        return start
+
+    def _cell_processor(self, c):
+        """The name a cell's controller is shown with: its section's (the processor, "Chain")"""
+        hp = self._host_page()
+        gm = self.gm
+        if hp is None or gm is None or not 0 <= hp.slot < len(gm.slots):
+            return ""
+        return gm.slots[hp.slot].name
+
+    def _notify_value(self, c, start, held, ms=None):
+        """A cell's value notice: its value text now (start → now once it changed)"""
+        if c.zctrl is None:
+            return
+        notice = notify.value_notice(self._cell_processor(c), c.name, start, c.value_text, held)
+        if notice is not None and ms is not None:
+            notice = (notice[0], ms)
+        self.notices.post(notice)
+
+    def _release_all(self):
+        """The host pages hidden: a held strip's notice goes (no release follows)"""
+        for c, start in self._touched.values():
+            self._notify_value(c, start, held=False, ms=notify.RELEASE_MS)
+        self._touched.clear()
+        self._turned.clear()
+        self.notices.flush(force=True)
 
     def _notify_mapping(self, hp, names, active):
         """What the strips / encoders control now, when it changed (the active set, host page,

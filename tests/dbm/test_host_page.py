@@ -526,6 +526,94 @@ class NotifyTest(HostPagesTest):
         self.report()
         self.assertEqual(self.texts(), [])
 
+    def selector(self):
+        """An eDrumSynth-like engine selector in mode0's place (cell 1)"""
+        from zyngine.zynthian_controller import zynthian_controller
+        synth = self.state.synth
+        old = synth.controllers_dict.pop("mode0")
+        z = zynthian_controller(old.engine, "engine", {"name": "Engine", "labels": ["Drum", "Snare", "Cymbal", "Hihat"],
+                                                       "value": 0, "processor": synth})
+        synth.controllers_dict["engine"] = z
+        synth.ctrl_screens_dict["S0"][1] = z
+        return z
+
+    def test_touch_and_turn_a_selector(self):
+        """Touch: its label; turning while held: "start → now", kept while held (HELD_MS);
+        the release: shortly (RELEASE_MS)"""
+        n = self.notify
+        z = self.selector()
+        self.run_commands(show_line())
+        epoch = self.report()[M.HOST_PAGE_EPOCH]
+        self.texts()
+        self.tick()
+        self.run_commands(f"int\thostpage\tcell/1/touch/{epoch}\t1")
+        self.report(full=False)
+        self.assertEqual(self.sent_notices, [("Helm \u00b7 Engine: Drum", n.HELD_MS)])
+        self.texts()
+        self.tick()
+        self.run_commands(f"int\thostpage\tcell/1/turn/detent/normal/{epoch}\t1")
+        self.report(full=False)
+        self.assertEqual(z.get_value2label(), "Snare")
+        self.assertEqual(self.sent_notices, [("Helm \u00b7 Engine: Drum \u2192 Snare", n.HELD_MS)])
+        self.texts()
+        self.tick()
+        self.run_commands(f"int\thostpage\tcell/1/turn/detent/normal/{epoch}\t1")
+        self.report(full=False)
+        self.assertEqual(self.texts(), ["Helm \u00b7 Engine: Drum \u2192 Cymbal"], "from the touch's value")
+        self.tick()
+        self.run_commands(f"int\thostpage\tcell/1/touch/{epoch}\t0")
+        self.report(full=False)
+        self.assertEqual(self.sent_notices, [("Helm \u00b7 Engine: Drum \u2192 Cymbal", n.RELEASE_MS)])
+
+    def test_turns_without_touch(self):
+        """The Mk2 (no touch): turns closer than TURN_BURST share their start value, VALUE_MS;
+        numbers as the screen shows them (gd.cell_value_text)"""
+        n = self.notify
+        self.run_commands(show_line(MK2))
+        epoch = self.report()[M.HOST_PAGE_EPOCH]
+        self.texts()
+        z = self.state.synth.controllers_dict["p00"]
+        start = self.gd.cell_value_text(z)
+        cell = next(c.id for c in self.commands.host_pages.g_cells if c.zctrl is z)
+        for _ in range(3):
+            self.tick(0.5)
+            self.run_commands(f"int\thostpage\tcell/{cell}/turn/detent/normal/{epoch}\t1")
+            self.report(full=False)
+        now = self.gd.cell_value_text(z)
+        self.assertNotEqual(start, now)
+        self.assertEqual(self.sent_notices[-1], (f"Helm \u00b7 p00: {start} \u2192 {now}", n.VALUE_MS))
+        self.texts()
+        self.tick(n.TURN_BURST + 1)
+        self.run_commands(f"int\thostpage\tcell/{cell}/turn/detent/normal/{epoch}\t1")
+        self.report(full=False)
+        self.assertEqual(self.texts(), [f"Helm \u00b7 p00: {now} \u2192 {self.gd.cell_value_text(z)}"], "a new burst")
+
+    def test_value_notices_off_and_hidden_while_held(self):
+        n = self.notify
+        self.selector()
+        self.run_commands(show_line())
+        epoch = self.report()[M.HOST_PAGE_EPOCH]
+        self.texts()
+        self.tick()
+        self.run_commands(f"int\thostpage\tcell/1/touch/{epoch}\t1")
+        self.report(full=False)
+        self.texts()
+        # hidden while held: the held notice goes at once
+        self.tick(0.01)
+        self.run_commands(SHOW_OFF)
+        self.tick()
+        self.assertEqual(self.sent_notices, [("Helm \u00b7 Engine: Drum", n.RELEASE_MS)])
+        self.texts()
+        n.VALUE_NOTICES = False
+        self.addCleanup(setattr, n, "VALUE_NOTICES", True)
+        self.run_commands(show_line())
+        epoch = self.report()[M.HOST_PAGE_EPOCH]
+        self.texts()
+        self.tick()
+        self.run_commands(f"int\thostpage\tcell/1/touch/{epoch}\t1", f"int\thostpage\tcell/1/turn/detent/normal/{epoch}\t1")
+        self.report(full=False)
+        self.assertEqual(self.texts(), [])
+
 
 class GridModeTest(unittest.TestCase):
     """The Qt Grid layout's pages on the JAM's strips (no pads): a set a screen (paging 4) or the

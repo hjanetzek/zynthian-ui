@@ -4,18 +4,28 @@
 - **The mapping** (``mapping_notice``): what the strips / encoders control now, after every
   change (the active set, the host page, the section, the chain, the surface): "Strips: Helm ·
   Osc 1 / Osc 2".
+- **A touched or turned control's value** (``value_notice``): "Helm · Cutoff: 1.20 kHz", while
+  turning "Helm · Cutoff: 1.20 kHz → 3.40 kHz" (the value at the touch or the turns' start → now),
+  in zynthian's value text (gd.cell_value_text: a selector's label, a number as the screen shows
+  it); kept while the strip is held, gone shortly after its release.
 
-It goes out as SS_GUI_SHOW_MESSAGE with how long they show (``ms``): Qt's info box, Tk's title.
+Both go out as SS_GUI_SHOW_MESSAGE with how long they show (``ms``): Qt's info box, Tk's title.
 ``Notices`` coalesces them: the latest only, at most one every MIN_INTERVAL (sent from the
-driver's passes). MAPPING_NOTICES switches them (no option yet)."""
+driver's passes). MAPPING_NOTICES / VALUE_NOTICES switch them (no option yet)."""
 
 import logging
 import time
 
 MAPPING_NOTICES = True
+VALUE_NOTICES = True
 
 MAPPING_MS = 2000       # a mapping change
+VALUE_MS = 1500         # a turn without a touch (the Mk2's encoders)
+HELD_MS = 600000        # while a strip is held (replaced at the release)
+RELEASE_MS = 800        # after the release
 MIN_INTERVAL = 0.08     # s between two messages (Tk's title takes one every 33 ms)
+TURN_BURST = 1.5        # s: turns without a touch closer than this share their start value
+ARROW = "→"
 
 
 def send_message(text, ms):
@@ -44,6 +54,16 @@ def mapping_notice(surface, processor, set_name):
         return None
     what = processor if not set_name or set_name == processor else f"{processor} · {set_name}"
     return f"{surface}: {what}", MAPPING_MS
+
+
+def value_notice(processor, name, start, now, held):
+    """The (text, ms) of a control's value, None when off: its value text, "start → now" once it
+    changed; held: while its strip is touched"""
+    if not VALUE_NOTICES:
+        return None
+    value = now if start is None or start == now else f"{start} {ARROW} {now}"
+    label = f"{processor} · {name}" if processor else name
+    return f"{label}: {value}", HELD_MS if held else VALUE_MS
 
 
 class Notices:

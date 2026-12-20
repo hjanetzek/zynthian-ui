@@ -427,6 +427,12 @@ title), not on the surface (the JAM has no display, the Mk2 shows its page / set
   pads, "Encoders" on the Mk2's 4 x 4, "Surface" on the JAM's full surface; the section,
   "Chain controls" for the chain controller pages; the active set's name), 2 s. Compared per
   full pass (surface, chain, text): values never notify.
+- **A touched or turned control's value** (`value_notice`, `VALUE_NOTICES`; a function of its
+  own): a strip touched (`HostPageCellTouch`) shows "Helm · Engine: Drum" (zynthian's value text,
+  `gd.cell_value_text`, as the screen's cells: a selector's label, a number as the screen shows
+  it), turning it "Helm · Engine: Drum → Cymbal" (the value at the touch → now), kept while the
+  strip is held, 0.8 s after the release (also when the host pages hide meanwhile). Without a touch
+  (the Mk2's encoders) turns closer than 1.5 s share their start value, 1.5 s. Lua widgets: none.
 - **Coalesced** (`Notices`): the latest notice only, at most one every 80 ms, sent from the
   passes (rapid stepping: the last set).
 - Plain functions with a switch each (no admin option yet).

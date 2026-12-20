@@ -237,6 +237,16 @@ class zynthian_chain:
         iz = self.zmop_index
         if iz is None or iz < 0 or self.midi_chan is None:
             return
+        if getattr(self, "mpe_expander", None) is not None:
+            # an MPE expander in the chain's MIDI path: all channels (an MPE keyboard's member channels)
+            lib_zyncore.zmop_set_midi_chan_all(iz)
+            self._zmop_chan_trans = False
+            self._zmop_all_by_mpe = True
+            return
+        if getattr(self, "_zmop_all_by_mpe", False):
+            # (back from all channels: zmop_set_midi_chan() skips an unchanged channel)
+            lib_zyncore.zmop_reset_midi_chans(iz)
+            self._zmop_all_by_mpe = False
         if 0 <= self.midi_chan < 16:
             engine_chan = self.get_engine_midi_chan()
             if engine_chan is None and getattr(self, "_zmop_chan_trans", False):
@@ -250,15 +260,39 @@ class zynthian_chain:
             lib_zyncore.zmop_set_midi_chan_all(iz)
             self._zmop_chan_trans = False
 
-    # Enable/Disable MPE for supported synth engines:
+    def is_mpe(self):
+        """True if the chain's synth takes MPE: its engine's MPE flag (zynthian_lv2.is_mpe_engine: the
+        engine config's "MPE", else the built-in list)"""
+        if not self.synth_slots or not self.synth_slots[0]:
+            return False
+        proc = self.synth_slots[0][0]
+        try:
+            from zyngine import zynthian_lv2
+            return zynthian_lv2.is_mpe_engine(proc.eng_code, getattr(proc, "eng_info", None))
+        except Exception:
+            return False
+
+    def set_mpe_expander(self, mod_chain_id):
+        """An MPE expander (a poly modulation chain, docs/zynmod.md "MPE expander") runs in the chain's MIDI
+        path (its id), or None: while one runs the zmop passes all channels and the expander owns the
+        synth's MPE zone (it sends its MCM); without, the chain's channel and init_MPE apply again"""
+        if getattr(self, "mpe_expander", None) == mod_chain_id:
+            return
+        self.mpe_expander = mod_chain_id
+        self.apply_zmop_midi_chan()
+        if mod_chain_id is None:
+            self.init_MPE()
+
+    # Enable/Disable MPE for synth engines with the MPE flag:
     def init_MPE(self):
-        if self.is_synth():
-            synth_proc = self.synth_slots[0][0]
-            if synth_proc.eng_code in ("JV/Surge XT", "JV/OB-Xf", "JV/TAL U-No-LX-V2", "PT"):
-                if self.midi_chan == 0xFFFF:
-                    self.init_MPE_zone(0x0, 15)
-                else:
-                    self.init_MPE_zone(0x0, 0)
+        if getattr(self, "mpe_expander", None) is not None:
+            # the expander configures the synth's zone (its own MCM on its output)
+            return
+        if self.is_synth() and self.is_mpe() and self.zmop_index is not None:
+            if self.midi_chan == 0xFFFF:
+                self.init_MPE_zone(0x0, 15)
+            else:
+                self.init_MPE_zone(0x0, 0)
 
     # Init MPE zone:
     #  zone => 0x0=lower, 0xF=upper

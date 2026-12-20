@@ -611,6 +611,8 @@ def update_engine_defaults(refresh=True):
     if default_engines:
         for key, info in default_engines.items():
             info['EDIT'] = 0
+            if isinstance(current_engines.get(key), dict) and current_engines[key].get("MPE") is not None:
+                info["MPE"] = current_engines[key]["MPE"]
             try:
                 if current_engines[key]['EDIT'] == 1:
                     info['ENABLED'] = current_engines[key]['ENABLED']
@@ -1104,6 +1106,12 @@ def generate_engines_config_file(refresh=True, reset_rankings=None):
     if new_plugin_info_cache != plugin_info_cache:
         save_plugin_info_cache(new_plugin_info_cache)
 
+    # The user's MPE flags (set_engine_mpe) stay
+    for key, info in genengines.items():
+        old = engines.get(key) if isinstance(engines, dict) else None
+        if isinstance(old, dict) and old.get("MPE") is not None:
+            info["MPE"] = old["MPE"]
+
     try:
         # Sort using title, so user can customize order by changing title from webconf
         engines = dict(sorted(genengines.items(), key=lambda r: r[1]['TITLE'].casefold()))
@@ -1136,6 +1144,29 @@ def get_engines_by_type():
     engines_by_type["Modulator"] = get_modulator_engines()
 
     return engines_by_type
+
+# ------------------------------------------------------------------------------
+# MPE (docs/zynmod.md "MPE expander")
+# ------------------------------------------------------------------------------
+
+# Engines that take MPE (the MCM, RPN 6, opens a zone with a member channel per note), by engine key or
+# plugin URI: init_MPE configures their zone, an MPE expander can be attached to their chains. The
+# engine config's "MPE" (true/false, set from the UI: set_engine_mpe) takes precedence.
+MPE_ENGINES = {
+    "JV/Surge XT", "JV/OB-Xf", "JV/TAL U-No-LX-V2", "PT",
+    "https://github.com/hjanetzek/amyx/dsp/modal_res_synth",
+}
+
+
+def is_mpe_engine(key, info=None):
+    """Whether an engine takes MPE: its info's "MPE" if set, else MPE_ENGINES (key or URL)"""
+    if isinstance(info, dict) and info.get("MPE") is not None:
+        return bool(info["MPE"])
+    if key in MPE_ENGINES:
+        return True
+    url = info.get("URL") if isinstance(info, dict) else None
+    return bool(url) and url in MPE_ENGINES
+
 
 # ------------------------------------------------------------------------------
 # Modulators (docs/modulation.md "Modulation chains")

@@ -327,6 +327,28 @@ class zynthian_chain_manager:
 
         zynthian_lv2.save_engines()
 
+    def engine_takes_mpe(self, eng_code):
+        """An engine's MPE flag (zynthian_lv2.is_mpe_engine)"""
+        return zynthian_lv2.is_mpe_engine(eng_code, (self.engine_info or {}).get(eng_code))
+
+    def set_engine_mpe(self, eng_code, value):
+        """Set an engine's MPE flag (the engine config's "MPE", saved): its chains' MPE zones and the MPE
+        expanders follow (docs/zynmod.md "MPE expander")"""
+        info = (self.engine_info or {}).get(eng_code)
+        if info is None:
+            return False
+        info["MPE"] = bool(value)
+        if info.get("EDIT", 0) == 0:
+            info["EDIT"] = 1
+        self.save_engine_info()
+        for chain in list(self.chains.values()):
+            if chain.synth_slots and chain.synth_slots[0] and chain.synth_slots[0][0].eng_code == eng_code:
+                chain.init_MPE()
+        modulation = getattr(self.state_manager, "modulation", None)
+        if modulation is not None and hasattr(modulation, "poly_changed"):
+            modulation.poly_changed()
+        return True
+
     # ------------------------------------------------------------------------
     # Chain Management
     # ------------------------------------------------------------------------

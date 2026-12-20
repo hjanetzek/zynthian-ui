@@ -383,6 +383,57 @@ class zynthian_chain_manager:
         self._per_note_changed(chain)
         return True
 
+    def mpe_input_mode(self, chain=None):
+        """How a screen that plays a chain through the UI MIDI input (lib_zyncore.ui_send_*) should send
+        (docs/modulation.md "Screens that send MPE"). chain: a chain or chain id, None: the active chain.
+
+        {"mode": "mpe", "master": 0 | None, "members": [1..15], "channel": None, "shared": {ch: [ids]}}
+            the chain takes MPE: an MPE synth on all channels (init_MPE's lower zone, 15 members), or
+            per-note modulation running with "MPE controller input". Lower zone: master channel 0, the
+            members 1..15 without zynthian's MIDI master channel (the router drops that channel's
+            events from every input). With the MIDI master channel on 0 the zone's master is dropped:
+            "master" None, only per-note messages on the members get through.
+        {"mode": "channel", "master": None, "members": [], "channel": ch | None, "shared": {}}
+            plain notes on the chain's MIDI channel; None (as the UI keyboards: the active chain's
+            channel 0..15, else nothing) for a chain on all channels, without a MIDI channel or on
+            the MIDI master channel.
+
+        Channels are 0-based. "shared": the MPE channels other chains also receive (the UI input
+        reaches every chain's zmop, whatever chain is active): their chain ids by channel; a screen
+        may leave those members out."""
+        if chain is None:
+            chain = self.active_chain
+        elif isinstance(chain, int):
+            chain = self.chains.get(chain)
+        master_chan = zynthian_gui_config.master_midi_channel
+        midi_chan = getattr(chain, "midi_chan", None)
+        if chain is not None and chain.zmop_index is not None and self._takes_mpe_input(chain):
+            master = None if master_chan == 0 else 0
+            members = [ch for ch in range(1, 16) if ch != master_chan]
+            shared = {}
+            for ch in ([master] if master is not None else []) + members:
+                ids = [c.chain_id for c in self.chains.values()
+                       if c is not chain and c.zmop_index is not None and self._chain_receives(c, ch)]
+                if ids:
+                    shared[ch] = ids
+            return {"mode": "mpe", "master": master, "members": members, "channel": None, "shared": shared}
+        channel = midi_chan if isinstance(midi_chan, int) and 0 <= midi_chan < 16 and midi_chan != master_chan else None
+        return {"mode": "channel", "master": None, "members": [], "channel": channel, "shared": {}}
+
+    @staticmethod
+    def _takes_mpe_input(chain):
+        """The chain's zmop passes all channels and its synth reads them as MPE (mpe_input_mode)"""
+        if chain.mpe_expander is not None:
+            # per-note modulation runs: MPE with "MPE controller input", else plain notes (its channel)
+            return bool(chain.mpe_input)
+        return chain.midi_chan == 0xFFFF and chain.takes_per_note()
+
+    @staticmethod
+    def _chain_receives(chain, ch):
+        """The chain's zmop takes MIDI channel ch from the UI input"""
+        return (chain.midi_chan == ch or chain.midi_chan == 0xFFFF
+                or (chain.mpe_expander is not None and chain.mpe_input))
+
     def _per_note_changed(self, chain):
         modulation = getattr(self.state_manager, "modulation", None)
         if modulation is not None and hasattr(modulation, "poly_changed"):

@@ -27,17 +27,16 @@ extend-exclude = ["venv", "venv.bak", "build", "zynagent", "zynlibs/*/build", ".
 [tool.ruff.lint]
 select = ["E9", "F63", "F7", "F82"]  # syntax errors / undefined names only
 
-# Pyright (editors, Claude Code's code-intelligence plugin). The host lacks zynthian's runtime
-# (PySide6, jack, the zynlibs; the packaged Python modules in /usr/share/zynthian/python when a
-# zynthian-ui package is installed): unresolved imports and the Optional checks they cascade into
-# are left to the test suite in the VMs.
+# Pyright (editors, Claude Code's code intelligence) the way ruff is set up above: the legacy code
+# base is untyped (ctypes, None defaults, screens overriding with other signatures), so type
+# checking would flag well over a thousand non-bugs; "off" keeps syntax errors and undefined
+# names. The host lacks zynthian's runtime (PySide6, jack, the zynlibs; the packaged modules in
+# /usr/share/zynthian/python when a zynthian-ui package is installed): unresolved imports are left
+# to the test suite in the VMs.
 [tool.pyright]
+typeCheckingMode = "off"
 extraPaths = [".", "/usr/share/zynthian/python"]
 exclude = ["venv", "build", "zynlibs/*/build", "**/__pycache__", ".claude"]
 reportMissingImports = "none"
 reportMissingModuleSource = "none"
-reportOptionalMemberAccess = "none"
-reportOptionalSubscript = "none"
-reportOptionalOperand = "none"
-reportOptionalIterable = "none"
-reportAttributeAccessIssue = "none"
+reportUndefinedVariable = "error"

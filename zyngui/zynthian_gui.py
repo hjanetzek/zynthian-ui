@@ -3632,9 +3632,11 @@ class zynthian_gui(zynthian_websocket_feedback):
         if active_chain:
             self.zynswitches_midi_setup(active_chain.midi_chan)
 
-    def cb_show_message(self, message):
+    def cb_show_message(self, message, ms=None, **kwargs):
+        """SS_GUI_SHOW_MESSAGE: the message in the screen's title for ms (default 1 s; a
+        controller driver's notification held longer while a strip is touched)"""
         try:
-            self.get_current_screen_obj().set_title(message, None, None, 1)
+            self.get_current_screen_obj().set_title(message, None, None, ms / 1000 if ms else 1)
         except Exception as e:
             logging.error(f"Can't show GUI message => {e}")
 

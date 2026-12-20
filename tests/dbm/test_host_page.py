@@ -448,6 +448,85 @@ NATIVE_WIDGETS = [{"control": 3, "name": "PATTERN", "symbols": ["a3"], "inputs":
 
 
 @unittest.skipUnless(grid_model_available(), f"no Grid model in {zynstubs.UI_DIR}")
+class NotifyTest(HostPagesTest):
+    """The notifications on zynthian's screen (notify.py): what the strips control after every
+    change, a touched / turned control's value (old → new), coalesced"""
+
+    def setUp(self):
+        super().setUp()
+        from zyngine.ctrldev.dbm_zynthian import notify
+        self.notify = notify
+        self.sent_notices = []
+        self.now = [100.0]
+        pages = self.commands.host_pages
+        pages.notices = notify.Notices(send=lambda text, ms: self.sent_notices.append((text, ms)),
+                                       clock=lambda: self.now[0])
+
+    def tick(self, s=1.0):
+        self.now[0] += s
+
+    def texts(self):
+        out = [text for text, _ms in self.sent_notices]
+        self.sent_notices.clear()
+        return out
+
+    def test_mapping_on_every_change(self):
+        """Show, set, section, surface and chain changes: one notice each, none for values"""
+        self.run_commands(show_line())
+        self.report()
+        self.assertEqual(self.texts(), ["Strips: Helm \u00b7 S0"])
+        self.tick()
+        self.report()
+        self.state.synth.controllers_dict["p10"].set_value(100)
+        self.report(full=False)
+        self.assertEqual(self.texts(), [], "no notice for values")
+        self.run_commands("int\thostpage\tset\t2")
+        self.tick()
+        self.report()
+        self.assertEqual(self.texts(), ["Strips: Helm \u00b7 S2"])
+        self.run_commands("int\thostpage\tsection\t1")
+        self.tick()
+        self.report()
+        self.assertEqual(self.texts(), ["Strips: Reverb \u00b7 Room"])
+        # The surface switch (show off, show on, the surface): again, under the surface's name
+        self.run_commands(SHOW_OFF, show_line(FULL))
+        self.tick()
+        self.report()
+        self.assertEqual(self.texts(), ["Surface: Reverb \u00b7 Room"])
+        self.run_commands(SHOW_OFF, show_line(MK2))
+        self.tick()
+        self.report()
+        self.assertEqual(self.texts(), ["Encoders: Reverb \u00b7 Room"])
+        # Another chain
+        self.state.chain_manager.active_chain = self.state.chain_manager.chains[2]
+        self.tick()
+        self.report()
+        self.assertEqual(len(self.texts()), 1)
+        self.assertEqual(self.sent_notices, [])
+
+    def test_mapping_coalesced(self):
+        """Rapid stepping: the latest set only"""
+        self.run_commands(show_line())
+        self.report()
+        self.texts()
+        self.tick(0.01)
+        for s in (1, 2, 3):
+            self.run_commands(f"int\thostpage\tset\t{s}")
+            self.report()
+            self.tick(0.01)
+        self.assertEqual(self.texts(), [], "within MIN_INTERVAL of the last")
+        self.tick()
+        self.report(full=False)
+        self.assertEqual(self.texts(), ["Strips: Helm \u00b7 S3"])
+
+    def test_mapping_off(self):
+        self.notify.MAPPING_NOTICES = False
+        self.addCleanup(setattr, self.notify, "MAPPING_NOTICES", True)
+        self.run_commands(show_line())
+        self.report()
+        self.assertEqual(self.texts(), [])
+
+
 class GridModeTest(unittest.TestCase):
     """The Qt Grid layout's pages on the JAM's strips (no pads): a set a screen (paging 4) or the
     paging window, an mk2 page's row; the row shared with the Grid layout"""

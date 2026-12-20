@@ -414,6 +414,23 @@ driver's tick thread, built as the screen's (`GridModel(None, 6, 6, pack=False)`
 - **Not on the surface**: a processor without pages (its empty page has no cells; the screen's
   tap opens its banks / presets).
 
+## DrivenByMoss host pages: notifications
+
+Status: 2026-12-20 (`zyngine/ctrldev/dbm_zynthian/notify.py`, `host_page.py`; tests/dbm
+`NotifyTest`). On zynthian's screen (`SS_GUI_SHOW_MESSAGE` with `ms`: Qt's info box, Tk's
+title), not on the surface (the JAM has no display, the Mk2 shows its page / set itself).
+
+- **The mapping** (`mapping_notice`, `MAPPING_NOTICES`): after every change of what the strips /
+  encoders control (the active set: up / down, the page buttons, a window move; the host page,
+  the section, the chain, also from the screen; the surface switch: show on and
+  `HostPageSurface`): "Strips: Helm · Osc 1 / Osc 2" (the surface's controls: "Strips" without
+  pads, "Encoders" on the Mk2's 4 x 4, "Surface" on the JAM's full surface; the section,
+  "Chain controls" for the chain controller pages; the active set's name), 2 s. Compared per
+  full pass (surface, chain, text): values never notify.
+- **Coalesced** (`Notices`): the latest notice only, at most one every 80 ms, sent from the
+  passes (rapid stepping: the last set).
+- Plain functions with a switch each (no admin option yet).
+
 ## DrivenByMoss host pages: live colours and detail pages
 
 Status: 2026-12-15 (`zyngine/ctrldev/dbm_zynthian/host_page.py`; tests/dbm

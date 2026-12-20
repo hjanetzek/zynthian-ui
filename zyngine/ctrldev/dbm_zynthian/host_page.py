@@ -103,6 +103,7 @@ import weakref
 
 from dbm_host.reporter import M
 from zyngine import zynthian_ctrl_paging as paging
+from zyngine.ctrldev.dbm_zynthian import notify
 
 logger = logging.getLogger("dbm_zynthian")
 
@@ -440,6 +441,9 @@ class ZynHostPages:
         self._held = {}             # (cell, epoch) => the HostGridCell pressed: its release reaches it
         self._colors_dirty = False  # the shown cells' colours and on states again in the next pass
         self._filled_detail = None  # the model's detail page the places were filled with
+        self.notices = notify.Notices()
+        """The notifications on zynthian's screen (notify.py): the mapping"""
+        self._mapping_key = None    # (surface, chain, text) of the mapping notified last
         # An Anton source's view changes (zynthian_engine_anton.view_listeners: "colors",
         # "detail"), from its worker thread: kept until the tick thread's next pass
         self._view_lock = threading.Lock()
@@ -506,6 +510,7 @@ class ZynHostPages:
                 title = ""
         put(M.HOST_PAGE_TITLE, f"zynthian · {title}" if title else "zynthian")
         self._grid_collect(put)
+        self.notices.flush()
 
     def _counting(self, put):
         """put, with the items of a counted list past a smaller count forgotten (COUNTED: the core
@@ -542,6 +547,7 @@ class ZynHostPages:
             changed = [c for c in self.g_cells if not c.is_empty]
         for cell in changed:
             self.put_value(put, cell)
+        self.notices.flush()
 
     # An Anton source's live colours and detail page (zynthian_engine_anton.view_listeners)
 
@@ -598,6 +604,7 @@ class ZynHostPages:
         self.shown = bool(on)
         if not on:
             return False   # the screen stays where it is
+        self._mapping_key = None
         self._signature = None
         self._followed = None
         self._followed_cell = None
@@ -614,6 +621,7 @@ class ZynHostPages:
             self.surface = surface
             self._structure = None
             self.watcher.reset()
+        self._mapping_key = None    # (a surface switch: show off, show on, the surface)
         return True
 
     def _front(self):
@@ -681,6 +689,23 @@ class ZynHostPages:
             engine.widget_pot(control, pot, POT_TOUCH_DOWN if on else POT_TOUCH_UP, 0)
             if not on:
                 self._pot_rest.pop((id(engine), control, pot), None)
+
+    # Notifications (notify.py): the mapping
+
+    def _notify_mapping(self, hp, names, active):
+        """What the strips / encoders control now, when it changed (the active set, host page,
+        section, chain or surface), e.g. Strips: Helm · Osc 1 / Osc 2"""
+        gm = self.gm
+        slot = gm.slots[hp.slot] if 0 <= hp.slot < len(gm.slots) else None
+        if slot is None:
+            return
+        processor = "Chain controls" if slot.kind == self.em.SLOT_CHAIN else slot.name
+        set_name = names[active] if 0 <= active < len(names) else ""
+        notice = notify.mapping_notice(notify.surface_label(self.surface), processor, set_name)
+        key = (self.surface, self.chain_id, notice[0] if notice is not None else None)
+        if key != self._mapping_key:
+            self._mapping_key = key
+            self.notices.post(notice)
 
     def assign(self, cell, epoch, slot):
         """``hostpage cell/{cell}/assign/{epoch}`` (zynthian-ui docs/chain-controller-pages.md §6):
@@ -1243,6 +1268,7 @@ class ZynHostPages:
                 put(M.HOST_SET_SLOT | s << 16 | k << 32, first.get((s, place), -1) if place is not None else -1)
         put(M.HOST_SET_SELECTED, active)
         put(M.HOST_SECTION_SELECTED, gm.slot)
+        self._notify_mapping(hp, names, active)
         for cell in self.g_cells:
             if cell.nav is not None:
                 cell.set = active       # (drawn as the active set's: not a level lower)

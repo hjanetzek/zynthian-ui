@@ -37,8 +37,9 @@ class SignalBridge(QObject):
     zs3Saved = Signal()
     # The ZS3 list changed (SS_ZS3_LIST: added, updated, removed, renamed, moved, ...)
     zs3ListChanged = Signal()
-    # A message for the user (SS_GUI_SHOW_MESSAGE: drivers, engines)
-    showMessage = Signal(str)
+    # A message for the user (SS_GUI_SHOW_MESSAGE: drivers, engines) and how long it shows (ms;
+    # 0: the info box's default)
+    showMessage = Signal(str, int)
     # A path controller asks for a file (SS_GUI_SHOW_FILE_SELECTOR, zynthian_controller.nudge):
     # the keyword arguments (cb_func, fexts, dirnames, path, preload)
     showFileSelector = Signal(object)
@@ -126,8 +127,8 @@ class SignalBridge(QObject):
     def _cb_zs3_list(self, **kwargs):
         self.zs3ListChanged.emit()
 
-    def _cb_show_message(self, message="", **kwargs):
-        self.showMessage.emit(str(message))
+    def _cb_show_message(self, message="", ms=None, **kwargs):
+        self.showMessage.emit(str(message), int(ms or 0))
 
     def _cb_show_file_selector(self, cb_func=None, fexts=None, dirnames=None, path=None, preload=False, **kwargs):
         if not callable(cb_func):

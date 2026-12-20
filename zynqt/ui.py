@@ -301,7 +301,7 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         self._cuiaRequested.connect(self._run_cuia)
         self.bridge.recorderStateChanged.connect(self._recorder_state_changed)
         # SS_GUI_SHOW_MESSAGE (drivers, engines): Tk shows it in the screen's title
-        self.bridge.showMessage.connect(self.show_info)
+        self.bridge.showMessage.connect(lambda text, ms: self.show_info(text, ms or 2500))
         # SS_GUI_SHOW_FILE_SELECTOR (path controllers) and SS_GUI_CONTROL_MODE (SooperLooper)
         self.bridge.showFileSelector.connect(lambda kwargs: self.show_file_selector(**kwargs))
         self.bridge.controlMode.connect(self._control_mode)

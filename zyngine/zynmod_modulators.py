@@ -628,10 +628,25 @@ class RandomModel(ClockedModulator):
         pos.reset(t, math.floor(pos.cycles(t, self.clock.cycles_per_second())) + 1.0)
 
 
+# A MIDI CC modulator's input "the chain": its own chain's MIDI (the chain's zmop, as the note
+# modulators hear it), instead of a device's uid or any device (None)
+CC_DEVICE_CHAIN = ":chain"
+
+
+def smooth_value(x, y0, t0, tau, t):
+    """An exponential approach (a one-pole lag) from y0 at t0 towards x, time constant tau (s), at t.
+    tau 0: x at once. The order of operations is zynmod_zm.c's (smooth_value)."""
+    if tau <= 0.0:
+        return x
+    return x + (y0 - x) * math.exp(-(t - t0) / tau)
+
+
 class CCModel(Modulator):
     """A MIDI CC as a source (0..1): its number, channel (None: any), device (a MIDI input's uid,
-    None: any). The value is the CC's last (None until one comes); shared by the voices (a CC is
-    the channel's)."""
+    None: any, CC_DEVICE_CHAIN: its chain's MIDI). The value is the CC's last (None until one
+    comes); shared by the voices (a CC is the channel's). smooth (seconds, 0: off): the value glides
+    to each new CC exponentially with that time constant (a one-pole lag: 7-bit steps softened),
+    closed form from the last CC's time, so it can be read for any time."""
 
     kind = "cc"
 
@@ -639,27 +654,40 @@ class CCModel(Modulator):
         self.cc = 1
         self.chan = None
         self.device = None
-        self.last = None
+        self.smooth = 0.0
+        self.last = None        # the latest CC's value (the target)
+        self.y0 = 0.0           # the value when it came,
+        self.t0 = None          # and its time (None: no glide)
         super().__init__(allocator)
 
     def is_bipolar(self, output="out"):
         return False
 
     def matches(self, chan, cc, device_uid=None):
-        """device_uid: the event's (a callable giving it, asked only when needed)"""
+        """device_uid: the event's (a callable giving it, asked only when needed). The chain input
+        matches any device here (the engine checks the chain's channel first)"""
         if cc != self.cc or (self.chan is not None and chan != self.chan):
             return False
-        if self.device is not None:
+        if self.device is not None and self.device != CC_DEVICE_CHAIN:
             uid = device_uid() if callable(device_uid) else device_uid
             if uid != self.device:
                 return False
         return True
 
-    def control(self, val):
-        self.last = max(0, min(127, int(val))) / 127.0
+    def control(self, val, t=None):
+        """A CC's value at time t (None: no glide, the value at once)"""
+        x = max(0, min(127, int(val))) / 127.0
+        if self.last is None or t is None:
+            self.y0 = x
+        else:
+            self.y0 = self.value("out", t)
+        self.t0 = t
+        self.last = x
 
     def value(self, output, t, voice=0):
-        return self.last
+        if self.last is None or self.t0 is None:
+            return self.last
+        return smooth_value(self.last, self.y0, self.t0, self.smooth, t)
 
 
 class NoteVoice:

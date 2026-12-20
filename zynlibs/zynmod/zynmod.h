@@ -51,7 +51,7 @@ extern "C" {
 #endif
 
 /* The ABI version the Python wrapper checks (zynmod.py ZYNMOD_VERSION) */
-#define ZYNMOD_VERSION 5
+#define ZYNMOD_VERSION 6
 
 /* Limits (all memory is allocated before the callback uses it) */
 #define ZYNMOD_MAX_SOURCES 64   /* source slots: 0..ZYNMOD_MAX_CV_IN-1 CV inputs, the others ZM outputs */
@@ -117,6 +117,8 @@ enum {
     ZYNMOD_ZP_VEL_AMOUNT,       /* 0..1: the peak is 1 - v + v * velocity / 127 */
     ZYNMOD_ZP_KEY_TRACK,        /* -1..1: times x 2^(-k * (note - centre) / 12) */
     ZYNMOD_ZP_KEY_CENTER,       /* the note of unscaled times */
+    /* MIDI CC */
+    ZYNMOD_ZP_SMOOTH_TIME,      /* seconds, 0 off: each new CC approached with this time constant */
     ZYNMOD_ZP_COUNT
 };
 /* Outputs: LFO, Random, MIDI CC, Envelope have one (0); MIDI note four */

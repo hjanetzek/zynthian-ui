@@ -33,7 +33,7 @@ import ctypes
 import logging
 
 # zynmod.h
-ZYNMOD_VERSION = 5
+ZYNMOD_VERSION = 6
 MAX_SOURCES = 64
 MAX_CV_IN = 32
 MAX_ZM = 32
@@ -69,7 +69,9 @@ ZM_PARAMS = ("rate", "sync", "division", "polarity", "retrigger", "shape", "phas
              "channel", "pitch_low", "pitch_high",
              # the Envelope's
              "mode", "attack", "hold", "decay", "sustain", "release", "attack_curve", "decay_curve",
-             "release_curve", "vel_amount", "key_track", "key_center")
+             "release_curve", "vel_amount", "key_track", "key_center",
+             # the MIDI CC's
+             "smooth_time")
 ZM_OUTPUTS = {"out": 0, "gate": 0, "velocity": 1, "pitch": 2, "aftertouch": 3}
 
 CURVES = {"linear": 0, "exp": 1, "log": 2}

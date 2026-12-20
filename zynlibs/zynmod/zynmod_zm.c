@@ -583,11 +583,21 @@ static void render_clocked(int kind, zm_state* st, const zm_params* p, const zm_
     }
 }
 
-static void render_cc(zm_state* st, const zm_params* p, const zm_midi_ev* ev, int n_ev, uint32_t n, double* out,
-                      int* first_valid) {
+/* zynmod_modulators.smooth_value: an exponential approach from y0 at t0 towards x, time constant
+   tau (0: x at once) */
+static inline double smooth_value(double x, double y0, double t0, double tau, double t) {
+    if (tau <= 0.0)
+        return x;
+    return x + (y0 - x) * exp(-(t - t0) / tau);
+}
+
+static void render_cc(zm_state* st, const zm_params* p, const zm_clock* ck, const zm_midi_ev* ev, int n_ev,
+                      uint32_t n, double* out, int* first_valid) {
     int e = 0;
     int fv = st->cc_have ? 0 : (int)n;
     for (uint32_t i = 0; i < n; ++i) {
+        double t = (double)(ck->frame + i) / ck->rate;
+        double tau = par(p, ZYNMOD_ZP_SMOOTH_TIME, i);
         for (; e < n_ev && ev[e].frame <= i; ++e) {
             if ((ev[e].status & 0xF0) != 0xB0)
                 continue;
@@ -595,14 +605,18 @@ static void render_cc(zm_state* st, const zm_params* p, const zm_midi_ev* ev, in
             if ((ev[e].d1 & 0x7F) != pyint(par(p, ZYNMOD_ZP_CC, i)) ||
                 (chan != 0 && (ev[e].status & 0x0F) != chan - 1))
                 continue;
-            st->cc_last = (double)(ev[e].d2 & 0x7F) / 127.0;
+            /* CCModel.control */
+            double x = (double)(ev[e].d2 & 0x7F) / 127.0;
+            st->cc_y0 = st->cc_have ? smooth_value(st->cc_last, st->cc_y0, st->cc_t0, tau, t) : x;
+            st->cc_t0 = t;
+            st->cc_last = x;
             if (!st->cc_have) {
                 st->cc_have = 1;
                 fv = (int)i;
             }
         }
         if (out)
-            out[i] = st->cc_have ? st->cc_last : 0.0;
+            out[i] = st->cc_have ? smooth_value(st->cc_last, st->cc_y0, st->cc_t0, tau, t) : 0.0;
     }
     first_valid[0] = fv;
 }
@@ -648,7 +662,7 @@ void zm_render(int kind, zm_state* st, const zm_params* p, const zm_clock* ck, c
         render_clocked(kind, st, p, ck, ev, n_ev, n, out[0]);
         break;
     case ZYNMOD_ZM_CC:
-        render_cc(st, p, ev, n_ev, n, out[0], first_valid);
+        render_cc(st, p, ck, ev, n_ev, n, out[0], first_valid);
         break;
     case ZYNMOD_ZM_NOTE:
         render_note(st, p, ev, n_ev, n, out, first_valid);

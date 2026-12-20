@@ -73,7 +73,8 @@ typedef struct {
     zm_env_voice env[ZYNMOD_ZM_MAX_VOICES];
     uint32_t env_busy;          /* Envelope: the voices not idle at the last rendered sample (a bit each) */
     int cc_have;
-    double cc_last;
+    double cc_last;             /* MIDI CC: the latest CC's value (the target) */
+    double cc_y0, cc_t0;        /* the value when it came and its time (smoothing: closed form from there) */
 } zm_state;
 
 /* A channel event of a cycle, at its frame in the cycle */

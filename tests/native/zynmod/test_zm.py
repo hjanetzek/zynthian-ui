@@ -84,7 +84,7 @@ def python_values(model, output, frames, events=None, params=None):
             ev, chan = status >> 4, status & 0xF
             if isinstance(model, zm.CCModel):
                 if ev == 0xB and model.matches(chan, d1):
-                    model.control(d2)
+                    model.control(d2, t)
                 continue
             if not model.notes_wanted:
                 continue
@@ -208,6 +208,47 @@ def test_cc_parity(offline):
         # before its first CC Python has no value (None); the renderer outputs 0 (and its bindings skip it)
         assert all((v == 0.0) if p is None else (v == p) for v, p in zip(vals[s], py)), s
         assert py[-1] is not None
+
+
+@pytest.mark.parametrize("smooth", [0.0, 0.001, 0.02, 0.5])
+def test_cc_smoothing_parity(offline, smooth):
+    """The CC's smoothing (a one-pole lag from the last CC's time, closed form) frame by frame equal to
+    Python's, also with the time constant changed mid-glide"""
+    r = offline
+    m = r.add_midi_in()
+    z = r.add_zm("CC")
+    r.set_zm_param(z, "cc", 74)
+    r.set_zm_param(z, "smooth_time", smooth)
+    r.set_zm_midi(z, m)
+    s = r.add_zm_source(z)
+    r.commit()
+    model = zm.CCModel()
+    model.cc, model.smooth = 74, smooth
+    rng = random.Random(int(smooth * 1000))
+    events = {}
+    for f in sorted(rng.sample(range(50, 20 * 512), 60)):
+        events.setdefault(f, []).append(bytes([0xB0, 74, rng.randint(0, 127)]))
+    vals = []
+    for c in range(20):
+        if c == 10:
+            r.set_zm_param(z, "smooth_time", smooth * 3)
+        f0 = c * 512
+        for f, evs in events.items():
+            if f0 <= f < f0 + 512:
+                for d in evs:
+                    r.offline_midi(m, f - f0, d)
+        r.offline_process(512)
+        vals += r.offline_values(s, 512)
+    py = python_values(model, "out", 20 * 512, events,
+                       params={10 * 512: lambda mm: setattr(mm, "smooth", smooth * 3)})
+    assert all((v == 0.0) if p is None else (v == p) for v, p in zip(vals, py))
+    first = min(events)
+    assert vals[first] == py[first] is not None
+    if smooth:
+        # it glides: values between the CC steps
+        assert len(set(vals[first:])) > 200
+    else:
+        assert len(set(vals[first:])) <= 61
 
 
 def test_note_parity_through_the_mono_allocator(offline):

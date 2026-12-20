@@ -253,6 +253,7 @@ class zynthian_chain:
             lib_zyncore.zmop_set_midi_chan_all(iz)
             self._zmop_chan_trans = False
             self._zmop_all_by_mpe = True
+            self.apply_mpe_cc_route()
             return
         if self._zmop_all_by_mpe:
             # (back from all channels: zmop_set_midi_chan() skips an unchanged channel)
@@ -270,6 +271,37 @@ class zynthian_chain:
         elif self.midi_chan == 0xffff:
             lib_zyncore.zmop_set_midi_chan_all(iz)
             self._zmop_chan_trans = False
+        self.apply_mpe_cc_route()
+
+    def takes_mpe_input(self):
+        """The zmop passes all channels and the synth reads them as MPE (chain_manager.mpe_input_mode):
+        per-note modulation running with MPE controller input, or (no expander) an MPE synth on all
+        channels"""
+        if self.mpe_expander is not None:
+            # per-note modulation runs: MPE with "MPE controller input", else plain notes (its channel)
+            return bool(self.mpe_input)
+        return self.midi_chan == 0xFFFF and self.takes_per_note()
+
+    # The CCs a chain taking MPE input passes from devices (docs/modulation.md "Screens that send MPE"):
+    # CC74, the MPE timbre (slide), for the synth and the expander
+    MPE_CCS = (74,)
+
+    def apply_mpe_cc_route(self):
+        """A chain taking MPE input gets the MPE CCs (74) in its zmop's MIDI CC list: added when it
+        becomes MPE (channel, MPE flag, per-note modulation, MPE controller input, a snapshot's
+        init_MPE), kept in its state's "cc_route"; kept when it stops (harmless, and the user's
+        list isn't second-guessed)"""
+        iz = self.zmop_index
+        if iz is None or iz < 0 or not self.takes_mpe_input():
+            return
+        cc_route = (ctypes.c_uint8 * 128)()
+        lib_zyncore.zmop_get_cc_route(iz, cc_route)
+        missing = [cc for cc in self.MPE_CCS if not cc_route[cc]]
+        if not missing:
+            return
+        for cc in missing:
+            cc_route[cc] = 1
+        lib_zyncore.zmop_set_cc_route(iz, cc_route)
 
     def is_mpe(self):
         """True if the chain's synth takes MPE: its engine's MPE flag (zynthian_lv2.is_mpe_engine: the
@@ -351,6 +383,7 @@ class zynthian_chain:
 
     # Enable/Disable MPE for synth engines with the MPE flag:
     def init_MPE(self):
+        self.apply_mpe_cc_route()
         if self.mpe_expander is not None:
             # the expander configures the synth's zone (its own MCM on its output)
             return

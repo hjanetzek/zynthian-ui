@@ -393,15 +393,26 @@ state manager's `forget_mpe_keygrid_port` / `restore_mpe_keygrid_port`):
 - **The router's usual rules** apply as to a hardware MPE controller: the MIDI master channel is
   dropped (a member on it loses only that member: `mpe_input_mode` leaves it out), and a **synth
   chain drops CCs from devices** unless they are in the chain's **MIDI CC** list (`cc_route`,
-  default 64/66/67/69: `FLAG_ZMOP_DROPCC`, the UI input is exempt). So **CC74 (slide/timbre) needs
-  74 in the chain's MIDI CC list**, for the synth and for the MPE expander (fed from the zmop);
-  notes, pitch bend and channel pressure pass as they are.
+  default 64/66/67/69: `FLAG_ZMOP_DROPCC`, the UI input is exempt). CC74 (slide/timbre) needs 74
+  in the chain's MIDI CC list, for the synth and for the MPE expander (fed from the zmop): **a chain
+  that takes MPE gets it automatically** (below); notes, pitch bend and channel pressure pass as
+  they are.
+- **CC74 for MPE chains** (decided 2026-12-20): a chain that takes MPE input
+  (`mpe_input_mode(chain)["mode"] == "mpe"`: an MPE synth on all channels, or per-note modulation
+  running with MPE controller input; `chain.takes_mpe_input()`) gets **74 added to its MIDI CC
+  list** (`chain.apply_mpe_cc_route()`, `chain.MPE_CCS`) when it becomes MPE: its channel set to
+  all (`apply_zmop_midi_chan`), the MPE flag set (`init_MPE`), the expander started with MPE
+  controller input, and after loading a snapshot (`init_MPE`). It's in the chain's state
+  (`"cc_route"`) as any entry. **Kept** when the chain stops taking MPE (harmless, and the list
+  stays the user's to edit); the other entries are untouched. Existing chains get it the next time
+  their MPE state is applied or on load (no migration).
 
 Checked in an Arch VM (2026-12-20, AMYX Modal Synth, a stand-in `ease-mpe` client sending master 0
 and members 1-3 with notes, bend, CC74 and pressure): a chain on all channels and a chain with
 per-note modulation + "MPE controller input" (its expander) get members 1-3 intact whatever chain
 is active; a chain on channel 2 only member 1's; the master channel on member 2 drops member 2
-only; CC74 arrives (and the expander applies it per voice) once 74 is in the chains' MIDI CC list.
+only; CC74 arrives (and the expander applies it per voice) once 74 is in the chains' MIDI CC list
+(added by hand then; since CC74 for MPE chains automatically).
 The client removed and re-created took the same zmip with its routing; `ease-mpe-2` came up as
 "MPE keygrid 2" on its own zmip.
 

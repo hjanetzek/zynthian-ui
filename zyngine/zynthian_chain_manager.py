@@ -423,10 +423,7 @@ class zynthian_chain_manager:
     @staticmethod
     def _takes_mpe_input(chain):
         """The chain's zmop passes all channels and its synth reads them as MPE (mpe_input_mode)"""
-        if chain.mpe_expander is not None:
-            # per-note modulation runs: MPE with "MPE controller input", else plain notes (its channel)
-            return bool(chain.mpe_input)
-        return chain.midi_chan == 0xFFFF and chain.takes_per_note()
+        return chain.takes_mpe_input()
 
     @staticmethod
     def _chain_receives(chain, ch):

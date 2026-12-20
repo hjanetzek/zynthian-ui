@@ -3,8 +3,9 @@ slots; the order output), the graph order (a CV source => zynmod => a recorder: 
 at a frame is the source's value at that same frame, 0 frames of latency, bit exact for an identity
 binding), depth and curve applied per sample, ring targets (a reader client with an order port: the
 records due in its own cycle with the order edge, one period later without), ZM modulators (M2b: a
-MIDI note's gate through a CV output at the note's frame, in the same cycle), the RT safety of the
-callback (no allocation, LD_PRELOAD counter)."""
+MIDI note's gate through a CV output at the note's frame, in the same cycle), the MPE expander (a
+chord's notes on member channels at their frames and each voice's expression before its note, in
+the same cycle), the RT safety of the callback (no allocation, LD_PRELOAD counter)."""
 
 import ctypes
 import json
@@ -20,7 +21,7 @@ import jack
 import numpy as np
 import pytest
 
-from tests.jacktest import FreewheelRunner, MidiSource, TestClient
+from tests.jacktest import FreewheelRunner, MidiSource, Recorder, TestClient
 from tests.native.zynmod.conftest import linear_map
 from tests.native.zynmod.test_tpi import SET, FakeJalv
 from zynlibs.zynmod import zynmod
@@ -271,6 +272,56 @@ def test_note_gate_at_the_notes_frame_through_jack(rig, jack_server):
         midi.close()
 
 
+def test_mpe_expander_through_jack(rig, jack_server):
+    """A MIDI source => zynmod:mpe_in_N => the expander (an LFO per voice => MPE pitch) =>
+    zynmod:mpe_out_N => a recorder: the MCM, every note on its member channel at its own frame, its
+    voice's bend before it at the same frame, in the same cycle; expression at the step frames"""
+    r, src, rec, runner = rig
+    midi = MidiSource(jack_server, "zyntest_mpe_midi")
+    out = Recorder(jack_server, "zyntest_mpe_rec", midi_ports=("in",))
+    midi.activate()
+    out.activate()
+    try:
+        x = r.add_expander()
+        r.set_expander_param(x, "voices", 4)
+        r.set_expander_param(x, "step", 64)
+        z = r.add_zm("LFO")
+        r.set_zm_param(z, "rate", 6.0)
+        r.set_zm_param(z, "retrigger", 1)
+        r.set_zm_expander(z, x)
+        s = r.add_zm_source(z)
+        t = r.add_mpe_target(x, zynmod.MPE_PITCH, 0, linear_map(-12.0, 12.0), 0.0)
+        r.add_binding(s, t, 0.1)
+        assert min(x, z, s, t) >= 0 and r.commit(500) == 0
+        pin, pout = r.expander_ports(x)
+        assert (pin, pout) == ("zynmod_test:mpe_in_0", "zynmod_test:mpe_out_0")
+        midi.client.connect(midi.port, pin)
+        out.client.connect(pout, out.midi_ports["in"])
+        record(rec, runner, jack_server.period * 4)
+        p = jack_server.period
+        cycles = record(rec, runner, p * 2)
+        f0 = cycles[-1][0] + 8 * p
+        notes = [(f0 + 3, 60), (f0 + 3, 64), (f0 + p - 1, 67), (f0 + 2 * p + 17, 71)]
+        midi.schedule([(f, bytes([0x90, n, 100])) for f, n in notes])
+        record(rec, runner, p * 16)
+        assert midi.late == 0
+        got = out.midi["in"]
+        ons = [(f, d) for f, d in got if d[0] & 0xF0 == 0x90]
+        assert ons == [(f, bytes([0x91 + i, n, 100])) for i, (f, n) in enumerate(notes)]
+        for i, (f, n) in enumerate(notes):
+            at = [d for g, d in got if g == f]
+            bend = at.index(next(d for d in at if d[0] == 0xE1 + i))
+            assert bend < at.index(bytes([0x91 + i, n, 100]))
+        # the bends between notes: at the step frames (JACK frame time multiples of 64)
+        bends = [f for f, d in got if d[0] & 0xF0 == 0xE0 and f not in [g for g, _ in notes]]
+        assert bends and all(f % 64 == 0 for f in bends)
+        info = r.expander_info(x)
+        assert info["dropped"] == 0 and info["notes_in"] == 4
+    finally:
+        out.close()
+        midi.close()
+
+
 RT_CHILD = r"""
 import ctypes, json, os, sys, time
 sys.path.insert(0, os.environ["ZYN_UI"])
@@ -301,6 +352,19 @@ def read_ring():
     struct.pack_into("<I", mem, 64 + 64 + 8, w)
 area = r.open_area(fd, None)
 assert area >= 0
+# a JACK client playing random notes, pressure and bends (its own thread: not the probe's)
+import jack, random
+src_client = jack.Client("zynmod_rtcheck_notes")
+src_out = src_client.midi_outports.register("out")
+rng = random.Random(1)
+@src_client.set_process_callback
+def _notes(nframes):
+    src_out.clear_buffer()
+    for f in sorted(rng.randrange(nframes) for k in range(6)):
+        st = rng.choice((0x90, 0x80, 0xD0, 0xE0, 0xB0)) | rng.randrange(3)
+        d1 = rng.choice((64, 74, 123)) if st & 0xF0 == 0xB0 else rng.randrange(36, 84)
+        src_out.write_midi_event(f, bytes([st, d1, rng.randrange(1, 128)]))
+src_client.activate()
 r.set_area_order(area, 1)
 for k in range(4):
     srcs = [r.add_cv_source(zynmod.make_range(-1, 1)) for _ in range(8)]
@@ -322,12 +386,30 @@ for k in range(4):
     ptgt = r.add_zm_target(zms[4], "rate", rate, 1.0)
     binds += [r.add_binding(zsrc[0], ptgt, 0.5)]
     binds += [r.add_binding(zs, tgts[i], 0.2) for i, zs in enumerate(zsrc)]
+    # an MPE expander: poly modulators, per-voice targets, reductions, notes from a JACK client
+    x = r.add_expander()
+    r.set_expander_param(x, "voices", 4)
+    for z in zms:
+        r.set_zm_expander(z, x)
+    pt = [r.add_mpe_target(x, d, 74 if d == 2 else 0, m, 0.0) for d in range(3)]
+    pt.append(r.add_mpe_target(x, 2, 71, m, 0.0))
+    binds += [r.add_binding(zsrc[i % 4], pt[i], 0.3) for i in range(4)]
+    rb = r.add_binding(zsrc[3], tgts[6], 0.3)
+    r.set_binding_reduce(rb, "max")
+    rb = r.add_binding(zsrc[1], tgts[7], 0.3)
+    r.set_binding_reduce(rb, "sum")
+    binds += [rb]
     r.commit(500)
+    try:
+        src_client.connect(src_out, r.expander_ports(x)[0])
+    except jack.JackError:
+        pass
     for i in range(50):
         r.set_base(tgts[i % 16], i / 50)
         r.set_depth(binds[i % len(binds)], -i / 50)
         r.monitor_sources(); r.monitor_targets(); r.area_info(area)
         r.set_zm_param(zms[i % 5], "rate", 0.5 + i / 10); r.set_tempo(100 + i, 1.0, 4); r.transport()
+        r.set_expander_param(x, "voices", 2 + i % 3); r.expander_info(x)
         read_ring()
         time.sleep(0.002)
     for s in srcs:
@@ -337,12 +419,16 @@ for k in range(4):
     for z in zms:
         r.remove_zm(z)
     r.remove_midi_in(mi)
+    EXP_EVENTS = r.expander_info(x)["events_out"] + globals().get("EXP_EVENTS", 0)
+    r.remove_expander(x)
     r.commit(500)
 time.sleep(0.1)
 st = r.stats()
 lib.zynmod_set_rt_probe(None)
+src_client.deactivate()
 print(json.dumps({"allocs": shim.rtcheck_allocs(), "frees": shim.rtcheck_frees(), "probes": shim.rtcheck_probes(),
-                  "cycles": st["cycles"], "swaps": st["swaps"], "records": r.area_info(area)["records"]}))
+                  "cycles": st["cycles"], "swaps": st["swaps"], "records": r.area_info(area)["records"],
+                  "expander_events": EXP_EVENTS}))
 r.stop()
 """
 
@@ -365,5 +451,5 @@ def test_the_callback_never_allocates(zmlib, jack_server, tmp_path):
     assert res.returncode == 0, res.stderr[-3000:]
     out = json.loads(res.stdout.strip().splitlines()[-1])
     assert out["probes"] > 50 and out["swaps"] >= 8, out
-    assert out["records"] > 0, out
+    assert out["records"] > 0 and out["expander_events"] > 0, out
     assert out["allocs"] == 0 and out["frees"] == 0, out

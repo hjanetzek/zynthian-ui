@@ -13,7 +13,17 @@ static atomic_long cycles;
 
 static void* rt_thread(void* arg) {
     (void)arg;
+    unsigned seed = 11;
     while (!atomic_load(&stop)) {
+        /* notes, pressure, bends, the pedal into every expander slot (queued on this thread: the
+           offline queue belongs to the callback's thread) */
+        for (int x = 0; x < ZYNMOD_MAX_EXPANDERS; ++x) {
+            uint8_t ev[3] = {(uint8_t)(0x80 | ((rand_r(&seed) % 7) << 4) | (rand_r(&seed) % 4)),
+                             (uint8_t)(rand_r(&seed) % 128), (uint8_t)(rand_r(&seed) % 128)};
+            if ((ev[0] & 0xF0) == 0xB0)
+                ev[1] = (uint8_t[]){64, 74, 123, 1}[rand_r(&seed) % 4];
+            zynmod_offline_expander_midi(x, (uint32_t)(rand_r(&seed) % 64), ev, 3);
+        }
         if (zynmod_offline_process(64) != 0)
             abort();
         atomic_fetch_add(&cycles, 1);
@@ -33,8 +43,8 @@ int main(int argc, char** argv) {
     zynmod_set_monitor_interval(64);
     pthread_t th;
     pthread_create(&th, NULL, rt_thread, NULL);
-    int srcs[64], tgts[128], binds[512], zms[32], midis[16];
-    int ns = 0, nt = 0, nb = 0, nz = 0, nm = 0;
+    int srcs[64], tgts[128], binds[512], zms[32], midis[16], exps[4];
+    int ns = 0, nt = 0, nb = 0, nz = 0, nm = 0, nx = 0;
     zynmod_range range = {-1.0, 1.0, 1, 0};
     zynmod_map map = {0};
     map.vmin = -1.0;
@@ -102,6 +112,35 @@ int main(int argc, char** argv) {
                 int k = rand_r(&seed) % nz;
                 zynmod_zm_remove(zms[k]);
                 zms[k] = zms[--nz];
+            }
+        } else if (r < 0.80) {
+            /* MPE expanders: added, removed, modulators following them, per-voice targets,
+               parameters, reductions, the MCM, their info */
+            double q = frand(&seed);
+            if (q < 0.15 && nx < 4) {
+                int x = zynmod_expander_add();
+                if (x >= 0)
+                    exps[nx++] = x;
+            } else if (q < 0.25 && nx) {
+                int k = rand_r(&seed) % nx;
+                zynmod_expander_remove(exps[k]);
+                exps[k] = exps[--nx];
+            } else if (q < 0.45 && nx && nz) {
+                zynmod_zm_set_expander(zms[rand_r(&seed) % nz], rand_r(&seed) % 3 ? exps[rand_r(&seed) % nx] : -1);
+            } else if (q < 0.6 && nx && nt < 120) {
+                int t = zynmod_target_mpe(exps[rand_r(&seed) % nx], rand_r(&seed) % 3, (int)(rand_r(&seed) % 128), &map,
+                                          0.0);
+                if (t >= 0)
+                    tgts[nt++] = t;
+            } else if (q < 0.75 && nx) {
+                zynmod_expander_set_param(exps[rand_r(&seed) % nx], rand_r(&seed) % ZYNMOD_EP_COUNT,
+                                          1.0 + frand(&seed) * 15);
+            } else if (q < 0.85 && nb) {
+                zynmod_binding_reduce(binds[rand_r(&seed) % nb], rand_r(&seed) % 3);
+            } else if (nx) {
+                zynmod_expander_send_mcm(exps[rand_r(&seed) % nx]);
+                zynmod_expander_stats xs;
+                zynmod_expander_info(exps[rand_r(&seed) % nx], &xs);
             }
         } else if (r < 0.85) {
             zynmod_commit(0);

@@ -522,3 +522,151 @@ def test_mono_targets_unchanged_without_expanders(offline):
     m = zm.LFOModel()
     m.clock.rate = 2.0
     assert r.offline_values(s, N) == [m.value("out", f / RATE, 0) for f in range(N)]
+
+
+# ---------------------------------------------------------------------------
+# The output's order (docs/zynmod.md "Frames and order"): several notes in one period, fewer voices
+# ---------------------------------------------------------------------------
+
+def is_expr(d, ch):
+    return d[0] in (0xE0 | ch, 0xD0 | ch) or (d[0] == 0xB0 | ch and d[1] == 74)
+
+
+def replay(out, members, tail=True):
+    """Replays the expander's output into a synth with unlimited voices that tracks the notes per
+    member channel: a note off only for a sounding note, no note on over a sounding note, at a frame
+    with a note on on a channel its expression right before the last one (its three dimensions, after
+    the channel's other events at that frame), without a tail no expression on a channel with no
+    note (but its note on's, and while the pedal holds released keys' voices). Returns the notes
+    still sounding {channel: set}"""
+    sounding = {ch: set() for ch in range(1, 16)}
+    on_at = {(f, d[0] & 0x0F) for f, d in out if d[0] & 0xF0 == 0x90 and d[2] > 0}
+    frames = {}
+    for i, (f, d) in enumerate(out):
+        frames.setdefault(f, []).append(i)
+    for f, idx in frames.items():
+        for ch in range(1, members + 1):
+            evs = [(i, out[i][1]) for i in idx if out[i][1][0] & 0x0F == ch]
+            ons = [k for k, (_, d) in enumerate(evs) if d[0] == 0x90 | ch and d[2] > 0]
+            exprs = [k for k, (_, d) in enumerate(evs) if is_expr(d, ch)]
+            if ons:
+                last = ons[-1]
+                # the expression of the note on: the three events right before it, none elsewhere
+                assert exprs == [last - 3, last - 2, last - 1], (f, ch, [d.hex() for _, d in evs])
+    pedal = False
+    for f, d in out:
+        st, ch = d[0] & 0xF0, d[0] & 0x0F
+        if d[0] == 0xB0 and d[1] == 64:
+            pedal = d[2] >= 64
+        if ch == 0 or ch > members:
+            assert not (st in (0x80, 0x90) or is_expr(d, ch)), (f, d.hex())
+            continue
+        if st == 0x90 and d[2] > 0:
+            assert d[1] not in sounding[ch], ("note on over a sounding note", f, d.hex())
+            sounding[ch].add(d[1])
+        elif st in (0x80, 0x90):
+            assert d[1] in sounding[ch], ("note off before its note on", f, d.hex())
+            sounding[ch].discard(d[1])
+        elif is_expr(d, ch) and not tail and not pedal and (f, ch) not in on_at:
+            assert sounding[ch], ("expression without a note", f, d.hex())
+    return {ch: s for ch, s in sounding.items() if s}
+
+
+def order_rig(r, voices, legato=0, tail_ms=0):
+    x = expander(r, voices=voices, legato=legato, step=64, tail_ms=tail_ms)
+    z, s = lfo_setup(r, x, rate=7.0)
+    t = r.add_mpe_target(x, zynmod.MPE_PITCH, 0, linear_map(-12.0, 12.0), 0.0)
+    r.add_binding(s, t, 0.3)
+    r.commit()
+    return x
+
+
+ON = lambda c, k, v=100: bytes((0x90 | c, k, v))     # noqa: E731
+OFF = lambda c, k, v=0: bytes((0x80 | c, k, v))      # noqa: E731
+END = {1500: [b"\xb0\x40\x00", b"\xb0\x7b\x00"]}
+
+ORDER_CASES = {
+    # the report: 1 voice, 60 then 64 at one frame (on two input channels and on one)
+    "1v-same-frame-2ch": (1, 0, {10: [ON(1, 60), ON(2, 64)], 600: [OFF(1, 60), OFF(2, 64)]}),
+    "1v-same-frame": (1, 0, {10: [ON(0, 60), ON(0, 64)], 600: [OFF(0, 60), OFF(0, 64)]}),
+    "1v-frame-0": (1, 0, {0: [ON(0, 60), ON(0, 64), ON(0, 67)]}),
+    "1v-two-frames": (1, 0, {10: [ON(0, 60)], 20: [ON(0, 64)], 30: [OFF(0, 60)], 600: [OFF(0, 64)]}),
+    "2v-same-frame": (2, 0, {10: [ON(0, 60), ON(0, 62), ON(0, 64)], 600: [OFF(0, 60), OFF(0, 62), OFF(0, 64)]}),
+    "2v-frames": (2, 0, {10: [ON(0, 60), ON(0, 62)], 30: [ON(0, 64), ON(0, 65)], 31: [ON(0, 67)],
+                         700: [OFF(0, 64), OFF(0, 65), OFF(0, 67)]}),
+    "1v-on-off-same-key": (1, 0, {10: [ON(0, 60), OFF(0, 60)], 20: [ON(0, 62)], 21: [OFF(0, 62)]}),
+    "2v-on-off-on": (2, 0, {10: [ON(0, 60), OFF(0, 60), ON(0, 60)], 11: [ON(0, 62), ON(0, 64), OFF(0, 62)],
+                            600: [OFF(0, 60), OFF(0, 64)]}),
+    "1v-legato-same-frame": (1, 1, {10: [ON(0, 60), ON(0, 64), OFF(0, 64)], 600: [OFF(0, 60)]}),
+    "1v-legato-return": (1, 1, {10: [ON(0, 60), ON(0, 64)], 300: [OFF(0, 64)], 600: [OFF(0, 60)]}),
+    "2v-legato": (2, 1, {10: [ON(0, 60), ON(0, 62), ON(0, 64), OFF(0, 62), ON(0, 65), OFF(0, 64)],
+                         600: [OFF(0, 60), OFF(0, 65)]}),
+    "1v-all-notes-off": (1, 0, {10: [ON(0, 60), b"\xb0\x7b\x00", ON(0, 64)], 600: [OFF(0, 64)]}),
+    "1v-sustain": (1, 0, {10: [b"\xb0\x40\x7f", ON(0, 60), OFF(0, 60), ON(0, 64), b"\xb0\x40\x00"],
+                          600: [OFF(0, 64)]}),
+}
+
+
+@pytest.mark.parametrize("tail_ms", [0, 10])
+@pytest.mark.parametrize("case", sorted(ORDER_CASES))
+def test_output_order_with_steals_in_one_period(offline, case, tail_ms):
+    """Notes in one period with fewer voices than notes: every member channel's stream is causal (a
+    note's on before its off), the expression of a note on right before it (after the stolen note's
+    off), no note left hanging in a synth with more voices than the expander"""
+    voices, legato, events = ORDER_CASES[case]
+    r = offline
+    x = order_rig(r, voices, legato, tail_ms)
+    out, _ = run(r, x, 4, events={**events, **END})
+    # the MCM first, before any expression or note at frame 0
+    assert [d for _, d in out[:5]] == [b"\xb0\x65\x00", b"\xb0\x64\x06", bytes((0xB0, 6, voices)),
+                                       b"\xb0\x65\x7f", b"\xb0\x64\x7f"]
+    assert replay(out, voices, tail=tail_ms > 0) == {}
+    assert r.expander_info(x)["dropped"] == 0
+
+
+def test_output_order_the_report(offline):
+    """docs: 1 voice, 60 on member 1 and 64 on member 2 at one frame (results 2026-12-20 mpe-input
+    entry 4): 60's on, its off, 64's expression, 64's on"""
+    r = offline
+    x = expander(r, voices=1, input=2)
+    r.commit()
+    out, _ = run(r, x, 1, events={10: [b"\x91\x3c\x64", b"\x92\x40\x5a"]})
+    at10 = [d for f, d in out if f == 10]
+    assert at10 == [b"\x91\x3c\x64", b"\x81\x3c\x40", b"\xe1\x00\x40", b"\xd1\x00\x00", b"\xb1\x4a\x40",
+                    b"\x91\x40\x5a"]
+
+
+@pytest.mark.parametrize("voices", [1, 2, 3])
+@pytest.mark.parametrize("legato", [0, 1])
+@pytest.mark.parametrize("tail_ms", [0, 10])
+def test_output_order_random_streams(offline, voices, legato, tail_ms):
+    """Random notes, sustain and all notes off, clustered on few frames of each period (several
+    events per frame): causal per channel, nothing hanging at the end"""
+    rng = random.Random(1000 * voices + 10 * legato + tail_ms)
+    stream = random_stream(rng, 240, chans=(0, 1, 2))
+    events = {}
+    for i, ev in enumerate(stream):
+        cycle = i // 24
+        f = cycle * N + rng.choice((0, 3, 3, 100, 100, 101, N - 1))
+        events.setdefault(f, []).append(bytes(ev))
+    r = offline
+    x = order_rig(r, voices, legato, tail_ms)
+    out, _ = run(r, x, 14, events={**events, 13 * N: [b"\xb0\x40\x00", b"\xb0\x7b\x00"]})
+    assert replay(out, voices, tail=tail_ms > 0) == {}
+    assert r.expander_info(x)["dropped"] == 0
+
+
+def test_voice_count_change_mid_note_order(offline):
+    """A voice count change while notes sound: their note offs, then the MCM, then the new notes'
+    expression and notes on the new zone's channels; no expression on a channel the zone lost"""
+    r = offline
+    x = order_rig(r, 3, tail_ms=10)
+    out1, _ = run(r, x, 1, events={5: [ON(0, 60), ON(0, 62), ON(0, 64)]})
+    r.set_expander_param(x, "voices", 1)
+    out2, _ = run(r, x, 3, events={0: [ON(0, 67)], 10: [ON(0, 69)], 600: [OFF(0, 69)]})
+    d2 = [d for _, d in out2]
+    mcm = d2.index(b"\xb0\x06\x01")
+    assert sorted(d2[:3]) == [b"\x81\x3c\x40", b"\x82\x3e\x40", b"\x83\x40\x40"]
+    assert d2[3:mcm + 3] == [b"\xb0\x65\x00", b"\xb0\x64\x06", b"\xb0\x06\x01", b"\xb0\x65\x7f", b"\xb0\x64\x7f"]
+    assert not any(d[0] & 0x0F > 1 for d in d2[mcm + 3:] if d[0] & 0xF0 != 0xB0 or d[1] == 74)
+    assert replay(out1 + [(f + N, d) for f, d in out2], 3, tail=True) == {}

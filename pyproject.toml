@@ -26,3 +26,18 @@ extend-exclude = ["venv", "venv.bak", "build", "zynagent", "zynlibs/*/build", ".
 # Lint only what is new, to avoid churn in the legacy code base. Widen later.
 [tool.ruff.lint]
 select = ["E9", "F63", "F7", "F82"]  # syntax errors / undefined names only
+
+# Pyright (editors, Claude Code's code-intelligence plugin). The host lacks zynthian's runtime
+# (PySide6, jack, the zynlibs; the packaged Python modules in /usr/share/zynthian/python when a
+# zynthian-ui package is installed): unresolved imports and the Optional checks they cascade into
+# are left to the test suite in the VMs.
+[tool.pyright]
+extraPaths = [".", "/usr/share/zynthian/python"]
+exclude = ["venv", "build", "zynlibs/*/build", "**/__pycache__", ".claude"]
+reportMissingImports = "none"
+reportMissingModuleSource = "none"
+reportOptionalMemberAccess = "none"
+reportOptionalSubscript = "none"
+reportOptionalOperand = "none"
+reportOptionalIterable = "none"
+reportAttributeAccessIssue = "none"

@@ -183,6 +183,7 @@ class zynthian_state_manager:
         self.audio_player = None
         self.audio2midi_in = [[], []]  # Audio inputs (physical input indices, mixed) of each converter input
         self.audio2midi_routes = {}  # Chains (zmops) routed from each converter output (by uid) while it has no port
+        self.mpe_keygrid_states = {}  # MIDI capture state of each ease-mpe keygrid (by uid) while it has no port
 
         # List of lists [rate, cb, schedule] for registered regularly repeating callbacks
         self.slow_update_callbacks = []
@@ -2378,6 +2379,11 @@ class zynthian_state_manager:
                 mcstate[uid] = {"routed_chains": list(routes), "midi_learn": {},
                                 "audio_in": list(self.audio2midi_in[AUDIO2MIDI_UIDS.index(uid)])}
 
+        # The ease-mpe keygrids while their client isn't there (the screen closed)
+        for uid, state in self.mpe_keygrid_states.items():
+            if uid not in mcstate:
+                mcstate[uid] = dict(state, midi_learn={})
+
         # Drivers without zmip (HID drivers): only their state
         for uid in self.ctrldev_manager.hid_drivers:
             if uid in ctrldev_state_drivers:
@@ -2441,6 +2447,9 @@ class zynthian_state_manager:
                         continue
                     izmip = zynautoconnect.get_midi_in_devid_by_uid(uid, zynthian_gui_config.midi_usb_by_port)
                     if izmip is None:
+                        if zynautoconnect.is_mpe_keygrid_port_name(uid):
+                            # Keygrid not there (its screen closed): applied when it comes back
+                            self.mpe_keygrid_states[uid] = self._mpe_keygrid_state(state)
                         if uid in AUDIO2MIDI_UIDS:
                             # Converter not running: routing is applied when it starts
                             try:
@@ -2521,6 +2530,7 @@ class zynthian_state_manager:
             self.ctrldev_manager.set_state_drivers(ctrldev_state_drivers)
 
         else:
+            self.mpe_keygrid_states = {}
             zynautoconnect.reset_midi_in_dev_all()
         self.update_audio2midi_outputs()
 
@@ -3362,6 +3372,55 @@ class zynthian_state_manager:
             return
         for zmop in range(16):
             lib_zyncore.zmop_set_route_from(zmop, zmip, routes is not None and zmop in routes)
+
+    @staticmethod
+    def _mpe_keygrid_state(state):
+        """The part of a MIDI capture state an ease-mpe keygrid keeps while it's away"""
+        return {"zmip_input_mode": bool(state.get("zmip_input_mode", False)),
+                "zmip_sysex": bool(state.get("zmip_sysex", False)),
+                "routed_chains": list(state.get("routed_chains", range(16)))}
+
+    def forget_mpe_keygrid_port(self, zmip, uid):
+        """An ease-mpe keygrid's port has gone (its screen closed, docs/modulation.md "Screens that
+        send MPE"): remember its mode, SysEx flag and routing for when it comes back, and give the zmip
+        the defaults of other devices (active chain mode, routed to all chains, no SysEx) for the
+        device that takes it next
+
+        zmip : MIDI input device index of the port
+        uid : Port UID
+        """
+
+        self.mpe_keygrid_states[uid] = {
+            "zmip_input_mode": bool(lib_zyncore.zmip_get_flag_active_chain(zmip)),
+            "zmip_sysex": bool(lib_zyncore.zmip_get_flag_sysex(zmip)),
+            "routed_chains": [zmop for zmop in range(16) if lib_zyncore.zmop_get_route_from(zmop, zmip)]}
+        lib_zyncore.zmip_set_flag_active_chain(zmip, 1)
+        lib_zyncore.zmip_set_flag_sysex(zmip, 0)
+        for zmop in range(16):
+            lib_zyncore.zmop_set_route_from(zmop, zmip, 1)
+        zynautoconnect.update_midi_in_dev_mode(zmip)
+
+    def restore_mpe_keygrid_port(self, zmip, uid, restored=False):
+        """An ease-mpe keygrid's port has appeared: its settings from when it went (or from a state
+        loaded while it was away), else, unless restored from the ZS3, its defaults: MULTI mode (the
+        MPE member channels reach the chains as sent, not moved onto the active chain's channel),
+        routed to all chains, no SysEx
+
+        zmip : MIDI input device index of the port
+        uid : Port UID
+        restored : True if its state has been restored from the ZS3
+        """
+
+        state = self.mpe_keygrid_states.pop(uid, None)
+        if state is None:
+            if restored:
+                return
+            state = {"zmip_input_mode": False, "zmip_sysex": False, "routed_chains": list(range(16))}
+        lib_zyncore.zmip_set_flag_active_chain(zmip, bool(state["zmip_input_mode"]))
+        lib_zyncore.zmip_set_flag_sysex(zmip, bool(state["zmip_sysex"]))
+        for zmop in range(16):
+            lib_zyncore.zmop_set_route_from(zmop, zmip, zmop in state["routed_chains"])
+        zynautoconnect.update_midi_in_dev_mode(zmip)
 
     # ---------------------------------------------------------------------------
     # Zynthian Config Info

@@ -149,6 +149,12 @@ AUDIO2MIDI_PORTS = (f"{AUDIO2MIDI_CLIENT}:midi_out", f"{AUDIO2MIDI_CLIENT}:midi_
 AUDIO2MIDI_INPUTS = (f"{AUDIO2MIDI_CLIENT}:input", f"{AUDIO2MIDI_CLIENT}:input_2")  # Audio port of each input
 AUDIO2MIDI_UIDS = ("AUDIO2MIDI:in", "AUDIO2MIDI:in_2")  # UID of each output's MIDI port
 AUDIO2MIDI_UID = AUDIO2MIDI_UIDS[0]
+# The ease-mpe keygrid (libeasempe, a JACK client in zynthian's process; docs/modulation.md "Screens
+# that send MPE"): clients named "ease-mpe" or "ease-mpe<suffix>" with the MIDI output "mpe_out", an
+# internal MIDI input device in MULTI mode (its MPE member channels reach the chains unchanged)
+MPE_KEYGRID_CLIENT = "ease-mpe"
+MPE_KEYGRID_PORT = "mpe_out"
+MPE_KEYGRID_NAME = "MPE keygrid"
 # List of hardware MIDI  source ports (including network, audio to MIDI, etc.)
 hw_midi_src_ports = []
 # List of hardware MIDI destination ports (including network, etc.)
@@ -178,6 +184,12 @@ ctrl_fb_procs = []
 
 # Map of user friendly names indexed by device uid (alias[0])
 midi_port_names = {}
+
+# The uid of each MIDI input device slot's device (devices_in), set when it takes the slot
+devices_in_uid = {}
+# The slot (zmip) each MIDI input device had when it went, indexed by uid: it takes it again when
+# it comes back (if free) and new devices take other free slots first
+last_zmip_by_uid = {}
 
 # External MIDI clock device to sync
 ext_clock_zmip = -1
@@ -259,6 +271,54 @@ def get_client_names():
         return {port.name.split(":", 1)[0] for port in jclient.get_ports()}
     except Exception:
         return set()
+
+def is_mpe_keygrid_port_name(name):
+    """True for the ease-mpe keygrid's MIDI output: "<client>:mpe_out" with a client name starting with
+    "ease-mpe" (matched on the name: JACK metadata isn't reliable under PipeWire)"""
+    try:
+        client, port = name.split(":", 1)
+    except (AttributeError, ValueError):
+        return False
+    return client.startswith(MPE_KEYGRID_CLIENT) and port == MPE_KEYGRID_PORT
+
+
+def mpe_keygrid_name(name):
+    """The device name of an ease-mpe keygrid port: "MPE keygrid" for the client "ease-mpe", its
+    suffix appended for further instances ("ease-mpe-2" => "MPE keygrid 2")"""
+    suffix = name.split(":", 1)[0][len(MPE_KEYGRID_CLIENT):].lstrip("-_ .")
+    return f"{MPE_KEYGRID_NAME} {suffix}" if suffix else MPE_KEYGRID_NAME
+
+
+def is_mpe_keygrid_zmip(zmip):
+    """True if a MIDI input device (zmip) is an ease-mpe keygrid"""
+    try:
+        return is_mpe_keygrid_port_name(devices_in[zmip].aliases[0])
+    except Exception:
+        return False
+
+
+def get_mpe_keygrid_ports():
+    """The ease-mpe keygrids' MIDI outputs, as JACK ports"""
+    try:
+        ports = jclient.get_ports(f"^{MPE_KEYGRID_CLIENT}[^:]*:{MPE_KEYGRID_PORT}$", is_midi=True, is_output=True)
+    except Exception:
+        return []
+    return [p for p in ports if is_mpe_keygrid_port_name(p.name)]
+
+
+def take_free_zmip(uid):
+    """A free MIDI input device slot (zmip) for a new device: the one it had when it went, if free;
+    else the first free slot no departed device had; else the first free one. None if all are taken."""
+    last = last_zmip_by_uid.get(uid)
+    if last is not None and 0 <= last < max_num_devs and devices_in[last] is None:
+        return last
+    free = [i for i in range(max_num_devs) if devices_in[i] is None]
+    reserved = set(last_zmip_by_uid.values())
+    for i in free:
+        if i not in reserved:
+            return i
+    return free[0] if free else None
+
 
 def get_a2m_ports():
     """ Returns list of audio to midi (port name, title)"""
@@ -438,12 +498,14 @@ def update_midi_in_dev_mode_all():
 
 
 def reset_midi_in_dev_all():
-    """Set all MIDI input devices to Active Chain mode, SysEx disabled and route to all chains (except the audio to MIDI converter)"""
+    """Set all MIDI input devices to Active Chain mode (the ease-mpe keygrids to MULTI mode), SysEx
+    disabled and route to all chains (except the audio to MIDI converter)"""
 
     for zmip in range(len(devices_in_mode)):
-        lib_zyncore.zmip_set_flag_active_chain(zmip, 1)
+        mode = 0 if is_mpe_keygrid_zmip(zmip) else 1
+        lib_zyncore.zmip_set_flag_active_chain(zmip, mode)
         lib_zyncore.zmip_set_flag_sysex(zmip, 0)
-        devices_in_mode[zmip] = 1
+        devices_in_mode[zmip] = mode
         route = 0 if is_audio2midi_zmip(zmip) else 1
         for zmop in range(16):
             lib_zyncore.zmop_set_route_from(zmop, zmip, route)
@@ -862,6 +924,8 @@ def _update_hw_midi_ports(force):
             hw_midi_src_ports += ports
         except:
             pass
+    # The ease-mpe keygrids (an internal device, docs/modulation.md "Screens that send MPE")
+    hw_midi_src_ports += [p for p in get_mpe_keygrid_ports() if p not in hw_midi_src_ports]
 
     update = False
     host_usb_connected = is_host_usb_connected()
@@ -1111,14 +1175,15 @@ def _midi_autoconnect():
             # Device is already registered, takes the number
             devnum = devices_in.index(hwsp)
         except:
-            # else register it, taking the first free port
-            for i in range(max_num_devs):
-                if devices_in[i] is None:
-                    devnum = i
-                    devices_in[devnum] = hwsp
-                    new_idev.append(i)
-                    logger.debug(f"Connected MIDI-in device {devnum}: {hwsp.name}")
-                    break
+            # else register it, taking its last slot if free, else the first free one
+            uid = hwsp.aliases[0] if hwsp.aliases else hwsp.name
+            devnum = take_free_zmip(uid)
+            if devnum is not None:
+                devices_in[devnum] = hwsp
+                devices_in_uid[devnum] = uid
+                last_zmip_by_uid.pop(uid, None)
+                new_idev.append(devnum)
+                logger.debug(f"Connected MIDI-in device {devnum}: {hwsp.name}")
         if devnum is not None:
             busy_idevs.append(devnum)
 
@@ -1154,6 +1219,11 @@ def _midi_autoconnect():
             logger.debug(f"Disconnected MIDI-in device {i}: {_port_name(devices_in[i])}")
             if is_audio2midi_zmip(i):
                 state_manager.forget_audio2midi_port(i, devices_in[i].aliases[0])
+            uid = devices_in_uid.pop(i, None)
+            if uid is not None and not isinstance(devices_in[i], fake_port):
+                last_zmip_by_uid[uid] = i
+                if is_mpe_keygrid_port_name(uid):
+                    state_manager.forget_mpe_keygrid_port(i, uid)
             devices_in[i] = None
             # Disable external MIDI clock sync when device is disconnected
             if ext_clock_zmip == i:
@@ -1425,6 +1495,11 @@ def _midi_autoconnect():
         if is_audio2midi_zmip(i):
             uid = devices_in[i].aliases[0]
             state_manager.restore_audio2midi_port(i, uid, uid in midi_capture_state)
+    # The ease-mpe keygrids: MULTI mode by default, their settings again when they come back
+    for i in new_idev:
+        if is_mpe_keygrid_zmip(i):
+            uid = devices_in[i].aliases[0]
+            state_manager.restore_mpe_keygrid_port(i, uid, uid in midi_capture_state)
     # Only the converter outputs routed to chains are analysed
     state_manager.update_audio2midi_outputs()
 
@@ -1930,6 +2005,8 @@ def build_midi_port_name(port):
         return AUDIO2MIDI_UIDS[output], f"Audio \u2794 MIDI {output + 1}"
     elif port.name.startswith("BLE_MIDI:"):
         return port.aliases[0], port.aliases[1]
+    elif is_mpe_keygrid_port_name(port.name):
+        return port.name, mpe_keygrid_name(port.name)
     elif zynthian_pipewire_ports.is_pipewire_midi_port(port.name):
         # PipeWire (pipewire-jack): no ALSA aliases, uid and device ID from the port name
         try:

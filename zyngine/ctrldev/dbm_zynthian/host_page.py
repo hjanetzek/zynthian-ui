@@ -77,7 +77,8 @@ them the host-page commands stay undeclared (commands.py).
   the events are kept (any thread) and taken by the next pass into the own model; "colors" puts
   the shown cells' colours and on states again in the fast pass, "detail" asks for a full one. A
   cell's colour is its own (an Anton pad's page view colour: Step Seq's steps carry their state
-  in it), else its section's (gd.section_color(cell.color_index)), a toggle that is off dimmed
+  in it), else its section's (gd.section_color(cell.color_index); the chain's own controllers,
+  the chain controller pages and the mixer strip: the chain's colour, gd.chain_rgb), a toggle that is off dimmed
   unless the core draws HostCellOn. While a detail page shows over a page, the places of its panel
   hold the detail page's cells (a Mini page: its 4 x 2 and its buttons), the others are disabled
   (a press there closes it, as do page and section commands).
@@ -139,7 +140,7 @@ def _module(name, check):
 def grid_module():
     """zynthian-ui's grid module with the shared page list, selection and value math, None
     without it"""
-    needed = ("chain_page_items", "grid_pages", "shared_selection", "section_color", "ValueMath", "ValueWatcher")
+    needed = ("chain_page_items", "grid_pages", "shared_selection", "section_color", "chain_rgb", "ValueMath", "ValueWatcher")
     return _module("zyngui.zynthian_control_grid_data", lambda m: all(hasattr(m, n) for n in needed))
 
 
@@ -1074,9 +1075,10 @@ class ZynHostPages:
         base = self.slot_color(hp.slot)
         for c in cells[:n]:
             # as the screen's Grid (GridPages.qml accent(cell.colorIndex)): a cell's colour is its
-            # section's in the theme's grid colours (gd.section_color); the slot's without a cell
+            # section's in the theme's grid colours (gd.section_color), the chain's own controllers'
+            # the chain's colour (gd.chain_rgb); the slot's without a cell
             index = getattr(c.cell, "color_index", None)
-            c.base = self.gd.section_color(index) if index is not None else base
+            c.base = self.index_color(index) if index is not None else base
         self._fill_nav(hp)
 
     def _fill_nav(self, hp):
@@ -1147,13 +1149,21 @@ class ZynHostPages:
         """A page shown as one set (its 4 x 2 places): a Mini page"""
         return getattr(page, "mini", False)
 
+    def index_color(self, index):
+        """A cell's colour index as RGB: the chain's colour (the chain's own controllers:
+        gd.chain_rgb), else the section's (gd.section_color)"""
+        if index < 0:
+            return self.gd.chain_rgb(self.chain)
+        return self.gd.section_color(index)
+
     def slot_color(self, slot):
-        """A slot's colour as chain_pages' sections: the chain controllers' own, the processors
-        counted from 0"""
+        """A slot's colour: the chain's own controllers' (the chain controller pages, the mixer
+        strip) the chain's colour, the processors counted from 0 without them"""
         slots = self.gm.slots
-        if slots[slot].kind == self.em.SLOT_CHAIN:
-            return self.gd.section_color(-1)
-        return self.gd.section_color(sum(1 for s in slots[:slot] if s.kind != self.em.SLOT_CHAIN))
+        chain_slots = self.em.CHAIN_SLOTS
+        if slots[slot].kind in chain_slots:
+            return self.gd.chain_rgb(self.chain)
+        return self.gd.section_color(sum(1 for s in slots[:slot] if s.kind not in chain_slots))
 
     @staticmethod
     def set_name(page, row):

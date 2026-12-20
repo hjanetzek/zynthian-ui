@@ -152,6 +152,25 @@ def test_chain_controllers_slot_first(setup):
     assert m.follow(chain_page=0) or m.slot == 0
 
 
+@pytest.mark.parametrize("pack", [True, False])
+def test_chain_own_controllers_in_the_chain_colour(setup, pack):
+    """The chain controller pages and the mixer strip: colour index -1 (the chain's colour), the
+    processors' sections keep theirs"""
+    cm, a, b = setup
+    osc = a.procs[0].screens["Osc 1"]
+    a.zctrl_pages = SimpleNamespace(pages=[SimpleNamespace(name="Macros")],
+                                    zctrls=lambda i: [osc[0], None, osc[2]], zctrls_flat=None)
+    m = model_of(cm, pack=pack)
+    kinds = [s.kind for s in m.slots]
+    assert kinds == [em.SLOT_CHAIN, em.SLOT_PROC, em.SLOT_MIXER]
+    for i, kind in enumerate(kinds):
+        indexes = {c.color_index for p in m.pages_of(i) for c in p.cells}
+        if kind in em.CHAIN_SLOTS:
+            assert indexes == {em.CHAIN_COLOR_INDEX}
+        else:
+            assert indexes and all(x >= 0 for x in indexes)
+
+
 @pytest.mark.parametrize("columns,rows", [(6, 6), (4, 2), (8, 3)])
 def test_grid_size_is_a_parameter(setup, columns, rows):
     cm, a, b = setup

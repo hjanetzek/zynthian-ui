@@ -76,6 +76,8 @@ PAGE_LANES = "lanes"        # a source processor's lanes (its modulation sources
 SLOT_CHAIN = "chain"        # the chain controllers' pages
 SLOT_PROC = "proc"
 SLOT_MIXER = "mixer"        # the chain's mixer strip (zynmixer MI / MR)
+CHAIN_SLOTS = (SLOT_CHAIN, SLOT_MIXER)  # the chain's own controllers: in the chain's colour
+CHAIN_COLOR_INDEX = -1      # GridCell.color_index of the chain's own controllers (gd.chain_rgb)
 
 
 # Controllers as the layout rules' neutral Controls
@@ -274,7 +276,7 @@ class GridCell:
     controllers of its columns (one; an envelope one per stage; a widget none), kind (gd's cell
     kinds, "envelope" with `envelope` "adsr" / "adr", or "widget" with `widget` (the engine's
     description) and `engine`), name, its group's and section's names, color_index (its
-    section's, from 0), the screen each controller came from (screens, for state following),
+    section's, from 0; CHAIN_COLOR_INDEX on the chain's own controllers), the screen each controller came from (screens, for state following),
     color (an Anton source's control colour, hex "RRGGBB", on its native pages; None); on native
     pages also control (the source's control id), pot (its knob: a push goes there) and switch (its
     script hears knob pushes: setSwitchCallback), pot_columns (knobs a row: 6, a Mini preset's 4)"""
@@ -694,6 +696,17 @@ def pack_rows_full_names(screens, columns, rows):
     finally:
         el.CONTROL_NAME = saved
 
+def chain_colored(slot):
+    """The cells of the chain's own controllers (the chain controller pages, the mixer strip) in
+    the chain's colour (color_index CHAIN_COLOR_INDEX: gd.chain_rgb, the Qt Grid's chainColor)
+    instead of the section colours; an Anton control's own colour stays"""
+    if slot.kind not in CHAIN_SLOTS:
+        return
+    for page in slot.pages or ():
+        for cell in page.cells:
+            cell.color_index = CHAIN_COLOR_INDEX
+
+
 def build_pages(slot, chain, columns, rows):
     """A slot's pages: its screens row-packed by the shared rules (zyngine.anton_layout.pack_rows),
     an Electra preset's widgets placed in as controls with a span (place_widgets); one empty page
@@ -1014,6 +1027,7 @@ class GridModel:
                 slot.pages = build_screen_pages(slot, chain)
             else:
                 slot.pages = build_pages(slot, chain, self.grid_columns, self.grid_rows)
+            chain_colored(slot)
         return slot.pages
 
     @property

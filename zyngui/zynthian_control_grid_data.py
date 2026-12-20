@@ -343,6 +343,50 @@ def chain_color():
     return _chain_color[0]
 
 
+# The chains' own colours by MIDI channel: zynthian's launcher colours (zynthian_gui_config.
+# LAUNCHER_COLOUR, the launcher pads' and the controller drivers' track colours) unless the Qt UI
+# passes its theme's (Theme.launcherGroupColors, as the arranger's and note view's tracks)
+_chain_colors = [None]
+
+
+def set_chain_colors(colors):
+    """The theme's colours of the chains by MIDI channel ("#rrggbb"); empty or None: zynthian's
+    launcher colours"""
+    rgb = [c for c in (_rgb(color) for color in (colors or ())) if c is not None]
+    _chain_colors[0] = tuple(f"#{r:02x}{g:02x}{b:02x}" for r, g, b in rgb) or None
+
+
+def chain_colors():
+    """The chains' colours by MIDI channel ("#rrggbb"): the theme's, else zynthian's launcher
+    colours (empty without zynthian_gui_config)"""
+    if _chain_colors[0] is not None:
+        return list(_chain_colors[0])
+    try:
+        from zyngui import zynthian_gui_config
+        return [c["rgb"] for c in zynthian_gui_config.LAUNCHER_COLOUR[:16]]
+    except Exception:
+        return []
+
+
+def chain_rgb(chain):
+    """A chain's own colour as RGB, as its launcher pads and track: the colour of its MIDI
+    channel (chain_colors), else (an audio chain, no chain) the chain controllers' section colour
+    (chain_color)"""
+    chan = getattr(chain, "midi_chan", None)
+    colors = chain_colors()
+    if isinstance(chan, int) and 0 <= chan < len(colors):
+        rgb = _rgb(colors[chan])
+        if rgb is not None:
+            return rgb
+    return _rgb(_chain_color[0])
+
+
+def chain_hex(chain):
+    """A chain's own colour (chain_rgb) as a #rrggbb string"""
+    r, g, b = chain_rgb(chain)
+    return f"#{r:02x}{g:02x}{b:02x}"
+
+
 def section_color(index):
     """The RGB colour of a colour index (GridPage.color_index: -1 the chain controllers' own,
     processors from 0, wrapping as the Qt grid's accent)"""

@@ -1,6 +1,8 @@
 """zyngui.zynthian_control_grid_data: chain control's pages, the cells' kinds and values, the value
 math, the value watcher, the section colours and the shared selection."""
 
+from types import SimpleNamespace
+
 from zyngine.zynthian_controller import zynthian_controller as Controller
 from zyngui import zynthian_control_grid_data as g
 
@@ -230,6 +232,23 @@ def test_section_colors():
     finally:
         g.set_chain_color(None)
     assert g.chain_color() == g.DEFAULT_CHAIN_COLOR
+
+
+def test_chain_rgb():
+    """A chain's own colour: its MIDI channel's launcher colour (zynthian_gui_config's, or the
+    theme's), else the chain controllers' section colour"""
+    from zyngui import zynthian_gui_config
+    chain = SimpleNamespace(midi_chan=1)
+    assert g.chain_colors()[:16] == [c["rgb"] for c in zynthian_gui_config.LAUNCHER_COLOUR[:16]]
+    assert g.chain_rgb(chain) == g._rgb(zynthian_gui_config.LAUNCHER_COLOUR[1]["rgb"])
+    assert g.chain_rgb(SimpleNamespace(midi_chan=None)) == g._rgb(g.DEFAULT_CHAIN_COLOR)
+    assert g.chain_rgb(None) == g._rgb(g.DEFAULT_CHAIN_COLOR)
+    g.set_chain_colors(["#ff0000", "#00ff00"])
+    try:
+        assert g.chain_rgb(chain) == (0, 255, 0) and g.chain_hex(chain) == "#00ff00"
+        assert g.chain_rgb(SimpleNamespace(midi_chan=5)) == g._rgb(g.DEFAULT_CHAIN_COLOR), "past the theme's"
+    finally:
+        g.set_chain_colors(None)
 
 
 # turn_travel: a strip's travel

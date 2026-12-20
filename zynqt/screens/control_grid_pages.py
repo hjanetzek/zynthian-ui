@@ -1047,6 +1047,14 @@ class GridPagesModel(QObject):
         return [{"name": g.name, "colorIndex": g.color_index, "current": i == m.group,
                  "midi": (g.midi_chan + 1) if g.midi_chan is not None else 0} for i, g in enumerate(m.groups)]
 
+    @Property(str, notify=layoutChanged)
+    def chainColor(self):
+        """The colour of the chain's own controllers (cells with colorIndex -1: the chain
+        controller pages, the mixer strip): the chain's colour (gd.chain_hex, its MIDI channel's
+        launcher colour as the theme has it), as the controller drivers' host pages show them"""
+        g = self.model.current_group
+        return gd.chain_hex(g.chain if g is not None else None)
+
     @Property("QVariantList", notify=layoutChanged)
     def slots(self):
         """The slot tiles: name, kind ("chain", "proc", "mixer"), current, pages (how many)"""

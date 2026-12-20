@@ -604,6 +604,13 @@ class ChainControl(QObject):
         the consumers of the grid without Qt (zynthian_control_grid_data.section_color)"""
         gd.set_section_colors([c.name() if hasattr(c, "name") else str(c) for c in (colors or [])])
 
+    @Slot("QVariantList")
+    def setThemeChainColors(self, colors):
+        """The theme's colours of the chains by MIDI channel (Theme.launcherGroupColors, Main.qml
+        at every QML load; empty: zynthian's launcher colours) for the chain's own controllers
+        (zynthian_control_grid_data.chain_rgb: the Grid and the controller drivers' host pages)"""
+        gd.set_chain_colors([c.name() if hasattr(c, "name") else str(c) for c in (colors or [])])
+
     @Slot("QVariant")
     def setThemeChainColor(self, color):
         """The theme's colour of the chain controllers' section (Theme.controlGridChainColor,

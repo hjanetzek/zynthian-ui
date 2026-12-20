@@ -91,6 +91,9 @@ page per chain controller page, its name the title, data `("chain", None, (page,
   `color_index` -1; the theme token `controlGridChainColor`, `ThemeBase` `#d8d8d8`, the tk
   theme its text colour); the processors' sections count their colours from 0 without it, so a
   processor keeps its colour whether the chain has chain controllers or not.
+  The Grid layouts and the controller drivers' host pages show the chain controllers (and the
+  mixer strip) in the chain's own colour instead (its MIDI channel's launcher colour,
+  `gd.chain_rgb`; docs/qt-grid-layout.md "DrivenByMoss host pages: the placement").
 - **Opening**: chain control opens on the first chain controller page when it shows another
   chain than before (a chain switch, after a special processor's screen). Coming back to the
   same chain it stays where it was (the page shown is kept on rebuilds).

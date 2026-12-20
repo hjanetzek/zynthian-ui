@@ -402,6 +402,15 @@ driver's tick thread, built as the screen's (`GridModel(None, 6, 6, pack=False)`
   changes, so `collect_full` forgets the items past it (the reporter's `forget`) and they are
   reported again when the count grows. (2026-12-20: before, the next page's set slots equal to
   those before the Lanes page weren't sent: the JAM's strips stayed dark until the next show.)
+- **Colours** (2026-12-20): a cell in its section's colour (`gd.section_color`, the theme's
+  `controlGridColors`, as the screen's Grid); **the chain's own controllers** (the chain
+  controller pages and the mixer strip, `em.CHAIN_SLOTS`: `GridCell.color_index` -1) **in the
+  chain's colour** (`gd.chain_rgb`: its MIDI channel's launcher colour, the theme's
+  `launcherGroupColors` when it has them, as the arranger's tracks; an audio chain
+  `controlGridChainColor`), their section and set colours too; the processors count their
+  section colours without them. The core maps the RGB to the surface's palette (the JAM's strips).
+  The screen's Grid shows them the same (`GridPagesModel.chainColor`, `accent(-1)`); the classic
+  layout keeps `controlGridChainColor` for its CHAIN section.
 - **Not on the surface**: a processor without pages (its empty page has no cells; the screen's
   tap opens its banks / presets).
 

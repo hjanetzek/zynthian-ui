@@ -32,8 +32,11 @@ Item {
     readonly property bool showActive: !em.pageEmpty && !cc.selectMode && em.pageKind !== "lanes"
     readonly property bool dimStyle: Theme.gridPagesActiveStyle !== "background"
 
-    // A colour index's colour (sections, groups): the theme's controlGridColors
+    // A colour index's colour (sections, groups): the theme's controlGridColors; -1 (the chain's
+    // own controllers: chain controller pages, mixer strip) the chain's colour
     function accent(colorIndex) {
+        if (colorIndex < 0 && em.chainColor)
+            return em.chainColor
         const c = Theme.controlGridColors
         return c.length ? c[Math.max(0, colorIndex) % c.length] : Theme.select
     }

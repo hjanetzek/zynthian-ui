@@ -307,10 +307,15 @@ class HostPagesTest(unittest.TestCase):
         new_epoch = out[M.HOST_PAGE_EPOCH]
         self.assertNotEqual(new_epoch, epoch, "the cells hold other controllers")
         self.assertEqual((self.seen[M.HOST_CELL_NAME | 2 << 16], self.seen[M.HOST_CELL_KIND | 3 << 16]), ("mode1", 0))
-        # The chain controllers' own colour (the existing colour fields); the processors keep theirs
-        chain_color = self.gd.section_color(-1)
+        # The chain's own controllers (chain controllers, mixer strip) in the chain's colour (its
+        # MIDI channel's: gd.chain_rgb), their cells too; the processors keep theirs
+        chain_color = self.gd.chain_rgb(chain)
+        self.assertEqual(chain_color, self.gd._rgb(self.gd.chain_colors()[chain.midi_chan]))
         self.assertEqual((self.seen[M.HOST_SECTION_COLOR], self.seen[M.HOST_SET_COLOR]), (chain_color, chain_color))
+        self.assertEqual(self.seen[M.HOST_CELL_COLOR | 2 << 16], chain_color)
         self.assertEqual(self.seen[M.HOST_SECTION_COLOR | 1 << 16], self.gd.section_color(0))
+        self.assertEqual(self.seen[M.HOST_SECTION_COLOR | 2 << 16], self.gd.section_color(1))
+        self.assertEqual(self.seen[M.HOST_SECTION_COLOR | 3 << 16], chain_color, "the mixer strip")
         # Another epoch: dropped; strips 5-8 go to the next page; -1 removes (an emptied
         # default-named last page goes)
         self.assertFalse(pages.assign(2, epoch, 0))

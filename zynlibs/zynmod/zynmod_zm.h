@@ -101,4 +101,19 @@ void zm_render(int kind, zm_state* st, const zm_params* p, const zm_clock* ck, c
 
 double zm_division_beats(int division, int beats_per_bar);
 
+/* A voice event at its frame (relative to the chunk) */
+typedef struct {
+    uint32_t frame;
+    zm_voice_event ev;
+} zm_vev_at;
+
+/* Render n samples of a modulator's voices (an MPE expander's: docs/zynmod.md "MPE expander"):
+   the voice events (frames ascending) of all voices, each applied to its voice at its frame
+   before that frame's value (on: retrigger, a note's gate, velocity, pitch; off; pressure); only
+   the voices in active (a bit per voice) are rendered. out[voice * ZYNMOD_ZM_OUTPUTS + o],
+   first_valid likewise. LFO, Random, MIDI note; parameters shared, a Random voice's seed
+   zynmod_voice_seed(seed, voice) */
+void zm_render_poly(int kind, zm_state* st, const zm_params* p, const zm_clock* ck, const zm_vev_at* ev, int n_ev,
+                    int voices, uint32_t active, uint32_t n, double* const* out, int* first_valid);
+
 #endif

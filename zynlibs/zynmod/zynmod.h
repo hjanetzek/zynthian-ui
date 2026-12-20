@@ -9,6 +9,12 @@
  * control ports and LV2 parameters through jalv's timed automation rings (tpi.h,
  * the renderer's ring TPI_SLOT_RENDERER, frame-stamped records; phase 2).
  *
+ * The MPE expander (docs/zynmod.md "MPE expander"): a poly modulation chain attached to an
+ * instrument chain sits in that chain's MIDI path ahead of the synth: zynmod takes the chain's
+ * MIDI (mpe_in_N), gives every note a voice and its MPE member channel, renders the chain's ZM
+ * modulators per voice and sends the notes plus each voice's pitch bend, channel pressure and
+ * CC74 (and per-channel CCs), frame-stamped, to the synth (mpe_out_N).
+ *
  * Python (zynlibs/zynmod/zynmod.py, the ModulationManager) only configures it: slots
  * for sources, targets and bindings, a binding table swapped in lock-free at the
  * start of a cycle, atomic fast paths for a target's base and a binding's depth, and
@@ -45,14 +51,14 @@ extern "C" {
 #endif
 
 /* The ABI version the Python wrapper checks (zynmod.py ZYNMOD_VERSION) */
-#define ZYNMOD_VERSION 3
+#define ZYNMOD_VERSION 4
 
 /* Limits (all memory is allocated before the callback uses it) */
 #define ZYNMOD_MAX_SOURCES 64   /* source slots: 0..ZYNMOD_MAX_CV_IN-1 CV inputs, the others ZM outputs */
 #define ZYNMOD_MAX_CV_IN 32
 #define ZYNMOD_MAX_ZM 32        /* ZM modulators (M2b: the built-in LFO, Random, MIDI CC, MIDI note) */
 #define ZYNMOD_ZM_OUTPUTS 4     /* outputs of a ZM modulator at most (MIDI note: gate, velocity, pitch, aftertouch) */
-#define ZYNMOD_ZM_MAX_VOICES 16 /* per-voice state of a ZM modulator (voice 0 only so far: mono) */
+#define ZYNMOD_ZM_MAX_VOICES 16 /* per-voice state of a ZM modulator (voice 0: mono; an MPE expander's voices: poly) */
 #define ZYNMOD_MAX_MIDI_IN 16   /* MIDI inputs midi_in_N (a modulation chain's zmop, MIDI CC devices) */
 #define ZYNMOD_MIDI_EVENTS 256  /* channel events per MIDI input and cycle at most (the rest are ignored) */
 #define ZYNMOD_MAX_TARGETS 128  /* target slots: 0..ZYNMOD_MAX_CV_OUT-1 CV, the others ring targets */
@@ -65,6 +71,12 @@ extern "C" {
 #define ZYNMOD_MAX_TICKS 64     /* discrete targets: values of the positions */
 #define ZYNMOD_CHUNK 256        /* frames processed at once (longer periods in chunks) */
 #define ZYNMOD_MAX_OFFLINE_FRAMES 8192
+#define ZYNMOD_MAX_EXPANDERS 4  /* MPE expanders (poly modulation chains attached to instrument chains) */
+#define ZYNMOD_MPE_MAX_VOICES 15 /* an expander's voices at most: MPE's member channels */
+#define ZYNMOD_MPE_DIMS 6       /* per-voice outputs of an expander: pitch, pressure, timbre (CC74), 3 more CCs */
+#define ZYNMOD_MPE_EVENTS 1024  /* MIDI events an expander sends per cycle at most (the rest are counted, dropped) */
+#define ZYNMOD_MPE_IN_EVENTS 512 /* MIDI events an expander reads per cycle at most */
+#define ZYNMOD_MAX_REDUCED 32   /* a poly source's reductions (max, sum) the bindings to mono targets use */
 
 /* A binding's curve, on the normalised source value (ModulationBinding.apply_curve) */
 enum { ZYNMOD_CURVE_LINEAR = 0, ZYNMOD_CURVE_EXP = 1, ZYNMOD_CURVE_LOG = 2 };
@@ -96,6 +108,45 @@ enum {
 };
 /* Outputs: LFO, Random, MIDI CC have one (0); MIDI note four */
 enum { ZYNMOD_ZO_GATE = 0, ZYNMOD_ZO_VELOCITY = 1, ZYNMOD_ZO_PITCH = 2, ZYNMOD_ZO_AFTERTOUCH = 3 };
+
+/* MPE expanders (docs/zynmod.md "MPE expander"): a per-voice target's dimension */
+enum { ZYNMOD_MPE_PITCH = 0,    /* the member channel's pitch bend: the target's value in semitones */
+       ZYNMOD_MPE_PRESSURE = 1, /* channel pressure: 0..1 */
+       ZYNMOD_MPE_CC = 2 };     /* a CC per channel (74: timbre): 0..1 */
+/* How a binding from a poly source (an expander's ZM modulator) to a mono target reads the voices */
+enum { ZYNMOD_REDUCE_LAST = 0,  /* the voice of the newest note (the source's own value, the monitor's) */
+       ZYNMOD_REDUCE_MAX = 1,   /* the largest value of the voices with an open gate (none: 0) */
+       ZYNMOD_REDUCE_SUM = 2 }; /* their sum (none: 0; may leave the range: the target's limits clamp) */
+/* An expander's parameters (zynmod_expander_set_param; fast path, any thread) */
+enum {
+    ZYNMOD_EP_VOICES = 0,       /* 1..ZYNMOD_MPE_MAX_VOICES (the synth's polyphony); a change ends the notes */
+    ZYNMOD_EP_LEGATO,           /* != 0: steals are legato, released voices return to stolen notes held */
+    ZYNMOD_EP_BEND_RANGE,       /* the synth's member-channel pitch bend range in semitones (MPE: 48) */
+    ZYNMOD_EP_IN_BEND_RANGE,    /* a plain input's pitch bend range (2; an input RPN 0 sets its channel's) */
+    ZYNMOD_EP_IN_MPE_BEND_RANGE,/* an MPE input's member channels' range (48) */
+    ZYNMOD_EP_INPUT,            /* 0 auto (plain until the input sends an MCM), 1 plain, 2 MPE (lower zone) */
+    ZYNMOD_EP_STEP,             /* frames between a voice's expression updates (64): sent when it changed */
+    ZYNMOD_EP_TAIL_MS,          /* a released voice's expression goes on this long (3000) */
+    ZYNMOD_EP_COUNT
+};
+
+/* An expander as the callback runs it (zynmod_expander_info) */
+typedef struct {
+    int32_t slot;
+    int32_t active;                 /* in the table the callback runs */
+    int32_t voices;                 /* the allocator's */
+    int32_t input_mpe;              /* the input is read as MPE (lower zone) */
+    uint64_t events_in;             /* MIDI events read */
+    uint64_t notes_in;              /* note ons read */
+    uint64_t events_out;            /* MIDI events sent */
+    uint64_t expression_out;        /* of which per-voice expression (bend, pressure, CCs) */
+    uint64_t dropped;               /* events that didn't fit (the cycle's list or the port's buffer) */
+    uint64_t steals;
+    uint32_t mcm_sent;              /* MPE configuration messages sent */
+    uint32_t connected;             /* the output's connections (configuration side's last check) */
+    int32_t voice_note[16];         /* the note sounding on each voice's channel (-1 none) */
+    int32_t voice_state[16];        /* ZM_VS_*: 0 idle, 1 held, 2 sustained, 3 released */
+} zynmod_expander_stats;
 
 /* The transport the synced modulators follow (zynmod_transport_info) */
 typedef struct {
@@ -249,6 +300,29 @@ int zynmod_source_zm(int zm, int output);
    callback, in dependency order): its value mapping (the controller's) and base */
 int zynmod_target_zm(int zm, int param, const zynmod_map* map, double base);
 
+/* MPE expanders (docs/zynmod.md "MPE expander"): a MIDI input mpe_in_N (an instrument chain's MIDI,
+   fed by autoconnect) and output mpe_out_N (to the synth). Returns the slot, < 0. The MPE
+   configuration message (RPN 6 on channel 1: the lower zone with "voices" members) goes out at
+   the start, at a voice count change, whenever the output gets connected (a synth restarted) and
+   on request (zynmod_expander_send_mcm). Removed: the notes sounding get their note offs. */
+int zynmod_expander_add(void);
+int zynmod_expander_remove(int slot);
+const char* zynmod_expander_in_port(int slot);   /* "<client>:mpe_in_N" */
+const char* zynmod_expander_out_port(int slot);  /* "<client>:mpe_out_N" */
+void zynmod_expander_set_param(int slot, int param, double value);
+double zynmod_expander_get_param(int slot, int param);
+void zynmod_expander_send_mcm(int slot);
+int zynmod_expander_info(int slot, zynmod_expander_stats* out);
+/* A ZM modulator's voices follow an expander (poly: per voice, its notes from the expander), -1:
+   mono (its own MIDI input and mono allocator). MIDI CC modulators stay mono */
+int zynmod_zm_set_expander(int zm, int expander);
+/* A per-voice target of an expander: a dimension (ZYNMOD_MPE_*; cc for ZYNMOD_MPE_CC), its value
+   mapping and base. Bindings from the expander's poly sources apply per voice, other sources the
+   same to every voice. One target per dimension (and CC) */
+int zynmod_target_mpe(int expander, int dim, int cc, const zynmod_map* map, double base);
+/* A binding's reduction (ZYNMOD_REDUCE_*) when its source is poly and its target is not per voice */
+int zynmod_binding_reduce(int binding, int reduce);
+
 /* MIDI inputs: a port midi_in_N (N = the slot), fed by autoconnect. Returns the slot, < 0 */
 int zynmod_midi_in(void);
 int zynmod_midi_in_remove(int slot);        /* its modulators lose it (the port after the commit) */
@@ -299,6 +373,18 @@ int zynmod_offline_transport(int state, int32_t bar, int32_t beat, double tick, 
                              double ticks_per_beat);
 /* A source's normalised values in the last offline cycle (n at most): the number copied */
 int zynmod_offline_source_values(int slot, double* out, int n);
+/* A MIDI event for an expander's input in the next offline cycle (in time order) */
+int zynmod_offline_expander_midi(int slot, uint32_t frame, const uint8_t* data, uint32_t size);
+/* The events an expander sent in the last offline cycle (n at most): frames and 3 bytes each
+   (shorter events padded with 0), the number copied */
+int zynmod_offline_expander_output(int slot, uint32_t* frames, uint8_t* data, int n);
+/* Capture a poly source's values per voice in the offline cycles (up to 4 sources), and read them */
+int zynmod_offline_capture_voices(int slot);
+int zynmod_offline_source_voice_values(int slot, int voice, double* out, int n);
+/* The allocators alone (parity tests): n MIDI events of 3 bytes (note on/off of any channel, CC64,
+   CC120/123) through a fresh allocator (ZM_ALLOC_MONO: voices ignored; ZM_ALLOC_POLY), the voice
+   events into out (8 bytes each: zm_voice_event), max_out at most. Returns their number */
+int zynmod_alloc_run(int kind, int voices, int options, const uint8_t* events, int n, uint8_t* out, int max_out);
 
 /* The maths alone, for the parity tests against Python: n bindings of one target, sources'
    raw values src[i] with their ranges. The value the callback would write. */

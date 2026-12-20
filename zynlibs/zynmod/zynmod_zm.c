@@ -282,23 +282,76 @@ static inline double frac1(double x) {
     return x - floor(x);
 }
 
+/* The hash of the last cycle numbers (the same value while the cycle and the seed are) */
+typedef struct {
+    int64_t n, n0;
+    uint32_t seed, seed0;
+    double v, v0;
+} zm_hcache;
+
+static inline void hcache_init(zm_hcache* h) {
+    h->n = h->n0 = INT64_MIN;
+    h->seed = h->seed0 = 0;
+    h->v = h->v0 = 0.0;
+}
+
+static inline double hash_c(uint32_t seed, int64_t n, int64_t* cn, uint32_t* cseed, double* cv) {
+    if (*cn == n && *cseed == seed)
+        return *cv;
+    *cn = n;
+    *cseed = seed;
+    *cv = zynmod_hash_unit(seed, n);
+    return *cv;
+}
+
+/* A clocked modulator's value at position c (cycles), its voice's seed (LFOModel.value,
+   RandomModel.value) */
+static inline double clocked_sample(int kind, const zm_cset* s, uint32_t seed, double c, zm_hcache* h) {
+    double v;
+    if (kind == ZYNMOD_ZM_LFO) {
+        double x = c + s->phase;
+        if (s->shape == ZM_N_SHAPES - 1) {
+            int64_t nn = (int64_t)floor(x);
+            v = hash_c(seed, nn, &h->n, &h->seed, &h->v) * 2.0 - 1.0;
+        } else
+            v = zynmod_shape(s->shape, frac1(x));
+    } else {
+        double nf = floor(c);
+        int64_t nn = (int64_t)nf;
+        v = hash_c(seed, nn, &h->n, &h->seed, &h->v) * 2.0 - 1.0;
+        if (s->smoothing > 0.0) {
+            double f = c - nf;
+            if (f < s->smoothing) {
+                double v0 = hash_c(seed, nn - 1, &h->n0, &h->seed0, &h->v0) * 2.0 - 1.0;
+                double k = f / s->smoothing;
+                k = k * k * (3.0 - 2.0 * k);
+                v = v0 + (v - v0) * k;
+            }
+        }
+    }
+    if (s->unipolar)
+        v = (v + 1.0) * 0.5;
+    return v;
+}
+
+static int clocked_dynamic(const zm_params* p) {
+    int dynamic = 0;
+    for (unsigned k = 0; k < sizeof clocked_params / sizeof clocked_params[0]; ++k)
+        dynamic |= p->pv[clocked_params[k]] != NULL;
+    return dynamic;
+}
+
 static void render_clocked(int kind, zm_state* st, const zm_params* p, const zm_clock* ck, const zm_midi_ev* ev,
                            int n_ev, uint32_t n, double* out) {
     zm_pos* vp = &st->pos[0];
     zm_voice_event vev[ZM_ALLOC_MAX_EVENTS];
     int e = 0;
     /* the parameters once per chunk, per sample only while one of them is a target (a cascade) */
-    int dynamic = 0;
-    for (unsigned k = 0; k < sizeof clocked_params / sizeof clocked_params[0]; ++k)
-        dynamic |= p->pv[clocked_params[k]] != NULL;
+    int dynamic = clocked_dynamic(p);
     zm_cset s;
     cset_eval(&s, p, 0, ck->bpb);
-    /* the hash of the last cycle numbers (the same value while the cycle and the seed are) */
-    int64_t h_n = INT64_MIN, h0_n = INT64_MIN;
-    uint32_t h_seed = 0, h0_seed = 0;
-    double h_v = 0.0, h0_v = 0.0;
-#define HASH(SEED, N, CN, CSEED, CV)                                                                                   \
-    ((CN) == (N) && (CSEED) == (SEED) ? (CV) : ((CN) = (N), (CSEED) = (SEED), (CV) = zynmod_hash_unit((SEED), (N))))
+    zm_hcache h;
+    hcache_init(&h);
     for (uint32_t i = 0; i < n; ++i) {
         double t = (double)(ck->frame + i) / ck->rate;
         double B = ck->beat0 + (double)i * ck->bpf;
@@ -319,35 +372,10 @@ static void render_clocked(int kind, zm_state* st, const zm_params* p, const zm_
             }
         }
         double c = position(vp, &s.cs, t, B);
-        double v;
-        if (kind == ZYNMOD_ZM_LFO) {
-            double x = c + s.phase;
-            if (s.shape == ZM_N_SHAPES - 1) {
-                int64_t nn = (int64_t)floor(x);
-                v = HASH(s.seed, nn, h_n, h_seed, h_v) * 2.0 - 1.0;
-            }
-            else
-                v = zynmod_shape(s.shape, frac1(x));
-        } else {
-            double nf = floor(c);
-            int64_t nn = (int64_t)nf;
-            v = HASH(s.seed, nn, h_n, h_seed, h_v) * 2.0 - 1.0;
-            if (s.smoothing > 0.0) {
-                double f = c - nf;
-                if (f < s.smoothing) {
-                    double v0 = HASH(s.seed, nn - 1, h0_n, h0_seed, h0_v) * 2.0 - 1.0;
-                    double k = f / s.smoothing;
-                    k = k * k * (3.0 - 2.0 * k);
-                    v = v0 + (v - v0) * k;
-                }
-            }
-        }
-        if (s.unipolar)
-            v = (v + 1.0) * 0.5;
+        double v = clocked_sample(kind, &s, s.seed, c, &h);
         if (out)
             out[i] = v;
     }
-#undef HASH
 }
 
 static void render_cc(zm_state* st, const zm_params* p, const zm_midi_ev* ev, int n_ev, uint32_t n, double* out,
@@ -427,5 +455,110 @@ void zm_render(int kind, zm_state* st, const zm_params* p, const zm_clock* ck, c
                 memset(out[o], 0, n * sizeof(double));
         }
         break;
+    }
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * Poly: the voices of an MPE expander (docs/zynmod.md "MPE expander")
+ * ------------------------------------------------------------------------------------------- */
+
+void zm_render_poly(int kind, zm_state* st, const zm_params* p, const zm_clock* ck, const zm_vev_at* ev, int n_ev,
+                    int voices, uint32_t active, uint32_t n, double* const* out, int* first_valid) {
+    if (voices > ZYNMOD_ZM_MAX_VOICES)
+        voices = ZYNMOD_ZM_MAX_VOICES;
+    if (kind == ZYNMOD_ZM_NOTE) {
+        for (int vo = 0; vo < voices; ++vo) {
+            if (!(active & (1u << vo)))
+                continue;
+            zm_note_voice* v = &st->nv[vo];
+            double* const* o = &out[vo * ZYNMOD_ZM_OUTPUTS];
+            int fv = v->note >= 0 ? 0 : (int)n;
+            int e = 0;
+            for (uint32_t i = 0; i < n; ++i) {
+                for (; e < n_ev && ev[e].frame <= i; ++e) {
+                    const zm_voice_event* x = &ev[e].ev;
+                    if (x->voice != vo)
+                        continue;
+                    if (x->kind == ZM_VEV_ON) {
+                        /* NoteModel.voice_event */
+                        if (!x->legato)
+                            v->pressure = 0;
+                        v->gate = 1;
+                        v->note = x->note;
+                        v->velocity = x->velocity;
+                    } else if (x->kind == ZM_VEV_OFF) {
+                        v->gate = 0;
+                    } else if (x->kind == ZM_VEV_PRESSURE) {
+                        v->pressure = x->value > 127 ? 127 : x->value;
+                    }
+                }
+                if (v->note >= 0 && fv == (int)n)
+                    fv = (int)i;
+                if (o[ZYNMOD_ZO_GATE])
+                    o[ZYNMOD_ZO_GATE][i] = v->gate ? 1.0 : 0.0;
+                if (o[ZYNMOD_ZO_VELOCITY])
+                    o[ZYNMOD_ZO_VELOCITY][i] = v->note >= 0 ? v->velocity / 127.0 : 0.0;
+                if (o[ZYNMOD_ZO_PITCH])
+                    o[ZYNMOD_ZO_PITCH][i] =
+                        v->note >= 0 ? pitch_value(v->note, pyint(par(p, ZYNMOD_ZP_PITCH_LOW, i)),
+                                                   pyint(par(p, ZYNMOD_ZP_PITCH_HIGH, i)))
+                                     : 0.0;
+                if (o[ZYNMOD_ZO_AFTERTOUCH])
+                    o[ZYNMOD_ZO_AFTERTOUCH][i] = v->pressure / 127.0;
+            }
+            int* f = &first_valid[vo * ZYNMOD_ZM_OUTPUTS];
+            f[ZYNMOD_ZO_GATE] = 0;
+            f[ZYNMOD_ZO_VELOCITY] = fv;
+            f[ZYNMOD_ZO_PITCH] = fv;
+            f[ZYNMOD_ZO_AFTERTOUCH] = 0;
+        }
+        return;
+    }
+    if (kind != ZYNMOD_ZM_LFO && kind != ZYNMOD_ZM_RANDOM)
+        return;     /* (MIDI CC isn't per voice: the manager keeps it mono) */
+    int dynamic = clocked_dynamic(p);
+    for (int vo = 0; vo < voices; ++vo) {
+        if (!(active & (1u << vo))) {
+            /* not rendered, its position kept as Python's model reads it (anchored at its first
+               read, re-anchored at a new rate): at the chunk's start, per sample in a cascade */
+            zm_pos* vp = &st->pos[vo];
+            zm_cset s;
+            for (uint32_t i = 0; i < (dynamic ? n : 1); ++i) {
+                cset_eval(&s, p, i, ck->bpb);
+                position(vp, &s.cs, (double)(ck->frame + i) / ck->rate, ck->beat0 + (double)i * ck->bpf);
+            }
+            continue;
+        }
+        zm_pos* vp = &st->pos[vo];
+        double* y = out[vo * ZYNMOD_ZM_OUTPUTS];
+        first_valid[vo * ZYNMOD_ZM_OUTPUTS] = 0;
+        zm_cset s;
+        cset_eval(&s, p, 0, ck->bpb);
+        uint32_t seed = zynmod_voice_seed((uint32_t)pyint(par(p, ZYNMOD_ZP_SEED, 0)), vo);
+        zm_hcache h;
+        hcache_init(&h);
+        int e = 0;
+        for (uint32_t i = 0; i < n; ++i) {
+            double t = (double)(ck->frame + i) / ck->rate;
+            double B = ck->beat0 + (double)i * ck->bpf;
+            if (dynamic && i) {
+                cset_eval(&s, p, i, ck->bpb);
+                seed = zynmod_voice_seed((uint32_t)pyint(par(p, ZYNMOD_ZP_SEED, i)), vo);
+            }
+            for (; e < n_ev && ev[e].frame <= i; ++e) {
+                const zm_voice_event* x = &ev[e].ev;
+                /* ClockedModulator.voice_event: a starting voice restarts (retrigger) */
+                if (x->voice != vo || x->kind != ZM_VEV_ON || x->legato || !s.retrigger)
+                    continue;
+                if (kind == ZYNMOD_ZM_LFO)
+                    lfo_restart(vp, &s.cs, t, B);
+                else
+                    random_restart(vp, &s.cs, t, B);
+            }
+            double c = position(vp, &s.cs, t, B);
+            double v = clocked_sample(kind, &s, seed, c, &h);
+            if (y)
+                y[i] = v;
+        }
     }
 }

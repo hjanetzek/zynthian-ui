@@ -49,7 +49,17 @@
  * dependency order (each after the modulators its parameters' bindings read), each first rendering
  * its parameter targets, then its outputs; then the other targets. MIDI comes from the renderer's
  * MIDI inputs at its frames (a modulation chain's zmop, MIDI CC devices), the synced position
- * from the JACK transport (zynseq is the timebase master), once per cycle. */
+ * from the JACK transport (zynseq is the timebase master), once per cycle.
+ *
+ * MPE expanders (docs/zynmod.md "MPE expander"): per cycle, an expander first reads its input
+ * (an instrument chain's MIDI) and runs its allocator over the whole cycle: the note events for
+ * its member channels, the voice events (frames) its poly modulators take, the voices' incoming
+ * expression. Per chunk it then follows its voices' timeline (gates, the newest voice, which
+ * voices sound), its poly modulators render per voice (their outputs' reductions for mono
+ * targets), and after the mono targets it renders its per-voice targets per sounding voice and
+ * adds the expression events (every ZYNMOD_EP_STEP frames when the value changed, at a note on,
+ * at an incoming change). At the cycle's end the events go to its output in frame order (at one
+ * frame: note offs and passed events, expression, note ons). */
 
 #define _GNU_SOURCE
 #include "zynmod.h"
@@ -100,7 +110,7 @@ static inline void ad_store(adouble* a, double d) {
  * Configuration slots (configuration side, under cfg_lock)
  * ------------------------------------------------------------------------------------------- */
 
-enum { SRC_CV = 0, SRC_ZM = 1 };
+enum { SRC_CV = 0, SRC_ZM = 1, SRC_REDUCED = 2 /* (table only: a poly source's max or sum) */ };
 
 typedef struct {
     int used;               /* configured: in the next table */
@@ -114,7 +124,7 @@ typedef struct {
     int zm, output;         /* SRC_ZM */
 } src_cfg;
 
-enum { TGT_CV = 0, TGT_TPI = 1, TGT_ZM = 2 };
+enum { TGT_CV = 0, TGT_TPI = 1, TGT_ZM = 2, TGT_MPE = 3 };
 
 typedef struct {
     int used;
@@ -129,6 +139,7 @@ typedef struct {
     uint32_t control;
     uint32_t tflags;
     int zm, param;          /* TGT_ZM: a ZM modulator's parameter */
+    int exp, dim, cc;       /* TGT_MPE: an expander's per-voice dimension */
 } tgt_cfg;
 
 /* A ZM modulator */
@@ -138,6 +149,7 @@ typedef struct {
     int removed;
     int kind;               /* ZYNMOD_ZM_* */
     int midi;               /* its MIDI input slot, -1 */
+    int exp;                /* the expander whose voices it follows (poly), -1: mono */
 } zm_cfg;
 
 /* A MIDI input port midi_in_N */
@@ -148,6 +160,17 @@ typedef struct {
     jack_port_t* port;
     char name[128];
 } midi_cfg;
+
+/* An MPE expander: its input and output ports */
+typedef struct {
+    int used;
+    uint32_t zombie_gen;
+    int removed;
+    jack_port_t* in_port;
+    jack_port_t* out_port;
+    char in_name[128], out_name[128];
+    int connected;          /* the output's connections at the last check */
+} exp_cfg;
 
 /* A jalv automation area: the renderer's own mapping of its memfd, its ring TPI_SLOT_RENDERER */
 typedef struct {
@@ -171,6 +194,7 @@ typedef struct {
     int curve, mode;
     double lo, hi;
     int rank;
+    int reduce;             /* ZYNMOD_REDUCE_*: a poly source to a mono target */
 } bind_cfg;
 
 /* ---------------------------------------------------------------------------------------------
@@ -183,8 +207,13 @@ typedef struct {
     zynmod_range r;
     jack_port_t* port;
     float* offline_buf;
-    int kind;               /* SRC_CV, SRC_ZM */
+    int kind;               /* SRC_CV, SRC_ZM, SRC_REDUCED */
     int16_t zm, output;     /* SRC_ZM: index into table.zm, the output */
+    int16_t poly;           /* SRC_ZM of a modulator following an expander: per-voice values (pvbuf) */
+    int16_t pslot;          /* poly: its per-voice rows (slot - ZYNMOD_MAX_CV_IN) */
+    int16_t exp;            /* poly: the expander (index into table.exp) */
+    int16_t rbase;          /* SRC_REDUCED: the poly source (index into table.src), its reduction */
+    int16_t reduce;
 } t_src;
 
 typedef struct {
@@ -197,9 +226,10 @@ typedef struct {
     double lim_lo, lim_hi;  /* the "modulate" bindings' limits (Python's mod_limits) */
     jack_port_t* port;
     float* offline_buf;
-    int kind;               /* TGT_CV, TGT_TPI, TGT_ZM */
+    int kind;               /* TGT_CV, TGT_TPI, TGT_ZM, TGT_MPE */
     uint32_t control;       /* TGT_TPI: the control index, ZYNMOD_TPI_* flags */
     uint32_t tflags;
+    int16_t exp;            /* TGT_MPE: the expander (index into table.exp) */
 } t_tgt;
 
 /* A ZM modulator in the table, in dependency order */
@@ -210,7 +240,22 @@ typedef struct {
     int16_t midi;                   /* index into table.midi, -1 */
     int16_t out_src[ZYNMOD_ZM_OUTPUTS];   /* its outputs' sources (table.src), -1: not configured */
     int16_t ptgt[ZYNMOD_ZP_COUNT];  /* its parameters' targets (table.tgt), -1: the plain parameter */
+    int16_t exp;                    /* poly: the expander whose voices it follows (table.exp), -1 */
+    int16_t red[ZYNMOD_ZM_OUTPUTS][2];    /* poly: its outputs' max and sum rows (table.src), -1 */
 } t_zm;
+
+/* An MPE expander in the table: its ports, its per-voice dimensions (the fixed three, then CCs of
+   its targets) and their targets */
+typedef struct {
+    uint16_t slot;
+    uint32_t epoch;
+    jack_port_t* in_port;
+    jack_port_t* out_port;
+    int n_dims;
+    int8_t dim[ZYNMOD_MPE_DIMS];    /* ZYNMOD_MPE_* */
+    uint8_t cc[ZYNMOD_MPE_DIMS];
+    int16_t tgt[ZYNMOD_MPE_DIMS];   /* its target (table.tgt), -1: none (the incoming value alone) */
+} t_exp;
 
 typedef struct {
     uint16_t slot;
@@ -232,16 +277,20 @@ typedef struct {
     double lo, hi;
 } t_bind;
 
+#define N_ROWS (ZYNMOD_MAX_SOURCES + ZYNMOD_MAX_REDUCED)
+
 typedef struct table {
     struct table* next;     /* the retired list */
     uint32_t gen;
-    int n_src, n_tgt, n_bind, n_area, n_zm, n_midi;
-    t_src src[ZYNMOD_MAX_SOURCES];
+    int n_src, n_tgt, n_bind, n_area, n_zm, n_midi, n_exp;
+    int n_red;              /* reduced rows, after the sources: src[n_src .. n_src + n_red - 1] */
+    t_src src[N_ROWS];
     t_tgt tgt[ZYNMOD_MAX_TARGETS];  /* the CV targets, then each area's ring targets, then ZM parameters */
     t_bind bind[ZYNMOD_MAX_BINDINGS];
     t_area area[ZYNMOD_MAX_AREAS];
     t_zm zm[ZYNMOD_MAX_ZM];         /* in dependency order */
     t_midi midi[ZYNMOD_MAX_MIDI_IN];
+    t_exp exp[ZYNMOD_MAX_EXPANDERS];
 } table;
 
 /* ---------------------------------------------------------------------------------------------
@@ -281,6 +330,9 @@ static bind_cfg binds[ZYNMOD_MAX_BINDINGS];
 static area_cfg areas[ZYNMOD_MAX_AREAS];
 static zm_cfg zms[ZYNMOD_MAX_ZM];
 static midi_cfg midis[ZYNMOD_MAX_MIDI_IN];
+static exp_cfg exps[ZYNMOD_MAX_EXPANDERS];
+static _Atomic uint32_t exp_epoch[ZYNMOD_MAX_EXPANDERS];
+static _Atomic uint32_t exp_mcm_req[ZYNMOD_MAX_EXPANDERS];   /* bumped: send the MCM (configuration side) */
 static _Atomic uint32_t zm_epoch[ZYNMOD_MAX_ZM];
 static _Atomic uint32_t src_epoch[ZYNMOD_MAX_SOURCES];
 static _Atomic uint32_t tgt_epoch[ZYNMOD_MAX_TARGETS];
@@ -290,6 +342,7 @@ static jack_port_t* order_out = NULL;
 static char order_out_name[128] = "";
 static _Atomic uint32_t graph_seq = 0;             /* JACK connections changed (a notification) */
 static uint32_t graph_seen = 0;                    /* the configuration side checked the edges at */
+static uint32_t exp_graph_seen = 0;                /* ... and the expanders' output connections */
 static uint32_t rt_rate = 48000;                   /* the callback's sample rate */
 
 static _Atomic(table*) pending = NULL;
@@ -303,6 +356,7 @@ static int dirty = 0;                      /* configuration changed since the la
 static adouble base_v[ZYNMOD_MAX_TARGETS];
 static adouble depth_v[ZYNMOD_MAX_BINDINGS];
 static adouble zm_par[ZYNMOD_MAX_ZM][ZYNMOD_ZP_COUNT];    /* ZM parameters (fast path) */
+static adouble exp_par[ZYNMOD_MAX_EXPANDERS][ZYNMOD_EP_COUNT];    /* expander parameters (fast path) */
 /* The tempo without a BBT position (zynseq's, set from Python), its factor, beats per bar */
 static adouble tempo_bpm, tempo_factor;
 static _Atomic int tempo_bpb = 4;
@@ -346,6 +400,78 @@ static rt_src_state rt_src[ZYNMOD_MAX_SOURCES];
 static rt_tgt_state rt_tgt[ZYNMOD_MAX_TARGETS];
 static rt_area_state rt_area[ZYNMOD_MAX_AREAS];
 static zm_state rt_zm[ZYNMOD_MAX_ZM];
+
+/* An MPE expander's callback state (survives swaps; reset with a new epoch) */
+#define XV ZYNMOD_ZM_MAX_VOICES
+#define X_MAX_VEV 512           /* voice events per cycle */
+#define X_MAX_XC 512            /* incoming expression changes per cycle */
+enum { XD_PITCH = 0, XD_PRESSURE = 1, XD_TIMBRE = 2, XD_IN = 3 };   /* the incoming dimensions */
+typedef struct {
+    uint32_t frame;         /* in the cycle */
+    uint8_t cls;            /* at one frame: 0 note offs and passed events, 1 expression, 2 note ons */
+    uint8_t size;
+    uint8_t data[3];
+    const uint8_t* ext;     /* a longer event passed on (the input buffer's, valid in the cycle) */
+    uint32_t seq;
+} x_out_ev;
+typedef struct {
+    uint32_t frame;
+    uint8_t voice, dim;
+    double value;
+} x_change_ev;
+typedef struct {
+    uint32_t epoch;
+    int init;
+    zm_allocator alloc;
+    int voices, legato;     /* the allocator's configuration */
+    uint32_t mcm_seen;
+    int input_mpe;          /* the input read as MPE (lower zone: channel 0 the master) */
+    uint8_t rpn_msb[16], rpn_lsb[16];
+    double in_bend_range[16];
+    double ch_val[16][XD_IN];   /* the input channels' expression: bend (semitones), pressure, CC74 (0..1) */
+    int midi_note[XV];      /* the note sounding on each member channel (its note off not sent yet), -1 */
+    /* the voices' timeline (the chunks follow the cycle's voice events) */
+    int vstate[XV], vchan[XV], last_voice;
+    uint64_t vrel[XV];      /* the frame its gate closed */
+    double in_val[XV][XD_IN];   /* each voice's incoming expression */
+    int last_sent[XV][ZYNMOD_MPE_DIMS];   /* the last value sent per voice and dimension, -1: none */
+    uint64_t next_step;     /* the next update frame (a multiple of the step) */
+    /* the cycle */
+    zm_vev_at vev[X_MAX_VEV];
+    int n_vev, vev_pos;
+    x_change_ev xc[X_MAX_XC];
+    int n_xc, xc_pos;
+    x_out_ev out[ZYNMOD_MPE_EVENTS];
+    int n_out;
+    uint32_t seq;
+    /* the chunk */
+    zm_vev_at cvev[X_MAX_VEV];
+    int n_cvev;
+    uint8_t gate[XV][ZYNMOD_CHUNK], act[XV][ZYNMOD_CHUNK], force[XV][ZYNMOD_CHUNK], last_v[ZYNMOD_CHUNK];
+    uint32_t active;        /* voices to render in the chunk (sounding, or the newest) */
+    uint32_t sounding;      /* voices with expression in the chunk */
+} rt_exp_state;
+static rt_exp_state rt_exp[ZYNMOD_MAX_EXPANDERS];
+/* Its counters (written by the callback) */
+static _Atomic uint64_t xs_events_in[ZYNMOD_MAX_EXPANDERS], xs_notes_in[ZYNMOD_MAX_EXPANDERS],
+    xs_events_out[ZYNMOD_MAX_EXPANDERS], xs_expr_out[ZYNMOD_MAX_EXPANDERS], xs_dropped[ZYNMOD_MAX_EXPANDERS],
+    xs_steals[ZYNMOD_MAX_EXPANDERS];
+static _Atomic uint32_t xs_mcm[ZYNMOD_MAX_EXPANDERS], xs_seen[ZYNMOD_MAX_EXPANDERS];
+static _Atomic int32_t xs_voices[ZYNMOD_MAX_EXPANDERS], xs_mpe[ZYNMOD_MAX_EXPANDERS];
+static _Atomic int32_t xs_note[ZYNMOD_MAX_EXPANDERS][XV], xs_state[ZYNMOD_MAX_EXPANDERS][XV];
+/* Offline: an expander's input queued for the next cycle, its output of the last one */
+typedef struct {
+    uint32_t frame;
+    uint8_t size;
+    uint8_t data[3];
+} off_xev;
+static off_xev off_xin[ZYNMOD_MAX_EXPANDERS][ZYNMOD_MPE_IN_EVENTS];
+static int off_xin_n[ZYNMOD_MAX_EXPANDERS];
+static off_xev off_xout[ZYNMOD_MAX_EXPANDERS][ZYNMOD_MPE_EVENTS];
+static int off_xout_n[ZYNMOD_MAX_EXPANDERS];
+#define OFF_CAPTURE 4
+static int off_cap_slot[OFF_CAPTURE] = {-1, -1, -1, -1};
+static double* off_cap[OFF_CAPTURE];        /* [XV][offline_max_frames] */
 
 /* The transport as the synced modulators see it (the callback's; published for zynmod_transport_info) */
 typedef struct {
@@ -400,9 +526,15 @@ static uint32_t mon_countdown = 0;         /* the callback's */
 
 /* The callback's scratch: the sources' normalised values of a chunk (and the first sample with a
    value: a MIDI CC before its first CC has none), a modulator's parameter values; an area's records */
-static double nbuf[ZYNMOD_MAX_SOURCES][ZYNMOD_CHUNK];
-static int nvalid[ZYNMOD_MAX_SOURCES];
-static zynmod_range zm_ranges[ZYNMOD_MAX_SOURCES];
+static double nbuf[N_ROWS][ZYNMOD_CHUNK];
+static int nvalid[N_ROWS];
+static zynmod_range zm_ranges[N_ROWS];
+static const double* rows[N_ROWS];         /* nbuf's rows (a voice's: rows_v) */
+/* Poly sources (ZM outputs of modulators following an expander): their values per voice, the first
+   sample with a value per voice */
+#define N_PSLOTS (ZYNMOD_MAX_SOURCES - ZYNMOD_MAX_CV_IN)
+static double pvbuf[N_PSLOTS][ZYNMOD_ZM_MAX_VOICES][ZYNMOD_CHUNK];
+static int pvvalid[N_PSLOTS][ZYNMOD_ZM_MAX_VOICES];
 static double pbuf[ZYNMOD_ZP_COUNT][ZYNMOD_CHUNK];
 #define REC_MAX (ZYNMOD_MAX_TARGETS * (ZYNMOD_TPI_MAX_STEPS + 2))
 static tpi_event recbuf[REC_MAX];
@@ -531,7 +663,7 @@ static inline double set_value_of(const zynmod_map* m, double v) {
    is skipped (as the tick skips a source without a value) and a "modulate" one adds 0; a target
    whose "modulate" bindings have no value in the chunk at all stays at its base (unlimited). */
 static void render_chunk(const t_tgt* tg, const t_bind* binds_, const double* dep, double base, double base_pos,
-                         double nb[][ZYNMOD_CHUNK], const zynmod_range* const* ranges, const int* fv, uint32_t n,
+                         const double* const* nb, const zynmod_range* const* ranges, const int* fv, uint32_t n,
                          double* vals, double* pos_last, double* base_last) {
     const zynmod_map* m = &tg->map;
     double range = tg->range;
@@ -638,6 +770,7 @@ double zynmod_eval(const zynmod_map* map, double base, int n, const double* src,
     double dep[ZYNMOD_MAX_CV_IN];
     const zynmod_range* rs[ZYNMOD_MAX_CV_IN];
     double(*nb)[ZYNMOD_CHUNK] = calloc(n ? n : 1, sizeof *nb);
+    const double* nrows[ZYNMOD_MAX_CV_IN];
     int k = 0;
     int first_mod = 1;
     for (int pass = 0; pass < 2; ++pass) {
@@ -671,9 +804,10 @@ double zynmod_eval(const zynmod_map* map, double base, int n, const double* src,
     for (int j = 0; j < n; ++j) {
         rs[j] = &ranges[j];
         nb[j][0] = zynmod_normalise(&ranges[j], src[j]);
+        nrows[j] = nb[j];
     }
     double pos, bv, v;
-    render_chunk(&tg, bs, dep, base, value2pos(map, tg.range, base), nb, rs, NULL, 1, &v, &pos, &bv);
+    render_chunk(&tg, bs, dep, base, value2pos(map, tg.range, base), nrows, rs, NULL, 1, &v, &pos, &bv);
     free(nb);
     return v;
 }
@@ -846,13 +980,17 @@ static void write_area(const table* t, const t_area* ar, uint32_t f0, uint32_t n
     rec_flush(ar, n);
 }
 
+static void x_release_removed(const table* old, const table* t, uint32_t nframes);
+
 static void take_pending(uint32_t f0, uint32_t nframes) {
     table* t = atomic_exchange_explicit(&pending, NULL, memory_order_acq_rel);
     if (!t)
         return;
     table* old = current;
-    if (old)
+    if (old) {
         release_removed(old, t, f0, nframes);
+        x_release_removed(old, t, nframes);
+    }
     current = t;
     if (old) {
         /* push onto the retired list (the configuration side takes the whole list) */
@@ -1081,7 +1219,7 @@ static void target_chunk(const table* t, int k, uint32_t o, uint32_t n, const do
     const t_tgt* tg = &t->tgt[k];
     rt_tgt_state* st = &rt_tgt[tg->slot];
     double pos = base_pos[k], bv = base[k];
-    render_chunk(tg, &t->bind[tg->b0], &dep[tg->b0], base[k], base_pos[k], nbuf, ranges, nvalid, n, vals, &pos, &bv);
+    render_chunk(tg, &t->bind[tg->b0], &dep[tg->b0], base[k], base_pos[k], rows, ranges, nvalid, n, vals, &pos, &bv);
     if (outp) {
         float* y = outp + o;
         for (uint32_t i = 0; i < n; ++i)
@@ -1097,10 +1235,695 @@ static void target_chunk(const table* t, int k, uint32_t o, uint32_t n, const do
     }
 }
 
+/* ---------------------------------------------------------------------------------------------
+ * MPE expanders: the callback (docs/zynmod.md "MPE expander")
+ * ------------------------------------------------------------------------------------------- */
+
+#define X_TIMBRE_CC 74
+#define X_TIMBRE_REST (64.0 / 127.0)    /* CC74's resting value (MPE: 64) */
+#define X_RELEASE_VEL 64                /* a note off's velocity without one (steals, all notes off) */
+
+static inline double x_par(int slot, int p) {
+    return ad_load(&exp_par[slot][p]);
+}
+
+/* The resting value of an incoming dimension: its deviation from it is added to the modulation */
+static inline double x_rest(int in_dim) {
+    return in_dim == XD_TIMBRE ? X_TIMBRE_REST : 0.0;
+}
+
+static void x_out(rt_exp_state* x, int slot, uint32_t f, int cls, const uint8_t* d, uint32_t size, const uint8_t* ext) {
+    if (x->n_out >= ZYNMOD_MPE_EVENTS) {
+        atomic_fetch_add_explicit(&xs_dropped[slot], 1, memory_order_relaxed);
+        return;
+    }
+    x_out_ev* e = &x->out[x->n_out++];
+    e->frame = f;
+    e->cls = (uint8_t)cls;
+    e->seq = x->seq++;
+    e->ext = ext;
+    e->size = (uint8_t)(size > 255 ? 255 : size);
+    if (ext) {
+        /* (a long event: its size in data, 24 bits) */
+        e->size = 0;
+        e->data[0] = (uint8_t)(size & 0xFF);
+        e->data[1] = (uint8_t)((size >> 8) & 0xFF);
+        e->data[2] = (uint8_t)((size >> 16) & 0xFF);
+    } else {
+        e->data[0] = size > 0 ? d[0] : 0;
+        e->data[1] = size > 1 ? d[1] : 0;
+        e->data[2] = size > 2 ? d[2] : 0;
+    }
+}
+
+static inline void x_out3(rt_exp_state* x, int slot, uint32_t f, int cls, uint8_t a, uint8_t b, uint8_t c, int size) {
+    uint8_t d[3] = {a, b, c};
+    x_out(x, slot, f, cls, d, (uint32_t)size, NULL);
+}
+
+static inline void x_vev(rt_exp_state* x, uint32_t f, const zm_voice_event* e) {
+    if (x->n_vev >= X_MAX_VEV)
+        return;
+    x->vev[x->n_vev].frame = f;
+    x->vev[x->n_vev].ev = *e;
+    x->n_vev++;
+}
+
+static inline void x_vev_pressure(rt_exp_state* x, uint32_t f, int v, double p) {
+    zm_voice_event e;
+    memset(&e, 0, sizeof e);
+    e.kind = ZM_VEV_PRESSURE;
+    e.voice = (uint8_t)v;
+    long q = lrint(p * 127.0);
+    e.value = (uint8_t)(q < 0 ? 0 : (q > 127 ? 127 : q));
+    x_vev(x, f, &e);
+}
+
+static inline void x_change(rt_exp_state* x, uint32_t f, int v, int dim, double value) {
+    if (x->n_xc >= X_MAX_XC)
+        return;
+    x_change_ev* c = &x->xc[x->n_xc++];
+    c->frame = f;
+    c->voice = (uint8_t)v;
+    c->dim = (uint8_t)dim;
+    c->value = value;
+}
+
+/* The input channels' bend ranges for the input mode */
+static void x_bend_ranges(rt_exp_state* x, int slot) {
+    double plain = x_par(slot, ZYNMOD_EP_IN_BEND_RANGE), mpe = x_par(slot, ZYNMOD_EP_IN_MPE_BEND_RANGE);
+    for (int c = 0; c < 16; ++c)
+        x->in_bend_range[c] = x->input_mpe && c != 0 ? mpe : plain;
+}
+
+static void x_configure(rt_exp_state* x, int slot) {
+    double nv = x_par(slot, ZYNMOD_EP_VOICES);
+    int voices = nv >= 1.0 ? (int)lrint(nv) : 1;
+    if (voices > ZYNMOD_MPE_MAX_VOICES)
+        voices = ZYNMOD_MPE_MAX_VOICES;
+    x->voices = voices;
+    x->legato = x_par(slot, ZYNMOD_EP_LEGATO) != 0.0;
+    zm_alloc_init_poly(&x->alloc, x->voices, x->legato ? ZM_ALLOC_LEGATO : 0);
+}
+
+static void x_reset(rt_exp_state* x, int slot) {
+    memset(x, 0, sizeof *x);
+    x_configure(x, slot);
+    x->input_mpe = (int)x_par(slot, ZYNMOD_EP_INPUT) == 2;
+    for (int c = 0; c < 16; ++c) {
+        x->rpn_msb[c] = x->rpn_lsb[c] = 127;
+        x->ch_val[c][XD_TIMBRE] = X_TIMBRE_REST;
+    }
+    x_bend_ranges(x, slot);
+    for (int v = 0; v < XV; ++v) {
+        x->midi_note[v] = -1;
+        x->in_val[v][XD_TIMBRE] = X_TIMBRE_REST;
+        for (int d = 0; d < ZYNMOD_MPE_DIMS; ++d)
+            x->last_sent[v][d] = -1;
+    }
+    x->init = 1;
+}
+
+/* The allocator's voice events of an input event at frame f: the member channels' notes, the
+   voices' incoming expression at a note on (its channel's), the poly modulators' events. relvel:
+   the note off's velocity for its key (-1: none) */
+static void x_note_events(rt_exp_state* x, int slot, uint32_t f, const zm_voice_event* ev, int k, int relvel,
+                          uint16_t relkey) {
+    for (int j = 0; j < k; ++j) {
+        const zm_voice_event* e = &ev[j];
+        int v = e->voice;
+        uint8_t ch = (uint8_t)((v + 1) & 0x0F);
+        uint16_t key = (uint16_t)((e->chan << 7) | e->note);
+        if (e->kind == ZM_VEV_OFF || e->kind == ZM_VEV_KEYUP) {
+            if (x->midi_note[v] >= 0) {
+                int vel = relvel >= 0 && key == relkey && !e->steal ? relvel : X_RELEASE_VEL;
+                x_out3(x, slot, f, 0, (uint8_t)(0x80 | ch), (uint8_t)x->midi_note[v], (uint8_t)vel, 3);
+                x->midi_note[v] = -1;
+            }
+            if (e->kind == ZM_VEV_OFF && e->steal)
+                atomic_fetch_add_explicit(&xs_steals[slot], 1, memory_order_relaxed);
+            x_vev(x, f, e);
+        } else if (e->kind == ZM_VEV_ON) {
+            int c = e->chan & 0x0F;
+            for (int d = 0; d < XD_IN; ++d)
+                x_change(x, f, v, d, x->ch_val[c][d]);
+            if (x->midi_note[v] >= 0)
+                /* (a legato return: the old note's off first) */
+                x_out3(x, slot, f, 0, (uint8_t)(0x80 | ch), (uint8_t)x->midi_note[v], X_RELEASE_VEL, 3);
+            x_out3(x, slot, f, 2, (uint8_t)(0x90 | ch), e->note, e->velocity ? e->velocity : 1, 3);
+            x->midi_note[v] = e->note;
+            x_vev(x, f, e);
+            /* the note model's aftertouch: its channel's pressure (a new note starts at 0) */
+            if (e->legato || x->ch_val[c][XD_PRESSURE] > 0.0)
+                x_vev_pressure(x, f, v, x->ch_val[c][XD_PRESSURE]);
+        }
+    }
+}
+
+/* An input channel's expression (bend in semitones, pressure, CC74): kept for its next notes, and
+   the voices playing its notes now follow it */
+static void x_expression_in(rt_exp_state* x, uint32_t f, int c, int dim, double value) {
+    x->ch_val[c][dim] = value;
+    for (int v = 0; v < x->voices; ++v) {
+        int st = x->alloc.v_state[v];
+        if ((st != ZM_VS_HELD && st != ZM_VS_SUSTAINED) || (x->alloc.v_key[v] >> 7) != c)
+            continue;
+        x_change(x, f, v, dim, value);
+        if (dim == XD_PRESSURE)
+            x_vev_pressure(x, f, v, value);
+    }
+}
+
+/* One input event at frame f. Plain input: every channel's notes get voices and every channel's
+   bend, pressure and CC74 follow the voices of its notes. MPE input (lower zone): channel 1 is the
+   master, its messages go to the synth's master channel; the members' as plain. Other channel
+   messages go to the output's master channel (1), system messages unchanged; the input's MCM is
+   read (auto mode), its RPN/NRPN traffic kept (passed only from an MPE master) */
+static void x_input_event(rt_exp_state* x, int slot, uint32_t f, const uint8_t* d, uint32_t size, int may_ext) {
+    zm_voice_event ev[ZM_ALLOC_MAX_EVENTS];
+    atomic_fetch_add_explicit(&xs_events_in[slot], 1, memory_order_relaxed);
+    if (!size)
+        return;
+    uint8_t st = d[0];
+    if (st < 0x80 || st >= 0xF0 || size < 2) {
+        if (size <= 3)
+            x_out(x, slot, f, 0, d, size, NULL);
+        else if (may_ext)
+            x_out(x, slot, f, 0, NULL, size, d);
+        return;
+    }
+    uint8_t type = st & 0xF0, c = st & 0x0F;
+    uint8_t d1 = d[1] & 0x7F, d2 = size > 2 ? d[2] & 0x7F : 0;
+    int master = x->input_mpe && c == 0;
+    int k;
+    switch (type) {
+    case 0x90:
+        if (d2 > 0) {
+            atomic_fetch_add_explicit(&xs_notes_in[slot], 1, memory_order_relaxed);
+            k = zm_alloc_note_on_ch(&x->alloc, c, d1, d2, ev);
+            x_note_events(x, slot, f, ev, k, -1, 0);
+            return;
+        }
+        /* fall through: a note off */
+    case 0x80:
+        k = zm_alloc_note_off_ch(&x->alloc, c, d1, ev);
+        x_note_events(x, slot, f, ev, k, type == 0x80 ? d2 : X_RELEASE_VEL, (uint16_t)((c << 7) | d1));
+        return;
+    case 0xA0: {
+        int v = zm_alloc_voice_of_ch(&x->alloc, c, d1);
+        if (v >= 0) {
+            x_change(x, f, v, XD_PRESSURE, d2 / 127.0);
+            x_vev_pressure(x, f, v, d2 / 127.0);
+        }
+        return;
+    }
+    case 0xD0:
+        if (master) {
+            x_out3(x, slot, f, 0, 0xD0, d1, 0, 2);
+            for (int v = 0; v < x->voices; ++v)
+                if (x->alloc.v_state[v] == ZM_VS_HELD || x->alloc.v_state[v] == ZM_VS_SUSTAINED)
+                    x_vev_pressure(x, f, v, d1 / 127.0);
+        } else
+            x_expression_in(x, f, c, XD_PRESSURE, d1 / 127.0);
+        return;
+    case 0xE0:
+        if (master)
+            x_out3(x, slot, f, 0, 0xE0, d1, d2, 3);
+        else
+            x_expression_in(x, f, c, XD_PITCH, ((double)(d1 | (d2 << 7)) - 8192.0) / 8192.0 * x->in_bend_range[c]);
+        return;
+    case 0xB0:
+        switch (d1) {
+        case X_TIMBRE_CC:
+            if (master)
+                x_out3(x, slot, f, 0, 0xB0, d1, d2, 3);
+            else
+                x_expression_in(x, f, c, XD_TIMBRE, d2 / 127.0);
+            return;
+        case 64:
+            k = zm_alloc_sustain(&x->alloc, d2 >= 64, ev);
+            x_note_events(x, slot, f, ev, k, -1, 0);
+            x_out3(x, slot, f, 0, 0xB0, d1, d2, 3);
+            return;
+        case 120:
+        case 123:
+            k = zm_alloc_all_off(&x->alloc, ev);
+            x_note_events(x, slot, f, ev, k, -1, 0);
+            x_out3(x, slot, f, 0, 0xB0, d1, d2, 3);
+            return;
+        case 121:
+            if (!master) {
+                x_expression_in(x, f, c, XD_PITCH, 0.0);
+                x_expression_in(x, f, c, XD_PRESSURE, 0.0);
+                x_expression_in(x, f, c, XD_TIMBRE, X_TIMBRE_REST);
+            }
+            x_out3(x, slot, f, 0, 0xB0, d1, d2, 3);
+            return;
+        case 101:
+            x->rpn_msb[c] = d2;
+            break;
+        case 100:
+            x->rpn_lsb[c] = d2;
+            break;
+        case 99:
+        case 98:
+            x->rpn_msb[c] = x->rpn_lsb[c] = 127;
+            break;
+        case 6:
+            if (x->rpn_msb[c] == 0 && x->rpn_lsb[c] == 6) {
+                /* an MCM: the input's zone (read in auto mode, never passed: the expander's own MCM
+                   configures the synth) */
+                if (c == 0 && (int)x_par(slot, ZYNMOD_EP_INPUT) == 0) {
+                    x->input_mpe = d2 > 0;
+                    x_bend_ranges(x, slot);
+                }
+                return;
+            }
+            if (x->rpn_msb[c] == 0 && x->rpn_lsb[c] == 0)
+                x->in_bend_range[c] = (double)d2;
+            break;
+        case 38:
+            if (x->rpn_msb[c] == 0 && x->rpn_lsb[c] == 0)
+                x->in_bend_range[c] = floor(x->in_bend_range[c]) + d2 / 100.0;
+            break;
+        default:
+            x_out3(x, slot, f, 0, 0xB0, d1, d2, 3);
+            return;
+        }
+        /* RPN / NRPN traffic: passed from an MPE input's master channel only */
+        if (master)
+            x_out3(x, slot, f, 0, 0xB0, d1, d2, 3);
+        return;
+    default:
+        /* program change and the rest: the master channel */
+        x_out3(x, slot, f, 0, type, d1, d2, (int)(size > 3 ? 3 : size));
+        return;
+    }
+}
+
+/* The cycle's start: configuration changes, the MCM, the input through the allocator */
+static void x_cycle_begin(const table* t, int xi, uint32_t nframes) {
+    const t_exp* te = &t->exp[xi];
+    int slot = te->slot;
+    rt_exp_state* x = &rt_exp[slot];
+    if (!x->init || x->epoch != te->epoch) {
+        x_reset(x, slot);
+        x->epoch = te->epoch;
+        x->mcm_seen = atomic_load_explicit(&exp_mcm_req[slot], memory_order_relaxed) - 1;
+    }
+    x->n_out = x->n_vev = x->vev_pos = x->n_xc = x->xc_pos = 0;
+    x->seq = 0;
+    zm_voice_event ev[ZM_ALLOC_MAX_EVENTS];
+    double nv = x_par(slot, ZYNMOD_EP_VOICES);
+    int voices = nv >= 1.0 ? (int)lrint(nv) : 1;
+    voices = voices > ZYNMOD_MPE_MAX_VOICES ? ZYNMOD_MPE_MAX_VOICES : voices;
+    int legato = x_par(slot, ZYNMOD_EP_LEGATO) != 0.0;
+    if (voices != x->voices || legato != x->legato) {
+        /* a new voice count or mode: the notes end, the voices start over */
+        int k = zm_alloc_all_off(&x->alloc, ev);
+        x_note_events(x, slot, 0, ev, k, -1, 0);
+        int was = x->voices;
+        x_configure(x, slot);
+        if (voices != was)
+            atomic_fetch_add_explicit(&exp_mcm_req[slot], 1, memory_order_relaxed);
+    }
+    uint32_t req = atomic_load_explicit(&exp_mcm_req[slot], memory_order_relaxed);
+    if (req != x->mcm_seen) {
+        /* the MPE configuration message: the lower zone with a member channel per voice (RPN 6 on the
+           master channel), then the null RPN; the synth's channels start over */
+        x->mcm_seen = req;
+        x_out3(x, slot, 0, 0, 0xB0, 101, 0, 3);
+        x_out3(x, slot, 0, 0, 0xB0, 100, 6, 3);
+        x_out3(x, slot, 0, 0, 0xB0, 6, (uint8_t)x->voices, 3);
+        x_out3(x, slot, 0, 0, 0xB0, 101, 127, 3);
+        x_out3(x, slot, 0, 0, 0xB0, 100, 127, 3);
+        for (int v = 0; v < XV; ++v)
+            for (int d = 0; d < ZYNMOD_MPE_DIMS; ++d)
+                x->last_sent[v][d] = -1;
+        atomic_fetch_add_explicit(&xs_mcm[slot], 1, memory_order_relaxed);
+    }
+    int mode = (int)x_par(slot, ZYNMOD_EP_INPUT);
+    if (mode == 1 || mode == 2) {
+        int mpe = mode == 2;
+        if (mpe != x->input_mpe) {
+            x->input_mpe = mpe;
+            x_bend_ranges(x, slot);
+        }
+    }
+    if (te->in_port) {
+        void* buf = jack_port_get_buffer(te->in_port, nframes);
+        uint32_t count = jack_midi_get_event_count(buf);
+        for (uint32_t j = 0; j < count && j < ZYNMOD_MPE_IN_EVENTS; ++j) {
+            jack_midi_event_t e;
+            if (jack_midi_event_get(&e, buf, j))
+                continue;
+            x_input_event(x, slot, e.time < nframes ? e.time : nframes - 1, e.buffer, (uint32_t)e.size, 1);
+        }
+    } else if (offline) {
+        for (int j = 0; j < off_xin_n[slot]; ++j)
+            if (off_xin[slot][j].frame < nframes)
+                x_input_event(x, slot, off_xin[slot][j].frame, off_xin[slot][j].data, off_xin[slot][j].size, 0);
+        off_xin_n[slot] = 0;
+    }
+    atomic_store_explicit(&xs_voices[slot], x->voices, memory_order_relaxed);
+    atomic_store_explicit(&xs_mpe[slot], x->input_mpe, memory_order_relaxed);
+    for (int v = 0; v < XV; ++v) {
+        atomic_store_explicit(&xs_note[slot][v], v < x->voices ? x->midi_note[v] : -1, memory_order_relaxed);
+        atomic_store_explicit(&xs_state[slot][v], v < x->voices ? x->alloc.v_state[v] : 0, memory_order_relaxed);
+    }
+    atomic_store_explicit(&xs_seen[slot], te->epoch, memory_order_relaxed);
+}
+
+/* A chunk's voice timeline: its voice events (frames relative to the chunk), per voice and sample
+   the gate (held or sustained), whether it has expression (sounding, or its release tail) and a
+   note on, per sample the newest voice; the voices to render */
+static void x_chunk_begin(const table* t, int xi, uint32_t o, uint32_t n, uint64_t frame) {
+    const t_exp* te = &t->exp[xi];
+    rt_exp_state* x = &rt_exp[te->slot];
+    double tail_ms = x_par(te->slot, ZYNMOD_EP_TAIL_MS);
+    uint64_t tail = tail_ms > 0.0 ? (uint64_t)(tail_ms * rt_rate / 1000.0) : 0;
+    int voices = x->voices;
+    int e = x->vev_pos;
+    uint32_t sounding = 0, active = 0;
+    x->n_cvev = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        uint32_t F = o + i;
+        uint32_t on = 0;
+        for (; e < x->n_vev && x->vev[e].frame <= F; ++e) {
+            const zm_voice_event* ev = &x->vev[e].ev;
+            int v = ev->voice;
+            x->cvev[x->n_cvev].frame = i;
+            x->cvev[x->n_cvev].ev = *ev;
+            x->n_cvev++;
+            if (v >= XV)
+                continue;
+            if (ev->kind == ZM_VEV_ON) {
+                x->vstate[v] = ZM_VS_HELD;
+                x->vchan[v] = ev->chan;
+                x->last_voice = v;
+                on |= 1u << v;
+            } else if (ev->kind == ZM_VEV_OFF) {
+                x->vstate[v] = ZM_VS_RELEASED;
+                x->vrel[v] = frame + F;
+            } else if (ev->kind == ZM_VEV_KEYUP) {
+                x->vstate[v] = ZM_VS_SUSTAINED;
+            }
+        }
+        for (int v = 0; v < voices; ++v) {
+            int g = x->vstate[v] == ZM_VS_HELD || x->vstate[v] == ZM_VS_SUSTAINED;
+            int a = g || (x->vstate[v] == ZM_VS_RELEASED && frame + F - x->vrel[v] < tail);
+            x->gate[v][i] = (uint8_t)g;
+            x->act[v][i] = (uint8_t)a;
+            x->force[v][i] = (uint8_t)((on >> v) & 1u);
+            if (a)
+                sounding |= 1u << v;
+        }
+        x->last_v[i] = (uint8_t)x->last_voice;
+        active |= 1u << x->last_voice;
+    }
+    x->vev_pos = e;
+    x->sounding = sounding;
+    x->active = sounding | active;
+}
+
+/* A poly modulator's outputs for mono targets: the newest voice's (the source's own row, its
+   monitor value), and the max and sum rows its bindings use (over the voices with an open gate) */
+static void x_reduce(const table* t, const t_zm* tz, const rt_exp_state* x, uint32_t n) {
+    for (int q = 0; q < ZYNMOD_ZM_OUTPUTS; ++q) {
+        int s = tz->out_src[q];
+        if (s < 0)
+            continue;
+        int ps = t->src[s].pslot;
+        double* y = nbuf[s];
+        int fv = (int)n;
+        for (uint32_t i = 0; i < n; ++i) {
+            int v = x->last_v[i];
+            y[i] = pvbuf[ps][v][i];
+            if (fv == (int)n && (int)i >= pvvalid[ps][v])
+                fv = (int)i;
+        }
+        nvalid[s] = fv;
+        for (int r = 0; r < 2; ++r) {
+            int rs = tz->red[q][r];
+            if (rs < 0)
+                continue;
+            double* z = nbuf[rs];
+            for (uint32_t i = 0; i < n; ++i) {
+                double acc = 0.0;
+                int any = 0;
+                for (int v = 0; v < x->voices; ++v) {
+                    if (!x->gate[v][i] || (int)i < pvvalid[ps][v])
+                        continue;
+                    double val = pvbuf[ps][v][i];
+                    if (r == 0)
+                        acc = any ? (val > acc ? val : acc) : val;
+                    else
+                        acc += val;
+                    any = 1;
+                }
+                z[i] = any ? acc : 0.0;
+            }
+            nvalid[rs] = 0;
+        }
+    }
+}
+
+/* Quantise a voice's value of a dimension into its MIDI message (3 bytes, the size): pitch in
+   semitones over the synth's bend range, pressure and CCs 0..1 */
+static inline int x_message(int dim, int cc, double value, double bend_range, uint8_t ch, uint8_t* m, int* q) {
+    if (dim == ZYNMOD_MPE_PITCH) {
+        long b = bend_range > 0.0 ? lrint(8192.0 + value / bend_range * 8192.0) : 8192;
+        b = b < 0 ? 0 : (b > 16383 ? 16383 : b);
+        *q = (int)b;
+        m[0] = (uint8_t)(0xE0 | ch);
+        m[1] = (uint8_t)(b & 0x7F);
+        m[2] = (uint8_t)(b >> 7);
+        return 3;
+    }
+    long v = lrint(value * 127.0);
+    v = v < 0 ? 0 : (v > 127 ? 127 : v);
+    *q = (int)v;
+    if (dim == ZYNMOD_MPE_PRESSURE) {
+        m[0] = (uint8_t)(0xD0 | ch);
+        m[1] = (uint8_t)v;
+        m[2] = 0;
+        return 2;
+    }
+    m[0] = (uint8_t)(0xB0 | ch);
+    m[1] = (uint8_t)(cc & 0x7F);
+    m[2] = (uint8_t)v;
+    return 3;
+}
+
+/* A chunk's expression per sounding voice: its per-voice targets rendered with its rows (the
+   expander's poly sources: the voice's values; other sources: their own), plus its incoming
+   expression's deviation from rest; an event where it changed at the update frames (every
+   ZYNMOD_EP_STEP frames), always at a note on, and where the incoming value changed */
+static void x_chunk_output(const table* t, int xi, uint32_t o, uint32_t n, uint64_t frame, const double* dep,
+                           const double* base, const double* base_pos, const zynmod_range* const* ranges) {
+    static double xvals[ZYNMOD_MPE_DIMS][ZYNMOD_CHUNK];
+    static const double* vrows[N_ROWS];
+    static int vfv[N_ROWS];
+    const t_exp* te = &t->exp[xi];
+    int slot = te->slot;
+    rt_exp_state* x = &rt_exp[slot];
+    double sp = x_par(slot, ZYNMOD_EP_STEP);
+    uint64_t step = sp >= 1.0 ? (uint64_t)sp : 1;
+    double bend_range = x_par(slot, ZYNMOD_EP_BEND_RANGE);
+    int nrows = t->n_src + t->n_red;
+    int xc0 = x->xc_pos;
+    while (xc0 < x->n_xc && x->xc[xc0].frame < o)
+        ++xc0;
+    int newest = x->last_v[n - 1];
+    for (int v = 0; v < x->voices; ++v) {
+        int j = xc0;
+        if (!(x->sounding & (1u << v))) {
+            /* (no expression: only its incoming changes) */
+            for (; j < x->n_xc && x->xc[j].frame < o + n; ++j)
+                if (x->xc[j].voice == v)
+                    x->in_val[v][x->xc[j].dim] = x->xc[j].value;
+            continue;
+        }
+        for (int s = 0; s < nrows; ++s) {
+            const t_src* ts = &t->src[s];
+            if (ts->kind == SRC_ZM && ts->poly && ts->exp == xi) {
+                vrows[s] = pvbuf[ts->pslot][v];
+                vfv[s] = pvvalid[ts->pslot][v];
+            } else {
+                vrows[s] = rows[s];
+                vfv[s] = nvalid[s];
+            }
+        }
+        for (int d = 0; d < te->n_dims; ++d) {
+            int k = te->tgt[d];
+            if (k >= 0) {
+                const t_tgt* tg = &t->tgt[k];
+                double pos = base_pos[k], bv = base[k];
+                render_chunk(tg, &t->bind[tg->b0], &dep[tg->b0], base[k], base_pos[k], vrows, ranges, vfv, n,
+                             xvals[d], &pos, &bv);
+                if (v == newest) {
+                    rt_tgt_state* st = &rt_tgt[tg->slot];
+                    st->value = xvals[d][n - 1];
+                    st->pos = pos;
+                    st->base = bv;
+                    st->have = 1;
+                }
+            } else {
+                double rest = te->dim[d] == ZYNMOD_MPE_CC && te->cc[d] == X_TIMBRE_CC ? X_TIMBRE_REST : 0.0;
+                for (uint32_t i = 0; i < n; ++i)
+                    xvals[d][i] = rest;
+            }
+        }
+        uint8_t ch = (uint8_t)((v + 1) & 0x0F);
+        for (uint32_t i = 0; i < n; ++i) {
+            uint32_t F = o + i;
+            uint32_t chg = 0;
+            for (; j < x->n_xc && x->xc[j].frame <= F; ++j) {
+                if (x->xc[j].voice != v)
+                    continue;
+                x->in_val[v][x->xc[j].dim] = x->xc[j].value;
+                chg |= 1u << x->xc[j].dim;
+            }
+            if (!x->act[v][i])
+                continue;
+            int force = x->force[v][i];
+            int point = force || (frame + F) % step == 0;
+            for (int d = 0; d < te->n_dims; ++d) {
+                int in = te->dim[d] == ZYNMOD_MPE_PITCH ? XD_PITCH
+                         : te->dim[d] == ZYNMOD_MPE_PRESSURE ? XD_PRESSURE
+                         : te->cc[d] == X_TIMBRE_CC ? XD_TIMBRE : -1;
+                if (!point && !(in >= 0 && (chg >> in) & 1u))
+                    continue;
+                double val = xvals[d][i];
+                if (in >= 0)
+                    val += x->in_val[v][in] - x_rest(in);
+                uint8_t m[3];
+                int q;
+                int size = x_message(te->dim[d], te->cc[d], val, bend_range, ch, m, &q);
+                if (!force && q == x->last_sent[v][d])
+                    continue;
+                x->last_sent[v][d] = q;
+                x_out(x, slot, F, 1, m, (uint32_t)size, NULL);
+                atomic_fetch_add_explicit(&xs_expr_out[slot], 1, memory_order_relaxed);
+            }
+        }
+    }
+    while (xc0 < x->n_xc && x->xc[xc0].frame < o + n)
+        ++xc0;
+    x->xc_pos = xc0;
+}
+
+/* Sort a cycle's events: by frame, then class (note offs and passed events, expression, note ons),
+   then the order they came in (a bottom-up merge sort: no allocation) */
+static inline int x_before(const x_out_ev* a, const x_out_ev* b) {
+    if (a->frame != b->frame)
+        return a->frame < b->frame;
+    if (a->cls != b->cls)
+        return a->cls < b->cls;
+    return a->seq < b->seq;
+}
+
+static void x_sort(rt_exp_state* x) {
+    static x_out_ev tmp[ZYNMOD_MPE_EVENTS];
+    int n = x->n_out;
+    x_out_ev* a = x->out;
+    x_out_ev* b = tmp;
+    for (int w = 1; w < n; w *= 2) {
+        for (int lo = 0; lo < n; lo += 2 * w) {
+            int mid = lo + w < n ? lo + w : n, hi = lo + 2 * w < n ? lo + 2 * w : n;
+            int i = lo, j = mid, k = lo;
+            while (i < mid && j < hi)
+                b[k++] = x_before(&a[j], &a[i]) ? a[j++] : a[i++];
+            while (i < mid)
+                b[k++] = a[i++];
+            while (j < hi)
+                b[k++] = a[j++];
+        }
+        x_out_ev* sw = a;
+        a = b;
+        b = sw;
+    }
+    if (a != x->out)
+        memcpy(x->out, a, (size_t)n * sizeof *a);
+}
+
+/* The cycle's events to the output, in order */
+static void x_cycle_end(const table* t, int xi, uint32_t nframes) {
+    const t_exp* te = &t->exp[xi];
+    int slot = te->slot;
+    rt_exp_state* x = &rt_exp[slot];
+    x_sort(x);
+    void* buf = NULL;
+    if (te->out_port) {
+        buf = jack_port_get_buffer(te->out_port, nframes);
+        jack_midi_clear_buffer(buf);
+    } else if (offline) {
+        off_xout_n[slot] = 0;
+    }
+    uint64_t sent = 0;
+    for (int i = 0; i < x->n_out; ++i) {
+        const x_out_ev* e = &x->out[i];
+        uint32_t f = e->frame < nframes ? e->frame : nframes - 1;
+        const uint8_t* data = e->ext ? e->ext : e->data;
+        uint32_t size = e->ext ? (uint32_t)e->data[0] | ((uint32_t)e->data[1] << 8) | ((uint32_t)e->data[2] << 16)
+                               : e->size;
+        if (buf) {
+            if (jack_midi_event_write(buf, f, data, size)) {
+                atomic_fetch_add_explicit(&xs_dropped[slot], 1, memory_order_relaxed);
+                continue;
+            }
+        } else if (offline && off_xout_n[slot] < ZYNMOD_MPE_EVENTS) {
+            off_xev* o = &off_xout[slot][off_xout_n[slot]++];
+            o->frame = f;
+            o->size = (uint8_t)(size > 3 ? 3 : size);
+            memset(o->data, 0, sizeof o->data);
+            memcpy(o->data, data, o->size);
+        }
+        ++sent;
+    }
+    atomic_fetch_add_explicit(&xs_events_out[slot], sent, memory_order_relaxed);
+}
+
+/* An expander the new table hasn't: its sounding notes end and its channels' bends go back to the
+   centre, at the swap (its output is still registered: the port goes after the callback left it) */
+static void x_release_removed(const table* old, const table* t, uint32_t nframes) {
+    for (int i = 0; i < old->n_exp; ++i) {
+        const t_exp* te = &old->exp[i];
+        int kept = 0;
+        for (int j = 0; j < t->n_exp && !kept; ++j)
+            kept = t->exp[j].slot == te->slot && t->exp[j].epoch == te->epoch;
+        rt_exp_state* x = &rt_exp[te->slot];
+        if (kept || !x->init || x->epoch != te->epoch)
+            continue;
+        void* buf = te->out_port ? jack_port_get_buffer(te->out_port, nframes) : NULL;
+        if (buf)
+            jack_midi_clear_buffer(buf);
+        if (offline)
+            off_xout_n[te->slot] = 0;
+        for (int v = 0; v < x->voices; ++v) {
+            uint8_t ch = (uint8_t)((v + 1) & 0x0F);
+            uint8_t m[2][3] = {{(uint8_t)(0x80 | ch), (uint8_t)(x->midi_note[v] & 0x7F), X_RELEASE_VEL},
+                               {(uint8_t)(0xE0 | ch), 0x00, 0x40}};
+            for (int k = x->midi_note[v] >= 0 ? 0 : 1; k < 2; ++k) {
+                if (buf)
+                    jack_midi_event_write(buf, 0, m[k], 3);
+                else if (offline && off_xout_n[te->slot] < ZYNMOD_MPE_EVENTS) {
+                    off_xev* o = &off_xout[te->slot][off_xout_n[te->slot]++];
+                    o->frame = 0;
+                    o->size = 3;
+                    memcpy(o->data, m[k], 3);
+                }
+            }
+            x->midi_note[v] = -1;
+        }
+        x->init = 0;
+    }
+}
+
 static void process_table(const table* t, uint32_t nframes, uint64_t frame) {
     float* in[ZYNMOD_MAX_SOURCES];
     float* out[ZYNMOD_MAX_TARGETS];
-    const zynmod_range* ranges[ZYNMOD_MAX_SOURCES];
+    const zynmod_range* ranges[N_ROWS];
     double dep[ZYNMOD_MAX_BINDINGS];
     double base[ZYNMOD_MAX_TARGETS], base_pos[ZYNMOD_MAX_TARGETS];
     double zbase[ZYNMOD_MAX_ZM][ZYNMOD_ZP_COUNT];
@@ -1120,6 +1943,12 @@ static void process_table(const table* t, uint32_t nframes, uint64_t frame) {
             memset(st, 0, sizeof *st);
             st->epoch = ts->epoch;
         }
+    }
+    for (int s = 0; s < t->n_src + t->n_red; ++s)
+        rows[s] = nbuf[s];
+    for (int s = t->n_src; s < t->n_src + t->n_red; ++s) {
+        ranges[s] = &zm_ranges[s];
+        nvalid[s] = 0;
     }
     for (int k = 0; k < t->n_tgt; ++k) {
         const t_tgt* tg = &t->tgt[k];
@@ -1154,6 +1983,8 @@ static void process_table(const table* t, uint32_t nframes, uint64_t frame) {
         transport_cycle(nframes);
         read_midi(t, nframes);
     }
+    for (int x = 0; x < t->n_exp; ++x)
+        x_cycle_begin(t, x, nframes);
 
     double vals[ZYNMOD_CHUNK];
     for (uint32_t o = 0; o < nframes; o += ZYNMOD_CHUNK) {
@@ -1168,6 +1999,9 @@ static void process_table(const table* t, uint32_t nframes, uint64_t frame) {
                 y[i] = zynmod_normalise(ranges[s], x[i]);
             src_stats(&rt_src[t->src[s].slot], y, n);
         }
+        /* the expanders' voices in this chunk */
+        for (int x = 0; x < t->n_exp; ++x)
+            x_chunk_begin(t, x, o, n, frame);
         /* the ZM modulators in dependency order: their parameter targets, then their outputs */
         for (int z = 0; z < t->n_zm; ++z) {
             const t_zm* tz = &t->zm[z];
@@ -1182,6 +2016,49 @@ static void process_table(const table* t, uint32_t nframes, uint64_t frame) {
                 }
             }
             zm_clock ck = {frame + o, (double)rt_rate, rt_tp.beat + (double)o * rt_tp.bpf, rt_tp.bpf, rt_tp.bpb};
+            if (tz->exp >= 0) {
+                /* poly: every voice of its expander that sounds (or is the newest) */
+                const rt_exp_state* x = &rt_exp[t->exp[tz->exp].slot];
+                double* pouts[ZYNMOD_ZM_MAX_VOICES * ZYNMOD_ZM_OUTPUTS];
+                int pfv[ZYNMOD_ZM_MAX_VOICES * ZYNMOD_ZM_OUTPUTS];
+                for (int v = 0; v < ZYNMOD_ZM_MAX_VOICES; ++v)
+                    for (int q = 0; q < ZYNMOD_ZM_OUTPUTS; ++q) {
+                        int s = tz->out_src[q];
+                        pouts[v * ZYNMOD_ZM_OUTPUTS + q] = s >= 0 ? pvbuf[t->src[s].pslot][v] : NULL;
+                        pfv[v * ZYNMOD_ZM_OUTPUTS + q] = (int)n;
+                    }
+                zm_render_poly(tz->kind, &rt_zm[tz->slot], &prm, &ck, x->cvev, x->n_cvev, x->voices, x->active, n,
+                               pouts, pfv);
+                for (int q = 0; q < ZYNMOD_ZM_OUTPUTS; ++q) {
+                    int s = tz->out_src[q];
+                    if (s < 0)
+                        continue;
+                    int ps = t->src[s].pslot;
+                    for (int v = 0; v < ZYNMOD_ZM_MAX_VOICES; ++v)
+                        pvvalid[ps][v] = (x->active >> v) & 1u ? pfv[v * ZYNMOD_ZM_OUTPUTS + q] : (int)n;
+                    int bip = zm_bipolar(tz->kind, q, &prm);
+                    zm_ranges[s].vmin = bip ? -1.0 : 0.0;
+                    zm_ranges[s].vmax = 1.0;
+                    zm_ranges[s].bipolar = bip;
+                    for (int r = 0; r < 2; ++r)
+                        if (tz->red[q][r] >= 0)
+                            zm_ranges[tz->red[q][r]] = zm_ranges[s];
+                    if (off_vals)
+                        for (int c = 0; c < OFF_CAPTURE; ++c)
+                            if (off_cap_slot[c] == t->src[s].slot && off_cap[c])
+                                for (int v = 0; v < ZYNMOD_ZM_MAX_VOICES; ++v)
+                                    for (uint32_t i = 0; i < n; ++i)
+                                        off_cap[c][(size_t)v * offline_max_frames + o + i] =
+                                            (x->active >> v) & 1u ? pvbuf[ps][v][i] : NAN;
+                }
+                x_reduce(t, tz, x, n);
+                for (int q = 0; q < ZYNMOD_ZM_OUTPUTS; ++q) {
+                    int s = tz->out_src[q];
+                    if (s >= 0 && nvalid[s] < (int)n)
+                        src_stats(&rt_src[t->src[s].slot], nbuf[s] + nvalid[s], n - (uint32_t)nvalid[s]);
+                }
+                continue;
+            }
             const zm_midi_ev* ev = NULL;
             int n_ev = 0, e0 = 0;
             if (tz->midi >= 0) {
@@ -1221,13 +2098,18 @@ static void process_table(const table* t, uint32_t nframes, uint64_t frame) {
             for (int s = 0; s < t->n_src; ++s)
                 memcpy(off_vals + (size_t)t->src[s].slot * offline_max_frames + o, nbuf[s], n * sizeof(double));
         }
-        /* the targets (ZM parameters were rendered with their modulators) */
+        /* the targets (ZM parameters were rendered with their modulators, per-voice ones go with
+           their expanders) */
         for (int k = 0; k < t->n_tgt; ++k) {
-            if (t->tgt[k].kind == TGT_ZM)
+            if (t->tgt[k].kind == TGT_ZM || t->tgt[k].kind == TGT_MPE)
                 continue;
             target_chunk(t, k, o, n, dep, base, base_pos, ranges, out[k], vals);
         }
+        for (int x = 0; x < t->n_exp; ++x)
+            x_chunk_output(t, x, o, n, frame, dep, base, base_pos, ranges);
     }
+    for (int x = 0; x < t->n_exp; ++x)
+        x_cycle_end(t, x, nframes);
     for (int a = 0; a < t->n_area; ++a)
         write_area(t, &t->area[a], (uint32_t)frame, nframes);
     if (mon_countdown <= nframes) {
@@ -1309,6 +2191,26 @@ static void reset_slots(void) {
     memset(areas, 0, sizeof areas);
     memset(zms, 0, sizeof zms);
     memset(midis, 0, sizeof midis);
+    memset(exps, 0, sizeof exps);
+    memset(rt_exp, 0, sizeof rt_exp);
+    memset(off_xin_n, 0, sizeof off_xin_n);
+    memset(off_xout_n, 0, sizeof off_xout_n);
+    for (int i = 0; i < OFF_CAPTURE; ++i) {
+        free(off_cap[i]);
+        off_cap[i] = NULL;
+        off_cap_slot[i] = -1;
+    }
+    for (int i = 0; i < ZYNMOD_MAX_EXPANDERS; ++i) {
+        atomic_store(&xs_events_in[i], 0);
+        atomic_store(&xs_notes_in[i], 0);
+        atomic_store(&xs_events_out[i], 0);
+        atomic_store(&xs_expr_out[i], 0);
+        atomic_store(&xs_dropped[i], 0);
+        atomic_store(&xs_steals[i], 0);
+        atomic_store(&xs_mcm[i], 0);
+        atomic_store(&xs_seen[i], 0);
+    }
+    exp_graph_seen = atomic_load(&graph_seq) - 1;
     memset(rt_area, 0, sizeof rt_area);
     memset(rt_zm, 0, sizeof rt_zm);
     memset(&rt_tp, 0, sizeof rt_tp);
@@ -1480,7 +2382,7 @@ void zynmod_end(void) {
         free(tgts[i].offline_buf);
     free(off_vals);
     off_vals = NULL;
-    reset_slots();
+    reset_slots();      /* (frees the offline captures) */
     initialised = 0;
     offline = 0;
     client_name[0] = 0;
@@ -1574,7 +2476,41 @@ static void gc_locked(void) {
             memset(m, 0, sizeof *m);
         }
     }
+    for (int i = 0; i < ZYNMOD_MAX_EXPANDERS; ++i) {
+        exp_cfg* x = &exps[i];
+        if (x->zombie_gen && acked(x->zombie_gen)) {
+            if (client) {
+                if (x->in_port)
+                    jack_port_unregister(client, x->in_port);
+                if (x->out_port)
+                    jack_port_unregister(client, x->out_port);
+            }
+            memset(x, 0, sizeof *x);
+        }
+    }
     update_edges_locked(0);
+    /* an expander's output newly connected (a synth (re)started): the MCM again */
+    uint32_t seq = atomic_load_explicit(&graph_seq, memory_order_acquire);
+    if (seq != exp_graph_seen) {
+        exp_graph_seen = seq;
+        for (int i = 0; i < ZYNMOD_MAX_EXPANDERS; ++i) {
+            exp_cfg* x = &exps[i];
+            if (!x->used || !x->out_port || !client)
+                continue;
+            const char** conns = jack_port_get_connections(x->out_port);
+            int c = 0;
+            if (conns) {
+                while (conns[c])
+                    ++c;
+                jack_free(conns);
+            }
+            if (c != x->connected) {
+                if (c > x->connected)
+                    atomic_fetch_add(&exp_mcm_req[i], 1);
+                x->connected = c;
+            }
+        }
+    }
 }
 
 void zynmod_gc(void) {
@@ -1981,6 +2917,7 @@ int zynmod_zm_add(int kind) {
         zms[slot].used = 1;
         zms[slot].kind = kind;
         zms[slot].midi = -1;
+        zms[slot].exp = -1;
         for (int p = 0; p < ZYNMOD_ZP_COUNT; ++p)
             ad_store(&zm_par[slot][p], zm_defaults[p]);
         atomic_fetch_add(&zm_epoch[slot], 1);
@@ -2172,6 +3109,224 @@ const char* zynmod_midi_in_port(int slot) {
     return midis[slot].name;
 }
 
+/* ---------------------------------------------------------------------------------------------
+ * MPE expanders
+ * ------------------------------------------------------------------------------------------- */
+
+/* The expanders' parameters' defaults */
+static const double exp_defaults[ZYNMOD_EP_COUNT] = {
+    [ZYNMOD_EP_VOICES] = 4.0,    [ZYNMOD_EP_LEGATO] = 0.0,  [ZYNMOD_EP_BEND_RANGE] = 48.0,
+    [ZYNMOD_EP_IN_BEND_RANGE] = 2.0, [ZYNMOD_EP_IN_MPE_BEND_RANGE] = 48.0, [ZYNMOD_EP_INPUT] = 0.0,
+    [ZYNMOD_EP_STEP] = 64.0,     [ZYNMOD_EP_TAIL_MS] = 3000.0};
+
+static int slot_free_exp(int i) {
+    return !exps[i].used && !exps[i].removed && !exps[i].zombie_gen;
+}
+
+int zynmod_expander_add(void) {
+    pthread_mutex_lock(&cfg_lock);
+    int slot = -1;
+    if (initialised) {
+        gc_locked();
+        for (int i = 0; i < ZYNMOD_MAX_EXPANDERS; ++i)
+            if (slot_free_exp(i)) {
+                slot = i;
+                break;
+            }
+    }
+    if (slot >= 0) {
+        exp_cfg* x = &exps[slot];
+        char in_name[32], out_name[32];
+        snprintf(in_name, sizeof in_name, "mpe_in_%d", slot);
+        snprintf(out_name, sizeof out_name, "mpe_out_%d", slot);
+        if (client) {
+            x->in_port = jack_port_register(client, in_name, JACK_DEFAULT_MIDI_TYPE, JackPortIsInput, 0);
+            x->out_port = jack_port_register(client, out_name, JACK_DEFAULT_MIDI_TYPE, JackPortIsOutput, 0);
+            if (!x->in_port || !x->out_port) {
+                if (x->in_port)
+                    jack_port_unregister(client, x->in_port);
+                if (x->out_port)
+                    jack_port_unregister(client, x->out_port);
+                x->in_port = x->out_port = NULL;
+                slot = -3;
+            } else {
+                snprintf(x->in_name, sizeof x->in_name, "%s", jack_port_name(x->in_port));
+                snprintf(x->out_name, sizeof x->out_name, "%s", jack_port_name(x->out_port));
+            }
+        } else {
+            snprintf(x->in_name, sizeof x->in_name, "%s:%s", client_name, in_name);
+            snprintf(x->out_name, sizeof x->out_name, "%s:%s", client_name, out_name);
+        }
+        if (slot >= 0) {
+            x->used = 1;
+            x->connected = 0;
+            for (int p = 0; p < ZYNMOD_EP_COUNT; ++p)
+                ad_store(&exp_par[slot][p], exp_defaults[p]);
+            atomic_fetch_add(&exp_epoch[slot], 1);
+            dirty = 1;
+        }
+    }
+    pthread_mutex_unlock(&cfg_lock);
+    return slot;
+}
+
+int zynmod_expander_remove(int slot) {
+    if (slot < 0 || slot >= ZYNMOD_MAX_EXPANDERS)
+        return -1;
+    pthread_mutex_lock(&cfg_lock);
+    int res = -1;
+    if (exps[slot].used) {
+        for (int i = 0; i < ZYNMOD_MAX_ZM; ++i)
+            if (zms[i].used && zms[i].exp == slot)
+                zms[i].exp = -1;
+        for (int i = ZYNMOD_MAX_CV_OUT; i < ZYNMOD_MAX_TARGETS; ++i)
+            if (tgts[i].used && tgts[i].kind == TGT_MPE && tgts[i].exp == slot)
+                remove_target_locked(i);
+        exps[slot].used = 0;
+        exps[slot].removed = 1;
+        dirty = 1;
+        res = 0;
+    }
+    pthread_mutex_unlock(&cfg_lock);
+    return res;
+}
+
+const char* zynmod_expander_in_port(int slot) {
+    if (slot < 0 || slot >= ZYNMOD_MAX_EXPANDERS || !exps[slot].used)
+        return NULL;
+    return exps[slot].in_name;
+}
+
+const char* zynmod_expander_out_port(int slot) {
+    if (slot < 0 || slot >= ZYNMOD_MAX_EXPANDERS || !exps[slot].used)
+        return NULL;
+    return exps[slot].out_name;
+}
+
+void zynmod_expander_set_param(int slot, int param, double value) {
+    if (slot >= 0 && slot < ZYNMOD_MAX_EXPANDERS && param >= 0 && param < ZYNMOD_EP_COUNT)
+        ad_store(&exp_par[slot][param], value);
+}
+
+double zynmod_expander_get_param(int slot, int param) {
+    if (slot >= 0 && slot < ZYNMOD_MAX_EXPANDERS && param >= 0 && param < ZYNMOD_EP_COUNT)
+        return ad_load(&exp_par[slot][param]);
+    return NAN;
+}
+
+void zynmod_expander_send_mcm(int slot) {
+    if (slot >= 0 && slot < ZYNMOD_MAX_EXPANDERS)
+        atomic_fetch_add(&exp_mcm_req[slot], 1);
+}
+
+int zynmod_expander_info(int slot, zynmod_expander_stats* out) {
+    if (slot < 0 || slot >= ZYNMOD_MAX_EXPANDERS || !out)
+        return -1;
+    memset(out, 0, sizeof *out);
+    pthread_mutex_lock(&cfg_lock);
+    if (!exps[slot].used) {
+        pthread_mutex_unlock(&cfg_lock);
+        return -1;
+    }
+    out->slot = slot;
+    out->active = atomic_load(&xs_seen[slot]) == atomic_load(&exp_epoch[slot]);
+    out->voices = atomic_load(&xs_voices[slot]);
+    out->input_mpe = atomic_load(&xs_mpe[slot]);
+    out->events_in = atomic_load(&xs_events_in[slot]);
+    out->notes_in = atomic_load(&xs_notes_in[slot]);
+    out->events_out = atomic_load(&xs_events_out[slot]);
+    out->expression_out = atomic_load(&xs_expr_out[slot]);
+    out->dropped = atomic_load(&xs_dropped[slot]);
+    out->steals = atomic_load(&xs_steals[slot]);
+    out->mcm_sent = atomic_load(&xs_mcm[slot]);
+    out->connected = (uint32_t)exps[slot].connected;
+    for (int v = 0; v < 16; ++v) {
+        out->voice_note[v] = atomic_load(&xs_note[slot][v]);
+        out->voice_state[v] = atomic_load(&xs_state[slot][v]);
+    }
+    pthread_mutex_unlock(&cfg_lock);
+    return 0;
+}
+
+int zynmod_zm_set_expander(int zm, int expander) {
+    if (zm < 0 || zm >= ZYNMOD_MAX_ZM || expander < -1 || expander >= ZYNMOD_MAX_EXPANDERS)
+        return -1;
+    pthread_mutex_lock(&cfg_lock);
+    int res = -1;
+    if (zms[zm].used && (expander < 0 || exps[expander].used)) {
+        if (zms[zm].exp != expander) {
+            zms[zm].exp = expander;
+            dirty = 1;
+        }
+        res = 0;
+    }
+    pthread_mutex_unlock(&cfg_lock);
+    return res;
+}
+
+int zynmod_target_mpe(int expander, int dim, int cc, const zynmod_map* map, double base) {
+    if (!valid_map(map) || expander < 0 || expander >= ZYNMOD_MAX_EXPANDERS || dim < ZYNMOD_MPE_PITCH ||
+        dim > ZYNMOD_MPE_CC || cc < 0 || cc > 127)
+        return -2;
+    if (dim != ZYNMOD_MPE_CC)
+        cc = 0;
+    pthread_mutex_lock(&cfg_lock);
+    int slot = -1;
+    if (initialised && exps[expander].used) {
+        gc_locked();
+        int extra = 0;
+        for (int i = ZYNMOD_MAX_CV_OUT; i < ZYNMOD_MAX_TARGETS && slot == -1; ++i) {
+            if (!tgts[i].used || tgts[i].kind != TGT_MPE || tgts[i].exp != expander)
+                continue;
+            if (tgts[i].dim == dim && tgts[i].cc == cc)
+                slot = -3;      /* one target per dimension */
+            else if (tgts[i].dim == ZYNMOD_MPE_CC && tgts[i].cc != X_TIMBRE_CC)
+                ++extra;
+        }
+        if (slot == -1 && dim == ZYNMOD_MPE_CC && cc != X_TIMBRE_CC && extra >= ZYNMOD_MPE_DIMS - 3)
+            slot = -4;          /* no dimension left */
+        if (slot == -1)
+            for (int i = ZYNMOD_MAX_CV_OUT; i < ZYNMOD_MAX_TARGETS; ++i)
+                if (slot_free_tgt(i)) {
+                    slot = i;
+                    break;
+                }
+    }
+    if (slot >= 0) {
+        tgt_cfg* t = &tgts[slot];
+        t->used = 1;
+        t->kind = TGT_MPE;
+        t->map = *map;
+        t->exp = expander;
+        t->dim = dim;
+        t->cc = cc;
+        snprintf(t->name, sizeof t->name, "mpe %d dim %d cc %d", expander, dim, cc);
+        ad_store(&base_v[slot], base);
+        atomic_fetch_add(&tgt_epoch[slot], 1);
+        atomic_store(&mon_t[slot].active, 0);
+        atomic_store(&mon_t[slot].updates, 0);
+        dirty = 1;
+    }
+    pthread_mutex_unlock(&cfg_lock);
+    return slot;
+}
+
+int zynmod_binding_reduce(int slot, int reduce) {
+    if (slot < 0 || slot >= ZYNMOD_MAX_BINDINGS || reduce < ZYNMOD_REDUCE_LAST || reduce > ZYNMOD_REDUCE_SUM)
+        return -1;
+    pthread_mutex_lock(&cfg_lock);
+    int res = -1;
+    if (binds[slot].used) {
+        if (binds[slot].reduce != reduce) {
+            binds[slot].reduce = reduce;
+            dirty = 1;
+        }
+        res = 0;
+    }
+    pthread_mutex_unlock(&cfg_lock);
+    return res;
+}
+
 void zynmod_set_tempo(double bpm, double factor, int beats_per_bar) {
     ad_store(&tempo_bpm, bpm > 0.0 ? bpm : 0.0);
     ad_store(&tempo_factor, factor > 0.0 ? factor : 1.0);
@@ -2221,6 +3376,7 @@ int zynmod_binding(int src, int tgt, double depth, int curve, int mode, double l
         b->lo = lo;
         b->hi = hi;
         b->rank = rank;
+        b->reduce = ZYNMOD_REDUCE_LAST;
         ad_store(&depth_v[slot], depth);
         dirty = 1;
     }
@@ -2367,6 +3523,34 @@ int zynmod_commit(int wait_ms) {
         t->midi[t->n_midi].port = midis[i].port;
         midi_index[i] = t->n_midi++;
     }
+    /* the expanders: the fixed dimensions (pitch, pressure, timbre), then their targets' other CCs */
+    int exp_index[ZYNMOD_MAX_EXPANDERS];
+    for (int i = 0; i < ZYNMOD_MAX_EXPANDERS; ++i) {
+        exp_index[i] = -1;
+        if (!exps[i].used)
+            continue;
+        t_exp* te = &t->exp[t->n_exp];
+        te->slot = i;
+        te->epoch = atomic_load(&exp_epoch[i]);
+        te->in_port = exps[i].in_port;
+        te->out_port = exps[i].out_port;
+        te->n_dims = 3;
+        te->dim[0] = ZYNMOD_MPE_PITCH;
+        te->dim[1] = ZYNMOD_MPE_PRESSURE;
+        te->dim[2] = ZYNMOD_MPE_CC;
+        te->cc[0] = te->cc[1] = 0;
+        te->cc[2] = X_TIMBRE_CC;
+        for (int d = 0; d < ZYNMOD_MPE_DIMS; ++d)
+            te->tgt[d] = -1;
+        for (int k = ZYNMOD_MAX_CV_OUT; k < ZYNMOD_MAX_TARGETS && te->n_dims < ZYNMOD_MPE_DIMS; ++k)
+            if (tgts[k].used && tgts[k].kind == TGT_MPE && tgts[k].exp == i && tgts[k].dim == ZYNMOD_MPE_CC &&
+                tgts[k].cc != X_TIMBRE_CC) {
+                te->dim[te->n_dims] = ZYNMOD_MPE_CC;
+                te->cc[te->n_dims] = (uint8_t)tgts[k].cc;
+                te->n_dims++;
+            }
+        exp_index[i] = t->n_exp++;
+    }
     for (int z = 0; z < n_z; ++z) {
         int i = zorder[z];
         t_zm* tz = &t->zm[t->n_zm++];
@@ -2374,8 +3558,12 @@ int zynmod_commit(int wait_ms) {
         tz->epoch = atomic_load(&zm_epoch[i]);
         tz->kind = zms[i].kind;
         tz->midi = zms[i].midi >= 0 ? midi_index[zms[i].midi] : -1;
-        for (int q = 0; q < ZYNMOD_ZM_OUTPUTS; ++q)
+        /* poly: an expander's voices (MIDI CC stays mono: a CC is the channel's) */
+        tz->exp = zms[i].exp >= 0 && zms[i].kind != ZYNMOD_ZM_CC ? (int16_t)exp_index[zms[i].exp] : -1;
+        for (int q = 0; q < ZYNMOD_ZM_OUTPUTS; ++q) {
             tz->out_src[q] = -1;
+            tz->red[q][0] = tz->red[q][1] = -1;
+        }
         for (int p = 0; p < ZYNMOD_ZP_COUNT; ++p)
             tz->ptgt[p] = -1;
     }
@@ -2395,10 +3583,20 @@ int zynmod_commit(int wait_ms) {
         s->kind = srcs[i].kind;
         s->zm = -1;
         s->output = 0;
+        s->poly = 0;
+        s->pslot = 0;
+        s->exp = -1;
+        s->rbase = -1;
+        s->reduce = 0;
         if (s->kind == SRC_ZM) {
             s->zm = (int16_t)zpos[srcs[i].zm];
             s->output = (int16_t)srcs[i].output;
             t->zm[s->zm].out_src[s->output] = (int16_t)t->n_src;
+            if (t->zm[s->zm].exp >= 0) {
+                s->poly = 1;
+                s->pslot = (int16_t)(i - ZYNMOD_MAX_CV_IN);
+                s->exp = t->zm[s->zm].exp;
+            }
         }
         src_index[i] = t->n_src++;
     }
@@ -2429,6 +3627,10 @@ int zynmod_commit(int wait_ms) {
         for (int i = ZYNMOD_MAX_CV_OUT; i < ZYNMOD_MAX_TARGETS; ++i)
             if (tgts[i].used && tgts[i].kind == TGT_ZM && tgts[i].zm == zorder[z])
                 order[n_order++] = i;
+    /* the expanders' per-voice targets */
+    for (int i = ZYNMOD_MAX_CV_OUT; i < ZYNMOD_MAX_TARGETS; ++i)
+        if (tgts[i].used && tgts[i].kind == TGT_MPE && exp_index[tgts[i].exp] >= 0)
+            order[n_order++] = i;
     for (int oi = 0; oi < n_order; ++oi) {
         int i = order[oi];
         t_tgt* tg = &t->tgt[t->n_tgt++];
@@ -2443,6 +3645,14 @@ int zynmod_commit(int wait_ms) {
         tg->tflags = tgts[i].tflags;
         if (tg->kind == TGT_ZM && zpos[tgts[i].zm] < n_z)
             t->zm[zpos[tgts[i].zm]].ptgt[tgts[i].param] = (int16_t)(t->n_tgt - 1);
+        tg->exp = -1;
+        if (tg->kind == TGT_MPE) {
+            t_exp* te = &t->exp[exp_index[tgts[i].exp]];
+            tg->exp = (int16_t)exp_index[tgts[i].exp];
+            for (int d = 0; d < te->n_dims; ++d)
+                if (te->dim[d] == tgts[i].dim && (tgts[i].dim != ZYNMOD_MPE_CC || te->cc[d] == tgts[i].cc))
+                    te->tgt[d] = (int16_t)(t->n_tgt - 1);
+        }
         tg->b0 = t->n_bind;
         tg->lim_lo = 0.0;
         tg->lim_hi = 1.0;
@@ -2453,6 +3663,25 @@ int zynmod_commit(int wait_ms) {
                 t_bind* tb = &t->bind[t->n_bind++];
                 tb->slot = idx[j];
                 tb->src = src_index[b->src];
+                const t_src* ts = &t->src[tb->src];
+                int per_voice = tg->kind == TGT_MPE && ts->exp == tg->exp;
+                if (ts->poly && !per_voice && b->reduce != ZYNMOD_REDUCE_LAST) {
+                    /* a poly source to a mono target: its max or sum row */
+                    int16_t* red = &t->zm[ts->zm].red[ts->output][b->reduce - 1];
+                    if (*red < 0 && t->n_red < ZYNMOD_MAX_REDUCED) {
+                        int r = t->n_src + t->n_red++;
+                        t_src* rs = &t->src[r];
+                        memset(rs, 0, sizeof *rs);
+                        rs->kind = SRC_REDUCED;
+                        rs->zm = -1;
+                        rs->exp = -1;
+                        rs->rbase = (int16_t)tb->src;
+                        rs->reduce = (int16_t)b->reduce;
+                        *red = (int16_t)r;
+                    }
+                    if (*red >= 0)
+                        tb->src = (uint16_t)*red;
+                }
                 tb->curve = b->curve;
                 tb->lo = b->lo;
                 tb->hi = b->hi;
@@ -2503,6 +3732,11 @@ int zynmod_commit(int wait_ms) {
         if (midis[i].removed) {
             midis[i].removed = 0;
             midis[i].zombie_gen = t->gen;
+        }
+    for (int i = 0; i < ZYNMOD_MAX_EXPANDERS; ++i)
+        if (exps[i].removed) {
+            exps[i].removed = 0;
+            exps[i].zombie_gen = t->gen;
         }
     dirty = 0;
     /* A table the callback never took is replaced (it never touched it) */
@@ -2711,4 +3945,88 @@ int zynmod_offline_source_values(int slot, double* out, int n) {
 
 void zynmod_set_rt_probe(zynmod_rt_probe_fn fn) {
     atomic_store_explicit(&rt_probe, fn, memory_order_release);
+}
+
+int zynmod_offline_expander_midi(int slot, uint32_t frame, const uint8_t* data, uint32_t size) {
+    if (!offline || slot < 0 || slot >= ZYNMOD_MAX_EXPANDERS || !data || size < 1 || size > 3 ||
+        off_xin_n[slot] >= ZYNMOD_MPE_IN_EVENTS)
+        return -1;
+    off_xev* e = &off_xin[slot][off_xin_n[slot]++];
+    e->frame = frame;
+    e->size = (uint8_t)size;
+    memset(e->data, 0, sizeof e->data);
+    memcpy(e->data, data, size);
+    return 0;
+}
+
+int zynmod_offline_expander_output(int slot, uint32_t* frames, uint8_t* data, int n) {
+    if (!offline || slot < 0 || slot >= ZYNMOD_MAX_EXPANDERS || !frames || !data)
+        return -1;
+    int k = off_xout_n[slot] < n ? off_xout_n[slot] : n;
+    for (int i = 0; i < k; ++i) {
+        frames[i] = off_xout[slot][i].frame;
+        memcpy(&data[3 * i], off_xout[slot][i].data, 3);
+    }
+    return k;
+}
+
+int zynmod_offline_capture_voices(int slot) {
+    if (!offline || slot < 0 || slot >= ZYNMOD_MAX_SOURCES)
+        return -1;
+    pthread_mutex_lock(&cfg_lock);
+    int res = -1;
+    for (int c = 0; c < OFF_CAPTURE && res < 0; ++c)
+        if (off_cap_slot[c] == slot)
+            res = 0;
+    for (int c = 0; c < OFF_CAPTURE && res < 0; ++c) {
+        if (off_cap_slot[c] >= 0)
+            continue;
+        off_cap[c] = calloc((size_t)ZYNMOD_ZM_MAX_VOICES * offline_max_frames, sizeof(double));
+        if (off_cap[c]) {
+            off_cap_slot[c] = slot;
+            res = 0;
+        }
+    }
+    pthread_mutex_unlock(&cfg_lock);
+    return res;
+}
+
+int zynmod_offline_source_voice_values(int slot, int voice, double* out, int n) {
+    if (!offline || !out || voice < 0 || voice >= ZYNMOD_ZM_MAX_VOICES)
+        return -1;
+    for (int c = 0; c < OFF_CAPTURE; ++c) {
+        if (off_cap_slot[c] != slot || !off_cap[c])
+            continue;
+        if (n > (int)offline_max_frames)
+            n = (int)offline_max_frames;
+        memcpy(out, off_cap[c] + (size_t)voice * offline_max_frames, (size_t)n * sizeof(double));
+        return n;
+    }
+    return -1;
+}
+
+int zynmod_alloc_run(int kind, int voices, int options, const uint8_t* events, int n, uint8_t* out, int max_out) {
+    zm_allocator a;
+    if (kind == ZM_ALLOC_POLY)
+        zm_alloc_init_poly(&a, voices, options);
+    else
+        zm_alloc_init(&a, ZM_ALLOC_MONO);
+    zm_voice_event ev[ZM_ALLOC_MAX_EVENTS];
+    int total = 0;
+    for (int i = 0; i < n; ++i) {
+        uint8_t st = events[3 * i], d1 = events[3 * i + 1] & 0x7F, d2 = events[3 * i + 2] & 0x7F;
+        uint8_t type = st & 0xF0, c = st & 0x0F;
+        int k = 0;
+        if (type == 0x90 && d2 > 0)
+            k = zm_alloc_note_on_ch(&a, c, d1, d2, ev);
+        else if (type == 0x80 || type == 0x90)
+            k = zm_alloc_note_off_ch(&a, c, d1, ev);
+        else if (type == 0xB0 && d1 == 64)
+            k = zm_alloc_sustain(&a, d2 >= 64, ev);
+        else if (type == 0xB0 && (d1 == 120 || d1 == 123))
+            k = zm_alloc_all_off(&a, ev);
+        for (int j = 0; j < k && total < max_out; ++j)
+            memcpy(&out[8 * total++], &ev[j], 8);
+    }
+    return total;
 }

@@ -5,7 +5,9 @@
 # zynthian's process applying modulation bindings per sample, to LV2 CV
 # inputs (its CV outputs) and jalv controls (jalv's automation rings),
 # rendering the ZM modulators (LFO, Random, MIDI CC, MIDI note) with MIDI
-# at its frames and the JACK transport. Python only configures it (slots,
+# at its frames and the JACK transport, and the MPE expanders (a poly
+# modulation chain's voices: notes and per-voice expression on MPE member
+# channels to a synth). Python only configures it (slots,
 # the binding table, base, depth, the modulators' parameters) and reads
 # its monitor table; no modulation value passes through Python.
 #
@@ -31,7 +33,7 @@ import ctypes
 import logging
 
 # zynmod.h
-ZYNMOD_VERSION = 3
+ZYNMOD_VERSION = 4
 MAX_SOURCES = 64
 MAX_CV_IN = 32
 MAX_ZM = 32
@@ -46,6 +48,20 @@ TPI_STALL_MS = 100
 # Ring targets (zynmod_target_tpi)
 TPI_LOG = 1         # ramps geometric
 TPI_DISCRETE = 2    # SETs at the frames of change, no ramps
+# MPE expanders (docs/zynmod.md "MPE expander")
+MAX_EXPANDERS = 4
+MPE_MAX_VOICES = 15
+MPE_DIMS = 6
+MAX_REDUCED = 32
+MPE_PITCH, MPE_PRESSURE, MPE_CC = range(3)
+REDUCE = {"last": 0, "max": 1, "sum": 2}
+# expander parameters (zynmod.h ZYNMOD_EP_*)
+EXP_PARAMS = ("voices", "legato", "bend_range", "in_bend_range", "in_mpe_bend_range", "input", "step", "tail_ms")
+EXP_INPUT = {"auto": 0, "plain": 1, "mpe": 2}
+# allocators (zynmod_voices.h)
+ALLOC_MONO, ALLOC_POLY = 0, 1
+ALLOC_LEGATO = 1
+VEV_KINDS = {1: "on", 2: "off", 3: "keyup", 4: "pressure"}
 
 # ZM modulators (zynmod.h ZYNMOD_ZM_*), their parameters (the controllers' symbols) and outputs
 ZM_KINDS = {"LFO": 0, "Random": 1, "CC": 2, "Note": 3}
@@ -111,6 +127,22 @@ class Transport(ctypes.Structure):
                 ("last_error", ctypes.c_double)]
 
 
+class ExpanderStats(ctypes.Structure):
+    """An MPE expander as the callback runs it (zynmod_expander_stats)"""
+    _fields_ = [("slot", ctypes.c_int32), ("active", ctypes.c_int32), ("voices", ctypes.c_int32),
+                ("input_mpe", ctypes.c_int32), ("events_in", ctypes.c_uint64), ("notes_in", ctypes.c_uint64),
+                ("events_out", ctypes.c_uint64), ("expression_out", ctypes.c_uint64), ("dropped", ctypes.c_uint64),
+                ("steals", ctypes.c_uint64), ("mcm_sent", ctypes.c_uint32), ("connected", ctypes.c_uint32),
+                ("voice_note", ctypes.c_int32 * 16), ("voice_state", ctypes.c_int32 * 16)]
+
+
+class VoiceEventC(ctypes.Structure):
+    """zm_voice_event (8 bytes)"""
+    _fields_ = [("kind", ctypes.c_uint8), ("voice", ctypes.c_uint8), ("note", ctypes.c_uint8),
+                ("velocity", ctypes.c_uint8), ("legato", ctypes.c_uint8), ("chan", ctypes.c_uint8),
+                ("value", ctypes.c_uint8), ("steal", ctypes.c_uint8)]
+
+
 RT_PROBE = ctypes.CFUNCTYPE(None, ctypes.c_int)
 
 _lib = None
@@ -150,6 +182,23 @@ def bind_lib(lib):
         "zynmod_zm_get_param": (dbl, [i32, i32]),
         "zynmod_source_zm": (i32, [i32, i32]),
         "zynmod_target_zm": (i32, [i32, i32, ctypes.POINTER(Map), dbl]),
+        "zynmod_expander_add": (i32, []),
+        "zynmod_expander_remove": (i32, [i32]),
+        "zynmod_expander_in_port": (ctypes.c_char_p, [i32]),
+        "zynmod_expander_out_port": (ctypes.c_char_p, [i32]),
+        "zynmod_expander_set_param": (None, [i32, i32, dbl]),
+        "zynmod_expander_get_param": (dbl, [i32, i32]),
+        "zynmod_expander_send_mcm": (None, [i32]),
+        "zynmod_expander_info": (i32, [i32, ctypes.POINTER(ExpanderStats)]),
+        "zynmod_zm_set_expander": (i32, [i32, i32]),
+        "zynmod_target_mpe": (i32, [i32, i32, i32, ctypes.POINTER(Map), dbl]),
+        "zynmod_binding_reduce": (i32, [i32, i32]),
+        "zynmod_offline_expander_midi": (i32, [i32, u32, ctypes.POINTER(ctypes.c_uint8), u32]),
+        "zynmod_offline_expander_output": (i32, [i32, ctypes.POINTER(u32), ctypes.POINTER(ctypes.c_uint8), i32]),
+        "zynmod_offline_capture_voices": (i32, [i32]),
+        "zynmod_offline_source_voice_values": (i32, [i32, i32, ctypes.POINTER(dbl), i32]),
+        "zynmod_alloc_run": (i32, [i32, i32, i32, ctypes.POINTER(ctypes.c_uint8), i32, ctypes.POINTER(ctypes.c_uint8),
+                                   i32]),
         "zynmod_midi_in": (i32, []),
         "zynmod_midi_in_remove": (i32, [i32]),
         "zynmod_midi_in_port": (ctypes.c_char_p, [i32]),
@@ -392,6 +441,72 @@ class Renderer:
         """A ZM modulator's parameter as a target (a cascade inside the renderer): the slot, or < 0"""
         return self.lib.zynmod_target_zm(zm, ZM_PARAMS.index(symbol), ctypes.byref(zmap), float(base))
 
+    # MPE expanders (docs/zynmod.md "MPE expander")
+
+    def add_expander(self):
+        """An MPE expander (ports mpe_in_N, mpe_out_N): the slot, or < 0"""
+        return self.lib.zynmod_expander_add()
+
+    def remove_expander(self, slot):
+        return self.lib.zynmod_expander_remove(slot)
+
+    def expander_ports(self, slot):
+        """(input port, output port) of an expander"""
+        a, b = self.lib.zynmod_expander_in_port(slot), self.lib.zynmod_expander_out_port(slot)
+        return (a.decode() if a else None, b.decode() if b else None)
+
+    def set_expander_param(self, slot, name, value):
+        """An expander's parameter (EXP_PARAMS; "input": EXP_INPUT's names or values)"""
+        if name == "input" and isinstance(value, str):
+            value = EXP_INPUT[value]
+        self.lib.zynmod_expander_set_param(slot, EXP_PARAMS.index(name), float(value))
+
+    def get_expander_param(self, slot, name):
+        return self.lib.zynmod_expander_get_param(slot, EXP_PARAMS.index(name))
+
+    def expander_send_mcm(self, slot):
+        self.lib.zynmod_expander_send_mcm(slot)
+
+    def expander_info(self, slot):
+        st = ExpanderStats()
+        if self.lib.zynmod_expander_info(slot, ctypes.byref(st)):
+            return None
+        res = {name: getattr(st, name) for name, _ in ExpanderStats._fields_ if name not in ("voice_note", "voice_state")}
+        res["voice_note"] = list(st.voice_note)[:st.voices]
+        res["voice_state"] = list(st.voice_state)[:st.voices]
+        return res
+
+    def set_zm_expander(self, zm, expander):
+        """A ZM modulator's voices follow an expander (poly), -1: mono"""
+        return self.lib.zynmod_zm_set_expander(zm, int(expander))
+
+    def add_mpe_target(self, expander, dim, cc, zmap, base):
+        """A per-voice target of an expander (MPE_PITCH, MPE_PRESSURE, MPE_CC with cc): the slot, or < 0"""
+        return self.lib.zynmod_target_mpe(expander, int(dim), int(cc), ctypes.byref(zmap), float(base))
+
+    def set_binding_reduce(self, slot, reduce):
+        """A binding's reduction of a poly source for a mono target ("last", "max", "sum")"""
+        return self.lib.zynmod_binding_reduce(slot, REDUCE[reduce] if isinstance(reduce, str) else int(reduce))
+
+    def offline_expander_midi(self, slot, frame, data):
+        buf = (ctypes.c_uint8 * len(data))(*data)
+        return self.lib.zynmod_offline_expander_midi(slot, int(frame), buf, len(data))
+
+    def offline_expander_output(self, slot, n=4096):
+        """[(frame, bytes)] an expander sent in the last offline cycle (3 bytes each, padded)"""
+        frames = (ctypes.c_uint32 * n)()
+        data = (ctypes.c_uint8 * (3 * n))()
+        k = self.lib.zynmod_offline_expander_output(slot, frames, data, n)
+        return [(frames[i], bytes(data[3 * i:3 * i + 3])) for i in range(max(0, k))]
+
+    def offline_capture_voices(self, slot):
+        return self.lib.zynmod_offline_capture_voices(slot)
+
+    def offline_voice_values(self, slot, voice, n):
+        buf = (ctypes.c_double * n)()
+        k = self.lib.zynmod_offline_source_voice_values(slot, voice, buf, n)
+        return list(buf[:max(0, k)])
+
     def add_midi_in(self):
         """A MIDI input port midi_in_N: the slot, or < 0"""
         return self.lib.zynmod_midi_in()
@@ -475,6 +590,17 @@ class Renderer:
         buf = (ctypes.c_double * n)()
         k = self.lib.zynmod_offline_source_values(slot, buf, n)
         return list(buf[:max(0, k)])
+
+
+def alloc_run(lib, kind, voices, options, events, max_out=4096):
+    """The C allocator alone: events [(status, d1, d2)] => [dict(kind, voice, note, velocity, legato,
+    chan, value, steal)]"""
+    n = len(events)
+    buf = (ctypes.c_uint8 * max(1, 3 * n))(*[b for e in events for b in e])
+    out = (VoiceEventC * max_out)()
+    k = lib.zynmod_alloc_run(int(kind), int(voices), int(options), buf, n,
+                             ctypes.cast(out, ctypes.POINTER(ctypes.c_uint8)), max_out)
+    return [{name: getattr(out[i], name) for name, _ in VoiceEventC._fields_} for i in range(k)]
 
 
 def evaluate(lib, zmap, base, bindings):

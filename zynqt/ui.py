@@ -283,6 +283,7 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         self._info_timer.timeout.connect(lambda: self._set_info(""))
         self._confirm_text = ""
         self._confirm_action = None
+        self._confirm_no_action = None
         # The QML side (zynthian_qt_main.QmlFrontend) and its theme, set when it loads
         self.frontend = None
         self.theme_name = None
@@ -1425,23 +1426,33 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         return self._confirm_text
 
     @gui_thread
-    def confirm(self, text, action):
+    def confirm(self, text, action, no_action=None):
+        """The YES/NO dialog: action on YES (SELECT), no_action (if any) on NO, BACK or anything else
+        that closes it"""
         self._confirm_text = text
         self._confirm_action = action
+        self._confirm_no_action = no_action
+        self.confirmChanged.emit()
+
+    def _confirm_close(self):
+        self._confirm_text = ""
+        self._confirm_action = None
+        self._confirm_no_action = None
         self.confirmChanged.emit()
 
     @Slot()
     def confirmYes(self):
         action = self._confirm_action
-        self.confirmNo()
+        self._confirm_close()
         if action:
             action()
 
     @Slot()
     def confirmNo(self):
-        self._confirm_text = ""
-        self._confirm_action = None
-        self.confirmChanged.emit()
+        no_action = getattr(self, "_confirm_no_action", None)
+        self._confirm_close()
+        if callable(no_action):
+            no_action()
 
     @gui_thread
     def show_file_selector(self, cb_func, fexts=None, dirnames=None, path=None, preload=False):
@@ -1718,6 +1729,23 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         if status is not None:
             self.chain_edit.start(status)
         step, result = self.chain_edit.next_step()
+        self._modify_chain_step(step, result)
+
+    def _modify_chain_step(self, step, result):
+        if step == "confirm":
+            # a modulator's bindings can't all move to its replacement (docs/modulation.md "Replacing
+            # a modulator"): YES replaces it anyway (those bindings dropped), NO keeps the old one
+            self.confirm(result, lambda: self._modify_chain_step(*self.chain_edit.finish_replace()),
+                         lambda: self._modify_chain_step(*self.chain_edit.cancel_replace()))
+            return
+        if step == "cancelled":
+            chain_id, processor = result
+            self.show_info(f"{getattr(processor, 'name', 'The processor')} kept")
+            self.chain_control(chain_id, processor)
+            return
+        notice = self.chain_edit.status.pop("notice", None)
+        if notice:
+            self.show_info(notice, 3500)
         if step == "midi_chan":
             self.list_screens["midi_chan"].mode = "ADD"
             self.show_screen(step)

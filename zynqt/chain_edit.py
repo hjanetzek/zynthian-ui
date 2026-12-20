@@ -8,6 +8,7 @@ processor once everything is known, and returns the processor to show (None for 
 import logging
 
 import zynautoconnect
+from zyngine import zynthian_modulator_replace as mrep
 
 ZMOP_MOD_INDEX = 16   # Dedicated zmop for MOD-UI (zynthian_gui)
 
@@ -18,9 +19,12 @@ class ChainEdit:
         self.state_manager = state_manager
         self.chain_manager = state_manager.chain_manager
         self.status = {}
+        # a modulator's replace waiting for the answer to its question: (chain_id, old, new, plan)
+        self.pending = None
 
     def start(self, status):
         self.status = dict(status)
+        self.pending = None
 
     def next_step(self):
         """Returns ("engine", None) or ("midi_chan", None) if the screens must ask for more,
@@ -111,6 +115,15 @@ class ChainEdit:
             if old_processor:
                 processor = cm.add_processor(chain_id, s["engine"], chain.get_slot(old_processor),
                                              as_modulator=as_modulator)
+                modulation = getattr(self.state_manager, "modulation", None)
+                if processor and modulation is not None and mrep.is_modulator(old_processor):
+                    # its bindings move to the new modulator (docs/modulation.md "Replacing a
+                    # modulator"); what can't move cleanly asks first
+                    plan = mrep.plan_replace(modulation, old_processor, processor)
+                    self.pending = (chain_id, old_processor, processor, plan)
+                    if not plan.clean:
+                        return ("confirm", plan.summary())
+                    return self.finish_replace()
                 if processor:
                     cm.remove_processor(chain_id, old_processor)
                     chain.rebuild_graph()
@@ -122,5 +135,47 @@ class ChainEdit:
             if processor.type == "MIDI Synth":
                 chain.init_MPE()
             return ("done", (chain_id, processor))
+        finally:
+            self.state_manager.end_busy("modify_chain")
+
+    def finish_replace(self):
+        """The pending modulator replace: the bindings moved (the plan's drops dropped), the old
+        modulator removed. ("done", (chain_id, the new processor))"""
+        if self.pending is None:
+            return ("failed", "Nothing to replace")
+        chain_id, old, new, plan = self.pending
+        self.pending = None
+        cm = self.chain_manager
+        self.state_manager.start_busy("modify_chain", "Replacing processor")
+        try:
+            mrep.apply_replace(self.state_manager.modulation, plan, getattr(self.state_manager, "zs3", None))
+            cm.remove_processor(chain_id, old)
+            chain = cm.get_chain(chain_id)
+            if chain is not None:
+                chain.rebuild_graph()
+            zynautoconnect.autoconnect()
+            notice = plan.notice()
+            if notice:
+                self.status["notice"] = notice
+            return ("done", (chain_id, new))
+        finally:
+            self.state_manager.end_busy("modify_chain")
+
+    def cancel_replace(self):
+        """The pending modulator replace cancelled: the new modulator goes again, the old one stays
+        with its bindings. ("cancelled", (chain_id, the old processor))"""
+        if self.pending is None:
+            return ("failed", "Nothing to cancel")
+        chain_id, old, new, _ = self.pending
+        self.pending = None
+        cm = self.chain_manager
+        self.state_manager.start_busy("modify_chain", "Removing processor")
+        try:
+            cm.remove_processor(chain_id, new)
+            chain = cm.get_chain(chain_id)
+            if chain is not None:
+                chain.rebuild_graph()
+            zynautoconnect.autoconnect()
+            return ("cancelled", (chain_id, old))
         finally:
             self.state_manager.end_busy("modify_chain")

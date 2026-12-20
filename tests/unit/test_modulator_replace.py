@@ -195,3 +195,54 @@ def test_long_summaries_stay_short():
     text = plan.summary()
     assert text.count("target") == 3 and "(+4 more)" in text and "Dropped (7 of 7)" in text
 
+
+# ---------------------------------------------------------------------------
+# The Qt flow: the question, YES / NO
+# ---------------------------------------------------------------------------
+
+class FakeUI:
+    """ZynUI's confirm dialog and modify_chain's steps, on a stand-in"""
+
+    def __init__(self, edit):
+        self._gui = types.SimpleNamespace(in_gui_thread=lambda: True)
+        self.chain_edit = edit
+        self.confirmChanged = types.SimpleNamespace(emit=lambda: None)
+        self._confirm_text, self._confirm_action, self._confirm_no_action = "", None, None
+        self.infos, self.shown = [], []
+
+    def show_info(self, text, ms=2500):
+        self.infos.append(text)
+
+    def chain_control(self, chain_id=None, processor=None, **kw):
+        self.shown.append((chain_id, processor))
+
+
+def qt_ui(edit):
+    pytest.importorskip("PySide6.QtCore")
+    from zynqt.ui import ZynUI
+    ui = FakeUI(edit)
+    for name in ("confirm", "_confirm_close", "confirmYes", "confirmNo", "_modify_chain_step"):
+        setattr(ui, name, types.MethodType(getattr(ZynUI, name), ui))
+    return ui
+
+
+@pytest.mark.parametrize("answer", ["yes", "no", "back"])
+def test_the_question_yes_no_back(answer):
+    old = types.SimpleNamespace(name="LFO 1", eng_code="ZM/LFO")
+    new = types.SimpleNamespace(name="Envelope 1", eng_code="ZM/Envelope")
+    calls = []
+    edit = types.SimpleNamespace(status={"chain_id": 1}, pending=True,
+                                 finish_replace=lambda: calls.append("finish") or ("done", (1, new)),
+                                 cancel_replace=lambda: calls.append("cancel") or ("cancelled", (1, old)))
+    ui = qt_ui(edit)
+    ui._modify_chain_step("confirm", "Replace LFO 1 with Envelope 1?\nPolarity changes: ...")
+    assert ui._confirm_text.startswith("Replace LFO 1") and calls == []
+    if answer == "yes":
+        ui.confirmYes()
+    else:
+        ui.confirmNo()          # (BACK and the other ways out of the dialog call confirmNo)
+    assert ui._confirm_text == "" and ui._confirm_action is None and ui._confirm_no_action is None
+    if answer == "yes":
+        assert calls == ["finish"] and ui.shown == [(1, new)]
+    else:
+        assert calls == ["cancel"] and ui.infos == ["LFO 1 kept"] and ui.shown == [(1, old)]

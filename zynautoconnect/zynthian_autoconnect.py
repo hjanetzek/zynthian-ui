@@ -1559,6 +1559,7 @@ def build_midi_port_name(port):
         return port.aliases[0], port.aliases[1]
 
     idx = 0
+    port_name = port.shortname  # an alias without the device name parts
 
     if port.aliases and (port.aliases[0].startswith("in-hw-") or port.aliases[0].startswith("out-hw-")):
         # Uninitiated port
@@ -1624,6 +1625,7 @@ def update_midi_port_aliases(port):
     returns - True if port aliases have changed
     """
 
+    alias1 = alias2 = None
     try:
         alias1, alias2 = (build_midi_port_name(port))
         if len(port.aliases) == 2 and port.aliases[0] == alias1 and port.aliases[1] == alias2:
@@ -1644,6 +1646,8 @@ def update_midi_port_aliases(port):
                 port.set_alias(alias1)
     except:
         #logger.warning(f"Unable to set alias for port {port.name}")
+        if alias1 is None:  # no name for the port
+            return False
         # Do the trick for pw-jack
         port.aliases = [alias1, alias2]
         return True

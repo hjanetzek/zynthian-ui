@@ -265,6 +265,35 @@ def test_add_modulator_with_several_modulation_chains_asks_where(world):
     assert ui.edits[-1].get("modulation") and "chain_id" not in ui.edits[-1]
 
 
+def test_add_modulator_goes_into_the_controllers_chain_first(world):
+    """Local modulators (docs/modulation.md "Local modulators"): the controller's instrument chain is
+    the default; without modulation chains no question, with them "In this chain" first"""
+    cc, mv, ui = world.cc, world.cc.modulation, world.ui
+    world.a.takes_modulators = lambda: True
+    world.a.is_modulation = lambda: False
+    z = world.a.procs[1].screens["Osc 0"][0]
+    cc.show_modulation(z)
+    add_modulator_setup(world, mod_chains=0)
+    world.made_chains[1] = world.a
+    mv.addModulator()
+    status = ui.edits[-1]
+    assert ui.options == [] and status["chain_id"] == 1 and status["type"] == "Modulator"
+    assert not status.get("modulation")
+    pick_modulator(world, "LFO")
+    assert [b.source_id for b in world.mm.bindings] == ["zm:100:out"]
+    assert ui.shown[-1] == ("chain_control", 1, world.a.procs[1])
+    # with a modulation chain: asked, this chain first (selected), then it, then a new one
+    add_modulator_setup(world, mod_chains=1)
+    world.made_chains[1] = world.a
+    mv.addModulator()
+    title, options = ui.options[-1]
+    assert title == "Add Modulator to"
+    assert [o[0] for o in options] == ["In this chain", "Chain 9", "New modulation chain..."]
+    assert "no strip" in options[0][2] and "amount and hold apply" in options[1][2]
+    ui.choose("In this chain")
+    assert ui.edits[-1]["chain_id"] == 1
+
+
 def test_add_modulator_with_several_outputs_asks_which(world):
     cc, mv, ui = world.cc, world.cc.modulation, world.ui
     z = world.a.procs[1].screens["Osc 0"][0]

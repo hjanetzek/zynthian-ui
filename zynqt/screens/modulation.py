@@ -317,13 +317,14 @@ class ModulationView(QObject):
             self._selected = len(self.detail.bindings()) - 1
             self._rebuild()
 
-    # "Add Modulator": a modulator picked as ADD -> Modulation picks it, in a modulation chain
-    # (mui.modulator_destinations), its output bound to the controller shown
+    # "Add Modulator": a modulator picked as ADD -> Modulation picks it, in the controller's chain
+    # (a local modulator) or a modulation chain (mui.modulator_destinations), its output bound to
+    # the controller shown
 
     @Slot()
     def addModulator(self):
-        """Where the modulator goes (a choice only with several modulation chains), then the
-        modulator picker (the engine list of ADD -> Modulation)"""
+        """Where the modulator goes (the controller's chain first; a choice only with modulation
+        chains to offer), then the modulator picker (the engine list of ADD -> Modulation)"""
         d = self.detail
         if d is None:
             return
@@ -335,9 +336,19 @@ class ModulationView(QObject):
         if len(choices) == 1:
             self._pick_modulator(choices[0][1], ctx)
             return
-        opts = [(label, lambda c=chain_id: self._pick_modulator(c, ctx),
-                 "A new modulation chain for it." if chain_id is None else "The modulator goes into this chain.",
-                 None) for label, chain_id in choices]
+        own = getattr(getattr(d.zctrl, "processor", None), "chain_id", None)
+        cm = self.control.chain_manager
+
+        def info(label, chain_id):
+            if chain_id is None:
+                return "A new modulation chain for it: its strip's amount and hold apply."
+            chain = cm.get_chain(chain_id) if cm is not None else None
+            if chain_id == own and chain is not None and not chain.is_modulation():
+                return ("A local modulator of this chain: it gets the chain's notes, and has no strip (amount 1, "
+                        "never held). Move it to a modulation chain later from its processor options.")
+            return "The modulator goes into this modulation chain: its amount and hold apply."
+        opts = [(label, lambda c=chain_id: self._pick_modulator(c, ctx), info(label, chain_id), None)
+                for label, chain_id in choices]
         self.ui.show_options("Add Modulator to", opts, 0)
 
     def _pick_modulator(self, chain_id, ctx):

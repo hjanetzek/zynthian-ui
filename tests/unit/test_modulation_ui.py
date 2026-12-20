@@ -254,6 +254,44 @@ def test_add_modulator_destination_no_one_or_several_modulation_chains(world):
     assert mui.modulator_destinations(world.cm, z) == [("New modulation chain", None)]
 
 
+def test_add_modulator_destinations_with_local_modulators(world, monkeypatch):
+    """Chains that take local modulators (docs/modulation.md "Local modulators"): the controller's own
+    chain first, alone without modulation chains"""
+    for c in world.cm.chains.values():
+        monkeypatch.setattr(c, "takes_modulators", lambda: True, raising=False)
+        monkeypatch.setattr(c, "takes_local_modulators", lambda c=c: not c.modulation, raising=False)
+    z = world.syn1.controllers_dict["cutoff"]
+    assert mui.modulator_destinations(world.cm, z) == [("In this chain", 1), ("Mods", 3),
+                                                       ("New modulation chain...", None)]
+    world.cm.chains[3].modulation = False
+    assert mui.modulator_destinations(world.cm, z) == [("In this chain", 1)]
+    # a modulation chain's modulator's controller: its own chain
+    world.cm.chains[3].modulation = True
+    lfo_proc = world.cm.processors[30]
+    lfo_proc.controllers_dict["rate"] = Controller(lfo_proc.engine, "rate", {"value_min": 0.0, "value_max": 1.0})
+    lfo_proc.controllers_dict["rate"].processor = lfo_proc
+    assert mui.modulator_destinations(world.cm, lfo_proc.controllers_dict["rate"]) == [("In this chain", 3)]
+
+
+def test_move_destinations(world, monkeypatch):
+    for c in world.cm.chains.values():
+        monkeypatch.setattr(c, "takes_local_modulators", lambda c=c: not c.modulation, raising=False)
+    lfo_proc = world.cm.processors[30]
+    lfo_proc.type = "Modulator"
+    # a modulation chain's modulator: the instrument chains
+    assert mui.move_destinations(world.cm, lfo_proc) == [("Lead", 1), ("Bass", 2)]
+    # a local modulator: the modulation chains, a new one
+    local = Proc(40, 1, "LFO 2", [])
+    local.type = "Modulator"
+    world.cm.chains[1].procs.append(local)
+    local.chain = world.cm.chains[1]
+    assert mui.move_destinations(world.cm, local) == [("Mods", 3), ("New modulation chain...", None)]
+    # not a modulator, the strip
+    assert mui.move_destinations(world.cm, world.syn1) == []
+    lfo_proc.eng_code = "MM"
+    assert mui.move_destinations(world.cm, lfo_proc) == []
+
+
 def test_modulator_outputs_main_output_first(world):
     proc = Proc(40, 3, "MIDI Note 1", [])
     proc.zm_model = SimpleNamespace(outputs=("gate", "velocity", "pitch", "aftertouch"))

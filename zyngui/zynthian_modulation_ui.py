@@ -333,16 +333,47 @@ def modulator_outputs(manager, processor):
     return out
 
 
+LOCAL_DESTINATION = "In this chain"
+NEW_MODULATION_CHAIN = "New modulation chain..."
+
+
+def _own_chain(chain_manager, zctrl):
+    """The chain of a controller's processor, if modulators may go into it (an instrument chain: a
+    local modulator; a modulation chain); None"""
+    proc = getattr(zctrl, "processor", None)
+    chain = getattr(proc, "chain", None)
+    if chain is None:
+        chain = getattr(chain_manager, "chains", {}).get(getattr(proc, "chain_id", None))
+    try:
+        return chain if chain is not None and chain.takes_modulators() else None
+    except AttributeError:
+        return None
+
+
 def modulator_destinations(chain_manager, zctrl=None):
     """Where the detail view's "Add Modulator" puts the new modulator: [(label, chain_id)] in the
     order a choice shows them, chain_id None for a new modulation chain. A single entry: nothing to
-    ask. The rule (this is the one place for it): no modulation chain: a new one; exactly one: that
-    one; several: their titles, the current one first, then "New modulation chain..."."""
-    ids = list(chain_manager.get_modulation_chain_ids()) if chain_manager is not None else []
-    if not ids:
+    ask. The rule (this is the one place for it; docs/modulation.md "Local modulators"):
+
+    - the controller's own chain ("In this chain": an instrument chain's local modulator, or the
+      modulation chain of a modulator's controller) first, the default; without modulation chains
+      (other than it) it is the only entry: no question (a local modulator moves to a modulation
+      chain later, processor options "Move to modulation chain...");
+    - then the modulation chains, the current one first (chains of the same title with their
+      modulators), then "New modulation chain...";
+    - a controller without such a chain (Main, a mixbus, a chainless processor): no modulation
+      chain: a new one; exactly one: that one; several: the choice."""
+    if chain_manager is None:
+        return [("New modulation chain", None)]
+    own = _own_chain(chain_manager, zctrl) if zctrl is not None else None
+    own_id = own.chain_id if own is not None else None
+    ids = [i for i in chain_manager.get_modulation_chain_ids() if i != own_id]
+    if own is not None and not ids:
+        return [(LOCAL_DESTINATION, own_id)]
+    if own is None and not ids:
         return [("New modulation chain", None)]
     names = chain_names(chain_manager)
-    if len(ids) == 1:
+    if own is None and len(ids) == 1:
         return [(names.get(ids[0], f"Chain {ids[0]}"), ids[0])]
     current = chain_manager.get_current_modulation_chain_id()
     if current in ids:
@@ -355,7 +386,37 @@ def modulator_destinations(chain_manager, zctrl=None):
             # chains of the same title ("Modulation"): told apart by their modulators
             title = f"{title} ({_modulator_names(chain_manager, i) or 'empty'})"
         labels.append(title)
-    return list(zip(labels, ids)) + [("New modulation chain...", None)]
+    out = [(LOCAL_DESTINATION, own_id)] if own is not None else []
+    return out + list(zip(labels, ids)) + [(NEW_MODULATION_CHAIN, None)]
+
+
+def move_destinations(chain_manager, processor):
+    """Where a modulator can move (processor options; docs/modulation.md "Moving a modulator"):
+    [(label, chain_id)], chain_id None for a new modulation chain. A local modulator: the
+    modulation chains (the current one first), then "New modulation chain..."; a modulation chain's
+    modulator: the instrument chains that take local modulators, in chain order. [] for others."""
+    if chain_manager is None or processor is None or getattr(processor, "type", None) != "Modulator" \
+            or getattr(processor, "eng_code", None) == "MM":
+        return []
+    src = getattr(processor, "chain", None)
+    if src is None:
+        return []
+    names = chain_names(chain_manager)
+    if not src.is_modulation():
+        ids = list(chain_manager.get_modulation_chain_ids())
+        current = chain_manager.get_current_modulation_chain_id()
+        if current in ids:
+            ids.remove(current)
+            ids.insert(0, current)
+        titles = [names.get(i, f"Chain {i}") for i in ids]
+        out = []
+        for i, title in zip(ids, titles):
+            if titles.count(title) > 1:
+                title = f"{title} ({_modulator_names(chain_manager, i) or 'empty'})"
+            out.append((title, i))
+        return out + [(NEW_MODULATION_CHAIN, None)]
+    return [(names.get(cid, f"Chain {cid}"), cid) for cid, chain in chain_manager.chains.items()
+            if chain is not src and chain.takes_local_modulators()]
 
 
 def _modulator_names(chain_manager, chain_id, most=3):
@@ -560,11 +621,17 @@ class ControllerModulation:
         return b
 
     def new_lfo(self, rate=1.0, shape="sine", depth=DEFAULT_DEPTH):
-        """A new ZM LFO bound to the controller, in the current modulation chain (a new one without):
-        (source id, binding); (None, None) when it can't be made"""
+        """A new ZM LFO bound to the controller, where "Add Modulator" puts it by default: in the
+        controller's instrument chain (a local modulator), else in the current modulation chain (a
+        new one without): (source id, binding); (None, None) when it can't be made"""
         if not self.supported:
             return None, None
-        proc = self.manager.add_modulator("LFO", params={"rate": rate, "shape": shape})
+        chain = getattr(getattr(self.zctrl, "processor", None), "chain", None)
+        try:
+            chain_id = chain.chain_id if chain is not None and chain.takes_local_modulators() else None
+        except AttributeError:
+            chain_id = None
+        proc = self.manager.add_modulator("LFO", chain_id=chain_id, params={"rate": rate, "shape": shape})
         sources = getattr(proc, "zm_sources", None)
         if not sources:
             return None, None

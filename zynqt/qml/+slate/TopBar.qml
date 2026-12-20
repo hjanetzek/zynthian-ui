@@ -42,7 +42,7 @@ Rectangle {
     readonly property bool inverted: barState.inverted && Theme.titleInverted
     Rectangle {
         anchors.left: viewButton.right
-        anchors.right: statusArea.left
+        anchors.right: mpeButton.left
         anchors.rightMargin: Math.floor(0.36 * root.height)   // Tk's title canvas
         height: parent.height
         visible: root.inverted
@@ -64,7 +64,7 @@ Rectangle {
         objectName: "topBarTitle"
         anchors.left: viewButton.right
         anchors.leftMargin: viewButton.shown ? Math.round(root.endPad / 2) : root.endPad
-        anchors.right: statusArea.left
+        anchors.right: mpeButton.left
         // Tk's title canvas ends status_lpad (0.36 of the top bar's height) before the status area
         anchors.rightMargin: Math.floor(0.36 * root.height)
         anchors.top: parent.top
@@ -79,7 +79,18 @@ Rectangle {
         anchors.left: viewButton.right
         anchors.top: parent.top
         anchors.bottom: parent.bottom
+        anchors.right: mpeButton.left
+    }
+
+    // MPE input here (shared, zyn.mpeInput): the MPE keygrid to this chain only; none: no width
+    TopBarMpeButton {
+        id: mpeButton
         anchors.right: statusArea.left
+        anchors.rightMargin: shown ? Math.round(0.15 * root.height) : 0
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        anchors.topMargin: root.inset
+        anchors.bottomMargin: root.inset
     }
 
     // Tempo on the mixer: beat | bpb/4 and the bpm, right-aligned left of the status area

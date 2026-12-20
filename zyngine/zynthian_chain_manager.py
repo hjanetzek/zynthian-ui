@@ -420,6 +420,106 @@ class zynthian_chain_manager:
         channel = midi_chan if isinstance(midi_chan, int) and 0 <= midi_chan < 16 and midi_chan != master_chan else None
         return {"mode": "channel", "master": None, "members": [], "channel": channel, "shared": {}}
 
+    # MPE input devices: which chain they play (docs/modulation.md "MPE input here")
+
+    def _chain_arg(self, chain):
+        if chain is None:
+            return self.active_chain
+        if isinstance(chain, int):
+            return self.chains.get(chain)
+        return chain
+
+    def mpe_input_routing(self, chain=None):
+        """How the MPE input devices (the keygrids: zynautoconnect.get_mpe_input_zmips) reach a chain
+        (chain, chain id, None: the active chain): "on" (all of them routed to it and to no other
+        chain), "shared" (routed to it and elsewhere, e.g. the MULTI default: every chain), "off"
+        (none routed to it); None without an MPE input device or for a chain without MIDI input
+        (no zmop: Main, an audio chain)"""
+        chain = self._chain_arg(chain)
+        zmips = zynautoconnect.get_mpe_input_zmips()
+        if not zmips or chain is None or chain.zmop_index is None or chain.zmop_index < 0:
+            return None
+        here = [bool(lib_zyncore.zmop_get_route_from(chain.zmop_index, zmip)) for zmip in zmips]
+        if not any(here):
+            return "off"
+        others = [c.zmop_index for c in self.chains.values()
+                  if c is not chain and c.zmop_index is not None and c.zmop_index >= 0]
+        if all(here) and not any(lib_zyncore.zmop_get_route_from(iz, zmip) for iz in others for zmip in zmips):
+            return "on"
+        return "shared"
+
+    def route_mpe_input(self, chain=None, how="here"):
+        """Route the MPE input devices: "here" only to the chain (unrouted from every other zmop),
+        "all" to every chain (the MULTI default), "off" not to the chain (the others unchanged).
+        The routing is the devices' (the MIDI capture state, kept across a keygrid's re-creation).
+        Returns True when there was something to route"""
+        chain = self._chain_arg(chain)
+        zmips = zynautoconnect.get_mpe_input_zmips()
+        if not zmips:
+            return False
+        iz = chain.zmop_index if chain is not None and chain.zmop_index is not None else -1
+        if how in ("here", "off") and iz < 0:
+            return False
+        for zmip in zmips:
+            for zmop in range(MAX_NUM_ZMOPS):
+                if how == "all":
+                    route = True
+                elif how == "here":
+                    route = zmop == iz
+                elif zmop == iz:
+                    route = False
+                else:
+                    continue
+                lib_zyncore.zmop_set_route_from(zmop, zmip, route)
+        return True
+
+    def mpe_input_fixes(self, chain=None):
+        """What would make a chain take MPE input (mpe_input_mode "mpe"), for "MPE input here" to offer
+        (docs/modulation.md): [] when it takes it, or when nothing would (no synth, per-note modulation
+        refused). "all_channels": an MPE synth on one channel to all channels; "per_note": per-note
+        modulation on with MPE controller input (the chain keeps its channel for the rest); "mpe_input":
+        per-note modulation on, MPE controller input off: on; "mpe_synth": a synth without the MPE flag:
+        the flag (the engine's, everywhere) and all channels"""
+        chain = self._chain_arg(chain)
+        if chain is None or chain.zmop_index is None or chain.zmop_index < 0 or chain.takes_mpe_input():
+            return []
+        try:
+            if not chain.is_synth() or not chain.synth_slots or not chain.synth_slots[0]:
+                return []
+        except Exception:
+            return []
+        modulation = getattr(self.state_manager, "modulation", None)
+        poly = bool(modulation is not None and hasattr(modulation, "poly_supported") and modulation.poly_supported())
+        if not chain.takes_per_note():
+            return ["mpe_synth"]
+        if chain.per_note:
+            return ["mpe_input"] if poly and not chain.mpe_input else []
+        return ["all_channels", "per_note"] if poly else ["all_channels"]
+
+    def apply_mpe_input_fix(self, chain, fix):
+        """Apply one of mpe_input_fixes(chain); True when applied"""
+        chain = self._chain_arg(chain)
+        if chain is None or fix not in self.mpe_input_fixes(chain):
+            return False
+        if fix == "mpe_synth":
+            self.set_engine_mpe(chain.synth_slots[0][0].eng_code, True)
+            fix = "all_channels" if chain.midi_chan != 0xFFFF else None
+        if fix == "all_channels":
+            self.set_midi_chan(chain.chain_id, 0xFFFF, send_signal=True)
+            zynautoconnect.request_midi_connect(True)
+        elif fix == "per_note":
+            self.set_chain_per_note(chain.chain_id, on=True, mpe_input=True)
+        elif fix == "mpe_input":
+            self.set_chain_per_note(chain.chain_id, mpe_input=True)
+        return True
+
+    def _mpe_input_narrowed(self, zmip, new_zmop):
+        """An MPE input device routed to only some of the chains (route_mpe_input "here"): a new
+        chain doesn't get it (the default "all chains" does)"""
+        others = [c.zmop_index for c in self.chains.values()
+                  if c.zmop_index is not None and 0 <= c.zmop_index != new_zmop]
+        return any(not lib_zyncore.zmop_get_route_from(iz, zmip) for iz in others)
+
     @staticmethod
     def _takes_mpe_input(chain):
         """The chain's zmop passes all channels and its synth reads them as MPE (mpe_input_mode)"""
@@ -545,8 +645,13 @@ class zynthian_chain_manager:
         chain.set_zmop_index(zmop_index)
         # Enable all MIDI input devices by default => TODO: Should we allow user to define default routing?
         # except the audio to MIDI converter outputs: each costs CPU once routed, so they are routed manually
+        # and an MPE input device (the keygrid) only while it plays all chains (not narrowed to some by
+        # "MPE input here", docs/modulation.md)
         for zmip in range(MAX_NUM_MIDI_DEVS):
-            lib_zyncore.zmop_set_route_from(chain.zmop_index, zmip, not zynautoconnect.is_audio2midi_zmip(zmip))
+            route = not zynautoconnect.is_audio2midi_zmip(zmip)
+            if route and zynautoconnect.is_mpe_input_zmip(zmip):
+                route = not self._mpe_input_narrowed(zmip, chain.zmop_index)
+            lib_zyncore.zmop_set_route_from(chain.zmop_index, zmip, route)
         # Enable StepSeq MIDI intput
         lib_zyncore.zmop_set_route_from(chain.zmop_index, ZMIP_STEP_INDEX, True)
         # Enable SMF sequencer MIDI intput

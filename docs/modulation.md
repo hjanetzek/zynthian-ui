@@ -380,7 +380,8 @@ state manager's `forget_mpe_keygrid_port` / `restore_mpe_keygrid_port`):
 - **The device:** uid = the port name (`ease-mpe:mpe_out`), name **"MPE keygrid"**, the client's
   suffix appended for further instances (`ease-mpe-2` → "MPE keygrid 2"). Listed under
   "INTERNAL DEVICES" in the MIDI config (Tk and Qt), with its own zmip (`ZynMidiRouter:devN_in`).
-- **MULTI mode by default** (not active chain mode), routed to all chains, SysEx off: the member
+- **MULTI mode by default** (not active chain mode), routed to all chains ("MPE input here", below,
+  routes it to one), SysEx off: the member
   channels reach every chain unchanged, nothing is moved onto the active chain's channel, and the
   active chain doesn't matter. The mode stays user-editable in the MIDI config; a MIDI capture
   reset (`reset_midi_in_dev_all`) sets it to MULTI again (other devices: active chain).
@@ -415,6 +416,45 @@ only; CC74 arrives (and the expander applies it per voice) once 74 is in the cha
 (added by hand then; since CC74 for MPE chains automatically).
 The client removed and re-created took the same zmip with its routing; `ease-mpe-2` came up as
 "MPE keygrid 2" on its own zmip.
+
+#### MPE input here
+
+The MPE keygrid plays **all chains** by default (MULTI mode, routed to every chain), right for a
+fresh setup and wrong for playing: its member channels reach every chain on them. **"MPE input
+here"** (decided 2026-12-20) routes the MPE input devices to one chain, from where one plays:
+
+- **The MPE input devices:** `zynautoconnect.get_mpe_input_zmips()` (`is_mpe_input_zmip`): the
+  ease-mpe keygrids for now; other devices may be marked as MPE later (one place).
+- **The top bar's button** (Qt, `TopBarMpeButton.qml`, `zyn.mpeInput`: `zynqt/mpe_input.py`), right
+  of the title, in front of the status area (tk, Slate and the themes built on tk's bar), on the
+  **screens about a chain**: chain control, chain options, the chain manager (its selected chain)
+  and the mixer (its selected strip). All of them select by the **active chain**, so that's the
+  chain. Shown only with an MPE input device and for a chain with MIDI input (not Main, not an
+  audio chain).
+- **States** (`chain_manager.mpe_input_routing(chain)`): **"MPE" filled**: on (the devices are
+  routed only to this chain); **"MPE+" outlined**: shared (here and on other chains, e.g. the
+  default); **"MPE" dimmed, struck out**: off (not this chain).
+- **A tap** routes them **only to this chain** (`chain_manager.route_mpe_input(chain, "here")`:
+  unrouted from every other zmop; other devices untouched), one tap for the common switch. **When
+  already on**, a tap gives a small menu: **back to all chains** (`"all"`) or **off for this
+  chain** (`"off"`; the others unchanged).
+- **A chain that doesn't take MPE** (`mpe_input_mode(chain)["mode"] == "channel"`) gets an
+  **offer** first (`chain_manager.mpe_input_fixes(chain)`, `apply_mpe_input_fix`), nothing changed
+  silently: an MPE synth on one channel: **all MIDI channels** (its MPE zone) or **per-note
+  modulation with MPE controller input** (where the renderer supports it); per-note modulation
+  without MPE input: **MPE controller input on**; a synth without the MPE flag: **the flag** (the
+  engine's, everywhere) **and all channels**; always also **"Route it as it is"** (only the members
+  on its channel play it). Then routed here. Chains without a synth (MIDI chains) are routed as they
+  are.
+- **New chains:** a new chain gets an MPE input device only while the device plays all chains
+  (`_init_chain_zmop`, `_mpe_input_narrowed`): once narrowed to one chain, adding a chain doesn't
+  make it shared again.
+- **Persistence:** it's the device's routing, stored as before: the ZS3's / snapshot's MIDI
+  capture state (`routed_chains`) and, while the keygrid is away, `state_manager.mpe_keygrid_states`
+  (its re-creation takes it again).
+- **Also:** chain options' **"MPE input → this chain (shared / this chain only / off)"** (the same
+  action, for keypad and encoder users), and the Qt CUIA **`MPE_INPUT_HERE`** (the active chain,
+  or a chain id as its parameter).
 
 ### "Add Modulator"'s destinations
 
@@ -966,7 +1006,7 @@ Every ZS3 (and so a snapshot's `zs3-0`) gets a `"modulation"` key, next to its M
 | `source_strip(source)`, `source_scale(source)`, `effective_depth(b)`, `is_held(b)`, `strip_changed(mm)`, `chain_activity(chain)` | modulation chains: a source's strip (None for a local modulator's: amount 1, never held), its amount (None: held), a binding's effective depth, a strip changed, a chain's activity |
 | `modulator_moved(processor)` | a modulator moved to another chain (`chain_manager.move_modulator`): the renderer again, the generation |
 | `binding_path(b)`, `generation`, `add_listener(fn)`, `remove_listener(fn)` | the binding model: a binding's path, latency and reason; the change signal ("The binding model") |
-| `poly_supported()`, `poly_configs()`, `poly_changed()`, `expander_of(chain_id)`, `expander_info(chain_id)`, `poly_refusal(chain_id)`, `per_note_status(chain)`, `processor_voices(proc)`, `is_poly_source(source)`, `mpe_target(proc_id, name)`, `mpe_targets_of(processor)`, `set_binding_reduce(b, reduce)`, `get_renderer_expander_routes()`; `chain_manager.set_chain_per_note(chain_id, on, voices, legato, mpe_input)`, `chain_manager.mpe_input_mode(chain)` ([Screens that send MPE](#screens-that-send-mpe)) | Per-note modulation: the chains' expanders, per-voice targets, reductions ([zynmod.md](zynmod.md) "Per-note modulation") |
+| `poly_supported()`, `poly_configs()`, `poly_changed()`, `expander_of(chain_id)`, `expander_info(chain_id)`, `poly_refusal(chain_id)`, `per_note_status(chain)`, `processor_voices(proc)`, `is_poly_source(source)`, `mpe_target(proc_id, name)`, `mpe_targets_of(processor)`, `set_binding_reduce(b, reduce)`, `get_renderer_expander_routes()`; `chain_manager.set_chain_per_note(chain_id, on, voices, legato, mpe_input)`, `chain_manager.mpe_input_mode(chain)` ([Screens that send MPE](#screens-that-send-mpe)), `chain_manager.mpe_input_routing(chain)`, `route_mpe_input(chain, how)`, `mpe_input_fixes(chain)`, `apply_mpe_input_fix(chain, fix)` ([MPE input here](#mpe-input-here)) | Per-note modulation: the chains' expanders, per-voice targets, reductions ([zynmod.md](zynmod.md) "Per-note modulation") |
 | `stats` | ticks, sends, deferred sends, tick time |
 
 The Qt UI's learn UX is below ("UX"); scripts can drive the manager through `tools/zyninject.sh`.

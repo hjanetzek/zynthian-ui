@@ -297,6 +297,19 @@ def is_mpe_keygrid_zmip(zmip):
         return False
 
 
+def is_mpe_input_zmip(zmip):
+    """True if a MIDI input device (zmip) is an MPE input device (docs/modulation.md "MPE input
+    here"): its member channels should reach one chain. The ease-mpe keygrids for now; other
+    devices may be marked as MPE later"""
+    return is_mpe_keygrid_zmip(zmip)
+
+
+def get_mpe_input_zmips():
+    """The zmips of the MPE input devices there now"""
+    return [i for i in range(min(max_num_devs, len(devices_in)))
+            if devices_in[i] is not None and is_mpe_input_zmip(i)]
+
+
 def get_mpe_keygrid_ports():
     """The ease-mpe keygrids' MIDI outputs, as JACK ports"""
     try:

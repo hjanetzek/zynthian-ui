@@ -296,6 +296,17 @@ class Zyn(QObject):
 
     barActions = Property(QObject, _get_ba, _set_ba, notify=changed)
 
+    # the top bar's "MPE input here" (zynqt/mpe_input.py), set by the QML using it
+    _mpe_input = None
+
+    def _get_mi(self): return self._mpe_input
+
+    def _set_mi(self, v):
+        self._mpe_input = v
+        self.changed.emit()
+
+    mpeInput = Property(QObject, _get_mi, _set_mi, notify=changed)
+
 
 def context(engine, chains=14, midi_only=None, phrases=16, visible_pads=6, visible=4, title_length=0):
     """The fakes as the engine's context properties; returns them (strips, main, launcher, zyn)"""

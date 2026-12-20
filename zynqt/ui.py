@@ -45,6 +45,7 @@ from zynqt.models.arranger import Arranger
 from zynqt.models.launcher import Launcher
 from zynqt.models.note_view import NoteView
 from zynqt.bar_actions import BarActions
+from zynqt.mpe_input import MpeInput
 from zynqt.keypad_leds import KeypadLeds, current_screen_switch, current_workflow
 from zynqt import layout as zynlayout
 from zynqt.hw_input import HwInput, list_step
@@ -313,6 +314,10 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         self.bar_actions = BarActions(self, self)
         self.currentScreenChanged.connect(self.bar_actions.refresh)
         self.currentScreenChanged.connect(self.canGoBackChanged)
+        # The top bar's "MPE input here" (docs/modulation.md)
+        self.mpe_input = MpeInput(self, self)
+        self.currentScreenChanged.connect(self.mpe_input.refresh)
+        self.bridge.activeChainChanged.connect(self.mpe_input.refresh)
         self._status_timer = QTimer(self, interval=200)
         self._status_timer.timeout.connect(self._poll_status)
         self._status_timer.start()
@@ -898,6 +903,11 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         if self.screen_history[:len(stack)] == stack:
             self._opt_stack = stack
             self.currentScreenChanged.emit()
+
+    @Property(QObject, constant=True)
+    def mpeInput(self):
+        """The top bar's "MPE input here" button (zynqt.mpe_input)"""
+        return self.mpe_input
 
     @Property(QObject, constant=True)
     def barActions(self):
@@ -2367,6 +2377,17 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         if params:
             name = str(params[0])
             self.show_screen_reset(name)   # Tk names too ("root": the last root screen)
+
+    def cuia_mpe_input_here(self, params=None):
+        """The MPE input devices (MPE keygrid) to the active chain only (zynqt.mpe_input; params: a
+        chain id instead); a chain that doesn't take MPE gets the offer first"""
+        chain = None
+        if params:
+            try:
+                chain = self.chain_manager.get_chain(int(params[0]))
+            except (TypeError, ValueError, IndexError):
+                chain = None
+        self.mpe_input.route_here(chain)
 
     def cuia_screen_admin(self, params=None):
         self.show_screen("admin")

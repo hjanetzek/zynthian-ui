@@ -32,6 +32,15 @@ def per_note_label(chain, mod):
     return label
 
 
+def cm_routing(chain_manager, chain):
+    """The MPE input devices' routing to the chain (chain_manager.mpe_input_routing), None without"""
+    routing = getattr(chain_manager, "mpe_input_routing", None)
+    try:
+        return routing(chain) if callable(routing) else None
+    except Exception:
+        return None
+
+
 class ChainOptions(SelectorScreen):
     name = "chain_options"
     default_icon = "zynthian_logo.png"   # Tk's selector_info default
@@ -77,6 +86,14 @@ class ChainOptions(SelectorScreen):
                     label = "Per-note modulation (needs an MPE synth)..."
                 processors.append(entry(label, lambda e: self.show_per_note(chain), level=True,
                                         icon="modulation.png", info=PER_NOTE_INFO))
+        routing = cm_routing(self.chain_manager, chain)
+        if routing is not None:
+            # MPE input here (docs/modulation.md): the MPE keygrid to this chain only, as the top bar's button
+            label = {"on": "this chain only", "shared": "shared", "off": "off"}[routing]
+            processors.append(entry(f"MPE input \u2192 this chain ({label})", lambda e: self.mpe_input_here(chain),
+                                    info="Route the MPE input devices (MPE keygrid) to this chain only: their "
+                                         "notes play no other chain. Already so: back to all chains, or off.",
+                                    icon="midi_logo.png"))
         if chain.synth_takes_audio():
             # A synth with audio inputs (docs/architecture.md "Synths with audio inputs"): no input
             # until one is picked
@@ -138,6 +155,14 @@ class ChainOptions(SelectorScreen):
             entries.append(entry("Remove chain", lambda e: self.remove_chain(),
                                  info="Remove this chain and all its processors.", icon="delete_chains.png"))
         self.set_entries(entries)
+
+    def mpe_input_here(self, chain):
+        mpe_input = self.ui.mpe_input
+        if self.chain_manager.mpe_input_routing(chain) == "on":
+            mpe_input.show_menu(chain)
+        else:
+            mpe_input.route_here(chain)
+            self.fill()
 
     def toggle_mpe(self, code, value):
         self.chain_manager.set_engine_mpe(code, value)

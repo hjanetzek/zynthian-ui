@@ -87,6 +87,7 @@ PATH_CV = "renderer-cv"
 PATH_RING = "renderer-ring"
 PATH_PARAM = "renderer-param"   # a ZM modulator's controller inside the renderer (a cascade, M2b)
 PATH_TICK = "tick"
+PATH_MPE = "renderer-mpe"       # a per-voice target of an MPE expander (docs/zynmod.md "MPE expander")
 PATH_ROUTED = "routed"
 LATENCY_EXACT = "exact"
 LATENCY_PERIOD = "+P"
@@ -96,6 +97,32 @@ LATENCY_TICK = "tick"
 def is_cv_symbol(symbol):
     """True for the symbol of a CV input target (CVTargetController)"""
     return isinstance(symbol, str) and symbol.startswith(CV_PREFIX)
+
+
+# MPE expanders (docs/zynmod.md "MPE expander"): a poly modulation chain attached to an instrument chain
+# gives its synth per-voice targets, pseudo-controllers "mpe:<name>": name => (title, the renderer's
+# dimension (zynmod.MPE_PITCH, MPE_PRESSURE, MPE_CC), CC, range, base). Pitch in semitones (the synth's
+# member-channel bend range, 48, carries it), pressure and timbre 0..1 (timbre: CC74, resting at 64)
+MPE_PREFIX = "mpe:"
+MPE_TARGETS = {
+    "pitch": ("MPE pitch", 0, 0, (-12.0, 12.0), 0.0),
+    "pressure": ("MPE pressure", 1, 0, (0.0, 1.0), 0.0),
+    "timbre": ("MPE timbre (CC74)", 2, 74, (0.0, 1.0), 64 / 127),
+}
+# How a binding from a poly source (an expander's modulator) to a mono target reads the voices
+REDUCTIONS = ("last", "max", "sum")
+# The ZM kinds that run per voice in a poly modulation chain (MIDI CC is the channel's: mono)
+POLY_ZM_KINDS = ("LFO", "Random", "Note")
+
+
+def is_mpe_symbol(symbol):
+    """True for the symbol of an MPE expander's per-voice target (MPETargetController)"""
+    return isinstance(symbol, str) and symbol.startswith(MPE_PREFIX)
+
+
+def is_pseudo_symbol(symbol):
+    """A target the renderer alone drives (a CV input, a per-voice target): not a processor's controller"""
+    return is_cv_symbol(symbol) or is_mpe_symbol(symbol)
 
 
 # ------------------------------------------------------------------------------
@@ -374,6 +401,50 @@ def cv_target_class():
     return _cv_target_class
 
 
+_mpe_target_class = None
+
+
+def mpe_target_class():
+    """MPETargetController (made on first use, as CVTargetController)"""
+    global _mpe_target_class
+    if _mpe_target_class is not None:
+        return _mpe_target_class
+    from zyngine.zynthian_controller import zynthian_controller
+
+    class MPETargetController(zynthian_controller):
+        """A per-voice target of an MPE expander on its synth (docs/zynmod.md "MPE expander"): a
+        pseudo-controller "mpe:<name>" ("MPE pitch", "MPE pressure", "MPE timbre (CC74)"), its range
+        and a base the voices share. Bindings from the expander's poly sources apply per voice (each
+        voice's member channel), others the same to every voice. Not one of the processor's
+        controllers: the manager keeps it, its base in the modulation state ("mpe_bases")."""
+
+        is_mpe_target = True
+
+        def __init__(self, manager, processor, name):
+            title, dim, cc, (vmin, vmax), base = MPE_TARGETS[name]
+            super().__init__(None, MPE_PREFIX + name, {
+                "name": title, "value_min": float(vmin), "value_max": float(vmax),
+                "value_default": float(base), "value": float(base), "is_integer": False})
+            self.processor = processor
+            self.manager = manager
+            self.mpe_name = name
+            self.mpe_dim = dim
+            self.mpe_cc = cc
+            self.group_symbol = "mpe"
+            self.group_name = "MPE (per voice)"
+
+        def supports_modulation(self):
+            return self.manager.renderer_running()
+
+        def send_value(self, send=True):
+            # the base goes to the renderer, not to an engine
+            self.manager._mpe_base_changed(self)
+            self.send_feedback()
+
+    _mpe_target_class = MPETargetController
+    return _mpe_target_class
+
+
 # ------------------------------------------------------------------------------
 # Bindings
 # ------------------------------------------------------------------------------
@@ -387,7 +458,8 @@ class ModulationBinding:
     a bipolar source is mapped from -1..1; a negative depth inverts it).
     """
 
-    def __init__(self, source_id, proc_id, symbol, depth=0.5, mode="modulate", curve="linear", lo=0.0, hi=1.0):
+    def __init__(self, source_id, proc_id, symbol, depth=0.5, mode="modulate", curve="linear", lo=0.0, hi=1.0,
+                 reduce="last"):
         if mode not in MODES:
             raise ValueError(f"Unknown modulation mode '{mode}'")
         if curve not in CURVES:
@@ -400,6 +472,9 @@ class ModulationBinding:
         self.curve = curve
         self.lo = max(0.0, min(1.0, float(lo)))
         self.hi = max(self.lo, min(1.0, float(hi)))
+        # a poly source (an MPE expander's modulator) to a mono target: the newest voice's value, the
+        # largest of the voices with an open gate, or their sum (docs/zynmod.md "MPE expander")
+        self.reduce = reduce if reduce in REDUCTIONS else "last"
         self.last_set = None    # "set" mode: the last value set
 
     def apply_curve(self, val):
@@ -417,13 +492,15 @@ class ModulationBinding:
             state["curve"] = self.curve
         if self.lo != 0.0 or self.hi != 1.0:
             state["range"] = [self.lo, self.hi]
+        if self.reduce != "last":
+            state["reduce"] = self.reduce
         return state
 
     @classmethod
     def from_state(cls, state):
         lo, hi = state.get("range", (0.0, 1.0))
         return cls(state["source"], state["target"][0], state["target"][1], state.get("depth", 0.5),
-                   state.get("mode", "modulate"), state.get("curve", "linear"), lo, hi)
+                   state.get("mode", "modulate"), state.get("curve", "linear"), lo, hi, state.get("reduce", "last"))
 
     def __repr__(self):
         return f"<ModulationBinding {self.source_id} -> {self.proc_id}/{self.symbol} {self.mode} {self.depth:+.3f}>"
@@ -519,6 +596,16 @@ class ModulationManager:
         # Modulation chains (docs/modulation.md "Modulation chains"): their strips' hold, as the
         # renderer's table was made with (a change needs a new table; amount goes by the depth)
         self._strip_holds = set()   # ids of the strip processors that hold
+        # MPE expanders (docs/zynmod.md "MPE expander"): poly modulation chains in the MIDI path of their
+        # instrument chains, their synths' per-voice targets
+        self.mpe_targets = {}       # (proc_id, name) => MPETargetController
+        self.mpe_bases = {}         # (proc_id, name) => a per-voice target's base (stored)
+        self._r_exp = {}            # modulation chain id => (expander slot, instrument chain id, (voices, legato))
+        self._r_zm_exp = {}         # ZM proc id => the expander slot its voices follow
+        self._r_mtargets = {}       # (proc_id, symbol) => (slot, config, zctrl): per-voice targets
+        self._r_xrefused = {}       # modulation chain id => why its expander isn't made (a loop)
+        self._r_extra_targets = frozenset()  # JACK clients the renderer feeds besides its CV targets (synths)
+        self.renderer_expander_routes = ()   # (instrument chain id, expander input, output) for autoconnect
 
     # --------------------------------------------------------------------------
     # Sources
@@ -701,6 +788,8 @@ class ModulationManager:
     def _resolve(self, proc_id, symbol):
         if is_cv_symbol(symbol):
             return self.cv_target(proc_id, symbol[len(CV_PREFIX):])
+        if is_mpe_symbol(symbol):
+            return self.mpe_target(proc_id, symbol[len(MPE_PREFIX):])
         processor = self._processor(proc_id)
         if processor is None:
             return None
@@ -853,6 +942,9 @@ class ModulationManager:
                 del self.cv_targets[key]
             for key in [k for k in self.cv_bases if k[0] == proc_id]:
                 del self.cv_bases[key]
+            for d in (self.mpe_targets, self.mpe_bases):
+                for key in [k for k in d if k[0] == proc_id]:
+                    del d[key]
             self._set_bindings(tuple(b for b in self.bindings if b.proc_id != proc_id))
             for sid, source in list(self.sources.items()):
                 owner = getattr(source, "owner", None)
@@ -867,6 +959,8 @@ class ModulationManager:
             self._set_bindings(())
             self.cv_targets.clear()
             self.cv_bases.clear()
+            self.mpe_targets.clear()
+            self.mpe_bases.clear()
 
     @staticmethod
     def _key(target):
@@ -929,6 +1023,19 @@ class ModulationManager:
         rendered = self._is_rendered(source)
         key = (binding.source_id, binding.proc_id, binding.symbol)
         running = self.renderer_running()
+        if is_mpe_symbol(binding.symbol):
+            if key in self._r_bindings:
+                return PATH_MPE, LATENCY_EXACT, ""
+            if source is not None and not native and not rendered:
+                if not running and self._zm_proc(source) is not None:
+                    return PATH_MPE, "", "needs the modulation renderer (zynmod)"
+                return PATH_MPE, "", "a per-voice (MPE) target takes the renderer's sources only"
+            if not running:
+                return PATH_MPE, "", "needs the modulation renderer (zynmod)"
+            chain = getattr(self._processor(binding.proc_id), "chain", None)
+            if self.expander_of(getattr(chain, "chain_id", None)) is None:
+                return PATH_MPE, "", "no MPE expander on its chain"
+            return PATH_MPE, LATENCY_EXACT, ""
         if is_cv_symbol(binding.symbol):
             if key in self._r_bindings:
                 return PATH_CV, LATENCY_EXACT, ""
@@ -1012,6 +1119,15 @@ class ModulationManager:
                 self.renderer.set_depth(entry[0], depth)
         return binding.depth
 
+    def set_binding_reduce(self, binding, reduce):
+        """A binding's reduction of a poly source for a mono target ("last", "max", "sum"; docs/zynmod.md
+        "MPE expander"): the renderer's at its next table. Returns it"""
+        with self.lock:
+            binding.reduce = reduce if reduce in REDUCTIONS else "last"
+            self._sync_renderer()
+            self._changed()
+        return binding.reduce
+
     def _set_bindings(self, bindings):
         self.bindings = bindings
         self._update_bound()
@@ -1035,6 +1151,10 @@ class ModulationManager:
                     if proc_ids is None or pid in proc_ids}
         if cv_bases:
             state["cv_bases"] = cv_bases
+        mpe_bases = {f"{pid}:{name}": value for (pid, name), value in self.mpe_bases.items()
+                     if proc_ids is None or pid in proc_ids}
+        if mpe_bases:
+            state["mpe_bases"] = mpe_bases
         return state
 
     @staticmethod
@@ -1067,9 +1187,9 @@ class ModulationManager:
                 if binding.source_id in legacy:
                     dropped += 1
                     continue
-                # (CV targets are kept without the renderer too: dormant, stored again)
+                # (CV and per-voice targets are kept without the renderer too: dormant, stored again)
                 zctrl = self._resolve(binding.proc_id, binding.symbol)
-                if zctrl is not None and not is_cv_symbol(binding.symbol) and not zctrl.supports_modulation():
+                if zctrl is not None and not is_pseudo_symbol(binding.symbol) and not zctrl.supports_modulation():
                     logging.warning(f"Controller {binding.proc_id}/{binding.symbol} doesn't support modulation")
                     continue
                 keep.append(binding)
@@ -1082,6 +1202,14 @@ class ModulationManager:
                     self.set_cv_base(pid, port, float(value))
                 except Exception as e:
                     logging.warning(f"Can't restore the base of CV input {key} => {e}")
+            for key, value in state.get("mpe_bases", {}).items():
+                try:
+                    pid, name = str(key).split(":", 1)
+                    pid = int(pid)
+                    if (restored is None or restored(pid)) and name in MPE_TARGETS:
+                        self.set_mpe_base(pid, name, float(value))
+                except Exception as e:
+                    logging.warning(f"Can't restore the base of MPE target {key} => {e}")
             self._set_bindings(tuple(keep))
         if dropped:
             logging.info(f"Modulation: {dropped} binding(s) to the former built-in LFO / MIDI CC sources dropped "
@@ -1128,6 +1256,14 @@ class ModulationManager:
                 cv_bases[f"{pid}:{port}"] = value
         if cv_bases:
             res["cv_bases"] = cv_bases
+        mpe_bases = {}
+        for key, value in state.get("mpe_bases", {}).items():
+            pid, _, name = str(key).partition(":")
+            pid = new_id(pid)
+            if pid is not None:
+                mpe_bases[f"{pid}:{name}"] = value
+        if mpe_bases:
+            res["mpe_bases"] = mpe_bases
         return res
 
     # --------------------------------------------------------------------------
@@ -1165,6 +1301,8 @@ class ModulationManager:
             self._r_zm, self._r_ptargets, self._r_midi = {}, {}, {}
             self._r_extra_clients = frozenset()
             self._r_tempo = None
+            self._r_exp, self._r_zm_exp, self._r_mtargets, self._r_xrefused = {}, {}, {}, {}
+            self._r_extra_targets = frozenset()
             self._changed()
         self.refresh_port_sources()
         with self.lock:
@@ -1186,6 +1324,13 @@ class ModulationManager:
             self._r_zm, self._r_ptargets, self._r_midi = {}, {}, {}
             self._r_extra_clients = frozenset()
             self._r_tempo = None
+            for slot, config, z in list(self._r_mtargets.values()):
+                z.mod_offset = None
+            self._r_exp, self._r_zm_exp, self._r_mtargets, self._r_xrefused = {}, {}, {}, {}
+            self._r_extra_targets = frozenset()
+            expander_routes = bool(self.renderer_expander_routes)
+            self.renderer_expander_routes = ()
+            self._set_chain_expanders({})
             self.renderer_routes = ()
             midi_routes = bool(self.renderer_midi_routes)
             self.renderer_midi_routes = ()
@@ -1199,7 +1344,7 @@ class ModulationManager:
             self._changed()
             for z in self.cv_targets.values():
                 z.mod_offset = None
-            if midi_routes:
+            if midi_routes or expander_routes:
                 self._request_routes(midi=True)
         if renderer is not None:
             try:
@@ -1304,6 +1449,159 @@ class ModulationManager:
         r = self.renderer
         if entry is not None and r is not None:
             r.set_base(entry[0], z.value)
+
+    # MPE expanders (docs/zynmod.md "MPE expander"): a modulation chain in poly mode (its strip's voice
+    # mode) attached to an instrument chain whose synth takes MPE is an expander in that chain's MIDI path:
+    # the renderer gives every note a voice and its member channel, runs the chain's ZM modulators (LFO,
+    # Random, MIDI note) per voice and sends each voice's pitch bend, pressure and CC74 to the synth.
+    # The expander's core (allocator, per-voice rendering, MPE output) is the renderer's and doesn't care
+    # where the modulators live: here the poly chain's.
+
+    def poly_supported(self):
+        """True while the renderer can run MPE expanders (else poly mode isn't offered)"""
+        r = self.renderer
+        return r is not None and hasattr(r, "add_expander") and self.renderer_running()
+
+    @staticmethod
+    def chain_takes_mpe(chain):
+        """An instrument chain whose synth has the MPE flag (zynthian_lv2.is_mpe_engine)"""
+        is_mpe = getattr(chain, "is_mpe", None)
+        try:
+            return bool(callable(is_mpe) and chain.is_synth() and is_mpe())
+        except Exception:
+            return False
+
+    def _chains(self):
+        try:
+            return dict(self.state_manager.chain_manager.chains)
+        except AttributeError:
+            return {}
+
+    def mpe_chains(self):
+        """The instrument chains an expander can be attached to: [(chain id, title)]"""
+        out = []
+        for cid, chain in self._chains().items():
+            if self.chain_takes_mpe(chain):
+                try:
+                    title = chain.get_title() or f"Chain {cid}"
+                except Exception:
+                    title = f"Chain {cid}"
+                out.append((cid, title))
+        return out
+
+    def poly_configs(self):
+        """{modulation chain id: (modulation chain, instrument chain, voices, legato)} of the modulation
+        chains in poly mode attached to an instrument chain that takes MPE (one expander per instrument
+        chain: the first modulation chain wins); empty without expander support"""
+        if not self.poly_supported():
+            return {}
+        out = {}
+        taken = set()
+        chains = self._chains()
+        for cid, chain in chains.items():
+            mm = getattr(chain, "modulation_proc", None)
+            if mm is None or not getattr(mm, "strip_poly", False):
+                continue
+            target = chains.get(getattr(mm, "poly_chain_id", None))
+            if target is None or target is chain or target.chain_id in taken or not self.chain_takes_mpe(target):
+                continue
+            taken.add(target.chain_id)
+            out[cid] = (chain, target, int(getattr(mm, "strip_voices", 4) or 4), bool(getattr(mm, "strip_legato", False)))
+        return out
+
+    def expander_of(self, chain_id):
+        """The modulation chain id whose expander runs in an instrument chain's MIDI path, None"""
+        for mcid, entry in list(self._r_exp.items()):
+            if entry[1] == chain_id:
+                return mcid
+        return None
+
+    def expander_info(self, mod_chain_id):
+        """The renderer's view of a modulation chain's expander (zynmod_expander_info), None"""
+        entry = self._r_exp.get(mod_chain_id)
+        r = self.renderer
+        if entry is None or r is None or not hasattr(r, "expander_info"):
+            return None
+        return r.expander_info(entry[0])
+
+    def poly_refusal(self, mod_chain_id):
+        """Why a modulation chain's expander isn't running ("" when it is or isn't asked for)"""
+        return self._r_xrefused.get(mod_chain_id, "")
+
+    def is_poly_source(self, source):
+        """True for an output of a ZM modulator (LFO, Random, MIDI note) of a modulation chain whose
+        expander runs: per-voice values"""
+        proc = self._zm_proc(source)
+        if proc is None or getattr(getattr(proc, "engine", None), "kind", None) not in POLY_ZM_KINDS:
+            return False
+        return proc.id in self._r_zm_exp
+
+    def poly_changed(self, strip=None):
+        """A modulation strip's voice mode, attached chain, voices or legato changed (the strip
+        engine), or an instrument chain's MPE flag: the renderer's configuration again"""
+        with self.lock:
+            self._sync_renderer()
+            self._changed()
+
+    def mpe_target(self, proc_id, name):
+        """A per-voice target ("pitch", "pressure", "timbre") of a processor (MPETargetController),
+        None for an unknown name or processor"""
+        if name not in MPE_TARGETS:
+            return None
+        key = (int(proc_id), name)
+        z = self.mpe_targets.get(key)
+        if z is not None:
+            return z
+        proc = self._processor(key[0])
+        if proc is None:
+            return None
+        z = mpe_target_class()(self, proc, name)
+        if key in self.mpe_bases:
+            z._set_value(self.mpe_bases[key])
+        self.mpe_targets[key] = z
+        return z
+
+    def mpe_targets_of(self, processor):
+        """A synth's per-voice targets while an expander runs in its chain's MIDI path"""
+        chain = getattr(processor, "chain", None)
+        if processor is None or chain is None or self.expander_of(getattr(chain, "chain_id", None)) is None:
+            return []
+        if not chain.synth_slots or chain.synth_slots[0][0] is not processor:
+            return []
+        return [z for z in (self.mpe_target(processor.id, name) for name in MPE_TARGETS) if z is not None]
+
+    def set_mpe_base(self, proc_id, name, value):
+        key = (int(proc_id), name)
+        self.mpe_bases[key] = value
+        z = self.mpe_targets.get(key)
+        if z is not None:
+            z.set_value(value)
+
+    def _mpe_base_changed(self, z):
+        key = (z.processor.id if z.processor is not None else None, z.mpe_name)
+        self.mpe_bases[key] = z.value
+        entry = self._r_mtargets.get((key[0], z.symbol))
+        r = self.renderer
+        if entry is not None and r is not None:
+            r.set_base(entry[0], z.value)
+
+    def _set_chain_expanders(self, active):
+        """The instrument chains' flag (chain.set_mpe_expander): their zmops pass all channels and
+        init_MPE leaves the zone to the expander while one runs. active: {instrument chain id:
+        modulation chain id}"""
+        for cid, chain in self._chains().items():
+            setter = getattr(chain, "set_mpe_expander", None)
+            want = active.get(cid)
+            if callable(setter) and getattr(chain, "mpe_expander", None) != want:
+                try:
+                    setter(want)
+                except Exception as e:
+                    logging.warning(f"Can't set the MPE expander of chain {cid} => {e}")
+
+    def get_renderer_expander_routes(self):
+        """(instrument chain id, the expander's MIDI input, its output) for autoconnect: the chain's MIDI
+        that fed its synth goes into the input, the output feeds the synth. No lock: a tuple"""
+        return self.renderer_expander_routes
 
     # CV outputs as sources
 
@@ -1436,6 +1734,17 @@ class ModulationManager:
             key = (zctrl.processor.id, zctrl.symbol)
         except AttributeError:
             key = None
+        if getattr(zctrl, "is_mpe_target", False):
+            if not (native or rendered):
+                return "a per-voice (MPE) target takes the renderer's sources only (ZM modulators, CV outputs)"
+            if not self.renderer_running():
+                return "needs the modulation renderer (zynmod)"
+            if native and source.kind != "cv":
+                return "control outputs as sources come in a later version"
+            chain = getattr(zctrl.processor, "chain", None)
+            if self.expander_of(getattr(chain, "chain_id", None)) is None:
+                return "no MPE expander on this chain (attach a modulation chain in poly mode to it)"
+            return ""
         zm_target = self._zm_param_target(zctrl) if not cv_target else None
         if not (cv_target or native or rendered):
             # a Python source (a lane, a ZM modulator without the renderer)
@@ -1686,7 +1995,8 @@ class ModulationManager:
 
     def _loop_reason(self, src_client, tgt_client, pairs, graph, extra_sources=()):
         sources = {s for s, _ in pairs} | {src_client} | set(extra_sources)
-        targets = {t for _, t in pairs} | {tgt_client}
+        # (the synths the MPE expanders feed are the renderer's targets too)
+        targets = {t for _, t in pairs} | {tgt_client} | set(self._r_extra_targets)
         for t in sorted(targets):
             hit = self._reachable(graph, t) & sources
             if hit:
@@ -1716,7 +2026,8 @@ class ModulationManager:
     def _paths_signature(self):
         """What binding_path() reads from the renderer's configuration (a change: the paths changed)"""
         return (frozenset(self._r_bindings), tuple(sorted(self._r_loops.items())),
-                tuple(sorted(self._r_edges.items())))
+                tuple(sorted(self._r_edges.items())), tuple(sorted((k, v[1]) for k, v in self._r_exp.items())),
+                tuple(sorted(self._r_xrefused.items())))
 
     def _sync_renderer_locked(self, r):
         from zynlibs.zynmod import zynmod
@@ -1765,6 +2076,23 @@ class ModulationManager:
             source = self.sources.get(b.source_id)
             if zm_param(b) and self._is_cv_source(source) and src_port(source)[0]:
                 extra.add(self._source_client(source))
+
+        # MPE expanders (docs/zynmod.md "MPE expander"): the poly modulation chains'; each reads its instrument
+        # chain's MIDI (ZynMidiRouter) and feeds its synth, which is then a target of the renderer
+        want_x = {}     # modulation chain id => (instrument chain, synth processor, (voices, legato))
+        if hasattr(r, "add_expander"):
+            for mcid, (mchain, ichain, voices, legato) in self.poly_configs().items():
+                want_x[mcid] = (ichain, ichain.synth_slots[0][0],
+                                (max(1, min(zynmod.MPE_MAX_VOICES, voices)), legato))
+
+        def synth_client(proc):
+            try:
+                return proc.get_jackname(True) or getattr(proc.engine, "jackname", None) or f"proc:{proc.id}"
+            except Exception:
+                return f"proc:{getattr(proc, 'id', None)}"
+        if want_x:
+            extra.add("ZynMidiRouter")
+        self._r_extra_targets = frozenset(synth_client(x[1]) for x in want_x.values())
         self._r_extra_clients = frozenset(extra)
 
         for rank, b in enumerate(self.bindings):
@@ -1796,11 +2124,51 @@ class ModulationManager:
             want_t[(b.proc_id, z.port_symbol)] = z
             want_b[key] = (b, rank, source, z)
 
+        # The expanders' synths mustn't feed one of the renderer's sources (a loop: refused)
+        xrefused = {}
+        if want_x:
+            if graph is None:
+                graph = self._graph()
+            src_clients = {self._source_client(source) for source, _ in want_s.values()} | extra
+            for mcid, (ichain, synth, cfg) in list(want_x.items()):
+                client = synth_client(synth)
+                hit = (self._reachable(graph, client) - {client}) & src_clients
+                if hit:
+                    xrefused[mcid] = (f"feedback loop: {client} feeds {sorted(hit)[0]}, which the modulation renderer "
+                                      f"reads, so the MPE expander can't feed it")
+                    if mcid not in self._r_xrefused:
+                        logging.warning(f"MPE expander of chain {mcid} not made: {xrefused[mcid]}")
+                    del want_x[mcid]
+            self._r_extra_targets = frozenset(synth_client(x[1]) for x in want_x.values())
+        self._r_xrefused = xrefused
+        x_chain = {x[0].chain_id: mcid for mcid, x in want_x.items()}
+        poly_procs = {pid for pid, proc in want_z.items()
+                      if getattr(getattr(proc, "chain", None), "chain_id", None) in want_x
+                      and getattr(proc.engine, "kind", None) in POLY_ZM_KINDS}
+
+        # Per-voice targets: the renderer's sources => an expander's synth's "mpe:" targets
+        want_mb = {}    # binding key => (binding, rank, source, zctrl)
+        want_mt = {}    # (proc_id, symbol) => (zctrl, modulation chain id)
+        for rank, b in enumerate(self.bindings):
+            if not is_mpe_symbol(b.symbol):
+                continue
+            source = self.sources.get(b.source_id)
+            ok, sport = src_port(source)
+            if not ok or self.source_scale(source) is None:
+                continue
+            z = self._resolve(b.proc_id, b.symbol)
+            mcid = x_chain.get(getattr(getattr(z, "processor", None), "chain_id", None))
+            if z is None or mcid is None or z.processor is not want_x[mcid][1]:
+                continue
+            want_s[source.id] = (source, sport)
+            want_mt[(b.proc_id, b.symbol)] = (z, mcid)
+            want_mb[(b.source_id, b.proc_id, b.symbol)] = (b, rank, source, z)
+
         # Ring targets: the renderer's sources => controllers of jalvs with an automation ring
         want_rb = {}    # binding key => (binding, rank, source, zctrl)
         want_rt = {}    # (proc_id, symbol) => (zctrl, engine)
         for rank, b in enumerate(self.bindings):
-            if is_cv_symbol(b.symbol) or zm_param(b):
+            if is_pseudo_symbol(b.symbol) or zm_param(b):
                 continue
             source = self.sources.get(b.source_id)
             ok, sport = src_port(source)
@@ -1921,9 +2289,35 @@ class ModulationManager:
                     n_cv += 1
 
         removed = False
-        for key in [k for k in self._r_bindings if k not in want_b and k not in want_rb and k not in want_pb]:
+        for key in [k for k in self._r_bindings
+                    if k not in want_b and k not in want_rb and k not in want_pb and k not in want_mb]:
             r.remove_binding(self._r_bindings.pop(key)[0])
             removed = True
+        # expanders gone or moved to another chain (their per-voice targets and bindings go with them)
+        for mcid, (slot, icid, cfg) in list(self._r_exp.items()):
+            want = want_x.get(mcid)
+            if want is not None and want[0].chain_id == icid:
+                continue
+            r.remove_expander(slot)
+            del self._r_exp[mcid]
+            for tkey, (tslot, config, z) in list(self._r_mtargets.items()):
+                if config[0] == slot:
+                    del self._r_mtargets[tkey]
+                    for key in [k for k in self._r_bindings if (k[1], k[2]) == tkey]:
+                        del self._r_bindings[key]
+                    z.mod_offset = None
+            removed = True
+        # per-voice targets gone
+        for tkey, (tslot, config, z) in list(self._r_mtargets.items()):
+            want = want_mt.get(tkey)
+            xentry = self._r_exp.get(want[1]) if want is not None else None
+            if want is None or want[0] is not z or xentry is None or xentry[0] != config[0]:
+                r.remove_target(tslot)
+                del self._r_mtargets[tkey]
+                for key in [k for k in self._r_bindings if (k[1], k[2]) == tkey]:
+                    del self._r_bindings[key]
+                z.mod_offset = None
+                removed = True
         # ZM parameter targets gone (or their modulator replaced)
         for tkey, (slot, config, z) in list(self._r_ptargets.items()):
             zentry = self._r_zm.get(tkey[0])
@@ -2001,6 +2395,32 @@ class ModulationManager:
             if midi != entry[1]:
                 r.set_zm_midi(entry[0], midi[1])
                 self._r_zm[pid] = (entry[0], midi, proc)
+        # New expanders, their parameters; the poly modulators follow them
+        for mcid, (ichain, synth, cfg) in want_x.items():
+            entry = self._r_exp.get(mcid)
+            if entry is None:
+                slot = r.add_expander()
+                if slot < 0:
+                    logging.warning(f"The modulation renderer has no MPE expander left for chain {mcid}")
+                    continue
+                entry = self._r_exp[mcid] = (slot, ichain.chain_id, None)
+            if entry[2] != cfg:
+                r.set_expander_param(entry[0], "voices", cfg[0])
+                r.set_expander_param(entry[0], "legato", 1 if cfg[1] else 0)
+                self._r_exp[mcid] = (entry[0], entry[1], cfg)
+        for pid, (zslot, xslot) in list(self._r_zm_exp.items()):
+            if pid not in self._r_zm or self._r_zm[pid][0] != zslot or pid not in poly_procs:
+                del self._r_zm_exp[pid]
+                if pid in self._r_zm and self._r_zm[pid][0] == zslot:
+                    r.set_zm_expander(zslot, -1)
+        for pid in poly_procs:
+            zentry = self._r_zm.get(pid)
+            xentry = self._r_exp.get(want_z[pid].chain.chain_id)
+            if zentry is None or xentry is None:
+                continue
+            if self._r_zm_exp.get(pid) != (zentry[0], xentry[0]):
+                r.set_zm_expander(zentry[0], xentry[0])
+                self._r_zm_exp[pid] = (zentry[0], xentry[0])
         for source in self.sources.values():
             if getattr(source, "renderable", False):
                 proc = self._zm_proc(source)
@@ -2122,19 +2542,40 @@ class ModulationManager:
                     self._r_ptargets[tkey] = (entry[0], config, z)
                 r.set_base(entry[0], z.value)
             z.mod_renderer = self
-        for key, (b, rank, source, z) in list(want_b.items()) + list(want_rb.items()) + list(want_pb.items()):
+        for tkey, (z, mcid) in want_mt.items():
+            xentry = self._r_exp.get(mcid)
+            if xentry is None:
+                continue
+            zmap = zynmod.map_of(z)
+            config = (xentry[0], zmap.key())
+            entry = self._r_mtargets.get(tkey)
+            if entry is None:
+                slot = r.add_mpe_target(xentry[0], z.mpe_dim, z.mpe_cc, zmap, z.value)
+                if slot < 0:
+                    logging.warning(f"The modulation renderer has no per-voice target left for {tkey}")
+                    continue
+                self._r_mtargets[tkey] = (slot, config, z)
+            else:
+                if entry[1] != config:
+                    r.set_target_map(entry[0], zmap)
+                    self._r_mtargets[tkey] = (entry[0], config, z)
+                r.set_base(entry[0], z.value)
+        for key, (b, rank, source, z) in (list(want_b.items()) + list(want_rb.items()) + list(want_pb.items())
+                                          + list(want_mb.items())):
             s_entry = self._r_sources.get(source.id)
             if is_cv_symbol(b.symbol):
                 t_entry = self._r_targets.get((b.proc_id, z.port_symbol))
+            elif key in want_mb:
+                t_entry = self._r_mtargets.get((b.proc_id, b.symbol))
             elif key in want_pb:
                 t_entry = self._r_ptargets.get((b.proc_id, b.symbol))
             else:
                 t_entry = self._r_rtargets.get((b.proc_id, b.symbol))
             if s_entry is None or t_entry is None:
                 continue
-            config = (b.curve, b.mode, b.lo, b.hi, rank, s_entry[0], t_entry[0])
+            config = (b.curve, b.mode, b.lo, b.hi, rank, b.reduce, s_entry[0], t_entry[0])
             entry = self._r_bindings.get(key)
-            if entry is not None and entry[1][5:] != config[5:]:
+            if entry is not None and entry[1][6:] != config[6:]:
                 r.remove_binding(entry[0])
                 entry = None
             depth = self._scaled_depth(b, self.source_scale(source))
@@ -2144,9 +2585,13 @@ class ModulationManager:
                     logging.warning(f"The modulation renderer has no binding left for {key}")
                     continue
                 self._r_bindings[key] = (slot, config)
+                if b.reduce != "last" and hasattr(r, "set_binding_reduce"):
+                    r.set_binding_reduce(slot, b.reduce)
             else:
                 if entry[1] != config:
                     r.update_binding(entry[0], b.curve, b.mode, b.lo, b.hi, rank)
+                    if entry[1][5] != b.reduce and hasattr(r, "set_binding_reduce"):
+                        r.set_binding_reduce(entry[0], b.reduce)
                     self._r_bindings[key] = (entry[0], config)
                 r.set_depth(entry[0], depth)
         r.commit(0)
@@ -2159,6 +2604,11 @@ class ModulationManager:
         self._r_owned = frozenset(self._r_rtargets) | frozenset(self._r_ptargets)
         self._resync_t = monotonic()
         self._push_tempo(r)
+        self._set_chain_expanders({entry[1]: mcid for mcid, entry in self._r_exp.items()})
+        xroutes = tuple(sorted((entry[1],) + tuple(r.expander_ports(entry[0])) for entry in self._r_exp.values()))
+        if xroutes != self.renderer_expander_routes:
+            self.renderer_expander_routes = xroutes
+            self._request_routes(midi=True)
         midi_routes = tuple(sorted(((spec, r.midi_in_port(slot)) for spec, slot in self._r_midi.items()), key=repr))
         if midi_routes != self.renderer_midi_routes:
             self.renderer_midi_routes = midi_routes
@@ -2214,7 +2664,7 @@ class ModulationManager:
             return False
         self._mon_t = now
         resync = self.sources_watched(now) != self._r_watching
-        if self._r_bindings and now - self._resync_t >= RESYNC_TIME:
+        if (self._r_bindings or self._r_exp) and now - self._resync_t >= RESYNC_TIME:
             # the graph may have changed (loops, order edges), a jalv restarted (a new area)
             resync = True
         for slot, engine, gen, fd in list(self._r_areas.values()):
@@ -2255,6 +2705,7 @@ class ModulationManager:
         targets = [(tkey, slot, self.cv_targets.get(tkey)) for tkey, (slot, _) in list(self._r_targets.items())]
         targets += [(("ring",) + tkey, slot, z) for tkey, (slot, _, z) in list(self._r_rtargets.items())]
         targets += [(("ring",) + tkey, slot, z) for tkey, (slot, _, z) in list(self._r_ptargets.items())]
+        targets += [(("ring",) + tkey, slot, z) for tkey, (slot, _, z) in list(self._r_mtargets.items())]
         for tkey, slot, z in targets:
             m = mon_t.get(slot)
             if z is None or m is None or not m.active:
@@ -2333,7 +2784,7 @@ class ModulationManager:
         scales = {}     # source id => its modulation chain's amount, None: held (once per tick)
         for b in self.bindings:
             source = sources.get(b.source_id)
-            if source is None or getattr(source, "native", False) or is_cv_symbol(b.symbol) \
+            if source is None or getattr(source, "native", False) or is_pseudo_symbol(b.symbol) \
                     or (b.proc_id, b.symbol) in owned:
                 # the renderer's (or nobody's): never computed here
                 continue

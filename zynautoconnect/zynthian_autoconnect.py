@@ -999,6 +999,37 @@ def add_renderer_midi_routes(required_routes):
             required_routes[dst].add(src)
 
 
+def add_renderer_expander_routes(required_routes):
+    """MPE expanders (docs/zynmod.md "MPE expander"): an instrument chain with an expander gets its
+    MIDI through it. Whatever would feed the chain's synth (its zmop, its last MIDI tool, other chains'
+    MIDI) goes into the expander's input (zynmod:mpe_in_N) instead, and the synth gets the expander's
+    output (zynmod:mpe_out_N) only. Without the expander the routes are the usual ones again."""
+    try:
+        modulation = getattr(state_manager, "modulation", None)
+        get = getattr(modulation, "get_renderer_expander_routes", None)
+        routes = get() if callable(get) else ()
+    except Exception as e:
+        logger.warning(f"Can't get the MPE expanders' routes => {e}")
+        return
+    for chain_id, xin, xout in routes:
+        chain = chain_manager.get_chain(chain_id)
+        if chain is None or not chain.synth_slots or not xin or not xout:
+            continue
+        if xin not in required_routes:
+            continue
+        proc = chain.synth_slots[0][0]
+        jackname = proc.get_jackname(True)
+        if not jackname:
+            continue
+        dst_ports = jclient.get_ports(jackname, is_midi=True, is_input=True)
+        if not dst_ports:
+            continue
+        dst = dst_ports[0].name
+        srcs = required_routes.get(dst, set())
+        required_routes[xin] |= {src for src in srcs if src != xout}
+        required_routes[dst] = {xout}
+
+
 def midi_autoconnect():
     """Connect all expected MIDI routes"""
 
@@ -1211,6 +1242,9 @@ def _midi_autoconnect():
 
     # The modulation renderer's MIDI inputs (ZM modulators, docs/zynmod.md "M2b")
     add_renderer_midi_routes(required_routes)
+
+    # MPE expanders in instrument chains' MIDI paths (docs/zynmod.md "MPE expander")
+    add_renderer_expander_routes(required_routes)
 
     # Add zynseq to MIDI input devices
     idev = state_manager.get_zmip_step_index()

@@ -31,17 +31,15 @@ from zyngine import zynthian_engine
 from zyngine import zynthian_controller
 from zyngine.zynthian_signal_manager import zynsigman
 from zynlibs.zynaudioplayer import *
+from zynlibs.zynseq import notelanes
 from zynlibs.zynseq.notelanes import *  # note lanes: constants, the curves' evaluation
 
 def declare_string_functions(libseq):
     """ctypes declarations of the libseq functions that return a new string per call, which the caller frees with
     libseq.freeState() (see take_string()). The result is a c_void_p: a c_char_p would be copied and the pointer lost."""
-    for name in ("getState", "getPatternState", "convertToJson", "convertPattern", "getNoteLanesJson",
-                 "getPatternLanesJson"):
+    for name in ("getState", "getPatternState", "convertToJson", "convertPattern"):
         getattr(libseq, name).restype = ctypes.c_void_p
     libseq.getPatternState.argtypes = [ctypes.c_uint32]
-    libseq.getNoteLanesJson.argtypes = [ctypes.c_uint32]
-    libseq.getPatternLanesJson.argtypes = [ctypes.c_uint32]
     libseq.convertToJson.argtypes = [ctypes.c_char_p]
     libseq.convertPattern.argtypes = [ctypes.c_char_p]
     libseq.freeState.argtypes = [ctypes.c_void_p]
@@ -234,23 +232,7 @@ class zynseq(zynthian_engine):
             self.libseq.getEventDataAt.argtypes = [ctypes.c_uint32, ctypes.POINTER(event_data)]
             self.libseq.getBufferEventDataAt.argtypes = [ctypes.c_uint32, ctypes.POINTER(event_data)]
             self.libseq.getNoteData.argtypes = [ctypes.c_uint32, ctypes.c_uint8, ctypes.POINTER(event_data)]
-            # Note lanes
-            self.libseq.getNoteLanesId.argtypes = [ctypes.c_uint32, ctypes.c_uint8]
-            self.libseq.getNoteLanesId.restype = ctypes.c_uint32
-            self.libseq.setNoteLanesId.argtypes = [ctypes.c_uint32, ctypes.c_uint8, ctypes.c_uint32]
-            self.libseq.setNoteLanesId.restype = ctypes.c_bool
-            self.libseq.setNoteLanesIdList.argtypes = [ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32), ctypes.c_uint32]
-            self.libseq.setNoteLanesIdList.restype = ctypes.c_uint32
-            self.libseq.addNoteLanesJson.argtypes = [ctypes.c_char_p]
-            self.libseq.addNoteLanesJson.restype = ctypes.c_int64
-            self.libseq.evalNoteLanes.argtypes = [ctypes.c_uint32, ctypes.c_uint8, ctypes.c_float, ctypes.c_float]
-            self.libseq.evalNoteLanes.restype = ctypes.c_float
-            self.libseq.setPatternLanesJson.argtypes = [ctypes.c_uint32, ctypes.c_char_p]
-            self.libseq.setPatternLanesJson.restype = ctypes.c_bool
-            self.libseq.patternHasNoteLanes.argtypes = [ctypes.c_uint32]
-            self.libseq.patternHasNoteLanes.restype = ctypes.c_bool
-            for func in ("getNoteLanesCount", "getNoteLanesRetired", "getNoteLanesBytes"):
-                getattr(self.libseq, func).restype = ctypes.c_uint32
+            notelanes.declare(self.libseq)   # note lanes (clip lanes)
             self.libseq.setNoteData.argtypes = [ctypes.c_uint32, ctypes.c_uint8, ctypes.POINTER(event_data)]
             #self.libseq.getNoteData.restype = ctypes.c_int32
             self.libseq.getNoteDuration.restype = ctypes.c_float
@@ -712,16 +694,11 @@ class zynseq(zynthian_engine):
     def add_note_lanes(self, lanes):
         """Add a curve set (dict, see empty_note_lanes) to libseq's store. Returns its id: 0 for a set without
         breakpoints (= none), None if refused (the store full)"""
-        if not lanes:
-            return 0
-        id = self.libseq.addNoteLanesJson(bytes(dumps(lanes), "utf-8"))
-        return None if id < 0 else id
+        return notelanes.add_set(self.libseq, lanes)
 
     def get_note_lanes_by_id(self, id):
         """The curve set of an id as a dict (with "id"), None for 0 / unknown"""
-        if not id:
-            return None
-        return loads(take_string(self.libseq, self.libseq.getNoteLanesJson(id)))
+        return notelanes.get_set(self.libseq, id)
 
     def get_note_lanes(self, step, note):
         """The curve set of the note starting at step (a dict with "id"), None if it has none"""
@@ -740,17 +717,14 @@ class zynseq(zynthian_engine):
         id = self.add_note_lanes(lanes)
         if id is None:
             return None
-        keys = sorted(keys)[:event_key_buffer_size]
-        for i, k in enumerate(keys):
-            event_key_buffer[i] = k
-        return self.libseq.setNoteLanesIdList(id, event_key_buffer, len(keys))
+        return notelanes.apply_set(self.libseq, keys, id)
 
     def get_pattern_lanes(self, pattern):
         """A pattern's lane definitions: {"polyPressure": bool, "lanes": [{"name", "bipolar", "rest"}, ...]}"""
-        return loads(take_string(self.libseq, self.libseq.getPatternLanesJson(pattern)))
+        return notelanes.get_defs(self.libseq, pattern)
 
     def set_pattern_lanes(self, pattern, defs):
-        return bool(self.libseq.setPatternLanesJson(pattern, bytes(dumps(defs), "utf-8")))
+        return notelanes.set_defs(self.libseq, pattern, defs)
 
     def get_pattern_selection(self, pattern, step1, step2, note1, note2):
         """ Get event indexes from pattern in the specified step & note range.

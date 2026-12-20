@@ -1,7 +1,8 @@
 // The pattern editor's toolbar buttons, shared by every theme (PatternToolbar.qml places them).
 // touch (the daw layout, docs/qt-daw-actions.md "The toolbar"): left SELECT (held: all notes) and,
 // while selecting, + ADD / − REMOVE (what a drag does), COPY, CUT, DEL, EDIT (the note edit
-// overlay), CLEAR; right [new notes (the CC view: the CC lane)] [CC / NOTES] [PATTERN] (the pattern
+// overlay), CLEAR; right [new notes (the CC view: the CC lane; Lanes mode: SHAPE, the note lane menu)]
+// [LANES] [CC / NOTES] [PATTERN] (the pattern
 // options, as OPT); the title between them. Buttons of at least the finger size; play, record,
 // undo / redo are the bar's.
 // The keypad layout (classic's toolbar, transport): ▶ ●, undo, redo (held: all), CC / notes, the
@@ -43,10 +44,14 @@ Item {
         ToolButton { text: "Redo"; onTapped: root.pe.redo(); onHeld: root.pe.redoAll() }
         ToolButton { text: root.pe.ccMode ? "Notes" : "CC"; baseWidth: 80; onTapped: root.pe.toggleCcMode() }
         ToolButton {
-            text: root.pe.ccMode ? root.pe.ccTitle : root.pe.entryText
+            visible: !root.pe.ccMode
+            text: "Lanes"; baseWidth: 80; on: root.pe.lanesMode; onTapped: root.pe.toggleLanesMode()
+        }
+        ToolButton {
+            text: root.pe.ccMode ? root.pe.ccTitle : (root.pe.lanesMode ? "Shape" : root.pe.entryText)
             keepCase: true
-            baseWidth: 230
-            onTapped: root.pe.ccMode ? root.pe.pickCc() : root.pe.entryOptions()
+            baseWidth: root.pe.lanesMode ? 90 : 230
+            onTapped: root.pe.ccMode ? root.pe.pickCc() : (root.pe.lanesMode ? root.pe.lanesMenu() : root.pe.entryOptions())
         }
         ToolButton {
             visible: !root.pe.ccMode
@@ -124,12 +129,20 @@ Item {
         ToolButton {
             // the new notes' values (the note edit overlay); the CC view: the CC lane (its list).
             // Narrower while selecting: the room goes to the selection's tools
-            text: root.pe.ccMode ? root.pe.ccTitle : root.pe.entryText
+            text: root.pe.ccMode ? root.pe.ccTitle : (root.pe.lanesMode ? "Shape" : root.pe.entryText)
             keepCase: true
-            baseWidth: root.pe.selectMode ? 130 : 230
-            onTapped: root.pe.ccMode ? root.pe.pickCc() : root.pe.entryOptions()
+            baseWidth: root.pe.lanesMode ? 90 : (root.pe.selectMode ? 130 : 230)
+            onTapped: root.pe.ccMode ? root.pe.pickCc() : (root.pe.lanesMode ? root.pe.lanesMenu() : root.pe.entryOptions())
         }
-        ToolButton { text: root.pe.ccMode ? "Notes" : "CC"; baseWidth: 80; onTapped: root.pe.toggleCcMode() }
+        // While selecting, one of LANES / CC (the room goes to the selection's tools): LANES in the Lanes mode
+        ToolButton {
+            visible: !root.pe.ccMode && (!root.pe.selectMode || root.pe.lanesMode)
+            text: "Lanes"; baseWidth: 80; on: root.pe.lanesMode; onTapped: root.pe.toggleLanesMode()
+        }
+        ToolButton {
+            visible: !(root.pe.selectMode && root.pe.lanesMode)
+            text: root.pe.ccMode ? "Notes" : "CC"; baseWidth: 80; onTapped: root.pe.toggleCcMode()
+        }
         ToolButton { text: "Pattern"; baseWidth: 100; onTapped: root.pe.menu() }
     }
 

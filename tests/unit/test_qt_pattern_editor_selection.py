@@ -442,7 +442,8 @@ def test_the_editors_menu_keeps_its_own_entries(pe, monkeypatch):
     pe.lib.getProgramChange = lambda step: 0xFF
     pe.lib.getBeatsInPattern = lambda pattern: 16
     labels = [o[0] for o in pe.pattern_menu().options()]
-    assert labels[:4] == ["Edit CC", "Length (4 bars)", "Steps/Beat (4)", "Quantization (DISABLED)"]
+    assert labels[:5] == ["Edit CC", "Note lanes (per-note curves)", "Length (4 bars)", "Steps/Beat (4)",
+                          "Quantization (DISABLED)"]
     for entry in ("Scale (Custom - None)", "Transpose pattern", "Grid zoom", "Clear pattern ALL", "Load pattern",
                   "Export to SMF", "New note values", "Undo all"):
         assert entry in labels

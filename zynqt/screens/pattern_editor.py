@@ -16,6 +16,7 @@ from zyngui.zynthian_pated_data import (CHORD_MODES, CHORDS, NOTE_NAMES, NOTE_PA
 from zyngui.zynthian_midi_learn_data import automate_zctrl
 from zynlibs.zynseq import zynseq
 from zynqt import multitouch
+from zynqt.screens.pattern_lanes import PatternLanes
 from zynqt.screens.pattern_menu import PatternMenu
 
 # Edit modes (zynthian_gui_pated_base): what the knobs and SELECT do
@@ -79,6 +80,7 @@ class PatternEditor(QObject):
     zoomChanged = Signal()
     windowChanged = Signal()        # the controller's window to show (show_window)
     noteEditChanged = Signal()      # the note edit overlay: shown, its values
+    lanesChanged = Signal()         # the note lanes mode on / off
 
     def __init__(self, ui, parent=None):
         super().__init__(parent)
@@ -115,6 +117,7 @@ class PatternEditor(QObject):
         self.cc_cursor = 0          # step
         self.cc_row = 60            # the value row of the cursor (zynthian_gui_pated_base: selected_cell [0, 60])
         self.cc_show_all = False    # the CC knob also offers CCs without a controller (V5 knob 0 bold)
+        self.lanes_mode = False     # the note lanes under the grid (clip lanes, PatternLanes)
         self.select_mode = False    # block edit mode: touch selects a block instead of adding notes
         self.edit_mode = EDIT_MODE_NONE
         self.edit_param = 0         # EDIT_PARAM_TITLES index
@@ -150,6 +153,7 @@ class PatternEditor(QObject):
         # selection pointing at the old one. QML evaluates the bindings when it creates the
         # (hidden) screen: reading the pattern then crashed in Pattern::getControlValue.
         self._shown = False
+        self.note_lanes = PatternLanes(self)
 
     # Screen (ZynUI): shown / hidden
 
@@ -425,7 +429,7 @@ class PatternEditor(QObject):
         return [{"step": e.position + e.offset, "row": row_of[e.val1_start], "duration": e.duration,
                  "velocity": e.val2_start, "label": note_label(e), "muted": note_muted(e),
                  "stutter": e.stut_speed, "stutterFx": e.stut_velfx, "stutterMuted": stutter_muted(e),
-                 "selected": e.get_key() in self.selected_events}
+                 "selected": e.get_key() in self.selected_events, "lanes": bool(e.lanes)}
                 for e in self._events if e.val1_start in row_of]
 
     @Property(int, notify=playheadChanged)
@@ -498,8 +502,42 @@ class PatternEditor(QObject):
     def ccCursor(self):
         return self.cc_cursor
 
+    # Note lanes (clip lanes, PatternLanes): the lane area under the grid
+
+    @Property(QObject, constant=True)
+    def noteLanes(self):
+        return self.note_lanes
+
+    @Property(bool, notify=lanesChanged)
+    def lanesMode(self):
+        return self.lanes_mode
+
+    @Slot()
+    def toggleLanesMode(self):
+        self.set_lanes_mode(not self.lanes_mode)
+
+    def set_lanes_mode(self, on):
+        if on == self.lanes_mode:
+            return
+        if on and self.cc_mode:
+            self.toggleCcMode()
+        self.lanes_mode = on
+        if self.edit_mode != EDIT_MODE_NONE:
+            self.set_edit_mode(EDIT_MODE_NONE)
+        self.lanesChanged.emit()
+        self.note_lanes.changed.emit()
+        self.patternChanged.emit()   # the title
+        self.modeChanged.emit()      # the knob hints
+
+    @Slot()
+    def lanesMenu(self):
+        self.note_lanes.menu()
+
     @Slot()
     def toggleCcMode(self):
+        if not self.cc_mode and self.lanes_mode:
+            self.lanes_mode = False
+            self.lanesChanged.emit()
         self.cc_mode = not self.cc_mode
         if self.edit_mode != EDIT_MODE_NONE:
             self.set_edit_mode(EDIT_MODE_NONE)
@@ -1336,7 +1374,9 @@ class PatternEditor(QObject):
     def knobHints(self, edit_mode, cc_mode):
         """What each knob (by index) does in this edit mode, as zynpot / _cc_zynpot: short texts
         for themes that show them next to the knobs (v4); bind with editMode and ccMode"""
-        if cc_mode:
+        if self.lanes_mode and not cc_mode and edit_mode == EDIT_MODE_NONE:
+            slots = ["lane", "time", "value", "point"]
+        elif cc_mode:
             slots = ["CC" if edit_mode == EDIT_MODE_NONE else "", "zoom",
                      "value" if edit_mode == EDIT_MODE_NONE else "",
                      "undo/redo" if edit_mode == EDIT_MODE_HISTORY else "step" if edit_mode == EDIT_MODE_NONE else ""]
@@ -1395,7 +1435,7 @@ class PatternEditor(QObject):
                      71: "Resonance", 72: "Release", 73: "Attack", 74: "Cutoff", 91: "Reverb", 92: "Tremolo",
                      93: "Chorus", 94: "Detune"}
             return f"{title} (MIDI {names[self.cc_num]})" if self.cc_num in names else title
-        return f"{title}: {'Chords' if self.chord_mode else 'Notes'}"
+        return f"{title}: {'Lanes' if self.lanes_mode else 'Chords' if self.chord_mode else 'Notes'}"
 
     def _cursor_note_data(self):
         step, row = self.cursor
@@ -1967,6 +2007,10 @@ class PatternEditor(QObject):
         order = zynthian_gui_config.layout.get("ctrl_order", (0, 1, 2, 3))
         return order[n] if n < len(order) else n
 
+    def _lanes_keys(self):
+        """The knobs and keys edit the note lanes (Lanes mode, no edit mode, not with ALT's undo keys)"""
+        return self.lanes_mode and not self.cc_mode and self.edit_mode == EDIT_MODE_NONE and not self.ui.alt_mode
+
     def _history_keys(self):
         return (self.ui.alt_mode and self.edit_mode == EDIT_MODE_NONE) or self.edit_mode == EDIT_MODE_HISTORY
 
@@ -1981,6 +2025,14 @@ class PatternEditor(QObject):
             return
         if self.cc_mode:
             self._cc_navigate(what)
+            return
+        if self._lanes_keys() and what in ("left", "right", "up", "down", "select", "select_bold"):
+            if what in ("left", "right"):
+                self.note_lanes.zynpot(3, 1 if what == "right" else -1)
+            elif what in ("up", "down"):
+                self.note_lanes.zynpot(2, 1 if what == "up" else -1)
+            else:
+                self.note_lanes.select(what == "select_bold")
             return
         if what in ("left", "right"):
             if self._history_keys():
@@ -2034,6 +2086,11 @@ class PatternEditor(QObject):
             return self._nedit_zynpot(i, d)
         if self.cc_mode:
             return self._cc_zynpot(i, d)
+        if self._lanes_keys():
+            for slot in range(4):
+                if i == self._ctrl(slot):
+                    self.note_lanes.zynpot(slot, d)
+            return True
         m = self.edit_mode
         if i == self._ctrl(1):
             if m == EDIT_MODE_SINGLE:
@@ -2080,6 +2137,9 @@ class PatternEditor(QObject):
             # The CC editor has no block / note edit modes (zynthian_gui_pated_cc.set_edit_mode)
             if t == "S":
                 self._cc_navigate("select")
+            return True
+        if self._lanes_keys():
+            self.note_lanes.select(t == "B")
             return True
         m = self.edit_mode
         if t == "S":

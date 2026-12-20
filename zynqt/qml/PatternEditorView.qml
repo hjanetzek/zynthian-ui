@@ -26,7 +26,9 @@ Rectangle {
     // zynthian_gui_pated_base geometry
     readonly property int gridWidth: Math.floor(width * 0.91)
     readonly property int keyWidth: width - gridWidth
-    readonly property int gridHeight: height - playheadHeight
+    // Note lanes (Lanes mode): their area under the play ruler, the grid shorter by it
+    readonly property int laneHeight: pe.lanesMode && !pe.ccMode ? Math.max(96, Math.round(height * 0.32)) : 0
+    readonly property int gridHeight: height - playheadHeight - laneHeight
     readonly property int baseRowHeight: Math.floor(gridHeight / 16)
     readonly property int baseStepWidth: Math.floor(gridWidth / Math.min(16, steps))
     readonly property int maxRowHeight: Math.floor(gridHeight / 6)
@@ -554,7 +556,10 @@ Rectangle {
                     property bool velocityMode: false
                     property bool durationMode: false
                     onReleased: (mouse) => {
-                        if (!held)
+                        if (!held && root.pe.lanesMode) {
+                            // Lanes mode: a tap only focuses the note (the cursor, onPressed)
+                        }
+                        else if (!held)
                             root.pe.toggleNote(start[0], start[1])
                         else if (!dragged)
                             root.pe.touchBold(start[0], start[1])
@@ -638,6 +643,19 @@ Rectangle {
                 }
             }
         }
+    }
+
+    // Note lanes
+    PatternNoteLanes {
+        visible: root.laneHeight > 0
+        y: root.gridHeight + root.playheadHeight
+        width: root.width
+        height: root.laneHeight
+        pe: root.pe
+        keyWidth: root.keyWidth
+        stepWidth: root.stepWidth
+        contentX: grid.contentX
+        steps: root.steps
     }
 
     // CC view

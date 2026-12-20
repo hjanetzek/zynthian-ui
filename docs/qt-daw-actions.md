@@ -235,6 +235,51 @@ the options list (classic's toolbar).
   and OK on the real libzynseq), `tests/unit/test_qt_pattern_toolbar.py` (the toolbar per theme and
   layout offscreen, the overlay's taps).
 
+### Note lanes: per-note curves (clip lanes, 2026-12-20)
+
+Per-note automation curves drawn in the pattern editor (design: zynthian-stuff `research/2026-12-20-per-note-
+modulation-and-clip-lanes-design.md` §3; data: zynseq's note lanes, `zynlibs/zynseq/notelanes.h`). Up to 4 lanes per
+note, up to 64 breakpoints each, in steps from the note's start (or stretched over its duration), 16-bit values.
+Lane 1 plays as **polyphonic key pressure** while the note sounds (the pattern option "Send lane 1 as poly
+pressure", on by default): a synth that takes poly pressure follows it per key, and with **per-note modulation**
+(docs/zynmod.md) the MPE expander turns it into each voice's MPE pressure. Lanes 2-4 are stored (and drawn) for the
+coming bridge to zynmod's "Clip lane" sources.
+
+```
+[SELECT]  Pattern 1 (A1) — Chromatic                    [SHAPE] [LANES] [CC] [PATTERN]
+┌──────── the grid (shorter by the lane area) ─────────────────────────────────────────┐
+│ notes with curves have a dot at their start                                         │
+├───┬──────────────────────────────────────────────────────────────────────────────────┤
+│1 2│ 1 Pressure → poly pressure · 3 notes                       +0.75 st  20 %  Curve │
+│3 4│   the curves of the active lane, from the focused note's start                   │
+└───┴──────────────────────────────────────────────────────────────────────────────────┘
+```
+
+- **LANES** (toolbar; the pattern menu "Note lanes (per-note curves)" in every layout) shows the lane area under
+  the play ruler: about a third of the view (at least 96 px); the grid keeps its zoom (pinch, knob) and scroll,
+  the lane area follows them. CC and Lanes exclude each other. In Lanes mode a tap on a note focuses it (the
+  cursor) instead of removing it; SELECT and its rectangles work as before.
+- **What is edited:** the selected notes, else the cursor's note. Their curves are drawn from the focused note's
+  start (the cursor's note, else the first selected): the focused one bright with its breakpoints over the note's
+  extent, the others dim, the focused note's other lanes faint. **Every edit makes one curve set and gives it to
+  all of them** (a group edit; libzynseq shares the set, a later single-note edit splits it off).
+- **Touch:** a drag draws freehand (simplified into breakpoints on release, Ramer-Douglas-Peucker, 1/128 of the
+  range; it replaces the breakpoints between its ends); a drag from a breakpoint moves it (one undo step at the
+  release); a tap selects a breakpoint or adds one; a long press on one removes it.
+- **Tabs 1-4** in the piano roll's column; the lane's name in the area's title.
+- **SHAPE** (toolbar): the presets **Rise, Fall, Swell, Vibrato, Flat** (over the focused note's duration),
+  "Stretch to note length" (converts the positions so the curve stays, then follows duration changes), clear
+  the lane / all lanes; the lane's name, bipolar, and "Send lane 1 as poly pressure".
+- **Knobs** (Lanes mode, no edit mode): 0 the lane, 1 the selected breakpoint's time (quarter steps), 2 its value,
+  3 the breakpoint (past the ends: the previous / next note). **SELECT** adds a breakpoint a step after the
+  selected one (at the curve's value), **bold SELECT** cycles its segment's shape (step, linear, curve). Arrows:
+  left / right the breakpoint, up / down the value.
+- Undo / redo, copy / paste, the note edit overlay's transpose and duration, pattern copies keep the curves.
+- Code: `zynqt/screens/pattern_lanes.py` (`PatternLanes`, `pe.noteLanes`), `zynqt/qml/PatternNoteLanes.qml`,
+  `zynlibs/zynseq/notelanes.py` (the evaluation as the player's, presets, simplification). Tests:
+  `tests/native/zynseq/test_pattern_editor_lanes.py`, `test_note_lanes.py`, `test_note_lanes_play.py`.
+- Tk keeps the data (its edits go through libzynseq, which keeps the curves); no Tk lane editor.
+
 ## Arranger
 
 | action | kit (V5) | touch | bar |

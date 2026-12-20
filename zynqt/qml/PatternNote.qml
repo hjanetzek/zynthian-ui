@@ -1,6 +1,6 @@
 // A note in the pattern editor's grid (an event of PatternEditor.events): the note brighter with
 // velocity, faded if it never plays, its stutter (ticks: retriggers, rising or falling with its
-// velocity effect) and its play / stutter frequency or chance as a label
+// velocity effect), its play / stutter frequency or chance as a label, a dot when it has note lanes
 import QtQuick
 
 Rectangle {
@@ -43,6 +43,18 @@ Rectangle {
             color: noteItem.decoColor
             opacity: noteItem.modelData.stutterMuted ? 0.3 : 0.6
         }
+    }
+    // Note lanes: a dot at the start of a note with curves
+    Rectangle {
+        visible: !!noteItem.modelData.lanes
+        x: 2
+        y: 2
+        width: Math.max(4, Math.min(8, noteItem.height / 3))
+        height: width
+        radius: width / 2
+        color: Theme.marker
+        border.color: noteItem.decoColor
+        border.width: 1
     }
     Text {
         visible: text !== ""

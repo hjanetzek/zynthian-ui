@@ -39,6 +39,7 @@ class Pe(QObject):
     playing = _p("playing", False)
     recording = _p("recording", False)
     ccMode = _p("ccMode", False)
+    lanesMode = _p("lanesMode", False)
     ccTitle = _p("ccTitle", "CC 1")
     entryText = _p("entryText", "Vel 100  Dur 1")
     selectRemove = _p("selectRemove", False)
@@ -180,16 +181,16 @@ def test_the_toolbar_by_theme_and_layout(tmp_path, theme):
     r = run(tmp_path, theme)
     daw, sel = r["daw/0"], r["daw/1"]
     # the daw layout: every theme, no transport or undo / redo (the bar's), finger-sized; the
-    # selection's tools at the left, [new notes] [CC] [PATTERN] right-aligned
-    assert daw["texts"] == ["Select", "Vel 100  Dur 1", "CC", "Pattern"]
+    # selection's tools at the left, [new notes] [LANES] [CC] [PATTERN] right-aligned
+    assert daw["texts"] == ["Select", "Vel 100  Dur 1", "Lanes", "CC", "Pattern"]
     assert sel["texts"] == ["Select", "+ Add", "Copy", "Cut", "Del", "Edit 2", "Clear", "Vel 100  Dur 1", "CC",
-                            "Pattern"]
+                            "Pattern"]   # (LANES only in the Lanes mode while selecting: the room)
     assert daw["minw"] >= daw["finger"] and daw["h"] >= 40
     assert daw["right"] == sel["right"] == 792 and not daw["overlap"] and not sel["overlap"]
     if theme in ("classic", "enterprise", "galactica"):
         # the keypad layout: classic's toolbar as before (EASE and galactica build on classic)
-        assert r["keypad/0"]["texts"] == ["▶ Play", "● Rec", "Undo", "Redo", "CC", "Vel 100  Dur 1", "Select",
-                                          "Menu"]
+        assert r["keypad/0"]["texts"] == ["▶ Play", "● Rec", "Undo", "Redo", "CC", "Lanes", "Vel 100  Dur 1",
+                                          "Select", "Menu"]
         assert r["keypad/1"]["texts"][-4:] == ["Copy", "Cut", "Del", "Menu"] and r["keypad/0"]["h"] == 48
     else:
         assert r["keypad/0"]["h"] == 0 and r["keypad/0"]["texts"] == []

@@ -120,6 +120,10 @@ class PatternMenu:
         # _PATTERN (no heading)
         if ed is not None:
             add("Edit Notes" if cc else "Edit CC", ed.toggleCcMode)
+            if not cc:
+                add("Hide note lanes" if ed.lanes_mode else "Note lanes (per-note curves)", ed.toggleLanesMode)
+                if ed.lanes_mode:
+                    add("Note lane shapes and settings", ed.lanesMenu)
         opts += self.shape_entries()
         if cc:
             interp = bool(ls.getInterpolateCC(ed.cc_num))

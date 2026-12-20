@@ -212,7 +212,8 @@ def test_removing_a_chain_drops_its_bindings(state_manager, mod_chain):
 def test_removing_a_zm_modulator_drops_its_bindings_and_sources(state_manager, mod_chain):
     sm, m = state_manager, state_manager.modulation
     proc, sid = zm(sm, "Note")
-    assert [s.id for s in proc.zm_sources] == [f"zm:{proc.id}:{o}" for o in ("gate", "velocity", "pitch", "aftertouch")]
+    assert [s.id for s in proc.zm_sources] == [f"zm:{proc.id}:{o}" for o in ("gate", "velocity", "pitch", "aftertouch",
+                                                                         "keytrack", "release_vel", "age", "random")]
     m.add_binding(f"zm:{proc.id}:velocity", level(mod_chain), depth=0.3)
     assert sm.chain_manager.remove_processor(proc.chain_id, proc)
     assert m.get_bindings() == [] and not [s for s in m.sources if s.startswith(f"zm:{proc.id}:")]

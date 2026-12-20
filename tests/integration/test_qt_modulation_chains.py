@@ -98,7 +98,7 @@ def test_add_modulation_offers_the_zm_modulators(state_manager, plugins):
     cm.add_chain(1, midi_chan=0)
     cats = cm.filtered_engines_by_cat("Modulator")
     assert "ZM/LFO" in cats["LFO"] and "ZM/Random" in cats["Random"] and set(cats["MIDI"]) == {"ZM/CC", "ZM/Note"}
-    assert "ZM/Envelope" in cats["Envelope"]
+    assert "ZM/Envelope" in cats["Envelope"] and "ZM/Slew" in cats["Utility"]
     screen, entries = add_chain_entries(cm)
     e = entries["Modulation"]
     e["action"](e)
@@ -118,7 +118,7 @@ def test_add_modulation_offers_the_zm_modulators(state_manager, plugins):
     ce.status["engine"] = "ZM/Note"
     step, (cid, note) = ce.next_step()
     assert step == "done" and cid == chain_id and cm.get_chain(chain_id).get_modulators() == [lfo, note]
-    assert len(note.zm_sources) == 4
+    assert len(note.zm_sources) == 8
 
 
 def test_chain_options_of_a_modulation_chain(plugins):

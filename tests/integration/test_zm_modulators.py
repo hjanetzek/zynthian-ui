@@ -128,7 +128,7 @@ def test_amount_and_hold_through_the_tick(state_manager, cm, synth, monkeypatch)
 def test_chain_control_pages_and_removal(state_manager, cm, synth):
     m = state_manager.modulation
     note = cm.add_zm_modulator("Note")
-    assert list(note.get_ctrl_screens()) == ["MIDI Note"]
+    assert list(note.get_ctrl_screens()) == ["MIDI Note", "Note age & random"]
     rnd = cm.add_zm_modulator("Random")
     assert list(rnd.get_ctrl_screens()) == ["Random", "Random options"]
     assert [z.symbol for z in rnd.get_ctrl_screen("Random options")] == ["polarity", "seed", "retrigger"]

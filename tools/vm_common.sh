@@ -405,3 +405,66 @@ vm_pw_login() {
 		sleep 5
 	done
 }
+
+# Testing builds on Arch overlays (tools/vm_new.sh --testing / testing NAME; docs/qemu-testing.md
+# "Testing packages"): arch-builds publishes the testing builds of dev work (zynthian-ui-testing,
+# from zynthian-ui's branch testing, with the dev-only native libs) into its repository; each
+# provides and conflicts its release package and is in the pacman group zynthian-testing (arch-builds
+# d3aec56, device-testing's rule). Discovery: the group's members; while the group isn't published,
+# every arch-builds package named *-testing. Installed by name (not the group: pacman's group prompt
+# would read "y" as a selection), with the installed arch-builds packages upgraded too (the newest
+# dependencies, e.g. uniwidgets), except the release packages the testing ones replace. `yes |`
+# answers the conflict prompts (replace zynthian-ui; --noconfirm answers N there), --overwrite '*'
+# the files sync_ui.sh copied, --needed keeps it idempotent. The kiosk session restarts only when it
+# ran (test_vm.sh's VMs have it stopped). NAME/testing records it (vm.env is rewritten by
+# arch-builds' vm.sh at every start): the time and the installed versions; list shows "[testing]".
+vm_testing_group=zynthian-testing
+
+# vm_testing_script: the root shell script that does it in the VM (sh -s); its last line
+# "TESTING-PKGS: <pkg> <version> ..."
+vm_testing_script() {
+	echo "set -eu; group=$vm_testing_group"
+	cat <<'SCRIPT'
+pacman -Sy >/dev/null
+pkgs=$(pacman -Sgq "$group" 2>/dev/null || true)
+src="group $group"
+if [ -z "$pkgs" ]; then
+	pkgs=$(pacman -Slq arch-builds | grep -- '-testing$' || true)
+	src="arch-builds' *-testing packages: no group $group published yet"
+fi
+[ -n "$pkgs" ] || { echo "no testing packages found (group $group, arch-builds *-testing)" >&2; exit 1; }
+echo "testing packages ($src): $(echo $pkgs)"
+# the installed arch-builds packages (newest versions), but not those the testing ones replace
+upg=
+for p in $(pacman -Slq arch-builds); do
+	pacman -Qq "$p" >/dev/null 2>&1 || continue
+	case " $(echo $pkgs) " in *" $p "* | *" $p-testing "*) continue ;; esac
+	upg="$upg $p"
+done
+greetd=0
+! systemctl -q is-active greetd || greetd=1
+# (yes ends with SIGPIPE when pacman is done)
+yes | pacman -S --needed --overwrite '*' $pkgs $upg
+if [ $greetd = 1 ]; then
+	systemctl restart greetd
+	echo "kiosk session (greetd) restarted"
+else
+	echo "kiosk session (greetd) wasn't running: left stopped"
+fi
+echo "TESTING-PKGS: $(pacman -Q $pkgs | tr '\n' ' ' | sed 's/ $//')"
+SCRIPT
+}
+
+# vm_testing_wait SSHPORT SECONDS: until zynthian's UI websocket (8370 in the VM) listens again
+vm_testing_wait() {
+	sleep 3
+	i=0
+	until vm_ssh "$1" 'ss -Hltn "sport = :8370" | grep -q .' 2>/dev/null; do
+		i=$((i + 2))
+		[ $i -lt "$2" ] || { echo "zynthian not up after $2 s (websocket 8370; journalctl -b in the VM)" >&2; return 1; }
+		sleep 2
+	done
+}
+
+# vm_testing_of DIR: the testing packages recorded in DIR/testing (empty: not a testing VM)
+vm_testing_of() { [ -f "$1/testing" ] && sed -n 's/^packages=//p' "$1/testing" | head -n 1; }

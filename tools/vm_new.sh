@@ -8,6 +8,8 @@ Usage: vm_new.sh [options] --owner WHO --purpose TEXT [new] NAME
                                          create $ZYN_VM_BASE/NAME (overlay of the current base) and
                                          start it headless (prints the ports)
        vm_new.sh [options] start NAME    start an existing one
+       vm_new.sh testing NAME            Arch: switch an existing overlay to the testing packages
+                                         (as --testing; started first if stopped)
        vm_new.sh stop NAME               shut it down (sudo poweroff, then kill)
        vm_new.sh rm NAME                 kill it (no shutdown) and delete its directory
        vm_new.sh list (or ls)            the overlays of all distros: distro, owner, purpose, state,
@@ -42,6 +44,13 @@ test), who runs it and why. Existing VMs keep working (only new checks the name;
               ...); root login; ports SSH 2800+N, webconf 9200+N, KasmVNC 9400+N, OSC udp
               1800+N; new/start wait until zynthian is up (docs/zynthianos-vm.md)
   --no-start  create only
+  --testing   Arch only: after the start, install arch-builds'"'"' testing builds of dev work (the
+              pacman group zynthian-testing, e.g. zynthian-ui-testing with the dev-only native
+              libs; before the group is published: every arch-builds *-testing package) and
+              upgrade the installed arch-builds packages, restart the kiosk session, wait for
+              zynthian and print the versions (log: NAME/testing.log). Idempotent; NAME/testing
+              records it, list shows "[testing]" before the purpose. Then sync_ui.sh --vm NAME -R
+              puts the work tree on top (docs/qemu-testing.md "Testing packages")
 Nura only (--distro nura):
   -B FILE     the base version (default: base-current, resolved to its version file at creation:
               later base updates leave existing overlays alone)
@@ -63,12 +72,13 @@ tools_dir=$(cd "$(dirname "$0")" && pwd)
 
 usage() { printf '%s\n' "$usage_text"; exit "${1:-0}"; }
 
-start=1 base_file= opt_ssh= opt_web= opt_ws= runopts=
+start=1 testing=0 base_file= opt_ssh= opt_web= opt_ws= runopts=
 cmd= name_arg= port_kind= distro=${ZYN_VM_DISTRO:-} arch_opts= idle_hours=
 # Options anywhere (before or after NAME); after "ssh NAME" the rest is the command
 while [ $# -gt 0 ]; do
 	case $1 in
 		--no-start) start=0 ;;
+		--testing) testing=1 ;;
 		-B) base_file=$2; shift ;;
 		-p) opt_ssh=$2; shift ;;
 		-w) opt_web=$2; shift ;;
@@ -88,7 +98,7 @@ while [ $# -gt 0 ]; do
 		*)
 			if [ -z "$cmd" ]; then
 				case $1 in
-					start | stop | rm | list | ssh | port | idle | new) cmd=$1 ;;
+					start | stop | rm | list | ssh | port | idle | new | testing) cmd=$1 ;;
 					ls) cmd=list ;;
 					*) cmd=new name_arg=$1 ;;
 				esac
@@ -119,6 +129,29 @@ if [ "$cmd" = new ]; then
 	vm_meta_check "$vm_owner" "$vm_purpose"
 fi
 
+# arch_testing: the testing packages into the running Arch overlay $name_arg (vm_common.sh
+# vm_testing_script), then NAME/testing
+arch_testing() {
+	d=$(vm_dir_of "$name_arg")
+	# shellcheck disable=SC1091
+	. "$d/vm.env"
+	echo "$name_arg: installing the testing packages (log: $d/testing.log) ..."
+	if ! vm_testing_script | vm_ssh "$SSH_PORT" 'sudo sh -s' > "$d/testing.log" 2>&1; then
+		tail -n 20 "$d/testing.log" >&2
+		die "$name_arg: installing the testing packages failed ($d/testing.log)"
+	fi
+	grep '^testing packages' "$d/testing.log" || true
+	pk=$(sed -n 's/^TESTING-PKGS: //p' "$d/testing.log" | tail -n 1)
+	if grep -q '^kiosk session (greetd) restarted' "$d/testing.log"; then
+		echo "$name_arg: kiosk session restarted, waiting for zynthian ..."
+		vm_testing_wait "$SSH_PORT" 240 || die "$name_arg: zynthian didn't come back after the testing packages"
+	else
+		echo "$name_arg: kiosk session not running (left stopped)"
+	fi
+	printf 'installed=%s\npackages=%s\n' "$(date -Iseconds)" "$pk" > "$d/testing"
+	echo "$name_arg: testing packages installed: $pk"
+}
+
 # Arch VMs: arch-builds' tools/vm.sh does the work (the same VM root, overlays and vm.env format;
 # defaults as ours: 4G, 4 CPUs, 800x480, a silent sound card (vm.sh's own); later options win)
 arch_main() {
@@ -136,12 +169,22 @@ arch_main() {
 			[ $start = 1 ] || return 0
 			;;
 		start) ;;
+		testing)
+			# shellcheck disable=SC2086 # several options
+			[ -n "$(vm_pid "$(vm_dir_of "$name_arg")")" ] ||
+				arch_vm start "$name_arg" -m 4G -c 4 -R 800x480 $arch_opts >/dev/null
+			arch_testing
+			return
+			;;
 		stop | rm) arch_vm "$cmd" "$name_arg"; return ;;
 	esac
 	# shellcheck disable=SC2086 # several options
 	arch_vm start "$name_arg" -m 4G -c 4 -R 800x480 $arch_opts >/dev/null
 	. "$(vm_dir_of "$name_arg")/vm.env"
-	echo "$name_arg: ready (Arch, PID $(vm_pid "$(vm_dir_of "$name_arg")"))"
+	[ "$cmd$testing" != new1 ] || arch_testing
+	t=
+	[ -z "$(vm_testing_of "$(vm_dir_of "$name_arg")")" ] || t=", testing packages"
+	echo "$name_arg: ready (Arch$t, PID $(vm_pid "$(vm_dir_of "$name_arg")"))"
 	echo "  ssh:     ssh -p $SSH_PORT user@127.0.0.1   (or: tools/vm_new.sh ssh $name_arg)"
 	echo "  webconf: http://localhost:$WEB_PORT"
 	echo "  ws:      ws://localhost:$WS_PORT   (tools/zynctl.sh --vm $name_arg ...)"
@@ -239,6 +282,9 @@ if [ -n "$name_arg" ] && [ "$cmd" != new ] && [ -f "$(vm_dir_of "$name_arg")/vm.
 	distro=$d
 fi
 distro=${distro:-$vm_default_distro}
+if [ "$distro" != arch ] && { [ $testing = 1 ] || [ "$cmd" = testing ]; }; then
+	die "--testing / testing NAME: Arch overlays only (arch-builds' testing packages; this is $distro)"
+fi
 if [ "$distro" = arch ] && [ "$cmd" != list ] && [ "$cmd" != idle ]; then
 	arch_main "$@"
 	exit 0
@@ -391,6 +437,7 @@ case $cmd in
 				[ $state = running ] && [ "${act:-0}" -le "$limit" ] || continue
 			fi
 			p=$(vm_purpose_of "$dir") || p=
+			[ ! -f "$dir/testing" ] || p="[testing] ${p:--}"
 			# tab-separated: purposes have spaces
 			printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(basename "$dir")" "$d" "${OWNER:-?}" "${p:--}" "$state" \
 				"$(vm_ago "$(vm_created "$dir")")" "$(vm_ago "$act")" "$SSH_PORT $WEB_PORT ${WS_PORT:-| $KASM_PORT $OSC_PORT}"

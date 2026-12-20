@@ -250,8 +250,12 @@ modulation chain one whose strip is an **MM** processor, the **modulation strip*
   modulations ("The chain pane", below).
 - **The modulation matrix** ("The modulation matrix", below): main menu "Modulation", the chain
   options' "Modulated by..." / "Modulation...".
-- Not yet: presets of ZM modulators, the chain manager's modulation layer (M4/M5), the strip
-  optional in the mixer.
+- **Voices (poly):** chain options "Voices (...)" of a modulation chain: mono, or poly attached to an
+  instrument chain whose synth has the MPE flag (an MPE expander, [zynmod.md](zynmod.md) "MPE
+  expander"), the voice count, legato; offered while the renderer can run expanders. The synth then
+  has per-voice targets ("MPE pitch", "MPE pressure", "MPE timbre (CC74)": controller options "MPE
+  targets..."). An instrument chain's options toggle its engine's MPE flag ("MPE synth").
+- Not yet: presets of ZM modulators, the strip optional in the mixer.
 
 ## The binding model
 
@@ -267,6 +271,7 @@ model, UI independent: `zyngui/zynthian_mod_graph.py` (design §2.1, step M3; te
   | `renderer-cv` (`PATH_CV`) | a CV output or a rendered ZM output to a CV input | `exact` |
   | `renderer-ring` (`PATH_RING`) | a CV output or a rendered ZM output to a jalv controller through its automation ring | `exact` with the order edge, `+P` without (no order port, or the jalv feeds one of the renderer's sources: a loop) |
   | `renderer-param` (`PATH_PARAM`) | a rendered ZM output or a CV output to a ZM modulator's controller (a cascade inside the renderer, [zynmod.md](zynmod.md) "M2b") | `exact` |
+  | `renderer-mpe` (`PATH_MPE`) | a rendered ZM output or a CV output to a synth's per-voice target (an MPE expander: per voice from its poly modulators, [zynmod.md](zynmod.md) "MPE expander") | `exact` |
   | `tick` (`PATH_TICK`) | a Python source (lanes; ZM modulators without the renderer), or a rendered ZM output to a controller the renderer can't write (the monitor's value) | `tick` (about 10-25 ms) |
   | `routed` (`PATH_ROUTED`) | reserved: a direct JACK connection (patch chains, design §3) | |
 
@@ -506,7 +511,12 @@ module zynmod's native rendering (M2b, [zynmod.md](zynmod.md) "M2b") mirrors.
   newest one still held; the last release closes the gate). A polyphonic allocator (an MPE
   channel per voice, design §4.2) replaces it later without touching the models.
 - **Binding storage unchanged:** polyphony is a property of the source's chain and its delivery,
-  not of the binding.
+  not of the binding (a binding from a poly source to a mono target only adds its reduction,
+  `"reduce"`).
+- **Poly (the MPE expander):** `PolyAllocator` (N voices, an MPE member channel each; oldest free
+  voice, else the oldest note stolen; sustain; legato option) and `ExpanderInput` (the expander's
+  voice events) mirror the native ones for the parity tests; poly modulators run natively only
+  ([zynmod.md](zynmod.md) "MPE expander").
 
 ## Rates
 
@@ -599,7 +609,10 @@ Every ZS3 (and so a snapshot's `zs3-0`) gets a `"modulation"` key, next to its M
 - Bases are the controllers' saved values, as before. CV inputs (renderer targets) aren't
   controllers of their processor: their bases are in `"cv_bases"` (`{"<proc id>:<port symbol>":
   value}`, only when there are any), and their bindings' targets are `[proc id, "cv:<symbol>"]`
-  ([zynmod.md](zynmod.md) "Phase 1").
+  ([zynmod.md](zynmod.md) "Phase 1"). Per-voice targets of an MPE expander's synth likewise:
+  `[proc id, "mpe:pitch"]` (also `pressure`, `timbre`), their bases in `"mpe_bases"`
+  (`{"<proc id>:<name>": value}`). A binding from a poly source to a mono target stores its reduction
+  when not the default: `"reduce": "max"` or `"sum"`.
 - **No sources** (since M2): their owners bring them back (a ZM modulator is a processor of its
   modulation chain, with its controllers in the ZS3's processor states; plugin CV outputs come
   from the port cache). Older snapshots' `"sources"` key (the former built-in LFOs and MIDI CCs,
@@ -638,6 +651,7 @@ Every ZS3 (and so a snapshot's `zs3-0`) gets a `"modulation"` key, next to its M
 | `renderer_running()`, `refresh_port_sources()`, `cv_target(proc_id, symbol)`, `cv_targets_of(processor)`, `poll_renderer()`, `renderer_stats()`, `renderer_owns(zctrl)`, `renderer_area_info(proc_id)` | the native renderer: CV sources, CV inputs, jalv controllers through the ring ([zynmod.md](zynmod.md)) |
 | `source_strip(source)`, `source_scale(source)`, `effective_depth(b)`, `is_held(b)`, `strip_changed(mm)`, `chain_activity(chain)` | modulation chains: a source's strip, its amount (None: held), a binding's effective depth, a strip changed, a chain's activity |
 | `binding_path(b)`, `generation`, `add_listener(fn)`, `remove_listener(fn)` | the binding model: a binding's path, latency and reason; the change signal ("The binding model") |
+| `poly_supported()`, `mpe_chains()`, `poly_configs()`, `poly_changed()`, `expander_of(chain_id)`, `expander_info(mod_chain_id)`, `poly_refusal(mod_chain_id)`, `is_poly_source(source)`, `mpe_target(proc_id, name)`, `mpe_targets_of(processor)`, `set_binding_reduce(b, reduce)`, `get_renderer_expander_routes()` | MPE expanders: poly modulation chains, per-voice targets, reductions ([zynmod.md](zynmod.md) "MPE expander") |
 | `stats` | ticks, sends, deferred sends, tick time |
 
 The Qt UI's learn UX is below ("UX"); scripts can drive the manager through `tools/zyninject.sh`.

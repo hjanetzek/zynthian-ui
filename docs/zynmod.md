@@ -8,8 +8,9 @@ LV2 parameters through jalv's automation ring, phase 2; later MIDI CC). The desi
 `research/2026-12-18-lv2-modulation-renderer-design.md`.
 
 This file describes what exists so far: phase 0 (metadata, autoconnect, the model), phase 1
-(the renderer with CV => CV bindings), phase 2 (CV => jalv controllers through the ring) and
-M2b (the ZM modulators rendered natively, with MIDI at its frames and the JACK transport).
+(the renderer with CV => CV bindings), phase 2 (CV => jalv controllers through the ring),
+M2b (the ZM modulators rendered natively, with MIDI at its frames and the JACK transport) and the
+MPE expander (polyphonic modulation: per-voice ZM modulators delivered to LV2 synths as MPE).
 
 ## Phase 0: port metadata, autoconnect, the model
 
@@ -629,3 +630,169 @@ VCA Lin; notes through a virtual ALSA MIDI device:
   1024-frame cycle (21.3 ms) an LFO 21-23 µs (about 0.1 % of the period; libm's `sin` per sample),
   Random 10 µs, MIDI note 3 µs; a binding to a CV input about 3 µs more. 32 LFOs: 0.67 ms per cycle
   (3 % of a core on this x86 host; a Pi is several times slower: measure there).
+
+## MPE expander: polyphonic modulation through MPE
+
+A modulation chain in **poly mode** is attached to one instrument chain whose synth takes MPE. It
+becomes an **MPE expander** in that chain's MIDI path, ahead of the synth: the renderer gives every
+note a voice and an MPE member channel, runs the chain's ZM modulators **per voice**, and sends the
+notes plus each voice's pitch bend, channel pressure and CC74 (timbre), frame-stamped, to the synth.
+Design: zynthian-stuff `research/2026-12-19-modulation-chains-and-graph-design.md` §4 and its
+"Polyphony decisions" (MPE's three dimensions are enough for now; our own CLAP host comes later).
+
+```
+  chain's zmop (or last MIDI tool) ─► zynmod:mpe_in_N ─┐ allocator: a voice (member channel) per note;   ┌─► zynmod:mpe_out_N ─► synth:midi_in
+  (ZynMidiRouter:chK_out)                              │ per-voice ZM modulators => per-voice targets;  │   (notes on channels 2..N+1,
+                                                       └ incoming expression added ─────────────────────┘    bend / pressure / CC74 per voice)
+```
+
+### The library
+
+- **Expanders:** `zynmod_expander_add()` registers `mpe_in_N` and `mpe_out_N` (up to 4 expanders),
+  `zynmod_expander_remove()`. Parameters (`zynmod_expander_set_param`, atomic fast path,
+  `ZYNMOD_EP_*`): voices (1..15, the synth's polyphony), legato, the synth's member bend range (48),
+  a plain input's bend range (2; an input RPN 0 sets its channel's), an MPE input's member bend range
+  (48), the input mode (auto, plain, MPE), the update step (64 frames), the release tail (3000 ms).
+  `zynmod_expander_info()`: events in and out, expression events, drops, steals, MCMs sent, the
+  output's connections, each voice's note and state. ABI version 4.
+- **Zone setup:** the expander owns the synth's zone. It sends the MCM (RPN 6 on channel 1: the
+  lower zone with one member per voice, then the null RPN) at the start, when the voice count
+  changes, when its output gets connected (a restarted synth: the configuration side counts the
+  port's connections after a JACK graph change) and on request (`zynmod_expander_send_mcm`). After
+  an MCM every voice's expression is sent again.
+- **The allocator** (`zynmod_voices.c`, `ZM_ALLOC_POLY` behind the `zm_alloc_*` functions; the mono
+  allocator stays for mono chains). Notes are keyed by input channel and note. A note takes the
+  **oldest free voice** (released longest ago; never used counts as oldest, lowest index first);
+  with none free it **steals the voice whose note started first** (held or sustained alike): the
+  order of synths that allocate "oldest released, then oldest held" (AMYX's note_id-keyed voices),
+  so at the same voice count the expander's voices and the synth's stay together. A steal sends the
+  old note's note off before the new note on, on the same channel. The same key again restarts its
+  voice. The **sustain pedal** keeps released keys' voices busy (their note offs go out at the key
+  release, their gates stay open, the voice is free again when the pedal lifts), so a sustained
+  voice's channel isn't reused. **Legato** (option): a steal doesn't restart the modulators, and a
+  voice whose note is released takes the newest stolen note still held (legato), as the mono
+  allocator returns to a held note. All notes off (CC 120/123) closes every voice. Python mirrors it
+  (`zynmod_modulators.PolyAllocator`, event by event).
+- **Per-voice modulators:** `zynmod_zm_set_expander(zm, x)`: a ZM modulator follows the expander's
+  voices (`-1`: mono). LFO and Random keep a position per voice (retrigger restarts the voice at its
+  note's frame, at the LFO's phase), Random a seed per voice (`zynmod_voice_seed(seed, voice)`, from
+  the chain's stored seed), MIDI note gate, velocity, pitch and aftertouch per voice. Parameters are
+  shared. MIDI CC stays mono (a CC is the channel's). Only the voices that sound (held, sustained, in
+  their release tail) and the newest voice are rendered; the others' clocks are kept as Python's
+  (anchored at their first read).
+- **Per-voice targets:** `zynmod_target_mpe(x, dim, cc, map, base)`: pitch (the value in semitones,
+  sent as the member channel's bend over the synth's bend range), pressure and CCs (0..1; CC74 is
+  timbre), up to 3 more CCs per expander. A binding from the expander's poly source applies **per
+  voice** with its depth, curve, mode and limits (the same maths, `render_chunk`, with the voice's
+  values); other renderer sources apply the same to every voice.
+- **Reductions:** a poly source bound to a mono target (a CV input, a ring target, a ZM parameter;
+  the tick reads the monitor) reads the voices by the binding's reduction
+  (`zynmod_binding_reduce`): **last** (default: the voice of the newest note, also the source's
+  monitor value), **max** or **sum** over the voices with an open gate (none: 0; a sum may leave the
+  range: the target's limits clamp). On the tick path the reduction is always "last".
+- **Incoming expression is combined, not lost:** each voice's output is the modulated value plus
+  the deviation of its incoming expression from rest (bend: 0, pressure: 0, CC74: 64), clamped:
+  `out = modulated + (incoming - rest)`. Without a target a dimension passes the incoming value.
+  - **Plain input** (a keyboard on any channels): each channel's bend (its bend range), channel
+    pressure and CC74 go to the voices playing that channel's notes, on their member channels (so a
+    keyboard's pitch wheel bends every note it plays: no master-channel bend, which AMYX's poly note
+    mode sends to its newest voice only, fixed in its 1.3.1); new notes start with their channel's
+    values; poly pressure goes to its key's voice.
+  - **MPE input** (lower zone; auto: when the input sends an MCM, or set): channel 1 is the master,
+    its bend, pressure, CC74 and RPN/NRPN traffic go to the synth's master channel; the members' as
+    plain channels (48 semitones). The input's MCM isn't passed on.
+  - Other channel messages (program change, CCs, the sustain pedal, all notes off) go to the output's
+    master channel (1); system messages unchanged.
+- **Frames and order:** notes go out at their input frame (0 frames: the expander runs in the same
+  JACK cycle, after the zmop, before the synth). A voice's expression goes before its note on at the
+  same frame (MPE's order), then at the update frames (every `step` frames of the JACK frame time)
+  when its 14- or 7-bit value changed, and at an incoming change's frame; for `tail_ms` after the
+  release, then nothing (no traffic from idle voices). At one frame: note offs and passed events,
+  expression, note ons.
+- **Removing an expander** ends its sounding notes (note offs and centred bends at the table swap).
+  Its output port stays registered until the callback left it (a JACK2 port not written in a cycle
+  may repeat its last events meanwhile: note offs, harmless).
+- **Offline and tests:** `zynmod_offline_expander_midi()`, `zynmod_offline_expander_output()`,
+  `zynmod_offline_capture_voices()`/`zynmod_offline_source_voice_values()`, `zynmod_alloc_run()` (the
+  allocators alone).
+
+### The manager and the UI
+
+- **The MPE flag** (`zynthian_lv2.is_mpe_engine(key, info)`): the engine config's `"MPE"` (chain
+  options "MPE synth" of an instrument chain: `chain_manager.set_engine_mpe()`, saved, kept through
+  rescans), else the built-in list `MPE_ENGINES` (Surge XT, OB-Xf, TAL U-No-LX-V2, Pianoteq, the AMYX
+  Modal Synth's URI). `chain.init_MPE()` uses it instead of the former hard-coded list.
+- **The strip's voice mode** (MM, offered while the renderer can run expanders): voice mode (mono,
+  poly), the attached chain (the instrument chains with the MPE flag; stored as the strip's own state,
+  `"poly_chain"`), voices, legato; controllers in ZS3s and snapshots. Chain options of a modulation
+  chain: "Voices (...)". In poly mode only the native ZM modulators run per voice; **LV2 modulators in
+  the chain stay mono** (shared by the voices); the UI says so.
+- **The manager** (`_sync_renderer`): one expander per poly chain (one per instrument chain: the first
+  wins), its LFO, Random and MIDI note modulators following it. Refused when the synth feeds one of
+  the renderer's sources (`poly_refusal()`: a loop, e.g. a synth sending controller feedback to
+  ZynMidiRouter); the synth counts as a renderer target in the CV loop check. While it runs the
+  instrument chain's zmop passes **all channels** (an MPE keyboard's members; `chain.set_mpe_expander`)
+  and `init_MPE` leaves the zone to the expander; the chain's own channel and zone come back without.
+- **Routes** (`get_renderer_expander_routes()`, autoconnect's `add_renderer_expander_routes`):
+  everything that would feed the synth's MIDI input (its zmop, its last MIDI tool, other chains' MIDI)
+  goes into `mpe_in_N`, and the synth gets `mpe_out_N` only. Without the expander the usual routes.
+- **Per-voice targets** on the synth: `mpe:pitch` ("MPE pitch", −12..12 semitones, base 0),
+  `mpe:pressure` ("MPE pressure", 0..1), `mpe:timbre` ("MPE timbre (CC74)", 0..1, base 64/127):
+  `MPETargetController` pseudo-controllers (`mpe_target()`, `mpe_targets_of(processor)` while the
+  expander runs; controller options "MPE targets...", the pickers). They take renderer sources only.
+  Path `renderer-mpe` (`PATH_MPE`), latency `exact`; without the expander "no MPE expander on its
+  chain". Bases stored as `"mpe_bases"`.
+- **Reductions:** a binding's `reduce` ("last", "max", "sum"; stored when not "last"), set in the
+  detail view's source options for a poly source (`set_binding_reduce()`).
+- **Fallback:** without libzynmod (or an older one, or `ZYNTHIAN_MODULATION_RENDERER=0`) poly mode
+  isn't offered and mono chains work as before; stored per-voice bindings stay, dormant.
+- **Where the modulators live:** the expander's core (allocator, per-voice rendering, MPE output) is
+  the renderer's and doesn't depend on the modulators being in a separate modulation chain, so
+  modulators hosted in the instrument chain itself ("local modulators") would only change the
+  manager's choice of which modulators follow the expander.
+
+### Tests
+
+- `tests/native/zynmod/test_mpe.py` (offline): the poly and mono allocators against Python event by
+  event (random streams over voices 1..15, channels, sustain, all notes off, legato), the stealing
+  order, legato steals and returns, sustain; per-voice LFO (all shapes), Random (per-voice seeds) and
+  MIDI note (with pressure) frame by frame equal to the Python models with N voices
+  (`ExpanderInput`); the MCM, notes on member channels with their release velocity, expression before
+  the note on, a pitch target's bends equal to the voice's LFO through the maths at the step frames,
+  incoming MPE combined (an MPE input's member bend, pressure and CC74; the master's bend passed),
+  reductions (last, max, sum), the release tail, a voice count change, a removed expander's note offs.
+- `test_jack.py`: a MIDI source => `mpe_in` => `mpe_out` => a recorder: every note on its member
+  channel at its own frame, its bend before it, expression at the step frames; the RT allocation check
+  now with an expander, poly modulators, per-voice targets, reductions and notes from a JACK client.
+  `stress.c` (TSan, ASan): expanders added, removed, parameters, per-voice targets, reductions, with
+  notes into every expander.
+- `tests/unit/test_mpe_expander.py`: the flag and `init_MPE`, the configuration in and out of poly
+  mode, one expander per chain, per-voice targets and their paths, renderer sources only, reductions,
+  the state round trip (bindings, bases, remap), the loop refusal, the graph model, pickers, the strip
+  (voice page only with expander support, its state), the fallback, autoconnect's routes.
+  `tests/integration/test_qt_modulation_chains.py`: the chain options' "Voices".
+
+### Measured (zynthian-stuff `results/2026-12-20-mpe-expander`)
+
+Arch VM (4 vCPUs, KVM), PipeWire, 48 kHz, 1024 frames; zynthian with this branch, AMYX Modal Synth
+(amyx c9f2a087, polyphony 4, poly note mode), a poly modulation chain with a ZM LFO (5.5 Hz,
+retrigger) => MPE pitch (depth 0.04: ±0.96 semitones) and a ZM Random (3 Hz, smoothing 0.6) => MPE
+timbre (depth 0.35); notes from a JACK player into `mpe_in_0`, a recorder on `mpe_out_0` and the synth's
+audio:
+
+- **Frames:** all 10 notes on their member channels (2..5) at exactly their input frames; every
+  voice's bend before its note on; all 27279 bend events at multiples of 64 frames or a note's frame;
+  the 5th and 6th notes of a fast run stole the oldest notes (note off, then the new note, on the same
+  channel).
+- **Independent voices:** a chord with the notes 1.75 LFO cycles apart: the four voices' bends differ
+  at 1867 of 1873 common update frames, their vibratos a quarter cycle apart; in the audio (an STFT
+  peak per note) each note's pitch swings ±86..96 cents (±96 expected) and the pitch tracks correlate
+  0.0 (a quarter cycle apart) or −1.0 (half a cycle).
+- **Traffic:** about 2850 events per second for four vibrating voices (bend changes at every update
+  frame, CC74 when its 7 bits change); none dropped.
+- **CPU** (zynmod's callback, mean per 1024-frame cycle, the scene's LFO + Random + two per-voice
+  targets): mono 37 µs, poly idle 50 µs, 1 voice 58, 2 voices 99, 4 voices 177, 8 voices 340,
+  15 voices 623 µs: about 40 µs per sounding voice (0.2 % of the period; 15 voices 2.9 %).
+- **Snapshot and ZS3 round trip:** the scene saved, the chains removed (the expander and its routes
+  gone), the snapshot loaded: the poly chain attached again, the expander running with its routes,
+  both bindings `renderer-mpe` exact; ZS3s with 2 and 4 voices recalled.

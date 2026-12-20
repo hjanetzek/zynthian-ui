@@ -332,6 +332,38 @@ An instrument chain whose synth has the MPE flag ("MPE synth" in its chain optio
   voices" under the synth and "LFO 1 ×4" for a per-voice modulator (the chain manager's rows too),
   the matrix "LFO 1 ×4 · per voice" (or "· mean" for a mono target).
 
+### Screens that send MPE
+
+A screen that plays a chain itself (an MPE touch keygrid, a pad grid) sends through the **UI MIDI
+input** (`lib_zyncore.ui_send_*`, `ui_send_midi_event`: ZynMidiRouter's `ZMIP_FAKE_UI`) and asks
+**`chain_manager.mpe_input_mode(chain)`** (chain, chain id or None: the active chain) how; channels
+0-based:
+
+- `{"mode": "mpe", "master": 0, "members": [1, …, 15], "channel": None, "shared": {…}}` when the
+  chain takes MPE: an MPE synth on **all channels** (init_MPE's lower zone, 15 members) or
+  **per-note modulation running with "MPE controller input"** (the expander reads channel 1 as the
+  master). Send each note on a member channel of its own, its pitch bend, channel pressure and CC74
+  there; zone-wide messages on the master.
+- `{"mode": "channel", "master": None, "members": [], "channel": ch, "shared": {}}` otherwise: plain
+  notes on the chain's channel (also per-note modulation without MPE input: its expander gives the
+  notes their voices). `channel` None, as for the UI keyboards (the active chain's channel 0..15,
+  else nothing), for a chain on all channels without MPE, without a MIDI channel or on the MIDI
+  master channel.
+
+What the router does with the UI input (checked in an Arch VM, 2026-12-20, AMYX Modal Synth):
+
+- **Channels arrive as sent.** The UI input isn't an "active chain" input: nothing is translated to
+  the active chain's channel and the active chain doesn't matter. A chain on all channels gets every
+  channel unchanged.
+- **The MIDI master channel** (webconf, `ZYNTHIAN_MIDI_MASTER_CHANNEL`,
+  `zynthian_gui_config.master_midi_channel`) is dropped from every input, the UI's too: it's left out
+  of `members`. With the master channel on 1 (0-based 0) the zone's master is dropped: `master` None,
+  only the members' per-note messages get through.
+- **Every chain hears the UI input:** a chain on a member's channel (or on all channels, or with MPE
+  controller input) plays that member's notes too, whatever chain is active. `shared` lists them by
+  channel (`{1: [chain_id, …]}`); a screen may leave those members out (MPE senders can use fewer
+  members, notes then share a channel's expression).
+
 ### "Add Modulator"'s destinations
 
 `modulator_destinations(chain_manager, zctrl)` (the one place of the rule):
@@ -882,7 +914,7 @@ Every ZS3 (and so a snapshot's `zs3-0`) gets a `"modulation"` key, next to its M
 | `source_strip(source)`, `source_scale(source)`, `effective_depth(b)`, `is_held(b)`, `strip_changed(mm)`, `chain_activity(chain)` | modulation chains: a source's strip (None for a local modulator's: amount 1, never held), its amount (None: held), a binding's effective depth, a strip changed, a chain's activity |
 | `modulator_moved(processor)` | a modulator moved to another chain (`chain_manager.move_modulator`): the renderer again, the generation |
 | `binding_path(b)`, `generation`, `add_listener(fn)`, `remove_listener(fn)` | the binding model: a binding's path, latency and reason; the change signal ("The binding model") |
-| `poly_supported()`, `poly_configs()`, `poly_changed()`, `expander_of(chain_id)`, `expander_info(chain_id)`, `poly_refusal(chain_id)`, `per_note_status(chain)`, `processor_voices(proc)`, `is_poly_source(source)`, `mpe_target(proc_id, name)`, `mpe_targets_of(processor)`, `set_binding_reduce(b, reduce)`, `get_renderer_expander_routes()`; `chain_manager.set_chain_per_note(chain_id, on, voices, legato, mpe_input)` | Per-note modulation: the chains' expanders, per-voice targets, reductions ([zynmod.md](zynmod.md) "Per-note modulation") |
+| `poly_supported()`, `poly_configs()`, `poly_changed()`, `expander_of(chain_id)`, `expander_info(chain_id)`, `poly_refusal(chain_id)`, `per_note_status(chain)`, `processor_voices(proc)`, `is_poly_source(source)`, `mpe_target(proc_id, name)`, `mpe_targets_of(processor)`, `set_binding_reduce(b, reduce)`, `get_renderer_expander_routes()`; `chain_manager.set_chain_per_note(chain_id, on, voices, legato, mpe_input)`, `chain_manager.mpe_input_mode(chain)` ([Screens that send MPE](#screens-that-send-mpe)) | Per-note modulation: the chains' expanders, per-voice targets, reductions ([zynmod.md](zynmod.md) "Per-note modulation") |
 | `stats` | ticks, sends, deferred sends, tick time |
 
 The Qt UI's learn UX is below ("UX"); scripts can drive the manager through `tools/zyninject.sh`.

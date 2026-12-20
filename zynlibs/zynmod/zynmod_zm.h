@@ -58,6 +58,10 @@ typedef struct {
     int rvel;                   /* the last release's velocity, -1: none yet */
     double t_on;                /* the last note on's time (note age) */
     uint32_t count;             /* note ons so far (per-note random: the hash's cycle) */
+    int rnd_have;               /* the random output's last value for (rnd_seed, rnd_count): a cache */
+    int32_t rnd_seed;
+    uint32_t rnd_count;
+    double rnd_val;
 } zm_note_voice;
 
 /* A slew voice (SlewModel): the input it moves to (x), from y0 at t0 */

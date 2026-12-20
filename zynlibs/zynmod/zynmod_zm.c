@@ -266,7 +266,7 @@ static inline int clampi(int v, int lo, int hi) {
 }
 
 /* NoteModel.value: voice vo's outputs at sample i (time t) into o[] (NULL: not needed) */
-static inline void note_write(const zm_note_voice* v, int vo, const zm_params* p, uint32_t i, double t,
+static inline void note_write(zm_note_voice* v, int vo, const zm_params* p, uint32_t i, double t,
                               double* const* o) {
     int have = v->note >= 0;
     if (o[ZYNMOD_ZO_GATE])
@@ -308,8 +308,15 @@ static inline void note_write(const zm_note_voice* v, int vo, const zm_params* p
     if (o[ZYNMOD_ZO_RANDOM]) {
         double y = 0.0;
         if (have) {
-            uint32_t seed = zynmod_voice_seed((uint32_t)pyint(par(p, ZYNMOD_ZP_SEED, i)), vo);
-            y = zynmod_hash_unit(seed, (int64_t)v->count);
+            /* (the hash only when the note or the seed changed: the same value as computing it) */
+            int32_t raw = pyint(par(p, ZYNMOD_ZP_SEED, i));
+            if (!v->rnd_have || raw != v->rnd_seed || v->count != v->rnd_count) {
+                v->rnd_val = zynmod_hash_unit(zynmod_voice_seed((uint32_t)raw, vo), (int64_t)v->count);
+                v->rnd_seed = raw;
+                v->rnd_count = v->count;
+                v->rnd_have = 1;
+            }
+            y = v->rnd_val;
             if (pyint(par(p, ZYNMOD_ZP_POLARITY, i)) == 0)
                 y = y * 2.0 - 1.0;
         }
@@ -764,17 +771,29 @@ static inline void slew_input(zm_slew_voice* v, double x, double rise, double fa
     }
 }
 
-/* One slew voice over n samples (its input: in, NULL: the parameter) */
+/* One slew voice over n samples (its input: in, NULL: the parameter). Its settings once per chunk,
+   per sample while one of them is a target (a cascade) */
 static void render_slew_voice(zm_slew_voice* v, const zm_params* p, const zm_clock* ck, const double* in,
                               uint32_t n, double* out) {
+    int dynamic = p->pv[ZYNMOD_ZP_RISE] || p->pv[ZYNMOD_ZP_FALL] || p->pv[ZYNMOD_ZP_SLEW_MODE] ||
+                  p->pv[ZYNMOD_ZP_POLARITY];
+    double rise = nonneg(par(p, ZYNMOD_ZP_RISE, 0)), fall = nonneg(par(p, ZYNMOD_ZP_FALL, 0));
+    int expo = pyint(par(p, ZYNMOD_ZP_SLEW_MODE, 0)) != 0;
+    int uni = pyint(par(p, ZYNMOD_ZP_POLARITY, 0)) != 0;
+    const double* pin = in ? in : p->pv[ZYNMOD_ZP_SLEW_IN];
+    double base_in = p->base[ZYNMOD_ZP_SLEW_IN];
     for (uint32_t i = 0; i < n; ++i) {
         double t = (double)(ck->frame + i) / ck->rate;
-        double rise = nonneg(par(p, ZYNMOD_ZP_RISE, i)), fall = nonneg(par(p, ZYNMOD_ZP_FALL, i));
-        int expo = pyint(par(p, ZYNMOD_ZP_SLEW_MODE, i)) != 0;
-        double x = clamp11(in ? in[i] : par(p, ZYNMOD_ZP_SLEW_IN, i));
+        if (dynamic && i) {
+            rise = nonneg(par(p, ZYNMOD_ZP_RISE, i));
+            fall = nonneg(par(p, ZYNMOD_ZP_FALL, i));
+            expo = pyint(par(p, ZYNMOD_ZP_SLEW_MODE, i)) != 0;
+            uni = pyint(par(p, ZYNMOD_ZP_POLARITY, i)) != 0;
+        }
+        double x = clamp11(pin ? pin[i] : base_in);
         slew_input(v, x, rise, fall, expo, t);
         double y = slew_value(v, rise, fall, expo, t);
-        if (pyint(par(p, ZYNMOD_ZP_POLARITY, i)) != 0)
+        if (uni)
             y = clamp01(y);
         if (out)
             out[i] = y;

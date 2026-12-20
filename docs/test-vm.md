@@ -236,6 +236,12 @@ only (refused; the ports: SSH 2600+N, from `vm.env`); `-m`/`-c` only when given 
 4 CPUs). `sync`, `run` and `shell` are the same as on Nura. The base is refreshed by the main
 session after releases (`tools/vm_base.sh refresh`), not by agents.
 
+No `--testing` here (unlike `vm_new.sh --testing`, [qemu-testing.md](qemu-testing.md#testing-packages-ui-checks-of-dev-work)):
+the suite runs from the synced tree and builds its native libraries in the guest, so the
+installed zynthian-ui package (release or testing) isn't what it tests. Newer arch-builds
+dependencies (e.g. uniwidgets) if a test needs them: `tools/vm_new.sh testing $D` installs the
+testing packages and upgrades the arch-builds ones; it leaves the kiosk session stopped.
+
 What differs from the Nura test VM:
 
 - **Dependencies in the base**: arch-builds' `tools/vm-zynthian-setup.sh deps` (Arch's names for the

@@ -261,6 +261,7 @@ tools/vm_new.sh --owner WHO --purpose TEXT NAME
                                       # vm.sh new --owner --purpose + start: 4G, 4 CPUs, 800x480 (ours); prints the ports
 tools/vm_new.sh list                  # all overlays, DISTRO column (--distro arch: only Arch's)
 tools/vm_new.sh ssh|port|stop|start|rm NAME   # an Arch overlay is recognised by its vm.env (VARIANT=, or BASE= in arch-base/arch-zynthian)
+tools/vm_new.sh --testing --owner WHO --purpose TEXT NAME   # + arch-builds' testing packages (dev work: below)
 tools/sync_ui.sh --vm NAME -R         # this checkout into /usr/share/zynthian/zynthian-ui, RESTART_UI
 tools/sync_ui.sh --vm NAME -r         # ... and a session restart (greetd; tinydm is its alias)
 tools/screenshot.sh --vm NAME out.png # grim in the cage session (or: arch-builds' vm.sh screenshot)
@@ -274,6 +275,40 @@ tools/vm_new.sh rm NAME
 websocket port from `NAME/vm.env`. `vm_new.sh` (Arch) takes `-m`, `-c`, `-R`, `-A`
 (`silent` is arch-builds' `none`) and `-g`; `-B`, `-p`, `-w`, `-S` are Nura only (arch-builds picks
 the base and the ports).
+
+### Testing packages: UI checks of dev work
+
+The base carries arch-builds' **release** packages. Work on `dev` may need what only its testing
+build has: native libraries that exist only on dev (`libzynmod`, `libzyntpi`, which `sync_ui.sh`
+doesn't build) and the newest dependencies. Agents checking dev work in the UI start from those:
+
+```sh
+tools/vm_new.sh --testing --owner WHO --purpose TEXT NAME   # new overlay + the testing packages
+tools/sync_ui.sh --vm NAME -R                               # then this checkout on top
+tools/vm_new.sh testing NAME          # switch an existing Arch overlay (started first if stopped)
+```
+
+What it does (`vm_common.sh` `vm_testing_script`, idempotent): `pacman -Sy`, then the testing
+packages by name with `--needed --overwrite '*'` (the files `sync_ui.sh` copied) and `yes |` (the
+conflict prompt "remove zynthian-ui?": `--noconfirm` answers N there), plus an upgrade of the
+installed arch-builds packages (not the release packages the testing ones replace). The kiosk
+session (greetd) restarts if it ran; `vm_new.sh` waits for the UI websocket and prints the
+installed versions. Log: `NAME/testing.log`; `NAME/testing` records it (time, versions; `vm.env`
+is rewritten by arch-builds' `vm.sh` at every start), `list` shows `[testing]` before the purpose.
+
+Discovery: the pacman group **`zynthian-testing`** (arch-builds' rule: every `*-testing` package
+provides and conflicts its release package and joins the group; today only `zynthian-ui-testing`,
+from zynthian-ui's branch `testing`, which CI builds from `dev`). Before the group is published:
+every arch-builds package named `*-testing`; the output says which was used. Not included:
+`zynthian-ui-tomita` (upstream's Tk UI) and the separate testing repositories
+(`[anton-ctrl-testing]`, `[mdt-testing]`, arch-builds `docs/ci.md`: same package names, a pacman
+repository above `[arch-builds]`). Back to the release: a new overlay (or
+`yes | sudo pacman -S zynthian-ui`). Nura and ZynthianOS overlays refuse `--testing`.
+
+Checked 2026-12-20 (base arch-zynthian-20261219-2, no group yet): `vm_new.sh --testing` to ready
+29 s, zynthian-ui-testing 2610_git20261219233919-1 (dev d58711dfd) with `libzynmod.so` and
+`libzyntpi.so` in `/usr/lib/zynthian`, the Qt UI up; `sync_ui.sh --vm NAME -R` on top; `testing
+NAME` on a plain overlay 10 s.
 
 Differences from the Nura VMs:
 

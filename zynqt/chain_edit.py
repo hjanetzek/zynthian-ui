@@ -8,7 +8,7 @@ processor once everything is known, and returns the processor to show (None for 
 import logging
 
 import zynautoconnect
-from zyngine import zynthian_modulator_replace as mrep
+from zyngui import zynthian_modulator_replace as mrep
 
 ZMOP_MOD_INDEX = 16   # Dedicated zmop for MOD-UI (zynthian_gui)
 

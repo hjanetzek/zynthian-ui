@@ -346,7 +346,7 @@ also get "Remove" in their processor options.
 ### Replacing a modulator
 
 A modulator replaced by another (processor options' "Replace", any modulator: ZM, LV2 modulators,
-Lua Sources as modulators; `zyngine/zynthian_modulator_replace.py`, the Qt UI's chain edit) **keeps
+Lua Sources as modulators; `zyngui/zynthian_modulator_replace.py`, the Qt UI's chain edit) **keeps
 its bindings**: they move to the new modulator (the user, 2026-12-20: "when replacing simple
 modulators like lfo to random it would be good when the connections are updated and not removed -
 and maybe warn when the connections are incompatible").

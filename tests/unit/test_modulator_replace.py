@@ -1,5 +1,5 @@
 """Replacing a modulator keeps its bindings (docs/modulation.md "Replacing a modulator";
-zyngine/zynthian_modulator_replace.py): the plan (outputs matched by name, then in order; what changes
+zyngui/zynthian_modulator_replace.py): the plan (outputs matched by name, then in order; what changes
 polarity, what can't move: no output, a refusal) and its application (the bindings moved in place with
 their depth, mode, curve, range and reduction; the bindings onto its controllers; the ZS3s' stored
 bindings), with the manager and its renderer stand-in (test_modulation_renderer_zm's world: ZM
@@ -13,7 +13,7 @@ from tests.unit.test_modulation import mod
 from tests.unit.test_modulation_renderer_ring import ctl
 from tests.unit.test_modulation_renderer_zm import cv_world, graph, manager, mod_chain, renderer, world  # noqa: F401
 from tests.unit.test_zm_modulators import zm_proc
-from zyngine import zynthian_modulator_replace as mrep
+from zyngui import zynthian_modulator_replace as mrep
 
 
 def zm(world, kind, pid, chain=None):

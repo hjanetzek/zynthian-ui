@@ -38,7 +38,7 @@ def chain_ui(processor, status):
         return next(steps, ("done", (3, processor)))
 
     ui.chain_edit = SimpleNamespace(status=dict(status), start=lambda s: None, next_step=next_step)
-    for name in ("modify_chain", "chain_control", "close_screen", "set_current_processor"):
+    for name in ("modify_chain", "_modify_chain_step", "chain_control", "close_screen", "set_current_processor"):
         setattr(ui, name, getattr(ZynUI, name).__get__(ui))
     return ui
 

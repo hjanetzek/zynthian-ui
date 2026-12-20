@@ -343,6 +343,47 @@ modulator's **"Move to chain..."** (the instrument chains); then chain control o
 chain manager's move mode goes to the next chain that takes modulators the same way. Modulators
 also get "Remove" in their processor options.
 
+### Replacing a modulator
+
+A modulator replaced by another (processor options' "Replace", any modulator: ZM, LV2 modulators,
+Lua Sources as modulators; `zyngine/zynthian_modulator_replace.py`, the Qt UI's chain edit) **keeps
+its bindings**: they move to the new modulator (the user, 2026-12-20: "when replacing simple
+modulators like lfo to random it would be good when the connections are updated and not removed -
+and maybe warn when the connections are incompatible").
+
+- **Outputs** (`match_outputs`): by name first (a ZM output's name, a plugin port's symbol, a lane's
+  key, case ignored: a MIDI note's gate, velocity, pitch, aftertouch to their namesakes), then the
+  rest in their order (the main output to the main output: an LFO's `out` to a note's `gate`, an LV2
+  LFO's first CV output to a ZM LFO's `out`, and back). Each binding keeps its depth, mode, curve,
+  range and reduction, and its place in the list.
+- **The bindings onto its controllers** (a cascade: another LFO on its rate) move to the new
+  modulator's controller of the same symbol (an LFO's rate to a Random's rate).
+- **The ids:** chain edit adds the new processor before it removes the old one, so the new one has
+  its own id; the bindings are remapped (`zm:<new>:out`, `proc:<new>:<port>`). **ZS3s** follow (their
+  stored bindings remapped, the dropped ones dropped): a ZS3 recalled later has the new modulator's
+  bindings, not the old one's dormant ones.
+- **What can't move cleanly** (`plan_replace` → `ReplacePlan`, before the old one goes):
+  - no output for a bound output (a note's velocity when the new modulator has one output: several
+    → one) or no such controller for a cascade: **dropped**;
+  - the new source can't drive the target (`binding_refusal`, checked as if the old modulator's
+    bindings were gone, so its own binding isn't a second writer): a Python source (a lane) onto a
+    CV input, a rendered source on a controller another Python source still writes (one writer per
+    controller), a circle between ZM modulators: **dropped**;
+  - the polarity differs: **kept**, with what changes said (a bipolar LFO to a unipolar envelope
+    moves one way, 0..+depth instead of ±depth; the other way round both ways).
+- **The question** (Qt): a clean replace moves the bindings at once and shows a notice ("LFO 1 →
+  Random 1: 2 bindings moved"). Otherwise the YES/NO dialog asks first (chosen over a notice after
+  the fact: the user decides before anything is lost), in a few lines that fit 800×480: "Replace LFO 1
+  with Envelope 1? Polarity changes: JC303 Cutoff: Envelope 1 is unipolar, it moves one way
+  (0..+depth, not ±depth)", "Dropped (2 of 3): ..." (three items at most, "+N more"). **YES**
+  replaces anyway: the bindings that can move move, the others are dropped, the old modulator goes.
+  **NO** (or BACK) cancels: the new modulator is removed again, the old one stays with its bindings
+  ("LFO 1 kept"). The confirm dialog has an action for NO for this (`ZynUI.confirm(text, action,
+  no_action)`). The Tk UI has no modulator UI (local modulators, Add Modulator): its replace is
+  unchanged.
+- **Other processors** (synths, effects) are replaced as before (their bindings as targets go with
+  them).
+
 ## The binding model
 
 Views of the bindings (the matrix, the chain pane, the chain manager's modulation layer) read one

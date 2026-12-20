@@ -114,6 +114,8 @@ MPE_TARGETS = {
 REDUCTIONS = ("last", "max", "sum")
 # The ZM kinds that run per voice in a poly modulation chain (MIDI CC is the channel's: mono)
 POLY_ZM_KINDS = ("LFO", "Random", "Note", "Envelope")
+# ZM kinds the renderer computes (a Slew follows an expander only when its input is per voice)
+ZM_RENDER_KINDS = ("LFO", "Random", "CC", "Note", "Envelope", "Slew")
 
 
 def is_mpe_symbol(symbol):
@@ -1544,10 +1546,10 @@ class ModulationManager:
         return self._r_xrefused.get(mod_chain_id, "")
 
     def is_poly_source(self, source):
-        """True for an output of a ZM modulator (LFO, Random, MIDI note) of a modulation chain whose
-        expander runs: per-voice values"""
+        """True for an output of a ZM modulator (LFO, Random, MIDI note, Envelope; a Slew whose input is
+        per voice) of a modulation chain whose expander runs: per-voice values"""
         proc = self._zm_proc(source)
-        if proc is None or getattr(getattr(proc, "engine", None), "kind", None) not in POLY_ZM_KINDS:
+        if proc is None or getattr(getattr(proc, "engine", None), "kind", None) not in POLY_ZM_KINDS + ("Slew",):
             return False
         return proc.id in self._r_zm_exp
 
@@ -1807,7 +1809,7 @@ class ModulationManager:
         proc = getattr(source, "owner", None)
         if getattr(proc, "zm_model", None) is None:
             return None
-        if getattr(getattr(proc, "engine", None), "kind", None) not in ("LFO", "Random", "CC", "Note", "Envelope"):
+        if getattr(getattr(proc, "engine", None), "kind", None) not in ZM_RENDER_KINDS:
             return None
         return proc
 
@@ -1835,6 +1837,8 @@ class ModulationManager:
         input is "chain": the devices routed to the chain, its channel; None without (a chain without
         a channel)"""
         kind = getattr(getattr(proc, "engine", None), "kind", None)
+        if kind == "Slew":
+            return None     # (no MIDI: its input is a binding)
         chain = getattr(proc, "chain", None)
         if kind == "CC":
             uid = getattr(proc, "zm_device", None)
@@ -2178,6 +2182,23 @@ class ModulationManager:
         poly_procs = {pid for pid, proc in want_z.items()
                       if getattr(getattr(proc, "chain", None), "chain_id", None) in want_x
                       and getattr(proc.engine, "kind", None) in POLY_ZM_KINDS}
+        # a Slew of such a chain runs per voice when its input is: a binding into it from a per-voice
+        # modulator (another per-voice Slew too)
+        slews = {pid for pid, proc in want_z.items()
+                 if getattr(getattr(proc, "chain", None), "chain_id", None) in want_x
+                 and getattr(proc.engine, "kind", None) == "Slew"}
+        grown = True
+        while grown:
+            grown = False
+            for pid in sorted(slews - poly_procs):
+                for b in self.bindings:
+                    if b.proc_id != pid or b.symbol != "input":
+                        continue
+                    sp = self._zm_proc(self.sources.get(b.source_id))
+                    if sp is not None and sp.id in poly_procs and sp.chain is want_z[pid].chain:
+                        poly_procs.add(pid)
+                        grown = True
+                        break
 
         # Per-voice targets: the renderer's sources => an expander's synth's "mpe:" targets
         want_mb = {}    # binding key => (binding, rank, source, zctrl)

@@ -46,7 +46,7 @@ class ZMRenderer(RingRenderer):
         self.calls.append(("param", slot, symbol, value))
 
     def add_zm_source(self, zm, output="out"):
-        slot = next(i for i in range(32, 64) if i not in self.sources)
+        slot = next(i for i in range(32, 96) if i not in self.sources)
         self.sources[slot] = {"zm": zm, "output": output}
         return slot
 

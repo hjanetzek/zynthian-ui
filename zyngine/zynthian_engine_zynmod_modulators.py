@@ -10,9 +10,13 @@
 #   ZM/Random  Random / S&H: rate, smoothing, polarity, a stored seed, retrigger        out
 #   ZM/CC      MIDI CC: CC number, channel, input (any, the chain, a device), smoothing  out
 #   ZM/Note    MIDI note: the chain's channel, last-note priority, legato               gate, velocity,
-#                                                                                       pitch, aftertouch
+#              (per voice in an MPE expander)                                           pitch, aftertouch,
+#                                                                                       keytrack, release_vel,
+#                                                                                       age, random
 #   ZM/Envelope  AHDSR envelope gated by the chain's notes: times, curves, velocity,    out
 #              key tracking, retrigger mode, AD one-shot / AR modes
+#   ZM/Slew    Slew / lag: an input any source drives (a binding), rise and fall times, out
+#              linear or exponential (per voice when its input is per voice)
 #
 # The maths and the per-voice state are zynmod_modulators'. While the native renderer runs
 # (zynmod, docs/zynmod.md "M2b") it computes them per sample: MIDI at its frames (the
@@ -64,10 +68,14 @@ ZM_KINDS = {
     "CC": ("MIDI CC", "MIDI", "A MIDI CC as a modulation source: CC number, channel, input (any device, "
            "the chain's MIDI, a device), smoothing."),
     "Note": ("MIDI Note", "MIDI", "MIDI notes of the chain's channel as modulation sources: gate, velocity, "
-             "pitch, aftertouch (last-note priority, legato)."),
+             "pitch, aftertouch, key tracking, release velocity, note age, a random value per note "
+             "(last-note priority, legato; per voice in an MPE expander)."),
     "Envelope": ("Envelope", "Envelope", "An AHDSR envelope gated by the chain's notes (per voice in an MPE "
                  "expander): attack, hold, decay, sustain, release with curves, velocity, key tracking, "
                  "retrigger modes, AD one-shot and AR modes."),
+    "Slew": ("Slew", "Utility", "A slew limiter (lag): its input follows any source bound to it, the output "
+             "moves there at the rise and fall times, linear or exponential. Smooths steps, CCs, random "
+             "values (per voice when its input is)."),
 }
 
 POLARITY_LABELS = ["bipolar", "unipolar"]
@@ -142,7 +150,7 @@ class ZMSource(ModulationSource):
         self.output = output
         super().__init__(source_id, name, model.is_bipolar(output), owner)
         self.kind = f"zm_{model.kind}"
-        self._computed = isinstance(model, (zm.ClockedModulator, zm.EnvModel))
+        self._computed = isinstance(model, (zm.ClockedModulator, zm.EnvModel, zm.SlewModel))
 
     @property
     def computed(self):
@@ -231,6 +239,8 @@ class zynthian_engine_zynmod_modulators(zynthian_engine):
             return zm.CCModel()
         if self.kind == "Envelope":
             return zm.EnvModel()
+        if self.kind == "Slew":
+            return zm.SlewModel()
         return zm.NoteModel()
 
     def _number(self, processor):
@@ -279,7 +289,7 @@ class zynthian_engine_zynmod_modulators(zynthian_engine):
     def _source_name(self, processor, output):
         if len(processor.zm_model.outputs) == 1:
             return processor.name
-        return f"{processor.name}: {output}"
+        return f"{processor.name}: {zm.NOTE_OUTPUT_LABELS.get(output, output)}"
 
     def get_name(self, processor=None):
         return processor.name if processor is not None else self.title
@@ -332,7 +342,11 @@ class zynthian_engine_zynmod_modulators(zynthian_engine):
                     ["Envelope shape", ["hold", "attack_curve", "decay_curve", "release_curve"]],
                     ["Envelope options", ["mode", "retrigger", "vel_amount", "polarity"]],
                     ["Key tracking", ["key_track", "key_center"]]]
-        return [["MIDI Note", ["pitch_low", "pitch_high"]]]
+        if self.kind == "Slew":
+            return [["Slew", ["input", "rise", "fall", "slew_mode"]],
+                    ["Slew options", ["polarity"]]]
+        return [["MIDI Note", ["pitch_low", "pitch_high", "key_center", "key_span"]],
+                ["Note age & random", ["age_time", "polarity", "seed"]]]
 
     def _clock_ctrls(self, processor):
         return {
@@ -415,11 +429,34 @@ class zynthian_engine_zynmod_modulators(zynthian_engine):
                                     "processor": processor}
         elif self.kind == "Envelope":
             specs.update(self._env_ctrls(processor))
+        elif self.kind == "Slew":
+            def time(name):
+                return {"name": name, "labels": list(zm.ENV_TIME_LABELS), "ticks": list(zm.ENV_TIMES),
+                        "is_integer": False, "value_default": 0.1, "processor": processor}
+            specs["input"] = {"name": "input", "value_min": -1.0, "value_max": 1.0, "value_default": 0.0,
+                              "processor": processor}
+            specs["rise"] = time("rise")
+            specs["fall"] = time("fall")
+            specs["slew_mode"] = {"name": "mode", "labels": list(zm.SLEW_MODES), "ticks": [0, 1],
+                                  "value_default": zm.SLEW_EXP, "processor": processor}
+            specs["polarity"] = {"name": "polarity", "labels": list(POLARITY_LABELS), "ticks": [0, 1],
+                                 "value_default": 0, "processor": processor}
         else:
             specs["pitch_low"] = {"name": "pitch low", "value_min": 0, "value_max": 127, "value_default": 0,
                                   "processor": processor}
             specs["pitch_high"] = {"name": "pitch high", "value_min": 0, "value_max": 127, "value_default": 127,
                                    "processor": processor}
+            specs["key_center"] = {"name": "key centre", "value_min": 0, "value_max": 127, "value_default": 60,
+                                   "processor": processor}
+            specs["key_span"] = {"name": "key span", "value_min": 1, "value_max": 127, "value_default": 60,
+                                 "processor": processor}
+            specs["age_time"] = {"name": "age time", "labels": list(zm.ENV_TIME_LABELS), "ticks": list(zm.ENV_TIMES),
+                                 "is_integer": False, "value_default": 1.0, "processor": processor}
+            # the random output's polarity (key tracking is bipolar, the others unipolar)
+            specs["polarity"] = {"name": "random polarity", "labels": list(POLARITY_LABELS), "ticks": [0, 1],
+                                 "value_default": 1, "processor": processor}
+            specs["seed"] = {"name": "seed", "value_min": 0, "value_max": zm.SEED_MAX, "value_default": 0,
+                             "processor": processor}
         for symbol, options in specs.items():
             if "value" not in options:
                 options["value"] = options["value_default"]
@@ -490,6 +527,18 @@ class zynthian_engine_zynmod_modulators(zynthian_engine):
                 setattr(model, symbol, max(-1.0, min(1.0, float(value))))
             elif symbol == "key_center":
                 model.key_center = max(0, min(127, int(value)))
+            # the MIDI note's
+            elif symbol == "key_span":
+                model.key_span = float(value)
+            elif symbol == "age_time":
+                model.age_time = max(0.0, float(value))
+            # the Slew's (its input: a new value from now on)
+            elif symbol == "input":
+                model.set_input(float(value), monotonic())
+            elif symbol in ("rise", "fall"):
+                setattr(model, symbol, max(0.0, float(value)))
+            elif symbol == "slew_mode":
+                model.mode = max(0, min(len(zm.SLEW_MODES) - 1, int(value)))
         except (TypeError, ValueError, IndexError) as e:
             logging.warning(f"ZM {processor.name}: {symbol} = {value} => {e}")
         modulation = self._modulation()
@@ -590,7 +639,7 @@ class zynthian_engine_zynmod_modulators(zynthian_engine):
         if evtype == 0x9 and data2 > 0:
             model.note_on(data1, data2, now)
         elif evtype == 0x8 or evtype == 0x9:
-            model.note_off(data1, now)
+            model.note_off(data1, now, rvel=data2 if evtype == 0x8 else zm.RELEASE_VEL)
         elif evtype == 0xD:
             model.pressure(data1, now)
         elif evtype == 0xA:

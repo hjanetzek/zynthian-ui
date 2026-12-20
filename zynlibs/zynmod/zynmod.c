@@ -58,8 +58,9 @@
  * voices sound), its poly modulators render per voice (their outputs' reductions for mono
  * targets), and after the mono targets it renders its per-voice targets per sounding voice and
  * adds the expression events (every ZYNMOD_EP_STEP frames when the value changed, at a note on,
- * at an incoming change). At the cycle's end the events go to its output in frame order (at one
- * frame: note offs and passed events, expression, note ons). */
+ * at an incoming change). At the cycle's end the events go to its output in frame order, causal
+ * per member channel (x_order: at one frame the note and passed events in the input's order, a
+ * voice's expression right before its channel's last note on, other expression after them). */
 
 #define _GNU_SOURCE
 #include "zynmod.h"
@@ -408,11 +409,12 @@ static zm_state rt_zm[ZYNMOD_MAX_ZM];
 enum { XD_PITCH = 0, XD_PRESSURE = 1, XD_TIMBRE = 2, XD_IN = 3 };   /* the incoming dimensions */
 typedef struct {
     uint32_t frame;         /* in the cycle */
-    uint8_t cls;            /* at one frame: 0 note offs and passed events, 1 expression, 2 note ons */
+    uint8_t cls;            /* 0 note offs and passed events, 1 expression, 2 note ons */
     uint8_t size;
     uint8_t data[3];
     const uint8_t* ext;     /* a longer event passed on (the input buffer's, valid in the cycle) */
-    uint32_t seq;
+    uint32_t seq;           /* the order it was made in (note and passed events: the input's order) */
+    uint32_t key;           /* its place at its frame (x_order) */
 } x_out_ev;
 typedef struct {
     uint32_t frame;
@@ -1636,7 +1638,8 @@ static void x_chunk_begin(const table* t, int xi, uint32_t o, uint32_t n, uint64
         }
         for (int v = 0; v < voices; ++v) {
             int g = x->vstate[v] == ZM_VS_HELD || x->vstate[v] == ZM_VS_SUSTAINED;
-            int a = g || (x->vstate[v] == ZM_VS_RELEASED && (frame + F - x->vrel[v] < tail || ((busy >> v) & 1u)));
+            /* (a note on has its expression, also a note released at its own frame without a tail) */
+            int a = g || ((on >> v) & 1u) || (x->vstate[v] == ZM_VS_RELEASED && (frame + F - x->vrel[v] < tail || ((busy >> v) & 1u)));
             x->gate[v][i] = (uint8_t)g;
             x->act[v][i] = (uint8_t)a;
             x->force[v][i] = (uint8_t)((on >> v) & 1u);
@@ -1826,13 +1829,13 @@ static void x_chunk_output(const table* t, int xi, uint32_t o, uint32_t n, uint6
     x->xc_pos = xc0;
 }
 
-/* Sort a cycle's events: by frame, then class (note offs and passed events, expression, note ons),
-   then the order they came in (a bottom-up merge sort: no allocation) */
+/* Sort a cycle's events by frame, then key, then the order they were made in (a bottom-up merge
+   sort: no allocation) */
 static inline int x_before(const x_out_ev* a, const x_out_ev* b) {
     if (a->frame != b->frame)
         return a->frame < b->frame;
-    if (a->cls != b->cls)
-        return a->cls < b->cls;
+    if (a->key != b->key)
+        return a->key < b->key;
     return a->seq < b->seq;
 }
 
@@ -1860,12 +1863,42 @@ static void x_sort(rt_exp_state* x) {
         memcpy(x->out, a, (size_t)n * sizeof *a);
 }
 
+/* The cycle's order (causal per member channel): at one frame the note events and passed events
+   keep the order they were made in (the input's: a stolen note's on before its steal's off, before
+   the new note on), a voice's expression goes right before its channel's last note on at that frame
+   (after the stolen note's off), other expression after the frame's note and passed events. Sorted
+   by frame first (the order they were made in), then each frame's keys, then sorted again */
+static void x_order(rt_exp_state* x) {
+    for (int i = 0; i < x->n_out; ++i)
+        x->out[i].key = 0;
+    x_sort(x);
+    for (int lo = 0; lo < x->n_out;) {
+        int hi = lo;
+        uint32_t f = x->out[lo].frame;
+        int64_t last_on[16];
+        for (int c = 0; c < 16; ++c)
+            last_on[c] = -1;
+        for (; hi < x->n_out && x->out[hi].frame == f; ++hi)
+            if (x->out[hi].cls == 2)
+                last_on[x->out[hi].data[0] & 0x0F] = x->out[hi].seq;
+        for (int i = lo; i < hi; ++i) {
+            x_out_ev* e = &x->out[i];
+            if (e->cls != 1)
+                e->key = 2 * e->seq + 1;
+            else
+                e->key = last_on[e->data[0] & 0x0F] >= 0 ? 2 * (uint32_t)last_on[e->data[0] & 0x0F] : UINT32_MAX;
+        }
+        lo = hi;
+    }
+    x_sort(x);
+}
+
 /* The cycle's events to the output, in order */
 static void x_cycle_end(const table* t, int xi, uint32_t nframes) {
     const t_exp* te = &t->exp[xi];
     int slot = te->slot;
     rt_exp_state* x = &rt_exp[slot];
-    x_sort(x);
+    x_order(x);
     void* buf = NULL;
     if (te->out_port) {
         buf = jack_port_get_buffer(te->out_port, nframes);

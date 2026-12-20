@@ -649,6 +649,13 @@ output choice, a slot's Lanes page) shows the short name.
     7-bit value changes). Closed form, so Python's fallback reads it for any time and the renderer
     computes the same per sample (`ZYNMOD_ZP_SMOOTH_TIME`, parity tested). A time of about 10-30 ms
     hides the steps of a ramp over a second or more; longer times lag behind fast moves.
+  - **Measured** (zynthian-stuff `results/2026-12-20-note-slew`, Arch VM, PipeWire 48 kHz, 1024
+    frames): a zynseq clip ramping CC 74 on chain "Synth" (AMS VCO2, channel 1) drives two local ZM
+    CCs with the input "chain" (the devices routed to the chain: zynseq, the SMF player, the ALSA
+    bridge, BLE). Unsmoothed, onto a CV input: all 761 value changes on `zynmod:cv_out_0` at the frame
+    of a clip CC, none elsewhere (767 CCs; the other 6 repeated a value), the value cc/127. With 20 ms
+    smoothing: a new value at every frame, equal to the closed form from each CC's frame (largest
+    difference 3e-8, float32).
 - **Retrigger:** a voice that starts (a note on with the gate closed) restarts the LFO at its
   phase; legato notes don't. Random takes its next value at once (the sequence goes on).
 - **Envelope** ([zynmod.md](zynmod.md) "The ZM Envelope"): gated by the chain's notes (local

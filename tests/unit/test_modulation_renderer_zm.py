@@ -338,6 +338,68 @@ def test_midi_inputs_follow_the_chain_and_the_cc_device(world, manager, renderer
     assert renderer.zms[zm_entry(manager, note)[0]]["midi"] == -1
 
 
+def test_a_cc_with_the_chain_input_reads_its_chains_zmop(world, manager, renderer):
+    from zyngine import zynmod_modulators as zmm
+    chain = mod_chain(zmop=None)
+    cc = zm_proc(world, "CC", 52, chain)
+    cc.engine.set_device(cc, zmm.CC_DEVICE_CHAIN)
+    assert manager.zm_midi_spec(cc) is None                 # no channel, no input
+    assert manager.get_renderer_midi_routes() == ()
+    chain.zmop_index, chain.midi_in = 4, ["ZynMidiRouter:ch4_out"]
+    manager.poll_renderer(force=True)
+    assert manager.zm_midi_spec(cc) == ("chain", 7)
+    routes = dict(manager.get_renderer_midi_routes())
+    assert set(routes) == {("chain", 7)}
+    assert renderer.zms[zm_entry(manager, cc)[0]]["midi"] == int(routes[("chain", 7)].rsplit("_", 1)[1])
+    # it reads the chain's zmop: ZynMidiRouter in the loop check, as the note modulators
+    assert manager._source_client(manager.get_source("zm:52:out")) == "ZynMidiRouter"
+    # back to any device
+    cc.engine.set_device(cc, None)
+    assert set(dict(manager.get_renderer_midi_routes())) == {("devices", None)}
+
+
+def test_cc_smoothing_is_a_renderer_parameter(world, manager, renderer):
+    cc = zm_proc(world, "CC", 52)
+    slot = zm_entry(manager, cc)[0]
+    assert renderer.zms[slot]["params"]["smooth_time"] == 0.0
+    cc.controllers_dict["smooth_time"].set_value(0.1)
+    assert renderer.zms[slot]["params"]["smooth_time"] == pytest.approx(0.1)
+
+
+def test_first_autoconnect_run_has_zynseq_for_any_device(monkeypatch):
+    """The internal devices (zynseq, the SMF player, CV/Gate) go into devices_in before the renderer's
+    MIDI routes are resolved: a MIDI CC listening to any device has zynseq from the first run on (it
+    used to get it only at the second run); CV/Gate's stand-in has no port and isn't routed"""
+    import inspect
+    from zynautoconnect import zynthian_autoconnect as zac
+
+    class Jack:
+        def get_ports(self, name, is_midi=False, is_output=False, is_input=False):
+            if name in ("zynseq:output", "zynsmf:midi_out"):
+                return [types.SimpleNamespace(name=name, aliases=[name])]
+            return []
+    devices = [None] * 27
+    dev_a = types.SimpleNamespace(name="a2j:A [20] (capture): in", aliases=["ALSA:/dev/a/in"])
+    devices[0] = dev_a
+    monkeypatch.setattr(zac, "jclient", Jack(), raising=False)
+    monkeypatch.setattr(zac, "devices_in", devices, raising=False)
+    monkeypatch.setattr(zac, "update_midi_port_aliases", lambda port: False)
+    routes = ((("devices", None), "zynmod:midi_in_0"), (("device", "CV/Gate"), "zynmod:midi_in_1"))
+    monkeypatch.setattr(zac, "state_manager", types.SimpleNamespace(
+        get_zmip_step_index=lambda: 25, get_zmip_seq_index=lambda: 24, get_zmip_int_index=lambda: 26,
+        modulation=types.SimpleNamespace(get_renderer_midi_routes=lambda: routes)), raising=False)
+    zac.add_internal_midi_devices()
+    assert devices[25].name == "zynseq:output" and devices[24].name == "zynsmf:midi_out"
+    assert isinstance(devices[26], zac.fake_port)
+    required = {"zynmod:midi_in_0": set(), "zynmod:midi_in_1": set()}
+    zac.add_renderer_midi_routes(required)
+    assert required == {"zynmod:midi_in_0": {dev_a.name, "zynseq:output", "zynsmf:midi_out"},
+                        "zynmod:midi_in_1": set()}
+    # and midi_autoconnect does it in this order
+    src = inspect.getsource(zac._midi_autoconnect)
+    assert src.index("add_internal_midi_devices()") < src.index("add_renderer_midi_routes(required_routes)")
+
+
 def test_autoconnect_resolves_the_renderers_midi_routes(monkeypatch):
     from zynautoconnect import zynthian_autoconnect as zac
 

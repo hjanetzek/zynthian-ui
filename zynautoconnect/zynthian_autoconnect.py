@@ -970,6 +970,27 @@ def add_processor_port_routes(required_routes):
                     required_routes[dst].add(src)
 
 
+def add_internal_midi_devices():
+    """zynthian's internal MIDI sources as input devices (devices_in): zynseq (ZMIP_STEP), the SMF
+    player (ZMIP_SEQ) and CV/Gate (a stand-in without a JACK port), when they aren't yet. Before the
+    renderer's MIDI routes, which resolve "any device" from devices_in"""
+    idev = state_manager.get_zmip_step_index()
+    if devices_in[idev] is None:
+        src_ports = jclient.get_ports("zynseq:output", is_midi=True, is_output=True)
+        if src_ports:
+            devices_in[idev] = src_ports[0]
+            update_midi_port_aliases(src_ports[0])
+    idev = state_manager.get_zmip_seq_index()
+    if devices_in[idev] is None:
+        src_ports = jclient.get_ports("zynsmf:midi_out", is_midi=True, is_output=True)
+        if src_ports:
+            devices_in[idev] = src_ports[0]
+            update_midi_port_aliases(src_ports[0])
+    idev = state_manager.get_zmip_int_index()
+    if devices_in[idev] is None:
+        devices_in[idev] = fake_port("CV/Gate")
+
+
 def add_renderer_midi_routes(required_routes):
     """Routes into the modulation renderer's MIDI inputs (zynmod:midi_in_N, docs/zynmod.md "M2b"):
     a modulation chain's zmop output (its ZM modulators taking notes), a MIDI input device or all of
@@ -991,9 +1012,11 @@ def add_renderer_midi_routes(required_routes):
             for port_name in (chain.midi_in if chain is not None else []):
                 srcs += [p.name for p in jclient.get_ports(port_name, is_midi=True, is_output=True)]
         elif kind == "device":
-            srcs = [p.name for p in devices_in if p is not None and p.aliases and p.aliases[0] == arg]
+            srcs = [p.name for p in devices_in if p is not None and not isinstance(p, fake_port)
+                    and p.aliases and p.aliases[0] == arg]
         elif kind == "devices":
-            srcs = [p.name for p in devices_in if p is not None]
+            # (not CV/Gate's stand-in: no JACK port)
+            srcs = [p.name for p in devices_in if p is not None and not isinstance(p, fake_port)]
         for src in srcs:
             required_routes[dst].add(src)
 
@@ -1239,19 +1262,16 @@ def _midi_autoconnect():
     # Processors with MIDI outputs of their own mapped to destinations (Anton's port map)
     add_processor_port_routes(required_routes)
 
-    # The modulation renderer's MIDI inputs (ZM modulators, docs/zynmod.md "M2b")
-    add_renderer_midi_routes(required_routes)
-
     # MPE expanders in instrument chains' MIDI paths (docs/zynmod.md "MPE expander")
     add_renderer_expander_routes(required_routes)
 
-    # Add zynseq to MIDI input devices
-    idev = state_manager.get_zmip_step_index()
-    if devices_in[idev] is None:
-        src_ports = jclient.get_ports("zynseq:output", is_midi=True, is_output=True)
-        if src_ports:
-            devices_in[idev] = src_ports[0]
-            update_midi_port_aliases(src_ports[0])
+    # zynseq, the SMF player and CV/Gate as MIDI input devices
+    add_internal_midi_devices()
+
+    # The modulation renderer's MIDI inputs (ZM modulators, docs/zynmod.md "M2b"): after the internal
+    # devices are in devices_in, so a MIDI CC listening to any device has zynseq from the first run on
+    add_renderer_midi_routes(required_routes)
+
     # Connect zynseq output to ZynMidiRouter:step_in
     required_routes["ZynMidiRouter:step_in"].add("zynseq:output")
 
@@ -1288,24 +1308,12 @@ def _midi_autoconnect():
     else:
         ext_clock_zmip = -1
 
-    # Add SMF player to MIDI input devices
-    idev = state_manager.get_zmip_seq_index()
-    if devices_in[idev] is None:
-        src_ports = jclient.get_ports("zynsmf:midi_out", is_midi=True, is_output=True)
-        if src_ports:
-            devices_in[idev] = src_ports[0]
-            update_midi_port_aliases(src_ports[0])
     # Connect zynsmf output to ZynMidiRouter:seq_in
     required_routes["ZynMidiRouter:seq_in"].add("zynsmf:midi_out")
 
     # Connect chain's MIDI output to zynsmf input => Implement chain selection to record from zynsmf?
     for i in range(max_num_chains):
         required_routes["zynsmf:midi_in"].add(f"ZynMidiRouter:ch{i}_out")
-
-    # Add CV/Gate to MIDI input devices
-    idev = state_manager.get_zmip_int_index()
-    if devices_in[idev] is None:
-        devices_in[idev] = fake_port("CV/Gate")
 
     # Add engine's controller-feedback to ZynMidiRouter:ctrl_in
     # Each engine sending controller feedback should use a different zmip

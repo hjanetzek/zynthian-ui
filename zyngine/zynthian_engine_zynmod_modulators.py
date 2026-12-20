@@ -8,7 +8,7 @@
 #
 #   ZM/LFO     LFO: shape, rate (Hz or a tempo division), polarity, phase, retrigger    out
 #   ZM/Random  Random / S&H: rate, smoothing, polarity, a stored seed, retrigger        out
-#   ZM/CC      MIDI CC: CC number, channel, device                                      out
+#   ZM/CC      MIDI CC: CC number, channel, input (any, the chain, a device), smoothing  out
 #   ZM/Note    MIDI note: the chain's channel, last-note priority, legato               gate, velocity,
 #                                                                                       pitch, aftertouch
 #   ZM/Envelope  AHDSR envelope gated by the chain's notes: times, curves, velocity,    out
@@ -61,7 +61,8 @@ ZM_KINDS = {
             "or synced to the tempo; unipolar or bipolar; phase; retrigger on notes."),
     "Random": ("Random", "Random", "Random values, sample and hold: a rate in Hz or synced to the tempo, "
                "smoothing, a seed (the same seed, the same sequence)."),
-    "CC": ("MIDI CC", "MIDI", "A MIDI CC as a modulation source: CC number, channel, device."),
+    "CC": ("MIDI CC", "MIDI", "A MIDI CC as a modulation source: CC number, channel, input (any device, "
+           "the chain's MIDI, a device), smoothing."),
     "Note": ("MIDI Note", "MIDI", "MIDI notes of the chain's channel as modulation sources: gate, velocity, "
              "pitch, aftertouch (last-note priority, legato)."),
     "Envelope": ("Envelope", "Envelope", "An AHDSR envelope gated by the chain's notes (per voice in an MPE "
@@ -73,6 +74,9 @@ POLARITY_LABELS = ["bipolar", "unipolar"]
 # The Envelope's controllers drawn by the envelope widget (zctrl.envelope: zynthian_widget_data)
 ENV_PHASES = ("attack", "hold", "decay", "sustain", "release")
 NO_DEVICES = "(no inputs)"      # the MIDI CC's device list without inputs: any device
+CHAIN_DEVICE_LABEL = "chain"    # the MIDI CC's input "its chain's MIDI" (zm.CC_DEVICE_CHAIN)
+# Readable names of zynthian's internal MIDI sources in the device list (their uids are port names)
+INTERNAL_DEVICE_NAMES = {"zynseq:output": "Step sequencer", "zynsmf:midi_out": "SMF player"}
 CHANNEL_LABELS = ["any"] + [str(i) for i in range(1, 17)]
 
 
@@ -322,7 +326,7 @@ class zynthian_engine_zynmod_modulators(zynthian_engine):
             return [["Random", ["rate", "smoothing", "sync", "division"]],
                     ["Random options", ["polarity", "seed", "retrigger"]]]
         if self.kind == "CC":
-            return [["MIDI CC", ["cc", "channel", "device"]]]
+            return [["MIDI CC", ["cc", "channel", "device", "smooth_time"]]]
         if self.kind == "Envelope":
             return [["Envelope", ["attack", "decay", "sustain", "release"]],
                     ["Envelope shape", ["hold", "attack_curve", "decay_curve", "release_curve"]],
@@ -405,6 +409,10 @@ class zynthian_engine_zynmod_modulators(zynthian_engine):
             # the device's uid is the processor's (engine_state): its list shows the inputs present
             specs["device"] = {"name": "device", "labels": ["any", NO_DEVICES], "ticks": [0, 1], "value_default": 0,
                                "not_automatic": True, "processor": processor}
+            # (a list of seconds as the Envelope's times: 0 off, 1 ms ... 30 s)
+            specs["smooth_time"] = {"name": "smoothing", "labels": list(zm.ENV_TIME_LABELS),
+                                    "ticks": list(zm.ENV_TIMES), "is_integer": False, "value_default": 0.0,
+                                    "processor": processor}
         elif self.kind == "Envelope":
             specs.update(self._env_ctrls(processor))
         else:
@@ -465,6 +473,8 @@ class zynthian_engine_zynmod_modulators(zynthian_engine):
                 choices = getattr(processor, "zm_device_choices", [None])
                 i = int(value)
                 processor.zm_device = model.device = choices[i] if 0 <= i < len(choices) else None
+            elif symbol == "smooth_time":
+                model.smooth = max(0.0, float(value))
             elif symbol == "pitch_low":
                 model.pitch_low = int(value)
             elif symbol == "pitch_high":
@@ -490,7 +500,25 @@ class zynthian_engine_zynmod_modulators(zynthian_engine):
     # MIDI CC devices
 
     @staticmethod
-    def _devices():
+    def device_name(uid, port=None):
+        """A MIDI input's name in the device list: the user's name for it, zynthian's internal sources
+        by what they are ("Step sequencer" for zynseq), else the port's friendly alias, else the uid"""
+        try:
+            import zynautoconnect
+            name = zynautoconnect.get_port_friendly_name(uid)
+            if name:
+                return name
+        except Exception:
+            pass
+        if uid in INTERNAL_DEVICE_NAMES:
+            return INTERNAL_DEVICE_NAMES[uid]
+        aliases = getattr(port, "aliases", None) or ()
+        if len(aliases) > 1 and aliases[1] and aliases[1] != uid:
+            return aliases[1]
+        return uid
+
+    @classmethod
+    def _devices(cls):
         """[(uid, name)] of the MIDI inputs present"""
         out = []
         try:
@@ -500,7 +528,7 @@ class zynthian_engine_zynmod_modulators(zynthian_engine):
                 if not uid or any(u == uid for u, _ in out):
                     continue
                 try:
-                    name = zynautoconnect.get_port_friendly_name(uid) or uid
+                    name = cls.device_name(uid, port)
                 except Exception:
                     name = uid
                 out.append((uid, name))
@@ -509,20 +537,17 @@ class zynthian_engine_zynmod_modulators(zynthian_engine):
         return out
 
     def refresh_devices(self, processor):
-        """The device list: any, the inputs present, and the processor's device when it isn't"""
+        """The device list: any, the chain (its own chain's MIDI), the inputs present, and the
+        processor's device when it isn't"""
         zctrl = processor.controllers_dict.get("device")
         if zctrl is None:
             return
         devices = self._devices()
         uid = getattr(processor, "zm_device", None)
-        if uid is not None and all(u != uid for u, _ in devices):
+        if uid is not None and uid != zm.CC_DEVICE_CHAIN and all(u != uid for u, _ in devices):
             devices.append((uid, f"{uid.split('/')[-1]} (away)"))
-        choices = [None] + [u for u, _ in devices]
-        labels = ["any"] + [n for _, n in devices]
-        if len(labels) < 2:
-            # (a list of one label would be a trigger)
-            choices.append(None)
-            labels.append(NO_DEVICES)
+        choices = [None, zm.CC_DEVICE_CHAIN] + [u for u, _ in devices]
+        labels = ["any", CHAIN_DEVICE_LABEL] + [n for _, n in devices]
         processor.zm_device_choices = choices
         index = choices.index(uid) if uid in choices else 0
         zctrl.set_options({"labels": labels, "ticks": list(range(len(labels))), "value_min": 0,
@@ -531,7 +556,7 @@ class zynthian_engine_zynmod_modulators(zynthian_engine):
         zctrl._configure()
 
     def set_device(self, processor, uid):
-        """A MIDI CC's device (a MIDI input's uid, None: any)"""
+        """A MIDI CC's device (a MIDI input's uid, None: any, zm.CC_DEVICE_CHAIN: its chain's MIDI)"""
         processor.zm_device = uid or None
         processor.zm_model.device = processor.zm_device
         self.refresh_devices(processor)
@@ -549,15 +574,17 @@ class zynthian_engine_zynmod_modulators(zynthian_engine):
         model = getattr(processor, "zm_model", None)
         if model is None:
             return
-        if isinstance(model, zm.CCModel):
-            if evtype == 0xB and model.matches(chan, data1, device_uid):
-                model.control(data2)
-            return
-        if not model.notes_wanted:
-            return
         chain = getattr(processor, "chain", None)
         chain_chan = getattr(chain, "midi_chan", None)
-        if chain_chan is None or (chain_chan != 0xffff and chan != chain_chan):
+        in_chain = chain_chan is not None and (chain_chan == 0xffff or chan == chain_chan)
+        if isinstance(model, zm.CCModel):
+            # (the chain input: the chain's channel, as its zmop passes it)
+            if model.device == zm.CC_DEVICE_CHAIN and not in_chain:
+                return
+            if evtype == 0xB and model.matches(chan, data1, device_uid):
+                model.control(data2, monotonic())
+            return
+        if not model.notes_wanted or not in_chain:
             return
         now = monotonic()
         if evtype == 0x9 and data2 > 0:

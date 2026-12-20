@@ -31,6 +31,7 @@ from time import monotonic, monotonic_ns
 
 from zynlibs.zyntpi.zyntpi import SET as TPI_SET, RAMP as TPI_RAMP, RELEASE as TPI_RELEASE, \
     ASAP as TPI_ASAP, LOG as TPI_LOG, SLOT_HOST as TPI_SLOT_HOST, SLOT_HOST_ASAP as TPI_SLOT_ASAP
+from zyngine.zynmod_modulators import CC_DEVICE_CHAIN
 
 # Modulation ticks per second: each target gets at most this many sends per second
 TICK_RATE = 100
@@ -1829,12 +1830,14 @@ class ModulationManager:
     @staticmethod
     def zm_midi_spec(proc):
         """Where a ZM modulator's MIDI comes from (the renderer's MIDI input routes): ("chain", chain
-        id) for notes (MIDI note, retrigger) from its modulation chain's zmop, ("device", uid) or
-        ("devices", None) for a MIDI CC's device or any; None without (a chain without a channel)"""
+        id) for notes (MIDI note, retrigger) and a MIDI CC whose input is "chain" from its chain's
+        zmop, ("device", uid) or ("devices", None) for a MIDI CC's device or any; None without (a
+        chain without a channel)"""
         kind = getattr(getattr(proc, "engine", None), "kind", None)
-        if kind == "CC":
-            uid = getattr(proc, "zm_device", None)
+        uid = getattr(proc, "zm_device", None) if kind == "CC" else None
+        if kind == "CC" and uid != CC_DEVICE_CHAIN:
             return ("device", uid) if uid else ("devices", None)
+        # (notes, and a MIDI CC whose input is its chain: the chain's zmop)
         chain = getattr(proc, "chain", None)
         if chain is not None and getattr(chain, "zmop_index", None) is not None and getattr(chain, "midi_in", None):
             return ("chain", chain.chain_id)

@@ -255,6 +255,38 @@ def test_cc_model_matches_channel_and_device_lazily():
     assert m.value("out", 0) == 1.0
 
 
+def test_cc_model_smoothing_glides_exponentially_closed_form():
+    m = zm.CCModel()
+    m.smooth = 0.1
+    m.control(127, 1.0)                     # the first CC: its value at once (nothing to glide from)
+    assert m.value("out", 1.0) == 1.0 and m.value("out", 5.0) == 1.0
+    m.control(0, 2.0)
+    assert m.value("out", 2.0) == 1.0
+    assert m.value("out", 2.1) == pytest.approx(math.exp(-1.0))       # one time constant: 63 % there
+    assert m.value("out", 2.5) == pytest.approx(math.exp(-5.0))
+    # a new CC mid-glide starts from the current value (no jump)
+    mid = m.value("out", 2.05)
+    m.control(127, 2.05)
+    assert m.value("out", 2.05) == mid
+    assert m.value("out", 2.15) == pytest.approx(1.0 + (mid - 1.0) * math.exp(-1.0))
+    # off: the CC's value at once; without a time (the old callers): no glide either
+    m.smooth = 0.0
+    assert m.value("out", 2.06) == 1.0
+    m.smooth = 0.1
+    m.control(64)
+    assert m.value("out", 9.0) == 64 / 127
+    assert zm.smooth_value(0.5, 0.0, 0.0, 0.0, 0.0) == 0.5
+
+
+def test_cc_model_chain_input_matches_any_device():
+    m = zm.CCModel()
+    m.cc, m.device = 74, zm.CC_DEVICE_CHAIN
+
+    def uid():
+        raise AssertionError("the chain input asks no device")
+    assert m.matches(0, 74, uid) and m.matches(5, 74, uid) and not m.matches(0, 75, uid)
+
+
 def test_note_model_outputs():
     n = zm.NoteModel()
     assert [n.value(o, 0) for o in zm.NOTE_OUTPUTS] == [0.0, None, None, 0.0]
@@ -390,6 +422,64 @@ def test_cc_device_is_engine_state(world, manager):
     z.set_value(0)                              # "any"
     assert p.zm_model.device is None
     assert not z.supports_modulation()
+
+
+def test_cc_device_list_names_internal_inputs_and_offers_the_chain(world, manager, monkeypatch):
+    import zynautoconnect
+    from zyngine.zynthian_engine_zynmod_modulators import zynthian_engine_zynmod_modulators as zm_engine
+    ports = [types.SimpleNamespace(name="a2j:X", aliases=["ALSA:/dev/x/in", "Keystation"]),
+             types.SimpleNamespace(name="a2j:Y", aliases=["ALSA:/dev/y/in"]),
+             types.SimpleNamespace(name="zynseq:output", aliases=["zynseq:output", "Step Sequencer"]),
+             types.SimpleNamespace(name="zynsmf:midi_out", aliases=["zynsmf:midi_out"]),
+             None]
+    names = {"ALSA:/dev/y/in": "My pads"}
+    monkeypatch.setattr(zynautoconnect, "devices_in", ports, raising=False)
+    monkeypatch.setattr(zynautoconnect, "get_midi_in_uid",
+                        lambda i: ports[i].aliases[0] if ports[i] is not None else None, raising=False)
+    monkeypatch.setattr(zynautoconnect, "get_port_friendly_name", lambda uid: names.get(uid), raising=False)
+    p = zm_proc(world, "CC")
+    z = p.controllers_dict["device"]
+    # any, the chain, then the inputs: the user's name, the port's friendly alias, the internal ones by
+    # what they are (not "zynseq:output")
+    assert z.labels == ["any", "chain", "Keystation", "My pads", "Step sequencer", "SMF player"]
+    assert p.zm_device_choices[:2] == [None, zm.CC_DEVICE_CHAIN]
+    assert p.zm_device_choices[4] == "zynseq:output"
+    z.set_value(1)
+    assert p.zm_device == p.zm_model.device == zm.CC_DEVICE_CHAIN
+    assert p.engine.get_processor_state(p) == {"device": zm.CC_DEVICE_CHAIN}
+    # restored: the chain input again, never "(away)"
+    q = zm_proc(world, "CC", 51)
+    q.engine.set_processor_state(q, {"device": zm.CC_DEVICE_CHAIN})
+    assert q.controllers_dict["device"].value == 1 and q.zm_model.device == zm.CC_DEVICE_CHAIN
+    assert not any("away" in label for label in q.controllers_dict["device"].labels)
+    assert zm_engine.device_name("zynsmf:midi_out") == "SMF player"
+
+
+def test_cc_smoothing_controller_reaches_the_model(world, manager):
+    p = zm_proc(world, "CC")
+    z = p.controllers_dict["smooth_time"]
+    assert z.value == 0.0 and p.zm_model.smooth == 0.0 and z.labels[0] == "0"
+    z.set_value(0.05)
+    assert p.zm_model.smooth == pytest.approx(0.05)
+    assert "smooth_time" in [s for page in p.engine._ctrl_screens for s in page[1]]
+
+
+def test_cc_chain_input_hears_its_chains_channel_only(world, manager):
+    chain = mod_chain(midi_chan=None)
+    cc = zm_proc(world, "CC", 70, chain)
+    cc.controllers_dict["cc"].set_value(20)
+    cc.engine.set_device(cc, zm.CC_DEVICE_CHAIN)
+    src = manager.get_source("zm:70:out")
+    manager.midi_event(25, 0xB, 0, 20, 127)                # the chain has no MIDI channel: nothing
+    assert src.get_value(0) is None
+    chain.midi_chan = 2
+    manager.midi_event(25, 0xB, 0, 20, 127)                # another channel
+    assert src.get_value(0) is None
+    manager.midi_event(25, 0xB, 2, 20, 64)                 # its channel, any input (zynseq's here)
+    assert src.get_value(0) == 64 / 127
+    chain.midi_chan = 0xffff
+    manager.midi_event(3, 0xB, 9, 20, 127)
+    assert src.get_value(0) == 1.0
 
 
 def test_a_modulated_controller_reaches_the_model(world, manager):

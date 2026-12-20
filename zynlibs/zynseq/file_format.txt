@@ -99,6 +99,26 @@ Block:
 
 **Patterns must be stored (or loaded) before sequences which rely on references to patterns**
 
+JSON pattern format: note lanes (clip lanes)
+============================================
+The JSON pattern object (pattern.schema.json, superseding the binary format) may carry per-note automation
+curves (notelanes.h). Version 1:
+	Event entry 15 (a 16th entry, notes only): id of the note's curve set in "noteLanes"."sets".
+	Pattern key "noteLanes" (written when a note has curves or the lane definitions are not the defaults):
+	{
+		"polyPressure": true,          # Send lane 1 as polyphonic key pressure while each note sounds
+		"lanes": [{"name": "Pressure", "bipolar": false, "rest": 0}, ...],    # 4 lane definitions (display)
+		"version": 1,
+		"sets": {                      # Curve sets by id, numbered from 1 in the order of first use
+			"1": {"lanes": [           # 4 lanes
+				{"stretch": false,     # Positions as fractions of the note's duration instead of steps
+				 "points": [[pos, value, shape, curve], ...]},   # pos: steps from the note's start (float),
+				 ...                   # value 0..65535, shape 0 step / 1 linear / 2 curve, curve -127..127
+			]}
+		}
+	}
+	Up to 64 breakpoints per lane. Notes sharing curves (a group edit, copies) refer to one set.
+
 Keymap File Format
 ==================
 Keymaps are stored in JSON. There are two types:

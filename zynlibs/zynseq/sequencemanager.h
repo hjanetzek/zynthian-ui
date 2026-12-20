@@ -128,6 +128,11 @@ class SequenceManager {
     */
     void copyPattern(uint32_t source, uint32_t destination);
 
+    /** @brief  Flag the note lane set ids referenced by all patterns (and their undo snapshots)
+        @param  marks One flag per id (NOTE_LANES_SLOTS)
+    */
+    void markLanes(std::vector<bool>& marks);
+
     /** @brief  Flag pattern as modified - also sets flags in relevant sequences and tracks
         @param  pPattern Pointer to pattern
     */

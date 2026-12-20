@@ -92,12 +92,35 @@
       "type": "array",
       "items": { "$ref": "#/$defs/event" },
       "default": []
+    },
+    "noteLanes": {
+      "description": "Note lanes (clip lanes, notelanes.h): per-note automation curves. Written when a note has a curve set or the lane definitions are not the defaults; absent: no curves, default definitions. Sets are shared: notes with the same curves (a group edit, copies) refer to one set by its id (event entry 15).",
+      "type": "object",
+      "properties": {
+        "version": { "description": "Format version of noteLanes.", "const": 1 },
+        "polyPressure": { "description": "Send lane 1 as polyphonic key pressure (0xA0, the note's key) while each note sounds.", "type": "boolean", "default": true },
+        "lanes": {
+          "description": "Lane definitions (display metadata), one per lane; default names \"Pressure\", \"Lane 2\", \"Lane 3\", \"Lane 4\".",
+          "type": "array", "maxItems": 4,
+          "items": { "type": "object", "additionalProperties": false, "properties": {
+            "name": { "type": "string" },
+            "bipolar": { "description": "Values shown as -1..1 (else 0..1).", "type": "boolean", "default": false },
+            "rest": { "description": "Value (0..65535) of a note without a curve on this lane.", "type": "integer", "minimum": 0, "maximum": 65535, "default": 0 }
+          } }
+        },
+        "sets": {
+          "description": "Curve sets by id (decimal string keys, numbered from 1 in the order of first use).",
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/laneSet" }
+        }
+      },
+      "additionalProperties": false
     }
   },
   "additionalProperties": false,
   "$defs": {
     "event": {
-      "description": "A step event, encoded as a positional array (NOT an object). Index meaning is given by prefixItems. The writer always emits 15 entries (extended format). The reader also accepts the legacy 11-entry format, where entry 10 is playChance and the stutterRamp / playFreq / stutterChance / stutterFreq entries are absent (these keep the defaults addEvent gives a new event: ramp 0, playFreq 1, stutterChance 100, stutterFreq 1). Any other length below 15 throws; the reader silently ignores entries beyond the 15th, but this schema does not allow them.",
+      "description": "A step event, encoded as a positional array (NOT an object). Index meaning is given by prefixItems. The writer emits 15 entries (extended format), 16 for a note with note lanes (entry 15: the id of its curve set in noteLanes.sets). The reader also accepts the legacy 11-entry format, where entry 10 is playChance and the stutterRamp / playFreq / stutterChance / stutterFreq entries are absent (these keep the defaults addEvent gives a new event: ramp 0, playFreq 1, stutterChance 100, stutterFreq 1). Any other length below 15 throws; the reader ignores entries beyond the 16th (and entry 15 on events other than notes), but this schema does not allow them.",
       "type": "array",
       "oneOf": [
         { "minItems": 15, "maxItems": 15, "prefixItems": [
@@ -106,6 +129,14 @@
             { "$ref": "#/$defs/value2start" }, { "$ref": "#/$defs/value2end" }, { "$ref": "#/$defs/stutterSpeed" },
             { "$ref": "#/$defs/stutterVelfx" }, { "$ref": "#/$defs/stutterRamp" }, { "$ref": "#/$defs/percent" },
             { "$ref": "#/$defs/freq" }, { "$ref": "#/$defs/percent" }, { "$ref": "#/$defs/freq" }
+          ], "items": false },
+        { "minItems": 16, "maxItems": 16, "prefixItems": [
+            { "$ref": "#/$defs/step" }, { "$ref": "#/$defs/offset" }, { "$ref": "#/$defs/duration" },
+            { "$ref": "#/$defs/command" }, { "$ref": "#/$defs/value1start" }, { "$ref": "#/$defs/value1end" },
+            { "$ref": "#/$defs/value2start" }, { "$ref": "#/$defs/value2end" }, { "$ref": "#/$defs/stutterSpeed" },
+            { "$ref": "#/$defs/stutterVelfx" }, { "$ref": "#/$defs/stutterRamp" }, { "$ref": "#/$defs/percent" },
+            { "$ref": "#/$defs/freq" }, { "$ref": "#/$defs/percent" }, { "$ref": "#/$defs/freq" },
+            { "$ref": "#/$defs/laneSetId" }
           ], "items": false },
         { "minItems": 11, "maxItems": 11, "prefixItems": [
             { "$ref": "#/$defs/step" }, { "$ref": "#/$defs/offset" }, { "$ref": "#/$defs/duration" },
@@ -193,6 +224,30 @@
       "minimum": 0,
       "maximum": 100
     },
+    "laneSetId": {
+      "title": "[15] note lanes (optional)",
+      "description": "Id of the note's curve set: a key of noteLanes.sets (as a number). Unknown ids load as no curves.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "laneSet": {
+      "description": "A curve set: up to 4 lanes.",
+      "type": "object",
+      "required": ["lanes"],
+      "additionalProperties": false,
+      "properties": {
+        "lanes": { "type": "array", "maxItems": 4, "items": { "type": "object", "additionalProperties": false, "properties": {
+          "stretch": { "description": "Positions are fractions of the note's duration (0 = start, 1 = end) instead of steps from its start.", "type": "boolean", "default": false },
+          "points": {
+            "description": "Breakpoints sorted by position: [position, value 0..65535, shape of the segment to the next (0 step/hold, 1 linear, 2 curve), curve -127..127 (the bend of a curve segment, as the ZM Envelope's -1..1)]. At most 64; before the first and after the last the value holds.",
+            "type": "array", "maxItems": 64,
+            "items": { "type": "array", "minItems": 2, "maxItems": 4, "prefixItems": [
+              { "type": "number" }, { "type": "integer", "minimum": 0, "maximum": 65535 },
+              { "type": "integer", "enum": [0, 1, 2] }, { "type": "integer", "minimum": -127, "maximum": 127 } ] }
+          }
+        } } }
+      }
+    },
     "freq": {
       "description": "Loop-frequency byte (uint8). Extended format: entry 12 = playFreq, entry 14 = stutterFreq. Bit 0 selects play (1) / skip (0) mode and the higher bits hold the loop count N (play/skip every N loops). 0 = never play / never stutter, 1 = every loop (the default).",
       "type": "integer",
@@ -217,8 +272,18 @@
       "events": [
         [0, 0.0, 1.0, 144, 60, 60, 100, 0, 0, 0, 0, 100, 1, 100, 1],
         [4, 0.0, 2.0, 144, 64, 64, 90, 0, 8, 1, 0, 75, 1, 100, 1],
-        [8, 0.0, 1.0, 176, 74, 74, 20, 100, 0, 0, 0, 100, 1, 100, 1]
-      ]
+        [8, 0.0, 1.0, 176, 74, 74, 20, 100, 0, 0, 0, 100, 1, 100, 1],
+        [12, 0.0, 2.0, 144, 67, 67, 100, 0, 0, 0, 0, 100, 1, 100, 1, 1]
+      ],
+      "noteLanes": {
+        "polyPressure": true,
+        "lanes": [{"name": "Pressure", "bipolar": false, "rest": 0}, {"name": "Lane 2", "bipolar": false, "rest": 0},
+                  {"name": "Lane 3", "bipolar": false, "rest": 0}, {"name": "Lane 4", "bipolar": false, "rest": 0}],
+        "version": 1,
+        "sets": {"1": {"lanes": [{"stretch": false, "points": [[0.0, 0, 1, 0], [1.0, 65535, 2, -60], [2.0, 20000, 1, 0]]},
+                                 {"stretch": false, "points": []}, {"stretch": false, "points": []},
+                                 {"stretch": false, "points": []}]}}
+      }
     }
   ]
 }

@@ -26,6 +26,7 @@
 
 #pragma once
 #include "constants.h"
+#include "notelanes.h"
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -80,6 +81,7 @@ class StepEvent {
                                // Can be used for enabling/disabling the stutter: 0 => never stutter, 1 => stutter on every loop
     float m_fPlayChance;       // Probability of playing (0 = not played, 0.5 = plays with 50%, 1.0 = always plays)
     float m_fStutterChance;    // Probability of stutter (0 = not stutter, 0.5 = stutters with 50%, 1.0 = always stutters)
+    uint32_t m_nLanes;         // Note lanes: id of the note's curve set in the lane store (notelanes.h), 0 = none
 
       /** Default constructor of StepEvent object
 */
@@ -99,6 +101,7 @@ class StepEvent {
         m_nPlayFreq = 1;
         m_fStutterChance = 1.0f;
         m_nStutterFreq = 1;
+        m_nLanes = 0;
     };
 
     /** Constructor - create an instance of StepEvent object
@@ -122,6 +125,7 @@ class StepEvent {
         m_nPlayFreq = 1;
         m_fStutterChance = 1.0f;
         m_nStutterFreq = 1;
+        m_nLanes = 0;
     };
 
     /** Copy constructor - create an copy of StepEvent object from an existing object
@@ -142,6 +146,7 @@ class StepEvent {
         m_nPlayFreq = pEvent->m_nPlayFreq;
         m_fStutterChance = pEvent->m_fStutterChance;
         m_nStutterFreq = pEvent->m_nStutterFreq;
+        m_nLanes = pEvent->m_nLanes;
     };
 
     StepEvent& operator=(StepEvent& ev) {
@@ -163,6 +168,7 @@ class StepEvent {
         m_nPlayFreq = ev.m_nPlayFreq;
         m_fStutterChance = ev.m_fStutterChance;
         m_nStutterFreq = ev.m_nStutterFreq;
+        m_nLanes = ev.m_nLanes;
         return *this;
     }
 
@@ -182,6 +188,7 @@ class StepEvent {
     uint8_t getPlayFreq() { return m_nPlayFreq; }
     float getStutterChance() { return m_fStutterChance; }
     uint8_t getStutterFreq() { return m_nStutterFreq; }
+    uint32_t getLanes() { return m_nLanes; }
 
     // Public Setters
     void setPosition(uint32_t position) { m_nPosition = position; }
@@ -218,6 +225,7 @@ class StepEvent {
     void setPlayFreq(uint8_t freq) { m_nPlayFreq = freq; }
     void setStutterChance(float chance) { m_fStutterChance = clampChance(chance); }
     void setStutterFreq(uint8_t freq) { m_nStutterFreq = freq; }
+    void setLanes(uint32_t id) { m_nLanes = id; }
 };
 #pragma pack()
 
@@ -797,6 +805,42 @@ class Pattern {
     */
     int32_t getLastStep();
 
+    /** @brief  Get the curve set (note lanes) of a note
+        @param  step Quantity of steps from start of pattern at which note starts
+        @param  note MIDI note number
+        @retval uint32_t Id of the set in the lane store, 0 if none or no such note
+    */
+    uint32_t getNoteLanes(uint32_t step, uint8_t note);
+
+    /** @brief  Set the curve set (note lanes) of a note
+        @param  step Quantity of steps from start of pattern at which note starts
+        @param  note MIDI note number
+        @param  id Id of a set in the lane store, 0 for none
+        @retval bool True if the note exists (and the id is valid)
+    */
+    bool setNoteLanes(uint32_t step, uint8_t note, uint32_t id);
+
+    /** @brief  Flag the lane set ids referenced by this pattern's events and its undo snapshots
+        @param  marks One flag per id (NOTE_LANES_SLOTS)
+    */
+    void markLanes(std::vector<bool>& marks);
+
+    /** @brief  True if any note of the pattern has a curve set */
+    bool hasNoteLanes();
+
+    /** @brief  Lane definitions (name, polarity, rest value) */
+    NoteLaneDef& getLaneDef(uint8_t lane) { return m_aLaneDefs[lane < NOTE_LANES ? lane : 0]; }
+
+    /** @brief  Reset the lane definitions and options to their defaults */
+    void resetLaneDefs();
+
+    /** @brief  True if the lane definitions and options are the defaults */
+    bool isLaneDefsDefault();
+
+    /** @brief  Send lane 1 as polyphonic key pressure while the notes sound */
+    bool getLanePolyPressure() { return m_bLanePolyPressure; }
+    void setLanePolyPressure(bool enable) { m_bLanePolyPressure = enable; }
+
     // Snapshot management: Undo/Redo
     void clearStepEventVector(StepEventVector* sev);
     bool restoreSnapshot(StepEventVector* sev);
@@ -831,4 +875,6 @@ class Pattern {
     float m_fHumanVelo = 0.0;      // Velocity Humanization, range from 0 to FLOAT_MAX
     float m_fPlayChance = 1.0;     // Probability for playing notes (0 = Notes are not played, 0.5 = Notes plays with 50%, 1 = All notes play always)
     int16_t m_nZoom = 0;           // Grid Zoom (pattern editor)
+    NoteLaneDef m_aLaneDefs[NOTE_LANES];   // Note lane definitions (display metadata)
+    bool m_bLanePolyPressure = true;       // Send lane 1 as polyphonic key pressure
 };

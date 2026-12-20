@@ -17,7 +17,7 @@ endif()
 
 link_directories(/usr/local/lib)
 
-add_library(zynseq SHARED zynseq.h zynseq.cpp sequencemanager.cpp pattern.cpp sequence.cpp timebase.cpp track.cpp)
+add_library(zynseq SHARED zynseq.h zynseq.cpp sequencemanager.cpp pattern.cpp sequence.cpp timebase.cpp track.cpp notelanes.cpp)
 add_definitions(-Werror)
 target_compile_options(zynseq PRIVATE -Wmisleading-indentation)
 

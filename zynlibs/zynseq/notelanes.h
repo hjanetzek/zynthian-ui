@@ -1,0 +1,152 @@
+/*
+ * ******************************************************************
+ * ZYNTHIAN PROJECT: Step Sequencer Library
+ *
+ * Note lanes (clip lanes): per-note automation curves
+ *
+ * Copyright (C) 2026 Hannes Janetzek
+ *
+ * ******************************************************************
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public License as
+ * published by the Free Software Foundation; either version 2 of
+ * the License, or any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU General Public License for more details.
+ *
+ * For a full copy of the GNU General Public License see the LICENSE.txt file.
+ *
+ * ******************************************************************
+ */
+
+/*  A note event (StepEvent::m_nLanes) refers to a curve set: up to NOTE_LANES lanes of breakpoints,
+    positioned in steps from the note's start (or, with a lane's stretch flag, as fractions of the
+    note's duration), 16-bit values, a segment shape per breakpoint.
+
+    Sets are immutable once added to the store and shared: copies of an event (copy / paste, undo
+    snapshots, pattern copies, a group edit) share one set by its id; an edit adds a new set and
+    moves only the edited notes' ids.
+
+    Lifetime (RT safety): the store is a table of atomic pointers indexed by id. The JACK callback
+    reads a set through noteLanesGet() between noteLanesEnterRT() / noteLanesExitRT(), which move an
+    epoch counter (odd while the callback runs). Unused sets are found by a mark and sweep over
+    every event that can refer to one (patterns, their undo snapshots, the paste buffer: the
+    caller marks them, see noteLanesCollect()), taken out of the table only when found unused by
+    two collections in a row (a grace for ids that live in a Python event_data copy for a while),
+    and freed once the callback's epoch moved past the time they were taken out. No allocation,
+    free or lock in the callback.
+*/
+
+#pragma once
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#define NOTE_LANES 4                    // Lanes per curve set (and per pattern)
+#define NOTE_LANE_MAX_POINTS 64         // Breakpoints per lane
+#define NOTE_LANES_SLOTS 16384          // Ids in the store (0 = no set)
+#define NOTE_LANES_MAX_BYTES (8u << 20) // Memory limit of all sets: adding more is refused
+
+// Segment shapes (from a breakpoint to the next)
+#define NOTE_LANE_SHAPE_STEP 0          // Hold the value until the next breakpoint
+#define NOTE_LANE_SHAPE_LINEAR 1        // Straight line to the next breakpoint
+#define NOTE_LANE_SHAPE_CURVE 2         // Exponential-like, bent by the breakpoint's curve (-127..127 = -1..1)
+
+// Lane flags
+#define NOTE_LANE_FLAG_STRETCH 1        // Positions are fractions of the note's duration (0 = start, 1 = end)
+
+#pragma pack(push, 1)
+struct NoteLanePoint {
+    float pos;          // Steps from the note's start (stretch: fraction of the duration); may run past the note's end
+    uint16_t value;     // 0..65535 (unipolar 0..1, or bipolar -1..1 by the pattern's lane definition)
+    uint8_t shape;      // NOTE_LANE_SHAPE_* of the segment to the next breakpoint
+    int8_t curve;       // Bend of a NOTE_LANE_SHAPE_CURVE segment, -127..127 (as the ZM Envelope's -1..1)
+};
+#pragma pack(pop)
+
+struct NoteLane {
+    uint8_t flags = 0;                  // NOTE_LANE_FLAG_*
+    std::vector<NoteLanePoint> points;  // Sorted by position; empty: the lane has no curve (the lane's rest value)
+};
+
+/** A curve set: immutable once added to the store */
+struct NoteLanes {
+    NoteLane lane[NOTE_LANES];
+
+    /** @brief  True if no lane has a breakpoint */
+    bool empty() const;
+
+    /** @brief  The lane's value at a position
+        @param  nLane Lane index (0..NOTE_LANES-1)
+        @param  fSteps Steps since the note's start
+        @param  fDuration The note's duration in steps (for stretched lanes)
+        @retval float 0..1, or -1 if the lane has no breakpoint
+    */
+    float value(uint8_t nLane, float fSteps, float fDuration) const;
+
+    /** @brief  Bytes this set takes (for the store's limit) */
+    size_t bytes() const;
+
+    bool operator==(const NoteLanes& other) const;
+};
+
+/** A pattern's lane definitions: display metadata (what a lane drives is decided by its consumer) */
+struct NoteLaneDef {
+    std::string name;
+    bool bipolar = false;   // Values shown as -1..1 instead of 0..1
+    uint16_t rest = 0;      // Value of a note without a curve on this lane
+};
+
+// ---- The store (non-RT unless marked) ----
+
+/** @brief  Add a set to the store (it is owned by the store from now on, also when refused)
+    @param  pSet The set, allocated with new
+    @retval uint32_t Its id, 0 if refused (empty set, the store full or over its memory limit)
+*/
+uint32_t noteLanesAdd(NoteLanes* pSet);
+
+/** @brief  The set of an id (RT-safe; in the JACK callback only between noteLanesEnterRT/ExitRT)
+    @retval const NoteLanes* The set, nullptr for 0, an unknown or a freed id
+*/
+const NoteLanes* noteLanesGet(uint32_t id);
+
+/** @brief  True if id is 0 or a set in the store */
+bool noteLanesValid(uint32_t id);
+
+/** @brief  Start of the JACK callback (RT-safe) */
+void noteLanesEnterRT();
+
+/** @brief  End of the JACK callback (RT-safe) */
+void noteLanesExitRT();
+
+/** @brief  Collect the unused sets
+    @param  marks One flag per id (NOTE_LANES_SLOTS): true for the ids still referenced
+*/
+void noteLanesCollect(const std::vector<bool>& marks);
+
+/** @brief  Free the sets taken out of the table whose epoch passed (called by add and collect too) */
+void noteLanesReclaim();
+
+/** @brief  Quantity of sets in the store and the bytes they take (tests, diagnostics) */
+uint32_t noteLanesCount();
+size_t noteLanesBytes();
+
+/** @brief  Quantity of sets taken out of the table but not freed yet (waiting for the epoch) */
+uint32_t noteLanesRetired();
+
+/** @brief  True if adding sets should run a collection first (many added since the last one, or
+            the store near a limit)
+*/
+bool noteLanesWantCollect();
+
+/** @brief  Value of a segment between two breakpoints (shared with the Python editor's drawing)
+    @param  a Start breakpoint (its shape and curve apply)
+    @param  b End breakpoint
+    @param  fPos Position between a.pos and b.pos
+    @retval float 0..1
+*/
+float noteLaneSegment(const NoteLanePoint& a, const NoteLanePoint& b, float fPos);

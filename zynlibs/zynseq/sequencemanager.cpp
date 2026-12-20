@@ -91,6 +91,11 @@ Pattern* SequenceManager::getPattern(uint32_t index) {
     return m_mPatterns[index];
 }
 
+void SequenceManager::markLanes(std::vector<bool>& marks) {
+    for (auto it = m_mPatterns.begin(); it != m_mPatterns.end(); ++it)
+        it->second->markLanes(marks);
+}
+
 int32_t SequenceManager::getPatternIndex(Pattern* pattern) {
     for (auto it = m_mPatterns.begin(); it != m_mPatterns.end(); ++it)
         if (it->second == pattern)

@@ -25,6 +25,7 @@
  */
 
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <string>
 
@@ -36,6 +37,7 @@ Pattern::Pattern(uint32_t beats, uint32_t stepsPerBeat) : m_nBeats(beats), m_nSt
     setStepsPerBeat(stepsPerBeat);
     resetSnapshots();
     setInterpolateCCDefaults();
+    resetLaneDefs();
 }
 
 Pattern::Pattern(Pattern* pattern) { *this = *pattern; }
@@ -66,6 +68,9 @@ Pattern& Pattern::operator=(Pattern& p) {
     m_fHumanVelo = p.m_fHumanVelo;
     m_fPlayChance = p.m_fPlayChance;
     m_nZoom = p.m_nZoom;
+    for (int i = 0; i < NOTE_LANES; ++i)
+        m_aLaneDefs[i] = p.m_aLaneDefs[i];
+    m_bLanePolyPressure = p.m_bLanePolyPressure;
     // Copy flags array
     for (int i = 0; i<128; i++) m_bInterpolateCC[i] = p.m_bInterpolateCC[i];
     // Copy Events
@@ -222,6 +227,7 @@ StepEvent* Pattern::addEvent(uint32_t position, uint8_t command, uint8_t value1,
     uint8_t nPlayFreq = 1;
     float fStutterChance = 1.0;
     uint8_t nStutterFreq = 1;
+    uint32_t nLanes = 0;
     // Delete overlapping events
     bool bFirstNote = false;
     for (auto it = m_vEvents.begin(); it != m_vEvents.end(); ++it) {
@@ -239,6 +245,7 @@ StepEvent* Pattern::addEvent(uint32_t position, uint8_t command, uint8_t value1,
                     nPlayFreq = (*it)->getPlayFreq();
                     fStutterChance = (*it)->getStutterChance();
                     nStutterFreq = (*it)->getStutterFreq();
+                    nLanes = (*it)->getLanes();
                     bFirstNote = true;
                 }
                 delete *it;
@@ -259,6 +266,7 @@ StepEvent* Pattern::addEvent(uint32_t position, uint8_t command, uint8_t value1,
     (*itInserted)->setPlayFreq(nPlayFreq);
     (*itInserted)->setStutterChance(fStutterChance);
     (*itInserted)->setStutterFreq(nStutterFreq);
+    (*itInserted)->setLanes(nLanes);
     return *itInserted;
 }
 
@@ -272,6 +280,7 @@ StepEvent* Pattern::addEvent(StepEvent* pEvent) {
     sev->setPlayFreq(pEvent->getPlayFreq());
     sev->setStutterChance(pEvent->getStutterChance());
     sev->setStutterFreq(pEvent->getStutterFreq());
+    sev->setLanes(pEvent->getLanes());
     return sev;
 }
 
@@ -335,7 +344,12 @@ int32_t Pattern::setNoteData(uint32_t step, uint8_t note, StepEvent* data) {
         StepEvent* ev = m_vEvents[index];
         if (ev->getPosition() == step && ev->getCommand() == MIDI_NOTE_ON && ev->getValue1start() == note) {
             uint8_t pos = sizeof(uint32_t) + 2 * sizeof(float) + 2 * sizeof(uint8_t);
-            memcpy((uint8_t *)ev + pos, (uint8_t *)data + pos, sizeof(StepEvent) - pos);
+            size_t end = offsetof(StepEvent, m_nLanes);
+            memcpy((uint8_t *)ev + pos, (uint8_t *)data + pos, end - pos);
+            // The lanes id comes along only while it names a set (a copy kept by Python, e.g. to put a
+            // note back after removing it): a stale id must not point the note at a reused one
+            if (noteLanesValid(data->m_nLanes))
+                ev->setLanes(data->m_nLanes);
             return index;
         }
     }
@@ -933,6 +947,63 @@ int32_t Pattern::getLastStep() {
             nStep = ev->getPosition();
     }
     return nStep;
+}
+
+// Note lanes
+
+uint32_t Pattern::getNoteLanes(uint32_t step, uint8_t note) {
+    for (StepEvent* ev : m_vEvents)
+        if (ev->getPosition() == step && ev->getCommand() == MIDI_NOTE_ON && ev->getValue1start() == note)
+            return ev->getLanes();
+    return 0;
+}
+
+bool Pattern::setNoteLanes(uint32_t step, uint8_t note, uint32_t id) {
+    if (!noteLanesValid(id))
+        return false;
+    for (StepEvent* ev : m_vEvents)
+        if (ev->getPosition() == step && ev->getCommand() == MIDI_NOTE_ON && ev->getValue1start() == note) {
+            ev->setLanes(id);
+            return true;
+        }
+    return false;
+}
+
+void Pattern::markLanes(std::vector<bool>& marks) {
+    for (StepEvent* ev : m_vEvents)
+        if (ev->m_nLanes && ev->m_nLanes < marks.size())
+            marks[ev->m_nLanes] = true;
+    for (StepEventVector* sev : m_vSnapshots)
+        for (StepEvent* ev : *sev)
+            if (ev->m_nLanes && ev->m_nLanes < marks.size())
+                marks[ev->m_nLanes] = true;
+}
+
+bool Pattern::hasNoteLanes() {
+    for (StepEvent* ev : m_vEvents)
+        if (ev->m_nLanes && ev->getCommand() == MIDI_NOTE_ON)
+            return true;
+    return false;
+}
+
+void Pattern::resetLaneDefs() {
+    for (int i = 0; i < NOTE_LANES; ++i) {
+        m_aLaneDefs[i].name = i == 0 ? "Pressure" : "Lane " + std::to_string(i + 1);
+        m_aLaneDefs[i].bipolar = false;
+        m_aLaneDefs[i].rest = 0;
+    }
+    m_bLanePolyPressure = true;
+}
+
+bool Pattern::isLaneDefsDefault() {
+    if (!m_bLanePolyPressure)
+        return false;
+    for (int i = 0; i < NOTE_LANES; ++i) {
+        std::string name = i == 0 ? "Pressure" : "Lane " + std::to_string(i + 1);
+        if (m_aLaneDefs[i].name != name || m_aLaneDefs[i].bipolar || m_aLaneDefs[i].rest != 0)
+            return false;
+    }
+    return true;
 }
 
 // Pattern Snapshots => Undo/Redo

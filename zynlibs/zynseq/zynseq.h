@@ -322,6 +322,72 @@ int32_t getEventDataAt(uint32_t index, StepEvent* data);
 */
 int32_t getBufferEventDataAt(uint32_t index, StepEvent* data);
 
+// ** Note lanes (clip lanes): per-note curve sets (notelanes.h). A set is immutable and shared by its id: an edit
+//    adds a new set (addNoteLanesJson) and points notes at it (setNoteLanesId / setNoteLanesIdList: a group edit) **
+
+/** @brief  Get the id of the curve set of a note in the selected pattern
+    @param  step Step at which the note starts
+    @param  note MIDI note number
+    @retval uint32_t Id, 0 for none (or no such note)
+*/
+uint32_t getNoteLanesId(uint32_t step, uint8_t note);
+
+/** @brief  Point a note of the selected pattern at a curve set
+    @param  id Id from addNoteLanesJson, 0 to remove the note's curves
+    @retval bool True on success (the note exists and the id is valid)
+*/
+bool setNoteLanesId(uint32_t step, uint8_t note, uint32_t id);
+
+/** @brief  Point several notes of the selected pattern at one curve set (group edit)
+    @param  id Id from addNoteLanesJson, 0 to remove the notes' curves
+    @param  keys Event keys (note * MAX_STEPS_PATTERN + step, as getPatternSelectionKeys)
+    @param  n Quantity of keys
+    @retval uint32_t Quantity of notes changed
+*/
+uint32_t setNoteLanesIdList(uint32_t id, uint32_t* keys, uint32_t n);
+
+/** @brief  Add a curve set to the store
+    @param  lanes JSON {"lanes": [{"stretch": bool, "points": [[pos (steps from the note start, or fraction of
+            the duration when stretched), value 0..65535, shape 0 step / 1 linear / 2 curve, curve -127..127], ...]} x 4]}
+    @retval int64_t Its id; 0 if it has no breakpoint (no set: "none"); -1 on error or the store full
+*/
+int64_t addNoteLanesJson(const char* lanes);
+
+/** @brief  Get a curve set as JSON (addNoteLanesJson's format plus "id"), "null" for an unknown id
+    @note   The caller owns the string: free it with freeState()
+*/
+char* getNoteLanesJson(uint32_t id);
+
+/** @brief  Value of a curve set's lane (the player's evaluation)
+    @param  id Set id
+    @param  lane Lane index 0..3
+    @param  steps Steps since the note's start
+    @param  duration The note's duration in steps (stretched lanes)
+    @retval float 0..1, -1 if the set or the lane has no curve
+*/
+float evalNoteLanes(uint32_t id, uint8_t lane, float steps, float duration);
+
+/** @brief  Get a pattern's lane definitions: JSON {"polyPressure": bool, "lanes": [{"name", "bipolar", "rest"} x 4]}
+    @note   The caller owns the string: free it with freeState()
+*/
+char* getPatternLanesJson(uint32_t pattern);
+
+/** @brief  Set a pattern's lane definitions (getPatternLanesJson's format; missing keys: defaults)
+    @retval bool False on a JSON error
+*/
+bool setPatternLanesJson(uint32_t pattern, const char* defs);
+
+/** @brief  True if any note of the pattern has a curve set */
+bool patternHasNoteLanes(uint32_t pattern);
+
+/** @brief  Free the curve sets no pattern, undo step or the paste buffer uses (after a grace collection) */
+void collectNoteLanes();
+
+/** @brief  Quantity of curve sets in the store, those waiting to be freed, and their bytes (diagnostics, tests) */
+uint32_t getNoteLanesCount();
+uint32_t getNoteLanesRetired();
+uint32_t getNoteLanesBytes();
+
 /** @brief  Get index of specified note
     @param  position Quantity of steps from start of pattern at which to check for note
     @param  note MIDI note number

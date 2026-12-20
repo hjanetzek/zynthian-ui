@@ -30,6 +30,7 @@
 #include <string>
 #include <vector>
 #include <map>
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -44,6 +45,7 @@
 #include <nlohmann/json.hpp>// provides json
 
 #include "metronome.h"       // metronome wav data
+#include "notelanes.h"       // per-note curve sets (clip lanes)
 #include "pattern.h"         // provides pattern objects
 #include "sequencemanager.h" // provides management of sequences, patterns, events, etc
 #include "timebase.h"        // provides timebase event map
@@ -430,6 +432,7 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
 
     // Get mutex lock to protect access to MIDI output schedule
     lockSeq(std::chrono::microseconds(10));
+    noteLanesEnterRT(); // The player reads note lane sets until noteLanesExitRT()
 
     // Process MIDI input
     jack_midi_event_t midiEvent;
@@ -904,6 +907,7 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
         }
         g_mSchedule.map.erase(g_mSchedule.map.begin(), it);
     }
+    noteLanesExitRT();
     unlockSeq();
     return 0;
 }
@@ -1452,6 +1456,120 @@ char* convertToJson(const char* filename) {
     return newString(json_str);
 }
 
+
+// ---- Note lanes (clip lanes): curve sets in JSON, the store's collection ----
+
+/** Flag the lane set ids used by every pattern, its undo snapshots and the paste buffer, then let the
+    store take out the unused ones (notelanes.h)
+*/
+static void collectLanes() {
+    std::vector<bool> marks(NOTE_LANES_SLOTS, false);
+    g_seqMan.markLanes(marks);
+    if (g_pPatternBuffer)
+        g_pPatternBuffer->markLanes(marks);
+    noteLanesCollect(marks);
+}
+
+/** Add a set to the store, collecting first when it wants to. Returns its id, 0 if refused */
+static uint32_t addLanes(NoteLanes* pSet) {
+    if (noteLanesWantCollect())
+        collectLanes();
+    return noteLanesAdd(pSet);
+}
+
+/** A curve set as JSON: {"lanes": [{"stretch": bool, "points": [[pos, value, shape, curve], ...]} x 4]} */
+static json lanesToJson(const NoteLanes* pSet) {
+    json j;
+    j["lanes"] = json::array();
+    for (int i = 0; i < NOTE_LANES; ++i) {
+        json jLane;
+        jLane["stretch"] = pSet ? bool(pSet->lane[i].flags & NOTE_LANE_FLAG_STRETCH) : false;
+        jLane["points"] = json::array();
+        if (pSet)
+            for (const NoteLanePoint& pt : pSet->lane[i].points)
+                jLane["points"].push_back(json::array({pt.pos, pt.value, pt.shape, pt.curve}));
+        j["lanes"].push_back(jLane);
+    }
+    return j;
+}
+
+/** A new curve set from JSON (lanesToJson's format; a lane may also be just its points array).
+    Values are clamped, points sorted by position and limited to NOTE_LANE_MAX_POINTS.
+    Returns nullptr for null, no lanes or no breakpoint at all. Throws json errors on wrong types.
+*/
+static NoteLanes* lanesFromJson(const json& j) {
+    if (j.is_null() || !j.contains("lanes"))
+        return nullptr;
+    NoteLanes* pSet = new NoteLanes();
+    int i = 0;
+    for (const json& jLane : j["lanes"]) {
+        if (i >= NOTE_LANES)
+            break;
+        NoteLane& lane = pSet->lane[i++];
+        const json* jPoints = &jLane;
+        if (jLane.is_object()) {
+            if (jLane.value("stretch", false))
+                lane.flags |= NOTE_LANE_FLAG_STRETCH;
+            if (!jLane.contains("points"))
+                continue;
+            jPoints = &jLane["points"];
+        }
+        for (const json& jPt : *jPoints) {
+            NoteLanePoint pt;
+            pt.pos = jPt.at(0).get<float>();
+            if (!std::isfinite(pt.pos))
+                continue;
+            int v = int(std::lround(jPt.at(1).get<double>()));
+            pt.value = uint16_t(v < 0 ? 0 : (v > 65535 ? 65535 : v));
+            int shape = jPt.size() > 2 ? jPt.at(2).get<int>() : NOTE_LANE_SHAPE_LINEAR;
+            pt.shape = uint8_t(shape < 0 || shape > NOTE_LANE_SHAPE_CURVE ? NOTE_LANE_SHAPE_LINEAR : shape);
+            int curve = jPt.size() > 3 ? jPt.at(3).get<int>() : 0;
+            pt.curve = int8_t(curve < -127 ? -127 : (curve > 127 ? 127 : curve));
+            lane.points.push_back(pt);
+        }
+        std::stable_sort(lane.points.begin(), lane.points.end(),
+                         [](const NoteLanePoint& a, const NoteLanePoint& b) { return a.pos < b.pos; });
+        if (lane.points.size() > NOTE_LANE_MAX_POINTS)
+            lane.points.resize(NOTE_LANE_MAX_POINTS);
+        lane.points.shrink_to_fit();
+    }
+    if (pSet->empty()) {
+        delete pSet;
+        return nullptr;
+    }
+    return pSet;
+}
+
+/** A pattern's lane definitions and options as JSON: {"polyPressure": bool, "lanes": [{"name", "bipolar", "rest"} x 4]} */
+static json laneDefsToJson(Pattern* pPattern) {
+    json j;
+    j["polyPressure"] = pPattern->getLanePolyPressure();
+    j["lanes"] = json::array();
+    for (uint8_t i = 0; i < NOTE_LANES; ++i) {
+        NoteLaneDef& def = pPattern->getLaneDef(i);
+        j["lanes"].push_back({{"name", def.name}, {"bipolar", def.bipolar}, {"rest", def.rest}});
+    }
+    return j;
+}
+
+/** Set a pattern's lane definitions and options from JSON (laneDefsToJson's format; missing keys keep the defaults) */
+static void laneDefsFromJson(Pattern* pPattern, const json& j) {
+    pPattern->resetLaneDefs();
+    pPattern->setLanePolyPressure(j.value("polyPressure", true));
+    if (!j.contains("lanes"))
+        return;
+    uint8_t i = 0;
+    for (const json& jDef : j["lanes"]) {
+        if (i >= NOTE_LANES)
+            break;
+        NoteLaneDef& def = pPattern->getLaneDef(i++);
+        def.name = jDef.value("name", def.name);
+        def.bipolar = jDef.value("bipolar", false);
+        int rest = jDef.value("rest", 0);
+        def.rest = uint16_t(rest < 0 ? 0 : (rest > 65535 ? 65535 : rest));
+    }
+}
+
 /** Replace the content of a pattern with the one described by a JSON pattern object
     (format: see pattern.schema.json). Undo/redo history is reset: it would describe the previous content.
     @param  pPattern    Pattern to load
@@ -1476,6 +1594,16 @@ static void patternFromJson(Pattern* pPattern, json& jPattern) {
     pPattern->setHumanTime(jPattern.value("humanTime", 0.0));
     pPattern->setHumanVelo(jPattern.value("humanVel", 0.0));
     pPattern->setPlayChance(float(jPattern.value("chance", 100)) / 100);
+    // Note lanes: the pattern's sets by their ids in the file, added to the store (event entry 16 refers to them)
+    std::map<std::string, uint32_t> mLaneIds;
+    pPattern->resetLaneDefs();
+    if (jPattern.contains("noteLanes") && jPattern["noteLanes"].is_object()) {
+        json& jLanes = jPattern["noteLanes"];
+        laneDefsFromJson(pPattern, jLanes);
+        if (jLanes.contains("sets") && jLanes["sets"].is_object())
+            for (auto& [key, jSet]: jLanes["sets"].items())
+                mLaneIds[key] = addLanes(lanesFromJson(jSet));
+    }
     for (auto& jEvent: jPattern["events"]) {
         uint32_t nStep = jEvent[0];
         float fOffset = jEvent[1];
@@ -1499,6 +1627,10 @@ static void patternFromJson(Pattern* pPattern, json& jPattern) {
             pEvent->setPlayFreq(jEvent[12]);
             pEvent->setStutterChance(float(jEvent[13]) / 100);
             pEvent->setStutterFreq(jEvent[14]);
+            if (jEvent.size() > 15 && nCommand == MIDI_NOTE_ON) {
+                auto it = mLaneIds.find(std::to_string(jEvent[15].get<uint32_t>()));
+                pEvent->setLanes(it == mLaneIds.end() ? 0 : it->second);
+            }
         }
     }
     pPattern->resetSnapshots();
@@ -1529,6 +1661,9 @@ static json patternToJson(Pattern* pPattern) {
     jPatn["humanVel"] = pPattern->getHumanVelo();
     jPatn["chance"] = int(pPattern->getPlayChance() * 100);
     jPatn["events"] = json::array();
+    // Note lanes: the sets of the pattern's notes numbered 1.. in the order of their first use
+    std::map<uint32_t, uint32_t> mLaneIds; // store id => file id
+    json jSets = json::object();
     uint32_t nEvent = 0;
     while (StepEvent* pEvent = pPattern->getEventAt(nEvent++)) {
         json jEvt;
@@ -1548,7 +1683,26 @@ static json patternToJson(Pattern* pPattern) {
         jEvt.push_back(pEvent->getPlayFreq());
         jEvt.push_back(int(pEvent->getStutterChance() * 100));
         jEvt.push_back(pEvent->getStutterFreq());
+        const NoteLanes* pSet = pEvent->getCommand() == MIDI_NOTE_ON ? noteLanesGet(pEvent->getLanes()) : nullptr;
+        if (pSet) {
+            auto it = mLaneIds.find(pEvent->getLanes());
+            uint32_t nFileId;
+            if (it == mLaneIds.end()) {
+                nFileId = mLaneIds.size() + 1;
+                mLaneIds[pEvent->getLanes()] = nFileId;
+                jSets[std::to_string(nFileId)] = lanesToJson(pSet);
+            } else {
+                nFileId = it->second;
+            }
+            jEvt.push_back(nFileId);
+        }
         jPatn["events"].push_back(jEvt);
+    }
+    if (!mLaneIds.empty() || !pPattern->isLaneDefsDefault()) {
+        json jLanes = laneDefsToJson(pPattern);
+        jLanes["version"] = 1;
+        jLanes["sets"] = jSets;
+        jPatn["noteLanes"] = jLanes;
     }
     return jPatn;
 }
@@ -1695,6 +1849,8 @@ bool setState(const char* state) {
                 }
             }
         }
+        // The previous state's note lane sets
+        collectLanes();
         // Reset dirty flag
         g_bDirty = false;
         // Setup scene
@@ -2300,6 +2456,92 @@ int32_t setNoteData(uint32_t step, uint8_t note, StepEvent* data){
     }
     return -1;
 }
+
+// ** Note lanes (clip lanes): per-note curve sets, see notelanes.h **
+
+uint32_t getNoteLanesId(uint32_t step, uint8_t note) {
+    if (g_pPattern)
+        return g_pPattern->getNoteLanes(step, note);
+    return 0;
+}
+
+bool setNoteLanesId(uint32_t step, uint8_t note, uint32_t id) {
+    if (g_pPattern && g_pPattern->setNoteLanes(step, note, id)) {
+        setPatternModified(g_pPattern, true, false);
+        g_bDirty = true;
+        return true;
+    }
+    return false;
+}
+
+uint32_t setNoteLanesIdList(uint32_t id, uint32_t* keys, uint32_t n) {
+    if (!g_pPattern || !noteLanesValid(id))
+        return 0;
+    uint32_t nChanged = 0;
+    for (uint32_t i = 0; i < n; ++i)
+        if (g_pPattern->setNoteLanes(keys[i] % MAX_STEPS_PATTERN, keys[i] / MAX_STEPS_PATTERN, id))
+            ++nChanged;
+    if (nChanged) {
+        setPatternModified(g_pPattern, true, false);
+        g_bDirty = true;
+    }
+    return nChanged;
+}
+
+int64_t addNoteLanesJson(const char* lanes) {
+    try {
+        json j = json::parse(lanes);
+        NoteLanes* pSet = lanesFromJson(j);
+        if (!pSet)
+            return 0;
+        uint32_t id = addLanes(pSet);
+        return id ? int64_t(id) : -1;
+    } catch (const nlohmann::json::exception& e) {
+        fprintf(stderr, "zynseq: note lanes: %s\n", e.what());
+        return -1;
+    }
+}
+
+char* getNoteLanesJson(uint32_t id) {
+    const NoteLanes* pSet = noteLanesGet(id);
+    if (!pSet)
+        return newString("null");
+    json j = lanesToJson(pSet);
+    j["id"] = id;
+    return newString(j.dump());
+}
+
+float evalNoteLanes(uint32_t id, uint8_t lane, float steps, float duration) {
+    const NoteLanes* pSet = noteLanesGet(id);
+    return pSet ? pSet->value(lane, steps, duration) : -1.0f;
+}
+
+char* getPatternLanesJson(uint32_t pattern) {
+    Pattern* pPattern = g_seqMan.getPattern(pattern);
+    return newString(laneDefsToJson(pPattern).dump());
+}
+
+bool setPatternLanesJson(uint32_t pattern, const char* defs) {
+    try {
+        json j = json::parse(defs);
+        laneDefsFromJson(g_seqMan.getPattern(pattern), j);
+        g_bDirty = true;
+        return true;
+    } catch (const nlohmann::json::exception& e) {
+        fprintf(stderr, "zynseq: note lane definitions: %s\n", e.what());
+        return false;
+    }
+}
+
+bool patternHasNoteLanes(uint32_t pattern) { return g_seqMan.getPattern(pattern)->hasNoteLanes(); }
+
+void collectNoteLanes() { collectLanes(); }
+
+uint32_t getNoteLanesCount() { return noteLanesCount(); }
+
+uint32_t getNoteLanesRetired() { return noteLanesRetired(); }
+
+uint32_t getNoteLanesBytes() { return noteLanesBytes(); }
 
 int32_t getNoteStart(uint32_t step, uint8_t note) {
     if (g_pPattern)

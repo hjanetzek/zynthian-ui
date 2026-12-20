@@ -587,7 +587,7 @@ output choice, a slot's Lanes page) shows the short name.
 |---|---|---|
 | LFO | shape (sine, triangle, saw, ramp, square, random), rate (0.01-20 Hz, log), tempo sync, division (8 bars ... 1/32, dotted, triplets), polarity (bipolar -1..1 / unipolar 0..1), phase (0-359°), retrigger | `out` |
 | Random (S&H) | rate, smoothing (0..1 of a cycle: smoothstep from the last value), tempo sync, division, polarity, seed (0-65535), retrigger | `out` |
-| MIDI CC | CC (0-119), channel (any, 1-16), device (any, the inputs present) | `out` (0..1) |
+| MIDI CC | CC (0-119), channel (any, 1-16), device (any, chain, the inputs present), smoothing (a list: 0 off, 1 ms ... 30 s) | `out` (0..1) |
 | MIDI note | pitch low, pitch high (the range the pitch output spans) | `gate`, `velocity`, `pitch`, `aftertouch` (0..1) |
 | Envelope (AHDSR) | attack, hold, decay, release (a list: 0, 1 ms ... 30 s), sustain (0..1), attack / decay / release curve (−1..1: 0 linear, + fast start, − slow start), mode (AHDSR, AD one-shot, AR), retrigger (from current, reset, legato), velocity (0..1: its part of the peak), polarity (unipolar by default), key tracking (−1..1 of an octave's halving), key centre | `out` (0..1) |
 
@@ -623,6 +623,28 @@ output choice, a slot's Lanes page) shows the short name.
   only when needed). Note-driven ones (MIDI note; LFO and Random with retrigger) take the notes,
   pressure and all-notes-off (CC 120/123) of the **chain's MIDI channel** (0xffff: all; no channel:
   none) from any input the UI's MIDI path sees.
+- **MIDI CC inputs and clip CCs** (zynthian-stuff `research/2026-12-20-per-note-modulation-and-clip-lanes-design.md`
+  §1: a clip's CC automation from zynseq reaches a CC modulator frame-exactly):
+  - **device list:** "any", "chain", then the inputs present by name: the user's name for the port,
+    zynthian's internal sources by what they are (**"Step sequencer"** for `zynseq:output`, **"SMF
+    player"** for `zynsmf:midi_out`), else the port's friendly alias; a stored device that isn't
+    present shows "(away)";
+  - **"chain":** the CC from the modulator's own chain's MIDI, the chain's zmop as the note
+    modulators hear it (a local modulator's instrument chain, a modulation chain's channel): a clip
+    playing on that chain drives it without picking a device, and nothing from other channels does.
+    Stored as the device `":chain"` (`zm.CC_DEVICE_CHAIN`, engine_state); the renderer's MIDI spec is
+    `("chain", id)`, none while the chain has no MIDI channel; Python's fallback takes the CCs of the
+    chain's channel from any input. A CC the chain's zmop filters (one MIDI-learned from zynseq
+    becomes "UI only" in the router) doesn't reach it;
+  - **"any":** every input device, zynseq and the SMF player included **from the first autoconnect
+    run** (`add_internal_midi_devices()` puts them into `devices_in` before the renderer's MIDI
+    routes are resolved; CV/Gate's stand-in has no JACK port and isn't routed);
+  - **smoothing** (`smooth_time`, seconds, 0 off): each new CC is approached exponentially with that
+    time constant, `x + (y0 − x)·e^(−(t − t0)/τ)` from the value at the CC's frame (no jump on a new
+    CC mid-glide): softens the 7-bit staircase of a slow clip ramp (zynseq sends a CC only when the
+    7-bit value changes). Closed form, so Python's fallback reads it for any time and the renderer
+    computes the same per sample (`ZYNMOD_ZP_SMOOTH_TIME`, parity tested). A time of about 10-30 ms
+    hides the steps of a ramp over a second or more; longer times lag behind fast moves.
 - **Retrigger:** a voice that starts (a note on with the gate closed) restarts the LFO at its
   phase; legato notes don't. Random takes its next value at once (the sequence goes on).
 - **Envelope** ([zynmod.md](zynmod.md) "The ZM Envelope"): gated by the chain's notes (local

@@ -532,7 +532,8 @@ cycle, at the note's frame; synced LFOs follow the JACK transport. Python's mode
   channel events once per cycle (up to 256); a modulator applies them at their frame, before that
   frame's value: notes through the allocator (MIDI note; LFO and Random while retrigger is on: a
   starting voice restarts the LFO at its phase, Random takes its next value; legato notes don't),
-  pressure and poly pressure, all notes off (CC 120/123); CCs by number and channel (MIDI CC).
+  pressure and poly pressure, all notes off (CC 120/123); CCs by number and channel (MIDI CC, with
+  its optional smoothing: a one-pole lag from the CC's frame, `ZYNMOD_ZP_SMOOTH_TIME`, ABI 6).
 - **Transport:** once per cycle `jack_transport_query()` (zynseq is the timebase master, BBT with
   1920 ticks per beat). The renderer keeps its own beat position:
   - rolling with BBT: a start (stopped => rolling) or a difference over 1/8 beat (a locate) jumps
@@ -562,7 +563,8 @@ cycle, at the note's frame; synced LFOs follow the JACK transport. Python's mode
   zmop of the modulator's chain (`("chain", id)`, the chain's `midi_in`: a modulation chain's, or
   an instrument chain's for its local modulators, [modulation.md](modulation.md) "Local
   modulators"), a MIDI CC from its device
-  (`("device", uid)`) or all inputs (`("devices", None)`); one renderer MIDI input per spec.
+  (`("device", uid)`), all inputs (`("devices", None)`) or, with the input "chain", its chain's zmop
+  as the notes; one renderer MIDI input per spec.
   `get_renderer_midi_routes()`: autoconnect resolves the specs at every MIDI run
   (`add_renderer_midi_routes`), so they follow zmops and devices. A chain's MIDI channel or a CC's
   device changing: the next poll configures again.

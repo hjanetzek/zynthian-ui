@@ -1,6 +1,8 @@
 #!/bin/sh
 usage_text='Copy this checkout'"'"'s Python code into the zynthian-ui installed on the device (or the QEMU
-VM with -V), for testing changes without building packages.
+VM with -V), for testing changes without building packages. "This checkout" is the tree this script
+lives in (its tools/..), not the current directory: run the copy of sync_ui.sh inside the worktree
+you want to deploy (e.g. ~/bastel/github/zynthian-ui-foo/tools/sync_ui.sh).
 
 Usage: sync_ui.sh [-c CONFIG] [-H HOST] [-u USER] [-P PORT] [-V | --vm NAME] [-r | -R [-t SECONDS]] [-q] [-n]
 

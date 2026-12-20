@@ -425,3 +425,26 @@ def test_stopping_the_renderer_gives_the_values_back_to_python(world, manager, r
     manager.stop_renderer()
     assert not src.rendered and src.computed and src.get_value(0.0) is not None
     assert manager.binding_path(b) == (mod().PATH_TICK, mod().LATENCY_TICK, "")
+
+
+def test_an_envelope_is_rendered_gated_by_its_chains_notes(cv_world, manager, renderer):
+    """The ZM Envelope: a renderer modulator with its parameters, reading its chain's zmop (the notes
+    gate it), its output exact on a CV input"""
+    chain = mod_chain(zmop=3)
+    env = zm_proc(cv_world, "Envelope", 55, chain)
+    slot = zm_entry(manager, env)[0]
+    assert renderer.zms[slot]["kind"] == "Envelope" and manager.zm_midi_spec(env) == ("chain", 7)
+    params = renderer.zms[slot]["params"]
+    assert (params["attack"], params["sustain"], params["retrigger"], params["polarity"], params["key_center"]) == \
+        (0.01, 0.7, 0, 1, 60)
+    env.controllers_dict["release"].set_value("2 s")
+    assert params["release"] == 2.0
+    src = manager.get_source("zm:55:out")
+    assert src.rendered and not src.computed
+    b = manager.add_binding("zm:55:out", manager.cv_target(6, "gate"), depth=1.0)
+    assert b is not None and manager.binding_path(b) == (mod().PATH_CV, mod().LATENCY_EXACT, "")
+    # a cascade onto its attack (a ZM controller of a rendered modulator)
+    lfo = zm_proc(cv_world, "LFO", 56, chain)
+    b2 = manager.add_binding("zm:56:out", env.controllers_dict["attack"], depth=0.2)
+    assert b2 is not None and manager.binding_path(b2)[0] == mod().PATH_PARAM
+    assert lfo.id in manager._r_zm

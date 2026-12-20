@@ -395,3 +395,12 @@ def test_autoconnect_routes_the_chain_through_the_expander(monkeypatch):
     required = {"jalv-modal:in": {"ZynMidiRouter:ch2_out"}, "zynmod:mpe_in_0": set()}
     zac.add_renderer_expander_routes(required)
     assert required["jalv-modal:in"] == {"ZynMidiRouter:ch2_out"}
+
+
+def test_an_envelope_in_a_poly_chain_runs_per_voice(world, manager, renderer, chains):
+    inst, pc = chains
+    lfo, rnd, note, cc = setup_poly(world, manager, chains)
+    env = zm_proc(world, "Envelope", 54, pc)
+    manager.poly_changed()
+    assert renderer.zm_exp.get(manager._r_zm[env.id][0]) == 0
+    assert manager.is_poly_source(manager.get_source("zm:54:out"))

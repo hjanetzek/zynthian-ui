@@ -11,6 +11,8 @@
 #   ZM/CC      MIDI CC: CC number, channel, device                                      out
 #   ZM/Note    MIDI note: the chain's channel, last-note priority, legato               gate, velocity,
 #                                                                                       pitch, aftertouch
+#   ZM/Envelope  AHDSR envelope gated by the chain's notes: times, curves, velocity,    out
+#              key tracking, retrigger mode, AD one-shot / AR modes
 #
 # The maths and the per-voice state are zynmod_modulators'. While the native renderer runs
 # (zynmod, docs/zynmod.md "M2b") it computes them per sample: MIDI at its frames (the
@@ -62,9 +64,14 @@ ZM_KINDS = {
     "CC": ("MIDI CC", "MIDI", "A MIDI CC as a modulation source: CC number, channel, device."),
     "Note": ("MIDI Note", "MIDI", "MIDI notes of the chain's channel as modulation sources: gate, velocity, "
              "pitch, aftertouch (last-note priority, legato)."),
+    "Envelope": ("Envelope", "Envelope", "An AHDSR envelope gated by the chain's notes (per voice in an MPE "
+                 "expander): attack, hold, decay, sustain, release with curves, velocity, key tracking, "
+                 "retrigger modes, AD one-shot and AR modes."),
 }
 
 POLARITY_LABELS = ["bipolar", "unipolar"]
+# The Envelope's controllers drawn by the envelope widget (zctrl.envelope: zynthian_widget_data)
+ENV_PHASES = ("attack", "hold", "decay", "sustain", "release")
 NO_DEVICES = "(no inputs)"      # the MIDI CC's device list without inputs: any device
 CHANNEL_LABELS = ["any"] + [str(i) for i in range(1, 17)]
 
@@ -118,8 +125,8 @@ class ZynseqTempo(zm.Tempo):
 class ZMSource(ModulationSource):
     """One output of a ZM modulator as a modulation source. While the renderer computes it
     (rendered, set by the modulation manager) its value is the renderer's monitor value; else the
-    model's (voice 0), computed for any time for the clocked ones (LFO, Random: the tick reads them
-    ahead for timed engines), the latest for the MIDI ones. Its polarity follows the model's (an LFO
+    model's (voice 0), computed for any time for the clocked ones and the Envelope (LFO, Random,
+    Envelope: the tick reads them ahead for timed engines), the latest for the MIDI ones. Its polarity follows the model's (an LFO
     switched to unipolar). Not stored: the processor brings it back."""
 
     drop_bindings_with_owner = True     # removing the processor removes its bindings (ids may be reused)
@@ -131,11 +138,12 @@ class ZMSource(ModulationSource):
         self.output = output
         super().__init__(source_id, name, model.is_bipolar(output), owner)
         self.kind = f"zm_{model.kind}"
-        self._computed = isinstance(model, zm.ClockedModulator)
+        self._computed = isinstance(model, (zm.ClockedModulator, zm.EnvModel))
 
     @property
     def computed(self):
-        """Known ahead (the tick reads it for a timed engine's time): Python's LFO and Random; not
+        """Known ahead (the tick reads it for a timed engine's time): Python's LFO, Random and
+        Envelope (until its next note); not
         while the renderer computes it (the monitor's value is the latest)"""
         return self._computed and not self.rendered
 
@@ -217,6 +225,8 @@ class zynthian_engine_zynmod_modulators(zynthian_engine):
             return zm.RandomModel(tempo=self.tempo)
         if self.kind == "CC":
             return zm.CCModel()
+        if self.kind == "Envelope":
+            return zm.EnvModel()
         return zm.NoteModel()
 
     def _number(self, processor):
@@ -313,6 +323,11 @@ class zynthian_engine_zynmod_modulators(zynthian_engine):
                     ["Random options", ["polarity", "seed", "retrigger"]]]
         if self.kind == "CC":
             return [["MIDI CC", ["cc", "channel", "device"]]]
+        if self.kind == "Envelope":
+            return [["Envelope", ["attack", "decay", "sustain", "release"]],
+                    ["Envelope shape", ["hold", "attack_curve", "decay_curve", "release_curve"]],
+                    ["Envelope options", ["mode", "retrigger", "vel_amount", "polarity"]],
+                    ["Key tracking", ["key_track", "key_center"]]]
         return [["MIDI Note", ["pitch_low", "pitch_high"]]]
 
     def _clock_ctrls(self, processor):
@@ -328,6 +343,42 @@ class zynthian_engine_zynmod_modulators(zynthian_engine):
                          "processor": processor},
             "retrigger": {"name": "retrigger", "labels": ["off", "on"], "ticks": [0, 1], "value_default": 0,
                           "processor": processor},
+        }
+
+    def _env_ctrls(self, processor):
+        def time(name, default):
+            # (a list of seconds: not integers)
+            return {"name": name, "labels": list(zm.ENV_TIME_LABELS), "ticks": list(zm.ENV_TIMES),
+                    "is_integer": False, "value_default": default, "group_symbol": "envelope",
+                    "group_name": "Envelope", "processor": processor}
+
+        def curve(name, default):
+            return {"name": name, "value_min": -1.0, "value_max": 1.0, "value_default": default,
+                    "processor": processor}
+
+        return {
+            "attack": time("attack", 0.01),
+            "hold": time("hold", 0.0),
+            "decay": time("decay", 0.3),
+            "sustain": {"name": "sustain", "value_min": 0.0, "value_max": 1.0, "value_default": 0.7,
+                        "group_symbol": "envelope", "group_name": "Envelope", "processor": processor},
+            "release": time("release", 0.5),
+            "attack_curve": curve("attack curve", 0.0),
+            "decay_curve": curve("decay curve", 0.5),
+            "release_curve": curve("release curve", 0.5),
+            "mode": {"name": "mode", "labels": list(zm.ENV_MODE_LABELS), "ticks": list(range(len(zm.ENV_MODES))),
+                     "value_default": 0, "processor": processor},
+            "retrigger": {"name": "retrigger", "labels": list(zm.ENV_RETRIGGERS),
+                          "ticks": list(range(len(zm.ENV_RETRIGGERS))), "value_default": zm.ENV_FROM_CURRENT,
+                          "processor": processor},
+            "vel_amount": {"name": "velocity", "value_min": 0.0, "value_max": 1.0, "value_default": 0.5,
+                           "processor": processor},
+            "polarity": {"name": "polarity", "labels": list(POLARITY_LABELS), "ticks": [0, 1], "value_default": 1,
+                         "processor": processor},
+            "key_track": {"name": "key tracking", "value_min": -1.0, "value_max": 1.0, "value_default": 0.0,
+                          "processor": processor},
+            "key_center": {"name": "key centre", "value_min": 0, "value_max": 127, "value_default": 60,
+                           "processor": processor},
         }
 
     def get_controllers_dict(self, processor):
@@ -354,6 +405,8 @@ class zynthian_engine_zynmod_modulators(zynthian_engine):
             # the device's uid is the processor's (engine_state): its list shows the inputs present
             specs["device"] = {"name": "device", "labels": ["any", NO_DEVICES], "ticks": [0, 1], "value_default": 0,
                                "not_automatic": True, "processor": processor}
+        elif self.kind == "Envelope":
+            specs.update(self._env_ctrls(processor))
         else:
             specs["pitch_low"] = {"name": "pitch low", "value_min": 0, "value_max": 127, "value_default": 0,
                                   "processor": processor}
@@ -363,6 +416,9 @@ class zynthian_engine_zynmod_modulators(zynthian_engine):
             if "value" not in options:
                 options["value"] = options["value_default"]
             processor.controllers_dict[symbol] = zynthian_controller(self, symbol, options)
+            if self.kind == "Envelope" and symbol in ENV_PHASES:
+                # the page's envelope widget (EnvelopeView, GridEnvelopeCell) draws them
+                processor.controllers_dict[symbol].envelope = symbol
         if self.kind == "CC":
             self.refresh_devices(processor)
         return processor.controllers_dict
@@ -389,7 +445,10 @@ class zynthian_engine_zynmod_modulators(zynthian_engine):
             elif symbol == "polarity":
                 model.bipolar = int(value) == 0
             elif symbol == "retrigger":
-                model.retrigger = bool(value)
+                if isinstance(model, zm.EnvModel):
+                    model.retrigger = max(0, min(len(zm.ENV_RETRIGGERS) - 1, int(value)))
+                else:
+                    model.retrigger = bool(value)
             elif symbol == "shape":
                 model.shape = zm.SHAPES[int(value)]
             elif symbol == "phase":
@@ -410,6 +469,17 @@ class zynthian_engine_zynmod_modulators(zynthian_engine):
                 model.pitch_low = int(value)
             elif symbol == "pitch_high":
                 model.pitch_high = int(value)
+            # the Envelope's (the clamps of zynmod_zm.c eset_eval)
+            elif symbol == "mode":
+                model.mode = max(0, min(len(zm.ENV_MODES) - 1, int(value)))
+            elif symbol in ("attack", "hold", "decay", "release"):
+                setattr(model, symbol, max(0.0, float(value)))
+            elif symbol in ("sustain", "vel_amount"):
+                setattr(model, symbol, max(0.0, min(1.0, float(value))))
+            elif symbol in ("attack_curve", "decay_curve", "release_curve", "key_track"):
+                setattr(model, symbol, max(-1.0, min(1.0, float(value))))
+            elif symbol == "key_center":
+                model.key_center = max(0, min(127, int(value)))
         except (TypeError, ValueError, IndexError) as e:
             logging.warning(f"ZM {processor.name}: {symbol} = {value} => {e}")
         modulation = self._modulation()

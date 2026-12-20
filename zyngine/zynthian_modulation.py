@@ -112,7 +112,7 @@ MPE_TARGETS = {
 # How a binding from a poly source (an expander's modulator) to a mono target reads the voices
 REDUCTIONS = ("last", "max", "sum")
 # The ZM kinds that run per voice in a poly modulation chain (MIDI CC is the channel's: mono)
-POLY_ZM_KINDS = ("LFO", "Random", "Note")
+POLY_ZM_KINDS = ("LFO", "Random", "Note", "Envelope")
 
 
 def is_mpe_symbol(symbol):
@@ -1806,7 +1806,7 @@ class ModulationManager:
         proc = getattr(source, "owner", None)
         if getattr(proc, "zm_model", None) is None:
             return None
-        if getattr(getattr(proc, "engine", None), "kind", None) not in ("LFO", "Random", "CC", "Note"):
+        if getattr(getattr(proc, "engine", None), "kind", None) not in ("LFO", "Random", "CC", "Note", "Envelope"):
             return None
         return proc
 

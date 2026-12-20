@@ -513,7 +513,7 @@ class zynthian_chain_manager:
         return ids[0]
 
     def add_zm_modulator(self, kind, chain_id=None, params=None):
-        """A ZM modulator (kind: LFO, Random, CC, Note; zynthian_engine_zynmod_modulators) in
+        """A ZM modulator (kind: LFO, Random, CC, Note, Envelope; zynthian_engine_zynmod_modulators) in
         chain_id (a modulation chain, or an instrument chain: a local modulator), else in the
         current modulation chain, else a new one. params: controller values {symbol: value}.
         Returns its processor, None on failure (a new chain made for it goes again)"""

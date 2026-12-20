@@ -60,7 +60,9 @@ def envelope_zctrls(group_zctrls):
 
 
 def envelope_values(zctrls):
-    return [zctrl.value / zctrl.value_range for zctrl in zctrls]
+    # (a list of times, the ZM Envelope's: its position, so ms and seconds share the width)
+    return [zctrl.value2pos(zctrl.value) if getattr(zctrl, "ticks", None) else zctrl.value / zctrl.value_range
+            for zctrl in zctrls]
 
 
 def _build_curve_table(n=16, k=1.0):
@@ -197,6 +199,10 @@ def envelope_drag(zctrl, click_value, dx_px, dy_px, n_phases, plot_width, plot_h
             dval = -fade_polarity * zctrl.value_range * dy
         case _:
             dval = zctrl.value_range * dx
+    if getattr(zctrl, "ticks", None):
+        # a list of times: moved by positions (dval / value_range: the drag in units of the width)
+        zctrl.set_value(zctrl.pos2value(min(1.0, max(0.0, zctrl.value2pos(click_value) + dval / zctrl.value_range))))
+        return
     zctrl.set_value(click_value + dval)
 
 

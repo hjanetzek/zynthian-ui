@@ -471,3 +471,140 @@ def test_engine_refuses_unknown_kinds(world):
     with pytest.raises(ValueError):
         zynthian_engine_zynmod_modulators(world, "Wobble")
     assert math.isclose(zm.RATE_MIN, 0.01)
+
+
+# ---------------------------------------------------------------------------
+# Envelope (AHDSR)
+# ---------------------------------------------------------------------------
+
+def env(**params):
+    m = zm.EnvModel()
+    defaults = dict(attack=1.0, hold=0.5, decay=1.0, sustain=0.5, release=2.0, attack_curve=0.0, decay_curve=0.0,
+                    release_curve=0.0, vel_amount=0.0)
+    defaults.update(params)
+    for k, v in defaults.items():
+        setattr(m, k, v)
+    return m
+
+
+def test_env_shape_curves():
+    assert zm.env_shape(0.25, 0.0) == 0.25
+    for c in (0.3, 1.0, -0.3, -1.0):
+        assert zm.env_shape(0.0, c) == pytest.approx(0.0, abs=1e-15)
+        assert zm.env_shape(1.0, c) == pytest.approx(1.0, abs=1e-15)
+    assert zm.env_shape(0.2, 1.0) > 0.6 and zm.env_shape(0.2, -1.0) < 0.01     # fast / slow start
+
+
+def test_env_ahdsr_stages_closed_form():
+    m = env()
+    assert m.notes_wanted and not m.is_bipolar() and m.value("out", 5.0) == 0.0     # before any note
+    m.note_on(60, 127, 10.0)
+    assert [m.value("out", 10.0 + t) for t in (0.0, 0.5, 1.0, 1.25, 1.5, 2.0, 2.5, 9.0)] == pytest.approx(
+        [0.0, 0.5, 1.0, 1.0, 1.0, 0.75, 0.5, 0.5])
+    m.note_off(60, 20.0)                                    # release: 2 s from the current level
+    assert [m.value("out", 20.0 + t) for t in (0.0, 1.0, 2.0, 3.0)] == pytest.approx([0.5, 0.25, 0.0, 0.0])
+    assert m.busy(21.9) and not m.busy(22.0)
+    # values for any time, read in any order (the tick reads ahead)
+    assert m.value("out", 21.0) == pytest.approx(0.25) and m.value("out", 20.5) == pytest.approx(0.375)
+
+
+def test_env_release_during_the_attack_is_fixed_time_from_the_level():
+    m = env()
+    m.note_on(60, 127, 0.0)
+    m.note_off(60, 0.4)
+    assert m.value("out", 0.4) == pytest.approx(0.4) and m.value("out", 1.4) == pytest.approx(0.2)
+    assert m.value("out", 2.4) == 0.0
+
+
+def test_env_modes_ad_and_ar():
+    ad = env(mode=zm.ENV_AD, sustain=0.9)
+    ad.note_on(60, 127, 0.0)
+    ad.note_off(60, 0.1)                                    # ignored: one-shot
+    assert [ad.value("out", t) for t in (0.5, 1.2, 2.0, 2.5, 5.0)] == pytest.approx([0.5, 1.0, 0.5, 0.0, 0.0])
+    assert ad.busy(2.4) and not ad.busy(2.5)
+    ar = env(mode=zm.ENV_AR)
+    ar.note_on(60, 127, 0.0)
+    assert ar.value("out", 4.0) == 1.0
+    ar.note_off(60, 5.0)
+    assert ar.value("out", 6.0) == pytest.approx(0.5)
+
+
+def test_env_velocity_key_tracking_and_polarity():
+    m = env(vel_amount=0.5, key_track=1.0, key_center=60)
+    m.note_on(72, 64, 0.0)                                  # an octave up: times halved
+    peak = 1.0 - 0.5 + 0.5 * 64 / 127
+    assert m.value("out", 0.5) == pytest.approx(peak) and m.value("out", 0.25) == pytest.approx(peak / 2)
+    m.bipolar = True
+    assert m.is_bipolar() and m.value("out", 0.0) == pytest.approx(-1.0)
+
+
+def test_env_retrigger_modes():
+    for mode, expect in ((zm.ENV_FROM_CURRENT, 0.5), (zm.ENV_RESET, 0.0)):
+        m = env(retrigger=mode)
+        m.note_on(60, 127, 0.0)
+        m.note_on(64, 127, 0.5)                             # a legato note (60 held): restarts
+        assert m.value("out", 0.5) == pytest.approx(expect)
+        assert m.value("out", 1.5) == pytest.approx(1.0)    # the attack keeps its time
+    m = env(retrigger=zm.ENV_LEGATO)
+    m.note_on(60, 127, 0.0)
+    m.note_on(64, 127, 0.5)                                 # no restart while the gate is open
+    assert m.value("out", 1.0) == pytest.approx(1.0)
+    m.note_off(64, 3.0)                                     # returns to 60 (legato): still no restart
+    assert m.value("out", 3.0) == pytest.approx(0.5)
+    m.note_off(60, 4.0)
+    m.note_on(62, 127, 5.0)                                 # the gate closed: starts from the current level
+    assert m.value("out", 5.0) == pytest.approx(0.25) and m.value("out", 6.0) == pytest.approx(1.0)
+
+
+def test_env_per_voice_with_the_poly_allocator():
+    m = zm.EnvModel(zm.PolyAllocator(2))
+    for k, v in dict(attack=1.0, hold=0.0, decay=0.0, sustain=1.0, release=1.0, release_curve=0.0,
+                     vel_amount=0.0).items():
+        setattr(m, k, v)
+    m.note_on(60, 100, 0.0)
+    m.note_on(62, 100, 0.5)
+    assert m.value("out", 1.0, 0) == pytest.approx(1.0) and m.value("out", 1.0, 1) == pytest.approx(0.5)
+    m.note_off(60, 2.0)
+    assert m.value("out", 2.5, 0) == pytest.approx(0.5) and m.value("out", 2.5, 1) == 1.0
+
+
+def test_envelope_engine_controllers_and_widget(world, manager):
+    from zyngui import zynthian_widget_data as wd
+    p = zm_proc(world, "Envelope", 90)
+    m, c = p.zm_model, p.controllers_dict
+    assert p.name == "Envelope 1" and [s.id for s in p.zm_sources] == ["zm:90:out"]
+    src = manager.get_source("zm:90:out")
+    assert src.kind == "zm_envelope" and not src.bipolar and src.computed
+    assert list(p.get_ctrl_screens()) == ["Envelope", "Envelope shape", "Envelope options", "Key tracking"]
+    assert (m.mode, m.attack, m.decay, m.sustain, m.release, m.retrigger, m.vel_amount, m.bipolar) == \
+        (zm.ENV_AHDSR, 0.01, 0.3, 0.7, 0.5, zm.ENV_FROM_CURRENT, 0.5, False)
+    c["attack"].set_value("250 ms")
+    c["release"].set_value(4.0)
+    c["mode"].set_value("AD one-shot")
+    c["retrigger"].set_value("legato")
+    c["decay_curve"].set_value(-0.5)
+    c["key_center"].set_value(48)
+    c["polarity"].set_value("bipolar")
+    assert (m.attack, m.release, m.mode, m.retrigger, m.decay_curve, m.key_center) == \
+        (0.25, 4.0, zm.ENV_AD, zm.ENV_LEGATO, -0.5, 48)
+    assert src.bipolar
+    # the time controllers step through the list: ms near 0, seconds at the top
+    assert c["attack"].labels[:3] == ["0", "1 ms", "2 ms"] and c["attack"].labels[-1] == "30 s"
+    # the page's envelope widget draws its five controllers
+    page = [c[s] for s in ("attack", "decay", "sustain", "release")]
+    assert wd.screen_type(page) == ("envelope", None)
+    group = p.get_group_zctrls(page[0].group_symbol)
+    assert [z.envelope for z in wd.envelope_zctrls(group)[0]] == ["attack", "hold", "decay", "sustain", "release"]
+
+
+def test_envelope_notes_through_the_managers_midi_path(world, manager):
+    chain = mod_chain(midi_chan=0)
+    p = zm_proc(world, "Envelope", 91, chain)
+    p.controllers_dict["attack"].set_value(0.0)
+    p.controllers_dict["hold"].set_value(10.0)
+    p.controllers_dict["vel_amount"].set_value(0.0)
+    import time
+    src = manager.get_source("zm:91:out")
+    assert src.get_value(time.monotonic()) == 0.0
+    manager.midi_event(0, 0x9, 0, 60, 100)
+    assert src.get_value(time.monotonic()) == 1.0

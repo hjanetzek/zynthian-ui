@@ -724,8 +724,22 @@ input"**; the reduction **mean**; chains without it run the same modulators mono
   when its 14- or 7-bit value changed, and at an incoming change's frame; for `tail_ms` after the
   release, **or longer while a ZM Envelope following the expander hasn't finished that voice's
   release** (the envelope's per-voice busy bits, as of the last chunk), then nothing (no traffic from
-  idle voices). A steal still cuts the release (the synth restarts the voice anyway). At one frame: note offs and passed events,
-  expression, note ons.
+  idle voices). A steal still cuts the release (the synth restarts the voice anyway).
+- **Order guarantees** (`x_order`): the output is causal per member channel, so a synth with more
+  voices than the expander has no hanging notes.
+  - **Note and passed events keep the input's order**, also at one frame: with fewer voices than
+    notes in one period the stolen note's note on, then the steal's note off, then the new note on
+    (1 voice, 60 and 64 at one frame: `91 3c 64`, `81 3c 40`, 64's expression, `91 40 5a`); a key's
+    note on before its note off; CC 64 / all notes off where they came. (Until 2026-12 a frame was
+    sorted by kind, note offs first: a steal's off went out before the note on it ended.)
+  - **A voice's expression goes right before its channel's last note on at that frame** (after the
+    stolen note's off: always its three dimensions, forced), also for a note released at its own
+    frame without a tail. Other expression at a frame goes after the frame's note and passed events
+    (the update frames, the tail, a sustained voice's, whose note off went out at the key release).
+  - **The MCM** at a cycle's frame 0 goes before every note and expression; after a voice count
+    change the old notes' note offs come first, then the MCM, then the new zone's events (no
+    expression on the channels the zone lost).
+  - The offline input (`zynmod_offline_expander_midi`) must be given in frame order, as JACK's.
 - **Removing an expander** ends its sounding notes (note offs and centred bends at the table swap).
   Its output port stays registered until the callback left it (a JACK2 port not written in a cycle
   may repeat its last events meanwhile: note offs, harmless).
@@ -803,7 +817,12 @@ input"**; the reduction **mean**; chains without it run the same modulators mono
   (`ExpanderInput`); the MCM, notes on member channels with their release velocity, expression before
   the note on, a pitch target's bends equal to the voice's LFO through the maths at the step frames,
   incoming MPE combined (an MPE input's member bend, pressure and CC74; the master's bend passed),
-  reductions (last, max, sum, mean), the release tail, a voice count change, a removed expander's note offs.
+  reductions (last, max, sum, mean), the release tail, a voice count change, a removed expander's note offs;
+  the output order: steals with 1 and 2 voices at one frame and at several frames of a period, a
+  key's on and off at one frame, legato steals and returns, sustain, all notes off, random streams
+  clustered on few frames (voices 1..3, legato, tail 0 and 10 ms), a voice count change mid-note,
+  each replayed into a per-channel note tracker (causal, expression right before its note on, no
+  hanging notes; `replay`).
 - `test_jack.py`: a MIDI source => `mpe_in` => `mpe_out` => a recorder: every note on its member
   channel at its own frame, its bend before it, expression at the step frames; the RT allocation check
   now with an expander, poly modulators, per-voice targets, reductions and notes from a JACK client.

@@ -864,3 +864,26 @@ last-note priority), per voice in an MPE expander (each voice its own envelope, 
   restarting it from current; a 200 ms release past a 10 ms tail (MPE pressure updated to the end,
   then quiet); a release shorter than the tail. The RT allocation check (`test_jack.py`) and
   `stress.c` (TSan, ASan) include envelopes, mono and per voice, with the attack as a target.
+
+### Measured (zynthian-stuff `results/2026-12-20-zm-envelope`)
+
+Arch VM (4 vCPUs, KVM), PipeWire, 48 kHz, 1024 frames; zynthian with this branch and its libzynmod
+(ABI 5):
+
+- **Mono, gated by the chain's notes:** chain "Mono env" (JC303, MIDI channel 1) with a local ZM
+  Envelope (reset retrigger) on its cutoff (`renderer-ring`, exact) and on an AMS VCA's CV input
+  (`renderer-cv`, recorded on `zynmod:cv_out_0` beside the zmop's MIDI `ZynMidiRouter:ch0_out`), notes
+  from a JACK player at random offsets in the cycle (41..1023): all 17 note ons (3 legato, 14 during a
+  release) start the attack at their own frame (the value 0 there, rising from the next frame), all
+  14 last note offs start the release at their frame.
+- **Per voice:** AMYX Modal Synth (4 voices) with a poly modulation chain: ZM Envelope 1 (attack 0.3 s,
+  decay 0.5 s, sustain 0.5, release 0.8 s) → MPE pressure, an AD one-shot → MPE timbre; a chord
+  staggered by 0.3 s, then six notes 0.25 s apart (steals). On `zynmod:mpe_out_0` (what the synth
+  gets) each member channel carries its voice's curve: all 2014 pressure events on the 4 channels
+  equal Python's `EnvModel` fed that voice's note frames (`lrint(level × 127)`, no difference); steals
+  re-attack from the current level.
+- **CPU** (zynmod's callback, mean per 1024-frame cycle): 32 mono envelopes idle 86 µs (2.6 µs each),
+  in a curved attack 485 µs (15 µs each: one `exp` per sample), a linear attack 186 µs, at sustain
+  179 µs (5.5 µs each). Per voice in the expander: one envelope bound to MPE pressure adds about 18 µs
+  per sounding voice (with the target), an unbound one in a curved stage about 13 µs; 15 voices with
+  one envelope and one LFO 691 µs (3.2 % of the period).

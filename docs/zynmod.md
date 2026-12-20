@@ -973,6 +973,29 @@ clamped to 0..1).
   pickers show them with the others. Python's MIDI path passes the release velocity.
 - Replacing a modulator moves the new outputs' bindings by name (`keytrack` to `keytrack`).
 
+### Measured (zynthian-stuff `results/2026-12-20-note-slew`)
+
+Arch VM (4 vCPUs, KVM), PipeWire, 48 kHz, 1024 frames; zynthian with this branch and its libzynmod
+(ABI 7):
+
+- **Per voice, AMYX Modal Synth** (4 voices) with a poly modulation chain: MIDI Note 1's key tracking
+  → MPE timbre (depth 0.5), its release velocity → MPE pressure (depth 1), Slew 2 (exponential 30 ms)
+  of the key tracking (per voice) → MPE pitch (depth 0.02); a staggered chord released with
+  velocities 20, 50, 90, 127, then four notes released with 10..100. On `zynmod:mpe_out_0` each of the
+  8 notes' member channel has CC74 = 64/127 + 0.5·(note − 60)/60 at its note on (all 8 exact), the
+  channel pressure after its note off = its release velocity (all 8, the note off itself carrying
+  it), and a bend settling at 0.48·key tracking semitones (the per-voice Slew; within the 14-bit
+  step).
+- **Slew of a Random** (linear, rise 50 ms, fall 120 ms; Random 4 Hz → input, depth 0.5) onto an AMS
+  VCO2 CV input: equal to `SlewModel` fed the Random's output per frame (largest difference 6e-8,
+  float32); the largest step per frame 1/2400 = 1/(0.05 s × 48000).
+- **CPU** (zynmod's callback, mean per 1024-frame cycle): 32 idle Slews 148 µs (4.6 µs each); 32
+  Slews whose input an LFO moves every sample: exponential 925 µs (29 µs each: one `exp` per sample),
+  linear 336 µs (10 µs each). Seven MIDI Notes with all eight outputs rendered (the monitor), a note
+  held: 192 µs (27 µs each; idle 67 µs). Per voice: a Note with key tracking → MPE timbre 58 / 168 /
+  313 / 566 µs at 1 / 4 / 8 / 15 voices (about 36 µs per voice), with the per-voice Slew → MPE pitch
+  72 / 204 / 384 / 695 µs (the Slew and its target about 9 µs per voice more).
+
 ### Tests
 
 - `tests/native/zynmod/test_zm_note_slew.py` (offline): the new note outputs mono with

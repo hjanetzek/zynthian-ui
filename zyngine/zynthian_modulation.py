@@ -857,6 +857,20 @@ class ModulationManager:
         if self.bindings:
             self.wake.set()
 
+    def modulator_moved(self, processor):
+        """A modulator moved to another chain (chain_manager.move_modulator; docs/modulation.md
+        "Moving a modulator"): its sources and bindings stay (the same processor and ids), their
+        strip may have changed (a modulation chain's amount and hold, none in an instrument chain)
+        and so may the MIDI its ZM modulators read (the new chain's zmop): the renderer's
+        configuration again, the views rebuild (the generation)"""
+        with self.lock:
+            strips = [self.source_strip(source) for source in self.sources.values()]
+            self._strip_holds = {mm.id for mm in strips if mm is not None and getattr(mm, "strip_hold", False)}
+            self._sync_renderer()
+            self._changed()
+        if self.bindings:
+            self.wake.set()
+
     def chain_activity(self, chain):
         """A modulation chain's activity for its strip's meter, as a mixer strip's after its fader:
         the largest |value| of the bound sources its processors own (those that modulate something;

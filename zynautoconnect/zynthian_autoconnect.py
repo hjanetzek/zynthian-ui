@@ -936,14 +936,13 @@ def chain_midi_input_ports(chain):
 
 def chain_zmop_procs(chain):
     """The processors a chain's MIDI input (its zmop) feeds: its first MIDI tools, else its first
-    synth, else (a modulation chain) all its modulators, side by side (those with a MIDI input get
-    it; docs/modulation.md "Modulation chains")"""
-    procs = chain.get_processors(type="MIDI Tool", slot=0)
-    if not procs:
-        procs = chain.get_processors(type="Synth", slot=0)
-    if not procs and chain.is_modulation():
-        procs = chain.get_modulators()
-    return procs
+    synth; and all its modulators, side by side (those with a MIDI input get it): a modulation
+    chain's (docs/modulation.md "Modulation chains"), an instrument chain's local modulators
+    (docs/modulation.md "Local modulators": the chain's own notes)"""
+    procs = list(chain.get_processors(type="MIDI Tool", slot=0))
+    if not procs and not chain.is_modulation():
+        procs = list(chain.get_processors(type="Synth", slot=0))
+    return procs + chain.get_modulators()
 
 
 def add_processor_port_routes(required_routes):

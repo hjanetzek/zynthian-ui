@@ -701,7 +701,7 @@ def add_anton_preset_engines():
 
 def zm_engine_entries():
     """The engine entries of the ZM modulators, "ZM/<kind>" (zynthian_engine_zynmod_modulators):
-    type "Modulator" (modulation chains only), their modulator category, BUILTIN (made at each
+    type "Modulator" (modulation chains, local modulators), their modulator category, BUILTIN (made at each
     load, in memory only: save_engines leaves them out). docs/modulation.md "ZM modulators"."""
     try:
         from zyngine.zynthian_engine_zynmod_modulators import ZM_KINDS, zm_eng_code

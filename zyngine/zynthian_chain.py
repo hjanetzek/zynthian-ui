@@ -59,8 +59,9 @@ class zynthian_chain:
         # Synth/generator/special slots (should be single slot)
         self.synth_slots = []
         self.audio_slots = []  # Audio subchain (list of lists of processors)
-        # Modulation chains (docs/modulation.md "Modulation chains"): the strip (MM) in the first
-        # slot, then one modulator per slot, side by side (the order is only for display)
+        # Modulators, one per slot, side by side (the order is only for display): a modulation
+        # chain's (docs/modulation.md "Modulation chains"), its strip (MM) in the first slot; an
+        # instrument chain's own, local modulators (docs/modulation.md "Local modulators")
         self.mod_slots = []
 
         self.chain_id = chain_id  # Chain's ID
@@ -679,9 +680,28 @@ class zynthian_chain:
         return self.modulation_proc is not None
 
     def get_modulators(self):
-        """The modulators of a modulation chain (its processors but the strip), in display order"""
+        """The chain's modulators in display order: a modulation chain's (its processors but the
+        strip), an instrument chain's local modulators"""
 
         return [proc for slot in self.mod_slots for proc in slot if proc is not self.modulation_proc]
+
+    def takes_local_modulators(self):
+        """True if the chain may hold modulators of its own, without a strip (docs/modulation.md
+        "Local modulators"): an instrument chain (a synth, MIDI or audio processors, an empty MIDI
+        or audio chain); not Main, a mixbus or a modulation chain"""
+
+        return self.chain_id != 0 and self.modulation_proc is None and not self.is_mixbus()
+
+    def takes_modulators(self):
+        """True if modulators may go into the chain: a modulation chain, or one taking local ones"""
+
+        return self.modulation_proc is not None or self.takes_local_modulators()
+
+    def get_local_modulators(self):
+        """An instrument chain's local modulators (no strip: amount 1, never held); [] for a
+        modulation chain"""
+
+        return [] if self.modulation_proc is not None else self.get_modulators()
 
     def is_audio_in(self):
         """Returns True if chain is a pure audio input"""
@@ -904,7 +924,12 @@ class zynthian_chain:
         self.purge_zctrls()
 
         if processor == self.current_processor:
-            if slots and slots[0][0].eng_code == "MM" and len(slots) > 1:
+            if processor.type == "Modulator" and self.modulation_proc is None:
+                # a local modulator: back to the instrument (its synth, else the first processor)
+                procs = self.get_processors()
+                self.current_processor = self.synth_slots[0][0] if self.synth_slots else \
+                    (procs[0] if procs else None)
+            elif slots and slots[0][0].eng_code == "MM" and len(slots) > 1:
                 self.current_processor = slots[1][0]
             elif slots:
                 self.current_processor = slots[0][0]
@@ -1112,6 +1137,12 @@ class zynthian_chain:
             "slots": slots_states,
             "zctrls": self.get_zctrls_state()  # The chain controllers as upstream's list
         }
+        # An instrument chain's local modulators (docs/modulation.md "Local modulators"): their
+        # processor ids, so they come back as modulators (an LV2 modulator's engine type is its
+        # plugin class); only when there are any
+        local = self.get_local_modulators()
+        if local:
+            state["modulators"] = [proc.id for proc in local]
         # A muted / soloed MIDI-only chain (only when set: the format is unchanged otherwise)
         if self.midi_mute:
             state["midi_mute"] = True

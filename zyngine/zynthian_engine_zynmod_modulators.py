@@ -2,7 +2,7 @@
 # ZYNTHIAN PROJECT: Zynthian Engine (zynthian_engine_zynmod_modulators)
 #
 # The ZM engine: built-in modulators (docs/modulation.md "ZM modulators"), processors of
-# modulation chains only. Each processor is one modulator, its parameters zctrls (control
+# modulation chains or local modulators of instrument chains. Each processor is one modulator, its parameters zctrls (control
 # pages, MIDI learn, snapshots and ZS3s as any processor's; modulatable themselves), its
 # outputs modulation sources it owns, "zm:<proc id>:<output>":
 #
@@ -14,7 +14,7 @@
 #
 # The maths and the per-voice state are zynmod_modulators'. While the native renderer runs
 # (zynmod, docs/zynmod.md "M2b") it computes them per sample: MIDI at its frames (the
-# modulation chain's zmop, the CC's devices), synced to the JACK transport; their outputs drive
+# chain's zmop, the CC's devices), synced to the JACK transport; their outputs drive
 # CV inputs, jalv rings and other ZM modulators' controllers in the renderer, and other
 # controllers through the tick with the renderer's monitor value. The Python model then stays the
 # configuration (send_controller_value passes each controller on) and the fallback: without the

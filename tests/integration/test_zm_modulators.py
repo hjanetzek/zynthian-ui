@@ -1,6 +1,6 @@
 """The ZM modulators on the real state manager (docs/modulation.md "ZM modulators"): their engine
 entries (type Modulator, the categories LFO, Random, MIDI; built in, never saved to the engine
-config), modulation chains only, add_zm_modulator's choice of chain (the active modulation chain,
+config), modulation chains and instrument chains (local modulators), add_zm_modulator's choice of chain (the active modulation chain,
 the one active last, the first, else a new one), the modulation UI's "new LFO" and MIDI CC learn
 making them, chain control pages, the strip's amount and hold on their sources through the tick,
 removal with the chain."""
@@ -46,9 +46,10 @@ def test_engine_entries_are_built_in_modulators(cm, monkeypatch, tmp_path):
     assert not [k for k in json.loads(path.read_text()) if k.startswith("ZM/")]
 
 
-def test_modulation_chains_only(cm, synth):
-    assert cm.add_processor(1, "ZM/LFO") is None
+def test_modulation_and_instrument_chains_only(cm, synth):
+    # not chainless, not in Main; in an instrument chain a local modulator (test_local_modulators)
     assert cm.add_processor(None, "ZM/LFO") is None
+    assert cm.add_processor(0, "ZM/LFO") is None
     assert not [p for p in cm.processors.values() if p.eng_code.startswith("ZM/")]
     chain_id = cm.add_modulation_chain()
     proc = cm.add_processor(chain_id, "ZM/LFO")
@@ -75,9 +76,10 @@ def test_new_modulators_go_to_the_current_modulation_chain(cm, synth):
     cm.set_active_chain_by_id(1)
     assert cm.add_zm_modulator("Note").chain is mods
     assert cm.add_zm_modulator("Wobble") is None
-    # into a given chain, a modulation chain only
+    # into a given chain: a modulation chain, or an instrument chain (a local modulator), not Main
     assert cm.add_zm_modulator("LFO", chain_id=second).chain_id == second
-    assert cm.add_zm_modulator("LFO", chain_id=1) is None
+    assert cm.add_zm_modulator("LFO", chain_id=1).chain_id == 1
+    assert cm.add_zm_modulator("LFO", chain_id=0) is None
 
 
 def test_new_lfo_and_midi_cc_learn_make_zm_modulators(state_manager, cm, synth, monkeypatch):
@@ -87,14 +89,16 @@ def test_new_lfo_and_midi_cc_learn_make_zm_modulators(state_manager, cm, synth, 
     z = synth.controllers_dict["level"]
     sid, b = mui.ControllerModulation(m, z).new_lfo(rate=0.5)
     src = m.get_source(sid)
-    assert b is not None and src.kind == "zm_lfo" and src.owner.chain.is_modulation()
+    # (in the controller's instrument chain: a local modulator, docs/modulation.md "Local modulators")
+    assert b is not None and src.kind == "zm_lfo" and src.owner.chain_id == 1
     assert src.owner.controllers_dict["rate"].value == 0.5
-    mods = src.owner.chain
+    # MIDI CC learn: in the current modulation chain (a new one)
     learn = mui.LearnModulation(m)
     learn.start(target=synth.controllers_dict["balance"])
     b = learn.midi_cc(3, 21, 100)
     cc = m.get_source(b.source_id)
-    assert cc.kind == "zm_cc" and cc.owner.chain is mods
+    mods = cc.owner.chain
+    assert cc.kind == "zm_cc" and mods.is_modulation()
     assert (cc.owner.controllers_dict["cc"].value, cc.model.chan) == (21, 3)
     assert cc.get_value(0) == pytest.approx(100 / 127)
     # the same CC again: the same modulator

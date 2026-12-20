@@ -513,9 +513,10 @@ class zynthian_chain_manager:
         return ids[0]
 
     def add_zm_modulator(self, kind, chain_id=None, params=None):
-        """A ZM modulator (kind: LFO, Random, CC, Note; zynthian_engine_zynmod_modulators) in a
-        modulation chain: chain_id, else the current one, else a new one. params: controller values
-        {symbol: value}. Returns its processor, None on failure (a new chain made for it goes again)"""
+        """A ZM modulator (kind: LFO, Random, CC, Note; zynthian_engine_zynmod_modulators) in
+        chain_id (a modulation chain, or an instrument chain: a local modulator), else in the
+        current modulation chain, else a new one. params: controller values {symbol: value}.
+        Returns its processor, None on failure (a new chain made for it goes again)"""
         new_chain = False
         if chain_id is None:
             chain_id = self.get_current_modulation_chain_id()
@@ -523,8 +524,8 @@ class zynthian_chain_manager:
             chain_id = self.add_modulation_chain()
             new_chain = True
         chain = self.chains.get(chain_id)
-        if chain is None or not chain.is_modulation():
-            logging.error(f"Chain {chain_id} isn't a modulation chain")
+        if chain is None or not chain.takes_modulators():
+            logging.error(f"Chain {chain_id} takes no modulators")
             return None
         processor = self.add_processor(chain_id, f"ZM/{kind}")
         if processor is None:
@@ -1417,7 +1418,8 @@ class zynthian_chain_manager:
             id += 1
         return id
 
-    def add_processor(self, chain_id, eng_code, slot=None, proc_id=None, fast_refresh=True, eng_config=None, midi_autolearn=True):
+    def add_processor(self, chain_id, eng_code, slot=None, proc_id=None, fast_refresh=True, eng_config=None,
+                      midi_autolearn=True, as_modulator=False):
         """Add a processor to a chain
 
         chain : Chain ID
@@ -1426,6 +1428,9 @@ class zynthian_chain_manager:
         proc_id : Processor UID (Default: Use next available ID)
         eng_config: Extended configuration for the engine (optional)
         midi_autolearn: True to auto-learn MIDI-CC based controllers (i.e. False when creating from state)
+        as_modulator: True to add it as a modulator (type "Modulator", in mod_slots) to an instrument
+            chain: a local modulator (docs/modulation.md "Local modulators"). In a modulation chain
+            every processor is one; a ZM modulator is one anywhere.
         Returns : processor object or None on failure
         """
 
@@ -1464,11 +1469,14 @@ class zynthian_chain_manager:
             logging.error(f"Chain {chain_id} has a modulation strip already!")
             self.state_manager.end_busy("add_processor")
             return None
-        elif eng_code[0:3] == "ZM/":
-            # The ZM modulators live in modulation chains only
-            logging.error(f"A ZM modulator ({eng_code}) goes into a modulation chain only!")
-            self.state_manager.end_busy("add_processor")
-            return None
+        elif (eng_code[0:3] == "ZM/" or as_modulator) and eng_code != "MM":
+            # A modulator outside a modulation chain: a local modulator of an instrument chain
+            # (no strip: amount 1, never held), not chainless, not in Main or a mixbus
+            if chain_id is None or not self.chains[chain_id].takes_local_modulators():
+                logging.error(f"A modulator ({eng_code}) goes into a modulation or an instrument chain only!")
+                self.state_manager.end_busy("add_processor")
+                return None
+            processor.type = "Modulator"
         # Add proc early to allow engines to add more as required, e.g. Aeolus
         self.processors[proc_id] = processor
 
@@ -1581,7 +1589,8 @@ class zynthian_chain_manager:
                 else:
                     self.midi_cc_binding.pop(key)
 
-            new_processor = self.add_processor(chain_id, eng_code, slot_index, proc_id=proc_id, midi_autolearn=False)
+            new_processor = self.add_processor(chain_id, eng_code, slot_index, proc_id=proc_id, midi_autolearn=False,
+                                               as_modulator=processor.type == "Modulator")
             if new_processor is None:
                 logging.error(f"Can't reload processor '{proc_id}': can't start engine '{eng_code}'!")
                 return None
@@ -1619,9 +1628,9 @@ class zynthian_chain_manager:
         if not processor or processor.type in ("MIDI Synth", "Audio Generator"):
             return False
         if processor.type == "Modulator":
-            # Within its modulation chain only, the strip not at all
+            # Among the chain's modulators, or to another chain that takes modulators; the strip not at all
             return processor.eng_code != "MM" and (len(processor.chain.get_modulators()) > 1
-                                                   or len(self.get_modulation_chain_ids()) > 1)
+                                                   or bool(self.modulator_destination_ids(processor)))
         if processor.type == "Audio Effect" and processor.eng_code not in ["MI", "MR"] and self.get_chain_count(True, False, True) > 1:
             return True
         elif processor.type == "MIDI Tool" and self.get_chain_count(False, True, True) > 1:
@@ -1677,9 +1686,11 @@ class zynthian_chain_manager:
                         if not chain_dst.is_audio():
                             continue
                     elif processor.type == "Modulator":
-                        # A modulator moves to another modulation chain (the strip never moves)
-                        if processor.eng_code == "MM" or not chain_dst.is_modulation():
+                        # A modulator moves to the next chain that takes modulators (a modulation
+                        # or an instrument chain), keeping its id, state and bindings; the strip never moves
+                        if processor.eng_code == "MM" or not chain_dst.takes_modulators():
                             continue
+                        return self.move_modulator(processor, chain_dest_id)
                     chain.remove_processor(processor)
                     chain_dst.insert_processor(processor)
                     # Rebuild routing in both chains
@@ -1695,6 +1706,99 @@ class zynthian_chain_manager:
             except Exception as e:
                 logging.error(f"Can't move processor! => {e}")
         return False
+
+    # ------------------------------------------------------------------------
+    # Moving modulators between chains (docs/modulation.md "Moving a modulator")
+    # ------------------------------------------------------------------------
+
+    def modulator_destination_ids(self, processor):
+        """The chains a modulator may move to, in chain order: the other chains that take
+        modulators (modulation chains and instrument chains); [] for the strip or a non-modulator"""
+        if processor is None or processor.type != "Modulator" or processor.eng_code == "MM":
+            return []
+        src = getattr(processor, "chain", None)
+        return [chain_id for chain_id, chain in self.chains.items()
+                if chain is not src and chain.takes_modulators()]
+
+    def move_modulator(self, processor, chain_id):
+        """Move a modulator to another chain: a modulation chain or an instrument chain (a local
+        modulator). chain_id None: a new modulation chain. The processor stays the same object (its
+        id, state, engine and sources), so its bindings ("zm:<id>:...", "proc:<id>:...") and those
+        to its controllers stay; its MIDI (the new chain's zmop) and the renderer's routes follow.
+        An emptied modulation chain stays. Returns the destination chain id, None on failure."""
+        if processor is None or processor.type != "Modulator" or processor.eng_code == "MM":
+            return None
+        src = processor.chain
+        if src is None or src.get_slot(processor) is None:
+            logging.error(f"Can't move modulator {processor.id}: not in a chain")
+            return None
+        new_chain = False
+        if chain_id is None:
+            chain_id = self.add_modulation_chain()
+            new_chain = True
+            if chain_id is None:
+                return None
+        dst = self.chains.get(chain_id)
+        if dst is None or dst is src or not dst.takes_modulators():
+            logging.error(f"Can't move modulator {processor.id} to chain {chain_id}")
+            if new_chain:
+                self.remove_chain(chain_id)
+            return None
+
+        # Out of the source chain's slots without its engine's remove_processor (which would
+        # drop its sources and their bindings, a ZM modulator's state)
+        slot = src.get_slot(processor)
+        src.mod_slots[slot].remove(processor)
+        if not src.mod_slots[slot]:
+            src.mod_slots.pop(slot)
+        if src.current_processor is processor:
+            mods = src.get_modulators()
+            procs = src.get_processors()
+            src.current_processor = (src.synth_slots[0][0] if src.synth_slots and src.modulation_proc is None
+                                     else mods[0] if mods else procs[0] if procs else None)
+        src.purge_zctrls()
+
+        # Into the destination's (after its strip)
+        dst.mod_slots.append([processor])
+        processor.set_chain(dst)
+        processor.set_midi_chan(dst.midi_chan)
+        if dst.current_processor is None:
+            dst.current_processor = processor
+
+        # Chain-scoped MIDI learn of its controllers follows it to the new chain
+        src_id, dst_id = src.chain_id, dst.chain_id
+        moved = False
+        for key in list(self.midi_cc_binding):
+            if (key >> 24) & 0xff != src_id or (key >> 24) == 0xff:
+                continue
+            zctrls = self.midi_cc_binding[key]
+            mine = [z for z in zctrls if z.processor is processor]
+            if not mine:
+                continue
+            rest = [z for z in zctrls if z.processor is not processor]
+            if rest:
+                self.midi_cc_binding[key] = rest
+            else:
+                del self.midi_cc_binding[key]
+            new_key = (key & 0x00ffffff) | (dst_id << 24)
+            zs = self.midi_cc_binding.setdefault(new_key, [])
+            zs += [z for z in mine if z not in zs]
+            moved = True
+        if moved:
+            self.midi_bindings_changed()
+
+        src.rebuild_graph()
+        dst.rebuild_graph()
+        zynautoconnect.request_midi_connect(True)
+        modulation = getattr(self.state_manager, "modulation", None)
+        if modulation is not None and hasattr(modulation, "modulator_moved"):
+            modulation.modulator_moved(processor)
+        if dst.is_modulation():
+            self.last_modulation_chain_id = dst.chain_id
+        # (as a processor removed from one chain and added to the other: the views rebuild)
+        zynsigman.send_queued(zynsigman.S_CHAIN_MAN, zynsigman.SS_REMOVE_PROCESSOR)
+        zynsigman.send_queued(zynsigman.S_CHAIN_MAN, zynsigman.SS_ADD_PROCESSOR)
+        return dst.chain_id
 
     def remove_processor(self, chain_id, processor, stop_engine=True):
         """Remove a processor from a chain
@@ -2171,6 +2275,7 @@ class zynthian_chain_manager:
             chain_id = self.add_chain_from_state(chain_id, chain_state)
             self.state_manager.step_busy_progress()
             if "slots" in chain_state:
+                local_modulators = {str(pid) for pid in chain_state.get("modulators", [])}
                 slot = 0
                 for slot_state in chain_state["slots"]:
                     # slot_state is a dict of proc_id:proc_type for procs in this slot
@@ -2184,7 +2289,10 @@ class zynthian_chain_manager:
                             eng_config = None
                         # TODO: insert in correct slot, accounting for slot being relative to subchain type
                         # Use index to identify first proc in slot (add in series)
-                        processor = self.add_processor(chain_id, eng_code, slot, proc_id=int(proc_id), eng_config=eng_config, midi_autolearn=False)
+                        # (an instrument chain's local modulators: by their ids)
+                        processor = self.add_processor(chain_id, eng_code, slot, proc_id=int(proc_id), eng_config=eng_config,
+                                                       midi_autolearn=False,
+                                                       as_modulator=str(proc_id) in local_modulators)
                         if processor:
                             slot = self.chains[chain_id].get_slot(processor)
                     slot += 1

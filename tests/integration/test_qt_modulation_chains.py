@@ -178,3 +178,39 @@ def test_chain_manager_screen_columns(plugins):
     assert col["modulation"] and not cols[1]["modulation"]
     assert [r[0]["kind"] for r in col["rows"]] == ["chain", "modulation", "modulation"]
     assert [r[0]["title"] for r in col["rows"]][1:] == ["Fake LFO", "Modulation Strip"]
+
+
+def test_chain_options_voices_with_expander_support(plugins):
+    """A modulation chain's "Voices (mono)..." while the renderer can run MPE expanders: mono, the MPE
+    chains to attach to in poly mode, the voice count, legato (docs/zynmod.md "MPE expander")"""
+    from zynqt.screens.chain_options import ChainOptions
+    cm = plugins
+    chain_id = cm.add_modulation_chain()
+    mm = cm.get_chain(chain_id).modulation_proc
+    calls = []
+    modulation = SimpleNamespace(poly_supported=lambda: True, mpe_chains=lambda: [(5, "Modal")],
+                                 poly_refusal=lambda cid: "", poly_changed=lambda strip=None: calls.append(strip),
+                                 state_manager=SimpleNamespace(chain_manager=cm))
+    mm.engine.state_manager = SimpleNamespace(modulation=modulation)
+    mm.refresh_controllers()
+    entries, shown = [], []
+    ui = UI()
+    ui.show_options = lambda title, opts, sel=0: shown.append((title, opts))
+    screen = SimpleNamespace(chain_manager=cm, set_title=lambda t: None, set_entries=entries.extend, ui=ui,
+                             state_manager=SimpleNamespace(modulation=modulation),
+                             add_processor=lambda t: None)
+    screen.show_voices = lambda c: ChainOptions.show_voices(screen, c)
+    ChainOptions.fill(screen)
+    titles = {e["title"]: e for e in entries}
+    assert "Voices (mono)..." in titles and "LV2 modulators stay mono" in titles["Voices (mono)..."]["info"]
+    titles["Voices (mono)..."]["action"](None)
+    title, opts = shown[-1]
+    labels = [o[0] for o in opts]
+    assert "☒ Mono" in labels and "☐ Modal" in labels and "☒ 4 voices" in labels
+    dict((o[0], o[1]) for o in opts)["☐ Modal"]()
+    assert mm.strip_poly and mm.poly_chain_id == 5 and calls
+    # without expander support: no entry
+    modulation.poly_supported = lambda: False
+    entries.clear()
+    ChainOptions.fill(screen)
+    assert not [e for e in entries if e["title"].startswith("Voices")]

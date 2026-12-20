@@ -404,7 +404,7 @@ int zynmod_offline_expander_midi(int slot, uint32_t frame, const uint8_t* data, 
 /* The events an expander sent in the last offline cycle (n at most): frames and 3 bytes each
    (shorter events padded with 0), the number copied */
 int zynmod_offline_expander_output(int slot, uint32_t* frames, uint8_t* data, int n);
-/* Capture a poly source's values per voice in the offline cycles (up to 4 sources), and read them */
+/* Capture a poly source's values per voice in the offline cycles (up to 8 sources), and read them */
 int zynmod_offline_capture_voices(int slot);
 int zynmod_offline_source_voice_values(int slot, int voice, double* out, int n);
 /* The allocators alone (parity tests): n MIDI events of 3 bytes (note on/off of any channel, CC64,

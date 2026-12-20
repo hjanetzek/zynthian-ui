@@ -469,8 +469,8 @@ static off_xev off_xin[ZYNMOD_MAX_EXPANDERS][ZYNMOD_MPE_IN_EVENTS];
 static int off_xin_n[ZYNMOD_MAX_EXPANDERS];
 static off_xev off_xout[ZYNMOD_MAX_EXPANDERS][ZYNMOD_MPE_EVENTS];
 static int off_xout_n[ZYNMOD_MAX_EXPANDERS];
-#define OFF_CAPTURE 4
-static int off_cap_slot[OFF_CAPTURE] = {-1, -1, -1, -1};
+#define OFF_CAPTURE 8
+static int off_cap_slot[OFF_CAPTURE] = {-1, -1, -1, -1, -1, -1, -1, -1};
 static double* off_cap[OFF_CAPTURE];        /* [XV][offline_max_frames] */
 
 /* The transport as the synced modulators see it (the callback's; published for zynmod_transport_info) */

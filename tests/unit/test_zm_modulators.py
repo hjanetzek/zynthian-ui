@@ -289,10 +289,10 @@ def test_cc_model_chain_input_matches_any_device():
 
 def test_note_model_outputs():
     n = zm.NoteModel()
-    assert [n.value(o, 0) for o in zm.NOTE_OUTPUTS] == [0.0, None, None, 0.0]
+    assert [n.value(o, 0) for o in zm.NOTE_OUTPUTS] == [0.0, None, None, 0.0, None, None, None, None]
     n.note_on(60, 127, 0)
     n.pressure(64, 0)
-    assert [n.value(o, 0) for o in zm.NOTE_OUTPUTS] == [1.0, 1.0, pytest.approx(60 / 127), pytest.approx(64 / 127)]
+    assert [n.value(o, 0) for o in zm.NOTE_OUTPUTS[:4]] == [1.0, 1.0, pytest.approx(60 / 127), pytest.approx(64 / 127)]
     n.note_on(48, 32, 0)                    # legato: gate open, pressure kept
     assert n.value("gate", 0) == 1.0 and n.value("aftertouch", 0) == pytest.approx(64 / 127)
     n.pressure(100, 0, note=60)             # poly pressure of a note not sounding: nothing
@@ -367,7 +367,8 @@ def test_engine_registers_its_outputs_as_sources(world, manager):
     note_p = zm_proc(world, "Note", 51)
     lfo2 = zm_proc(world, "LFO", 52)
     assert [s.id for s in lfo_p.zm_sources] == ["zm:50:out"]
-    assert [s.id for s in note_p.zm_sources] == ["zm:51:gate", "zm:51:velocity", "zm:51:pitch", "zm:51:aftertouch"]
+    assert [s.id for s in note_p.zm_sources] == [f"zm:51:{o}" for o in zm.NOTE_OUTPUTS]
+    assert zm.NOTE_OUTPUTS[:4] == ("gate", "velocity", "pitch", "aftertouch")
     assert manager.get_source("zm:50:out").owner is lfo_p and manager.get_source("zm:50:out").kind == "zm_lfo"
     assert manager.get_source("zm:50:out").computed and not manager.get_source("zm:51:gate").computed
     assert (lfo_p.name, lfo2.name, note_p.name) == ("LFO 1", "LFO 2", "MIDI Note 1")

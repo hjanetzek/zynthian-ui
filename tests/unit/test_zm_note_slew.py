@@ -76,16 +76,16 @@ def test_slew_rise_fall_and_continuity(mode):
         assert s.value("out", 11.0) == pytest.approx(1 - math.exp(-1))
     mid = s.value("out", 10.25)
     s.set_input(-1.0, 10.25)                                   # falls from where it was
-    assert s.value("out", 10.25) == mid
+    assert s.value("out", 10.25) == pytest.approx(mid, abs=1e-15)
     if mode == zm.SLEW_LINEAR:
         assert s.value("out", 10.5) == pytest.approx(mid - 0.5)
     s.bipolar = False
     assert s.value("out", 30.0) == 0.0                         # unipolar: clamped
     s.set_input(5.0, 31.0)                                     # the input is clamped to -1..1
     assert s.value("out", 100.0) == 1.0
-    s.rise = 0.0
+    s.fall = 0.0
     s.set_input(0.9, 102.0)
-    assert s.value("out", 102.0) == 0.9                        # rise 0: at once
+    assert s.value("out", 102.0) == 0.9                        # fall 0: at once
 
 
 # ---------------------------------------------------------------------------

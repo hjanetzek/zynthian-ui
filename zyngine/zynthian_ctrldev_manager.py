@@ -398,6 +398,7 @@ class zynthian_ctrldev_manager():
     def get_state_drivers(self):
         state = {}
         for izmip in self.drivers:
+            uid = izmip  # in the log if the uid itself fails
             try:
                 uid = zynautoconnect.get_midi_in_uid(izmip)
                 dstate = self.drivers[izmip].get_state()

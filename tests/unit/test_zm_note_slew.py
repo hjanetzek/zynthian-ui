@@ -192,9 +192,9 @@ def test_slew_is_rendered_without_midi_and_its_input_is_a_cascade(world, manager
 
 
 def test_a_slew_runs_per_voice_only_with_a_per_voice_input(world, manager, renderer, chains):
-    inst, pc = chains
+    inst, mc = chains
     lfo, rnd, note, cc = setup_poly(world, manager, chains)
-    slew = zm_proc(world, "Slew", 55, pc)
+    slew = zm_proc(world, "Slew", 55, inst)
     manager.poly_changed()
     zslot = manager._r_zm[slew.id][0]
     assert renderer.zm_exp.get(zslot, -1) == -1                # no input yet: mono

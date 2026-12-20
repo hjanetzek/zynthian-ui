@@ -1,10 +1,12 @@
-"""The MPE expander in the modulation manager (docs/zynmod.md "MPE expander"): the engines' MPE flag
-and init_MPE; a poly modulation chain attached to an instrument chain configured into the renderer
-(an expander with its voices, the chain's LFO/Random/Note modulators following it, MIDI CC and LV2
-modulators mono, the routes through it, the chain's zmop on all channels) and taken out again; the
-synth's per-voice targets (offered with the expander only, renderer sources only, path renderer-mpe);
-reductions for mono targets; the loop check; the state round trip; the strip's voice mode; the
-fallback without expander support; autoconnect's routes.
+"""Per-note modulation (docs/zynmod.md "Per-note modulation"): the engines' MPE flag and init_MPE;
+an instrument chain with the option on configured into the renderer (an expander with its voices,
+legato and input mode, the chain's local LFO/Random/Note/Envelope following it, MIDI CC and the
+modulation chains' modulators mono, the routes through it, the chain's zmop on its own channel or,
+with MPE controller input, on all) and taken out again; the chain's settings and state; the synth's
+per-voice targets (offered with the expander only, renderer sources only, path renderer-mpe, a mono
+source as a global offset); reductions for mono targets (last, max, sum, mean); the loop check; the
+state round trip; the strip without a voice mode; the graph model's voices; the fallback without
+expander support; autoconnect's routes.
 
 The renderer is a recording stand-in with zynmod.Renderer's interface (the real library: the native
 tests, tests/native/zynmod/test_mpe.py)."""
@@ -62,7 +64,8 @@ class MPERenderer(ZMRenderer):
 
 
 class InstrumentChain:
-    """An instrument chain stand-in: its synth (the ring world's processor 2), the MPE flag"""
+    """An instrument chain stand-in: its synth (the ring world's processor 2), the MPE flag, the
+    per-note settings"""
 
     def __init__(self, proc, chain_id=1, mpe=True):
         self.chain_id = chain_id
@@ -70,6 +73,10 @@ class InstrumentChain:
         self.mpe = mpe
         self.mpe_expander = None
         self.modulation_proc = None
+        self.per_note = False
+        self.per_note_voices = None
+        self.per_note_legato = False
+        self.mpe_input = False
         self.expander_calls = []
         proc.chain = self
         proc.chain_id = chain_id
@@ -86,14 +93,17 @@ class InstrumentChain:
     def get_name(self):
         return "Modal"
 
-    def set_mpe_expander(self, mcid):
-        self.mpe_expander = mcid
-        self.expander_calls.append(mcid)
+    def get_per_note_voices(self):
+        return self.per_note_voices or 4
+
+    def set_mpe_expander(self, slot):
+        self.mpe_expander = slot
+        self.expander_calls.append(slot)
 
 
-def poly_chain(chain_id=7, target=1, voices=4, poly=True, legato=False, hold=False):
-    mm = types.SimpleNamespace(id=99, strip_amount=1.0, strip_hold=hold, strip_poly=poly, poly_chain_id=target,
-                               strip_voices=voices, strip_legato=legato)
+def mod_chain(chain_id=7):
+    """A (mono) modulation chain"""
+    mm = types.SimpleNamespace(id=99, strip_amount=1.0, strip_hold=False)
     return types.SimpleNamespace(chain_id=chain_id, midi_chan=None, zmop_index=None, midi_in=[],
                                  modulation_proc=mm, is_modulation=lambda: True, synth_slots=[])
 
@@ -107,21 +117,25 @@ def renderer(manager):
 
 @pytest.fixture
 def chains(world):
+    """(the instrument chain, a modulation chain)"""
     synth = world.chain_manager.processors[2]
     synth.get_jackname = lambda *a: "SYN-01"
     inst = InstrumentChain(synth)
-    pc = poly_chain()
-    world.chain_manager.chains = {1: inst, 7: pc}
+    mc = mod_chain()
+    world.chain_manager.chains = {1: inst, 7: mc}
     world.chain_manager.get_chain = lambda cid: world.chain_manager.chains.get(cid)
-    return inst, pc
+    return inst, mc
 
 
-def setup_poly(world, manager, chains):
-    inst, pc = chains
-    lfo = zm_proc(world, "LFO", 50, pc)
-    rnd = zm_proc(world, "Random", 51, pc)
-    note = zm_proc(world, "Note", 52, pc)
-    cc = zm_proc(world, "CC", 53, pc)
+def setup_poly(world, manager, chains, voices=None):
+    """The instrument chain's local LFO, Random, Note and CC, per-note modulation on"""
+    inst, mc = chains
+    lfo = zm_proc(world, "LFO", 50, inst)
+    rnd = zm_proc(world, "Random", 51, inst)
+    note = zm_proc(world, "Note", 52, inst)
+    cc = zm_proc(world, "CC", 53, inst)
+    inst.per_note = True
+    inst.per_note_voices = voices
     manager.poly_changed()
     return lfo, rnd, note, cc
 
@@ -141,14 +155,25 @@ def test_the_mpe_flag_defaults_and_overrides():
     assert not z.is_mpe_engine("JV/Surge XT", {"MPE": False})
 
 
-def test_init_mpe_uses_the_flag_and_leaves_the_zone_to_an_expander(zyncore):
+AMYX = "https://github.com/hjanetzek/amyx/dsp/modal_res_synth"
+
+
+def amyx_chain(midi_chan=4, polyphony=None):
     from zyngine.zynthian_chain import zynthian_chain
     from zyngine.zynthian_processor import zynthian_processor
-    chain = zynthian_chain(1, 0xffff)
+    chain = zynthian_chain(1, midi_chan)
     chain.set_zmop_index(3)
-    proc = zynthian_processor("JV/Thing", {"TYPE": "MIDI Synth", "NAME": "Thing", "TITLE": "", "CAT": "",
-                                           "URL": "https://github.com/hjanetzek/amyx/dsp/modal_res_synth"})
+    proc = zynthian_processor("JV/Thing", {"TYPE": "MIDI Synth", "NAME": "Thing", "TITLE": "", "CAT": "", "URL": AMYX})
+    if polyphony is not None:
+        proc.controllers_dict = {"polyphony": types.SimpleNamespace(value=polyphony,
+                                                                     get_value2label=lambda: str(polyphony))}
     chain.synth_slots = [[proc]]
+    chain.is_synth = lambda: True
+    return chain, proc
+
+
+def test_init_mpe_uses_the_flag_and_leaves_the_zone_to_an_expander(zyncore):
+    chain, proc = amyx_chain(0xffff)
     zyncore.log.clear()
     chain.init_MPE()
     mcm = [args for name, args in zyncore.log if name == "zmop_send_ccontrol_change"]
@@ -158,68 +183,126 @@ def test_init_mpe_uses_the_flag_and_leaves_the_zone_to_an_expander(zyncore):
     zyncore.log.clear()
     chain.init_MPE()
     assert not [1 for name, _ in zyncore.log if name == "zmop_send_ccontrol_change"]
-    # an expander: the zmop passes all channels, init_MPE leaves the zone to it; back: the chain's channel
-    proc.eng_info["URL"] = "https://github.com/hjanetzek/amyx/dsp/modal_res_synth"
+    # an expander: init_MPE leaves the zone to it; the zmop keeps the chain's channel (no MPE input)
+    proc.eng_info["URL"] = AMYX
     chain.midi_chan = 4
     zyncore.log.clear()
-    chain.set_mpe_expander(7)
-    assert ("zmop_set_midi_chan_all", (3,)) in zyncore.log
+    chain.set_mpe_expander(0)
+    assert ("zmop_set_midi_chan_all", (3,)) not in zyncore.log and ("zmop_set_midi_chan", (3, 4)) in zyncore.log
     zyncore.log.clear()
     chain.init_MPE()
     assert not [1 for name, _ in zyncore.log if name == "zmop_send_ccontrol_change"]
+    # MPE controller input: all channels while the expander runs
+    zyncore.log.clear()
+    chain.set_per_note_state({"voices": 4, "mpe_input": True})
+    assert ("zmop_set_midi_chan_all", (3,)) in zyncore.log
+    # the expander gone: the chain's channel and zone again (the MPE input setting stays)
+    zyncore.log.clear()
     chain.set_mpe_expander(None)
     names = [name for name, _ in zyncore.log]
     assert "zmop_reset_midi_chans" in names and ("zmop_set_midi_chan", (3, 4)) in zyncore.log
     assert [args for name, args in zyncore.log if name == "zmop_send_ccontrol_change"][-1] == (3, 0, 6, 0)
+    assert chain.mpe_input
+
+
+def test_the_chains_per_note_settings_and_state(zyncore):
+    chain, proc = amyx_chain(polyphony=6)
+    assert chain.takes_per_note() and chain.get_per_note_state() is None
+    assert "per_note" not in chain.get_state()
+    # voices: the synth's polyphony by default, else 4; 1..15
+    assert chain.get_per_note_voices() == 6
+    proc.controllers_dict = {}
+    assert chain.get_per_note_voices() == 4
+    chain.set_per_note_state({"voices": 20, "legato": True})
+    assert chain.per_note and chain.get_per_note_voices() == 15 and chain.per_note_legato and not chain.mpe_input
+    assert chain.get_state()["per_note"] == {"voices": 15, "legato": True}
+    chain.set_per_note_state({"voices": None, "mpe_input": True})
+    assert chain.get_state()["per_note"] == {"voices": None, "mpe_input": True}
+    chain.set_per_note_state(None)
+    assert not chain.per_note and "per_note" not in chain.get_state()
+    # not offered without the MPE flag
+    proc.eng_info["URL"] = "urn:other"
+    assert not chain.takes_per_note()
+
+
+def test_the_chain_manager_sets_per_note_for_mpe_synths_only(zyncore):
+    from zyngine.zynthian_chain_manager import zynthian_chain_manager as CM
+    chain, proc = amyx_chain()
+    calls = []
+    cm = types.SimpleNamespace(chains={1: chain}, _UNSET=CM._UNSET, _per_note_changed=lambda c: calls.append(c))
+    assert CM.set_chain_per_note(cm, 1, on=True, voices=6)
+    assert chain.per_note and chain.per_note_voices == 6 and calls == [chain]
+    assert CM.set_chain_per_note(cm, 1, legato=True, mpe_input=True)
+    assert chain.per_note and chain.per_note_voices == 6 and chain.per_note_legato and chain.mpe_input
+    assert CM.set_chain_per_note(cm, 1, voices=None)
+    assert chain.per_note_voices is None and chain.per_note_legato
+    # off: the settings stay for the next time
+    assert CM.set_chain_per_note(cm, 1, on=False)
+    assert not chain.per_note and chain.per_note_legato and chain.mpe_input
+    # a synth without the MPE flag: not on (off always)
+    proc.eng_info["URL"] = "urn:other"
+    assert not CM.set_chain_per_note(cm, 1, on=True) and not chain.per_note
+    assert CM.set_chain_per_note(cm, 1, on=False)
+    assert not CM.set_chain_per_note(cm, 9, on=True)
 
 
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
 
-def test_a_poly_chain_is_an_expander_in_its_chains_midi_path(world, manager, renderer, chains):
-    inst, pc = chains
+def test_per_note_runs_the_chains_local_modulators_per_voice(world, manager, renderer, chains):
+    inst, mc = chains
     lfo, rnd, note, cc = setup_poly(world, manager, chains)
     assert list(renderer.expanders) == [0]
-    assert renderer.expanders[0]["params"] == {"voices": 4, "legato": 0}
+    assert renderer.expanders[0]["params"] == {"voices": 4, "legato": 0, "input": "plain"}
     # LFO, Random and Note follow its voices, the MIDI CC stays mono
     zslot = {p.id: manager._r_zm[p.id][0] for p in (lfo, rnd, note, cc)}
     assert {renderer.zm_exp.get(zslot[p.id]) for p in (lfo, rnd, note)} == {0}
     assert renderer.zm_exp.get(zslot[cc.id], -1) == -1
     assert manager.is_poly_source(manager.get_source("zm:50:out")) and not manager.is_poly_source(
         manager.get_source("zm:53:out"))
-    # the routes autoconnect makes, the chain's flag
+    assert manager.processor_voices(lfo) == 4 and manager.processor_voices(cc) == 0
+    # the routes autoconnect makes, the chain's flag (the expander's slot)
     assert manager.get_renderer_expander_routes() == ((1, "zynmod:mpe_in_0", "zynmod:mpe_out_0"),)
-    assert inst.mpe_expander == 7 and manager.expander_of(1) == 7
-    # the voice count: the renderer's at once
-    pc.modulation_proc.strip_voices = 2
+    assert inst.mpe_expander == 0 and manager.expander_of(1) == 1 and manager.expander_of(7) is None
+    assert manager.per_note_status(inst) == "4 voices"
+    # voices, legato, MPE controller input: the renderer's at once
+    inst.per_note_voices, inst.per_note_legato, inst.mpe_input = 2, True, True
     manager.poly_changed()
-    assert renderer.expanders[0]["params"]["voices"] == 2
-    # mono again: the expander goes, the modulators are mono, the chain's own routes
-    pc.modulation_proc.strip_poly = False
+    assert renderer.expanders[0]["params"] == {"voices": 2, "legato": 1, "input": "mpe"}
+    assert manager.processor_voices(lfo) == 2
+    # off: the expander goes, the modulators are mono, the chain's own routes
+    inst.per_note = False
     manager.poly_changed()
     assert not renderer.expanders and inst.mpe_expander is None
     assert manager.get_renderer_expander_routes() == ()
     assert {renderer.zm_exp[zslot[p.id]] for p in (lfo, rnd, note)} == {-1}
     assert not manager.is_poly_source(manager.get_source("zm:50:out"))
+    assert manager.per_note_status(inst) == "" and manager.processor_voices(lfo) == 0
 
 
-def test_no_expander_for_a_chain_without_mpe_or_a_second_poly_chain(world, manager, renderer, chains):
-    inst, pc = chains
-    inst.mpe = False
+def test_modulation_chains_stay_mono(world, manager, renderer, chains):
+    inst, mc = chains
+    shared = zm_proc(world, "LFO", 60, mc)
     setup_poly(world, manager, chains)
+    assert renderer.expanders
+    assert renderer.zm_exp.get(manager._r_zm[shared.id][0], -1) == -1
+    assert not manager.is_poly_source(manager.get_source("zm:60:out"))
+
+
+def test_no_expander_for_a_chain_without_mpe(world, manager, renderer, chains):
+    inst, mc = chains
+    inst.mpe = False
+    lfo, *_ = setup_poly(world, manager, chains)
     assert not renderer.expanders
-    inst.mpe = True
-    second = poly_chain(chain_id=8)
-    world.chain_manager.chains[8] = second
-    manager.poly_changed()
-    # one expander per instrument chain: the first modulation chain's
-    assert list(manager._r_exp) == [7]
-    assert [cid for cid, _ in manager.mpe_chains()] == [1]
+    # the local modulators run mono (the M2b path)
+    assert renderer.zm_exp.get(manager._r_zm[lfo.id][0], -1) == -1
+    assert manager.poly_refusal(1) == "its synth has no MPE flag"
+    assert manager.per_note_status(inst) == "not running: its synth has no MPE flag"
 
 
 def test_per_voice_targets_with_the_expander_only(world, manager, renderer, chains):
-    inst, pc = chains
+    inst, mc = chains
     synth = inst.synth_slots[0][0]
     assert manager.mpe_targets_of(synth) == []
     lfo, rnd, note, cc = setup_poly(world, manager, chains)
@@ -229,7 +312,7 @@ def test_per_voice_targets_with_the_expander_only(world, manager, renderer, chai
     pitch = targets[0]
     assert (pitch.value_min, pitch.value_max, pitch.value) == (-12.0, 12.0, 0.0)
     assert targets[2].value == pytest.approx(64 / 127)
-    # a poly LFO => MPE pitch: the renderer's per-voice target and binding
+    # a per-voice LFO => MPE pitch: the renderer's per-voice target and binding
     b = manager.add_binding("zm:50:out", pitch, depth=0.1)
     assert b is not None
     tslot = manager._r_mtargets[(2, "mpe:pitch")][0]
@@ -247,17 +330,32 @@ def test_per_voice_targets_with_the_expander_only(world, manager, renderer, chai
     # the tick never computes them
     manager.tick(1.0)
     assert (2, "mpe:pitch") not in manager.targets
-    # the expander goes: the binding stays, dormant with its reason
-    pc.modulation_proc.strip_poly = False
+    # per-note modulation off: the binding stays, dormant with its reason
+    inst.per_note = False
     manager.poly_changed()
     path = manager.binding_path(b)
-    assert path[0] == mod().PATH_MPE and path[1] == "" and "no MPE expander" in path[2]
+    assert path[0] == mod().PATH_MPE and path[1] == "" and "per-note modulation is off" in path[2]
     assert not [t for t in renderer.targets.values() if "exp" in t]
+
+
+def test_a_modulation_chains_source_drives_per_voice_targets_as_an_offset(world, manager, renderer, chains):
+    """A mono source (a shared LFO) on a per-voice target: the same value on every voice (the
+    renderer applies sources that aren't the expander's to all voices)"""
+    inst, mc = chains
+    zm_proc(world, "LFO", 60, mc)
+    setup_poly(world, manager, chains)
+    pitch = manager.mpe_target(2, "pitch")
+    b = manager.add_binding("zm:60:out", pitch, depth=0.05)
+    assert b is not None and manager.binding_path(b) == (mod().PATH_MPE, mod().LATENCY_EXACT, "")
+    assert ("zm:60:out", 2, "mpe:pitch") in manager._r_bindings
+    from zyngui import zynthian_mod_graph as mg
+    g = mg.build_mod_graph(manager, world.chain_manager)
+    e = g.edges_of_target((2, "mpe:pitch"))[0]
+    assert e.source.voices == 0 and mg.voice_badge(e) == ""
 
 
 def test_per_voice_targets_take_the_renderers_sources_only(world, manager, renderer, chains):
     from tests.unit.zm_helpers import lfo_source
-    inst, pc = chains
     setup_poly(world, manager, chains)
     pitch = manager.mpe_target(2, "pitch")
     src = lfo_source(manager, "py")     # a Python source
@@ -265,16 +363,17 @@ def test_per_voice_targets_take_the_renderers_sources_only(world, manager, rende
     assert "renderer's sources" in manager.last_refusal
 
 
-def test_mono_targets_read_a_poly_source_through_a_reduction(world, manager, renderer, chains):
+def test_mono_targets_read_a_per_voice_source_through_a_reduction(world, manager, renderer, chains):
     setup_poly(world, manager, chains)
     b = manager.add_binding("zm:52:velocity", ctl(world, 2, "cutoff"), depth=0.5)
     slot = manager._r_bindings[("zm:52:velocity", 2, "cutoff")][0]
     assert slot not in renderer.reduce                  # "last": the default
-    manager.set_binding_reduce(b, "max")
-    slot = manager._r_bindings[("zm:52:velocity", 2, "cutoff")][0]
-    assert renderer.reduce[slot] == "max"
-    assert b.get_state()["reduce"] == "max"
-    assert mod().ModulationBinding.from_state(b.get_state()).reduce == "max"
+    for red in ("max", "sum", "mean"):
+        manager.set_binding_reduce(b, red)
+        slot = manager._r_bindings[("zm:52:velocity", 2, "cutoff")][0]
+        assert renderer.reduce[slot] == red
+        assert b.get_state()["reduce"] == red
+        assert mod().ModulationBinding.from_state(b.get_state()).reduce == red
     manager.set_binding_reduce(b, "bogus")
     assert b.reduce == "last" and "reduce" not in b.get_state()
 
@@ -285,16 +384,16 @@ def test_state_round_trip(world, manager, renderer, chains):
     manager.add_binding("zm:50:out", pitch, depth=0.2)
     pitch.set_value(-2.0)
     b = manager.add_binding("zm:52:gate", ctl(world, 2, "res"), depth=0.25)
-    manager.set_binding_reduce(b, "sum")
+    manager.set_binding_reduce(b, "mean")
     state = manager.get_state()
     assert state["mpe_bases"] == {"2:pitch": -2.0}
     assert {"source": "zm:50:out", "target": [2, "mpe:pitch"], "depth": 0.2} in state["bindings"]
-    assert any(s.get("reduce") == "sum" for s in state["bindings"])
+    assert any(s.get("reduce") == "mean" for s in state["bindings"])
     manager.reset()
     assert not manager.bindings
     manager.set_state(state)
     assert manager.mpe_target(2, "pitch").value == -2.0
-    assert {(x.symbol, x.reduce) for x in manager.bindings} == {("mpe:pitch", "last"), ("res", "sum")}
+    assert {(x.symbol, x.reduce) for x in manager.bindings} == {("mpe:pitch", "last"), ("res", "mean")}
     remapped = mod().ModulationManager.remap_state(state, {2: 12, 50: 60, 52: 62})
     assert remapped["mpe_bases"] == {"12:pitch": -2.0}
     assert {"source": "zm:60:out", "target": [12, "mpe:pitch"], "depth": 0.2} in remapped["bindings"]
@@ -302,28 +401,35 @@ def test_state_round_trip(world, manager, renderer, chains):
 
 def test_a_synth_feeding_the_renderers_sources_is_refused(world, manager, renderer, chains, graph):
     graph.update({"SYN-01": {"ZynMidiRouter"}})       # (a synth sending controller feedback to the router)
+    inst, mc = chains
     setup_poly(world, manager, chains)
     assert not renderer.expanders
-    assert "feedback loop" in manager.poly_refusal(7)
+    assert "feedback loop" in manager.poly_refusal(1)
+    assert manager.per_note_status(inst).startswith("not running: feedback loop")
     graph.clear()
     manager.poly_changed()
-    assert renderer.expanders and manager.poly_refusal(7) == ""
+    assert renderer.expanders and manager.poly_refusal(1) == ""
 
 
-def test_the_graph_model_shows_mpe_targets(world, manager, renderer, chains):
+def test_the_graph_model_shows_mpe_targets_and_voices(world, manager, renderer, chains):
     from zyngui import zynthian_mod_graph as mg
     setup_poly(world, manager, chains)
     manager.add_binding("zm:50:out", manager.mpe_target(2, "pitch"), depth=0.1)
+    b = manager.add_binding("zm:52:velocity", ctl(world, 2, "cutoff"), depth=0.5)
+    manager.set_binding_reduce(b, "mean")
     world.chain_manager.chains = dict(world.chain_manager.chains)
     g = mg.build_mod_graph(manager, world.chain_manager)
     e = g.edges_of_target((2, "mpe:pitch"))[0]
     assert (e.path, e.latency, e.state) == ("renderer-mpe", "exact", "active")
     assert g.target((2, "mpe:pitch")).name == "MPE pitch"
+    assert e.source.voices == 4 and e.source.label.endswith("\u00d74") and mg.voice_badge(e) == "per voice"
+    e2 = g.edges_of_target((2, "cutoff"))[0]
+    assert mg.voice_badge(e2) == "mean"
 
 
 def test_pickers_offer_mpe_targets(world, manager, renderer, chains):
     from zyngui import zynthian_modulation_ui as mui
-    inst, pc = chains
+    inst, mc = chains
     setup_poly(world, manager, chains)
     synth = inst.synth_slots[0][0]
     choices = {p.id: [z.symbol for z in zs] for p, zs in mui.target_choices([synth], manager,
@@ -335,41 +441,29 @@ def test_pickers_offer_mpe_targets(world, manager, renderer, chains):
 # Fallback, the strip, autoconnect
 # ---------------------------------------------------------------------------
 
-def test_without_expander_support_poly_isnt_offered(world, manager, chains):
+def test_without_expander_support_per_note_isnt_offered(world, manager, chains):
     r = ZMRenderer()            # (a library without expanders)
     manager.set_renderer(r)
+    inst, mc = chains
     setup_poly(world, manager, chains)
     assert not manager.poly_supported() and manager.poly_configs() == {}
     assert manager._r_exp == {} and manager.get_renderer_expander_routes() == ()
+    assert manager.poly_refusal(1) == "needs the modulation renderer (zynmod)"
     # no renderer at all
     manager.stop_renderer()
     assert not manager.poly_supported()
 
 
-def test_the_strip_offers_the_voice_mode_with_expander_support(world, manager, renderer, chains):
+def test_the_strip_has_no_voice_mode(world, manager, renderer, chains):
     from zyngine.zynthian_engine_modulation_strip import zynthian_engine_modulation_strip
     from zyngine.zynthian_processor import zynthian_processor
     eng = zynthian_engine_modulation_strip(world)
     proc = zynthian_processor("MM", {"TYPE": "Modulator", "NAME": "Modulation Strip", "TITLE": "", "CAT": ""}, 99)
     proc.chain_id = 7
     proc.set_engine(eng)
-    assert list(proc.get_ctrl_screens()) == ["Modulation strip", "Voices"]
-    ctrls = proc.controllers_dict
-    assert ctrls["poly_chain"].labels == ["none", "Modal"] and ctrls["poly_chain"].not_automatic
-    calls = []
-    manager.poly_changed = lambda strip=None: calls.append(strip)
-    ctrls["poly_chain"].set_value(1, True)
-    ctrls["voice_mode"].set_value(1, True)
-    ctrls["voices"].set_value(6, True)
-    assert proc.poly_chain_id == 1 and proc.strip_poly and proc.strip_voices == 6 and calls
-    # the attached chain is the processor's own state (the list's index isn't stored)
-    assert eng.get_processor_state(proc) == {"poly_chain": 1}
-    eng.set_processor_state(proc, {"poly_chain": 5})
-    assert proc.poly_chain_id == 5 and ctrls["poly_chain"].labels[-1] == "Chain 5 (no MPE)"
-    # without expander support: no voices page
-    manager.stop_renderer()
-    proc.refresh_controllers()
     assert list(proc.get_ctrl_screens()) == ["Modulation strip"]
+    assert set(proc.controllers_dict) == {"amount", "hold"}
+    assert not hasattr(proc, "strip_poly")
 
 
 def test_autoconnect_routes_the_chain_through_the_expander(monkeypatch):
@@ -397,10 +491,10 @@ def test_autoconnect_routes_the_chain_through_the_expander(monkeypatch):
     assert required["jalv-modal:in"] == {"ZynMidiRouter:ch2_out"}
 
 
-def test_an_envelope_in_a_poly_chain_runs_per_voice(world, manager, renderer, chains):
-    inst, pc = chains
-    lfo, rnd, note, cc = setup_poly(world, manager, chains)
-    env = zm_proc(world, "Envelope", 54, pc)
+def test_a_local_envelope_runs_per_voice(world, manager, renderer, chains):
+    inst, mc = chains
+    setup_poly(world, manager, chains)
+    env = zm_proc(world, "Envelope", 54, inst)
     manager.poly_changed()
     assert renderer.zm_exp.get(manager._r_zm[env.id][0]) == 0
     assert manager.is_poly_source(manager.get_source("zm:54:out"))

@@ -72,6 +72,16 @@ class zynthian_chain:
         self.audio_thru = audio_thru  # True to pass audio if chain empty
         self.zynmixer_proc = None  # zynmixer (MI/MR) processor
         self.modulation_proc = None  # modulation strip (MM) processor: a modulation chain
+        # Per-note modulation (docs/zynmod.md "Per-note modulation"): an instrument chain whose synth has
+        # the MPE flag gets an MPE expander in its MIDI path, its local ZM modulators run per voice.
+        # Settings: on, voices (None: the synth's polyphony, else 4), legato, MPE controller input (the
+        # zmop passes all channels, the input read as MPE). mpe_expander: the expander runs (the manager)
+        self.per_note = False
+        self.per_note_voices = None
+        self.per_note_legato = False
+        self.mpe_input = False
+        self.mpe_expander = None
+        self._zmop_all_by_mpe = False
         # Mute / solo of a MIDI-only chain (no mixer strip): its MIDI input (zmop) drops notes
         # (zynthian_chain_manager.update_midi_mutes)
         self.midi_mute = False
@@ -238,13 +248,13 @@ class zynthian_chain:
         iz = self.zmop_index
         if iz is None or iz < 0 or self.midi_chan is None:
             return
-        if getattr(self, "mpe_expander", None) is not None:
-            # an MPE expander in the chain's MIDI path: all channels (an MPE keyboard's member channels)
+        if self.mpe_expander is not None and self.mpe_input:
+            # per-note modulation with MPE controller input: all channels (an MPE keyboard's members)
             lib_zyncore.zmop_set_midi_chan_all(iz)
             self._zmop_chan_trans = False
             self._zmop_all_by_mpe = True
             return
-        if getattr(self, "_zmop_all_by_mpe", False):
+        if self._zmop_all_by_mpe:
             # (back from all channels: zmop_set_midi_chan() skips an unchanged channel)
             lib_zyncore.zmop_reset_midi_chans(iz)
             self._zmop_all_by_mpe = False
@@ -273,20 +283,75 @@ class zynthian_chain:
         except Exception:
             return False
 
-    def set_mpe_expander(self, mod_chain_id):
-        """An MPE expander (a poly modulation chain, docs/zynmod.md "MPE expander") runs in the chain's MIDI
-        path (its id), or None: while one runs the zmop passes all channels and the expander owns the
-        synth's MPE zone (it sends its MCM); without, the chain's channel and init_MPE apply again"""
-        if getattr(self, "mpe_expander", None) == mod_chain_id:
+    def set_mpe_expander(self, slot):
+        """The chain's MPE expander runs (its renderer slot) or not (None), set by the modulation manager
+        (docs/zynmod.md "Per-note modulation"). While it runs it owns the synth's MPE zone (its MCM), and
+        the zmop passes all channels only with MPE controller input; without, the chain's channel and
+        init_MPE apply again"""
+        if self.mpe_expander == slot:
             return
-        self.mpe_expander = mod_chain_id
+        self.mpe_expander = slot
         self.apply_zmop_midi_chan()
-        if mod_chain_id is None:
+        if slot is None:
             self.init_MPE()
+
+    def takes_per_note(self):
+        """Per-note modulation is offered: a synth chain whose synth has the MPE flag"""
+        try:
+            return bool(self.is_synth() and self.is_mpe())
+        except Exception:
+            return False
+
+    def synth_polyphony(self):
+        """The synth's polyphony if a controller tells it ("polyphony", "voices"), None"""
+        if not self.synth_slots or not self.synth_slots[0]:
+            return None
+        ctrls = getattr(self.synth_slots[0][0], "controllers_dict", None) or {}
+        for symbol in ("polyphony", "voices", "num_voices", "max_voices"):
+            z = ctrls.get(symbol)
+            if z is None:
+                continue
+            for value in (getattr(z, "get_value2label", lambda: None)(), z.value):
+                try:
+                    n = int(float(value))
+                except (TypeError, ValueError):
+                    continue
+                if 1 <= n:
+                    return n
+        return None
+
+    def get_per_note_voices(self):
+        """The voices of per-note modulation: as set, else the synth's polyphony, else 4 (1..15)"""
+        n = self.per_note_voices or self.synth_polyphony() or 4
+        return max(1, min(15, int(n)))
+
+    def get_per_note_state(self):
+        """The per-note settings for the chain and ZS3 states (None: off)"""
+        if not self.per_note:
+            return None
+        state = {"voices": self.per_note_voices}
+        if self.per_note_legato:
+            state["legato"] = True
+        if self.mpe_input:
+            state["mpe_input"] = True
+        return state
+
+    def set_per_note_state(self, state):
+        """Restore the per-note settings (None: off); the caller tells the modulation manager"""
+        state = state or None
+        self.per_note = state is not None
+        state = state or {}
+        voices = state.get("voices")
+        self.per_note_voices = max(1, min(15, int(voices))) if voices else None
+        self.per_note_legato = bool(state.get("legato", False))
+        mpe_input = bool(state.get("mpe_input", False))
+        if mpe_input != self.mpe_input:
+            self.mpe_input = mpe_input
+            self.apply_zmop_midi_chan()
 
     # Enable/Disable MPE for synth engines with the MPE flag:
     def init_MPE(self):
-        if getattr(self, "mpe_expander", None) is not None:
+        if self.mpe_expander is not None:
             # the expander configures the synth's zone (its own MCM on its output)
             return
         if self.is_synth() and self.is_mpe() and self.zmop_index is not None:
@@ -1143,6 +1208,10 @@ class zynthian_chain:
         local = self.get_local_modulators()
         if local:
             state["modulators"] = [proc.id for proc in local]
+        # Per-note modulation (only when on)
+        per_note = self.get_per_note_state()
+        if per_note is not None:
+            state["per_note"] = per_note
         # A muted / soloed MIDI-only chain (only when set: the format is unchanged otherwise)
         if self.midi_mute:
             state["midi_mute"] = True

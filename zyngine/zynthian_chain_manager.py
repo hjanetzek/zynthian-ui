@@ -349,6 +349,47 @@ class zynthian_chain_manager:
             modulation.poly_changed()
         return True
 
+    _UNSET = object()
+
+    def set_chain_per_note(self, chain_id, on=None, voices=_UNSET, legato=None, mpe_input=None):
+        """Per-note modulation of an instrument chain (docs/zynmod.md "Per-note modulation"): on/off,
+        voices (1..15, None: the synth's polyphony, else 4), legato, MPE controller input (the zmop
+        passes all channels, read as MPE). Only for a synth chain whose synth has the MPE flag (to
+        switch it off always). The modulation manager makes or removes the chain's expander, its
+        local ZM modulators follow it. Returns True when applied"""
+        chain = self.chains.get(chain_id)
+        if chain is None:
+            return False
+        state = dict(chain.get_per_note_state() or {"voices": chain.per_note_voices,
+                                                    "legato": chain.per_note_legato,
+                                                    "mpe_input": chain.mpe_input})
+        want_on = chain.per_note if on is None else bool(on)
+        if want_on and not chain.takes_per_note():
+            return False
+        if voices is not self._UNSET:
+            state["voices"] = voices
+        if legato is not None:
+            state["legato"] = bool(legato)
+        if mpe_input is not None:
+            state["mpe_input"] = bool(mpe_input)
+        if want_on:
+            chain.set_per_note_state(state)
+        else:
+            # (off: the settings stay for the next time)
+            chain.set_per_note_state(None)
+            chain.per_note_voices = state.get("voices")
+            chain.per_note_legato = bool(state.get("legato", False))
+            chain.mpe_input = bool(state.get("mpe_input", False))
+        self._per_note_changed(chain)
+        return True
+
+    def _per_note_changed(self, chain):
+        modulation = getattr(self.state_manager, "modulation", None)
+        if modulation is not None and hasattr(modulation, "poly_changed"):
+            modulation.poly_changed()
+        zynsigman.send_queued(zynsigman.S_CHAIN_MAN, zynsigman.SS_RENAME_CHAIN, chain_id=chain.chain_id,
+                              title=chain.get_title())
+
     # ------------------------------------------------------------------------
     # Chain Management
     # ------------------------------------------------------------------------
@@ -588,6 +629,7 @@ class zynthian_chain_manager:
                        zmop_index=zmop_index, title=title, fast_refresh=False)
 
         chain = self.chains[chain_id]
+        chain.set_per_note_state(chain_state.get("per_note"))
         chain.midi_mute = bool(chain_state.get("midi_mute", False))
         chain.midi_solo = bool(chain_state.get("midi_solo", False))
         self.update_midi_mutes()

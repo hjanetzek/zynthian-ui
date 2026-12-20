@@ -7,13 +7,6 @@
 # - amount (0..1, default 1): scales the depth of every binding whose source belongs to a
 #   processor of the chain;
 # - hold (the strip's mute): the chain's bindings are suspended, their targets back to the base.
-# The voice mode (docs/zynmod.md "MPE expander"), offered while the modulation renderer can run MPE
-# expanders:
-# - voice mode: mono (default) or poly;
-# - chain: in poly mode, the instrument chain (its synth with the MPE flag) the chain is attached to:
-#   the chain becomes an MPE expander in its MIDI path, its ZM modulators (LFO, Random, MIDI note) run
-#   per voice; LV2 modulators stay mono (shared by the voices);
-# - voices: 1..15, the synth's polyphony; legato: steals and returns legato.
 #
 # ******************************************************************************
 #
@@ -49,24 +42,9 @@ class zynthian_engine_modulation_strip(zynthian_engine):
     processor's); their effective values are kept on the processor (strip_amount, strip_hold) for
     the modulation manager, which is told about each change (strip_changed)."""
 
-    STRIP_SCREEN = ["Modulation strip", ["amount", "hold"]]
-    VOICES_SCREEN = ["Voices", ["voice_mode", "poly_chain", "voices", "legato"]]
-    NO_CHAINS = "(no MPE synth)"
-
-    @property
-    def _ctrl_screens(self):
-        """The strip's page; the voices' page while the renderer can run MPE expanders (poly mode isn't
-        offered without: no libzynmod, no JACK, an older library)"""
-        if self.poly_supported():
-            return [self.STRIP_SCREEN, self.VOICES_SCREEN]
-        return [self.STRIP_SCREEN]
-
-    def poly_supported(self):
-        modulation = getattr(self.state_manager, "modulation", None)
-        try:
-            return bool(modulation is not None and modulation.poly_supported())
-        except Exception:
-            return False
+    _ctrl_screens = [
+        ["Modulation strip", ["amount", "hold"]]
+    ]
 
     def __init__(self, state_manager=None):
         super().__init__(state_manager)
@@ -91,11 +69,6 @@ class zynthian_engine_modulation_strip(zynthian_engine):
         processor.name = "Modulation"
         processor.strip_amount = 1.0
         processor.strip_hold = False
-        processor.strip_poly = False
-        processor.strip_voices = 4
-        processor.strip_legato = False
-        processor.poly_chain_id = None
-        processor.poly_chain_choices = [None]
         processor.refresh_controllers()
         for zctrl in processor.controllers_dict.values():
             zctrl.reset_value()
@@ -132,18 +105,6 @@ class zynthian_engine_modulation_strip(zynthian_engine):
 
     # Controllers
 
-    # The strip's own state beyond its controllers: the attached chain's id (its list's index isn't
-    # stored: chains come and go)
-
-    def get_processor_state(self, processor):
-        if getattr(processor, "poly_chain_id", None) is None:
-            return None
-        return {"poly_chain": processor.poly_chain_id}
-
-    def set_processor_state(self, processor, state):
-        if isinstance(state, dict):
-            self.set_poly_chain(processor, state.get("poly_chain"))
-
     def get_controllers_dict(self, processor):
         if not processor.controllers_dict:
             processor.controllers_dict = {
@@ -164,88 +125,9 @@ class zynthian_engine_modulation_strip(zynthian_engine):
                     "value": 0,
                     "labels": ["off", "on"],
                     "processor": processor
-                }),
-                "voice_mode": zynthian_controller(self, "voice_mode", {
-                    "name": "voice mode",
-                    "labels": ["mono", "poly"],
-                    "ticks": [0, 1],
-                    "value_default": 0,
-                    "value": 0,
-                    "processor": processor
-                }),
-                "poly_chain": zynthian_controller(self, "poly_chain", {
-                    "name": "chain",
-                    "labels": ["none", self.NO_CHAINS],
-                    "ticks": [0, 1],
-                    "value_default": 0,
-                    "value": 0,
-                    "not_automatic": True,
-                    "processor": processor
-                }),
-                "voices": zynthian_controller(self, "voices", {
-                    "name": "voices",
-                    "value_min": 1,
-                    "value_max": 15,
-                    "is_integer": True,
-                    "value_default": 4,
-                    "value": 4,
-                    "processor": processor
-                }),
-                "legato": zynthian_controller(self, "legato", {
-                    "name": "legato",
-                    "is_toggle": True,
-                    "value_max": 1,
-                    "value_default": 0,
-                    "value": 0,
-                    "labels": ["off", "on"],
-                    "processor": processor
-                }),
+                })
             }
-            self.refresh_chains(processor)
         return processor.controllers_dict
-
-    # The chains an expander can be attached to (instrument chains whose synth takes MPE)
-
-    def refresh_chains(self, processor):
-        """The chain list: none, the MPE chains, the processor's chain when it isn't one (any more)"""
-        zctrl = processor.controllers_dict.get("poly_chain")
-        if zctrl is None:
-            return
-        modulation = getattr(self.state_manager, "modulation", None)
-        try:
-            chains = modulation.mpe_chains() if modulation is not None else []
-        except Exception:
-            chains = []
-        chains = [(cid, title) for cid, title in chains if cid != getattr(processor, "chain_id", None)]
-        cid = getattr(processor, "poly_chain_id", None)
-        if cid is not None and all(c != cid for c, _ in chains):
-            chains.append((cid, f"Chain {cid} (no MPE)"))
-        choices = [None] + [c for c, _ in chains]
-        labels = ["none"] + [t for _, t in chains]
-        if len(labels) < 2:
-            # (a list of one label would be a trigger)
-            choices.append(None)
-            labels.append(self.NO_CHAINS)
-        processor.poly_chain_choices = choices
-        index = choices.index(cid) if cid in choices else 0
-        zctrl.set_options({"labels": labels, "ticks": list(range(len(labels))), "value_min": 0,
-                           "value_max": len(labels) - 1, "value": index, "is_trigger": False,
-                           "is_toggle": False})
-        zctrl._configure()
-
-    def set_poly_chain(self, processor, chain_id):
-        """Attach the strip's chain (in poly mode) to an instrument chain (its id, None: none)"""
-        processor.poly_chain_id = chain_id
-        self.refresh_chains(processor)
-        self._poly_changed(processor)
-
-    def _poly_changed(self, processor):
-        modulation = getattr(self.state_manager, "modulation", None)
-        if modulation is not None and hasattr(modulation, "poly_changed"):
-            try:
-                modulation.poly_changed(processor)
-            except Exception as e:
-                logging.warning(f"Modulation strip {processor.id}: {e}")
 
     # The amount can be modulated itself (a Python source: its effective value scales the chain);
     # hold can't (a toggle that suspends bindings)
@@ -268,19 +150,6 @@ class zynthian_engine_modulation_strip(zynthian_engine):
         elif zctrl.symbol == "hold":
             processor.strip_hold = bool(zctrl.value)
             value = int(processor.strip_hold)
-        elif zctrl.symbol in ("voice_mode", "poly_chain", "voices", "legato"):
-            if zctrl.symbol == "voice_mode":
-                processor.strip_poly = int(zctrl.value or 0) == 1
-            elif zctrl.symbol == "poly_chain":
-                choices = getattr(processor, "poly_chain_choices", [None])
-                i = int(zctrl.value or 0)
-                processor.poly_chain_id = choices[i] if 0 <= i < len(choices) else None
-            elif zctrl.symbol == "voices":
-                processor.strip_voices = max(1, min(15, int(zctrl.value or 4)))
-            else:
-                processor.strip_legato = bool(zctrl.value)
-            self._poly_changed(processor)
-            return
         else:
             return
         modulation = getattr(self.state_manager, "modulation", None)

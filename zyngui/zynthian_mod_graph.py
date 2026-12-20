@@ -39,7 +39,7 @@ view's poll. On top of it:
 """
 
 from zyngine.zynthian_modulation import (PATH_CV, PATH_RING, PATH_PARAM, PATH_TICK, LATENCY_EXACT, LATENCY_PERIOD,
-                                         LATENCY_TICK, CV_PREFIX, is_cv_symbol, processor_labels)
+                                         LATENCY_TICK, CV_PREFIX, is_cv_symbol, is_mpe_symbol, processor_labels)
 
 # Edge states
 STATE_ACTIVE = "active"
@@ -72,7 +72,8 @@ __all__ = ["build_mod_graph", "matrix_rows", "source_key", "pair_title", "pane_e
 
 class SourceNode:
     """A source: id, name, kind, bipolar, present (registered), its processor (proc_id, proc_name;
-    None: none) and chain (chain_id, chain_name), group (GROUP_*)"""
+    None: none) and chain (chain_id, chain_name), group (GROUP_*), voices (a per-voice source of a
+    per-note chain: its voices; 0: mono)"""
 
     def __init__(self, sid, name, kind="", bipolar=True, present=True, proc=None, chain=None, group=GROUP_EXTERNAL,
                  chain_name="", output="", proc_name=None):
@@ -89,6 +90,7 @@ class SourceNode:
         self.chain_name = chain_name
         self.group = group
         self.output = output
+        self.voices = 0
 
     @property
     def label(self):
@@ -97,6 +99,8 @@ class SourceNode:
         name = self.name
         if self.proc_name and self.kind in ("cv", "ctl_out") and not name.startswith(self.proc_name):
             name = f"{self.proc_name}: {name}"
+        if self.voices:
+            name = f"{name} \u00d7{self.voices}"
         return name if self.present else f"{name} (away)"
 
     def __repr__(self):
@@ -291,9 +295,16 @@ def _source_node(manager, sid, processors, chains_by_id, labels=None):
         if proc is not None and len(parts) == 3:
             name = f"{(labels or {}).get(getattr(proc, 'id', None)) or _proc_name(proc)}: {name}"
         kind, bipolar, output = "", True, ""
-    return SourceNode(sid, name, kind, bipolar, source is not None, proc if chain is not None else None, chain, group,
+    node = SourceNode(sid, name, kind, bipolar, source is not None, proc if chain is not None else None, chain, group,
                       chain_title(chain) if chain is not None else "", output,
                       (labels or {}).get(getattr(proc, "id", None)) if proc is not None else None)
+    # (a per-note chain's per-voice modulator: its voices, docs/zynmod.md "Per-note modulation")
+    try:
+        if source is not None and proc is not None and manager.is_poly_source(source):
+            node.voices = int(manager.processor_voices(proc))
+    except AttributeError:
+        pass
+    return node
 
 
 def _target_name(zctrl, symbol):
@@ -500,6 +511,16 @@ def matrix_rows(graph, by=BY_TARGET, chain_id=None, pair=None):
             rows.append(_row("binding", t.label if i == 0 else "", 2, edge=index[id(e)], item=list(t.key),
                              chainId=t.chain_id, procId=t.proc_id))
     return rows
+
+
+def voice_badge(edge):
+    """How a binding reads a per-voice source: "per voice" (a per-voice target), the reduction for a
+    mono target ("last", "max", "sum", "mean"); "" for a mono source"""
+    if not edge.source.voices:
+        return ""
+    if is_mpe_symbol(edge.target.symbol):
+        return "per voice"
+    return getattr(edge.binding, "reduce", "last")
 
 
 def latency_badge(edge):

@@ -1142,10 +1142,11 @@ class zynthian_state_manager:
                         state["zs3"][zs3]["modulation"]["bindings"] = [
                             b for b in state["zs3"][zs3]["modulation"]["bindings"]
                             if b["target"][0] in procs and self._source_in(b.get("source"), procs)]
-                        if "cv_bases" in state["zs3"][zs3]["modulation"]:
-                            state["zs3"][zs3]["modulation"]["cv_bases"] = {
-                                k: v for k, v in state["zs3"][zs3]["modulation"]["cv_bases"].items()
-                                if k.split(":", 1)[0] in [str(p) for p in procs]}
+                        for key in ("cv_bases", "mpe_bases"):
+                            if key in state["zs3"][zs3]["modulation"]:
+                                state["zs3"][zs3]["modulation"][key] = {
+                                    k: v for k, v in state["zs3"][zs3]["modulation"][key].items()
+                                    if k.split(":", 1)[0] in [str(p) for p in procs]}
                     for key in ["global", "midi_capture", "active_chain"]:
                         try:
                             del state["zs3"][zs3][key]
@@ -1625,6 +1626,7 @@ class zynthian_state_manager:
         restored_cc_mapping = []
         restore_midi_learn = is_live_state or zs3_id == "zs3-0" or zs3_state.get("restore_midi_learn", False)
         mute_pause = False
+        per_note_changed = False
         if "chains" in zs3_state:
             self.set_busy_details("restoring chains state")
             for chain_id, chain_state in zs3_state["chains"].items():
@@ -1663,6 +1665,10 @@ class zynthian_state_manager:
                     else:
                         lib_zyncore.zmop_set_transpose_semitone(chain.zmop_index, 0)
 
+                # Per-note modulation (docs/zynmod.md "Per-note modulation"); absent: off
+                if chain.get_per_note_state() != chain_state.get("per_note"):
+                    chain.set_per_note_state(chain_state.get("per_note"))
+                    per_note_changed = True
                 if "midi_in" in chain_state:
                     chain.midi_in = self.fix_chain_router_midi_in(chain, chain_state["midi_in"])
                 if "midi_out" in chain_state:
@@ -1724,6 +1730,9 @@ class zynthian_state_manager:
                 return processor is not None and proc_id not in omitted and \
                     (proc_id < 0 or processor.chain_id in restored_chains)
             self.modulation.set_state(zs3_state["modulation"], restored)
+        if per_note_changed and self.modulation is not None:
+            # (the chains' expanders follow their per-note settings)
+            self.modulation.poly_changed()
 
         if "active_chain" in zs3_state:
             self.chain_manager.set_active_chain_by_id(zs3_state["active_chain"])
@@ -1893,6 +1902,9 @@ class zynthian_state_manager:
                 if transpose_semitone:
                     chain_state["transpose_semitone"] = transpose_semitone
                 chain_state["midi_chan"] = chain.midi_chan
+                per_note = chain.get_per_note_state()
+                if per_note is not None:
+                    chain_state["per_note"] = per_note
                 if chain.midi_in:
                     chain_state["midi_in"] = chain.midi_in.copy()
                 if chain.midi_out:

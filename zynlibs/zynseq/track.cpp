@@ -180,6 +180,11 @@ SEQ_EVENT* Track::getEvent(uint32_t nCount) {
     static uint32_t nInterpolateCount = 0; // Count interpolations already added to this event
     static uint32_t nInterpolateNum = 0;   // Number of interpolation points for this event
     static float fInterpolateDelta = 0;    // Value delta for each interpolation point
+    // Note lanes: lane 1 sent as polyphonic key pressure while the note sounds (Pattern::getLanePolyPressure)
+    static const NoteLanes* pLanes = nullptr; // The note's curve set (read in this callback only, see notelanes.h)
+    static uint32_t nNoteOnTime = 0;       // Scheduled time of the note-on
+    static uint32_t nLaneTick = 0;         // Ticks since the note-on of the next pressure value to check
+    static int nLaneValue = -1;            // Last pressure value sent
     if (m_nCurrentPatternPos < 0 || m_nNextEvent < 0)
         return NULL; //!@todo Can we stop between note on and note off being processed resulting in stuck note?
     // Track is being played and playhead is within a pattern
@@ -206,7 +211,8 @@ SEQ_EVENT* Track::getEvent(uint32_t nCount) {
         //fprintf(stderr, "  found event at %u => %x, %u, %u\n", m_nNextStep, nCommand, pEvent->getValue1start(), pEvent->getValue2start());
 
         // Last event already finished => Start new event!
-        if (m_nEventValue == -1) {
+        bool bNew = m_nEventValue == -1;
+        if (bNew) {
             // Play Frequency & Chance
             if (nCommand == MIDI_NOTE_ON) {
                 // Play frequency
@@ -291,9 +297,41 @@ SEQ_EVENT* Track::getEvent(uint32_t nCount) {
             // Calculate note-off event scheduled time
             // -1 to send note-off one tick before next step
             nEventEndTime = seqEvent.time + pEvent->getDuration() * pPattern->getClocksPerStep() - 1;
+            // Note lanes: lane 1 as poly pressure from the note-on up to the note-off
+            pLanes = nullptr;
+            if (nCommand == MIDI_NOTE_ON && pEvent->getLanes() && pPattern->getLanePolyPressure()) {
+                const NoteLanes* pSet = noteLanesGet(pEvent->getLanes());
+                if (pSet && !pSet->lane[0].points.empty()) {
+                    pLanes = pSet;
+                    nNoteOnTime = seqEvent.time;
+                    nLaneTick = 0;
+                    nLaneValue = -1;
+                }
+            }
+        }
+        // Note lanes: the note's poly pressure values, one per tick while the value changes (as CC interpolation)
+        if (!bNew && pLanes && nCommand == MIDI_NOTE_ON) {
+            float fClocksPerStep = pPattern->getClocksPerStep();
+            float fDuration = pEvent->getDuration();
+            while (nNoteOnTime + nLaneTick < nEventEndTime) {
+                uint32_t nTick = nLaneTick++;
+                int value = int(std::lround(127.0f * pLanes->value(0, nTick / fClocksPerStep, fDuration)));
+                value = value < 0 ? 0 : (value > 127 ? 127 : value);
+                if (value == nLaneValue)
+                    continue;
+                nLaneValue = value;
+                seqEvent.time = nNoteOnTime + nTick;
+                seqEvent.msg.command = MIDI_POLY_PRESSURE | m_nChannel;
+                seqEvent.msg.value1 = pEvent->getValue1start();
+                seqEvent.msg.value2 = value;
+                return &seqEvent;
+            }
+            // Done: the note-off (and stutter) from the note-on's time, as without lanes
+            pLanes = nullptr;
+            seqEvent.time = nNoteOnTime;
         }
         // Event already started
-        else if (m_nEventValue != pEvent->getValue2end()) {
+        if (!bNew && m_nEventValue != pEvent->getValue2end()) {
             // Process note stutter => Normal note off is processed like stutter. By default a note has stutter=0.
             if (nCommand == MIDI_NOTE_ON) {
                 // Stutter enabled => Add note off/on for each stutter

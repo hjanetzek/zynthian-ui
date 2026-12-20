@@ -60,7 +60,8 @@ While modulated, zynthian owns the base: a plugin GUI change of that parameter i
 - `ModulationSource`: an id, a name, `bipolar` (-1..1) or unipolar (0..1), `push(value)` (any
   thread, any rate: only the latest value counts), an optional `owner` (the processor providing it).
 - `ZMSource`: an output of a **ZM modulator** (LFO, Random, MIDI CC, MIDI note), `zm:<proc
-  id>:<output>`, owned by its processor in a modulation chain ("ZM modulators" below). They
+  id>:<output>`, owned by its processor in a modulation chain or an instrument chain ("ZM
+  modulators", "Local modulators" below). They
   replace the manager's former built-in `LFOSource` and `MidiCCSource` (M2, no migration).
 - External sources: `register_source(source)` / `unregister_source(id)`. The manager stores no
   sources (their owners register them again); a binding stays while its source is away (dormant),
@@ -222,7 +223,8 @@ modulation chain one whose strip is an **MM** processor, the **modulation strip*
 - **Overrides** for misfits both ways: `zynthian_lv2.MODULATOR_OVERRIDES` (built in: MIDI tools
   whose control outputs only report their state, e.g. QMidiArp, x42's MIDI tools) and the user's
   `$ZYNTHIAN_CONFIG_DIR/modulator_overrides.json` (`{"<plugin URI or JV/<name>>": true/false}`).
-- **ZM modulators** (`ZM/<kind>`, below): built in, modulation chains only.
+- **ZM modulators** (`ZM/<kind>`, below): built in, in modulation chains and as local modulators
+  of instrument chains ("Local modulators").
 - **Lua Sources** (AT): the generic entry and the presets of the Automation bank.
 - Categories (`engine_categories["Modulator"]`, by the name): LFO, Envelope, Random, MIDI,
   Sequencer, Utility, Lua Sources (the ZM modulators by their kind). `get_modulator_engines()` is a view (copies with that category), the
@@ -234,9 +236,11 @@ modulation chain one whose strip is an **MM** processor, the **modulation strip*
   (no MIDI channel).
 - **Chain options** of a modulation chain: "Add modulator", "MIDI channel (…)" (the list offers
   "none"), "Modulation..." (the matrix filtered to the chain); of other chains "Modulated
-  by..." (the same, below).
+  by..." (the same, below), and of instrument chains "Add modulator" (a local modulator, "Local
+  modulators").
 - **Chain manager:** a modulation chain is a column in its own colour (theme token
   `nodeModulation`): its header, a row per modulator, the strip ("Modulation Strip") at the bottom.
+  An instrument chain's local modulators: rows below its audio output ("Local modulators").
 - **Mixer:** its strip without a zynmixer channel: fader = amount, mute = hold, the meter its
   activity (at most 20 Hz), no balance, solo, record or sends; the legend shows a heartbeat icon
   and the MIDI channel. Values follow `SS_MODULATION_STRIP_VALUE` (S_MIXER: chain_id, symbol,
@@ -247,7 +251,8 @@ modulation chain one whose strip is an **MM** processor, the **modulation strip*
   view's "Add Modulator" (any modulator) and MIDI CC learn make them ("ZM modulators").
 - **Chain pane** (chain control's side column, daw layout): a modulation chain's modulators (each
   with how many targets it has) and its strip; under the processors of other chains their
-  modulations ("The chain pane", below).
+  modulations, and an instrument chain's local modulators after its nodes ("The chain pane",
+  below).
 - **The modulation matrix** ("The modulation matrix", below): main menu "Modulation", the chain
   options' "Modulated by..." / "Modulation...".
 - **Voices (poly):** chain options "Voices (...)" of a modulation chain: mono, or poly attached to an
@@ -256,6 +261,87 @@ modulation chain one whose strip is an **MM** processor, the **modulation strip*
   has per-voice targets ("MPE pitch", "MPE pressure", "MPE timbre (CC74)": controller options "MPE
   targets..."). An instrument chain's options toggle its engine's MPE flag ("MPE synth").
 - Not yet: presets of ZM modulators, the strip optional in the mixer.
+
+## Local modulators
+
+Modulators can also live **in an instrument chain** (decided 2026-12-20: "add modulators to the
+instrument chain by default; one would rather create them in a modulation chain when intending to
+use them for several chains, and a modulator can move from the instrument chain to one"). An
+instrument chain's own modulators are its **local modulators**; modulation chains stay as they are.
+
+- **Where:** any chain but Main, a mixbus or a modulation chain
+  (`chain.takes_local_modulators()`; `takes_modulators()`: a modulation chain or such a chain):
+  a synth chain, a MIDI or audio chain, an empty MIDI or audio chain. They sit in the chain's
+  `mod_slots` (no strip in the first slot), type `"Modulator"`, one per slot, side by side:
+  `chain.get_modulators()`, `get_local_modulators()` ([] for a modulation chain).
+- **Which:** ZM modulators, LV2 modulators and Lua Sources, as in a modulation chain.
+  `chain_manager.add_processor(chain_id, eng_code, as_modulator=True)` adds any of them as a
+  modulator (an LV2 modulator's engine type is its plugin class: without the flag an AMS LFO would
+  be the chain's synth); a ZM modulator is one anyway. Refused in Main, mixbuses and without a
+  chain. `add_zm_modulator(kind, chain_id)` takes an instrument chain too.
+- **No strip:** an instrument chain has no MM strip, so its local modulators have **amount 1 and
+  are never held** (`source_strip()` is None); the chain's mute isn't a hold. The UI says so where
+  a local modulator is made or moved (chain options' "Add modulator", "Add Modulator"'s choice,
+  the move dialogs).
+- **MIDI:** exactly as a modulation chain's: the chain's zmop feeds its modulators with a MIDI
+  input (`chain_zmop_procs`: the first MIDI tools or synth, and the modulators), the ZM modulators
+  take the notes of the chain's channel (MIDI note, retrigger; Python's MIDI thread), the native
+  renderer reads the chain's zmop (`zm_midi_spec`: `("chain", id)`, [zynmod.md](zynmod.md) "M2b").
+- **Mono:** local modulators run mono in this step. An MPE expander (a poly modulation chain
+  attached to the instrument chain, [zynmod.md](zynmod.md) "MPE expander") works as before; its
+  core doesn't depend on where the modulators live, so **local poly modulators** (the chain's own
+  ZM modulators following its expander) are the natural follow-up.
+- **Display:**
+  - chain manager (Chains layer): a row per local modulator **below the chain's audio output**
+    (after its MIDI output, for a MIDI chain), in the modulation colour, without lines: the
+    synth/audio flow reads as before and the modulators sit apart from it;
+  - modulation layer: their edges start at those nodes, in the modulation colour (`modEdge`);
+  - side pane (and the keypad layout's side chain): after the chain's nodes, with their target
+    counts ("→ 2 targets"), separate from the processors' "→ target" sub items;
+  - matrix: grouped under the instrument chain (by source; the chain's "+" adds a local modulator),
+    the picker groups them as "This chain" or under the chain's title;
+  - their controllers are on the chain's control pages as any processor's.
+- **State:** the chain state gets `"modulators"`: the local modulators' processor ids (only when it
+  has any; they come back `as_modulator`); their controllers in the ZS3s' processor states, their
+  bindings in the ZS3s' `"modulation"` as any. Merge remaps the ids. **Export chain carries them
+  and their bindings** (a source of the chain, a target in it), unlike a modulation chain's
+  modulators, which stay behind with their chain.
+
+### "Add Modulator"'s destinations
+
+`modulator_destinations(chain_manager, zctrl)` (the one place of the rule):
+
+1. **"In this chain"**: the controller's own chain, the default (a local modulator; for a
+   modulator's controller in a modulation chain, that chain);
+2. then the modulation chains, the current one first (same titles told apart by their modulators);
+3. then "New modulation chain...".
+
+Without modulation chains (other than the controller's own) "In this chain" is the only entry:
+**no question**, the modulator goes into the chain at once (one SELECT less for the common case);
+moving it to a modulation chain later is one entry of its processor options. With modulation
+chains the choice shows, "In this chain" first and selected. A controller of Main, a mixbus or a
+chainless processor: as before (no modulation chain: a new one; one: that one; several: the
+choice). The matrix's "New LFO" (`ControllerModulation.new_lfo`) follows the default; MIDI CC
+learn still makes its ZM MIDI CC in the current modulation chain (a CC is usually shared).
+
+### Moving a modulator
+
+`chain_manager.move_modulator(processor, chain_id)` (chain_id None: a new modulation chain):
+
+- **keeps the processor**: the same object, id, engine, state, sources and bindings. Its source ids
+  (`zm:<id>:...`, `proc:<id>:<symbol>`) and the bindings to its controllers stay valid; only the
+  slots change (the engine's remove/add aren't called: they would drop a ZM modulator's sources);
+- its MIDI follows: the new chain's zmop (autoconnect, `chain_zmop_procs`), the renderer's MIDI
+  spec (`modulator_moved()`: a new configuration, the strip's amount and hold, the generation);
+- chain-scoped MIDI learn of its controllers moves to the new chain;
+- an emptied modulation chain stays (the user removes it).
+
+The UI (processor options, Qt): a local modulator's **"Move to modulation chain..."** (the
+modulation chains, current first, and "New modulation chain..."), a modulation chain's
+modulator's **"Move to chain..."** (the instrument chains); then chain control of its new chain.
+`move_destinations(chain_manager, processor)` lists them. Moving a modulator left or right in the
+chain manager's move mode goes to the next chain that takes modulators the same way. Modulators
+also get "Remove" in their processor options.
 
 ## The binding model
 
@@ -420,6 +506,8 @@ tests `tests/unit/test_qt_chain_pane_modulation.py`):
 - **A modulation chain:** Chain Options, its modulators (with "→ N targets": how many bindings
   their outputs have) and the strip ("Modulation Strip"), in the modulation colour
   (`nodeModulation`). The keypad layout's side chain (Tk's, `chainNodes`) lists them too.
+- **An instrument chain's local modulators:** after its nodes (after Audio Output), the same way
+  (with "→ N targets"), separate from the processors' modulation items.
 - **Other chains:** under each processor its modulations, one item per binding ("LFO 1 → Cutoff",
   "AMS LFO: Sine → Frequency Mod"): indented, smaller (two lines at most), in `nodeModulation`
   (tk: the block; Slate: the strip at the left, no caps); held, dormant or refused ones greyed
@@ -434,8 +522,8 @@ tests `tests/unit/test_qt_chain_pane_modulation.py`):
 ## ZM modulators
 
 The **ZM engine** (`zyngine/zynthian_engine_zynmod_modulators.py`, design §1.2 and "M2
-decisions"): built-in modulators, one processor each, **in modulation chains only**
-(`add_processor` refuses them elsewhere). Engine keys `ZM/LFO`, `ZM/Random`, `ZM/CC`, `ZM/Note`
+decisions"): built-in modulators, one processor each, **in modulation chains and instrument
+chains** (local modulators; `add_processor` refuses them in Main, mixbuses and without a chain). Engine keys `ZM/LFO`, `ZM/Random`, `ZM/CC`, `ZM/Note`
 (type `"Modulator"`, built in: `zynthian_lv2.zm_engine_entries()`, never saved to the engine
 config), one engine instance per kind for all its processors (`zyngines["ZM/LFO"]`). Processors
 are named by kind and number ("LFO 1", "LFO 2"; the lowest free number).
@@ -628,7 +716,9 @@ Every ZS3 (and so a snapshot's `zs3-0`) gets a `"modulation"` key, next to its M
 - **Snapshot load:** resets all bindings, then recalls `zs3-0`.
 - **Merge:** the bindings' processor ids follow the merge's new ids; sources named
   `proc:<id>:...` and `zm:<id>:...` too; bindings of processors not in the snapshot are dropped.
-- **Export chain:** keeps only the chain's bindings.
+- **Export chain:** keeps the chain's bindings: a target in the chain and a source of it (its local
+  modulators, its Lua Sources' lanes) or of no processor; sources of other chains' processors
+  would name nothing (or another processor) where the chain is loaded.
 - `purge_zs3()` drops bindings of removed processors from the stored ZS3s.
 - **Stock zynthian** ignores the key: checked with upstream tomita's Tk UI in the compare VM (the
   snapshot loads with the bases, ZS3s recall), and in `tests/integration/test_modulation_state.py`.
@@ -640,7 +730,7 @@ Every ZS3 (and so a snapshot's `zs3-0`) gets a `"modulation"` key, next to its M
 | Method | Use |
 |---|---|
 | `get_sources()` | info dicts (id, name, kind, bipolar, parameters) for a source list |
-| `add_modulator(kind, chain_id=None, params=None)`, `midi_cc_source(cc, chan, device)` | a new ZM modulator in the current modulation chain (`chain_manager.add_zm_modulator()`: the active modulation chain, the one active last, the first, else a new one); a MIDI CC modulator's source id (an existing one's for the same CC, channel and device) |
+| `add_modulator(kind, chain_id=None, params=None)`, `midi_cc_source(cc, chan, device)` | a new ZM modulator in chain_id (a modulation chain or an instrument chain: a local modulator), else in the current modulation chain (`chain_manager.add_zm_modulator()`: the active modulation chain, the one active last, the first, else a new one); a MIDI CC modulator's source id (an existing one's for the same CC, channel and device) |
 | `get_source(id)`, `register_source(source)`, `unregister_source(id, remove_bindings)` | sources: an engine's lanes, a ZM processor's outputs |
 | `add_midi_listener(key, fn)`, `remove_midi_listener(key)`, `midi_event(...)` | MIDI to sources (the ZM modulators) |
 | `add_binding(...)`, `remove_binding(b)`, `remove_bindings(target, source_id)`, `get_bindings(target=None, chain_id=None)` | bindings |
@@ -649,7 +739,8 @@ Every ZS3 (and so a snapshot's `zs3-0`) gets a `"modulation"` key, next to its M
 | `set_binding_depth(b, depth)` | a binding's depth (the renderer's fast path for its bindings) |
 | `binding_refusal(source, zctrl)`, `last_refusal` | why a source can't be bound to a target ("" if it can) |
 | `renderer_running()`, `refresh_port_sources()`, `cv_target(proc_id, symbol)`, `cv_targets_of(processor)`, `poll_renderer()`, `renderer_stats()`, `renderer_owns(zctrl)`, `renderer_area_info(proc_id)` | the native renderer: CV sources, CV inputs, jalv controllers through the ring ([zynmod.md](zynmod.md)) |
-| `source_strip(source)`, `source_scale(source)`, `effective_depth(b)`, `is_held(b)`, `strip_changed(mm)`, `chain_activity(chain)` | modulation chains: a source's strip, its amount (None: held), a binding's effective depth, a strip changed, a chain's activity |
+| `source_strip(source)`, `source_scale(source)`, `effective_depth(b)`, `is_held(b)`, `strip_changed(mm)`, `chain_activity(chain)` | modulation chains: a source's strip (None for a local modulator's: amount 1, never held), its amount (None: held), a binding's effective depth, a strip changed, a chain's activity |
+| `modulator_moved(processor)` | a modulator moved to another chain (`chain_manager.move_modulator`): the renderer again, the generation |
 | `binding_path(b)`, `generation`, `add_listener(fn)`, `remove_listener(fn)` | the binding model: a binding's path, latency and reason; the change signal ("The binding model") |
 | `poly_supported()`, `mpe_chains()`, `poly_configs()`, `poly_changed()`, `expander_of(chain_id)`, `expander_info(mod_chain_id)`, `poly_refusal(mod_chain_id)`, `is_poly_source(source)`, `mpe_target(proc_id, name)`, `mpe_targets_of(processor)`, `set_binding_reduce(b, reduce)`, `get_renderer_expander_routes()` | MPE expanders: poly modulation chains, per-voice targets, reductions ([zynmod.md](zynmod.md) "MPE expander") |
 | `stats` | ticks, sends, deferred sends, tick time |
@@ -672,10 +763,11 @@ exact three-touch path and screenshots' context: docs/qt-grid-layout.md "Modulat
   modulated (`zctrl.supports_modulation()`). Keys: SELECT "Add Modulator", ↑ ↓ the binding, ← →
   its depth (0.05); encoders 0 the base, 1 the depth, 2 the binding; BACK closes.
 - **"Add Modulator"** (the detail view, Qt): a new modulator bound to the controller.
-  1. Where it goes (`modulator_destinations`, the one place of this rule): no modulation chain: a
-     new one ("Modulation"); exactly one: that one; several: a choice, their titles with the
-     current one first (chains of the same title with their modulators: "Modulation (LFO 1, AMS
-     LFO)"), then "New modulation chain...".
+  1. Where it goes (`modulator_destinations`, the one place of this rule; "Local modulators"):
+     the controller's own chain ("In this chain") first and default, alone (no question) without
+     modulation chains; else a choice: it, the modulation chains with the current one first
+     (chains of the same title with their modulators: "Modulation (LFO 1, AMS LFO)"), then "New
+     modulation chain...".
   2. The modulator picker: ADD → Modulation's engine list (its categories: LFO, Random, MIDI,
      Envelope, Sequencer, Utility, Lua Sources; the ZM built-ins and the LV2 modulators; the
      "Disabled (N)" entries), as chain options' "Add modulator" (`ui.modify_chain` with an
@@ -709,7 +801,8 @@ The model, UI independent (`zyngui/zynthian_modulation_ui.py`, tests
 | `list_sources(manager, chain_id, tracker, chain_manager, target=None)` | picker entries in order: `chain`, `modulation` and `other` (each by chain order, the chain's title as group name), `external`; each id, name, kind, group, groupName, chainId, bipolar, value, moving. CV outputs while the renderer runs; with a target only the sources it can take |
 | `lanes_of(manager, processor)`, `provides_lanes(processor)` | a source processor's lanes (its sources by `owner`) |
 | `modulator_outputs(manager, processor)` | a new modulator's outputs to bind, the main one first (CV outputs registered while the renderer runs) |
-| `modulator_destinations(chain_manager, zctrl)` | `[(label, chain_id)]` for "Add Modulator", `None` a new modulation chain; one entry: nothing to ask |
+| `modulator_destinations(chain_manager, zctrl)` | `[(label, chain_id)]` for "Add Modulator" ("In this chain" first), `None` a new modulation chain; one entry: nothing to ask |
+| `move_destinations(chain_manager, processor)` | `[(label, chain_id)]` a modulator can move to ("Moving a modulator"), `None` a new modulation chain |
 | `binding_refusal(manager, source, zctrl)` | "" or why the source can't be bound to the controller |
 | `target_choices(processors, manager=None, source=None)` | `[(processor, [zctrl])]`: the controllers that take modulation, with the manager also the CV inputs (renderer), with a source only those it can be bound to |
 | `ControllerModulation(manager, zctrl)` | `supported`, `reason`, `bindings()`, `infos(tracker)`, `add(source_id, depth=0.5, mode)`, `set_depth(i, d)`, `nudge_depth(i, steps)`, `set_mode(i, mode)` / `toggle_mode(i)` (keeps its place), `remove(i)`, `new_lfo(rate, shape)` (a ZM LFO; the matrix's "New LFO", tests) |

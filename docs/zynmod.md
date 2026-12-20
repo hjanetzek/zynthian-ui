@@ -559,7 +559,9 @@ cycle, at the note's frame; synced LFOs follow the JACK transport. Python's mode
   monitor gives the UI's values), `source.rendered` set. `send_controller_value` of the ZM engine
   passes each controller on (`zm_param_changed()`: the fast path; a parameter target's base).
 - **MIDI:** `zm_midi_spec(proc)`: notes (MIDI note; LFO and Random for retrigger) from the
-  modulation chain's zmop (`("chain", id)`, the chain's `midi_in`), a MIDI CC from its device
+  zmop of the modulator's chain (`("chain", id)`, the chain's `midi_in`: a modulation chain's, or
+  an instrument chain's for its local modulators, [modulation.md](modulation.md) "Local
+  modulators"), a MIDI CC from its device
   (`("device", uid)`) or all inputs (`("devices", None)`); one renderer MIDI input per spec.
   `get_renderer_midi_routes()`: autoconnect resolves the specs at every MIDI run
   (`add_renderer_midi_routes`), so they follow zmops and devices. A chain's MIDI channel or a CC's
@@ -750,6 +752,12 @@ Design: zynthian-stuff `research/2026-12-19-modulation-chains-and-graph-design.m
   the renderer's and doesn't depend on the modulators being in a separate modulation chain, so
   modulators hosted in the instrument chain itself ("local modulators") would only change the
   manager's choice of which modulators follow the expander.
+- **Local modulators** ([modulation.md](modulation.md) "Local modulators") are mono in this step:
+  an instrument chain's own ZM modulators read its zmop like any chain's and never run per voice,
+  also while a poly modulation chain's expander runs in that chain (the zmop then passes all member
+  channels to them as well). **Local poly modulators are the natural follow-up**: the instrument
+  chain's ZM modulators following its own expander (a voice mode on the chain instead of an MM
+  strip), with the same allocator, per-voice rendering and MPE output.
 
 ### Tests
 

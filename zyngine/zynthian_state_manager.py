@@ -174,7 +174,8 @@ class zynthian_state_manager:
         self.reset_zs3()
 
         self.zynseq = zynseq.zynseq(self)
-        self.attach_zynseq_record_ring()
+        if self.attach_zynseq_record_ring():
+            self.zynseq.start_lane_recorder()
         self.alsa_mixer_processor = self.chain_manager.add_processor(None, "MX", None, ALSA_ID)
         self.tempo_processor = self.chain_manager.add_processor(None, "TP", None, TEMPO_ID) #TODO: Use zynseq engine directly
         self.audio2midi_processor = self.chain_manager.add_processor(None, "AM", None, AUDIO2MIDI_ID)

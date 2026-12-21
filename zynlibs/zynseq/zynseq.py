@@ -32,6 +32,7 @@ from zyngine import zynthian_controller
 from zyngine.zynthian_signal_manager import zynsigman
 from zynlibs.zynaudioplayer import *
 from zynlibs.zynseq import notelanes
+from zynlibs.zynseq import lanerecord
 from zynlibs.zynseq.notelanes import *  # note lanes: constants, the curves' evaluation
 
 def declare_string_functions(libseq):
@@ -233,6 +234,7 @@ class zynseq(zynthian_engine):
             self.libseq.getBufferEventDataAt.argtypes = [ctypes.c_uint32, ctypes.POINTER(event_data)]
             self.libseq.getNoteData.argtypes = [ctypes.c_uint32, ctypes.c_uint8, ctypes.POINTER(event_data)]
             notelanes.declare(self.libseq)   # note lanes (clip lanes)
+            lanerecord.declare(self.libseq)  # lane recording (clip lanes B5)
             self.libseq.setNoteData.argtypes = [ctypes.c_uint32, ctypes.c_uint8, ctypes.POINTER(event_data)]
             #self.libseq.getNoteData.restype = ctypes.c_int32
             self.libseq.getNoteDuration.restype = ctypes.c_float
@@ -412,6 +414,14 @@ class zynseq(zynthian_engine):
         if not self.libseq:
             return -1
         return self.libseq.setRecordRing(ring or None)
+
+    def start_lane_recorder(self):
+        """The lane recording worker (lanerecord.py: the curves recorded with the notes, MPE expression, lane punch),
+        started once; None without the real library (the tests' fake)"""
+        if getattr(self, "lane_recorder", None) is None and isinstance(self.libseq, ctypes.CDLL):
+            self.lane_recorder = lanerecord.LaneRecordWorker(self.libseq)
+            self.lane_recorder.start()
+        return getattr(self, "lane_recorder", None)
 
     def get_record_ring_info(self):
         """(attached, records read, stale records clamped) of the step ring"""

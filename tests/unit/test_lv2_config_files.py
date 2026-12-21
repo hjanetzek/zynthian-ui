@@ -73,7 +73,8 @@ def test_first_run_generates_the_engine_config_without_error(lv2, load_engines_e
     assert generated == [{}]
     # (the ZM modulators' built-in entries come with every load)
     assert without_zm(engines) == {"ZY": {"TITLE": "generated"}}
-    assert set(engines) - {"ZY"} == {"ZM/LFO", "ZM/Random", "ZM/CC", "ZM/Note", "ZM/Envelope", "ZM/Slew"}
+    assert set(engines) - {"ZY"} == {"ZM/LFO", "ZM/Random", "ZM/CC", "ZM/Note", "ZM/Envelope", "ZM/Slew",
+                                         "ZM/Lanes"}
     assert not caplog.records
 
 

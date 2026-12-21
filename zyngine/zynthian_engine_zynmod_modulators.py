@@ -17,6 +17,8 @@
 #              key tracking, retrigger mode, AD one-shot / AR modes
 #   ZM/Slew    Slew / lag: an input any source drives (a binding), rise and fall times, out
 #              linear or exponential (per voice when its input is per voice)
+#   ZM/Lanes   Clip lanes: the step sequencer's per-note curves of the chain's notes     lane1..lane4
+#              (per voice with per-note modulation; the renderer only: zynlibs/zynlanes.h)
 #
 # The maths and the per-voice state are zynmod_modulators'. While the native renderer runs
 # (zynmod, docs/zynmod.md "M2b") it computes them per sample: MIDI at its frames (the
@@ -77,7 +79,14 @@ ZM_KINDS = {
     "Slew": ("Slew", "Utility", "A slew limiter (lag): its input follows any source bound to it, the output "
              "moves there at the rise and fall times, linear or exponential. Smooths steps, CCs, random "
              "values (per voice when its input is)."),
+    "Lanes": ("Clip lanes", "Sequencer", "The step sequencer's per-note curves (clip lanes 1-4, drawn in the "
+              "pattern editor's Lanes mode) of the chain's notes as modulation sources: per voice with per-note "
+              "modulation, else the newest note's; a lane's rest value without a curve. Needs the modulation "
+              "renderer."),
 }
+# The clip lanes' output names
+LANE_LABELS = {f"lane{i}": f"lane {i}" for i in range(1, 5)}
+LANES_CHANNEL_LABELS = ["chain"] + [str(i) for i in range(1, 17)]
 
 POLARITY_LABELS = ["bipolar", "unipolar"]
 # The Envelope's controllers drawn by the envelope widget (zctrl.envelope: zynthian_widget_data)
@@ -242,6 +251,8 @@ class zynthian_engine_zynmod_modulators(zynthian_engine):
             return zm.EnvModel()
         if self.kind == "Slew":
             return zm.SlewModel()
+        if self.kind == "Lanes":
+            return zm.LanesModel()
         return zm.NoteModel()
 
     def _number(self, processor):
@@ -290,7 +301,7 @@ class zynthian_engine_zynmod_modulators(zynthian_engine):
     def _source_name(self, processor, output):
         if len(processor.zm_model.outputs) == 1:
             return processor.name
-        return f"{processor.name}: {zm.NOTE_OUTPUT_LABELS.get(output, output)}"
+        return f"{processor.name}: {zm.NOTE_OUTPUT_LABELS.get(output) or LANE_LABELS.get(output, output)}"
 
     def get_name(self, processor=None):
         return processor.name if processor is not None else self.title
@@ -346,6 +357,8 @@ class zynthian_engine_zynmod_modulators(zynthian_engine):
         if self.kind == "Slew":
             return [["Slew", ["input", "rise", "fall", "slew_mode"]],
                     ["Slew options", ["polarity"]]]
+        if self.kind == "Lanes":
+            return [["Clip lanes", ["channel"]]]
         return [["MIDI Note", ["pitch_low", "pitch_high", "key_center", "key_span"]],
                 ["Note age & random", ["age_time", "polarity", "seed"]]]
 
@@ -430,6 +443,11 @@ class zynthian_engine_zynmod_modulators(zynthian_engine):
                                     "processor": processor}
         elif self.kind == "Envelope":
             specs.update(self._env_ctrls(processor))
+        elif self.kind == "Lanes":
+            # the records it takes: its chain's channel (the step sequencer plays the chain's sequence there)
+            specs["channel"] = {"name": "channel", "labels": list(LANES_CHANNEL_LABELS),
+                                "ticks": list(range(len(LANES_CHANNEL_LABELS))), "value_default": 0,
+                                "processor": processor}
         elif self.kind == "Slew":
             def time(name):
                 return {"name": name, "labels": list(zm.ENV_TIME_LABELS), "ticks": list(zm.ENV_TIMES),

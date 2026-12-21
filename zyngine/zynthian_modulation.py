@@ -200,9 +200,9 @@ def mpe_routing_signature(processor):
 # How a binding from a per-voice source (a per-note chain's modulator) to a mono target reads the voices
 REDUCTIONS = ("last", "max", "sum", "mean")
 # The ZM kinds that run per voice in a per-note chain (MIDI CC is the channel's: mono)
-POLY_ZM_KINDS = ("LFO", "Random", "Note", "Envelope")
+POLY_ZM_KINDS = ("LFO", "Random", "Note", "Envelope", "Lanes")
 # ZM kinds the renderer computes (a Slew follows an expander only when its input is per voice)
-ZM_RENDER_KINDS = ("LFO", "Random", "CC", "Note", "Envelope", "Slew")
+ZM_RENDER_KINDS = ("LFO", "Random", "CC", "Note", "Envelope", "Slew", "Lanes")
 
 
 def is_mpe_symbol(symbol):
@@ -775,6 +775,7 @@ class ModulationManager:
         self._r_midi = {}           # MIDI spec (zm_midi_spec) => its MIDI input slot
         self._r_extra_clients = frozenset()   # JACK clients it reads besides the bindings' CV sources
         self._r_tempo = None        # the tempo last passed (bpm, factor, beats per bar)
+        self._r_lane_ring = None    # zynseq's clip lanes ring the renderer reads (its address), None
         self.renderer_midi_routes = ()  # (MIDI spec, renderer MIDI input port) pairs for autoconnect
         # The change signal (docs/modulation.md "The binding model"): generation counts the changes
         # of the bindings' structure (bindings, sources, holds, the renderer's configuration: paths,
@@ -1509,6 +1510,7 @@ class ModulationManager:
             self._r_zm, self._r_ptargets, self._r_midi = {}, {}, {}
             self._r_extra_clients = frozenset()
             self._r_tempo = None
+            self._r_lane_ring = None
             self._r_exp, self._r_zm_exp, self._r_mtargets, self._r_xrefused = {}, {}, {}, {}
             self._r_extra_targets = frozenset()
             self._changed()
@@ -1532,6 +1534,7 @@ class ModulationManager:
             self._r_zm, self._r_ptargets, self._r_midi = {}, {}, {}
             self._r_extra_clients = frozenset()
             self._r_tempo = None
+            self._r_lane_ring = None
             for slot, config, z in list(self._r_mtargets.values()):
                 z.mod_offset = None
             self._r_exp, self._r_zm_exp, self._r_mtargets, self._r_xrefused = {}, {}, {}, {}
@@ -2127,6 +2130,11 @@ class ModulationManager:
             spec = self.zm_midi_spec(proc)
             if spec and spec[0] == "chain_cc" and 0 <= spec[1][1] < 16:
                 return float(spec[1][1] + 1)
+            if getattr(getattr(proc, "engine", None), "kind", None) == "Lanes":
+                # clip lanes: its chain's channel (the sequence's records)
+                chan = getattr(getattr(proc, "chain", None), "midi_chan", None)
+                if chan is not None and 0 <= chan < 16:
+                    return float(chan + 1)
         return value
 
     def _zm_push_params(self, r, slot, proc):
@@ -2322,6 +2330,58 @@ class ModulationManager:
         if self._paths_signature() != before:
             self._changed()
 
+    def _sync_lane_ring(self, r, want_z):
+        """Clip lanes: zynseq's ring of note-on records (zynlibs/zynlanes.h) to the renderer while it computes a
+        Lanes modulator (zynseq writes records only while the ring has a reader)"""
+        if not hasattr(r, "set_lane_ring"):
+            return
+        ptr = None
+        if any(getattr(getattr(p, "engine", None), "kind", None) == "Lanes" for p in want_z.values()):
+            try:
+                ptr = self.state_manager.zynseq.libseq.getLaneRing() or None
+            except Exception as e:
+                logging.debug(f"No clip lanes ring => {e}")
+        if ptr != self._r_lane_ring:
+            if r.set_lane_ring(ptr) == 0:
+                self._r_lane_ring = ptr
+            else:
+                logging.warning("zynseq's clip lanes ring has another version than the renderer's")
+
+    def lanes_info(self, proc):
+        """A Lanes modulator's matching counters in the renderer (zynmod_lanes_stats), None"""
+        r = self.renderer
+        entry = self._r_zm.get(getattr(proc, "id", None))
+        if r is None or entry is None or entry[2] is not proc or not hasattr(r, "lanes_info"):
+            return None
+        return r.lanes_info(entry[0])
+
+    @staticmethod
+    def lanes_modulators(chain):
+        """The chain's clip lanes modulators (ZM/Lanes local modulators)"""
+        try:
+            mods = chain.get_modulators()
+        except AttributeError:
+            return []
+        return [p for p in mods if getattr(getattr(p, "engine", None), "kind", None) == "Lanes"]
+
+    def lanes_status(self, proc):
+        """A clip lanes modulator's state for the UI: (text, warning). The warning when notes lost their curves:
+        records no note-on took (a MIDI tool or note filter changed or dropped notes), chords paired by note
+        number instead of order (a chord or arpeggiator tool)"""
+        info = self.lanes_info(proc)
+        if info is None:
+            return ("not running (needs the modulation renderer)", True)
+        matched, misses, mism = info["matched"], info["misses"], info["mismatches"]
+        text = f"{matched} note{'s' if matched != 1 else ''} with curves"
+        warn = bool(misses or mism)
+        if misses:
+            text += f", {misses} missed"
+        if mism:
+            text += f", {mism} paired by note"
+        if warn:
+            text += ": a MIDI tool changing notes?"
+        return (text, warn)
+
     def _paths_signature(self):
         """What binding_path() reads from the renderer's configuration (a change: the paths changed)"""
         return (frozenset(self._r_bindings), tuple(sorted(self._r_loops.items())),
@@ -2350,6 +2410,7 @@ class ModulationManager:
             proc = self._zm_proc(source)
             if proc is not None and proc.id in want_z:
                 want_s[source.id] = (source, None)
+        self._sync_lane_ring(r, want_z)
 
         def src_port(source):
             """(ok, port): the renderer reads source: a CV output (its port), a ZM output it computes (None)"""

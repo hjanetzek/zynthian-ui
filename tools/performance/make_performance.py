@@ -815,6 +815,13 @@ class Builder:
             if getattr(chain, "per_note", False):
                 st = m.per_note_status(chain)
                 self.check(f"chain {cref}: per-note modulation running", st.endswith("voices"), st)
+        # clip lanes modulators: rendered, zynseq's ring of note-on records attached (docs/zynmod.md "Clip lanes")
+        for ref, proc in self.procs.items():
+            if getattr(getattr(proc, "engine", None), "kind", None) != "Lanes" or not hasattr(m, "lanes_info"):
+                continue
+            info = self.wait(f"the clip lanes ring of {ref}", lambda proc=proc: (m.lanes_info(proc) or {}).get("ring"))
+            why = "" if info else ("not rendered (no renderer?)" if m.lanes_info(proc) is None else "no ring")
+            self.check(f"clip lanes {ref}: rendered, zynseq's ring attached", bool(info), why)
         for b, binding in getattr(self, "bindings", []):
             name = f"binding {b['source']} -> {b['target']}"
             live = binding in m.bindings

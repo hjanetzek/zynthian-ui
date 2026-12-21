@@ -9,7 +9,8 @@ from zyngui.zynthian_audio_out_data import audio_inputs_label
 
 
 PER_NOTE_INFO = ("Per-note modulation: an MPE expander in this chain's MIDI path gives every note a voice (an MPE "
-                 "channel to the synth). The chain's own ZM modulators (LFO, Random, MIDI note, Envelope, Slew) run "
+                 "channel to the synth). The chain's own ZM modulators (LFO, Random, MIDI note, Envelope, Slew, "
+                 "Clip lanes) run "
                  "per voice and modulate the synth's MPE pitch, pressure, timbre (and its extra CCs) per note. LV2 modulators, Lua "
                  "Sources and modulation chains stay mono (shared by the voices). The chain keeps its MIDI channel.")
 
@@ -17,6 +18,10 @@ LOCAL_MODULATOR_INFO = ("Add a modulator (LFO, envelope, Lua Source...) to this 
                         "and has no modulation strip (amount 1, never held). For a modulator shared by several "
                         "chains, move it to a modulation chain (its processor options).")
 
+
+CLIP_LANES_INFO = ("Clip lanes: the step sequencer's per-note curves (the pattern editor's Lanes mode) as modulation "
+                   "sources \"lane 1..4\", each voice its own note's curve. Notes are matched at their frame; a MIDI "
+                   "tool that changes notes (arpeggiator, chord) breaks the matching: the counts here show it.")
 
 PER_VOICE_TARGET_INFO = ("A per-voice target: the expander sends it on each note's own channel. What it drives is the "
                          "synth's choice (its MPE settings, e.g. AMYX's \"MPE\" and \"MPE CC1\" pages); \"Off\" "
@@ -232,6 +237,19 @@ class ChainOptions(SelectorScreen):
                 k = len(mod.get_bindings(z))
                 opts.append((f"{z.name} ({k})" if k else z.name, lambda z=z: self._show_mpe_target(chain, z),
                              PER_VOICE_TARGET_INFO, None))
+        # clip lanes (docs/zynmod.md "Clip lanes"): the chain's Lanes modulators and their matching, or one to add
+        if on:
+            opts.append(("Clip lanes", None, None, None))
+            lanes = mod.lanes_modulators(chain) if hasattr(mod, "lanes_modulators") else []
+            for p in lanes:
+                text, warn = mod.lanes_status(p)
+                opts.append((f"{'⚠ ' if warn else ''}{p.name}: {text}",
+                             lambda p=p: self.ui.chain_control(chain.chain_id, p), CLIP_LANES_INFO, None))
+            if not lanes:
+                def add_lanes():
+                    cm.add_zm_modulator("Lanes", chain_id=chain.chain_id)
+                    self.show_per_note(chain, selected)
+                opts.append(("Add clip lanes", add_lanes, CLIP_LANES_INFO, None))
         self.ui.show_options(title, opts, selected)
 
     def _show_mpe_target(self, chain, z):

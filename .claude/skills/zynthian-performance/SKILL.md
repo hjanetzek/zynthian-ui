@@ -96,5 +96,6 @@ chains and processors (for inject scripts that use the performance afterwards).
 ## The demos so far
 
 `zynthian-stuff/performances/`: `test-note-slew`, `test-per-note-modulation`,
-`test-per-note-voices-amyx`, `test-clip-lanes`, `test-per-note-mpe-watch`, `test-mpe-pressure-reverb`,
+`test-per-note-voices-amyx`, `test-clip-lanes`, `test-clip-lanes-b4` (clip lanes per voice: a Lanes modulator),
+`test-per-note-mpe-watch`, `test-mpe-pressure-reverb`,
 `test-mpe-cc1-structure` (the specs of 000/008–014). Start a new one from the closest.

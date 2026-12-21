@@ -54,6 +54,8 @@ renderer, the expanders and JACK.
   pre-fader effects (JACK connections); a post-fader effect has an input and reaches zynmixer or
   the playback;
 - per-note modulation runs where the spec asks for it (`per_note_status`: "N voices");
+- a clip lanes modulator (`kind: Lanes`) is rendered and reads zynseq's ring of note-on records
+  (`lanes_info`: the ring attached);
 - every binding exists, runs (`binding_path`: a path with a latency, not refused) and has the path
   and latency of its `expect` if given;
 - every ZS3 was saved.
@@ -114,7 +116,9 @@ zs3:
 ```
 
 - **Effects:** a string is a plugin (`effects: [JV/AMYX Plate Reverb]`); ids default to `<chain>.fx1`, ...
-- **Modulators:** `kind` (a ZM kind: LFO, Random, CC, Note, Envelope, Slew) or `plugin` (an LV2 modulator);
+- **Modulators:** `kind` (a ZM kind: LFO, Random, CC, Note, Envelope, Slew, Lanes) or `plugin` (an LV2
+  modulator); a `Lanes` modulator's outputs `lane1`..`lane4` are the pattern's clip lanes per note (bind them as
+  `<id>/lane2`);
   ids default to `<chain>.<kind>1`, ...
 - **Lanes:** up to 4 per note, each a preset (`rise`, `fall`, `swell`, `vibrato`, `flat`), `null` or
   `{stretch: bool, points: [[pos, value 0..65535, shape 0 step|1 linear|2 curve, curve -127..127], ...]}`;

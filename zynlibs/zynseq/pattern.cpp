@@ -72,6 +72,7 @@ Pattern& Pattern::operator=(Pattern& p) {
     for (int i = 0; i < NOTE_LANES; ++i)
         m_aLaneDefs[i] = p.m_aLaneDefs[i];
     m_bLanePolyPressure = p.m_bLanePolyPressure;
+    m_nLaneRecordMode = p.m_nLaneRecordMode;
     // Copy flags array
     for (int i = 0; i<128; i++) m_bInterpolateCC[i] = p.m_bInterpolateCC[i];
     // Copy Events
@@ -1041,16 +1042,20 @@ void Pattern::resetLaneDefs() {
         m_aLaneDefs[i].name = i == 0 ? "Pressure" : "Lane " + std::to_string(i + 1);
         m_aLaneDefs[i].bipolar = false;
         m_aLaneDefs[i].rest = 0;
+        m_aLaneDefs[i].range = 0;
+        m_aLaneDefs[i].source = NoteLaneSource();
     }
     m_bLanePolyPressure = true;
+    m_nLaneRecordMode = NOTE_LANE_RECORD_NEWEST;
 }
 
 bool Pattern::isLaneDefsDefault() {
-    if (!m_bLanePolyPressure)
+    if (!m_bLanePolyPressure || m_nLaneRecordMode != NOTE_LANE_RECORD_NEWEST)
         return false;
     for (int i = 0; i < NOTE_LANES; ++i) {
         std::string name = i == 0 ? "Pressure" : "Lane " + std::to_string(i + 1);
-        if (m_aLaneDefs[i].name != name || m_aLaneDefs[i].bipolar || m_aLaneDefs[i].rest != 0)
+        if (m_aLaneDefs[i].name != name || m_aLaneDefs[i].bipolar || m_aLaneDefs[i].rest != 0 || m_aLaneDefs[i].range
+            || !(m_aLaneDefs[i].source == NoteLaneSource()))
             return false;
     }
     return true;

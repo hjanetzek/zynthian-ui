@@ -99,13 +99,27 @@
       "properties": {
         "version": { "description": "Format version of noteLanes.", "const": 1 },
         "polyPressure": { "description": "Send lane 1 as polyphonic key pressure (0xA0, the note's key) while each note sounds.", "type": "boolean", "default": true },
+        "recordMode": { "description": "Lane recording: an armed channel-wide source goes to the newest held (or sounding) note or to all of them.", "enum": ["newest", "all"], "default": "newest" },
         "lanes": {
           "description": "Lane definitions (display metadata), one per lane; default names \"Pressure\", \"Lane 2\", \"Lane 3\", \"Lane 4\".",
           "type": "array", "maxItems": 4,
           "items": { "type": "object", "additionalProperties": false, "properties": {
             "name": { "type": "string" },
             "bipolar": { "description": "Values shown as -1..1 (else 0..1).", "type": "boolean", "default": false },
-            "rest": { "description": "Value (0..65535) of a note without a curve on this lane.", "type": "integer", "minimum": 0, "maximum": 65535, "default": 0 }
+            "rest": { "description": "Value (0..65535) of a note without a curve on this lane.", "type": "integer", "minimum": 0, "maximum": 65535, "default": 0 },
+            "range": { "description": "A pitch lane's bend range in semitones (metadata; absent: none).", "type": "integer", "minimum": 0, "maximum": 96 },
+            "source": {
+              "description": "What records into this lane (lane recording, lanerecord.h): poly pressure of the note's key; channel pressure, pitch bend or a CC (chan, zmip: a filter, -1 any) to the newest or all held notes; an external value slot (0 the lane slider, 1-4 the knobs). Absent: not armed.",
+              "type": "object", "additionalProperties": false,
+              "properties": {
+                "type": { "enum": ["none", "poly", "chanpress", "bend", "cc", "value"] },
+                "cc": { "type": "integer", "minimum": 0, "maximum": 127 },
+                "chan": { "type": "integer", "minimum": -1, "maximum": 15 },
+                "zmip": { "type": "integer", "minimum": -1, "maximum": 254 },
+                "slot": { "type": "integer", "minimum": 0, "maximum": 255 }
+              },
+              "required": ["type"]
+            }
           } }
         },
         "sets": {

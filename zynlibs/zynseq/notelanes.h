@@ -94,11 +94,42 @@ struct NoteLanes {
     bool operator==(const NoteLanes& other) const;
 };
 
-/** A pattern's lane definitions: display metadata (what a lane drives is decided by its consumer) */
+// Recording sources of a lane (B5, lanerecord.h): what moves a lane's curve while notes are recorded or played
+#define NOTE_LANE_SRC_NONE 0            // Not armed
+#define NOTE_LANE_SRC_POLY 1            // Polyphonic key pressure of the note's own key (0xA0)
+#define NOTE_LANE_SRC_CHANPRESS 2       // Channel pressure (0xD0); from an MPE device's member channel: its note's
+#define NOTE_LANE_SRC_BEND 3            // Pitch bend (0xE0); from an MPE device's member channel: its note's
+#define NOTE_LANE_SRC_CC 4              // A controller (cc; chan, zmip: a filter or any); MPE CC74: its note's
+#define NOTE_LANE_SRC_VALUE 5           // An external value (slot: the touch slider, an encoder, a ZM source), sampled by the worker
+#define NOTE_LANE_SRC_MAX 5
+
+#define NOTE_LANE_ANY_CHAN 0xFF         // LaneSource::chan: any channel
+#define NOTE_LANE_ANY_ZMIP 0xFF         // LaneSource::zmip: any input
+
+/** A lane's recording source (POD: the JACK callback reads it under lockSeq) */
+struct NoteLaneSource {
+    uint8_t type = NOTE_LANE_SRC_NONE;  // NOTE_LANE_SRC_*
+    uint8_t cc = 0;                     // NOTE_LANE_SRC_CC: the controller number
+    uint8_t chan = NOTE_LANE_ANY_CHAN;  // CC / channel pressure / bend: the channel (0..15) or any
+    uint8_t zmip = NOTE_LANE_ANY_ZMIP;  // CC / channel pressure / bend: the input (zmip) or any
+    uint8_t slot = 0;                   // NOTE_LANE_SRC_VALUE: the value slot (lanerecord.h LANE_VALUE_*)
+    bool operator==(const NoteLaneSource& o) const {
+        return type == o.type && cc == o.cc && chan == o.chan && zmip == o.zmip && slot == o.slot;
+    }
+};
+
+// How an armed lane's channel-wide source reaches the held notes
+#define NOTE_LANE_RECORD_NEWEST 0       // The newest held (or sounding) note
+#define NOTE_LANE_RECORD_ALL 1          // Every held (or sounding) note
+
+/** A pattern's lane definitions: display metadata (what a lane drives is decided by its consumer) and the lane's
+    recording source */
 struct NoteLaneDef {
     std::string name;
     bool bipolar = false;   // Values shown as -1..1 instead of 0..1
     uint16_t rest = 0;      // Value of a note without a curve on this lane
+    uint8_t range = 0;      // A pitch lane's bend range in semitones (metadata, 0: none)
+    NoteLaneSource source;  // What records into this lane (B5)
 };
 
 /** @brief  A copy of a set with the positions of its step-based lanes (not stretched) scaled (non-RT)

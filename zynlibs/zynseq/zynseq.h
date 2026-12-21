@@ -411,6 +411,49 @@ int getRecordRingInfo(uint32_t* read, uint32_t* stale);
 /** @brief  Note-ons scheduled with lane data and not sent yet (diagnostics, tests) */
 uint32_t getLaneStaged();
 
+// ** Lane recording (clip lanes B5, lanerecord.h): per-note curves from MIDI input and external values. The arm
+//    state is in the pattern's lane definitions (setPatternLanesJson: a lane's "source", "recordMode"). The process
+//    callback writes capture records; one worker thread (zynlibs/zynseq/lanerecord.py) reads them and gives the
+//    notes their curve sets **
+
+/** @brief  The curve set id of a note of a pattern (by the pattern's index, not the selected pattern) */
+uint32_t getPatternNoteLanesId(uint32_t pattern, uint32_t step, uint8_t note);
+
+/** @brief  Point a note of a pattern at a curve set (0: none). False if there is no such note or the id is unknown */
+bool setPatternNoteLanesId(uint32_t pattern, uint32_t step, uint8_t note, uint32_t id);
+
+/** @brief  Lane punch (overdub): while the selected pattern plays without note recording, an armed lane's
+            channel-wide source replaces the sounding notes' curves from its first movement on */
+void setLaneOverdub(bool enable);
+bool isLaneOverdub();
+
+/** @brief  Learn the next CC, channel pressure or pitch bend (any input) as a lane's source (a LANE_CAP_LEARN
+            record for the worker); -1 stops learning */
+void setLaneLearn(int lane);
+int getLaneLearn();
+
+/** @brief  MPE bend ranges (semitones) of the member channels and the master channel (defaults 48, 2) */
+void setLaneBendRanges(uint8_t member, uint8_t master);
+
+/** @brief  Notes held and tracked by the real-time capture now (tests) */
+uint32_t getLaneHeld();
+
+/** @brief  The worker takes the capture records (true: what is left is dropped first). Only one worker thread */
+void setLaneCaptureReader(bool enable);
+
+/** @brief  Copy up to max capture records (LaneCapture, 32 bytes each) into buf and release them: how many */
+uint32_t readLaneCapture(void* buf, uint32_t max);
+
+/** @brief  The capture ring's counters: records written, records dropped (full) */
+void getLaneCaptureInfo(uint32_t* pushed, uint32_t* dropped);
+
+/** @brief  The JACK frame time now (jack_frame_time) */
+uint32_t getLaneFrameTime();
+
+/** @brief  An external value (slot LANE_VALUE_*, value 0..65535) sampled now, for the callback (the worker's
+            thread only: the value ring has one producer). False if the ring is full or not read */
+bool pushLaneValue(uint8_t slot, uint16_t value);
+
 /** @brief  Get index of specified note
     @param  position Quantity of steps from start of pattern at which to check for note
     @param  note MIDI note number

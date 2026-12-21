@@ -46,6 +46,7 @@
 
 #include "metronome.h"       // metronome wav data
 #include "notelanes.h"       // per-note curve sets (clip lanes)
+#include "lanerecord.h"      // recording per-note curves (clip lanes B5): trackers per held note, capture ring
 #include "pattern.h"         // provides pattern objects
 #include "sequencemanager.h" // provides management of sequences, patterns, events, etc
 #include "timebase.h"        // provides timebase event map
@@ -57,14 +58,6 @@
 #define DPRINTF(fmt, args...)                                                                                                                                  \
     if (g_bDebug)                                                                                                                                              \
     fprintf(stderr, fmt, ##args)
-
-// Structure to capture live recorded MIDI events
-struct ev_start {
-    int64_t start;
-    uint8_t velocity;
-    float offset;
-};
-static struct ev_start startEvents[128];
 
 // The router's step ring (zyncoder zmop_get_step_ring(), zynring.h): what ZynMidiRouter sends to step_out, with
 // JACK frame stamps. It replaces the JACK input port: zynseq -> router is the only JACK edge between the two, so
@@ -90,6 +83,7 @@ SequenceManager g_seqMan;                           // Instance of sequence mana
 bool g_naHeldNote[16][128];                         // Array of flags indicating a note has been played on a MIDI channel
 uint8_t g_nScene                    = 0;            // Index of currently selected scene
 Pattern* g_pPattern                 = NULL;         // Pointer to currently edited pattern
+uint32_t g_nPatternId               = 0;            // Index of the currently edited pattern (selectPattern)
 uint16_t g_nPhrase                  = 0;            // Index of currently edited phrase
 uint16_t g_nSequence                = 0;            // Index of currently edited sequence
 std::atomic<bool> g_bMutex{false};                // Lock for access to g_mSchedule and the playing sequences (lockSeq)
@@ -589,6 +583,18 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
     double dFirstTickFrame = g_vTicks.empty() ? dNextIntClockFrame - double(nNow) : g_vTicks[0];
     uint32_t nRingEnd = g_pRecordRing ? zynring_written(g_pRecordRing) : 0;
     uint32_t nRingIdx = g_pRecordRing ? zynring_read_index(g_pRecordRing) : 0;
+    // Lane recording (lanerecord.h): real-time capture keeps a tracker per held note; lane punch (overdub) while
+    // the pattern plays without note recording
+    Sequence* pRecSequence = g_pPattern ? g_seqMan.getSequence(g_nScene, g_nPhrase, g_nSequence) : nullptr;
+    bool bRecPlaying = pRecSequence && pRecSequence->getPlayState();
+    LaneRecordCtx laneCtx;
+    laneCtx.pattern = g_pPattern;
+    laneCtx.patternId = g_nPatternId;
+    laneCtx.recording = bPatternRecording && bRecPlaying;
+    laneCtx.overdub = !bPatternRecording && bRecPlaying && laneRecordGetOverdub();
+    laneCtx.pos = pRecSequence ? recordPosition(pRecSequence, -dFirstTickFrame / g_dFramesPerTick) : 0;
+    laneCtx.frame = nNow32;
+    laneRecordBeginCycle(laneCtx);
     for (; nRingIdx != nRingEnd; ++nRingIdx) {
         const zynring_midi* pRec = (const zynring_midi*)zynring_at(g_pRecordRing, nRingIdx);
         g_nRecordRingRead.fetch_add(1, std::memory_order_relaxed);
@@ -602,6 +608,14 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
             g_nRecordRingStale.fetch_add(1, std::memory_order_relaxed);
         }
         const uint8_t* pMsg = pRec->data;
+        // The sequence position at the event's frame (lane recording, real-time capture)
+        if (bRecPlaying) {
+            laneCtx.pos = recordPosition(pRecSequence, (double(nRecFrame) - dFirstTickFrame) / g_dFramesPerTick);
+            laneCtx.frame = pRec->frame;
+            uint8_t nCmd = pMsg[0] & 0xF0;
+            if (nCmd == 0xA0 || nCmd == 0xB0 || nCmd == 0xD0 || nCmd == 0xE0)
+                laneRecordExpression(laneCtx, pRec->zmip, pRec->flags, pMsg, pRec->size);
+        }
         // Process MIDI RT-events => clock/tranport events
         switch (pMsg[0]) {
             case MIDI_STOP:
@@ -649,40 +663,15 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
 
             // Real Time Capture (while playing)
             if (nPlayState) {
-                // Note on event
+                // Note on event: a tracker per held note, keyed by (input, channel, note), so an MPE device's member
+                // channels and two devices stay apart (lanerecord.h)
                 if (nCommand == MIDI_NOTE_ON && nNum2 > 0) {
-                    // The sequence position at the event's frame
-                    uint32_t nPlayPos = recordPosition(g_seqMan.getSequence(g_nScene, g_nPhrase, g_nSequence),
-                                                       (double(nRecFrame) - dFirstTickFrame) / g_dFramesPerTick);
-                    //fprintf(stderr, "START NOTE %d => %d (DCLK = %f)\n", nNum1, nPlayPos, dclk);
-                    startEvents[nNum1].start = nPlayPos;
-                    startEvents[nNum1].velocity = nNum2;
+                    laneRecordNoteOn(laneCtx, pRec->zmip, pRec->flags, nChannel, nNum1, nNum2);
                 }
-                // Note off event
+                // Note off event: the tracked note is added to the pattern at its start, with its duration
                 else if ((nCommand == MIDI_NOTE_ON && nNum2 == 0) || nCommand == MIDI_NOTE_OFF) {
-                    if (startEvents[nNum1].start != -1) {
-                        // The sequence position at the event's frame
-                        uint32_t nPlayPos = recordPosition(g_seqMan.getSequence(g_nScene, g_nPhrase, g_nSequence),
-                                                           (double(nRecFrame) - dFirstTickFrame) / g_dFramesPerTick);
-                        //fprintf(stderr, "END NOTE %d => %d (DCLK = %f)\n", nNum1, nPlayPos, dclk);
-                        uint32_t nClocksPerStep = g_pPattern->getClocksPerStep();
-                        uint32_t nStart = startEvents[nNum1].start / nClocksPerStep;
-                        float fOffset = double(startEvents[nNum1].start % nClocksPerStep) / nClocksPerStep;
-                        float fDuration = double(int(nPlayPos) - int(startEvents[nNum1].start)) / nClocksPerStep;
-                        // Constrain duration
-                         if (fDuration < 0.0)
-                            fDuration += g_pPattern->getSteps();
-                        if (fDuration < 1.0)
-                            fDuration = 1.0;
-
-                        // Add note to pattern
-                        g_pPattern->addNote(nStart, nNum1, startEvents[nNum1].velocity, fDuration, fOffset);
-                        //fprintf(stderr, "Captured Note %d at %d + %f with duration %f\n", nNum1, nStart, fOffset, fDuration);
-                        // Reset note in event buffer
-                        startEvents[nNum1].start = -1;
-                        // Flag pattern as modified
+                    if (laneRecordNoteOff(laneCtx, pRec->zmip, nChannel, nNum1))
                         setPatternModified(g_pPattern, true, false);
-                    }
                 }
                 // CC event
                 else if (nCommand == MIDI_CONTROL) {
@@ -764,6 +753,21 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
     // The router may write there again
     if (g_pRecordRing)
         zynring_release(g_pRecordRing, nRingEnd);
+
+    // External values the lane recording worker sampled (the touch slider, encoders) at their JACK frames
+    LaneValueIn laneValue;
+    for (int nValues = 0; nValues < LANE_VALUE_SIZE && laneRecordNextValue(&laneValue); ++nValues) {
+        if (!bRecPlaying)
+            continue;
+        int32_t nValFrame = zynring_frame_offset(laneValue.frame, nNow32);
+        if (nValFrame < -int32_t(nFrames))
+            nValFrame = -int32_t(nFrames);
+        if (nValFrame > 0)
+            nValFrame = 0;
+        laneCtx.pos = recordPosition(pRecSequence, (double(nValFrame) - dFirstTickFrame) / g_dFramesPerTick);
+        laneCtx.frame = laneValue.frame;
+        laneRecordValue(laneCtx, laneValue.slot, laneValue.value);
+    }
 
     // Reset pedal if pattern recording is off
     if (!bPatternRecording && g_nSustainValue > 0) {
@@ -1636,14 +1640,57 @@ static NoteLanes* lanesFromJson(const json& j) {
     return pSet;
 }
 
-/** A pattern's lane definitions and options as JSON: {"polyPressure": bool, "lanes": [{"name", "bipolar", "rest"} x 4]} */
+// A lane's recording source in JSON: {"type": name, ...}; the names by NOTE_LANE_SRC_* (none: no "source" key)
+static const char* s_laneSourceNames[NOTE_LANE_SRC_MAX + 1] = {"none", "poly", "chanpress", "bend", "cc", "value"};
+
+static json laneSourceToJson(const NoteLaneSource& src) {
+    json j;
+    j["type"] = s_laneSourceNames[src.type <= NOTE_LANE_SRC_MAX ? src.type : 0];
+    if (src.type == NOTE_LANE_SRC_CC)
+        j["cc"] = src.cc;
+    if (src.type == NOTE_LANE_SRC_CC || src.type == NOTE_LANE_SRC_CHANPRESS || src.type == NOTE_LANE_SRC_BEND) {
+        j["chan"] = src.chan == NOTE_LANE_ANY_CHAN ? -1 : int(src.chan);
+        j["zmip"] = src.zmip == NOTE_LANE_ANY_ZMIP ? -1 : int(src.zmip);
+    }
+    if (src.type == NOTE_LANE_SRC_VALUE)
+        j["slot"] = src.slot;
+    return j;
+}
+
+static NoteLaneSource laneSourceFromJson(const json& j) {
+    NoteLaneSource src;
+    if (!j.is_object())
+        return src;
+    std::string type = j.value("type", "none");
+    for (uint8_t i = 0; i <= NOTE_LANE_SRC_MAX; ++i)
+        if (type == s_laneSourceNames[i])
+            src.type = i;
+    int cc = j.value("cc", 0);
+    src.cc = uint8_t(cc < 0 ? 0 : (cc > 127 ? 127 : cc));
+    int chan = j.value("chan", -1);
+    src.chan = chan < 0 || chan > 15 ? NOTE_LANE_ANY_CHAN : uint8_t(chan);
+    int zmip = j.value("zmip", -1);
+    src.zmip = zmip < 0 || zmip >= NOTE_LANE_ANY_ZMIP ? NOTE_LANE_ANY_ZMIP : uint8_t(zmip);
+    int slot = j.value("slot", 0);
+    src.slot = uint8_t(slot < 0 ? 0 : (slot > 255 ? 255 : slot));
+    return src;
+}
+
+/** A pattern's lane definitions and options as JSON: {"polyPressure": bool, "recordMode": "newest" | "all",
+    "lanes": [{"name", "bipolar", "rest", "range"?, "source"?} x 4]} */
 static json laneDefsToJson(Pattern* pPattern) {
     json j;
     j["polyPressure"] = pPattern->getLanePolyPressure();
+    j["recordMode"] = pPattern->getLaneRecordMode() == NOTE_LANE_RECORD_ALL ? "all" : "newest";
     j["lanes"] = json::array();
     for (uint8_t i = 0; i < NOTE_LANES; ++i) {
         NoteLaneDef& def = pPattern->getLaneDef(i);
-        j["lanes"].push_back({{"name", def.name}, {"bipolar", def.bipolar}, {"rest", def.rest}});
+        json jDef = {{"name", def.name}, {"bipolar", def.bipolar}, {"rest", def.rest}};
+        if (def.range)
+            jDef["range"] = def.range;
+        if (def.source.type != NOTE_LANE_SRC_NONE)
+            jDef["source"] = laneSourceToJson(def.source);
+        j["lanes"].push_back(jDef);
     }
     return j;
 }
@@ -1652,6 +1699,7 @@ static json laneDefsToJson(Pattern* pPattern) {
 static void laneDefsFromJson(Pattern* pPattern, const json& j) {
     pPattern->resetLaneDefs();
     pPattern->setLanePolyPressure(j.value("polyPressure", true));
+    pPattern->setLaneRecordMode(j.value("recordMode", "newest") == "all" ? NOTE_LANE_RECORD_ALL : NOTE_LANE_RECORD_NEWEST);
     if (!j.contains("lanes"))
         return;
     uint8_t i = 0;
@@ -1663,6 +1711,9 @@ static void laneDefsFromJson(Pattern* pPattern, const json& j) {
         def.bipolar = jDef.value("bipolar", false);
         int rest = jDef.value("rest", 0);
         def.rest = uint16_t(rest < 0 ? 0 : (rest > 65535 ? 65535 : rest));
+        int range = jDef.value("range", 0);
+        def.range = uint8_t(range < 0 ? 0 : (range > 96 ? 96 : range));
+        def.source = jDef.contains("source") ? laneSourceFromJson(jDef["source"]) : NoteLaneSource();
     }
 }
 
@@ -2342,7 +2393,9 @@ bool isPatternEmpty(uint32_t pattern) {
 }
 
 void selectPattern(uint32_t pattern) {
+    PatternLock lock; // the process callback records into the selected pattern (with its index)
     g_pPattern = g_seqMan.getPattern(pattern);
+    g_nPatternId = pattern;
 }
 
 uint32_t getPatternIndex() { return g_seqMan.getPatternIndex(g_pPattern); }
@@ -2647,6 +2700,7 @@ char* getPatternLanesJson(uint32_t pattern) {
 bool setPatternLanesJson(uint32_t pattern, const char* defs) {
     try {
         json j = json::parse(defs);
+        PatternLock lock; // the process callback reads the selected pattern's lane sources (lane recording)
         laneDefsFromJson(g_seqMan.getPattern(pattern), j);
         g_bDirty = true;
         return true;
@@ -2690,6 +2744,47 @@ int getRecordRingInfo(uint32_t* read, uint32_t* stale) {
 }
 
 uint32_t getLaneStaged() { return noteLanesStaged(); }
+
+// ---- Lane recording (clip lanes B5, lanerecord.h) ----
+
+uint32_t getPatternNoteLanesId(uint32_t pattern, uint32_t step, uint8_t note) {
+    PatternLock lock;
+    Pattern* pPattern = g_seqMan.getPattern(pattern);
+    return pPattern ? pPattern->getNoteLanes(step, note) : 0;
+}
+
+bool setPatternNoteLanesId(uint32_t pattern, uint32_t step, uint8_t note, uint32_t id) {
+    PatternLock lock;
+    Pattern* pPattern = g_seqMan.getPattern(pattern);
+    if (pPattern && pPattern->setNoteLanes(step, note, id)) {
+        setPatternModified(pPattern, true, false);
+        g_bDirty = true;
+        return true;
+    }
+    return false;
+}
+
+void setLaneOverdub(bool enable) { laneRecordSetOverdub(enable); }
+
+bool isLaneOverdub() { return laneRecordGetOverdub(); }
+
+void setLaneLearn(int lane) { laneRecordSetLearn(lane); }
+
+int getLaneLearn() { return laneRecordGetLearn(); }
+
+void setLaneBendRanges(uint8_t member, uint8_t master) { laneRecordSetBendRanges(member, master); }
+
+uint32_t getLaneHeld() { return laneRecordHeld(); }
+
+void setLaneCaptureReader(bool enable) { laneCaptureSetReader(enable); }
+
+uint32_t readLaneCapture(void* buf, uint32_t max) { return laneCaptureRead((LaneCapture*)buf, max); }
+
+void getLaneCaptureInfo(uint32_t* pushed, uint32_t* dropped) { laneCaptureInfo(pushed, dropped); }
+
+uint32_t getLaneFrameTime() { return g_pJackClient && !g_bJackShutdown ? jack_frame_time(g_pJackClient) : 0; }
+
+bool pushLaneValue(uint8_t slot, uint16_t value) { return laneValuePush(getLaneFrameTime(), slot, value); }
 
 uint32_t getNoteLanesBytes() { return noteLanesBytes(); }
 

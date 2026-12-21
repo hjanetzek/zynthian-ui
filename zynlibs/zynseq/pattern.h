@@ -849,6 +849,9 @@ class Pattern {
     /** @brief  Send lane 1 as polyphonic key pressure while the notes sound */
     bool getLanePolyPressure() { return m_bLanePolyPressure; }
     void setLanePolyPressure(bool enable) { m_bLanePolyPressure = enable; }
+    /** @brief  How armed channel-wide sources reach held notes: NOTE_LANE_RECORD_NEWEST / ALL (B5) */
+    uint8_t getLaneRecordMode() { return m_nLaneRecordMode; }
+    void setLaneRecordMode(uint8_t mode) { m_nLaneRecordMode = mode ? NOTE_LANE_RECORD_ALL : NOTE_LANE_RECORD_NEWEST; }
 
     // Snapshot management: Undo/Redo
     void clearStepEventVector(StepEventVector* sev);
@@ -886,4 +889,5 @@ class Pattern {
     int16_t m_nZoom = 0;           // Grid Zoom (pattern editor)
     NoteLaneDef m_aLaneDefs[NOTE_LANES];   // Note lane definitions (display metadata)
     bool m_bLanePolyPressure = true;       // Send lane 1 as polyphonic key pressure
+    uint8_t m_nLaneRecordMode = NOTE_LANE_RECORD_NEWEST; // Lane recording: the newest held note or all (B5)
 };

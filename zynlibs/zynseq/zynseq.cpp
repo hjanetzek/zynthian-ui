@@ -2994,6 +2994,9 @@ void pastePatternBuffer(uint32_t pattern, int32_t dstep, float doffset, int8_t d
     Pattern* pPattern = g_seqMan.getPattern(pattern);
     if (pPattern) {
         if (g_pPatternBuffer) {
+            if (g_pPatternBuffer->getStepsPerBeat() != pPattern->getStepsPerBeat() && g_pPatternBuffer->hasNoteLanes()
+                && noteLanesWantCollect())
+                collectLanes(); // the curves are scaled into new sets
             lockSeq(std::chrono::microseconds(10));
             pPattern->pastePattern(g_pPatternBuffer, dstep, doffset, dnote, truncate);
             unlockSeq();

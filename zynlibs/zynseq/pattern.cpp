@@ -90,6 +90,8 @@ Pattern& Pattern::operator+=(Pattern& p) {
     return *this;
 }
 
+static uint32_t scaledLanes(uint32_t id, float fScale, std::map<uint32_t, uint32_t>& mScaled, uint32_t& nAdded);
+
 // Paste (merge) a pattern into this
 void Pattern::pastePattern(Pattern* p, int32_t dstep, float doffset, int8_t dnote, bool truncate) {
     // Add note events from argument pattern into this pattern. Ignore other events.
@@ -99,6 +101,8 @@ void Pattern::pastePattern(Pattern* p, int32_t dstep, float doffset, int8_t dnot
     float fScale = 1.0f;
     if (p->m_nStepsPerBeat && p->m_nStepsPerBeat != m_nStepsPerBeat)
         fScale = float(m_nStepsPerBeat) / p->m_nStepsPerBeat;
+    std::map<uint32_t, uint32_t> mLanes; // the scaled curve sets (scaleNoteLanes)
+    uint32_t nLanesAdded = 0;
     for (auto it = p->m_vEvents.begin(); it != p->m_vEvents.end(); ++it) {
         StepEvent* ev = *it;
         if (ev->m_nCommand != MIDI_NOTE_ON)
@@ -147,6 +151,9 @@ void Pattern::pastePattern(Pattern* p, int32_t dstep, float doffset, int8_t dnot
         pasted_ev.m_nPosition = pos;
         pasted_ev.m_fOffset = offset;
         pasted_ev.m_fDuration = ev->m_fDuration * fScale;
+        // The note's curves keep their time in beats too
+        if (fScale != 1.0f && pasted_ev.m_nLanes)
+            pasted_ev.m_nLanes = scaledLanes(pasted_ev.m_nLanes, fScale, mLanes, nLanesAdded);
         pasted_ev.m_nValue1start = note;
         addEvent(&pasted_ev);
     }
@@ -983,28 +990,31 @@ void Pattern::markLanes(std::vector<bool>& marks) {
                 marks[ev->m_nLanes] = true;
 }
 
-uint32_t Pattern::scaleNoteLanes(float fScale) {
-    std::map<uint32_t, uint32_t> mScaled; // old id -> new id (the old one if nothing to scale or refused)
-    uint32_t nAdded = 0;
-    for (StepEvent* ev : m_vEvents) {
-        uint32_t id = ev->m_nLanes;
-        if (!id)
-            continue;
-        auto it = mScaled.find(id);
-        if (it == mScaled.end()) {
-            uint32_t newId = id;
-            const NoteLanes* pSet = noteLanesGet(id);
-            if (NoteLanes* pScaled = pSet ? noteLanesScaled(*pSet, fScale) : nullptr) {
-                newId = noteLanesAdd(pScaled);
-                if (newId)
-                    ++nAdded;
-                else
-                    newId = id; // refused: the curves stay, at the old speed
-            }
-            it = mScaled.emplace(id, newId).first;
+// The id of set id with its step-based positions scaled by fScale, once per id (mScaled: old id -> new id, the old
+// one if nothing to scale or refused); nAdded counts the new sets
+static uint32_t scaledLanes(uint32_t id, float fScale, std::map<uint32_t, uint32_t>& mScaled, uint32_t& nAdded) {
+    auto it = mScaled.find(id);
+    if (it == mScaled.end()) {
+        uint32_t newId = id;
+        const NoteLanes* pSet = noteLanesGet(id);
+        if (NoteLanes* pScaled = pSet ? noteLanesScaled(*pSet, fScale) : nullptr) {
+            newId = noteLanesAdd(pScaled);
+            if (newId)
+                ++nAdded;
+            else
+                newId = id; // refused: the curves stay, at the old speed
         }
-        ev->m_nLanes = it->second;
+        it = mScaled.emplace(id, newId).first;
     }
+    return it->second;
+}
+
+uint32_t Pattern::scaleNoteLanes(float fScale) {
+    std::map<uint32_t, uint32_t> mScaled;
+    uint32_t nAdded = 0;
+    for (StepEvent* ev : m_vEvents)
+        if (ev->m_nLanes)
+            ev->m_nLanes = scaledLanes(ev->m_nLanes, fScale, mScaled, nAdded);
     return nAdded;
 }
 

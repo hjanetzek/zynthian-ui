@@ -389,6 +389,46 @@ def test_steps_per_beat_change_scales_the_curves(lib, spb_from, spb_to):
     lib.setStepsPerBeat(4)
 
 
+@pytest.mark.parametrize("spb_from, spb_to", [(4, 8), (8, 4)])
+def test_paste_between_steps_per_beat_scales_the_curves(lib, spb_from, spb_to):
+    """A note pasted into a pattern at other steps per beat (Pattern::pastePattern) gets its curves scaled as
+    setStepsPerBeat() does (scaleNoteLanes): the same curve in beats; notes sharing a set share the new one"""
+    lib.setStepsPerBeat(spb_from)
+    lib.addNote(0, 60, 100, 2.0, 0.0)
+    lib.addNote(spb_from, 64, 100, 2.0, 0.0)
+    shared = add(lib, SWELL)
+    arr, n = keys((0, 60), (spb_from, 64))
+    assert lib.setNoteLanesIdList(shared, arr, n) == 2
+    before = _curve_in_beats(lib, shared, spb_from, 2.0)
+    assert lib.copyPatternBuffer(A, 0, lib.getSteps() - 1, 0, 127, False) == 2
+    lib.selectPattern(B)
+    lib.clearNotes()
+    lib.setStepsPerBeat(spb_to)
+    lib.pastePatternBuffer(B, 0, 0.0, 0, True)
+    scale = spb_to / spb_from
+    new = lib.getNoteLanesId(0, 60)
+    assert new not in (0, shared)
+    assert lib.getNoteLanesId(spb_to, 64) == new
+    assert lib.getNoteDuration(0, 60) == pytest.approx(2.0 * scale)
+    assert _curve_in_beats(lib, new, spb_to, 2.0 * scale) == pytest.approx(before, abs=2e-4)
+    assert get(lib, shared)["lanes"] == SWELL["lanes"]          # the buffer's set unchanged
+    lib.setStepsPerBeat(4)
+    lib.selectPattern(A)
+    lib.setStepsPerBeat(4)
+
+
+def test_paste_at_the_same_steps_per_beat_keeps_the_set(lib):
+    lib.addNote(0, 60, 100, 2.0, 0.0)
+    id = add(lib, RISE)
+    lib.setNoteLanesId(0, 60, id)
+    assert lib.copyPatternBuffer(A, 0, 0, 60, 60, False) == 1
+    lib.selectPattern(B)
+    lib.clearNotes()
+    lib.pastePatternBuffer(B, 2, 0.0, 0, True)
+    assert lib.getNoteLanesId(2, 60) == id
+    lib.selectPattern(A)
+
+
 def test_steps_per_beat_change_keeps_stretch_only_sets(lib):
     lib.setStepsPerBeat(4)
     lib.addNote(0, 60, 100, 2.0, 0.0)

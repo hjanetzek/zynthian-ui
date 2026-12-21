@@ -1,25 +1,40 @@
 #!/bin/sh
-usage_text='Switch the device between the zynthian-ui packages, for quick comparisons.
+usage_text='Switch a device or VM between the zynthian-ui packages, for quick comparisons; zyncoder
+(the zyncore library) is switched along with the UI.
 
-Usage: switch_ui.sh [-c CONFIG] [-H HOST] [-u USER] [-P PORT] [-V] [-R DIR] [-n] [qt | testing | vangelis | tomita]
+Usage: switch_ui.sh [-c CONFIG] [-H HOST] [-u USER] [-P PORT] [-V | --vm NAME] [-R DIR] [-n]
+                    [qt | testing | tomita | vangelis]
 
   qt        zynthian-ui: the Qt UI port (hjanetzek/zynthian-ui, main branch; built on each push to
             main, the package of the releases: https://hjanetzek.github.io/zynthian-ease/releases/)
-  testing   zynthian-ui-testing: the Qt UI port from the testing branch of hjanetzek/zynthian-ui (work in
-            progress; built on each push to testing, or by hand: gh workflow run zynthian-testing.yml
-            -R hjanetzek/nura-builds)
-  vangelis  zynthian-ui-vangelis: upstream vangelis (stable), Tk UI, with the port patches
-  tomita    zynthian-ui-tomita: upstream tomita (development), Tk UI, with the port patches
-  (none)    show which one is installed
+            with zyncoder (hjanetzek/zyncoder, branch ease)
+  testing   zynthian-ui-testing: the Qt UI port from the testing branch of hjanetzek/zynthian-ui
+            (work in progress; built on each push to testing) with zyncoder-testing (zyncoder'"'"'s
+            testing branch; zynthian-ui-testing depends on it)
+  tomita    zynthian-ui-tomita: the Tk UI, upstream tomita with our proposals (zynthian-ui'"'"'s
+            strand/port), with zyncoder
+  vangelis  zynthian-ui-vangelis: upstream vangelis (stable), Tk UI, with the port patches, with
+            zyncoder (Nura only: arch-builds has no such package)
+  (none)    show which ones are installed
 
-  -R DIR    also install from this repository directory on the device (DIR/<arch>/APKINDEX.tar.gz
-            with the packages; --allow-untrusted), e.g. packages from a CI artifact
+  -V, --vm NAME, -H/-u/-P   the target (tools/common.sh): the device, the local QEMU VM, an overlay
+            VM (tools/vm_new.sh); Arch (pacman) or Nura (apk) is detected on it
+  -R DIR    also install from this directory on the target: Nura a repository
+            (DIR/<arch>/APKINDEX.tar.gz, --allow-untrusted), Arch package files (DIR/*.pkg.tar.zst;
+            a local repository there, made by repo-add), e.g. packages from a CI artifact
   -n        do not restart the kiosk session
 
-The packages come from the device'"'"'s repositories (nura-builds'"'"' release "aarch64"). Each one
-provides zynthian-ui, so apk installs only one; the kiosk package (postmarketos-ui-zynthian) works
-with all of them and starts the Tk UI when the installed one has no Qt UI. The settings in
-~/.config/zynthian stay; snapshots and presets are shared between them.'
+zyncoder: testing installs zyncoder-testing, every other variant zyncoder; installed companions
+follow: zyncoder-hw / zyncoder-hw-testing (Nura kits), zyncoder-dbg / zyncoder-testing-dbg (Nura).
+One transaction: Arch "yes | pacman -Sy --needed --overwrite '"'"'*'"'"'" (answers the conflict
+prompts, overwrites files sync_ui.sh copied), Nura apk del (world file only) + apk add. Then the
+kiosk session restarts (Arch greetd, Nura tinydm) if it runs.
+
+The packages come from the target'"'"'s repositories (arch-builds; nura-builds'"'"' releases). Each UI
+variant provides zynthian-ui (zyncoder-testing provides zyncoder), so one of each is installed; the
+kiosk works with all of them and starts the Tk UI when the installed one has no Qt UI. The settings
+in ~/.config/zynthian stay; snapshots and presets are shared between them. By hand on Arch:
+arch-builds docs/test-vm.md "Switching to the testing branches".'
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/common.sh"
@@ -45,30 +60,85 @@ case ${1:-} in
 	*) usage 1 ;;
 esac
 
-# The installed provider of zynthian-ui
-# (by package name: "apk info -e zynthian-ui" also matches the others, which provide it)
-current=$(dev "apk info 2>/dev/null | grep -xE 'zynthian-ui(-testing|-vangelis|-tomita)?'" | head -n 1 || true)
+distro=$(dev 'if command -v pacman >/dev/null; then echo arch; elif command -v apk >/dev/null; then echo nura; fi')
+case $distro in
+	arch) installed='pacman -Qq'; versions='pacman -Q'; session=greetd ;;
+	nura) installed='apk info'; versions='apk info -v'; session=tinydm ;;
+	*) echo "$target: neither pacman nor apk" >&2; exit 1 ;;
+esac
+[ "$want" != zynthian-ui-vangelis ] || [ $distro = nura ] ||
+	{ echo "vangelis: Nura only (arch-builds has no zynthian-ui-vangelis)" >&2; exit 1; }
+
+# The installed packages of both (by name: apk info -e zynthian-ui also matches its providers)
+re='zynthian-ui(-testing|-vangelis|-tomita)?|zyncoder(-hw)?(-testing)?|zyncoder(-testing)?-dbg'
+pkgs=$(dev "$installed 2>/dev/null" | grep -xE "$re" || true)
 if [ -z "$want" ]; then
-	echo "installed: $(dev "apk info -v 2>/dev/null | grep -E '^zynthian-ui(-testing|-vangelis|-tomita)?-[0-9]'" || echo none)"
+	echo "$distro: $(dev "$versions 2>/dev/null" | grep -E "^($re)[ -][0-9]" | tr '\n' ' ' | sed 's/ $//')"
 	exit 0
 fi
-if [ "$current" = "$want" ]; then
-	echo "$want is already installed"
+has() { printf '%s\n' "$pkgs" | grep -qx "$1"; }
+
+# The wanted set: the UI, zyncoder of its branch, the companions installed of either branch
+if [ "$want" = zynthian-ui-testing ]; then t=-testing; else t=; fi
+set -- "$want" "zyncoder$t"
+if has zyncoder-hw || has zyncoder-hw-testing; then set -- "$@" "zyncoder-hw$t"; fi
+if has zyncoder-dbg || has zyncoder-testing-dbg; then set -- "$@" "zyncoder$t-dbg"; fi
+# The installed ones they replace
+old=
+for p in $pkgs; do
+	case " $* " in *" $p "*) ;; *) old="$old $p" ;; esac
+done
+missing=
+for p in "$@"; do has "$p" || missing="$missing $p"; done
+if [ -z "$old$missing" ]; then
+	echo "$distro: $* already installed"
 	exit 0
 fi
 
-apk_opts=
-[ -z "$repo" ] || apk_opts="--allow-untrusted --repository $repo"
-
-# Remove the current one from the world file only (the kiosk package still needs zynthian-ui, so
-# apk keeps it); then adding the other one replaces it in one transaction.
-echo "switching ${current:-none} -> $want"
-dev "set -e
-	[ -z '$current' ] || sudo apk del -q '$current' >/dev/null
-	sudo apk add $apk_opts '$want'
-	apk info -e '$want' >/dev/null"
+echo "$distro: switching${old:- (none)} ->" "$@"
+if [ $distro = arch ]; then
+	conf=
+	if [ -n "$repo" ]; then
+		# DIR as the first repository, in a copy of pacman.conf (pacman has no --repository)
+		conf="--config /tmp/switch_ui-pacman.conf"
+		dev "set -e; cd '$repo'
+			repo-add -q switch-ui.db.tar.gz ./*.pkg.tar.zst
+			awk -v d=\"\$PWD\" '/^\\[/ && !/^\\[options\\]/ && !done {
+				print \"[switch-ui]\"; print \"SigLevel = Optional TrustAll\"; print \"Server = file://\" d
+				print \"\"; done = 1 } { print }' /etc/pacman.conf > /tmp/switch_ui-pacman.conf"
+	fi
+	# yes: the conflict prompts ("Remove zynthian-ui? [y/N]"; --noconfirm answers N there; yes
+	# ends with SIGPIPE when pacman is done); --overwrite: files sync_ui.sh copied over the
+	# package's; -y: the index may be older than the packages; --needed: zyncoder stays for tomita
+	dev "yes | sudo pacman $conf -Sy --needed --overwrite '*' $*"
+else
+	apk_opts=
+	[ -z "$repo" ] || apk_opts="--allow-untrusted --repository $repo"
+	# Back to the release: the testing variants of the zyncoder packages as conflicts ("!NAME" in
+	# the world file): a testing package that provides the release name at a higher version
+	# satisfies it, so apk would keep it (zyncoder-testing-dbg provides zyncoder-dbg at its own
+	# version). Adding the testing package later replaces its "!NAME".
+	neg=
+	[ -n "$t" ] || for p in "$@"; do
+		case $p in zyncoder*-dbg) neg="$neg !${p%-dbg}-testing-dbg" ;; zyncoder*) neg="$neg !$p-testing" ;; esac
+	done
+	# Remove the current ones from the world file only (the kiosk package needs zynthian-ui, the UI
+	# zyncoder, so apk keeps them); adding the others replaces them in one transaction.
+	dev "set -e
+		[ -z '$old' ] || sudo apk del -q $old >/dev/null
+		sudo apk add $apk_opts $* $(printf '%s' "$neg" | sed "s/!\([^ ]*\)/'!\1'/g")"
+fi
+# The result, by name (apk info -e and pacman -Q also match a package that provides the name)
+pkgs=$(dev "$installed 2>/dev/null" | grep -xE "$re" || true)
+for p in "$@"; do has "$p" || { echo "$distro: $p not installed" >&2; exit 1; }; done
+for p in $old; do ! has "$p" || { echo "$distro: $p still installed" >&2; exit 1; }; done
+echo "$distro: $(dev "$versions 2>/dev/null" | grep -E "^($re)[ -][0-9]" | tr '\n' ' ' | sed 's/ $//')"
 
 if [ $restart = 1 ]; then
-	echo "restarting the kiosk session"
-	dev 'sudo systemctl restart tinydm'
+	if dev "systemctl -q is-active $session"; then
+		echo "restarting the kiosk session ($session)"
+		dev "sudo systemctl restart $session"
+	else
+		echo "the kiosk session ($session) isn't running: left stopped"
+	fi
 fi

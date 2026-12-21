@@ -23,9 +23,27 @@ CLIP_LANES_INFO = ("Clip lanes: the step sequencer's per-note curves (the patter
                    "sources \"lane 1..4\", each voice its own note's curve. Notes are matched at their frame; a MIDI "
                    "tool that changes notes (arpeggiator, chord) breaks the matching: the counts here show it.")
 
+PER_NOTE_DEVICE_INFO = ("Per-note modulation for an external MPE device: an MPE expander between this chain and its "
+                        "MIDI outputs gives every note a voice (an MPE member channel). The chain's own ZM modulators "
+                        "(LFO, Random, MIDI note, Envelope, Slew, Clip lanes) run per voice and modulate the device's "
+                        "MPE pitch, pressure and timbre per note. The device is told its MPE zone and bend ranges when "
+                        "this is switched on, on a reconnect and on a snapshot load. Outputs to other chains get "
+                        "the plain MIDI.")
+
+BEND_RANGE_INFO = ("The member channels' pitch bend range in semitones: the expander codes its MPE pitch with it, and "
+                   "tells the device (RPN 0). MPE's default is 48.")
+
+MASTER_BEND_RANGE_INFO = ("The master channel's pitch bend range in semitones (channel 1: the whole zone's bend), told "
+                          "to the device (RPN 0). MPE's default is 2.")
+
 PER_VOICE_TARGET_INFO = ("A per-voice target: the expander sends it on each note's own channel. What it drives is the "
                          "synth's choice (its MPE settings, e.g. AMYX's \"MPE\" and \"MPE CC1\" pages); \"Off\" "
                          "drives nothing until the synth routes it.")
+
+
+PER_VOICE_DEVICE_TARGET_INFO = ("A per-voice target: the expander sends it on each note's own member channel to the "
+                                "device (pitch bend over the member bend range, channel pressure, CC74). What it "
+                                "drives is the device's MPE setup.")
 
 
 def per_note_label(chain, mod):
@@ -96,6 +114,14 @@ class ChainOptions(SelectorScreen):
                     label = "Per-note modulation (needs an MPE synth)..."
                 processors.append(entry(label, lambda e: self.show_per_note(chain), level=True,
                                         icon="modulation.png", info=PER_NOTE_INFO))
+        is_out = getattr(chain, "is_midi_out", None)
+        if callable(is_out) and is_out():
+            # a MIDI-out chain (docs/zynmod.md "External MPE devices"): per-note modulation for an MPE device
+            mod = getattr(getattr(self, "state_manager", None), "modulation", None)
+            if mod is not None and hasattr(mod, "poly_supported") and mod.poly_supported():
+                processors.append(entry(f"Per-note modulation ({per_note_label(chain, mod)})...",
+                                        lambda e: self.show_per_note(chain), level=True,
+                                        icon="modulation.png", info=PER_NOTE_DEVICE_INFO))
         routing = cm_routing(self.chain_manager, chain)
         if routing is not None:
             # MPE input here (docs/modulation.md): the MPE keygrid to this chain only, as the top bar's button
@@ -204,16 +230,36 @@ class ChainOptions(SelectorScreen):
             return run
 
         on = bool(chain.per_note)
-        opts = [(f"{'☒' if on else '☐'} Per-note modulation", again(0, on=not on), PER_NOTE_INFO, None)]
-        opts.append(("Voices", None, None, None))
-        poly = chain.synth_polyphony()
+        is_out = getattr(chain, "is_midi_out", None)
+        device = bool(callable(is_out) and is_out())
+        opts = [(f"{'☒' if on else '☐'} Per-note modulation", again(0, on=not on),
+                 PER_NOTE_DEVICE_INFO if device else PER_NOTE_INFO, None)]
+        opts.append(("Voices (member channels)" if device else "Voices", None, None, None))
         cur = chain.per_note_voices
-        opts.append((f"{'☒' if cur is None else '☐'} The synth's ({poly or 4})", again(len(opts), voices=None),
-                     "As many as the synth's polyphony (4 when the synth doesn't tell): its voices and the "
-                     "expander's stay together.", None))
-        for n in (1, 2, 3, 4, 6, 8, 12, 15):
+        if device:
+            opts.append((f"{'☒' if cur is None else '☐'} All 15", again(len(opts), voices=None),
+                         "A member channel per voice, all 15 (MPE's lower zone, channels 2..16).", None))
+            counts = (1, 2, 3, 4, 6, 8, 12)
+        else:
+            poly = chain.synth_polyphony()
+            opts.append((f"{'☒' if cur is None else '☐'} The synth's ({poly or 4})", again(len(opts), voices=None),
+                         "As many as the synth's polyphony (4 when the synth doesn't tell): its voices and the "
+                         "expander's stay together.", None))
+            counts = (1, 2, 3, 4, 6, 8, 12, 15)
+        for n in counts:
             opts.append((f"{'☒' if cur == n else '☐'} {n} voices", again(len(opts), voices=n),
+                         "Fewer member channels for a device with fewer voices (channels 2..N+1)." if device else
                          "Set it to the synth's polyphony: its voices and the expander's stay together.", None))
+        if device:
+            opts.append(("Pitch bend range", None, None, None))
+            bend = chain.per_note_bend_range
+            for n in (2, 12, 24, 48, 96):
+                opts.append((f"{'☒' if bend == n else '☐'} Members: {n} semitones",
+                             again(len(opts), bend_range=n), BEND_RANGE_INFO, None))
+            mbend = chain.per_note_master_bend_range
+            for n in (2, 12, 24, 48):
+                opts.append((f"{'☒' if mbend == n else '☐'} Master: {n} semitones",
+                             again(len(opts), master_bend_range=n), MASTER_BEND_RANGE_INFO, None))
         opts.append(("Options", None, None, None))
         legato = bool(chain.per_note_legato)
         opts.append((f"{'☒' if legato else '☐'} Legato", again(len(opts), legato=not legato),
@@ -228,15 +274,18 @@ class ChainOptions(SelectorScreen):
         if reason:
             opts.append((f"Not running: {reason}", None, None, None))
         # the synth's per-voice targets, named after its MPE routing ("MPE pressure → Damping",
-        # docs/modulation.md "The synth's MPE routing"): the detail view binds them
-        synth = chain.synth_slots[0][0] if chain.synth_slots and chain.synth_slots[0] else None
+        # docs/modulation.md "The synth's MPE routing"), a MIDI-out chain's device's: the detail view binds them
+        if hasattr(mod, "per_note_processor"):
+            synth = mod.per_note_processor(chain)
+        else:
+            synth = chain.synth_slots[0][0] if chain.synth_slots and chain.synth_slots[0] else None
         targets = mod.mpe_targets_of(synth) if synth is not None and hasattr(mod, "mpe_targets_of") else []
         if targets:
             opts.append(("Per-voice targets", None, None, None))
             for z in targets:
                 k = len(mod.get_bindings(z))
                 opts.append((f"{z.name} ({k})" if k else z.name, lambda z=z: self._show_mpe_target(chain, z),
-                             PER_VOICE_TARGET_INFO, None))
+                             PER_VOICE_DEVICE_TARGET_INFO if device else PER_VOICE_TARGET_INFO, None))
         # clip lanes (docs/zynmod.md "Clip lanes"): the chain's Lanes modulators and their matching, or one to add
         if on:
             opts.append(("Clip lanes", None, None, None))
@@ -254,7 +303,9 @@ class ChainOptions(SelectorScreen):
 
     def _show_mpe_target(self, chain, z):
         cc = self.ui.chain_control_screen
-        self.ui.chain_control(chain.chain_id, z.processor)
+        # (a MIDI-out chain's MPE device isn't a processor to show: the chain's current one behind the view)
+        device = getattr(z.processor, "is_mpe_device", False)
+        self.ui.chain_control(chain.chain_id, None if device else z.processor)
         cc.show_modulation(z)
 
     def chain_controller_pages(self, chain):

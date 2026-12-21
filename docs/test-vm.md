@@ -258,9 +258,10 @@ What differs from the Nura test VM:
   option values: no rewriting in the wrapper.
 - glibc, Python 3.14, the native libraries built in the guest as on Nura (`build_native.sh`).
 
-Limits: the factory content packs aren't in the base (no test needs them); PipeWire's period in
-the VM is 1024 (zynthian-desktop's choice; Nura forces 256: only the kiosk, not the tests'
-private jackd at 256). drivenbymoss is in the base since arch-zynthian-20261215-3 (before: 35
+Limits: the factory content packs aren't in the base (no test needs them; UI checks of the factory
+snapshots: `tools/vm_new.sh --factory-content`, qemu-testing.md "Test plugins and factory
+content"); PipeWire's period in the VM is 1024 (zynthian-desktop's choice; Nura forces 256: only
+the kiosk, not the tests' private jackd at 256). drivenbymoss is in the base since arch-zynthian-20261215-3 (before: 35
 tests skipped with "No module named 'drivenbymoss'").
 
 Measured 2026-12-15 (base arch-zynthian-20261215-2, dev b0fe70c11 + the Arch tools, 4 vCPUs, 6G):

@@ -327,6 +327,51 @@ Checked 2026-12-20 (base arch-zynthian-20261219-2, no group yet): `vm_new.sh --t
 `libzyntpi.so` in `/usr/lib/zynthian`, the Qt UI up; `sync_ui.sh --vm NAME -R` on top; `testing
 NAME` on a plain overlay 10 s.
 
+### Test plugins and factory content
+
+The demo and test performances (zynthian-stuff `performances/*.yaml`, built with
+`make_performance.sh`) use LV2 plugins the base doesn't carry or zynthian doesn't list yet: the
+meta package **`zynthian-test-plugins`** (arch-builds and nura-builds; not in the group
+`zynthian-testing`) depends on them, today `amyx-dsp-lv2` and `ams-lv2`. The factory snapshots'
+SFZ/SF2 chains need the factory content (`zynthian-factory-content`, zynthian-packages: the content
+packs of ZynthianOS' image; Nura also FluidPlug, the FluidR3 SoundFonts and Vaporizer2's extra
+data). Arch and Nura overlays, with or without `--testing`:
+
+```sh
+tools/vm_new.sh --testing --test-plugins --owner WHO --purpose TEXT NAME   # new overlay
+tools/vm_new.sh --test-plugins --factory-content --owner WHO --purpose TEXT NAME
+tools/vm_new.sh test-plugins NAME     # an existing overlay (started first if stopped)
+tools/vm_new.sh factory-content NAME  # the same for the factory content
+```
+
+What it does (`vm_common.sh` "Test plugins and factory content", `vm_new.sh` `vm_extras`), after
+the start and the testing packages: `--factory-content` (opt-in: about 3 GB to download, 3.5 GB
+installed) runs `zynthian-factory-content` as the VM user (it calls sudo itself; installed packs
+are skipped); `--test-plugins` installs the package (Arch `pacman -Sy --needed`, Nura `apk
+add`). Then one plugin rescan (`tools/rescan_plugins.sh --vm NAME`, zynthian's engine list) with
+the kiosk session stopped (the rescan refuses while zynthian runs: greetd, Nura tinydm), started
+again if it ran; `vm_new.sh` waits for the UI websocket. Idempotent. The rescan enables the AMYX
+plugins (`-e hjanetzek/amyx/dsp/`, five plugins: the bundle the performances are made for); AMS
+stays as zynthian's engine defaults have it (about 60 plugins, mostly disabled; enabled they would
+fill the Oscillator, Delay ... menus). Enabled only matters for the chain menus: a snapshot loads
+disabled engines too, and `make_performance.sh` enables what a spec uses. Logs
+`NAME/test-plugins.log`, `NAME/factory-content.log` (lilv's Python binding prints deallocator
+noise on stderr during the rescan: harmless); `NAME/test-plugins` (time, versions, the enable
+pattern) and `NAME/factory-content` (time, packs installed) record them, `list` shows
+`[test-plugins]`, `[factory-content]` before the purpose. By hand: `sudo pacman -S --needed
+zynthian-test-plugins` (Nura `sudo apk add zynthian-test-plugins`) or `zynthian-factory-content`
+(`-l` lists the packs, `-n` a dry run), then with zynthian stopped `tools/rescan_plugins.sh --vm
+NAME -e hjanetzek/amyx/dsp/`.
+
+Checked 2026-12-21 (Arch base arch-zynthian-20261221-3, Nura zynthian-base-20261221): `vm_new.sh
+--testing --test-plugins` to ready 43 s (zynthian-ui-testing, then 5 new AMYX plugins enabled,
+AMYX Modal Synth and Macro Oscillator in the UI's Instrument/Synth list); `test-plugins NAME` on a
+plain overlay 6 s; `factory-content NAME` 2 min on Arch (10 packs, about 2 GB on the disk; a
+rerun 5 s, nothing downloaded) and on Nura (packs plus fluid-soundfont, fluidplug-lv2,
+vaporizer2-lv2-data-extra: the rescan found 24 FluidPlug plugins, disabled as zynthian adds them).
+Nura `--test-plugins` 27 s (ams-lv2 and amyx-dsp-lv2 from nura-builds; the Arch base already had
+ams-lv2). The UI came back after each.
+
 Differences from the Nura VMs:
 
 | | Nura overlay | Arch overlay |
@@ -337,7 +382,7 @@ Differences from the Nura VMs:
 | zynthian-ui | `/usr/share/zynthian/zynthian-ui` (apk) | the same path (pacman); Python 3.14, glibc |
 | log | `~/.local/state/tinydm.log` | `journalctl -t zynthian-kiosk` |
 | PipeWire period | 256 | PipeWire's minimum in a VM, 1024 (zynthian-desktop's choice; Nura forces 256) |
-| content packs | in the image | not in the base: the SFZ chains of the factory snapshots stay silent |
+| content packs | not in the base (2026-12-21) | not in the base: the SFZ chains of the factory snapshots stay silent; both: `--factory-content` ([below](#test-plugins-and-factory-content)) |
 
 Both: user `user`, key login, passwordless sudo, no firewall, the UI websocket on all addresses,
 Yama `ptrace_scope` 1 (`zyninject.sh` uses sudo). zynthian-desktop's "already running" check
@@ -421,8 +466,8 @@ tools/qemu_setup.sh -p 2222           # optional: your key, passwordless sudo, t
 
   Then it restarts the session once (`greetd`, Nura `tinydm`) if it changed anything; a second run
   changes nothing (`already set`). By hand on a running VM: `tools/qemu_setup.sh --desktop -p PORT`.
-- No factory content packs (about 2.1 GB): the SFZ chains of the factory snapshots stay silent until
-  `sudo zynthian-factory-content`.
+- No factory content packs (about 3 GB): the SFZ chains of the factory snapshots stay silent until
+  `zynthian-factory-content` (as the user; it calls sudo itself).
 - Agents: your usual VM is still `tools/vm_new.sh NAME` (an overlay of the prepared base); this
   image is for checking what people get.
 
@@ -678,7 +723,9 @@ tools/zyninject.sh --vm compare1-qt script.py
   `-c` (default 4) per VM; `-R WxH` the screen. `-l` (a LAN between the VMs) and `-i` are Nura
   only.
 - Both run the factory data and snapshots of the same packages; content packs aren't in the Arch
-  base ([Arch VMs](#arch-vms)), so the SFZ chains of the factory snapshots stay silent in both.
+  base ([Arch VMs](#arch-vms)), so the SFZ chains of the factory snapshots stay silent in both
+  (`vm_new.sh factory-content NAME` installs them: [Test plugins and factory
+  content](#test-plugins-and-factory-content)).
 - Driving both the same way (CUIAs, touch with `wlrctl`, keys with `wtype`): zynthian-stuff's
   `ui-parity/TESTPLAN.md`. Inside the VMs: `pgrep -f 'zynthian_(qt_)?main[.]py'` (the Tk VM runs
   `zynthian_main.py`), the session log `journalctl -t zynthian-kiosk`, packages with `pacman`.

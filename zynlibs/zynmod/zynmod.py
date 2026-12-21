@@ -33,7 +33,7 @@ import ctypes
 import logging
 
 # zynmod.h
-ZYNMOD_VERSION = 9
+ZYNMOD_VERSION = 10
 MAX_SOURCES = 128
 MAX_CV_IN = 32
 MAX_ZM = 32
@@ -64,7 +64,7 @@ ALLOC_LEGATO = 1
 VEV_KINDS = {1: "on", 2: "off", 3: "keyup", 4: "pressure"}
 
 # ZM modulators (zynmod.h ZYNMOD_ZM_*), their parameters (the controllers' symbols) and outputs
-ZM_KINDS = {"LFO": 0, "Random": 1, "CC": 2, "Note": 3, "Envelope": 4, "Slew": 5}
+ZM_KINDS = {"LFO": 0, "Random": 1, "CC": 2, "Note": 3, "Envelope": 4, "Slew": 5, "Lanes": 6}
 ZM_PARAMS = ("rate", "sync", "division", "polarity", "retrigger", "shape", "phase", "smoothing", "seed", "cc",
              "channel", "pitch_low", "pitch_high",
              # the Envelope's
@@ -77,7 +77,88 @@ ZM_PARAMS = ("rate", "sync", "division", "polarity", "retrigger", "shape", "phas
              # the Slew's
              "input", "rise", "fall", "slew_mode")
 ZM_OUTPUTS = {"out": 0, "gate": 0, "velocity": 1, "pitch": 2, "aftertouch": 3, "keytrack": 4, "release_vel": 5,
-              "age": 6, "random": 7, "bend": 8, "timbre": 9, "pressure": 10}
+              "age": 6, "random": 7, "bend": 8, "timbre": 9, "pressure": 10,
+              # the clip lanes' (ZM/Lanes)
+              "lane1": 0, "lane2": 1, "lane3": 2, "lane4": 3}
+
+# The clip lanes bridge (zynlibs/zynlanes.h): zynseq's ring of note-on records, read by the renderer
+LANES_VERSION = 1
+LANES = 4
+LANES_MAX_POINTS = 64
+LANES_RING_SIZE = 128
+
+
+class LanePoint(ctypes.Structure):
+    """zynlanes_point (zynseq's NoteLanePoint)"""
+    _fields_ = [("pos", ctypes.c_float), ("value", ctypes.c_uint16), ("shape", ctypes.c_uint8),
+                ("curve", ctypes.c_int8)]
+
+
+class LaneRecord(ctypes.Structure):
+    """zynlanes_record: one note-on and its curves"""
+    _fields_ = [("start_beat", ctypes.c_double), ("frame", ctypes.c_uint32), ("id", ctypes.c_uint32),
+                ("steps_per_beat", ctypes.c_float), ("duration", ctypes.c_float),
+                ("rest", ctypes.c_uint16 * LANES), ("channel", ctypes.c_uint8), ("note", ctypes.c_uint8),
+                ("velocity", ctypes.c_uint8), ("stretch", ctypes.c_uint8), ("bipolar", ctypes.c_uint8),
+                ("reserved", ctypes.c_uint8 * 3), ("n_points", ctypes.c_uint8 * LANES), ("reserved2", ctypes.c_uint32),
+                ("points", (LanePoint * LANES_MAX_POINTS) * LANES)]
+
+    def to_dict(self):
+        """{"frame", "channel", "note", "velocity", "steps_per_beat", "duration", "bipolar", "stretch", "rest",
+        "lanes": [[[pos, value, shape, curve], ...] x 4]} (LanesModel's record)"""
+        return {"frame": self.frame, "id": self.id, "channel": self.channel, "note": self.note,
+                "velocity": self.velocity, "steps_per_beat": self.steps_per_beat, "duration": self.duration,
+                "bipolar": self.bipolar, "stretch": self.stretch, "rest": list(self.rest),
+                "start_beat": self.start_beat,
+                "lanes": [[[p.pos, p.value, p.shape, p.curve] for p in self.points[i][:self.n_points[i]]]
+                          for i in range(LANES)]}
+
+
+class LaneRing(ctypes.Structure):
+    """zynlanes_ring (tests make their own and write records as zynseq does)"""
+    _fields_ = [("version", ctypes.c_uint32), ("size", ctypes.c_uint32), ("write", ctypes.c_uint32),
+                ("read", ctypes.c_uint32), ("reader", ctypes.c_uint32), ("pushed", ctypes.c_uint32),
+                ("dropped", ctypes.c_uint32), ("reserved", ctypes.c_uint32), ("rec", LaneRecord * LANES_RING_SIZE)]
+
+    @classmethod
+    def new(cls):
+        r = cls()
+        r.version, r.size = LANES_VERSION, LANES_RING_SIZE
+        return r
+
+    def push(self, frame, channel, note, lanes=(), velocity=100, steps_per_beat=4.0, duration=1.0, bipolar=0,
+             stretch=0, rest=(0, 0, 0, 0), start_beat=0.0):
+        """A record as zynseq writes it (lanes: up to 4 lists of [pos, value, shape, curve]); False if full"""
+        if self.write - self.read >= LANES_RING_SIZE:
+            self.dropped += 1
+            return False
+        rec = self.rec[self.write % LANES_RING_SIZE]
+        ctypes.memset(ctypes.addressof(rec), 0, ctypes.sizeof(rec))
+        rec.start_beat, rec.frame, rec.id = start_beat, frame & 0xFFFFFFFF, self.pushed + 1
+        rec.steps_per_beat, rec.duration = steps_per_beat, duration
+        rec.channel, rec.note, rec.velocity = channel, note, velocity
+        rec.bipolar, rec.stretch = bipolar, stretch
+        for i in range(LANES):
+            rec.rest[i] = rest[i]
+        for i, pts in enumerate(list(lanes)[:LANES]):
+            pts = list(pts)[:LANES_MAX_POINTS]
+            rec.n_points[i] = len(pts)
+            for j, p in enumerate(pts):
+                q = rec.points[i][j]
+                q.pos, q.value = p[0], p[1]
+                q.shape = p[2] if len(p) > 2 else 1
+                q.curve = p[3] if len(p) > 3 else 0
+        self.pushed += 1
+        self.write += 1
+        return True
+
+
+class LanesStats(ctypes.Structure):
+    """zynmod_lanes_stats: a Lanes modulator's matching"""
+    _fields_ = [("slot", ctypes.c_int32), ("ring", ctypes.c_int32), ("matched", ctypes.c_uint64),
+                ("late", ctypes.c_uint64), ("unmatched", ctypes.c_uint64), ("misses", ctypes.c_uint64),
+                ("mismatches", ctypes.c_uint64), ("ring_pushed", ctypes.c_uint32), ("ring_dropped", ctypes.c_uint32),
+                ("bipolar", ctypes.c_int32), ("reserved", ctypes.c_int32)]
 
 CURVES = {"linear": 0, "exp": 1, "log": 2}
 MODES = {"modulate": 0, "set": 1}
@@ -201,6 +282,8 @@ def bind_lib(lib):
         "zynmod_expander_get_param": (dbl, [i32, i32]),
         "zynmod_expander_send_mcm": (None, [i32]),
         "zynmod_expander_info": (i32, [i32, ctypes.POINTER(ExpanderStats)]),
+        "zynmod_set_lane_ring": (i32, [ctypes.c_void_p]),
+        "zynmod_lanes_info": (i32, [i32, ctypes.POINTER(LanesStats)]),
         "zynmod_zm_set_expander": (i32, [i32, i32]),
         "zynmod_target_mpe": (i32, [i32, i32, i32, ctypes.POINTER(Map), dbl]),
         "zynmod_binding_reduce": (i32, [i32, i32]),
@@ -428,7 +511,7 @@ class Renderer:
     # ZM modulators (docs/zynmod.md "M2b")
 
     def add_zm(self, kind):
-        """A ZM modulator of kind ("LFO", "Random", "CC", "Note", "Envelope", "Slew"): the slot, or < 0"""
+        """A ZM modulator of kind ("LFO", "Random", "CC", "Note", "Envelope", "Slew", "Lanes"): the slot, or < 0"""
         return self.lib.zynmod_zm_add(ZM_KINDS[kind])
 
     def remove_zm(self, slot):
@@ -487,6 +570,19 @@ class Renderer:
         res["voice_note"] = list(st.voice_note)[:st.voices]
         res["voice_state"] = list(st.voice_state)[:st.voices]
         return res
+
+    def set_lane_ring(self, ring):
+        """The clip lanes ring (zynseq's getLaneRing() address, a LaneRing; None detaches): 0, -1 another version"""
+        if isinstance(ring, ctypes.Structure):
+            ring = ctypes.addressof(ring)
+        return self.lib.zynmod_set_lane_ring(ring or None)
+
+    def lanes_info(self, zm):
+        """A Lanes modulator's matching counters (zynmod_lanes_stats as a dict), None if it isn't one"""
+        st = LanesStats()
+        if self.lib.zynmod_lanes_info(zm, ctypes.byref(st)):
+            return None
+        return {name: getattr(st, name) for name, _ in LanesStats._fields_ if name != "reserved"}
 
     def set_zm_expander(self, zm, expander):
         """A ZM modulator's voices follow an expander (poly), -1: mono"""

@@ -32,6 +32,7 @@
 
 #include "zynmod.h"
 #include "zynmod_voices.h"
+#include "../zynlanes.h"
 
 #include <stdint.h>
 
@@ -78,6 +79,18 @@ typedef struct {
     int note, velocity;
 } zm_env_voice;
 
+/* A clip lanes voice (LanesModel's LaneVoice): the curves of its note, copied from the note-on's record
+   (zynlanes.h), evaluated by the transport's beats from beat_on */
+typedef struct {
+    int have;                   /* a record was matched to its note (else the rest values) */
+    double beat_on;             /* the renderer's beat at the note-on's frame */
+    double spb, duration;       /* the pattern's steps per beat, the note's duration (steps) */
+    uint8_t n[ZYNLANES_LANES];  /* breakpoints per lane */
+    uint8_t stretch;            /* a bit per lane */
+    uint8_t cur[ZYNLANES_LANES];    /* the segment search's start (positions mostly grow) */
+    zynlanes_point pts[ZYNLANES_LANES][ZYNLANES_MAX_POINTS];
+} zm_lane_voice;
+
 /* A modulator's state (the callback's, per slot; reset when the slot gets a new epoch) */
 typedef struct {
     uint32_t epoch;
@@ -90,6 +103,10 @@ typedef struct {
     int cc_have;
     double cc_last;             /* MIDI CC: the latest CC's value (the target) */
     double cc_y0, cc_t0;        /* the value when it came and its time (smoothing: closed form from there) */
+    /* Clip lanes: the voices, the lane definitions of the newest record (polarity, rest 0..1) */
+    zm_lane_voice lane[ZYNMOD_ZM_MAX_VOICES];
+    uint8_t lane_bip;
+    double lane_rest[ZYNLANES_LANES];
 } zm_state;
 
 /* A channel event of a cycle, at its frame in the cycle */
@@ -104,6 +121,8 @@ typedef struct {
     double base[ZYNMOD_ZP_COUNT];
     /* poly Slew: its input per voice (the binding rendered with each voice's sources), NULL: pv / base */
     const double* const* pv_in;
+    /* Clip lanes: per event of the chunk, the record matched to its note-on (NULL: none), NULL: no records */
+    const zynlanes_record* const* lane_rec;
 } zm_params;
 
 /* A chunk's clock: its first frame (64-bit, the renderer's), the sample rate, the transport's beat
@@ -127,6 +146,12 @@ void zm_render(int kind, zm_state* st, const zm_params* p, const zm_clock* ck, c
                uint32_t n, double* const* out, int* first_valid);
 
 double zm_division_beats(int division, int beats_per_bar);
+
+/* Clip lanes: a lane's value 0..1 at steps from the note's start (LanesModel.lane_value; notelanes.py
+   note_lane_value in double precision), or the rest value without breakpoints */
+double zm_lane_value(zm_lane_voice* v, int lane, double steps, double rest);
+/* A lanes output's polarity: the newest record's lane definition */
+int zm_lanes_bipolar(const zm_state* st, int output);
 
 /* A voice event at its frame (relative to the chunk) */
 typedef struct {

@@ -112,7 +112,7 @@ void zm_state_init(zm_state* st) {
 }
 
 int zm_outputs(int kind) {
-    return kind == ZYNMOD_ZM_NOTE ? 11 : 1;
+    return kind == ZYNMOD_ZM_NOTE ? 11 : (kind == ZYNMOD_ZM_LANES ? ZYNLANES_LANES : 1);
 }
 
 static inline double par(const zm_params* p, int k, uint32_t i) {
@@ -833,9 +833,115 @@ static void render_slew_voice(zm_slew_voice* v, const zm_params* p, const zm_clo
     }
 }
 
+/* ---------------------------------------------------------------------------------------------
+ * Clip lanes (zynmod_modulators.LanesModel): a note's curves from zynseq (zynlanes.h), evaluated by the
+ * transport's beats since its note-on: steps = (beat - beat_on) x steps per beat. Mono: the newest note;
+ * per voice in an expander. Without a curve (no record matched, a lane without breakpoints): the lane's
+ * rest value. The polarity and rest values: the newest record's lane definitions
+ * ------------------------------------------------------------------------------------------- */
+
+/* notelanes.py note_lane_segment */
+static inline double lane_segment(const zynlanes_point* a, const zynlanes_point* b, double pos) {
+    double va = a->value / ZYNLANES_VALUE_MAX, vb = b->value / ZYNLANES_VALUE_MAX;
+    double span = (double)b->pos - (double)a->pos;
+    if (a->shape == ZYNLANES_SHAPE_STEP || span <= 0.0)
+        return pos >= (double)b->pos ? vb : va;
+    double x = (pos - (double)a->pos) / span;
+    x = x < 0.0 ? 0.0 : (x > 1.0 ? 1.0 : x);
+    if (a->shape == ZYNLANES_SHAPE_CURVE && a->curve != 0) {
+        double c = a->curve / 127.0;
+        double k = ZYNLANES_CURVE_K * fabs(c);
+        double den = 1.0 - exp(-k);
+        if (c > 0.0)
+            x = (1.0 - exp(-k * x)) / den;
+        else
+            x = 1.0 - (1.0 - exp(-k * (1.0 - x))) / den;
+    }
+    return va + (vb - va) * x;
+}
+
+double zm_lane_value(zm_lane_voice* v, int lane, double steps, double rest) {
+    int n = v->have ? v->n[lane] : 0;
+    if (n <= 0)
+        return rest;
+    const zynlanes_point* p = v->pts[lane];
+    double pos = steps;
+    if ((v->stretch >> lane) & 1u)
+        pos = v->duration > 0.0 ? steps / v->duration : 0.0;
+    if (pos <= (double)p[0].pos)
+        return p[0].value / ZYNLANES_VALUE_MAX;
+    if (pos >= (double)p[n - 1].pos)
+        return p[n - 1].value / ZYNLANES_VALUE_MAX;
+    /* the first breakpoint after pos (the search goes on from the last one: positions mostly grow) */
+    int i = v->cur[lane];
+    if (i < 1 || i >= n || (double)p[i - 1].pos > pos)
+        i = 1;
+    while (i < n && (double)p[i].pos <= pos)
+        ++i;
+    v->cur[lane] = (uint8_t)i;
+    return lane_segment(&p[i - 1], &p[i], pos);
+}
+
+int zm_lanes_bipolar(const zm_state* st, int output) {
+    return output >= 0 && output < ZYNLANES_LANES && ((st->lane_bip >> output) & 1u);
+}
+
+/* LanesModel.start: a note-on's record (NULL: none, the rest values) at beat B */
+static void lanes_start(zm_state* st, zm_lane_voice* v, const zynlanes_record* r, double B) {
+    if (!r) {
+        v->have = 0;
+        return;
+    }
+    v->have = 1;
+    v->beat_on = B;
+    v->spb = r->steps_per_beat;
+    v->duration = r->duration;
+    v->stretch = r->stretch;
+    for (int l = 0; l < ZYNLANES_LANES; ++l) {
+        int k = r->n_points[l] > ZYNLANES_MAX_POINTS ? ZYNLANES_MAX_POINTS : r->n_points[l];
+        v->n[l] = (uint8_t)k;
+        v->cur[l] = 1;
+        if (k)
+            memcpy(v->pts[l], r->points[l], (size_t)k * sizeof(zynlanes_point));
+        st->lane_rest[l] = r->rest[l] / ZYNLANES_VALUE_MAX;
+    }
+    st->lane_bip = r->bipolar & ((1u << ZYNLANES_LANES) - 1);
+}
+
+/* LanesModel.value: a voice's lanes at sample i (beat B) into o[] (NULL: not needed) */
+static inline void lanes_write(zm_state* st, zm_lane_voice* v, double B, uint32_t i, double* const* o) {
+    double steps = v->have ? (B - v->beat_on) * v->spb : 0.0;
+    if (steps < 0.0)
+        steps = 0.0;
+    for (int l = 0; l < ZYNLANES_LANES; ++l) {
+        if (!o[l])
+            continue;
+        double x = zm_lane_value(v, l, steps, st->lane_rest[l]);
+        o[l][i] = (st->lane_bip >> l) & 1u ? 2.0 * x - 1.0 : x;
+    }
+}
+
+static void render_lanes(zm_state* st, const zm_params* p, const zm_clock* ck, const zm_midi_ev* ev, int n_ev,
+                         uint32_t n, double* const* out, int* first_valid) {
+    zm_lane_voice* v = &st->lane[0];
+    int e = 0;
+    for (int l = 0; l < ZYNLANES_LANES; ++l)
+        first_valid[l] = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        double B = ck->beat0 + (double)i * ck->bpf;
+        for (; e < n_ev && ev[e].frame <= i; ++e)
+            if ((ev[e].status & 0xF0) == 0x90 && (ev[e].d2 & 0x7F) > 0)
+                lanes_start(st, v, p->lane_rec ? p->lane_rec[e] : NULL, B);
+        lanes_write(st, v, B, i, out);
+    }
+}
+
 void zm_render(int kind, zm_state* st, const zm_params* p, const zm_clock* ck, const zm_midi_ev* ev, int n_ev,
                uint32_t n, double* const* out, int* first_valid) {
     switch (kind) {
+    case ZYNMOD_ZM_LANES:
+        render_lanes(st, p, ck, ev, n_ev, n, out, first_valid);
+        break;
     case ZYNMOD_ZM_LFO:
     case ZYNMOD_ZM_RANDOM:
         first_valid[0] = 0;
@@ -893,6 +999,25 @@ void zm_render_poly(int kind, zm_state* st, const zm_params* p, const zm_clock* 
                 note_write(v, vo, p, i, t, o);
             }
             note_first_valid(&first_valid[vo * ZYNMOD_ZM_OUTPUTS], fv, fr);
+        }
+        return;
+    }
+    if (kind == ZYNMOD_ZM_LANES) {
+        for (int vo = 0; vo < voices; ++vo) {
+            if (!(active & (1u << vo)))
+                continue;
+            zm_lane_voice* v = &st->lane[vo];
+            double* const* o = &out[vo * ZYNMOD_ZM_OUTPUTS];
+            for (int l = 0; l < ZYNLANES_LANES; ++l)
+                first_valid[vo * ZYNMOD_ZM_OUTPUTS + l] = 0;
+            int e = 0;
+            for (uint32_t i = 0; i < n; ++i) {
+                double B = ck->beat0 + (double)i * ck->bpf;
+                for (; e < n_ev && ev[e].frame <= i; ++e)
+                    if (ev[e].ev.voice == vo && ev[e].ev.kind == ZM_VEV_ON)
+                        lanes_start(st, v, p->lane_rec ? p->lane_rec[e] : NULL, B);
+                lanes_write(st, v, B, i, o);
+            }
         }
         return;
     }

@@ -1,0 +1,303 @@
+"""zynmod's clip lanes (ZM/Lanes, docs/zynmod.md "Clip lanes"), offline: zynseq's note-on records (the ring of
+zynlibs/zynlanes.h, written here as zynseq writes them) matched to the note-ons the modulator sees at their frames
+and evaluated by the renderer's beats. Frame by frame equal to the Python model (zyngine/zynmod_modulators.py
+LanesModel), mono and per voice in an MPE expander, also across a tempo change; the matching (chords by note
+order, a transposition, misses, late note-ons, unmatched note-ons, mismatched chords) and its counters."""
+
+import math
+
+import pytest
+
+from tests.native.zynmod.test_mpe import expander
+from zyngine import zynmod_modulators as zm
+from zynlibs.zynmod import zynmod
+
+pytestmark = [pytest.mark.native]
+
+RATE = 48000
+N = 512
+LINEAR, STEP, CURVE = zm.LANE_SHAPE_LINEAR, zm.LANE_SHAPE_STEP, zm.LANE_SHAPE_CURVE
+V = 65535
+
+
+def renderer_beats(cycles, n=N, bpm_of=lambda c: 120.0):
+    """The renderer's beat at every frame without a transport (zynmod.c transport_cycle, process_table's chunks):
+    per cycle beat = beat + n x bpf of the last cycle, bpf = bpm / 60 / rate; a chunk's beat0 = beat + o x bpf, a
+    frame's beat0 + i x bpf"""
+    out = []
+    beat, last = 0.0, None
+    for c in range(cycles):
+        if last is not None:
+            beat = beat + last[0] * last[1]
+        bpf = bpm_of(c) * 1.0 / 60.0 / RATE
+        for o in range(0, n, 256):
+            beat0 = beat + o * bpf
+            for i in range(min(256, n - o)):
+                out.append(beat0 + i * bpf)
+        last = (n, bpf)
+    return out
+
+
+def lanes_setup(r, x=None, midi=True, channel=0):
+    z = r.add_zm("Lanes")
+    assert z >= 0
+    r.set_zm_param(z, "channel", channel)
+    m = None
+    if x is not None:
+        r.set_zm_expander(z, x)
+    elif midi:
+        m = r.add_midi_in()
+        r.set_zm_midi(z, m)
+    srcs = [r.add_zm_source(z, o) for o in zm.LANE_OUTPUTS]
+    assert all(s >= 0 for s in srcs)
+    return z, m, srcs
+
+
+def run_mono(r, m, srcs, ring, cycles, notes, bpm_of=lambda c: 120.0):
+    """notes {abs frame: [(bytes, record kwargs or None)]}: each note-on's record pushed in its cycle (before it
+    runs, as zynseq writes it before zynmod reads); returns the C values per source and the records' dicts by
+    frame and note. (The first cycle takes the ring: records from then on, notes from frame N)"""
+    assert min(notes) >= N
+    vals = {s: [] for s in srcs}
+    recs = {}
+    for c in range(cycles):
+        r.set_tempo(bpm_of(c))
+        f0 = c * N
+        for f, evs in sorted(notes.items()):
+            if f0 <= f < f0 + N:
+                for data, rec in evs:
+                    if rec is not None:
+                        assert ring.push(f, **rec)
+                        recs[(f, rec["note"])] = ring.rec[(ring.write - 1) % zynmod.LANES_RING_SIZE].to_dict()
+                    assert r.offline_midi(m, f - f0, bytes(data)) == 0
+        assert r.offline_process(N) == 0
+        for s in srcs:
+            vals[s] += r.offline_values(s, N)
+    return vals, recs
+
+
+RISE = [[0.0, 0, LINEAR, 0], [2.0, V, LINEAR, 0]]
+BENT = [[0.0, V, CURVE, -60], [1.5, 10000, STEP, 0], [3.0, 40000, CURVE, 90], [4.0, 0, LINEAR, 0]]
+STEPS = [[0.0, 20000, STEP, 0], [0.5, 50000, STEP, 0], [1.0, 5000, STEP, 0]]
+STRETCHED = [[0.0, 0, LINEAR, 0], [0.5, V, CURVE, 40], [1.0, 30000, LINEAR, 0]]
+
+
+@pytest.fixture
+def ring(offline):
+    ring = zynmod.LaneRing.new()
+    assert offline.set_lane_ring(ring) == 0
+    assert ring.reader == 1
+    yield ring
+    offline.set_lane_ring(None)
+    assert ring.reader == 0
+
+
+def test_mono_parity_by_beats_across_a_tempo_change(offline, ring):
+    """The newest note's curves (step, linear and curve segments, a stretched lane, a bipolar lane, rest values),
+    evaluated by the beats: 120 BPM, then 90 from cycle 30: frame by frame equal to LanesModel's"""
+    r = offline
+    r.set_tempo(120.0)
+    z, m, srcs = lanes_setup(r)
+    r.commit()
+    rec1 = dict(channel=0, note=60, lanes=[RISE, BENT, [], STEPS], steps_per_beat=4.0, duration=3.0,
+                bipolar=0b0010, rest=(0, 0, 30000, 0))
+    rec2 = dict(channel=0, note=64, lanes=[STRETCHED, [], [], []], steps_per_beat=4.0, duration=2.0,
+                stretch=0b0001, rest=(1000, 2000, 3000, 4000))
+    rec4 = dict(channel=0, note=62, lanes=[[], RISE, BENT, STEPS], steps_per_beat=2.0, duration=1.0,
+                bipolar=0b1100, rest=(65535, 0, 0, 0))
+    notes = {600: [(b"\x90\x3c\x64", rec1)], 7000: [(b"\x80\x3c\x00", None)],
+             9000: [(b"\x90\x40\x64", rec2)], 16001: [(b"\x90\x43\x64", None)],      # a note without a record
+             20000: [(b"\x90\x3e\x64", rec4)], 26000: [(b"\x80\x3e\x00", None)]}
+    cycles = 60
+    vals, recs = run_mono(r, m, srcs, ring, cycles, notes, bpm_of=lambda c: 120.0 if c < 30 else 90.0)
+    beats = renderer_beats(cycles, bpm_of=lambda c: 120.0 if c < 30 else 90.0)
+    model = zm.LanesModel()
+    starts = {600: recs[(600, 60)], 9000: recs[(9000, 64)], 16001: None, 20000: recs[(20000, 62)]}
+    for o, s in zip(zm.LANE_OUTPUTS, srcs):
+        model = zm.LanesModel()
+        py = []
+        for f in range(cycles * N):
+            if f in starts:
+                model.start(0, starts[f], beats[f])
+            py.append(model.value_at(o, beats[f]))
+        bad = [(f, a, b) for f, (a, b) in enumerate(zip(vals[s], py)) if a != b]
+        assert not bad, (o, bad[:5])
+    v1 = vals[srcs[0]]
+    assert v1[599] == 0.0 and v1[600] == 0.0 and v1[600 + 6000] == pytest.approx(0.5, abs=1e-9)  # 1 step: half
+    assert vals[srcs[1]][600] == 1.0                                       # bipolar lane 2 at its top
+    assert vals[srcs[2]][700] == pytest.approx(30000 / 65535)              # lane 3 without a curve: its rest
+    assert vals[srcs[0]][16001] == 1000 / 65535                            # no record: the rest values (rec2's)
+    info = r.lanes_info(z)
+    assert info["matched"] == 3 and info["unmatched"] == 1 and info["misses"] == 0 and info["late"] == 0
+    assert info["bipolar"] == 0b1100 and info["ring"] == 1 and info["ring_pushed"] == 3
+
+
+def test_tempo_change_keeps_the_curve_musical(offline, ring):
+    """A ramp over 4 steps reaches its end after 4 steps of the music, whatever the tempo did meanwhile"""
+    r = offline
+    r.set_tempo(120.0)
+    z, m, srcs = lanes_setup(r)
+    r.commit()
+    rec = dict(channel=0, note=60, lanes=[[[0.0, 0, LINEAR, 0], [4.0, V, LINEAR, 0]]], steps_per_beat=4.0,
+               duration=4.0)
+    bpm_of = lambda c: 120.0 if c < 10 else 60.0      # noqa: E731
+    vals, _ = run_mono(r, m, srcs, ring, 110, {N: [(b"\x90\x3c\x64", rec)]}, bpm_of=bpm_of)
+    beats = renderer_beats(110, bpm_of=bpm_of)
+    b0 = beats[N]
+    # one beat (4 steps) after the note-on: the frame where the beat passes b0 + 1
+    f_end = next(f for f, b in enumerate(beats) if b - b0 >= 1.0)
+    assert f_end > 10 * N + (24000 - 9 * N) * 2 - 2                        # slower after cycle 10
+    v = vals[srcs[0]]
+    assert v[f_end - 1] < 1.0 and v[f_end] == 1.0
+    assert v[10 * N] == pytest.approx(beats[10 * N] - b0, abs=1e-12)       # the value is the beat (1 beat = 1.0)
+
+
+def test_per_voice_each_voice_its_note_frame_exact(offline, ring):
+    """A chord in an MPE expander: each voice its own note's curve from its note-on's frame; a transposition
+    (the note-ons 2 semitones above the records) pairs by note order; parity with LanesModel per voice"""
+    r = offline
+    r.set_tempo(120.0)
+    x = expander(r, voices=4)
+    z, _, srcs = lanes_setup(r, x=x)
+    for s in srcs:
+        assert r.offline_capture_voices(s) == 0
+    r.commit()
+    levels = {60: 10000, 64: 30000, 67: 50000}
+    chord_frame, cycles = 700, 12
+    recs = {}
+    vals = {s: [[] for _ in range(4)] for s in srcs}
+    for c in range(cycles):
+        f0 = c * N
+        if f0 <= chord_frame < f0 + N:
+            for note, lvl in levels.items():
+                assert ring.push(chord_frame, channel=0, note=note,
+                                 lanes=[[[0.0, lvl, LINEAR, 0], [1.0, V - lvl, LINEAR, 0]], [[0.0, lvl, STEP, 0]]],
+                                 steps_per_beat=4.0, duration=2.0)
+                recs[note] = ring.rec[(ring.write - 1) % zynmod.LANES_RING_SIZE].to_dict()
+            for note in (69, 62, 66):            # transposed +2, sent in another order
+                assert r.offline_expander_midi(x, chord_frame - f0, bytes([0x90, note, 100])) == 0
+        assert r.offline_process(N) == 0
+        for s in srcs:
+            for v in range(4):
+                vals[s][v] += r.offline_voice_values(s, v, N)
+    beats = renderer_beats(cycles)
+    # the voices as the allocator gives them (in the input's order)
+    alloc = zm.PolyAllocator(4)
+    voice_of = {}
+    for note in (69, 62, 66):
+        for ev in alloc.note_on(note, 100):
+            if ev.kind == "on":
+                voice_of[note] = ev.voice
+    pair = {62: 60, 66: 64, 69: 67}               # by order
+    for o, s in zip(zm.LANE_OUTPUTS[:2], srcs[:2]):
+        for note, v in voice_of.items():
+            model = zm.LanesModel(zm.PolyAllocator(4))
+            model.start(v, recs[pair[note]], beats[chord_frame])
+            c_vals = vals[s][v]
+            assert c_vals[chord_frame] == levels[pair[note]] / 65535       # frame-exact: the curve's start
+            for f in range(chord_frame, cycles * N):
+                assert c_vals[f] == model.value_at(o, beats[f], v), (o, note, f)
+            assert math.isnan(c_vals[chord_frame - 1]) or c_vals[chord_frame - 1] == 0.0
+    info = r.lanes_info(z)
+    assert info["matched"] == 3 and info["mismatches"] == 0 and info["unmatched"] == 0
+
+
+def test_matching_misses_late_mismatch_and_other_channels(offline, ring):
+    """Records without their note-on are misses (counted when released, of the modulator's channel only); a
+    note-on one period after its record pairs (late); a chord with a note more than records pairs by note
+    number (a mismatch); the channel parameter takes records of that channel from any note-on channel"""
+    r = offline
+    r.set_tempo(120.0)
+    z, m, srcs = lanes_setup(r, channel=3)     # the chain's channel 3 (MIDI channel index 2)
+    r.commit()
+
+    def cycle(c, pushes=(), notes=()):
+        for f, note, chan in pushes:
+            assert ring.push(f, channel=chan, note=note, lanes=[[[0.0, note * 100, STEP, 0]]])
+        for f, data in notes:
+            assert r.offline_midi(m, f - c * N, bytes(data)) == 0
+        assert r.offline_process(N) == 0
+        return r.offline_values(srcs[0], N)
+
+    cycle(0)                                                       # (takes the ring)
+    cycle(1, pushes=[(N + 10, 60, 2), (N + 20, 61, 2), (N + 30, 62, 5)])   # no note-ons: 2 misses (5 isn't ours)
+    cycle(2)
+    cycle(3)
+    info = r.lanes_info(z)
+    assert info["misses"] == 2 and info["matched"] == 0
+    # late: the record in cycle 4, its note-on in cycle 5 one period later
+    cycle(4, pushes=[(4 * N + 40, 70, 2)])
+    v = cycle(5, notes=[(5 * N + 40, b"\x90\x46\x64")])
+    assert v[40] == 7000 / 65535
+    info = r.lanes_info(z)
+    assert info["matched"] == 1 and info["late"] == 1 and info["misses"] == 2
+    # a chord of three note-ons, two records (an extra note from a tool): by note number
+    v = cycle(6, pushes=[(6 * N + 100, 64, 2), (6 * N + 100, 67, 2)],
+              notes=[(6 * N + 100, b"\x92\x40\x64"), (6 * N + 100, b"\x92\x43\x64"), (6 * N + 100, b"\x92\x48\x64")])
+    info = r.lanes_info(z)
+    assert info["mismatches"] == 3 and info["matched"] == 3 and info["unmatched"] == 1
+    assert v[100] == 0.0       # mono: the newest note-on (72) has no record: the rest
+    cycle(7)
+    cycle(8)
+    assert r.lanes_info(z)["misses"] == 2
+
+
+def test_chord_pairs_by_order_and_ids(zmlib):
+    """The matching rules in Python (the parity reference): a chord transposed pairs by order; equal notes by
+    the producer's ids; a frame without records takes the last period's"""
+    recs = [{"frame": 100, "channel": 0, "note": n, "id": i} for i, n in enumerate((67, 60, 64))]
+    picks, st = zm.lanes_match(recs, [(100, 0, 71), (100, 0, 62), (100, 0, 66)])
+    assert [recs[p]["note"] for p in picks] == [67, 60, 64] and st["matched"] == 3 and not st["mismatches"]
+    picks, st = zm.lanes_match(recs, [(612, 0, 60)], period=512)
+    assert picks == [1] and st["late"] == 1 and st["mismatches"] == 1   # a period late, one of three: by note
+    picks, st = zm.lanes_match(recs[:1], [(612, 0, 67)], period=512)
+    assert picks == [0] and st["late"] == 1
+
+
+def test_ring_full_and_stale_records(offline):
+    """Records written while no renderer reads are stale: a ring attached later starts at its write index; a
+    full ring refuses records (zynseq counts them as dropped)"""
+    r = offline
+    ring = zynmod.LaneRing.new()
+    for i in range(zynmod.LANES_RING_SIZE):
+        assert ring.push(i, channel=0, note=60)
+    assert not ring.push(999, channel=0, note=60) and ring.dropped == 1
+    z, m, srcs = lanes_setup(r, channel=1)
+    r.commit()
+    assert r.set_lane_ring(ring) == 0
+    r.offline_process(N)
+    assert ring.read == ring.write                      # stale ones released at once
+    assert r.lanes_info(z)["misses"] == 0
+    r.set_lane_ring(None)
+    bad = zynmod.LaneRing.new()
+    bad.version = 99
+    assert r.set_lane_ring(bad) == -1
+
+
+def test_a_relocation_keeps_the_notes_place_in_its_curve(offline, ring):
+    """The transport starting (or a locate) after a note-on moves the renderer's beat clock: the note's curve
+    goes on from where it was (no restart, no jump), as LanesModel.relocate"""
+    r = offline
+    r.set_tempo(120.0)
+    z, m, srcs = lanes_setup(r)
+    r.commit()
+    rec = dict(channel=0, note=60, lanes=[[[0.0, 0, LINEAR, 0], [4.0, V, LINEAR, 0]]], steps_per_beat=4.0,
+               duration=4.0)
+    vals = []
+    for c in range(40):
+        if c == 1:
+            assert ring.push(N + 5, **rec)
+            assert r.offline_midi(m, 5, b"\x90\x3c\x64") == 0
+        if c == 6:
+            r.offline_transport(1, bar=3, beat=2, tick=0.0, bpm=120.0)     # rolling, far from the free beat
+        elif c > 6:
+            beats = 1.0 + (c - 6) * N / 24000.0
+            r.offline_transport(1, bar=3, beat=2 + int(beats) - 1, tick=(beats % 1.0) * 1920, bpm=120.0)
+        assert r.offline_process(N) == 0
+        vals += r.offline_values(srcs[0], N)
+    assert r.transport()["relocations"] >= 1
+    v = vals[N + 5:]
+    steps = [i / 6000.0 for i in range(len(v))]
+    for i in range(0, len(v), 97):
+        assert v[i] == pytest.approx(steps[i] / 4.0, abs=2e-3), i
+    assert all(b >= a - 1e-9 for a, b in zip(v, v[1:]))                    # no restart

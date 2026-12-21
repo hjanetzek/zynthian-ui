@@ -1,7 +1,10 @@
 /* zynmod's table swap under ThreadSanitizer / AddressSanitizer (tests/native/zynmod/test_stress.py):
  * a "callback" thread runs offline cycles while a configuration thread adds and removes slots,
- * commits, sets bases and depths and reads the monitor. Built from zynmod.c with -fsanitize. */
+ * commits, sets bases and depths and reads the monitor. Built from zynmod.c with -fsanitize.
+ * The clip lanes ring (zynlanes.h): a "zynseq" thread writes records while it has a reader, the
+ * configuration thread attaches and detaches it, the callback reads and matches them. */
 #include "zynmod.h"
+#include "../zynlanes.h"
 
 #include <pthread.h>
 #include <stdatomic.h>
@@ -31,6 +34,45 @@ static void* rt_thread(void* arg) {
     return NULL;
 }
 
+static zynlanes_ring lane_ring;
+static atomic_long lane_records;
+
+/* zynseq's side: a record per "note-on" while the ring has a reader (its frames near the callback's) */
+static void* lane_thread(void* arg) {
+    (void)arg;
+    unsigned seed = 13;
+    uint32_t frame = 0;
+    while (!atomic_load(&stop)) {
+        frame += 64;
+        if (!zynlanes_has_reader(&lane_ring))
+            continue;
+        zynlanes_record* r = zynlanes_reserve(&lane_ring);
+        if (!r)
+            continue;
+        r->frame = frame + (uint32_t)(rand_r(&seed) % 64);
+        r->channel = (uint8_t)(rand_r(&seed) % 4);
+        r->note = (uint8_t)(rand_r(&seed) % 128);
+        r->steps_per_beat = 4.0f;
+        r->duration = 1.0f + (float)(rand_r(&seed) % 4);
+        r->stretch = (uint8_t)(rand_r(&seed) % 16);
+        r->bipolar = (uint8_t)(rand_r(&seed) % 16);
+        for (int l = 0; l < ZYNLANES_LANES; ++l) {
+            int n = rand_r(&seed) % 8;
+            r->n_points[l] = (uint8_t)n;
+            r->rest[l] = (uint16_t)rand_r(&seed);
+            for (int k = 0; k < n; ++k) {
+                r->points[l][k].pos = 0.5f * (float)k;
+                r->points[l][k].value = (uint16_t)rand_r(&seed);
+                r->points[l][k].shape = (uint8_t)(rand_r(&seed) % 3);
+                r->points[l][k].curve = (int8_t)rand_r(&seed);
+            }
+        }
+        zynlanes_commit(&lane_ring);
+        atomic_fetch_add(&lane_records, 1);
+    }
+    return NULL;
+}
+
 static double frand(unsigned* seed) {
     return (double)rand_r(seed) / RAND_MAX;
 }
@@ -41,8 +83,10 @@ int main(int argc, char** argv) {
     if (zynmod_init_offline(48000, 256))
         return 2;
     zynmod_set_monitor_interval(64);
-    pthread_t th;
+    pthread_t th, lth;
+    zynlanes_init(&lane_ring);
     pthread_create(&th, NULL, rt_thread, NULL);
+    pthread_create(&lth, NULL, lane_thread, NULL);
     int srcs[64], tgts[128], binds[512], zms[32], midis[16], exps[4];
     int ns = 0, nt = 0, nb = 0, nz = 0, nm = 0, nx = 0;
     zynmod_range range = {-1.0, 1.0, 1, 0};
@@ -84,7 +128,7 @@ int main(int argc, char** argv) {
                parameters, MIDI inputs */
             double q = frand(&seed);
             if (q < 0.2 && nz < 30) {
-                int z = zynmod_zm_add(rand_r(&seed) % (ZYNMOD_ZM_SLEW + 1));
+                int z = zynmod_zm_add(rand_r(&seed) % (ZYNMOD_ZM_LANES + 1));
                 if (z >= 0)
                     zms[nz++] = z;
             } else if (q < 0.4 && nz && ns < 60) {
@@ -157,15 +201,22 @@ int main(int argc, char** argv) {
             zynmod_transport tp;
             zynmod_transport_info(&tp);
             zynmod_set_tempo(60.0 + frand(&seed) * 120.0, 1.0, 4);
+            /* the clip lanes ring attached or detached, a Lanes modulator's counters */
+            zynmod_set_lane_ring(rand_r(&seed) % 4 ? &lane_ring : NULL);
+            if (nz) {
+                zynmod_lanes_stats ls;
+                zynmod_lanes_info(zms[rand_r(&seed) % nz], &ls);
+            }
         }
     }
     zynmod_commit(1000);
     atomic_store(&stop, 1);
     pthread_join(th, NULL);
+    pthread_join(lth, NULL);
     zynmod_stats st;
     zynmod_get_stats(&st);
-    printf("ops %ld cycles %ld swaps %llu gen %u acked %u\n", ops, atomic_load(&cycles),
-           (unsigned long long)st.swaps, st.gen, st.acked_gen);
+    printf("ops %ld cycles %ld swaps %llu gen %u acked %u lane records %ld\n", ops, atomic_load(&cycles),
+           (unsigned long long)st.swaps, st.gen, st.acked_gen, atomic_load(&lane_records));
     zynmod_end();
     return st.gen == st.acked_gen ? 0 : 3;
 }

@@ -51,7 +51,7 @@ extern "C" {
 #endif
 
 /* The ABI version the Python wrapper checks (zynmod.py ZYNMOD_VERSION) */
-#define ZYNMOD_VERSION 9
+#define ZYNMOD_VERSION 10
 
 /* Limits (all memory is allocated before the callback uses it) */
 #define ZYNMOD_MAX_SOURCES 128  /* source slots: 0..ZYNMOD_MAX_CV_IN-1 CV inputs, the others ZM outputs (96: eight
@@ -91,7 +91,9 @@ enum { ZYNMOD_MAP_LINEAR = 0, ZYNMOD_MAP_LOG = 1, ZYNMOD_MAP_TOGGLE = 2, ZYNMOD_
 
 /* ZM modulators (zyngine/zynmod_modulators.py: the same maths, docs/zynmod.md "M2b") */
 enum { ZYNMOD_ZM_LFO = 0, ZYNMOD_ZM_RANDOM = 1, ZYNMOD_ZM_CC = 2, ZYNMOD_ZM_NOTE = 3, ZYNMOD_ZM_ENV = 4,
-       ZYNMOD_ZM_SLEW = 5 };
+       ZYNMOD_ZM_SLEW = 5,
+       ZYNMOD_ZM_LANES = 6      /* clip lanes: zynseq's per-note curves (zynlanes.h), outputs 0..3 = lanes 1..4 */
+};
 /* Their parameters: the controllers' values (zctrl units: phase in degrees, list indexes...), as the
    ZM engine's send_controller_value gets them */
 enum {
@@ -141,6 +143,25 @@ enum { ZYNMOD_ZO_GATE = 0, ZYNMOD_ZO_VELOCITY = 1, ZYNMOD_ZO_PITCH = 2, ZYNMOD_Z
        ZYNMOD_ZO_TIMBRE = 9,    /* the incoming CC74, 0..1 (MPE: the master's deviation from 64 added) */
        ZYNMOD_ZO_PRESSURE = 10  /* the incoming channel pressure, 0..1 (MPE: the member's + the master's) */
 };
+
+/* Clip lanes (docs/zynmod.md "Clip lanes"): the matching of zynseq's note-on records to a Lanes modulator's
+   note-ons (zynmod_lanes_info) */
+typedef struct {
+    int32_t slot;
+    int32_t ring;                   /* a ring is attached (zynmod_set_lane_ring) */
+    uint64_t matched;               /* note-ons that got their record */
+    uint64_t late;                  /* of which a period after the record (the graph order broke for a cycle) */
+    uint64_t unmatched;             /* note-ons without a record (a keyboard, a note a MIDI tool made): rest values */
+    uint64_t misses;                /* records of its channel no note-on took (a MIDI tool or note filter dropped
+                                       or changed the note, the graph order broke for longer) */
+    uint64_t mismatches;            /* note-ons at a frame whose records were more or fewer than its note-ons (a
+                                       chord or arpeggiator tool, a keyboard note at the same frame): paired by
+                                       note number instead of order */
+    uint32_t ring_pushed;           /* the ring's records so far (zynseq's) */
+    uint32_t ring_dropped;          /* note-ons zynseq couldn't write (the ring full: no reader cycles) */
+    int32_t bipolar;                /* the lanes' polarity now (a bit per lane: the newest record's) */
+    int32_t reserved;
+} zynmod_lanes_stats;
 
 /* MPE expanders (docs/zynmod.md "MPE expander"): a per-voice target's dimension */
 enum { ZYNMOD_MPE_PITCH = 0,    /* the member channel's pitch bend: the target's value in semitones */
@@ -366,6 +387,13 @@ const char* zynmod_midi_in_port(int slot);  /* "<client>:midi_in_N" */
    factor, its beats per bar); with a BBT position the transport's tempo x factor */
 void zynmod_set_tempo(double bpm, double factor, int beats_per_bar);
 int zynmod_transport_info(zynmod_transport* out);
+
+/* Clip lanes: zynseq's ring (getLaneRing(), zynlanes.h; NULL detaches). The callback takes its records from
+   the next cycle on; the ring's reader flag tells zynseq to write them. Returns 0, -1 for a ring of another
+   version */
+int zynmod_set_lane_ring(void* ring);
+/* A Lanes modulator's matching counters and the ring's (0, -1 not a Lanes modulator) */
+int zynmod_lanes_info(int zm, zynmod_lanes_stats* out);
 
 /* Bindings. rank: the order of the bindings of a target (the manager's order: the offsets
    sum in it, the last "set" binding wins). Returns the slot. */

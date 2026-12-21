@@ -402,6 +402,19 @@ static rt_tgt_state rt_tgt[ZYNMOD_MAX_TARGETS];
 static rt_area_state rt_area[ZYNMOD_MAX_AREAS];
 static zm_state rt_zm[ZYNMOD_MAX_ZM];
 
+/* Clip lanes (zynlanes.h, docs/zynmod.md "Clip lanes"): zynseq's ring of note-on records. The callback keeps
+   the records of this cycle and the last one ([lr_prev, lr_end)); a record is matched (per Lanes modulator:
+   a bit per ZM slot) to the note-on the modulator sees at its frame, or a period later; the last cycle's are
+   released at the next cycle's start (unmatched ones of a modulator's channel are its misses) */
+static _Atomic(zynlanes_ring*) lane_ring_req = NULL;    /* the configuration side's */
+static zynlanes_ring* lr_ring = NULL;                  /* the callback's */
+static uint32_t lr_prev, lr_cur, lr_end;               /* the last cycle's records, this cycle's, the end */
+static uint32_t lr_nframes_prev, lr_nframes;           /* the last cycle's period, this one's */
+static uint32_t lr_matched[ZYNLANES_RING_SIZE];        /* a bit per ZM slot */
+static _Atomic uint64_t ls_matched[ZYNMOD_MAX_ZM], ls_late[ZYNMOD_MAX_ZM], ls_unmatched[ZYNMOD_MAX_ZM],
+    ls_misses[ZYNMOD_MAX_ZM], ls_mismatches[ZYNMOD_MAX_ZM];
+static _Atomic int32_t ls_bip[ZYNMOD_MAX_ZM];
+
 /* An MPE expander's callback state (survives swaps; reset with a new epoch) */
 #define XV ZYNMOD_ZM_MAX_VOICES
 #define X_MAX_VEV 512           /* voice events per cycle */
@@ -486,6 +499,7 @@ typedef struct {
     uint32_t n;             /* this cycle's frames */
     uint32_t relocations;
     double last_error;
+    double jump;            /* this cycle's relocation: the new beat - the predicted one (0: none) */
 } rt_transport_state;
 static rt_transport_state rt_tp;
 static _Atomic uint64_t tp_pub_beat, tp_pub_bpm, tp_pub_err;
@@ -1138,11 +1152,14 @@ static void transport_cycle(uint32_t nframes) {
         bpb = 1;
     double pred = rt_tp.init ? rt_tp.beat + rt_tp.n * rt_tp.bpf : 0.0;
     double beat = pred, corr = 0.0;
+    rt_tp.jump = 0.0;
     if (rolling && bbt) {
         rt_tp.bpm_bbt = bpm_t * factor;
         double err = T - pred;
         if (!rt_tp.init || !(rt_tp.rolling && rt_tp.bbt) || fabs(err) > TP_JUMP) {
             beat = T;
+            if (rt_tp.init)
+                rt_tp.jump = T - pred;
             rt_tp.relocations++;
         } else {
             double gain = nframes / (TP_SETTLE_S * rt_rate);
@@ -1998,6 +2015,134 @@ static void x_release_removed(const table* old, const table* t, uint32_t nframes
     }
 }
 
+/* ---- Clip lanes: the ring's records and their matching ---- */
+
+/* A Lanes modulator's channel filter: its channel parameter (1..16, its chain's), 0: any (then a record
+   matches note-ons of its own channel only) */
+static inline int lanes_channel(const t_zm* tz) {
+    double c = ad_load(&zm_par[tz->slot][ZYNMOD_ZP_CHANNEL]);
+    return c >= 1.0 && c <= 16.0 ? (int)c : 0;
+}
+
+/* The cycle's start: the ring attached or detached, the last cycle's records released (their misses
+   counted), this cycle's taken (the producer ran before us in this cycle) */
+static void lanes_cycle(const table* t, uint32_t nframes) {
+    zynlanes_ring* ring = atomic_load_explicit(&lane_ring_req, memory_order_acquire);
+    if (ring != lr_ring) {
+        lr_ring = ring;
+        if (ring) {
+            /* (records written before: stale) */
+            lr_prev = lr_cur = lr_end = zynlanes_written(ring);
+            zynlanes_release(ring, lr_end);
+        }
+        lr_nframes = nframes;
+    }
+    if (!lr_ring)
+        return;
+    for (uint32_t i = lr_prev; i != lr_cur; ++i) {
+        const zynlanes_record* r = zynlanes_at(lr_ring, i);
+        uint32_t m = lr_matched[i & (ZYNLANES_RING_SIZE - 1)];
+        for (int z = 0; t && z < t->n_zm; ++z) {
+            const t_zm* tz = &t->zm[z];
+            if (tz->kind != ZYNMOD_ZM_LANES || ((m >> tz->slot) & 1u))
+                continue;
+            int c = lanes_channel(tz);
+            if (c == 0 || c - 1 == r->channel)
+                atomic_fetch_add_explicit(&ls_misses[tz->slot], 1, memory_order_relaxed);
+        }
+    }
+    zynlanes_release(lr_ring, lr_cur);
+    lr_prev = lr_cur;
+    lr_cur = lr_end;
+    lr_end = zynlanes_written(lr_ring);
+    if (lr_end - lr_prev > ZYNLANES_RING_SIZE)
+        lr_end = lr_prev + ZYNLANES_RING_SIZE;     /* (can't be: the producer stops at the read index) */
+    for (uint32_t i = lr_cur; i != lr_end; ++i)
+        lr_matched[i & (ZYNLANES_RING_SIZE - 1)] = 0;
+    lr_nframes_prev = lr_nframes;
+    lr_nframes = nframes;
+}
+
+#define LANES_MAX_EV X_MAX_VEV
+/* A chunk's note-ons as the matcher sees them: frame in the chunk, channel, note, a note-on at all */
+typedef struct {
+    uint32_t frame;
+    uint8_t chan, note, on;
+} lanes_ev;
+
+/* Match a Lanes modulator's note-ons of a chunk (frame: its first frame) to the records: out[e] the record of
+   event e (NULL: none). The note-ons at one frame (of the record's channel) pair with the records at that frame
+   by note order (a transposition keeps the order); with more or fewer records than note-ons, by note number
+   (a mismatch). A frame without records: the records a period earlier (late). */
+static void lanes_match(const t_zm* tz, uint64_t frame, const lanes_ev* ev, int n_ev,
+                        const zynlanes_record** out) {
+    int slot = tz->slot, chan = lanes_channel(tz);
+    uint32_t bit = 1u << slot;
+    for (int e = 0; e < n_ev; ++e) {
+        out[e] = NULL;
+        if (!ev[e].on)
+            continue;
+        if (!lr_ring) {
+            atomic_fetch_add_explicit(&ls_unmatched[slot], 1, memory_order_relaxed);
+            continue;
+        }
+        /* its rank among the note-ons at its frame (by note, then order) and their number */
+        int k = 0, rank = 0;
+        for (int g = 0; g < n_ev; ++g) {
+            if (!ev[g].on || ev[g].frame != ev[e].frame || (!chan && ev[g].chan != ev[e].chan))
+                continue;
+            ++k;
+            if (ev[g].note < ev[e].note || (ev[g].note == ev[e].note && g < e))
+                ++rank;
+        }
+        int rc = chan ? chan - 1 : ev[e].chan;
+        uint32_t F = (uint32_t)(frame + ev[e].frame);
+        for (int pass = 0; pass < 2 && !out[e]; ++pass) {
+            uint32_t target = pass ? F - lr_nframes_prev : F;
+            if (pass && !lr_nframes_prev)
+                break;
+            /* the records at that frame, sorted by note and id (a chord: a few) */
+            uint32_t cand[64];
+            int nc = 0;
+            for (uint32_t i = lr_prev; i != lr_end && nc < 64; ++i) {
+                const zynlanes_record* r = zynlanes_at(lr_ring, i);
+                if (r->frame != target || r->channel != rc)
+                    continue;
+                int j = nc++;
+                while (j > 0) {
+                    const zynlanes_record* q = zynlanes_at(lr_ring, cand[j - 1]);
+                    if (q->note < r->note || (q->note == r->note && q->id <= r->id))
+                        break;
+                    cand[j] = cand[j - 1];
+                    --j;
+                }
+                cand[j] = i;
+            }
+            if (!nc)
+                continue;
+            int pick = -1;
+            if (nc == k) {
+                pick = rank;
+            } else {
+                atomic_fetch_add_explicit(&ls_mismatches[slot], 1, memory_order_relaxed);
+                for (int j = 0; j < nc && pick < 0; ++j)
+                    if (zynlanes_at(lr_ring, cand[j])->note == ev[e].note &&
+                        !(lr_matched[cand[j] & (ZYNLANES_RING_SIZE - 1)] & bit))
+                        pick = j;
+            }
+            if (pick < 0)
+                continue;
+            lr_matched[cand[pick] & (ZYNLANES_RING_SIZE - 1)] |= bit;
+            out[e] = zynlanes_at(lr_ring, cand[pick]);
+            atomic_fetch_add_explicit(&ls_matched[slot], 1, memory_order_relaxed);
+            if (pass)
+                atomic_fetch_add_explicit(&ls_late[slot], 1, memory_order_relaxed);
+        }
+        if (!out[e])
+            atomic_fetch_add_explicit(&ls_unmatched[slot], 1, memory_order_relaxed);
+    }
+}
+
 static void process_table(const table* t, uint32_t nframes, uint64_t frame) {
     float* in[ZYNMOD_MAX_SOURCES];
     float* out[ZYNMOD_MAX_TARGETS];
@@ -2060,6 +2205,14 @@ static void process_table(const table* t, uint32_t nframes, uint64_t frame) {
     if (t->n_zm) {
         transport_cycle(nframes);
         read_midi(t, nframes);
+        if (rt_tp.jump != 0.0) {
+            /* clip lanes: a relocation (the transport started, a locate) moves the beat clock; the notes
+               sounding keep their place in their curves (LanesModel.relocate) */
+            for (int z = 0; z < t->n_zm; ++z)
+                if (t->zm[z].kind == ZYNMOD_ZM_LANES)
+                    for (int v = 0; v < ZYNMOD_ZM_MAX_VOICES; ++v)
+                        rt_zm[t->zm[z].slot].lane[v].beat_on += rt_tp.jump;
+        }
     }
     for (int x = 0; x < t->n_exp; ++x)
         x_cycle_begin(t, x, nframes);
@@ -2085,6 +2238,7 @@ static void process_table(const table* t, uint32_t nframes, uint64_t frame) {
             const t_zm* tz = &t->zm[z];
             zm_params prm;
             prm.pv_in = NULL;
+            prm.lane_rec = NULL;
             for (int p = 0; p < ZYNMOD_ZP_COUNT; ++p) {
                 prm.base[p] = zbase[z][p];
                 prm.pv[p] = NULL;
@@ -2124,6 +2278,24 @@ static void process_table(const table* t, uint32_t nframes, uint64_t frame) {
                     }
                     prm.pv_in = slew_rows;
                 }
+                if (tz->kind == ZYNMOD_ZM_LANES) {
+                    /* clip lanes: the voices' note-ons (their ONs) matched to the records */
+                    static lanes_ev lev[LANES_MAX_EV];
+                    static const zynlanes_record* lrec[LANES_MAX_EV];
+                    int nl = x->n_cvev < LANES_MAX_EV ? x->n_cvev : LANES_MAX_EV;
+                    for (int e = 0; e < nl; ++e) {
+                        const zm_voice_event* ve = &x->cvev[e].ev;
+                        lev[e].frame = x->cvev[e].frame;
+                        lev[e].chan = ve->chan & 0x0F;
+                        lev[e].note = ve->note;
+                        lev[e].on = ve->kind == ZM_VEV_ON;
+                    }
+                    lanes_match(tz, frame + o, lev, nl, lrec);
+                    prm.lane_rec = lrec;
+                    zm_render_poly(tz->kind, &rt_zm[tz->slot], &prm, &ck, x->cvev, nl, x->voices, x->active, n,
+                                   pouts, pfv);
+                    atomic_store_explicit(&ls_bip[tz->slot], rt_zm[tz->slot].lane_bip, memory_order_relaxed);
+                } else
                 zm_render_poly(tz->kind, &rt_zm[tz->slot], &prm, &ck, x->cvev, x->n_cvev, x->voices, x->active, n,
                                pouts, pfv);
                 for (int q = 0; q < ZYNMOD_ZM_OUTPUTS; ++q) {
@@ -2133,7 +2305,8 @@ static void process_table(const table* t, uint32_t nframes, uint64_t frame) {
                     int ps = t->src[s].pslot;
                     for (int v = 0; v < ZYNMOD_ZM_MAX_VOICES; ++v)
                         pvvalid[ps][v] = (x->active >> v) & 1u ? pfv[v * ZYNMOD_ZM_OUTPUTS + q] : (int)n;
-                    int bip = zm_bipolar(tz->kind, q, &prm);
+                    int bip = tz->kind == ZYNMOD_ZM_LANES ? zm_lanes_bipolar(&rt_zm[tz->slot], q)
+                                                           : zm_bipolar(tz->kind, q, &prm);
                     zm_ranges[s].vmin = bip ? -1.0 : 0.0;
                     zm_ranges[s].vmax = 1.0;
                     zm_ranges[s].bipolar = bip;
@@ -2177,12 +2350,28 @@ static void process_table(const table* t, uint32_t nframes, uint64_t frame) {
             for (int q = 0; q < ZYNMOD_ZM_OUTPUTS; ++q)
                 if (tz->out_src[q] >= 0)
                     outs[q] = nbuf[tz->out_src[q]];
+            if (tz->kind == ZYNMOD_ZM_LANES) {
+                /* clip lanes, mono: the chain's note-ons matched to the records (the newest note's curves) */
+                static lanes_ev lev[ZYNMOD_MIDI_EVENTS];
+                static const zynlanes_record* lrec[ZYNMOD_MIDI_EVENTS];
+                for (int e = 0; e < n_ev; ++e) {
+                    lev[e].frame = ev[e].frame;
+                    lev[e].chan = ev[e].status & 0x0F;
+                    lev[e].note = ev[e].d1 & 0x7F;
+                    lev[e].on = (ev[e].status & 0xF0) == 0x90 && (ev[e].d2 & 0x7F) > 0;
+                }
+                lanes_match(tz, frame + o, lev, n_ev, lrec);
+                prm.lane_rec = lrec;
+            }
             zm_render(tz->kind, &rt_zm[tz->slot], &prm, &ck, ev, n_ev, n, outs, fv);
+            if (tz->kind == ZYNMOD_ZM_LANES)
+                atomic_store_explicit(&ls_bip[tz->slot], rt_zm[tz->slot].lane_bip, memory_order_relaxed);
             for (int q = 0; q < ZYNMOD_ZM_OUTPUTS; ++q) {
                 int s = tz->out_src[q];
                 if (s < 0)
                     continue;
-                int bip = zm_bipolar(tz->kind, q, &prm);
+                int bip = tz->kind == ZYNMOD_ZM_LANES ? zm_lanes_bipolar(&rt_zm[tz->slot], q)
+                                                       : zm_bipolar(tz->kind, q, &prm);
                 zm_ranges[s].vmin = bip ? -1.0 : 0.0;
                 zm_ranges[s].vmax = 1.0;
                 zm_ranges[s].bipolar = bip;
@@ -2225,6 +2414,7 @@ static void run_cycle(uint32_t nframes, uint64_t frame) {
     if (order_out)
         memset(jack_port_get_buffer(order_out, nframes), 0, nframes * sizeof(float));
     take_pending((uint32_t)frame, nframes);
+    lanes_cycle(current, nframes);
     if (current)
         process_table(current, nframes, frame);
     uint64_t dt = now_ns() - t0;
@@ -2466,6 +2656,11 @@ void zynmod_end(void) {
         client = NULL;
     }
     release_all_locked();
+    /* (the callback is gone: zynseq stops writing records) */
+    zynlanes_ring* lring = atomic_exchange(&lane_ring_req, NULL);
+    if (lring)
+        zynlanes_set_reader(lring, 0);
+    lr_ring = NULL;
     for (int i = 0; i < ZYNMOD_MAX_AREAS; ++i)
         if (areas[i].mem)
             unmap_area(&areas[i]);
@@ -3008,7 +3203,7 @@ static int slot_free_zm(int i) {
 }
 
 int zynmod_zm_add(int kind) {
-    if (kind < ZYNMOD_ZM_LFO || kind > ZYNMOD_ZM_SLEW)
+    if (kind < ZYNMOD_ZM_LFO || kind > ZYNMOD_ZM_LANES)
         return -2;
     pthread_mutex_lock(&cfg_lock);
     int slot = -1;
@@ -3029,6 +3224,12 @@ int zynmod_zm_add(int kind) {
             ad_store(&zm_par[slot][p], zm_defaults[p]);
         if (kind == ZYNMOD_ZM_ENV || kind == ZYNMOD_ZM_NOTE)
             ad_store(&zm_par[slot][ZYNMOD_ZP_POLARITY], 1.0);
+        atomic_store(&ls_matched[slot], 0);
+        atomic_store(&ls_late[slot], 0);
+        atomic_store(&ls_unmatched[slot], 0);
+        atomic_store(&ls_misses[slot], 0);
+        atomic_store(&ls_mismatches[slot], 0);
+        atomic_store(&ls_bip[slot], 0);
         atomic_fetch_add(&zm_epoch[slot], 1);
         dirty = 1;
     }
@@ -3354,6 +3555,48 @@ int zynmod_expander_info(int slot, zynmod_expander_stats* out) {
         out->voice_state[v] = atomic_load(&xs_state[slot][v]);
     }
     pthread_mutex_unlock(&cfg_lock);
+    return 0;
+}
+
+int zynmod_set_lane_ring(void* ring) {
+    zynlanes_ring* r = (zynlanes_ring*)ring;
+    if (r && (r->version != ZYNLANES_VERSION || r->size != ZYNLANES_RING_SIZE))
+        return -1;
+    pthread_mutex_lock(&cfg_lock);
+    zynlanes_ring* old = atomic_load(&lane_ring_req);
+    if (old != r) {
+        if (old)
+            zynlanes_set_reader(old, 0);
+        atomic_store(&lane_ring_req, r);
+        if (r)
+            zynlanes_set_reader(r, 1);
+    }
+    pthread_mutex_unlock(&cfg_lock);
+    return 0;
+}
+
+int zynmod_lanes_info(int zm, zynmod_lanes_stats* out) {
+    if (zm < 0 || zm >= ZYNMOD_MAX_ZM || !out)
+        return -1;
+    pthread_mutex_lock(&cfg_lock);
+    int ok = zms[zm].used && zms[zm].kind == ZYNMOD_ZM_LANES;
+    pthread_mutex_unlock(&cfg_lock);
+    if (!ok)
+        return -1;
+    memset(out, 0, sizeof *out);
+    zynlanes_ring* r = atomic_load(&lane_ring_req);
+    out->slot = zm;
+    out->ring = r != NULL;
+    out->matched = atomic_load(&ls_matched[zm]);
+    out->late = atomic_load(&ls_late[zm]);
+    out->unmatched = atomic_load(&ls_unmatched[zm]);
+    out->misses = atomic_load(&ls_misses[zm]);
+    out->mismatches = atomic_load(&ls_mismatches[zm]);
+    out->bipolar = atomic_load(&ls_bip[zm]);
+    if (r) {
+        out->ring_pushed = __atomic_load_n(&r->pushed, __ATOMIC_RELAXED);
+        out->ring_dropped = __atomic_load_n(&r->dropped, __ATOMIC_RELAXED);
+    }
     return 0;
 }
 

@@ -357,15 +357,24 @@ import jack, random
 src_client = jack.Client("zynmod_rtcheck_notes")
 src_out = src_client.midi_outports.register("out")
 rng = random.Random(1)
+# the clip lanes ring (zynlanes.h): a record per note-on the client sends, as zynseq writes them
+lane_ring = zynmod.LaneRing.new()
+LANE = [[0.0, 0, 1, 0], [1.0, 65535, 2, 50], [2.0, 30000, 0, 0], [3.0, 1000, 1, 0]]
 @src_client.set_process_callback
 def _notes(nframes):
     src_out.clear_buffer()
+    f0 = src_client.last_frame_time
     for f in sorted(rng.randrange(nframes) for k in range(6)):
         st = rng.choice((0x90, 0x80, 0xD0, 0xE0, 0xB0)) | rng.randrange(3)
         d1 = rng.choice((64, 74, 123)) if st & 0xF0 == 0xB0 else rng.randrange(36, 84)
-        src_out.write_midi_event(f, bytes([st, d1, rng.randrange(1, 128)]))
+        d2 = rng.randrange(1, 128)
+        if st & 0xF0 == 0x90 and lane_ring.reader and rng.random() < 0.9:
+            lane_ring.push(f0 + f, st & 0x0F, d1, lanes=[LANE, LANE[:2], [], LANE[1:]], bipolar=2, stretch=4)
+        src_out.write_midi_event(f, bytes([st, d1, d2]))
 src_client.activate()
 r.set_area_order(area, 1)
+assert r.set_lane_ring(lane_ring) == 0
+LANES = {"matched": 0, "misses": 0}
 for k in range(4):
     srcs = [r.add_cv_source(zynmod.make_range(-1, 1)) for _ in range(8)]
     tgts = [r.add_cv_target(m if i % 2 else lm, 0.1) for i in range(8)]
@@ -376,7 +385,7 @@ for k in range(4):
     binds += [r.add_binding(s, t, 0.5, "linear", "modulate") for s in srcs[:2] for t in tgts[8:]]
     # ZM modulators (M2b): every kind, a MIDI input, their outputs to targets, a cascade
     mi = r.add_midi_in()
-    zms = [r.add_zm(kind) for kind in ("LFO", "Random", "CC", "Note", "LFO", "Envelope", "Slew")]
+    zms = [r.add_zm(kind) for kind in ("LFO", "Random", "CC", "Note", "LFO", "Envelope", "Slew", "Lanes")]
     for z in zms:
         r.set_zm_midi(z, mi)
     r.set_zm_param(zms[0], "sync", 1)
@@ -429,6 +438,9 @@ for k in range(4):
         r.remove_source(s)
     for t in tgts:
         r.remove_target(t)
+    li = r.lanes_info(zms[7])
+    LANES["matched"] += li["matched"]
+    LANES["misses"] += li["misses"]
     for z in zms:
         r.remove_zm(z)
     r.remove_midi_in(mi)
@@ -441,7 +453,8 @@ lib.zynmod_set_rt_probe(None)
 src_client.deactivate()
 print(json.dumps({"allocs": shim.rtcheck_allocs(), "frees": shim.rtcheck_frees(), "probes": shim.rtcheck_probes(),
                   "cycles": st["cycles"], "swaps": st["swaps"], "records": r.area_info(area)["records"],
-                  "expander_events": EXP_EVENTS}))
+                  "expander_events": EXP_EVENTS, "lanes_matched": LANES["matched"], "lanes_misses": LANES["misses"],
+                  "lane_records": lane_ring.pushed}))
 r.stop()
 """
 
@@ -449,7 +462,8 @@ r.stop()
 def test_the_callback_never_allocates(zmlib, jack_server, tmp_path):
     """Allocations on the callback's thread while it runs (the RT probe marks it), counted by an
     LD_PRELOAD shim, in a child process on the session's jackd (real time, not freewheel): table swaps,
-    base and depth changes, monitor reads, slots added and removed, ring targets written and released"""
+    base and depth changes, monitor reads, slots added and removed, ring targets written and released, the
+    clip lanes ring read and its records matched per voice"""
     cc = shutil.which("cc") or shutil.which("gcc")
     if cc is None:
         pytest.skip("no C compiler")
@@ -465,4 +479,5 @@ def test_the_callback_never_allocates(zmlib, jack_server, tmp_path):
     out = json.loads(res.stdout.strip().splitlines()[-1])
     assert out["probes"] > 50 and out["swaps"] >= 8, out
     assert out["records"] > 0 and out["expander_events"] > 0, out
+    assert out["lane_records"] > 0 and out["lanes_matched"] > 0, out
     assert out["allocs"] == 0 and out["frees"] == 0, out

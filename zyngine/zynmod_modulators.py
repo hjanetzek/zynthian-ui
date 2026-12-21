@@ -1216,3 +1216,172 @@ class SlewModel(Modulator):
         if not self.bipolar:
             y = 0.0 if y < 0.0 else (1.0 if y > 1.0 else y)
         return y
+
+
+# ---- Clip lanes (zynlibs/zynlanes.h, docs/zynmod.md "Clip lanes") ----
+
+LANES = 4
+LANE_OUTPUTS = ("lane1", "lane2", "lane3", "lane4")
+LANE_VALUE_MAX = 65535.0
+LANE_CURVE_K = 6.0
+LANE_SHAPE_STEP, LANE_SHAPE_LINEAR, LANE_SHAPE_CURVE = 0, 1, 2
+
+
+def lane_segment(a, b, pos):
+    """A segment's value 0..1 from breakpoint a to b ([pos, value, shape, curve]) at pos: zynseq notelanes.py
+    note_lane_segment, as zynmod_zm.c lane_segment computes it"""
+    va, vb = a[1] / LANE_VALUE_MAX, b[1] / LANE_VALUE_MAX
+    span = b[0] - a[0]
+    if a[2] == LANE_SHAPE_STEP or span <= 0.0:
+        return vb if pos >= b[0] else va
+    x = (pos - a[0]) / span
+    x = 0.0 if x < 0.0 else (1.0 if x > 1.0 else x)
+    if a[2] == LANE_SHAPE_CURVE and a[3] != 0:
+        c = a[3] / 127.0
+        k = LANE_CURVE_K * abs(c)
+        den = 1.0 - math.exp(-k)
+        if c > 0.0:
+            x = (1.0 - math.exp(-k * x)) / den
+        else:
+            x = 1.0 - (1.0 - math.exp(-k * (1.0 - x))) / den
+    return va + (vb - va) * x
+
+
+def lane_value(points, steps, duration, stretch, rest):
+    """A lane's value 0..1 at steps from the note's start (zm_lane_value): rest without breakpoints"""
+    if not points:
+        return rest
+    pos = steps
+    if stretch:
+        pos = steps / duration if duration > 0.0 else 0.0
+    if pos <= points[0][0]:
+        return points[0][1] / LANE_VALUE_MAX
+    if pos >= points[-1][0]:
+        return points[-1][1] / LANE_VALUE_MAX
+    i = 1
+    while i < len(points) and points[i][0] <= pos:
+        i += 1
+    return lane_segment(points[i - 1], points[i], pos)
+
+
+class LaneVoice:
+    """A voice's note curves (zm_lane_voice): its record (None: the rest values) and the beat of its note-on"""
+
+    __slots__ = ("record", "beat_on")
+
+    def __init__(self):
+        self.record = None
+        self.beat_on = 0.0
+
+
+class LanesModel(Modulator):
+    """Clip lanes: the step sequencer's per-note curves (zynseq note lanes) as sources "lane1".."lane4". zynseq
+    writes a record per note-on it plays (the curves, the pattern's steps per beat and lane definitions); the
+    renderer matches it to the note-on at its frame (lanes_match) and evaluates the curves by the transport's
+    beats since that note-on: steps = (beat - beat_on) x steps per beat (exact under tempo changes; a relocation of
+    the beat clock, e.g. the transport starting after the note-on, moves beat_on along: relocate), the value
+    held after the last breakpoint, through the release, until the voice's next note. Mono the newest note's
+    (its record, or the rest values for a note without one), per voice in an MPE expander (each voice its own
+    note's). A lane without breakpoints and a note without a record give the lane's rest value; the polarity
+    (bipolar: -1..1) and the rest values are the newest record's (the pattern's lane definitions).
+
+    Only the renderer sees zynseq's records: without it (Python's fallback) the outputs are the rest values.
+    The model is the parity reference of zynmod_zm.c (records are dicts: LaneRecord.to_dict())."""
+
+    kind = "lanes"
+    outputs = LANE_OUTPUTS
+
+    def __init__(self, allocator=None):
+        self.bip = 0                    # a bit per lane (the newest record's)
+        self.rest = [0.0] * LANES       # 0..1
+        super().__init__(allocator)
+
+    def new_voice(self):
+        return LaneVoice()
+
+    @property
+    def notes_wanted(self):
+        return False    # (its notes come with records from the renderer)
+
+    def is_bipolar(self, output="lane1"):
+        i = LANE_OUTPUTS.index(output) if output in LANE_OUTPUTS else 0
+        return bool((self.bip >> i) & 1)
+
+    def start(self, voice, record, beat):
+        """A note-on of voice at beat with its record (None: unmatched, the rest values)"""
+        v = self.voices[voice]
+        v.record = record
+        if record is None:
+            return
+        v.beat_on = beat
+        self.bip = int(record["bipolar"]) & 0xF
+        self.rest = [r / LANE_VALUE_MAX for r in record["rest"]]
+
+    def relocate(self, delta):
+        """The renderer's beat clock jumped by delta (the transport started, a locate): the notes sounding keep
+        their place in their curves"""
+        for v in self.voices:
+            v.beat_on += delta
+
+    def value_at(self, output, beat, voice=0):
+        """The output's value at a transport beat"""
+        lane = LANE_OUTPUTS.index(output)
+        v = self.voices[voice]
+        r = v.record
+        steps = (beat - v.beat_on) * r["steps_per_beat"] if r is not None else 0.0
+        if steps < 0.0:
+            steps = 0.0
+        x = self.rest[lane]
+        if r is not None:
+            x = lane_value(r["lanes"][lane], steps, r["duration"], (r["stretch"] >> lane) & 1, self.rest[lane])
+        return 2.0 * x - 1.0 if (self.bip >> lane) & 1 else x
+
+    def value(self, output, t, voice=0):
+        """(Python without the renderer: no records, the rest values)"""
+        lane = LANE_OUTPUTS.index(output) if output in LANE_OUTPUTS else 0
+        x = self.rest[lane]
+        return 2.0 * x - 1.0 if (self.bip >> lane) & 1 else x
+
+
+def lanes_match(records, note_ons, chan=0, period=0):
+    """The renderer's matching (zynmod.c lanes_match) of a chunk's note-ons to the live records. records: dicts
+    ("frame", "channel", "note", "id"); note_ons: [(frame, channel, note)] (absolute frames, in event order);
+    chan: the modulator's channel 1..16 (records of that channel pair with any note-on it sees), 0 any (a
+    record pairs with note-ons of its own channel); period: the last cycle's frames (a note-on that late still
+    pairs). Returns ([record index or None per note-on], {"matched", "late", "unmatched", "mismatches"}).
+
+    The note-ons at one frame pair with the records at that frame by note order (a transposition keeps the
+    order); with more or fewer records than note-ons, by note number (a mismatch: a chord or arpeggiator tool, a
+    keyboard note at the same frame)."""
+    taken = set()
+    out = []
+    stats = {"matched": 0, "late": 0, "unmatched": 0, "mismatches": 0}
+    for e, (frame, ch, note) in enumerate(note_ons):
+        group = [(n, g) for g, (f, c, n) in enumerate(note_ons) if f == frame and (chan or c == ch)]
+        rank = sum(1 for n, g in group if n < note or (n == note and g < e))
+        rc = chan - 1 if chan else ch
+        pick = None
+        for late in (False, True):
+            if late and not period:
+                break
+            target = (frame - period if late else frame) & 0xFFFFFFFF
+            cands = sorted((i for i, r in enumerate(records) if r["frame"] == target and r["channel"] == rc),
+                           key=lambda i: (records[i]["note"], records[i]["id"]))
+            if not cands:
+                continue
+            if len(cands) == len(group):
+                pick = cands[rank]
+            else:
+                stats["mismatches"] += 1
+                pick = next((i for i in cands if records[i]["note"] == note and i not in taken), None)
+            if pick is None:
+                continue
+            taken.add(pick)
+            stats["matched"] += 1
+            if late:
+                stats["late"] += 1
+            break
+        if pick is None:
+            stats["unmatched"] += 1
+        out.append(pick)
+    return out, stats

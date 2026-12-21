@@ -68,15 +68,15 @@ def test_unpermitted_steps_per_beat_is_ignored(pat, steps_per_beat):
     check_pattern(pat, steps_per_beat=4, beats=5)
 
 
-@pytest.mark.xfail(strict=True, reason="pattern.cpp Pattern::setStepsPerBeat declares `float fScale` again inside the "
-                                       "else branch, shadowing the outer one, so the 'Move events' loop always "
-                                       "scales by 1.0 and notes keep their step index (they move in musical time)")
 def test_changing_steps_per_beat_keeps_notes_at_the_same_musical_time(pat):
     """A note on step 2 of 4-per-beat (half a beat in) should be on step 4 of 8-per-beat, twice as long in steps."""
     pat.addNote(2, 60, 100, 2.0, 0.0)
     pat.setStepsPerBeat(8)
     assert pat.getNoteVelocity(4, 60) == 100
     assert pat.getNoteDuration(4, 60) == 4.0
+    pat.setStepsPerBeat(4)                           # and back
+    assert pat.getNoteVelocity(2, 60) == 100
+    assert pat.getNoteDuration(2, 60) == 2.0
 
 
 # --- notes --------------------------------------------------------------------------------------------------

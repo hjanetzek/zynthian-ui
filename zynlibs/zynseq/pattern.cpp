@@ -714,7 +714,7 @@ bool Pattern::setStepsPerBeat(uint32_t value) {
     if (m_nStepsPerBeat == 0 || m_nStepsPerBeat > PPQN_INTERNAL)
         m_nStepsPerBeat = 4;
     else
-        float fScale = float(value) / m_nStepsPerBeat;
+        fScale = float(value) / m_nStepsPerBeat;
 
     switch (value) {
     case 1:

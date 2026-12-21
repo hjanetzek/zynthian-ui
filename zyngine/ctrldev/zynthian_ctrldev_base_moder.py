@@ -25,7 +25,6 @@
 import logging
 import multiprocessing as mp
 import struct
-from threading import Event
 
 import jack
 
@@ -92,9 +91,7 @@ class zynthian_ctrldev_base_moder():
         client = jack.Client(jackname)
         inport = client.midi_inports.register('in_1')
         outport = client.midi_outports.register('out_1')
-        event = Event()
 
-        #@client.set_process_callback
         def process(frames):
             # Get mode info
             mode_notes = self.mode_values[self.mode_index.value]
@@ -160,15 +157,6 @@ class zynthian_ctrldev_base_moder():
                 # Pass through
                 outport.write_midi_event(offset, indata)
 
-        #@client.set_shutdown_callback
-        def shutdown(status, reason):
-            logging.debug(f'JACK-CLIENT shutdown: {reason} {status}')
-            event.set()
-
-        client.set_process_callback(process)
-        client.set_shutdown_callback(shutdown)
-
-        with client:
-            event.wait()
+        zynthian_ctrldev_base.midiproc_run(client, process)
 
 # ------------------------------------------------------------------------------

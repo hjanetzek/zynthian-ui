@@ -27,6 +27,7 @@ import signal
 import logging
 import traceback
 from time import sleep
+from threading import Event
 import multiprocessing as mp
 
 mp.set_start_method('fork')
@@ -34,6 +35,7 @@ mp.set_start_method('fork')
 import zynautoconnect
 from zyncoder.zyncore import lib_zyncore
 from zyngine.zynthian_signal_manager import zynsigman
+from zyngine.zynthian_jack_process import zynthian_jack_process
 from zynlibs.zynseq import zynseq
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -191,8 +193,13 @@ class zynthian_ctrldev_base:
 
         if self.midiproc:
             try:
+                # SIGTERM: midiproc_run() closes its JACK client (a few seconds at most)
                 self.midiproc.terminate()
-                self.midiproc.join()
+                self.midiproc.join(5)
+                if self.midiproc.is_alive():
+                    logging.warning(f"midiproc {self.midiproc_jackname} didn't end => killing it")
+                    self.midiproc.kill()
+                    self.midiproc.join()
                 sleep(0.1)
                 self.midiproc = None
                 zynautoconnect.request_midi_connect()
@@ -206,6 +213,38 @@ class zynthian_ctrldev_base:
     #
     #    self.midiproc_task_reset_signal_handlers()
     #    # Implementation goes here!
+
+    @staticmethod
+    def midiproc_run(client, process):
+        """Run a midiproc task's JACK client until the task's process is terminated (SIGTERM, end_midiproc())
+        or the JACK server shuts down, then deactivate and close it.
+
+        client : jack.Client, not active
+        process : its process callback, process(nframes)
+
+        The client is closed with zynthian_jack_process, which ends the process thread before jack_deactivate()
+        (jack2 cancels the thread, and a thread cancelled inside the Python callback hangs or crashes the task).
+        It *MUST* be called from midiproc_task, running in a spawned process."""
+
+        class _Terminated(BaseException):  # Not caught by any "except Exception"
+            pass
+
+        def on_sigterm(signum, frame):
+            raise _Terminated
+
+        shutdown = Event()
+        client.set_shutdown_callback(lambda status, reason: shutdown.set())
+        jack_process = zynthian_jack_process(client, process)
+        signal.signal(signal.SIGTERM, on_sigterm)
+        try:
+            jack_process.activate()
+            shutdown.wait()
+            logging.debug(f"JACK-CLIENT {client.name} shutdown")
+        except _Terminated:
+            pass
+        finally:
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)  # end_midiproc() kills a task that doesn't end
+            jack_process.close(2)  # A thread that doesn't end isn't cancelled: the task's end frees the client
 
     @staticmethod
     def midiproc_task_reset_signal_handlers():

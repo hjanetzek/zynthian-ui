@@ -2713,9 +2713,23 @@ class ModulationManager:
             if getattr(zynautoconnect.zynthian_autoconnect, "jclient", None) is None:
                 return
             fn = zynautoconnect.request_midi_connect if midi else zynautoconnect.request_audio_connect
-            Thread(target=fn, args=(True,), name="Modulation routes", daemon=True).start()
+            Thread(target=self._connect_routes, args=(fn,), name="Modulation routes", daemon=True).start()
         except Exception as e:
             logging.warning(f"Can't request the modulation renderer's routes => {e}")
+
+    @staticmethod
+    def _connect_routes(request):
+        """The "Modulation routes" thread: an autoconnect pass now (request: request_midi_connect or
+        request_audio_connect). If it raises (e.g. a JACK port gone while listed), a warning and the
+        deferred request: the autoconnect thread makes the routes on its next cycle"""
+        try:
+            request(True)
+        except Exception as e:
+            logging.warning(f"Modulation routes => {e}: deferred to the next autoconnect cycle")
+            try:
+                request(False)
+            except Exception:
+                pass
 
     def poll_renderer(self, now=None, force=False):
         """Read the renderer's monitor table (at most MONITOR_RATE times a second; the tick thread

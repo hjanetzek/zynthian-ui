@@ -2956,9 +2956,8 @@ uint32_t getSequenceState(uint8_t scene, uint8_t phrase, uint8_t sequence) {
     return 0;
 }
 
-uint32_t getStateChange(uint32_t* states, uint32_t size) {
-    if (size == 0)
-        return 0;
+// getStateChange() with the lock held
+static uint32_t getStateChangeLocked(uint32_t* states, uint32_t size) {
     uint32_t count = 0;
     uint8_t phrase = 0;
     while (Sequence* pPhraseSequence = g_seqMan.getSequence(g_nScene, phrase, PHRASE_CHANNEL)) {
@@ -2976,6 +2975,16 @@ uint32_t getStateChange(uint32_t* states, uint32_t size) {
             return count;
         ++phrase;
     }
+    return count;
+}
+
+// The sequences' track vectors are changed by other threads (addTrackToSequence...): walk them locked
+uint32_t getStateChange(uint32_t* states, uint32_t size) {
+    if (size == 0)
+        return 0;
+    lockSeq(std::chrono::microseconds(10));
+    uint32_t count = getStateChangeLocked(states, size);
+    unlockSeq();
     return count;
 }
 
@@ -3031,7 +3040,9 @@ void setSequenceLength(uint8_t scene, uint8_t phrase, uint8_t sequence, uint32_t
 void clearSequence(uint8_t scene, uint8_t phrase, uint8_t sequence) {
     Sequence* pSequence = g_seqMan.getSequence(scene, phrase, sequence);
     if (pSequence) {
+        lockSeq(std::chrono::microseconds(10));
         pSequence->clear();
+        unlockSeq();
         g_bDirty = true;
     }
 }
@@ -3061,7 +3072,10 @@ void setSequenceGroup(uint8_t scene, uint8_t phrase, uint8_t sequence, uint8_t g
 bool hasSequenceChanged(uint8_t scene, uint8_t phrase, uint8_t sequence) {
     Sequence* pSequence = g_seqMan.getSequence(scene, phrase, sequence);
     if (pSequence) {
-        return pSequence->isModified();
+        lockSeq(std::chrono::microseconds(10));
+        bool bModified = pSequence->isModified();
+        unlockSeq();
+        return bModified;
     }
     return false;
 }
@@ -3069,15 +3083,22 @@ bool hasSequenceChanged(uint8_t scene, uint8_t phrase, uint8_t sequence) {
 uint32_t addTrackToSequence(uint8_t scene, uint8_t phrase, uint8_t sequence, uint32_t track) {
     g_bDirty = true;
     Sequence* pSequence = g_seqMan.getSequence(scene, phrase, sequence);
-    if (pSequence)
-        return pSequence->addTrack(track);
+    if (pSequence) {
+        lockSeq(std::chrono::microseconds(10));
+        uint32_t nTrack = pSequence->addTrack(track);
+        unlockSeq();
+        return nTrack;
+    }
     return 0;
 }
 
 void removeTrackFromSequence(uint8_t scene, uint8_t phrase, uint8_t sequence, uint32_t track) {
     Sequence* pSequence = g_seqMan.getSequence(scene, phrase, sequence);
     if (pSequence) {
-        if (!pSequence->removeTrack(track))
+        lockSeq(std::chrono::microseconds(10));
+        bool bRemoved = pSequence->removeTrack(track);
+        unlockSeq();
+        if (!bRemoved)
            return;
     }
     pSequence->updateLength();

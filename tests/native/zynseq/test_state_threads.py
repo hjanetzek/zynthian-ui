@@ -11,11 +11,13 @@ instead of the test session.
 """
 
 import json
+import os
 import subprocess
 import sys
 import textwrap
 from pathlib import Path
 
+import jack
 import pytest
 
 from tests.native.support import lib_path
@@ -28,6 +30,9 @@ SECONDS = 3.0  # each thread calls its getter in a loop for this long (or until 
 SCRIPT = textwrap.dedent("""
     import ctypes, json, sys, threading, time, types
     sys.path.insert(0, sys.argv[1])
+    from tests.jacktest import JackTestServer
+    server = JackTestServer(sys.argv[4], die_with_parent=True)   # sets $JACK_DEFAULT_SERVER
+    server.start()
     import tests.bootstrap                            # sandbox; the real library is opened below with CDLL
     import zyngine.zynthian_state_manager             # import order, see tests/conftest.py
     from zynlibs.zynseq.zynseq import declare_string_functions, zynseq
@@ -36,7 +41,7 @@ SCRIPT = textwrap.dedent("""
     declare_string_functions(lib)                     # as zynseq.__init__() does
     lib.addNote.argtypes = [u32, u8, u8, flt, flt]
     lib.addNote.restype = ctypes.c_bool
-    lib.init(b"zyntest_seq_threads")                  # connects to $JACK_DEFAULT_SERVER
+    lib.init(b"zyntest_seq_threads")                  # connects to $JACK_DEFAULT_SERVER, the child's own jackd
     lib.reset()                                       # the default state: scenes, phrases, sequences
     for pattern, note in ((1, 36), (2, 60)):          # two patterns with different, long JSON
         lib.selectPattern(pattern)
@@ -85,10 +90,20 @@ SCRIPT = textwrap.dedent("""
 
 def test_each_thread_gets_its_own_json(zynseq, jack_server):
     """refresh_state() in one thread and get_pattern_json() in two others: every result is complete and right"""
-    result = subprocess.run([sys.executable, "-c", SCRIPT, str(REPO), str(lib_path("zynseq")), str(SECONDS)],
-                            cwd=REPO, env={"JACK_DEFAULT_SERVER": jack_server.name, "PATH": "/usr/bin:/bin"},
+    # The child runs its own jackd: its libzynseq would take the session server's timebase master from the
+    # session's zynseq and drop it at its exit, leaving the rest of the session without one (test_play_state_threads.py)
+    server = f"{jack_server.name}_state"
+    result = subprocess.run([sys.executable, "-c", SCRIPT, str(REPO), str(lib_path("zynseq")), str(SECONDS), server],
+                            cwd=REPO, env=os.environ | {"JACK_DEFAULT_SERVER": server},  # jackd and its drivers as here
                             capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stderr[-2000:]
     report = json.loads(result.stdout.splitlines()[-1])
     assert report["errors"] == [], report
     assert all(report["calls"]), report
+    # The session's zynseq is still the timebase master: the JACK position carries its tempo (BBT)
+    client = jack.Client("zyntest_state_threads_bbt", servername=jack_server.name, no_start_server=True)
+    try:
+        _, pos = client.transport_query_struct()
+        assert pos.valid & jack.POSITION_BBT, "no timebase master"
+    finally:
+        client.close()

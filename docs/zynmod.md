@@ -895,8 +895,8 @@ pressure follows its own note's curve without modulators or MPE hardware. Measur
 one "fall" set, a note without curves): every poly pressure value zynseq sent equals round(127 x curve) at its tick
 (0 errors over 1256 values), on the 1920/beat tick grid (within half a frame), only on change, from the note-on's
 frame to before the note-off; each one reached the note's voice as channel pressure on its member channel in the
-same frame (0 missing, 0 frames lag). Multi-lane, full-resolution curves as per-voice sources are the next step
-(design §3.3: curve handles over a same-cycle ring).
+same frame (0 missing, 0 frames lag). Multi-lane, full-resolution curves as per-voice sources: "Clip lanes" below
+(B4).
 
 ### Measured with the poly modulation chain (zynthian-stuff `results/2026-12-20-mpe-expander`)
 
@@ -1151,3 +1151,112 @@ Arch VM (4 vCPUs, KVM), PipeWire, 48 kHz, 1024 frames; zynthian with this branch
 - `tests/unit/test_zm_note_slew.py`: the models, the engine (controllers, names, pages, the MIDI
   path's release velocity, the fallback through the tick), the Slew's cascade path, per voice only
   with a per-voice input, replace by name, Add Modulator's category.
+
+## Clip lanes: the sequencer's per-note curves as sources (B4)
+
+zynthian-stuff `research/2026-12-20-per-note-modulation-and-clip-lanes-design.md` §3.3 ("curve handles over a
+same-cycle ring"); results `results/2026-12-21-clip-lanes-b4`. The note lanes of zynseq's patterns (drawn in the
+pattern editor's Lanes mode, docs/qt-daw-actions.md "Note lanes") reach zynmod at full resolution, all four lanes,
+per voice, as the outputs `lane1`..`lane4` of a ZM modulator **ZM/Lanes** ("Clip lanes").
+
+### The bridge (`zynlibs/zynlanes.h`)
+
+- A lock-free **single-producer, single-consumer ring** of 128 records in libzynseq (`getLaneRing()`); Python
+  hands its address to zynmod (`zynmod_set_lane_ring`, the manager while a Lanes modulator is rendered). Header
+  only, C and C++ (`__atomic` builtins); version-checked (`ZYNLANES_VERSION`).
+- **The producer (zynseq's callback):** each note-on it plays (chance and frequency decided; a stutter's
+  re-triggers too: they restart the curve) is **staged** when scheduled (`Track::getEvent`: the set's id and
+  pointer, the pattern's steps per beat, the note's duration, the pattern's lane definitions; `SEQ_EVENT.lanes`
+  carries the handle) and **written when sent** (the output loop: `noteLanesSent`) with its JACK frame
+  (`jack_last_frame_time + offset`, 32 bits), channel, note and velocity as sent, and a **copy of its curves**
+  (≤ 4 × 64 breakpoints, 2 KiB): the set is read by id inside zynseq's own epoch and taken only if the id still
+  names the staged set. Notes without curves get a record without points (a chord pairs by count). Only while
+  the ring has a reader; a full ring counts `dropped`. Stages never sent (a cleared schedule) expire after 16
+  beats.
+- **Lifetime (why a copy):** the curve store's epoch reclaim stays zynseq's alone; zynmod never reads the store,
+  so no second epoch counter, no marking of ids held by the ring or by voices, and an edit or collection during
+  playback can't touch a sounding voice's curve. The cost is a bounded copy per note-on (a few hundred bytes
+  typically) in zynseq's callback and once more into the voice at the match.
+- **The consumer (zynmod's callback, `lanes_cycle`):** keeps the records of this cycle and the last one; at a
+  cycle's start the last cycle's are released (unmatched ones of a Lanes modulator's channel count as its
+  `misses`). A ring attached anew starts at its write index (older records are stale).
+
+### Matching (`lanes_match`, mirrored by `zynmod_modulators.lanes_match`)
+
+- Each Lanes modulator matches the note-ons **it** sees (mono: its MIDI input, the chain's zmop; per voice: the
+  expander's ONs) to records **at the same absolute frame**; if none, a **period earlier** (`late`).
+- The note-ons at one frame pair with that frame's records **by note order** (a transposition by the zmop keeps
+  the order); with more or fewer records than note-ons, by note number (`mismatches`: a chord or arpeggiator
+  tool, a keyboard note at the same frame). Unpaired note-ons get the rest values (`unmatched`).
+- The channel parameter (`ZYNMOD_ZP_CHANNEL`, its chain's channel from the manager): the records of that channel
+  pair with any note-on the modulator sees (a zmop that changes the channel); 0: a record pairs with note-ons of
+  its own channel.
+- **Measured: zynseq's notes reach the chain one period late.** `zynseq:output → ZynMidiRouter:step_in` and
+  `ZynMidiRouter:step_out → zynseq:input` (MIDI recording) are a cycle in the JACK graph; PipeWire runs the
+  router before zynseq, so the zmop passes zynseq's note-ons one period later (1024 frames in the VM), always.
+  Every match is then `late`, which is normal: the curves start at the frame the synth gets the note. If the
+  order ever is zynseq first, the matches are exact; both work.
+
+### Evaluation (`zm_lane_value`, `LanesModel`)
+
+- At its matched note-on a voice copies the record's curves and takes the renderer's beat at that frame; per
+  sample a lane is the curve at `steps = (beat − beat_on) × steps per beat` (a stretched lane: steps / duration),
+  so tempo changes during a note are musically exact. The value holds after the last breakpoint, through the
+  release, until the voice's next note. A **relocation** of the renderer's beat clock (the transport starting
+  after the note-on, a locate) moves `beat_on` along: the note keeps its place in its curve.
+- **Lane definitions:** the newest record's: a bipolar lane is −1..1 (2v − 1), and a lane without breakpoints or
+  a note without a record gives the lane's **rest** value. Before any record: 0, unipolar.
+- **Mono** (no per-note modulation): the newest note's curves. **Per voice** with per-note modulation: each voice
+  its own note's (the manager makes Lanes modulators of such a chain follow its expander, as LFOs and Envelopes).
+- **Lane 1 and poly pressure (B3):** independent. The pattern's "Send lane 1 as poly pressure" option (default
+  on) still sends lane 1 as MIDI poly pressure, which the expander turns into each voice's MPE pressure; a
+  Lanes modulator's `lane1` bound to MPE pressure as well adds to it. Bind lane 1 per voice **or** keep the poly
+  pressure, not both (switch the option off in the lanes menu when lane 1 is bound).
+
+### API (ABI 10)
+
+`ZYNMOD_ZM_LANES` (outputs 0..3 = lanes 1..4), `zynmod_set_lane_ring(void*)` (0, −1 another ring version),
+`zynmod_lanes_info(zm, zynmod_lanes_stats*)`: `matched`, `late`, `unmatched`, `misses`, `mismatches`, the ring's
+`ring_pushed` / `ring_dropped`, the lanes' polarity. Python: `Renderer.set_lane_ring`, `lanes_info`,
+`LaneRing` / `LaneRecord` (ctypes mirrors; tests write records as zynseq does). zynseq: `getLaneRing()`,
+`getLaneStaged()`; `SEQ_EVENT` grew by 4 bytes (the scheduler's pool 100000 × 48 bytes).
+
+### The manager and the UI
+
+- `ZM/Lanes` (category **Sequencer** in Add Modulator), processors "Clip lanes N", sources "Clip lanes N: lane 1"
+  .. "lane 4"; one controller, **channel** ("chain" by default: the chain's MIDI channel). Rendered only: without
+  zynmod (Python's fallback) the outputs are the rest values.
+- zynseq's ring is attached while at least one Lanes modulator is rendered (`_sync_lane_ring`), detached when
+  none is (zynseq then writes no records).
+- The **per-note page** (chain options → per-note modulation) lists the chain's clip lanes modulators with their
+  matching ("Clip lanes 1: 7 notes with curves"; "⚠ … 3 missed, 2 paired by note: a MIDI tool changing
+  notes?"), or offers "Add clip lanes". The matrix, the modulation layer and the pickers show the lane sources as
+  any per-voice source ("Clip lanes 1: lane 2 ×4 · per voice").
+- `tools/performance`: `kind: Lanes` modulators, bindings from `<id>/lane2`; the build checks the ring is
+  attached.
+
+### Measured (zynthian-stuff `results/2026-12-21-clip-lanes-b4`)
+
+Arch VM, PipeWire 48 kHz, 1024 frames, the demo `performances/test-clip-lanes-b4` (AMYX Modal Synth, 4 voices,
+per-note modulation, a Lanes modulator: lane 2 → MPE CC1 (AMYX's CC 85 → Structure), lane 3 (bipolar, rest at the
+centre) → MPE pitch, 1 semitone at full scale; 7 notes, a three-note chord with three different curves). Played
+once and recorded on `zynmod:mpe_out_0` (AMYX's input): 7 of 7 notes matched (all one period late, see above),
+0 misses, 0 unmatched, 0 mismatches; each voice's CC values within 0.76 of 127 × its own note's curve at their
+frames (the 7-bit rounding: 0.5), each bend within 0.7 of the 14-bit value; every note's first CC and bend at its
+note-on's frame; the chord's three voices each their own curve. The same after loading the saved snapshot.
+
+### Tests
+
+- `tests/native/zynmod/test_zm_lanes.py` (offline, records written into a test ring): mono parity frame by frame
+  with `LanesModel` (step, linear and curve segments, a stretched lane, a bipolar lane, rest values, a note
+  without a record) across a tempo change; a ramp reaching its end after its steps of music whatever the tempo;
+  per voice in an expander (a chord transposed: each voice its own note's curve, frame-exact at the note-on);
+  misses, late, mismatches and the channel filter; stale records and a full ring; a relocation keeps the curve.
+- `tests/native/zynseq/test_lanes_bridge.py` (JACK): zynseq plays a pattern with curves into zynmod's expander;
+  every note matched, each voice's CC1 its note's curve, the first value at the note-on.
+- RT and sanitizers: `test_jack.py`'s allocation check with a Lanes modulator per voice and a ring fed per note-on
+  (0 allocations, matches counted); `stress.c` (TSan, ASan) with a producer thread writing records while the
+  ring is attached and detached; `lanes_stress.cpp` (TSan, ASan) stages and sends note-ons (each set copied by
+  id after concurrent edits and collections) while a renderer thread reads the ring.
+- `tests/unit/test_zm_lanes.py`: the model, the matching rules, the engine, the manager (rendered, the chain's
+  channel, the ring attached and detached, per voice), the per-note page.

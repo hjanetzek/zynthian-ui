@@ -764,7 +764,7 @@ tests `tests/unit/test_qt_chain_pane_modulation.py`):
 
 The **ZM engine** (`zyngine/zynthian_engine_zynmod_modulators.py`, design §1.2 and "M2
 decisions"): built-in modulators, one processor each, **in modulation chains and instrument
-chains** (local modulators; `add_processor` refuses them in Main, mixbuses and without a chain). Engine keys `ZM/LFO`, `ZM/Random`, `ZM/CC`, `ZM/Note`, `ZM/Envelope`
+chains** (local modulators; `add_processor` refuses them in Main, mixbuses and without a chain). Engine keys `ZM/LFO`, `ZM/Random`, `ZM/CC`, `ZM/Note`, `ZM/Envelope`, `ZM/Slew`, `ZM/Lanes`
 (type `"Modulator"`, built in: `zynthian_lv2.zm_engine_entries()`, never saved to the engine
 config), one engine instance per kind for all its processors (`zyngines["ZM/LFO"]`). Processors
 are named by kind and number ("LFO 1", "LFO 2"; the lowest free number).
@@ -790,6 +790,7 @@ output choice, a slot's Lanes page) shows the short name.
 | MIDI note | pitch low, pitch high (the range the pitch output spans), key centre, key span (semitones), age time (a list: 0, 1 ms ... 30 s), random polarity, seed | `gate`, `velocity`, `pitch`, `aftertouch`, `release_vel` (0..1), `keytrack` (−1..1), `age` (0..1), `random` (unipolar by default), `bend` (−1..1), `timbre` (0..1), `pressure` (0..1): the incoming expression |
 | Envelope (AHDSR) | attack, hold, decay, release (a list: 0, 1 ms ... 30 s), sustain (0..1), attack / decay / release curve (−1..1: 0 linear, + fast start, − slow start), mode (AHDSR, AD one-shot, AR), retrigger (from current, reset, legato), velocity (0..1: its part of the peak), polarity (unipolar by default), key tracking (−1..1 of an octave's halving), key centre | `out` (0..1) |
 | Slew (lag) | input (−1..1: a binding target, any source drives it), rise, fall (a list: 0, 1 ms ... 30 s), mode (linear, exponential), polarity (bipolar by default; unipolar clamps to 0..1) | `out` |
+| Clip lanes | channel ("chain": the chain's MIDI channel, or 1-16) | `lane1` .. `lane4`: the step sequencer's per-note curves (rest values without a curve; a bipolar lane −1..1) |
 
 - **Sources:** `zm:<proc id>:<output>`, `kind` `zm_lfo`, `zm_random`, `zm_cc`, `zm_note`,
   `zm_envelope`, `zm_slew`, owned by the processor (so the strip's amount and hold apply), named
@@ -909,6 +910,15 @@ output choice, a slot's Lanes page) shows the short name.
     when it sounds again.
   - Replace keeps its bindings as any modulator's (`out` to the main output: an LFO replaced by a
     Slew keeps its targets; the bindings onto its controllers by symbol).
+- **Clip lanes** (category Sequencer; [zynmod.md](zynmod.md) "Clip lanes"): the pattern's note lanes (the pattern
+  editor's Lanes mode) of the chain's notes as sources `lane1`..`lane4`, evaluated by the transport's beats from
+  each note's start: **per voice** with per-note modulation (each voice its own note's curves: lane 2 → MPE CC1,
+  lane 3 → MPE pitch...), the newest note's otherwise (mono targets read the voices by the binding's reduction).
+  The pattern's lane definitions decide the polarity (bipolar: −1..1) and the **rest** value (no curve on the
+  lane, a note from a keyboard). zynseq sends a record per note-on and zynmod pairs it with the note at its
+  frame; a MIDI tool that changes notes (arpeggiator, chord) breaks the pairing: the per-note page shows the
+  misses. Rendered only (Python's fallback: the rest values). Lane 1 can also go out as poly pressure (the
+  pattern's option, B3): use one or the other for the same pressure.
 - **Envelope** ([zynmod.md](zynmod.md) "The ZM Envelope"): gated by the chain's notes (local
   modulator, a modulation chain's MIDI) with last-note priority, per voice with per-note modulation. Its
   page "Envelope" draws the envelope (the controllers' `envelope` phases: the widget of LV2

@@ -8,6 +8,7 @@ import math
 
 import pytest
 
+from tests.native.zynmod.conftest import linear_map
 from tests.native.zynmod.test_mpe import expander
 from zyngine import zynmod_modulators as zm
 from zynlibs.zynmod import zynmod
@@ -351,6 +352,43 @@ def test_overlapping_notes_of_a_key_get_their_own_voices_by_id(offline, ring):
     assert all(vb[f] == 50000 / 65535 for f in range(1300, 2000))
     info = offline.lanes_info(z)
     assert info["matched"] == 2 and info["misses"] == 0 and info["unmatched"] == 0
+
+
+def test_a_voice_sends_its_curves_first_value_at_its_note_on(offline, ring):
+    """Through an MPE CC target: a voice's CC at its note-on frame is its curve's first value, never the voice's
+    default or the previous note's value, also for a note-on a period after its record (late) on a voice reused
+    from an earlier note (one voice: every note reuses it)"""
+    r = offline
+    r.set_tempo(120.0)
+    x = expander(r, voices=1, step=64)
+    z, _, srcs = lanes_setup(r, x=x)
+    tgt = r.add_mpe_target(x, zynmod.MPE_CC, 1, linear_map(0.0, 1.0), 0.0)
+    assert tgt >= 0 and r.add_binding(srcs[0], tgt, 1.0) >= 0
+    r.commit()
+    # (record frame, note-on frame, note-off frame, id, level): A on time, B a period late, C on time again
+    notes = [(N + 700, N + 700, N + 1000, 11, 10000), (2 * N + 300, 3 * N + 300, 3 * N + 400, 12, 50000),
+             (5 * N + 100, 5 * N + 100, 5 * N + 200, 13, 30000)]
+    out = []
+    for c in range(8):
+        f0 = c * N
+        for rf, on, offf, id, lvl in notes:
+            if f0 <= rf < f0 + N:
+                assert ring.push(rf, channel=0, note=60, lanes=[[[0.0, lvl, STEP, 0]]], duration=8.0, id=id)
+            if f0 <= on < f0 + N:
+                assert r.offline_expander_midi(x, on - f0, b"\x90\x3c\x64") == 0
+            if f0 <= offf < f0 + N:
+                assert ring.push_off(offf, channel=0, note=60, id=id)
+                assert r.offline_expander_midi(x, offf - f0, b"\x80\x3c\x00") == 0
+        assert r.offline_process(N) == 0
+        out += [(f0 + f, d) for f, d in r.offline_expander_output(x)]
+    for _, on, offf, id, lvl in notes:
+        ch = [d[0] & 0x0F for f, d in out if f == on and d[0] & 0xF0 == 0x90 and d[1] == 60]
+        assert len(ch) == 1, (on, out)
+        ccs = [(f, d[2]) for f, d in out if d[0] == 0xB0 | ch[0] and d[1] == 1 and on <= f < offf]
+        want = round(lvl / 65535 * 127)
+        assert ccs and ccs[0][0] == on and all(v == want for _, v in ccs), (id, want, ccs)
+    info = r.lanes_info(z)
+    assert info["matched"] == 3 and info["late"] == 1 and info["unmatched"] == 0 and info["misses"] == 0
 
 
 def test_without_records_a_key_is_one_note(offline, ring):

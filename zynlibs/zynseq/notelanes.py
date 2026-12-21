@@ -84,6 +84,8 @@ def declare(libseq):
             ("getNoteLanesCount", c.c_uint32, []),
             ("getNoteLanesRetired", c.c_uint32, []),
             ("getNoteLanesBytes", c.c_uint32, []),
+            ("getLaneRing", c.c_void_p, []),
+            ("getLaneStaged", c.c_uint32, []),
             ("freeState", None, [c.c_void_p])):
         f = getattr(libseq, name)
         f.restype, f.argtypes = res, args

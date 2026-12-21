@@ -388,6 +388,14 @@ uint32_t getNoteLanesCount();
 uint32_t getNoteLanesRetired();
 uint32_t getNoteLanesBytes();
 
+/** @brief  The clip lanes bridge's ring (zynlanes.h): one record per note-on sent while it has a reader. Python
+            hands its address to the modulation renderer (zynmod_set_lane_ring)
+*/
+void* getLaneRing();
+
+/** @brief  Note-ons scheduled with lane data and not sent yet (diagnostics, tests) */
+uint32_t getLaneStaged();
+
 /** @brief  Get index of specified note
     @param  position Quantity of steps from start of pattern at which to check for note
     @param  note MIDI note number

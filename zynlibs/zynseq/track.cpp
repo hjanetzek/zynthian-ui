@@ -208,6 +208,7 @@ SEQ_EVENT* Track::getEvent(uint32_t nCount) {
         uint8_t nCommand = pEvent->getCommand();
 
         seqEvent.output = m_nOutput;
+        seqEvent.lanes = 0;
         //fprintf(stderr, "  found event at %u => %x, %u, %u\n", m_nNextStep, nCommand, pEvent->getValue1start(), pEvent->getValue2start());
 
         // Last event already finished => Start new event!
@@ -428,6 +429,23 @@ SEQ_EVENT* Track::getEvent(uint32_t nCount) {
             }
         } else {
             seqEvent.msg.value2 = m_nEventValue;
+        }
+        // The clip lanes bridge: each note-on (a stutter's re-triggers too: they restart the curve) stages
+        // its lane data for the record the callback writes when it sends the note-on (zynlanes.h)
+        if ((seqEvent.msg.command & 0xF0) == MIDI_NOTE_ON && seqEvent.msg.value2 > 0 && noteLanesBridgeActive()) {
+            NoteLanesStage stage;
+            stage.setId = pEvent->getLanes();
+            stage.pSet = stage.setId ? noteLanesGet(stage.setId) : nullptr;
+            stage.stepsPerBeat = float(PPQN_INTERNAL) / float(pPattern->getClocksPerStep());
+            stage.duration = pEvent->getDuration();
+            for (uint8_t i = 0; i < NOTE_LANES; ++i) {
+                NoteLaneDef& def = pPattern->getLaneDef(i);
+                stage.rest[i] = def.rest;
+                if (def.bipolar)
+                    stage.bipolar |= uint8_t(1u << i);
+            }
+            stage.tick = seqEvent.time;
+            seqEvent.lanes = noteLanesStage(stage);
         }
 
         return &seqEvent;

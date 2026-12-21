@@ -901,12 +901,18 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
                     pBuffer[1] = it->second.msg.value1;
                 if (nSize > 2)
                     pBuffer[2] = it->second.msg.value2;
+                // The clip lanes bridge: the note-on's record at the frame it goes out (zynlanes.h)
+                if (it->second.lanes)
+                    noteLanesSent(it->second.lanes, uint32_t(nNow + nFrame), it->second.msg.command & 0x0F,
+                                  it->second.msg.value1, it->second.msg.value2);
                 DPRINTF("Sending MIDI event %x,%x,%x at %" PRIu64 "\n", pBuffer[0], pBuffer[1], pBuffer[2], nNow + nFrame);
             }
             ++it;
         }
         g_mSchedule.map.erase(g_mSchedule.map.begin(), it);
     }
+    // Staged note-ons never sent (the schedule was cleared): free their stages after 16 beats
+    noteLanesStageExpire(nTickTime, 16 * PPQN_INTERNAL);
     noteLanesExitRT();
     unlockSeq();
     return 0;
@@ -2540,6 +2546,10 @@ void collectNoteLanes() { collectLanes(); }
 uint32_t getNoteLanesCount() { return noteLanesCount(); }
 
 uint32_t getNoteLanesRetired() { return noteLanesRetired(); }
+
+void* getLaneRing() { return noteLanesRing(); }
+
+uint32_t getLaneStaged() { return noteLanesStaged(); }
 
 uint32_t getNoteLanesBytes() { return noteLanesBytes(); }
 

@@ -24,10 +24,12 @@
  */
 
 #include "notelanes.h"
+#include "../zynlanes.h"
 
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <mutex>
 
 #define NOTE_LANE_CURVE_K 6.0f      // As the ZM Envelope's curves (zynmod_zm.c ZM_ENV_K)
@@ -244,3 +246,97 @@ bool noteLanesWantCollect() {
     return s_addedSinceCollect >= COLLECT_EVERY || (s_nextId + 64 >= NOTE_LANES_SLOTS && s_freeIds.size() < 64) ||
            s_bytes > NOTE_LANES_MAX_BYTES - NOTE_LANES_MAX_BYTES / 8;
 }
+
+// ---- The clip lanes bridge (zynlanes.h) ----
+
+static_assert(sizeof(NoteLanePoint) == sizeof(zynlanes_point), "NoteLanePoint and zynlanes_point differ");
+static_assert(NOTE_LANES == ZYNLANES_LANES && NOTE_LANE_MAX_POINTS == ZYNLANES_MAX_POINTS, "zynlanes limits");
+
+namespace {
+
+#define STAGE_POOL 256      // Note-ons scheduled but not sent yet, with lane data
+
+zynlanes_ring s_ring;        // (static: zero, no reader)
+struct RingInit {
+    RingInit() { zynlanes_init(&s_ring); }
+} s_ringInit;
+NoteLanesStage s_stage[STAGE_POOL];
+bool s_stageUsed[STAGE_POOL];
+uint32_t s_stageNext = 0;   // Where the search for a free stage starts
+uint32_t s_stageCount = 0;
+uint32_t s_noteOns = 0;     // Records' ids
+
+} // namespace
+
+bool noteLanesBridgeActive() { return zynlanes_has_reader(&s_ring); }
+
+uint32_t noteLanesStage(const NoteLanesStage& stage) {
+    for (uint32_t k = 0; k < STAGE_POOL; ++k) {
+        uint32_t i = (s_stageNext + k) % STAGE_POOL;
+        if (!s_stageUsed[i]) {
+            s_stage[i] = stage;
+            s_stageUsed[i] = true;
+            s_stageNext = (i + 1) % STAGE_POOL;
+            ++s_stageCount;
+            return i + 1;
+        }
+    }
+    return 0;
+}
+
+void noteLanesSent(uint32_t handle, uint32_t frame, uint8_t channel, uint8_t note, uint8_t velocity) {
+    if (handle == 0 || handle > STAGE_POOL || !s_stageUsed[handle - 1])
+        return;
+    const NoteLanesStage& st = s_stage[handle - 1];
+    s_stageUsed[handle - 1] = false;
+    --s_stageCount;
+    ++s_noteOns;
+    if (!zynlanes_has_reader(&s_ring))
+        return;
+    zynlanes_record* rec = zynlanes_reserve(&s_ring);
+    if (!rec)
+        return;
+    rec->start_beat = double(st.tick) / 1920.0; // PPQN_INTERNAL
+    rec->frame = frame;
+    rec->id = s_noteOns;
+    rec->steps_per_beat = st.stepsPerBeat;
+    rec->duration = st.duration;
+    for (int i = 0; i < NOTE_LANES; ++i)
+        rec->rest[i] = st.rest[i];
+    rec->channel = channel;
+    rec->note = note;
+    rec->velocity = velocity;
+    rec->bipolar = st.bipolar;
+    rec->stretch = 0;
+    // The set by its id (still the one staged: an edit since may have replaced it; the store frees a set only
+    // after the callback's epoch, so it is alive here if the table still has it)
+    const NoteLanes* pSet = st.setId ? noteLanesGet(st.setId) : nullptr;
+    if (pSet != st.pSet)
+        pSet = nullptr;
+    for (int i = 0; i < NOTE_LANES; ++i) {
+        size_t n = pSet ? pSet->lane[i].points.size() : 0;
+        if (n > NOTE_LANE_MAX_POINTS)
+            n = NOTE_LANE_MAX_POINTS;
+        rec->n_points[i] = uint8_t(n);
+        if (n) {
+            memcpy(rec->points[i], pSet->lane[i].points.data(), n * sizeof(NoteLanePoint));
+            if (pSet->lane[i].flags & NOTE_LANE_FLAG_STRETCH)
+                rec->stretch |= uint8_t(1u << i);
+        }
+    }
+    zynlanes_commit(&s_ring);
+}
+
+void noteLanesStageExpire(uint32_t nTick, uint32_t nAge) {
+    if (!s_stageCount)
+        return;
+    for (uint32_t i = 0; i < STAGE_POOL; ++i)
+        if (s_stageUsed[i] && int32_t(nTick - s_stage[i].tick) > int32_t(nAge)) {
+            s_stageUsed[i] = false;
+            --s_stageCount;
+        }
+}
+
+void* noteLanesRing() { return &s_ring; }
+
+uint32_t noteLanesStaged() { return s_stageCount; }

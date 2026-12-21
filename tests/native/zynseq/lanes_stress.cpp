@@ -7,9 +7,15 @@
 // group edits), keeps a short undo history of event tables, drops it, and collects. A freed set read by the
 // player, or a set leaked at the end, is a sanitizer error.
 //
+// The clip lanes bridge (zynlanes.h): the player also stages its note-ons (noteLanesStage, the set by id and
+// pointer) and sends them a cycle or two later (noteLanesSent: the set copied into the ring's record, read by id
+// inside the epoch, after edits replaced it meanwhile); a "renderer" thread reads the ring (the consumer: zynmod's
+// callback) and checks each record's points. A data race on the ring or a copy from a freed set is an error.
+//
 // Usage: lanes_stress [iterations]
 
 #include "notelanes.h"
+#include "../zynlanes.h"
 
 #include <atomic>
 #include <cstdio>
@@ -24,16 +30,72 @@ static std::atomic<uint32_t> g_events[NOTES];     // The "pattern": each note's 
 static std::atomic<bool> g_stop{false};
 static std::atomic<uint64_t> g_cycles{0}, g_reads{0};
 
+static std::atomic<uint64_t> g_records{0}, g_staged{0}, g_bad{0};
+
+// The renderer's side: records in [read, write), checked, released
+static void renderer() {
+    zynlanes_ring* ring = (zynlanes_ring*)noteLanesRing();
+    zynlanes_set_reader(ring, 1);
+    while (!g_stop.load()) {
+        uint32_t w = zynlanes_written(ring);
+        for (uint32_t i = __atomic_load_n(&ring->read, __ATOMIC_RELAXED); i != w; ++i) {
+            const zynlanes_record* r = zynlanes_at(ring, i);
+            for (int l = 0; l < ZYNLANES_LANES; ++l) {
+                if (r->n_points[l] > ZYNLANES_MAX_POINTS)
+                    g_bad.fetch_add(1);
+                for (int k = 1; k < r->n_points[l]; ++k)
+                    if (r->points[l][k].pos < r->points[l][k - 1].pos)
+                        g_bad.fetch_add(1);
+            }
+            if (r->note >= 128 || r->steps_per_beat != 4.0f)
+                g_bad.fetch_add(1);
+            g_records.fetch_add(1, std::memory_order_relaxed);
+        }
+        zynlanes_release(ring, w);
+        std::this_thread::yield();
+    }
+    zynlanes_set_reader(ring, 0);
+}
+
 static void player() {
     std::mt19937 rng(1);
     float sink = 0.0f;
+    uint32_t frame = 0, tick = 0;
+    std::vector<uint32_t> pending;      // staged note-ons, sent a cycle or two later
     while (!g_stop.load()) {
         noteLanesEnterRT();
+        frame += 256;
+        tick += 20;
+        // the note-ons scheduled before: sent now (their sets copied into the ring)
+        for (size_t k = 0; k < pending.size();) {
+            if (rng() & 1) {
+                noteLanesSent(pending[k], frame, 0, uint8_t(rng() & 0x7F), 100);
+                pending[k] = pending.back();
+                pending.pop_back();
+            } else {
+                ++k;
+            }
+        }
+        if (pending.size() > 64)
+            pending.clear();    // (a schedule cleared: the stages expire)
+        noteLanesStageExpire(tick, 400);
         for (int n = 0; n < NOTES; ++n) {
             if ((rng() & 3) != 0)
                 continue;   // a note that doesn't start in this cycle
             uint32_t id = g_events[n].load(std::memory_order_relaxed);
             const NoteLanes* pSet = noteLanesGet(id);
+            if (noteLanesBridgeActive()) {
+                NoteLanesStage stage;
+                stage.setId = id;
+                stage.pSet = pSet;
+                stage.duration = 4.0f;
+                stage.tick = tick;
+                uint32_t h = noteLanesStage(stage);
+                if (h) {
+                    pending.push_back(h);
+                    g_staged.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
             if (!pSet)
                 continue;
             for (uint8_t l = 0; l < NOTE_LANES; ++l)
@@ -64,6 +126,7 @@ static NoteLanes* randomSet(std::mt19937& rng) {
 int main(int argc, char** argv) {
     int iterations = argc > 1 ? atoi(argv[1]) : 20000;
     std::thread rt(player);
+    std::thread rd(renderer);
     std::mt19937 rng(2);
     std::deque<std::vector<uint32_t>> history;   // undo snapshots of the event table
     uint64_t collections = 0;
@@ -100,6 +163,7 @@ int main(int argc, char** argv) {
     }
     g_stop.store(true);
     rt.join();
+    rd.join();
     // Everything unused at the end: all sets freed (LeakSanitizer checks)
     for (int n = 0; n < NOTES; ++n)
         g_events[n].store(0);
@@ -107,8 +171,14 @@ int main(int argc, char** argv) {
     noteLanesCollect(none);
     noteLanesCollect(none);
     noteLanesReclaim();
-    printf("cycles %llu reads %llu collections %llu sets left %u retired %u bytes %zu\n",
+    zynlanes_ring* ring = (zynlanes_ring*)noteLanesRing();
+    printf("cycles %llu reads %llu collections %llu sets left %u retired %u bytes %zu staged %llu records %llu "
+           "dropped %u bad %llu\n",
            (unsigned long long)g_cycles.load(), (unsigned long long)g_reads.load(), (unsigned long long)collections,
-           noteLanesCount(), noteLanesRetired(), noteLanesBytes());
-    return noteLanesCount() == 0 && noteLanesRetired() == 0 && noteLanesBytes() == 0 ? 0 : 1;
+           noteLanesCount(), noteLanesRetired(), noteLanesBytes(), (unsigned long long)g_staged.load(),
+           (unsigned long long)g_records.load(), ring->dropped, (unsigned long long)g_bad.load());
+    return noteLanesCount() == 0 && noteLanesRetired() == 0 && noteLanesBytes() == 0 && g_bad.load() == 0 &&
+                   g_records.load() > 0
+               ? 0
+               : 1;
 }

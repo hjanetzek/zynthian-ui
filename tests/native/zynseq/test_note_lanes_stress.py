@@ -1,6 +1,8 @@
 """zynseq's note lane store (notelanes.cpp) under ThreadSanitizer and AddressSanitizer: lanes_stress.cpp (a
 player thread reading and evaluating sets in callback-like cycles while an editor thread adds sets, points notes
-at them, keeps an undo history and collects), built from notelanes.cpp with -fsanitize."""
+at them, keeps an undo history and collects), built from notelanes.cpp with -fsanitize. With the clip lanes bridge
+(zynlanes.h): the player stages note-ons and sends them later (each set copied into the ring by id, after edits),
+a renderer thread reads the ring."""
 
 import os
 import platform
@@ -44,7 +46,7 @@ def test_thread_sanitizer(tmp_path):
     res = run(build(tmp_path, "thread"), {"TSAN_OPTIONS": "halt_on_error=1 second_deadlock_stack=1"})
     assert "ThreadSanitizer" not in res.stderr, res.stderr[-4000:]
     assert res.returncode == 0, res.stdout + res.stderr[-2000:]
-    assert "reads" in res.stdout
+    assert "reads" in res.stdout and " bad 0" in res.stdout
 
 
 def test_address_sanitizer(tmp_path):

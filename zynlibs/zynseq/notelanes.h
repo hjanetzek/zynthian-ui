@@ -143,6 +143,44 @@ uint32_t noteLanesRetired();
 */
 bool noteLanesWantCollect();
 
+// ---- The clip lanes bridge (zynlanes.h): a record per note-on for the modulation renderer (RT, the JACK
+//      callback only, between noteLanesEnterRT / ExitRT) ----
+
+/** A note-on's lane data from when it is scheduled (Track::getEvent) to when it is sent (the callback's
+    output): the set by id (and its pointer, to see that the id still names it), the pattern's timing and lane
+    definitions. The schedule's SEQ_EVENT carries its handle. */
+struct NoteLanesStage {
+    uint32_t setId = 0;
+    const NoteLanes* pSet = nullptr;
+    float stepsPerBeat = 4.0f;
+    float duration = 1.0f;          // Steps
+    uint16_t rest[NOTE_LANES] = {0, 0, 0, 0};
+    uint8_t bipolar = 0;            // A bit per lane
+    uint32_t tick = 0;              // The note-on's scheduled clock (PPQN_INTERNAL per beat)
+};
+
+/** @brief  True while the renderer takes records (the ring has a reader): stage note-ons then */
+bool noteLanesBridgeActive();
+
+/** @brief  Stage a note-on's lane data (RT)
+    @retval uint32_t Its handle for SEQ_EVENT::lanes, 0 if the stage pool is full
+*/
+uint32_t noteLanesStage(const NoteLanesStage& stage);
+
+/** @brief  A note-on with a staged handle was sent at a JACK frame: its record into the ring (if the ring
+            has a reader and room), the stage freed (RT)
+*/
+void noteLanesSent(uint32_t handle, uint32_t frame, uint8_t channel, uint8_t note, uint8_t velocity);
+
+/** @brief  Free stages scheduled before nTick - nAge (their note-on was never sent: the schedule was cleared) */
+void noteLanesStageExpire(uint32_t nTick, uint32_t nAge);
+
+/** @brief  The ring (zynlanes.h) */
+void* noteLanesRing();
+
+/** @brief  Quantity of stages in use (tests) */
+uint32_t noteLanesStaged();
+
 /** @brief  Value of a segment between two breakpoints (shared with the Python editor's drawing)
     @param  a Start breakpoint (its shape and curve apply)
     @param  b End breakpoint

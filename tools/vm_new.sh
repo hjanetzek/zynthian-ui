@@ -182,13 +182,17 @@ vm_extras() {
 	if [ $factory = 1 ]; then
 		echo "$name_arg: installing the factory content: about 3 GB to download, can take long (log: $d/factory-content.log) ..."
 		# (as the VM user: it calls sudo itself)
-		if ! vm_ssh "$SSH_PORT" 'zynthian-factory-content && zynthian-factory-content -l' > "$d/factory-content.log" 2>&1; then
+		if ! vm_ssh "$SSH_PORT" zynthian-factory-content > "$d/factory-content.log" 2>&1; then
 			tail -n 20 "$d/factory-content.log" >&2
 			die "$name_arg: the factory content failed ($d/factory-content.log)"
 		fi
-		n=$(grep -c ': installed$' "$d/factory-content.log" || true)
-		printf 'installed=%s\ncontent=%s installed\n' "$(date -Iseconds)" "$n" > "$d/factory-content"
-		echo "$name_arg: factory content installed ($n packages and packs)"
+		# (-l: every package and pack with its state)
+		l=$(vm_ssh "$SSH_PORT" 'zynthian-factory-content -l' 2>&1) || l=
+		printf '%s\n' "$l" >> "$d/factory-content.log"
+		n=$(printf '%s\n' "$l" | grep -c ': installed$' || true)
+		all=$(printf '%s\n' "$l" | grep -c ': ' || true)
+		printf 'installed=%s\ncontent=%s of %s installed\n' "$(date -Iseconds)" "$n" "$all" > "$d/factory-content"
+		echo "$name_arg: factory content: $n of $all packages and packs installed"
 	fi
 	en=
 	if [ $test_plugins = 1 ]; then

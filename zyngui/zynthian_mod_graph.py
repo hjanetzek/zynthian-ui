@@ -109,7 +109,8 @@ class SourceNode:
 
 class TargetNode:
     """A bound target: key (proc_id, symbol), name, cv (a CV input), zctrl (None: away), its
-    processor and chain"""
+    processor and chain; off: a per-voice target whose destination in the synth is "Off" (its
+    MPE routing, docs/modulation.md "The synth's MPE routing": shown greyed, still bound)"""
 
     def __init__(self, key, name, zctrl=None, proc=None, chain=None, chain_name="", proc_name=None):
         self.key = key
@@ -117,6 +118,7 @@ class TargetNode:
         self.name = name
         self.zctrl = zctrl
         self.cv = is_cv_symbol(self.symbol)
+        self.off = bool(getattr(zctrl, "mpe_off", False)) if zctrl is not None else False
         self.proc = proc
         self.proc_name = (proc_name or _proc_name(proc)) if proc is not None else f"Processor {self.proc_id}"
         self.chain_id = getattr(proc, "chain_id", None)
@@ -537,7 +539,8 @@ def pane_entries(graph, proc_id, limit=PANE_MAX_ENTRIES):
     ("LFO 1 → Cutoff"), in the processor's controller order; more than limit collapse to one
     entry with the count. Each entry: title, state (as the edge's; a collapsed one: "active" if
     any is, else the first's), reason, sourceId (the modulator a tap opens; a collapsed entry:
-    None, a tap opens the matrix filtered to the chain), count, edge (index into graph.edges, -1)"""
+    None, a tap opens the matrix filtered to the chain), count, edge (index into graph.edges, -1),
+    off (its target drives nothing: a per-voice target whose destination in the synth is "Off")"""
     index = {id(e): i for i, e in enumerate(graph.edges)}
     order = {t.key: i for i, t in enumerate(graph.targets)}
     edges = sorted(graph.edges_of_processor(proc_id), key=lambda e: order.get(e.target.key, 0))
@@ -549,11 +552,11 @@ def pane_entries(graph, proc_id, limit=PANE_MAX_ENTRIES):
         held = sum(1 for s in states if s != STATE_ACTIVE)
         return [{"title": f"{len(edges)} modulations", "state": state,
                  "reason": f"{held} not active" if held else "", "sourceId": None, "count": len(edges),
-                 "edge": -1}]
+                 "edge": -1, "off": False}]
     out = []
     for e in edges:
         out.append({"title": f"{e.source.label} → {e.target.label}", "state": e.state, "reason": e.reason,
-                    "sourceId": e.source.id, "count": 1, "edge": index[id(e)]})
+                    "sourceId": e.source.id, "count": 1, "edge": index[id(e)], "off": e.target.off})
     return out
 
 

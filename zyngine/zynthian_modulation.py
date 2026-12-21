@@ -114,7 +114,89 @@ MPE_TARGETS = {
     "pitch": ("MPE pitch", 0, 0, (-12.0, 12.0), 0.0),
     "pressure": ("MPE pressure", 1, 0, (0.0, 1.0), 0.0),
     "timbre": ("MPE timbre (CC74)", 2, 74, (0.0, 1.0), 64 / 127),
+    # extra per-channel CCs: their numbers are the synth's (its port mpe_cc<n>_number), None here
+    "cc1": ("MPE CC1", 2, None, (0.0, 1.0), 0.0),
+    "cc2": ("MPE CC2", 2, None, (0.0, 1.0), 0.0),
+    "cc3": ("MPE CC3", 2, None, (0.0, 1.0), 0.0),
 }
+MPE_TIMBRE_CC = 74
+MPE_CC_MAX = 119    # (120..127: channel mode messages)
+
+
+# The synth's MPE routing (docs/modulation.md "The synth's MPE routing"): a synth that routes the MPE
+# dimensions to its own parameters per voice says so with ports named after them: mpe_<name>_dest (an
+# enumeration: its scale points' labels name the destinations), and for an extra CC mpe_<name>_number
+# (0..119). AMYX's modal synths have them (mpe_pressure_dest, mpe_timbre_dest, mpe_cc1_number, ...).
+def mpe_routing_port(processor, name, what):
+    """The controller mpe_<name>_<what> ("dest", "number") of a synth, None without it"""
+    try:
+        return processor.controllers_dict.get(f"mpe_{name}_{what}")
+    except AttributeError:
+        return None
+
+
+def mpe_dest_label(processor, name):
+    """What a per-voice target drives in the synth: the label of its mpe_<name>_dest port's current
+    value ("Damping", "Off"), None without the port (or a label)"""
+    z = mpe_routing_port(processor, name, "dest")
+    if z is None or not getattr(z, "labels", None):
+        return None
+    try:
+        label = z.get_value2label()
+    except Exception:
+        return None
+    return (str(label).strip() or None) if label is not None else None
+
+
+def mpe_dest_off(label):
+    """A destination label that drives nothing"""
+    return isinstance(label, str) and label.strip().lower() in ("off", "none")
+
+
+def mpe_cc_number(processor, name):
+    """An extra CC target's number, the synth's mpe_<name>_number (0..119), None without the port"""
+    z = mpe_routing_port(processor, name, "number")
+    if z is None:
+        return None
+    try:
+        return max(0, min(MPE_CC_MAX, int(round(float(z.value)))))
+    except (TypeError, ValueError):
+        return None
+
+
+def mpe_target_offered(processor, name):
+    """The synth has the target: pitch, pressure and timbre always, an extra CC with its number port"""
+    if name not in MPE_TARGETS:
+        return False
+    return MPE_TARGETS[name][2] is not None or mpe_cc_number(processor, name) is not None
+
+
+def mpe_target_title(processor, name):
+    """(name, off): "MPE pressure → Damping" from the synth's routing, the plain name without it
+    (pitch stays "MPE pitch"); off: its destination is "Off" (bindable all the same)"""
+    title = MPE_TARGETS[name][0]
+    if name == "pitch":
+        return title, False
+    label = mpe_dest_label(processor, name)
+    if label is None:
+        if MPE_TARGETS[name][2] is None:
+            cc = mpe_cc_number(processor, name)
+            if cc is not None:
+                return f"{title} (CC{cc})", False
+        return title, False
+    if name == "timbre":
+        title = "MPE timbre"
+    return f"{title} → {label}", mpe_dest_off(label)
+
+
+def mpe_routing_signature(processor):
+    """The synth's routing ports' values (a change: new labels, CC numbers)"""
+    out = []
+    for name in MPE_TARGETS:
+        for what in ("dest", "number"):
+            z = mpe_routing_port(processor, name, what)
+            out.append(None if z is None else z.value)
+    return tuple(out)
 # How a binding from a per-voice source (a per-note chain's modulator) to a mono target reads the voices
 REDUCTIONS = ("last", "max", "sum", "mean")
 # The ZM kinds that run per voice in a per-note chain (MIDI CC is the channel's: mono)
@@ -430,16 +512,36 @@ def mpe_target_class():
 
         def __init__(self, manager, processor, name):
             title, dim, cc, (vmin, vmax), base = MPE_TARGETS[name]
+            self.mpe_name = name     # (the name's getter reads it while the base class sets up)
             super().__init__(None, MPE_PREFIX + name, {
                 "name": title, "value_min": float(vmin), "value_max": float(vmax),
                 "value_default": float(base), "value": float(base), "is_integer": False})
             self.processor = processor
             self.manager = manager
-            self.mpe_name = name
             self.mpe_dim = dim
-            self.mpe_cc = cc
+            self._mpe_cc = cc
             self.group_symbol = "mpe"
             self.group_name = "MPE (per voice)"
+
+        # The name from the synth's MPE routing (docs/modulation.md "The synth's MPE routing"), read
+        # when asked: "MPE pressure → Damping", "MPE CC1 → Off"; the plain name without it
+        @property
+        def name(self):
+            return mpe_target_title(self.processor, self.mpe_name)[0]
+
+        @name.setter
+        def name(self, value):
+            pass
+
+        @property
+        def mpe_off(self):
+            """Its destination in the synth is "Off": it drives nothing (still bindable)"""
+            return mpe_target_title(self.processor, self.mpe_name)[1]
+
+        @property
+        def mpe_cc(self):
+            """Its CC: 0 (pitch, pressure), 74 (timbre), an extra CC's the synth's mpe_cc<n>_number"""
+            return self._mpe_cc if self._mpe_cc is not None else mpe_cc_number(self.processor, self.mpe_name)
 
         def supports_modulation(self):
             return self.manager.renderer_running()
@@ -687,6 +789,7 @@ class ModulationManager:
         # their synths' per-voice targets
         self.mpe_targets = {}       # (proc_id, name) => MPETargetController
         self.mpe_bases = {}         # (proc_id, name) => a per-voice target's base (stored)
+        self._mpe_sig = ()          # the per-voice targets' synths' MPE routing (poll_renderer follows it)
         self._r_exp = {}            # chain id => (expander slot, chain id, (voices, legato, input))
         self._r_zm_exp = {}         # ZM proc id => the expander slot its voices follow
         self._r_mtargets = {}       # (proc_id, symbol) => (slot, config, zctrl): per-voice targets
@@ -1663,9 +1766,9 @@ class ModulationManager:
         key = (int(proc_id), name)
         z = self.mpe_targets.get(key)
         if z is not None:
-            return z
+            return z if MPE_TARGETS[name][2] is not None or mpe_target_offered(z.processor, name) else None
         proc = self._processor(key[0])
-        if proc is None:
+        if proc is None or not mpe_target_offered(proc, name):
             return None
         z = mpe_target_class()(self, proc, name)
         if key in self.mpe_bases:
@@ -1681,6 +1784,33 @@ class ModulationManager:
         if not chain.synth_slots or chain.synth_slots[0][0] is not processor:
             return []
         return [z for z in (self.mpe_target(processor.id, name) for name in MPE_TARGETS) if z is not None]
+
+    def mpe_cc_refusal(self, z):
+        """Why an extra CC target can't run ("" if it can): its number is timbre's (74), or an
+        earlier extra CC of the synth has it already (that one runs)"""
+        if MPE_TARGETS.get(getattr(z, "mpe_name", None), (None,) * 3)[2] is not None:
+            return ""
+        cc = z.mpe_cc
+        if cc is None:
+            return f"the synth has no port mpe_{z.mpe_name}_number"
+        if cc == MPE_TIMBRE_CC:
+            return f"its CC number is {cc}: MPE timbre's"
+        for name in MPE_TARGETS:
+            if name == z.mpe_name:
+                break
+            if MPE_TARGETS[name][2] is None and mpe_cc_number(z.processor, name) == cc:
+                return f"{MPE_TARGETS[name][0]} has its CC number ({cc}) already"
+        return ""
+
+    def _mpe_routing_changed(self):
+        """A synth's MPE routing ports changed (docs/modulation.md "The synth's MPE routing"): an
+        extra CC's number (its expander target again) or a destination (the targets' names)"""
+        procs = {z.processor.id: z.processor for z in list(self.mpe_targets.values()) if z.processor is not None}
+        sig = tuple((pid, mpe_routing_signature(p)) for pid, p in sorted(procs.items()))
+        if sig == self._mpe_sig:
+            return False
+        self._mpe_sig = sig
+        return True
 
     def set_mpe_base(self, proc_id, name, value):
         key = (int(proc_id), name)
@@ -2369,6 +2499,10 @@ class ModulationManager:
                 loops[(b.source_id, b.proc_id, b.symbol)] = ("the incoming bend, pressure and timbre reach this "
                                                             "synth already (its own MPE routing)")
                 continue
+            cc_refusal = self.mpe_cc_refusal(z)
+            if cc_refusal:
+                loops[(b.source_id, b.proc_id, b.symbol)] = cc_refusal
+                continue
             want_s[source.id] = (source, sport)
             want_mt[(b.proc_id, b.symbol)] = (z, mcid)
             want_mb[(b.source_id, b.proc_id, b.symbol)] = (b, rank, source, z)
@@ -2524,7 +2658,9 @@ class ModulationManager:
         for tkey, (tslot, config, z) in list(self._r_mtargets.items()):
             want = want_mt.get(tkey)
             xentry = self._r_exp.get(want[1]) if want is not None else None
-            if want is None or want[0] is not z or xentry is None or xentry[0] != config[0]:
+            if want is None or want[0] is not z or xentry is None or xentry[0] != config[0] \
+                    or config[2] != z.mpe_cc:
+                # (an extra CC's number changed: the expander's target is made again with it)
                 r.remove_target(tslot)
                 del self._r_mtargets[tkey]
                 for key in [k for k in self._r_bindings if (k[1], k[2]) == tkey]:
@@ -2765,10 +2901,11 @@ class ModulationManager:
             if xentry is None:
                 continue
             zmap = zynmod.map_of(z)
-            config = (xentry[0], zmap.key())
+            cc = z.mpe_cc
+            config = (xentry[0], zmap.key(), cc)
             entry = self._r_mtargets.get(tkey)
             if entry is None:
-                slot = r.add_mpe_target(xentry[0], z.mpe_dim, z.mpe_cc, zmap, z.value)
+                slot = r.add_mpe_target(xentry[0], z.mpe_dim, cc, zmap, z.value)
                 if slot < 0:
                     logging.warning(f"The modulation renderer has no per-voice target left for {tkey}")
                     continue
@@ -2906,10 +3043,14 @@ class ModulationManager:
             if self._zm_resync_needed():
                 resync = True
             self._push_tempo(r)
-        if resync:
+        routing = self._mpe_routing_changed()
+        if resync or routing:
             self._resync_t = now
             with self.lock:
                 self._sync_renderer()
+                if routing:
+                    # (the per-voice targets' names follow the synth's routing: the views again)
+                    self._changed()
         try:
             r.gc()
             mon_s = r.monitor_sources(reset=True)

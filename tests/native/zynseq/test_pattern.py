@@ -293,3 +293,16 @@ def test_selected_pattern_is_cleared_when_the_patterns_are_deleted(pat, how):
     # Nothing selected: the getters return their defaults instead of reading the deleted pattern
     assert pat.getSteps() == 0
     assert pat.getNoteVelocity(0, 60) == 0
+
+
+def test_overlapping_notes_of_a_pitch_at_other_steps_are_kept(seq):
+    """Notes of the same pitch may overlap when they start at different steps (the clip lanes' note ids keep them
+    apart in the MPE expander); a note at the same step replaces the one there (keeping its settings)"""
+    seq.selectPattern(999)
+    seq.clearNotes()
+    assert seq.addNote(0, 60, 100, 4.0, 0.0)
+    assert seq.addNote(2, 60, 90, 1.0, 0.0)
+    assert seq.getNoteDuration(0, 60) == 4.0 and seq.getNoteDuration(2, 60) == 1.0
+    assert seq.addNote(2, 60, 80, 3.0, 0.0)
+    assert seq.getNoteDuration(2, 60) == 3.0 and seq.getNoteVelocity(2, 60) == 80
+    assert seq.getNoteDuration(0, 60) == 4.0

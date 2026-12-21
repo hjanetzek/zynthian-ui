@@ -236,14 +236,17 @@ StepEvent* Pattern::addEvent(uint32_t position, uint8_t command, uint8_t value1,
     float fStutterChance = 1.0;
     uint8_t nStutterFreq = 1;
     uint32_t nLanes = 0;
-    // Delete overlapping events
+    // Delete overlapping events. Notes: only one at the same step (it is replaced, its settings kept); notes of
+    // the same pitch at other steps may overlap (two voices; the clip lanes bridge's note ids keep them apart)
     bool bFirstNote = false;
     for (auto it = m_vEvents.begin(); it != m_vEvents.end(); ++it) {
         if ((*it)->getCommand() == command && (*it)->getValue1start() == value1) {
             float fEventEnd = position + duration;
             uint32_t nCheckStart = (*it)->getPosition();
             float fCheckEnd = nCheckStart + (*it)->getDuration();
-            bool bOverlap = (nCheckStart >= position && nCheckStart < fEventEnd) || (fCheckEnd > position && fCheckEnd <= fEventEnd);
+            bool bOverlap = command == MIDI_NOTE_ON
+                                ? nCheckStart == position
+                                : (nCheckStart >= position && nCheckStart < fEventEnd) || (fCheckEnd > position && fCheckEnd <= fEventEnd);
             if (bOverlap) {
                 if (!bFirstNote) {
                     nStutterSpeed = (*it)->getStutterSpeed();

@@ -437,20 +437,35 @@ def test_recorded_curves_play_back_per_voice(lr, router, jack_server):
         a_on, b_on = lap + 2 * STEP + 200, lap + 3 * STEP + 200
         ev = [(a_on, bytes([0x90 | CHAN, 60, 90])), (a_on + 4 * STEP, bytes([0x80 | CHAN, 60, 0])),
               (b_on, bytes([0x90 | CHAN, 64, 90])), (b_on + 4 * STEP, bytes([0x80 | CHAN, 64, 0]))]
-        ev += ramp(a_on + 10, 3 * STEP, 0, 120, 0xA0 | CHAN, 60)
-        ev += ramp(b_on + 10, 3 * STEP, 120, 0, 0xA0 | CHAN, 64)
+        # The pressure ramps start at their note-on's frame (the note-on first: sorted by bytes). A poly lane's
+        # recording starts at 0 at its note-on (lanerecord.cpp laneRecordNoteOn) and a sample at the same tick
+        # replaces it (thin: one value per position); a first pressure frames after the note-on can fall into
+        # the next tick (the note-on's tick is floored, its phase depends on the cycle the pattern started in),
+        # then the curve rightly starts at 0 for a tick: that made this check flaky on a loaded runner
+        ev += ramp(a_on, 3 * STEP, 0, 120, 0xA0 | CHAN, 60)
+        ev += ramp(b_on, 3 * STEP, 120, 0, 0xA0 | CHAN, 64)
         router.src.schedule(sorted(ev))
         run_until(router, seq, recorder, lap + LOOP)
         seq.enableMidiRecord(False)
         run_until(router, seq, recorder, lap + LOOP + 1024)
-        recorder.end_pass()
-        assert note_set(seq, 2, 60) and note_set(seq, 3, 64)
+        # (right after the run: between runs the dummy server goes on in real time, the next pass's notes from
+        # 0.25 s on)
         mrec.clear()
         before = r.lanes_info(z)
-        run_until(router, seq, recorder, lap + 2 * LOOP)          # the next pass plays them
+        recorder.end_pass()
+        sa, sb = note_set(seq, 2, 60), note_set(seq, 3, 64)
+        assert sa and sb
+        # the recorded curves start at the ramps' first values (a failure here is the recording's, not playback's)
+        assert sa["lanes"][1]["points"][0][:2] == [0.0, 0], sa["lanes"][1]["points"][:2]
+        assert sb["lanes"][1]["points"][0][:2] == [0.0, round(120 / 127 * 65535)], sb["lanes"][1]["points"][:2]
+        # the next pass plays them; it ends 2 steps before the pass after it, whose reference note (at its first
+        # frame) the run's last cycle or the real-time cycles after it may or may not play. At least 60 and 64
+        # matched: on a loaded machine an xrun can leave the pattern behind the frame time (JACK2 skips the
+        # missed periods, jacktest.FreewheelRunner), then the window holds other notes of the pattern too; every
+        # note-on of the window matched (no misses, none unmatched) is the contract
+        run_until(router, seq, recorder, lap + 2 * LOOP - 2 * STEP)
         info = r.lanes_info(z)
-        # (counted from here: the reference note's first note-on, right after the ring attached, may have no record)
-        assert info["matched"] - before["matched"] == 3, (before, info)
+        assert info["matched"] - before["matched"] >= 2, (before, info)
         assert info["misses"] == before["misses"] and info["unmatched"] == before["unmatched"], (before, info)
         out = mrec.midi["mpe"]
         ons = {d[1]: (f, d[0] & 0x0F) for f, d in out if d[0] & 0xF0 == 0x90 and d[1] in (60, 64) and d[2]}

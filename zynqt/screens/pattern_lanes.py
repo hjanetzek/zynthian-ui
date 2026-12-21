@@ -10,10 +10,18 @@ points every target at it: a group edit gives all selected notes the same curves
 
 Encoders: knob 0 the lane, 1 the selected breakpoint's time (quarter steps), 2 its value, 3 the breakpoint
 (past the ends: the previous / next note); SELECT adds a breakpoint after the selected one, bold SELECT
-changes its segment's shape (step, linear, curve)."""
+changes its segment's shape (step, linear, curve). A knob armed as a lane's recording source moves that
+source's value instead.
+
+Lane recording (B5, zynlibs/zynseq/lanerecord.py): the arm menu (REC in the lane area, the lanes menu's
+RECORD section) gives the active lane a source (poly pressure, channel pressure, pitch bend, a learned CC,
+the lane slider, a knob), the pattern's record mode (newest held note or all) and lane punch (overdub). While
+the pattern records MIDI (or plays with punch on) the source's movement during each note becomes its curve;
+the lane slider (shown while the active lane is armed to it) and armed knobs are sampled by the worker."""
 
 from PySide6.QtCore import QObject, Property, Signal, Slot
 
+from zynlibs.zynseq import lanerecord
 from zynlibs.zynseq import notelanes
 from zynlibs.zynseq import zynseq
 
@@ -21,8 +29,19 @@ SHAPE_NAMES = ("Step", "Linear", "Curve")
 VALUE_MAX = notelanes.NOTE_LANE_VALUE_MAX
 
 
+RECORD_SOURCES = (  # (label, source dict or None) of the arm menu; "learn": the next CC / pressure / bend
+    ("Off", None),
+    ("Poly pressure (per key)", {"type": "poly"}),
+    ("Channel pressure", {"type": "chanpress"}),
+    ("Pitch bend", {"type": "bend"}),
+    ("Lane slider (touch)", {"type": "value", "slot": lanerecord.VALUE_TOUCH}),
+) + tuple((f"Knob {k + 1}", {"type": "value", "slot": lanerecord.VALUE_ENCODER + k}) for k in range(4))
+
+
 class PatternLanes(QObject):
     changed = Signal()
+    recordChanged = Signal()        # arm state, punch, learn, the recording indicator
+    _recorded = Signal()            # (from the worker's thread: queued to the GUI thread)
 
     def __init__(self, editor):
         super().__init__(editor)
@@ -32,9 +51,172 @@ class PatternLanes(QObject):
         self._defs = None       # the pattern's lane definitions (cache)
         self._sets = {}         # set id: dict (cache; sets are immutable)
         self._pattern = None    # the pattern loaded last (shown again: the breakpoint kept)
+        self._slider = 0.5      # the lane slider's value
+        self._knobs = [0.5] * 4  # armed knobs' values
         for sig in (editor.cursorChanged, editor.blockChanged, editor.eventsChanged, editor.patternChanged):
             sig.connect(self._refresh)
         editor.patternChanged.connect(self._pattern_loaded)
+        editor.recordChanged.connect(self.recordChanged)
+        self._recorded.connect(self._on_recorded)
+        self._listening = None
+
+    # Lane recording (the worker: zynseq.lane_recorder)
+
+    @property
+    def worker(self):
+        w = getattr(self.ed.zynseq, "lane_recorder", None)
+        if w is not None and self._listening is not w:
+            w.listeners.append(lambda rec: self._recorded.emit())
+            self._listening = w
+        return w
+
+    def _on_recorded(self):
+        # curves written (the editor's poll reloads the notes), a learned source or a new kind lane
+        self._defs = None
+        self._sets = {}
+        self.changed.emit()
+        self.recordChanged.emit()
+
+    def lane_source(self, lane=None):
+        return (self.defs()["lanes"][self.lane if lane is None else lane].get("source") or None)
+
+    def set_source(self, src, lane=None):
+        """Arm a lane (None: disarm)"""
+        defs = self.defs()
+        d = defs["lanes"][self.lane if lane is None else lane]
+        if src:
+            d["source"] = dict(src)
+        else:
+            d.pop("source", None)
+        self._set_defs(defs)
+        self.recordChanged.emit()
+
+    def learn(self, lane=None):
+        """The next CC, channel pressure or pitch bend from any input arms the lane"""
+        self.worker
+        self.libseq.setLaneLearn(self.lane if lane is None else lane)
+        self.recordChanged.emit()
+
+    def toggle_mode(self):
+        defs = self.defs()
+        defs["recordMode"] = "newest" if defs.get("recordMode", "newest") == "all" else "all"
+        self._set_defs(defs)
+        self.recordChanged.emit()
+
+    @Slot()
+    def toggleOverdub(self):
+        self.worker
+        self.libseq.setLaneOverdub(not self.libseq.isLaneOverdub())
+        self.recordChanged.emit()
+
+    @Property(str, notify=recordChanged)
+    def recordSource(self):
+        """The active lane's source as text ("" when not armed)"""
+        if not self.ed._shown:
+            return ""
+        src = self.lane_source()
+        return lanerecord.source_label(src) if src else ""
+
+    @Property(str, notify=recordChanged)
+    def recordText(self):
+        """The arm button's text: what records into the active lane and how"""
+        if not self.ed._shown:
+            return "REC"
+        if self.libseq.getLaneLearn() >= 0:
+            return "learn: move a control…"
+        src = self.lane_source()
+        if not src:
+            return "REC ○"
+        if src.get("type") == "poly":
+            return f"← {lanerecord.source_label(src)}"       # per key: no newest / all
+        mode = "all" if self.defs().get("recordMode") == "all" else "newest"
+        return f"← {lanerecord.source_label(src)} · {mode}"
+
+    @Property(bool, notify=recordChanged)
+    def armed(self):
+        return bool(self.ed._shown and self.lane_source())
+
+    @Property(bool, notify=recordChanged)
+    def recordActive(self):
+        """The record indicator: an armed lane (or MPE input) records now: MIDI recording or punch while it plays"""
+        if not self.ed._shown:
+            return False
+        return bool(self.libseq.isMidiRecord() or self.libseq.isLaneOverdub())
+
+    @Property(bool, notify=recordChanged)
+    def overdub(self):
+        return bool(self.ed._shown and self.libseq.isLaneOverdub())
+
+    @Property(bool, notify=recordChanged)
+    def sliderShown(self):
+        src = self.lane_source() if self.ed._shown else None
+        return bool(src and src.get("type") == "value" and src.get("slot") == lanerecord.VALUE_TOUCH)
+
+    @Property(float, notify=recordChanged)
+    def sliderValue(self):
+        return self._slider
+
+    @Slot(float)
+    def setSlider(self, value):
+        """The lane slider moved (0..1): the worker samples it"""
+        self._slider = min(1.0, max(0.0, value))
+        w = self.worker
+        if w is not None:
+            w.set_value(lanerecord.VALUE_TOUCH, self._slider)
+        self.recordChanged.emit()
+
+    def armed_knob(self, knob):
+        """True if a lane of the pattern is armed to this knob (0..3): it feeds the worker"""
+        slot = lanerecord.VALUE_ENCODER + knob
+        for d in self.defs()["lanes"]:
+            src = d.get("source") or {}
+            if src.get("type") == "value" and src.get("slot") == slot:
+                return True
+        return False
+
+    def knob_value(self, knob, d):
+        self._knobs[knob] = min(1.0, max(0.0, self._knobs[knob] + d / 64))
+        w = self.worker
+        if w is not None:
+            w.set_value(lanerecord.VALUE_ENCODER + knob, self._knobs[knob])
+
+    @Slot()
+    def armMenu(self):
+        self.record_menu()
+
+    def record_menu(self, selected=0):
+        """REC: the active lane's source, the record mode, punch"""
+        ed = self.ed
+        lane = self.lane
+        defs = self.defs()
+        cur = self.lane_source() or {}
+        opts = [(f"> LANE {lane + 1} RECORDS FROM ({defs['lanes'][lane].get('name', '')})", None, None, None)]
+
+        def run(action, index):
+            def go():
+                action()
+                self.record_menu(index)
+            return go
+
+        for label, src in RECORD_SOURCES:
+            on = (src is None and not cur) or (src is not None and all(cur.get(k) == v for k, v in src.items())
+                                               and cur.get("type") == src["type"])
+            opts.append((("\u25c9 " if on else "\u25cb ") + label, run(lambda src=src: self.set_source(src), len(opts)),
+                         None, None))
+        learned = cur.get("type") == "cc"
+        opts.append((("\u25c9 " if learned else "\u25cb ") + (f"CC {cur.get('cc')} (learned)" if learned else "CC: learn…"),
+                     run(self.learn, len(opts)), None, None))
+        opts.append(("> HELD NOTES", None, None, None))
+        mode = defs.get("recordMode", "newest")
+        for key, label in (("newest", "Newest note"), ("all", "All held notes")):
+            opts.append((("\u25c9 " if mode == key else "\u25cb ") + label,
+                         run(self.toggle_mode if mode != key else (lambda: None), len(opts)), None, None))
+        opts.append(("> RECORDING", None, None, None))
+        opts.append((("\u2612" if self.libseq.isMidiRecord() else "\u2610") + " Record MIDI (notes and their lanes)",
+                     run(ed.toggleRecording, len(opts)), None, None))
+        opts.append((("\u2612" if self.libseq.isLaneOverdub() else "\u2610") + " Lane punch while playing (overdub)",
+                     run(self.toggleOverdub, len(opts)), None, None))
+        ed.ui.show_options(f"Record lane {lane + 1}", opts, selected)
 
     def _pattern_loaded(self):
         self._defs = None
@@ -117,6 +299,7 @@ class PatternLanes(QObject):
         notelanes.set_defs(self.libseq, self.ed.pattern, defs)
         self._defs = None
         self.changed.emit()
+        self.recordChanged.emit()
 
     # For QML
 
@@ -328,6 +511,7 @@ class PatternLanes(QObject):
             self.lane = lane
             self.point = -1
             self.changed.emit()
+            self.recordChanged.emit()
 
     def preset(self, name):
         e = self.focus()
@@ -362,7 +546,11 @@ class PatternLanes(QObject):
     # Encoders and keys (the editor's zynpot / navigate / switch_select in Lanes mode)
 
     def zynpot(self, knob, d):
-        """knob: the controller slot (0 lane, 1 time, 2 value, 3 breakpoint)"""
+        """knob: the controller slot (0 lane, 1 time, 2 value, 3 breakpoint); a knob armed as a lane's recording
+        source moves its value instead"""
+        if self.armed_knob(knob):
+            self.knob_value(knob, d)
+            return
         if knob == 0:
             self.setLane(max(0, min(notelanes.NOTE_LANES - 1, self.lane + (1 if d > 0 else -1))))
         elif knob == 3:
@@ -466,6 +654,7 @@ class PatternLanes(QObject):
             defs["polyPressure"] = not defs.get("polyPressure", True)
             self._set_defs(defs)
 
+        opts.append((f"Record from: {lanerecord.source_label(d.get('source'))}…", self.record_menu, None, None))
         opts.append((f"Name ({d.get('name', '')})", rename, None, None))
         opts.append((("\u2612" if d.get("bipolar") else "\u2610") + " Bipolar (-1..1)",
                      run(toggle("bipolar"), len(opts)), None, None))

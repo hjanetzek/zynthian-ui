@@ -391,3 +391,79 @@ def test_the_arm_state_is_saved_with_the_pattern(lr, router):
     back = notelanes.get_defs(seq, PATTERN)
     assert back["recordMode"] == "all" and back["lanes"][0]["source"] == {"type": "poly"}
     assert back["lanes"][3]["source"] == {"type": "value", "slot": 2}
+
+
+def test_recorded_curves_play_back_per_voice(lr, router, jack_server):
+    """End to end through JACK: two overlapping notes recorded through the router's step ring, each with its own
+    poly pressure into lane 2; the pattern plays them on into zynmod (an MPE expander, a ZM/Lanes modulator
+    following it, lane 2 -> the voice's MPE CC1): two voices, each its own recorded curve"""
+    from tests.jacktest import Recorder
+    from tests.native.support import lib_path, missing_lib_reason
+    from tests.native.zynseq.conftest import CLIENT
+    from zynlibs.zynmod import zynmod
+    reason = missing_lib_reason("zynmod")
+    if reason:
+        pytest.skip(reason)
+    lib, seq, rec, recorder = lr
+    zlib = zynmod.bind_lib(ctypes.CDLL(str(lib_path("zynmod"))))
+    r = zynmod.Renderer(zlib)
+    assert r.start("zyntest_b5_mod")
+    mrec = Recorder(jack_server, "zyntest_b5_rec", midi_ports=("mpe",))
+    mrec.activate()
+    try:
+        x = r.add_expander()
+        r.set_expander_param(x, "voices", 4)
+        r.set_expander_param(x, "step", 64)
+        z = r.add_zm("Lanes")
+        r.set_zm_param(z, "channel", CHAN + 1)
+        r.set_zm_expander(z, x)
+        src = r.add_zm_source(z, "lane2")
+        m = zynmod.Map()
+        m.vmin, m.vmax, m.vmid, m.kind = 0.0, 1.0, 0.5, zynmod.MAP_LINEAR
+        tgt = r.add_mpe_target(x, zynmod.MPE_CC, 1, m, 0.0)
+        assert min(x, z, src, tgt) >= 0 and r.add_binding(src, tgt, 1.0) >= 0
+        assert r.commit(500) == 0
+        seq.getLaneRing.restype = ctypes.c_void_p
+        assert r.set_lane_ring(seq.getLaneRing()) == 0
+        pin, pout = r.expander_ports(x)
+        mrec.client.connect(f"{CLIENT}:output", pin)
+        mrec.client.connect(pout, mrec.midi_ports["mpe"])
+
+        defs = lane_defs(seq, l1={"type": "poly"})
+        defs["polyPressure"] = False
+        notelanes.set_defs(seq, PATTERN, defs)
+        f0 = start_with_reference(router, seq, rec)
+        lap = next_lap(router, f0)
+        a_on, b_on = lap + 2 * STEP + 200, lap + 3 * STEP + 200
+        ev = [(a_on, bytes([0x90 | CHAN, 60, 90])), (a_on + 4 * STEP, bytes([0x80 | CHAN, 60, 0])),
+              (b_on, bytes([0x90 | CHAN, 64, 90])), (b_on + 4 * STEP, bytes([0x80 | CHAN, 64, 0]))]
+        ev += ramp(a_on + 10, 3 * STEP, 0, 120, 0xA0 | CHAN, 60)
+        ev += ramp(b_on + 10, 3 * STEP, 120, 0, 0xA0 | CHAN, 64)
+        router.src.schedule(sorted(ev))
+        run_until(router, seq, recorder, lap + LOOP)
+        seq.enableMidiRecord(False)
+        run_until(router, seq, recorder, lap + LOOP + 1024)
+        recorder.end_pass()
+        assert note_set(seq, 2, 60) and note_set(seq, 3, 64)
+        mrec.clear()
+        before = r.lanes_info(z)
+        run_until(router, seq, recorder, lap + 2 * LOOP)          # the next pass plays them
+        info = r.lanes_info(z)
+        # (counted from here: the reference note's first note-on, right after the ring attached, may have no record)
+        assert info["matched"] - before["matched"] == 3, (before, info)
+        assert info["misses"] == before["misses"] and info["unmatched"] == before["unmatched"], (before, info)
+        out = mrec.midi["mpe"]
+        ons = {d[1]: (f, d[0] & 0x0F) for f, d in out if d[0] & 0xF0 == 0x90 and d[1] in (60, 64) and d[2]}
+        assert set(ons) == {60, 64} and ons[60][1] != ons[64][1]
+        for n, up in ((60, True), (64, False)):
+            f_on, ch = ons[n]
+            ccs = [(f, d[2]) for f, d in out if d[0] == 0xB0 | ch and d[1] == 1 and f_on <= f < f_on + 3 * STEP]
+            assert len(ccs) > 10, n
+            for f, v in ccs:
+                s = (f - f_on) / STEP
+                want = (120 * min(1.0, s / 3)) if up else (120 - 120 * min(1.0, s / 3))
+                assert abs(v - want) <= 3.0, (n, s, v, want)
+    finally:
+        r.set_lane_ring(None)
+        mrec.close()
+        r.stop()

@@ -5,6 +5,8 @@
 // bright with its breakpoints over the note's extent, the other selected notes' dim, the focused note's other
 // lanes faint. Touch: a drag draws freehand (simplified into breakpoints on release, applied to every target),
 // a drag from a breakpoint moves it, a tap selects a breakpoint or adds one, a long press on one removes it.
+// Lane recording (B5): the arm button (bottom right: what records into the active lane, red while it records)
+// opens the arm menu; the lane slider (right edge) when the active lane records from it.
 import QtQuick
 import QtQuick.Shapes
 
@@ -234,6 +236,59 @@ Item {
                 }
                 onCanceled: { if (grab >= 0) root.nl.pointDone(); drawing = false; grab = -1; stroke = [] }
             }
+        }
+
+        // The lane slider: a recording source sampled by the worker (while the active lane is armed to it)
+        Rectangle {
+            id: slider
+            visible: root.nl.sliderShown
+            anchors.right: parent.right
+            width: 44
+            height: parent.height
+            color: Theme.keyBackground
+            opacity: 0.9
+            Rectangle {
+                anchors.bottom: parent.bottom
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: parent.width - 12
+                height: root.nl.sliderValue * (parent.height - 4)
+                radius: 3
+                color: root.nl.recordActive ? Theme.buttonRecord : Theme.marker
+            }
+            MouseArea {
+                anchors.fill: parent
+                preventStealing: true
+                function set(y) { root.nl.setSlider(Math.max(0, Math.min(1, 1 - y / height))) }
+                onPressed: (mouse) => set(mouse.y)
+                onPositionChanged: (mouse) => set(mouse.y)
+            }
+        }
+
+        // The arm button: the active lane's recording source and mode, red while recording (or punching)
+        Rectangle {
+            id: arm
+            anchors.right: slider.visible ? slider.left : parent.right
+            anchors.rightMargin: 6
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 4
+            height: Math.max(30, armText.implicitHeight + 10)
+            width: armText.implicitWidth + 18
+            radius: 4
+            opacity: 0.92
+            readonly property bool live: root.nl.recordActive && root.nl.armed
+            color: armTap.pressed ? Theme.keyText : (live ? Theme.buttonRecord : Theme.keyBackground)
+            border.color: root.nl.armed ? Theme.buttonRecord : Theme.gridRowLine
+            border.width: root.nl.armed ? 2 : 1
+            Text {
+                id: armText
+                anchors.centerIn: parent
+                text: (root.nl.recordActive ? "\u25cf " : "") + (root.nl.overdub ? "PUNCH " : "") + root.nl.recordText
+                color: arm.live ? Theme.buttonOnText : Theme.text
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.tkPx(13)
+                font.bold: root.nl.armed
+            }
+            TapHandler { id: armTap; onTapped: root.nl.armMenu() }
         }
 
         // The lane's name and what is edited (top left), the selected breakpoint (top right)

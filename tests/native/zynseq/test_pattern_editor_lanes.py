@@ -319,3 +319,74 @@ def test_selection_dropped_when_the_pattern_changed_meanwhile(flow):
     p.libseq.addNote(12, 72, 100, 1.0, 0.0)                  # changed while hidden (another screen)
     p.build()
     assert not p.selected_events
+
+
+# ---- Lane recording (B5): the arm menu, the indicator, the lane slider and armed knobs ----
+
+class FakeWorker:
+    def __init__(self):
+        self.values = {}
+        self.listeners = []
+
+    def set_value(self, slot, v):
+        self.values[slot] = v
+
+
+@pytest.fixture
+def armed(pe):
+    from zynlibs.zynseq import lanerecord
+    lanerecord.declare(pe.libseq)
+    pe.zynseq.lane_recorder = FakeWorker()
+    yield pe, lanerecord
+    pe.libseq.setLaneOverdub(False)
+    pe.libseq.setLaneLearn(-1)
+    pe.libseq.enableMidiRecord(False)
+    pe.zynseq.lane_recorder = None
+
+
+def menu_entry(p, text):
+    opts = p.ui.menus[-1]
+    return next(o for o in opts if text in o[0])
+
+
+def test_the_arm_menu_arms_the_active_lane(armed):
+    pe, lr = armed
+    nl_ = pe.note_lanes
+    nl_.setLane(1)
+    assert not nl_.armed and nl_.recordText == "REC ○"
+    nl_.record_menu()
+    menu_entry(pe, "Poly pressure")[1]()
+    assert nl.get_defs(pe.libseq, PATTERN)["lanes"][1]["source"] == {"type": "poly"}
+    assert nl_.armed and nl_.recordText == "← poly pressure"
+    menu_entry(pe, "Knob 2")[1]()
+    assert nl_.recordText == "← knob 2 · newest"
+    menu_entry(pe, "All held notes")[1]()
+    assert nl.get_defs(pe.libseq, PATTERN)["recordMode"] == "all" and nl_.recordText == "← knob 2 · all"
+    menu_entry(pe, "CC: learn")[1]()
+    assert pe.libseq.getLaneLearn() == 1 and nl_.recordText.startswith("learn")
+    pe.libseq.setLaneLearn(-1)
+    menu_entry(pe, "Lane punch")[1]()
+    assert pe.libseq.isLaneOverdub() and nl_.overdub and nl_.recordActive
+    menu_entry(pe, "Off")[1]()
+    assert "source" not in nl.get_defs(pe.libseq, PATTERN)["lanes"][1] and not nl_.armed
+    pe.note_lanes.menu()
+    assert any(o[0].startswith("Record from:") for o in pe.ui.menus[-1])
+
+
+def test_the_lane_slider_and_an_armed_knob_feed_the_worker(armed):
+    pe, lr = armed
+    nl_ = pe.note_lanes
+    nl_.setLane(2)
+    nl_.set_source({"type": "value", "slot": lr.VALUE_TOUCH})
+    assert nl_.sliderShown
+    nl_.setSlider(0.25)
+    assert pe.zynseq.lane_recorder.values[lr.VALUE_TOUCH] == 0.25
+    nl_.set_source({"type": "value", "slot": lr.VALUE_ENCODER + 2})
+    assert not nl_.sliderShown
+    focus(pe, 0, 60)
+    point = nl_.point
+    nl_.zynpot(2, 8)                        # knob 3 is armed: it moves its value, not the breakpoint
+    assert pe.zynseq.lane_recorder.values[lr.VALUE_ENCODER + 2] == pytest.approx(0.5 + 8 / 64)
+    assert nl_.point == point and lanes_of(pe, 0, 60) is None
+    pe.setRecording(True)
+    assert nl_.recordActive

@@ -1191,11 +1191,11 @@ per voice, as the outputs `lane1`..`lane4` of a ZM modulator **ZM/Lanes** ("Clip
 - The channel parameter (`ZYNMOD_ZP_CHANNEL`, its chain's channel from the manager): the records of that channel
   pair with any note-on the modulator sees (a zmop that changes the channel); 0: a record pairs with note-ons of
   its own channel.
-- **Measured: zynseq's notes reach the chain one period late.** `zynseq:output → ZynMidiRouter:step_in` and
-  `ZynMidiRouter:step_out → zynseq:input` (MIDI recording) are a cycle in the JACK graph; PipeWire runs the
-  router before zynseq, so the zmop passes zynseq's note-ons one period later (1024 frames in the VM), always.
-  Every match is then `late`, which is normal: the curves start at the frame the synth gets the note. If the
-  order ever is zynseq first, the matches are exact; both work.
+- **Order: zynseq → router → zynmod in one cycle.** zynseq records from the router's step ring, not from a
+  JACK port (docs/architecture.md "The step ring"), so `zynseq:output → ZynMidiRouter:step_in` is the only edge
+  between the two and the chain gets zynseq's note-ons at the record's frame: the matches are exact. (Before,
+  `step_out → zynseq:input` closed a cycle; PipeWire ran the router first and every note was a period late,
+  1024 frames in the VM, all matches `late`.) The `late` pass stays as a tolerance; it shouldn't trigger.
 
 ### Evaluation (`zm_lane_value`, `LanesModel`)
 

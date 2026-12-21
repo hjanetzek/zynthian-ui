@@ -174,6 +174,7 @@ class zynthian_state_manager:
         self.reset_zs3()
 
         self.zynseq = zynseq.zynseq(self)
+        self.attach_zynseq_record_ring()
         self.alsa_mixer_processor = self.chain_manager.add_processor(None, "MX", None, ALSA_ID)
         self.tempo_processor = self.chain_manager.add_processor(None, "TP", None, TEMPO_ID) #TODO: Use zynseq engine directly
         self.audio2midi_processor = self.chain_manager.add_processor(None, "AM", None, AUDIO2MIDI_ID)
@@ -417,6 +418,21 @@ class zynthian_state_manager:
 
     def get_zmop_mod_index(self):
         return ZMOP_MOD_INDEX
+
+    def attach_zynseq_record_ring(self):
+        """zynseq reads what the router sends to step_out (pattern recording, step entry, song select) from
+        the router's step ring, not from a JACK port: zyncore's ring address to zynseq (the same hand-off as
+        the clip lanes ring, zynseq getLaneRing() -> zynmod_set_lane_ring())"""
+        if not getattr(self.zynseq, "libseq", None):
+            return False
+        ring = lib_zyncore.zmop_get_step_ring()
+        if not ring:
+            logging.error("zyncore has no step ring: zynseq records nothing")
+            return False
+        if self.zynseq.set_record_ring(ring) != 0:
+            logging.error("zynseq refused zyncore's step ring (another zynring.h version): it records nothing")
+            return False
+        return True
 
     def get_zmop_step_index(self):
         return ZMOP_STEP_INDEX

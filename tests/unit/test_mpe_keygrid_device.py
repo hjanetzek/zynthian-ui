@@ -77,7 +77,7 @@ class FakeJack:
     def __init__(self):
         self.ports = [FakePort(f"ZynMidiRouter:dev{i}_in", False) for i in range(NUM_DEVS)]
         self.ports += [FakePort(n, False) for n in ("ZynMidiRouter:step_in", "ZynMidiRouter:seq_in",
-                                                    "ZynMidiRouter:ctrl_in", "zynseq:input",
+                                                    "ZynMidiRouter:ctrl_in",
                                                     "zynsmf:midi_in", "zynseq:clock_in")]
         self.connections = set()
 
@@ -295,3 +295,17 @@ def test_snapshot_state_keeps_absent_keygrids(graph):
     state = StateManager.get_midi_capture_state(graph.sm)
     assert state["ease-mpe:mpe_out"] == {"zmip_input_mode": False, "zmip_sysex": False,
                                          "routed_chains": [0], "midi_learn": {}}
+
+
+def test_the_keygrid_is_an_mpe_device_for_zynseqs_step_ring(graph, zyncore):
+    """The step ring's records say an event comes from an MPE device (zmip_set_mpe_zones: the lower
+    zone's 15 member channels); zynseq records through the ring, so autoconnect makes no
+    step_out => zynseq edge (zynseq:output => step_in only)"""
+    graph.jack.add("ease-mpe:mpe_out")
+    graph.jack.add("ZynMidiRouter:step_out")
+    graph.jack.add("zynseq:output")
+    graph.run()
+    zmip = zmip_of("ease-mpe:mpe_out")
+    assert (zmip, 15, 0) in zyncore.calls_to("zmip_set_mpe_zones")
+    assert ("zynseq:output", "ZynMidiRouter:step_in") in graph.jack.connections
+    assert not [c for c in graph.jack.connections if c[0] == "ZynMidiRouter:step_out"]

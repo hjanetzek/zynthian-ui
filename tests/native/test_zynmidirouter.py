@@ -282,7 +282,7 @@ def test_internal_direct_send_reaches_the_chains(chain0, lib):
     assert [d for _, d in chain0.rec.midi["ch0"]] == [bytes(note_on(0, 62, 90))]
 
 
-# --- step sequencer record input (ZMOP_STEP = step_out => zynseq:input) ----------------------------------
+# --- step sequencer record input (ZMOP_STEP: step_out and the step ring, zynseq) ----------------------------------
 def test_ui_notes_reach_the_step_recorder_only_with_the_autoconnect_route(router, lib):
     """MIDI sent by the UI (ui_send_note_on: ctrldev drivers that take the device's MIDI from the
     chains and play the notes themselves, the websocket keyboard) goes into ZMIP_FAKE_UI, which
@@ -304,3 +304,126 @@ def test_ui_notes_reach_the_step_recorder_only_with_the_autoconnect_route(router
     assert ui_note() == []
     assert lib.zmop_set_route_from(zmop_step, zmip_ui, 1) == 1
     assert ui_note() == [bytes(note_on(0, 64, 90))]
+
+
+# --- the step ring (zmop_get_step_ring: what goes to step_out, frame-stamped, for zynseq) ----------------
+from tests.native.stepring import (RingReader, step_ring_address, ZYNRING_MIDI_MASTER, ZYNRING_MIDI_MPE,
+                                   ZYNRING_MIDI_NO_ZMIP)
+
+
+@pytest.fixture
+def ring(router, lib):
+    reader = RingReader(step_ring_address(lib))
+    reader.attach()
+    try:
+        yield reader
+    finally:
+        reader.detach()
+        lib.zmip_set_mpe_zones(0, 0, 0)
+        lib.set_midi_master_chan(-1)
+
+
+def ring_send(router, ring, *events, via="dev0_in"):
+    """Events into a router input at known frames: [(frame, zmip, flags, bytes)] the ring got, and the frames"""
+    router._connect_input(via)
+    ring.drain()
+    start = router.runner.frame_time + 512 + 37
+    frames = [start + 100 * i for i in range(len(events))]
+    router.src.schedule([(f, bytes(ev)) for f, ev in zip(frames, events)])
+    router.runner.run(FRAMES_PER_SEND)
+    assert router.src.late == 0
+    return ring.drain(), frames
+
+
+FRAMES_PER_SEND = 2048
+
+
+def test_no_reader_no_records(router, lib):
+    router.listen("ch0")
+    reader = RingReader(step_ring_address(lib))
+    reader.detach()
+    pushed = reader.hdr.pushed
+    router.send(note_on(0))
+    assert reader.hdr.pushed == pushed
+
+
+def test_events_reach_the_ring_at_their_frame_with_step_out_unconnected(router, lib, ring):
+    router.listen("ch0")
+    got, frames = ring_send(router, ring, note_on(2, 64, 90), note_off(2, 64), [CC | 2, 74, 33])
+    assert got == [(frames[0], 0, 0, bytes(note_on(2, 64, 90))), (frames[1], 0, 0, bytes(note_off(2, 64))),
+                   (frames[2], 0, 0, bytes([CC | 2, 74, 33]))]
+    pushed, dropped = ctypes.c_uint32(), ctypes.c_uint32()
+    assert lib.zmop_get_step_ring_info(ctypes.byref(pushed), ctypes.byref(dropped)) == 1
+    assert pushed.value >= 3 and dropped.value == 0
+
+
+def test_step_out_still_delivers_to_a_connected_client(router, lib, ring):
+    """webconf's MIDI log listens on step_out: the JACK port gets what the ring gets"""
+    router.listen("step")
+    router.rec.clear()
+    got, frames = ring_send(router, ring, note_on(0, 61))
+    assert [d for _, d in router.rec.midi["step"]] == [bytes(note_on(0, 61))]
+    assert [g[3] for g in got] == [bytes(note_on(0, 61))]
+
+
+def test_the_routes_and_filters_apply_as_for_step_out(router, lib, ring):
+    router.listen("ch0")
+    zmop_step = lib.zmop_get_step_index()
+    # an input not routed to zmop_step (zynseq_input_exclude_ports)
+    lib.zmop_set_route_from(zmop_step, 0, 0)
+    assert ring_send(router, ring, note_on(0))[0] == []
+    lib.zmop_set_route_from(zmop_step, 0, 1)
+    # the master channel: to the UI only
+    lib.set_midi_master_chan(5)
+    assert ring_send(router, ring, note_on(5))[0] == []
+    lib.set_midi_master_chan(-1)
+    # channels reserved for the UI, CCs for the UI only
+    lib.zmip_set_ui_midi_chans(0, 1 << 3)
+    assert ring_send(router, ring, note_on(3))[0] == []
+    lib.zmip_set_ui_midi_chans(0, 0)
+    lib.zmip_set_cc_ui_only(0, 1, 20, 1)
+    assert ring_send(router, ring, [CC | 1, 20, 5])[0] == []
+    lib.zmip_reset_cc_ui_only(0)
+    # SysEx (step_out drops it), clock and active sense (the router drops them)
+    assert ring_send(router, ring, [0xF0, 0x7D, 0x01, 0xF7], [0xF8], [0xFE])[0] == []
+    router.ui_events()
+
+
+def test_direct_step_sends_reach_the_ring_at_the_cycles_last_frame(router, lib, ring):
+    router.listen("ch0")
+    ring.drain()
+    assert lib.zynstep_send_note_on(4, 70, 80) == 1
+    router.runner.run(FRAMES_PER_SEND)
+    got = ring.drain()
+    assert [(g[1], g[2], g[3]) for g in got] == [(ZYNRING_MIDI_NO_ZMIP, 0, bytes(note_on(4, 70, 80)))]
+    period = router.server.period
+    assert got[0][0] % period == period - 1
+
+
+def test_ui_notes_reach_the_ring_with_the_autoconnect_route(router, lib, ring):
+    router.listen("ch0")
+    zmip_ui = lib.zmip_get_ctrl_index() + 1
+    lib.zmop_set_route_from(lib.zmop_get_step_index(), zmip_ui, 1)
+    ring.drain()
+    assert lib.ui_send_note_on(0, 64, 90) == 1
+    router.runner.run(FRAMES_PER_SEND)
+    assert [(g[1], g[3]) for g in ring.drain()] == [(zmip_ui, bytes(note_on(0, 64, 90)))]
+
+
+def test_mpe_devices_mark_their_records(router, lib, ring):
+    """zmip_set_mpe_zones: the lower zone's master channel is channel 1 (0), the upper zone's 16 (15)"""
+    router.listen("ch0")
+    lib.zmip_set_flag_active_chain(0, 0)
+    assert lib.zmip_set_mpe_zones(0, 15, 0) == 1
+    assert lib.zmip_get_mpe_zones(0) == 15
+    got, _ = ring_send(router, ring, [BEND | 0, 0, 70], note_on(3), note_on(15))
+    assert [g[2] for g in got] == [ZYNRING_MIDI_MPE | ZYNRING_MIDI_MASTER, ZYNRING_MIDI_MPE, ZYNRING_MIDI_MPE]
+    assert lib.zmip_set_mpe_zones(0, 7, 7) == 1
+    got, _ = ring_send(router, ring, note_on(0), note_on(8), note_on(15))
+    assert [g[2] for g in got] == [ZYNRING_MIDI_MPE | ZYNRING_MIDI_MASTER, ZYNRING_MIDI_MPE,
+                                   ZYNRING_MIDI_MPE | ZYNRING_MIDI_MASTER]
+    assert lib.zmip_set_mpe_zones(0, 15, 1) == 0
+    assert lib.zmip_set_mpe_zones(0, 0, 0) == 1
+    got, _ = ring_send(router, ring, note_on(0))
+    assert [g[2] for g in got] == [0]
+    lib.zmip_set_flag_active_chain(0, 1)

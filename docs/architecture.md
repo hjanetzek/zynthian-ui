@@ -149,8 +149,21 @@ Bring-up: `init_zynmidirouter()` (`zyncoder/zynmidirouter.c:64`) → `init_zynmi
 | 28 | `ZMIP_FAKE_UI` | ring buffer: Python `ui_send_*` (:1960-1998) | DIRECTIN only |
 
 **zmops** (outputs, `zynmidirouter.h:237-298`, 43 in all): `ZMOP_CH0..15` = `ch{n}_out`, one
-per MIDI chain; 16 `mod_out` (MOD-UI); 17 `step_out` (to zynseq); 18 `ctrl_out` (controller
+per MIDI chain; 16 `mod_out` (MOD-UI); 17 `step_out` (what zynseq records); 18 `ctrl_out` (controller
 feedback, unconnected, see below); 19–42 `ZMOP_DEV0..23` = `dev{n}_out` to hardware.
+
+**The step ring** (zyncoder `zynring.h`, `zmop_get_step_ring()`): every event the router sends to
+`step_out` (its routes and filters as for the port, and the `zynstep_send_*` direct events) also goes
+into a lock-free SPSC ring of 16-byte frame-stamped records (the JACK frame, the source zmip, flags
+`ZYNRING_MIDI_MPE` / `ZYNRING_MIDI_MASTER` for MPE devices marked by `zmip_set_mpe_zones()`, up to 8
+bytes), also while `step_out` is unconnected, but only while a reader is attached. zynseq reads it
+(`setRecordRing()`, handed over by the state manager after creating zynseq) for pattern recording,
+step entry and song select; it has no MIDI input port. So `zynseq:output → step_in` is the only JACK
+edge between the two: every server runs zynseq before the router in one cycle (no feedback edge, no
+period of playback latency). zynseq reads a cycle's records in the next cycle and maps each to the
+sequence position at its frame (`recordPosition`: floored to the tick, wrapped into the sequence or
+its loop). `step_out` stays a JACK port (webconf's MIDI log listens there). Copies: zyncoder's
+`zynring.h` is the master, `zynlibs/zynring.h` the copy (`tests/native/zynring/` compares them).
 
 **`jack_process`** (`zynmidirouter.c:1357`), per period:
 1. Prime one event per zmip (JACK buffer or ring buffer, :1279, :1343); merge all zmips in time
@@ -192,8 +205,8 @@ on by the engine's own channel.
 MIDI port a stable slot in `devices_in[]`/`devices_out[]` and connects it to `dev{n}_in` /
 `dev{n}_out` (:789-876), through the ctrldev midiproc if there is one (:815-826). Network MIDI,
 TouchOSC, ZynMaster and aubio ports count as hardware (:717-729). Chain zmops `ch{n}_out` connect
-to the chain's first MIDI processor (:944-960); zynseq `output → step_in`, `step_out →
-zynseq:input` (:962-982); clock (:999-1011); `ctrl_in` from engines with `ctrl_fb` (:1032-1044).
+to the chain's first MIDI processor (:944-960); zynseq `output → step_in` (recording through
+the step ring, no `step_out → zynseq` edge); clock (:999-1011); `ctrl_in` from engines with `ctrl_fb` (:1032-1044).
 Device names/uids: `build_midi_port_name` (:1553-1653), PipeWire `Midi-Bridge:` ports through
 `zynautoconnect/zynthian_pipewire_ports.py`. A device going away leaves its slot remembered by uid
 (`last_zmip_by_uid`): it gets the same zmip when it comes back, if free (`take_free_zmip`). The

@@ -581,14 +581,14 @@ class JackClient:
         return [self.ports[n] for n in self.conns.get(port.name, ())]
 
 
-# The Duet's graph (2026-12-21): the synth's audio reaches the driver ("system"), whose MIDI capture
+# The Duet's graph (2026-12-21, without step_out => zynseq:input: zynseq reads the router's step ring):
+# the synth's audio reaches the driver ("system"), whose MIDI capture
 # feeds the router; the router's chain outputs feed the synths and zynsmf, zynsmf the router again
 DUET = {
     "system:midi_capture_1": ["ZynMidiRouter:dev0_in"],
     "ease-mpe:mpe_out": ["ZynMidiRouter:dev1_in"],
     "ZynMidiRouter:ch0_out": ["zynsmf:midi_in", "SYN-01:midi_in"],
     "ZynMidiRouter:ch1_out": ["zynsmf:midi_in", "Surge_XT-01:in"],
-    "ZynMidiRouter:step_out": ["zynseq:input"],
     "ZynMidiRouter:dev1_out": ["ZynMidiRouter:seq_in"],
     "zynseq:output": ["ZynMidiRouter:step_in"],
     "zynsmf:midi_out": ["ZynMidiRouter:seq_in"],

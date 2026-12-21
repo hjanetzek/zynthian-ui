@@ -1018,8 +1018,11 @@ def _port_name(port):
 
 
 def route_zynseq_record_inputs():
-    """Route the MIDI inputs to zmop_step (ZynMidiRouter:step_out => zynseq:input, what pattern
-    recording captures)"""
+    """Route the MIDI inputs to zmop_step, what zynseq records (pattern recording, step entry, song
+    select): the router writes what it sends there into its step ring, which zynseq reads
+    (zmop_get_step_ring; the JACK port step_out stays for other listeners, e.g. webconf's MIDI log).
+    The MPE input devices are marked (their member channels, MPE lower zone): the ring's records say
+    so (ZYNRING_MIDI_MPE, ZYNRING_MIDI_MASTER for the zone's master channel)"""
 
     izmop = state_manager.get_zmop_step_index()
     # The devices, as configured in zynseq_input_exclude_ports
@@ -1031,6 +1034,7 @@ def route_zynseq_record_inputs():
                 lib_zyncore.zmop_set_route_from(izmop, idev, 0)
             else:
                 lib_zyncore.zmop_set_route_from(izmop, idev, 1)
+        lib_zyncore.zmip_set_mpe_zones(idev, 15 if port and is_mpe_input_zmip(idev) else 0, 0)
     # The notes played through the UI zmip too: ctrldev drivers which take the device's MIDI from
     # the chains and play the notes themselves (ui_send_note_on, e.g. DrivenByMoss) and the
     # websocket keyboard. init_zyncore routes ZMIP_FAKE_UI to the chain zmops only.
@@ -1441,26 +1445,11 @@ def _midi_autoconnect():
     # devices are in devices_in, so a MIDI CC listening to any device has zynseq from the first run on
     add_renderer_midi_routes(required_routes)
 
-    # Connect zynseq output to ZynMidiRouter:step_in
+    # Connect zynseq output to ZynMidiRouter:step_in: the only JACK edge between the two, so the
+    # router runs after zynseq in every cycle (zynseq reads what it records from the router's step
+    # ring, not from a port: no feedback edge, sequenced notes reach the chains in the same cycle)
     required_routes["ZynMidiRouter:step_in"].add("zynseq:output")
-
-    # Connect ZynMidiRouter:step_out to zynseq input
-    required_routes["zynseq:input"].add("ZynMidiRouter:step_out")
     route_zynseq_record_inputs()
-
-    # This doesn't work well!
-    # Reverted to old behavior: ZynMidiRouter:step_out => zynseq:input
-    # Connect zynseq to selected input devices
-    """
-    for idev, port in enumerate(devices_in):
-        if idev >= max_num_devs:
-            break
-        if port and port.aliases[0] not in zynseq_input_exclude_ports:
-            try:
-                required_routes["zynseq:input"].add(port.name)
-            except:
-                logger.warning(f"Unable to connect '{port}' to Zynseq")
-    """
 
     # Connect MIDI clock output to selected MIDI output devices
     if midi_clock_output_ports:
@@ -1502,9 +1491,6 @@ def _midi_autoconnect():
     for i, proc in enumerate(ctrl_fb_procs):
         if proc.id not in chain_manager.processors:
             del ctrl_fb_procs[i]
-
-    # Connect ZynMidiRouter:step_out to ZynthStep input
-    #required_routes["zynseq:input"].add("ZynMidiRouter:step_out")
 
     # Connect ZynMidiRouter:ctrl_out to enabled MIDI-FB ports (MIDI-Controller FeedBack)
     # TODO => We need a new mechanism for this!! Or simply use the ctrldev drivers

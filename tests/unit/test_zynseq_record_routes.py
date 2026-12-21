@@ -1,5 +1,6 @@
-"""zynautoconnect.route_zynseq_record_inputs(): which MIDI inputs reach zynseq's record input
-(zmop_step = ZynMidiRouter:step_out => zynseq:input)."""
+"""zynautoconnect.route_zynseq_record_inputs(): which MIDI inputs reach what zynseq records
+(zmop_step: the router's step ring, which zynseq reads; ZynMidiRouter:step_out stays a JACK port),
+and the MPE input devices marked for the ring's records."""
 
 from types import SimpleNamespace
 
@@ -44,3 +45,12 @@ def test_notes_played_through_the_ui_zmip_are_recorded(routes):
     zmops only."""
     assert ZMIP_UI_INDEX == 28  # ZMIP_FAKE_UI in zynmidirouter.h
     assert (ZMOP_STEP, ZMIP_UI_INDEX, 1) in routes()
+
+
+def test_mpe_input_devices_are_marked_for_the_step_ring(routes, monkeypatch):
+    """An MPE input device (the ease-mpe keygrid) gets its lower zone (15 member channels), the
+    others none, an empty slot too (a device that went away)"""
+    monkeypatch.setattr(zac, "is_mpe_input_zmip", lambda zmip: zmip == 2)
+    routes()
+    assert zac.lib_zyncore.calls_to("zmip_set_mpe_zones") == [(0, 0, 0), (1, 0, 0), (2, 15, 0), (3, 0, 0)]
+

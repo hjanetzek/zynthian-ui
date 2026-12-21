@@ -268,3 +268,33 @@ def test_autoconnect_without_the_expander_or_the_device(monkeypatch):
     required = {"usb:mpe_in": set(), "zynmod:mpe_in_0": set()}
     zac.add_renderer_expander_routes(required)
     assert required == {"usb:mpe_in": set(), "zynmod:mpe_in_0": set()}
+
+
+# ---------------------------------------------------------------------------
+# The Qt chain options
+# ---------------------------------------------------------------------------
+
+def test_the_per_note_page_of_a_midi_out_chain(world, manager, renderer, out_chain):
+    pytest.importorskip("PySide6")      # the Qt screen (CI's default job has no PySide6)
+    from zynqt.screens.chain_options import ChainOptions, PER_NOTE_DEVICE_INFO
+    per_note_on(world, manager, out_chain)
+    out_chain.takes_per_note = lambda: True
+    shown, calls = [], []
+    screen = ChainOptions.__new__(ChainOptions)
+    screen.ui = types.SimpleNamespace(show_options=lambda t, o, s=0: shown.append((t, o)), chain_control=lambda *a: None)
+    screen.state_manager = world
+    world.chain_manager.set_chain_per_note = lambda cid, **k: calls.append((cid, k))
+    world.chain_manager.add_zm_modulator = lambda *a, **k: None
+    type(screen).chain_manager = property(lambda self: world.chain_manager)
+    screen.show_per_note(out_chain)
+    title, opts = shown[-1]
+    labels = [o[0] for o in opts]
+    assert labels[0] == "☒ Per-note modulation" and opts[0][2] == PER_NOTE_DEVICE_INFO
+    assert "☒ All 15" in labels and "☐ 15 voices" not in labels
+    assert "☒ Members: 48 semitones" in labels and "☒ Master: 2 semitones" in labels
+    i = labels.index("Per-voice targets")
+    assert labels[i + 1:i + 4] == ["MPE pitch", "MPE pressure", "MPE timbre (CC74)"]
+    # a bend range picked: the chain manager's setting
+    opts[labels.index("☐ Members: 24 semitones")][1]()
+    opts[labels.index("☐ Master: 12 semitones")][1]()
+    assert calls == [(3, {"bend_range": 24}), (3, {"master_bend_range": 12})]

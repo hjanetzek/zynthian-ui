@@ -1002,8 +1002,17 @@ seconds). jalvs with **`--automation-fd`** (our fork, branch `automation`: `src/
   - Targets with an untimed source (MIDI CC, pushed values) go as `SET`s as soon as possible
     (ring 2).
   - Unbinding: `SET` of the base after the last segment, then `RELEASE`.
-  - A base change of an automated controller isn't sent on stdin (the queued segments would
-    overwrite it): the next segment carries it.
+  - A base change of an automated controller isn't sent as a `set` (it would reach the plugin
+    for a block, until the queued segments overwrite it): the next segment carries it, and jalv
+    gets it as **`base N V`** (`send_automation_base()`): jalv keeps it as the port's base, which
+    `save preset` / `save state` store instead of the automated value, and leaves the plugin's
+    value alone (a control it doesn't drive, e.g. records not applied yet, it sets). So a preset
+    saved while modulated holds the controller's value, as zynthian's own state does. Nothing is
+    sent when a binding starts: jalv takes the base from the port at its first record (the port
+    holds the controller's value), and the unbinding's `SET` of the base ends it. Properties: jalv
+    ignores `base` while it drives them (the plugin's own state stores them, with the automated
+    value). jalv's `base` command: zynthian's jalv fork, ZYNTHIAN.md "The protocol"; an older jalv
+    answers `error: invalid command` (and its preset holds the base from before the binding).
   - Up to `modulation_max_timed_per_tick` (256) targets per engine and tick, one library call per
     ring; records that don't fit (ring full) go again in the next tick. Stats: `timed`, `asap`,
     `released`, `timed_deferred`, `timed_unsent`.

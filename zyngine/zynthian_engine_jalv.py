@@ -1160,12 +1160,16 @@ class zynthian_engine_jalv_base(zynthian_engine):
         renderer = getattr(zctrl, "mod_renderer", None)
         if renderer is not None and renderer.renderer_base_changed(zctrl):
             # Driven by the modulation renderer (zynmod, through the ring): the base goes to the
-            # renderer, which writes the values (a value on stdin would fight it)
+            # renderer, which writes the values (a value set on stdin would fight it), and to
+            # jalv's automation base (what its presets and states store)
+            self.send_automation_base(zctrl)
             return
         if zctrl.mod_offset is not None and getattr(zctrl, "tpi_slot", None) is not None and self.tpi is not None \
                 and getattr(zctrl, "tpi_gen", None) == self.tpi_generation:
             # Automated through the ring: the modulation's next segment carries the new base (a
-            # value on stdin now would be overwritten by the segments already queued)
+            # value set on stdin now would reach the plugin until the next segment); jalv's
+            # automation base takes it
+            self.send_automation_base(zctrl)
             return
         if zctrl.symbol == ENGINE_MIDI_CHAN_SYMBOL:
             # Not a plugin port: the chain's MIDI channel translation
@@ -1184,6 +1188,15 @@ class zynthian_engine_jalv_base(zynthian_engine):
             self.send_trigger_value(zctrl)
         else:
             self.send_controller_value_now(zctrl)
+
+    def send_automation_base(self, zctrl):
+        """The base of a controller jalv's automation ring drives: "base N V" (jalv keeps it for
+        "save preset" / "save state" and leaves the plugin's value alone; a control it doesn't
+        drive any more, e.g. the segments not applied yet or released, it sets). jalv takes the
+        base from the port when the automation starts, so a binding sends nothing then"""
+        if zctrl.graph_path is None:
+            return
+        self.proc_cmd("base %d %.6f" % (zctrl.graph_path, zctrl.value))
 
     def send_controller_value_now(self, zctrl, value=None):
         if zctrl.midi_cc:

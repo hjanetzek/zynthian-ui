@@ -428,7 +428,9 @@ its name and the metadata; a mono plugin's order port would otherwise get the ri
   bindings are never refused for loops, and CV bindings' loop check (phase 1) counts only CV
   targets.
 - **Base and echo.** The controller's value is the base: the jalv engine sends it to the renderer
-  (`zctrl.mod_renderer.renderer_base_changed()`), never to stdin. The monitor gives
+  (`zctrl.mod_renderer.renderer_base_changed()`), and to jalv as `base N V`, never as a `set` (it
+  would reach the plugin for a block): jalv keeps it for `save preset` / `save state`, which store
+  the base, not the automated value (modulation.md "Timed automation"). The monitor gives
   `zctrl.mod_offset` (the indicator, `get_effective_value()`) and the base a "set" binding made
   (kept and stored, not sent back), as for CV inputs. jalv prints no `#CTR>` for automated
   controls, and `ignore_engine_fb_modulated()` holds while `mod_offset` is set.

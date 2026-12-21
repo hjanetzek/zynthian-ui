@@ -1,7 +1,7 @@
 """Timed automation, the jalv engine's side (docs/modulation.md "Timed automation"): the area and
 its --automation-fd argument, "#AUT> ready", packing records with the control index, the fallback
-to stdin (no option, no libzyntpi, no ready line, ZYNTHIAN_MODULATION_TIMED=0), no stdin for
-ring-automated controllers; for the modulation renderer (docs/zynmod.md "Phase 2"): the area's fd
+to stdin (no option, no libzyntpi, no ready line, ZYNTHIAN_MODULATION_TIMED=0), only "base N V" on
+stdin for ring-automated controllers; for the modulation renderer (docs/zynmod.md "Phase 2"): the area's fd
 kept, --automation-order and "#AUT> order PORT", base changes of renderer-driven controllers to the
 renderer. Fakes for the area: no jalv, no libzyntpi."""
 
@@ -136,7 +136,7 @@ def test_jalv_order_port(jalv, monkeypatch):
     assert engine.timed_automation_order_port() is None
 
 
-def test_jalv_base_of_a_renderer_driven_controller_goes_to_the_renderer(jalv):
+def test_jalv_base_of_a_renderer_driven_controller_goes_to_the_renderer_and_jalvs_base(jalv):
     mod_jalv, engine, z = jalv
 
     class Owner:
@@ -151,7 +151,9 @@ def test_jalv_base_of_a_renderer_driven_controller_goes_to_the_renderer(jalv):
 
     z.mod_renderer = owner = Owner()
     z.set_value(0.7)
-    assert owner.bases == [0.7] and engine.stdin_lines == []
+    # jalv's automation base (what its presets store), not a set the plugin would get for a block
+    assert owner.bases == [0.7] and engine.stdin_lines == ["base 3 0.700000"]
+    engine.stdin_lines.clear()
     owner.owns = False      # (not the renderer's any more)
     z.set_value(0.2)
     assert engine.stdin_lines == ["set 3 0.200000"]
@@ -204,14 +206,20 @@ def test_jalv_timed_automation_switch_and_option_probe(jalv, monkeypatch):
     assert not engine.timed_automation_wanted()
 
 
-def test_jalv_skips_stdin_for_ring_automated_controllers(jalv):
+def test_jalv_sends_only_the_base_of_ring_automated_controllers(jalv):
     mod_jalv, engine, z = jalv
     engine.tpi = FakeArea()
     engine.tpi_generation = 5
     z.mod_offset = 0.1
     z.tpi_slot, z.tpi_gen = HOST, 5
     engine.send_controller_value(z)
-    assert engine.stdin_lines == []
+    # The base, not the effective value (0.6) and not as a set: jalv's automation base
+    assert engine.stdin_lines == ["base 3 0.500000"]
+    z.set_value(0.25)
+    assert engine.stdin_lines == ["base 3 0.500000", "base 3 0.250000"]
+    assert engine.tpi.written == {}      # the next segment carries the base, not this
+    engine.stdin_lines.clear()
+    z.value = 0.5
     # Another area (restarted) or no longer modulated: stdin again
     z.tpi_gen = 4
     engine.send_controller_value(z)
@@ -261,3 +269,41 @@ def test_jalv_learns_the_control_indices_at_start(jalv, monkeypatch):
     engine.proc_poll_parse_line("bypass=0")
     engine.proc_poll_parse_line("#CTR> 7#cutoff=0.600000")     # a real echo again
     assert z.value == 0.6
+
+
+def test_a_base_change_of_a_ticked_ring_target_goes_to_jalvs_base(jalv):
+    """The Python timed path end to end: an LFO on a jalv controller through the ring; the user's
+    base changes go to jalv as "base N V" (its presets store it), never as a set; before the
+    automation and after the unbinding as usual"""
+    from tests.unit.zm_helpers import lfo_source
+    import zyngine.zynthian_modulation  # noqa: F401
+    mod = sys.modules["zyngine.zynthian_modulation"]
+    mod_jalv, engine, z = jalv
+    engine.tpi = FakeArea()
+    engine.tpi_generation = 7
+    engine.dyn_range_ctrls = {}
+    proc = types.SimpleNamespace(id=1, chain_id=1, controllers_dict={"cutoff": z})
+    z.processor = proc
+    world = types.SimpleNamespace(chain_manager=types.SimpleNamespace(processors={1: proc}))
+    manager = mod.ModulationManager(world)
+    manager._start = lambda: None
+    z.set_value(0.4)
+    assert engine.stdin_lines == ["set 3 0.400000"]     # not automated: a set
+    engine.stdin_lines.clear()
+
+    lfo_source(manager, "l", rate=1.0, t0=100.0)
+    b = manager.add_binding("l", z, depth=0.3)
+    manager.tick(100.1)
+    assert z.tpi_slot == HOST and engine.tpi.written[HOST]
+    # (nothing on stdin when the binding starts: jalv takes the base from the port)
+    assert engine.stdin_lines == []
+    z.set_value(0.6)                # the user, MIDI learn, a ZS3 recall, a snapshot
+    assert engine.stdin_lines == ["base 3 0.600000"]
+    manager.tick(100.11)
+    assert engine.stdin_lines == ["base 3 0.600000"]
+
+    manager.remove_binding(b)
+    manager.tick(100.12)
+    assert z.tpi_slot is None and z.mod_offset is None
+    z.set_value(0.2)
+    assert engine.stdin_lines == ["base 3 0.600000", "set 3 0.200000"]

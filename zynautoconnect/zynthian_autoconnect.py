@@ -261,14 +261,54 @@ def set_port_friendly_name(port, friendly_name=None):
         pass
 
 
+class _VanishedPortsSkipped:
+    """Stands in for jclient in python-jack's Client.get_ports: a port listed by jack_get_ports but
+    unregistered before get_port_by_name wraps it (a client removing ports meanwhile, e.g. the
+    modulation renderer's gc a CV input) comes out as None instead of raising JackError"""
+
+    _port_list_from_pointers = jack.Client._port_list_from_pointers
+
+    def __init__(self, client):
+        self._client = client
+
+    def __getattr__(self, name):
+        return getattr(self._client, name)
+
+    def get_port_by_name(self, name):
+        try:
+            return self._client.get_port_by_name(name)
+        except jack.JackError:
+            return None
+
+
+_jack_client_get_ports = jack.Client.get_ports
+
+
+def _get_ports(*args, **kwargs):
+    """jclient.get_ports(), tolerant of ports vanishing while it lists them: python-jack lists the
+    names, then looks each one up, and a port unregistered in between raises JackError ("Port
+    'zynmod:cv_in_1' not available"), which aborted the whole autoconnect pass. Retried once; if
+    it fails again the ports are listed without the vanished ones"""
+    try:
+        return jclient.get_ports(*args, **kwargs)
+    except jack.JackError:
+        pass
+    try:
+        return jclient.get_ports(*args, **kwargs)
+    except jack.JackError as e:
+        logger.debug(f"Listing JACK ports {args} {kwargs} => {e}: skipping the vanished ports")
+    ports = _jack_client_get_ports(_VanishedPortsSkipped(jclient), *args, **kwargs)
+    return [port for port in ports if port is not None]
+
+
 def get_ports(name, is_input=None):
-    return jclient.get_ports(name, is_input=is_input)
+    return _get_ports(name, is_input=is_input)
 
 
 def get_client_names():
     """The names of the JACK clients with ports (empty without a JACK client)"""
     try:
-        return {port.name.split(":", 1)[0] for port in jclient.get_ports()}
+        return {port.name.split(":", 1)[0] for port in _get_ports()}
     except Exception:
         return set()
 
@@ -313,7 +353,7 @@ def get_mpe_input_zmips():
 def get_mpe_keygrid_ports():
     """The ease-mpe keygrids' MIDI outputs, as JACK ports"""
     try:
-        ports = jclient.get_ports(f"^{MPE_KEYGRID_CLIENT}[^:]*:{MPE_KEYGRID_PORT}$", is_midi=True, is_output=True)
+        ports = _get_ports(f"^{MPE_KEYGRID_CLIENT}[^:]*:{MPE_KEYGRID_PORT}$", is_midi=True, is_output=True)
     except Exception:
         return []
     return [p for p in ports if is_mpe_keygrid_port_name(p.name)]
@@ -340,7 +380,7 @@ def get_a2m_ports():
     for processor in chain_manager.get_processors(type="Audio Effect"):
         jackname = processor.get_jackname()
         if jackname:
-            proc_ports = jclient.get_ports(jackname, is_midi=True, is_output=True)
+            proc_ports = _get_ports(jackname, is_midi=True, is_output=True)
             if proc_ports:
                 title = processor.chain.title
                 if not title:
@@ -573,9 +613,9 @@ def port_registration_order(ports):
 
 
 def get_audio_ports(*args, **kwargs):
-    """jclient.get_ports() for audio ports that are paired by position: each client's ports in
+    """_get_ports() for audio ports that are paired by position: each client's ports in
     registration order (port_registration_order)"""
-    return port_registration_order(jclient.get_ports(*args, **kwargs))
+    return port_registration_order(_get_ports(*args, **kwargs))
 
 
 # JACK metadata key of a port's signal type: jalv sets "CV" on an LV2 CV port, which is a JACK audio port
@@ -917,23 +957,23 @@ def _update_hw_midi_ports(force):
     hw_port_fingerprint = hw_midi_src_ports + hw_midi_dst_ports
 
     # List of physical MIDI source ports
-    hw_midi_src_ports = jclient.get_ports(
+    hw_midi_src_ports = _get_ports(
         is_output=True, is_physical=True, is_midi=True)
 
     # List of physical MIDI destination ports
-    hw_midi_dst_ports = jclient.get_ports(
+    hw_midi_dst_ports = _get_ports(
         is_input=True, is_physical=True, is_midi=True)
 
     # Treat some virtual MIDI ports as hardware
     for port_name in ("QmidiNet:in", "jackrtpmidid:rtpmidi_in", "jacknetumpd:netump_in", "RtMidiIn Client:TouchOSC Bridge", "ZynMaster:midi_in", "ZynMidiRouter:seq_in"):
         try:
-            ports = jclient.get_ports(port_name, is_midi=True, is_input=True)
+            ports = _get_ports(port_name, is_midi=True, is_input=True)
             hw_midi_dst_ports += ports
         except:
             pass
     for port_name in ("QmidiNet:out", "jackrtpmidid:rtpmidi_out", "jacknetumpd:netump_out", "RtMidiOut Client:TouchOSC Bridge", f"{AUDIO2MIDI_CLIENT}:midi_out"):  # (regex: all converter outputs)
         try:
-            ports = jclient.get_ports(port_name, is_midi=True, is_output=True)
+            ports = _get_ports(port_name, is_midi=True, is_output=True)
             hw_midi_src_ports += ports
         except:
             pass
@@ -1005,7 +1045,7 @@ def chain_midi_input_ports(chain):
     for proc in procs:
         if proc.eng_code == "CL":
             continue
-        ports = jclient.get_ports(proc.get_jackname(True), is_midi=True, is_input=True)
+        ports = _get_ports(proc.get_jackname(True), is_midi=True, is_input=True)
         if ports:
             names.append(ports[0].name)
     return names
@@ -1053,13 +1093,13 @@ def add_internal_midi_devices():
     renderer's MIDI routes, which resolve "any device" from devices_in"""
     idev = state_manager.get_zmip_step_index()
     if devices_in[idev] is None:
-        src_ports = jclient.get_ports("zynseq:output", is_midi=True, is_output=True)
+        src_ports = _get_ports("zynseq:output", is_midi=True, is_output=True)
         if src_ports:
             devices_in[idev] = src_ports[0]
             update_midi_port_aliases(src_ports[0])
     idev = state_manager.get_zmip_seq_index()
     if devices_in[idev] is None:
-        src_ports = jclient.get_ports("zynsmf:midi_out", is_midi=True, is_output=True)
+        src_ports = _get_ports("zynsmf:midi_out", is_midi=True, is_output=True)
         if src_ports:
             devices_in[idev] = src_ports[0]
             update_midi_port_aliases(src_ports[0])
@@ -1088,7 +1128,7 @@ def add_renderer_midi_routes(required_routes):
         if kind == "chain":
             chain = chain_manager.get_chain(arg)
             for port_name in (chain.midi_in if chain is not None else []):
-                srcs += [p.name for p in jclient.get_ports(port_name, is_midi=True, is_output=True)]
+                srcs += [p.name for p in _get_ports(port_name, is_midi=True, is_output=True)]
         elif kind == "device":
             srcs = [p.name for p in devices_in if p is not None and not isinstance(p, fake_port)
                     and p.aliases and p.aliases[0] == arg]
@@ -1135,7 +1175,7 @@ def add_renderer_expander_routes(required_routes):
         jackname = proc.get_jackname(True)
         if not jackname:
             continue
-        dst_ports = jclient.get_ports(jackname, is_midi=True, is_input=True)
+        dst_ports = _get_ports(jackname, is_midi=True, is_input=True)
         if not dst_ports:
             continue
         dst = dst_ports[0].name
@@ -1144,14 +1184,41 @@ def add_renderer_expander_routes(required_routes):
         required_routes[dst] = {xout}
 
 
+# The autoconnect passes failing since their last complete one ("audio", "MIDI"): logged once
+_failed_passes = set()
+
+
+def _pass_result(kind, err):
+    """Log an autoconnect pass that failed (err) once until one completes (err None). The caller
+    has set its deferred flag again: the autoconnect thread redoes the pass"""
+    if err is None:
+        if kind in _failed_passes:
+            _failed_passes.discard(kind)
+            logger.info(f"Autoconnect: the {kind} pass completes again")
+        return
+    if kind in _failed_passes:
+        logger.debug(f"Autoconnect: the {kind} pass failed again => {err}")
+        return
+    _failed_passes.add(kind)
+    # A JACK port gone meanwhile is a race the next pass resolves; anything else wants its traceback
+    logger.warning(f"Autoconnect: the {kind} pass failed, retried on the next cycle => {err}",
+                   exc_info=not isinstance(err, jack.JackError))
+
+
 def midi_autoconnect():
     """Connect all expected MIDI routes"""
 
+    global deferred_midi_connect
     # Get Mutex Lock
     if not acquire_lock():
         return
     try:
         _midi_autoconnect()
+    except Exception as e:
+        deferred_midi_connect = True
+        _pass_result("MIDI", e)
+    else:
+        _pass_result("MIDI", None)
     finally:
         release_lock()
 
@@ -1169,7 +1236,7 @@ def _midi_autoconnect():
 
     # Create graph of required chain routes as sets of sources indexed by destination
     required_routes = {}
-    all_midi_dst = jclient.get_ports(is_input=True, is_midi=True)
+    all_midi_dst = _get_ports(is_input=True, is_midi=True)
     for dst in all_midi_dst:
         required_routes[dst.name] = set()
 
@@ -1294,7 +1361,7 @@ def _midi_autoconnect():
                         routes[proc.engine.get_jackname()] = route
 
         for dst_name in routes:
-            dst_ports = jclient.get_ports(re.escape(dst_name), is_input=True, is_midi=True)
+            dst_ports = _get_ports(re.escape(dst_name), is_input=True, is_midi=True)
             if not dst_ports:
                 # Try to get destiny port by alias
                 try:
@@ -1303,7 +1370,7 @@ def _midi_autoconnect():
                     pass
             if dst_ports:
                 for src_name in routes[dst_name]:
-                    src_ports = jclient.get_ports(src_name, is_output=True, is_midi=True)
+                    src_ports = _get_ports(src_name, is_output=True, is_midi=True)
                     if src_ports:
                         required_routes[dst_ports[0].name].add(src_ports[0].name)
 
@@ -1317,7 +1384,7 @@ def _midi_autoconnect():
                         if not chain_midi_first_procs:
                             chain_midi_first_procs = chain_manager.get_processors(out, "Synth", 0)
                         for processor in chain_midi_first_procs:
-                            for dst in jclient.get_ports(processor.get_jackname(True), is_midi=True, is_input=True):
+                            for dst in _get_ports(processor.get_jackname(True), is_midi=True, is_input=True):
                                 dests.append(dst.name)
                     else:
                         pass
@@ -1327,7 +1394,7 @@ def _midi_autoconnect():
                     for processor in chain.midi_slots[-1]:
                         proc_jack_name = processor.get_jackname(True)
                         if proc_jack_name:
-                            src_ports = jclient.get_ports(proc_jack_name, is_midi=True, is_output=True)
+                            src_ports = _get_ports(proc_jack_name, is_midi=True, is_output=True)
                             if src_ports:
                                 for dst in dests:
                                     required_routes[dst].add(src_ports[0].name)
@@ -1336,7 +1403,7 @@ def _midi_autoconnect():
                     for processor in slot:
                         proc_jack_name = processor.get_jackname(True)
                         if proc_jack_name:
-                            src_ports = jclient.get_ports(proc_jack_name, is_midi=True, is_output=True)
+                            src_ports = _get_ports(proc_jack_name, is_midi=True, is_output=True)
                             if src_ports:
                                 for dst in dests:
                                     required_routes[dst].add(src_ports[0].name)
@@ -1344,14 +1411,14 @@ def _midi_autoconnect():
             # Add MIDI router outputs => Connects zmop to chain's input
             src_ports = []
             for port_name in chain.midi_in:
-                src_ports += jclient.get_ports(port_name, is_midi=True, is_output=True)
+                src_ports += _get_ports(port_name, is_midi=True, is_output=True)
             if src_ports:
                 # Connect to first slot, excluding clippy and processors without a JACK client (ZM
                 # modulators, the MM strip: an empty name would match every MIDI input)
                 for dst_proc in chain_zmop_procs(chain):
                     if dst_proc.eng_code == "CL" or not dst_proc.get_jackname(True):
                         continue
-                    dst_ports = jclient.get_ports(dst_proc.get_jackname(True), is_midi=True, is_input=True)
+                    dst_ports = _get_ports(dst_proc.get_jackname(True), is_midi=True, is_input=True)
                     if dst_ports:
                         for src in src_ports:
                             dst = dst_ports[0]
@@ -1419,7 +1486,7 @@ def _midi_autoconnect():
     for proc in chain_manager.processors.values():
         try:
             if proc.engine.options["ctrl_fb"]:
-                ports = jclient.get_ports(proc.get_jackname(True), is_midi=True, is_output=True)
+                ports = _get_ports(proc.get_jackname(True), is_midi=True, is_output=True)
                 required_routes["ZynMidiRouter:ctrl_in"].add(ports[0].name)
                 ctrl_fb_procs.append(proc)
                 # logger.debug(f"Routed controller feedback from {proc.get_jackname(True)}")
@@ -1482,7 +1549,7 @@ def _midi_autoconnect():
                 pass
 
     # Connect clippy
-    for port in jclient.get_ports("clippy", is_midi=True, is_input=True):
+    for port in _get_ports("clippy", is_midi=True, is_input=True):
         try:
             jclient.connect("zynseq:clippy", port)
         except:
@@ -1518,11 +1585,17 @@ def _midi_autoconnect():
 
 
 def audio_autoconnect():
+    global deferred_audio_connect
     # Get Mutex Lock
     if not acquire_lock():
         return
     try:
         _audio_autoconnect()
+    except Exception as e:
+        deferred_audio_connect = True
+        _pass_result("audio", e)
+    else:
+        _pass_result("audio", None)
     finally:
         release_lock()
 
@@ -1544,7 +1617,7 @@ def _audio_autoconnect():
     # Create graph of required chain routes as sets of sources indexed by destination
     required_routes = {}
 
-    all_audio_dst = jclient.get_ports(is_input=True, is_audio=True)
+    all_audio_dst = _get_ports(is_input=True, is_audio=True)
     for dst in all_audio_dst:
         required_routes[dst.name] = set()
 
@@ -1734,7 +1807,7 @@ def map_hw_audio_dst(dst):
     -> the N-th hardware output"""
     if dst == MAIN_OUTPUT_DEFAULT:
         return get_main_output_ports()
-    if "system:playback_" not in dst or jclient.get_ports("system:playback", is_input=True, is_audio=True):
+    if "system:playback_" not in dst or _get_ports("system:playback", is_input=True, is_audio=True):
         return None
     hw_ports = get_hw_audio_dst_ports()
     ports = []
@@ -2023,7 +2096,7 @@ def build_midi_port_name(port):
     elif zynthian_pipewire_ports.is_pipewire_midi_port(port.name):
         # PipeWire (pipewire-jack): no ALSA aliases, uid and device ID from the port name
         try:
-            siblings = [p.name for p in jclient.get_ports("Midi-Bridge:", is_midi=True,
+            siblings = [p.name for p in _get_ports("Midi-Bridge:", is_midi=True,
                                                           is_output=port.is_output, is_input=port.is_input)]
         except Exception:
             siblings = []
@@ -2385,7 +2458,7 @@ def wait_for_ports(names, timeout=2.0):
         still = []
         for name in pending:
             try:
-                if not jclient.get_ports(name):
+                if not _get_ports(name):
                     still.append(name)
             except Exception:
                 pass
@@ -2425,7 +2498,7 @@ def cb_jack_property_change(subject, key, change):
         return
 
     logger.debug(f"UMP Endpoint change")
-    netump_out_ports = jclient.get_ports("jacknetumpd", is_midi=True, is_output=True)
+    netump_out_ports = _get_ports("jacknetumpd", is_midi=True, is_output=True)
     for port in netump_out_ports:
         update_midi_port_aliases(port)
     request_midi_connect(False)

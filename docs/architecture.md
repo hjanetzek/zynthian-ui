@@ -441,7 +441,10 @@ required connections from the chains' routing tables and apply the difference to
 connections zynthian made itself (`zyn_routed_audio`/`zyn_routed_midi`), so user-made
 connections survive. A non-reentrant `Lock` (:1863, `acquire_lock` :1777-1803) serialises the
 connects and the chains' graph rebuilds. `pause()`/`resume()` (:1894-1901) stop it during
-snapshot loads. Default audio path: system capture → chain → `zynmixer_chan:input_NN` →
+snapshot loads. Ports may vanish while a pass lists them (python-jack's `get_ports` looks each
+listed name up: JackError for one unregistered meanwhile): `_get_ports` retries, then skips the
+vanished ports; a pass that still fails sets its deferred flag again (logged once until one
+completes), so the thread redoes it. Default audio path: system capture → chain → `zynmixer_chan:input_NN` →
 `output_NN` → `zynmixer_bus:input_00` (main) → `system:playback_1/2` (or, on PipeWire without
 `system:` ports, the physical ports by index, :1296-1345).
 

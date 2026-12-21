@@ -282,6 +282,41 @@ coming bridge to zynmod's "Clip lane" sources.
   `tests/native/zynseq/test_pattern_editor_lanes.py`, `test_note_lanes.py`, `test_note_lanes_play.py`.
 - Tk keeps the data (its edits go through libzynseq, which keeps the curves); no Tk lane editor.
 
+#### Recording the lanes (clip lanes B5, 2026-12-21)
+
+Curves recorded with the notes, or punched into notes that play (design §3.2; code `zynlibs/zynseq/lanerecord.h`,
+`lanerecord.py`). The arm state is the pattern's: saved with it (snapshot, pattern copies).
+
+- **Arm** (the button bottom right in the lane area, or the lanes menu's "Record from: …"): the **active lane's
+  source**:
+  - **Poly pressure** — each key's pressure into its own note;
+  - **Channel pressure**, **Pitch bend**, a **CC** ("CC: learn…": the next CC, channel pressure or bend from any
+    device arms it; any channel and input) — into the **newest** held note or **all** held notes (the menu's
+    "Held notes");
+  - the **lane slider** (a bar at the lane area's right edge while the active lane records from it) or **knob
+    1-4** (an armed knob moves its value instead of its editing function in Lanes mode): sampled at 100 Hz.
+
+  The button shows the source ("← CC 1 · newest"), red with a dot while recording.
+- **Record:** "Record MIDI" (the arm menu, the pattern menu, ● Rec, switch 2 bold) and play the pattern: each
+  note is added at its note-off with its lanes: the source's movement while the note was held, thinned to at most
+  64 breakpoints within 1/512 of the range (sparse values hold, a knob left still makes no curve).
+- **MPE input** (an MPE device such as the keygrid) needs no arming: each note's member-channel **bend, pressure
+  and CC74** go into the lanes **Pitch** (bipolar, 48 semitones), **Pressure** and **Timbre** (the lane of that
+  name, else the first unused default lane, which gets the definition); the master channel's to every sounding
+  note of the device (its bend added at 2 of 48 semitones). An armed lane of the source (bend, channel pressure,
+  CC 74) takes it instead. Overlapping notes of a pitch on two member channels are two notes; two devices on the
+  same member channels stay apart. zynthian's MIDI master channel must not be the zone's master channel (the
+  router filters it before recording).
+- **Lane punch (overdub):** "Lane punch while playing" in the arm menu; while the pattern plays without "Record
+  MIDI", moving an armed channel-wide source replaces the lane of the sounding note (newest or all) **from the
+  first movement on**, written when the note ends. One undo step per pass (the pattern's loop, or the end).
+- Playback: lane 1 as poly pressure (B3), all lanes per voice through a Clip lanes modulator (docs/zynmod.md).
+- Not yet: punch from poly pressure or MPE (only channel-wide sources punch), a ZM source as a recording source,
+  the touchscreen keyboard's slide; no Tk arm controls (Tk has no lane editor; the arm state survives Tk edits).
+- Tests: `tests/native/zynseq/test_lane_record.py` (through the router's step ring; the end-to-end playback per
+  voice), `test_lane_record_stress.py` (TSan, ASan, no allocation in the callback), `tests/unit/test_lane_record.py`,
+  `test_pattern_editor_lanes.py` (the arm menu).
+
 ## Arranger
 
 | action | kit (V5) | touch | bar |

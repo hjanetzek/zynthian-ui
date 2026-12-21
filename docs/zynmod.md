@@ -1226,6 +1226,9 @@ per voice, as the outputs `lane1`..`lane4` of a ZM modulator **ZM/Lanes** ("Clip
   Lanes modulator's `lane1` bound to MPE pressure as well adds to it. Bind lane 1 per voice **or** keep the poly
   pressure, not both (switch the option off in the lanes menu when lane 1 is bound).
 
+**Recording** the lanes (poly pressure per key, MPE per member channel, punch-in from a knob or CC, overdub):
+docs/qt-daw-actions.md "Recording the lanes" (zynseq only; zynmod and zynlanes.h unchanged).
+
 ### API (ABI 10)
 
 `ZYNMOD_ZM_LANES` (outputs 0..3 = lanes 1..4), `zynmod_set_lane_ring(void*)` (0, −1 another ring version),

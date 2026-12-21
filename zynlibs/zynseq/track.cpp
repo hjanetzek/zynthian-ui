@@ -312,7 +312,7 @@ SEQ_EVENT* Track::getEvent(uint32_t nCount) {
                     }
                     // Calculate stutter event time
                     uint32_t nclocks;
-                    if (speed > clocks_per_step) uint32_t nclocks = 1;
+                    if (speed > clocks_per_step) nclocks = 1;
                     else if (speed <= 0) nclocks = clocks_per_step;
                     else nclocks = clocks_per_step / speed;
                     uint32_t stutter_time = seqEvent.time + nclocks;

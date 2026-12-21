@@ -313,7 +313,8 @@ An instrument chain whose synth has the MPE flag ("MPE synth" in its chain optio
 
 - **On:** an MPE expander in the chain's MIDI path gives every note a voice (an MPE member channel to
   the synth); the chain's local ZM modulators run per voice and drive the synth's per-voice targets
-  ("MPE pitch", "MPE pressure", "MPE timbre (CC74)") per note: an envelope per note, an LFO
+  ("MPE pitch", "MPE pressure", "MPE timbre (CC74)", and "MPE CC1..3" where the synth has them: [The
+  synth's MPE routing](#the-synths-mpe-routing)) per note: an envelope per note, an LFO
   retriggered per note, a note's key tracking on its own timbre. **LV2 modulators and Lua Sources
   in the chain stay mono** (shared by the voices); the page says so.
 - **Settings** (the page): on/off; **voices** (the synth's polyphony when it tells, else 4; or
@@ -337,6 +338,49 @@ An instrument chain whose synth has the MPE flag ("MPE synth" in its chain optio
 - **Display:** the chain options "Per-note modulation (4 voices)...", the side pane "Per-note: 4
   voices" under the synth and "LFO 1 ×4" for a per-voice modulator (the chain manager's rows too),
   the matrix "LFO 1 ×4 · per voice" (or "· mean" for a mono target).
+
+### The synth's MPE routing
+
+zynthian only **feeds values per voice** through the MPE dimensions (pitch bend, channel pressure,
+CC74) and up to three **extra per-channel CCs**; what they drive is **the synth's** per-voice
+routing (decided 2026-12-21: zynthian doesn't remap dimensions itself). A synth says how it routes
+them with **ports named by this convention** (any LV2 plugin may adopt it; AMYX's modal synths have
+them since amyx f9600b83, modal_res 1.6, groups "MPE", "MPE CC1".."MPE CC3"):
+
+| Port | What zynthian reads |
+|---|---|
+| `mpe_pressure_dest`, `mpe_timbre_dest` | an enumeration: the **label** of its current value's scale point names the destination ("Damping"); a label "Off" (or "None") means it drives nothing |
+| `mpe_cc1_number` .. `mpe_cc3_number` | an extra CC's number (0..119): its presence offers the target "MPE CC1".."MPE CC3" |
+| `mpe_cc1_dest` .. `mpe_cc3_dest` | as the other `_dest` ports, for the extra CC |
+
+(`*_amount`, `mpe_bend_range` are the synth's; zynthian doesn't read them. The expander assumes the
+MPE bend range of 48.)
+
+- **Per-voice targets "MPE CC1..3"** (`mpe:cc1`..`mpe:cc3`, 0..1, base 0) on a per-note chain's synth
+  with the `_number` port: the expander sends them on each voice's member channel with **the
+  synth's number** (CC = value × 127): before the note on, with the other expression, then on change,
+  frame-stamped (`renderer-mpe`, `exact`). They take the renderer's sources as the other MPE
+  targets: per voice from the chain's per-voice modulators, the same on every voice from a mono source
+  (a global offset). The synth applies a CC sent before a note on to that note (AMYX: 768702b0).
+- **The number follows the port:** the manager polls the ports (`poll_renderer`, with the monitor);
+  a changed number makes the expander's target again with it (the bindings follow). Refused with a
+  reason in the matrix: 74 ("its CC number is 74: MPE timbre's"), or a number an earlier extra CC
+  has ("MPE CC1 has its CC number (85) already"; the earlier one runs).
+- **Names:** "MPE pressure → Damping", "MPE timbre → Bright+Pos", "MPE CC1 → Structure", "MPE CC2 →
+  Off"; pitch stays "MPE pitch". A destination "Off" is **greyed** (the matrix's target, the detail
+  view's title, the side pane's entry), still bindable. A CC target without a `_dest` port: "MPE CC1
+  (CC85)". Without the ports: the plain names ("MPE pressure", "MPE timbre (CC74)", no CC targets).
+  The names are read when asked (`MPETargetController.name`, `.mpe_off`, `.mpe_cc`); a changed port
+  moves the manager's generation, so the views (matrix, detail view, per-note page, side pane, the
+  modulation layer's matrix) show the new labels. The modulation layer itself shows processors only.
+- **Where:** the per-note page lists the synth's per-voice targets ("Per-voice targets": a tap opens
+  the detail view), the controller options' "MPE targets...", the pickers, the matrix, the detail
+  view, the side pane ("Envelope 1 ×4 → MPE CC1 → Structure").
+- **No generic fallback:** a synth without `mpe_cc<n>_number` ports gets no CC targets (user-set CC
+  numbers per chain weren't worth their state and UI for now).
+- Helpers (`zyngine/zynthian_modulation.py`): `mpe_routing_port()`, `mpe_dest_label()`,
+  `mpe_cc_number()`, `mpe_target_offered()`, `mpe_target_title()`; the manager's `mpe_cc_refusal(z)`.
+  Tests: `tests/unit/test_mpe_cc_targets.py`.
 
 ### Screens that send MPE
 
@@ -987,7 +1031,7 @@ Every ZS3 (and so a snapshot's `zs3-0`) gets a `"modulation"` key, next to its M
   controllers of their processor: their bases are in `"cv_bases"` (`{"<proc id>:<port symbol>":
   value}`, only when there are any), and their bindings' targets are `[proc id, "cv:<symbol>"]`
   ([zynmod.md](zynmod.md) "Phase 1"). Per-voice targets of an MPE expander's synth likewise:
-  `[proc id, "mpe:pitch"]` (also `pressure`, `timbre`), their bases in `"mpe_bases"`
+  `[proc id, "mpe:pitch"]` (also `pressure`, `timbre`, `cc1`..`cc3`), their bases in `"mpe_bases"`
   (`{"<proc id>:<name>": value}`). A binding from a poly source to a mono target stores its reduction
   when not the default: `"reduce": "max"` or `"sum"`.
 - **No sources** (since M2): their owners bring them back (a ZM modulator is a processor of its

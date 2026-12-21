@@ -802,7 +802,10 @@ input"**; the reduction **mean**; chains without it run the same modulators mono
   everything that would feed the synth's MIDI input (its zmop, its last MIDI tool, other chains' MIDI)
   goes into `mpe_in_N`, and the synth gets `mpe_out_N` only. Without the expander the usual routes.
 - **Per-voice targets** on the synth: `mpe:pitch` ("MPE pitch", −12..12 semitones, base 0),
-  `mpe:pressure` ("MPE pressure", 0..1), `mpe:timbre` ("MPE timbre (CC74)", 0..1, base 64/127):
+  `mpe:pressure` ("MPE pressure", 0..1), `mpe:timbre` ("MPE timbre (CC74)", 0..1, base 64/127),
+  `mpe:cc1`..`mpe:cc3` (0..1, base 0; the synth's extra per-channel CCs, their numbers from its
+  `mpe_cc<n>_number` ports, the names from its `mpe_*_dest` ports: modulation.md "The synth's MPE
+  routing"; `ZYNMOD_MPE_CC` targets, three at most besides CC74):
   `MPETargetController` pseudo-controllers (`mpe_target()`, `mpe_targets_of(processor)` while the
   expander runs; controller options "MPE targets...", the pickers). They take renderer sources only.
   Path `renderer-mpe` (`PATH_MPE`), latency `exact`; without the expander "per-note modulation is off

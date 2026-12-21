@@ -209,3 +209,113 @@ def test_lanes_and_cc_mode_exclude_each_other(pe):
     assert pe.cc_mode and not pe.lanes_mode
     pe.toggleLanesMode()
     assert pe.lanes_mode and not pe.cc_mode
+
+
+# The lanes menu through the real screen flow (the user's report: "in lanes mode notes get unselected most of the
+# time when opening the Shape menu: 'no note selected', SHAPE (x notes) switches to 0 notes"). The options list is
+# a screen: showing it hides the editor; choosing an entry goes back (the editor's build: load) before the action
+# runs (zynqt.screens.snapshots.Options.select_action). load cleared the selection and moved the cursor's row, so
+# the action found no target unless the cursor happened to be on a note.
+
+class _Seq:
+    """libzynseq with the editor's sequence fixed to PATTERN (load: getPattern of the active chain's sequence)"""
+
+    def __init__(self, seq):
+        self._seq = seq
+
+    def __getattr__(self, name):
+        return getattr(self._seq, name)
+
+    def getPattern(self, *a):
+        return PATTERN
+
+    def setChannel(self, *a):
+        pass
+
+    def selectSequence(self, *a):
+        pass
+
+
+@pytest.fixture
+def flow(pe, monkeypatch):
+    """pe with the UI's screen flow: show_options hides the editor; choose(label) is Options.select_action"""
+    monkeypatch.setattr(pem, "load_keymap", lambda *a: ("", [{"note": n} for n in range(128)]))
+    pe.libseq = _Seq(pe.libseq)
+    ui = pe.ui
+    ui.chain_manager = SimpleNamespace(get_active_chain=lambda: SimpleNamespace(midi_chan=0))
+    pe.zynseq = SimpleNamespace(libseq=pe.libseq, scene=0, phrase=0, bpb=4, state={})
+    pe.build()
+    pe._timer.stop()
+    pe.set_lanes_mode(True)
+
+    def show_options(title, opts, sel=0):
+        if pe._shown:
+            pe.hide()
+        ui.menus.append(opts)
+    ui.show_options = show_options
+
+    def choose(label):
+        action = next(o for o in ui.menus[-1] if o[0].startswith(label))[1]
+        pe.build()                          # ui.back(): the editor shown again
+        pe._timer.stop()
+        action()
+    pe.choose = choose
+    return pe
+
+
+def title_of(opts):
+    return opts[0][0]
+
+
+def test_shape_menu_keeps_the_selection(flow):
+    p = flow
+    p.setCursor(15, 40)                                     # the cursor away from the notes
+    p.selectRect(0, 60, 4, 64, False)
+    assert p.note_lanes.targetCount == 2
+    p.lanesMenu()
+    assert title_of(p.ui.menus[-1]) == "> SHAPE (2 notes)"
+    p.choose("Swell")
+    assert "No note selected" not in p.ui.infos
+    a, b = p.libseq.getNoteLanesId(0, 60), p.libseq.getNoteLanesId(4, 64)
+    assert a == b != 0 and p.libseq.getNoteLanesId(8, 67) == 0
+    assert title_of(p.ui.menus[-1]) == "> SHAPE (2 notes)"  # the menu shown again after the action
+    p.choose("Clear lane 1")                                # the other lane actions: the same targets
+    assert p.libseq.getNoteLanesId(0, 60) == p.libseq.getNoteLanesId(4, 64) != a
+    p.choose("Rise")
+    p.choose("\u2610 Stretch")
+    s = lanes_of(p, 0, 60)
+    assert s["lanes"][0]["stretch"] and lanes_of(p, 4, 64)["lanes"][0]["stretch"]
+    p.choose("Clear all lanes")
+    assert p.libseq.getNoteLanesId(0, 60) == p.libseq.getNoteLanesId(4, 64) == 0
+    p.build()                                               # BACK from the menu: still selected
+    assert p.note_lanes.targetCount == 2
+
+
+def test_shape_menu_on_the_cursor_note(flow):
+    p = flow
+    p.setCursor(8, 67)                                      # no selection: the cursor's note is the target
+    p.lanesMenu()
+    assert title_of(p.ui.menus[-1]) == "> SHAPE (1 note)"
+    p.choose("Fall")
+    assert "No note selected" not in p.ui.infos
+    assert lanes_of(p, 8, 67)["lanes"][0]["points"] and p.libseq.getNoteLanesId(0, 60) == 0
+    assert title_of(p.ui.menus[-1]) == "> SHAPE (1 note)"
+    assert p.cursor == [8, 67]
+
+
+def test_lane_settings_from_the_menu_keep_the_selection(flow):
+    p = flow
+    p.selectRect(0, 60, 4, 64, False)
+    p.lanesMenu()
+    p.choose("\u2610 Bipolar")
+    assert nl.get_defs(p.libseq, PATTERN)["lanes"][0]["bipolar"] is True
+    assert len(p.note_lanes.targets()) == 2
+
+
+def test_selection_dropped_when_the_pattern_changed_meanwhile(flow):
+    p = flow
+    p.selectRect(0, 60, 4, 64, False)
+    p.lanesMenu()
+    p.libseq.addNote(12, 72, 100, 1.0, 0.0)                  # changed while hidden (another screen)
+    p.build()
+    assert not p.selected_events

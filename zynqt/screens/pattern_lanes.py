@@ -31,13 +31,16 @@ class PatternLanes(QObject):
         self.point = -1         # the selected breakpoint of the focused note's lane, -1: none
         self._defs = None       # the pattern's lane definitions (cache)
         self._sets = {}         # set id: dict (cache; sets are immutable)
+        self._pattern = None    # the pattern loaded last (shown again: the breakpoint kept)
         for sig in (editor.cursorChanged, editor.blockChanged, editor.eventsChanged, editor.patternChanged):
             sig.connect(self._refresh)
         editor.patternChanged.connect(self._pattern_loaded)
 
     def _pattern_loaded(self):
         self._defs = None
-        self.point = -1
+        if self.ed.pattern != self._pattern:
+            self.point = -1
+        self._pattern = self.ed.pattern
 
     def _refresh(self):
         # Ids are reused once their sets are freed: the cache lives for one change

@@ -153,18 +153,26 @@ class PatternEditor(QObject):
         # selection pointing at the old one. QML evaluates the bindings when it creates the
         # (hidden) screen: reading the pattern then crashed in Pattern::getControlValue.
         self._shown = False
+        # The view when the screen was hidden (hide): (phrase, sequence, pattern, its note keys, selection,
+        # cursor). Shown again on the same unchanged pattern (back from its options list, whose action runs
+        # after the editor is shown again), build keeps the selection and the cursor
+        self._hidden_view = None
         self.note_lanes = PatternLanes(self)
 
     # Screen (ZynUI): shown / hidden
 
     def build(self):
         self._shown = True
-        self.load()
+        self.load(keep_view=True)
         self._timer.start()
 
     def hide(self):
         if self._nedit is not None:
             self.close_note_edit(True)
+        if self._shown:
+            self._hidden_view = (self.phrase, self.sequence, self.pattern,
+                                 frozenset(e.get_key() for e in self._events), set(self.selected_events),
+                                 list(self.cursor))
         self._shown = False
         self._timer.stop()
         # As zynthian_gui_pated_base.hide: no recording into a pattern that isn't shown, no edit
@@ -251,8 +259,10 @@ class PatternEditor(QObject):
         else:
             self.ui.launcher.padsChanged.emit()
 
-    def load(self):
-        """The active chain's sequence in the selected phrase (zynthian_gui_mixer.edit_pattern)"""
+    def load(self, keep_view=False):
+        """The active chain's sequence in the selected phrase (zynthian_gui_mixer.edit_pattern). keep_view (the
+        screen shown again): the selection and the cursor as they were when it was hidden, if the pattern is the
+        same and its notes didn't change meanwhile"""
         chain = self.ui.chain_manager.get_active_chain()
         zs = self.zynseq
         self.phrase = zs.phrase
@@ -286,12 +296,21 @@ class PatternEditor(QObject):
         self.selected_events = set()
         self._nedit = None
         self.copied = None
+        hidden, self._hidden_view = self._hidden_view, None
+        kept = None
+        if keep_view and hidden and hidden[:3] == (self.phrase, self.sequence, self.pattern) and \
+                hidden[3] == frozenset(e.get_key() for e in self._events):
+            kept = hidden
+            self.selected_events = set(hidden[4])
         # The pattern's zoom (Tk: set_grid_zoom(getPatternZoom()), within the grid's limits; a
         # pattern without one gives garbage)
         z = self.libseq.getPatternZoom()
         self.zoom = max(self._zoom_limits[0], min(self._zoom_limits[1], z)) if -1000 < z < 1000 else 0
         view_rows = self._view_rows_at(self.zoom) or view_rows
         self.cursor[1] = max(0, min(len(self.keymap) - 1, offset + view_rows // 2))
+        if kept is not None:
+            self.cursor[0] = max(0, min(self.steps - 1, kept[5][0]))
+            self.cursor[1] = max(0, min(len(self.keymap) - 1, kept[5][1]))
         window = self._window_cells() is not None
         if window:
             self._cursor_into_window()

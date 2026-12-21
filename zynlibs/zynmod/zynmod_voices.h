@@ -56,8 +56,13 @@
 enum { ZM_ALLOC_MONO = 0, ZM_ALLOC_POLY = 1 };
 /* Options (poly) */
 enum { ZM_ALLOC_LEGATO = 1 };
-/* Voice events; ZM_VEV_PRESSURE comes from the expander (a voice's aftertouch), not the allocator */
-enum { ZM_VEV_ON = 1, ZM_VEV_OFF = 2, ZM_VEV_KEYUP = 3, ZM_VEV_PRESSURE = 4 };
+/* Voice events; ZM_VEV_PRESSURE (a voice's aftertouch) and ZM_VEV_EXPR (its incoming expression) come
+   from the expander, not the allocator */
+enum { ZM_VEV_ON = 1, ZM_VEV_OFF = 2, ZM_VEV_KEYUP = 3, ZM_VEV_PRESSURE = 4, ZM_VEV_EXPR = 5 };
+/* ZM_VEV_EXPR's dimension: the voice's member (or plain) channel's, or an MPE input's master channel's */
+enum { ZM_XD_BEND = 0, ZM_XD_PRESSURE = 1, ZM_XD_TIMBRE = 2, ZM_XD_MASTER = 3 };   /* + ZM_XD_MASTER: master */
+/* CC74's resting value (timbre: the centre) */
+#define ZM_TIMBRE_REST (64.0 / 127.0)
 /* A poly voice's state */
 enum { ZM_VS_IDLE = 0, ZM_VS_HELD = 1, ZM_VS_SUSTAINED = 2, ZM_VS_RELEASED = 3 };
 
@@ -71,6 +76,9 @@ typedef struct {
     uint8_t steal;                       /* poly ON/OFF: a steal (OFF: the stolen note's) */
     uint8_t rvel;                        /* OFF, KEYUP: the release velocity (the note off's; 64 without one:
                                             a note on with velocity 0, steals, all notes off, a restart) */
+    uint8_t dim;                         /* EXPR: ZM_XD_* (+ ZM_XD_MASTER) */
+    double x;                            /* EXPR: bend in bend ranges (-1..1: the member channel's range),
+                                            pressure 0..1, timbre (CC74) 0..1 */
 } zm_voice_event;
 
 /* A note off's release velocity without one (MIDI: a note on with velocity 0 means 64) */

@@ -118,7 +118,7 @@ def test_add_modulation_offers_the_zm_modulators(state_manager, plugins):
     ce.status["engine"] = "ZM/Note"
     step, (cid, note) = ce.next_step()
     assert step == "done" and cid == chain_id and cm.get_chain(chain_id).get_modulators() == [lfo, note]
-    assert len(note.zm_sources) == 8
+    assert len(note.zm_sources) == 11
 
 
 def test_chain_options_of_a_modulation_chain(plugins):

@@ -106,11 +106,13 @@ void zm_state_init(zm_state* st) {
     for (int v = 0; v < ZYNMOD_ZM_MAX_VOICES; ++v) {
         st->nv[v].note = -1;
         st->nv[v].rvel = -1;
+        st->nv[v].xin[ZM_XD_TIMBRE] = ZM_TIMBRE_REST;
+        st->nv[v].xin[ZM_XD_MASTER + ZM_XD_TIMBRE] = ZM_TIMBRE_REST;
     }
 }
 
 int zm_outputs(int kind) {
-    return kind == ZYNMOD_ZM_NOTE ? 8 : 1;
+    return kind == ZYNMOD_ZM_NOTE ? 11 : 1;
 }
 
 static inline double par(const zm_params* p, int k, uint32_t i) {
@@ -122,7 +124,7 @@ int zm_bipolar(int kind, int output, const zm_params* p) {
         return pyint(par(p, ZYNMOD_ZP_POLARITY, 0)) == 0;
     if (kind == ZYNMOD_ZM_NOTE) {
         /* NoteModel.is_bipolar: key tracking always, the random output by its polarity */
-        if (output == ZYNMOD_ZO_KEYTRACK)
+        if (output == ZYNMOD_ZO_KEYTRACK || output == ZYNMOD_ZO_BEND)
             return 1;
         if (output == ZYNMOD_ZO_RANDOM)
             return pyint(par(p, ZYNMOD_ZP_POLARITY, 0)) == 0;
@@ -205,6 +207,14 @@ static void random_restart(zm_pos* vp, const zm_clockset* cs, double t, double B
  * MIDI: through the allocator to the voices
  * ------------------------------------------------------------------------------------------- */
 
+static inline double clamp01(double v) {
+    return v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v);
+}
+
+static inline double clamp11(double v) {
+    return v < -1.0 ? -1.0 : (v > 1.0 ? 1.0 : v);
+}
+
 /* A note event's voice events (note on, off, all notes off); pressure is applied directly.
    Returns the number of voice events in out */
 static int note_input(zm_state* st, const zm_midi_ev* e, zm_voice_event* out, int is_note_model) {
@@ -219,9 +229,26 @@ static int note_input(zm_state* st, const zm_midi_ev* e, zm_voice_event* out, in
     if (!is_note_model)
         return 0;
     if (type == 0xD0) {
-        /* channel pressure: every voice */
-        for (int v = 0; v < ZYNMOD_ZM_MAX_VOICES; ++v)
+        /* channel pressure: every voice (aftertouch and the pressure output) */
+        for (int v = 0; v < ZYNMOD_ZM_MAX_VOICES; ++v) {
             st->nv[v].pressure = d1;
+            st->nv[v].xin[ZM_XD_PRESSURE] = d1 / 127.0;
+        }
+    } else if (type == 0xE0) {
+        /* the channel's bend (+-1: its bend range) */
+        double b = ((double)(d1 | (d2 << 7)) - 8192.0) / 8192.0;
+        for (int v = 0; v < ZYNMOD_ZM_MAX_VOICES; ++v)
+            st->nv[v].xin[ZM_XD_BEND] = b;
+    } else if (type == 0xB0 && d1 == 74) {
+        for (int v = 0; v < ZYNMOD_ZM_MAX_VOICES; ++v)
+            st->nv[v].xin[ZM_XD_TIMBRE] = d2 / 127.0;
+    } else if (type == 0xB0 && d1 == 121) {
+        /* reset all controllers: bend, pressure, timbre at rest */
+        for (int v = 0; v < ZYNMOD_ZM_MAX_VOICES; ++v) {
+            st->nv[v].xin[ZM_XD_BEND] = 0.0;
+            st->nv[v].xin[ZM_XD_PRESSURE] = 0.0;
+            st->nv[v].xin[ZM_XD_TIMBRE] = ZM_TIMBRE_REST;
+        }
     } else if (type == 0xA0) {
         int v = zm_alloc_voice_of(&st->alloc, d1);
         if (v >= 0 && v < ZYNMOD_ZM_MAX_VOICES)
@@ -250,6 +277,9 @@ static void note_apply(zm_note_voice* v, const zm_voice_event* x, double t) {
         v->rvel = x->rvel;
     } else if (x->kind == ZM_VEV_PRESSURE) {
         v->pressure = x->value > 127 ? 127 : x->value;
+    } else if (x->kind == ZM_VEV_EXPR) {
+        if (x->dim < 2 * ZM_XD_MASTER)
+            v->xin[x->dim] = x->x;
     }
 }
 
@@ -322,6 +352,14 @@ static inline void note_write(zm_note_voice* v, int vo, const zm_params* p, uint
         }
         o[ZYNMOD_ZO_RANDOM][i] = y;
     }
+    /* the incoming expression: the channel's (a plain input's or an MPE member's) with the MPE master's */
+    if (o[ZYNMOD_ZO_BEND])
+        o[ZYNMOD_ZO_BEND][i] = clamp11(v->xin[ZM_XD_BEND] + v->xin[ZM_XD_MASTER + ZM_XD_BEND]);
+    if (o[ZYNMOD_ZO_TIMBRE])
+        o[ZYNMOD_ZO_TIMBRE][i] =
+            clamp01(v->xin[ZM_XD_TIMBRE] + (v->xin[ZM_XD_MASTER + ZM_XD_TIMBRE] - ZM_TIMBRE_REST));
+    if (o[ZYNMOD_ZO_PRESSURE])
+        o[ZYNMOD_ZO_PRESSURE][i] = clamp01(v->xin[ZM_XD_PRESSURE] + v->xin[ZM_XD_MASTER + ZM_XD_PRESSURE]);
 }
 
 /* The first samples with a value: gate and aftertouch always; release velocity after the first
@@ -335,6 +373,9 @@ static inline void note_first_valid(int* f, int fv, int fr) {
     f[ZYNMOD_ZO_RELEASE_VEL] = fr;
     f[ZYNMOD_ZO_AGE] = fv;
     f[ZYNMOD_ZO_RANDOM] = fv;
+    f[ZYNMOD_ZO_BEND] = 0;
+    f[ZYNMOD_ZO_TIMBRE] = 0;
+    f[ZYNMOD_ZO_PRESSURE] = 0;
 }
 
 /* ---------------------------------------------------------------------------------------------
@@ -368,14 +409,6 @@ double zynmod_env_shape(double x, double c) {
     zm_curve cv;
     curve_set(&cv, c);
     return curve_shape(&cv, x);
-}
-
-static inline double clamp01(double v) {
-    return v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v);
-}
-
-static inline double clamp11(double v) {
-    return v < -1.0 ? -1.0 : (v > 1.0 ? 1.0 : v);
 }
 
 static inline double nonneg(double v) {

@@ -33,8 +33,8 @@ import ctypes
 import logging
 
 # zynmod.h
-ZYNMOD_VERSION = 8
-MAX_SOURCES = 96
+ZYNMOD_VERSION = 9
+MAX_SOURCES = 128
 MAX_CV_IN = 32
 MAX_ZM = 32
 MAX_MIDI_IN = 16
@@ -77,7 +77,7 @@ ZM_PARAMS = ("rate", "sync", "division", "polarity", "retrigger", "shape", "phas
              # the Slew's
              "input", "rise", "fall", "slew_mode")
 ZM_OUTPUTS = {"out": 0, "gate": 0, "velocity": 1, "pitch": 2, "aftertouch": 3, "keytrack": 4, "release_vel": 5,
-              "age": 6, "random": 7}
+              "age": 6, "random": 7, "bend": 8, "timbre": 9, "pressure": 10}
 
 CURVES = {"linear": 0, "exp": 1, "log": 2}
 MODES = {"modulate": 0, "set": 1}
@@ -147,10 +147,11 @@ class ExpanderStats(ctypes.Structure):
 
 
 class VoiceEventC(ctypes.Structure):
-    """zm_voice_event (9 bytes)"""
+    """zm_voice_event (10 bytes, then the double x: 24)"""
     _fields_ = [("kind", ctypes.c_uint8), ("voice", ctypes.c_uint8), ("note", ctypes.c_uint8),
                 ("velocity", ctypes.c_uint8), ("legato", ctypes.c_uint8), ("chan", ctypes.c_uint8),
-                ("value", ctypes.c_uint8), ("steal", ctypes.c_uint8), ("rvel", ctypes.c_uint8)]
+                ("value", ctypes.c_uint8), ("steal", ctypes.c_uint8), ("rvel", ctypes.c_uint8),
+                ("dim", ctypes.c_uint8), ("x", ctypes.c_double)]
 
 
 RT_PROBE = ctypes.CFUNCTYPE(None, ctypes.c_int)

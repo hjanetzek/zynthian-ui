@@ -51,14 +51,16 @@ extern "C" {
 #endif
 
 /* The ABI version the Python wrapper checks (zynmod.py ZYNMOD_VERSION) */
-#define ZYNMOD_VERSION 8
+#define ZYNMOD_VERSION 9
 
 /* Limits (all memory is allocated before the callback uses it) */
-#define ZYNMOD_MAX_SOURCES 96   /* source slots: 0..ZYNMOD_MAX_CV_IN-1 CV inputs, the others ZM outputs */
+#define ZYNMOD_MAX_SOURCES 128  /* source slots: 0..ZYNMOD_MAX_CV_IN-1 CV inputs, the others ZM outputs (96: eight
+                                   MIDI notes with their eleven outputs, and more) */
 #define ZYNMOD_MAX_CV_IN 32
 #define ZYNMOD_MAX_ZM 32        /* ZM modulators (the built-in LFO, Random, MIDI CC, MIDI note, Envelope, Slew) */
-#define ZYNMOD_ZM_OUTPUTS 8     /* outputs of a ZM modulator at most (MIDI note: gate, velocity, pitch, aftertouch,
-                                   key tracking, release velocity, note age, per-note random) */
+#define ZYNMOD_ZM_OUTPUTS 11    /* outputs of a ZM modulator at most (MIDI note: gate, velocity, pitch, aftertouch,
+                                   key tracking, release velocity, note age, per-note random, and the incoming
+                                   bend, pressure, timbre) */
 #define ZYNMOD_ZM_MAX_VOICES 16 /* per-voice state of a ZM modulator (voice 0: mono; an MPE expander's voices: poly) */
 #define ZYNMOD_MAX_MIDI_IN 16   /* MIDI inputs midi_in_N (a modulation chain's zmop, MIDI CC devices) */
 #define ZYNMOD_MIDI_EVENTS 256  /* channel events per MIDI input and cycle at most (the rest are ignored) */
@@ -131,9 +133,14 @@ enum {
     ZYNMOD_ZP_SLEW_MODE,        /* 0 linear, 1 exponential */
     ZYNMOD_ZP_COUNT
 };
-/* Outputs: LFO, Random, MIDI CC, Envelope, Slew have one (0); MIDI note eight */
+/* Outputs: LFO, Random, MIDI CC, Envelope, Slew have one (0); MIDI note eleven */
 enum { ZYNMOD_ZO_GATE = 0, ZYNMOD_ZO_VELOCITY = 1, ZYNMOD_ZO_PITCH = 2, ZYNMOD_ZO_AFTERTOUCH = 3,
-       ZYNMOD_ZO_KEYTRACK = 4, ZYNMOD_ZO_RELEASE_VEL = 5, ZYNMOD_ZO_AGE = 6, ZYNMOD_ZO_RANDOM = 7 };
+       ZYNMOD_ZO_KEYTRACK = 4, ZYNMOD_ZO_RELEASE_VEL = 5, ZYNMOD_ZO_AGE = 6, ZYNMOD_ZO_RANDOM = 7,
+       ZYNMOD_ZO_BEND = 8,      /* the incoming pitch bend, bipolar: +-1 = +-the bend range (MPE: the member
+                                   channel's, the master's added) */
+       ZYNMOD_ZO_TIMBRE = 9,    /* the incoming CC74, 0..1 (MPE: the master's deviation from 64 added) */
+       ZYNMOD_ZO_PRESSURE = 10  /* the incoming channel pressure, 0..1 (MPE: the member's + the master's) */
+};
 
 /* MPE expanders (docs/zynmod.md "MPE expander"): a per-voice target's dimension */
 enum { ZYNMOD_MPE_PITCH = 0,    /* the member channel's pitch bend: the target's value in semitones */

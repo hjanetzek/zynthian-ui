@@ -170,19 +170,26 @@ class VoicePosition:
 # notes off and a key's restart use it too)
 RELEASE_VEL = 64
 
+# The incoming expression a MIDI note voice keeps (VoiceEvent "expr": its dim): its channel's bend,
+# pressure and timbre (CC74), then (+ XD_MASTER) an MPE input's master channel's (zynmod_voices.h ZM_XD_*)
+XD_BEND, XD_PRESSURE, XD_TIMBRE, XD_MASTER = range(4)
+TIMBRE_REST = 64.0 / 127.0      # CC74's resting value (MPE: the centre)
+
 
 class VoiceEvent:
     """What a voice allocator tells the voices: kind "on" (a voice takes a note: legato when
     its gate was open already), "off" (a voice's gate closes), "keyup" (poly: the note's key was
     released while the sustain pedal holds it: the gate stays open); "pressure" (the MPE expander:
-    a voice's aftertouch, value 0..127). Poly events also carry the note's input channel (chan)
+    a voice's aftertouch, value 0..127; "expr": a voice's incoming expression, dim XD_* (+ XD_MASTER: an
+    MPE master's), x its value: bend in bend ranges (the member channels' range: +-1), pressure and
+    timbre 0..1). Poly events also carry the note's input channel (chan)
     and whether they are a steal's. "off" and "keyup" carry the release velocity (rvel: the note
     off's, RELEASE_VEL without one)."""
 
-    __slots__ = ("kind", "voice", "note", "velocity", "legato", "chan", "steal", "value", "rvel")
+    __slots__ = ("kind", "voice", "note", "velocity", "legato", "chan", "steal", "value", "rvel", "dim", "x")
 
     def __init__(self, kind, voice, note=None, velocity=None, legato=False, chan=0, steal=False, value=0,
-                 rvel=RELEASE_VEL):
+                 rvel=RELEASE_VEL, dim=0, x=0.0):
         self.kind = kind
         self.voice = voice
         self.note = note
@@ -192,16 +199,20 @@ class VoiceEvent:
         self.steal = steal
         self.value = value
         self.rvel = rvel
+        self.dim = dim
+        self.x = x
 
     def key(self):
         return (self.kind, self.voice, self.note, self.velocity, self.legato, self.chan, self.steal, self.value,
-                self.rvel if self.kind in ("off", "keyup") else None)
+                self.rvel if self.kind in ("off", "keyup") else None,
+                (self.dim, self.x) if self.kind == "expr" else None)
 
     def __repr__(self):
         extra = f", chan={self.chan}" if self.chan else ""
         extra += ", steal" if self.steal else ""
         extra += f", value={self.value}" if self.kind == "pressure" else ""
         extra += f", rvel={self.rvel}" if self.kind in ("off", "keyup") else ""
+        extra += f", dim={self.dim}, x={self.x}" if self.kind == "expr" else ""
         return f"VoiceEvent({self.kind}, v{self.voice}, note={self.note}, vel={self.velocity}, legato={self.legato}{extra})"
 
     def __eq__(self, other):
@@ -429,25 +440,42 @@ class ExpanderInput:
     events): MIDI events through a PolyAllocator, plus "pressure" events (a voice's aftertouch: its
     note's channel pressure, also at a note on when the channel has some (a new note starts at 0),
     poly pressure of its key; an MPE input's master channel pressure to every voice with an open
-    gate). mpe: the input's channel 0 is an MPE master (lower zone). For the parity tests; the
+    gate) and "expr" events (a voice's incoming bend, pressure and timbre: its channel's at its note on
+    and when they change while it sounds; an MPE master's to every voice). mpe: the input's channel 0
+    is an MPE master (lower zone; set, not read from an MCM); bend ranges: a plain channel's (and the
+    master's) and an MPE member channel's, an RPN 0 sets its channel's. For the parity tests; the
     expander itself runs natively only."""
 
-    def __init__(self, voices=4, legato=False, mpe=False):
+    def __init__(self, voices=4, legato=False, mpe=False, bend_range=2.0, mpe_bend_range=48.0):
         self.allocator = PolyAllocator(voices, legato)
         self.mpe = mpe
+        self.mpe_bend_range = mpe_bend_range
         self.ch_pressure = [0.0] * 16
+        self.ch_val = [[0.0, 0.0, TIMBRE_REST] for _ in range(16)]
+        self.bend_range = [mpe_bend_range if mpe and c != 0 else bend_range for c in range(16)]
+        self.rpn = [[127, 127] for _ in range(16)]
 
     def _pressure(self, voice, p):
         return VoiceEvent("pressure", voice, value=max(0, min(127, int(round(p * 127.0)))))
+
+    @staticmethod
+    def _expr(voice, dim, master, value, rng):
+        x = value if dim != XD_BEND else (value / rng if rng > 0.0 else 0.0)
+        return VoiceEvent("expr", voice, dim=dim + (XD_MASTER if master else 0), x=x)
+
+    def _master(self, dim, value):
+        return [self._expr(v, dim, True, value, self.mpe_bend_range) for v in range(self.allocator.voice_count)]
 
     def _notes(self, events):
         out = []
         for ev in events:
             out.append(ev)
             if ev.kind == "on":
-                p = self.ch_pressure[ev.chan]
+                p = self.ch_val[ev.chan][XD_PRESSURE]
                 if ev.legato or p > 0.0:
                     out.append(self._pressure(ev.voice, p))
+                for d in range(XD_MASTER):
+                    out.append(self._expr(ev.voice, d, False, self.ch_val[ev.chan][d], self.bend_range[ev.chan]))
         return out
 
     def _sounding(self, chan=None):
@@ -455,9 +483,16 @@ class ExpanderInput:
         return [v for v in range(a.voice_count)
                 if a.v_state[v] in (VS_HELD, VS_SUSTAINED) and (chan is None or a.v_key[v] >> 7 == chan)]
 
-    def _channel_pressure(self, chan, p):
-        self.ch_pressure[chan] = p
-        return [self._pressure(v, p) for v in self._sounding(chan)]
+    def _expression_in(self, chan, dim, value):
+        self.ch_val[chan][dim] = value
+        if dim == XD_PRESSURE:
+            self.ch_pressure[chan] = value
+        out = []
+        for v in self._sounding(chan):
+            if dim == XD_PRESSURE:
+                out.append(self._pressure(v, value))
+            out.append(self._expr(v, dim, False, value, self.bend_range[chan]))
+        return out
 
     def event(self, data):
         """[VoiceEvent] for one MIDI event (bytes)"""
@@ -478,15 +513,37 @@ class ExpanderInput:
             return [] if v is None else [self._pressure(v, d2 / 127.0)]
         if kind == 0xD0:
             if master:
-                return [self._pressure(v, d1 / 127.0) for v in self._sounding()]
-            return self._channel_pressure(chan, d1 / 127.0)
+                return [self._pressure(v, d1 / 127.0) for v in self._sounding()] + self._master(XD_PRESSURE,
+                                                                                             d1 / 127.0)
+            return self._expression_in(chan, XD_PRESSURE, d1 / 127.0)
+        if kind == 0xE0:
+            value = ((d1 | (d2 << 7)) - 8192.0) / 8192.0 * self.bend_range[chan]
+            return self._master(XD_BEND, value) if master else self._expression_in(chan, XD_BEND, value)
         if kind == 0xB0:
+            if d1 == 74:
+                return self._master(XD_TIMBRE, d2 / 127.0) if master else self._expression_in(chan, XD_TIMBRE,
+                                                                                               d2 / 127.0)
             if d1 == 64:
                 return self._notes(a.sustain(d2 >= 64))
             if d1 in (120, 123):
                 return self._notes(a.all_off())
-            if d1 == 121 and not master:
-                return self._channel_pressure(chan, 0.0)
+            if d1 == 121:
+                if master:
+                    return self._master(XD_BEND, 0.0) + self._master(XD_PRESSURE, 0.0) + \
+                        self._master(XD_TIMBRE, TIMBRE_REST)
+                return self._expression_in(chan, XD_BEND, 0.0) + self._expression_in(chan, XD_PRESSURE, 0.0) + \
+                    self._expression_in(chan, XD_TIMBRE, TIMBRE_REST)
+            rpn = self.rpn[chan]
+            if d1 == 101:
+                rpn[0] = d2
+            elif d1 == 100:
+                rpn[1] = d2
+            elif d1 in (98, 99):
+                rpn[0] = rpn[1] = 127
+            elif d1 == 6 and rpn == [0, 0]:
+                self.bend_range[chan] = float(d2)
+            elif d1 == 38 and rpn == [0, 0]:
+                self.bend_range[chan] = math.floor(self.bend_range[chan]) + d2 / 100.0
         return []
 
 
@@ -543,6 +600,18 @@ class Modulator:
 
     def pressure(self, value, t, note=None):
         """Aftertouch 0..127: channel pressure (note None) or a note's (poly)"""
+        pass
+
+    def bend(self, value, t):
+        """The channel's pitch bend (0..16383)"""
+        pass
+
+    def timbre(self, value, t):
+        """The channel's CC74 (0..127)"""
+        pass
+
+    def reset_controllers(self, t):
+        """CC 121: bend, pressure and timbre back at rest"""
         pass
 
     def voice_event(self, ev, t):
@@ -710,7 +779,7 @@ class NoteVoice:
     (held after the gate closes), aftertouch, the last release's velocity (None before), the note
     on's time (note age) and the note ons so far (per-note random)"""
 
-    __slots__ = ("gate", "note", "velocity", "pressure", "rvel", "t_on", "count")
+    __slots__ = ("gate", "note", "velocity", "pressure", "rvel", "t_on", "count", "xin")
 
     def __init__(self):
         self.gate = False
@@ -720,12 +789,17 @@ class NoteVoice:
         self.rvel = None
         self.t_on = 0.0
         self.count = 0
+        # the incoming expression (XD_*): its channel's, an MPE master's
+        self.xin = [0.0, 0.0, TIMBRE_REST, 0.0, 0.0, TIMBRE_REST]
 
 
-NOTE_OUTPUTS = ("gate", "velocity", "pitch", "aftertouch", "keytrack", "release_vel", "age", "random")
+NOTE_OUTPUTS = ("gate", "velocity", "pitch", "aftertouch", "keytrack", "release_vel", "age", "random",
+                "bend", "timbre", "pressure")
+# The incoming expression's outputs (for targets outside the synth: docs/modulation.md "MIDI note")
+NOTE_EXPRESSION_OUTPUTS = ("bend", "timbre", "pressure")
 # Display names of the outputs whose ids aren't words
 NOTE_OUTPUT_LABELS = {"keytrack": "key tracking", "release_vel": "release velocity", "age": "note age",
-                      "random": "note random"}
+                      "random": "note random", "bend": "pitch bend", "timbre": "timbre (CC74)"}
 
 
 class NoteModel(Modulator):
@@ -738,7 +812,10 @@ class NoteModel(Modulator):
     hash_unit(voice_seed(seed, voice), the voice's note count), unipolar or bipolar). Every "on" is
     a new note for age and random (legato notes too: per note, not per gate). Legato keeps the gate
     open; velocity, pitch, key tracking, age and random hold after the gate closes (None until the
-    first note)."""
+    first note). The incoming expression (2026-12-21, for targets outside the synth): bend (bipolar,
+    +-1 = +-the bend range), timbre (CC74, 0..1, rest 64/127) and pressure (channel pressure, 0..1; not
+    poly pressure: that is aftertouch's); mono the channel's, per voice (the MPE expander's "expr"
+    events) its channel's with an MPE input's master channel added; always a value (rest at first)."""
 
     kind = "note"
     outputs = NOTE_OUTPUTS
@@ -761,7 +838,7 @@ class NoteModel(Modulator):
         return True
 
     def is_bipolar(self, output="out"):
-        if output == "keytrack":
+        if output in ("keytrack", "bend"):
             return True
         if output == "random":
             return self.bipolar
@@ -788,16 +865,36 @@ class NoteModel(Modulator):
         elif ev.kind == "pressure":
             # the MPE expander: the voice's aftertouch (its note's channel or poly pressure)
             v.pressure = max(0, min(127, int(ev.value)))
+        elif ev.kind == "expr":
+            # the MPE expander: the voice's incoming bend, pressure, timbre (its channel's, the master's)
+            if 0 <= ev.dim < 2 * XD_MASTER:
+                v.xin[ev.dim] = ev.x
 
     def pressure(self, value, t, note=None):
         value = max(0, min(127, int(value)))
         if note is None:
             for v in self.voices:
                 v.pressure = value
+                v.xin[XD_PRESSURE] = value / 127.0
             return
         voice = self.allocator.voice_of(note)
         if voice is not None and 0 <= voice < len(self.voices):
             self.voices[voice].pressure = value
+
+    def bend(self, value, t):
+        b = (max(0, min(16383, int(value))) - 8192.0) / 8192.0
+        for v in self.voices:
+            v.xin[XD_BEND] = b
+
+    def timbre(self, value, t):
+        for v in self.voices:
+            v.xin[XD_TIMBRE] = max(0, min(127, int(value))) / 127.0
+
+    def reset_controllers(self, t):
+        for v in self.voices:
+            v.xin[XD_BEND] = 0.0
+            v.xin[XD_PRESSURE] = 0.0
+            v.xin[XD_TIMBRE] = TIMBRE_REST
 
     def pitch_value(self, note):
         lo, hi = self.pitch_low, self.pitch_high
@@ -815,6 +912,16 @@ class NoteModel(Modulator):
             return v.pressure / 127.0
         if output == "release_vel":
             return None if v.rvel is None else v.rvel / 127.0
+        x = v.xin
+        if output == "bend":
+            y = x[XD_BEND] + x[XD_MASTER + XD_BEND]
+            return -1.0 if y < -1.0 else (1.0 if y > 1.0 else y)
+        if output == "timbre":
+            y = x[XD_TIMBRE] + (x[XD_MASTER + XD_TIMBRE] - TIMBRE_REST)
+            return 0.0 if y < 0.0 else (1.0 if y > 1.0 else y)
+        if output == "pressure":
+            y = x[XD_PRESSURE] + x[XD_MASTER + XD_PRESSURE]
+            return 0.0 if y < 0.0 else (1.0 if y > 1.0 else y)
         if v.note is None:
             return None
         if output == "velocity":

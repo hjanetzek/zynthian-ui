@@ -471,8 +471,8 @@ static off_xev off_xin[ZYNMOD_MAX_EXPANDERS][ZYNMOD_MPE_IN_EVENTS];
 static int off_xin_n[ZYNMOD_MAX_EXPANDERS];
 static off_xev off_xout[ZYNMOD_MAX_EXPANDERS][ZYNMOD_MPE_EVENTS];
 static int off_xout_n[ZYNMOD_MAX_EXPANDERS];
-#define OFF_CAPTURE 8
-static int off_cap_slot[OFF_CAPTURE] = {-1, -1, -1, -1, -1, -1, -1, -1};
+#define OFF_CAPTURE 16         /* (a MIDI note's eleven outputs and more) */
+static int off_cap_slot[OFF_CAPTURE] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
 static double* off_cap[OFF_CAPTURE];        /* [XV][offline_max_frames] */
 
 /* The transport as the synced modulators see it (the callback's; published for zynmod_transport_info) */
@@ -1301,6 +1301,25 @@ static inline void x_vev_pressure(rt_exp_state* x, uint32_t f, int v, double p) 
     x_vev(x, f, &e);
 }
 
+/* A voice's incoming expression for the MIDI note modulator's bend, pressure and timbre outputs: dim an
+   XD_* (the same order as ZM_XD_*), master: an MPE input's master channel; bend in semitones over
+   range (the member channels' bend range: +-1) */
+static inline void x_vev_expr(rt_exp_state* x, uint32_t f, int v, int dim, int master, double value, double range) {
+    zm_voice_event e;
+    memset(&e, 0, sizeof e);
+    e.kind = ZM_VEV_EXPR;
+    e.voice = (uint8_t)v;
+    e.dim = (uint8_t)(dim + (master ? ZM_XD_MASTER : 0));
+    e.x = dim != XD_PITCH ? value : (range > 0.0 ? value / range : 0.0);
+    x_vev(x, f, &e);
+}
+
+/* An MPE input's master channel expression: every voice's master part */
+static void x_master_expr(rt_exp_state* x, int slot, uint32_t f, int dim, double value) {
+    for (int v = 0; v < x->voices; ++v)
+        x_vev_expr(x, f, v, dim, 1, value, x_par(slot, ZYNMOD_EP_IN_MPE_BEND_RANGE));
+}
+
 static inline void x_change(rt_exp_state* x, uint32_t f, int v, int dim, double value) {
     if (x->n_xc >= X_MAX_XC)
         return;
@@ -1376,6 +1395,9 @@ static void x_note_events(rt_exp_state* x, int slot, uint32_t f, const zm_voice_
             /* the note model's aftertouch: its channel's pressure (a new note starts at 0) */
             if (e->legato || x->ch_val[c][XD_PRESSURE] > 0.0)
                 x_vev_pressure(x, f, v, x->ch_val[c][XD_PRESSURE]);
+            /* its bend, pressure and timbre outputs: its channel's */
+            for (int d = 0; d < XD_IN; ++d)
+                x_vev_expr(x, f, v, d, 0, x->ch_val[c][d], x->in_bend_range[c]);
         }
     }
 }
@@ -1391,6 +1413,7 @@ static void x_expression_in(rt_exp_state* x, uint32_t f, int c, int dim, double 
         x_change(x, f, v, dim, value);
         if (dim == XD_PRESSURE)
             x_vev_pressure(x, f, v, value);
+        x_vev_expr(x, f, v, dim, 0, value, x->in_bend_range[c]);
     }
 }
 
@@ -1443,21 +1466,24 @@ static void x_input_event(rt_exp_state* x, int slot, uint32_t f, const uint8_t* 
             for (int v = 0; v < x->voices; ++v)
                 if (x->alloc.v_state[v] == ZM_VS_HELD || x->alloc.v_state[v] == ZM_VS_SUSTAINED)
                     x_vev_pressure(x, f, v, d1 / 127.0);
+            x_master_expr(x, slot, f, XD_PRESSURE, d1 / 127.0);
         } else
             x_expression_in(x, f, c, XD_PRESSURE, d1 / 127.0);
         return;
     case 0xE0:
-        if (master)
+        if (master) {
             x_out3(x, slot, f, 0, 0xE0, d1, d2, 3);
-        else
+            x_master_expr(x, slot, f, XD_PITCH, ((double)(d1 | (d2 << 7)) - 8192.0) / 8192.0 * x->in_bend_range[c]);
+        } else
             x_expression_in(x, f, c, XD_PITCH, ((double)(d1 | (d2 << 7)) - 8192.0) / 8192.0 * x->in_bend_range[c]);
         return;
     case 0xB0:
         switch (d1) {
         case X_TIMBRE_CC:
-            if (master)
+            if (master) {
                 x_out3(x, slot, f, 0, 0xB0, d1, d2, 3);
-            else
+                x_master_expr(x, slot, f, XD_TIMBRE, d2 / 127.0);
+            } else
                 x_expression_in(x, f, c, XD_TIMBRE, d2 / 127.0);
             return;
         case 64:
@@ -1476,6 +1502,10 @@ static void x_input_event(rt_exp_state* x, int slot, uint32_t f, const uint8_t* 
                 x_expression_in(x, f, c, XD_PITCH, 0.0);
                 x_expression_in(x, f, c, XD_PRESSURE, 0.0);
                 x_expression_in(x, f, c, XD_TIMBRE, X_TIMBRE_REST);
+            } else {
+                x_master_expr(x, slot, f, XD_PITCH, 0.0);
+                x_master_expr(x, slot, f, XD_PRESSURE, 0.0);
+                x_master_expr(x, slot, f, XD_TIMBRE, X_TIMBRE_REST);
             }
             x_out3(x, slot, f, 0, 0xB0, d1, d2, 3);
             return;
@@ -1672,6 +1702,8 @@ static void x_reduce(const table* t, const t_zm* tz, const rt_exp_state* x, uint
                 fv = (int)i;
         }
         nvalid[s] = fv;
+        /* (no open gate: 0; the timbre at its rest) */
+        double rest = tz->kind == ZYNMOD_ZM_NOTE && q == ZYNMOD_ZO_TIMBRE ? ZM_TIMBRE_REST : 0.0;
         for (int r = 0; r < 3; ++r) {
             int rs = tz->red[q][r];
             if (rs < 0)
@@ -1690,7 +1722,7 @@ static void x_reduce(const table* t, const t_zm* tz, const rt_exp_state* x, uint
                         acc += val;
                     ++any;
                 }
-                z[i] = !any ? 0.0 : r == 2 ? acc / any : acc;
+                z[i] = !any ? rest : r == 2 ? acc / any : acc;
             }
             nvalid[rs] = 0;
         }

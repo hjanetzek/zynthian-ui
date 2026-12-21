@@ -62,6 +62,7 @@ typedef struct {
     int32_t rnd_seed;
     uint32_t rnd_count;
     double rnd_val;
+    double xin[2 * ZM_XD_MASTER];   /* the incoming expression (ZM_XD_*): its channel's, the MPE master's */
 } zm_note_voice;
 
 /* A slew voice (SlewModel): the input it moves to (x), from y0 at t0 */

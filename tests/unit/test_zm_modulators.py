@@ -289,7 +289,8 @@ def test_cc_model_chain_input_matches_any_device():
 
 def test_note_model_outputs():
     n = zm.NoteModel()
-    assert [n.value(o, 0) for o in zm.NOTE_OUTPUTS] == [0.0, None, None, 0.0, None, None, None, None]
+    assert [n.value(o, 0) for o in zm.NOTE_OUTPUTS] == [0.0, None, None, 0.0, None, None, None, None,
+                                                       0.0, 64 / 127, 0.0]
     n.note_on(60, 127, 0)
     n.pressure(64, 0)
     assert [n.value(o, 0) for o in zm.NOTE_OUTPUTS[:4]] == [1.0, 1.0, pytest.approx(60 / 127), pytest.approx(64 / 127)]

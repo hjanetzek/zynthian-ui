@@ -96,8 +96,14 @@ def python_values(model, output, frames, events=None, params=None):
                 model.pressure(d1, t)
             elif ev == 0xA:
                 model.pressure(d2, t, note=d1)
+            elif ev == 0xE:
+                model.bend(d1 | (d2 << 7), t)
             elif ev == 0xB and d1 in (120, 123):
                 model.all_off(t)
+            elif ev == 0xB and d1 == 74:
+                model.timbre(d2, t)
+            elif ev == 0xB and d1 == 121:
+                model.reset_controllers(t)
         vals.append(model.value(output, t, 0))
     return vals
 

@@ -47,12 +47,14 @@ jobs:
         run: ruff check .
 
       # The zyncoder repo is separate; the real router is built from it (TOUCH_ONLY: no wiringPi / I2C).
-      # The fork's branch ease: what the packages are built from (upstream tomita plus our fixes and
-      # exports this tree uses, e.g. zmop_get_step_ring()); the user, 2026-12-21
+      # The fork's zyncoder as the packages use it (the user, 2026-12-21): main and the strand PR
+      # branches (placed code) build against `ease` (zyncoder's release branch, packaged as zyncoder);
+      # everything else (testing = dev) against `testing` (packaged as zyncoder-testing), where new
+      # zyncoder work lands first; ease moves up when the zynthian-ui commits needing it reach main
       - uses: actions/checkout@v5
         with:
           repository: hjanetzek/zyncoder
-          ref: ease
+          ref: ${{ (github.ref_name == 'main' || startsWith(github.head_ref || github.ref_name, 'strand/')) && 'ease' || 'testing' }}
           path: zyncoder-src
 
       # Only the example snapshots of zynthian-data (the repo is large): input for the snapshot conversion tests

@@ -68,7 +68,8 @@ ZM_KINDS = {
     "CC": ("MIDI CC", "MIDI", "A MIDI CC as a modulation source: CC number, channel, input (any device, "
            "the chain's MIDI, a device), smoothing."),
     "Note": ("MIDI Note", "MIDI", "MIDI notes of the chain's channel as modulation sources: gate, velocity, "
-             "pitch, aftertouch, key tracking, release velocity, note age, a random value per note "
+             "pitch, aftertouch, key tracking, release velocity, note age, a random value per note, the "
+             "incoming pitch bend, timbre (CC74) and pressure "
              "(last-note priority, legato; per voice with per-note modulation)."),
     "Envelope": ("Envelope", "Envelope", "An AHDSR envelope gated by the chain's notes (per voice with "
                  "per-note modulation): attack, hold, decay, sustain, release with curves, velocity, key tracking, "
@@ -644,5 +645,11 @@ class zynthian_engine_zynmod_modulators(zynthian_engine):
             model.pressure(data1, now)
         elif evtype == 0xA:
             model.pressure(data2, now, note=data1)
+        elif evtype == 0xE:
+            model.bend(data1 | (data2 << 7), now)
         elif evtype == 0xB and data1 in (120, 123):
             model.all_off(now)
+        elif evtype == 0xB and data1 == 74:
+            model.timbre(data2, now)
+        elif evtype == 0xB and data1 == 121:
+            model.reset_controllers(now)

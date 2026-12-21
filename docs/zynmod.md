@@ -1038,6 +1038,34 @@ version 7.
 - Per voice (`zm_render_poly`) the same with the expander's voice events; a voice's random sequence
   is its own (`voice_seed`).
 
+### MIDI note: the incoming expression
+
+(2026-12-21, branch mpe-input-sources; ABI version 9.) `ZYNMOD_ZO_BEND` (8), `_TIMBRE` (9),
+`_PRESSURE` (10): `ZYNMOD_ZM_OUTPUTS` is 11; `ZYNMOD_MAX_SOURCES` 128 (96 ZM output slots: eight MIDI
+notes with all their outputs, as before with eight; about 1 MB more static per-voice buffers). For targets outside the synth (docs/modulation.md "MIDI
+note: the incoming expression"); onto the same chain's MPE targets the manager refuses them.
+
+- **A note voice keeps** `xin[6]`: its channel's bend (in bend ranges), pressure, timbre, then an MPE
+  master's (`ZM_XD_*`, `+ ZM_XD_MASTER`); rest 0, 0, 64/127. The outputs: `bend = clamp11(ch + master)`,
+  `timbre = clamp01(ch + (master − 64/127))`, `pressure = clamp01(ch + master)`; always valid
+  (`first_valid` 0).
+- **Mono** (`note_input`, the chain's MIDI): 0xE0 `(v − 8192) / 8192` (±1: the channel's range), CC74
+  `/127`, 0xD0 `/127` (also aftertouch, as before), CC 121 the rest; every voice (channel-wide). Poly
+  pressure stays aftertouch's.
+- **Per voice:** the expander sends **`ZM_VEV_EXPR`** voice events (`zm_voice_event` gets `dim` and a
+  double `x`: 24 bytes now; `VoiceEventC`): at a note on its channel's three values (after the ON and
+  its pressure event), at an incoming channel change to the voices sounding that channel's notes
+  (after their pressure event), and an MPE master's bend, pressure, CC74 and CC 121 to every voice (its
+  master part, kept for later notes). Bend in semitones over the channel's input bend range (members
+  of an MPE input: theirs, an RPN 0 changes it); the master's semitones (its own range) over the
+  member range (`ZYNMOD_EP_IN_MPE_BEND_RANGE`). Python's `ExpanderInput` (with `bend_range`,
+  `mpe_bend_range`, RPN 0) makes the same events in the same order.
+- **Reductions:** no open gate gives 0, the timbre output its rest (`x_reduce`).
+- **Tests:** `tests/native/zynmod/test_zm_note_expression.py` (mono and per-voice parity with plain and
+  MPE input, random streams with resets and an RPN 0; member + master; the reductions);
+  `tests/unit/test_zm_note_expression.py` (the models, the engine's names and MIDI path, the default
+  reductions, the refusal and a stored binding left out).
+
 ### The ZM Slew
 
 `ZYNMOD_ZM_SLEW` (5), one output. Parameters `ZYNMOD_ZP_SLEW_IN` (the input, −1..1), `_RISE`,

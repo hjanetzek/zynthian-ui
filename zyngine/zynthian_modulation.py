@@ -31,7 +31,7 @@ from time import monotonic, monotonic_ns
 
 from zynlibs.zyntpi.zyntpi import SET as TPI_SET, RAMP as TPI_RAMP, RELEASE as TPI_RELEASE, \
     ASAP as TPI_ASAP, LOG as TPI_LOG, SLOT_HOST as TPI_SLOT_HOST, SLOT_HOST_ASAP as TPI_SLOT_ASAP
-from zyngine.zynmod_modulators import CC_DEVICE_CHAIN
+from zyngine.zynmod_modulators import CC_DEVICE_CHAIN, NOTE_EXPRESSION_OUTPUTS as EXPRESSION_OUTPUTS
 
 # Modulation ticks per second: each target gets at most this many sends per second
 TICK_RATE = 100
@@ -93,6 +93,11 @@ PATH_ROUTED = "routed"
 LATENCY_EXACT = "exact"
 LATENCY_PERIOD = "+P"
 LATENCY_TICK = "tick"
+
+
+# The MIDI note's incoming expression outputs: a new binding's reduction for a mono target (docs/modulation.md
+# "MIDI note")
+EXPRESSION_REDUCE = {"bend": "last", "pressure": "max", "timbre": "mean"}
 
 
 def is_cv_symbol(symbol):
@@ -1010,7 +1015,9 @@ class ModulationManager:
                 logging.warning(f"Modulation {source_id} => {proc_id}/{symbol} refused: {reason}")
                 return None
         self.last_refusal = ""
-        binding = ModulationBinding(source_id, proc_id, symbol, depth, mode, curve, lo, hi)
+        binding = ModulationBinding(source_id, proc_id, symbol, depth, mode, curve, lo, hi,
+                                    EXPRESSION_REDUCE.get(getattr(source, "output", None), "last")
+                                    if self._zm_proc(source) is not None else "last")
         with self.lock:
             bindings = [b for b in self.bindings
                         if not (b.source_id == source_id and b.proc_id == binding.proc_id and b.symbol == symbol)]
@@ -1131,6 +1138,8 @@ class ModulationManager:
             chain = getattr(self._processor(binding.proc_id), "chain", None)
             if self.expander_of(getattr(chain, "chain_id", None)) is None:
                 return PATH_MPE, "", "per-note modulation is off on its chain"
+            if key in self._r_loops:
+                return PATH_MPE, "", self._r_loops[key]
             return PATH_MPE, LATENCY_EXACT, ""
         if is_cv_symbol(binding.symbol):
             if key in self._r_bindings:
@@ -1846,6 +1855,11 @@ class ModulationManager:
             chain = getattr(zctrl.processor, "chain", None)
             if self.expander_of(getattr(chain, "chain_id", None)) is None:
                 return "per-note modulation is off on this chain (chain options)"
+            sp = self._zm_proc(source)
+            if (sp is not None and getattr(source, "output", None) in EXPRESSION_OUTPUTS
+                    and getattr(sp, "chain", None) is chain):
+                return ("the incoming bend, pressure and timbre reach this synth already (its own MPE routing): "
+                        "use them for targets outside the synth")
             return ""
         zm_target = self._zm_param_target(zctrl) if not cv_target else None
         if not (cv_target or native or rendered):
@@ -2347,6 +2361,13 @@ class ModulationManager:
             z = self._resolve(b.proc_id, b.symbol)
             mcid = x_chain.get(getattr(getattr(z, "processor", None), "chain_id", None))
             if z is None or mcid is None or z.processor is not want_x[mcid][1]:
+                continue
+            sp = self._zm_proc(source)
+            if (sp is not None and getattr(source, "output", None) in EXPRESSION_OUTPUTS
+                    and getattr(sp, "chain", None) is want_x[mcid][0]):
+                # (stored before: the synth's own routing, not rendered)
+                loops[(b.source_id, b.proc_id, b.symbol)] = ("the incoming bend, pressure and timbre reach this "
+                                                            "synth already (its own MPE routing)")
                 continue
             want_s[source.id] = (source, sport)
             want_mt[(b.proc_id, b.symbol)] = (z, mcid)

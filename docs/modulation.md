@@ -743,7 +743,7 @@ output choice, a slot's Lanes page) shows the short name.
 | LFO | shape (sine, triangle, saw, ramp, square, random), rate (0.01-20 Hz, log), tempo sync, division (8 bars ... 1/32, dotted, triplets), polarity (bipolar -1..1 / unipolar 0..1), phase (0-359°), retrigger | `out` |
 | Random (S&H) | rate, smoothing (0..1 of a cycle: smoothstep from the last value), tempo sync, division, polarity, seed (0-65535), retrigger | `out` |
 | MIDI CC | CC (0-119), channel (any, 1-16), device (any, chain, the inputs present), smoothing (a list: 0 off, 1 ms ... 30 s) | `out` (0..1) |
-| MIDI note | pitch low, pitch high (the range the pitch output spans), key centre, key span (semitones), age time (a list: 0, 1 ms ... 30 s), random polarity, seed | `gate`, `velocity`, `pitch`, `aftertouch`, `release_vel` (0..1), `keytrack` (−1..1), `age` (0..1), `random` (unipolar by default) |
+| MIDI note | pitch low, pitch high (the range the pitch output spans), key centre, key span (semitones), age time (a list: 0, 1 ms ... 30 s), random polarity, seed | `gate`, `velocity`, `pitch`, `aftertouch`, `release_vel` (0..1), `keytrack` (−1..1), `age` (0..1), `random` (unipolar by default), `bend` (−1..1), `timbre` (0..1), `pressure` (0..1): the incoming expression |
 | Envelope (AHDSR) | attack, hold, decay, release (a list: 0, 1 ms ... 30 s), sustain (0..1), attack / decay / release curve (−1..1: 0 linear, + fast start, − slow start), mode (AHDSR, AD one-shot, AR), retrigger (from current, reset, legato), velocity (0..1: its part of the peak), polarity (unipolar by default), key tracking (−1..1 of an octave's halving), key centre | `out` (0..1) |
 | Slew (lag) | input (−1..1: a binding target, any source drives it), rise, fall (a list: 0, 1 ms ... 30 s), mode (linear, exponential), polarity (bipolar by default; unipolar clamps to 0..1) | `out` |
 
@@ -830,6 +830,25 @@ output choice, a slot's Lanes page) shows the short name.
     bipolar ("random polarity").
   - Every note on is a new note for age and random, a legato one too (per note, not per gate: the
     Envelope's legato mode is the per-gate tool).
+- **MIDI note: the incoming expression** (2026-12-21; [zynmod.md](zynmod.md) "MIDI note: the incoming
+  expression"): **`bend`** ("pitch bend", bipolar: ±1 = ± the bend range), **`timbre`** ("timbre
+  (CC74)", 0..1, rest 64/127) and **`pressure`** (channel pressure, 0..1; poly pressure stays
+  `aftertouch`'s), the incoming MIDI as played:
+  - **mono** (per-note modulation off): the chain's MIDI, channel-wide (CC 121 resets them; CC74 only
+    where the chain's zmop passes it: MPE chains route CC74);
+  - **per voice** (per-note modulation on): each voice its note's channel's, taken at its note on and
+    followed while it sounds; with **MPE controller input** its member channel's with the master
+    channel's **added** (bend: the master's semitones over the member range; pressure summed; timbre
+    the master's deviation from 64); a released voice keeps its values (its tail);
+  - always a value (rest before any MIDI: 0, 64/127, 0).
+  - **For targets outside the synth only:** a per-voice source onto a mono target reads the voices by
+    the binding's reduction; a new binding's default is **last** for bend, **max** for pressure,
+    **mean** for timbre (released notes drop out; no note: 0, timbre its rest 64/127). Binding them
+    onto the **same chain's MPE targets** (MPE pitch / pressure / timbre of its own synth) is refused:
+    the expander passes the incoming expression to the synth already, and how the synth uses it is the
+    synth's routing (the user's decision 2026-12-21: not duplicated in zynthian). A stored binding of
+    that kind is left out of the renderer with the same reason. The other outputs (key tracking,
+    velocity, ...) and a modulation chain's MIDI note still drive the MPE targets.
 - **Slew** (lag, category Utility; [zynmod.md](zynmod.md) "Note outputs and Slew"): its **input** is
   a controller (−1..1, base 0) that any source drives through a binding: rendered, a cascade inside
   the renderer (`renderer-param`, exact, the same frame), else the tick. The output moves to the

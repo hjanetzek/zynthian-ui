@@ -109,6 +109,21 @@ bool NoteLanes::operator==(const NoteLanes& other) const {
     return true;
 }
 
+NoteLanes* noteLanesScaled(const NoteLanes& set, float fScale) {
+    bool bSteps = false;
+    for (const NoteLane& l : set.lane)
+        if (!(l.flags & NOTE_LANE_FLAG_STRETCH) && !l.points.empty())
+            bSteps = true;
+    if (!bSteps)
+        return nullptr;
+    NoteLanes* pSet = new NoteLanes(set);
+    for (NoteLane& l : pSet->lane)
+        if (!(l.flags & NOTE_LANE_FLAG_STRETCH))
+            for (NoteLanePoint& p : l.points)
+                p.pos *= fScale;
+    return pSet;
+}
+
 // ---- The store ----
 
 namespace {

@@ -624,6 +624,8 @@ class Pattern {
     /** @brief  Set quantity of steps per beat (grid line separation)
         @param  value Quantity of steps per beat constrained to [1|2|3|4|6|8|12|24]
         @retval bool True on success
+        @note   The events move to keep their time in beats, and so do the notes' step-based lane curves
+                (scaleNoteLanes). The undo snapshots are left as they are: the callers reset them.
     */
     bool setStepsPerBeat(uint32_t value);
 
@@ -827,6 +829,13 @@ class Pattern {
 
     /** @brief  True if any note of the pattern has a curve set */
     bool hasNoteLanes();
+
+    /** @brief  Scale the step-based lanes of the notes' curve sets (positions in steps) by a factor: each set
+                once into a new one (notes sharing a set share the new one), stretch lanes as they are
+        @param  fScale Factor of the positions (new steps per beat / old)
+        @retval uint32_t Quantity of new sets (a set the store refuses stays on its notes, unscaled)
+    */
+    uint32_t scaleNoteLanes(float fScale);
 
     /** @brief  Lane definitions (name, polarity, rest value) */
     NoteLaneDef& getLaneDef(uint8_t lane) { return m_aLaneDefs[lane < NOTE_LANES ? lane : 0]; }

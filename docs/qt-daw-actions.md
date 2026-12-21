@@ -275,6 +275,8 @@ coming bridge to zynmod's "Clip lane" sources.
   selected one (at the curve's value), **bold SELECT** cycles its segment's shape (step, linear, curve). Arrows:
   left / right the breakpoint, up / down the value.
 - Undo / redo, copy / paste, the note edit overlay's transpose and duration, pattern copies keep the curves.
+  A **steps-per-beat change** scales the step-based lanes with the notes (each set once into a new one, shared sets
+  stay shared; stretched lanes as they are), so the curves keep their timing in beats.
 - Code: `zynqt/screens/pattern_lanes.py` (`PatternLanes`, `pe.noteLanes`), `zynqt/qml/PatternNoteLanes.qml`,
   `zynlibs/zynseq/notelanes.py` (the evaluation as the player's, presets, simplification). Tests:
   `tests/native/zynseq/test_pattern_editor_lanes.py`, `test_note_lanes.py`, `test_note_lanes_play.py`.

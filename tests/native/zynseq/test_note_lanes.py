@@ -348,3 +348,73 @@ def test_undo_history_keeps_sets_alive(lib):
         lib.collectNoteLanes()
     assert get(lib, id) is not None
     assert lib.undoPattern() and lib.getNoteLanesId(0, 60) == id
+
+
+# --- steps per beat: the curves keep their time in beats ------------------------------------------------------
+def _curve_in_beats(lib, id, spb, dur, beats=(0.0, 0.1, 0.25, 0.4, 0.5, 0.75, 1.0, 1.3, 2.0)):
+    return [lib.evalNoteLanes(id, lane, b * spb, dur) for lane in range(2) for b in beats]
+
+
+@pytest.mark.parametrize("spb_from, spb_to", [(4, 8), (8, 3)])
+def test_steps_per_beat_change_scales_the_curves(lib, spb_from, spb_to):
+    lib.setStepsPerBeat(spb_from)
+    step = spb_from                                       # one beat in: an exact step after the change too
+    lib.addNote(0, 60, 100, 2.0, 0.0)
+    lib.addNote(step, 64, 100, 2.0, 0.0)
+    lib.addNote(0, 67, 100, 2.0, 0.0)
+    shared = add(lib, SWELL)
+    arr, n = keys((0, 60), (step, 64))
+    assert lib.setNoteLanesIdList(shared, arr, n) == 2
+    mixed = add(lib, lanes([(0.0, 0, 1, 0), (1.5, 65535, 1, 0)], [(0.0, 0, 1, 0), (1.0, 65535, 1, 0)],
+                           stretch=(1,)))
+    lib.setNoteLanesId(0, 67, mixed)
+    before = {i: _curve_in_beats(lib, i, spb_from, 2.0) for i in (shared, mixed)}
+
+    lib.setStepsPerBeat(spb_to)
+    scale = spb_to / spb_from
+    new_step = int(step * scale)
+    dur = 2.0 * scale
+    new_shared = lib.getNoteLanesId(0, 60)
+    assert new_shared not in (0, shared)
+    assert lib.getNoteLanesId(new_step, 64) == new_shared          # shared sets stay shared
+    new_mixed = lib.getNoteLanesId(0, 67)
+    assert new_mixed not in (0, shared, mixed, new_shared)
+    for old, new in ((shared, new_shared), (mixed, new_mixed)):
+        assert _curve_in_beats(lib, new, spb_to, dur) == pytest.approx(before[old], abs=2e-4)
+    # step-based positions scaled, the stretch lane as it was; the old sets unchanged (immutable)
+    got = get(lib, new_mixed)["lanes"]
+    assert [p[0] for p in got[0]["points"]] == pytest.approx([0.0, 1.5 * scale])
+    assert got[1] == {"stretch": True, "points": [[0.0, 0, 1, 0], [1.0, 65535, 1, 0]]}
+    assert get(lib, shared)["lanes"] == SWELL["lanes"]
+    lib.setStepsPerBeat(4)
+
+
+def test_steps_per_beat_change_keeps_stretch_only_sets(lib):
+    lib.setStepsPerBeat(4)
+    lib.addNote(0, 60, 100, 2.0, 0.0)
+    id = add(lib, lanes([(0.0, 0, 1, 0), (1.0, 65535, 1, 0)], stretch=(0,)))
+    lib.setNoteLanesId(0, 60, id)
+    lib.setStepsPerBeat(8)
+    assert lib.getNoteLanesId(0, 60) == id
+    assert lib.evalNoteLanes(id, 0, 2.0, 4.0) == pytest.approx(0.5, abs=1e-4)   # half the (scaled) note
+    lib.setStepsPerBeat(4)
+
+
+def test_steps_per_beat_change_undo_and_collection(lib):
+    lib.setStepsPerBeat(4)
+    lib.addNote(0, 60, 100, 2.0, 0.0)
+    old = add(lib, RISE)
+    lib.setNoteLanesId(0, 60, old)
+    assert lib.copyPatternBuffer(A, 0, 0, 60, 60, False) == 1    # the paste buffer holds the old set
+    lib.setStepsPerBeat(8)
+    lib.resetPatternSnapshots()                                  # as the editors do after the change
+    new = lib.getNoteLanesId(0, 60)
+    assert get(lib, new)["lanes"][0]["points"] == [[0.0, 0, 1, 0], [4.0, 65535, 1, 0]]
+    lib.setNoteLanesId(0, 60, 0)
+    lib.savePatternSnapshot()
+    for _ in range(3):
+        lib.collectNoteLanes()
+    assert get(lib, new) is not None and get(lib, old) is not None   # undo history, paste buffer
+    assert lib.undoPattern() and lib.getNoteLanesId(0, 60) == new
+    assert lib.redoPattern() and lib.getNoteLanesId(0, 60) == 0
+    lib.setStepsPerBeat(4)

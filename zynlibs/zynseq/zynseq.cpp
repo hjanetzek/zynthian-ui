@@ -2304,8 +2304,12 @@ uint32_t getStepsPerBeat() {
     return 4;
 }
 
+static void collectLanes();
+
 void setStepsPerBeat(uint32_t steps) {
     if (g_pPattern) {
+        if (g_pPattern->hasNoteLanes() && noteLanesWantCollect())
+            collectLanes(); // the curves are scaled into new sets
         g_pPattern->setStepsPerBeat(steps);
         setPatternModified(g_pPattern, true, true);
         g_bDirty = true;

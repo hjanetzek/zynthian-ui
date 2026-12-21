@@ -27,6 +27,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <map>
 #include <string>
 
 #include "pattern.h"
@@ -749,6 +750,9 @@ bool Pattern::setStepsPerBeat(uint32_t value) {
         ev->setPosition(ev->getPosition() * fScale);
         ev->setDuration(ev->getDuration() * fScale);
     }
+    // The curves keep their time in beats too
+    if (fScale != 1.0f)
+        scaleNoteLanes(fScale);
     return true;
 }
 
@@ -977,6 +981,31 @@ void Pattern::markLanes(std::vector<bool>& marks) {
         for (StepEvent* ev : *sev)
             if (ev->m_nLanes && ev->m_nLanes < marks.size())
                 marks[ev->m_nLanes] = true;
+}
+
+uint32_t Pattern::scaleNoteLanes(float fScale) {
+    std::map<uint32_t, uint32_t> mScaled; // old id -> new id (the old one if nothing to scale or refused)
+    uint32_t nAdded = 0;
+    for (StepEvent* ev : m_vEvents) {
+        uint32_t id = ev->m_nLanes;
+        if (!id)
+            continue;
+        auto it = mScaled.find(id);
+        if (it == mScaled.end()) {
+            uint32_t newId = id;
+            const NoteLanes* pSet = noteLanesGet(id);
+            if (NoteLanes* pScaled = pSet ? noteLanesScaled(*pSet, fScale) : nullptr) {
+                newId = noteLanesAdd(pScaled);
+                if (newId)
+                    ++nAdded;
+                else
+                    newId = id; // refused: the curves stay, at the old speed
+            }
+            it = mScaled.emplace(id, newId).first;
+        }
+        ev->m_nLanes = it->second;
+    }
+    return nAdded;
 }
 
 bool Pattern::hasNoteLanes() {

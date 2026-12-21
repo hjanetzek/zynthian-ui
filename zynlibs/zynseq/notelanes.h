@@ -101,6 +101,14 @@ struct NoteLaneDef {
     uint16_t rest = 0;      // Value of a note without a curve on this lane
 };
 
+/** @brief  A copy of a set with the positions of its step-based lanes (not stretched) scaled (non-RT)
+    @param  set The set
+    @param  fScale Factor of the positions
+    @retval NoteLanes* The new set (allocated with new, for noteLanesAdd), nullptr if no step-based lane has a
+            breakpoint (the set stays as it is)
+*/
+NoteLanes* noteLanesScaled(const NoteLanes& set, float fScale);
+
 // ---- The store (non-RT unless marked) ----
 
 /** @brief  Add a set to the store (it is owned by the store from now on, also when refused)

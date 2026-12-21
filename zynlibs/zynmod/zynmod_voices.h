@@ -20,6 +20,9 @@
  *   modulators don't restart) and a voice whose note is released takes the newest stolen note
  *   still held (legato), as the mono allocator returns to a held note. docs/zynmod.md "MPE
  *   expander".
+ *   Note ids (zm_alloc_note_on_id, _off_id: the clip lanes ring's, zynlanes.h): a note with an id
+ *   is a note of its own, also on a key that sounds (a new voice, no restart), and its note off
+ *   releases the voice of that id; without an id (0) a key is a note (as above).
  *
  * Plain C, no allocation, no locks: the callback runs it on the MIDI events of a cycle.
  *
@@ -77,9 +80,12 @@ typedef struct {
     uint8_t rvel;                        /* OFF, KEYUP: the release velocity (the note off's; 64 without one:
                                             a note on with velocity 0, steals, all notes off, a restart) */
     uint8_t dim;                         /* EXPR: ZM_XD_* (+ ZM_XD_MASTER) */
+    uint32_t id;                         /* poly ON, OFF, KEYUP: the voice's note id (0: none) */
     double x;                            /* EXPR: bend in bend ranges (-1..1: the member channel's range),
                                             pressure 0..1, timbre (CC74) 0..1 */
 } zm_voice_event;
+
+_Static_assert(sizeof(zm_voice_event) == 24, "zm_voice_event layout (zynmod.py VoiceEventC)");
 
 /* A note off's release velocity without one (MIDI: a note on with velocity 0 means 64) */
 #define ZM_RELEASE_VEL 64
@@ -93,6 +99,7 @@ typedef struct {
     uint8_t held_note[128], held_vel[128];
     /* poly: per voice its key (chan << 7 | note), velocity, state, start and release time */
     uint16_t v_key[ZM_ALLOC_MAX_VOICES];
+    uint32_t v_id[ZM_ALLOC_MAX_VOICES];   /* its note's id (0: none) */
     uint8_t v_vel[ZM_ALLOC_MAX_VOICES];
     uint8_t v_rvel[ZM_ALLOC_MAX_VOICES];   /* a sustained voice's key's release velocity (for its OFF) */
     uint8_t v_state[ZM_ALLOC_MAX_VOICES];
@@ -117,6 +124,10 @@ int zm_alloc_note_on(zm_allocator* a, uint8_t note, uint8_t velocity, zm_voice_e
 int zm_alloc_note_off(zm_allocator* a, uint8_t note, uint8_t rvel, zm_voice_event* out);
 int zm_alloc_note_on_ch(zm_allocator* a, uint8_t chan, uint8_t note, uint8_t velocity, zm_voice_event* out);
 int zm_alloc_note_off_ch(zm_allocator* a, uint8_t chan, uint8_t note, uint8_t rvel, zm_voice_event* out);
+/* With a note id (0: as without one): poly, a note of its own (see above); mono ignores it */
+int zm_alloc_note_on_id(zm_allocator* a, uint8_t chan, uint8_t note, uint8_t velocity, uint32_t id,
+                        zm_voice_event* out);
+int zm_alloc_note_off_id(zm_allocator* a, uint8_t chan, uint8_t note, uint8_t rvel, uint32_t id, zm_voice_event* out);
 /* The sustain pedal (poly; mono ignores it) */
 int zm_alloc_sustain(zm_allocator* a, int on, zm_voice_event* out);
 int zm_alloc_all_off(zm_allocator* a, zm_voice_event* out);

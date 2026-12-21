@@ -1345,7 +1345,7 @@ class LanesModel(Modulator):
 
 def lanes_match(records, note_ons, chan=0, period=0):
     """The renderer's matching (zynmod.c lanes_match) of a chunk's note-ons to the live records. records: dicts
-    ("frame", "channel", "note", "id"); note_ons: [(frame, channel, note)] (absolute frames, in event order);
+    ("frame", "channel", "note", "id", "kind": 0 a note-on, 1 a note-off: never matched here); note_ons: [(frame, channel, note)] (absolute frames, in event order);
     chan: the modulator's channel 1..16 (records of that channel pair with any note-on it sees), 0 any (a
     record pairs with note-ons of its own channel); period: the last cycle's frames (a note-on that late still
     pairs). Returns ([record index or None per note-on], {"matched", "late", "unmatched", "mismatches"}).
@@ -1365,7 +1365,8 @@ def lanes_match(records, note_ons, chan=0, period=0):
             if late and not period:
                 break
             target = (frame - period if late else frame) & 0xFFFFFFFF
-            cands = sorted((i for i, r in enumerate(records) if r["frame"] == target and r["channel"] == rc),
+            cands = sorted((i for i, r in enumerate(records)
+                            if r.get("kind", 0) == 0 and r["frame"] == target and r["channel"] == rc),
                            key=lambda i: (records[i]["note"], records[i]["id"]))
             if not cands:
                 continue

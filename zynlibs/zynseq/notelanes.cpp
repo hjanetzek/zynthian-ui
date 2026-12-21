@@ -29,6 +29,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cstddef>
 #include <cstring>
 #include <mutex>
 
@@ -279,7 +280,7 @@ NoteLanesStage s_stage[STAGE_POOL];
 bool s_stageUsed[STAGE_POOL];
 uint32_t s_stageNext = 0;   // Where the search for a free stage starts
 uint32_t s_stageCount = 0;
-uint32_t s_noteOns = 0;     // Records' ids
+uint32_t s_noteIds = 0;     // The notes' ids (records of their note-on and note-off)
 
 } // namespace
 
@@ -290,6 +291,7 @@ uint32_t noteLanesStage(const NoteLanesStage& stage) {
         uint32_t i = (s_stageNext + k) % STAGE_POOL;
         if (!s_stageUsed[i]) {
             s_stage[i] = stage;
+            s_stage[i].id = ++s_noteIds ? s_noteIds : ++s_noteIds;    // (never 0)
             s_stageUsed[i] = true;
             s_stageNext = (i + 1) % STAGE_POOL;
             ++s_stageCount;
@@ -305,7 +307,6 @@ void noteLanesSent(uint32_t handle, uint32_t frame, uint8_t channel, uint8_t not
     const NoteLanesStage& st = s_stage[handle - 1];
     s_stageUsed[handle - 1] = false;
     --s_stageCount;
-    ++s_noteOns;
     if (!zynlanes_has_reader(&s_ring))
         return;
     zynlanes_record* rec = zynlanes_reserve(&s_ring);
@@ -313,7 +314,8 @@ void noteLanesSent(uint32_t handle, uint32_t frame, uint8_t channel, uint8_t not
         return;
     rec->start_beat = double(st.tick) / 1920.0; // PPQN_INTERNAL
     rec->frame = frame;
-    rec->id = s_noteOns;
+    rec->id = st.id;
+    rec->kind = ZYNLANES_NOTE_ON;
     rec->steps_per_beat = st.stepsPerBeat;
     rec->duration = st.duration;
     for (int i = 0; i < NOTE_LANES; ++i)
@@ -339,6 +341,27 @@ void noteLanesSent(uint32_t handle, uint32_t frame, uint8_t channel, uint8_t not
                 rec->stretch |= uint8_t(1u << i);
         }
     }
+    zynlanes_commit(&s_ring);
+}
+
+uint32_t noteLanesStageId(uint32_t handle) {
+    if (handle == 0 || handle > STAGE_POOL || !s_stageUsed[handle - 1])
+        return 0;
+    return s_stage[handle - 1].id;
+}
+
+void noteLanesNoteOff(uint32_t id, uint32_t frame, uint8_t channel, uint8_t note) {
+    if (!id || !zynlanes_has_reader(&s_ring))
+        return;
+    zynlanes_record* rec = zynlanes_reserve(&s_ring);
+    if (!rec)
+        return;
+    memset(rec, 0, offsetof(zynlanes_record, points));     // (no curves: the points stay as they were)
+    rec->kind = ZYNLANES_NOTE_OFF;
+    rec->frame = frame;
+    rec->id = id;
+    rec->channel = channel;
+    rec->note = note;
     zynlanes_commit(&s_ring);
 }
 

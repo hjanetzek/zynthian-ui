@@ -51,7 +51,7 @@ extern "C" {
 #endif
 
 /* The ABI version the Python wrapper checks (zynmod.py ZYNMOD_VERSION) */
-#define ZYNMOD_VERSION 10
+#define ZYNMOD_VERSION 11
 
 /* Limits (all memory is allocated before the callback uses it) */
 #define ZYNMOD_MAX_SOURCES 128  /* source slots: 0..ZYNMOD_MAX_CV_IN-1 CV inputs, the others ZM outputs (96: eight

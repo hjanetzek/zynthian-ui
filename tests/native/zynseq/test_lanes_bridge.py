@@ -129,3 +129,33 @@ def test_each_voice_gets_its_notes_curve_through_jack(bridge, rig):
     # the note without curves: lane 2's rest (0)
     f_on, ch = ons[62]
     assert next(d[2] for f, d in out if f == f_on and d[0] == 0xB0 | ch and d[1] == 1) == 0
+
+
+def test_overlapping_notes_of_a_key_each_its_voice_and_note_off(bridge, rig):
+    """Two overlapping C4s (step 0 for 4 steps, step 1 for 2 steps: the second ends first) with different curves:
+    the pattern keeps both; zynseq's note ids (note-on and note-off records) give each its own voice in the
+    expander, with its own curve, and each note-off ends exactly its own voice"""
+    seq, r, z, rec = bridge
+    a = [[0.0, 10000, 0, 0]]          # a step curve: lane 2 holds at 10000 (CC1 = 19)
+    b = [[0.0, 60000, 0, 0]]          # (CC1 = 116)
+    note(seq, 0, 60, 4.0, a)
+    note(seq, 1, 60, 2.0, b)
+    evs = [e for e in json.loads(seq.getPatternState(PATTERN))["events"] if e[3] == 0x90 and e[4] == 60]
+    assert [(e[0], e[2]) for e in evs] == [(0, 4.0), (1, 2.0)]
+    seq.setPlayState(*SEQ0, STARTING)
+    rig.run(2.0)
+    info = r.lanes_info(z)
+    assert info["matched"] == 2 and info["misses"] == 0 and info["unmatched"] == 0, info
+    sent = [(f, d) for f, d in rec.midi["seq"] if d[1] == 60 and d[0] & 0x0F == CHAN]
+    s_on = [f for f, d in sent if d[0] & 0xF0 == 0x90 and d[2]]
+    s_off = [f for f, d in sent if d[0] & 0xF0 == 0x80 or (d[0] & 0xF0 == 0x90 and not d[2])]
+    assert len(s_on) == 2 and len(s_off) == 2 and s_off[0] < s_off[1]       # B's note-off first
+    out = rec.midi["mpe"]
+    ons = [(f, d[0] & 0x0F) for f, d in out if d[0] & 0xF0 == 0x90 and d[1] == 60 and d[0] & 0x0F]
+    offs = [(f, d[0] & 0x0F) for f, d in out if d[0] & 0xF0 == 0x80 and d[1] == 60]
+    assert [f for f, _ in ons] == s_on and ons[0][1] != ons[1][1]
+    ch_a, ch_b = ons[0][1], ons[1][1]
+    assert offs == [(s_off[0], ch_b), (s_off[1], ch_a)]
+    for ch, (f_on, f_off), level in ((ch_a, (s_on[0], s_off[1]), 10000), (ch_b, (s_on[1], s_off[0]), 60000)):
+        ccs = [d[2] for f, d in out if d[0] == 0xB0 | ch and d[1] == 1 and f_on <= f < f_off]
+        assert ccs and all(abs(v - level / V * 127.0) <= 1.0 for v in ccs), (ch, ccs)

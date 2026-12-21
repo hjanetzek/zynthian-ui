@@ -34,6 +34,7 @@ struct SEQ_EVENT {
     uint8_t output;
     MIDI_MESSAGE msg;
     uint32_t lanes = 0;     // A note-on's staged lane data (noteLanesStage), 0: none (the clip lanes bridge)
+    uint32_t noteId = 0;    // A note-off's note id (noteLanesStageId of its note-on), 0: none (the clip lanes bridge)
 };
 
 /** Track class provides an arbritary quantity of non-overlapping patterns.

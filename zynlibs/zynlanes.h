@@ -11,6 +11,10 @@
  *   ZYNLANES_LANES x ZYNLANES_MAX_POINTS breakpoints), the pattern's steps per beat, the note's
  *   duration and the pattern's lane definitions (polarity, rest value). Notes without curves get a
  *   record too (no points): a chord's notes are paired by their order.
+ * - Each note-on record carries the note's id (zynseq's note counter); the note's note-off gets a
+ *   record of kind ZYNLANES_NOTE_OFF with the same id at the note-off's frame (no curves). So the
+ *   consumer tells two overlapping notes of the same key apart (the MPE expander gives each its own
+ *   voice and releases exactly the voice whose note ended).
  * - zynmod's JACK callback (the consumer) runs after zynseq in the same cycle (JACK orders the graph
  *   zynseq -> router -> zynmod): it matches each record to the note-on it receives at the same frame
  *   and evaluates the curves by the transport's beats. It keeps a cycle's records one more cycle
@@ -45,12 +49,14 @@
 
 #include <stdint.h>
 
-#define ZYNLANES_VERSION 1
+#define ZYNLANES_VERSION 2
 #define ZYNLANES_LANES 4            /* lanes per curve set (zynseq NOTE_LANES) */
 #define ZYNLANES_MAX_POINTS 64      /* breakpoints per lane (zynseq NOTE_LANE_MAX_POINTS) */
-#define ZYNLANES_RING_SIZE 128      /* records in the ring (a power of 2): note-ons of two periods at most */
+#define ZYNLANES_RING_SIZE 256      /* records in the ring (a power of 2): note-ons and note-offs of two periods at most */
 #define ZYNLANES_VALUE_MAX 65535.0  /* a breakpoint's value 0..65535 = 0..1 */
 #define ZYNLANES_CURVE_K 6.0        /* the bend of a curve segment (notelanes.cpp NOTE_LANE_CURVE_K) */
+/* Record kinds */
+enum { ZYNLANES_NOTE_ON = 0, ZYNLANES_NOTE_OFF = 1 };
 /* Segment shapes (zynseq NOTE_LANE_SHAPE_*) */
 enum { ZYNLANES_SHAPE_STEP = 0, ZYNLANES_SHAPE_LINEAR = 1, ZYNLANES_SHAPE_CURVE = 2 };
 
@@ -62,19 +68,20 @@ typedef struct {
     int8_t curve;       /* a curve segment's bend, -127..127 */
 } zynlanes_point;
 
-/* One note-on (2096 bytes) */
+/* One note-on, or a note-off (kind; only frame, id, channel and note) (2096 bytes) */
 typedef struct {
     double start_beat;          /* zynseq's clock at the note-on (beats since it started; diagnostics: zynmod
                                    evaluates from its own transport beat at the matched note-on's frame) */
     uint32_t frame;             /* the JACK frame time of the note-on (jack_last_frame_time + offset, 32 bits) */
-    uint32_t id;                /* the producer's note-on count (an instance id) */
+    uint32_t id;                /* the note's id (the producer's note count): its note-on's and note-off's */
     float steps_per_beat;       /* the pattern's */
     float duration;             /* the note's duration in steps (stretched lanes) */
     uint16_t rest[ZYNLANES_LANES];  /* the pattern's lane definitions: the value without a curve, 0..65535 */
     uint8_t channel, note, velocity;    /* as sent */
     uint8_t stretch;            /* a bit per lane: positions are fractions of the duration */
     uint8_t bipolar;            /* a bit per lane: the lane is bipolar (-1..1) */
-    uint8_t reserved[3];
+    uint8_t kind;               /* ZYNLANES_NOTE_ON, ZYNLANES_NOTE_OFF */
+    uint8_t reserved[2];
     uint8_t n_points[ZYNLANES_LANES];   /* breakpoints per lane (0: no curve, the rest value) */
     uint32_t reserved2;
     zynlanes_point points[ZYNLANES_LANES][ZYNLANES_MAX_POINTS];

@@ -987,6 +987,10 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
                 if (it->second.lanes)
                     noteLanesSent(it->second.lanes, uint32_t(nNow + nFrame), it->second.msg.command & 0x0F,
                                   it->second.msg.value1, it->second.msg.value2);
+                // and its note-off's (the same note id): overlapping notes of a key stay apart
+                else if (it->second.noteId && (it->second.msg.command & 0xF0) == MIDI_NOTE_OFF)
+                    noteLanesNoteOff(it->second.noteId, uint32_t(nNow + nFrame), it->second.msg.command & 0x0F,
+                                     it->second.msg.value1);
                 DPRINTF("Sending MIDI event %x,%x,%x at %" PRIu64 "\n", pBuffer[0], pBuffer[1], pBuffer[2], nNow + nFrame);
             }
             ++it;

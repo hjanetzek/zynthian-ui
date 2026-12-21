@@ -411,6 +411,11 @@ static zynlanes_ring* lr_ring = NULL;                  /* the callback's */
 static uint32_t lr_prev, lr_cur, lr_end;               /* the last cycle's records, this cycle's, the end */
 static uint32_t lr_nframes_prev, lr_nframes;           /* the last cycle's period, this one's */
 static uint32_t lr_matched[ZYNLANES_RING_SIZE];        /* a bit per ZM slot */
+static uint8_t lr_xmatched[ZYNLANES_RING_SIZE];        /* a bit per expander slot (its note ids, x_lanes_id) */
+/* The expander whose input x_input_event takes now: its Lanes modulator's channel filter (-1: no Lanes
+   modulator follows it: no note ids), the cycle's first frame */
+static int x_lanes_chan = -1;
+static uint64_t x_frame0;
 static _Atomic uint64_t ls_matched[ZYNMOD_MAX_ZM], ls_late[ZYNMOD_MAX_ZM], ls_unmatched[ZYNMOD_MAX_ZM],
     ls_misses[ZYNMOD_MAX_ZM], ls_mismatches[ZYNMOD_MAX_ZM];
 static _Atomic int32_t ls_bip[ZYNMOD_MAX_ZM];
@@ -1434,6 +1439,40 @@ static void x_expression_in(rt_exp_state* x, uint32_t f, int c, int dim, double 
     }
 }
 
+/* The clip lanes note id of an expander's input note on or off (kind: ZYNLANES_NOTE_ON / _OFF) at frame f of
+   the cycle: the record of that kind at its frame (or a period earlier) of the expander's Lanes modulator's
+   channel and of the same note, not taken by this expander yet (the lowest id); 0 without one (no Lanes
+   modulator follows the expander, live input, a note transposed by the chain: then the key is the note) */
+_Static_assert(ZYNMOD_MAX_EXPANDERS <= 8, "lr_xmatched: a bit per expander slot");
+static uint32_t x_lanes_id(int slot, int kind, uint32_t f, uint8_t chan, uint8_t note) {
+    if (x_lanes_chan < 0 || !lr_ring)
+        return 0;
+    int rc = x_lanes_chan ? x_lanes_chan - 1 : chan;
+    uint32_t F = (uint32_t)(x_frame0 + f);
+    uint8_t bit = (uint8_t)(1u << slot);
+    for (int pass = 0; pass < 2; ++pass) {
+        if (pass && !lr_nframes_prev)
+            break;
+        uint32_t target = pass ? F - lr_nframes_prev : F;
+        uint32_t best = 0, bi = 0;
+        for (uint32_t i = lr_prev; i != lr_end; ++i) {
+            const zynlanes_record* r = zynlanes_at(lr_ring, i);
+            if (r->kind != kind || r->frame != target || r->channel != rc || r->note != note || !r->id ||
+                (lr_xmatched[i & (ZYNLANES_RING_SIZE - 1)] & bit))
+                continue;
+            if (!best || r->id < best) {
+                best = r->id;
+                bi = i;
+            }
+        }
+        if (best) {
+            lr_xmatched[bi & (ZYNLANES_RING_SIZE - 1)] |= bit;
+            return best;
+        }
+    }
+    return 0;
+}
+
 /* One input event at frame f. Plain input: every channel's notes get voices and every channel's
    bend, pressure and CC74 follow the voices of its notes. MPE input (lower zone): channel 1 is the
    master, its messages go to the synth's master channel; the members' as plain. Other channel
@@ -1460,13 +1499,14 @@ static void x_input_event(rt_exp_state* x, int slot, uint32_t f, const uint8_t* 
     case 0x90:
         if (d2 > 0) {
             atomic_fetch_add_explicit(&xs_notes_in[slot], 1, memory_order_relaxed);
-            k = zm_alloc_note_on_ch(&x->alloc, c, d1, d2, ev);
+            k = zm_alloc_note_on_id(&x->alloc, c, d1, d2, x_lanes_id(slot, ZYNLANES_NOTE_ON, f, c, d1), ev);
             x_note_events(x, slot, f, ev, k);
             return;
         }
         /* fall through: a note off */
     case 0x80:
-        k = zm_alloc_note_off_ch(&x->alloc, c, d1, type == 0x80 ? d2 : X_RELEASE_VEL, ev);
+        k = zm_alloc_note_off_id(&x->alloc, c, d1, type == 0x80 ? d2 : X_RELEASE_VEL,
+                                 x_lanes_id(slot, ZYNLANES_NOTE_OFF, f, c, d1), ev);
         x_note_events(x, slot, f, ev, k);
         return;
     case 0xA0: {
@@ -1568,11 +1608,21 @@ static void x_input_event(rt_exp_state* x, int slot, uint32_t f, const uint8_t* 
     }
 }
 
-/* The cycle's start: configuration changes, the MCM, the input through the allocator */
-static void x_cycle_begin(const table* t, int xi, uint32_t nframes) {
+static inline int lanes_channel(const t_zm* tz);
+
+/* The cycle's start: configuration changes, the MCM, the input through the allocator (frame: the cycle's first) */
+static void x_cycle_begin(const table* t, int xi, uint32_t nframes, uint64_t frame) {
     const t_exp* te = &t->exp[xi];
     int slot = te->slot;
     rt_exp_state* x = &rt_exp[slot];
+    /* clip lanes note ids for its input (x_lanes_id): only with a Lanes modulator following it */
+    x_frame0 = frame;
+    x_lanes_chan = -1;
+    for (int z = 0; z < t->n_zm; ++z)
+        if (t->zm[z].kind == ZYNMOD_ZM_LANES && t->zm[z].exp == xi) {
+            x_lanes_chan = lanes_channel(&t->zm[z]);
+            break;
+        }
     if (!x->init || x->epoch != te->epoch) {
         x_reset(x, slot);
         x->epoch = te->epoch;
@@ -2041,6 +2091,8 @@ static void lanes_cycle(const table* t, uint32_t nframes) {
         return;
     for (uint32_t i = lr_prev; i != lr_cur; ++i) {
         const zynlanes_record* r = zynlanes_at(lr_ring, i);
+        if (r->kind != ZYNLANES_NOTE_ON)
+            continue;
         uint32_t m = lr_matched[i & (ZYNLANES_RING_SIZE - 1)];
         for (int z = 0; t && z < t->n_zm; ++z) {
             const t_zm* tz = &t->zm[z];
@@ -2057,10 +2109,26 @@ static void lanes_cycle(const table* t, uint32_t nframes) {
     lr_end = zynlanes_written(lr_ring);
     if (lr_end - lr_prev > ZYNLANES_RING_SIZE)
         lr_end = lr_prev + ZYNLANES_RING_SIZE;     /* (can't be: the producer stops at the read index) */
-    for (uint32_t i = lr_cur; i != lr_end; ++i)
+    for (uint32_t i = lr_cur; i != lr_end; ++i) {
         lr_matched[i & (ZYNLANES_RING_SIZE - 1)] = 0;
+        lr_xmatched[i & (ZYNLANES_RING_SIZE - 1)] = 0;
+    }
     lr_nframes_prev = lr_nframes;
     lr_nframes = nframes;
+}
+
+/* A Lanes modulator's note-on record of a note id (marked matched by it), NULL */
+static const zynlanes_record* lanes_by_id(const t_zm* tz, uint32_t id) {
+    if (!lr_ring)
+        return NULL;
+    for (uint32_t i = lr_prev; i != lr_end; ++i) {
+        const zynlanes_record* r = zynlanes_at(lr_ring, i);
+        if (r->kind == ZYNLANES_NOTE_ON && r->id == id) {
+            lr_matched[i & (ZYNLANES_RING_SIZE - 1)] |= 1u << tz->slot;
+            return r;
+        }
+    }
+    return NULL;
 }
 
 #define LANES_MAX_EV X_MAX_VEV
@@ -2106,7 +2174,7 @@ static void lanes_match(const t_zm* tz, uint64_t frame, const lanes_ev* ev, int 
             int nc = 0;
             for (uint32_t i = lr_prev; i != lr_end && nc < 64; ++i) {
                 const zynlanes_record* r = zynlanes_at(lr_ring, i);
-                if (r->frame != target || r->channel != rc)
+                if (r->kind != ZYNLANES_NOTE_ON || r->frame != target || r->channel != rc)
                     continue;
                 int j = nc++;
                 while (j > 0) {
@@ -2215,7 +2283,7 @@ static void process_table(const table* t, uint32_t nframes, uint64_t frame) {
         }
     }
     for (int x = 0; x < t->n_exp; ++x)
-        x_cycle_begin(t, x, nframes);
+        x_cycle_begin(t, x, nframes, frame);
 
     double vals[ZYNMOD_CHUNK];
     for (uint32_t o = 0; o < nframes; o += ZYNMOD_CHUNK) {
@@ -2291,6 +2359,15 @@ static void process_table(const table* t, uint32_t nframes, uint64_t frame) {
                         lev[e].on = ve->kind == ZM_VEV_ON;
                     }
                     lanes_match(tz, frame + o, lev, nl, lrec);
+                    /* a voice's note id (the expander paired its note-on with a record): that record */
+                    for (int e = 0; e < nl; ++e) {
+                        uint32_t id = x->cvev[e].ev.id;
+                        if (!lev[e].on || !id || (lrec[e] && lrec[e]->id == id))
+                            continue;
+                        const zynlanes_record* r = lanes_by_id(tz, id);
+                        if (r)
+                            lrec[e] = r;
+                    }
                     prm.lane_rec = lrec;
                     zm_render_poly(tz->kind, &rt_zm[tz->slot], &prm, &ck, x->cvev, nl, x->voices, x->active, n,
                                    pouts, pfv);

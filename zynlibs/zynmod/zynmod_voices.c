@@ -154,8 +154,9 @@ static void push_stolen(zm_allocator* a, uint16_t key, uint8_t vel) {
     a->n_stolen++;
 }
 
-static void take(zm_allocator* a, int v, uint16_t key, uint8_t vel) {
+static void take(zm_allocator* a, int v, uint16_t key, uint8_t vel, uint32_t id) {
     a->v_key[v] = key;
+    a->v_id[v] = id;
     a->v_vel[v] = vel;
     a->v_state[v] = ZM_VS_HELD;
     a->v_on[v] = a->clock;
@@ -167,11 +168,12 @@ static void take(zm_allocator* a, int v, uint16_t key, uint8_t vel) {
 static int poly_release(zm_allocator* a, int v, zm_voice_event* out) {
     int n = pev(&out[0], ZM_VEV_OFF, v, a->v_key[v], a->v_vel[v], 0, 0);
     out[0].rvel = a->v_rvel[v];
+    out[0].id = a->v_id[v];
     if ((a->options & ZM_ALLOC_LEGATO) && a->n_stolen) {
         uint16_t key = a->st_key[a->n_stolen - 1];
         uint8_t vel = a->st_vel[a->n_stolen - 1];
         a->n_stolen--;
-        take(a, v, key, vel);
+        take(a, v, key, vel, 0);
         return n + pev(&out[n], ZM_VEV_ON, v, key, vel, 1, 0);
     }
     a->v_state[v] = ZM_VS_RELEASED;
@@ -179,14 +181,16 @@ static int poly_release(zm_allocator* a, int v, zm_voice_event* out) {
     return n;
 }
 
-static int poly_note_on(zm_allocator* a, uint8_t chan, uint8_t note, uint8_t velocity, zm_voice_event* out) {
+static int poly_note_on(zm_allocator* a, uint8_t chan, uint8_t note, uint8_t velocity, uint32_t id,
+                        zm_voice_event* out) {
     uint16_t key = key_of(chan, note);
     a->clock++;
-    int v = poly_voice_of(a, key);
+    int v = id ? -1 : poly_voice_of(a, key);
     if (v >= 0) {
-        /* the same key again: its voice restarts */
+        /* the same key again (no note id): its voice restarts */
         int n = pev(&out[0], ZM_VEV_OFF, v, a->v_key[v], a->v_vel[v], 0, 0);
-        take(a, v, key, velocity);
+        out[0].id = a->v_id[v];
+        take(a, v, key, velocity, 0);
         return n + pev(&out[n], ZM_VEV_ON, v, key, velocity, 0, 0);
     }
     unsteal(a, key);
@@ -200,8 +204,10 @@ static int poly_note_on(zm_allocator* a, uint8_t chan, uint8_t note, uint8_t vel
             best = i;
     }
     if (best >= 0) {
-        take(a, best, key, velocity);
-        return pev(out, ZM_VEV_ON, best, key, velocity, 0, 0);
+        take(a, best, key, velocity, id);
+        pev(out, ZM_VEV_ON, best, key, velocity, 0, 0);
+        out->id = id;
+        return 1;
     }
     /* none free: steal the oldest note (held or sustained) */
     best = 0;
@@ -212,16 +218,24 @@ static int poly_note_on(zm_allocator* a, uint8_t chan, uint8_t note, uint8_t vel
     if (legato && a->v_state[best] == ZM_VS_HELD)
         push_stolen(a, a->v_key[best], a->v_vel[best]);
     int n = pev(&out[0], ZM_VEV_OFF, best, a->v_key[best], a->v_vel[best], 0, 1);
-    take(a, best, key, velocity);
-    return n + pev(&out[n], ZM_VEV_ON, best, key, velocity, legato, 1);
+    out[0].id = a->v_id[best];
+    take(a, best, key, velocity, id);
+    n += pev(&out[n], ZM_VEV_ON, best, key, velocity, legato, 1);
+    out[n - 1].id = id;
+    return n;
 }
 
-static int poly_note_off(zm_allocator* a, uint8_t chan, uint8_t note, uint8_t rvel, zm_voice_event* out) {
+static int poly_note_off(zm_allocator* a, uint8_t chan, uint8_t note, uint8_t rvel, uint32_t id,
+                         zm_voice_event* out) {
     uint16_t key = key_of(chan, note);
     a->clock++;
     if (unsteal(a, key))
         return 0;
     int v = -1;
+    /* a note id: the voice of that note; else (or no voice has it) the key's first held voice */
+    for (int i = 0; id && i < a->voice_count && v < 0; ++i)
+        if (a->v_state[i] == ZM_VS_HELD && a->v_key[i] == key && a->v_id[i] == id)
+            v = i;
     for (int i = 0; i < a->voice_count && v < 0; ++i)
         if (a->v_state[i] == ZM_VS_HELD && a->v_key[i] == key)
             v = i;
@@ -232,21 +246,31 @@ static int poly_note_off(zm_allocator* a, uint8_t chan, uint8_t note, uint8_t rv
         a->v_state[v] = ZM_VS_SUSTAINED;
         pev(out, ZM_VEV_KEYUP, v, key, a->v_vel[v], 0, 0);
         out->rvel = rvel;
+        out->id = a->v_id[v];
         return 1;
     }
     return poly_release(a, v, out);
 }
 
-int zm_alloc_note_on_ch(zm_allocator* a, uint8_t chan, uint8_t note, uint8_t velocity, zm_voice_event* out) {
+int zm_alloc_note_on_id(zm_allocator* a, uint8_t chan, uint8_t note, uint8_t velocity, uint32_t id,
+                        zm_voice_event* out) {
     if (a->kind == ZM_ALLOC_POLY)
-        return poly_note_on(a, chan, note, velocity, out);
+        return poly_note_on(a, chan, note, velocity, id, out);
     return mono_note_on(a, note, velocity, out);
 }
 
-int zm_alloc_note_off_ch(zm_allocator* a, uint8_t chan, uint8_t note, uint8_t rvel, zm_voice_event* out) {
+int zm_alloc_note_off_id(zm_allocator* a, uint8_t chan, uint8_t note, uint8_t rvel, uint32_t id, zm_voice_event* out) {
     if (a->kind == ZM_ALLOC_POLY)
-        return poly_note_off(a, chan, note, rvel, out);
+        return poly_note_off(a, chan, note, rvel, id, out);
     return mono_note_off(a, note, rvel, out);
+}
+
+int zm_alloc_note_on_ch(zm_allocator* a, uint8_t chan, uint8_t note, uint8_t velocity, zm_voice_event* out) {
+    return zm_alloc_note_on_id(a, chan, note, velocity, 0, out);
+}
+
+int zm_alloc_note_off_ch(zm_allocator* a, uint8_t chan, uint8_t note, uint8_t rvel, zm_voice_event* out) {
+    return zm_alloc_note_off_id(a, chan, note, rvel, 0, out);
 }
 
 int zm_alloc_note_on(zm_allocator* a, uint8_t note, uint8_t velocity, zm_voice_event* out) {
@@ -290,6 +314,7 @@ int zm_alloc_all_off(zm_allocator* a, zm_voice_event* out) {
             continue;
         a->clock++;
         n += pev(&out[n], ZM_VEV_OFF, v, a->v_key[v], a->v_vel[v], 0, 0);
+        out[n - 1].id = a->v_id[v];
         a->v_state[v] = ZM_VS_RELEASED;
         a->v_off[v] = a->clock;
     }

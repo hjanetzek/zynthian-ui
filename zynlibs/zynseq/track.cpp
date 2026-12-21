@@ -185,6 +185,7 @@ SEQ_EVENT* Track::getEvent(uint32_t nCount) {
     static uint32_t nNoteOnTime = 0;       // Scheduled time of the note-on
     static uint32_t nLaneTick = 0;         // Ticks since the note-on of the next pressure value to check
     static int nLaneValue = -1;            // Last pressure value sent
+    static uint32_t nNoteId = 0;           // The clip lanes bridge: the id of the note-on sent last (its note-off's)
     if (m_nCurrentPatternPos < 0 || m_nNextEvent < 0)
         return NULL; //!@todo Can we stop between note on and note off being processed resulting in stuck note?
     // Track is being played and playhead is within a pattern
@@ -209,6 +210,7 @@ SEQ_EVENT* Track::getEvent(uint32_t nCount) {
 
         seqEvent.output = m_nOutput;
         seqEvent.lanes = 0;
+        seqEvent.noteId = 0;
         //fprintf(stderr, "  found event at %u => %x, %u, %u\n", m_nNextStep, nCommand, pEvent->getValue1start(), pEvent->getValue2start());
 
         // Last event already finished => Start new event!
@@ -361,6 +363,8 @@ SEQ_EVENT* Track::getEvent(uint32_t nCount) {
                         seqEvent.time = stutter_time;
                         // Stutter alternate note-off and note-on events
                         seqEvent.msg.command = (nStutterCount % 2 ? MIDI_NOTE_ON : MIDI_NOTE_OFF) | m_nChannel;
+                        if (!(nStutterCount % 2))
+                            seqEvent.noteId = nNoteId;
                         nStutterCount++;
                         // Stutter velocity FX => Interpolate velocity
                         nInterpolateCount += nclocks;
@@ -382,12 +386,14 @@ SEQ_EVENT* Track::getEvent(uint32_t nCount) {
                     else {
                         seqEvent.time = nEventEndTime;
                         seqEvent.msg.command = MIDI_NOTE_OFF | m_nChannel;
+                        seqEvent.noteId = nNoteId;
                         m_nEventValue = pEvent->getValue2end(); // send end value
                     }
                 // Stutter disabled (stutter speed = 0)
                 } else {
                     seqEvent.time = nEventEndTime;
                     seqEvent.msg.command = MIDI_NOTE_OFF | m_nChannel;
+                    seqEvent.noteId = nNoteId;
                     m_nEventValue = pEvent->getValue2end();     // send end value
                 }
             }
@@ -447,6 +453,9 @@ SEQ_EVENT* Track::getEvent(uint32_t nCount) {
             stage.tick = seqEvent.time;
             seqEvent.lanes = noteLanesStage(stage);
         }
+        // Its note id (for its note-off's record)
+        if ((seqEvent.msg.command & 0xF0) == MIDI_NOTE_ON && seqEvent.msg.value2 > 0)
+            nNoteId = noteLanesStageId(seqEvent.lanes);
 
         return &seqEvent;
     }

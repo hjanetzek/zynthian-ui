@@ -301,3 +301,61 @@ def test_a_relocation_keeps_the_notes_place_in_its_curve(offline, ring):
     for i in range(0, len(v), 97):
         assert v[i] == pytest.approx(steps[i] / 4.0, abs=2e-3), i
     assert all(b >= a - 1e-9 for a, b in zip(v, v[1:]))                    # no restart
+
+
+def overlapping_c4(r, ring, ids=True):
+    """Two overlapping C4s of a pattern through an MPE expander with a Lanes modulator: A from frame 700 (lane 1 at
+    10000), B from 1300 (lane 1 at 50000); B ends first (2000), A at 2600. With ids: their note-on records (ids
+    11, 12) and note-off records (zynseq's, zynlanes.h v2); without: no records at all (live input). Returns the
+    expander's output and lane 1's values per voice"""
+    r.set_tempo(120.0)
+    x = expander(r, voices=4)
+    z, _, srcs = lanes_setup(r, x=x)
+    assert r.offline_capture_voices(srcs[0]) == 0
+    r.commit()
+    on = {700: (11, 10000), 1300: (12, 50000)}
+    off = {2000: 12, 2600: 11}
+    out, vals = [], [[] for _ in range(4)]
+    for c in range(8):
+        f0 = c * N
+        for f in sorted(set(on) | set(off)):
+            if not f0 <= f < f0 + N:
+                continue
+            if f in on:
+                id, lvl = on[f]
+                if ids:
+                    assert ring.push(f, channel=0, note=60, lanes=[[[0.0, lvl, STEP, 0]]], duration=8.0, id=id)
+                assert r.offline_expander_midi(x, f - f0, b"\x90\x3c\x64") == 0
+            else:
+                if ids:
+                    assert ring.push_off(f, channel=0, note=60, id=off[f])
+                assert r.offline_expander_midi(x, f - f0, b"\x80\x3c\x00") == 0
+        assert r.offline_process(N) == 0
+        out += [(f0 + f, d) for f, d in r.offline_expander_output(x)]
+        for v in range(4):
+            vals[v] += r.offline_voice_values(srcs[0], v, N)
+    return out, vals, z
+
+
+def test_overlapping_notes_of_a_key_get_their_own_voices_by_id(offline, ring):
+    """Clip lanes note ids: two overlapping C4s play on two voices (member channels), each with its own curve,
+    and each note-off releases exactly its own voice (B's first, though A's voice comes first)"""
+    out, vals, z = overlapping_c4(offline, ring)
+    ons = [(f, d[0] & 0x0F) for f, d in out if d[0] & 0xF0 == 0x90 and d[1] == 60]
+    offs = [(f, d[0] & 0x0F) for f, d in out if d[0] & 0xF0 == 0x80 and d[1] == 60]
+    assert [f for f, _ in ons] == [700, 1300] and ons[0][1] != ons[1][1]
+    ch_a, ch_b = ons[0][1], ons[1][1]
+    assert offs == [(2000, ch_b), (2600, ch_a)]
+    va, vb = vals[ch_a - 1], vals[ch_b - 1]
+    assert all(va[f] == 10000 / 65535 for f in range(700, 2600))
+    assert all(vb[f] == 50000 / 65535 for f in range(1300, 2000))
+    info = offline.lanes_info(z)
+    assert info["matched"] == 2 and info["misses"] == 0 and info["unmatched"] == 0
+
+
+def test_without_records_a_key_is_one_note(offline, ring):
+    """Live input (no records): keyed by channel and note as before: the second C4 restarts the first's voice"""
+    out, _, _ = overlapping_c4(offline, ring, ids=False)
+    ons = [(f, d[0] & 0x0F) for f, d in out if d[0] & 0xF0 == 0x90 and d[1] == 60]
+    assert [f for f, _ in ons] == [700, 1300] and ons[0][1] == ons[1][1]
+

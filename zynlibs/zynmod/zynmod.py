@@ -33,7 +33,7 @@ import ctypes
 import logging
 
 # zynmod.h
-ZYNMOD_VERSION = 10
+ZYNMOD_VERSION = 11
 MAX_SOURCES = 128
 MAX_CV_IN = 32
 MAX_ZM = 32
@@ -81,11 +81,12 @@ ZM_OUTPUTS = {"out": 0, "gate": 0, "velocity": 1, "pitch": 2, "aftertouch": 3, "
               # the clip lanes' (ZM/Lanes)
               "lane1": 0, "lane2": 1, "lane3": 2, "lane4": 3}
 
-# The clip lanes bridge (zynlibs/zynlanes.h): zynseq's ring of note-on records, read by the renderer
-LANES_VERSION = 1
+# The clip lanes bridge (zynlibs/zynlanes.h): zynseq's ring of note-on and note-off records, read by the renderer
+LANES_VERSION = 2
 LANES = 4
 LANES_MAX_POINTS = 64
-LANES_RING_SIZE = 128
+LANES_RING_SIZE = 256
+LANES_NOTE_ON, LANES_NOTE_OFF = 0, 1
 
 
 class LanePoint(ctypes.Structure):
@@ -95,18 +96,18 @@ class LanePoint(ctypes.Structure):
 
 
 class LaneRecord(ctypes.Structure):
-    """zynlanes_record: one note-on and its curves"""
+    """zynlanes_record: one note-on and its curves, or a note-off (kind, id)"""
     _fields_ = [("start_beat", ctypes.c_double), ("frame", ctypes.c_uint32), ("id", ctypes.c_uint32),
                 ("steps_per_beat", ctypes.c_float), ("duration", ctypes.c_float),
                 ("rest", ctypes.c_uint16 * LANES), ("channel", ctypes.c_uint8), ("note", ctypes.c_uint8),
                 ("velocity", ctypes.c_uint8), ("stretch", ctypes.c_uint8), ("bipolar", ctypes.c_uint8),
-                ("reserved", ctypes.c_uint8 * 3), ("n_points", ctypes.c_uint8 * LANES), ("reserved2", ctypes.c_uint32),
+                ("kind", ctypes.c_uint8), ("reserved", ctypes.c_uint8 * 2), ("n_points", ctypes.c_uint8 * LANES), ("reserved2", ctypes.c_uint32),
                 ("points", (LanePoint * LANES_MAX_POINTS) * LANES)]
 
     def to_dict(self):
         """{"frame", "channel", "note", "velocity", "steps_per_beat", "duration", "bipolar", "stretch", "rest",
         "lanes": [[[pos, value, shape, curve], ...] x 4]} (LanesModel's record)"""
-        return {"frame": self.frame, "id": self.id, "channel": self.channel, "note": self.note,
+        return {"frame": self.frame, "id": self.id, "kind": self.kind, "channel": self.channel, "note": self.note,
                 "velocity": self.velocity, "steps_per_beat": self.steps_per_beat, "duration": self.duration,
                 "bipolar": self.bipolar, "stretch": self.stretch, "rest": list(self.rest),
                 "start_beat": self.start_beat,
@@ -127,14 +128,16 @@ class LaneRing(ctypes.Structure):
         return r
 
     def push(self, frame, channel, note, lanes=(), velocity=100, steps_per_beat=4.0, duration=1.0, bipolar=0,
-             stretch=0, rest=(0, 0, 0, 0), start_beat=0.0):
-        """A record as zynseq writes it (lanes: up to 4 lists of [pos, value, shape, curve]); False if full"""
+             stretch=0, rest=(0, 0, 0, 0), start_beat=0.0, id=None):
+        """A note-on record as zynseq writes it (lanes: up to 4 lists of [pos, value, shape, curve]; id: the
+        note's, default the record count); False if full"""
         if self.write - self.read >= LANES_RING_SIZE:
             self.dropped += 1
             return False
         rec = self.rec[self.write % LANES_RING_SIZE]
         ctypes.memset(ctypes.addressof(rec), 0, ctypes.sizeof(rec))
-        rec.start_beat, rec.frame, rec.id = start_beat, frame & 0xFFFFFFFF, self.pushed + 1
+        rec.start_beat, rec.frame, rec.id = start_beat, frame & 0xFFFFFFFF, self.pushed + 1 if id is None else id
+        rec.kind = LANES_NOTE_ON
         rec.steps_per_beat, rec.duration = steps_per_beat, duration
         rec.channel, rec.note, rec.velocity = channel, note, velocity
         rec.bipolar, rec.stretch = bipolar, stretch
@@ -148,6 +151,18 @@ class LaneRing(ctypes.Structure):
                 q.pos, q.value = p[0], p[1]
                 q.shape = p[2] if len(p) > 2 else 1
                 q.curve = p[3] if len(p) > 3 else 0
+        self.pushed += 1
+        self.write += 1
+        return True
+
+    def push_off(self, frame, channel, note, id):
+        """A note-off record (the note's id) as zynseq writes it; False if full"""
+        if self.write - self.read >= LANES_RING_SIZE:
+            self.dropped += 1
+            return False
+        rec = self.rec[self.write % LANES_RING_SIZE]
+        ctypes.memset(ctypes.addressof(rec), 0, ctypes.sizeof(rec))
+        rec.kind, rec.frame, rec.id, rec.channel, rec.note = LANES_NOTE_OFF, frame & 0xFFFFFFFF, id, channel, note
         self.pushed += 1
         self.write += 1
         return True
@@ -228,11 +243,11 @@ class ExpanderStats(ctypes.Structure):
 
 
 class VoiceEventC(ctypes.Structure):
-    """zm_voice_event (10 bytes, then the double x: 24)"""
+    """zm_voice_event (10 bytes, the note id at 12, the double x at 16: 24)"""
     _fields_ = [("kind", ctypes.c_uint8), ("voice", ctypes.c_uint8), ("note", ctypes.c_uint8),
                 ("velocity", ctypes.c_uint8), ("legato", ctypes.c_uint8), ("chan", ctypes.c_uint8),
                 ("value", ctypes.c_uint8), ("steal", ctypes.c_uint8), ("rvel", ctypes.c_uint8),
-                ("dim", ctypes.c_uint8), ("x", ctypes.c_double)]
+                ("dim", ctypes.c_uint8), ("id", ctypes.c_uint32), ("x", ctypes.c_double)]
 
 
 RT_PROBE = ctypes.CFUNCTYPE(None, ctypes.c_int)

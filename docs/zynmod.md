@@ -1161,7 +1161,7 @@ per voice, as the outputs `lane1`..`lane4` of a ZM modulator **ZM/Lanes** ("Clip
 
 ### The bridge (`zynlibs/zynlanes.h`)
 
-- A lock-free **single-producer, single-consumer ring** of 128 records in libzynseq (`getLaneRing()`); Python
+- A lock-free **single-producer, single-consumer ring** of 256 records in libzynseq (`getLaneRing()`); Python
   hands its address to zynmod (`zynmod_set_lane_ring`, the manager while a Lanes modulator is rendered). Header
   only, C and C++ (`__atomic` builtins); version-checked (`ZYNLANES_VERSION`).
 - **The producer (zynseq's callback):** each note-on it plays (chance and frequency decided; a stutter's
@@ -1173,6 +1173,11 @@ per voice, as the outputs `lane1`..`lane4` of a ZM modulator **ZM/Lanes** ("Clip
   names the staged set. Notes without curves get a record without points (a chord pairs by count). Only while
   the ring has a reader; a full ring counts `dropped`. Stages never sent (a cleared schedule) expire after 16
   beats.
+- **Note ids (`ZYNLANES_VERSION` 2):** staging gives each note an id (zynseq's note counter, never 0); its
+  note-on record carries it, and its note-off (`SEQ_EVENT.noteId`) writes a record of kind `ZYNLANES_NOTE_OFF`
+  with the same id at the note-off's frame (`noteLanesNoteOff`; no curves). zynseq knows which of two
+  overlapping notes of a key ends (it schedules each note-off itself), MIDI 1 on one channel doesn't: the ids
+  say it.
 - **Lifetime (why a copy):** the curve store's epoch reclaim stays zynseq's alone; zynmod never reads the store,
   so no second epoch counter, no marking of ids held by the ring or by voices, and an edit or collection during
   playback can't touch a sounding voice's curve. The cost is a bounded copy per note-on (a few hundred bytes
@@ -1190,7 +1195,15 @@ per voice, as the outputs `lane1`..`lane4` of a ZM modulator **ZM/Lanes** ("Clip
   tool, a keyboard note at the same frame). Unpaired note-ons get the rest values (`unmatched`).
 - The channel parameter (`ZYNMOD_ZP_CHANNEL`, its chain's channel from the manager): the records of that channel
   pair with any note-on the modulator sees (a zmop that changes the channel); 0: a record pairs with note-ons of
-  its own channel.
+  its own channel. Only note-on records match (note-off records carry ids only).
+- **Note ids in the expander (`x_lanes_id`):** an expander that a Lanes modulator follows pairs each input
+  note-on and note-off with the record of that kind at its frame (or a period earlier), of the modulator's
+  channel and the same note, not taken yet (the lowest id). A note with an id is a note of its own: on a key
+  that sounds it gets a new voice (another member channel) instead of restarting the key's voice, and its
+  note-off releases exactly its voice (`zm_alloc_note_on_id`, `zm_alloc_note_off_id`). The Lanes modulator then
+  takes the record of a voice's id. Without a record (live input, no Lanes modulator, a note transposed by the
+  chain) a key is a note as before (channel + note). zynseq patterns keep overlapping notes of a pitch that
+  start at different steps (`Pattern::addEvent` replaces only a note at the same step).
 - **Order: zynseq → router → zynmod in one cycle.** zynseq records from the router's step ring, not from a
   JACK port (docs/architecture.md "The step ring"), so `zynseq:output → ZynMidiRouter:step_in` is the only edge
   between the two and the chain gets zynseq's note-ons at the record's frame: the matches are exact. (Before,

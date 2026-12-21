@@ -248,7 +248,6 @@ StepEvent* Pattern::addEvent(uint32_t position, uint8_t command, uint8_t value1,
             }
         }
     }
-    uint32_t nTime = position % (m_nBeats * m_nStepsPerBeat);
     auto it = m_vEvents.begin();
     for (; it != m_vEvents.end(); ++it) {
         if ((*it)->getPosition() > position)

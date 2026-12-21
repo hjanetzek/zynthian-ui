@@ -31,6 +31,7 @@ STEP_TICKS = 480
 STEP = 6000
 LOOP = 16 * STEP
 REF = 40            # the reference note at step 0: its frame is the pattern's start
+TOL = 1.0 + 1.0 / TICK   # ±1 tick: the position is floored to its tick, the reference note's frame to its frame
 
 
 def declare(seq):
@@ -141,7 +142,7 @@ def test_recorded_notes_land_at_their_frames_position(rr, router):
         got = recorded(seq, n)
         assert len(got) == 1, (n, got)
         start, duration, velocity = got[0]
-        assert abs(start - on / TICK) <= 1.0, (n, start, on / TICK)
+        assert abs(start - on / TICK) <= TOL, (n, start, on / TICK)
         want = max(1.0, (off - on) / STEP)
         assert abs(duration - want) <= 2.0 / STEP_TICKS, (n, duration, want)
         assert velocity == 90
@@ -171,7 +172,7 @@ def test_a_note_recorded_into_the_playheads_step_waits_for_the_next_pass(rr, rou
     rec.clear()
     router.rec.clear()
     router.runner.run_until(lap + LOOP + 5 * STEP)
-    assert recorded(seq, 74) and abs(recorded(seq, 74)[0][0] - (5 * STEP + 3600) / TICK) <= 1.0
+    assert recorded(seq, 74) and abs(recorded(seq, 74)[0][0] - (5 * STEP + 3600) / TICK) <= TOL
     assert note_ons(router.rec.midi["ch0"], 74) == [on]                 # the live note only
     assert note_ons(rec.midi["seq"], 74) == []
     router.runner.run_until(lap + 2 * LOOP)

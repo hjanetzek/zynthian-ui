@@ -1608,7 +1608,9 @@ class zynthian_state_manager:
         return True
 
     def get_next_zs3_index(self):
-        used_indexes = []
+        """Index for a new ZS3 id "zs3-N": after the indexes in use, never 0 (zs3-0 is the snapshot's
+        own state, "Last state", overwritten on each snapshot save) and never an id in use."""
+        used_indexes = [0]
         for zid, state in self.zs3.items():
             if state['title'].startswith("ZS3-"):
                 try:
@@ -1621,11 +1623,10 @@ class zynthian_state_manager:
                 except:
                     pass
 
-        used_indexes.sort()
-        try:
-            return max(used_indexes[-1] + 1, len(self.zs3))
-        except:
-            return len(self.zs3)
+        index = max(max(used_indexes) + 1, len(self.zs3))
+        while f"zs3-{index}" in self.zs3:
+            index += 1
+        return index
 
     @staticmethod
     def is_global_proc_id(proc_id):

@@ -256,3 +256,31 @@ def test_snapshot_merge_maps_chain_controller_references(state_manager, zynthian
     (new_id,) = chain_state["slots"][0]
     assert new_id != 7
     assert chain_state["zctrls"] == [[new_id, "cutoff"]]
+
+
+# --- ZS3 ids -------------------------------------------------------------------------------------------------
+
+def test_new_zs3_after_clean_all_survives_a_snapshot_save(state_manager, zynthian_dirs):
+    """With no ZS3 left (clean_all), a new ZS3 took the id zs3-0, the snapshot's own state ("Last state"):
+    save_snapshot() overwrote it and the new ZS3 was lost."""
+    state_manager.clean_all()
+    assert state_manager.zs3 == {}
+    state_manager.save_zs3(None, "Verse")
+    (zs3_id,) = state_manager.get_zs3_ids()
+    assert zs3_id != "zs3-0"
+    path = str(zynthian_dirs["ZYNTHIAN_MY_DATA_DIR"] / "snapshots" / "new_zs3.zss")
+    state_manager.save_snapshot(path)
+    assert state_manager.zs3[zs3_id]["title"] == "Verse"
+    assert state_manager.zs3["zs3-0"]["title"] == "Last state"
+    assert state_manager.load_snapshot(path) is not False
+    assert [state_manager.zs3[zid]["title"] for zid in state_manager.get_zs3_ids()] == ["Verse"]
+
+
+def test_new_zs3_id_is_never_one_in_use(state_manager):
+    """A ZS3 whose title names a lower index than its id (ZS3-1 as zs3-2) hid that id from the next index."""
+    state_manager.reset_zs3()
+    state_manager.save_zs3("zs3-0", "Last state")
+    state_manager.save_zs3("zs3-2", "ZS3-1")
+    state_manager.save_zs3()
+    assert state_manager.zs3["zs3-2"]["title"] == "ZS3-1"
+    assert len(state_manager.get_zs3_ids()) == 2  # zs3-2 and the new one

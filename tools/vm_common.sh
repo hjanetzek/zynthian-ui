@@ -513,7 +513,7 @@ if command -v pacman >/dev/null; then
 else
 	apk update -q
 	apk add "$pkg"
-	deps=$(apk info -R "$pkg" | sed '1d;/^$/d')
+	deps=$(apk info -R "$pkg" | sed '1d;/^$/d;/[/:]/d')   # (names only: not /bin/sh, so:...)
 	echo "TEST-PLUGINS-PKGS: $(apk info -e -v "$pkg" $deps | tr '\n' ' ' | sed 's/ $//')"
 fi
 SCRIPT

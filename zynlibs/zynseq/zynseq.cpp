@@ -1551,7 +1551,9 @@ static json patternToJson(Pattern* pPattern) {
 
 void setPattern(uint32_t id, const char* patn_state) {
     json jPattern = json::parse(patn_state);
+    lockSeq(std::chrono::microseconds(10));
     patternFromJson(g_seqMan.getPattern(id), jPattern);
+    unlockSeq();
 }
 
 char* getPatternState(uint32_t id) {
@@ -1944,26 +1946,42 @@ void resetPatternSnapshots() {
 }
 
 bool undoPattern() {
-    if (g_pPattern)
-        return g_pPattern->undo();
+    if (g_pPattern) {
+        lockSeq(std::chrono::microseconds(10));
+        bool bResult = g_pPattern->undo();
+        unlockSeq();
+        return bResult;
+    }
     return false;
 }
 
 bool redoPattern() {
-    if (g_pPattern)
-        return g_pPattern->redo();
+    if (g_pPattern) {
+        lockSeq(std::chrono::microseconds(10));
+        bool bResult = g_pPattern->redo();
+        unlockSeq();
+        return bResult;
+    }
     return false;
 }
 
 bool undoPatternAll() {
-    if (g_pPattern)
-        return g_pPattern->undoAll();
+    if (g_pPattern) {
+        lockSeq(std::chrono::microseconds(10));
+        bool bResult = g_pPattern->undoAll();
+        unlockSeq();
+        return bResult;
+    }
     return false;
 }
 
 bool redoPatternAll() {
-    if (g_pPattern)
-        return g_pPattern->redoAll();
+    if (g_pPattern) {
+        lockSeq(std::chrono::microseconds(10));
+        bool bResult = g_pPattern->redoAll();
+        unlockSeq();
+        return bResult;
+    }
     return false;
 }
 
@@ -2098,7 +2116,9 @@ uint32_t getBeatsInPattern(uint32_t pattern) {
 void setBeatsInPattern(uint32_t pattern, uint32_t beats) {
     Pattern* pPattern = g_seqMan.getPattern(pattern);
     if (pPattern) {
+        lockSeq(std::chrono::microseconds(10));
         pPattern->setBeatsInPattern(beats);
+        unlockSeq();
         g_seqMan.updateAllSequenceLengths();
         setPatternModified(pPattern, true, true);
         g_bDirty = true;
@@ -2198,7 +2218,10 @@ void setPlayChance(float chance) {
 
 bool addNote(uint32_t step, uint8_t note, uint8_t velocity, float duration, float offset) {
     if (g_pPattern) {
-        if (g_pPattern->addNote(step, note, velocity, duration, offset)) {
+        lockSeq(std::chrono::microseconds(10));
+        bool bAdded = g_pPattern->addNote(step, note, velocity, duration, offset);
+        unlockSeq();
+        if (bAdded) {
             setPatternModified(g_pPattern, true, false);
             g_bDirty = true;
             return true;
@@ -2210,7 +2233,9 @@ bool addNote(uint32_t step, uint8_t note, uint8_t velocity, float duration, floa
 void removeNote(uint32_t step, uint8_t note) {
     if (g_pPattern) {
         setPatternModified(g_pPattern, true, false);
+        lockSeq(std::chrono::microseconds(10));
         g_pPattern->removeNote(step, note);
+        unlockSeq();
         g_bDirty = true;
     }
 }
@@ -2218,7 +2243,9 @@ void removeNote(uint32_t step, uint8_t note) {
 void clearNotes() {
     if (g_pPattern) {
         setPatternModified(g_pPattern, true, false);
+        lockSeq(std::chrono::microseconds(10));
         g_pPattern->clearNotes();
+        unlockSeq();
         g_bDirty = true;
     }
 }
@@ -2306,7 +2333,10 @@ void setNoteOffset(uint32_t step, uint8_t note, float offset) {
 
 bool addControl(uint32_t step, uint8_t control, uint8_t valueStart, uint8_t valueEnd, float duration, float offset) {
     if (g_pPattern) {
-        if (g_pPattern->addControl(step, control, valueStart, valueEnd, duration, offset)) {
+        lockSeq(std::chrono::microseconds(10));
+        bool bAdded = g_pPattern->addControl(step, control, valueStart, valueEnd, duration, offset);
+        unlockSeq();
+        if (bAdded) {
             setPatternModified(g_pPattern, true, false);
             g_bDirty = true;
             return true;
@@ -2318,7 +2348,9 @@ bool addControl(uint32_t step, uint8_t control, uint8_t valueStart, uint8_t valu
 void removeControl(uint32_t step, uint8_t control) {
     if (g_pPattern) {
         setPatternModified(g_pPattern, true, false);
+        lockSeq(std::chrono::microseconds(10));
         g_pPattern->removeControl(step, control);
+        unlockSeq();
         g_bDirty = true;
     }
 }
@@ -2326,7 +2358,9 @@ void removeControl(uint32_t step, uint8_t control) {
 void clearControl(uint8_t control) {
     if (g_pPattern) {
         setPatternModified(g_pPattern, true, false);
+        lockSeq(std::chrono::microseconds(10));
         g_pPattern->clearControl(control);
+        unlockSeq();
         g_bDirty = true;
     }
 }
@@ -2491,7 +2525,10 @@ float getNoteDuration(uint32_t step, uint8_t note) {
 
 bool addProgramChange(uint32_t step, uint8_t program) {
     if (g_pPattern) {
-        if (g_pPattern->addProgramChange(step, program)) {
+        lockSeq(std::chrono::microseconds(10));
+        bool bAdded = g_pPattern->addProgramChange(step, program);
+        unlockSeq();
+        if (bAdded) {
             setPatternModified(g_pPattern, true, false);
             g_bDirty = true;
             return true;
@@ -2502,7 +2539,10 @@ bool addProgramChange(uint32_t step, uint8_t program) {
 
 void removeProgramChange(uint32_t step) {
     if (g_pPattern) {
-        if (g_pPattern->removeProgramChange(step))
+        lockSeq(std::chrono::microseconds(10));
+        bool bRemoved = g_pPattern->removeProgramChange(step);
+        unlockSeq();
+        if (bRemoved)
             return;
         setPatternModified(g_pPattern, true, false);
         g_bDirty = true;
@@ -2518,7 +2558,9 @@ uint8_t getProgramChange(uint32_t step) {
 void transpose(int8_t value) {
     if (g_pPattern) {
         setPatternModified(g_pPattern, true, false);
+        lockSeq(std::chrono::microseconds(10));
         g_pPattern->transpose(value);
+        unlockSeq();
         g_bDirty = true;
     }
 }
@@ -2586,14 +2628,18 @@ void clearPattern(uint32_t pattern) {
     Pattern* pPattern = g_seqMan.getPattern(pattern);
     if (pPattern) {
         setPatternModified(pPattern, true, false);
+        lockSeq(std::chrono::microseconds(10));
         pPattern->clear();
+        unlockSeq();
         // pPattern->resetSnapshots();
         g_bDirty = true;
     }
 }
 
 void copyPattern(uint32_t source, uint32_t destination) {
+    lockSeq(std::chrono::microseconds(10));
     g_seqMan.copyPattern(source, destination);
+    unlockSeq();
     g_bDirty = true;
 }
 
@@ -2601,7 +2647,9 @@ void pastePatternBuffer(uint32_t pattern, int32_t dstep, float doffset, int8_t d
     Pattern* pPattern = g_seqMan.getPattern(pattern);
     if (pPattern) {
         if (g_pPatternBuffer) {
+            lockSeq(std::chrono::microseconds(10));
             pPattern->pastePattern(g_pPatternBuffer, dstep, doffset, dnote, truncate);
+            unlockSeq();
             g_bDirty = true;
         }
     }
@@ -2614,7 +2662,9 @@ uint32_t copyPatternBuffer(uint32_t pattern, uint32_t step1, uint32_t step2, uin
         if (g_pPatternBuffer)
             delete g_pPatternBuffer;
         // Copy new selection to buffer
+        lockSeq(std::chrono::microseconds(10));
         g_pPatternBuffer = pPattern->getPatternSelection(step1, step2, note1, note2, cut);
+        unlockSeq();
         // If something was cutted ...
         uint32_t n = g_pPatternBuffer->getEvents();
         if (cut &&  n > 0)

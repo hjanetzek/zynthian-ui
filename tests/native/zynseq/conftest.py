@@ -6,6 +6,11 @@ The library keeps global state (one JACK client, one sequence manager), so it is
 """
 
 import ctypes
+import os
+import shutil
+import subprocess
+import types
+from pathlib import Path
 
 import pytest
 
@@ -153,3 +158,32 @@ def seq(zynseq):
     zynseq.reset()
     zynseq.setTempo(120.0)
     return zynseq
+
+
+@pytest.fixture(scope="session")
+def zynseq_asan(tmp_path_factory):
+    """libzynseq.so built with AddressSanitizer, for a child process that races its threads: ``lib`` (pass it as
+    ZYNTHIAN_TEST_ZYNSEQ_LIB) and ``env`` (the ASan runtime preloaded into the child's Python). The sources are
+    compiled in parallel, Release-like (-O1)."""
+    cxx = shutil.which("c++") or shutil.which("g++")
+    if cxx is None:
+        pytest.skip("no C++ compiler")
+    runtime = subprocess.run([cxx, "-print-file-name=libasan.so"], capture_output=True, text=True).stdout.strip()
+    if not os.path.isabs(runtime):
+        pytest.skip("no AddressSanitizer runtime")
+    src = Path(__file__).resolve().parents[3] / "zynlibs" / "zynseq"
+    out = tmp_path_factory.mktemp("zynseq-asan")
+    flags = ["-std=c++17", "-O1", "-g", "-fPIC", "-fsanitize=address", "-fno-omit-frame-pointer"]
+    sources = sorted(src.glob("*.cpp"))
+    objs = [out / f"{cpp.stem}.o" for cpp in sources]
+    builds = [subprocess.Popen([cxx, *flags, "-c", str(cpp), "-o", str(obj)], stderr=subprocess.PIPE, text=True)
+              for cpp, obj in zip(sources, objs)]
+    for build in builds:
+        if build.wait(timeout=300):
+            pytest.fail(f"build failed:\n{build.stderr.read()}")
+    lib = out / "libzynseq.so"
+    res = subprocess.run([cxx, "-shared", "-fsanitize=address", "-o", str(lib), *map(str, objs), "-ljack",
+                          "-lpthread"], capture_output=True, text=True)
+    if res.returncode:
+        pytest.fail(f"link failed:\n{res.stderr}")
+    return types.SimpleNamespace(lib=lib, env={"LD_PRELOAD": runtime, "ASAN_OPTIONS": "detect_leaks=0:halt_on_error=1"})

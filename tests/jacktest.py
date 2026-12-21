@@ -34,10 +34,25 @@ import struct
 import threading
 import subprocess
 import tempfile
+import importlib.util
+from pathlib import Path
 from collections import deque
 
 import jack
 import numpy as np
+
+
+def _load_jack_process():
+    """zyngine/zynthian_jack_process.py, loaded by path: importing the zyngine package loads all engines (and
+    zynconf, which wants /zynthian), not wanted in the child processes of the native tests."""
+    path = Path(__file__).resolve().parents[1] / "zyngine" / "zynthian_jack_process.py"
+    spec = importlib.util.spec_from_file_location("_jacktest_zynthian_jack_process", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+zynthian_jack_process = _load_jack_process().zynthian_jack_process
 
 
 JACK_SHM_DIR = "/dev/shm"
@@ -210,16 +225,9 @@ class TestClient:
         self.discontinuities = 0  # Quantity of frame time jumps, e.g. cycles lost by xruns
         self._next_frame = None
         self._stall = 0
-        self._active = False
-        self._closing = False
-        self._process_tid = None  # Native id of the client's process thread (libjack's), once it ran
-        self.client.set_process_callback(self._process)
+        self._process_cb = zynthian_jack_process(self.client, self._process)
 
     def _process(self, nframes):
-        if self._process_tid is None:
-            self._process_tid = threading.get_native_id()
-        if self._closing:
-            raise jack.CallbackExit  # libjack deactivates the client and ends this thread (see close())
         self.frame_time = self.client.last_frame_time
         if self._next_frame is not None and self.frame_time != self._next_frame:
             self.discontinuities += 1
@@ -237,34 +245,13 @@ class TestClient:
         pass
 
     def activate(self):
-        self.client.activate()
-        self._active = True
+        self._process_cb.activate()
 
     def close(self, timeout=2.0):
-        """Deactivate and close the client, its process thread ended first.
-
-        jack2's jack_deactivate() (also called by jack_client_close()) stops a client's process thread with an
-        asynchronous pthread_cancel(). This client's process callback is Python: cancelled in the middle of it
-        (running, or waiting for the GIL while other threads have it), the thread dies holding the GIL or halfway
-        through a change of interpreter state, and the test process hangs or segfaults soon after (seen at the
-        end of the suite, where the session's AudioCapture is closed). So the callback ends its thread itself
-        first: on the next cycle it raises CallbackExit, and libjack then deactivates the client and exits the
-        thread after the callback has returned. deactivate() and close() find the client inactive and cancel
-        nothing.
-        """
-        if self._active:
-            self._active = False
-            self._closing = True
-            end = time.monotonic() + timeout
-            while time.monotonic() < end and not self._process_thread_ended():
-                time.sleep(0.005)
-        self.client.deactivate()
-        self.client.close()
-
-    def _process_thread_ended(self):
-        """True once the process thread has exited (no cycle ran yet: not before one has)"""
-        tid = self._process_tid
-        return tid is not None and not os.path.exists(f"/proc/self/task/{tid}")
+        """Deactivate and close the client, its process thread ended first (zyngine/zynthian_jack_process.py:
+        jack2 cancels the thread of a Python process callback, the test process hung or segfaulted). A thread
+        that doesn't end within timeout leaves the client open (logged)."""
+        self._process_cb.close(timeout)
 
 
 class FreewheelRunner(TestClient):

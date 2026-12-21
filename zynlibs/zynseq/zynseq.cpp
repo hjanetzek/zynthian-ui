@@ -99,16 +99,41 @@ uint32_t g_nLastStepCC              = 0;            // Step when last => WARNING
 uint8_t g_nPlayingSequences         = 0;            // Bitwise flga of playing/starting sequences
 std::map<uint16_t, std::set<uint8_t>> g_amCCmap;    // Map of lists of automation CCs, indexed by learned CC 16-bit packed key [chan,cc]
 
+static thread_local bool t_bSeqLocked = false;    // This thread holds lockSeq (PatternLock: taken already)
+
 // Take the lock shared by the JACK process callback (which holds it while it clocks the sequences) and the API
 // calls that change the schedule or the list of playing sequences; wait: sleep between tries
+
 static void lockSeq(std::chrono::microseconds wait) {
     while (g_bMutex.exchange(true, std::memory_order_acquire))
         std::this_thread::sleep_for(wait);
+    t_bSeqLocked = true;
 }
 
 static void unlockSeq() {
+    t_bSeqLocked = false;
     g_bMutex.store(false, std::memory_order_release);
 }
+
+// lockSeq() for a scope, for the API calls that read or change the events of a pattern: the process thread walks
+// them when it plays the pattern and adds or removes them when MIDI recording is on (both under lockSeq). Taken
+// already by this thread (e.g. setPattern() -> patternFromJson() -> collectLanes()): nothing to do
+class PatternLock {
+  public:
+    PatternLock() : m_bTaken(!t_bSeqLocked) {
+        if (m_bTaken)
+            lockSeq(std::chrono::microseconds(10));
+    }
+    ~PatternLock() {
+        if (m_bTaken)
+            unlockSeq();
+    }
+    PatternLock(const PatternLock&) = delete;
+    PatternLock& operator=(const PatternLock&) = delete;
+
+  private:
+    bool m_bTaken;
+};
 
 char g_sName[256];                                  // Buffer to hold sequence name so that it can be sent back for Python to parse
 uint8_t g_nInputRest                = 0xFF;         // MIDI note number that creates rest in pattern
@@ -659,7 +684,7 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
                 // Note on event
                 else if (nCommand == MIDI_NOTE_ON && nNum2) {
                     setPatternModified(g_pPattern, true, false);
-                    uint32_t nDuration = getNoteDuration(nStep, nNum1);
+                    uint32_t nDuration = g_pPattern->getNoteDuration(nStep, nNum1); // not the API call: it locks
                     if (g_nSustainValue > 0)
                         // TODO Make this RT-safe!! Inserting events in pattern calls malloc!!!
                         g_pPattern->addNote(nStep, nNum1, nNum2, nDuration + 1);
@@ -1470,9 +1495,12 @@ char* convertToJson(const char* filename) {
 */
 static void collectLanes() {
     std::vector<bool> marks(NOTE_LANES_SLOTS, false);
-    g_seqMan.markLanes(marks);
-    if (g_pPatternBuffer)
-        g_pPatternBuffer->markLanes(marks);
+    {
+        PatternLock lock; // the patterns' events (MIDI recording changes them)
+        g_seqMan.markLanes(marks);
+        if (g_pPatternBuffer)
+            g_pPatternBuffer->markLanes(marks);
+    }
     noteLanesCollect(marks);
 }
 
@@ -1721,7 +1749,12 @@ void setPattern(uint32_t id, const char* patn_state) {
 }
 
 char* getPatternState(uint32_t id) {
-    std::string json_str = patternToJson(g_seqMan.getPattern(id)).dump();
+    json jPattern;
+    {
+        PatternLock lock;
+        jPattern = patternToJson(g_seqMan.getPattern(id));
+    }
+    std::string json_str = jPattern.dump();
     return newString(json_str);
 }
 
@@ -1882,6 +1915,7 @@ char* getState() {
     while ((nPattern = g_seqMan.getNextPattern(nPattern)) != -1) {
         Pattern* pPattern = g_seqMan.getPattern(nPattern);
         // Only save patterns with content
+        PatternLock lock;
         if (pPattern->getEventAt(0))
             jState["patns"][std::to_string(nPattern)] = patternToJson(pPattern);
     }
@@ -2102,6 +2136,7 @@ char* convertPattern(const char* filename) {
 }
 
 void savePatternSnapshot() {
+    PatternLock lock;
     if (g_pPattern)
         g_pPattern->saveSnapshot();
 }
@@ -2239,6 +2274,7 @@ void clearLearnMapping() {
 }
 
 bool isPatternEmpty(uint32_t pattern) {
+    PatternLock lock;
     Pattern* pPattern = g_seqMan.getPattern(pattern);
     return pPattern->getEventAt(0) == NULL;
 }
@@ -2263,6 +2299,7 @@ uint32_t getPatternLength(uint32_t pattern) {
 }
 
 uint8_t getNoteAtIndex(uint32_t pattern, uint32_t index) {
+    PatternLock lock;
     Pattern* pPattern = g_seqMan.getPattern(pattern);
     if (!pPattern || index >= pPattern->getEvents())
         return 0xff;
@@ -2308,9 +2345,16 @@ static void collectLanes();
 
 void setStepsPerBeat(uint32_t steps) {
     if (g_pPattern) {
-        if (g_pPattern->hasNoteLanes() && noteLanesWantCollect())
+        bool bLanes;
+        {
+            PatternLock lock;
+            bLanes = g_pPattern->hasNoteLanes();
+        }
+        if (bLanes && noteLanesWantCollect())
             collectLanes(); // the curves are scaled into new sets
+        lockSeq(std::chrono::microseconds(10));
         g_pPattern->setStepsPerBeat(steps);
+        unlockSeq();
         setPatternModified(g_pPattern, true, true);
         g_bDirty = true;
     }
@@ -2421,6 +2465,7 @@ void clearNotes() {
 }
 
 int32_t getEventDataAt(uint32_t index, StepEvent* data){
+    PatternLock lock;
     if (g_pPattern) {
         StepEvent* ev = g_pPattern->getEventAt(index);
         if (ev) {
@@ -2443,12 +2488,14 @@ int32_t getBufferEventDataAt(uint32_t index, StepEvent* data){
 }
 
 int32_t getNoteIndex(uint32_t step, uint8_t note) {
+    PatternLock lock;
     if (g_pPattern)
         return g_pPattern->getNoteIndex(step, note);
     return -1;
 }
 
 int32_t getNoteData(uint32_t step, uint8_t note, StepEvent* data, bool cp_buffer){
+    PatternLock lock;
     if (g_pPattern) {
         if (cp_buffer)
             return g_pPatternBuffer->getNoteData(step, note, data);
@@ -2459,6 +2506,7 @@ int32_t getNoteData(uint32_t step, uint8_t note, StepEvent* data, bool cp_buffer
 }
 
 int32_t setNoteData(uint32_t step, uint8_t note, StepEvent* data){
+    PatternLock lock;
     if (g_pPattern) {
         int32_t i = g_pPattern->setNoteData(step, note, data);
         if (i > 0) g_bDirty = true;
@@ -2470,12 +2518,14 @@ int32_t setNoteData(uint32_t step, uint8_t note, StepEvent* data){
 // ** Note lanes (clip lanes): per-note curve sets, see notelanes.h **
 
 uint32_t getNoteLanesId(uint32_t step, uint8_t note) {
+    PatternLock lock;
     if (g_pPattern)
         return g_pPattern->getNoteLanes(step, note);
     return 0;
 }
 
 bool setNoteLanesId(uint32_t step, uint8_t note, uint32_t id) {
+    PatternLock lock;
     if (g_pPattern && g_pPattern->setNoteLanes(step, note, id)) {
         setPatternModified(g_pPattern, true, false);
         g_bDirty = true;
@@ -2485,6 +2535,7 @@ bool setNoteLanesId(uint32_t step, uint8_t note, uint32_t id) {
 }
 
 uint32_t setNoteLanesIdList(uint32_t id, uint32_t* keys, uint32_t n) {
+    PatternLock lock;
     if (!g_pPattern || !noteLanesValid(id))
         return 0;
     uint32_t nChanged = 0;
@@ -2543,7 +2594,10 @@ bool setPatternLanesJson(uint32_t pattern, const char* defs) {
     }
 }
 
-bool patternHasNoteLanes(uint32_t pattern) { return g_seqMan.getPattern(pattern)->hasNoteLanes(); }
+bool patternHasNoteLanes(uint32_t pattern) {
+    PatternLock lock;
+    return g_seqMan.getPattern(pattern)->hasNoteLanes();
+}
 
 void collectNoteLanes() { collectLanes(); }
 
@@ -2558,18 +2612,21 @@ uint32_t getLaneStaged() { return noteLanesStaged(); }
 uint32_t getNoteLanesBytes() { return noteLanesBytes(); }
 
 int32_t getNoteStart(uint32_t step, uint8_t note) {
+    PatternLock lock;
     if (g_pPattern)
         return g_pPattern->getNoteStart(step, note);
     return -1;
 }
 
 uint8_t getNoteVelocity(uint32_t step, uint8_t note) {
+    PatternLock lock;
     if (g_pPattern)
         return g_pPattern->getNoteVelocity(step, note);
     return 0;
 }
 
 void setNoteVelocity(uint32_t step, uint8_t note, uint8_t velocity) {
+    PatternLock lock;
     if (g_pPattern) {
         setPatternModified(g_pPattern, true, false);
         g_pPattern->setNoteVelocity(step, note, velocity);
@@ -2578,12 +2635,14 @@ void setNoteVelocity(uint32_t step, uint8_t note, uint8_t velocity) {
 }
 
 float getNoteOffset(uint32_t step, uint8_t note) {
+    PatternLock lock;
     if (g_pPattern)
         return g_pPattern->getNoteOffset(step, note);
     return 0.0;
 }
 
 void setNoteOffset(uint32_t step, uint8_t note, float offset) {
+    PatternLock lock;
     if (g_pPattern) {
         setPatternModified(g_pPattern, true, false);
         g_pPattern->setNoteOffset(step, note, offset);
@@ -2626,30 +2685,35 @@ void clearControl(uint8_t control) {
 }
 
 int32_t getControlStart(uint32_t step, uint8_t control) {
+    PatternLock lock;
     if (g_pPattern)
         return g_pPattern->getControlStart(step, control);
     return -1;
 }
 
 float getControlDuration(uint32_t step, uint8_t control) {
+    PatternLock lock;
     if (g_pPattern)
         return g_pPattern->getControlDuration(step, control);
     return 0;
 }
 
 uint8_t getControlValue(uint32_t step, uint8_t control) {
+    PatternLock lock;
     if (g_pPattern)
         return g_pPattern->getControlValue(step, control);
     return 0;
 }
 
 uint8_t getControlValueEnd(uint32_t step, uint8_t control) {
+    PatternLock lock;
     if (g_pPattern)
         return g_pPattern->getControlValueEnd(step, control);
     return 0;
 }
 
 void setControlValue(uint32_t step, uint8_t control, uint8_t valueStart, uint8_t valueEnd) {
+    PatternLock lock;
     if (g_pPattern) {
         setPatternModified(g_pPattern, true, false);
         g_pPattern->setControlValue(step, control, valueStart, valueEnd);
@@ -2658,12 +2722,14 @@ void setControlValue(uint32_t step, uint8_t control, uint8_t valueStart, uint8_t
 }
 
 float getControlOffset(uint32_t step, uint8_t control) {
+    PatternLock lock;
     if (g_pPattern)
         return g_pPattern->getControlOffset(step, control);
     return 0.0;
 }
 
 void setControlOffset(uint32_t step, uint8_t control, float offset) {
+    PatternLock lock;
     if (g_pPattern) {
         setPatternModified(g_pPattern, true, false);
         g_pPattern->setControlOffset(step, control, offset);
@@ -2672,6 +2738,7 @@ void setControlOffset(uint32_t step, uint8_t control, float offset) {
 }
 
 void setNoteStutter(uint32_t step, uint8_t note, uint8_t speed, uint8_t velfx, uint8_t ramp) {
+    PatternLock lock;
     if (g_pPattern) {
         setPatternModified(g_pPattern, true, false);
         g_pPattern->setStutter(step, note, speed, velfx, ramp);
@@ -2680,12 +2747,14 @@ void setNoteStutter(uint32_t step, uint8_t note, uint8_t speed, uint8_t velfx, u
 }
 
 uint8_t getNoteStutterSpeed(uint32_t step, uint8_t note) {
+    PatternLock lock;
     if (g_pPattern)
         return g_pPattern->getStutterSpeed(step, note);
     return 0;
 }
 
 void setNoteStutterSpeed(uint32_t step, uint8_t note, uint8_t speed) {
+    PatternLock lock;
     if (g_pPattern) {
         setPatternModified(g_pPattern, true, false);
         g_pPattern->setStutterSpeed(step, note, speed);
@@ -2694,12 +2763,14 @@ void setNoteStutterSpeed(uint32_t step, uint8_t note, uint8_t speed) {
 }
 
 uint8_t getNoteStutterVelfx(uint32_t step, uint8_t note) {
+    PatternLock lock;
     if (g_pPattern)
         return g_pPattern->getStutterVelfx(step, note);
     return 0;
 }
 
 void setNoteStutterVelfx(uint32_t step, uint8_t note, uint8_t velfx) {
+    PatternLock lock;
     if (g_pPattern) {
         setPatternModified(g_pPattern, true, false);
         g_pPattern->setStutterVelfx(step, note, velfx);
@@ -2708,12 +2779,14 @@ void setNoteStutterVelfx(uint32_t step, uint8_t note, uint8_t velfx) {
 }
 
 uint8_t getNoteStutterRamp(uint32_t step, uint8_t note) {
+    PatternLock lock;
     if (g_pPattern)
         return g_pPattern->getStutterRamp(step, note);
     return 0;
 }
 
 void setNoteStutterRamp(uint32_t step, uint8_t note, uint8_t ramp) {
+    PatternLock lock;
     if (g_pPattern) {
         setPatternModified(g_pPattern, true, false);
         g_pPattern->setStutterRamp(step, note, ramp);
@@ -2722,12 +2795,14 @@ void setNoteStutterRamp(uint32_t step, uint8_t note, uint8_t ramp) {
 }
 
 float getNotePlayChance(uint32_t step, uint8_t note) {
+    PatternLock lock;
     if (g_pPattern)
         return g_pPattern->getPlayChance(step, note);
     return 1.0;
 }
 
 void setNotePlayChance(uint32_t step, uint8_t note, float chance) {
+    PatternLock lock;
     if (g_pPattern) {
         setPatternModified(g_pPattern, true, false);
         g_pPattern->setPlayChance(step, note, chance);
@@ -2736,12 +2811,14 @@ void setNotePlayChance(uint32_t step, uint8_t note, float chance) {
 }
 
 uint8_t getNotePlayFreq(uint32_t step, uint8_t note) {
+    PatternLock lock;
     if (g_pPattern)
         return g_pPattern->getPlayFreq(step, note);
     return 1.0;
 }
 
 void setNotePlayFreq(uint32_t step, uint8_t note, uint8_t freq) {
+    PatternLock lock;
     if (g_pPattern) {
         setPatternModified(g_pPattern, true, false);
         g_pPattern->setPlayFreq(step, note, freq);
@@ -2750,12 +2827,14 @@ void setNotePlayFreq(uint32_t step, uint8_t note, uint8_t freq) {
 }
 
 float getNoteStutterChance(uint32_t step, uint8_t note) {
+    PatternLock lock;
     if (g_pPattern)
         return g_pPattern->getStutterChance(step, note);
     return 1.0;
 }
 
 void setNoteStutterChance(uint32_t step, uint8_t note, float chance) {
+    PatternLock lock;
     if (g_pPattern) {
         setPatternModified(g_pPattern, true, false);
         g_pPattern->setStutterChance(step, note, chance);
@@ -2764,12 +2843,14 @@ void setNoteStutterChance(uint32_t step, uint8_t note, float chance) {
 }
 
 uint8_t getNoteStutterFreq(uint32_t step, uint8_t note) {
+    PatternLock lock;
     if (g_pPattern)
         return g_pPattern->getStutterFreq(step, note);
     return 1.0;
 }
 
 void setNoteStutterFreq(uint32_t step, uint8_t note, uint8_t freq) {
+    PatternLock lock;
     if (g_pPattern) {
         setPatternModified(g_pPattern, true, false);
         g_pPattern->setStutterFreq(step, note, freq);
@@ -2778,6 +2859,7 @@ void setNoteStutterFreq(uint32_t step, uint8_t note, uint8_t freq) {
 }
 
 float getNoteDuration(uint32_t step, uint8_t note) {
+    PatternLock lock;
     if (g_pPattern)
         return g_pPattern->getNoteDuration(step, note);
     return 0.0;
@@ -2810,6 +2892,7 @@ void removeProgramChange(uint32_t step) {
 }
 
 uint8_t getProgramChange(uint32_t step) {
+    PatternLock lock;
     if (g_pPattern)
         return g_pPattern->getProgramChange(step);
     return 0xFF;
@@ -2826,6 +2909,7 @@ void transpose(int8_t value) {
 }
 
 void changeVelocityAll(int value) {
+    PatternLock lock;
     if (g_pPattern) {
         setPatternModified(g_pPattern, true, false);
         g_pPattern->changeVelocityAll(value);
@@ -2834,6 +2918,7 @@ void changeVelocityAll(int value) {
 }
 
 void changeVelocityList(float value, uint32_t* ev_key_list, uint32_t n) {
+    PatternLock lock;
     if (g_pPattern) {
         setPatternModified(g_pPattern, true, false);
         g_pPattern->changeVelocityList(value, ev_key_list, n);
@@ -2842,6 +2927,7 @@ void changeVelocityList(float value, uint32_t* ev_key_list, uint32_t n) {
 }
 
 void changeDurationAll(float value) {
+    PatternLock lock;
     if (g_pPattern) {
         setPatternModified(g_pPattern, true, false);
         g_pPattern->changeDurationAll(value);
@@ -2850,6 +2936,7 @@ void changeDurationAll(float value) {
 }
 
 void changeDurationList(float value, uint32_t* ev_key_list, uint32_t n) {
+    PatternLock lock;
     if (g_pPattern) {
         setPatternModified(g_pPattern, true, false);
         g_pPattern->changeDurationList(value, ev_key_list, n);
@@ -2935,6 +3022,7 @@ uint32_t copyPatternBuffer(uint32_t pattern, uint32_t step1, uint32_t step2, uin
 }
 
 uint32_t getPatternSelectionKeys(uint32_t pattern, uint32_t* ev_keys, uint32_t limit, uint32_t step1, uint32_t step2, uint8_t note1, uint8_t note2) {
+    PatternLock lock;
     Pattern* pPattern = g_seqMan.getPattern(pattern);
     if (pPattern) {
         return pPattern->getPatternSelectionKeys(ev_keys, limit, step1, step2, note1, note2);
@@ -2998,6 +3086,7 @@ void setInterpolateCCDefaults() {
 }
 
 uint32_t getLastStep() {
+    PatternLock lock;
     if (g_pPattern)
         return g_pPattern->getLastStep();
     return -1;

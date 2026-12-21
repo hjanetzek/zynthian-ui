@@ -255,7 +255,8 @@ def test_per_note_runs_the_chains_local_modulators_per_voice(world, manager, ren
     inst, mc = chains
     lfo, rnd, note, cc = setup_poly(world, manager, chains)
     assert list(renderer.expanders) == [0]
-    assert renderer.expanders[0]["params"] == {"voices": 4, "legato": 0, "input": "plain"}
+    assert renderer.expanders[0]["params"] == {"voices": 4, "legato": 0, "input": "plain", "bend_range": 48.0,
+                                               "master_bend_range": 2.0, "send_bend": 0}
     # LFO, Random and Note follow its voices, the MIDI CC stays mono
     zslot = {p.id: manager._r_zm[p.id][0] for p in (lfo, rnd, note, cc)}
     assert {renderer.zm_exp.get(zslot[p.id]) for p in (lfo, rnd, note)} == {0}
@@ -270,7 +271,8 @@ def test_per_note_runs_the_chains_local_modulators_per_voice(world, manager, ren
     # voices, legato, MPE controller input: the renderer's at once
     inst.per_note_voices, inst.per_note_legato, inst.mpe_input = 2, True, True
     manager.poly_changed()
-    assert renderer.expanders[0]["params"] == {"voices": 2, "legato": 1, "input": "mpe"}
+    assert renderer.expanders[0]["params"] == {"voices": 2, "legato": 1, "input": "mpe", "bend_range": 48.0,
+                                                   "master_bend_range": 2.0, "send_bend": 0}
     assert manager.processor_voices(lfo) == 2
     # off: the expander goes, the modulators are mono, the chain's own routes
     inst.per_note = False

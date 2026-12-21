@@ -122,6 +122,51 @@ MPE_TARGETS = {
 MPE_TIMBRE_CC = 74
 MPE_CC_MAX = 119    # (120..127: channel mode messages)
 
+# Per-note modulation on a MIDI-out chain (docs/zynmod.md "External MPE devices"): the expander plays an
+# external MPE device through the chain's MIDI outputs. The device's per-voice targets belong to a
+# pseudo processor of the chain (MPEDevice), id MPE_DEVICE_ID_BASE - chain id: negative as the global
+# processors' (the audio player -3), far below them, stable across a save and a load
+MPE_DEVICE_ID_BASE = -1000
+
+
+def mpe_device_id(chain_id):
+    return MPE_DEVICE_ID_BASE - int(chain_id)
+
+
+def mpe_device_chain_id(proc_id):
+    """The chain id of an MPE device's pseudo processor id, None for other ids"""
+    try:
+        proc_id = int(proc_id)
+    except (TypeError, ValueError):
+        return None
+    return MPE_DEVICE_ID_BASE - proc_id if proc_id < MPE_DEVICE_ID_BASE else None
+
+
+class MPEDevice:
+    """The external MPE device a MIDI-out chain's expander plays: the owner of its per-voice targets
+    ("MPE pitch", "MPE pressure", "MPE timbre (CC74)"). Not a chain processor: no engine, no JACK
+    client, no controllers of its own"""
+
+    eng_code = "MPEDEV"
+    type = "MPE device"
+    engine = None
+    is_mpe_device = True
+
+    def __init__(self, chain):
+        self.chain = chain
+        self.id = mpe_device_id(chain.chain_id)
+        self.controllers_dict = {}
+
+    @property
+    def chain_id(self):
+        return getattr(self.chain, "chain_id", None)
+
+    def get_name(self):
+        return "MPE device"
+
+    def get_jackname(self, *args):
+        return None
+
 
 # The synth's MPE routing (docs/modulation.md "The synth's MPE routing"): a synth that routes the MPE
 # dimensions to its own parameters per voice says so with ports named after them: mpe_<name>_dest (an
@@ -791,7 +836,9 @@ class ModulationManager:
         self.mpe_targets = {}       # (proc_id, name) => MPETargetController
         self.mpe_bases = {}         # (proc_id, name) => a per-voice target's base (stored)
         self._mpe_sig = ()          # the per-voice targets' synths' MPE routing (poll_renderer follows it)
-        self._r_exp = {}            # chain id => (expander slot, chain id, (voices, legato, input))
+        self._r_exp = {}            # chain id => (expander slot, chain id, (voices, legato, input, bend range,
+                                    #   master bend range, send the ranges))
+        self._mpe_devices = {}      # chain id => MPEDevice: a MIDI-out chain's per-voice targets' owner
         self._r_zm_exp = {}         # ZM proc id => the expander slot its voices follow
         self._r_mtargets = {}       # (proc_id, symbol) => (slot, config, zctrl): per-voice targets
         self._r_xrefused = {}       # chain id => why its expander isn't made (a loop)
@@ -972,9 +1019,40 @@ class ModulationManager:
 
     def _processor(self, proc_id):
         try:
-            return self.state_manager.chain_manager.processors.get(proc_id)
+            proc = self.state_manager.chain_manager.processors.get(proc_id)
         except AttributeError:
             return None
+        if proc is None:
+            cid = mpe_device_chain_id(proc_id)
+            if cid is not None:
+                return self.mpe_device(self._chains().get(cid))
+        return proc
+
+    def mpe_device(self, chain):
+        """A MIDI-out chain's MPE device (its per-voice targets' owner), None for other chains"""
+        is_out = getattr(chain, "is_midi_out", None)
+        try:
+            if chain is None or not callable(is_out) or not is_out():
+                return None
+        except Exception:
+            return None
+        dev = self._mpe_devices.get(chain.chain_id)
+        if dev is None or dev.chain is not chain:
+            dev = self._mpe_devices[chain.chain_id] = MPEDevice(chain)
+        return dev
+
+    def remove_mpe_device(self, chain_id):
+        """A chain was removed: its MPE device's per-voice targets, bases and bindings go"""
+        self._mpe_devices.pop(chain_id, None)
+        self.remove_processor(mpe_device_id(chain_id))
+
+    def per_note_processor(self, chain):
+        """What a chain's expander plays: its synth, a MIDI-out chain's MPE device, None"""
+        if chain is None:
+            return None
+        if getattr(chain, "synth_slots", None) and chain.synth_slots[0]:
+            return chain.synth_slots[0][0]
+        return self.mpe_device(chain)
 
     def _resolve(self, proc_id, symbol):
         if is_cv_symbol(symbol):
@@ -1674,10 +1752,14 @@ class ModulationManager:
 
     @staticmethod
     def chain_takes_mpe(chain):
-        """An instrument chain whose synth has the MPE flag (zynthian_lv2.is_mpe_engine)"""
+        """An instrument chain whose synth has the MPE flag (zynthian_lv2.is_mpe_engine), or a MIDI-out
+        chain (an external MPE device)"""
         is_mpe = getattr(chain, "is_mpe", None)
         try:
-            return bool(callable(is_mpe) and chain.is_synth() and is_mpe())
+            if bool(callable(is_mpe) and chain.is_synth() and is_mpe()):
+                return True
+            is_out = getattr(chain, "is_midi_out", None)
+            return bool(callable(is_out) and is_out())
         except Exception:
             return False
 
@@ -1688,8 +1770,10 @@ class ModulationManager:
             return {}
 
     def poly_configs(self):
-        """{chain id: (chain, voices, legato, input mode)} of the instrument chains with per-note
-        modulation on whose synth takes MPE; empty without expander support"""
+        """{chain id: (chain, voices, legato, input mode, bend range, master bend range, send the bend
+        ranges)} of the chains with per-note modulation on whose synth takes MPE, and of the MIDI-out
+        chains with it (an external device: the bend ranges are sent to it); empty without expander
+        support"""
         if not self.poly_supported():
             return {}
         out = {}
@@ -1697,8 +1781,11 @@ class ModulationManager:
             if not getattr(chain, "per_note", False) or not self.chain_takes_mpe(chain):
                 continue
             voices = chain.get_per_note_voices() if hasattr(chain, "get_per_note_voices") else 4
+            device = self.mpe_device(chain) is not None
             out[cid] = (chain, int(voices), bool(getattr(chain, "per_note_legato", False)),
-                        "mpe" if getattr(chain, "mpe_input", False) else "plain")
+                        "mpe" if getattr(chain, "mpe_input", False) else "plain",
+                        float(getattr(chain, "per_note_bend_range", 48)),
+                        float(getattr(chain, "per_note_master_bend_range", 2)), device)
         return out
 
     def expander_of(self, chain_id):
@@ -1723,7 +1810,8 @@ class ModulationManager:
         if not self.poly_supported():
             return "needs the modulation renderer (zynmod)"
         if not self.chain_takes_mpe(chain):
-            return "its synth has no MPE flag"
+            return "its synth has no MPE flag" if getattr(chain, "synth_slots", None) else \
+                "needs an MPE synth or a MIDI-out chain"
         return ""
 
     def per_note_status(self, chain):
@@ -1784,7 +1872,7 @@ class ModulationManager:
         chain = getattr(processor, "chain", None)
         if processor is None or chain is None or self.expander_of(getattr(chain, "chain_id", None)) is None:
             return []
-        if not chain.synth_slots or chain.synth_slots[0][0] is not processor:
+        if self.per_note_processor(chain) is not processor:
             return []
         return [z for z in (self.mpe_target(processor.id, name) for name in MPE_TARGETS) if z is not None]
 
@@ -2432,9 +2520,12 @@ class ModulationManager:
         # the renderer
         want_x = {}     # chain id => (chain, synth processor, (voices, legato, input mode))
         if hasattr(r, "add_expander"):
-            for cid, (ichain, voices, legato, mode) in self.poly_configs().items():
-                want_x[cid] = (ichain, ichain.synth_slots[0][0],
-                               (max(1, min(zynmod.MPE_MAX_VOICES, voices)), legato, mode))
+            for cid, (ichain, voices, legato, mode, bend, mbend, device) in self.poly_configs().items():
+                target = self.per_note_processor(ichain)
+                if target is None:
+                    continue
+                want_x[cid] = (ichain, target,
+                               (max(1, min(zynmod.MPE_MAX_VOICES, voices)), legato, mode, bend, mbend, device))
 
         def synth_client(proc):
             try:
@@ -2822,6 +2913,10 @@ class ModulationManager:
                 r.set_expander_param(entry[0], "voices", cfg[0])
                 r.set_expander_param(entry[0], "legato", 1 if cfg[1] else 0)
                 r.set_expander_param(entry[0], "input", cfg[2])
+                r.set_expander_param(entry[0], "bend_range", cfg[3])
+                r.set_expander_param(entry[0], "master_bend_range", cfg[4])
+                # (an external device is told the ranges: RPN 0 after the MCM, again on a change)
+                r.set_expander_param(entry[0], "send_bend", 1 if cfg[5] else 0)
                 self._r_exp[mcid] = (entry[0], entry[1], cfg)
         for pid, (zslot, xslot) in list(self._r_zm_exp.items()):
             if pid not in self._r_zm or self._r_zm[pid][0] != zslot or pid not in poly_procs:

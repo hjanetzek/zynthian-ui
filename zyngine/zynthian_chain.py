@@ -79,6 +79,10 @@ class zynthian_chain:
         self.per_note = False
         self.per_note_voices = None
         self.per_note_legato = False
+        # (bend ranges in semitones: the member channels' the expander codes its pitch with, the master
+        # channel's; a MIDI-out chain's expander sends both to the device, RPN 0 after its MCM)
+        self.per_note_bend_range = self.PER_NOTE_BEND_RANGE
+        self.per_note_master_bend_range = self.PER_NOTE_MASTER_BEND_RANGE
         self.mpe_input = False
         self.mpe_expander = None
         self._zmop_all_by_mpe = False
@@ -280,7 +284,11 @@ class zynthian_chain:
         if self.mpe_expander is not None:
             # per-note modulation runs: MPE with "MPE controller input", else plain notes (its channel)
             return bool(self.mpe_input)
-        return self.midi_chan == 0xFFFF and self.takes_per_note()
+        # (a MIDI-out chain's device isn't known to take MPE without per-note modulation)
+        try:
+            return self.midi_chan == 0xFFFF and self.is_synth() and self.is_mpe()
+        except Exception:
+            return False
 
     # The CCs a chain taking MPE input passes from devices (docs/modulation.md "Screens that send MPE"):
     # CC74, the MPE timbre (slide), for the synth and the expander
@@ -328,11 +336,21 @@ class zynthian_chain:
             self.init_MPE()
 
     def takes_per_note(self):
-        """Per-note modulation is offered: a synth chain whose synth has the MPE flag"""
+        """Per-note modulation is offered: a synth chain whose synth has the MPE flag, or a MIDI-out
+        chain (an external MPE device, the expander's output to the chain's MIDI outputs)"""
         try:
-            return bool(self.is_synth() and self.is_mpe())
+            return bool((self.is_synth() and self.is_mpe()) or self.is_midi_out())
         except Exception:
             return False
+
+    def is_midi_out(self):
+        """A MIDI chain without a synth or mixer strip (MIDI tools or none): its MIDI goes to its MIDI
+        outputs (devices, other chains). Per-note modulation plays an external MPE device there"""
+        return self.is_midi_only() and not self.synth_slots
+
+    def get_midi_out_devices(self):
+        """The chain's MIDI outputs that are devices (port names or aliases), not chains"""
+        return [out for out in self.midi_out if not isinstance(out, int)]
 
     def synth_polyphony(self):
         """The synth's polyphony if a controller tells it ("polyphony", "voices"), None"""
@@ -352,9 +370,21 @@ class zynthian_chain:
                     return n
         return None
 
+    # Per-note modulation's defaults: an MPE zone's (MPE spec: members 48 semitones, master 2); a
+    # MIDI-out chain's device gets all 15 member channels (an internal synth its polyphony, else 4)
+    PER_NOTE_BEND_RANGE = 48
+    PER_NOTE_MASTER_BEND_RANGE = 2
+    PER_NOTE_DEVICE_VOICES = 15
+
+    def per_note_default_voices(self):
+        """The voices without a setting: the synth's polyphony, else 4; a MIDI-out chain's device 15"""
+        if self.is_midi_out():
+            return self.PER_NOTE_DEVICE_VOICES
+        return self.synth_polyphony() or 4
+
     def get_per_note_voices(self):
-        """The voices of per-note modulation: as set, else the synth's polyphony, else 4 (1..15)"""
-        n = self.per_note_voices or self.synth_polyphony() or 4
+        """The voices of per-note modulation: as set, else per_note_default_voices (1..15)"""
+        n = self.per_note_voices or self.per_note_default_voices()
         return max(1, min(15, int(n)))
 
     def get_per_note_state(self):
@@ -366,6 +396,10 @@ class zynthian_chain:
             state["legato"] = True
         if self.mpe_input:
             state["mpe_input"] = True
+        if self.per_note_bend_range != self.PER_NOTE_BEND_RANGE:
+            state["bend_range"] = self.per_note_bend_range
+        if self.per_note_master_bend_range != self.PER_NOTE_MASTER_BEND_RANGE:
+            state["master_bend_range"] = self.per_note_master_bend_range
         return state
 
     def set_per_note_state(self, state):
@@ -376,10 +410,21 @@ class zynthian_chain:
         voices = state.get("voices")
         self.per_note_voices = max(1, min(15, int(voices))) if voices else None
         self.per_note_legato = bool(state.get("legato", False))
+        self.per_note_bend_range = self._bend_range(state.get("bend_range"), self.PER_NOTE_BEND_RANGE)
+        self.per_note_master_bend_range = self._bend_range(state.get("master_bend_range"),
+                                                           self.PER_NOTE_MASTER_BEND_RANGE)
         mpe_input = bool(state.get("mpe_input", False))
         if mpe_input != self.mpe_input:
             self.mpe_input = mpe_input
             self.apply_zmop_midi_chan()
+
+    @staticmethod
+    def _bend_range(value, default):
+        """A bend range setting: 1..96 semitones (whole ones), the default when unset or invalid"""
+        try:
+            return max(1, min(96, int(round(float(value)))))
+        except (TypeError, ValueError):
+            return default
 
     # Enable/Disable MPE for synth engines with the MPE flag:
     def init_MPE(self):

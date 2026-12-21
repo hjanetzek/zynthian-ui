@@ -1175,9 +1175,12 @@ def add_renderer_expander_routes(required_routes):
         return
     for chain_id, xin, xout in routes:
         chain = chain_manager.get_chain(chain_id)
-        if chain is None or not chain.synth_slots or not xin or not xout:
+        if chain is None or not xin or not xout:
             continue
         if xin not in required_routes:
+            continue
+        if not chain.synth_slots:
+            add_midi_out_expander_routes(required_routes, chain, xin, xout)
             continue
         proc = chain.synth_slots[0][0]
         jackname = proc.get_jackname(True)
@@ -1190,6 +1193,39 @@ def add_renderer_expander_routes(required_routes):
         srcs = required_routes.get(dst, set())
         required_routes[xin] |= {src for src in srcs if src != xout}
         required_routes[dst] = {xout}
+
+
+def _midi_dst_port(dst_name):
+    """A MIDI input port by its name or an alias (a chain's MIDI output device), None"""
+    dst_ports = _get_ports(re.escape(dst_name), is_input=True, is_midi=True)
+    if dst_ports:
+        return dst_ports[0].name
+    try:
+        port = jclient.get_port_by_name(dst_name)
+    except Exception:
+        return None
+    return port.name if port is not None and port.is_midi and port.is_input else None
+
+
+def add_midi_out_expander_routes(required_routes, chain, xin, xout):
+    """A MIDI-out chain with per-note modulation (docs/zynmod.md "External MPE devices"): what the chain
+    sends to its output devices (its zmop's port, its last MIDI tool) goes into the expander's input,
+    and each device gets the expander's output instead. The devices' other sources (other chains, the
+    router's device output, the clock) stay. Outputs to other chains keep the chain's plain MIDI"""
+    routes = chain_manager.get_chain_midi_routing(chain.chain_id) or {}
+    for out in chain.get_midi_out_devices():
+        dst = _midi_dst_port(out)
+        if dst is None or dst not in required_routes:
+            continue
+        srcs = set()
+        for src_name in routes.get(out, ()):
+            src_ports = _get_ports(src_name, is_output=True, is_midi=True)
+            if src_ports:
+                srcs.add(src_ports[0].name)
+        srcs.discard(xout)
+        required_routes[dst] -= srcs
+        required_routes[xin] |= srcs
+        required_routes[dst].add(xout)
 
 
 # The autoconnect passes failing since their last complete one ("audio", "MIDI"): logged once

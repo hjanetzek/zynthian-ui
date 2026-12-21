@@ -55,7 +55,7 @@ from zyngine.zynthian_chain_manager import *
 from zyngine.zynthian_signal_manager import zynsigman
 from zyngine.zynthian_ctrldev_manager import zynthian_ctrldev_manager
 from zyngine.zynthian_audio_recorder import zynthian_audio_recorder
-from zyngine.zynthian_modulation import ModulationManager
+from zyngine.zynthian_modulation import ModulationManager, mpe_device_chain_id, mpe_device_id
 from zyngine.zynthian_legacy_snapshot import zynthian_legacy_snapshot, SNAPSHOT_SCHEMA_VERSION
 from zyngine import zynthian_midi_filter
 
@@ -1367,7 +1367,10 @@ class zynthian_state_manager:
                                         if str(ctrl_cfg[0]) in proc_map:
                                             ctrl_cfg[0] = proc_map[str(ctrl_cfg[0])]
                         state["zs3"]["zs3-0"]["chains"] = chains
-                        # Modulation bindings: their targets' processor ids
+                        # Modulation bindings: their targets' processor ids (a MIDI-out chain's MPE
+                        # device's, its per-voice targets' owner: by its chain's id)
+                        for old_cid, new_cid in chain_map.items():
+                            proc_map[str(mpe_device_id(old_cid))] = mpe_device_id(new_cid)
                         if "modulation" in state["zs3"]["zs3-0"]:
                             state["zs3"]["zs3-0"]["modulation"] = self.modulation.remap_state(
                                 state["zs3"]["zs3-0"]["modulation"], proc_map)
@@ -1745,6 +1748,10 @@ class zynthian_state_manager:
                        if isinstance(ps, dict) and not ps.get("restore", True)}
 
             def restored(proc_id):
+                device_chain = mpe_device_chain_id(proc_id)
+                if device_chain is not None:
+                    # (a MIDI-out chain's MPE device: its per-voice targets go with the chain)
+                    return device_chain in restored_chains
                 processor = self.chain_manager.processors.get(proc_id)
                 return processor is not None and proc_id not in omitted and \
                     (proc_id < 0 or processor.chain_id in restored_chains)

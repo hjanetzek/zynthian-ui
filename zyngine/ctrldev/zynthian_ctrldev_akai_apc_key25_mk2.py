@@ -34,6 +34,7 @@ from threading import Thread, RLock, Event
 from zynlibs.zynseq import zynseq
 from zyncoder.zyncore import lib_zyncore
 from zyngine.zynthian_signal_manager import zynsigman
+from zyngine.zynthian_jack_process import zynthian_jack_process
 
 from zyngui import zynthian_gui_config
 from zyngine.zynthian_chain_manager import MAX_NUM_MIDI_CHANS
@@ -1435,10 +1436,7 @@ class StepSyncProvider(mp.Process):
         self.start()
 
     def end(self):
-        if self._jack_client:
-            self._jack_client.deactivate()
-            self._jack_client.close()
-            self._jack_client = None
+        """NOTE: Called in the old process: the new one ends with the "stop" command."""
         self.consumer.end()
         self.running = False
         self.stop()
@@ -1458,17 +1456,27 @@ class StepSyncProvider(mp.Process):
 
         self._jack_client = jack.Client("StepSeq-Monitor")
         self._inport = self._jack_client.midi_inports.register("input")
-        self._jack_client.set_process_callback(self._process)
+        # Activated, deactivated and closed through it: it ends the process thread before jack_deactivate()
+        self._jack_process = zynthian_jack_process(self._jack_client, self._process)
 
         # Process incoming messages
-        while self.running:
-            cmd = self._commands.get()
-            if cmd[0] == "stop":
-                break
-            if cmd[0] == "spb":
-                self._spb = cmd[1]
-            elif cmd[0] == "enable":
-                self._cmd_enable(cmd[1])
+        try:
+            while self.running:
+                cmd = self._commands.get()
+                if cmd[0] == "stop":
+                    break
+                if cmd[0] == "spb":
+                    self._spb = cmd[1]
+                elif cmd[0] == "enable":
+                    self._cmd_enable(cmd[1])
+        except SystemExit:
+            pass
+        finally:
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
+            signal.signal(signal.SIGHUP, signal.SIG_IGN)
+            self._jack_process.close()
+            self._jack_client = None
 
     # Internal commands
     def _cmd_enable(self, enable):
@@ -1477,18 +1485,20 @@ class StepSyncProvider(mp.Process):
 
         if enable:
             self._tick_counter = 0
-            self._jack_client.activate()
+            if not self._jack_process.activate():
+                return
             self._jack_client.connect("zynseq:output", self._inport)
             self._jack_client.connect("zynseq:clock", self._inport)
         else:
-            self._jack_client.deactivate()
+            self._jack_process.deactivate()
 
     # For simple IPC methods
     def _enqueue_cmd(self, cmd, *args):
         self._commands.put([cmd] + list(args))
 
     def _on_interrupt(self, signum, frame):
-        self.end()
+        """NOTE: Called inside the new process: run() closes the JACK client."""
+        raise SystemExit
 
     # Jack events processor
     def _process(self, nframes):

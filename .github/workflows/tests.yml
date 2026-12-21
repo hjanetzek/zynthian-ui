@@ -47,12 +47,12 @@ jobs:
         run: ruff check .
 
       # The zyncoder repo is separate; the real router is built from it (TOUCH_ONLY: no wiringPi / I2C).
-      # zyncoder's own branch for tomita: its default branch (vangelis) can carry changes
-      # this branch's tests don't expect yet (e.g. SysEx to chains, zyncoder bb7271f)
+      # The fork's branch ease: what the packages are built from (upstream tomita plus our fixes and
+      # exports this tree uses, e.g. zmop_get_step_ring()); the user, 2026-12-21
       - uses: actions/checkout@v5
         with:
-          repository: zynthian/zyncoder
-          ref: tomita
+          repository: hjanetzek/zyncoder
+          ref: ease
           path: zyncoder-src
 
       # Only the example snapshots of zynthian-data (the repo is large): input for the snapshot conversion tests

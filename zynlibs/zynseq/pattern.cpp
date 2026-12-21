@@ -88,13 +88,25 @@ Pattern& Pattern::operator+=(Pattern& p) {
 void Pattern::pastePattern(Pattern* p, int32_t dstep, float doffset, int8_t dnote, bool truncate) {
     // Add note events from argument pattern into this pattern. Ignore other events.
     uint32_t nsteps = getSteps();
+    // The argument's steps per beat may differ from this pattern's: its notes keep their time and length in beats
+    // (dstep and doffset count in this pattern's steps)
+    float fScale = 1.0f;
+    if (p->m_nStepsPerBeat && p->m_nStepsPerBeat != m_nStepsPerBeat)
+        fScale = float(m_nStepsPerBeat) / p->m_nStepsPerBeat;
     for (auto it = p->m_vEvents.begin(); it != p->m_vEvents.end(); ++it) {
         StepEvent* ev = *it;
         if (ev->m_nCommand != MIDI_NOTE_ON)
             continue;
+        uint32_t srcpos = ev->m_nPosition;
+        float srcoffset = ev->m_fOffset;
+        if (fScale != 1.0f) {
+            float fStart = (ev->m_nPosition + ev->m_fOffset) * fScale;
+            srcpos = uint32_t(fStart + 1e-4f); // a step, not a hair before it (e.g. 3 x 4/3)
+            srcoffset = fStart > srcpos ? fStart - srcpos : 0.0f;
+        }
         // Calculate time offset
-        int32_t pos = ev->m_nPosition + dstep;
-        float offset = ev->m_fOffset + doffset;
+        int32_t pos = srcpos + dstep;
+        float offset = srcoffset + doffset;
         if (offset >= 1.0) {
             pos++;
             offset -= 1.0;
@@ -128,6 +140,7 @@ void Pattern::pastePattern(Pattern* p, int32_t dstep, float doffset, int8_t dnot
         StepEvent pasted_ev = *ev;
         pasted_ev.m_nPosition = pos;
         pasted_ev.m_fOffset = offset;
+        pasted_ev.m_fDuration = ev->m_fDuration * fScale;
         pasted_ev.m_nValue1start = note;
         addEvent(&pasted_ev);
     }

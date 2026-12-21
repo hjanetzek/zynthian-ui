@@ -341,6 +341,11 @@ class zynseq(zynthian_engine):
             self.libseq.getSequenceFollowRepeat.restype = ctypes.c_uint8
 
             declare_string_functions(self.libseq)
+            # The router's step ring (recording, step entry, song select): an address from zyncore
+            self.libseq.setRecordRing.argtypes = [ctypes.c_void_p]
+            self.libseq.setRecordRing.restype = ctypes.c_int
+            self.libseq.getRecordRingInfo.argtypes = [ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32)]
+            self.libseq.getRecordRingInfo.restype = ctypes.c_int
 
             self.PPQN = self.libseq.getPPQN()
             self.libseq.init(bytes("zynseq", "utf-8"))
@@ -400,6 +405,19 @@ class zynseq(zynthian_engine):
         # with the state under "songs"
         self.song_info = {}
         self.reset()
+
+    def set_record_ring(self, ring):
+        """Read the recorded MIDI from ZynMidiRouter's step ring (zyncore zmop_get_step_ring(): its address,
+        None detaches): 0, or -1 if it isn't a ring zynseq reads (another zynring.h version or record)"""
+        if not self.libseq:
+            return -1
+        return self.libseq.setRecordRing(ring or None)
+
+    def get_record_ring_info(self):
+        """(attached, records read, stale records clamped) of the step ring"""
+        read, stale = ctypes.c_uint32(0), ctypes.c_uint32(0)
+        attached = self.libseq.getRecordRingInfo(ctypes.byref(read), ctypes.byref(stale))
+        return bool(attached), read.value, stale.value
 
     # Destroy instance of shared library
     def destroy(self):

@@ -50,6 +50,7 @@
 #include "sequencemanager.h" // provides management of sequences, patterns, events, etc
 #include "timebase.h"        // provides timebase event map
 #include "zynseq.h"          // exposes library methods as c functions
+#include "../zynring.h"      // the router's step ring (recording, step entry, song select)
 
 #define FILE_VERSION 11
 
@@ -65,7 +66,13 @@ struct ev_start {
 };
 static struct ev_start startEvents[128];
 
-jack_port_t* g_pInputPort;            // Pointer to the JACK MIDI input port
+// The router's step ring (zyncoder zmop_get_step_ring(), zynring.h): what ZynMidiRouter sends to step_out, with
+// JACK frame stamps. It replaces the JACK input port: zynseq -> router is the only JACK edge between the two, so
+// the router runs after zynseq in every cycle (no feedback edge, no period of playback latency)
+static std::atomic<zynring*> g_pRecordRingReq{nullptr}; // the ring setRecordRing() asked for (any thread)
+static zynring* g_pRecordRing = nullptr;    // the ring the process callback reads (that thread only)
+static std::atomic<uint32_t> g_nRecordRingRead{0};  // records taken from the ring (diagnostics, tests)
+static std::atomic<uint32_t> g_nRecordRingStale{0}; // records older than the router's last cycle (clamped to its start)
 jack_port_t* g_pClockInputPort;       // Pointer to the JACK MIDI clock input port
 jack_port_t* g_pOutputPort;           // Pointer to the JACK MIDI output port
 jack_port_t* g_pClockOutputPort;      // Pointer to the JACK MIDI clock output port
@@ -426,6 +433,29 @@ void updateJackPosition() {
 
 static bool setSceneLocked(uint8_t scene);
 
+/*  The sequence position (clock cycles) of a recorded event: the play position (that of this period's first
+    tick) plus dTicks, the event's distance from that tick (negative: before it, the rule, as the router's events
+    come a cycle later). Floored to the tick, and wrapped into the sequence (its loop while it plays the loop),
+    so an event just before the loop point lands at the end and not at a huge position (an uint32 underflow)
+*/
+static uint32_t recordPosition(Sequence* pSequence, double dTicks) {
+    int64_t nP0 = pSequence->getPlayPosition();
+    int64_t nPos = nP0 + int64_t(std::floor(dTicks));
+    int64_t nStart = 0;
+    int64_t nEnd = pSequence->getLength();
+    int64_t nLoopEnd = pSequence->getLoopEnd();
+    int64_t nLoopStart = pSequence->getLoopStart();
+    if (nLoopEnd > nLoopStart && nP0 >= nLoopStart && nP0 <= nLoopEnd) {
+        nStart = nLoopStart;
+        nEnd = nLoopEnd;
+    }
+    int64_t nLen = nEnd - nStart;
+    if (nLen <= 0)
+        return nPos < 0 ? 0 : uint32_t(nPos);
+    nPos = nStart + ((nPos - nStart) % nLen + nLen) % nLen;
+    return uint32_t(nPos);
+}
+
 int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
     // Transport & Clock
     static uint64_t nNow = 0;
@@ -539,15 +569,41 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
         g_vTicks.push_back(dNextIntClockFrame - nNow);
     }
 
-    // Process normal MIDI input (ignore MIDI CLOCK)
-    pInputBuffer = jack_port_get_buffer(g_pInputPort, nFrames);
-    jack_nframes_t nCount = jack_midi_get_event_count(pInputBuffer);
+    // The router's step ring: attach a ring setRecordRing() asked for (here, so every consumer-side write is
+    // this thread's), drop what an earlier reader left. Lock-free: no lock or wait is added to this callback
+    zynring* pReqRing = g_pRecordRingReq.load(std::memory_order_acquire);
+    if (pReqRing != g_pRecordRing) {
+        if (g_pRecordRing)
+            zynring_set_reader(g_pRecordRing, 0);
+        if (pReqRing)
+            zynring_attach(pReqRing);
+        g_pRecordRing = pReqRing;
+    }
+
+    // Process normal MIDI input from the step ring (ignore MIDI CLOCK). The router writes a cycle's events after
+    // this callback has run (zynseq -> router), so they come here in the next cycle, frame-stamped: a recorded
+    // event lands at the sequence position of the frame the router received it (recordPosition)
     uint8_t bPatternRecording = (g_bMidiRecord && g_pPattern);
-    for (jack_nframes_t i = 0; i < nCount; i++) {
-        if (jack_midi_event_get(&midiEvent, pInputBuffer, i))
+    // The frame (relative to this period's start) of this period's first tick: the sequence's play position is
+    // that tick's (the sequence clocks in the tick loop below)
+    double dFirstTickFrame = g_vTicks.empty() ? dNextIntClockFrame - double(nNow) : g_vTicks[0];
+    uint32_t nRingEnd = g_pRecordRing ? zynring_written(g_pRecordRing) : 0;
+    uint32_t nRingIdx = g_pRecordRing ? zynring_read_index(g_pRecordRing) : 0;
+    for (; nRingIdx != nRingEnd; ++nRingIdx) {
+        const zynring_midi* pRec = (const zynring_midi*)zynring_at(g_pRecordRing, nRingIdx);
+        g_nRecordRingRead.fetch_add(1, std::memory_order_relaxed);
+        if (pRec->size == 0)
             continue;
+        // The record's frame relative to this period's start: the router's last cycle is [-nFrames, 0); older
+        // ones (zynseq missed cycles, a stall) are clamped to that cycle's start
+        int32_t nRecFrame = zynring_frame_offset(pRec->frame, nNow32);
+        if (nRecFrame < -int32_t(nFrames)) {
+            nRecFrame = -int32_t(nFrames);
+            g_nRecordRingStale.fetch_add(1, std::memory_order_relaxed);
+        }
+        const uint8_t* pMsg = pRec->data;
         // Process MIDI RT-events => clock/tranport events
-        switch (midiEvent.buffer[0]) {
+        switch (pMsg[0]) {
             case MIDI_STOP:
                 // Rx stop on any port - stops transport rolling on next bar
                 //bRolling = false;
@@ -572,7 +628,7 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
             */
             case MIDI_SONG: {
                 // MIDI song selection will change selected sequencer scene
-                uint8_t nSong = midiEvent.buffer[1];
+                uint8_t nSong = pMsg[1];
                 DPRINTF("StepJackClient Select song %u\n", nSong);
                 if (nSong < g_seqMan.getNumScenes())
                     setSceneLocked(nSong); // this callback holds lockSeq: setScene() would wait for it forever //!@todo Restricted to existing scenes but may want to allow creating new scene
@@ -586,19 +642,18 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
         if (bPatternRecording) {
             uint32_t nStep = getPatternPlayhead();
             uint8_t nPlayState = g_seqMan.getSequence(g_nScene, g_nPhrase, g_nSequence)->getPlayState();
-            uint8_t nCommand = midiEvent.buffer[0] & 0xF0;
-            uint8_t nChannel = midiEvent.buffer[0] & 0x0F;
-            uint8_t nNum1 = midiEvent.buffer[1];
-            uint8_t nNum2 = midiEvent.buffer[2];
+            uint8_t nCommand = pMsg[0] & 0xF0;
+            uint8_t nChannel = pMsg[0] & 0x0F;
+            uint8_t nNum1 = pMsg[1] & 0x7F;
+            uint8_t nNum2 = pMsg[2] & 0x7F;
 
             // Real Time Capture (while playing)
             if (nPlayState) {
                 // Note on event
                 if (nCommand == MIDI_NOTE_ON && nNum2 > 0) {
-                    // Current event time minus the latency delay (1 period = nFrames), converted to clocks
-                    int fpos = int(midiEvent.time) - nFrames;
-                    double dclk = double(fpos) / g_dFramesPerTick;
-                    uint32_t nPlayPos = g_seqMan.getSequence(g_nScene, g_nPhrase, g_nSequence)->getPlayPosition() + int(dclk);
+                    // The sequence position at the event's frame
+                    uint32_t nPlayPos = recordPosition(g_seqMan.getSequence(g_nScene, g_nPhrase, g_nSequence),
+                                                       (double(nRecFrame) - dFirstTickFrame) / g_dFramesPerTick);
                     //fprintf(stderr, "START NOTE %d => %d (DCLK = %f)\n", nNum1, nPlayPos, dclk);
                     startEvents[nNum1].start = nPlayPos;
                     startEvents[nNum1].velocity = nNum2;
@@ -606,10 +661,9 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
                 // Note off event
                 else if ((nCommand == MIDI_NOTE_ON && nNum2 == 0) || nCommand == MIDI_NOTE_OFF) {
                     if (startEvents[nNum1].start != -1) {
-                        // Current event time minus the latency delay (1 period = nFrames), converted to clocks
-                        int fpos = int(midiEvent.time) - nFrames;
-                        double dclk = double(fpos) / g_dFramesPerTick;
-                        uint32_t nPlayPos = g_seqMan.getSequence(g_nScene, g_nPhrase, g_nSequence)->getPlayPosition() + int(dclk);
+                        // The sequence position at the event's frame
+                        uint32_t nPlayPos = recordPosition(g_seqMan.getSequence(g_nScene, g_nPhrase, g_nSequence),
+                                                           (double(nRecFrame) - dFirstTickFrame) / g_dFramesPerTick);
                         //fprintf(stderr, "END NOTE %d => %d (DCLK = %f)\n", nNum1, nPlayPos, dclk);
                         uint32_t nClocksPerStep = g_pPattern->getClocksPerStep();
                         uint32_t nStart = startEvents[nNum1].start / nClocksPerStep;
@@ -707,6 +761,9 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
             }
         }
     }
+    // The router may write there again
+    if (g_pRecordRing)
+        zynring_release(g_pRecordRing, nRingEnd);
 
     // Reset pedal if pattern recording is off
     if (!bPatternRecording && g_nSustainValue > 0) {
@@ -973,6 +1030,11 @@ void end() {
         jack_client_close(g_pJackClient);
     }
     g_pJackClient = NULL;
+    // The callback doesn't run any more: stop the router writing to the step ring
+    if (g_pRecordRing)
+        zynring_set_reader(g_pRecordRing, 0);
+    g_pRecordRing = nullptr;
+    g_pRecordRingReq.store(nullptr, std::memory_order_release);
 }
 
 // ** Library management functions **
@@ -1003,11 +1065,7 @@ void init(char* name) {
         return;
     }
 
-    // Create input ports
-    if (!(g_pInputPort = jack_port_register(g_pJackClient, "input", JACK_DEFAULT_MIDI_TYPE, JackPortIsInput, 0))) {
-        fprintf(stderr, "libzynseq cannot register input port\n");
-        return;
-    }
+    // Create input ports (the recorded MIDI comes from the router's step ring: setRecordRing)
     if (!(g_pClockInputPort = jack_port_register(g_pJackClient, "clock_in", JACK_DEFAULT_MIDI_TYPE, JackPortIsInput, 0))) {
         fprintf(stderr, "libzynseq cannot register clock input port\n");
         return;
@@ -2606,6 +2664,26 @@ uint32_t getNoteLanesCount() { return noteLanesCount(); }
 uint32_t getNoteLanesRetired() { return noteLanesRetired(); }
 
 void* getLaneRing() { return noteLanesRing(); }
+
+int setRecordRing(void* ring) {
+    zynring* pRing = (zynring*)ring;
+    if (pRing && zynring_check(pRing, ZYNRING_VERSION, sizeof(zynring_midi)) != 0) {
+        fprintf(stderr, "libzynseq: the step ring isn't a zynring v%u of %zu-byte MIDI records\n", ZYNRING_VERSION,
+                sizeof(zynring_midi));
+        return -1;
+    }
+    g_pRecordRingReq.store(pRing, std::memory_order_release); // the process callback attaches it
+    return 0;
+}
+
+int getRecordRingInfo(uint32_t* read, uint32_t* stale) {
+    if (read)
+        *read = g_nRecordRingRead.load(std::memory_order_relaxed);
+    if (stale)
+        *stale = g_nRecordRingStale.load(std::memory_order_relaxed);
+    zynring* pRing = g_pRecordRingReq.load(std::memory_order_acquire);
+    return pRing && zynring_has_reader(pRing) ? 1 : 0;
+}
 
 uint32_t getLaneStaged() { return noteLanesStaged(); }
 

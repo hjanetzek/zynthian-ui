@@ -96,7 +96,7 @@ def rig(jack_server, zynseq):
         client.activate()
     # Connections set the process order: source => zynseq => recorder
     source.port.connect(f"{CLIENT}:clock_in")
-    staller.port.connect(f"{CLIENT}:input")
+    staller.port.connect(f"{CLIENT}:clock_in")     # (sends nothing: only the order staller => zynseq)
     recorder.midi_ports["clock"].connect(f"{CLIENT}:clock")
     recorder.audio_ports["metronome"].connect(f"{CLIENT}:metronome")
     yield

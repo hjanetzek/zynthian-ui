@@ -202,6 +202,10 @@ class Sequence {
     */
     void setLoop(uint32_t start, uint32_t end);
 
+    /** @brief  The loop's start and end (clock cycles; end 0: no loop) */
+    uint32_t getLoopStart() { return m_nLoopStart; }
+    uint32_t getLoopEnd() { return m_nLoopEnd; }
+
     /** @brief  Handle clock signal
         @param  nTime Time (quantity of ticks since tick epoch)
         @param  bSync True to indicate sync pulse, e.g. to sync tracks

@@ -43,6 +43,12 @@ SCRIPT = textwrap.dedent("""
                                             ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint8, ctypes.c_uint8]
     lib.getPatternSelectionKeys.restype = ctypes.c_uint32
     lib.init(b"zyntest_seq_rec_threads")
+    # The recorded MIDI comes through the router's step ring (zynseq has no input port)
+    zyncore = ctypes.CDLL(sys.argv[5])
+    assert zyncore.init_zyncore() == 0
+    zyncore.zmop_get_step_ring.restype = ctypes.c_void_p
+    lib.setRecordRing.argtypes = [ctypes.c_void_p]
+    assert lib.setRecordRing(zyncore.zmop_get_step_ring()) == 0
     lib.reset()                                       # each sequence with a track and a pattern
     pattern = lib.getPattern(0, 0, 0, 0, 0)
     lib.selectPattern(pattern)                        # sequence 0/0/0 stopped: step capture
@@ -61,7 +67,8 @@ SCRIPT = textwrap.dedent("""
         port.write_midi_event(0, bytes([0x90, 60 + (n // steps) % 2, 100]))
         sent[0] = n + 1
     src.activate()
-    src.connect(port, "zyntest_seq_rec_threads:input")
+    src.connect(port, "ZynMidiRouter:dev0_in")
+    src.connect("zyntest_seq_rec_threads:output", "ZynMidiRouter:step_in")   # zynseq => router, as autoconnect
 
     stop = threading.Event()
     reads = [0, 0]
@@ -101,9 +108,13 @@ SCRIPT = textwrap.dedent("""
 
 def test_reads_of_a_recording_pattern(zynseq, jack_server, zynseq_asan):
     """The selected pattern read from other threads while MIDI input records into it: no access to freed memory"""
+    from tests.native.support import lib_path, missing_lib_reason
+    if missing_lib_reason("zyncore"):
+        pytest.skip(missing_lib_reason("zyncore"))
     # The child runs its own jackd (see test_play_state_threads.py)
     server = f"{jack_server.name}_rec"
-    result = subprocess.run([sys.executable, "-c", SCRIPT, str(REPO), str(SECONDS), str(zynseq_asan.lib), server],
+    result = subprocess.run([sys.executable, "-c", SCRIPT, str(REPO), str(SECONDS), str(zynseq_asan.lib), server,
+                             str(lib_path("zyncore"))],
                             cwd=REPO, env=os.environ | zynseq_asan.env | {"JACK_DEFAULT_SERVER": server},
                             capture_output=True, text=True, timeout=60)
     assert "AddressSanitizer" not in result.stderr, result.stderr[-4000:]

@@ -478,6 +478,8 @@ static _Atomic uint64_t xs_events_in[ZYNMOD_MAX_EXPANDERS], xs_notes_in[ZYNMOD_M
     xs_events_out[ZYNMOD_MAX_EXPANDERS], xs_expr_out[ZYNMOD_MAX_EXPANDERS], xs_dropped[ZYNMOD_MAX_EXPANDERS],
     xs_steals[ZYNMOD_MAX_EXPANDERS];
 static _Atomic uint32_t xs_mcm[ZYNMOD_MAX_EXPANDERS], xs_seen[ZYNMOD_MAX_EXPANDERS];
+/* The MCM request the callback served last (exp_mcm_req's value; != it: one pending) */
+static _Atomic uint32_t xs_mcm_served[ZYNMOD_MAX_EXPANDERS];
 static _Atomic int32_t xs_voices[ZYNMOD_MAX_EXPANDERS], xs_mpe[ZYNMOD_MAX_EXPANDERS];
 static _Atomic int32_t xs_note[ZYNMOD_MAX_EXPANDERS][XV], xs_state[ZYNMOD_MAX_EXPANDERS][XV];
 /* Offline: an expander's input queued for the next cycle, its output of the last one */
@@ -1657,6 +1659,7 @@ static void x_cycle_begin(const table* t, int xi, uint32_t nframes, uint64_t fra
         /* the MPE configuration message: the lower zone with a member channel per voice (RPN 6 on the
            master channel), then the null RPN; the synth's channels start over */
         x->mcm_seen = req;
+        atomic_store_explicit(&xs_mcm_served[slot], req, memory_order_relaxed);
         x_out3(x, slot, 0, 0, 0xB0, 101, 0, 3);
         x_out3(x, slot, 0, 0, 0xB0, 100, 6, 3);
         x_out3(x, slot, 0, 0, 0xB0, 6, (uint8_t)x->voices, 3);
@@ -2902,7 +2905,8 @@ static void gc_locked(void) {
                 jack_free(conns);
             }
             if (c != x->connected) {
-                if (c > x->connected)
+                /* (a setup still pending reaches the new connection anyway: not twice) */
+                if (c > x->connected && atomic_load(&xs_mcm_served[i]) == atomic_load(&exp_mcm_req[i]))
                     atomic_fetch_add(&exp_mcm_req[i], 1);
                 x->connected = c;
             }
@@ -3578,6 +3582,8 @@ int zynmod_expander_add(void) {
             x->connected = 0;
             for (int p = 0; p < ZYNMOD_EP_COUNT; ++p)
                 ad_store(&exp_par[slot][p], exp_defaults[p]);
+            /* (its first setup is pending: the callback sends it at its first cycle) */
+            atomic_store(&xs_mcm_served[slot], atomic_load(&exp_mcm_req[slot]) - 1);
             atomic_fetch_add(&exp_epoch[slot], 1);
             dirty = 1;
         }

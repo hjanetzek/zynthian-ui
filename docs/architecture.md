@@ -372,9 +372,11 @@ chain's "MI" mixer strip from `add_processor` itself (`_add_mixer_strip`) when t
 audio reaches zynmixer and Main whatever made it (the add-chain flow, a script, a driver). Adding a
 strip to a chain that has one returns that strip ("MI" again, as the add-chain flow does after the
 synth) or refuses another kind. Not for Main, mixbuses, modulation chains or modulators; MIDI-only
-chains and audio effects alone stay as they are. Processors restored from a snapshot (with their ids)
-don't get one: a snapshot loads as saved, a strip-less chain from an old script stays strip-less
-(remake it: `tools/performance/`).
+chains and audio effects alone stay as they are. Nothing restored gets one, and the one-strip rule is
+for new adds only: while `set_state` runs (a snapshot, a chain state) no strip is added, and a strip
+restored with its id (also by `reload_processor`) loads as saved, with its id, mixer channel and
+state, even beside another (007-DronX7 saved an MI in Main next to Main's MR). A strip-less chain from
+an old script stays strip-less (remake it: `tools/performance/`).
 
 #### Synths with audio inputs
 

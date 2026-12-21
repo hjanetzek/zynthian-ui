@@ -185,6 +185,7 @@ class zynthian_chain_manager:
         self._pinned_chains = 1 # Quantity of pinned chains (shown pinned to right edge of mixer in UI)
         self.last_modulation_chain_id = None # The modulation chain active last (new ZM modulators go there)
         self._removing_all_chains = False # remove_all_chains running: per-chain work done once at the end
+        self._restoring_state = 0 # set_state running (nested): chains load as saved, no automatic mixer strip
         self._unused_automate_zctrls = [] # zctrls whose automation binding is checked at the end of remove_all_chains
 
         self.midi_cc_binding = {} # Lists of zctrls indexed by 32-bit [chain,zmip,chan,cc]
@@ -1640,9 +1641,12 @@ class zynthian_chain_manager:
             elif eng_code != 'None':
                 logging.error(f"Engine '{eng_code}' not found!")
             return None
-        if eng_code in ("MI", "MR") and chain_id is not None and self.chains[chain_id].zynmixer_proc is not None:
-            # One mixer strip per chain: a new synth gets its MI strip right away (_add_mixer_strip),
-            # so the UI flow's own "MI" after it finds it there
+        if (proc_id is None and eng_code in ("MI", "MR") and chain_id is not None
+                and self.chains[chain_id].zynmixer_proc is not None):
+            # One mixer strip per new add: a new synth gets its MI strip right away (_add_mixer_strip),
+            # so the UI flow's own "MI" after it finds it there. A restored strip (with its id: a
+            # snapshot, chain state, a reload) loads as saved, as a second strip in Main too
+            # (007-DronX7 saved an MI in Main beside Main's MR)
             strip = self.chains[chain_id].zynmixer_proc
             if strip.eng_code == eng_code:
                 return strip
@@ -1751,9 +1755,10 @@ class zynthian_chain_manager:
         """Give an instrument chain the "MI" mixer strip when a new processor in its synth slots
         (MIDI Synth, Audio Generator, Special: what the add-chain flow gives a strip) goes into it
         and it has none: its audio reaches zynmixer and Main. Not for Main, a mixbus (MR), a
-        modulation chain or a modulator. Processors loaded from a snapshot (with their ids) don't
-        come here: a snapshot keeps its strips as saved."""
-        if chain.chain_id == 0 or chain.zynmixer_proc is not None or chain.is_modulation():
+        modulation chain or a modulator. Not while a state loads (set_state: a snapshot, a chain
+        state): processors restored with their ids don't come here, and a chain loads with its
+        strips as saved (its own MI, with its id, mixer channel and state)."""
+        if self._restoring_state or chain.chain_id == 0 or chain.zynmixer_proc is not None or chain.is_modulation():
             return None
         if processor.type == "Modulator" or not any(processor in slot for slot in chain.synth_slots):
             return None
@@ -2473,7 +2478,14 @@ class zynthian_chain_manager:
         from zyngine.zynthian_state_manager import MAIN_MIXBUS_ID
 
         self.state_manager.start_busy("set_chain_state", None, "loading chains")
+        self._restoring_state += 1
+        try:
+            self._set_state(state, engine_config, merge, MAIN_MIXBUS_ID)
+        finally:
+            self._restoring_state -= 1
+            self.state_manager.end_busy("set_chain_state")
 
+    def _set_state(self, state, engine_config, merge, MAIN_MIXBUS_ID):
 
         if not merge:
             # Remove all chains but don't the unused engines yet
@@ -2526,7 +2538,6 @@ class zynthian_chain_manager:
             elif "zctrls" in chain_state:
                 self.chains[chain_id].set_zctrls_state(chain_state["zctrls"])
         self.rebuild_optimisation_cache()
-        self.state_manager.end_busy("set_chain_state")
 
     def restore_presets(self):
         """Restore presets in active chain"""

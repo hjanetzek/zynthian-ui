@@ -144,3 +144,67 @@ def test_old_strip_less_chain_loads_as_saved(cm):
     cm.set_state(state, {})
     chain = cm.get_chain(1)
     assert chain.synth_slots and chain.zynmixer_proc is None
+
+
+# Restore paths (regression of the one-strip guard: 007-DronX7 lost its saved MI): a strip
+# restored with its id loads as saved, nothing restored gets an automatic strip
+
+
+def test_restored_synth_before_its_mi_keeps_the_saved_strip(cm):
+    """A chain lists its synth before its MI (as every saved instrument chain, 007-DronX7): the
+    synth is restored with its id (no automatic strip), then the saved MI with its id"""
+    before = set(cm.processors)
+    cm.set_state({"1": {"midi_chan": 0, "slots": [{"11": "XS"}, {"15": "MI"}]}}, {})
+    chain = cm.get_chain(1)
+    assert [p.id for p in chain.synth_slots[0]] == [11]
+    assert strips(chain) == [cm.processors[15]] and chain.zynmixer_proc is cm.processors[15]
+    assert set(cm.processors) - before == {11, 15}
+
+
+def test_a_saved_mi_in_main_loads_beside_mains_mr(cm):
+    """007-DronX7's Main: [Shiroverb], [8 MI], [-1 MR]. Main's own MR (-1) is kept, the saved MI
+    loads with its id (refused as a double strip by the guard before)"""
+    before = set(cm.processors)
+    state = {"0": {"midi_chan": None, "audio_thru": True, "slots": [{"8": "MI"}, {"-1": "MR"}]},
+             "1": {"midi_chan": 0, "slots": [{"1": "XS"}, {"5": "MI"}]}}
+    cm.set_state(state, {})
+    assert 8 in cm.processors and cm.processors[8].eng_code == "MI"
+    assert cm.processors[8] in cm.get_chain(0).get_processors()
+    assert strips(cm.get_chain(1)) == [cm.processors[5]]
+    assert set(cm.processors) - before == {1, 5, 8}                  # no automatic strip anywhere
+
+
+def test_no_automatic_strip_while_a_state_loads(cm, monkeypatch):
+    """A synth added without an id inside a restore (an engine replacement or a fallback while
+    set_state runs) gets no strip: the chain's saved MI, with its id, comes after it"""
+    add_chain_from_state = cm.add_chain_from_state
+
+    def with_fallback(chain_id, chain_state):
+        chain_id = add_chain_from_state(chain_id, chain_state)
+        if chain_id == 1:
+            cm.add_processor(chain_id, "XG")                          # a new add, no id
+        return chain_id
+
+    monkeypatch.setattr(cm, "add_chain_from_state", with_fallback)
+    cm.set_state({"1": {"midi_chan": 0, "slots": [{"11": "XS"}, {"15": "MI"}]}}, {})
+    chain = cm.get_chain(1)
+    assert strips(chain) == [cm.processors[15]] and chain.zynmixer_proc.id == 15
+
+
+def test_round_trip_keeps_the_strip_id(cm):
+    cm.add_chain(1, midi_chan=0)
+    cm.add_processor(1, "XS")
+    strip_id = cm.get_chain(1).zynmixer_proc.id
+    state = json.loads(json.dumps(cm.get_state()))
+    cm.set_state(state, {})
+    assert [p.id for p in strips(cm.get_chain(1))] == [strip_id]
+
+
+def test_reloading_the_synth_keeps_one_strip(cm):
+    cm.add_chain(1, midi_chan=0)
+    synth = cm.add_processor(1, "XS")
+    strip = cm.get_chain(1).zynmixer_proc
+    new = cm.reload_processor(synth)
+    chain = cm.get_chain(1)
+    assert new is not None and new.id == synth.id
+    assert strips(chain) == [strip]

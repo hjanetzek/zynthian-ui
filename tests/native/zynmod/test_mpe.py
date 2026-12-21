@@ -401,6 +401,70 @@ def test_mpe_pitch_target_per_voice_at_the_step_frames(offline):
     assert at1000.index(next(d for d in at1000 if d[0] == 0xE2)) < at1000.index(b"\x92\x40\x64")
 
 
+MCM3 = [b"\xb0\x65\x00", b"\xb0\x64\x06", b"\xb0\x06\x03", b"\xb0\x65\x7f", b"\xb0\x64\x7f"]
+
+
+def rpn0(ch, semis, cents=0):
+    st = 0xB0 | ch
+    return [bytes([st, 101, 0]), bytes([st, 100, 0]), bytes([st, 6, semis]), bytes([st, 38, cents]),
+            bytes([st, 101, 127]), bytes([st, 100, 127])]
+
+
+def test_device_setup_mcm_then_bend_sensitivity_once(offline):
+    """An external MPE device (a MIDI-out chain, send_bend on): the MCM, then RPN 0 on the master
+    channel (its range) and on each member channel (the members' range), then nothing more of it
+    until something changes"""
+    r = offline
+    x = expander(r, voices=3, send_bend=1, bend_range=24, master_bend_range=2.5)
+    r.commit()
+    out, _ = run(r, x, 3)
+    want = MCM3 + rpn0(0, 2, 50) + rpn0(1, 24) + rpn0(2, 24) + rpn0(3, 24)
+    assert [d for _, d in out] == want
+    assert all(f == 0 for f, _ in out)
+    assert r.expander_info(x)["mcm_sent"] == 1
+    # a member range change: the whole setup again (the MCM resets the device's ranges)
+    r.set_expander_param(x, "bend_range", 12)
+    out, _ = run(r, x, 2)
+    assert [d for _, d in out] == MCM3 + rpn0(0, 2, 50) + rpn0(1, 12) + rpn0(2, 12) + rpn0(3, 12)
+    assert r.expander_info(x)["mcm_sent"] == 2
+    # a master range change too
+    r.set_expander_param(x, "master_bend_range", 7)
+    out, _ = run(r, x, 1)
+    assert [d for _, d in out][5:11] == rpn0(0, 7)
+    # an explicit request (a reconnect, a snapshot load)
+    r.expander_send_mcm(x)
+    out, _ = run(r, x, 1)
+    assert len(out) == 5 + 4 * 6 and r.expander_info(x)["mcm_sent"] == 4
+
+
+def test_internal_synth_gets_the_mcm_only(offline):
+    """send_bend off (an internal synth, the default): the MCM alone; a range change sends nothing"""
+    r = offline
+    x = expander(r, voices=3, bend_range=24)
+    r.commit()
+    out, _ = run(r, x, 2)
+    assert [d for _, d in out] == MCM3
+    r.set_expander_param(x, "bend_range", 12)
+    out, _ = run(r, x, 1)
+    assert out == []
+
+
+@pytest.mark.parametrize("bend_range", [2.0, 12.0, 48.0, 96.0])
+def test_pitch_target_follows_the_bend_range(offline, bend_range):
+    """The member channels' bend codes the target's semitones by the expander's bend range: a constant
+    pitch base of +1.5 semitones is 8192 + 1.5 / range x 8192 (clamped at the range's ends)"""
+    r = offline
+    x = expander(r, voices=2, send_bend=1, bend_range=bend_range)
+    t = r.add_mpe_target(x, zynmod.MPE_PITCH, 0, linear_map(-12.0, 12.0), 1.5)
+    assert t >= 0
+    r.commit()
+    out, _ = run(r, x, 2, events={100: [b"\x90\x3c\x64"]})
+    bend = next(d for f, d in out if f == 100 and d[0] == 0xE1)
+    q = max(0, min(16383, int(np.rint(8192 + 1.5 / bend_range * 8192))))
+    assert (bend[1] | (bend[2] << 7)) == q
+    assert bend_semis(bend, bend_range) == pytest.approx(min(1.5, bend_range), abs=bend_range / 8192)
+
+
 def test_incoming_mpe_is_combined_with_the_modulation(offline):
     """An MPE input (lower zone, its MCM read in auto mode): a member channel's bend (range 48) + the
     modulation's offset; its pressure and CC74's deviation from rest added to the targets'; the

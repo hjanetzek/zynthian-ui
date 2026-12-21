@@ -681,7 +681,8 @@ input"**; the reduction **mean**; chains without it run the same modulators mono
   `zynmod_expander_remove()`. Parameters (`zynmod_expander_set_param`, atomic fast path,
   `ZYNMOD_EP_*`): voices (1..15, the synth's polyphony), legato, the synth's member bend range (48),
   a plain input's bend range (2; an input RPN 0 sets its channel's), an MPE input's member bend range
-  (48), the input mode (auto, plain, MPE), the update step (64 frames), the release tail (3000 ms).
+  (48), the input mode (auto, plain, MPE), the update step (64 frames), the release tail (3000 ms),
+  the synth's master bend range (2) and "send the bend ranges" (off; ABI 12).
   `zynmod_expander_info()`: events in and out, expression events, drops, steals, MCMs sent, the
   output's connections, each voice's note and state. ABI version 4.
 - **Zone setup:** the expander owns the synth's zone. It sends the MCM (RPN 6 on channel 1: the
@@ -689,6 +690,12 @@ input"**; the reduction **mean**; chains without it run the same modulators mono
   changes, when its output gets connected (a restarted synth: the configuration side counts the
   port's connections after a JACK graph change) and on request (`zynmod_expander_send_mcm`). After
   an MCM every voice's expression is sent again.
+  - **With "send the bend ranges"** (`ZYNMOD_EP_SEND_BEND`, an external device: "External MPE
+    devices" below) the MCM is followed by the **pitch bend sensitivity** (RPN 0: CC101 0, CC100 0,
+    CC6 semitones, CC38 cents, then the null RPN) on the master channel (the master range) and on
+    each member channel (the member range, the one the pitch targets are coded with), all at the
+    cycle's frame 0. A range change sends the whole setup again (an MCM resets a receiver's ranges
+    to 48 and 2). Without it (an internal synth) the MCM alone, as before.
 - **The allocator** (`zynmod_voices.c`, `ZM_ALLOC_POLY` behind the `zm_alloc_*` functions; the mono
   allocator stays for mono chains). Notes are keyed by input channel and note. A note takes the
   **oldest free voice** (released longest ago; never used counts as oldest, lowest index first);

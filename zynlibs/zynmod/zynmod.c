@@ -445,6 +445,7 @@ typedef struct {
     zm_allocator alloc;
     int voices, legato;     /* the allocator's configuration */
     uint32_t mcm_seen;
+    double setup_bend[3];   /* the setup last sent: send_bend, the member and master ranges (a change: again) */
     int input_mpe;          /* the input read as MPE (lower zone: channel 0 the master) */
     uint8_t rpn_msb[16], rpn_lsb[16];
     double in_bend_range[16];
@@ -1644,6 +1645,13 @@ static void x_cycle_begin(const table* t, int xi, uint32_t nframes, uint64_t fra
         if (voices != was)
             atomic_fetch_add_explicit(&exp_mcm_req[slot], 1, memory_order_relaxed);
     }
+    double setup[3] = {x_par(slot, ZYNMOD_EP_SEND_BEND) != 0.0, x_par(slot, ZYNMOD_EP_BEND_RANGE),
+                       x_par(slot, ZYNMOD_EP_MASTER_BEND_RANGE)};
+    if (setup[0] != x->setup_bend[0] || (setup[0] && (setup[1] != x->setup_bend[1] || setup[2] != x->setup_bend[2])))
+        /* the device's bend ranges changed (or are to be sent now): the setup again */
+        atomic_fetch_add_explicit(&exp_mcm_req[slot], 1, memory_order_relaxed);
+    for (int k = 0; k < 3; ++k)
+        x->setup_bend[k] = setup[k];
     uint32_t req = atomic_load_explicit(&exp_mcm_req[slot], memory_order_relaxed);
     if (req != x->mcm_seen) {
         /* the MPE configuration message: the lower zone with a member channel per voice (RPN 6 on the
@@ -1654,6 +1662,26 @@ static void x_cycle_begin(const table* t, int xi, uint32_t nframes, uint64_t fra
         x_out3(x, slot, 0, 0, 0xB0, 6, (uint8_t)x->voices, 3);
         x_out3(x, slot, 0, 0, 0xB0, 101, 127, 3);
         x_out3(x, slot, 0, 0, 0xB0, 100, 127, 3);
+        if (setup[0]) {
+            /* the pitch bend sensitivity (RPN 0: semitones, cents) on the master channel and each member
+               channel, after the MCM (which resets them to 2 and 48), then the null RPN */
+            for (int c = 0; c <= x->voices && c < 16; ++c) {
+                double range = c == 0 ? setup[2] : setup[1];
+                range = range < 0.0 ? 0.0 : range > 96.0 ? 96.0 : range;
+                int semis = (int)floor(range), cents = (int)lrint((range - semis) * 100.0);
+                if (cents > 99) {
+                    ++semis;
+                    cents = 0;
+                }
+                uint8_t st = (uint8_t)(0xB0 | c);
+                x_out3(x, slot, 0, 0, st, 101, 0, 3);
+                x_out3(x, slot, 0, 0, st, 100, 0, 3);
+                x_out3(x, slot, 0, 0, st, 6, (uint8_t)(semis > 127 ? 127 : semis), 3);
+                x_out3(x, slot, 0, 0, st, 38, (uint8_t)cents, 3);
+                x_out3(x, slot, 0, 0, st, 101, 127, 3);
+                x_out3(x, slot, 0, 0, st, 100, 127, 3);
+            }
+        }
         for (int v = 0; v < XV; ++v)
             for (int d = 0; d < ZYNMOD_MPE_DIMS; ++d)
                 x->last_sent[v][d] = -1;
@@ -3504,7 +3532,8 @@ const char* zynmod_midi_in_port(int slot) {
 static const double exp_defaults[ZYNMOD_EP_COUNT] = {
     [ZYNMOD_EP_VOICES] = 4.0,    [ZYNMOD_EP_LEGATO] = 0.0,  [ZYNMOD_EP_BEND_RANGE] = 48.0,
     [ZYNMOD_EP_IN_BEND_RANGE] = 2.0, [ZYNMOD_EP_IN_MPE_BEND_RANGE] = 48.0, [ZYNMOD_EP_INPUT] = 0.0,
-    [ZYNMOD_EP_STEP] = 64.0,     [ZYNMOD_EP_TAIL_MS] = 3000.0};
+    [ZYNMOD_EP_STEP] = 64.0,     [ZYNMOD_EP_TAIL_MS] = 3000.0, [ZYNMOD_EP_MASTER_BEND_RANGE] = 2.0,
+    [ZYNMOD_EP_SEND_BEND] = 0.0};
 
 static int slot_free_exp(int i) {
     return !exps[i].used && !exps[i].removed && !exps[i].zombie_gen;

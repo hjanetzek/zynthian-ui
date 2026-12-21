@@ -51,7 +51,7 @@ extern "C" {
 #endif
 
 /* The ABI version the Python wrapper checks (zynmod.py ZYNMOD_VERSION) */
-#define ZYNMOD_VERSION 11
+#define ZYNMOD_VERSION 12
 
 /* Limits (all memory is allocated before the callback uses it) */
 #define ZYNMOD_MAX_SOURCES 128  /* source slots: 0..ZYNMOD_MAX_CV_IN-1 CV inputs, the others ZM outputs (96: eight
@@ -182,6 +182,11 @@ enum {
     ZYNMOD_EP_INPUT,            /* 0 auto (plain until the input sends an MCM), 1 plain, 2 MPE (lower zone) */
     ZYNMOD_EP_STEP,             /* frames between a voice's expression updates (64): sent when it changed */
     ZYNMOD_EP_TAIL_MS,          /* a released voice's expression goes on this long (3000) */
+    ZYNMOD_EP_MASTER_BEND_RANGE,/* the synth's master-channel pitch bend range in semitones (MPE: 2) */
+    ZYNMOD_EP_SEND_BEND,        /* != 0: the MCM is followed by RPN 0 (pitch bend sensitivity) on the master
+                                   channel (MASTER_BEND_RANGE) and each member (BEND_RANGE): an external
+                                   device (a MIDI-out chain) is told the ranges the expander uses; a range
+                                   change sends the setup again */
     ZYNMOD_EP_COUNT
 };
 

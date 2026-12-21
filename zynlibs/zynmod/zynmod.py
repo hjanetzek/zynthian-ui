@@ -33,7 +33,7 @@ import ctypes
 import logging
 
 # zynmod.h
-ZYNMOD_VERSION = 11
+ZYNMOD_VERSION = 12
 MAX_SOURCES = 128
 MAX_CV_IN = 32
 MAX_ZM = 32
@@ -56,7 +56,8 @@ MAX_REDUCED = 32
 MPE_PITCH, MPE_PRESSURE, MPE_CC = range(3)
 REDUCE = {"last": 0, "max": 1, "sum": 2, "mean": 3}
 # expander parameters (zynmod.h ZYNMOD_EP_*)
-EXP_PARAMS = ("voices", "legato", "bend_range", "in_bend_range", "in_mpe_bend_range", "input", "step", "tail_ms")
+EXP_PARAMS = ("voices", "legato", "bend_range", "in_bend_range", "in_mpe_bend_range", "input", "step", "tail_ms",
+              "master_bend_range", "send_bend")
 EXP_INPUT = {"auto": 0, "plain": 1, "mpe": 2}
 # allocators (zynmod_voices.h)
 ALLOC_MONO, ALLOC_POLY = 0, 1

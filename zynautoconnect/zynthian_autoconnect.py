@@ -266,7 +266,9 @@ class _VanishedPortsSkipped:
     unregistered before get_port_by_name wraps it (a client removing ports meanwhile, e.g. the
     modulation renderer's gc a CV input) comes out as None instead of raising JackError"""
 
-    _port_list_from_pointers = jack.Client._port_list_from_pointers
+    # python-jack's private helper Client.get_ports calls on self: if a python-jack version renames
+    # it, the fallback is skipped (the pass fails and is deferred), the module still loads
+    _port_list_from_pointers = getattr(jack.Client, "_port_list_from_pointers", None)
 
     def __init__(self, client):
         self._client = client
@@ -296,6 +298,8 @@ def _get_ports(*args, **kwargs):
     try:
         return jclient.get_ports(*args, **kwargs)
     except jack.JackError as e:
+        if _VanishedPortsSkipped._port_list_from_pointers is None:
+            raise
         logger.debug(f"Listing JACK ports {args} {kwargs} => {e}: skipping the vanished ports")
     ports = _jack_client_get_ports(_VanishedPortsSkipped(jclient), *args, **kwargs)
     return [port for port in ports if port is not None]

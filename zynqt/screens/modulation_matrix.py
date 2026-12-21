@@ -183,12 +183,13 @@ class ModulationMatrix(QObject):
     @Property("QVariantList", notify=rowsChanged)
     def rows(self):
         """kind (chain, processor, binding, item), title, level, plus (a "+" there), and for a
-        binding: other (the other end), mode, curve, latency, state, reason, bipolar, active"""
+        binding: other (the other end), mode, curve, latency, state, reason, bipolar, active, off (its
+        target drives nothing: a per-voice target whose destination in the synth is "Off", greyed)"""
         out = []
         for r in self._rows:
             row = {"kind": r["kind"], "title": r["title"], "level": r["level"], "plus": self._has_plus(r),
                    "modulation": bool(r.get("modulation")), "other": "", "mode": "", "curve": "", "latency": "",
-                   "state": "", "reason": "", "bipolar": True, "active": True}
+                   "state": "", "reason": "", "bipolar": True, "active": True, "off": False}
             e = self._edge(r)
             if e is not None:
                 other = e.target if self.by == mg.BY_SOURCE else e.source
@@ -202,7 +203,8 @@ class ModulationMatrix(QObject):
                     label = f"{label} \u00b7 {badge}"
                 row.update(other=label, mode=MODE_TEXT.get(e.mode, e.mode), curve=CURVE_TEXT.get(e.curve, e.curve),
                            latency=mg.latency_badge(e), state=e.state, reason=e.reason,
-                           bipolar=bool(e.source.bipolar), active=e.state == mg.STATE_ACTIVE)
+                           bipolar=bool(e.source.bipolar), active=e.state == mg.STATE_ACTIVE,
+                           off=bool(e.target.off))
             out.append(row)
         return out
 

@@ -10,12 +10,17 @@ from zyngui.zynthian_audio_out_data import audio_inputs_label
 
 PER_NOTE_INFO = ("Per-note modulation: an MPE expander in this chain's MIDI path gives every note a voice (an MPE "
                  "channel to the synth). The chain's own ZM modulators (LFO, Random, MIDI note, Envelope, Slew) run "
-                 "per voice and modulate the synth's MPE pitch, pressure and timbre per note. LV2 modulators, Lua "
+                 "per voice and modulate the synth's MPE pitch, pressure, timbre (and its extra CCs) per note. LV2 modulators, Lua "
                  "Sources and modulation chains stay mono (shared by the voices). The chain keeps its MIDI channel.")
 
 LOCAL_MODULATOR_INFO = ("Add a modulator (LFO, envelope, Lua Source...) to this chain: it gets the chain's notes, "
                         "and has no modulation strip (amount 1, never held). For a modulator shared by several "
                         "chains, move it to a modulation chain (its processor options).")
+
+
+PER_VOICE_TARGET_INFO = ("A per-voice target: the expander sends it on each note's own channel. What it drives is the "
+                         "synth's choice (its MPE settings, e.g. AMYX's \"MPE\" and \"MPE CC1\" pages); \"Off\" "
+                         "drives nothing until the synth routes it.")
 
 
 def per_note_label(chain, mod):
@@ -217,7 +222,22 @@ class ChainOptions(SelectorScreen):
         reason = mod.poly_refusal(chain.chain_id)
         if reason:
             opts.append((f"Not running: {reason}", None, None, None))
+        # the synth's per-voice targets, named after its MPE routing ("MPE pressure → Damping",
+        # docs/modulation.md "The synth's MPE routing"): the detail view binds them
+        synth = chain.synth_slots[0][0] if chain.synth_slots and chain.synth_slots[0] else None
+        targets = mod.mpe_targets_of(synth) if synth is not None and hasattr(mod, "mpe_targets_of") else []
+        if targets:
+            opts.append(("Per-voice targets", None, None, None))
+            for z in targets:
+                k = len(mod.get_bindings(z))
+                opts.append((f"{z.name} ({k})" if k else z.name, lambda z=z: self._show_mpe_target(chain, z),
+                             PER_VOICE_TARGET_INFO, None))
         self.ui.show_options(title, opts, selected)
+
+    def _show_mpe_target(self, chain, z):
+        cc = self.ui.chain_control_screen
+        self.ui.chain_control(chain.chain_id, z.processor)
+        cc.show_modulation(z)
 
     def chain_controller_pages(self, chain):
         """The page manager of the chain controllers (as from the controller options)"""

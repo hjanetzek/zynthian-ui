@@ -150,7 +150,8 @@ Rectangle {
                     anchors.verticalCenter: parent.verticalCenter
                     elide: Text.ElideRight
                     text: row.modelData.title
-                    color: Theme.text
+                    // (a per-voice target whose destination in the synth is "Off": greyed)
+                    color: row.modelData.off && root.mx.grouping !== "source" ? Theme.textOff : Theme.text
                     font.family: Theme.fontFamily
                     font.pixelSize: root.ts
                 }
@@ -161,7 +162,7 @@ Rectangle {
                     anchors.verticalCenter: parent.verticalCenter
                     elide: Text.ElideRight
                     text: (row.binding ? (root.mx.grouping === "source" ? "▶ " : "◀ ") : "") + row.modelData.other
-                    color: Theme.text
+                    color: row.modelData.off && root.mx.grouping === "source" ? Theme.textOff : Theme.text
                     font.family: Theme.fontFamily
                     font.pixelSize: root.smallTs
                 }

@@ -110,6 +110,7 @@ class ModulationView(QObject):
         self.cell = DetailCellProxy(control)
         self._sources = []          # source entries of the detail / learn list
         self._bindings = []         # binding infos of the detail
+        self._title = ""            # the title shown (a per-voice target's follows the synth's MPE routing)
         self._values = ([], [], [], [])   # sourceValues, sourceMoving, bindingValues, bindingDepths
         self._selected = 0          # the selected binding (encoders)
         self._lanes = []            # lane entries of the Grid layout's lanes page
@@ -196,11 +197,16 @@ class ModulationView(QObject):
             self._bindings = []
             self._sources = []
         self._selected = max(0, min(self._selected, len(self._bindings) - 1))
+        self._title = self._title_now()
         self.detailChanged.emit()
         self._update_values(force=True)
 
     def _update_values(self, force=False):
         if self.detail is not None or self.learn.active:
+            if self.detail is not None and self._title_now() != self._title:
+                # (a per-voice target's destination in the synth changed: "MPE CC1 → Structure")
+                self._rebuild()
+                return
             if self.detail is not None and len(self.detail.bindings()) != len(self._bindings):
                 # bindings changed elsewhere (a ZS3 recalled, the learn mode)
                 self._rebuild()
@@ -229,10 +235,19 @@ class ModulationView(QObject):
     def ctrl(self):
         return self.cell
 
-    @Property(str, notify=detailChanged)
-    def title(self):
+    def _title_now(self):
         z = self.detail.zctrl if self.detail is not None else None
         return (z.name or z.symbol) if z is not None else ""
+
+    @Property(str, notify=detailChanged)
+    def title(self):
+        return self._title
+
+    @Property(bool, notify=detailChanged)
+    def titleOff(self):
+        """A per-voice target whose destination in the synth is "Off" (greyed; still bindable)"""
+        z = self.detail.zctrl if self.detail is not None else None
+        return bool(getattr(z, "mpe_off", False))
 
     @Property(str, notify=detailChanged)
     def processorName(self):

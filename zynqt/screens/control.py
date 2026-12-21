@@ -1199,7 +1199,9 @@ class ChainControl(QObject):
                 out.append(node)
                 continue
             out.append({"title": sub["title"], "kind": "modulation", "link": "",
-                        "bypassed": sub["state"] != mg.STATE_ACTIVE, "isProcessor": False, "screen": "",
+                        # (greyed: not active, or a per-voice target whose destination is "Off")
+                        "bypassed": sub["state"] != mg.STATE_ACTIVE or bool(sub.get("off")),
+                        "isProcessor": False, "screen": "",
                         "sub": True, "state": sub["state"], "reason": sub["reason"]})
         return out
 

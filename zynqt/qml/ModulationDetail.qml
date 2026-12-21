@@ -76,7 +76,7 @@ Rectangle {
             width: parent.width - closeBtn.width - root.m
             elide: Text.ElideRight
             text: (root.mv.processorName ? root.mv.processorName + "  ›  " : "") + root.mv.title
-            color: Theme.text
+            color: root.mv.titleOff ? Theme.textOff : Theme.text
             font.family: Theme.fontFamily
             font.pixelSize: Math.round(root.ts * 1.15)
         }

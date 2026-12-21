@@ -195,6 +195,7 @@ SEQ_EVENT* Track::getEvent(uint32_t nCount) {
             pEvent = pPattern->getEventAt(++m_nNextEvent);
             // No more events or next event is not this step so move to next step
             if (!pEvent || pEvent->getPosition() != m_nNextStep) {
+                m_nNextEvent = -1; // this step is done (see the end of this function)
                 return NULL;
             }
         }
@@ -394,6 +395,11 @@ SEQ_EVENT* Track::getEvent(uint32_t nCount) {
         return &seqEvent;
     }
     m_nEventValue = -1;
+    // This step's events are done until the next step (clock() finds its first event): getEvent() runs again within
+    // the step when another track of the sequence reaches a step, and a note recorded into this step meanwhile (MIDI
+    // recording inserts it at this index) would play at once, a second time right after the live note; it plays
+    // from the next pass on
+    m_nNextEvent = -1;
     // m_fEventOffset = 0;
     //        if(++m_nNextStep >= pPattern->getSteps())
     //            m_nNextStep = 0;

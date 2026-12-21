@@ -594,6 +594,7 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
     laneCtx.overdub = !bPatternRecording && bRecPlaying && laneRecordGetOverdub();
     laneCtx.pos = pRecSequence ? recordPosition(pRecSequence, -dFirstTickFrame / g_dFramesPerTick) : 0;
     laneCtx.frame = nNow32;
+    laneCtx.startFrames = g_nSampleRate * LANE_START_MS / 1000;
     laneRecordBeginCycle(laneCtx);
     for (; nRingIdx != nRingEnd; ++nRingIdx) {
         const zynring_midi* pRec = (const zynring_midi*)zynring_at(g_pRecordRing, nRingIdx);

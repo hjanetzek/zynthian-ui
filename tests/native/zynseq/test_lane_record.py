@@ -128,6 +128,64 @@ def test_poly_pressure_goes_to_each_keys_own_note(lr, router):
     assert not a["lanes"][1]["points"] and not b["lanes"][1]["points"]
 
 
+START = 48000 * 20 // 1000   # LANE_START_MS (lanerecord.h) in frames at 48 kHz
+
+
+def record_pass(router, seq, recorder, rec, events):
+    """Events at frames relative to a lap's step 2 (+200): recorded over one pass, the pass ended"""
+    f0 = start_with_reference(router, seq, rec)
+    lap = next_lap(router, f0)
+    base = lap + 2 * STEP + 200
+    router.src.schedule(sorted((base + f, d) for f, d in events))
+    run_until(router, seq, recorder, lap + LOOP)
+    seq.enableMidiRecord(False)
+    run_until(router, seq, recorder, router.runner.frame_time + 2048)
+    recorder.end_pass()
+
+
+def test_a_poly_lanes_start_value_is_the_first_pressure_within_the_start_window(lr, router):
+    """A keyboard's first pressure comes some ms after the note-on (here 300 frames: the next 256-frame cycle, 24
+    ticks): within LANE_START_MS it is the curve's start value, no 0 before it (lanerecord.h LANE_START_MS). Later
+    (twice the window) the 0 stays at the start; no pressure at all, no curve"""
+    lib, seq, rec, recorder = lr
+    lane_defs(seq, l0={"type": "poly"})
+    late = 2 * START    # 0.32 steps: past HOLD_GAP, the 0 held until then
+    ev = [(0, bytes([0x90 | CHAN, 60, 90])), (4 * STEP, bytes([0x80 | CHAN, 60, 0])),
+          (0, bytes([0x90 | CHAN, 64, 90])), (4 * STEP, bytes([0x80 | CHAN, 64, 0])),
+          (0, bytes([0x90 | CHAN, 67, 90])), (4 * STEP, bytes([0x80 | CHAN, 67, 0]))]
+    ev += ramp(300, 2 * STEP, 100, 40, 0xA0 | CHAN, 60)
+    ev += ramp(late, 2 * STEP, 100, 40, 0xA0 | CHAN, 64)
+    record_pass(router, seq, recorder, rec, ev)
+    a, b, c = note_set(seq, 2, 60), note_set(seq, 2, 64), note_set(seq, 2, 67)
+    assert a and b
+    pa, pb = a["lanes"][0]["points"], b["lanes"][0]["points"]
+    assert pa[0][:2] == [0.0, round(100 / 127 * VMAX)], pa[:3]
+    assert pb[0][:2] == [0.0, 0], pb[:3]
+    assert pb[1][1] == 0 and pb[2][1] == round(100 / 127 * VMAX), pb[:3]
+    assert abs(pb[2][0] - late / STEP) < 0.01, pb[:3]
+    assert not c or not c["lanes"][0]["points"]
+
+
+def test_an_mpe_notes_pressure_starts_with_its_first_value_within_the_start_window(lr, router):
+    """MPE pressure: the member channel's last value (here a previous note's 90) is a stand-in like poly
+    pressure's 0; the first pressure 300 frames after the note-on replaces it at the start. Bend and CC 74 (sent
+    before the note-on, MPE) stay the channel's state"""
+    lib, seq, rec, recorder = lr
+    mpe_setup(lib, router)
+    ev = [(f - 5000, d) for f, d in mpe_reset(0)] + [(-3000, bytes([0xD1, 90])), (-20, bytes([0xB1, 74, 100])),
+                                                    (0, bytes([0x91, 60, 90])), (4 * STEP, bytes([0x81, 60, 0]))]
+    ev += ramp(300, 2 * STEP, 30, 110, 0xD1)
+    record_pass(router, seq, recorder, rec, ev)
+    defs = notelanes.get_defs(seq, PATTERN)
+    lanes = {d["name"]: i for i, d in enumerate(defs["lanes"])}
+    a = note_set(seq, 2, 60)
+    assert a
+    pp = a["lanes"][lanes["Pressure"]]["points"]
+    assert pp[0][:2] == [0.0, round(30 / 127 * VMAX)], pp[:3]
+    pt = a["lanes"][lanes["Timbre"]]["points"]
+    assert pt and pt[0][:2] == [0.0, round(100 / 127 * VMAX)], pt[:3]
+
+
 def mpe_reset(frame):
     """Every channel at rest (bend centre, no pressure, CC74 64) before the notes: the callback keeps an MPE
     device's channel state across tests"""
@@ -438,10 +496,9 @@ def test_recorded_curves_play_back_per_voice(lr, router, jack_server):
         ev = [(a_on, bytes([0x90 | CHAN, 60, 90])), (a_on + 4 * STEP, bytes([0x80 | CHAN, 60, 0])),
               (b_on, bytes([0x90 | CHAN, 64, 90])), (b_on + 4 * STEP, bytes([0x80 | CHAN, 64, 0]))]
         # The pressure ramps start at their note-on's frame (the note-on first: sorted by bytes). A poly lane's
-        # recording starts at 0 at its note-on (lanerecord.cpp laneRecordNoteOn) and a sample at the same tick
-        # replaces it (thin: one value per position); a first pressure frames after the note-on can fall into
-        # the next tick (the note-on's tick is floored, its phase depends on the cycle the pattern started in),
-        # then the curve rightly starts at 0 for a tick: that made this check flaky on a loaded runner
+        # start value 0 is a stand-in that a first pressure within LANE_START_MS replaces at the start
+        # (lanerecord.h); before that, a first pressure a tick after the note-on (the note-on's tick is floored,
+        # its phase depends on the cycle the pattern started in) left a 0 for a tick: flaky on a loaded runner
         ev += ramp(a_on, 3 * STEP, 0, 120, 0xA0 | CHAN, 60)
         ev += ramp(b_on, 3 * STEP, 120, 0, 0xA0 | CHAN, 64)
         router.src.schedule(sorted(ev))

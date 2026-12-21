@@ -87,6 +87,10 @@ class Pattern;
 #define LANE_CAPTURE_SIZE 4096  // Capture records (32 bytes each)
 #define LANE_VALUE_SIZE 256     // Value records (16 bytes each)
 #define LANE_TRACKERS 64        // Held notes tracked at once
+// A note's start value of poly pressure (0) or MPE pressure (its member channel's last value) is only a stand-in:
+// a keyboard sends the first pressure some ms after the note-on. A first value within this time replaces it at the
+// note's start (no step from the stand-in at the start); none within it, the stand-in stays at the start
+#define LANE_START_MS 20
 
 #pragma pack(push, 1)
 struct LaneCapture {
@@ -125,6 +129,7 @@ struct LaneRecordCtx {
     bool overdub = false;           // Lane punch, the sequence plays, no note recording
     uint32_t pos = 0;               // The sequence position (clocks) of the event
     uint32_t frame = 0;             // Its JACK frame
+    uint32_t startFrames = 0;       // LANE_START_MS in frames (the sample rate's)
 };
 
 // ---- The process callback (RT) ----

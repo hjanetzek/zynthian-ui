@@ -299,7 +299,10 @@ Curves recorded with the notes, or punched into notes that play (design §3.2; c
   The button shows the source ("← CC 1 · newest"), red with a dot while recording.
 - **Record:** "Record MIDI" (the arm menu, the pattern menu, ● Rec, switch 2 bold) and play the pattern: each
   note is added at its note-off with its lanes: the source's movement while the note was held, thinned to at most
-  64 breakpoints within 1/512 of the range (sparse values hold, a knob left still makes no curve).
+  64 breakpoints within 1/512 of the range (sparse values hold, a knob left still makes no curve). A poly
+  pressure lane starts at 0, an MPE note's pressure at its channel's last value, but these are stand-ins: the
+  first pressure within **20 ms** of the note-on (a keyboard sends it a few ms after) is the start value, without
+  a step from the stand-in (`LANE_START_MS`, lanerecord.h); none by then, the stand-in stays.
 - **MPE input** (an MPE device such as the keygrid) needs no arming: each note's member-channel **bend, pressure
   and CC74** go into the lanes **Pitch** (bipolar, 48 semitones), **Pressure** and **Timbre** (the lane of that
   name, else the first unused default lane, which gets the definition); the master channel's to every sounding

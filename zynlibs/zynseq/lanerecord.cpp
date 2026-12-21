@@ -71,8 +71,10 @@ struct LaneTracker {
     uint8_t vel = 0;
     uint32_t id = 0;
     uint32_t start = 0;             // The sequence position of the note-on (clocks)
+    uint32_t startFrame = 0;        // The note-on's JACK frame
     uint32_t order = 0;             // Higher: newer
     int32_t last[NOTE_LANES + 4];   // The last value sent per lane (0..3) and kind (4..6), -1: none
+    int32_t standIn[NOTE_LANES + 4]; // A start value not sent yet (LANE_START_MS), -1: none
 };
 
 static LaneTracker s_trackers[LANE_TRACKERS];
@@ -140,19 +142,45 @@ static float stepsSince(const LaneRecordCtx& ctx, const LaneTracker& t) {
 
 static inline int lastIndex(uint8_t lane) { return lane & LANE_KIND_FLAG ? NOTE_LANES + (lane & 3) : lane; }
 
-static void sample(const LaneRecordCtx& ctx, LaneTracker& t, uint8_t lane, uint16_t value) {
-    int i = lastIndex(lane);
-    if (t.last[i] == int32_t(value))
-        return;
-    t.last[i] = value;
+static void emit(const LaneRecordCtx& ctx, LaneTracker& t, uint8_t lane, uint16_t value, float pos) {
+    t.last[lastIndex(lane)] = value;
     LaneCapture r = capRecord(LANE_CAP_SAMPLE, ctx);
     r.id = t.id;
     r.lane = lane;
     r.value = value;
     r.note = t.note;
-    r.pos = stepsSince(ctx, t);
+    r.pos = pos;
     capture(r);
 }
+
+// A lane's stand-in start value still pending (LANE_START_MS): sent at the note's start
+static void flushStandIn(const LaneRecordCtx& ctx, LaneTracker& t, uint8_t lane) {
+    int i = lastIndex(lane);
+    if (t.standIn[i] < 0)
+        return;
+    uint16_t v = uint16_t(t.standIn[i]);
+    t.standIn[i] = -1;
+    emit(ctx, t, lane, v, 0.0f);
+}
+
+static void sample(const LaneRecordCtx& ctx, LaneTracker& t, uint8_t lane, uint16_t value) {
+    int i = lastIndex(lane);
+    if (t.standIn[i] >= 0) {
+        // The first value within LANE_START_MS of the note-on is its start value; later, the stand-in was it
+        if (uint32_t(ctx.frame - t.startFrame) <= ctx.startFrames) {
+            t.standIn[i] = -1;
+            emit(ctx, t, lane, value, 0.0f);
+            return;
+        }
+        flushStandIn(ctx, t, lane);
+    }
+    if (t.last[i] == int32_t(value))
+        return;
+    emit(ctx, t, lane, value, stepsSince(ctx, t));
+}
+
+// A start value that is only a stand-in (poly pressure's 0, an MPE note's channel pressure): see LANE_START_MS
+static void standIn(LaneTracker& t, uint8_t lane, uint16_t value) { t.standIn[lastIndex(lane)] = value; }
 
 // ---- Lane sources ----
 
@@ -268,6 +296,9 @@ static LaneTracker* findTracker(uint8_t zmip, uint8_t chan, uint8_t note) {
 
 // Add a tracked note to the pattern at ctx's position (its end), as the old start table did
 static bool finishTracker(const LaneRecordCtx& ctx, LaneTracker& t) {
+    for (uint8_t i = 0; i < NOTE_LANES + 4; ++i)
+        if (t.standIn[i] >= 0)
+            flushStandIn(ctx, t, i < NOTE_LANES ? i : uint8_t(LANE_KIND_FLAG | (i - NOTE_LANES)));
     Pattern* p = ctx.pattern;
     uint32_t nClocksPerStep = p->getClocksPerStep();
     uint32_t nStart = t.start / nClocksPerStep;
@@ -342,11 +373,14 @@ void laneRecordNoteOn(const LaneRecordCtx& ctx, uint8_t zmip, uint8_t flags, uin
     t->note = note;
     t->vel = vel;
     t->start = ctx.pos;
+    t->startFrame = ctx.frame;
     t->order = ++s_nOrder;
     t->id = s_nNextId++;
     if (!s_nNextId)
         s_nNextId = 1;
     for (int32_t& v : t->last)
+        v = -1;
+    for (int32_t& v : t->standIn)
         v = -1;
     s_nHeld.fetch_add(1, std::memory_order_relaxed);
 
@@ -359,11 +393,13 @@ void laneRecordNoteOn(const LaneRecordCtx& ctx, uint8_t zmip, uint8_t flags, uin
     r.pos = float(double(ctx.pos) / ctx.pattern->getClocksPerStep());
     capture(r);
 
-    // Initial values: an armed source's value now (poly pressure starts at 0); an MPE note its channel's state
+    // Initial values: an armed source's value now; an MPE note its channel's state. Poly pressure (0) and MPE
+    // pressure are stand-ins until LANE_START_MS (the keyboard's first pressure comes after the note-on); bend and
+    // CC 74 an MPE controller sends before the note-on, a channel-wide source's last value is real
     for (uint8_t l = 0; l < NOTE_LANES; ++l) {
         uint8_t type = laneSource(ctx, l).type;
         if (type == NOTE_LANE_SRC_POLY)
-            sample(ctx, *t, l, 0);
+            standIn(*t, l, 0);
         else if (type != NOTE_LANE_SRC_NONE && s_lastValue[l] >= 0 && !(t->mpe && kindLane(ctx, LANE_KIND_PITCH) == l)
                  && !(t->mpe && kindLane(ctx, LANE_KIND_PRESSURE) == l) && !(t->mpe && kindLane(ctx, LANE_KIND_TIMBRE) == l))
             sample(ctx, *t, l, uint16_t(s_lastValue[l]));
@@ -371,7 +407,7 @@ void laneRecordNoteOn(const LaneRecordCtx& ctx, uint8_t zmip, uint8_t flags, uin
     if (t->mpe) {
         uint8_t z = zidx(zmip);
         sample(ctx, *t, kindLane(ctx, LANE_KIND_PITCH), mpePitch(zmip, chan));
-        sample(ctx, *t, kindLane(ctx, LANE_KIND_PRESSURE), v7to16(s_chan[z][chan].press));
+        standIn(*t, kindLane(ctx, LANE_KIND_PRESSURE), v7to16(s_chan[z][chan].press));
         sample(ctx, *t, kindLane(ctx, LANE_KIND_TIMBRE), v7to16(s_chan[z][chan].timbre));
     }
 }

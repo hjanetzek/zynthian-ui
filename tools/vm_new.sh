@@ -63,7 +63,7 @@ test), who runs it and why. Existing VMs keep working (only new checks the name;
   --factory-content
               Arch and Nura, opt-in: also the factory content (zynthian-factory-content: the
               content packs of ZynthianOS'"'"' image, so the factory snapshots'"'"' SFZ/SF2 chains sound):
-              about 3 GB to download, 3.5 GB installed, minutes to an hour. Before the test
+              about 3 GB to download, 3.5 GB installed (Arch: 2 minutes here). Before the test
               plugins; installed packs are skipped. Log NAME/factory-content.log, list shows
               "[factory-content]"
 Nura only (--distro nura):

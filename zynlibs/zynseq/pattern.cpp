@@ -67,7 +67,7 @@ Pattern& Pattern::operator=(Pattern& p) {
     m_fPlayChance = p.m_fPlayChance;
     m_nZoom = p.m_nZoom;
     // Copy flags array
-    for (int i; i<128; i++) m_bInterpolateCC[i] = p.m_bInterpolateCC[i];
+    for (int i = 0; i<128; i++) m_bInterpolateCC[i] = p.m_bInterpolateCC[i];
     // Copy Events
     uint32_t i = 0;
     while (StepEvent* ev = p.getEventAt(i)) {

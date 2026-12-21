@@ -8,7 +8,11 @@ were replaced by ``getState``/``setState``.
 Pattern functions act on the *selected* pattern; selecting a pattern that does not exist creates it.
 """
 
+import ctypes
 import json
+import shutil
+import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -154,6 +158,32 @@ def test_copy_pattern(pat):
     assert pat.getNoteVelocity(0, 60) == 123
     pat.selectPattern(PATTERN)
     assert pat.getNoteVelocity(0, 60) == 123        # the source is untouched
+
+
+def test_copy_pattern_copies_the_cc_interpolation_flags(pat):
+    """Pattern::operator= copies the 128 per-CC interpolation flags (its loop counter was left uninitialised)."""
+    pat.getInterpolateCC.restype = ctypes.c_bool
+    pat.getInterpolateCC.argtypes = [ctypes.c_uint8]
+    flags = [cc % 3 == 0 for cc in range(128)]       # not the defaults (all on but a few switches)
+    for cc, flag in enumerate(flags):
+        pat.setInterpolateCC(cc, flag)
+    pat.copyPattern(PATTERN, 998)
+    pat.selectPattern(998)
+    assert [pat.getInterpolateCC(cc) for cc in range(128)] == flags
+
+
+def test_pattern_source_reads_no_uninitialised_variable(tmp_path):
+    """pattern.cpp compiles without -Wuninitialized / -Wmaybe-uninitialized warnings. The interpolation flags' loop
+    in Pattern::operator= ran from an uninitialised counter: what the copy copies depends on the compiler (GCC 16
+    happens to start at 0, so the test above passes there either way)."""
+    cxx = shutil.which("c++") or shutil.which("g++")
+    if cxx is None:
+        pytest.skip("no C++ compiler")
+    src = Path(__file__).resolve().parents[3] / "zynlibs" / "zynseq" / "pattern.cpp"
+    res = subprocess.run([cxx, "-std=c++17", "-O2", "-fPIC", "-Wuninitialized", "-Wmaybe-uninitialized",
+                          "-c", str(src), "-o", str(tmp_path / "pattern.o")], capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr[-2000:]
+    assert "uninitialized" not in res.stderr, res.stderr[-2000:]
 
 
 def test_clear_pattern(pat):

@@ -10,6 +10,9 @@ Usage: vm_new.sh [options] --owner WHO --purpose TEXT [new] NAME
        vm_new.sh [options] start NAME    start an existing one
        vm_new.sh testing NAME            Arch: switch an existing overlay to the testing packages
                                          (as --testing; started first if stopped)
+       vm_new.sh test-plugins NAME       Arch and Nura: install the test plugins into an existing
+                                         overlay (as --test-plugins; started first if stopped)
+       vm_new.sh factory-content NAME    Arch and Nura: the factory content (as --factory-content)
        vm_new.sh stop NAME               shut it down (sudo poweroff, then kill)
        vm_new.sh rm NAME                 kill it (no shutdown) and delete its directory
        vm_new.sh list (or ls)            the overlays of all distros: distro, owner, purpose, state,
@@ -51,6 +54,18 @@ test), who runs it and why. Existing VMs keep working (only new checks the name;
               zynthian and print the versions (log: NAME/testing.log). Idempotent; NAME/testing
               records it, list shows "[testing]" before the purpose. Then sync_ui.sh --vm NAME -R
               puts the work tree on top (docs/qemu-testing.md "Testing packages")
+  --test-plugins
+              Arch and Nura: after the start (and --testing), install zynthian-test-plugins (the
+              LV2 plugins the demo and test performances use: amyx-dsp-lv2, ams-lv2), then rescan
+              zynthian'"'"'s plugins with the kiosk session stopped (tools/rescan_plugins.sh; the
+              AMYX plugins enabled) and start it again if it ran. Idempotent; log
+              NAME/test-plugins.log, NAME/test-plugins records it, list shows "[test-plugins]"
+  --factory-content
+              Arch and Nura, opt-in: also the factory content (zynthian-factory-content: the
+              content packs of ZynthianOS'"'"' image, so the factory snapshots'"'"' SFZ/SF2 chains sound):
+              about 3 GB to download, 3.5 GB installed, minutes to an hour. Before the test
+              plugins; installed packs are skipped. Log NAME/factory-content.log, list shows
+              "[factory-content]"
 Nura only (--distro nura):
   -B FILE     the base version (default: base-current, resolved to its version file at creation:
               later base updates leave existing overlays alone)
@@ -72,13 +87,15 @@ tools_dir=$(cd "$(dirname "$0")" && pwd)
 
 usage() { printf '%s\n' "$usage_text"; exit "${1:-0}"; }
 
-start=1 testing=0 base_file= opt_ssh= opt_web= opt_ws= runopts=
+start=1 testing=0 test_plugins=0 factory=0 base_file= opt_ssh= opt_web= opt_ws= runopts=
 cmd= name_arg= port_kind= distro=${ZYN_VM_DISTRO:-} arch_opts= idle_hours=
 # Options anywhere (before or after NAME); after "ssh NAME" the rest is the command
 while [ $# -gt 0 ]; do
 	case $1 in
 		--no-start) start=0 ;;
 		--testing) testing=1 ;;
+		--test-plugins) test_plugins=1 ;;
+		--factory-content) factory=1 ;;
 		-B) base_file=$2; shift ;;
 		-p) opt_ssh=$2; shift ;;
 		-w) opt_web=$2; shift ;;
@@ -99,6 +116,8 @@ while [ $# -gt 0 ]; do
 			if [ -z "$cmd" ]; then
 				case $1 in
 					start | stop | rm | list | ssh | port | idle | new | testing) cmd=$1 ;;
+					test-plugins) cmd=$1 test_plugins=1 ;;
+					factory-content) cmd=$1 factory=1 ;;
 					ls) cmd=list ;;
 					*) cmd=new name_arg=$1 ;;
 				esac
@@ -152,6 +171,65 @@ arch_testing() {
 	echo "$name_arg: testing packages installed: $pk"
 }
 
+# vm_extras: the factory content, then the test plugins into the running overlay $name_arg (Arch
+# or Nura; vm_common.sh "Test plugins and factory content"), then a plugin rescan with the kiosk
+# session stopped, started again if it ran; NAME/factory-content, NAME/test-plugins
+vm_extras() {
+	[ $test_plugins$factory != 00 ] || return 0
+	d=$(vm_dir_of "$name_arg")
+	# shellcheck disable=SC1091
+	. "$d/vm.env"
+	if [ $factory = 1 ]; then
+		echo "$name_arg: installing the factory content: about 3 GB to download, can take long (log: $d/factory-content.log) ..."
+		# (as the VM user: it calls sudo itself)
+		if ! vm_ssh "$SSH_PORT" 'zynthian-factory-content && zynthian-factory-content -l' > "$d/factory-content.log" 2>&1; then
+			tail -n 20 "$d/factory-content.log" >&2
+			die "$name_arg: the factory content failed ($d/factory-content.log)"
+		fi
+		n=$(grep -c ': installed$' "$d/factory-content.log" || true)
+		printf 'installed=%s\ncontent=%s installed\n' "$(date -Iseconds)" "$n" > "$d/factory-content"
+		echo "$name_arg: factory content installed ($n packages and packs)"
+	fi
+	en=
+	if [ $test_plugins = 1 ]; then
+		echo "$name_arg: installing the test plugins (log: $d/test-plugins.log) ..."
+		if ! vm_test_plugins_script | vm_ssh "$SSH_PORT" 'sudo sh -s' > "$d/test-plugins.log" 2>&1; then
+			tail -n 20 "$d/test-plugins.log" >&2
+			die "$name_arg: installing the test plugins failed ($d/test-plugins.log)"
+		fi
+		pk=$(sed -n 's/^TEST-PLUGINS-PKGS: //p' "$d/test-plugins.log" | tail -n 1)
+		en="-e $vm_test_plugins_enable"
+	fi
+	# the rescan (new plugins: zynthian's engine list), zynthian stopped
+	unit=$(vm_session_stop "$SSH_PORT") || die "$name_arg: couldn't stop the kiosk session"
+	log=$d/test-plugins.log
+	[ $test_plugins = 1 ] || log=$d/factory-content.log
+	s="$unit stopped"
+	[ "$unit" != none ] || s="not running"
+	echo "$name_arg: rescanning the plugins (kiosk session $s) ..."
+	# (lilv's python binding prints deallocator noise on stderr: into the log only)
+	# shellcheck disable=SC2086 # -e PATTERN or nothing
+	if ! "$tools_dir/rescan_plugins.sh" --vm "$name_arg" $en > "$d/rescan.out" 2>> "$log"; then
+		cat "$d/rescan.out" >> "$log"
+		[ "$unit" = none ] || vm_ssh "$SSH_PORT" "sudo systemctl start $unit" || true
+		die "$name_arg: the plugin rescan failed ($log)"
+	fi
+	cat "$d/rescan.out" >> "$log"
+	grep -E 'LV2 plugins;|^  (new|enabled):' "$d/rescan.out" || true
+	rm -f "$d/rescan.out"
+	if [ "$unit" != none ]; then
+		vm_ssh "$SSH_PORT" "sudo systemctl start $unit"
+		echo "$name_arg: kiosk session ($unit) started, waiting for zynthian ..."
+		vm_testing_wait "$SSH_PORT" 240 || die "$name_arg: zynthian didn't come back after the rescan"
+	else
+		echo "$name_arg: kiosk session not running (left stopped)"
+	fi
+	if [ $test_plugins = 1 ]; then
+		printf 'installed=%s\npackages=%s\nenabled=%s\n' "$(date -Iseconds)" "$pk" "$vm_test_plugins_enable" > "$d/test-plugins"
+		echo "$name_arg: test plugins installed: $pk"
+	fi
+}
+
 # Arch VMs: arch-builds' tools/vm.sh does the work (the same VM root, overlays and vm.env format;
 # defaults as ours: 4G, 4 CPUs, 800x480, a silent sound card (vm.sh's own); later options win)
 arch_main() {
@@ -176,14 +254,24 @@ arch_main() {
 			arch_testing
 			return
 			;;
+		test-plugins | factory-content)
+			# shellcheck disable=SC2086 # several options
+			[ -n "$(vm_pid "$(vm_dir_of "$name_arg")")" ] ||
+				arch_vm start "$name_arg" -m 4G -c 4 -R 800x480 $arch_opts >/dev/null
+			vm_extras
+			return
+			;;
 		stop | rm) arch_vm "$cmd" "$name_arg"; return ;;
 	esac
 	# shellcheck disable=SC2086 # several options
 	arch_vm start "$name_arg" -m 4G -c 4 -R 800x480 $arch_opts >/dev/null
 	. "$(vm_dir_of "$name_arg")/vm.env"
 	[ "$cmd$testing" != new1 ] || arch_testing
+	vm_extras
 	t=
 	[ -z "$(vm_testing_of "$(vm_dir_of "$name_arg")")" ] || t=", testing packages"
+	[ -z "$(vm_test_plugins_of "$(vm_dir_of "$name_arg")")" ] || t="$t, test plugins"
+	[ -z "$(vm_factory_content_of "$(vm_dir_of "$name_arg")")" ] || t="$t, factory content"
 	echo "$name_arg: ready (Arch$t, PID $(vm_pid "$(vm_dir_of "$name_arg")"))"
 	echo "  ssh:     ssh -p $SSH_PORT user@127.0.0.1   (or: tools/vm_new.sh ssh $name_arg)"
 	echo "  webconf: http://localhost:$WEB_PORT"
@@ -285,6 +373,12 @@ distro=${distro:-$vm_default_distro}
 if [ "$distro" != arch ] && { [ $testing = 1 ] || [ "$cmd" = testing ]; }; then
 	die "--testing / testing NAME: Arch overlays only (arch-builds' testing packages; this is $distro)"
 fi
+if [ $start = 0 ] && [ $test_plugins$factory != 00 ]; then
+	die "--test-plugins, --factory-content need a running VM: not with --no-start"
+fi
+if [ "$distro" = zynthianos ] && [ $test_plugins$factory != 00 ]; then
+	die "--test-plugins, --factory-content: Arch and Nura overlays only (this is ZynthianOS)"
+fi
 if [ "$distro" = arch ] && [ "$cmd" != list ] && [ "$cmd" != idle ]; then
 	arch_main "$@"
 	exit 0
@@ -373,11 +467,17 @@ case $cmd in
 	new)
 		need_name
 		create
-		if [ $start = 1 ]; then do_start; fi
+		if [ $start = 1 ]; then do_start; vm_extras; fi
 		;;
 	start)
 		need_name
 		do_start
+		vm_extras
+		;;
+	test-plugins | factory-content)
+		need_name
+		do_start
+		vm_extras
 		;;
 	stop)
 		need_name
@@ -437,6 +537,8 @@ case $cmd in
 				[ $state = running ] && [ "${act:-0}" -le "$limit" ] || continue
 			fi
 			p=$(vm_purpose_of "$dir") || p=
+			[ ! -f "$dir/factory-content" ] || p="[factory-content] ${p:--}"
+			[ ! -f "$dir/test-plugins" ] || p="[test-plugins] ${p:--}"
 			[ ! -f "$dir/testing" ] || p="[testing] ${p:--}"
 			# tab-separated: purposes have spaces
 			printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(basename "$dir")" "$d" "${OWNER:-?}" "${p:--}" "$state" \

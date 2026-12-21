@@ -482,3 +482,58 @@ vm_testing_wait() {
 
 # vm_testing_of DIR: the testing packages recorded in DIR/testing (empty: not a testing VM)
 vm_testing_of() { [ -f "$1/testing" ] && sed -n 's/^packages=//p' "$1/testing" | head -n 1; }
+
+# Test plugins and factory content (tools/vm_new.sh --test-plugins / test-plugins NAME,
+# --factory-content / factory-content NAME; docs/qemu-testing.md "Test plugins and factory
+# content"), Arch and Nura overlays. zynthian-test-plugins (arch-builds and nura-builds, a meta
+# package, not in the group zynthian-testing) depends on the LV2 plugins the demo and test
+# performances use (zynthian-stuff performances/*.yaml: amyx-dsp-lv2, ams-lv2). zynthian knows a
+# new plugin only after a rescan of its engine list (tools/rescan_plugins.sh, which refuses while
+# zynthian runs): the kiosk session stops for it and starts again if it ran. The rescan enables the
+# AMYX plugins (vm_test_plugins_enable: the bundle the performances are made for, five plugins);
+# AMS stays as zynthian's engine defaults have it (about 60 plugins, mostly disabled: enabled they
+# would fill the Oscillator, Delay ... menus). Enabled or not only matters for the chain menus: a
+# snapshot loads disabled engines too, and make_performance.sh enables what a spec uses.
+# zynthian-factory-content (zynthian-packages) installs the content packs of ZynthianOS' image,
+# about 3 GB to download: run as the VM user (it calls sudo itself); idempotent (installed packs are
+# skipped). NAME/test-plugins and NAME/factory-content record them, list shows "[test-plugins]",
+# "[factory-content]".
+vm_test_plugins_pkg=zynthian-test-plugins
+vm_test_plugins_enable=hjanetzek/amyx/dsp/
+
+# vm_test_plugins_script: the root script that installs the package (pacman or apk); its last
+# line "TEST-PLUGINS-PKGS: <pkg> <version> ..."
+vm_test_plugins_script() {
+	echo "set -eu; pkg=$vm_test_plugins_pkg"
+	cat <<'SCRIPT'
+if command -v pacman >/dev/null; then
+	pacman -Sy --needed --noconfirm "$pkg"
+	deps=$(pacman -Qi "$pkg" | sed -n 's/^Depends On *: //p')
+	echo "TEST-PLUGINS-PKGS: $(pacman -Q "$pkg" $deps | tr '\n' ' ' | sed 's/ $//')"
+else
+	apk update -q
+	apk add "$pkg"
+	deps=$(apk info -R "$pkg" | sed '1d;/^$/d')
+	echo "TEST-PLUGINS-PKGS: $(apk info -e -v "$pkg" $deps | tr '\n' ' ' | sed 's/ $//')"
+fi
+SCRIPT
+}
+
+# vm_session_stop SSHPORT: stop the kiosk session (Arch greetd, Nura tinydm) and wait for zynthian
+# to end; prints the unit it stopped (none: it wasn't running)
+vm_session_stop() {
+	vm_ssh "$1" 'u=none
+		for s in greetd tinydm; do
+			if systemctl -q is-active "$s" 2>/dev/null; then u=$s; sudo systemctl stop "$s"; break; fi
+		done
+		i=0
+		while pgrep -f "zynthian_(qt_)?main[.]py" >/dev/null; do
+			i=$((i + 1)); [ $i -lt 30 ] || { echo "zynthian still runs after the session stop" >&2; exit 1; }
+			sleep 1
+		done
+		echo $u'
+}
+
+# vm_test_plugins_of DIR / vm_factory_content_of DIR: the time recorded (empty: not done)
+vm_test_plugins_of() { [ -f "$1/test-plugins" ] && sed -n 's/^installed=//p' "$1/test-plugins" | head -n 1; }
+vm_factory_content_of() { [ -f "$1/factory-content" ] && sed -n 's/^installed=//p' "$1/factory-content" | head -n 1; }

@@ -173,6 +173,7 @@ def test_without_the_renderer_not_running(world, manager):
 
 
 def test_per_note_page_lists_clip_lanes(world, manager, renderer, chains):
+    pytest.importorskip("PySide6")      # the Qt screen (CI's default job has no PySide6)
     from zynqt.screens.chain_options import ChainOptions
     inst, mc = chains
     inst.per_note = True

@@ -169,13 +169,13 @@ STATE_TTL = "<> a <http://lv2plug.in/ns/ext/presets#Preset> .\n"
 def jalv(jalv_mod, monkeypatch):
     """An engine whose jalv answers the state commands as the fork does (#STA> lines)"""
     cls = jalv_mod.zynthian_engine_jalv
-    monkeypatch.setattr(cls, "jalv_state_support", {})
     monkeypatch.setattr(cls, "STATE_CMD_TIMEOUT", 2)
     engine = make_engine(cls)
     engine.has_lv2_state = True
     engine.state_cmd_done = jalv_mod.Event()
     engine.state_cmd_done.set()
     engine.state_cmd_result = None
+    engine.state_cmd_pending = None
     engine.command = ["jalv"]
     engine.jackname = "jalv_test"
     engine.proc = object()
@@ -234,7 +234,10 @@ def test_plugins_without_state_save_nothing(jalv):
     assert jalv.get_plugin_state(types.SimpleNamespace(get_basepath=lambda: "x")) is None
 
 
-def test_jalv_without_state_commands_is_asked_once(jalv):
+def test_jalv_without_state_commands_times_out(jalv, monkeypatch):
+    # An older jalv: its "error: invalid command" isn't a state reply (it may be another
+    # command's), each state command waits for its reply until the timeout
+    monkeypatch.setattr(type(jalv), "STATE_CMD_TIMEOUT", 0.2)
     jalv.supports_state = False
     calls = []
     orig = jalv.proc_cmd
@@ -242,4 +245,4 @@ def test_jalv_without_state_commands_is_asked_once(jalv):
     proc = types.SimpleNamespace(get_basepath=lambda: "1#Stateful")
     assert jalv.get_plugin_state(proc) is None
     assert jalv.get_plugin_state(proc) is None
-    assert len(calls) == 1
+    assert len(calls) == 2

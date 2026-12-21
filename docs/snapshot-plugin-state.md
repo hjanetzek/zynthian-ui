@@ -32,8 +32,10 @@ state wrote them into the selected step.
 
 jalv processors whose plugin provides `http://lv2plug.in/ns/ext/state#interface`
 (`lv2:extensionData state:interface`; `zynthian_lv2.plugin_has_state()`), with a jalv that has
-the `save state` / `load state` commands (below). For other processors nothing is saved; a jalv
-without the commands answers "error: invalid command", and zynthian doesn't ask that binary again.
+the `save state` / `load state` commands (below). For other processors nothing is saved. A
+pending state command ends only with its own `#STA>` reply; jalv's `error: ...` lines belong to
+other commands and are only logged. A jalv without the commands (or the `#STA> error` replies)
+leaves each state command to time out (`STATE_CMD_TIMEOUT`, 10 s) and nothing is saved.
 
 ### Where in the JSON
 
@@ -120,15 +122,22 @@ If needed later: an option per ZS3 (like `restore_midi_learn`) that stores `lv2_
 ZS3's processor entries, in the same format; `load_zs3()` restores it already, since it goes
 through `zynthian_processor.set_state()`.
 
-## jalv commands (fork hjanetzek/jalv, branch `state-commands`)
+## jalv commands (fork hjanetzek/jalv, its ZYNTHIAN.md)
 
 ```
 save state DIR    Save the plugin state as a preset bundle in DIR (manifest.ttl, state.ttl, the
                   plugin's files; without the values of notAutomatic ports)
-                  => "#STA> saved DIR" or "#STA> error saving state to DIR"
+                  => "#STA> saved DIR" or "#STA> error save state: REASON"
 load state PATH   Load a state saved with `save state' (PATH: the bundle directory or its
-                  state file) => "#STA> loaded FILE" or "#STA> error loading state from FILE"
+                  state file) => "#STA> loaded FILE" or "#STA> error load state: REASON"
+save preset [BANK_URI,]LABEL
+                  => "#PRS> URI (LABEL)" or "#STA> error save preset: REASON"
 ```
+
+The reader (`state_cmd_feedback()`) ties a `#STA>` reply to its command by its form (`saved` →
+`save state`, `loaded` → `load state`, `error CMD:` → CMD): a reply of another command (a late
+one after a timeout) doesn't end the wait. `error: ...` lines on stderr (read with stdout) can
+come before a state command's reply: stdout is flushed after each batch of commands.
 
 Paths may contain spaces (the rest of the line). `save state` uses `lilv_state_new_from_instance()`
 with the bundle as copy, link and save directory and `lilv_state_save(..., NULL, DIR, "state.ttl")`;

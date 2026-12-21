@@ -386,25 +386,44 @@ class zynthian_engine_jalv_base(zynthian_engine):
             case "#PRS>":
                 self.proc_parse_preset(line[6:])
             case "#STA>":
-                # Feedback of "save state" / "load state"
+                # Reply of a state command: "saved DIR", "loaded FILE", "error CMD: REASON"
                 self.state_cmd_feedback(line[6:])
             case "#GUI>":
                 # jalv.gtk3 -H (zynthian-jalv-gtk): the plugin GUI window was shown or hidden
                 self.native_gui_shown = line[6:].strip() == "shown"
             case _:
-                if line.startswith("error: invalid command"):
-                    # A jalv without "save state" / "load state"?
-                    self.state_cmd_feedback(None)
-                elif line == self.command_prompt:
+                # "error: ..." lines (stderr) are logged here: they never answer a state command
+                if line == self.command_prompt:
                     logging.debug(f"PROMPT {self.jackname} >")
                 elif line:
                     logging.debug(f"LOG {self.jackname} > " + line)
 
-    def state_cmd_feedback(self, result):
+    @staticmethod
+    def state_reply_command(reply):
+        """The state command a "#STA>" reply answers: "save state", "load state", "save preset" or
+        None (unknown reply)"""
+        if reply.startswith("saved "):
+            return "save state"
+        if reply.startswith("loaded "):
+            return "load state"
+        if reply.startswith("error ") and ":" in reply:
+            return reply[6:].split(":", 1)[0]
+        return None
+
+    def state_cmd_feedback(self, reply):
+        """A "#STA>" reply: resolves the pending state command it answers (state_cmd()), notes a
+        failed "save preset" (save_preset()); others are logged"""
+        cmd = self.state_reply_command(reply)
+        if cmd == "save preset":
+            logging.error(f"jalv {self.jackname}: can't save the preset => {reply}")
+            self.save_preset_failed = True
+            return
         done = getattr(self, "state_cmd_done", None)
-        if done and not done.is_set():
-            self.state_cmd_result = result
+        if cmd and done and not done.is_set() and cmd == getattr(self, "state_cmd_pending", None):
+            self.state_cmd_result = reply
             done.set()
+        else:
+            logging.warning(f"jalv {self.jackname}: state reply without its command => {reply}")
 
     def proc_parse_ctrl_value(self, line):
         parts = line.split("=")
@@ -1115,6 +1134,8 @@ class zynthian_engine_jalv(zynthian_engine_jalv_base):
         self.state_cmd_done = Event()
         self.state_cmd_done.set()
         self.state_cmd_result = None
+        self.state_cmd_pending = None  # "save state" / "load state" while state_cmd() waits
+        self.save_preset_failed = False
 
         if state_manager:
             self.eng_info = self.chain_manager.engine_info[eng_code]
@@ -1579,6 +1600,7 @@ class zynthian_engine_jalv(zynthian_engine_jalv_base):
 
         # Reset save_uri
         self.save_preset_uri = None
+        self.save_preset_failed = False
         # Send "save preset" command to jalv
         if self.save_bank[0]:
             cmd = f"save preset {self.save_bank[0]},{preset_name}"
@@ -1588,7 +1610,7 @@ class zynthian_engine_jalv(zynthian_engine_jalv_base):
         self.proc_cmd(cmd)
         # Wait for save preset feedback
         i = 0
-        while i < 20 and self.save_preset_uri is None:
+        while i < 20 and self.save_preset_uri is None and not self.save_preset_failed:
             sleep(0.1)
             i += 1
         return self.save_preset_uri
@@ -1599,25 +1621,24 @@ class zynthian_engine_jalv(zynthian_engine_jalv_base):
 
     STATE_CMD_TIMEOUT = 10
     STATE_FILES_MAX_SIZE = 16 * 1024 * 1024  # Larger states (e.g. samples) aren't saved
-    jalv_state_support = {}  # False for a jalv binary without "save state" / "load state"
 
     def state_cmd(self, cmd):
-        """Run jalv's "save state" / "load state" and wait for its feedback
+        """Run jalv's "save state" / "load state" and wait for its reply: a "#STA>" line for this
+        command ("saved DIR", "loaded FILE", "error save state: REASON", ...). Other output
+        ("error: ..." lines of other commands) doesn't end the wait.
 
-        Returns : the feedback ("saved DIR", "loaded FILE", "error ...") or None
+        Returns : the reply, or None (no jalv, or no reply in STATE_CMD_TIMEOUT)
         """
-        if self.jalv_state_support.get(self.command[0], True) is False or not self.proc:
+        if not self.proc:
             return None
+        self.state_cmd_pending = " ".join(cmd.split(" ", 2)[:2])
         self.state_cmd_result = None
         self.state_cmd_done.clear()
         self.proc_cmd(cmd)
         if not self.state_cmd_done.wait(self.STATE_CMD_TIMEOUT):
             self.state_cmd_done.set()
-            logging.error(f"jalv {self.jackname}: no feedback from '{cmd}'")
-            return None
-        if self.state_cmd_result is None:
-            logging.warning(f"'{self.command[0]}' has no state commands => plugin state not saved in snapshots")
-            self.jalv_state_support[self.command[0]] = False
+            logging.error(f"jalv {self.jackname}: no reply to '{cmd}'")
+        self.state_cmd_pending = None
         return self.state_cmd_result
 
     def get_plugin_state(self, processor):

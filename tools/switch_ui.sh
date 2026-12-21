@@ -114,13 +114,18 @@ if [ $distro = arch ]; then
 else
 	apk_opts=
 	[ -z "$repo" ] || apk_opts="--allow-untrusted --repository $repo"
-	# Back to the release: the testing variants of the zyncoder packages as conflicts ("!NAME" in
-	# the world file): a testing package that provides the release name at a higher version
-	# satisfies it, so apk would keep it (zyncoder-testing-dbg provides zyncoder-dbg at its own
-	# version). Adding the testing package later replaces its "!NAME".
+	# Away from testing: the testing packages as conflicts ("!NAME" in the world file). They provide
+	# their release names at their own version (nura-builds 57beac9), newer than the release build
+	# when built later, so a plain "apk add zynthian-ui zyncoder" keeps them as providers (checked
+	# 2026-12-21: switching testing -> qt left zynthian-ui-testing and zyncoder-testing installed).
+	# Adding a testing package later replaces its "!NAME".
 	neg=
 	[ -n "$t" ] || for p in "$@"; do
-		case $p in zyncoder*-dbg) neg="$neg !${p%-dbg}-testing-dbg" ;; zyncoder*) neg="$neg !$p-testing" ;; esac
+		case $p in
+			zynthian-ui*) neg="$neg !zynthian-ui-testing" ;;
+			zyncoder*-dbg) neg="$neg !${p%-dbg}-testing-dbg" ;;
+			zyncoder*) neg="$neg !$p-testing" ;;
+		esac
 	done
 	# Remove the current ones from the world file only (the kiosk package needs zynthian-ui, the UI
 	# zyncoder, so apk keeps them); adding the others replaces them in one transaction.

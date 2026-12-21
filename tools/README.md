@@ -26,7 +26,7 @@ docs, memory notes and other sessions use their paths. Shared shell helpers (`co
 - `sync_ui.sh`: copy this checkout's Python code into an installed zynthian-ui (`-R` restarts the UI)
 - `sync_anton.sh`: build and install Anton (libanton, AntonWidget) from a local checkout
 - `restart_ui.py`: the UI restart behind `sync_ui.sh -R`
-- `switch_ui.sh`: switch a device between the zynthian-ui packages
+- `switch_ui.sh`: switch a device or VM (Arch or Nura) between the zynthian-ui packages, zyncoder with them
 - `device_update.sh`: check Nura devices for updates and apply them
 - `zynctl.sh`: drive a UI over its websocket (CUIAs, screen state as text)
 - `zyninject.sh`: run a Python script inside the running zynthian

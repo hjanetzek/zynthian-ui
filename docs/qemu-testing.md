@@ -262,6 +262,7 @@ tools/vm_new.sh --owner WHO --purpose TEXT NAME
 tools/vm_new.sh list                  # all overlays, DISTRO column (--distro arch: only Arch's)
 tools/vm_new.sh ssh|port|stop|start|rm NAME   # an Arch overlay is recognised by its vm.env (VARIANT=, or BASE= in arch-base/arch-zynthian)
 tools/vm_new.sh --testing --owner WHO --purpose TEXT NAME   # + arch-builds' testing packages (dev work: below)
+tools/switch_ui.sh --vm NAME testing  # zynthian-ui-testing + zyncoder-testing; back: qt (below)
 tools/sync_ui.sh --vm NAME -R         # this checkout into /usr/share/zynthian/zynthian-ui, RESTART_UI
 tools/sync_ui.sh --vm NAME -r         # ... and a session restart (greetd; tinydm is its alias)
 tools/screenshot.sh --vm NAME out.png # grim in the cage session (or: arch-builds' vm.sh screenshot)
@@ -297,15 +298,29 @@ installed versions. Log: `NAME/testing.log`; `NAME/testing` records it (time, ve
 is rewritten by arch-builds' `vm.sh` at every start), `list` shows `[testing]` before the purpose.
 
 Discovery: the pacman group **`zynthian-testing`** (arch-builds' rule: every `*-testing` package
-provides and conflicts its release package and joins the group; today only `zynthian-ui-testing`,
-from zynthian-ui's branch `testing`, which CI builds from `dev`). Before the group is published:
-every arch-builds package named `*-testing`; the output says which was used. Also the separate
-testing repository **`[anton-ctrl-testing]`** (anton-ctrl from its testing branch, release package
-names; arch-builds `docs/ci.md`): `--testing` adds it above `[arch-builds]` in the VM's
-`/etc/pacman.conf`, so the upgrade takes anton-ctrl from there. Not included: `zynthian-ui-tomita`
+provides and conflicts its release package and joins the group; today `zynthian-ui-testing`,
+from zynthian-ui's branch `testing`, which CI builds from `dev`, and since 2026-12-21
+`zyncoder-testing`, zyncoder's branch `testing`, which zynthian-ui-testing depends on). Before
+the group is published: every arch-builds package named `*-testing`; the output says which was
+used. Also the separate testing repository **`[anton-ctrl-testing]`** (anton-ctrl from its
+testing branch, release package names; arch-builds `docs/ci.md`): `--testing` adds it above
+`[arch-builds]` in the VM's `/etc/pacman.conf`, so the upgrade takes anton-ctrl from there. Not included: `zynthian-ui-tomita`
 (upstream's Tk UI) and `[mdt-testing]` (the last pushed testing-* feature branch of mdt, not one
-integration line). Back to the release: a new overlay (or
-`yes | sudo pacman -S zynthian-ui`). Nura and ZynthianOS overlays refuse `--testing`.
+integration line). Back to the release: a new overlay, or `tools/switch_ui.sh --vm NAME qt`
+(zynthian-ui and zyncoder by name: zyncoder-testing provides zyncoder, so `pacman -S zynthian-ui`
+alone keeps it; by hand: arch-builds' `docs/test-vm.md` "Switching to the testing branches"). Nura
+and ZynthianOS overlays refuse `--testing`.
+
+`switch_ui.sh` (Arch and Nura, the target's package manager detected) only swaps the UI package and
+zyncoder with it: `testing` zynthian-ui-testing + zyncoder-testing, `qt` zynthian-ui + zyncoder,
+`tomita` zynthian-ui-tomita + zyncoder (`vangelis`: Nura only), the installed companions along
+(Nura: zyncoder-hw, zyncoder-dbg and their `-testing` variants), in one transaction, then the
+kiosk session restarts. Without an argument it prints what is installed. Unlike `--testing` it
+neither adds `[anton-ctrl-testing]` nor upgrades the other packages.
+Checked 2026-12-21 on an Arch overlay (base arch-zynthian-20261221-3) and a Nura overlay
+(zynthian-base-20261221): release → testing → release → tomita → release (Nura also vangelis and
+zyncoder-dbg), the versions and the UI process after each, the UI websocket up within seconds
+(vangelis: about 2 minutes).
 
 Checked 2026-12-20 (base arch-zynthian-20261219-2, no group yet): `vm_new.sh --testing` to ready
 29 s, zynthian-ui-testing 2610_git20261219233919-1 (dev d58711dfd) with `libzynmod.so` and
@@ -525,6 +540,7 @@ tools/screenshot.sh -V out.png  # the kiosk screen (once: ssh ... sudo apk add g
 tools/zyninject.sh -V ...       # run code inside the running zynthian (see the script)
 tools/thread_cpu.sh -V          # CPU per thread (not the Duet's numbers)
 tools/switch_ui.sh -V tomita    # upstream zynthian-ui (Tk) instead of the Qt UI, and back: qt
+                                # (zyncoder along: testing gets zyncoder-testing; none: installed)
 ```
 
 - Prefer `-R` over `-r`: `systemctl restart tinydm` restarts the compositor too (the window goes

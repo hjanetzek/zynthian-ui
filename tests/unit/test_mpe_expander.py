@@ -4,7 +4,8 @@ legato and input mode, the chain's local LFO/Random/Note/Envelope following it, 
 modulation chains' modulators mono, the routes through it, the chain's zmop on its own channel or,
 with MPE controller input, on all) and taken out again; the chain's settings and state; the synth's
 per-voice targets (offered with the expander only, renderer sources only, path renderer-mpe, a mono
-source as a global offset); reductions for mono targets (last, max, sum, mean); the loop check; the
+source as a global offset); reductions for mono targets (last, max, sum, mean); the loop check (the
+synth's CV outputs watched and bound, the driver's ports and the router's routes in the graph); the
 state round trip; the strip without a voice mode; the graph model's voices; the fallback without
 expander support; autoconnect's routes.
 
@@ -498,3 +499,182 @@ def test_a_local_envelope_runs_per_voice(world, manager, renderer, chains):
     manager.poly_changed()
     assert renderer.zm_exp.get(manager._r_zm[env.id][0]) == 0
     assert manager.is_poly_source(manager.get_source("zm:54:out"))
+
+
+# ---------------------------------------------------------------------------
+# The loop check with the synth's CV outputs, the router, the driver
+# ---------------------------------------------------------------------------
+
+def synth_cv_outputs(world, manager):
+    """The synth (processor 2) with two CV outputs, as AMYX Modal Synth's CV build (cv_out_1/2)"""
+    world.chain_manager.processors[2].engine.cv_out = [("cv_out_1", 0.0, 1.0), ("cv_out_2", 0.0, 1.0)]
+    manager.refresh_port_sources()
+    return [mod().PortSource.make_id(2, p) for p in ("cv_out_1", "cv_out_2")]
+
+
+def test_watching_leaves_out_the_cv_outputs_of_an_expanders_synth(world, manager, renderer, chains):
+    """The watch (the modulation screen, learn) used to give the synth's CV outputs renderer inputs;
+    with the expander feeding the synth that is a loop: they stay out, per-note modulation runs"""
+    inst, mc = chains
+    synth_ids = synth_cv_outputs(world, manager)
+    lfo_id = mod().PortSource.make_id(1, "sine")
+    manager.watch_sources()
+    manager.poly_changed()
+    # no expander yet: the synth's CV outputs are watched as any
+    assert set(synth_ids) <= set(manager._r_sources) and lfo_id in manager._r_sources
+    setup_poly(world, manager, chains)
+    assert renderer.expanders and manager.poly_refusal(1) == ""
+    assert manager.per_note_status(inst) == "4 voices"
+    assert not set(synth_ids) & set(manager._r_sources) and lfo_id in manager._r_sources
+    # per-note off: watched again
+    inst.per_note = False
+    manager.poly_changed()
+    assert set(synth_ids) <= set(manager._r_sources)
+
+
+def test_a_bound_cv_output_of_the_expanders_synth_is_refused(world, manager, renderer, chains):
+    """A real binding from the synth's CV output while the expander feeds it: renderer => synth =>
+    renderer; the binding is refused with the reason, per-note modulation runs"""
+    inst, mc = chains
+    synth_ids = synth_cv_outputs(world, manager)
+    lfo, rnd, note, cc = setup_poly(world, manager, chains)
+    rate = lfo.controllers_dict["rate"]
+    assert "per-note modulation feeds it" in manager.binding_refusal(manager.get_source(synth_ids[0]), rate)
+    # (stored anyway, e.g. from a snapshot: not rendered, the reason kept)
+    manager._set_bindings(manager.bindings + (mod().ModulationBinding(synth_ids[0], lfo.id, "rate", 0.3),))
+    key = (synth_ids[0], lfo.id, "rate")
+    assert renderer.expanders and manager.poly_refusal(1) == ""
+    assert "per-note modulation feeds it" in manager._r_loops[key] and key not in manager._r_bindings
+    assert synth_ids[0] not in manager._r_sources
+    # a CV input of another plugin (FX-01's) from the synth: the same
+    fx = world.chain_manager.processors[4]
+    fx.engine.cv_in = [("depth", 0.0, 1.0)]
+    z = manager.cv_target(4, "depth")
+    reason = manager.binding_refusal(manager.get_source(synth_ids[1]), z)
+    assert "SYN-01's CV output is bound as a source while per-note modulation feeds it" in reason
+    # per-note off: both render
+    inst.per_note = False
+    manager.poly_changed()
+    assert key in manager._r_bindings and manager.binding_refusal(manager.get_source(synth_ids[1]), z) == ""
+
+
+class JackPort:
+    def __init__(self, name, physical=False):
+        self.name, self.is_physical = name, physical
+
+
+class JackClient:
+    """get_ports / get_all_connections of a jack.Client over {output port: [input ports]}"""
+
+    def __init__(self, conns, physical=()):
+        self.conns = conns
+        self.physical = set(physical)
+        names = set(conns) | {p for v in conns.values() for p in v}
+        self.ports = {n: JackPort(n, n in self.physical) for n in names}
+        self.outputs = set(conns)
+
+    def get_ports(self, name_pattern="", is_output=False, **kw):
+        return [p for n, p in sorted(self.ports.items())
+                if n.startswith(name_pattern) and (not is_output or n in self.outputs)]
+
+    def get_all_connections(self, port):
+        return [self.ports[n] for n in self.conns.get(port.name, ())]
+
+
+# The Duet's graph (2026-12-21): the synth's audio reaches the driver ("system"), whose MIDI capture
+# feeds the router; the router's chain outputs feed the synths and zynsmf, zynsmf the router again
+DUET = {
+    "system:midi_capture_1": ["ZynMidiRouter:dev0_in"],
+    "ease-mpe:mpe_out": ["ZynMidiRouter:dev1_in"],
+    "ZynMidiRouter:ch0_out": ["zynsmf:midi_in", "SYN-01:midi_in"],
+    "ZynMidiRouter:ch1_out": ["zynsmf:midi_in", "Surge_XT-01:in"],
+    "ZynMidiRouter:step_out": ["zynseq:input"],
+    "ZynMidiRouter:dev1_out": ["ZynMidiRouter:seq_in"],
+    "zynseq:output": ["ZynMidiRouter:step_in"],
+    "zynsmf:midi_out": ["ZynMidiRouter:seq_in"],
+    "audio2midi:midi_out": ["ZynMidiRouter:dev2_in"],
+    "SYN-01:out_l": ["zynmixer_chan:input_00a"],
+    "SYN-01:cv_out_1": ["zynmod:cv_in_0"],
+    "zynmixer_chan:output_00a": ["zynmixer_bus:input_00a"],
+    "zynmixer_bus:output_00a": ["system:playback_1"],
+}
+DUET_PHYSICAL = ("system:midi_capture_1", "system:playback_1")
+
+
+def all_routed(zmop, zmip):
+    return 1
+
+
+def test_the_graph_ends_at_physical_ports():
+    m = mod()
+    g = m.jack_client_graph(exclude=("zynmod",), route_from=all_routed, jclient=JackClient(DUET, DUET_PHYSICAL))
+    assert "system" not in g.get("zynmixer_bus", set())
+    reach = m.ModulationManager._reachable(g, "SYN-01")
+    assert reach == {"SYN-01", "zynmixer_chan", "zynmixer_bus"}
+    # the router's ports are nodes: an input reaches the outputs routed from it
+    assert g["ZynMidiRouter:dev1_in"] >= {"ZynMidiRouter:ch0_out", "ZynMidiRouter:ch1_out"}
+    assert g["ZynMidiRouter:ch0_out"] == {"zynsmf", "SYN-01"}
+    assert g["ZynMidiRouter:dev1_out"] == {"ZynMidiRouter:seq_in"}
+    # without the physical flag the old false path: the synth's audio => system => the router
+    g = m.jack_client_graph(exclude=("zynmod",), route_from=all_routed, jclient=JackClient(DUET))
+    assert "ZynMidiRouter:ch0_out" in m.ModulationManager._reachable(g, "SYN-01")
+
+
+def test_router_routes_follow_the_zmops_inputs():
+    m = mod()
+    assert m.router_zmip_index("dev3_in") == 3 and m.router_zmip_index("seq_in") == 24
+    assert m.router_zmip_index("step_in") == 25 and m.router_zmip_index("ctrl_in") == 27
+    assert m.router_zmop_index("ch5_out") == 5 and m.router_zmop_index("dev0_out") == 19
+    assert m.router_zmop_index("step_out") == 17 and m.router_zmop_index("mystery") is None
+    routed = {(0, 1), (1, 1), (0, 24)}
+    routes = m.router_routes(["ZynMidiRouter:dev1_in", "ZynMidiRouter:dev2_in", "ZynMidiRouter:x_in"],
+                             ["ZynMidiRouter:ch0_out", "ZynMidiRouter:ch1_out", "ZynMidiRouter:y_out"],
+                             lambda zmop, zmip: 1 if (zmop, zmip) in routed else 0)
+    # (unknown ports: conservatively everything)
+    assert routes["ZynMidiRouter:dev1_in"] == {"ZynMidiRouter:ch0_out", "ZynMidiRouter:ch1_out",
+                                               "ZynMidiRouter:y_out"}
+    assert routes["ZynMidiRouter:dev2_in"] == {"ZynMidiRouter:y_out"}
+    assert len(routes["ZynMidiRouter:x_in"]) == 3
+
+
+def duet_manager(manager, chains, route_from, extra=None):
+    conns = dict(DUET)
+    conns.update(extra or {})
+    jc = JackClient(conns, DUET_PHYSICAL)
+    manager.graph_fn = lambda: mod().jack_client_graph(exclude=("zynmod",), route_from=route_from, jclient=jc)
+    inst, mc = chains
+    inst.midi_in, inst.zmop_index = ["ZynMidiRouter:ch0_out"], 0
+
+
+def test_no_false_loop_through_the_driver_or_the_router(world, manager, renderer, chains):
+    """The Duet's refusal ("SYN-01 feeds ZynMidiRouter"): through the driver's ports (audio out,
+    MIDI in) and through router inputs that aren't routed to the chain's zmop"""
+    inst, mc = chains
+    synth_cv_outputs(world, manager)
+    # the synth's audio into audio2midi, whose MIDI the router doesn't route to the synth's chain (zmop 0)
+    duet_manager(manager, chains, lambda zmop, zmip: 0 if zmip == 2 else 1,
+                 {"SYN-01:out_r": ["audio2midi:input"]})
+    manager.watch_sources()
+    lfo, rnd, note, cc = setup_poly(world, manager, chains)
+    assert renderer.expanders and manager.poly_refusal(1) == "", manager.poly_refusal(1)
+    # a local MIDI note modulator reads the chain's zmop: still no loop
+    assert manager._source_client(note.zm_sources[0]) == "ZynMidiRouter:ch0_out"
+
+
+def test_a_real_loop_through_the_router_is_refused(world, manager, renderer, chains):
+    inst, mc = chains
+    # the synth's audio into audio2midi, routed to the synth's chain: a real loop
+    duet_manager(manager, chains, all_routed, {"SYN-01:out_r": ["audio2midi:input"]})
+    setup_poly(world, manager, chains)
+    assert not renderer.expanders
+    assert manager.poly_refusal(1).startswith("feedback loop: SYN-01 feeds ZynMidiRouter:ch0_out")
+    # the synth's MIDI out (controller feedback) into the router's ctrl_in, routed to the chain
+    duet_manager(manager, chains, lambda zmop, zmip: 1 if zmip == 27 else 0,
+                 {"SYN-01:midi_out": ["ZynMidiRouter:ctrl_in"]})
+    manager.poly_changed()
+    assert not renderer.expanders and "feeds ZynMidiRouter:ch0_out" in manager.poly_refusal(1)
+    # not routed to the chain: runs
+    duet_manager(manager, chains, lambda zmop, zmip: 0 if zmip == 27 else 1,
+                 {"SYN-01:midi_out": ["ZynMidiRouter:ctrl_in"]})
+    manager.poly_changed()
+    assert renderer.expanders and manager.poly_refusal(1) == ""

@@ -240,9 +240,24 @@ tests by `tests/native/build_native.sh`. The Python wrapper is `zynlibs/zynmod/z
 
   The check runs at `add_binding()` and at every configuration: a loop closed later (a route
   changed) takes the binding out of the renderer (logged once) until it is gone.
+- **The graph's nodes** (`jack_client_graph()`): clients, with two refinements against false loops
+  (2026-12-21, the Duet: "AMYX feeds ZynMidiRouter" refused per-note modulation):
+  - **a connection into a physical port ends there:** the driver plays it and captures the next
+    period's input, so a driver client with outputs and inputs (jackd's `system`: audio playback
+    and MIDI capture; netjack's too) doesn't link a synth's audio to the router's MIDI input;
+  - **ZynMidiRouter's ports are nodes of their own** (`ZynMidiRouter:dev0_in`, `…:ch0_out`): an
+    input reaches the outputs routed from it (`lib_zyncore.zmop_get_route_from(zmop, zmip)`, the
+    port names mapped to zynmidirouter.h's ZMIP/ZMOP indices; the superset of the active-chain mode's
+    targets; unknown ports and no library: all). What the renderer reads from the router is the
+    chain's zmop port (`chain.midi_in`; an expander also its chain's MIDI tools), so audio → audio2midi
+    → a router input not routed to the chain is no loop; one routed to it is. A client-level graph
+    (the tests') with the router as one node `ZynMidiRouter` still matches every router port.
 - **Learn.** While a UI watches the sources (`watch_sources()`, the modulation screen and learn),
   every CV output that no renderer target reaches gets a renderer input, so its value shows and
-  moves; the others when bound.
+  moves; the others when bound. The synths of the per-note chains' expanders (requested ones too)
+  count as targets here: their CV outputs (AMYX Modal Synth's `cv_out_1/2`) aren't watched, since
+  renderer => synth => renderer would be a JACK loop. A watch input never counts in the loop checks
+  (they leave zynmod's own connections out).
 
 ### The UI
 
@@ -771,7 +786,10 @@ input"**; the reduction **mean**; chains without it run the same modulators mono
   stay mono** (shared by the voices; modulation chains are mono and shared). Refused when the synth
   feeds one of the renderer's sources (`poly_refusal(chain_id)`: a loop, e.g. a synth sending
   controller feedback to ZynMidiRouter; also "its synth has no MPE flag", "needs the modulation
-  renderer"); the synth counts as a renderer target in the CV loop check.
+  renderer"); the synth counts as a renderer target in the CV loop check. Its own CV outputs aren't
+  watched while an expander feeds it (above, "Learn"); bound as a source (into a CV input or a ZM
+  parameter) the binding is refused, per-note modulation runs: "feedback loop: <synth>'s CV output is
+  bound as a source while per-note modulation feeds it (that needs renderer stages)".
   `per_note_status(chain)` ("4 voices", "not running: …"), `processor_voices(proc)` (a per-voice
   modulator's voices, 0: mono), `expander_of(chain_id)`, `expander_info(chain_id)`.
 - **MIDI channels:** while the expander runs (`chain.set_mpe_expander(slot)`), `init_MPE` leaves the

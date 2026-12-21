@@ -326,6 +326,12 @@ An instrument chain whose synth has the MPE flag ("MPE synth" in its chain optio
 - **Mono targets from a per-voice source** (a per-note Envelope on a filter cutoff) read the voices
   by the binding's **reduction**: last (the newest note, default), max, sum or **mean** (the
   source options of the detail view).
+- **The synth's own CV outputs** (AMYX Modal Synth's `cv_out_1/2`): while per-note modulation feeds
+  the synth, the modulation screen doesn't show their values (watching them would close a JACK loop
+  through the renderer), and a binding from one of them is refused ("…'s CV output is bound as a
+  source while per-note modulation feeds it"); per-note modulation keeps running. Its audio reaching
+  the driver, or MIDI the router doesn't route to the chain, isn't a loop (zynmod.md "Graph order and
+  loops").
 - **Without the MPE flag** the entry says "needs an MPE synth" and its page offers the flag; the
   local modulators run mono there (also per note in the musical sense: the last note's envelope).
 - **Display:** the chain options "Per-note modulation (4 voices)...", the side pane "Per-note: 4

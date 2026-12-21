@@ -510,26 +510,104 @@ class ModulationBinding:
         return f"<ModulationBinding {self.source_id} -> {self.proc_id}/{self.symbol} {self.mode} {self.depth:+.3f}>"
 
 
-def jack_client_graph(exclude=()):
-    """{client: {clients its output ports connect to}} of the JACK graph (autoconnect's client), for
-    the renderer's loop check; {} without JACK"""
+ROUTER = "ZynMidiRouter"
+
+
+def router_node(port_name):
+    """The loop check's node of a port: ZynMidiRouter's ports are nodes of their own
+    ("ZynMidiRouter:ch0_out"), any other port's node is its client"""
+    client, _, short = port_name.partition(":")
+    return port_name if client == ROUTER and short else client
+
+
+def router_zmip_index(short):
+    """ZynMidiRouter's input index of a port (zynmidirouter.h ZMIP_*), None if unknown"""
+    if short.startswith("dev") and short.endswith("_in"):
+        try:
+            return int(short[3:-3])
+        except ValueError:
+            return None
+    return {"seq_in": 24, "step_in": 25, "ctrl_in": 27}.get(short)
+
+
+def router_zmop_index(short):
+    """ZynMidiRouter's output index of a port (zynmidirouter.h ZMOP_*), None if unknown"""
     try:
-        import zynautoconnect
-        jclient = zynautoconnect.zynthian_autoconnect.jclient
-    except Exception:
-        return {}
+        if short.startswith("ch") and short.endswith("_out"):
+            return int(short[2:-4])
+        if short.startswith("dev") and short.endswith("_out"):
+            return 19 + int(short[3:-4])
+    except ValueError:
+        return None
+    return {"mod_out": 16, "step_out": 17, "ctrl_out": 18}.get(short)
+
+
+def router_routes(in_ports, out_ports, route_from=None):
+    """{input node: {output nodes}} inside ZynMidiRouter: an input reaches the outputs routed from it
+    (lib_zyncore.zmop_get_route_from(zmop, zmip), the superset of the active-chain mode's targets);
+    an input or output whose index is unknown, or without the library, reaches / is reached by all"""
+    if route_from is None:
+        try:
+            from zyncoder.zyncore import lib_zyncore
+            route_from = lib_zyncore.zmop_get_route_from
+        except Exception:
+            route_from = None
+    routes = {}
+    for ip in in_ports:
+        zmip = router_zmip_index(ip.split(":", 1)[1])
+        outs = set()
+        for op in out_ports:
+            zmop = router_zmop_index(op.split(":", 1)[1])
+            hit = True
+            if route_from is not None and zmip is not None and zmop is not None:
+                try:
+                    hit = route_from(zmop, zmip) > 0
+                except Exception:
+                    hit = True
+            if hit:
+                outs.add(op)
+        routes[ip] = outs
+    return routes
+
+
+def jack_client_graph(exclude=(), route_from=None, jclient=None):
+    """{node: {nodes its outputs connect to}} of the JACK graph (autoconnect's client), for the
+    renderer's loop check; {} without JACK. A node is a client, except ZynMidiRouter's ports (one
+    node each, its inputs connected to the outputs routed from them: router_routes()). Connections
+    into physical ports end there: the driver plays them and captures the next period's input, so
+    "system" (audio out, MIDI in) doesn't close a loop in a cycle"""
+    if jclient is None:
+        try:
+            import zynautoconnect
+            jclient = zynautoconnect.zynthian_autoconnect.jclient
+        except Exception:
+            return {}
     if jclient is None:
         return {}
     graph = {}
+    rin, rout = set(), set()
     try:
         for port in jclient.get_ports(is_output=True):
             a = port.name.split(":", 1)[0]
             if a in exclude:
                 continue
+            na = router_node(port.name)
+            if na != a:
+                rout.add(na)
             for dst in jclient.get_all_connections(port):
                 b = dst.name.split(":", 1)[0]
-                if b != a and b not in exclude:
-                    graph.setdefault(a, set()).add(b)
+                if b in exclude or getattr(dst, "is_physical", False):
+                    continue
+                nb = router_node(dst.name)
+                if nb != b:
+                    rin.add(nb)
+                if nb != na:
+                    graph.setdefault(na, set()).add(nb)
+        if rin:
+            rout |= {router_node(p.name) for p in jclient.get_ports(ROUTER + ":", is_output=True)}
+            for ip, outs in router_routes(sorted(rin), sorted(rout), route_from).items():
+                if outs:
+                    graph.setdefault(ip, set()).update(outs)
     except Exception as e:
         logging.warning(f"Can't read the JACK graph => {e}")
     return graph
@@ -1787,6 +1865,9 @@ class ModulationManager:
             if key is not None and self._target_sources(key, False, exclude=source.id):
                 return ("a Lua Source lane modulates this controller (one writer per controller: remove that "
                         "binding first)")
+            if native and self._source_client(source) in self._r_extra_targets:
+                return (f"feedback loop: {self._source_client(source)}'s CV output is bound as a source while "
+                        f"per-note modulation feeds it (that needs renderer stages)")
             return self._zm_cycle_reason(source, zctrl)
         if not cv_target:
             if self._ring_engine(zctrl) is None:
@@ -1993,10 +2074,37 @@ class ModulationManager:
         proc = self._zm_proc(source)
         if proc is not None:
             spec = self.zm_midi_spec(proc)
-            return "ZynMidiRouter" if spec and spec[0] == "chain" else f"zm:{proc.id}"
+            if spec and spec[0] == "chain":
+                nodes = self._chain_midi_nodes(getattr(proc, "chain", None), tools=False)
+                return sorted(nodes)[0] if nodes else ROUTER
+            return f"zm:{proc.id}"
         info = self._port_info(source.proc, "cv_out", source.port)
         port = info.get("port") if info else None
         return port.split(":", 1)[0] if port else f"proc:{source.proc}"
+
+    @staticmethod
+    def _chain_midi_nodes(chain, tools=True):
+        """The loop check's nodes of what a chain's MIDI comes from: its zmop's port
+        ("ZynMidiRouter:ch0_out", chain.midi_in), with tools its MIDI tools' clients (an expander
+        reads the last one); ZynMidiRouter as a whole if unknown"""
+        nodes = {router_node(p) for p in (getattr(chain, "midi_in", None) or ()) if isinstance(p, str)}
+        if tools:
+            for slot in getattr(chain, "midi_slots", None) or ():
+                for proc in slot:
+                    try:
+                        name = proc.get_jackname(True)
+                    except Exception:
+                        name = None
+                    if name:
+                        nodes.add(name.split(":", 1)[0])
+        return nodes or {ROUTER}
+
+    @staticmethod
+    def _hits(reach, nodes):
+        """The nodes reach contains; a ZynMidiRouter port also when reach has the router as a whole (a
+        client-level graph, the tests')"""
+        return {n for n in nodes
+                if n in reach or (ROUTER in reach and isinstance(n, str) and n.startswith(ROUTER + ":"))}
 
     def _target_client(self, zctrl):
         port = getattr(zctrl, "port", None)
@@ -2042,9 +2150,12 @@ class ModulationManager:
         # (the synths the MPE expanders feed are the renderer's targets too)
         targets = {t for _, t in pairs} | {tgt_client} | set(self._r_extra_targets)
         for t in sorted(targets):
-            hit = self._reachable(graph, t) & sources
+            hit = self._hits(self._reachable(graph, t), sources)
             if hit:
                 s = sorted(hit)[0]
+                if s == t and t in self._r_extra_targets:
+                    return (f"feedback loop: {t}'s CV output is bound as a source while per-note modulation feeds "
+                            f"it (that needs renderer stages)")
                 if s == t:
                     return (f"feedback loop: {t} would be a CV source and a CV target of the renderer at once "
                             f"(one of the links would be a period late)")
@@ -2111,18 +2222,9 @@ class ModulationManager:
 
         # JACK clients the renderer reads besides the CV bindings' sources: ZynMidiRouter (a modulation
         # chain's zmop) for modulators taking notes, the CV outputs modulating ZM parameters
-        extra = set()
-        for proc in want_z.values():
-            spec = self.zm_midi_spec(proc)
-            if spec and spec[0] == "chain":
-                extra.add("ZynMidiRouter")
-        for b in self.bindings:
-            source = self.sources.get(b.source_id)
-            if zm_param(b) and self._is_cv_source(source) and src_port(source)[0]:
-                extra.add(self._source_client(source))
-
         # Per-note modulation (docs/zynmod.md "Per-note modulation"): the chains' expanders; each reads its
-        # chain's MIDI (ZynMidiRouter) and feeds its synth, which is then a target of the renderer
+        # chain's MIDI (its zmop's router port, its MIDI tools) and feeds its synth, which is then a target of
+        # the renderer
         want_x = {}     # chain id => (chain, synth processor, (voices, legato, input mode))
         if hasattr(r, "add_expander"):
             for cid, (ichain, voices, legato, mode) in self.poly_configs().items():
@@ -2131,12 +2233,35 @@ class ModulationManager:
 
         def synth_client(proc):
             try:
-                return proc.get_jackname(True) or getattr(proc.engine, "jackname", None) or f"proc:{proc.id}"
+                name = proc.get_jackname(True) or getattr(proc.engine, "jackname", None) or f"proc:{proc.id}"
             except Exception:
                 return f"proc:{getattr(proc, 'id', None)}"
-        if want_x:
-            extra.add("ZynMidiRouter")
-        self._r_extra_targets = frozenset(synth_client(x[1]) for x in want_x.values())
+            return name.split(":", 1)[0]
+        # (the synths of all requested expanders: a refused one's too, so that the watch doesn't flap)
+        x_synths = frozenset(synth_client(x[1]) for x in want_x.values())
+        self._r_extra_targets = x_synths
+
+        extra = set()
+        for proc in want_z.values():
+            spec = self.zm_midi_spec(proc)
+            if spec and spec[0] == "chain":
+                extra |= self._chain_midi_nodes(getattr(proc, "chain", None), tools=False)
+        for rank, b in enumerate(self.bindings):
+            source = self.sources.get(b.source_id)
+            if zm_param(b) and self._is_cv_source(source) and src_port(source)[0]:
+                client = self._source_client(source)
+                if client in x_synths:
+                    # its synth's CV output into the renderer while an expander feeds the synth: a loop
+                    key = (b.source_id, b.proc_id, b.symbol)
+                    loops[key] = (f"feedback loop: {client}'s CV output is bound as a source while per-note "
+                                  f"modulation feeds it (that needs renderer stages)")
+                    if key not in self._r_loops:
+                        logging.warning(f"Modulation {b.source_id} => {b.proc_id}/{b.symbol} not rendered: "
+                                        f"{loops[key]}")
+                    continue
+                extra.add(client)
+        for ichain, synth, cfg in want_x.values():
+            extra |= self._chain_midi_nodes(ichain)
         self._r_extra_clients = frozenset(extra)
 
         for rank, b in enumerate(self.bindings):
@@ -2176,7 +2301,9 @@ class ModulationManager:
             src_clients = {self._source_client(source) for source, _ in want_s.values()} | extra
             for mcid, (ichain, synth, cfg) in list(want_x.items()):
                 client = synth_client(synth)
-                hit = (self._reachable(graph, client) - {client}) & src_clients
+                # (the synth's own CV outputs aren't among them: bound ones are refused above, watched ones
+                # are left out of the watch)
+                hit = self._hits(self._reachable(graph, client) - {client}, src_clients)
                 if hit:
                     xrefused[mcid] = (f"feedback loop: {client} feeds {sorted(hit)[0]}, which the modulation renderer "
                                       f"reads, so the MPE expander can't feed it")
@@ -2249,7 +2376,7 @@ class ModulationManager:
         want_pt = {}    # (proc_id, symbol) => zctrl
         zedges = {}     # proc id => {proc ids whose outputs its parameters read}
         for rank, b in enumerate(self.bindings):
-            if not zm_param(b):
+            if not zm_param(b) or (b.source_id, b.proc_id, b.symbol) in loops:
                 continue
             source = self.sources.get(b.source_id)
             ok, sport = src_port(source)
@@ -2312,7 +2439,7 @@ class ModulationManager:
                 order_port = engine.timed_automation_order_port() \
                     if hasattr(engine, "timed_automation_order_port") else None
                 client = order_port.split(":", 1)[0] if order_port else getattr(engine, "jackname", None)
-                fed = self._reachable(graph, client) & src_clients if order_port else set()
+                fed = self._hits(self._reachable(graph, client), src_clients) if order_port else set()
                 edge = bool(order_port) and not fed
                 want_a[id(engine)] = (engine, engine.timed_automation_fd(), getattr(engine, "tpi_generation", 0),
                                       order_port, edge)
@@ -2338,6 +2465,10 @@ class ModulationManager:
             for engine, fd, gen, order_port, edge in want_a.values():
                 if edge:
                     fed |= self._reachable(graph, order_port.split(":", 1)[0])
+            # the synths the expanders feed (requested ones too): their CV outputs into the renderer would
+            # close a loop (renderer => synth => renderer)
+            for client in x_synths:
+                fed |= self._reachable(graph, client)
             n_cv = sum(1 for _, port in want_s.values() if port is not None)
             for source in self.sources.values():
                 if n_cv >= zynmod.MAX_CV_IN:

@@ -1640,6 +1640,14 @@ class zynthian_chain_manager:
             elif eng_code != 'None':
                 logging.error(f"Engine '{eng_code}' not found!")
             return None
+        if eng_code in ("MI", "MR") and chain_id is not None and self.chains[chain_id].zynmixer_proc is not None:
+            # One mixer strip per chain: a new synth gets its MI strip right away (_add_mixer_strip),
+            # so the UI flow's own "MI" after it finds it there
+            strip = self.chains[chain_id].zynmixer_proc
+            if strip.eng_code == eng_code:
+                return strip
+            logging.error(f"Chain {chain_id} has a mixer strip ({strip.eng_code}) already!")
+            return None
         if proc_id is None:
             proc_id = self.get_available_processor_id()
             send_signal = True
@@ -1727,6 +1735,10 @@ class zynthian_chain_manager:
         # A MIDI chain that got a mixer strip (a synth) mutes by its strip from now on
         self.update_midi_mutes()
 
+        # A new processor that makes sound gets the chain's mixer strip: no chain is left with a silent synth
+        if send_signal:
+            self._add_mixer_strip(chain, processor, fast_refresh)
+
         # Signal processor creation, except when creating from state (loading snapshot)
         if send_signal:
             zynsigman.send_queued(zynsigman.S_CHAIN_MAN, zynsigman.SS_ADD_PROCESSOR)
@@ -1734,6 +1746,22 @@ class zynthian_chain_manager:
 
         # Success!! => Return processor
         return processor
+
+    def _add_mixer_strip(self, chain, processor, fast_refresh=True):
+        """Give an instrument chain the "MI" mixer strip when a new processor in its synth slots
+        (MIDI Synth, Audio Generator, Special: what the add-chain flow gives a strip) goes into it
+        and it has none: its audio reaches zynmixer and Main. Not for Main, a mixbus (MR), a
+        modulation chain or a modulator. Processors loaded from a snapshot (with their ids) don't
+        come here: a snapshot keeps its strips as saved."""
+        if chain.chain_id == 0 or chain.zynmixer_proc is not None or chain.is_modulation():
+            return None
+        if processor.type == "Modulator" or not any(processor in slot for slot in chain.synth_slots):
+            return None
+        logging.debug(f"Chain {chain.chain_id}: adding the mixer strip for {processor.eng_code}")
+        strip = self.add_processor(chain.chain_id, "MI", fast_refresh=fast_refresh)
+        if strip is not None:
+            zynautoconnect.request_audio_connect(fast_refresh)
+        return strip
 
     def reload_processor(self, processor):
         """Reload a processor: stop its engine and start the same engine again, keeping its

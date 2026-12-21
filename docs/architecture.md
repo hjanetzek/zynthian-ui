@@ -365,6 +365,17 @@ from all devices + step/seq/int, sets the active chain), `remove_chain` (:393-48
 `set_active_chain_by_id` (:979-1013: `lib_zyncore.set_active_chain(zmop)`, zynseq channel,
 `SS_SET_ACTIVE_CHAIN`).
 
+#### The mixer strip of a sound-making chain
+
+A new processor that lands in a chain's synth slots (MIDI Synth, Audio Generator, Special) gets the
+chain's "MI" mixer strip from `add_processor` itself (`_add_mixer_strip`) when the chain has none: its
+audio reaches zynmixer and Main whatever made it (the add-chain flow, a script, a driver). Adding a
+strip to a chain that has one returns that strip ("MI" again, as the add-chain flow does after the
+synth) or refuses another kind. Not for Main, mixbuses, modulation chains or modulators; MIDI-only
+chains and audio effects alone stay as they are. Processors restored from a snapshot (with their ids)
+don't get one: a snapshot loads as saved, a strip-less chain from an old script stays strip-less
+(remake it: `tools/performance/`).
+
 #### Synths with audio inputs
 
 A synth slot gets the chain's audio input when its processor has audio inputs: a "MIDI Synth" or

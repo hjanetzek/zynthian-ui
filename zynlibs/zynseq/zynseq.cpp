@@ -2469,7 +2469,7 @@ int32_t getEventDataAt(uint32_t index, StepEvent* data){
     if (g_pPattern) {
         StepEvent* ev = g_pPattern->getEventAt(index);
         if (ev) {
-            memcpy((void *)data, ev, sizeof(StepEvent));
+            *data = *ev; // StepEvent's assignment, not memcpy
             return index;
         }
     }
@@ -2480,7 +2480,7 @@ int32_t getBufferEventDataAt(uint32_t index, StepEvent* data){
     if (g_pPattern) {
         StepEvent* ev = g_pPatternBuffer->getEventAt(index);
         if (ev) {
-            memcpy((void *)data, ev, sizeof(StepEvent));
+            *data = *ev; // StepEvent's assignment, not memcpy
             return index;
         }
     }

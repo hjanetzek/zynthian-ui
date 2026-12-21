@@ -339,7 +339,7 @@ int32_t Pattern::getNoteData(uint32_t step, uint8_t note, StepEvent* data) {
     for (index = 0; index < m_vEvents.size(); ++index) {
         StepEvent* ev = m_vEvents[index];
         if (ev->getPosition() == step && ev->getCommand() == MIDI_NOTE_ON && ev->getValue1start() == note) {
-            memcpy(data, ev, sizeof(StepEvent));
+            *data = *ev; // StepEvent's assignment: not memcpy, it isn't trivially copyable
             return index;
         }
     }
@@ -351,9 +351,17 @@ int32_t Pattern::setNoteData(uint32_t step, uint8_t note, StepEvent* data) {
     for (index = 0; index < m_vEvents.size(); ++index) {
         StepEvent* ev = m_vEvents[index];
         if (ev->getPosition() == step && ev->getCommand() == MIDI_NOTE_ON && ev->getValue1start() == note) {
-            uint8_t pos = sizeof(uint32_t) + 2 * sizeof(float) + 2 * sizeof(uint8_t);
-            size_t end = offsetof(StepEvent, m_nLanes);
-            memcpy((uint8_t *)ev + pos, (uint8_t *)data + pos, end - pos);
+            // All but the note's place (position, offset, duration, command, note) and its lanes
+            ev->m_nValue2start = data->m_nValue2start;
+            ev->m_nValue1end = data->m_nValue1end;
+            ev->m_nValue2end = data->m_nValue2end;
+            ev->m_nStutterSpeed = data->m_nStutterSpeed;
+            ev->m_nStutterVelfx = data->m_nStutterVelfx;
+            ev->m_nStutterRamp = data->m_nStutterRamp;
+            ev->m_nPlayFreq = data->m_nPlayFreq;
+            ev->m_nStutterFreq = data->m_nStutterFreq;
+            ev->m_fPlayChance = data->m_fPlayChance;
+            ev->m_fStutterChance = data->m_fStutterChance;
             // The lanes id comes along only while it names a set (a copy kept by Python, e.g. to put a
             // note back after removing it): a stale id must not point the note at a reused one
             if (noteLanesValid(data->m_nLanes))

@@ -115,6 +115,10 @@ zs3:
   - {title: Dry, controls: {reverb/mix: 0.1}}
 ```
 
+- **MIDI-out chains** (an external MPE device, docs/zynmod.md "External MPE devices"): `midi_out: [PORT, ...]`
+  instead of `synth` (JACK MIDI input port names or aliases; a device that isn't there is a warning, the snapshot
+  loads without it); no effects, controls or mixer. `per_note` adds `bend_range` and `master_bend_range`
+  (semitones, default 48 and 2); the per-voice targets are the chain's: `<chain id>/mpe:pressure`.
 - **Effects:** a string is a plugin (`effects: [JV/AMYX Plate Reverb]`); ids default to `<chain>.fx1`, ...
 - **Modulators:** `kind` (a ZM kind: LFO, Random, CC, Note, Envelope, Slew, Lanes) or `plugin` (an LV2
   modulator); a `Lanes` modulator's outputs `lane1`..`lane4` are the pattern's clip lanes per note (bind them as

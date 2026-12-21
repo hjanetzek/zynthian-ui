@@ -7,6 +7,8 @@ in sequencer clocks (1920 per beat), and the result is checked on the MIDI that 
 Timing at 120 BPM and the default 4 steps per beat: 1 beat = 24000 frames @48 kHz, 1 step = 6000 frames.
 """
 
+import ctypes
+
 import jack
 import pytest
 
@@ -180,6 +182,18 @@ def test_plays_the_pattern_on_the_track_channel_with_exact_timing(song, rig):
     assert on2 - on1 == 2 * STEP                                    # note at step 2
     assert off1 - on1 == pytest.approx(STEP, abs=40)               # 1 step long (note-off just before the step end)
     assert off2 - on2 == pytest.approx(2 * STEP, abs=40)            # 2 steps long
+
+
+def test_skipped_notes_and_repeated_cc_values_send_nothing(song, rig):
+    """A note skipped by its play chance and a CC whose interpolated value doesn't change are not played: nothing
+    goes out for them (Track::getEvent marks them with command 0xFE, which went out as Active Sensing)."""
+    song.setNotePlayChance.argtypes = [ctypes.c_uint32, ctypes.c_uint8, ctypes.c_float]
+    song.setNotePlayChance(2, 62, 0.0)                              # never plays
+    song.setInterpolateCC(7, True)
+    assert song.addControl(1, 7, 64, 64, 1.0, 0.0)                  # one value, interpolated over a step
+    song.setPlayState(*SEQ0, STARTING)
+    rig.run(3.0)
+    assert [d for _, d in rig.events()] == [bytes([0x93, 60, 100]), bytes([0x83, 60, 0]), bytes([0xB3, 7, 64])]
 
 
 def test_play_state_and_jack_transport_follow_the_sequence(song, rig):

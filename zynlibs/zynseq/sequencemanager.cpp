@@ -291,7 +291,9 @@ uint8_t SequenceManager::clock(uint32_t nTime, EvSchedule* pSchedule, bool bSync
             if (nEventType & CLOCK_TRIG_MIDI) {
                 // A step event so iterate all step events starting on this tick
                 while (SEQ_EVENT* pEvent = pSequence->getEvent())
-                    pSchedule->map.emplace(pEvent->time, *pEvent);
+                    // 0xFE: a skipped event (play frequency / chance, repeated CC value) => nothing to send
+                    if (pEvent->msg.command != 0xFE)
+                        pSchedule->map.emplace(pEvent->time, *pEvent);
             }
             if (nEventType & CLOCK_TRIG_TEMPO) {
                 // Tempo change

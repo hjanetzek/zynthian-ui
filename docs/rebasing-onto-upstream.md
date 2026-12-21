@@ -160,6 +160,13 @@ right on tomita. Check that it applies there alone (`git merge-tree --write-tree
 origin/tomita C`); if it needs another upstream commit, it goes right after that one. The dated table of
 2026-11-29 and its todo editor are in zynthian-stuff `history/strand01-order-2026-11-29.md`.
 
+**zyncoder alongside** (since 2026-12-21, the user). The fork's zyncoder has two branches like
+zynthian-ui: `testing` (packaged as `zyncoder-testing`, in the zynthian-testing group) gets new
+zyncoder work first and is what dev and CI's testing runs build against; `ease` (packaged as
+`zyncoder`) is the release branch that main and the strand PRs build against. A placement that
+moves zynthian-ui commits needing newer zyncoder exports into main also fast-forwards zyncoder's
+`ease` to the zyncoder commits they need (and gets zyncoder packaged before main is pushed).
+
 **Features on dev, then down** (since 2026-12-20, the user). Several features are worked on in
 parallel, so dev marks where each feature ends: a local branch **`feature/NAME`** at the last
 commit of the feature's segment (its commits: those after the previous marker, or main); a feature

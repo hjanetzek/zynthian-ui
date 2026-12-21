@@ -314,11 +314,14 @@ static int onJackProcess(jack_nframes_t nFrames, void* notused) {
     jack_nframes_t nNow                    = jack_last_frame_time(g_pJackClient);
     jack_transport_state_t nTransportState = jack_transport_query(g_pJackClient, &transport_position);
 
-    // Handle change of tempo
-    if (nPreviousTransportState != nTransportState || transport_position.beats_per_minute != dBeatsPerMinute && transport_position.beats_per_minute > 0) {
-        dBeatsPerMinute = transport_position.beats_per_minute;
-        if (dBeatsPerMinute)
+    // Handle change of tempo: only from a timebase master (BBT valid); without one the BBT fields are undefined
+    // (libjack's locate leaves them uninitialised, e.g. 6.9e-310 BPM: an endless quarter note, the song ends at once)
+    bool bTempo = (transport_position.valid & JackPositionBBT) && transport_position.beats_per_minute > 0;
+    if (nPreviousTransportState != nTransportState || bTempo && transport_position.beats_per_minute != dBeatsPerMinute) {
+        if (bTempo) {
+            dBeatsPerMinute               = transport_position.beats_per_minute;
             g_nMicrosecondsPerQuarterNote = 60000000.0 / dBeatsPerMinute;
+        }
         onJackSamplerate(g_nSamplerate, 0);
     }
     // Handle change of transport state
@@ -604,8 +607,9 @@ void startRecording() {
 
     jack_position_t transport_position;
     jack_transport_state_t nTransportState = jack_transport_query(g_pJackClient, &transport_position);
-    double dBeatsPerMinute                 = transport_position.beats_per_minute;
-    g_nMicrosecondsPerQuarterNote          = 60000000.0 / dBeatsPerMinute;
+    // The tempo of the timebase master; without one (BBT not valid) the current tempo
+    if ((transport_position.valid & JackPositionBBT) && transport_position.beats_per_minute > 0)
+        g_nMicrosecondsPerQuarterNote = 60000000.0 / transport_position.beats_per_minute;
     g_dRecorderTicksPerFrame = double(g_pRecorderSmf->getTicksPerQuarterNote()) / ((double(g_nMicrosecondsPerQuarterNote) / 1000000) * double(g_nSamplerate));
     addTempo(g_pRecorderSmf, 0, 60000000.0 / g_nMicrosecondsPerQuarterNote);
     g_bRecording = true;

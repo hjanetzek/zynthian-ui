@@ -139,6 +139,27 @@ def test_playback_stops_by_itself_at_the_end_of_the_song(player, rig):
     assert lib.getPlayState() == STOPPED
 
 
+def test_playback_ignores_the_tempo_of_a_position_without_bbt(player, rig):
+    """Without a timebase master the position's BBT fields are not valid and undefined: libjack's locate leaves them
+    uninitialised (seen on jackd 1.9.21: 6.9e-310 BPM, which made the song end in its first cycle). The player keeps
+    its tempo (the song lasts 1 s)."""
+    lib = player.lib
+
+    def timebase(state, blocksize, pos, new_pos):
+        pos.valid = 0
+        pos.beats_per_minute = 1e-300
+    rig.jack.set_timebase_callback(timebase)
+    try:
+        lib.startPlayback()
+        rig.jack.transport_start()
+        rig.run(0.5)
+        assert lib.getPlayState() == PLAYING
+        rig.run(1.0)
+        assert lib.getPlayState() == STOPPED
+    finally:
+        rig.jack.release_timebase()
+
+
 def test_loop_restarts_the_song(player, rig):
     lib = player.lib
     lib.setLoop(True)

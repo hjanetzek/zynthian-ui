@@ -322,6 +322,75 @@ def test_mpe_expander_through_jack(rig, jack_server):
         midi.close()
 
 
+def setup_events(got, ch_count):
+    """The device setup in a recording: [start index of each MCM + RPN 0 block] (5 + 6 x channels events)"""
+    data = [d for _, d in got]
+    mcm = [b"\xb0\x65\x00", b"\xb0\x64\x06"]
+    return [i for i in range(len(data) - 1) if data[i:i + 2] == mcm and len(data) >= i + 5 + 6 * ch_count]
+
+
+def test_mpe_expander_to_a_device_port(rig, jack_server):
+    """An external MPE device (a MIDI-out chain): a JACK client's MIDI input stands in for it. The setup
+    (MCM, then RPN 0 on the master and each member channel) once when it gets connected and again after a
+    reconnect; the notes on their member channels at their own frames (0 frames late); the pitch coded with
+    the device's bend range"""
+    r, src, rec, runner = rig
+    midi = MidiSource(jack_server, "zyntest_dev_midi")
+    dev = Recorder(jack_server, "zyntest_mpe_device", midi_ports=("in",))
+    midi.activate()
+    dev.activate()
+    try:
+        x = r.add_expander()
+        for k, v in (("voices", 3), ("step", 64), ("send_bend", 1), ("bend_range", 24), ("master_bend_range", 2)):
+            r.set_expander_param(x, k, v)
+        t = r.add_mpe_target(x, zynmod.MPE_PITCH, 0, linear_map(-12.0, 12.0), 3.0)
+        assert min(x, t) >= 0 and r.commit(500) == 0
+        pin, pout = r.expander_ports(x)
+        midi.client.connect(midi.port, pin)
+        record(rec, runner, jack_server.period * 4)
+        dev.client.connect(pout, dev.midi_ports["in"])
+        r.gc()
+        p = jack_server.period
+        record(rec, runner, p * 4)
+        got = list(dev.midi["in"])
+        blocks = setup_events(got, 4)
+        assert len(blocks) == 1, got[:12]
+        i = blocks[0]
+        data = [d for _, d in got]
+        assert data[i:i + 5] == [b"\xb0\x65\x00", b"\xb0\x64\x06", b"\xb0\x06\x03", b"\xb0\x65\x7f",
+                                 b"\xb0\x64\x7f"]
+        rpn = data[i + 5:i + 5 + 24]
+        assert [d for d in rpn if d[1] == 6] == [b"\xb0\x06\x02", b"\xb1\x06\x18", b"\xb2\x06\x18",
+                                                  b"\xb3\x06\x18"]
+        assert len({f for f, _ in got[i:i + 29]}) == 1      # one frame: the cycle's first
+        # notes: at their frames on member channels, the pitch over 24 semitones
+        cycles = record(rec, runner, p)
+        f0 = cycles[-1][0] + 8 * p
+        notes = [(f0 + 5, 60), (f0 + p - 1, 64), (f0 + 2 * p + 33, 67)]
+        midi.schedule([(f, bytes([0x90, n, 90])) for f, n in notes])
+        record(rec, runner, p * 14)
+        assert midi.late == 0
+        ons = [(f, d) for f, d in dev.midi["in"] if d[0] & 0xF0 == 0x90]
+        assert ons == [(f, bytes([0x91 + k, n, 90])) for k, (f, n) in enumerate(notes)]
+        bend = next(d for f, d in dev.midi["in"] if f == notes[0][0] and d[0] == 0xE1)
+        assert (bend[1] | (bend[2] << 7)) == 8192 + 1024    # +3 semitones of 24
+        # unplugged and plugged in again: the setup again, once
+        n_before = len(dev.midi["in"])
+        dev.client.disconnect(pout, dev.midi_ports["in"])
+        r.gc()
+        record(rec, runner, p * 2)
+        dev.client.connect(pout, dev.midi_ports["in"])
+        r.gc()
+        record(rec, runner, p * 4)
+        again = list(dev.midi["in"])[n_before:]
+        assert len(setup_events(again, 4)) == 1, again[:12]
+        info = r.expander_info(x)
+        assert info["dropped"] == 0 and info["connected"] == 1 and info["mcm_sent"] >= 2
+    finally:
+        dev.close()
+        midi.close()
+
+
 RT_CHILD = r"""
 import ctypes, json, os, sys, time
 sys.path.insert(0, os.environ["ZYN_UI"])

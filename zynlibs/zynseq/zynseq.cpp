@@ -395,6 +395,8 @@ void updateJackPosition() {
     Schedule holds events, indexed by their scheduled execution time in frames since jack epoch.
 */
 
+static bool setSceneLocked(uint8_t scene);
+
 int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
     // Transport & Clock
     static uint64_t nNow = 0;
@@ -543,7 +545,7 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
                 uint8_t nSong = midiEvent.buffer[1];
                 DPRINTF("StepJackClient Select song %u\n", nSong);
                 if (nSong < g_seqMan.getNumScenes())
-                    setScene(nSong); //!@todo Restricted to existing scenes but may want to allow creating new scene
+                    setSceneLocked(nSong); // this callback holds lockSeq: setScene() would wait for it forever //!@todo Restricted to existing scenes but may want to allow creating new scene
                 break;
             }
             default:
@@ -3235,11 +3237,17 @@ void updateSequenceInfo() {
 
 // ** Scene management **
 
+// setScene() with lockSeq held (the process callback: MIDI song select)
+static bool setSceneLocked(uint8_t scene) {
+    bool bCreated = g_seqMan.setScene(scene);
+    g_nScene = scene;
+    return bCreated;
+}
+
 bool setScene(uint8_t scene) {
     lockSeq(std::chrono::milliseconds(10));
-    bool bCreated = g_seqMan.setScene(scene);
+    bool bCreated = setSceneLocked(scene);
     unlockSeq();
-    g_nScene = scene;
     return bCreated;
 }
 

@@ -167,7 +167,7 @@ def yaml_blocks(path):
     return [m.group(1) for m in re.finditer(r"```yaml\n(.*?)```", text, re.S)]
 
 
-@pytest.mark.parametrize("doc", ["tools/performance/README.md"])
+@pytest.mark.parametrize("doc", [".claude/skills/zynthian-performance/SKILL.md", "tools/performance/README.md"])
 def test_doc_examples_are_valid(doc):
     yaml = pytest.importorskip("yaml")
     blocks = [b for b in yaml_blocks(REPO / doc) if b.lstrip().startswith(("name:", "#"))]

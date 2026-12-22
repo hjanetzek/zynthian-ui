@@ -12,7 +12,8 @@ Rectangle {
 
     property var cc: zyn.chainControl   // (the theme playground sets its fake)
     readonly property bool chainShown: cc.selectMode && cc.isChain
-    readonly property bool widgetHalf: ["audio_file", "envelope", "filter", "drawbar", "unsupported"].indexOf(cc.widgetType) >= 0
+    readonly property bool widgetHalf: cc.widgetFullscreen !== true
+                                       && ["audio_file", "envelope", "filter", "drawbar", "unsupported"].indexOf(cc.widgetType) >= 0
 
     color: Theme.background
 

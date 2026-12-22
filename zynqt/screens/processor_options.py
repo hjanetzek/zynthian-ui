@@ -102,6 +102,7 @@ class ProcessorOptions(SelectorScreen):
                        info="Remove CC bindings from all parameters in this processor."))
         e.append(entry("Restore MIDI-learn Defaults", lambda x: self.midi_restore(), icon="delete_presets.png",
                        info="Clear all CC bindings in this processor and re-apply its engine's default bindings."))
+        e += custom_gui_entries(engine, lambda: self.fill())
         e.append(entry("Info", lambda x: self.show_details(), icon="info.png",
                        info="Show information about this processor."))
 
@@ -293,3 +294,37 @@ class ProcessorOptions(SelectorScreen):
         p = self.processor
         self.ui.confirm(f"Do you want to restore MIDI-learn to defaults for ALL controls in {p.name}?",
                         lambda: self.chain_manager.restore_default_midi_binding(p))
+
+
+def custom_gui_entries(engine, changed):
+    """The custom GUI widget's options, as zynthian_gui_processor_options (upstream 3c35bf307,
+    edb6176c2): on / off, then (while on) fullscreen and, with several widgets for the plugin,
+    which one (exclusive); changed() after a change (the list again). Global preferences of the
+    engine (zynthian_engine_prefs: $ZYNTHIAN_CONFIG_DIR/engine_prefs.json), shared with the Tk
+    UI; chain control picks the widget again when it shows the processor (docs/zynthian-widgets.md
+    "Widget choice")"""
+    if engine is None or not getattr(engine, "custom_gui_fpath", None) or not hasattr(engine, "get_custom_gui_allow"):
+        return []
+
+    def do(func, *args):
+        func(*args)
+        changed()
+
+    allowed = engine.get_custom_gui_allow()
+    e = [entry(("\u2612 " if allowed else "\u2610 ") + "Custom GUI widget",
+               lambda x: do(engine.toggle_custom_gui_allow), icon="widget.png",
+               info="Load a custom GUI widget for this processor's engine.")]
+    if not allowed:
+        return e
+    e.append(entry(("    \u2612 " if engine.get_custom_gui_fullscreen() else "    \u2610 ") + "Fullscreen widget",
+                   lambda x: do(engine.toggle_custom_gui_fullscreen), icon="widget.png",
+                   info="The widget uses the whole screen, hiding the controllers."))
+    widgets = engine.get_custom_gui_widgets()
+    if len(widgets) > 1:
+        current = engine.get_custom_gui_widget()
+        for w in widgets:
+            mark = "\u25c9" if w["uri"] == current else "\u25cb"
+            e.append(entry(f"    {mark} {w['label']}", lambda x: do(engine.set_custom_gui_widget, x["data"]),
+                           icon="widget.png", data=w["uri"],
+                           info="Use this custom GUI widget for this processor's engine."))
+    return e

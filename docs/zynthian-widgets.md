@@ -86,8 +86,9 @@ widgets went into `zyngui/widgets_user` (see [User and external widgets](#user-a
 name** to a QML view if the name is in `zynthian_widget_data.PLUGIN_WIDGETS` (spectr30, tunaone,
 gxgraphiceq, nam, aidax, chord_analyzer, tempo, inet_radio, euclidseq, organelle, sooperlooper,
 setbfree); then the audio file view for audio player, Clippy and samplv1 processors; any other
-engine widget (`engine_widget()`: a user or external one) gets a note that the Qt UI can't show it.
-The Qt UI never runs the Tk modules. `ControlWidget.qml` picks the view by `widgetType`:
+engine widget (`engine_widget()`: a user or external one) goes to the widget shim
+(`zynqt/widget_shim.py`, uniwidgets: declarations natively, Tk widgets on a tkinter stand-in;
+widgetType `tk`), a note that the Qt UI can't show it only without the shim or when it fails. `ControlWidget.qml` picks the view by `widgetType`:
 
 | widgetType | QML | Model |
 |---|---|---|
@@ -104,6 +105,59 @@ The Qt UI never runs the Tk modules. `ControlWidget.qml` picks the view by `widg
 Envelope, filter, drawbar, audio file and the "can't show" note take the lower half of the middle
 column (`widgetHalf` in `ChainControlScreen.qml`, theme v4 the same); the others replace the page
 list.
+
+### Widget choice, off and fullscreen
+
+Upstream 3c35bf307, edb6176c2 and a1cd183d2 (December 2026) made the custom GUI widget a set of
+**engine preferences**, global (not per chain or snapshot) and kept apart from the engine list in
+`$ZYNTHIAN_CONFIG_DIR/engine_prefs.json` (`zyngine/zynthian_engine_prefs.py`; key: the plugin URI
+for LV2 plugins, the engine class otherwise):
+
+- `custom_gui_allow`: the processor's own widget is used (`get_custom_gui_allow()`). Tk's default
+  is off on V4 layouts and displays under 800x480 (`zynthian_gui_config.custom_widgets_by_default`,
+  set into `engine_prefs.defaults` at start); the Qt UI sets no default, so it is on there (its
+  views scale) until the user turns it off. A saved choice applies to both UIs.
+- `custom_gui_fullscreen`: the widget takes the whole screen (Tk: the controller column hidden,
+  `set_widget_fullscreen`); only the processor's own widget, never a page widget.
+- `custom_gui_widget`: the widget's URI when a plugin has several `zyngui:widget` UIs
+  (`zynthian_lv2.get_plugin_zyngui_widgets()`: highest API version, user before built-in, then
+  URI; the first is the default). `zynthian_engine_jalv.get_custom_gui_fpath()` resolves it into
+  `custom_gui_fpath`, `refresh_custom_gui()` notices a change (`engine_prefs.generation`).
+
+Both UIs offer them in the **processor options**, after the MIDI-learn entries: "☒ Custom GUI
+widget", while on "☐ Fullscreen widget" and, with several widgets, one "◉ / ○ <label>" row per
+widget (exclusive). Qt: `zynqt/screens/processor_options.py` `custom_gui_entries()`, the same
+rows, condition (`engine.custom_gui_fpath`) and engine calls as Tk.
+
+Qt chain control (`zynqt/screens/control.py`) follows them when it picks the page's widget
+(`_set_widget_type`, after `refresh_custom_gui()`):
+
+- **Off**: no `_custom_widget_type()` at all (Qt views, the audio file view of the players, the
+  shim's Tk widgets, declarations and ports): only the page's generic widget (envelope, filter,
+  drawbar, an audio file controller). The shim's view is hidden, so a touch widget gives back the
+  control pages it replaced (its `hide()`: `_custom_gui_allowed()` is false).
+- **The choice**: whatever `custom_gui_fpath` names: a built-in name of `PLUGIN_WIDGETS` gets its
+  Qt view, any other module goes to the shim (a uniwidgets declaration is drawn natively, a Tk
+  widget such as upstream's touch widgets on the tkinter stand-in). Both kinds of a plugin are
+  selectable the same way. Choosing another widget releases the previous one as Tk does
+  (upstream 49550e5bc): on the shim `TkWidgetHost._release_previous` (Tk widget to Tk widget, by
+  `processor.zyngui_widget_name`) or the host's `hide()` (to a declaration, a Qt view or off),
+  and the touch widget restores the original control pages (`_restore_original_screens`), after
+  which the shim rebuilds chain control's page list. Exception: a uniwidgets manual QML port
+  (`uniwidgets.ports.REGISTRY`, the Eka plugins) wins by plugin URI over the choice.
+- **Fullscreen** (`ChainControl.widgetFullscreen`, only while the shown widget is the
+  processor's own): the keypad (V5) layout hides the controller column (the same mechanism as a
+  widget's `SIDEBAR = False`, `_apply_widget_sidebar`: the column's state comes back when the
+  widget goes, is collapsed or hidden by select mode); a Qt view takes the whole page list's
+  place instead of the lower half (`widgetHalf`); a shim widget is placed as `overlay` over the
+  page list or the Grid in every layout. In the Grid and daw layouts the Qt views keep their
+  place (the pane's lower half, the poke over the cells), since the Grid is the controllers
+  there. The way back to the controllers stays a touch one: the widget ⇄ controllers switch
+  (daw layout's top bar, `view_button`) or the shim's collapse bar (keypad layout); the kits'
+  knobs keep their controllers.
+
+Tests: `tests/unit/test_qt_widget_choice.py` (Qt), `tests/unit/test_engine_prefs.py`,
+`tests/integration/test_lv2_widgets.py` (shared).
 
 Colours are Theme tokens (`ThemeBase.qml`: `widgetLine`, `widgetFill`, `widgetGrid`, `widgetBar`,
 `widgetPeak`, `widgetHighlight`, `widgetWave`, `widgetCursor`, `widgetMeter*`, `drawbar*`, ...):

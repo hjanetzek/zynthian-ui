@@ -27,13 +27,17 @@ Rectangle {
                                       : touchPane ? Math.round(Math.max(3.2 * Theme.fingerPx, Math.min(5 * Theme.fingerPx, 0.2 * width)))
                                       : Math.floor(0.2 * width)
     readonly property bool gridShown: cc.gridShown
-    readonly property bool widgetHalf: ["audio_file", "envelope", "filter", "drawbar", "unsupported"].indexOf(cc.widgetType) >= 0
+    // (the processor's own widget set to fullscreen, cc.widgetFullscreen: the whole list's place)
+    readonly property bool widgetHalf: cc.widgetFullscreen !== true
+                                       && ["audio_file", "envelope", "filter", "drawbar", "unsupported"].indexOf(cc.widgetType) >= 0
     // A third-party widget on the widget shim (widgetType "tk", zynqt/widget_shim.py): placed by
     // Theme.thirdPartyWidgetPlacement (or the setting), the page list / grid keeps the rest
     readonly property var tkView: cc.tkView
     readonly property bool tkWidget: tkView !== null && cc.widgetType === "tk"
     readonly property bool tkShown: tkWidget && !tkView.collapsed && !(cc.selectMode && tkView.hideOnSelect)
-    readonly property string tkPlacement: tkView && tkView.placement !== "" ? tkView.placement : Theme.thirdPartyWidgetPlacement
+    // (fullscreen, cc.widgetFullscreen: over the whole content area, as placement "overlay")
+    readonly property string tkPlacement: cc.widgetFullscreen === true ? "overlay"
+                                          : tkView && tkView.placement !== "" ? tkView.placement : Theme.thirdPartyWidgetPlacement
     readonly property real tkReserve: !tkShown ? 0 : tkPlacement === "lowerHalf" ? 0.5 : tkPlacement === "lowerThird" ? 1 / 3 : 0
     // The widget over the whole content area (placement "overlay"): the page list and the grid
     // below get no input. Stacking isn't enough: Qt delivers a press to the pointer handlers of

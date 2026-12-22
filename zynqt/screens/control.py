@@ -474,6 +474,9 @@ class ChainControl(QObject):
         self._sidebar_widget = None
         self._sidebar_restore = True
         self._tk_proc = None
+        # The processor whose own (custom GUI) widget is shown, None for a page widget or none:
+        # only that one can be fullscreen (zynthian_gui_control.show_widget, upstream edb6176c2)
+        self._custom_proc = None
         self._setting_widget = False
         # Tk's modes (zynthian_gui_control / chain_control): "control" (the knobs turn the
         # controllers) or "select" (the chain is shown: knob 3 the page, knob 2 the processor)
@@ -730,11 +733,18 @@ class ChainControl(QObject):
 
     def _widget_without_sidebar(self):
         """The processor of the shown widget if it asks for no controller column (the shim's
-        view: sidebar false), else None: not while collapsed, hidden by select mode, or off screen"""
-        v = self.tk_view
-        if v is None or self._widget_type != "tk" or not self._shown or self._tk_proc is None:
+        view: sidebar false) or is the processor's own widget set to fullscreen (widgetFullscreen),
+        else None: not while collapsed, hidden by select mode, or off screen"""
+        if not self._shown:
             return None
-        if getattr(v, "sidebar", True) or not getattr(v, "active", False) or getattr(v, "collapsed", False):
+        if self._widget_type and self._widget_type != "tk" and self._custom_gui_fullscreen():
+            return self._custom_proc     # a Qt widget view of the processor's own widget, fullscreen
+        v = self.tk_view
+        if v is None or self._widget_type != "tk" or self._tk_proc is None:
+            return None
+        if not getattr(v, "active", False) or getattr(v, "collapsed", False):
+            return None
+        if getattr(v, "sidebar", True) and not self._custom_gui_fullscreen():
             return None
         if self.selectMode and getattr(v, "hideOnSelect", False):
             return None
@@ -1492,6 +1502,7 @@ class ChainControl(QObject):
             # The page stays selected (and reported) without its widget
             logging.exception(f"widget of page '{entries[index]['title']}': {e}")
             self._widget_type = ""
+            self._custom_proc = None
             self._apply_widget_sidebar()
         self.pageChanged.emit()
         self._poke_grid_widget()
@@ -1690,7 +1701,10 @@ class ChainControl(QObject):
                 proc.engine.refresh_custom_gui()
             except Exception as e:
                 logging.warning(f"Can't refresh the widget of {proc.engine.name}: {e}")
-        wtype = self._custom_widget_type(proc) if proc is not None else None
+        # The custom GUI widget off (the processor options' "Custom GUI widget", a preference of
+        # the engine shared with Tk, upstream 3c35bf307): only the page's generic widget
+        wtype = self._custom_widget_type(proc) if proc is not None and self._custom_gui_allowed(proc) else None
+        self._custom_proc = proc if wtype not in (None, "unsupported") else None
         unsupported = ""
         if wtype == "unsupported":
             # A zynthian widget the Qt UI has no view for (a user or external widget: Tk code):
@@ -1722,6 +1736,39 @@ class ChainControl(QObject):
         else:
             self.audio_view.stop()
         self._widget_type = wtype or ""
+
+    @staticmethod
+    def _custom_gui_allowed(proc):
+        """The processor's own widget is used (engine.get_custom_gui_allow: on by default in the
+        Qt UI, whose widget views scale; Tk turns it off by default on V4 layouts and small
+        displays, upstream a1cd183d2, where the user can still turn it on)"""
+        allow = getattr(proc.engine, "get_custom_gui_allow", None)
+        try:
+            return allow is None or bool(allow())
+        except Exception as e:
+            logging.warning(f"Can't get the custom GUI preference of {proc.engine.name}: {e}")
+            return True
+
+    def _custom_gui_fullscreen(self):
+        """The shown widget is the processor's own and its engine's preference says fullscreen
+        (engine.get_custom_gui_fullscreen, upstream edb6176c2)"""
+        proc = self._custom_proc
+        if proc is None or not self._widget_type:
+            return False
+        try:
+            return bool(proc.engine.get_custom_gui_fullscreen())
+        except Exception:
+            return False
+
+    @Property(bool, notify=pageChanged)
+    def widgetFullscreen(self):
+        """The processor's own widget uses the whole control area (the custom GUI's fullscreen
+        option): no controller column (keypad layout), a shim widget over the page list or the
+        Grid (placement overlay; the widget ⇄ controllers switch, or the shim's bar, still gets
+        to the controllers), a Qt widget view over the whole page list instead of half of it
+        (keypad layout; in the Grid layouts the Qt views keep their place). The kits' knobs keep
+        their controllers"""
+        return self._custom_gui_fullscreen()
 
     def _custom_widget_type(self, proc):
         """The widget type of a processor's own widget (its engine's custom widget, also a QML

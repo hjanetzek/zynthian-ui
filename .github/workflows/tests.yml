@@ -73,6 +73,50 @@ jobs:
       - name: Tests
         run: xvfb-run -a python -m pytest -ra
 
+  # The fork's history checks, informational (never fails the build; tools/ease/README.md): the
+  # strand stack (strand-check.sh against main's tomita base) and the conflict forecast of the
+  # next rebase onto upstream's current tomita (conflict_map.py), both as an artifact and in the
+  # job summary. Needs the full history (fetch-depth 0), the fork's strand markers, devtools and
+  # docs as local branches (snapshots.py), and upstream's tomita.
+  history:
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/testing') && github.repository == 'hjanetzek/zynthian-ui'
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: refs (strand markers, devtools, docs; upstream tomita)
+        run: |
+          git fetch -q --no-tags origin '+refs/heads/strand/*:refs/heads/strand/*' \
+            '+refs/heads/devtools:refs/heads/devtools' '+refs/heads/docs:refs/heads/docs'
+          # only the markers strand/<name> (not e.g. strand/next/<name> of a rebase in progress)
+          git for-each-ref --format='%(refname)' 'refs/heads/strand/*/*' | xargs -r -n1 git update-ref -d
+          git fetch -q --no-tags https://github.com/zynthian/zynthian-ui.git '+refs/heads/tomita:refs/remotes/upstream/tomita'
+          echo "BASE=$(git merge-base HEAD upstream/tomita)" >> "$GITHUB_ENV"
+      - name: strand-check
+        env:
+          EASE_PYTHON: python3
+        run: |
+          set -o pipefail
+          { tools/ease/strand-check.sh "$BASE" HEAD || echo "(strand-check failed: exit $?)"; } 2>&1 | tee strand-check.txt
+          { echo '### strand-check'; echo '```'; cat strand-check.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: conflict forecast against upstream tomita
+        run: |
+          python3 tools/ease/conflict_map.py "$BASE" upstream/tomita HEAD -o conflict-map.md
+          python3 tools/ease/conflict_map.py "$BASE" upstream/tomita HEAD --json -o conflict-map.json
+          sed -n '/^## Forecast/,/^## By strand/p' conflict-map.md | sed '$d' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: history-${{ github.ref_name }}
+          path: |
+            strand-check.txt
+            conflict-map.md
+            conflict-map.json
+          if-no-files-found: ignore
+
   # The Qt port's packages: after the tests, nura-builds builds this commit (tools/nura-dispatch.sh;
   # the secret ZYNTHIAN_NURA_DISPATCH_TOKEN, a fine-grained PAT on hjanetzek/nura-builds).
   # testing: the zynthian-ui-testing package; a newer push cancels the build of the older one.

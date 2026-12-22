@@ -2113,7 +2113,7 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         """True if the current screen wants the short and bold pushes of the switches whose push
         action is cuia (zynthian_gui.screen_wants_short_bold): the screen lists the CUIA in its
         short_bold_cuias (lower case names; chain control: its widget's). The push action and its
-        auto-repeat are bypassed then, and the CUIA is called on release with "S" or "B"."""
+        auto-repeat are bypassed then, and the CUIA is called on release with "S", "B" or "L"."""
         if not cuia or self._overlay_shown():
             return False
         cuias = getattr(self._screen_obj(), "short_bold_cuias", None)
@@ -2182,7 +2182,9 @@ class ZynUI(QObject, zynthian_websocket_feedback):
             # (zynthian_gui.custom_switch_ui_action) the push is done on release, without auto-repeat
             if t == "P":
                 return
-            if t in ("S", "B"):
+            if t in ("S", "B", "L"):
+                # (a long one too, upstream 63d76a20a: chain control's UP/DOWN long push moves
+                # across the chain's processors, before the widget)
                 self._run_cuia(push.split(" ", 1)[0], [t])
                 return
         if t == "P" and not push:

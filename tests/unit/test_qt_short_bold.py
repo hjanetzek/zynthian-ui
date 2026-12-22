@@ -1,7 +1,9 @@
 """Short and bold pushes for screens that ask for them (upstream 871da31f4, zynthian_gui.
 screen_wants_short_bold): a screen lists the CUIAs of push switches in short_bold_cuias (chain
 control: its widget's, the Pianoteq widget's arrow_up / arrow_down); the push action and its
-auto-repeat are bypassed, the CUIA runs on release with "S" or "B". Other screens keep the push."""
+auto-repeat are bypassed, the CUIA runs on release with "S", "B" or "L" (upstream 63d76a20a: UP/DOWN
+long move across the chain's processors in chain control, before the widget). Other screens keep
+the push."""
 
 from types import SimpleNamespace
 
@@ -66,3 +68,36 @@ def test_chain_control_asks_its_widget(app):
     assert ChainControl.short_bold_cuias.fget(cc) == ("arrow_up",)
     cc._widget_type = "organelle"
     assert ChainControl.short_bold_cuias.fget(cc) == ()
+
+
+def test_a_long_push_too(app, monkeypatch):
+    """Upstream 63d76a20a: the long push is passed on as "L" (chain control moves across the
+    chain's processors with it, before the widget)"""
+    ui = arrows_ui(monkeypatch, ("arrow_up", "arrow_down"))
+    ui.cuia__zynswitch([5, "L"])
+    assert ui.params == [("ARROW_DOWN", ["L"])]
+
+
+def test_up_down_long_move_across_the_processors_before_the_widget(app, monkeypatch):
+    from tests.unit.test_qt_control_grid_selection import UI, Chain
+    from zynqt.screens import control
+    monkeypatch.setenv(control.LAYOUT_VAR, "v5")
+    monkeypatch.setattr(control.widget_shim, "create_view", lambda cc: None)
+    chain = Chain()
+    cc = control.ChainControl(UI(chain))
+    try:
+        cc.build()
+        helm, reverb = chain.procs
+        cc.selectProcessor(0)
+        assert cc.ui.current_processor is helm
+        assert cc.widget_cuia("arrow_up", ["L"])        # the first one: it stays
+        assert cc.ui.current_processor is helm
+        assert cc.widget_cuia("arrow_down", ["L"])
+        assert cc.ui.current_processor is reverb
+        assert cc.widget_cuia("arrow_down", ["L"])      # the last one: it stays
+        assert cc.ui.current_processor is reverb
+        assert cc.widget_cuia("arrow_up", ["L"])
+        assert cc.ui.current_processor is helm
+        assert not cc.widget_cuia("arrow_up", ["S"])    # short / bold: the widget's (none here)
+    finally:
+        cc._timer.stop()

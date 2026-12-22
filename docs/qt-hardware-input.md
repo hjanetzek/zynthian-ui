@@ -105,6 +105,13 @@ keypad, no remap, 8 switches.
   `cuia__zynswitch` → `zynswitch(i, t)` (standard four, the table of Tk's defaults) or the
   custom actions (bold on the current screen's key, ALT); `cuia__zynpot` → the screen's
   `zynpot(i, d)`, else the select encoder moves the list / navigates.
+- **Short / bold pushes for screens that ask** (`ZynUI._wants_short_bold`, Tk's
+  `screen_wants_short_bold`, upstream 871da31f4, 63d76a20a): a screen lists the CUIAs of push
+  switches in `short_bold_cuias` (chain control: its widget's on the shim, the Pianoteq and the
+  native Dexed widget's `arrow_up` / `arrow_down`); for those the push action and its auto repeat
+  are left out and the CUIA runs on release with `S`, `B` or `L`. Chain control takes UP/DOWN
+  `L` before the widget: the chain's previous / next processor, stopping at the ends
+  (`ChainControl.move_processor`).
 - **Per-screen hooks** (parity work): `zynpot` (chain control, mixer, launcher, chain
   manager), `switch` (chain control, mixer, launcher, chain manager, ZS3, bank/preset, engine),
   `switch_select`, `show_menu`, `back` (Tk's `back_action`), `cuia_v5_zynpot_switch`, `zynpot_abs`.

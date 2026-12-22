@@ -1781,8 +1781,24 @@ class ChainControl(QObject):
 
     def widget_cuia(self, name, params):
         """A CUIA for the shown widget first (zynthian_gui_control.callable_ui_action: its
-        cuia_<name>); True if it took it"""
+        cuia_<name>); True if it took it. Before it, UP/DOWN long (only screens that take short /
+        bold pushes get them, ui._wants_short_bold): the chain's previous / next processor,
+        stopping at the ends, whatever the widget (upstream 63d76a20a, move_processor)"""
+        if name in ("arrow_up", "arrow_down") and params and str(params[0]).upper() == "L":
+            return self.move_processor(-1 if name == "arrow_up" else 1)
         return self._widget_type == "tk" and self.tk_view.cuia(name, params)
+
+    def move_processor(self, step):
+        """The chain's next (step 1) or previous (-1) processor, stopping at the ends
+        (zynthian_gui_control.move_processor); False without the current one in the chain"""
+        procs = self._processors
+        cur = self.ui.current_processor
+        if cur not in procs:
+            return False
+        i = procs.index(cur) + step
+        if 0 <= i < len(procs):
+            self.selectProcessor(i)
+        return True
 
     @Property(str, notify=pageChanged)
     def unsupportedWidget(self):

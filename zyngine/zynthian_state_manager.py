@@ -2527,6 +2527,7 @@ class zynthian_state_manager:
         """
         if mcstate:
             ctrldev_state_drivers = {}
+            missing_midi_learn = {}
             for uid, state in mcstate.items():
                 #logging.debug(f"MCSTATE {uid} => {state}")
                 if uid != "zynmidi":
@@ -2616,7 +2617,9 @@ class zynthian_state_manager:
                                 try:
                                     zctrl = processor.controllers_dict[symbol]
                                 except:
-                                    logging.warning(f"Can't MIDI learn '{symbol}'. Controller not found in processor {proc_id}.")
+                                    symbols = missing_midi_learn.setdefault(processor, [])
+                                    if symbol not in symbols:
+                                        symbols.append(symbol)
                                     continue
                                 chan = (key >> 8) & 0xff
                                 cc = key & 0x7f
@@ -2624,6 +2627,10 @@ class zynthian_state_manager:
                                 if chain_id == 0xff:
                                     chain_id = None
                                 self.chain_manager.add_midi_binding(zctrl, cc, chan, izmip, chain_id)
+            # One line per processor, as set_state() logs its missing controllers
+            for processor, symbols in missing_midi_learn.items():
+                logging.warning(f"Can't MIDI learn {len(symbols)} controller(s) of processor "
+                                f"{processor.get_basepath()}, {processor.missing_controllers_text(symbols)}")
             self.ctrldev_manager.set_state_drivers(ctrldev_state_drivers)
 
         else:

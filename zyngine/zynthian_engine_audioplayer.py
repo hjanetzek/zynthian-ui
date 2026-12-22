@@ -441,6 +441,20 @@ class zynthian_engine_audioplayer(zynthian_engine):
             zctrl.handle = processor.handle
         return ctrls
 
+    def missing_controllers_hint(self, processor, symbols, state=None):
+        # The file controllers exist only once an audio file is loaded
+        if self.monitors_dict.get(processor.handle, {}).get("filename"):
+            return None
+        try:
+            fpath = state["preset_info"][0]
+        except (TypeError, KeyError, IndexError):
+            fpath = None
+        if not fpath:
+            return "no audio file loaded"
+        if not os.path.isfile(fpath):
+            return f"no audio file loaded ({fpath} missing)"
+        return f"no audio file loaded ({fpath} not a valid audio file)"
+
     def save_cues(self, processor):
         with open(f"{self.root_bank_dirs[0][1]}/cues.json", "a+") as f:
             f.seek(0)

@@ -972,6 +972,16 @@ class zynthian_engine(zynthian_basic_engine):
     def send_controller_value(self, zctrl):
         raise Exception("NOT IMPLEMENTED!")
 
+    def missing_controllers_hint(self, processor, symbols, state=None):
+        """Why a processor lacks controllers a state (snapshot, ZS3) restores, for the log
+
+        processor : Processor
+        symbols : Symbols of the missing controllers
+        state : Processor state being restored (None when not known, e.g. on MIDI learn restore)
+        Returns : Short cause (e.g. "no audio file loaded") or None if the engine knows none
+        """
+        return None
+
     # Modulation (docs/modulation.md): engines whose send_controller_value() sends
     # zctrl.get_send_value() (or get_ctrl_midi_send_val() / get_ctrl_osc_send_val()) set True.
     # None: automatic, True for engines using the controller's generic OSC / MIDI CC send path.

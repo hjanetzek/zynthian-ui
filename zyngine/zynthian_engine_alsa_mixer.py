@@ -651,6 +651,14 @@ class zynthian_engine_alsa_mixer(zynthian_engine):
         except Exception as err:
             logging.error(f"Can't send value '{zctrl.value}' for zctrl '{zctrl.symbol}' => {err}")
 
+    def missing_controllers_hint(self, processor, symbols, state=None):
+        # The controllers are the soundcard's mixer controls: a snapshot from another soundcard has others
+        if self.soundcard_name and self.soundcard_name != "Unknown":
+            card = f"{self.soundcard_name}, hw:{self.device_name}"
+        else:
+            card = f"hw:{self.device_name}"
+        return f"not controls of this soundcard ({card})"
+
     # --------------------------------------------------------------------------
     # Special
     # --------------------------------------------------------------------------

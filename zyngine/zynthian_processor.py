@@ -946,18 +946,24 @@ class zynthian_processor:
             if res:
                 for symbol, ctrl_state in state["controllers"].items():
                     if "value" in ctrl_state:
+                        # (a missing controller is logged below)
+                        zctrl = self.controllers_dict.get(symbol)
+                        if zctrl is None or zctrl.not_automatic:
+                            continue
                         try:
-                            if self.controllers_dict[symbol].not_automatic:
-                                continue
-                            self.controllers_dict[symbol].set_ignore_engine_fb(2.0)
+                            zctrl.set_ignore_engine_fb(2.0)
                             #logging.debug(f"Ignoring next engine FB for {symbol}")
                         except Exception as e:
-                            logging.warning(f"Invalid controller for processor {self.get_basepath()}: {e}")
+                            logging.warning(f"Can't set controller '{symbol}' of processor {self.get_basepath()}: {e}")
 
             # Set controller values
+            missing = []
             for symbol, ctrl_state in state["controllers"].items():
+                zctrl = self.controllers_dict.get(symbol)
+                if zctrl is None:
+                    missing.append(symbol)
+                    continue
                 try:
-                    zctrl = self.controllers_dict[symbol]
                     reconfig = False
                     # (a trigger has no state: restoring a value would fire it)
                     # Not restored when not to be automated (LV2 pprops:notAutomatic), also
@@ -987,7 +993,12 @@ class zynthian_processor:
                     if reconfig:
                         zctrl._configure()
                 except Exception as e:
-                    logging.warning(f"Invalid controller for processor {self.get_basepath()}: {e}")
+                    logging.warning(f"Can't set controller '{symbol}' of processor {self.get_basepath()}: {e}")
+            if missing:
+                # One line per processor, with the engine's cause (another soundcard, no audio file loaded, ...)
+                logging.warning(f"{len(missing)} controller(s) not restored for processor {self.get_basepath()}, "
+                                f"{self.missing_controllers_text(missing, state)}")
+                logging.debug(f"Controllers not restored for processor {self.get_basepath()}: {missing}")
 
         # Set current screen index
         if "current_screen_index" in state:
@@ -999,6 +1010,26 @@ class zynthian_processor:
         except:
             pass
 
+
+    def missing_controllers_text(self, symbols, state=None, max_symbols=8):
+        """Cause and symbols of controllers a state restores that the processor lacks, for the log
+
+        symbols : Symbols of the missing controllers
+        state : Processor state being restored, if known
+        max_symbols : Most symbols listed, the rest as "+N more"
+        Returns : Text as "<cause>: 'sym1', 'sym2', ... +N more"
+        """
+        hint = None
+        try:
+            hint = self.engine.missing_controllers_hint(self, symbols, state)
+        except Exception as e:
+            logging.debug(f"Missing controllers hint of {self.get_basepath()} failed: {e}")
+        if not hint:
+            hint = "unknown controllers (renamed or removed?)"
+        text = ", ".join(repr(symbol) for symbol in symbols[:max_symbols])
+        if len(symbols) > max_symbols:
+            text += f" +{len(symbols) - max_symbols} more"
+        return f"{hint}: {text}"
 
     def restore_state_legacy(self, state):
         """Restore legacy states from state

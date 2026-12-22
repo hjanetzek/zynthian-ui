@@ -351,6 +351,11 @@ class zynseq(zynthian_engine):
             self.libseq.setRecordRing.restype = ctypes.c_int
             self.libseq.getRecordRingInfo.argtypes = [ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32)]
             self.libseq.getRecordRingInfo.restype = ctypes.c_int
+            # The seq ring (ZMIP_STEP's events with their note ids) for the router: an address
+            self.libseq.getSeqRing.restype = ctypes.c_void_p
+            self.libseq.getSeqRing.argtypes = []
+            self.libseq.getSeqRingInfo.argtypes = [ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32)]
+            self.libseq.getSeqRingInfo.restype = ctypes.c_int
             # The recording offset per input (zynautoconnect: a device's own, a loop through zynthian)
             self.libseq.setRecordOffset.argtypes = [ctypes.c_uint8, ctypes.c_uint32]
             self.libseq.setRecordOffset.restype = None
@@ -422,6 +427,13 @@ class zynseq(zynthian_engine):
         if not self.libseq:
             return -1
         return self.libseq.setRecordRing(ring or None)
+
+    def get_seq_ring(self):
+        """The seq ring's address (what zynseq sends to its output, with frames and note ids: zyncore
+        zmip_set_step_ring takes ZMIP_STEP from it), None without the library"""
+        if not self.libseq:
+            return None
+        return self.libseq.getSeqRing() or None
 
     def set_record_offset(self, zmip, frames):
         """An input's recording offset (frames, >= 0): real-time capture and lane recording place its events this

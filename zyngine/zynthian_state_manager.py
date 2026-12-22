@@ -176,6 +176,7 @@ class zynthian_state_manager:
         self.zynseq = zynseq.zynseq(self)
         if self.attach_zynseq_record_ring():
             self.zynseq.start_lane_recorder()
+        self.attach_router_seq_ring()
         self.alsa_mixer_processor = self.chain_manager.add_processor(None, "MX", None, ALSA_ID)
         self.tempo_processor = self.chain_manager.add_processor(None, "TP", None, TEMPO_ID) #TODO: Use zynseq engine directly
         self.audio2midi_processor = self.chain_manager.add_processor(None, "AM", None, AUDIO2MIDI_ID)
@@ -433,6 +434,19 @@ class zynthian_state_manager:
             return False
         if self.zynseq.set_record_ring(ring) != 0:
             logging.error("zynseq refused zyncore's step ring (another zynring.h version): it records nothing")
+            return False
+        return True
+
+    def attach_router_seq_ring(self):
+        """The router takes zynseq's playback (ZMIP_STEP) from zynseq's seq ring, with each note's id, not from
+        step_in's buffer (the note-ids design §4.1; the JACK edge zynseq:output -> step_in stays for the order):
+        zynseq's ring address to zyncore (the same hand-off as attach_zynseq_record_ring, the other way)"""
+        ring = self.zynseq.get_seq_ring() if getattr(self.zynseq, "libseq", None) else None
+        if not ring:
+            logging.error("zynseq has no seq ring: the router reads step_in (no note ids for zynseq's notes)")
+            return False
+        if lib_zyncore.zmip_set_step_ring(ring) != 0:
+            logging.error("zyncore refused zynseq's seq ring (another zynring.h version)")
             return False
         return True
 

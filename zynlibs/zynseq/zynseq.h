@@ -445,6 +445,22 @@ int getRecordRingInfo(uint32_t* read, uint32_t* stale);
 /** @brief  Note-ons scheduled with lane data and not sent yet (diagnostics, tests) */
 uint32_t getLaneStaged();
 
+#define SEQ_RING_SIZE 1024
+/** @brief  The seq ring (the note-ids design §4.1): every event zynseq sends to its output port (not clippy's, not
+            the clock's), as it goes there, with its JACK frame and its note id (note on, off and poly pressure;
+            0 for the rest), a zynring v2 of zynring_midi records (zynring.h; zmip / zmop none, src_chan / src_key
+            the event's). ZynMidiRouter takes ZMIP_STEP's events from it (zyncoder zmip_set_step_ring): the router
+            gets the ids with the events; the JACK edge output -> step_in orders the two. Written only while a
+            reader's cursor is live; the process callback runs its watchdog (a reader stalled for 1 s is evicted)
+    @retval void* The ring's header (static: it lives as long as the library)
+*/
+void* getSeqRing();
+
+/** @brief  The seq ring's counters: records pushed and dropped (full)
+    @retval int 1 while a reader's cursor is live, else 0
+*/
+int getSeqRingInfo(uint32_t* pushed, uint32_t* dropped);
+
 // ** Lane recording (clip lanes B5, lanerecord.h): per-note curves from MIDI input and external values. The arm
 //    state is in the pattern's lane definitions (setPatternLanesJson: a lane's "source", "recordMode"). The process
 //    callback writes capture records; one worker thread (zynlibs/zynseq/lanerecord.py) reads them and gives the

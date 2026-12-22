@@ -72,6 +72,13 @@ static std::atomic<uint32_t> g_nRecordRingStale{0}; // records older than the ro
 // them that input's events were played (a device's latency, a loop through zynthian: setRecordOffset). The process
 // callback subtracts it from a record's frame before it maps it to the sequence position. Relaxed atomics: no lock
 static std::atomic<uint32_t> g_anRecordOffset[RECORD_OFFSET_ZMIPS];
+// The seq ring (getSeqRing): what zynseq sends to its output port, with frames and note ids, for the router
+// (zmip_set_step_ring). Static: it outlives every reader; written only by the process callback
+static struct {
+    zynring hdr;
+    zynring_midi ev[SEQ_RING_SIZE];
+} g_seqRing;
+static jack_nframes_t g_nSeqRingStallFrames = 0; // the period the ring's watchdog limit was set for
 jack_port_t* g_pClockInputPort;       // Pointer to the JACK MIDI clock input port
 jack_port_t* g_pOutputPort;           // Pointer to the JACK MIDI output port
 jack_port_t* g_pClockOutputPort;      // Pointer to the JACK MIDI clock output port
@@ -983,6 +990,18 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
         }
     }
 
+    // The seq ring: its watchdog (a reader that released nothing for 1 s is evicted), then whether it has a reader
+    if (nFrames != g_nSeqRingStallFrames) {
+        uint32_t nCycles = nFrames ? uint32_t(g_nSampleRate / nFrames) : ZYNRING_STALL_CYCLES;
+        zynring_set_stall_cycles(&g_seqRing.hdr, nCycles < 8 ? 8 : nCycles);
+        g_nSeqRingStallFrames = nFrames;
+    }
+    bool bSeqRing = false;
+    if (zynring_has_reader(&g_seqRing.hdr)) {
+        zynring_watchdog(&g_seqRing.hdr);
+        bSeqRing = zynring_has_reader(&g_seqRing.hdr);
+    }
+
     // Process events scheduled to be sent to MIDI output
     size_t nTickIdx = 0;
     auto it = g_mSchedule.map.begin();
@@ -1039,6 +1058,18 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
                     pBuffer[1] = it->second.msg.value1;
                 if (nSize > 2)
                     pBuffer[2] = it->second.msg.value2;
+                // The seq ring: the event as it goes out, with its note id (the router takes ZMIP_STEP from there)
+                if (bSeqRing && it->second.output != 0xfe) {
+                    uint8_t nStatus = pBuffer[0];
+                    bool bChan = nStatus < 0xF0;
+                    uint8_t nType = nStatus & 0xF0;
+                    bool bKey = bChan && nSize > 1 && (nType == MIDI_NOTE_ON || nType == MIDI_NOTE_OFF || nType == 0xA0);
+                    zynring_midi_meta meta = {uint32_t(nNow + nFrame), it->second.noteId, 0, ZYNRING_MIDI_NO_ZMIP,
+                                              ZYNRING_MIDI_NO_ZMOP, 0,
+                                              uint8_t(bChan ? nStatus & 0x0F : ZYNRING_MIDI_NONE),
+                                              uint8_t(bKey ? pBuffer[1] & 0x7F : ZYNRING_MIDI_NONE)};
+                    zynring_midi_push(&g_seqRing.hdr, &meta, pBuffer, uint32_t(nSize));
+                }
                 // The clip lanes bridge: the note-on's record at the frame it goes out (zynlanes.h)
                 if (it->second.lanes)
                     noteLanesSent(it->second.lanes, uint32_t(nNow + nFrame), it->second.msg.command & 0x0F,
@@ -1102,7 +1133,10 @@ void end() {
 
 // ** Library management functions **
 
-__attribute__((constructor)) void zynseq(void) { fprintf(stderr, "Started libzynseq\n"); }
+__attribute__((constructor)) void zynseq(void) {
+    zynring_init(&g_seqRing.hdr, SEQ_RING_SIZE, sizeof(zynring_midi));
+    fprintf(stderr, "Started libzynseq\n");
+}
 
 void init(char* name) {
     //!@todo Invalid name triggers seg fault
@@ -2799,6 +2833,16 @@ uint32_t getNoteLanesCount() { return noteLanesCount(); }
 uint32_t getNoteLanesRetired() { return noteLanesRetired(); }
 
 void* getLaneRing() { return noteLanesRing(); }
+
+void* getSeqRing() { return &g_seqRing.hdr; }
+
+int getSeqRingInfo(uint32_t* pushed, uint32_t* dropped) {
+    if (pushed)
+        *pushed = __atomic_load_n(&g_seqRing.hdr.pushed, __ATOMIC_RELAXED);
+    if (dropped)
+        *dropped = __atomic_load_n(&g_seqRing.hdr.dropped, __ATOMIC_RELAXED);
+    return zynring_has_reader(&g_seqRing.hdr);
+}
 
 int setRecordRing(void* ring) {
     zynring* pRing = (zynring*)ring;

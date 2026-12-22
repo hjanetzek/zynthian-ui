@@ -128,6 +128,9 @@ def install():
     zyngine._dbm_stubs = True
 
     _module("pyliblo3", send=lambda *args, **kwargs: None)
+    # zynthian_ctrldev_base imports it for midiproc_run(): it imports jack, which the dbm drivers
+    # don't use (and the host may lack)
+    _module("zyngine.zynthian_jack_process", zynthian_jack_process=None)
 
     import zyncoder.zyncore
     zyncoder.zyncore.lib_zyncore = FakeZyncore()

@@ -427,3 +427,94 @@ def test_mpe_devices_mark_their_records(router, lib, ring):
     got, _ = ring_send(router, ring, note_on(0))
     assert [g[2] for g in got] == [0]
     lib.zmip_set_flag_active_chain(0, 1)
+
+
+def test_the_midi_master_channel_does_not_apply_to_an_mpe_devices_zone(router, lib, ring):
+    """zynthian's MIDI master channel is dropped from every input (captured for the UI), except on the channels of
+    an MPE device's zone: there it is the zone's master or a member channel, routed and recorded as the others"""
+    router.listen("ch0")
+    lib.zmip_set_flag_active_chain(0, 0)
+    try:
+        for master, zones in ((0, (15, 0)), (15, (15, 0)), (15, (0, 15)), (7, (7, 7))):
+            lib.set_midi_master_chan(master)
+            lib.zmop_set_midi_chan(0, master)
+            # not an MPE device: the master channel to the UI only
+            assert lib.zmip_set_mpe_zones(0, 0, 0) == 1
+            router.ui_events()
+            assert router.send(note_on(master)) == {}, master
+            assert router.ui_events() == [(0, NOTE_ON | master, 60, 100)]
+            assert ring_send(router, ring, note_on(master))[0] == []
+            # an MPE device: the zone's channel reaches the chain and the ring (and the UI as any device event)
+            assert lib.zmip_set_mpe_zones(0, *zones) == 1
+            assert router.send(note_on(master)) == {"ch0": [bytes(note_on(master))]}, (master, zones)
+            router.ui_events()
+            got, _ = ring_send(router, ring, note_on(master))
+            assert [g[3] for g in got] == [bytes(note_on(master))] and got[0][2] & ZYNRING_MIDI_MPE
+        # a channel outside the device's zones (a lower zone of 3 members: channels 1..4): the master channel
+        # applies there
+        assert lib.zmip_set_mpe_zones(0, 3, 0) == 1
+        lib.set_midi_master_chan(9)
+        lib.zmop_set_midi_chan(0, 9)
+        router.ui_events()
+        assert router.send(note_on(9)) == {}
+        assert router.ui_events() == [(0, NOTE_ON | 9, 60, 100)]
+    finally:
+        lib.zmip_set_mpe_zones(0, 0, 0)
+        lib.set_midi_master_chan(-1)
+        lib.zmip_set_flag_active_chain(0, 1)
+
+
+def test_a_route_on_all_channels_passes_one_input_whole(router, lib):
+    """zmop_set_route_chans_all: an MPE chain on its own channel (3) gets every channel of its MPE device (dev1, a
+    source of its own) untouched, while a keyboard (dev0) reaches it only on its channel, active chain or
+    multitimbral as usual"""
+    from tests.jacktest import MidiSource
+    router.listen("ch0")
+    router._connect_input("dev0_in")
+    lib.zmop_set_midi_chan(0, 3)
+    dev = MidiSource(router.server, "zyntest_mpe_dev")
+    dev.activate()
+    dev.client.connect(dev.port, "ZynMidiRouter:dev1_in")
+    lib.zmip_set_flag_active_chain(1, 0)
+
+    def mpe(*events):
+        router.rec.clear()
+        start = router.runner.frame_time + 512
+        dev.schedule([(start + i, bytes(ev)) for i, ev in enumerate(events)])
+        router.runner.run(FRAMES_PER_SEND)
+        return {k: [d for _, d in v] for k, v in router.rec.midi.items() if v and k == "ch0"}
+    try:
+        assert lib.zmop_get_route_chans_all(0, 1) == 0
+        # without the mode the device is filtered as any input
+        assert mpe(note_on(7)) == {}
+        assert lib.zmop_set_route_chans_all(0, 1, 1) == 1 and lib.zmop_get_route_chans_all(0, 1) == 1
+        for chan in (0, 1, 3, 7, 15):
+            assert mpe(note_on(chan), [BEND | chan, 0, 70]) == \
+                {"ch0": [bytes(note_on(chan)), bytes([BEND | chan, 0, 70])]}, chan
+        # the keyboard, multitimbral: its channel only
+        lib.zmip_set_flag_active_chain(0, 0)
+        assert router.send(note_on(7)) == {}
+        assert router.send(note_on(3)) == {"ch0": [bytes(note_on(3))]}
+        # the keyboard, active chain mode: translated to the chain's channel while it is active, else nothing
+        lib.zmip_set_flag_active_chain(0, 1)
+        lib.set_active_chain(0)
+        assert router.send(note_on(7)) == {"ch0": [bytes(note_on(3))]}
+        lib.set_active_chain(1)
+        assert router.send(note_on(7)) == {}
+        # the device in active chain mode too: still all its channels, untranslated
+        lib.zmip_set_flag_active_chain(1, 1)
+        assert mpe(note_on(9)) == {"ch0": [bytes(note_on(9))]}
+        # unrouted: nothing (the mode is kept for when it is routed again)
+        lib.zmop_set_route_from(0, 1, 0)
+        assert mpe(note_on(9)) == {}
+        assert lib.zmop_get_route_chans_all(0, 1) == 1
+        lib.zmop_set_route_from(0, 1, 1)
+        assert lib.zmop_set_route_chans_all(0, 1, 0) == 1
+        assert mpe(note_on(9)) == {}
+        assert lib.zmop_set_route_chans_all(99, 1, 1) == 0 and lib.zmop_set_route_chans_all(0, 99, 1) == 0
+    finally:
+        dev.close()
+        lib.zmop_set_route_chans_all(0, 1, 0)
+        lib.zmip_set_flag_active_chain(0, 1)
+        lib.zmip_set_flag_active_chain(1, 1)
+        lib.set_active_chain(-1)

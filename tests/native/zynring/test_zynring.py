@@ -1,6 +1,8 @@
-"""zynring.h, the lock-free SPSC record ring between ZynMidiRouter (zyncoder, the producer of the step ring)
-and zynseq (its reader): ring_test.c on zynthian-ui's copy (zynlibs/zynring.h), plain and under Thread- and
-AddressSanitizer, and the copy compared with zyncoder's master (keep the two the same)."""
+"""zynring.h v2, the lock-free record ring with up to 4 reader cursors between ZynMidiRouter (zyncoder, the
+producer of the step ring and the output rings) and its readers (zynseq, zynsmf): ring_test.c on zynthian-ui's copy
+(zynlibs/zynring.h), plain and under Thread- and AddressSanitizer (readers at different speeds, a stalled reader
+evicted by the watchdog while the others go on), the layout in C, C++ and the tests' ctypes (stepring.py), and the
+copy compared with zyncoder's master (keep the two the same)."""
 
 import os
 import platform
@@ -22,13 +24,14 @@ def zyncoder_dir():
     return Path(os.environ.get("ZYNCODER_DIR") or UI.parent / "zyncoder")
 
 
-def build(tmp_path, sanitizer=None):
-    cc = shutil.which("cc") or shutil.which("gcc")
+def build(tmp_path, sanitizer=None, cxx=False):
+    cc = (shutil.which("c++") or shutil.which("g++")) if cxx else (shutil.which("cc") or shutil.which("gcc"))
     if cc is None:
-        pytest.skip("no C compiler")
-    exe = tmp_path / f"ring-test-{sanitizer or 'plain'}"
-    cmd = [cc, "-std=c11", "-D_GNU_SOURCE", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-I", str(COPY.parent),
-           str(HERE / "ring_test.c"), "-o", str(exe), "-lpthread"]
+        pytest.skip(f"no {'C++' if cxx else 'C'} compiler")
+    exe = tmp_path / f"ring-{'layout-cxx' if cxx else 'test'}-{sanitizer or 'plain'}"
+    src, std = ("ring_layout.cpp", "-std=c++17") if cxx else ("ring_test.c", "-std=c11")
+    cmd = [cc, std, "-D_GNU_SOURCE", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-I", str(COPY.parent),
+           str(HERE / src), "-o", str(exe), "-lpthread"]
     if sanitizer:
         cmd.insert(1, f"-fsanitize={sanitizer}")
     res = subprocess.run(cmd, capture_output=True, text=True)
@@ -54,6 +57,27 @@ def test_the_copy_is_zyncoders_header():
         pytest.skip(f"no zyncoder checkout with zynring.h at {master.parent}")
     assert COPY.read_bytes() == master.read_bytes(), \
         f"zynlibs/zynring.h differs from {master}: keep the two the same (ZYNRING_VERSION with a layout change)"
+
+
+def ctypes_layout():
+    """The layout lines of ring_layout.h, from the tests' ctypes structures"""
+    from tests.native.stepring import ZynRing, ZynRingMidi
+    import ctypes
+    h = ["zynring", ctypes.sizeof(ZynRing)] + [x for n in ("write", "evicted", "stall_cycles", "wd_read", "wd_count",
+                                                            "claimed", "live", "read")
+                                               for x in (n, getattr(ZynRing, n).offset)]
+    m = ["zynring_midi", ctypes.sizeof(ZynRingMidi)] + [x for n in ("frame", "id", "parent", "zmip", "zmop", "flags",
+                                                                    "size", "src_chan", "src_key", "data", "reserved2")
+                                                        for x in (n, getattr(ZynRingMidi, n).offset)]
+    return [" ".join(map(str, h)), " ".join(map(str, m))]
+
+
+def test_the_layout_is_the_same_in_c_cxx_and_python(tmp_path):
+    c = run(build(tmp_path), "layout")
+    cxx = run(build(tmp_path, cxx=True))
+    assert c.returncode == 0 and cxx.returncode == 0, c.stderr + cxx.stderr
+    assert c.stdout.splitlines() == cxx.stdout.splitlines() == ctypes_layout()
+    assert c.stdout.split()[1] == "128" and c.stdout.splitlines()[1].split()[1] == "32"
 
 
 def test_basic(tmp_path):

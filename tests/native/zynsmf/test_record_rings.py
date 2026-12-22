@@ -168,7 +168,7 @@ def test_the_offset_is_clamped_and_reset(rig):
 def test_the_rings_have_a_reader_only_while_recording(rig):
     lib = rig.lib
     rings = [RingReader(out_ring_address(lib, z)) for z in (0, 1)]
-    assert [r.hdr.reader for r in rings] == [0, 0]
+    assert [(r.hdr.claimed, r.hdr.live) for r in rings] == [(0, 0), (0, 0)]
     pushed = [r.hdr.pushed for r in rings]
     read = rig.smflib.getRecordRingRead()
     assert rig.router.send([NOTE_ON, 60, 100], [NOTE_OFF, 60, 0]) == {}
@@ -176,11 +176,34 @@ def test_the_rings_have_a_reader_only_while_recording(rig):
     events, _ = record(rig, dev0=note(BEAT, 60))
     assert at(events, NOTE_ON, 60)
     assert rings[0].hdr.pushed == pushed[0] + 2 and rings[1].hdr.pushed == pushed[1]
-    assert [r.hdr.reader for r in rings] == [0, 0]
+    assert [(r.hdr.claimed, r.hdr.live) for r in rings] == [(0, 0), (0, 0)]
     # nothing more is recorded once stopped
     n = len(rig.smf.events())
     rig.router.send([NOTE_ON, 61, 100])
     assert len(rig.smf.events()) == n
+
+
+def test_another_reader_of_a_ring_gets_the_same_events_with_its_own_cursor(rig):
+    """zynring v2: a second reader (here the test's) claims its own cursor on zmop 0's ring; zynsmf records from
+    its cursor and gives it back at the stop; the other reader keeps its cursor and got every event, with the
+    source, the zmop and the source channel and key"""
+    other = RingReader(out_ring_address(rig.lib, 0))
+    other.attach()
+    # the test's reader drains only after the recording (2 s): the watchdog would evict it after 1 s
+    stall_cycles, other.hdr.stall_cycles = other.hdr.stall_cycles, 0
+    try:
+        assert other.cursor == 0
+        events, start = record(rig, dev0=note(BEAT, 60))
+        assert at(events, NOTE_ON, 60) == [pytest.approx(ticks(BEAT), abs=1)]
+        # zynsmf's cursor is given back, the test's stays
+        assert (other.hdr.claimed, other.hdr.live) == (1, 1)
+        got = [r for r in other.drain_records() if r.data[0] & 0xF0 in (0x80, 0x90)]
+        assert [(r.frame - start, r.zmip, r.zmop, r.src_chan, r.src_key, r.data) for r in got] == [
+            (BEAT, 0, 0, CHAN, 60, bytes([NOTE_ON, 60, 100])),
+            (BEAT + BEAT // 2, 0, 0, CHAN, 60, bytes([NOTE_OFF, 60, 0]))]
+    finally:
+        other.hdr.stall_cycles = stall_cycles
+        other.detach()
 
 
 def test_notes_held_at_the_stop_get_a_note_off_and_released_notes_none(rig):

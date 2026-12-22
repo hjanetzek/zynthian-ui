@@ -219,12 +219,14 @@ def test_nothing_recorded_without_the_ring(rr, router):
 
 def test_a_ring_of_another_version_is_refused(rr, router):
     lib, seq, rec = rr
-    bad = (ctypes.c_uint8 * (48 + 16 * 4))()
+    bad = (ctypes.c_uint8 * (128 + 32 * 4))()
     h = ZynRing.from_buffer(bad)
-    h.magic, h.version, h.record_size, h.capacity = ZYNRING_MAGIC, 2, 16, 4
+    h.magic, h.version, h.record_size, h.capacity = ZYNRING_MAGIC, 3, 32, 4
     assert seq.setRecordRing(ctypes.addressof(bad)) == -1
-    h.version, h.record_size = 1, 8
+    h.version, h.record_size = 1, 16    # v1 (16-byte records): no v1 reader is kept
     assert seq.setRecordRing(ctypes.addressof(bad)) == -1
-    h.record_size, h.capacity = 16, 3
+    h.version, h.record_size = 2, 16
+    assert seq.setRecordRing(ctypes.addressof(bad)) == -1
+    h.record_size, h.capacity = 32, 3
     assert seq.setRecordRing(ctypes.addressof(bad)) == -1
     assert ring_info(seq)[0] == 1    # still the router's

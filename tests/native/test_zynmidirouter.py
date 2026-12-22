@@ -673,3 +673,117 @@ def test_an_unconnected_chain_zmop_without_a_reader_keeps_its_activity_and_note_
     finally:
         reader.detach()
         lib.zmip_set_flag_active_chain(0, 1)
+
+
+# --- zynring v2: the records' source fields, reader cursors, the watchdog ------------------------------------------
+from tests.native.stepring import ZYNRING_MIDI_DERIVED, ZYNRING_MIDI_NONE
+
+
+def test_records_carry_the_zmop_and_the_channel_and_key_before_translation_and_transpose(router, lib, out_ring):
+    """The output ring's data is what the chain gets (channel translated by the active chain mode, key transposed);
+    src_chan and src_key are the player's; ids are 0 for now"""
+    router.listen("ch1")
+    lib.zmip_set_flag_active_chain(0, 1)
+    lib.set_active_chain(1)
+    lib.zmop_set_note_range_transpose(1, 0, 127, 1, 2)      # +14 semitones
+    try:
+        router._connect_input("dev0_in")
+        out_ring.drain()
+        start = router.runner.frame_time + 512
+        router.src.schedule([(start, bytes(note_on(9, 60))), (start + 10, bytes([0xA9, 60, 50])),
+                             (start + 20, bytes([CC | 9, 74, 33])), (start + 30, bytes(note_off(9, 60)))])
+        router.runner.run(FRAMES_PER_SEND)
+        recs = out_ring.drain_records()
+        assert [(r.frame - start, r.zmip, r.zmop, r.src_chan, r.src_key, r.id, r.parent, r.data) for r in recs] == [
+            (0, 0, 1, 9, 60, 0, 0, bytes(note_on(2, 74))),
+            # poly pressure isn't transposed (yet): its key is the source key, as it goes out
+            (10, 0, 1, 9, 60, 0, 0, bytes([0xA2, 60, 50])),
+            (20, 0, 1, 9, ZYNRING_MIDI_NONE, 0, 0, bytes([CC | 2, 74, 33])),
+            (30, 0, 1, 9, 60, 0, 0, bytes(note_off(2, 74)))]
+    finally:
+        lib.set_active_chain(0)
+        lib.zmop_reset_note_range_transpose(1)
+
+
+def test_step_ring_records_carry_the_step_zmop_and_the_source(router, lib, ring):
+    router.listen("ch0")
+    router._connect_input("dev0_in")
+    ring.drain()
+    start = router.runner.frame_time + 512
+    router.src.schedule([(start, bytes(note_on(3, 61))), (start + 5, bytes([CC | 3, 7, 100]))])
+    router.runner.run(FRAMES_PER_SEND)
+    step = lib.zmop_get_step_index()
+    assert [(r.zmop, r.src_chan, r.src_key, r.data) for r in ring.drain_records()] == [
+        (step, 3, 61, bytes(note_on(3, 61))), (step, 3, ZYNRING_MIDI_NONE, bytes([CC | 3, 7, 100]))]
+
+
+def test_the_tuning_bend_is_derived(router, lib, out_ring):
+    """A tuned chain's note-on is preceded on the wire by nothing extra: the router adds a pitch bend after it; in
+    the ring that bend is ZYNRING_MIDI_DERIVED (consumers that count notes skip it), on the note's source channel"""
+    router.listen("ch1")
+    lib.set_tuning_freq.argtypes = [ctypes.c_double]
+    lib.zmop_set_flag_tuning(1, 1)
+    lib.set_tuning_freq(442.0)
+    try:
+        router._connect_input("dev0_in")
+        out_ring.drain()
+        start = router.runner.frame_time + 512
+        router.src.schedule([(start, bytes(note_on(2, 60)))])
+        router.runner.run(FRAMES_PER_SEND)
+        recs = out_ring.drain_records()
+        assert [(r.flags, r.src_chan, r.src_key, r.data[0]) for r in recs] == [
+            (0, 2, 60, NOTE_ON | 2), (ZYNRING_MIDI_DERIVED, 2, ZYNRING_MIDI_NONE, BEND | 2)]
+        assert recs[1].frame == recs[0].frame
+    finally:
+        lib.zmop_set_flag_tuning(1, 0)
+        lib.set_tuning_freq(440.0)
+        router.runner.run(FRAMES_PER_SEND)
+        out_ring.drain()
+
+
+def test_two_readers_of_one_ring_each_get_every_record(router, lib, out_ring):
+    router.listen("ch0")
+    second = RingReader(out_ring_address(lib, 1))
+    second.attach()
+    try:
+        assert {out_ring.cursor, second.cursor} == {0, 1} and out_ring.hdr.live == 3
+        got, frames = ring_send(router, out_ring, note_on(2, 62), note_off(2, 62))
+        assert got == second.drain() == [(frames[0], 0, 0, bytes(note_on(2, 62))),
+                                         (frames[1], 0, 0, bytes(note_off(2, 62)))]
+        # the second one gives its cursor back: the first one goes on alone
+        second.detach()
+        assert out_ring.hdr.live == 1 << out_ring.cursor
+        assert [g[3] for g in ring_send(router, out_ring, note_on(2, 63))[0]] == [bytes(note_on(2, 63))]
+    finally:
+        second.detach()
+
+
+def test_a_stalled_reader_is_evicted_by_the_watchdog_and_the_other_goes_on(router, lib, out_ring):
+    """A reader that holds records and releases none for 1 s (sample rate / period cycles) is evicted: the router
+    writes on for the others, without drops; the stalled cursor stays claimed, its reader re-arms it"""
+    router.listen("ch0")
+    stalled = RingReader(out_ring_address(lib, 1))
+    stalled.attach()
+    try:
+        hdr = out_ring.hdr
+        assert hdr.stall_cycles == router.server.rate // router.server.period
+        evicted, dropped = hdr.evicted, hdr.dropped
+        router._connect_input("dev0_in")
+        out_ring.drain()
+        sent = 0
+        # ~1.5 s in chunks: the live reader drains after each one, the stalled one never
+        for chunk in range(36):
+            router.src.schedule([(router.runner.frame_time + 512, bytes(note_on(2, 40 + chunk % 40)))])
+            sent += 1
+            router.runner.run(2048)
+            assert len(out_ring.drain()) == 1
+        assert hdr.evicted == evicted + 1 and hdr.dropped == dropped
+        assert not stalled.live and hdr.claimed & (1 << stalled.cursor)
+        assert out_ring.live
+        # re-armed: live again at the write index, it gets what comes now
+        stalled.attach()
+        assert stalled.live and stalled.drain() == []
+        got, _ = ring_send(router, out_ring, note_on(2, 70))
+        assert [g[3] for g in got] == [g[3] for g in stalled.drain()] == [bytes(note_on(2, 70))]
+    finally:
+        stalled.detach()

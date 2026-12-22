@@ -217,6 +217,48 @@ Device names/uids: `build_midi_port_name` (:1553-1653), PipeWire `Midi-Bridge:` 
 ease-mpe keygrid's `ease-mpe*:mpe_out` ports are internal devices ("MPE keygrid", MULTI mode:
 [modulation.md](modulation.md#the-mpe-keygrid-device)).
 
+#### Recording offset
+
+Each MIDI input device has a **recording offset** (2026-12-22): how late its MIDI reaches zynthian, so the
+sequencer records it that much earlier. Two parts that add up:
+
+- **Hand-set** (ms, 0-500, default 0): the device's own latency. Stored per device uid in
+  `zynautoconnect.record_offset_uids` (like the "MPE device" option: kept while the device is away), saved in the
+  MIDI capture state (snapshot, ZS3) as `record_offset_ms`. The MIDI input options (Tk
+  `zynthian_gui_midi_config`, Qt `zynqt/screens/routing.py` `show_device_options`) show it as
+  "Recording offset: 12 ms" (Tk: the numpad, Qt: the value editor). **"Measure recording offset"** (only for a
+  device with a MIDI output, `dev_in_2_dev_out`) sends a quiet probe note (note 0, velocity 1, channel 16) out of
+  its output and times its return on the input (a loopback cable, the device's MIDI thru) with a temporary JACK
+  client (`zynautoconnect/zynthian_midi_latency.py`), stamped as the router stamps; the **round trip** becomes
+  the offset (zynthian's output plus the device's input latency: what playing along with zynthian adds).
+- **Auto** (a period per loop): an input fed through zynthian itself (router → processor (→ …) → router input,
+  e.g. a MIDI tool's or the MPE expander's output connected to a device input) gets its events a JACK period after
+  the router sent their cause: the connection closes a cycle in the JACK graph, and JACK runs a cycle's clients in
+  one order, so one of its edges is a period late, whichever it is. `find_record_loops` follows the MIDI
+  connections from ZynMidiRouter's outputs (clients reached: all their outputs; hardware ports and the ports
+  treated as hardware, e.g. QmidiNet, end a path) and marks each `dev{n}_in` that a reached client feeds.
+  Checked on every MIDI autoconnect pass and when a connection or the buffer size changes (JACK callbacks set a
+  flag, the autoconnect thread checks); the period is `jclient.blocksize`, the measured one (port latency
+  ranges aren't used: for internal clients they report the hardware's latency propagated through the graph, not
+  the loop's). Shown as "Recording offset: 0 ms (auto: +1 period)". A client whose output doesn't follow its
+  router-fed input (a pure generator) would be counted too: the graph can't tell.
+
+zynautoconnect converts both to frames (ms at the sample rate plus periods) and gives zynseq what changed:
+`setRecordOffset(zmip, frames)` (an array of atomics per zmip, any thread, no lock in the callback). zynseq's step
+ring reader subtracts it from each record's frame (`zynring_midi::zmip`, so per input) before it maps the frame to
+the sequence position: notes, lane curves (B5 lane recording: the trackers' frames, `LANE_START_MS`) and CCs /
+pedal of real-time capture move alike, also by more than a period. Edges:
+
+- **Before the recording's start** (the first pass, a one-shot pattern): clamped to the start (recording armed,
+  then play: the frame the sequence started at; punch-in: the first cycle recording). A later pass: an event
+  moved before the loop point **wraps** to the pattern's end (it belongs to the previous pass), as before.
+- **Step entry** (stopped): no timing, no offset.
+- **SMF recording** (zynsmf): not offset. Its recording takes time 0 from its first event, so a uniform offset
+  cancels out; only differences between inputs would matter, and its input (the router's `ch*_out`) carries no
+  source zmip. A follow-up needs a per-event source (a second router ring for `ch*_out`).
+- Only the device slots (`dev{n}_in`) are recorded into patterns (`route_zynseq_record_inputs`), so only they have
+  offsets; negative offsets aren't offered.
+
 #### The UI queue → Python (`zynmidi_read`)
 
 Thread **"Status Manager Fast"** (`zyngine/zynthian_state_manager.py:253-256`,

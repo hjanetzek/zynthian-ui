@@ -164,7 +164,8 @@ released none for `stall_cycles` calls is evicted (live bit cleared, `evicted` c
 hangs can't fill the ring for the others. The cursor stays claimed; its reader calls `zynring_resume()` at the start
 of each cycle (1: it had been evicted, records were lost; live again at the write index). The router sets the limit
 to 1 s (sample rate / period). The MIDI record `zynring_midi` (32 bytes): `frame`, `id` and `parent` (note ids,
-`origin << 28 | counter`, 0 for now: later steps of the design), `zmip` (the source input), `zmop` (the router output
+`origin << 28 | counter`: 1 zynseq, 2 the router for live input, 3 the expander's stand-ins; 0 none), `zmip` (the
+source input), `zmop` (the router output
 it went to), `flags` (`ZYNRING_MIDI_MPE` / `_MASTER` for MPE devices marked by `zmip_set_mpe_zones()`, `_DERIVED` for
 the tuning bend, `_STANDIN`, `_UMP` reserved), `size`, `src_chan` and `src_key` (the channel and key at the source,
 before the active chain's / zmop's channel translation and the transpose; `ZYNRING_MIDI_NONE` for none), up to 8
@@ -186,6 +187,24 @@ channels and two devices stay apart; the lane recording (clip lanes B5, `zynlibs
 writes the notes' expression samples from the same records into a second zynring (the capture ring, read by
 the Python worker `lanerecord.py`), and reads the worker's sampled values from a third (the value ring); each has one
 reader cursor and no watchdog.
+
+**The seq ring** (zynseq `getSeqRing()`, zyncoder `zmip_set_step_ring()`, note ids g2): zynseq writes every event it
+sends to `zynseq:output` (not clippy's, not the clock's) into a zynring v2 of `zynring_midi` records, with its frame
+and its note id (note on, off, poly pressure; 0 for the rest), while a reader's cursor is live; it runs the ring's
+watchdog. The router takes ZMIP_STEP's events **from that ring only** (the note-ids design Q7: no pairing of port
+bytes with records): this cycle's records at `frame - cycle start`, one of an earlier cycle at frame 0 (counted
+stale), and `step_in`'s buffer isn't read while a ring is attached (without one it is read as any input's). The JACK
+edge `zynseq:output → step_in` stays for the order. The state manager hands the ring over
+(`attach_router_seq_ring`), after zynseq is created. The ids go with the events into the output rings.
+
+**Note ids for live input** (zyncoder, note ids g3): the router gives a note-on from any input (not ZMIP_STEP) a new
+id at the input stage, after the event map and before the zmops, from a table per input and channel keyed by the key
+as it arrives; a note-off takes the key's oldest id (FIFO), poly pressure the newest, an MPE device's member channel
+messages their channel's newest. Each chain zmop keeps its sounding notes per id with the transpose they went out
+with, the input and the active chain then: a note-off ends its own note with its own transpose (also after a
+transpose change, also one of two same-key notes), poly pressure is transposed as its note, the active chain release
+finds the note by its id; a note-off without an id ends the key's oldest note and carries its id. Cost: ~2 µs per
+256-frame cycle with 16 notes into 16 chain zmops (zynthian-stuff results/2026-12-22-note-ids-path/cost.txt).
 
 **The output rings** (`zmop_get_out_ring(izmop)`, `zmop_get_out_ring_info()`, 2026-12-22): one per chain zmop
 (`ZMOP_CH0..ZMOP_MOD`, `NUM_ZMOP_OUT_RINGS`), the same zynring v2 records. Each gets what the router writes to that

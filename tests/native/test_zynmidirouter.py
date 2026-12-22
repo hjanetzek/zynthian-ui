@@ -681,7 +681,7 @@ from tests.native.stepring import ZYNRING_MIDI_DERIVED, ZYNRING_MIDI_NONE
 
 def test_records_carry_the_zmop_and_the_channel_and_key_before_translation_and_transpose(router, lib, out_ring):
     """The output ring's data is what the chain gets (channel translated by the active chain mode, key transposed);
-    src_chan and src_key are the player's; ids are 0 for now"""
+    src_chan and src_key are the player's; the note's records carry the router's id for it (origin 2), the CC none"""
     router.listen("ch1")
     lib.zmip_set_flag_active_chain(0, 1)
     lib.set_active_chain(1)
@@ -694,12 +694,14 @@ def test_records_carry_the_zmop_and_the_channel_and_key_before_translation_and_t
                              (start + 20, bytes([CC | 9, 74, 33])), (start + 30, bytes(note_off(9, 60)))])
         router.runner.run(FRAMES_PER_SEND)
         recs = out_ring.drain_records()
+        nid = recs[0].id
+        assert nid >> 28 == 2
         assert [(r.frame - start, r.zmip, r.zmop, r.src_chan, r.src_key, r.id, r.parent, r.data) for r in recs] == [
-            (0, 0, 1, 9, 60, 0, 0, bytes(note_on(2, 74))),
-            # poly pressure isn't transposed (yet): its key is the source key, as it goes out
-            (10, 0, 1, 9, 60, 0, 0, bytes([0xA2, 60, 50])),
+            (0, 0, 1, 9, 60, nid, 0, bytes(note_on(2, 74))),
+            # poly pressure is transposed as its note
+            (10, 0, 1, 9, 60, nid, 0, bytes([0xA2, 74, 50])),
             (20, 0, 1, 9, ZYNRING_MIDI_NONE, 0, 0, bytes([CC | 2, 74, 33])),
-            (30, 0, 1, 9, 60, 0, 0, bytes(note_off(2, 74)))]
+            (30, 0, 1, 9, 60, nid, 0, bytes(note_off(2, 74)))]
     finally:
         lib.set_active_chain(0)
         lib.zmop_reset_note_range_transpose(1)

@@ -77,3 +77,17 @@ Not seen: changes a later commit of the same side rewrote completely (only the s
 attribution counts), moves outside Python definitions or changed in place (code extracted from
 a function that stays), semantic dependencies (an upstream API change our code relies on without
 touching its lines). Read the upstream commits "without contact" that share files with us.
+
+**Tried on the rebase of 2026-12-22** (main 858917702 from tomita 9c0ac5597 onto 87fb8b091: 36
+upstream commits, 215 of ours, 22 files changed by both; 7 s, the forecast 62 merges in 3 s;
+`--tips` 4 s). All 13 git conflict hunks (11 commits, strands upstream … ctrldev) were forecast
+at the commit where they came up, with the upstream commit that caused them; 2 of them only as
+"again" (a second commit at the same insertion point: d520195e6 after bc1fe922d, 636781f5b after
+eacb3e686), which `--tips` doesn't see. False positives: 2, both "again" rows (40e53a446 in
+jalv's imports; 53a52fa0c in test_state_manager.py, which did conflict later in that day's
+placement). The moved column pointed to where two upstream changes had to be ported
+(`toggle_snapshot_mixer_settings` → zynthian_admin_settings.py, 9db46e204 → the websocket mixin
+zynthian_websocket.py). Not seen, as expected: the semantic follow-ups (the Qt keypad LEDs still
+using the removed `wsled_state_changed` poller, the mixin's 3600 s accept poll at exit, the new
+EDIT_PAD CUIA, listed only as "without contact" in a shared file) and a lost change in code
+extracted from a function that stays (6367048de; `refactor_report.py --lost-upstream` finds it).

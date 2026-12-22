@@ -104,6 +104,7 @@ def test_the_hardware_midi_ports_leave_midi_through_out(backend, monkeypatch):
     monkeypatch.setattr(zac, "hw_midi_dst_ports", [])
     monkeypatch.setattr(zac, "midi_port_names", {})
     monkeypatch.setattr(zac, "is_host_usb_connected", lambda: False)
+    monkeypatch.setattr(zac, "get_mpe_keygrid_ports", lambda: [])
 
     assert zac._update_hw_midi_ports(False)
 

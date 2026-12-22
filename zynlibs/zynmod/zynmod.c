@@ -163,6 +163,7 @@ typedef struct {
 } midi_cfg;
 
 /* An MPE expander: its input and output ports */
+#define ZYNMOD_EXP_MAX_CONN 16
 typedef struct {
     int used;
     uint32_t zombie_gen;
@@ -171,6 +172,7 @@ typedef struct {
     jack_port_t* out_port;
     char in_name[128], out_name[128];
     int connected;          /* the output's connections at the last check */
+    jack_uuid_t conn_uuid[ZYNMOD_EXP_MAX_CONN];   /* their ports (a port of a restarted client is new) */
 } exp_cfg;
 
 /* A jalv automation area: the renderer's own mapping of its memfd, its ring TPI_SLOT_RENDERER */
@@ -2565,6 +2567,14 @@ static void on_connect(jack_port_id_t a, jack_port_id_t b, int connect, void* ar
     atomic_fetch_add_explicit(&graph_seq, 1, memory_order_release);
 }
 
+/* JACK's notification thread: a port registered or gone (a client restarted: its connections are new) */
+static void on_registration(jack_port_id_t port, int reg, void* arg) {
+    (void)port;
+    (void)reg;
+    (void)arg;
+    atomic_fetch_add_explicit(&graph_seq, 1, memory_order_release);
+}
+
 static int on_srate(jack_nframes_t rate, void* arg) {
     (void)arg;
     rt_rate = rate;
@@ -2673,6 +2683,7 @@ int zynmod_init(const char* name) {
     atomic_store(&mon_interval, rt_rate / 100);
     jack_set_process_callback(client, on_process, NULL);
     jack_set_port_connect_callback(client, on_connect, NULL);
+    jack_set_port_registration_callback(client, on_registration, NULL);
     jack_set_sample_rate_callback(client, on_srate, NULL);
     /* the order output: zeros, connected to the jalvs' order ports (automation_in) */
     order_out = jack_port_register(client, "order_out", JACK_DEFAULT_AUDIO_TYPE, JackPortIsOutput, 0);
@@ -2897,19 +2908,31 @@ static void gc_locked(void) {
             exp_cfg* x = &exps[i];
             if (!x->used || !x->out_port || !client)
                 continue;
+            /* by the connected ports' ids, not their count: a device's client gone and back (a USB
+               replug, a synth restarted) may come without a disconnect notification (PipeWire) */
             const char** conns = jack_port_get_connections(x->out_port);
-            int c = 0;
+            jack_uuid_t now[ZYNMOD_EXP_MAX_CONN];
+            int c = 0, fresh = 0;
             if (conns) {
-                while (conns[c])
-                    ++c;
+                for (int k = 0; conns[k]; ++k) {
+                    jack_port_t* p = jack_port_by_name(client, conns[k]);
+                    jack_uuid_t u = p ? jack_port_uuid(p) : 0;
+                    int known = 0;
+                    for (int j = 0; j < x->connected && j < ZYNMOD_EXP_MAX_CONN; ++j)
+                        if (x->conn_uuid[j] == u)
+                            known = 1;
+                    if (!known)
+                        fresh = 1;
+                    if (c < ZYNMOD_EXP_MAX_CONN)
+                        now[c++] = u;
+                }
                 jack_free(conns);
             }
-            if (c != x->connected) {
-                /* (a setup still pending reaches the new connection anyway: not twice) */
-                if (c > x->connected && atomic_load(&xs_mcm_served[i]) == atomic_load(&exp_mcm_req[i]))
-                    atomic_fetch_add(&exp_mcm_req[i], 1);
-                x->connected = c;
-            }
+            /* (a setup still pending reaches the new connection anyway: not twice) */
+            if (fresh && atomic_load(&xs_mcm_served[i]) == atomic_load(&exp_mcm_req[i]))
+                atomic_fetch_add(&exp_mcm_req[i], 1);
+            memcpy(x->conn_uuid, now, sizeof(jack_uuid_t) * (size_t)c);
+            x->connected = c;
         }
     }
 }

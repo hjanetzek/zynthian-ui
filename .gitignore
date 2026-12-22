@@ -5,6 +5,9 @@ venv
 zynlibs/*/build
 .vscode
 .idea
+# Agent worktrees (git worktree add .claude/worktrees/NAME; Claude Code isolation uses it too):
+# inside the checkout so the pyright plugin applies pyproject.toml's settings to them
+/.claude/worktrees/
 .old
 *.APIKEY
 *.TOKEN

@@ -1,0 +1,17 @@
+# clangd (editors, Claude Code's code-intelligence plugin). zynlibs are built in VMs and packages,
+# so the host has no compile_commands.json: these flags stand in for it, and clang-tidy keeps only
+# bug checks (no style rules; the user-wide clangd config's strict unused-includes is off here).
+CompileFlags:
+  Add: [-Wall, -I/usr/include/lilv-0, -I/usr/include/serd-0, -I/usr/include/sord-0, -I/usr/include/sratom-0, -I/usr/include/suil-0, -I/usr/include/zix-0]
+---
+# C sources and their headers as C (clangd reads a lone .h as C++); zynseq/zynsmf are C++
+If:
+  PathMatch: [zynlibs/(zynmixer|zynaudioplayer|zynmod|zyntpi|zynaudio2midi|zynclippy)/.*\.h, .*\.c]
+CompileFlags:
+  Add: [-xc, -std=gnu11]
+---
+Diagnostics:
+  UnusedIncludes: None
+  ClangTidy:
+    Add: [bugprone-*, clang-analyzer-*]
+    Remove: [bugprone-easily-swappable-parameters, bugprone-reserved-identifier, bugprone-narrowing-conversions, bugprone-implicit-widening-of-multiplication-result, bugprone-assignment-in-if-condition]

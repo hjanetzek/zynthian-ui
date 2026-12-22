@@ -428,17 +428,31 @@ src_out = src_client.midi_outports.register("out")
 rng = random.Random(1)
 # the clip lanes ring (zynlanes.h): a record per note-on the client sends, as zynseq writes them
 lane_ring = zynmod.LaneRing.new()
+# a router output ring (zynring_midi records with note ids, as the router writes a chain zmop's): the expander reads it
+# as its input or pairs its port's notes with it, the ZM MIDI input reads it
+midi_ring = zynmod.MidiRing.new()
+held, nid = {}, [0]
 LANE = [[0.0, 0, 1, 0], [1.0, 65535, 2, 50], [2.0, 30000, 0, 0], [3.0, 1000, 1, 0]]
 @src_client.set_process_callback
 def _notes(nframes):
     src_out.clear_buffer()
     f0 = src_client.last_frame_time
+    midi_ring.watchdog()
     for f in sorted(rng.randrange(nframes) for k in range(6)):
         st = rng.choice((0x90, 0x80, 0xD0, 0xE0, 0xB0)) | rng.randrange(3)
         d1 = rng.choice((64, 74, 123)) if st & 0xF0 == 0xB0 else rng.randrange(36, 84)
         d2 = rng.randrange(1, 128)
+        note_id = 0
+        if st & 0xF0 == 0x90:
+            nid[0] += 1
+            note_id = zynmod.ID_ZYNSEQ << 28 | nid[0]
+            held.setdefault((st & 0x0F, d1), []).append(note_id)
+        elif st & 0xF0 == 0x80 and held.get((st & 0x0F, d1)):
+            note_id = held[(st & 0x0F, d1)].pop(0)
         if st & 0xF0 == 0x90 and lane_ring.hdr.live and rng.random() < 0.9:
-            lane_ring.push(f0 + f, st & 0x0F, d1, lanes=[LANE, LANE[:2], [], LANE[1:]], bipolar=2, stretch=4)
+            lane_ring.push(f0 + f, st & 0x0F, d1, lanes=[LANE, LANE[:2], [], LANE[1:]], bipolar=2, stretch=4,
+                           id=note_id)
+        midi_ring.push(f0 + f, bytes([st, d1, d2]), id=note_id)
         src_out.write_midi_event(f, bytes([st, d1, d2]))
 src_client.activate()
 r.set_area_order(area, 1)
@@ -491,6 +505,10 @@ for k in range(4):
     r.set_binding_reduce(rb, "mean")
     binds += [rb]
     r.commit(500)
+    # the router ring: the expander's input (k 0, 2), paired (1), not (3); the MIDI input's (k even)
+    mode = (zynmod.RING_INPUT, zynmod.RING_PAIR, zynmod.RING_INPUT, zynmod.RING_NONE)[k]
+    assert r.set_expander_ring(x, midi_ring if mode else None, mode or zynmod.RING_INPUT) == 0
+    assert r.set_midi_in_ring(mi, midi_ring if k % 2 == 0 else None) == 0
     try:
         src_client.connect(src_out, r.expander_ports(x)[0])
     except jack.JackError:
@@ -523,7 +541,8 @@ src_client.deactivate()
 print(json.dumps({"allocs": shim.rtcheck_allocs(), "frees": shim.rtcheck_frees(), "probes": shim.rtcheck_probes(),
                   "cycles": st["cycles"], "swaps": st["swaps"], "records": r.area_info(area)["records"],
                   "expander_events": EXP_EVENTS, "lanes_matched": LANES["matched"], "lanes_misses": LANES["misses"],
-                  "lane_records": lane_ring.hdr.pushed}))
+                  "lane_records": lane_ring.hdr.pushed, "midi_records": midi_ring.hdr.pushed,
+                  "midi_claimed": midi_ring.hdr.claimed}))
 r.stop()
 """
 
@@ -532,7 +551,8 @@ def test_the_callback_never_allocates(zmlib, jack_server, tmp_path):
     """Allocations on the callback's thread while it runs (the RT probe marks it), counted by an
     LD_PRELOAD shim, in a child process on the session's jackd (real time, not freewheel): table swaps,
     base and depth changes, monitor reads, slots added and removed, ring targets written and released, the
-    clip lanes ring read and its records matched per voice"""
+    clip lanes ring read and its records found per voice by note id, a router output ring read by the expander
+    (as its input, paired with its port) and a MIDI input"""
     cc = shutil.which("cc") or shutil.which("gcc")
     if cc is None:
         pytest.skip("no C compiler")
@@ -549,4 +569,5 @@ def test_the_callback_never_allocates(zmlib, jack_server, tmp_path):
     assert out["probes"] > 50 and out["swaps"] >= 8, out
     assert out["records"] > 0 and out["expander_events"] > 0, out
     assert out["lane_records"] > 0 and out["lanes_matched"] > 0, out
+    assert out["midi_records"] > 0 and out["midi_claimed"] == 0, "every router ring cursor given back"
     assert out["allocs"] == 0 and out["frees"] == 0, out

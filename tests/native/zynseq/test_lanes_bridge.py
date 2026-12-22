@@ -1,9 +1,10 @@
 """The clip lanes bridge (zynlibs/zynlanes.h, docs/zynmod.md "Clip lanes") on the REAL libzynseq.so and libzynmod.so
 on the dummy jackd (freewheel): zynseq plays a pattern whose notes carry curve sets; its JACK callback writes a
 record per note-on into its ring; zynmod (an MPE expander with a ZM/Lanes modulator following it, lane 2 bound to
-the per-voice MPE CC1) matches each record to the note-on it receives at the same frame through zynseq:output =>
-zynmod:mpe_in_0 and sends each voice's CC1 on its member channel. Checked: every note matched (no miss, none late,
-none unmatched), each voice its own note's curve by the transport's beats, the first value at the note-on's frame.
+the per-voice MPE CC1) reads zynseq's output from zynseq's seq ring (the events with their note ids: the expander's
+ring input, zynseq:output => zynmod:mpe_in_0 orders the two) and finds each note-on's record by its id, and sends
+each voice's CC1 on its member channel. Checked: every note matched (no miss, none unmatched), each voice its own
+note's curve by the transport's beats, the first value at the note-on's frame.
 
 Timing at 120 BPM and 4 steps per beat: 1 step = 6000 frames."""
 
@@ -44,7 +45,8 @@ def bridge(seq, rig, jack_server):
     for name, res, args in (("addNoteLanesJson", ctypes.c_int64, [ctypes.c_char_p]),
                             ("setNoteLanesId", ctypes.c_bool, [ctypes.c_uint32, ctypes.c_uint8, ctypes.c_uint32]),
                             ("setPatternLanesJson", ctypes.c_bool, [ctypes.c_uint32, ctypes.c_char_p]),
-                            ("getLaneRing", ctypes.c_void_p, []), ("getLaneStaged", ctypes.c_uint32, [])):
+                            ("getLaneRing", ctypes.c_void_p, []), ("getLaneStaged", ctypes.c_uint32, []),
+                            ("getSeqRing", ctypes.c_void_p, [])):
         f = getattr(seq, name)
         f.restype, f.argtypes = res, args
     r = zynmod.Renderer(lib)
@@ -65,6 +67,7 @@ def bridge(seq, rig, jack_server):
         assert min(x, z, src, tgt) >= 0 and r.add_binding(src, tgt, 1.0) >= 0
         assert r.commit(500) == 0
         assert r.set_lane_ring(seq.getLaneRing()) == 0
+        assert r.set_expander_ring(x, seq.getSeqRing(), zynmod.RING_INPUT) == 0
         pin, pout = r.expander_ports(x)
         rec.client.connect(f"{CLIENT}:output", pin)
         rec.client.connect(f"{CLIENT}:output", rec.midi_ports["seq"])
@@ -80,6 +83,7 @@ def bridge(seq, rig, jack_server):
         yield seq, r, z, rec
     finally:
         r.set_lane_ring(None)
+        r.set_expander_ring(x, None)
         rec.close()
         r.stop()
 
@@ -107,7 +111,7 @@ def test_each_voice_gets_its_notes_curve_through_jack(bridge, rig):
     rig.run(2.0)
     info = r.lanes_info(z)
     assert info["matched"] == 5, info
-    assert info["misses"] == 0 and info["unmatched"] == 0 and info["late"] == 0 and info["mismatches"] == 0, info
+    assert info["misses"] == 0 and info["unmatched"] == 0, info
     assert info["ring_dropped"] == 0 and seq.getLaneStaged() == 0
     sent = [(f, d) for f, d in rec.midi["seq"] if d[0] == 0x90 | CHAN]
     assert len(sent) == 5

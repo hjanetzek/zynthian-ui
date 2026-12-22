@@ -109,10 +109,12 @@ typedef struct {
     double lane_rest[ZYNLANES_LANES];
 } zm_state;
 
-/* A channel event of a cycle, at its frame in the cycle */
+/* A channel event of a cycle, at its frame in the cycle; its note id (the router's output ring's record, 0 none: the
+   allocator keys a note without one by its key) */
 typedef struct {
     uint32_t frame;
-    uint8_t status, d1, d2, pad;
+    uint8_t status, d1, d2, flags;
+    uint32_t id;
 } zm_midi_ev;
 
 /* A chunk's parameters: per sample values (a parameter target's) or the base */

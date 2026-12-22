@@ -2,7 +2,10 @@
  * a "callback" thread runs offline cycles while a configuration thread adds and removes slots,
  * commits, sets bases and depths and reads the monitor. Built from zynmod.c with -fsanitize.
  * The clip lanes ring (zynlanes.h): a "zynseq" thread writes records while it has a reader, the
- * configuration thread attaches and detaches it, the callback reads and matches them. */
+ * configuration thread attaches and detaches it, the callback reads and matches them.
+ * A router output ring (zynring_midi records with note ids): a "router" thread writes records while it has a
+ * reader (with its watchdog), the configuration thread attaches and detaches it to expanders (input and pair
+ * mode) and MIDI inputs, the callback reads them. */
 #include "zynmod.h"
 #include "../zynlanes.h"
 
@@ -13,6 +16,8 @@
 
 static atomic_int stop;
 static atomic_long cycles;
+
+static atomic_long rt_frame;     /* the callback's frame (its cycles x 64): the router's records near it */
 
 static void* rt_thread(void* arg) {
     (void)arg;
@@ -30,6 +35,7 @@ static void* rt_thread(void* arg) {
         if (zynmod_offline_process(64) != 0)
             abort();
         atomic_fetch_add(&cycles, 1);
+        atomic_fetch_add(&rt_frame, 64);
     }
     return NULL;
 }
@@ -74,6 +80,32 @@ static void* lane_thread(void* arg) {
     return NULL;
 }
 
+static struct {
+    zynring hdr;
+    zynring_midi rec[512];
+} midi_ring;
+static atomic_long midi_records;
+
+/* the router's side: note ons and offs with ids, pressure, bends, CCs, while the ring has a reader */
+static void* router_thread(void* arg) {
+    (void)arg;
+    unsigned seed = 17;
+    uint32_t id = 0;
+    while (!atomic_load(&stop)) {
+        zynring_watchdog(&midi_ring.hdr);
+        if (!zynring_has_reader(&midi_ring.hdr))
+            continue;
+        uint8_t d[3] = {(uint8_t)(0x80 | ((rand_r(&seed) % 7) << 4) | (rand_r(&seed) % 16)),
+                        (uint8_t)(rand_r(&seed) % 128), (uint8_t)(rand_r(&seed) % 128)};
+        zynring_midi_meta m = {(uint32_t)atomic_load(&rt_frame) + (uint32_t)(rand_r(&seed) % 128),
+                               (d[0] & 0xE0) == 0x80 ? zynring_id_next(ZYNRING_ID_ROUTER, id = id + (rand_r(&seed) % 2)) : 0,
+                               0, 0, 0, (uint8_t)(rand_r(&seed) % 4), d[0] & 0x0F, d[1]};
+        if (zynring_midi_push(&midi_ring.hdr, &m, d, 3))
+            atomic_fetch_add(&midi_records, 1);
+    }
+    return NULL;
+}
+
 static double frand(unsigned* seed) {
     return (double)rand_r(seed) / RAND_MAX;
 }
@@ -84,13 +116,16 @@ int main(int argc, char** argv) {
     if (zynmod_init_offline(48000, 256))
         return 2;
     zynmod_set_monitor_interval(64);
-    pthread_t th, lth;
+    pthread_t th, lth, mth;
     zynlanes_init(&lane_ring);
+    zynring_init(&midi_ring.hdr, 512, sizeof(zynring_midi));
+    zynring_set_stall_cycles(&midi_ring.hdr, 0);
     /* (the watchdog off: this producer loops far faster than the cycles; an eviction while the reader reads
        lets the producer overwrite records under it, a race of the eviction itself, zynring.h) */
     zynring_set_stall_cycles(&lane_ring.hdr, 0);
     pthread_create(&th, NULL, rt_thread, NULL);
     pthread_create(&lth, NULL, lane_thread, NULL);
+    pthread_create(&mth, NULL, router_thread, NULL);
     int srcs[64], tgts[128], binds[512], zms[32], midis[16], exps[4];
     int ns = 0, nt = 0, nb = 0, nz = 0, nm = 0, nx = 0;
     zynmod_range range = {-1.0, 1.0, 1, 0};
@@ -207,6 +242,12 @@ int main(int argc, char** argv) {
             zynmod_set_tempo(60.0 + frand(&seed) * 120.0, 1.0, 4);
             /* the clip lanes ring attached or detached, a Lanes modulator's counters */
             zynmod_set_lane_ring(rand_r(&seed) % 4 ? &lane_ring : NULL);
+            /* the router ring attached to an expander (input or pair mode) or a MIDI input, or detached */
+            if (nx)
+                zynmod_expander_set_ring(exps[rand_r(&seed) % nx], rand_r(&seed) % 4 ? &midi_ring.hdr : NULL,
+                                         1 + (int)(rand_r(&seed) % 2));
+            if (nm)
+                zynmod_midi_in_set_ring(midis[rand_r(&seed) % nm], rand_r(&seed) % 3 ? &midi_ring.hdr : NULL);
             if (nz) {
                 zynmod_lanes_stats ls;
                 zynmod_lanes_info(zms[rand_r(&seed) % nz], &ls);
@@ -217,10 +258,14 @@ int main(int argc, char** argv) {
     atomic_store(&stop, 1);
     pthread_join(th, NULL);
     pthread_join(lth, NULL);
+    pthread_join(mth, NULL);
     zynmod_stats st;
     zynmod_get_stats(&st);
-    printf("ops %ld cycles %ld swaps %llu gen %u acked %u lane records %ld\n", ops, atomic_load(&cycles),
-           (unsigned long long)st.swaps, st.gen, st.acked_gen, atomic_load(&lane_records));
+    printf("ops %ld cycles %ld swaps %llu gen %u acked %u lane records %ld router records %ld\n", ops,
+           atomic_load(&cycles), (unsigned long long)st.swaps, st.gen, st.acked_gen, atomic_load(&lane_records),
+           atomic_load(&midi_records));
     zynmod_end();
+    if (midi_ring.hdr.claimed)
+        return 4;     /* a router ring cursor not given back */
     return st.gen == st.acked_gen ? 0 : 3;
 }

@@ -6,11 +6,14 @@ libzyncore.so and libzynmod.so on the dummy jackd (freewheel):
       -> zynmod:mpe_in (the chain's per-note modulation: an MPE expander, 4 voices; a Clip lanes modulator following
          it, lane 2 -> the per-voice MPE CC1) -> zynmod:mpe_out -> a recorder standing in for the synth
 
+The id path (g2..g5): zynseq's seq ring -> the router (zmip_set_step_ring: ZMIP_STEP with zynseq's ids) -> the chain
+zmop's output ring -> the expander's ring input (zynmod_expander_set_ring); the JACK edges above order the clients.
+
 Expected: two voices on two member channels, each voice's CC1 following its own note's curve, each released at its own
 note-off on its own member channel. A variant with the chain transposed an octave up (the same, keys +12).
 
-The untransposed case passes since steps c (the expander keyed by id) and e (same-step notes in zynseq); the
-transposed one waits for the id path (its xfail reason; strict: a pass flags the marker for removal).
+Both pass since g5: the transposed notes keep their ids through the router (the record carries the id next to the
+transposed key), each note-off ends its own voice.
 
 Timing at 120 BPM and 4 steps per beat: 1 step = 6000 frames."""
 
@@ -48,6 +51,9 @@ def e2e(router, seq, jack_server):
         f.restype, f.argtypes = res, args
     lib = router.lib
     lib.zmop_set_transpose_octave.argtypes = [ctypes.c_int, ctypes.c_int8]
+    lib.zmip_set_step_ring.argtypes = [ctypes.c_void_p]
+    seq.getSeqRing.restype = ctypes.c_void_p
+    from tests.native.stepring import out_ring_address
     router.listen("ch0")
     lib.zmop_set_midi_chan(0, CHAN)
     lib.set_active_chain(0)
@@ -70,6 +76,8 @@ def e2e(router, seq, jack_server):
         assert min(x, z, src, tgt) >= 0 and r.add_binding(src, tgt, 1.0) >= 0
         assert r.commit(500) == 0
         assert r.set_lane_ring(seq.getLaneRing()) == 0
+        assert lib.zmip_set_step_ring(seq.getSeqRing()) == 0
+        assert r.set_expander_ring(x, out_ring_address(lib, 0), zynmod.RING_INPUT) == 0
         pin, pout = r.expander_ports(x)
         rec.client.connect(f"{CLIENT}:output", "ZynMidiRouter:step_in")
         rec.client.connect(f"{CLIENT}:output", rec.midi_ports["seq"])
@@ -87,6 +95,8 @@ def e2e(router, seq, jack_server):
         seq.setPlayState(*SEQ0, STOPPED)
         lib.zmop_set_transpose_octave(0, 0)
         r.set_lane_ring(None)
+        r.set_expander_ring(x, None)
+        lib.zmip_set_step_ring(None)
         rec.close()
         r.stop()
 
@@ -138,17 +148,14 @@ def check(seq, router, rec, key):
 
 
 def test_same_pitch_same_frame_two_voices(e2e):
-    """Passes since steps c and e: the pattern keeps both notes, zynseq gives each an id, the expander pairs them with
-    the clip lanes ring's records (x_lanes_id, by frame, channel and key) and keys its voices by them"""
+    """The pattern keeps both notes, zynseq gives each an id, the ids travel with the events (seq ring, router,
+    output ring), the expander keys its voices by them and finds each note's curves by its id"""
     seq, lib, router, rec = e2e
     check(seq, router, rec, KEY)
 
 
-@pytest.mark.xfail(strict=True, reason="a transposed note has no id at the expander (the lanes ring's records carry "
-                                       "the untransposed key, x_lanes_id pairs by key): two voices with stand-ins, but "
-                                       "the shorter note's note-off ends the oldest voice, the longer note's (ids "
-                                       "through the router and into the expander: g2, g3, g5)")
 def test_same_pitch_same_frame_two_voices_transposed(e2e):
+    """The chain transposed an octave up: the same, keys +12 (the ids don't depend on the key)"""
     seq, lib, router, rec = e2e
     assert lib.zmop_set_transpose_octave(0, 1) == 1
     check(seq, router, rec, KEY + 12)

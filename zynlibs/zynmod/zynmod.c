@@ -429,14 +429,65 @@ static _Atomic uint32_t lr_resumed;                    /* the callback found its
 static uint32_t lr_prev, lr_cur, lr_end;               /* the last cycle's records, this cycle's, the end */
 static uint32_t lr_nframes_prev, lr_nframes;           /* the last cycle's period, this one's */
 static uint32_t lr_matched[ZYNLANES_RING_SIZE];        /* a bit per ZM slot */
-static uint8_t lr_xmatched[ZYNLANES_RING_SIZE];        /* a bit per expander slot (its note ids, x_lanes_id) */
-/* The expander whose input x_input_event takes now: its Lanes modulator's channel filter (-1: no Lanes
-   modulator follows it: no note ids), the cycle's first frame */
-static int x_lanes_chan = -1;
-static uint64_t x_frame0;
-static _Atomic uint64_t ls_matched[ZYNMOD_MAX_ZM], ls_late[ZYNMOD_MAX_ZM], ls_unmatched[ZYNMOD_MAX_ZM],
-    ls_misses[ZYNMOD_MAX_ZM], ls_mismatches[ZYNMOD_MAX_ZM];
+static _Atomic uint64_t ls_matched[ZYNMOD_MAX_ZM], ls_unmatched[ZYNMOD_MAX_ZM], ls_misses[ZYNMOD_MAX_ZM];
 static _Atomic int32_t ls_bip[ZYNMOD_MAX_ZM];
+
+/* The router's output rings (zyncore zmop_get_out_ring(), zynring.h v2 zynring_midi records: the events of a
+   chain's zmop with their note ids), read by an expander (zynmod_expander_set_ring) or a MIDI input
+   (zynmod_midi_in_set_ring). A link: the configuration side claims a cursor and publishes an attachment from a
+   small pool (as the clip lanes ring's), the callback copies it at its cycle's start and acks; the old cursor is
+   given back after the ack (offline: once no offline cycle runs) */
+typedef struct {
+    zynring* ring;
+    int cursor;
+    int mode;           /* ZYNMOD_RING_* */
+    uint32_t gen;
+} ring_att;
+#define RING_ATT_POOL 4
+typedef struct {
+    /* the configuration side's (cfg_lock) */
+    ring_att pool[RING_ATT_POOL];
+    uint32_t gen;
+    ring_att cfg;
+    _Atomic(const ring_att*) req;
+    _Atomic uint32_t ack;
+    /* the callback's */
+    zynring* ring;
+    int cursor;
+    int mode;
+    uint32_t cgen;
+    /* its counters (the callback's) */
+    _Atomic uint32_t resumed;
+    _Atomic uint64_t read, stale;
+} ring_link;
+static ring_link x_link[ZYNMOD_MAX_EXPANDERS];
+static ring_link m_link[ZYNMOD_MAX_MIDI_IN];
+/* The cycle's first frame (64 bit), for the rings' records (their 32-bit frames) */
+static uint64_t x_frame0;
+static int link_set_locked(ring_link* lk, zynring* r, int mode);
+
+/* A ring link's records of this cycle (the router ran first): [read index, the first of a later cycle); a record of an
+   earlier cycle is at frame 0 (counted stale). fn gets each; the records taken are released */
+static uint32_t ring_cycle_end(const ring_link* lk, uint32_t nframes, uint32_t* begin) {
+    uint32_t i = zynring_read_index(lk->ring, lk->cursor), end = zynring_written(lk->ring);
+    *begin = i;
+    for (; i != end; ++i) {
+        const zynring_midi* r = (const zynring_midi*)zynring_at(lk->ring, i);
+        if (zynring_frame_offset(r->frame, (uint32_t)x_frame0) >= (int32_t)nframes)
+            break;
+    }
+    return i;
+}
+
+static inline uint32_t ring_rec_frame(ring_link* lk, const zynring_midi* r, uint32_t nframes) {
+    int32_t o = zynring_frame_offset(r->frame, (uint32_t)x_frame0);
+    if (o < 0) {
+        atomic_fetch_add_explicit(&lk->stale, 1, memory_order_relaxed);
+        return 0;
+    }
+    return o < (int32_t)nframes ? (uint32_t)o : nframes - 1;
+}
+
 
 /* An MPE expander's callback state (survives swaps; reset with a new epoch) */
 #define XV ZYNMOD_ZM_MAX_VOICES
@@ -457,6 +508,14 @@ typedef struct {
     uint8_t voice, dim;
     double value;
 } x_change_ev;
+/* A ring record waiting for its port event (pair mode) */
+#define X_PEND 128
+typedef struct {
+    uint64_t frame;
+    uint32_t id;
+    uint8_t on, chan, key;
+} x_pend;
+enum { X_ROLE_PLAIN = 0, X_ROLE_MEMBER = 1, X_ROLE_MASTER = 2 };
 typedef struct {
     uint32_t epoch;
     int init;
@@ -464,7 +523,13 @@ typedef struct {
     int voices, legato, retrigger;  /* the allocator's configuration */
     uint32_t mcm_seen;
     double setup_bend[3];   /* the setup last sent: send_bend, the member and master ranges (a change: again) */
-    int input_mpe;          /* the input read as MPE (lower zone: channel 0 the master) */
+    int input_mpe;          /* the input read as MPE: bit 0 its lower zone (channel 0 the master), bit 1 its upper
+                               zone (channel 15 the master) */
+    uint8_t lower_members;  /* the zones' member channels (an MCM's, else the mode's): lower 1.., upper ..14 */
+    uint8_t upper_members;
+    uint8_t ch_role[16];    /* each input channel's role: X_ROLE_PLAIN, _MEMBER, _MASTER */
+    double master_val[2][XD_IN];    /* each zone's master channel expression now (lower, upper): a new note's
+                                       voice starts with it (replayed), not at rest */
     uint8_t rpn_msb[16], rpn_lsb[16];
     double in_bend_range[16];
     double ch_val[16][XD_IN];   /* the input channels' expression: bend (semitones), pressure, CC74 (0..1) */
@@ -483,6 +548,10 @@ typedef struct {
     x_out_ev out[ZYNMOD_MPE_EVENTS];
     int n_out;
     uint32_t seq;
+    /* pair mode (ZYNMOD_RING_PAIR): the ring's note on / off records of this cycle and the last ones, not paired
+       yet (their 64-bit frames) */
+    x_pend pend[X_PEND];
+    int n_pend;
     /* the chunk */
     zm_vev_at cvev[X_MAX_VEV];
     int n_cvev;
@@ -496,6 +565,7 @@ static _Atomic uint64_t xs_events_in[ZYNMOD_MAX_EXPANDERS], xs_notes_in[ZYNMOD_M
     xs_events_out[ZYNMOD_MAX_EXPANDERS], xs_expr_out[ZYNMOD_MAX_EXPANDERS], xs_dropped[ZYNMOD_MAX_EXPANDERS],
     xs_steals[ZYNMOD_MAX_EXPANDERS];
 static _Atomic uint32_t xs_mcm[ZYNMOD_MAX_EXPANDERS], xs_seen[ZYNMOD_MAX_EXPANDERS];
+static _Atomic uint64_t xs_paired[ZYNMOD_MAX_EXPANDERS], xs_standins[ZYNMOD_MAX_EXPANDERS];
 /* The MCM request the callback served last (exp_mcm_req's value; != it: one pending) */
 static _Atomic uint32_t xs_mcm_served[ZYNMOD_MAX_EXPANDERS];
 static _Atomic int32_t xs_voices[ZYNMOD_MAX_EXPANDERS], xs_mpe[ZYNMOD_MAX_EXPANDERS];
@@ -505,6 +575,8 @@ typedef struct {
     uint32_t frame;
     uint8_t size;
     uint8_t data[3];
+    uint8_t flags;          /* ZYNRING_MIDI_* (as a ring record's) */
+    uint32_t id;            /* its note id, 0 none */
 } off_xev;
 static off_xev off_xin[ZYNMOD_MAX_EXPANDERS][ZYNMOD_MPE_IN_EVENTS];
 static int off_xin_n[ZYNMOD_MAX_EXPANDERS];
@@ -1215,7 +1287,26 @@ static void read_midi(const table* t, uint32_t nframes) {
     for (int k = 0; k < t->n_midi; ++k) {
         const t_midi* mi = &t->midi[k];
         int n = 0;
-        if (mi->port) {
+        ring_link* lk = &m_link[mi->slot];
+        if (lk->ring) {
+            /* the router's output ring (this cycle's records, their ids); the port only orders the clients */
+            uint32_t i, end = ring_cycle_end(lk, nframes, &i);
+            for (; i != end; ++i) {
+                const zynring_midi* r = (const zynring_midi*)zynring_at(lk->ring, i);
+                atomic_fetch_add_explicit(&lk->read, 1, memory_order_relaxed);
+                uint8_t st = r->data[0];
+                if (n >= ZYNMOD_MIDI_EVENTS || r->size < 2 || st < 0x80 || st >= 0xF0 || (r->flags & ZYNRING_MIDI_DERIVED))
+                    continue;
+                zm_midi_ev* e = &rt_midi_ev[k][n++];
+                e->frame = ring_rec_frame(lk, r, nframes);
+                e->status = st;
+                e->d1 = r->data[1];
+                e->d2 = r->size > 2 ? r->data[2] : 0;
+                e->flags = r->flags;
+                e->id = r->id;
+            }
+            zynring_release(lk->ring, lk->cursor, i);
+        } else if (mi->port) {
             void* buf = jack_port_get_buffer(mi->port, nframes);
             uint32_t count = jack_midi_get_event_count(buf);
             for (uint32_t j = 0; j < count && n < ZYNMOD_MIDI_EVENTS; ++j) {
@@ -1230,6 +1321,8 @@ static void read_midi(const table* t, uint32_t nframes) {
                 e->status = st;
                 e->d1 = ev.buffer[1];
                 e->d2 = ev.size > 2 ? ev.buffer[2] : 0;
+                e->flags = 0;
+                e->id = 0;
             }
         } else if (offline) {
             int slot = mi->slot;
@@ -1357,10 +1450,24 @@ static inline void x_vev_expr(rt_exp_state* x, uint32_t f, int v, int dim, int m
     x_vev(x, f, &e);
 }
 
-/* An MPE input's master channel expression: every voice's master part */
-static void x_master_expr(rt_exp_state* x, int slot, uint32_t f, int dim, double value) {
+/* The zone of an MPE input channel (0 lower, 1 upper): its master's, a member's by the zones' member channels */
+static inline int x_zone_of(const rt_exp_state* x, int c) {
+    if (c == 0)
+        return 0;
+    if (c == 15 && (x->input_mpe & 2))
+        return 1;
+    if ((x->input_mpe & 3) == 3)
+        return c > x->lower_members ? 1 : 0;
+    return (x->input_mpe & 2) ? 1 : 0;
+}
+
+/* An MPE input's master channel expression (zone: 0 lower, 1 upper): kept (a new note's voice starts with it), and
+   the master part of every voice whose last note is of the zone */
+static void x_master_expr(rt_exp_state* x, int slot, uint32_t f, int zone, int dim, double value) {
+    x->master_val[zone][dim] = value;
     for (int v = 0; v < x->voices; ++v)
-        x_vev_expr(x, f, v, dim, 1, value, x_par(slot, ZYNMOD_EP_IN_MPE_BEND_RANGE));
+        if (x_zone_of(x, x->alloc.v_key[v] >> 7) == zone)
+            x_vev_expr(x, f, v, dim, 1, value, x_par(slot, ZYNMOD_EP_IN_MPE_BEND_RANGE));
 }
 
 static inline void x_change(rt_exp_state* x, uint32_t f, int v, int dim, double value) {
@@ -1373,11 +1480,93 @@ static inline void x_change(rt_exp_state* x, uint32_t f, int v, int dim, double 
     c->value = value;
 }
 
-/* The input channels' bend ranges for the input mode */
+/* The input channels' roles (the zones: masters 0 and 15, their member channels) and bend ranges (a member's the
+   MPE range, the rest the plain one) */
 static void x_bend_ranges(rt_exp_state* x, int slot) {
     double plain = x_par(slot, ZYNMOD_EP_IN_BEND_RANGE), mpe = x_par(slot, ZYNMOD_EP_IN_MPE_BEND_RANGE);
+    memset(x->ch_role, X_ROLE_PLAIN, sizeof x->ch_role);
+    if (x->input_mpe & 1) {
+        x->ch_role[0] = X_ROLE_MASTER;
+        for (int c = 1; c <= x->lower_members && c < 16; ++c)
+            x->ch_role[c] = X_ROLE_MEMBER;
+    }
+    if (x->input_mpe & 2) {
+        x->ch_role[15] = X_ROLE_MASTER;
+        for (int c = 15 - x->upper_members; c < 15; ++c)
+            if (c >= 1 && x->ch_role[c] != X_ROLE_MASTER)
+                x->ch_role[c] = X_ROLE_MEMBER;
+    }
     for (int c = 0; c < 16; ++c)
-        x->in_bend_range[c] = x->input_mpe && c != 0 ? mpe : plain;
+        x->in_bend_range[c] = x->ch_role[c] == X_ROLE_MEMBER ? mpe : plain;
+}
+
+/* The zones of an input mode (ZYNMOD_EP_INPUT 1..4; 0 auto: as they are) */
+static void x_zones_of_mode(rt_exp_state* x, int mode) {
+    switch (mode) {
+    case 1:
+        x->input_mpe = 0;
+        break;
+    case 2:
+        x->input_mpe = 1;
+        x->lower_members = 15;
+        x->upper_members = 0;
+        break;
+    case 3:
+        x->input_mpe = 2;
+        x->lower_members = 0;
+        x->upper_members = 15;
+        break;
+    case 4:
+        if (x->input_mpe != 3) {
+            x->input_mpe = 3;
+            x->lower_members = x->upper_members = 7;
+        }
+        break;
+    }
+}
+
+/* An MCM (auto mode): the zone of its master channel (0 lower, 15 upper) with that many members (0: no zone); the
+   other zone shrinks if they overlap (MPE: at most 14 members in both) */
+static void x_mcm_in(rt_exp_state* x, int slot, int c, int members) {
+    if (members > 15)
+        members = 15;
+    if (c == 0) {
+        x->lower_members = (uint8_t)members;
+        x->input_mpe = members ? (x->input_mpe | 1) : (x->input_mpe & ~1);
+        if ((x->input_mpe & 2) && x->lower_members + x->upper_members > 14)
+            x->upper_members = (uint8_t)(members >= 14 ? 0 : 14 - members);
+        if (!x->upper_members)
+            x->input_mpe &= ~2;
+    } else {
+        x->upper_members = (uint8_t)members;
+        x->input_mpe = members ? (x->input_mpe | 2) : (x->input_mpe & ~2);
+        if ((x->input_mpe & 1) && x->lower_members + x->upper_members > 14)
+            x->lower_members = (uint8_t)(members >= 14 ? 0 : 14 - members);
+        if (!x->lower_members)
+            x->input_mpe &= ~1;
+    }
+    x_bend_ranges(x, slot);
+}
+
+/* A ring record's MPE marks (the router knows its device's zones, zmip_set_mpe_zones): a master channel's message
+   makes its zone known; a member's message its channel a member (auto and MPE modes; plain mode ignores them) */
+static void x_ring_roles(rt_exp_state* x, int slot, int c, uint32_t flags) {
+    if (!(flags & ZYNRING_MIDI_MPE) || (int)x_par(slot, ZYNMOD_EP_INPUT) == 1)
+        return;
+    if (flags & ZYNRING_MIDI_MASTER) {
+        if (x->ch_role[c] == X_ROLE_MASTER)
+            return;
+        int bit = c == 15 ? 2 : 1;
+        if (bit == 1 && !x->lower_members)
+            x->lower_members = (x->input_mpe & 2) ? (uint8_t)(14 - x->upper_members) : 15;
+        if (bit == 2 && !x->upper_members)
+            x->upper_members = (x->input_mpe & 1) ? (uint8_t)(14 - x->lower_members) : 15;
+        x->input_mpe |= bit;
+        x_bend_ranges(x, slot);
+    } else if (x->ch_role[c] == X_ROLE_PLAIN) {
+        x->ch_role[c] = X_ROLE_MEMBER;
+        x->in_bend_range[c] = x_par(slot, ZYNMOD_EP_IN_MPE_BEND_RANGE);
+    }
 }
 
 static void x_configure(rt_exp_state* x, int slot) {
@@ -1395,11 +1584,12 @@ static void x_configure(rt_exp_state* x, int slot) {
 static void x_reset(rt_exp_state* x, int slot) {
     memset(x, 0, sizeof *x);
     x_configure(x, slot);
-    x->input_mpe = (int)x_par(slot, ZYNMOD_EP_INPUT) == 2;
+    x_zones_of_mode(x, (int)x_par(slot, ZYNMOD_EP_INPUT));
     for (int c = 0; c < 16; ++c) {
         x->rpn_msb[c] = x->rpn_lsb[c] = 127;
         x->ch_val[c][XD_TIMBRE] = X_TIMBRE_REST;
     }
+    x->master_val[0][XD_TIMBRE] = x->master_val[1][XD_TIMBRE] = X_TIMBRE_REST;
     x_bend_ranges(x, slot);
     for (int v = 0; v < XV; ++v) {
         x->midi_note[v] = -1;
@@ -1440,9 +1630,15 @@ static void x_note_events(rt_exp_state* x, int slot, uint32_t f, const zm_voice_
             /* the note model's aftertouch: its channel's pressure (a new note starts at 0) */
             if (e->legato || x->ch_val[c][XD_PRESSURE] > 0.0)
                 x_vev_pressure(x, f, v, x->ch_val[c][XD_PRESSURE]);
-            /* its bend, pressure and timbre outputs: its channel's */
+            /* its bend, pressure and timbre outputs: its channel's, and its zone's master's now (replayed: the
+               master's values apply to notes that start later too, as omx-clap's mpe_note_start) */
             for (int d = 0; d < XD_IN; ++d)
                 x_vev_expr(x, f, v, d, 0, x->ch_val[c][d], x->in_bend_range[c]);
+            if (x->input_mpe && x->ch_role[c] != X_ROLE_PLAIN) {
+                int z = x_zone_of(x, c);
+                for (int d = 0; d < XD_IN; ++d)
+                    x_vev_expr(x, f, v, d, 1, x->master_val[z][d], x_par(slot, ZYNMOD_EP_IN_MPE_BEND_RANGE));
+            }
         }
     }
 }
@@ -1462,47 +1658,18 @@ static void x_expression_in(rt_exp_state* x, uint32_t f, int c, int dim, double 
     }
 }
 
-/* The clip lanes note id of an expander's input note on or off (kind: ZYNLANES_NOTE_ON / _OFF) at frame f of
-   the cycle: the record of that kind at its frame (or a period earlier) of the expander's Lanes modulator's
-   channel and of the same note, not taken by this expander yet (the lowest id); 0 without one (no Lanes
-   modulator follows the expander, live input, a note transposed by the chain: then the key is the note) */
-_Static_assert(ZYNMOD_MAX_EXPANDERS <= 8, "lr_xmatched: a bit per expander slot");
 _Static_assert(ZM_ID_STANDIN == ZYNRING_ID_EXPANDER << ZYNRING_ID_ORIGIN_SHIFT, "stand-ins: the expander's origin");
-static uint32_t x_lanes_id(int slot, int kind, uint32_t f, uint8_t chan, uint8_t note) {
-    if (x_lanes_chan < 0 || !lr_ring)
-        return 0;
-    int rc = x_lanes_chan ? x_lanes_chan - 1 : chan;
-    uint32_t F = (uint32_t)(x_frame0 + f);
-    uint8_t bit = (uint8_t)(1u << slot);
-    for (int pass = 0; pass < 2; ++pass) {
-        if (pass && !lr_nframes_prev)
-            break;
-        uint32_t target = pass ? F - lr_nframes_prev : F;
-        uint32_t best = 0, bi = 0;
-        for (uint32_t i = lr_prev; i != lr_end; ++i) {
-            const zynlanes_record* r = zynlanes_at(lr_ring, i);
-            if (r->kind != kind || r->frame != target || r->channel != rc || r->note != note || !r->id ||
-                (lr_xmatched[i & (ZYNLANES_RING_SIZE - 1)] & bit))
-                continue;
-            if (!best || r->id < best) {
-                best = r->id;
-                bi = i;
-            }
-        }
-        if (best) {
-            lr_xmatched[bi & (ZYNLANES_RING_SIZE - 1)] |= bit;
-            return best;
-        }
-    }
-    return 0;
-}
 
-/* One input event at frame f. Plain input: every channel's notes get voices and every channel's
-   bend, pressure and CC74 follow the voices of its notes. MPE input (lower zone): channel 1 is the
-   master, its messages go to the synth's master channel; the members' as plain. Other channel
-   messages go to the output's master channel (1), system messages unchanged; the input's MCM is
-   read (auto mode), its RPN/NRPN traffic kept (passed only from an MPE master) */
-static void x_input_event(rt_exp_state* x, int slot, uint32_t f, const uint8_t* d, uint32_t size, int may_ext) {
+/* One input event at frame f, with its note id (0: none, the allocator gives a note on a stand-in and ends a note off's
+   key's oldest note) and its ring flags (ZYNRING_MIDI_MPE / _MASTER: the router's zones). Plain input: every
+   channel's notes get voices and every channel's bend, pressure and CC74 follow the voices of its notes. MPE input
+   (the lower zone: channel 1 the master; the upper: channel 16): a master's messages go to the synth's master
+   channel and to its zone's voices' master part (kept for later notes: replayed at their note on); the members' as
+   plain. Other channel messages go to the output's master channel (1), system messages unchanged; the input's MCM
+   is read (auto mode: channel 1 the lower zone, 16 the upper), its RPN/NRPN traffic kept (passed only from an MPE
+   master) */
+static void x_input_event(rt_exp_state* x, int slot, uint32_t f, const uint8_t* d, uint32_t size, int may_ext,
+                          uint32_t id, uint32_t flags) {
     zm_voice_event ev[ZM_ALLOC_MAX_EVENTS];
     atomic_fetch_add_explicit(&xs_events_in[slot], 1, memory_order_relaxed);
     if (!size)
@@ -1517,25 +1684,30 @@ static void x_input_event(rt_exp_state* x, int slot, uint32_t f, const uint8_t* 
     }
     uint8_t type = st & 0xF0, c = st & 0x0F;
     uint8_t d1 = d[1] & 0x7F, d2 = size > 2 ? d[2] & 0x7F : 0;
-    int master = x->input_mpe && c == 0;
+    x_ring_roles(x, slot, c, flags);
+    int master = x->ch_role[c] == X_ROLE_MASTER;
+    int zone = c == 15 ? 1 : 0;
     int k;
     switch (type) {
     case 0x90:
         if (d2 > 0) {
             atomic_fetch_add_explicit(&xs_notes_in[slot], 1, memory_order_relaxed);
-            k = zm_alloc_note_on_id(&x->alloc, c, d1, d2, x_lanes_id(slot, ZYNLANES_NOTE_ON, f, c, d1), ev);
+            if (!id)
+                atomic_fetch_add_explicit(&xs_standins[slot], 1, memory_order_relaxed);
+            k = zm_alloc_note_on_id(&x->alloc, c, d1, d2, id, ev);
             x_note_events(x, slot, f, ev, k);
             return;
         }
         /* fall through: a note off */
     case 0x80:
-        k = zm_alloc_note_off_id(&x->alloc, c, d1, type == 0x80 ? d2 : X_RELEASE_VEL,
-                                 x_lanes_id(slot, ZYNLANES_NOTE_OFF, f, c, d1), ev);
+        k = zm_alloc_note_off_id(&x->alloc, c, d1, type == 0x80 ? d2 : X_RELEASE_VEL, id, ev);
         x_note_events(x, slot, f, ev, k);
         return;
     case 0xA0: {
-        /* (the key's newest note: poly pressure has no id yet) */
-        int v = zm_alloc_voice_of_key(&x->alloc, c, d1);
+        /* its note's voice by the id, else the key's newest note */
+        int v = id ? zm_alloc_voice_of_id(&x->alloc, id) : -1;
+        if (v < 0)
+            v = zm_alloc_voice_of_key(&x->alloc, c, d1);
         if (v >= 0) {
             x_change(x, f, v, XD_PRESSURE, d2 / 127.0);
             x_vev_pressure(x, f, v, d2 / 127.0);
@@ -1546,16 +1718,17 @@ static void x_input_event(rt_exp_state* x, int slot, uint32_t f, const uint8_t* 
         if (master) {
             x_out3(x, slot, f, 0, 0xD0, d1, 0, 2);
             for (int v = 0; v < x->voices; ++v)
-                if (x->alloc.v_state[v] == ZM_VS_HELD || x->alloc.v_state[v] == ZM_VS_SUSTAINED)
+                if ((x->alloc.v_state[v] == ZM_VS_HELD || x->alloc.v_state[v] == ZM_VS_SUSTAINED) &&
+                    x_zone_of(x, x->alloc.v_key[v] >> 7) == zone)
                     x_vev_pressure(x, f, v, d1 / 127.0);
-            x_master_expr(x, slot, f, XD_PRESSURE, d1 / 127.0);
+            x_master_expr(x, slot, f, zone, XD_PRESSURE, d1 / 127.0);
         } else
             x_expression_in(x, f, c, XD_PRESSURE, d1 / 127.0);
         return;
     case 0xE0:
         if (master) {
             x_out3(x, slot, f, 0, 0xE0, d1, d2, 3);
-            x_master_expr(x, slot, f, XD_PITCH, ((double)(d1 | (d2 << 7)) - 8192.0) / 8192.0 * x->in_bend_range[c]);
+            x_master_expr(x, slot, f, zone, XD_PITCH, ((double)(d1 | (d2 << 7)) - 8192.0) / 8192.0 * x->in_bend_range[c]);
         } else
             x_expression_in(x, f, c, XD_PITCH, ((double)(d1 | (d2 << 7)) - 8192.0) / 8192.0 * x->in_bend_range[c]);
         return;
@@ -1564,7 +1737,7 @@ static void x_input_event(rt_exp_state* x, int slot, uint32_t f, const uint8_t* 
         case X_TIMBRE_CC:
             if (master) {
                 x_out3(x, slot, f, 0, 0xB0, d1, d2, 3);
-                x_master_expr(x, slot, f, XD_TIMBRE, d2 / 127.0);
+                x_master_expr(x, slot, f, zone, XD_TIMBRE, d2 / 127.0);
             } else
                 x_expression_in(x, f, c, XD_TIMBRE, d2 / 127.0);
             return;
@@ -1585,9 +1758,9 @@ static void x_input_event(rt_exp_state* x, int slot, uint32_t f, const uint8_t* 
                 x_expression_in(x, f, c, XD_PRESSURE, 0.0);
                 x_expression_in(x, f, c, XD_TIMBRE, X_TIMBRE_REST);
             } else {
-                x_master_expr(x, slot, f, XD_PITCH, 0.0);
-                x_master_expr(x, slot, f, XD_PRESSURE, 0.0);
-                x_master_expr(x, slot, f, XD_TIMBRE, X_TIMBRE_REST);
+                x_master_expr(x, slot, f, zone, XD_PITCH, 0.0);
+                x_master_expr(x, slot, f, zone, XD_PRESSURE, 0.0);
+                x_master_expr(x, slot, f, zone, XD_TIMBRE, X_TIMBRE_REST);
             }
             x_out3(x, slot, f, 0, 0xB0, d1, d2, 3);
             return;
@@ -1604,11 +1777,9 @@ static void x_input_event(rt_exp_state* x, int slot, uint32_t f, const uint8_t* 
         case 6:
             if (x->rpn_msb[c] == 0 && x->rpn_lsb[c] == 6) {
                 /* an MCM: the input's zone (read in auto mode, never passed: the expander's own MCM
-                   configures the synth) */
-                if (c == 0 && (int)x_par(slot, ZYNMOD_EP_INPUT) == 0) {
-                    x->input_mpe = d2 > 0;
-                    x_bend_ranges(x, slot);
-                }
+                   configures the synth): on channel 1 the lower zone, on 16 the upper */
+                if ((c == 0 || c == 15) && (int)x_par(slot, ZYNMOD_EP_INPUT) == 0)
+                    x_mcm_in(x, slot, c, d2);
                 return;
             }
             if (x->rpn_msb[c] == 0 && x->rpn_lsb[c] == 0)
@@ -1633,21 +1804,91 @@ static void x_input_event(rt_exp_state* x, int slot, uint32_t f, const uint8_t* 
     }
 }
 
-static inline int lanes_channel(const t_zm* tz);
+/* Ring mode: the cycle's records are the expander's input, with their ids and MPE flags */
+static void x_ring_input(rt_exp_state* x, int slot, const ring_link* lk_, uint32_t nframes) {
+    ring_link* lk = (ring_link*)lk_;
+    uint32_t i, end = ring_cycle_end(lk, nframes, &i);
+    for (int n = 0; i != end && n < ZYNMOD_MPE_IN_EVENTS; ++i, ++n) {
+        const zynring_midi* r = (const zynring_midi*)zynring_at(lk->ring, i);
+        atomic_fetch_add_explicit(&lk->read, 1, memory_order_relaxed);
+        if (!r->size || r->size > 3 || (r->flags & ZYNRING_MIDI_UMP))
+            continue;
+        x_input_event(x, slot, ring_rec_frame(lk, r, nframes), r->data, r->size, 0, r->id, r->flags);
+    }
+    zynring_release(lk->ring, lk->cursor, i);
+}
+
+/* Pair mode: the cycle's note on / off records wait for their port events (two periods at most: x_pair_expire) */
+static void x_pair_take(rt_exp_state* x, int slot, const ring_link* lk_, uint32_t nframes) {
+    (void)slot;
+    ring_link* lk = (ring_link*)lk_;
+    uint32_t i, end = ring_cycle_end(lk, nframes, &i);
+    for (; i != end; ++i) {
+        const zynring_midi* r = (const zynring_midi*)zynring_at(lk->ring, i);
+        atomic_fetch_add_explicit(&lk->read, 1, memory_order_relaxed);
+        uint8_t type = r->data[0] & 0xF0;
+        if (r->size < 3 || !r->id || (type != 0x80 && type != 0x90) || (r->flags & ZYNRING_MIDI_DERIVED))
+            continue;
+        if (x->n_pend >= X_PEND) {
+            memmove(x->pend, x->pend + 1, (X_PEND - 1) * sizeof x->pend[0]);
+            --x->n_pend;
+        }
+        x_pend* p = &x->pend[x->n_pend++];
+        p->frame = x_frame0 + ring_rec_frame(lk, r, nframes);
+        p->id = r->id;
+        p->on = type == 0x90 && (r->data[2] & 0x7F) > 0;
+        p->chan = r->data[0] & 0x0F;
+        p->key = r->data[1] & 0x7F;
+    }
+    zynring_release(lk->ring, lk->cursor, i);
+}
+
+/* Pair mode: a port note on / off's id (§5.1): the record of its kind, channel and key at its frame (a pass-through
+   tool), else the oldest of them up to two periods earlier (a tool that delays); none: 0 (a stand-in: a note a tool
+   made, another chain's) */
+static uint32_t x_pair_id(rt_exp_state* x, int slot, uint32_t f, uint32_t nframes, const uint8_t* d, uint32_t size) {
+    if (size < 3)
+        return 0;
+    uint8_t type = d[0] & 0xF0;
+    if (type != 0x80 && type != 0x90)
+        return 0;
+    uint8_t on = type == 0x90 && (d[2] & 0x7F) > 0, c = d[0] & 0x0F, k = d[1] & 0x7F;
+    uint64_t F = x_frame0 + f;
+    int best = -1;
+    for (int j = 0; j < x->n_pend; ++j) {
+        const x_pend* p = &x->pend[j];
+        if (p->on != on || p->chan != c || p->key != k || p->frame > F || F - p->frame > 2ull * nframes)
+            continue;
+        if (p->frame == F) {
+            best = j;
+            break;
+        }
+        if (best < 0)
+            best = j;
+    }
+    if (best < 0)
+        return 0;
+    uint32_t id = x->pend[best].id;
+    memmove(x->pend + best, x->pend + best + 1, (size_t)(x->n_pend - best - 1) * sizeof x->pend[0]);
+    --x->n_pend;
+    atomic_fetch_add_explicit(&xs_paired[slot], 1, memory_order_relaxed);
+    return id;
+}
+
+/* Pair mode: records no port event took for two periods are forgotten */
+static void x_pair_expire(rt_exp_state* x, uint32_t nframes) {
+    int j = 0;
+    for (int i = 0; i < x->n_pend; ++i)
+        if (x_frame0 + nframes - x->pend[i].frame <= 2ull * nframes + nframes)
+            x->pend[j++] = x->pend[i];
+    x->n_pend = j;
+}
 
 /* The cycle's start: configuration changes, the MCM, the input through the allocator (frame: the cycle's first) */
 static void x_cycle_begin(const table* t, int xi, uint32_t nframes, uint64_t frame) {
     const t_exp* te = &t->exp[xi];
     int slot = te->slot;
     rt_exp_state* x = &rt_exp[slot];
-    /* clip lanes note ids for its input (x_lanes_id): only with a Lanes modulator following it */
-    x_frame0 = frame;
-    x_lanes_chan = -1;
-    for (int z = 0; z < t->n_zm; ++z)
-        if (t->zm[z].kind == ZYNMOD_ZM_LANES && t->zm[z].exp == xi) {
-            x_lanes_chan = lanes_channel(&t->zm[z]);
-            break;
-        }
     if (!x->init || x->epoch != te->epoch) {
         x_reset(x, slot);
         x->epoch = te->epoch;
@@ -1714,28 +1955,59 @@ static void x_cycle_begin(const table* t, int xi, uint32_t nframes, uint64_t fra
         atomic_fetch_add_explicit(&xs_mcm[slot], 1, memory_order_relaxed);
     }
     int mode = (int)x_par(slot, ZYNMOD_EP_INPUT);
-    if (mode == 1 || mode == 2) {
-        int mpe = mode == 2;
-        if (mpe != x->input_mpe) {
-            x->input_mpe = mpe;
+    if (mode >= 1 && mode <= 4) {
+        static const int zones[5] = {0, 0, 1, 2, 3};
+        if (zones[mode] != x->input_mpe) {
+            x_zones_of_mode(x, mode);
             x_bend_ranges(x, slot);
         }
     }
-    if (te->in_port) {
-        void* buf = jack_port_get_buffer(te->in_port, nframes);
-        uint32_t count = jack_midi_get_event_count(buf);
-        for (uint32_t j = 0; j < count && j < ZYNMOD_MPE_IN_EVENTS; ++j) {
-            jack_midi_event_t e;
-            if (jack_midi_event_get(&e, buf, j))
-                continue;
-            x_input_event(x, slot, e.time < nframes ? e.time : nframes - 1, e.buffer, (uint32_t)e.size, 1);
+    const ring_link* lk = &x_link[slot];
+    if (lk->ring && lk->mode == ZYNMOD_RING_INPUT) {
+        /* the router's records (this cycle's, with their ids), then the port's SysEx (the ring has none) */
+        x_ring_input(x, slot, lk, nframes);
+        if (te->in_port) {
+            void* buf = jack_port_get_buffer(te->in_port, nframes);
+            uint32_t count = jack_midi_get_event_count(buf);
+            for (uint32_t j = 0; j < count && j < ZYNMOD_MPE_IN_EVENTS; ++j) {
+                jack_midi_event_t e;
+                if (jack_midi_event_get(&e, buf, j) || !e.size || e.buffer[0] != 0xF0)
+                    continue;
+                x_input_event(x, slot, e.time < nframes ? e.time : nframes - 1, e.buffer, (uint32_t)e.size, 1, 0, 0);
+            }
         }
-    } else if (offline) {
-        for (int j = 0; j < off_xin_n[slot]; ++j)
-            if (off_xin[slot][j].frame < nframes)
-                x_input_event(x, slot, off_xin[slot][j].frame, off_xin[slot][j].data, off_xin[slot][j].size, 0);
-        off_xin_n[slot] = 0;
+    } else {
+        /* the port (pair mode: its notes take the ring records' ids) */
+        int pair = lk->ring && lk->mode == ZYNMOD_RING_PAIR;
+        if (pair)
+            x_pair_take(x, slot, lk, nframes);
+        if (te->in_port) {
+            void* buf = jack_port_get_buffer(te->in_port, nframes);
+            uint32_t count = jack_midi_get_event_count(buf);
+            for (uint32_t j = 0; j < count && j < ZYNMOD_MPE_IN_EVENTS; ++j) {
+                jack_midi_event_t e;
+                if (jack_midi_event_get(&e, buf, j))
+                    continue;
+                uint32_t f = e.time < nframes ? e.time : nframes - 1;
+                uint32_t id = pair ? x_pair_id(x, slot, f, nframes, e.buffer, (uint32_t)e.size) : 0;
+                x_input_event(x, slot, f, e.buffer, (uint32_t)e.size, 1, id, 0);
+            }
+        } else if (offline) {
+            for (int j = 0; j < off_xin_n[slot]; ++j) {
+                const off_xev* e = &off_xin[slot][j];
+                if (e->frame >= nframes)
+                    continue;
+                uint32_t id = e->id;
+                if (pair && !id)
+                    id = x_pair_id(x, slot, e->frame, nframes, e->data, e->size);
+                x_input_event(x, slot, e->frame, e->data, e->size, 0, id, e->flags);
+            }
+        }
+        if (pair)
+            x_pair_expire(x, nframes);
     }
+    if (offline)
+        off_xin_n[slot] = 0;
     atomic_store_explicit(&xs_voices[slot], x->voices, memory_order_relaxed);
     atomic_store_explicit(&xs_mpe[slot], x->input_mpe, memory_order_relaxed);
     for (int v = 0; v < XV; ++v) {
@@ -2172,106 +2444,31 @@ static void lanes_cycle(const table* t, uint32_t nframes) {
     lr_end = zynring_written(&lr_ring->hdr);
     if (lr_end - lr_prev > ZYNLANES_RING_SIZE)
         lr_end = lr_prev + ZYNLANES_RING_SIZE;     /* (can't be: the producer stops at the read index) */
-    for (uint32_t i = lr_cur; i != lr_end; ++i) {
+    for (uint32_t i = lr_cur; i != lr_end; ++i)
         lr_matched[i & (ZYNLANES_RING_SIZE - 1)] = 0;
-        lr_xmatched[i & (ZYNLANES_RING_SIZE - 1)] = 0;
-    }
     lr_nframes_prev = lr_nframes;
     lr_nframes = nframes;
 }
 
-/* A Lanes modulator's note-on record of a note id (marked matched by it), NULL */
-static const zynlanes_record* lanes_by_id(const t_zm* tz, uint32_t id) {
-    if (!lr_ring)
+/* A Lanes modulator's record of a note on: by its id when zynseq gave it (origin ZYNRING_ID_ZYNSEQ: matched and
+   marked as taken by it, or unmatched if zynseq dropped the record); the channel parameter filters the records (of
+   its channel only; 0 any). Other notes (live input, a MIDI tool's, stand-ins) have no curves: NULL */
+static const zynlanes_record* lanes_of_note(const t_zm* tz, uint32_t id) {
+    if (!lr_ring || zynring_id_origin(id) != ZYNRING_ID_ZYNSEQ)
         return NULL;
+    int chan = lanes_channel(tz);
     for (uint32_t i = lr_prev; i != lr_end; ++i) {
         const zynlanes_record* r = zynlanes_at(lr_ring, i);
-        if (r->kind == ZYNLANES_NOTE_ON && r->id == id) {
-            lr_matched[i & (ZYNLANES_RING_SIZE - 1)] |= 1u << tz->slot;
-            return r;
-        }
+        if (r->kind != ZYNLANES_NOTE_ON || r->id != id)
+            continue;
+        if (chan && r->channel != chan - 1)
+            return NULL;
+        lr_matched[i & (ZYNLANES_RING_SIZE - 1)] |= 1u << tz->slot;
+        atomic_fetch_add_explicit(&ls_matched[tz->slot], 1, memory_order_relaxed);
+        return r;
     }
+    atomic_fetch_add_explicit(&ls_unmatched[tz->slot], 1, memory_order_relaxed);
     return NULL;
-}
-
-#define LANES_MAX_EV X_MAX_VEV
-/* A chunk's note-ons as the matcher sees them: frame in the chunk, channel, note, a note-on at all */
-typedef struct {
-    uint32_t frame;
-    uint8_t chan, note, on;
-} lanes_ev;
-
-/* Match a Lanes modulator's note-ons of a chunk (frame: its first frame) to the records: out[e] the record of
-   event e (NULL: none). The note-ons at one frame (of the record's channel) pair with the records at that frame
-   by note order (a transposition keeps the order); with more or fewer records than note-ons, by note number
-   (a mismatch). A frame without records: the records a period earlier (late). */
-static void lanes_match(const t_zm* tz, uint64_t frame, const lanes_ev* ev, int n_ev,
-                        const zynlanes_record** out) {
-    int slot = tz->slot, chan = lanes_channel(tz);
-    uint32_t bit = 1u << slot;
-    for (int e = 0; e < n_ev; ++e) {
-        out[e] = NULL;
-        if (!ev[e].on)
-            continue;
-        if (!lr_ring) {
-            atomic_fetch_add_explicit(&ls_unmatched[slot], 1, memory_order_relaxed);
-            continue;
-        }
-        /* its rank among the note-ons at its frame (by note, then order) and their number */
-        int k = 0, rank = 0;
-        for (int g = 0; g < n_ev; ++g) {
-            if (!ev[g].on || ev[g].frame != ev[e].frame || (!chan && ev[g].chan != ev[e].chan))
-                continue;
-            ++k;
-            if (ev[g].note < ev[e].note || (ev[g].note == ev[e].note && g < e))
-                ++rank;
-        }
-        int rc = chan ? chan - 1 : ev[e].chan;
-        uint32_t F = (uint32_t)(frame + ev[e].frame);
-        for (int pass = 0; pass < 2 && !out[e]; ++pass) {
-            uint32_t target = pass ? F - lr_nframes_prev : F;
-            if (pass && !lr_nframes_prev)
-                break;
-            /* the records at that frame, sorted by note and id (a chord: a few) */
-            uint32_t cand[64];
-            int nc = 0;
-            for (uint32_t i = lr_prev; i != lr_end && nc < 64; ++i) {
-                const zynlanes_record* r = zynlanes_at(lr_ring, i);
-                if (r->kind != ZYNLANES_NOTE_ON || r->frame != target || r->channel != rc)
-                    continue;
-                int j = nc++;
-                while (j > 0) {
-                    const zynlanes_record* q = zynlanes_at(lr_ring, cand[j - 1]);
-                    if (q->note < r->note || (q->note == r->note && q->id <= r->id))
-                        break;
-                    cand[j] = cand[j - 1];
-                    --j;
-                }
-                cand[j] = i;
-            }
-            if (!nc)
-                continue;
-            int pick = -1;
-            if (nc == k) {
-                pick = rank;
-            } else {
-                atomic_fetch_add_explicit(&ls_mismatches[slot], 1, memory_order_relaxed);
-                for (int j = 0; j < nc && pick < 0; ++j)
-                    if (zynlanes_at(lr_ring, cand[j])->note == ev[e].note &&
-                        !(lr_matched[cand[j] & (ZYNLANES_RING_SIZE - 1)] & bit))
-                        pick = j;
-            }
-            if (pick < 0)
-                continue;
-            lr_matched[cand[pick] & (ZYNLANES_RING_SIZE - 1)] |= bit;
-            out[e] = zynlanes_at(lr_ring, cand[pick]);
-            atomic_fetch_add_explicit(&ls_matched[slot], 1, memory_order_relaxed);
-            if (pass)
-                atomic_fetch_add_explicit(&ls_late[slot], 1, memory_order_relaxed);
-        }
-        if (!out[e])
-            atomic_fetch_add_explicit(&ls_unmatched[slot], 1, memory_order_relaxed);
-    }
 }
 
 static void process_table(const table* t, uint32_t nframes, uint64_t frame) {
@@ -2410,26 +2607,12 @@ static void process_table(const table* t, uint32_t nframes, uint64_t frame) {
                     prm.pv_in = slew_rows;
                 }
                 if (tz->kind == ZYNMOD_ZM_LANES) {
-                    /* clip lanes: the voices' note-ons (their ONs) matched to the records */
-                    static lanes_ev lev[LANES_MAX_EV];
-                    static const zynlanes_record* lrec[LANES_MAX_EV];
-                    int nl = x->n_cvev < LANES_MAX_EV ? x->n_cvev : LANES_MAX_EV;
+                    /* clip lanes: a voice's note on finds its curves by its note id */
+                    static const zynlanes_record* lrec[X_MAX_VEV];
+                    int nl = x->n_cvev < X_MAX_VEV ? x->n_cvev : X_MAX_VEV;
                     for (int e = 0; e < nl; ++e) {
                         const zm_voice_event* ve = &x->cvev[e].ev;
-                        lev[e].frame = x->cvev[e].frame;
-                        lev[e].chan = ve->chan & 0x0F;
-                        lev[e].note = ve->note;
-                        lev[e].on = ve->kind == ZM_VEV_ON;
-                    }
-                    lanes_match(tz, frame + o, lev, nl, lrec);
-                    /* a voice's note id (the expander paired its note-on with a record): that record */
-                    for (int e = 0; e < nl; ++e) {
-                        uint32_t id = x->cvev[e].ev.id;
-                        if (!lev[e].on || ZM_ID_ORIGIN(id) == ZM_ID_ORIGIN(ZM_ID_STANDIN) || (lrec[e] && lrec[e]->id == id))
-                            continue;
-                        const zynlanes_record* r = lanes_by_id(tz, id);
-                        if (r)
-                            lrec[e] = r;
+                        lrec[e] = ve->kind == ZM_VEV_ON ? lanes_of_note(tz, ve->id) : NULL;
                     }
                     prm.lane_rec = lrec;
                     zm_render_poly(tz->kind, &rt_zm[tz->slot], &prm, &ck, x->cvev, nl, x->voices, x->active, n,
@@ -2491,16 +2674,12 @@ static void process_table(const table* t, uint32_t nframes, uint64_t frame) {
                 if (tz->out_src[q] >= 0)
                     outs[q] = nbuf[tz->out_src[q]];
             if (tz->kind == ZYNMOD_ZM_LANES) {
-                /* clip lanes, mono: the chain's note-ons matched to the records (the newest note's curves) */
-                static lanes_ev lev[ZYNMOD_MIDI_EVENTS];
+                /* clip lanes, mono: a note on finds its curves by its id (the newest note's curves) */
                 static const zynlanes_record* lrec[ZYNMOD_MIDI_EVENTS];
                 for (int e = 0; e < n_ev; ++e) {
-                    lev[e].frame = ev[e].frame;
-                    lev[e].chan = ev[e].status & 0x0F;
-                    lev[e].note = ev[e].d1 & 0x7F;
-                    lev[e].on = (ev[e].status & 0xF0) == 0x90 && (ev[e].d2 & 0x7F) > 0;
+                    int on = (ev[e].status & 0xF0) == 0x90 && (ev[e].d2 & 0x7F) > 0;
+                    lrec[e] = on ? lanes_of_note(tz, ev[e].id) : NULL;
                 }
-                lanes_match(tz, frame + o, lev, n_ev, lrec);
                 prm.lane_rec = lrec;
             }
             zm_render(tz->kind, &rt_zm[tz->slot], &prm, &ck, ev, n_ev, n, outs, fv);
@@ -2546,6 +2725,29 @@ static void process_table(const table* t, uint32_t nframes, uint64_t frame) {
     }
 }
 
+/* The cycle's start: each ring link takes its published attachment (acked), a cursor the router's watchdog evicted
+   is live again (counted: records were lost) */
+static void link_cycle(ring_link* lk) {
+    const ring_att* att = atomic_load_explicit(&lk->req, memory_order_acquire);
+    uint32_t gen = att ? att->gen : 0;
+    if (gen != lk->cgen) {
+        lk->ring = att ? att->ring : NULL;
+        lk->cursor = att ? att->cursor : -1;
+        lk->mode = att ? att->mode : ZYNMOD_RING_NONE;
+        lk->cgen = gen;
+        atomic_store_explicit(&lk->ack, gen, memory_order_release);
+    }
+    if (lk->ring && zynring_resume(lk->ring, lk->cursor))
+        atomic_fetch_add_explicit(&lk->resumed, 1, memory_order_relaxed);
+}
+
+static void links_cycle(void) {
+    for (int i = 0; i < ZYNMOD_MAX_EXPANDERS; ++i)
+        link_cycle(&x_link[i]);
+    for (int i = 0; i < ZYNMOD_MAX_MIDI_IN; ++i)
+        link_cycle(&m_link[i]);
+}
+
 static void run_cycle(uint32_t nframes, uint64_t frame) {
     zynmod_rt_probe_fn probe = atomic_load_explicit(&rt_probe, memory_order_acquire);
     if (probe)
@@ -2554,6 +2756,8 @@ static void run_cycle(uint32_t nframes, uint64_t frame) {
     if (order_out)
         memset(jack_port_get_buffer(order_out, nframes), 0, nframes * sizeof(float));
     take_pending((uint32_t)frame, nframes);
+    x_frame0 = frame;
+    links_cycle();
     lanes_cycle(current, nframes);
     if (current)
         process_table(current, nframes, frame);
@@ -2815,6 +3019,19 @@ void zynmod_end(void) {
     lr_cursor = -1;
     lr_gen = 0;
     atomic_store(&lane_att_ack, 0);
+    /* the router rings' cursors back (the callback is gone; offline: no cycle may run during zynmod_end) */
+    for (int i = 0; i < ZYNMOD_MAX_EXPANDERS + ZYNMOD_MAX_MIDI_IN; ++i) {
+        ring_link* lk = i < ZYNMOD_MAX_EXPANDERS ? &x_link[i] : &m_link[i - ZYNMOD_MAX_EXPANDERS];
+        atomic_store(&lk->req, NULL);
+        if (lk->cfg.ring)
+            zynring_unclaim(lk->cfg.ring, lk->cfg.cursor);
+        memset(&lk->cfg, 0, sizeof lk->cfg);
+        lk->cfg.cursor = -1;
+        lk->ring = NULL;
+        lk->cursor = -1;
+        lk->cgen = 0;
+        atomic_store(&lk->ack, 0);
+    }
     for (int i = 0; i < ZYNMOD_MAX_AREAS; ++i)
         if (areas[i].mem)
             unmap_area(&areas[i]);
@@ -3392,10 +3609,8 @@ int zynmod_zm_add(int kind) {
         if (kind == ZYNMOD_ZM_ENV || kind == ZYNMOD_ZM_NOTE)
             ad_store(&zm_par[slot][ZYNMOD_ZP_POLARITY], 1.0);
         atomic_store(&ls_matched[slot], 0);
-        atomic_store(&ls_late[slot], 0);
         atomic_store(&ls_unmatched[slot], 0);
         atomic_store(&ls_misses[slot], 0);
-        atomic_store(&ls_mismatches[slot], 0);
         atomic_store(&ls_bip[slot], 0);
         atomic_fetch_add(&zm_epoch[slot], 1);
         dirty = 1;
@@ -3571,6 +3786,7 @@ int zynmod_midi_in_remove(int slot) {
         for (int i = 0; i < ZYNMOD_MAX_ZM; ++i)
             if (zms[i].used && zms[i].midi == slot)
                 zms[i].midi = -1;
+        link_set_locked(&m_link[slot], NULL, ZYNMOD_RING_NONE);
         midis[slot].used = 0;
         midis[slot].removed = 1;
         dirty = 1;
@@ -3642,6 +3858,12 @@ int zynmod_expander_add(void) {
                 ad_store(&exp_par[slot][p], exp_defaults[p]);
             /* (its first setup is pending: the callback sends it at its first cycle) */
             atomic_store(&xs_mcm_served[slot], atomic_load(&exp_mcm_req[slot]) - 1);
+            /* its note id counters start over */
+            atomic_store(&xs_paired[slot], 0);
+            atomic_store(&xs_standins[slot], 0);
+            atomic_store(&x_link[slot].resumed, 0);
+            atomic_store(&x_link[slot].read, 0);
+            atomic_store(&x_link[slot].stale, 0);
             atomic_fetch_add(&exp_epoch[slot], 1);
             dirty = 1;
         }
@@ -3662,6 +3884,7 @@ int zynmod_expander_remove(int slot) {
         for (int i = ZYNMOD_MAX_CV_OUT; i < ZYNMOD_MAX_TARGETS; ++i)
             if (tgts[i].used && tgts[i].kind == TGT_MPE && tgts[i].exp == slot)
                 remove_target_locked(i);
+        link_set_locked(&x_link[slot], NULL, ZYNMOD_RING_NONE);
         exps[slot].used = 0;
         exps[slot].removed = 1;
         dirty = 1;
@@ -3724,6 +3947,12 @@ int zynmod_expander_info(int slot, zynmod_expander_stats* out) {
         out->voice_note[v] = atomic_load(&xs_note[slot][v]);
         out->voice_state[v] = atomic_load(&xs_state[slot][v]);
     }
+    out->ring_mode = x_link[slot].cfg.ring ? x_link[slot].cfg.mode : ZYNMOD_RING_NONE;
+    out->ring_resumed = atomic_load(&x_link[slot].resumed);
+    out->ring_read = atomic_load(&x_link[slot].read);
+    out->ring_stale = atomic_load(&x_link[slot].stale);
+    out->paired = atomic_load(&xs_paired[slot]);
+    out->standins = atomic_load(&xs_standins[slot]);
     pthread_mutex_unlock(&cfg_lock);
     return 0;
 }
@@ -3772,6 +4001,65 @@ int zynmod_set_lane_ring(void* ring) {
     return 0;
 }
 
+/* A ring link's new attachment (cfg_lock held): a cursor claimed on ring (NULL: none), published, the callback's ack
+   awaited (offline: no cycle running), the old cursor given back. 0, -1 another version, -2 no free cursor */
+static int link_set_locked(ring_link* lk, zynring* r, int mode) {
+    if (r && zynring_check(r, ZYNRING_VERSION, sizeof(zynring_midi)))
+        return -1;
+    if (!r)
+        mode = ZYNMOD_RING_NONE;
+    if (r == lk->cfg.ring && mode == lk->cfg.mode)
+        return 0;
+    int c = lk->cfg.cursor;
+    if (r != lk->cfg.ring) {
+        c = -1;
+        if (r && (c = zynring_claim(r)) < 0)
+            return -2;
+    }
+    ring_att* att = &lk->pool[lk->gen % RING_ATT_POOL];
+    att->ring = r;
+    att->cursor = c;
+    att->mode = mode;
+    att->gen = ++lk->gen ? lk->gen : ++lk->gen;
+    ring_att old = lk->cfg;
+    lk->cfg = *att;
+    atomic_store(&lk->req, att);
+    if (client) {
+        for (int i = 0; i < 1000 && atomic_load(&lk->ack) != att->gen; ++i) {
+            struct timespec ts = {0, 1000000};
+            nanosleep(&ts, NULL);
+        }
+        if (atomic_load(&lk->ack) != att->gen)
+            fprintf(stderr, "zynmod: the callback didn't take a router ring within 1 s\n");
+    } else {
+        for (int i = 0; i < 1000 && atomic_load(&offline_busy); ++i) {
+            struct timespec ts = {0, 100000};
+            nanosleep(&ts, NULL);
+        }
+    }
+    if (old.ring && old.ring != r)
+        zynring_unclaim(old.ring, old.cursor);
+    return 0;
+}
+
+int zynmod_expander_set_ring(int slot, void* ring, int mode) {
+    if (slot < 0 || slot >= ZYNMOD_MAX_EXPANDERS || (ring && mode != ZYNMOD_RING_INPUT && mode != ZYNMOD_RING_PAIR))
+        return -1;
+    pthread_mutex_lock(&cfg_lock);
+    int res = (ring && !exps[slot].used) ? -1 : link_set_locked(&x_link[slot], (zynring*)ring, mode);
+    pthread_mutex_unlock(&cfg_lock);
+    return res;
+}
+
+int zynmod_midi_in_set_ring(int slot, void* ring) {
+    if (slot < 0 || slot >= ZYNMOD_MAX_MIDI_IN)
+        return -1;
+    pthread_mutex_lock(&cfg_lock);
+    int res = (ring && !midis[slot].used) ? -1 : link_set_locked(&m_link[slot], (zynring*)ring, ZYNMOD_RING_INPUT);
+    pthread_mutex_unlock(&cfg_lock);
+    return res;
+}
+
 int zynmod_lanes_info(int zm, zynmod_lanes_stats* out) {
     if (zm < 0 || zm >= ZYNMOD_MAX_ZM || !out)
         return -1;
@@ -3787,10 +4075,8 @@ int zynmod_lanes_info(int zm, zynmod_lanes_stats* out) {
     out->slot = zm;
     out->ring = r != NULL;
     out->matched = atomic_load(&ls_matched[zm]);
-    out->late = atomic_load(&ls_late[zm]);
     out->unmatched = atomic_load(&ls_unmatched[zm]);
     out->misses = atomic_load(&ls_misses[zm]);
-    out->mismatches = atomic_load(&ls_mismatches[zm]);
     out->bipolar = atomic_load(&ls_bip[zm]);
     if (r) {
         out->ring_pushed = __atomic_load_n(&r->hdr.pushed, __ATOMIC_RELAXED);
@@ -4472,6 +4758,8 @@ int zynmod_offline_midi(int slot, uint32_t frame, const uint8_t* data, uint32_t 
     e->status = data[0];
     e->d1 = data[1];
     e->d2 = size > 2 ? data[2] : 0;
+    e->flags = 0;
+    e->id = 0;
     return 0;
 }
 
@@ -4511,6 +4799,25 @@ int zynmod_offline_expander_midi(int slot, uint32_t frame, const uint8_t* data, 
     e->size = (uint8_t)size;
     memset(e->data, 0, sizeof e->data);
     memcpy(e->data, data, size);
+    e->id = 0;
+    e->flags = 0;
+    return 0;
+}
+
+int zynmod_offline_expander_event(int slot, uint32_t frame, const uint8_t* data, uint32_t size, uint32_t id,
+                                  uint32_t flags) {
+    if (zynmod_offline_expander_midi(slot, frame, data, size))
+        return -1;
+    off_xev* e = &off_xin[slot][off_xin_n[slot] - 1];
+    e->id = id;
+    e->flags = (uint8_t)flags;
+    return 0;
+}
+
+int zynmod_offline_midi_id(int slot, uint32_t frame, const uint8_t* data, uint32_t size, uint32_t id) {
+    if (zynmod_offline_midi(slot, frame, data, size))
+        return -1;
+    off_midi[slot][off_midi_n[slot] - 1].id = id;
     return 0;
 }
 

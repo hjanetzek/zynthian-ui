@@ -47,7 +47,7 @@ def test_thread_sanitizer(tmp_path):
     res = run(exe, {"TSAN_OPTIONS": "halt_on_error=1 second_deadlock_stack=1"})
     assert "ThreadSanitizer" not in res.stderr, res.stderr[-4000:]
     assert res.returncode == 0, res.stdout + res.stderr[-2000:]
-    assert "swaps" in res.stdout
+    assert "swaps" in res.stdout and "router records" in res.stdout
 
 
 def test_address_sanitizer(tmp_path):

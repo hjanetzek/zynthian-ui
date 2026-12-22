@@ -51,7 +51,7 @@ extern "C" {
 #endif
 
 /* The ABI version the Python wrapper checks (zynmod.py ZYNMOD_VERSION) */
-#define ZYNMOD_VERSION 13
+#define ZYNMOD_VERSION 14
 
 /* Limits (all memory is allocated before the callback uses it) */
 #define ZYNMOD_MAX_SOURCES 128  /* source slots: 0..ZYNMOD_MAX_CV_IN-1 CV inputs, the others ZM outputs (96: eight
@@ -144,19 +144,16 @@ enum { ZYNMOD_ZO_GATE = 0, ZYNMOD_ZO_VELOCITY = 1, ZYNMOD_ZO_PITCH = 2, ZYNMOD_Z
        ZYNMOD_ZO_PRESSURE = 10  /* the incoming channel pressure, 0..1 (MPE: the member's + the master's) */
 };
 
-/* Clip lanes (docs/zynmod.md "Clip lanes"): the matching of zynseq's note-on records to a Lanes modulator's
-   note-ons (zynmod_lanes_info) */
+/* Clip lanes (docs/zynmod.md "Clip lanes"): zynseq's note-on records looked up by a Lanes modulator's note-ons'
+   ids (zynmod_lanes_info) */
 typedef struct {
     int32_t slot;
     int32_t ring;                   /* a ring is attached (zynmod_set_lane_ring) */
-    uint64_t matched;               /* note-ons that got their record */
-    uint64_t late;                  /* of which a period after the record (the graph order broke for a cycle) */
-    uint64_t unmatched;             /* note-ons without a record (a keyboard, a note a MIDI tool made): rest values */
+    uint64_t matched;               /* note-ons with zynseq's id that found their record */
+    uint64_t unmatched;             /* note-ons with zynseq's id without a record (zynseq dropped it: the ring was
+                                       full); other note-ons (live input, a MIDI tool's) have no curves: rest values */
     uint64_t misses;                /* records of its channel no note-on took (a MIDI tool or note filter dropped
-                                       or changed the note, the graph order broke for longer) */
-    uint64_t mismatches;            /* note-ons at a frame whose records were more or fewer than its note-ons (a
-                                       chord or arpeggiator tool, a keyboard note at the same frame): paired by
-                                       note number instead of order */
+                                       or changed the note, the graph order broke) */
     uint32_t ring_pushed;           /* the ring's records so far (zynseq's) */
     uint32_t ring_dropped;          /* note-ons zynseq couldn't write (the ring full: no reader cycles) */
     int32_t bipolar;                /* the lanes' polarity now (a bit per lane: the newest record's) */
@@ -181,7 +178,10 @@ enum {
     ZYNMOD_EP_BEND_RANGE,       /* the synth's member-channel pitch bend range in semitones (MPE: 48) */
     ZYNMOD_EP_IN_BEND_RANGE,    /* a plain input's pitch bend range (2; an input RPN 0 sets its channel's) */
     ZYNMOD_EP_IN_MPE_BEND_RANGE,/* an MPE input's member channels' range (48) */
-    ZYNMOD_EP_INPUT,            /* 0 auto (plain until the input sends an MCM), 1 plain, 2 MPE (lower zone) */
+    ZYNMOD_EP_INPUT,            /* 0 auto (plain until the input sends an MCM: on channel 1 its lower zone, on 16 its
+                                   upper; or until a ring record is marked MPE, its MASTER flag the master channel),
+                                   1 plain, 2 MPE (lower zone), 3 MPE (upper zone), 4 MPE (both zones, 7 members
+                                   each until an MCM says otherwise) */
     ZYNMOD_EP_STEP,             /* frames between a voice's expression updates (64): sent when it changed */
     ZYNMOD_EP_TAIL_MS,          /* a released voice's expression goes on this long (3000) */
     ZYNMOD_EP_MASTER_BEND_RANGE,/* the synth's master-channel pitch bend range in semitones (MPE: 2) */
@@ -200,7 +200,8 @@ typedef struct {
     int32_t slot;
     int32_t active;                 /* in the table the callback runs */
     int32_t voices;                 /* the allocator's */
-    int32_t input_mpe;              /* the input is read as MPE (lower zone) */
+    int32_t input_mpe;              /* the input is read as MPE: bit 0 its lower zone (master channel 1), bit 1 its
+                                       upper zone (master channel 16) */
     uint64_t events_in;             /* MIDI events read */
     uint64_t notes_in;              /* note ons read */
     uint64_t events_out;            /* MIDI events sent */
@@ -211,7 +212,21 @@ typedef struct {
     uint32_t connected;             /* the output's connections (configuration side's last check) */
     int32_t voice_note[16];         /* the note sounding on each voice's channel (-1 none) */
     int32_t voice_state[16];        /* ZM_VS_*: 0 idle, 1 held, 2 sustained, 3 released */
+    int32_t ring_mode;              /* its input: ZYNMOD_RING_NONE (the JACK port), _INPUT or _PAIR */
+    uint32_t ring_resumed;          /* the router's watchdog had evicted its cursor (records lost), taken up again */
+    uint64_t ring_read;             /* records read from the ring */
+    uint64_t ring_stale;            /* of which from an earlier cycle (applied at frame 0) */
+    uint64_t paired;                /* pair mode: port notes that got their ring record's id */
+    uint64_t standins;              /* notes without an id (a stand-in: a MIDI tool's own, chain-to-chain MIDI) */
 } zynmod_expander_stats;
+
+/* How an expander or a MIDI input reads a router output ring (zynmod_expander_set_ring, zynmod_midi_in_set_ring) */
+enum { ZYNMOD_RING_NONE = 0,    /* not: the JACK port's events (no ids: stand-ins) */
+       ZYNMOD_RING_INPUT = 1,   /* the ring is the input (the events with their ids); the JACK port only orders the
+                                   clients, its SysEx is still read (the ring has none) */
+       ZYNMOD_RING_PAIR = 2 };  /* the JACK port is the input (MIDI tools or other chains between): each note on / off
+                                   takes the id of the ring's record of the same channel and key at its frame, else
+                                   within two periods (a delaying tool), else a stand-in (the note-ids design §5.1) */
 
 /* The transport the synced modulators follow (zynmod_transport_info) */
 typedef struct {
@@ -403,8 +418,20 @@ int zynmod_transport_info(zynmod_transport* out);
    ring's cursor is given back (with JACK after the callback took the new one, waited for up to 1 s). Returns 0,
    -1 for a ring of another version, record size or capacity, -2 if all its cursors are claimed */
 int zynmod_set_lane_ring(void* ring);
-/* A Lanes modulator's matching counters and the ring's (0, -1 not a Lanes modulator) */
+/* A Lanes modulator's counters and the ring's (0, -1 not a Lanes modulator) */
 int zynmod_lanes_info(int zm, zynmod_lanes_stats* out);
+
+/* An expander's input from ZynMidiRouter's output ring of its chain's zmop (zyncore zmop_get_out_ring(): a zynring v2
+   of zynring_midi records; NULL detaches) and how it is read (ZYNMOD_RING_INPUT, _PAIR). A cursor is claimed here
+   (the router writes while one is live), the callback takes it from its next cycle on (with JACK this waits for it,
+   up to 1 s), the old one is given back; a cursor the router's watchdog evicted is taken up again (counted). The JACK
+   edge zmop -> mpe_in_N stays: the router runs first, the expander reads the cycle's records in that cycle.
+   Returns 0, -1 for another ring version or a bad slot, -2 if all the ring's cursors are claimed */
+int zynmod_expander_set_ring(int slot, void* ring, int mode);
+/* A MIDI input's (zynmod_midi_in) events from a router output ring instead of its JACK port (the "chain" input of
+   ZM modulators: the chain's zmop), with their ids (the mono allocator keys notes by them, a Lanes modulator finds
+   its curves by them); NULL detaches. Returns as zynmod_expander_set_ring */
+int zynmod_midi_in_set_ring(int slot, void* ring);
 
 /* Bindings. rank: the order of the bindings of a target (the manager's order: the offsets
    sum in it, the last "set" binding wins). Returns the slot. */
@@ -446,8 +473,13 @@ int zynmod_offline_transport(int state, int32_t bar, int32_t beat, double tick, 
                              double ticks_per_beat);
 /* A source's normalised values in the last offline cycle (n at most): the number copied */
 int zynmod_offline_source_values(int slot, double* out, int n);
-/* A MIDI event for an expander's input in the next offline cycle (in time order) */
+/* A MIDI event for an expander's input in the next offline cycle (in time order); _event: with its note id and its
+   ring flags (zynring.h ZYNRING_MIDI_*: MPE, MASTER), as a ring record would bring them */
 int zynmod_offline_expander_midi(int slot, uint32_t frame, const uint8_t* data, uint32_t size);
+int zynmod_offline_expander_event(int slot, uint32_t frame, const uint8_t* data, uint32_t size, uint32_t id,
+                                  uint32_t flags);
+/* A MIDI input's event with its note id for the next offline cycle */
+int zynmod_offline_midi_id(int slot, uint32_t frame, const uint8_t* data, uint32_t size, uint32_t id);
 /* The events an expander sent in the last offline cycle (n at most): frames and 3 bytes each
    (shorter events padded with 0), the number copied */
 int zynmod_offline_expander_output(int slot, uint32_t* frames, uint8_t* data, int n);

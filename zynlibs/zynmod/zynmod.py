@@ -33,7 +33,7 @@ import ctypes
 import logging
 
 # zynmod.h
-ZYNMOD_VERSION = 13
+ZYNMOD_VERSION = 14
 MAX_SOURCES = 128
 MAX_CV_IN = 32
 MAX_ZM = 32
@@ -58,7 +58,9 @@ REDUCE = {"last": 0, "max": 1, "sum": 2, "mean": 3}
 # expander parameters (zynmod.h ZYNMOD_EP_*)
 EXP_PARAMS = ("voices", "legato", "bend_range", "in_bend_range", "in_mpe_bend_range", "input", "step", "tail_ms",
               "master_bend_range", "send_bend", "repeat")
-EXP_INPUT = {"auto": 0, "plain": 1, "mpe": 2}
+EXP_INPUT = {"auto": 0, "plain": 1, "mpe": 2, "mpe_upper": 3, "mpe_both": 4}
+# how an expander or a MIDI input reads a router output ring (zynmod.h ZYNMOD_RING_*)
+RING_NONE, RING_INPUT, RING_PAIR = 0, 1, 2
 # allocators (zynmod_voices.h)
 ALLOC_MONO, ALLOC_POLY = 0, 1
 ALLOC_LEGATO, ALLOC_RETRIGGER = 1, 2
@@ -133,6 +135,70 @@ class LaneRecord(ctypes.Structure):
                           for i in range(LANES)]}
 
 
+# zynring_midi (zynring.h v2): the router's output rings' records
+MIDI_RING_SIZE = 512
+RING_MIDI_MPE, RING_MIDI_MASTER, RING_MIDI_DERIVED, RING_MIDI_STANDIN = 0x01, 0x02, 0x04, 0x08
+
+
+class MidiRecord(ctypes.Structure):
+    """zynring_midi (32 bytes)"""
+    _fields_ = [("frame", ctypes.c_uint32), ("id", ctypes.c_uint32), ("parent", ctypes.c_uint32),
+                ("zmip", ctypes.c_uint8), ("zmop", ctypes.c_uint8), ("flags", ctypes.c_uint8),
+                ("size", ctypes.c_uint8), ("src_chan", ctypes.c_uint8), ("src_key", ctypes.c_uint8),
+                ("reserved", ctypes.c_uint8 * 2), ("data", ctypes.c_uint8 * 8), ("reserved2", ctypes.c_uint32)]
+
+
+class MidiRing(ctypes.Structure):
+    """A zynring of zynring_midi records as the router's output rings are (tests write records as the router does:
+    push; the producer's watchdog: watchdog)"""
+    _fields_ = [("hdr", RingHeader), ("rec", MidiRecord * MIDI_RING_SIZE)]
+
+    @classmethod
+    def new(cls):
+        r = cls()
+        r.hdr.magic, r.hdr.version = RING_MAGIC, RING_VERSION
+        r.hdr.record_size, r.hdr.capacity = ctypes.sizeof(MidiRecord), MIDI_RING_SIZE
+        r.hdr.stall_cycles = RING_STALL_CYCLES
+        return r
+
+    def push(self, frame, data, id=0, flags=0, zmip=0, zmop=0):
+        """A record (data: up to 8 bytes) at its JACK frame; False if full for the slowest live cursor"""
+        used = max([(self.hdr.write - self.hdr.read[c]) & 0xFFFFFFFF for c in range(RING_READERS)
+                    if self.hdr.live >> c & 1] or [0])
+        if used >= MIDI_RING_SIZE:
+            self.hdr.dropped += 1
+            return False
+        rec = self.rec[self.hdr.write % MIDI_RING_SIZE]
+        ctypes.memset(ctypes.addressof(rec), 0, ctypes.sizeof(rec))
+        rec.frame, rec.id, rec.flags, rec.zmip, rec.zmop = frame & 0xFFFFFFFF, id, flags, zmip, zmop
+        rec.size = len(data)
+        for i, b in enumerate(bytes(data)[:8]):
+            rec.data[i] = b
+        st = data[0]
+        rec.src_chan = st & 0x0F if st < 0xF0 else 0xFF
+        rec.src_key = data[1] if st & 0xF0 in (0x80, 0x90, 0xA0) and len(data) > 1 else 0xFF
+        self.hdr.pushed += 1
+        self.hdr.write = (self.hdr.write + 1) & 0xFFFFFFFF
+        return True
+
+    def watchdog(self):
+        """zynring_watchdog: evict live cursors that held records and released none for stall_cycles calls; the
+        evicted ones' mask"""
+        out = 0
+        for c in range(RING_READERS):
+            rd = self.hdr.read[c]
+            if not self.hdr.live >> c & 1 or rd != self.hdr.wd_read[c] or rd == self.hdr.write:
+                self.hdr.wd_read[c], self.hdr.wd_count[c] = rd, 0
+                continue
+            self.hdr.wd_count[c] = min(0xFFFF, self.hdr.wd_count[c] + 1)
+            if self.hdr.stall_cycles and self.hdr.wd_count[c] >= self.hdr.stall_cycles:
+                self.hdr.live &= ~(1 << c)
+                self.hdr.evicted += 1
+                self.hdr.wd_count[c] = 0
+                out |= 1 << c
+        return out
+
+
 class LaneRing(ctypes.Structure):
     """zynlanes_ring: the zynring header and the records (tests make their own and write records as zynseq does,
     or read zynseq's through a cursor: claim / records / unclaim)"""
@@ -167,11 +233,12 @@ class LaneRing(ctypes.Structure):
     def push(self, frame, channel, note, lanes=(), velocity=100, steps_per_beat=4.0, duration=1.0, bipolar=0,
              stretch=0, rest=(0, 0, 0, 0), start_beat=0.0, id=None):
         """A note-on record as zynseq writes it (lanes: up to 4 lists of [pos, value, shape, curve]; id: the
-        note's, default the record count); False if full"""
+        note's, default zynseq's origin with the record count); False if full"""
         rec = self._next()
         if rec is None:
             return False
-        rec.start_beat, rec.frame, rec.id = start_beat, frame & 0xFFFFFFFF, self.hdr.pushed + 1 if id is None else id
+        rec.start_beat, rec.frame = start_beat, frame & 0xFFFFFFFF
+        rec.id = ID_ZYNSEQ << 28 | (self.hdr.pushed + 1) if id is None else id
         rec.kind = LANES_NOTE_ON
         rec.steps_per_beat, rec.duration = steps_per_beat, duration
         rec.channel, rec.note, rec.velocity = channel, note, velocity
@@ -221,10 +288,10 @@ class LaneRing(ctypes.Structure):
 
 
 class LanesStats(ctypes.Structure):
-    """zynmod_lanes_stats: a Lanes modulator's matching"""
+    """zynmod_lanes_stats: a Lanes modulator's records found by note id"""
     _fields_ = [("slot", ctypes.c_int32), ("ring", ctypes.c_int32), ("matched", ctypes.c_uint64),
-                ("late", ctypes.c_uint64), ("unmatched", ctypes.c_uint64), ("misses", ctypes.c_uint64),
-                ("mismatches", ctypes.c_uint64), ("ring_pushed", ctypes.c_uint32), ("ring_dropped", ctypes.c_uint32),
+                ("unmatched", ctypes.c_uint64), ("misses", ctypes.c_uint64),
+                ("ring_pushed", ctypes.c_uint32), ("ring_dropped", ctypes.c_uint32),
                 ("bipolar", ctypes.c_int32), ("reserved", ctypes.c_int32), ("ring_evicted", ctypes.c_uint32),
                 ("resumed", ctypes.c_uint32)]
 
@@ -292,7 +359,9 @@ class ExpanderStats(ctypes.Structure):
                 ("input_mpe", ctypes.c_int32), ("events_in", ctypes.c_uint64), ("notes_in", ctypes.c_uint64),
                 ("events_out", ctypes.c_uint64), ("expression_out", ctypes.c_uint64), ("dropped", ctypes.c_uint64),
                 ("steals", ctypes.c_uint64), ("mcm_sent", ctypes.c_uint32), ("connected", ctypes.c_uint32),
-                ("voice_note", ctypes.c_int32 * 16), ("voice_state", ctypes.c_int32 * 16)]
+                ("voice_note", ctypes.c_int32 * 16), ("voice_state", ctypes.c_int32 * 16),
+                ("ring_mode", ctypes.c_int32), ("ring_resumed", ctypes.c_uint32), ("ring_read", ctypes.c_uint64),
+                ("ring_stale", ctypes.c_uint64), ("paired", ctypes.c_uint64), ("standins", ctypes.c_uint64)]
 
 
 class VoiceEventC(ctypes.Structure):
@@ -351,11 +420,15 @@ def bind_lib(lib):
         "zynmod_expander_send_mcm": (None, [i32]),
         "zynmod_expander_info": (i32, [i32, ctypes.POINTER(ExpanderStats)]),
         "zynmod_set_lane_ring": (i32, [ctypes.c_void_p]),
+        "zynmod_expander_set_ring": (i32, [i32, ctypes.c_void_p, i32]),
+        "zynmod_midi_in_set_ring": (i32, [i32, ctypes.c_void_p]),
         "zynmod_lanes_info": (i32, [i32, ctypes.POINTER(LanesStats)]),
         "zynmod_zm_set_expander": (i32, [i32, i32]),
         "zynmod_target_mpe": (i32, [i32, i32, i32, ctypes.POINTER(Map), dbl]),
         "zynmod_binding_reduce": (i32, [i32, i32]),
         "zynmod_offline_expander_midi": (i32, [i32, u32, ctypes.POINTER(ctypes.c_uint8), u32]),
+        "zynmod_offline_expander_event": (i32, [i32, u32, ctypes.POINTER(ctypes.c_uint8), u32, u32, u32]),
+        "zynmod_offline_midi_id": (i32, [i32, u32, ctypes.POINTER(ctypes.c_uint8), u32, u32]),
         "zynmod_offline_expander_output": (i32, [i32, ctypes.POINTER(u32), ctypes.POINTER(ctypes.c_uint8), i32]),
         "zynmod_offline_capture_voices": (i32, [i32]),
         "zynmod_offline_source_voice_values": (i32, [i32, i32, ctypes.POINTER(dbl), i32]),
@@ -646,8 +719,22 @@ class Renderer:
             ring = ctypes.addressof(ring)
         return self.lib.zynmod_set_lane_ring(ring or None)
 
+    def set_expander_ring(self, slot, ring, mode=RING_INPUT):
+        """An expander's input from a router output ring (zyncore zmop_get_out_ring() address, None detaches): RING_INPUT
+        (the ring is the input, the port orders), RING_PAIR (the port is, its notes take the records' ids). 0, -1 another
+        version or slot, -2 no free cursor"""
+        if isinstance(ring, ctypes.Structure):
+            ring = ctypes.addressof(ring)
+        return self.lib.zynmod_expander_set_ring(slot, ring or None, int(mode))
+
+    def set_midi_in_ring(self, slot, ring):
+        """A MIDI input's events (with their ids) from a router output ring instead of its port; None detaches"""
+        if isinstance(ring, ctypes.Structure):
+            ring = ctypes.addressof(ring)
+        return self.lib.zynmod_midi_in_set_ring(slot, ring or None)
+
     def lanes_info(self, zm):
-        """A Lanes modulator's matching counters (zynmod_lanes_stats as a dict), None if it isn't one"""
+        """A Lanes modulator's counters (zynmod_lanes_stats as a dict), None if it isn't one"""
         st = LanesStats()
         if self.lib.zynmod_lanes_info(zm, ctypes.byref(st)):
             return None
@@ -665,8 +752,12 @@ class Renderer:
         """A binding's reduction of a poly source for a mono target ("last", "max", "sum", "mean")"""
         return self.lib.zynmod_binding_reduce(slot, REDUCE[reduce] if isinstance(reduce, str) else int(reduce))
 
-    def offline_expander_midi(self, slot, frame, data):
+    def offline_expander_midi(self, slot, frame, data, id=0, flags=0):
+        """An expander input event for the next offline cycle; with a note id and ring flags (ZYNRING_MIDI_MPE, _MASTER)
+        as a ring record brings them"""
         buf = (ctypes.c_uint8 * len(data))(*data)
+        if id or flags:
+            return self.lib.zynmod_offline_expander_event(slot, int(frame), buf, len(data), int(id), int(flags))
         return self.lib.zynmod_offline_expander_midi(slot, int(frame), buf, len(data))
 
     def offline_expander_output(self, slot, n=4096):
@@ -752,9 +843,11 @@ class Renderer:
     def offline_process(self, nframes):
         return self.lib.zynmod_offline_process(nframes)
 
-    def offline_midi(self, slot, frame, data):
-        """A MIDI event (bytes) at a frame of the next offline cycle"""
+    def offline_midi(self, slot, frame, data, id=0):
+        """A MIDI event (bytes) at a frame of the next offline cycle (with its note id)"""
         buf = (ctypes.c_uint8 * len(data))(*data)
+        if id:
+            return self.lib.zynmod_offline_midi_id(slot, int(frame), buf, len(data), int(id))
         return self.lib.zynmod_offline_midi(slot, int(frame), buf, len(data))
 
     def offline_transport(self, state, bar=1, beat=1, tick=0.0, bpm=120.0, beats_per_bar=4, ticks_per_beat=1920):

@@ -675,6 +675,35 @@ input"**; the reduction **mean**; chains without it run the same modulators mono
                                                        └ incoming expression added ─────────────────────┘    bend / pressure / CC74 per voice)
 ```
 
+### The input: the router's output ring (note ids g5, ABI 14)
+
+- `zynmod_expander_set_ring(slot, ring, mode)`: the chain zmop's output ring (zyncore `zmop_get_out_ring()`, a
+  zynring v2 of `zynring_midi`: the router's events with their note ids and MPE marks). A cursor is claimed on the
+  configuration side and published to the callback (as the clip lanes ring's); an evicted one (the router's
+  watchdog) is taken up again (`ring_resumed`). The JACK edge `chK_out → mpe_in_N` stays: the router runs first.
+  - `ZYNMOD_RING_INPUT`: the ring **is** the input: this cycle's records with their ids and flags (one of an earlier
+    cycle at frame 0: `ring_stale`; a later one waits). The port is read for SysEx only (the ring has none). The
+    manager uses it when nothing sits between the zmop and the expander.
+  - `ZYNMOD_RING_PAIR` (the design's §5.1): the port is the input (MIDI tools, or other chains' MIDI into the chain);
+    the ring's note on / off records wait two periods for their port events: one of the same kind, channel and key
+    at the record's frame takes its id (a pass-through tool), else the oldest within two periods (a delaying tool);
+    the rest (a tool's own notes, chain-to-chain MIDI) get stand-ins (`standins`), and a note-off without an id
+    ends its key's oldest voice, so no voice sticks (the stress test of design R3,
+    `tests/native/zynmod/test_note_id_input.py`). `paired` counts the ids taken.
+- The voices are keyed by the ids (the allocator: note on / off by id, poly pressure by its id's voice).
+- `zynmod_midi_in_set_ring(slot, ring)`: a ZM MIDI input of a chain's notes (the manager's `("chain", id)` input:
+  the chain's zmop) reads the ring instead of its port: the mono allocator and a mono Lanes modulator get the ids.
+- The manager (`_sync_router_rings`) attaches them after each configuration: an expander's mode by its chain
+  (MIDI tools or a chain routing MIDI into it: pair), every "chain" MIDI input.
+- **MPE zones** (`ZYNMOD_EP_INPUT`: 0 auto, 1 plain, 2 lower zone, 3 upper zone, 4 both): a channel's role (master,
+  member, plain) follows the zones. Auto reads an MCM on channel 1 (the lower zone) and on 16 (the upper; an
+  overlapping zone shrinks), and a ring record's marks (`ZYNRING_MIDI_MPE` / `_MASTER`: the router's zones for an MPE
+  device). A zone master's messages go to the synth's master channel (the output is a lower zone) and to the master
+  part of its zone's voices. `zynmod_expander_stats.input_mpe`: bit 0 lower, bit 1 upper.
+- **Master values replayed:** each zone keeps its master's bend, pressure and timbre; a voice starting a note of the
+  zone starts with them (its Note modulator's bend, pressure and timbre outputs), not at rest (as omx-clap's
+  `mpe_note_start`). The synth gets the master channel itself.
+
 ### The library
 
 - **Expanders:** `zynmod_expander_add()` registers `mpe_in_N` and `mpe_out_N` (up to 4 expanders),
@@ -1274,33 +1303,26 @@ per voice, as the outputs `lane1`..`lane4` of a ZM modulator **ZM/Lanes** ("Clip
   cycle's start the last cycle's are released (unmatched ones of a Lanes modulator's channel count as its
   `misses`). A ring attached anew starts at its write index (older records are stale).
 
-### Matching (`lanes_match`, mirrored by `zynmod_modulators.lanes_match`)
+### Lookup by note id (`lanes_of_note`, mirrored by `zynmod_modulators.lanes_of_note`; note ids g5, ABI 14)
 
-- Each Lanes modulator matches the note-ons **it** sees (mono: its MIDI input, the chain's zmop; per voice: the
-  expander's ONs) to records **at the same absolute frame**; if none, a **period earlier** (`late`).
-- The note-ons at one frame pair with that frame's records **by note order** (a transposition by the zmop keeps
-  the order); with more or fewer records than note-ons, by note number (`mismatches`: a chord or arpeggiator
-  tool, a keyboard note at the same frame). Unpaired note-ons get the rest values (`unmatched`).
-- The channel parameter (`ZYNMOD_ZP_CHANNEL`, its chain's channel from the manager): the records of that channel
-  pair with any note-on the modulator sees (a zmop that changes the channel); 0: a record pairs with note-ons of
-  its own channel. Only note-on records match (note-off records carry ids only).
-- **Note ids in the expander (`x_lanes_id`):** an expander that a Lanes modulator follows pairs each input
-  note-on and note-off with the record of that kind at its frame (or a period earlier), of the modulator's
-  channel and the same note, not taken yet (the lowest id), and hands the id to the allocator, which keys the
-  voices by id (above): its note-off releases exactly its voice. The Lanes modulator then takes the record of a
-  voice's id. Without a record (live input, no Lanes modulator, a note transposed by the chain) the note gets a
-  stand-in id (a new voice on a key that sounds, unless the chain retriggers; its note-off without an id ends
-  the key's oldest note). The matcher stays until the ids travel with the events (design g5). zynseq patterns keep overlapping notes of a pitch, also
-  two starting on one step (`addNoteKeep`, the pattern's JSON, copy, paste, undo; `addNote` still replaces a
-  note of the pitch on the step: the editors change a note's length that way, and can't enter a second one
-  yet). zynseq gives every note-on an id (origin 1: `1 << 28 | counter`, `noteIdNext()`), always, not only
-  while the ring has a reader; its note-off and its lane poly pressure carry it (`SEQ_EVENT::noteId`, per
-  track).
-- **Order: zynseq → router → zynmod in one cycle.** zynseq records from the router's step ring, not from a
-  JACK port (docs/architecture.md "The step ring"), so `zynseq:output → ZynMidiRouter:step_in` is the only edge
-  between the two and the chain gets zynseq's note-ons at the record's frame: the matches are exact. (Before,
-  `step_out → zynseq:input` closed a cycle; PipeWire ran the router first and every note was a period late,
-  1024 frames in the VM, all matches `late`.) The `late` pass stays as a tolerance; it shouldn't trigger.
+- The note ids travel **with the events** (zynthian-stuff `research/2026-12-22-note-ids-design.md`): zynseq's
+  seq ring → the router (ZMIP_STEP with zynseq's ids) → the chain zmop's output ring → the expander (its ring
+  input, or paired with its port: "The input: the router's output ring" below) or a ZM MIDI input of the chain's
+  notes (`zynmod_midi_in_set_ring`). A Lanes modulator takes, for each note-on it sees (mono: its MIDI input; per
+  voice: the expander's ONs), **the record with the note's id** among this cycle's and the last one's records.
+- Only zynseq's ids (origin 1) have records: a found one is `matched`, a missing one `unmatched` (zynseq dropped
+  it: the ring was full). Other notes (live input with the router's ids, a MIDI tool's own notes, stand-ins) have
+  no curves: the rest values, not counted. Records nobody took are its `misses`.
+- The channel parameter (`ZYNMOD_ZP_CHANNEL`, its chain's channel): only records of that channel are taken (any
+  note-on channel: the zmop may change it); 0 any. A transposition or a channel change doesn't matter: the id
+  does. The frame and note-order matcher (`lanes_match`, `x_lanes_id`, the `late` and `mismatches` counters) is
+  gone. zynseq patterns keep overlapping notes of a pitch, also two starting on one step (`addNoteKeep`, the
+  pattern's JSON, copy, paste, undo; `addNote` still replaces a note of the pitch on the step: the editors change
+  a note's length that way, and can't enter a second one yet). zynseq gives every note-on an id (origin 1:
+  `1 << 28 | counter`, `noteIdNext()`), always; its note-off and its lane poly pressure carry it
+  (`SEQ_EVENT::noteId`, per track).
+- **Order: zynseq → router → zynmod in one cycle** (the JACK edges `zynseq:output → step_in`, `chK_out →
+  mpe_in_N`): each reads the cycle's records in that cycle.
 
 ### Evaluation (`zm_lane_value`, `LanesModel`)
 
@@ -1321,10 +1343,10 @@ per voice, as the outputs `lane1`..`lane4` of a ZM modulator **ZM/Lanes** ("Clip
 **Recording** the lanes (poly pressure per key, MPE per member channel, punch-in from a knob or CC, overdub):
 docs/qt-daw-actions.md "Recording the lanes" (zynseq only; zynmod and zynlanes.h unchanged).
 
-### API (ABI 10)
+### API (ABI 14)
 
 `ZYNMOD_ZM_LANES` (outputs 0..3 = lanes 1..4), `zynmod_set_lane_ring(void*)` (0, −1 another ring version),
-`zynmod_lanes_info(zm, zynmod_lanes_stats*)`: `matched`, `late`, `unmatched`, `misses`, `mismatches`, the ring's
+`zynmod_lanes_info(zm, zynmod_lanes_stats*)`: `matched`, `unmatched`, `misses`, the ring's
 `ring_pushed` / `ring_dropped`, the lanes' polarity. Python: `Renderer.set_lane_ring`, `lanes_info`,
 `LaneRing` / `LaneRecord` (ctypes mirrors; tests write records as zynseq does). zynseq: `getLaneRing()`,
 `getLaneStaged()`; `SEQ_EVENT` grew by 4 bytes (the scheduler's pool 100000 × 48 bytes).

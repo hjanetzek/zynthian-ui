@@ -696,3 +696,60 @@ def test_a_real_loop_through_the_router_is_refused(world, manager, renderer, cha
                  {"SYN-01:midi_out": ["ZynMidiRouter:ctrl_in"]})
     manager.poly_changed()
     assert renderer.expanders and manager.poly_refusal(1) == ""
+
+
+# ---------------------------------------------------------------------------
+# The note ids (the note-ids design g5): the router's output ring of the chain's zmop
+# ---------------------------------------------------------------------------
+
+class RingRenderer(MPERenderer):
+    """MPERenderer that takes the router's output rings"""
+
+    def __init__(self, name="zynmod"):
+        super().__init__(name)
+        self.xrings, self.mrings = {}, {}
+
+    def set_expander_ring(self, slot, ring, mode=1):
+        if ring is None:
+            self.xrings.pop(slot, None)
+        else:
+            self.xrings[slot] = (ring, mode)
+        return 0
+
+    def remove_expander(self, slot):
+        super().remove_expander(slot)
+        self.xrings.pop(slot, None)       # (zynmod gives the cursor back with the expander)
+
+    def set_midi_in_ring(self, slot, ring):
+        if ring is None:
+            self.mrings.pop(slot, None)
+        else:
+            self.mrings[slot] = ring
+        return 0
+
+
+def test_the_expander_reads_its_chains_zmop_ring(world, manager, chains, zyncore):
+    """Nothing between the zmop and the expander: the ring is its input; MIDI tools or another chain's MIDI into the
+    chain: paired with the port; per-note off: detached. A ZM modulator taking the chain's notes reads it too"""
+    from zynlibs.zynmod import zynmod
+    r = RingRenderer()
+    manager.set_renderer(r)
+    inst, mc = chains
+    inst.zmop_index, inst.midi_in, inst.midi_slots, inst.midi_out = 3, ["ZynMidiRouter:ch3_out"], [], []
+    zyncore.set_return("zmop_get_out_ring", lambda iz: 0x7F000000 + iz)
+    setup_poly(world, manager, chains)
+    assert r.xrings == {0: (0x7F000003, zynmod.RING_INPUT)}
+    assert set(r.mrings.values()) == {0x7F000003}, "the Note modulator's chain input"
+    inst.midi_slots = [["arp"]]
+    manager.poly_changed()
+    assert r.xrings == {0: (0x7F000003, zynmod.RING_PAIR)}
+    inst.midi_slots = []
+    mc.midi_out = [1]
+    manager.poly_changed()
+    assert r.xrings == {0: (0x7F000003, zynmod.RING_PAIR)}, "another chain's MIDI comes in"
+    mc.midi_out = []
+    manager.poly_changed()
+    assert r.xrings == {0: (0x7F000003, zynmod.RING_INPUT)}
+    inst.per_note = False
+    manager.poly_changed()
+    assert r.xrings == {} and not r.expanders

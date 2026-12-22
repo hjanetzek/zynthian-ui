@@ -1341,7 +1341,7 @@ class LaneVoice:
 class LanesModel(Modulator):
     """Clip lanes: the step sequencer's per-note curves (zynseq note lanes) as sources "lane1".."lane4". zynseq
     writes a record per note-on it plays (the curves, the pattern's steps per beat and lane definitions); the
-    renderer matches it to the note-on at its frame (lanes_match) and evaluates the curves by the transport's
+    renderer finds it by the note-on's id (lanes_of_note) and evaluates the curves by the transport's
     beats since that note-on: steps = (beat - beat_on) x steps per beat (exact under tempo changes; a relocation of
     the beat clock, e.g. the transport starting after the note-on, moves beat_on along: relocate), the value
     held after the last breakpoint, through the release, until the voice's next note. Mono the newest note's
@@ -1407,46 +1407,13 @@ class LanesModel(Modulator):
         return 2.0 * x - 1.0 if (self.bip >> lane) & 1 else x
 
 
-def lanes_match(records, note_ons, chan=0, period=0):
-    """The renderer's matching (zynmod.c lanes_match) of a chunk's note-ons to the live records. records: dicts
-    ("frame", "channel", "note", "id", "kind": 0 a note-on, 1 a note-off: never matched here); note_ons: [(frame, channel, note)] (absolute frames, in event order);
-    chan: the modulator's channel 1..16 (records of that channel pair with any note-on it sees), 0 any (a
-    record pairs with note-ons of its own channel); period: the last cycle's frames (a note-on that late still
-    pairs). Returns ([record index or None per note-on], {"matched", "late", "unmatched", "mismatches"}).
-
-    The note-ons at one frame pair with the records at that frame by note order (a transposition keeps the
-    order); with more or fewer records than note-ons, by note number (a mismatch: a chord or arpeggiator tool, a
-    keyboard note at the same frame)."""
-    taken = set()
-    out = []
-    stats = {"matched": 0, "late": 0, "unmatched": 0, "mismatches": 0}
-    for e, (frame, ch, note) in enumerate(note_ons):
-        group = [(n, g) for g, (f, c, n) in enumerate(note_ons) if f == frame and (chan or c == ch)]
-        rank = sum(1 for n, g in group if n < note or (n == note and g < e))
-        rc = chan - 1 if chan else ch
-        pick = None
-        for late in (False, True):
-            if late and not period:
-                break
-            target = (frame - period if late else frame) & 0xFFFFFFFF
-            cands = sorted((i for i, r in enumerate(records)
-                            if r.get("kind", 0) == 0 and r["frame"] == target and r["channel"] == rc),
-                           key=lambda i: (records[i]["note"], records[i]["id"]))
-            if not cands:
-                continue
-            if len(cands) == len(group):
-                pick = cands[rank]
-            else:
-                stats["mismatches"] += 1
-                pick = next((i for i in cands if records[i]["note"] == note and i not in taken), None)
-            if pick is None:
-                continue
-            taken.add(pick)
-            stats["matched"] += 1
-            if late:
-                stats["late"] += 1
-            break
-        if pick is None:
-            stats["unmatched"] += 1
-        out.append(pick)
-    return out, stats
+def lanes_of_note(records, note_id, chan=0):
+    """The renderer's lookup (zynmod.c lanes_of_note) of a note-on's record: the note-on record with its note id, when
+    zynseq gave it (origin 1); chan: the modulator's channel 1..16 (records of that channel only), 0 any. Returns the
+    record's index or None (no record, another producer's id: live input, a MIDI tool's note)"""
+    if (note_id >> 28) & 7 != 1:
+        return None
+    for i, r in enumerate(records):
+        if r.get("kind", 0) == 0 and r["id"] == note_id:
+            return i if not chan or r["channel"] == chan - 1 else None
+    return None

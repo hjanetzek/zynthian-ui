@@ -840,6 +840,7 @@ class ModulationManager:
                                     #   master bend range, send the ranges))
         self._mpe_devices = {}      # chain id => MPEDevice: a MIDI-out chain's per-voice targets' owner
         self._r_zm_exp = {}         # ZM proc id => the expander slot its voices follow
+        self._r_rings = {}          # ("x" | "m", slot) => (ring address, mode): the router output rings attached
         self._r_mtargets = {}       # (proc_id, symbol) => (slot, config, zctrl): per-voice targets
         self._r_xrefused = {}       # chain id => why its expander isn't made (a loop)
         self._r_extra_targets = frozenset()  # JACK clients the renderer feeds besides its CV targets (synths)
@@ -1590,6 +1591,7 @@ class ModulationManager:
             self._r_tempo = None
             self._r_lane_ring = None
             self._r_exp, self._r_zm_exp, self._r_mtargets, self._r_xrefused = {}, {}, {}, {}
+            self._r_rings = {}
             self._r_extra_targets = frozenset()
             self._changed()
         self.refresh_port_sources()
@@ -1616,6 +1618,7 @@ class ModulationManager:
             for slot, config, z in list(self._r_mtargets.values()):
                 z.mod_offset = None
             self._r_exp, self._r_zm_exp, self._r_mtargets, self._r_xrefused = {}, {}, {}, {}
+            self._r_rings = {}
             self._r_extra_targets = frozenset()
             expander_routes = bool(self.renderer_expander_routes)
             self.renderer_expander_routes = ()
@@ -2443,6 +2446,72 @@ class ModulationManager:
             else:
                 logging.warning("zynseq's clip lanes ring has another version than the renderer's")
 
+    def _router_ring(self, chain):
+        """The router's output ring of a chain's zmop (zyncore zmop_get_out_ring: an address), None"""
+        iz = getattr(chain, "zmop_index", None)
+        if iz is None or iz < 0:
+            return None
+        try:
+            from zyncoder.zyncore import lib_zyncore
+            return lib_zyncore.zmop_get_out_ring(iz) or None
+        except Exception as e:
+            logging.debug(f"No router output ring for zmop {iz} => {e}")
+            return None
+
+    def _expander_ring_mode(self, chain):
+        """How a chain's expander reads its zmop's ring (the note-ids design §4.3): its input when nothing sits between
+        the zmop and the expander; paired with its port's notes when MIDI tools do, or other chains' MIDI comes in
+        too (it reaches the expander's port only)"""
+        from zynlibs.zynmod import zynmod
+        if getattr(chain, "midi_slots", None):
+            return zynmod.RING_PAIR
+        cid = getattr(chain, "chain_id", None)
+        try:
+            chains = self.state_manager.chain_manager.chains.values()
+        except AttributeError:
+            chains = ()
+        for other in chains:
+            if other is not chain and cid in (getattr(other, "midi_out", None) or ()):
+                return zynmod.RING_PAIR
+        return zynmod.RING_INPUT
+
+    def _sync_router_rings(self, r):
+        """The note ids (the note-ids design, g5): each expander reads its chain's zmop output ring (its input, or
+        paired with its port), each ZM MIDI input of a chain's notes ("chain") that zmop's ring; changes only"""
+        if not hasattr(r, "set_expander_ring"):
+            return
+        from zynlibs.zynmod import zynmod
+        try:
+            get_chain = self.state_manager.chain_manager.get_chain
+        except AttributeError:
+            return
+        want = {}
+        for slot, icid, _ in self._r_exp.values():
+            chain = get_chain(icid)
+            ring = self._router_ring(chain) if chain is not None else None
+            if ring:
+                want[("x", slot)] = (ring, self._expander_ring_mode(chain))
+        for spec, slot in self._r_midi.items():
+            if spec and spec[0] == "chain":
+                chain = get_chain(spec[1])
+                ring = self._router_ring(chain) if chain is not None else None
+                if ring:
+                    want[("m", slot)] = (ring, zynmod.RING_INPUT)
+        for key in [k for k in self._r_rings if k not in want]:
+            del self._r_rings[key]
+            if key[0] == "x":
+                r.set_expander_ring(key[1], None)
+            else:
+                r.set_midi_in_ring(key[1], None)
+        for key, (ring, mode) in want.items():
+            if self._r_rings.get(key) == (ring, mode):
+                continue
+            res = r.set_expander_ring(key[1], ring, mode) if key[0] == "x" else r.set_midi_in_ring(key[1], ring)
+            if res == 0:
+                self._r_rings[key] = (ring, mode)
+            else:
+                logging.warning(f"The router's output ring for {key} refused ({res}): no note ids there")
+
     def lanes_info(self, proc):
         """A Lanes modulator's matching counters in the renderer (zynmod_lanes_stats), None"""
         r = self.renderer
@@ -2462,19 +2531,19 @@ class ModulationManager:
 
     def lanes_status(self, proc):
         """A clip lanes modulator's state for the UI: (text, warning). The warning when notes lost their curves:
-        records no note-on took (a MIDI tool or note filter changed or dropped notes), chords paired by note
-        number instead of order (a chord or arpeggiator tool)"""
+        records no note-on took (a MIDI tool or note filter changed or dropped notes), sequenced notes whose record
+        zynseq dropped (its ring was full)"""
         info = self.lanes_info(proc)
         if info is None:
             return ("not running (needs the modulation renderer)", True)
-        matched, misses, mism = info["matched"], info["misses"], info["mismatches"]
+        matched, misses, lost = info["matched"], info["misses"], info["unmatched"]
         text = f"{matched} note{'s' if matched != 1 else ''} with curves"
-        warn = bool(misses or mism)
+        warn = bool(misses or lost)
         if misses:
             text += f", {misses} missed"
-        if mism:
-            text += f", {mism} paired by note"
-        if warn:
+        if lost:
+            text += f", {lost} without their curves"
+        if misses:
             text += ": a MIDI tool changing notes?"
         return (text, warn)
 
@@ -2807,6 +2876,7 @@ class ModulationManager:
             if want is not None and want[0].chain_id == icid:
                 continue
             r.remove_expander(slot)
+            self._r_rings.pop(("x", slot), None)     # (zynmod gave its ring cursor back)
             del self._r_exp[mcid]
             for tkey, (tslot, config, z) in list(self._r_mtargets.items()):
                 if config[0] == slot:
@@ -2856,7 +2926,9 @@ class ModulationManager:
                 self._disown(z)
             removed = True
         for spec in [k for k in self._r_midi if k not in want_m]:
-            r.remove_midi_in(self._r_midi.pop(spec))
+            slot = self._r_midi.pop(spec)
+            r.remove_midi_in(slot)
+            self._r_rings.pop(("m", slot), None)
             removed = True
         # ring targets gone, or moved to another area (a restarted jalv) or control index
         for tkey, (slot, config, z) in list(self._r_rtargets.items()):
@@ -2942,6 +3014,7 @@ class ModulationManager:
             if self._r_zm_exp.get(pid) != (zentry[0], xentry[0]):
                 r.set_zm_expander(zentry[0], xentry[0])
                 self._r_zm_exp[pid] = (zentry[0], xentry[0])
+        self._sync_router_rings(r)
         for source in self.sources.values():
             if getattr(source, "renderable", False):
                 proc = self._zm_proc(source)

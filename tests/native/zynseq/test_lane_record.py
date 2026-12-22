@@ -483,6 +483,9 @@ def test_recorded_curves_play_back_per_voice(lr, router, jack_server):
         assert r.commit(500) == 0
         seq.getLaneRing.restype = ctypes.c_void_p
         assert r.set_lane_ring(seq.getLaneRing()) == 0
+        # zynseq's output with its note ids: the expander's input (zynseq:output -> mpe_in orders the two)
+        seq.getSeqRing.restype = ctypes.c_void_p
+        assert r.set_expander_ring(x, seq.getSeqRing(), zynmod.RING_INPUT) == 0
         pin, pout = r.expander_ports(x)
         mrec.client.connect(f"{CLIENT}:output", pin)
         mrec.client.connect(pout, mrec.midi_ports["mpe"])

@@ -67,22 +67,16 @@ def test_per_voice_each_its_own_record():
     assert m.value_at("lane1", 2.0, 1) == 0.0
 
 
-def test_matching_rules():
-    recs = [{"frame": 100, "channel": 0, "note": n, "id": i} for i, n in enumerate((67, 60, 64))]
-    # a chord transposed: by note order
-    picks, st = zm.lanes_match(recs, [(100, 0, 71), (100, 0, 62), (100, 0, 66)])
-    assert [recs[p]["note"] for p in picks] == [67, 60, 64] and st["matched"] == 3
-    # a note more (a chord tool): by note number, the extra one unmatched
-    picks, st = zm.lanes_match(recs, [(100, 0, 60), (100, 0, 64), (100, 0, 67), (100, 0, 72)])
-    assert [p is not None and recs[p]["note"] for p in picks] == [60, 64, 67, False]
-    assert st["mismatches"] == 4 and st["unmatched"] == 1
-    # other frames and channels don't pair; the channel parameter takes its channel from any note-on channel
-    assert zm.lanes_match(recs, [(101, 0, 60)])[0] == [None]
-    assert zm.lanes_match(recs, [(100, 1, 60)])[0] == [None]
-    assert zm.lanes_match(recs[:1], [(100, 5, 60)], chan=1)[0] == [0]
-    # a period late
-    assert zm.lanes_match(recs[:1], [(612, 0, 60)], period=512) == ([0], {"matched": 1, "late": 1, "unmatched": 0,
-                                                                         "mismatches": 0})
+def test_lookup_by_note_id():
+    """A note-on finds its record by the id zynseq gave it, whatever its key or channel; other producers' ids and
+    unknown ids none; the channel parameter takes records of its channel only"""
+    zid = lambda n: 1 << 28 | n      # noqa: E731
+    recs = [{"frame": 100, "channel": 0, "note": n, "id": zid(i + 1)} for i, n in enumerate((67, 60, 64))]
+    recs.append({"frame": 100, "channel": 0, "note": 60, "id": zid(9), "kind": 1})   # a note-off record
+    assert [zm.lanes_of_note(recs, zid(i)) for i in (3, 1, 2)] == [2, 0, 1]
+    assert zm.lanes_of_note(recs, zid(9)) is None and zm.lanes_of_note(recs, zid(7)) is None
+    assert zm.lanes_of_note(recs, 2 << 28 | 1) is None and zm.lanes_of_note(recs, 0) is None
+    assert zm.lanes_of_note(recs, zid(1), chan=1) == 0 and zm.lanes_of_note(recs, zid(1), chan=2) is None
 
 
 # ---------------------------------------------------------------------------
@@ -120,10 +114,11 @@ class LanesRenderer(MPERenderer):
         return 0
 
     def lanes_info(self, zm_slot):
-        return {"slot": zm_slot, "ring": int(self.lane_ring is not None), "matched": 12, "late": 0, "unmatched": 1,
-                "misses": self.misses, "mismatches": 0, "ring_pushed": 13, "ring_dropped": 0, "bipolar": 0}
+        return {"slot": zm_slot, "ring": int(self.lane_ring is not None), "matched": 12, "unmatched": self.lost,
+                "misses": self.misses, "ring_pushed": 13, "ring_dropped": 0, "bipolar": 0}
 
     misses = 0
+    lost = 0
 
 
 @pytest.fixture
@@ -147,6 +142,8 @@ def test_rendered_with_its_chains_channel_and_the_ring_attached(world, manager, 
     renderer.misses = 3
     text, warn = manager.lanes_status(p)
     assert warn and "3 missed" in text and "MIDI tool" in text
+    renderer.misses, renderer.lost = 0, 2
+    assert manager.lanes_status(p) == ("12 notes with curves, 2 without their curves", True)
     p.engine.remove_processor(p)
     manager.poly_changed()
     assert renderer.lane_ring is None and renderer.ring_calls[-1] is None

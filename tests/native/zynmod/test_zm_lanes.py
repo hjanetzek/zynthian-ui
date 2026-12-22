@@ -1,8 +1,9 @@
 """zynmod's clip lanes (ZM/Lanes, docs/zynmod.md "Clip lanes"), offline: zynseq's note-on records (the ring of
-zynlibs/zynlanes.h, written here as zynseq writes them) matched to the note-ons the modulator sees at their frames
-and evaluated by the renderer's beats. Frame by frame equal to the Python model (zyngine/zynmod_modulators.py
-LanesModel), mono and per voice in an MPE expander, also across a tempo change; the matching (chords by note
-order, a transposition, misses, late note-ons, unmatched note-ons, mismatched chords) and its counters."""
+zynlibs/zynlanes.h, written here as zynseq writes them) found by the note ids the note-ons bring (the router's output
+ring's records, here the offline events' ids) and evaluated by the renderer's beats. Frame by frame equal to the
+Python model (zyngine/zynmod_modulators.py LanesModel), mono and per voice in an MPE expander, also across a tempo
+change; the lookup by id (a transposed chord in any order, a note-on a period after its record, misses, unmatched
+note-ons, notes without zynseq's ids, the channel filter) and its counters."""
 
 import math
 
@@ -17,6 +18,11 @@ pytestmark = [pytest.mark.native]
 
 RATE = 48000
 N = 512
+
+
+def zid(n):
+    """A note id of zynseq's (origin 1), as its records and the router's ring carry them"""
+    return zynmod.ID_ZYNSEQ << 28 | n
 LINEAR, STEP, CURVE = zm.LANE_SHAPE_LINEAR, zm.LANE_SHAPE_STEP, zm.LANE_SHAPE_CURVE
 V = 65535
 
@@ -56,8 +62,9 @@ def lanes_setup(r, x=None, midi=True, channel=0):
 
 def run_mono(r, m, srcs, ring, cycles, notes, bpm_of=lambda c: 120.0):
     """notes {abs frame: [(bytes, record kwargs or None)]}: each note-on's record pushed in its cycle (before it
-    runs, as zynseq writes it before zynmod reads); returns the C values per source and the records' dicts by
-    frame and note. (The first cycle takes the ring: records from then on, notes from frame N)"""
+    runs, as zynseq writes it before zynmod reads), the note-on with the record's id (as the router's ring brings
+    it); returns the C values per source and the records' dicts by frame and note. (The first cycle takes the
+    ring: records from then on, notes from frame N)"""
     assert min(notes) >= N
     vals = {s: [] for s in srcs}
     recs = {}
@@ -67,10 +74,12 @@ def run_mono(r, m, srcs, ring, cycles, notes, bpm_of=lambda c: 120.0):
         for f, evs in sorted(notes.items()):
             if f0 <= f < f0 + N:
                 for data, rec in evs:
+                    nid = 0
                     if rec is not None:
                         assert ring.push(f, **rec)
                         recs[(f, rec["note"])] = ring.rec[(ring.hdr.write - 1) % zynmod.LANES_RING_SIZE].to_dict()
-                    assert r.offline_midi(m, f - f0, bytes(data)) == 0
+                        nid = recs[(f, rec["note"])]["id"]
+                    assert r.offline_midi(m, f - f0, bytes(data), id=nid) == 0
         assert r.offline_process(N) == 0
         for s in srcs:
             vals[s] += r.offline_values(s, N)
@@ -129,7 +138,7 @@ def test_mono_parity_by_beats_across_a_tempo_change(offline, ring):
     assert vals[srcs[2]][700] == pytest.approx(30000 / 65535)              # lane 3 without a curve: its rest
     assert vals[srcs[0]][16001] == 1000 / 65535                            # no record: the rest values (rec2's)
     info = r.lanes_info(z)
-    assert info["matched"] == 3 and info["unmatched"] == 1 and info["misses"] == 0 and info["late"] == 0
+    assert info["matched"] == 3 and info["unmatched"] == 0 and info["misses"] == 0, "the note without a record: no id"
     assert info["bipolar"] == 0b1100 and info["ring"] == 1 and info["ring_pushed"] == 3
 
 
@@ -155,7 +164,8 @@ def test_tempo_change_keeps_the_curve_musical(offline, ring):
 
 def test_per_voice_each_voice_its_note_frame_exact(offline, ring):
     """A chord in an MPE expander: each voice its own note's curve from its note-on's frame; a transposition
-    (the note-ons 2 semitones above the records) pairs by note order; parity with LanesModel per voice"""
+    (the note-ons 2 semitones above the records, in another order) keeps the ids; parity with LanesModel per
+    voice"""
     r = offline
     r.set_tempo(120.0)
     x = expander(r, voices=4)
@@ -175,8 +185,9 @@ def test_per_voice_each_voice_its_note_frame_exact(offline, ring):
                                  lanes=[[[0.0, lvl, LINEAR, 0], [1.0, V - lvl, LINEAR, 0]], [[0.0, lvl, STEP, 0]]],
                                  steps_per_beat=4.0, duration=2.0)
                 recs[note] = ring.rec[(ring.hdr.write - 1) % zynmod.LANES_RING_SIZE].to_dict()
-            for note in (69, 62, 66):            # transposed +2, sent in another order
-                assert r.offline_expander_midi(x, chord_frame - f0, bytes([0x90, note, 100])) == 0
+            for note in (69, 62, 66):            # transposed +2, sent in another order, each with its note's id
+                assert r.offline_expander_midi(x, chord_frame - f0, bytes([0x90, note, 100]),
+                                               id=recs[note - 2]["id"]) == 0
         assert r.offline_process(N) == 0
         for s in srcs:
             for v in range(4):
@@ -189,7 +200,7 @@ def test_per_voice_each_voice_its_note_frame_exact(offline, ring):
         for ev in alloc.note_on(note, 100):
             if ev.kind == "on":
                 voice_of[note] = ev.voice
-    pair = {62: 60, 66: 64, 69: 67}               # by order
+    pair = {62: 60, 66: 64, 69: 67}               # by id
     for o, s in zip(zm.LANE_OUTPUTS[:2], srcs[:2]):
         for note, v in voice_of.items():
             model = zm.LanesModel(zm.PolyAllocator(4))
@@ -200,59 +211,55 @@ def test_per_voice_each_voice_its_note_frame_exact(offline, ring):
                 assert c_vals[f] == model.value_at(o, beats[f], v), (o, note, f)
             assert math.isnan(c_vals[chord_frame - 1]) or c_vals[chord_frame - 1] == 0.0
     info = r.lanes_info(z)
-    assert info["matched"] == 3 and info["mismatches"] == 0 and info["unmatched"] == 0
+    assert info["matched"] == 3 and info["unmatched"] == 0
 
 
-def test_matching_misses_late_mismatch_and_other_channels(offline, ring):
+def test_lookup_misses_late_unmatched_and_other_channels(offline, ring):
     """Records without their note-on are misses (counted when released, of the modulator's channel only); a
-    note-on one period after its record pairs (late); a chord with a note more than records pairs by note
-    number (a mismatch); the channel parameter takes records of that channel from any note-on channel"""
+    note-on one period after its record still finds it; a note-on with zynseq's id whose record is gone is
+    unmatched, one with another producer's id (live input) neither; the channel parameter takes records of its
+    channel only, from any note-on channel"""
     r = offline
     r.set_tempo(120.0)
     z, m, srcs = lanes_setup(r, channel=3)     # the chain's channel 3 (MIDI channel index 2)
     r.commit()
 
     def cycle(c, pushes=(), notes=()):
-        for f, note, chan in pushes:
-            assert ring.push(f, channel=chan, note=note, lanes=[[[0.0, note * 100, STEP, 0]]])
-        for f, data in notes:
-            assert r.offline_midi(m, f - c * N, bytes(data)) == 0
+        for f, note, chan, nid in pushes:
+            assert ring.push(f, channel=chan, note=note, lanes=[[[0.0, note * 100, STEP, 0]]], id=nid)
+        for f, data, nid in notes:
+            assert r.offline_midi(m, f - c * N, bytes(data), id=nid) == 0
         assert r.offline_process(N) == 0
         return r.offline_values(srcs[0], N)
 
     cycle(0)                                                       # (takes the ring)
-    cycle(1, pushes=[(N + 10, 60, 2), (N + 20, 61, 2), (N + 30, 62, 5)])   # no note-ons: 2 misses (5 isn't ours)
+    cycle(1, pushes=[(N + 10, 60, 2, zid(1)), (N + 20, 61, 2, zid(2)), (N + 30, 62, 5, zid(3))])
     cycle(2)
     cycle(3)
     info = r.lanes_info(z)
-    assert info["misses"] == 2 and info["matched"] == 0
-    # late: the record in cycle 4, its note-on in cycle 5 one period later
-    cycle(4, pushes=[(4 * N + 40, 70, 2)])
-    v = cycle(5, notes=[(5 * N + 40, b"\x90\x46\x64")])
+    assert info["misses"] == 2 and info["matched"] == 0            # (channel 5's isn't ours)
+    # a period late: the record in cycle 4, its note-on in cycle 5
+    cycle(4, pushes=[(4 * N + 40, 70, 2, zid(4))])
+    v = cycle(5, notes=[(5 * N + 40, b"\x90\x46\x64", zid(4))])
     assert v[40] == 7000 / 65535
     info = r.lanes_info(z)
-    assert info["matched"] == 1 and info["late"] == 1 and info["misses"] == 2
-    # a chord of three note-ons, two records (an extra note from a tool): by note number
-    v = cycle(6, pushes=[(6 * N + 100, 64, 2), (6 * N + 100, 67, 2)],
-              notes=[(6 * N + 100, b"\x92\x40\x64"), (6 * N + 100, b"\x92\x43\x64"), (6 * N + 100, b"\x92\x48\x64")])
+    assert info["matched"] == 1 and info["misses"] == 2
+    # a transposed chord (other keys, another channel) with the records' ids; a note a tool made (none); a live note
+    # (the router's id); a zynseq note whose record is gone
+    v = cycle(6, pushes=[(6 * N + 100, 64, 2, zid(5)), (6 * N + 100, 67, 2, zid(6))],
+              notes=[(6 * N + 100, b"\x93\x47\x64", zid(6)), (6 * N + 100, b"\x93\x44\x64", zid(5)),
+                     (6 * N + 200, b"\x93\x48\x64", 0), (6 * N + 300, b"\x93\x49\x64", 2 << 28 | 77),
+                     (6 * N + 400, b"\x93\x4a\x64", zid(99))])
     info = r.lanes_info(z)
-    assert info["mismatches"] == 3 and info["matched"] == 3 and info["unmatched"] == 1
-    assert v[100] == 0.0       # mono: the newest note-on (72) has no record: the rest
-    cycle(7)
+    assert info["matched"] == 3 and info["unmatched"] == 1
+    assert v[100] == 6400 / 65535      # mono: the newest note-on at that frame (64's, sent last)
+    assert v[200] == 0.0               # no record: the rest
+    # a record of another channel than the modulator's: not taken
+    cycle(7, pushes=[(7 * N + 50, 65, 6, zid(7))], notes=[(7 * N + 50, b"\x92\x41\x64", zid(7))])
     cycle(8)
-    assert r.lanes_info(z)["misses"] == 2
-
-
-def test_chord_pairs_by_order_and_ids(zmlib):
-    """The matching rules in Python (the parity reference): a chord transposed pairs by order; equal notes by
-    the producer's ids; a frame without records takes the last period's"""
-    recs = [{"frame": 100, "channel": 0, "note": n, "id": i} for i, n in enumerate((67, 60, 64))]
-    picks, st = zm.lanes_match(recs, [(100, 0, 71), (100, 0, 62), (100, 0, 66)])
-    assert [recs[p]["note"] for p in picks] == [67, 60, 64] and st["matched"] == 3 and not st["mismatches"]
-    picks, st = zm.lanes_match(recs, [(612, 0, 60)], period=512)
-    assert picks == [1] and st["late"] == 1 and st["mismatches"] == 1   # a period late, one of three: by note
-    picks, st = zm.lanes_match(recs[:1], [(612, 0, 67)], period=512)
-    assert picks == [0] and st["late"] == 1
+    cycle(9)
+    info = r.lanes_info(z)
+    assert info["matched"] == 3 and info["misses"] == 2
 
 
 def test_ring_full_and_stale_records(offline):
@@ -292,8 +299,8 @@ def test_a_relocation_keeps_the_notes_place_in_its_curve(offline, ring):
     vals = []
     for c in range(40):
         if c == 1:
-            assert ring.push(N + 5, **rec)
-            assert r.offline_midi(m, 5, b"\x90\x3c\x64") == 0
+            assert ring.push(N + 5, **rec, id=zid(1))
+            assert r.offline_midi(m, 5, b"\x90\x3c\x64", id=zid(1)) == 0
         if c == 6:
             r.offline_transport(1, bar=3, beat=2, tick=0.0, bpm=120.0)     # rolling, far from the free beat
         elif c > 6:
@@ -319,8 +326,8 @@ def overlapping_c4(r, ring, ids=True, repeat=0):
     z, _, srcs = lanes_setup(r, x=x)
     assert r.offline_capture_voices(srcs[0]) == 0
     r.commit()
-    on = {700: (11, 10000), 1300: (12, 50000)}
-    off = {2000: 12, 2600: 11}
+    on = {700: (zid(11), 10000), 1300: (zid(12), 50000)}
+    off = {2000: zid(12), 2600: zid(11)}
     out, vals = [], [[] for _ in range(4)]
     for c in range(8):
         f0 = c * N
@@ -331,11 +338,11 @@ def overlapping_c4(r, ring, ids=True, repeat=0):
                 id, lvl = on[f]
                 if ids:
                     assert ring.push(f, channel=0, note=60, lanes=[[[0.0, lvl, STEP, 0]]], duration=8.0, id=id)
-                assert r.offline_expander_midi(x, f - f0, b"\x90\x3c\x64") == 0
+                assert r.offline_expander_midi(x, f - f0, b"\x90\x3c\x64", id=id if ids else 0) == 0
             else:
                 if ids:
                     assert ring.push_off(f, channel=0, note=60, id=off[f])
-                assert r.offline_expander_midi(x, f - f0, b"\x80\x3c\x00") == 0
+                assert r.offline_expander_midi(x, f - f0, b"\x80\x3c\x00", id=off[f] if ids else 0) == 0
         assert r.offline_process(N) == 0
         out += [(f0 + f, d) for f, d in r.offline_expander_output(x)]
         for v in range(4):
@@ -371,8 +378,8 @@ def test_a_voice_sends_its_curves_first_value_at_its_note_on(offline, ring):
     assert tgt >= 0 and r.add_binding(srcs[0], tgt, 1.0) >= 0
     r.commit()
     # (record frame, note-on frame, note-off frame, id, level): A on time, B a period late, C on time again
-    notes = [(N + 700, N + 700, N + 1000, 11, 10000), (2 * N + 300, 3 * N + 300, 3 * N + 400, 12, 50000),
-             (5 * N + 100, 5 * N + 100, 5 * N + 200, 13, 30000)]
+    notes = [(N + 700, N + 700, N + 1000, zid(11), 10000), (2 * N + 300, 3 * N + 300, 3 * N + 400, zid(12), 50000),
+             (5 * N + 100, 5 * N + 100, 5 * N + 200, zid(13), 30000)]
     out = []
     for c in range(8):
         f0 = c * N
@@ -380,10 +387,10 @@ def test_a_voice_sends_its_curves_first_value_at_its_note_on(offline, ring):
             if f0 <= rf < f0 + N:
                 assert ring.push(rf, channel=0, note=60, lanes=[[[0.0, lvl, STEP, 0]]], duration=8.0, id=id)
             if f0 <= on < f0 + N:
-                assert r.offline_expander_midi(x, on - f0, b"\x90\x3c\x64") == 0
+                assert r.offline_expander_midi(x, on - f0, b"\x90\x3c\x64", id=id) == 0
             if f0 <= offf < f0 + N:
                 assert ring.push_off(offf, channel=0, note=60, id=id)
-                assert r.offline_expander_midi(x, offf - f0, b"\x80\x3c\x00") == 0
+                assert r.offline_expander_midi(x, offf - f0, b"\x80\x3c\x00", id=id) == 0
         assert r.offline_process(N) == 0
         out += [(f0 + f, d) for f, d in r.offline_expander_output(x)]
     for _, on, offf, id, lvl in notes:
@@ -393,7 +400,7 @@ def test_a_voice_sends_its_curves_first_value_at_its_note_on(offline, ring):
         want = round(lvl / 65535 * 127)
         assert ccs and ccs[0][0] == on and all(v == want for _, v in ccs), (id, want, ccs)
     info = r.lanes_info(z)
-    assert info["matched"] == 3 and info["late"] == 1 and info["unmatched"] == 0 and info["misses"] == 0
+    assert info["matched"] == 3 and info["unmatched"] == 0 and info["misses"] == 0
 
 
 def test_without_records_a_key_sounding_again_is_a_new_voice(offline, ring):

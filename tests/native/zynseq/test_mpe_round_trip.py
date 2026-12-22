@@ -26,7 +26,7 @@ import pytest
 
 from tests.jacktest import MidiSource, Recorder
 from tests.native.support import lib_path, missing_lib_reason
-from tests.native.stepring import step_ring_address
+from tests.native.stepring import out_ring_address, step_ring_address
 from tests.native.zynseq.conftest import CLIENT, REPEAT_ENDLESS, STARTING, STOPPED, MODE_END_END, MODE_START_IMMEDIATE
 from tests.native.zynseq.test_record_ring import declare
 from zynautoconnect import zynthian_autoconnect as zac
@@ -162,6 +162,12 @@ def trip(router, seq, jack_server, monkeypatch):
             assert r.add_binding(s, t, amount) >= 0
         assert r.commit(500) == 0
         assert r.set_lane_ring(seq.getLaneRing()) == 0
+        # the note ids: zynseq's into the router (its seq ring), the router's chain A ring paired with the expander's
+        # port (another source, the master's, plays into the port too)
+        seq.getSeqRing.restype = ctypes.c_void_p
+        lib.zmip_set_step_ring.argtypes = [ctypes.c_void_p]
+        assert lib.zmip_set_step_ring(seq.getSeqRing()) == 0
+        assert r.set_expander_ring(x, out_ring_address(lib, 0), zynmod.RING_PAIR) == 0
         pin, pout = r.expander_ports(x)
         # zynseq -> the router only (the step ring, no step_out edge); chain A's zmop -> the expander; the
         # expander -> the loopback (dev1_in) and a recorder
@@ -206,6 +212,8 @@ def trip(router, seq, jack_server, monkeypatch):
         seq.setPlayState(*SEQ0, STOPPED)
         seq.setLaneCaptureReader(False)
         r.set_lane_ring(None)
+        r.set_expander_ring(x, None)
+        lib.zmip_set_step_ring(None)
         seq.setRecordRing(None)
         seq.resetRecordOffsets()
         router.runner.run(1024)

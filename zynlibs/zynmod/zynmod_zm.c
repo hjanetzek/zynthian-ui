@@ -222,9 +222,9 @@ static int note_input(zm_state* st, const zm_midi_ev* e, zm_voice_event* out, in
     uint8_t type = e->status & 0xF0;
     uint8_t d1 = e->d1 & 0x7F, d2 = e->d2 & 0x7F;
     if (type == 0x90 && d2 > 0)
-        return zm_alloc_note_on_id(&st->alloc, e->status & 0x0F, d1, d2, 0, out);
+        return zm_alloc_note_on_id(&st->alloc, e->status & 0x0F, d1, d2, e->id, out);
     if (type == 0x80 || type == 0x90)
-        return zm_alloc_note_off_id(&st->alloc, e->status & 0x0F, d1, type == 0x80 ? d2 : ZM_RELEASE_VEL, 0, out);
+        return zm_alloc_note_off_id(&st->alloc, e->status & 0x0F, d1, type == 0x80 ? d2 : ZM_RELEASE_VEL, e->id, out);
     if (type == 0xB0 && (d1 == 120 || d1 == 123))
         return zm_alloc_all_off(&st->alloc, out);
     if (!is_note_model)

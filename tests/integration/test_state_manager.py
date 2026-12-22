@@ -406,6 +406,37 @@ def test_snapshot_merge_ignores_zs3_chains_not_in_the_snapshot(state_manager, zy
     assert len(new_ids) == 1
 
 
+def test_snapshot_merge_maps_routing_references(state_manager, zynthian_dirs, fake_autoconnect, monkeypatch):
+    """A merged snapshot's chains and processors get new ids: the ZS3-0 audio and MIDI outputs to
+    merged chains and the sidechain outputs to merged processors follow; outputs to Main (chain 0)
+    and to ports keep their meaning; outputs to chains or processors not in the snapshot are dropped"""
+    import json
+    from tests.integration.test_synth_audio_input import FakeSynth, info
+    chains = state_manager.chain_manager
+    chains.get_engine_info()
+    monkeypatch.setitem(chains.engine_info, "XF", dict(info("Fake Reverb", FakeSynth), TYPE="Audio Effect"))
+    fake_autoconnect.acquire_lock.return_value = True
+    chains.add_chain(3, midi_chan=4)
+    chains.add_chain(4, midi_chan=5)
+    fx = chains.add_processor(4, "XF")
+    path = zynthian_dirs["ZYNTHIAN_MY_DATA_DIR"] / "snapshots" / "merge_routes.zss"
+    state_manager.save_snapshot(str(path))
+    snapshot = json.loads(path.read_text())
+    zs3_chain = snapshot["zs3"]["zs3-0"]["chains"]["3"]
+    zs3_chain["audio_out"] = [0, 4, "system:playback_1", [fx.id, "sc_in"], [999, "sc_in"], 77]
+    zs3_chain["midi_out"] = [4, 77, "Some Device:in"]
+    path.write_text(json.dumps(snapshot))
+    before = set(chains.chains)
+    assert state_manager.load_snapshot(str(path), merge=True) is not None
+    new_ids = set(chains.chains) - before
+    (new_4,) = [cid for cid in new_ids if any(p.eng_code == "XF" for p in chains.get_chain(cid).get_processors())]
+    (new_3,) = new_ids - {new_4}
+    (new_fx,) = [p for p in chains.get_chain(new_4).get_processors() if p.eng_code == "XF"]
+    assert new_fx.id != fx.id
+    assert chains.get_chain(new_3).audio_out == [0, new_4, "system:playback_1", f"{new_fx.jackname}:sc_in"]
+    assert chains.get_chain(new_3).midi_out == [new_4, "Some Device:in"]
+
+
 def test_chain_controllers_are_the_pages_flat_view(state_manager):
     """chain.zctrls is the flat view of the chain's pages (slot n % 4 of page n // 4); the
     toggle adds to the first free slot; remove_all_processors clears the pages"""

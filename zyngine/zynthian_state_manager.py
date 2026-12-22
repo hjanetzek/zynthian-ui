@@ -1363,6 +1363,25 @@ class zynthian_state_manager:
                                 continue
                             chains[chain_map[chain_id]] = chain_config
 
+                            # Routing: outputs to merged chains (by chain id) and sidechain outputs to
+                            # merged processors ([processor id, port]) follow their new ids. Main (chain 0)
+                            # isn't merged: outputs to it keep their meaning, as outputs to ports (names) do.
+                            # Outputs to chains or processors not in the snapshot are dropped.
+                            for key in ["audio_out", "midi_out"]:
+                                if key not in chain_config:
+                                    continue
+                                outs = []
+                                for out in chain_config[key]:
+                                    if isinstance(out, int) and out != 0:
+                                        out = chain_map.get(str(out))
+                                    elif isinstance(out, list):
+                                        out = [proc_map[str(out[0])], out[1]] if len(out) == 2 and str(out[0]) in proc_map else None
+                                    if out is None:
+                                        logging.warning(f"Chain {chain_id} {key}: output not in the snapshot dropped")
+                                    else:
+                                        outs.append(out)
+                                chain_config[key] = outs
+
                             if "midi_cc" in chain_config:
                                 for cc, map in chain_config["midi_cc"].items():
                                     for ctrl_cfg in map:

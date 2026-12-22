@@ -7,6 +7,38 @@ the strand has no changelog commit of its own (it would land in the pull request
 the branch `docs` (append-only since 2026-12-15: entries are new commits; on main in the docs
 snapshot). See [README.md](README.md).
 
+## 2026-12-22: fixes from dev (phase 2 of the 2026-12-22 tomita rebase), placed by the age of the upstream code they fix: zynseq (pattern copy, steps per beat, Active Sensing, edits and track walks under the lock, stutter, paste, song select, recorded notes), zynsmf tempo without BBT, ZS3 ids after clean all, chain import ids and orphan ZS3 chains, the Midi Through filter, seven possibly-unbound fixes, controller drivers' JACK clients (zynthian_jack_process); 0d91c01c7 (CI: the native router from zyncoder tomita) moved to the devtools branch
+
+- `58b013bc9` zyngine: zynthian_jack_process, stops a Python JACK process callback without cancelling its thread
+- `e16ffbbbd` ctrldev: midiproc tasks close their JACK client when ended
+- `b8c6c178c` APC Key25 mk2: the step sequencer's clock monitor no longer hangs when disabled
+- `4da7861fb` zynseq: a paste between steps per beat keeps the notes' time in beats
+- `54e36f0a4` autoconnect: a MIDI port name when its ALSA alias can't be parsed or naming fails
+- `33af1009e` tests: TestClient.close() ends the process thread before jack_deactivate()
+- `9a735f257` tests: TestClient uses zynthian_jack_process
+- `1fa6d8043` tests: controller drivers' JACK clients end without a cancelled Python thread
+- `fa67c891b` zynseq: skipped events don't go out as Active Sensing
+- `fc4bc31d5` Launchpad Pro mk2: LED off for a pad without colour
+- `669b2ea79` LV2: installing a bundle without plugins (e.g. presets)
+- `576d8d351` zynseq: a stutter faster than one per clock retriggers every clock
+- `4f14a2ca9` zynseq: Pattern::addEvent() without an unused variable
+- `817a71186` zynseq tests: test_state_threads' child runs its own jackd
+- `aa54448b8` state manager: a new ZS3 never takes zs3-0 or an id in use
+- `dd1aeb267` zynthian_state_manager: chain import gives each imported chain its own id
+- `fc1b9e793` snapshot merge: ignore ZS3 chains that aren't in the snapshot's chains
+- `d1cf51b68` zynseq: edit a pattern under the process thread's lock
+- `d4eb94555` zynseq: walk and change the sequences' tracks under the lock
+- `30cf5fad6` zynseq: MIDI song select doesn't wait for the lock its callback holds
+- `ebfb7c677` zynseq: Pattern::operator= copies the CC interpolation flags from 0
+- `8c312e1ce` zynseq: a note recorded into the playhead's step doesn't play again in that pass
+- `04c8acf5b` zynsmf: the transport's tempo only from a valid BBT position
+- `3cf9257b8` zynautoconnect: leave out the ALSA Midi Through ports under every JACK backend
+- `d1af30822` MPK mini mk3: note off of a note that isn't a pad's on the pads' channel
+- `268bbe8a6` ctrldev manager: a driver whose device uid fails doesn't lose the state of all drivers
+- `372656873` CUIA thread: survive an error raised before the event is read
+- `5e40a9dcc` keybinding: an entry of modifiers only binds nothing
+- `ac65a71ca` zynseq: changing the steps per beat moves the pattern's events
+
 ## 2026-12-18: placed from dev: zynseq's JSON getters race, the playing sequences lock, the waiting children of a phrase that never starts (each after its test)
 
 - `acb2264d8` zynseq tests: the children of a phrase that never starts stay STARTING

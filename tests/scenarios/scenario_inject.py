@@ -1,0 +1,203 @@
+# The zynthian side of a scenario (tests/scenarios/README.md), run inside the running UI by tools/zyninject.sh:
+#   ACTION "prepare": the chains' ports (the expanders' input/output, the synths' MIDI inputs, zmops, MIDI outputs)
+#   ACTION "start":   the player's device (its zmip; "MPE device" on if asked), the active chain, the expanders'
+#                     counters before; then (a thread) GO for the player and the timed ops
+#   ACTION "stats":   the expanders' counters and voices after, the ops' log, the sequencer states
+# ARGS: a JSON file with the action's arguments (written by tests/scenarios/run_scenarios.py).
+OUTPUT = "/tmp/scenario-inject-result.json"
+ACTION = "prepare"
+ARGS = "/tmp/scenario-inject-args.json"
+OPS_LOG = "/tmp/scenario-ops.json"
+
+import json
+import os
+import threading
+import time
+import traceback
+
+
+def _sm():
+    from zyngui import zynthian_gui_config as cfg
+    return cfg.zyngui.state_manager
+
+
+def _chain(cm, cid):
+    return cm.get_chain(int(cid))
+
+
+def expander_infos(sm, chains):
+    m = sm.modulation
+    return {ref: m.expander_info(int(cid)) for ref, cid in chains.items()}
+
+
+def prepare(args):
+    sm = _sm()
+    cm, m = sm.chain_manager, sm.modulation
+    routes = {cid: (xin, xout) for cid, xin, xout in m.get_renderer_expander_routes()}
+    out = {"chains": {}, "pid": os.getpid()}
+    for ref, cid in args["chains"].items():
+        chain = _chain(cm, cid)
+        if chain is None:
+            out["chains"][ref] = None
+            continue
+        synth = chain.synth_slots[0][0] if chain.synth_slots else None
+        synth_in = None
+        if synth is not None:
+            from zynautoconnect import zynthian_autoconnect as zac
+            ports = zac._get_ports(synth.get_jackname(True), is_midi=True, is_input=True)
+            synth_in = ports[0].name if ports else None
+        xin, xout = routes.get(int(cid), (None, None))
+        from zynautoconnect import zynthian_autoconnect as zac
+        xin_sources = []
+        if xin and zac.jclient is not None:
+            xin_sources = [p.name for p in zac.jclient.get_all_connections(xin)]
+        out["chains"][ref] = {
+            "chain_id": int(cid), "zmop": chain.zmop_index, "midi_chan": chain.midi_chan,
+            "midi_out": [o for o in chain.midi_out], "per_note": m.per_note_status(chain),
+            "expander_in": xin, "expander_in_sources": xin_sources, "expander_out": xout, "synth": synth.eng_code if synth else None,
+            "synth_in": synth_in, "midi_tools": [p.eng_code for slot in chain.midi_slots for p in slot]}
+    return out
+
+
+def find_zmip(port_name):
+    from zynautoconnect import zynthian_autoconnect as zac
+    for i, port in enumerate(zac.devices_in):
+        if port is not None and getattr(port, "name", None) == port_name:
+            return i
+    return None
+
+
+def run_op(sm, op, chains):
+    from zyncoder.zyncore import lib_zyncore
+    cm = sm.chain_manager
+    kind = op["op"]
+    if kind == "transpose":
+        chain = _chain(cm, chains[op["chain"]])
+        lib_zyncore.zmop_set_transpose_octave(chain.zmop_index, int(op.get("octave", 0)))
+        lib_zyncore.zmop_set_transpose_semitone(chain.zmop_index, int(op.get("semitone", 0)))
+        return {"zmop": chain.zmop_index}
+    if kind == "note_range":
+        chain = _chain(cm, chains[op["chain"]])
+        lib_zyncore.zmop_set_note_low(chain.zmop_index, int(op["low"]))
+        lib_zyncore.zmop_set_note_high(chain.zmop_index, int(op["high"]))
+        return {"zmop": chain.zmop_index}
+    if kind in ("seq_play", "seq_stop"):
+        zs = sm.zynseq
+        ls = zs.libseq
+        seq = int(op["sequence"])
+        if kind == "seq_play":
+            ls.setSequenceRepeat(zs.scene, 0, seq, int(op.get("repeat", 1)))
+            ls.setPlayState(zs.scene, 0, seq, 2)          # STARTING
+        else:
+            ls.setPlayState(zs.scene, 0, seq, 3)          # SEQ_STOPPING
+        return {"state": ls.getPlayState(zs.scene, 0, seq)}
+    if kind == "tempo":
+        sm.zynseq.set_tempo(float(op["bpm"]))
+        return {}
+    if kind == "load_snapshot":
+        t = time.monotonic()
+        ok = sm.load_snapshot(op["path"])
+        return {"ok": bool(ok) if ok is not None else None, "seconds": round(time.monotonic() - t, 3)}
+    if kind == "mpe_input_here":
+        # Chain options -> MPE input here: the MPE devices (the player's, marked "MPE device") only to the chain
+        return {"routed": cm.route_mpe_input(_chain(cm, chains[op["chain"]]), "here")}
+    if kind == "per_note":
+        # the chain's per-note settings (chain options -> Per-note modulation), e.g. {mpe_input: true}
+        kw = {k: op[k] for k in ("voices", "legato", "mpe_input", "bend_range", "master_bend_range") if k in op}
+        return {"ok": cm.set_chain_per_note(int(chains[op["chain"]]), on=op.get("on", True), **kw)}
+    if kind == "sleep":
+        time.sleep(float(op["seconds"]))
+        return {}
+    if kind == "all_notes_off":
+        lib_zyncore.ui_send_all_notes_off()
+        return {}
+    raise ValueError(f"unknown op {kind!r}")
+
+
+def timeline(args):
+    """(a thread) GO for the player, then each op at its time (seconds after GO); the log to OPS_LOG"""
+    sm = _sm()
+    log = []
+    try:
+        t0 = time.monotonic()
+        with open(args["go"], "w") as f:
+            f.write("go\n")
+        for op in sorted(args.get("ops", []), key=lambda o: float(o.get("at", 0))):
+            wait = float(op.get("at", 0)) - (time.monotonic() - t0)
+            if wait > 0:
+                time.sleep(wait)
+            entry = {"op": op, "t": round(time.monotonic() - t0, 3)}
+            try:
+                entry["result"] = run_op(sm, op, args["chains"])
+            except Exception:
+                entry["error"] = traceback.format_exc()
+            log.append(entry)
+    finally:
+        with open(OPS_LOG + ".part", "w") as f:
+            json.dump(log, f, default=str)
+        os.rename(OPS_LOG + ".part", OPS_LOG)
+
+
+def start(args):
+    sm = _sm()
+    cm = sm.chain_manager
+    out = {}
+    try:
+        os.remove(OPS_LOG)
+    except OSError:
+        pass
+    if args.get("device_port"):
+        zmip = find_zmip(args["device_port"])
+        out["zmip"] = zmip
+        if zmip is not None:
+            from zynautoconnect import zynthian_autoconnect as zac
+            out["device_uid"] = zac._zmip_uid(zmip)
+        if zmip is not None and args.get("mpe_device"):
+            from zynautoconnect import zynthian_autoconnect as zac
+            out["mpe_device"] = zac.set_mpe_device(zmip, True)
+            time.sleep(0.5)       # (the routes with the next autoconnect pass)
+    if args.get("active_chain") is not None:
+        cm.set_active_chain_by_id(int(args["chains"][args["active_chain"]]))
+    for op in args.get("before", []):
+        out.setdefault("before", []).append(run_op(sm, op, args["chains"]))
+    out["expanders_before"] = expander_infos(sm, args["chains"])
+    threading.Thread(target=timeline, args=(args,), name="scenario-timeline", daemon=True).start()
+    return out
+
+
+def stats(args):
+    sm = _sm()
+    out = {"expanders": expander_infos(sm, args["chains"]), "pid": os.getpid()}
+    t0 = time.monotonic()
+    while not os.path.exists(OPS_LOG) and time.monotonic() - t0 < 30:
+        time.sleep(0.1)
+    try:
+        with open(OPS_LOG) as f:
+            out["ops"] = json.load(f)
+    except OSError:
+        out["ops"] = None
+    if args.get("device_port") and args.get("mpe_device"):
+        # (the device is gone: its option back to the default for the next scenario)
+        from zynautoconnect import zynthian_autoconnect as zac
+        uid = args.get("device_uid")
+        if uid:
+            zac.set_mpe_device_uid(uid, None)
+    return out
+
+
+def run():
+    res = {"ok": False}
+    try:
+        with open(ARGS) as f:
+            args = json.load(f)
+        res["result"] = {"prepare": prepare, "start": start, "stats": stats}[ACTION](args)
+        res["ok"] = True
+    except Exception:
+        res["error"] = traceback.format_exc()
+    with open(OUTPUT + ".part", "w") as f:
+        json.dump(res, f, default=str)
+    os.rename(OUTPUT + ".part", OUTPUT)
+
+
+if __name__ == "__zyninject__":
+    threading.Thread(target=run, name="scenario-inject", daemon=True).start()

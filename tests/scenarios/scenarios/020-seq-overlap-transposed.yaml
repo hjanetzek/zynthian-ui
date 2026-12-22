@@ -1,0 +1,64 @@
+title: Two overlapping C4s from zynseq on a transposed chain, each with its own lane curve
+description: |
+  The note-ids end-to-end test (tests/native/zynseq/test_note_ids_e2e.py) through the running UI: chain "Modal"
+  (AMYX Modal Synth, per-note modulation, 4 voices) transposed +1 octave, a Clip lanes modulator (lane 1 -> the
+  per-voice MPE CC1, depth 1). Its pattern (120 BPM, 4 steps per beat: a step = 0.125 s): C4 "A" at step 0 for
+  8 steps with lane 1 held at 10000 (CC1 19), C4 "B" at step 2 for 2 steps with lane 1 at 60000 (CC1 116): B
+  starts while A sounds and ends first. Expected at the synth: two C5s on two member channels, A 1.0 s, B 0.25 s,
+  each released by its own note-off, each voice's CC1 (sent as CC85 on its member channel) and pressure (zynseq
+  also sends lane 1 as poly pressure, the expander gives it to the voice of its note id) its own note's level:
+  A's channel never gets B's value.
+performance:
+  tempo: 120
+  chains:
+    - id: modal
+      title: Modal
+      channel: 1
+      synth: https://github.com/hjanetzek/amyx/dsp/modal_res_synth
+      controls: {polyphony: 2, note_mode: 1, mpe_cc1_dest: 4}
+      per_note: {voices: 4}
+      transpose: {octave: 1}
+      modulators:
+        - {id: lanes, kind: Lanes}
+      pattern:
+        name: Overlap
+        beats: 4
+        steps_per_beat: 4
+        notes:
+          - {step: 0, note: C4, duration: 8, lanes: [{points: [[0, 10000, 0, 0]]}]}
+          - {step: 2, note: C4, duration: 2, lanes: [{points: [[0, 60000, 0, 0]]}]}
+  bindings:
+    - {source: lanes/lane1, target: modal/mpe:cc1, depth: 1.0, expect: {path: renderer-mpe}}
+input:
+  device: false
+ops:
+  - {at: 0.2, op: seq_play, sequence: 0}
+  - {at: 3.0, op: seq_stop, sequence: 0}
+capture:
+  synth: {expander_out: modal}
+  seq: zynseq:output
+tail: 1.0
+expect:
+  - {check: ops_ok}
+  - {check: same_process}
+  - {check: notes, capture: seq, key: C4, eq: 2, note_text: "zynseq plays both C4s (one pass)"}
+  - {check: notes, capture: synth, eq: 2}
+  - {check: keys, capture: synth, expect: [C5, C5], note_text: "the chain's transpose +12"}
+  - {check: distinct_channels, capture: synth, eq: 2, note_text: "two voices"}
+  - {check: notes_closed, capture: synth}
+  - {check: durations, capture: synth, expect: {each: 1.0, tol: 0.01}, key: C5, index: 0,
+     title: "A lasts 8 steps"}
+  - {check: durations, capture: synth, expect: {each: 0.25, tol: 0.01}, key: C5, index: 1, title: "B lasts 2 steps"}
+  - {check: values, capture: synth, note: {key: C5, index: 0}, kind: cc, number: 85, stat: max, expect: {eq: 19, tol: 1},
+     title: "A's voice: its MPE CC1 (CC85 on its member channel) 19, never B's 116"}
+  - {check: values, capture: synth, note: {key: C5, index: 1}, kind: cc, number: 85, stat: min, expect: {eq: 116, tol: 1},
+     title: "B's voice: its MPE CC1 116"}
+  - {check: values, capture: synth, note: {key: C5, index: 0}, kind: cp, stat: max, expect: {eq: 19, tol: 1},
+     title: "A's voice: its pressure 19 (zynseq's poly pressure of lane 1, by note id)"}
+  - {check: values, capture: synth, note: {key: C5, index: 1}, kind: cp, stat: min, expect: {eq: 116, tol: 1},
+     title: "B's voice: its pressure 116"}
+  - {check: voices_idle, chain: modal}
+record:
+  - {check: expander, chain: modal, field: ring_mode, delta: false}
+  - {check: expander, chain: modal, field: paired}
+  - {check: expander, chain: modal, field: standins}

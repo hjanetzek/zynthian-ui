@@ -1,0 +1,277 @@
+#!/usr/bin/env python3
+"""The scenario runner (tests/scenarios/README.md), on the host. Started by run_scenarios.sh, which resolves the
+target (as the other tools: --vm NAME, -H HOST -u USER) into the environment: SCN_TARGET (user@host), SCN_PORT,
+SCN_SSH_OPTS, SCN_COMMON (the target options for zyninject.sh / make_performance.sh, one per line).
+
+Per scenario: build its performance (tools/performance/make_performance.sh: the UI's own code paths, verified),
+the chains' ports (scenario_inject.py prepare), the player/recorder on the target (scenario_jack.py) with its
+device connected by zynthian's autoconnect, GO and the timed ops (scenario_inject.py start), the counters after
+(stats), the checks (checks.py). Results: RESULTS/<scenario>/ (the spec, the snapshot, the build log, the
+player's plan and captures, the MIDI as text, the stats, result.json) and RESULTS/report.md, RESULTS/summary.json.
+Exit code: 0 all passed, 1 a check failed, 2 a scenario didn't run."""
+
+import argparse
+import datetime
+import json
+import os
+import shlex
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
+sys.path.insert(0, str(HERE))
+import checks  # noqa: E402
+
+import yaml  # noqa: E402
+
+REMOTE = "/tmp/zyn-scenario"
+CLIENT = "zyn-scenario"
+DEVICE = "keys"
+
+
+class Target:
+    def __init__(self):
+        self.target = os.environ["SCN_TARGET"]
+        self.port = os.environ.get("SCN_PORT") or ""
+        self.opts = shlex.split(os.environ.get("SCN_SSH_OPTS", ""))
+        self.common = [a for a in os.environ.get("SCN_COMMON", "").split("\n") if a]
+
+    def ssh_cmd(self, cmd):
+        return ["ssh", *self.opts, *(["-p", self.port] if self.port else []), self.target, cmd]
+
+    def sh(self, cmd, check=True, timeout=120):
+        r = subprocess.run(self.ssh_cmd(cmd), capture_output=True, text=True, timeout=timeout)
+        if check and r.returncode:
+            raise RuntimeError(f"on the target: {cmd}: {r.stderr.strip() or r.stdout.strip()}")
+        return r.stdout
+
+    def put(self, src, dst):
+        subprocess.run(["scp", "-q", *self.opts, *(["-P", self.port] if self.port else []), str(src),
+                        f"{self.target}:{dst}"], check=True, timeout=60)
+
+    def get(self, src, dst):
+        subprocess.run(["scp", "-q", *self.opts, *(["-P", self.port] if self.port else []),
+                        f"{self.target}:{src}", str(dst)], check=True, timeout=60)
+
+    def inject(self, action, args, outdir, timeout=120):
+        """scenario_inject.py ACTION with ARGS (a dict) inside the running zynthian: its result"""
+        local = outdir / f"inject-{action}-args.json"
+        local.write_text(json.dumps(args, indent=1))
+        remote = f"{REMOTE}/inject-{action}-args.json"
+        self.put(local, remote)
+        r = subprocess.run([str(REPO / "tools/zyninject.sh"), *self.common, "-t", str(timeout),
+                            "-s", f'ACTION="{action}"', "-s", f'ARGS="{remote}"',
+                            str(HERE / "scenario_inject.py")], capture_output=True, text=True, timeout=timeout + 30)
+        (outdir / f"inject-{action}.json").write_text(r.stdout + (("\n# stderr\n" + r.stderr) if r.stderr else ""))
+        if r.returncode:
+            raise RuntimeError(f"inject {action}: {r.stderr.strip() or r.stdout.strip()}")
+        res = json.loads(r.stdout)
+        if not res.get("ok"):
+            raise RuntimeError(f"inject {action}: {res.get('error')}")
+        return res["result"]
+
+
+def build_performance(t, sc, outdir, args):
+    """The scenario's performance, built and verified by make_performance.sh: the chain ids by spec id"""
+    spec = dict(sc["performance"])
+    spec.setdefault("name", f"scenario-{sc['name']}")
+    path = outdir / "performance.yaml"
+    path.write_text(yaml.safe_dump(spec, sort_keys=False))
+    cmd = [str(REPO / "tools/performance/make_performance.sh"), *t.common, "-o", str(outdir / f"{spec['name']}.zss"),
+           *(["--enable"] if args.enable else []), str(path)]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=400)
+    (outdir / "build.log").write_text(r.stdout + r.stderr)
+    if r.returncode:
+        raise RuntimeError("the performance didn't build:\n" + (r.stdout + r.stderr).strip())
+    ids = None
+    for line in r.stdout.splitlines():
+        if line.strip().startswith("ids: "):
+            ids = json.loads(line.strip()[5:])
+    if not ids:
+        raise RuntimeError("the build printed no ids")
+    return ids
+
+
+def resolve_capture(src, ports):
+    """A capture source: [JACK output port names] from a port name, or {expander_out: chain ref} (what the synth
+    gets), {expander_in: chain ref} (the sources connected to the expander's input: what reaches it)"""
+    if isinstance(src, str):
+        return [src]
+    (what, ref), = src.items()
+    info = ports["chains"].get(ref) or {}
+    key = {"expander_in": "expander_in_sources"}.get(what, what)
+    port = info.get(key)
+    if not port:
+        raise RuntimeError(f"capture {src}: chain {ref} has no {key} ({info})")
+    return port if isinstance(port, list) else [port]
+
+
+def midi_text(capture, rate):
+    lines = []
+    for frame, kind, chan, a, b in checks.messages(capture):
+        what = {"on": f"note-on  {checks.note_name(a):4} vel {b}", "off": f"note-off {checks.note_name(a):4} vel {b}",
+                "cc": f"cc {a} = {b}", "pp": f"poly pressure {checks.note_name(a)} = {b}", "cp": f"pressure {a}",
+                "bend": f"bend {a - 8192:+d}", "pc": f"program {a}"}.get(kind, f"{kind} {a} {b}")
+        lines.append(f"{frame:9d} {frame / rate:8.4f}s ch{chan:<2d} {what}")
+    return "\n".join(lines) + "\n"
+
+
+def run_scenario(t, sc, outdir, args):
+    outdir.mkdir(parents=True, exist_ok=True)
+    (outdir / "scenario.yaml").write_text(yaml.safe_dump(sc, sort_keys=False))
+    res = {"name": sc["name"], "title": sc.get("title", sc["name"]), "started": time.strftime("%H:%M:%S")}
+    t.sh(f"rm -rf {REMOTE}; mkdir -p {REMOTE}")
+    chains = {k: int(v) for k, v in build_performance(t, sc, outdir, args)["chains"].items()}
+    res["chains"] = chains
+    time.sleep(float(sc.get("settle", 1.0)))
+    ports = t.inject("prepare", {"chains": chains}, outdir)
+    res["ports"] = ports
+    inp = sc.get("input") or {}
+    use_device = inp.get("device", True)
+    tempo = float(sc["performance"].get("tempo") or 120)
+    events = checks.play_events(sc.get("play"), tempo)
+    caps, own = {}, {}
+    for name, srcs in (sc.get("capture") or {}).items():
+        if isinstance(srcs, dict) and "port" in srcs:
+            own[name] = srcs["port"]
+        else:
+            caps[name] = [p for s in (srcs if isinstance(srcs, list) else [srcs]) for p in resolve_capture(s, ports)]
+    last = max([e[0] for e in events] + [float(o.get("at", 0)) for o in sc.get("ops") or []] + [0])
+    plan = {"client": CLIENT, "device": DEVICE if use_device else None, "events": events, "captures": caps, "ports": own,
+            "ready": f"{REMOTE}/ready", "go": f"{REMOTE}/go", "tail": float(sc.get("tail", 1.0)),
+            "max_seconds": last + 30}
+    if not use_device:
+        # (no events: the player only records; "done" when the ops are)
+        plan["events"] = []
+        plan["tail"] = last + float(sc.get("tail", 1.0))
+    (outdir / "plan.json").write_text(json.dumps(plan, indent=1))
+    t.put(HERE / "scenario_jack.py", f"{REMOTE}/scenario_jack.py")
+    t.put(outdir / "plan.json", f"{REMOTE}/plan.json")
+    player = subprocess.Popen(t.ssh_cmd(f"cd {REMOTE} && PYTHONPATH=/usr/share/zynthian/python python3 "
+                                        f"scenario_jack.py plan.json capture.json"),
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        t0 = time.monotonic()
+        while t.sh(f"test -f {REMOTE}/ready && echo y || true").strip() != "y":
+            if player.poll() is not None:
+                raise RuntimeError("the player ended: " + player.stdout.read())
+            if time.monotonic() - t0 > 40:
+                raise RuntimeError("the player isn't ready (JACK?)")
+            time.sleep(0.3)
+        ready = json.loads(t.sh(f"cat {REMOTE}/ready"))
+        if use_device and not ready["connected"]:
+            raise RuntimeError(f"zynthian didn't connect the player's device {CLIENT}:{DEVICE}")
+        # (the router's device slot, its aliases: autoconnect sets them a moment after the connection)
+        time.sleep(float(inp.get("connect_settle", 1.0)))
+        start_args = {"chains": chains, "go": f"{REMOTE}/go", "ops": sc.get("ops") or [],
+                      "before": sc.get("before") or [], "active_chain": inp.get("active_chain"),
+                      "device_port": f"{CLIENT}:{DEVICE}" if use_device else None,
+                      "mpe_device": bool(inp.get("mpe_device"))}
+        started = t.inject("start", start_args, outdir)
+        res["start"] = {k: v for k, v in started.items() if k != "expanders_before"}
+        if use_device and started.get("zmip") is None:
+            raise RuntimeError(f"the device {CLIENT}:{DEVICE} has no zmip in zynthian")
+        out, _ = player.communicate(timeout=last + 90)
+        (outdir / "player.log").write_text(out or "")
+        if player.returncode:
+            raise RuntimeError(f"the player failed: {out}")
+    finally:
+        if player.poll() is None:
+            player.kill()
+    t.get(f"{REMOTE}/capture.json", outdir / "capture.json")
+    cap = json.loads((outdir / "capture.json").read_text())
+    for name, c in cap["captures"].items():
+        (outdir / f"midi-{name}.txt").write_text(midi_text(c, cap["rate"]))
+    stats = t.inject("stats", {"chains": chains, "device_port": start_args["device_port"],
+                               "mpe_device": start_args["mpe_device"], "device_uid": started.get("device_uid")},
+                     outdir)
+    (outdir / "stats.json").write_text(json.dumps({"before": started.get("expanders_before"), **stats}, indent=1))
+    ctx = {"captures": cap["captures"], "rate": cap["rate"], "player": cap, "ops": stats.get("ops"), "pids": (ports.get("pid"), stats.get("pid")),
+           "stats": {"before": started.get("expanders_before"), "after": stats.get("expanders")}}
+    res["checks"] = checks.run_checks(sc, ctx)
+    res["ok"] = all(c["ok"] is not False for c in res["checks"])
+    return res
+
+
+def fmt(v):
+    if isinstance(v, (dict, list)):
+        s = json.dumps(v)
+    else:
+        s = str(v)
+    return s if len(s) <= 120 else s[:117] + "..."
+
+
+def report(results, path, target):
+    lines = [f"# Scenario tests {datetime.datetime.now():%Y-%m-%d %H:%M}", "", f"Target: `{target}`", ""]
+    npass = sum(1 for r in results if r.get("ok"))
+    lines += [f"**{npass}/{len(results)} scenarios passed**", ""]
+    for r in results:
+        state = "PASS" if r.get("ok") else ("ERROR" if "error" in r else "FAIL")
+        lines += [f"## {state}: {r['name']} — {r.get('title', '')}", ""]
+        if "error" in r:
+            lines += ["```", r["error"].strip(), "```", ""]
+            continue
+        lines += ["| | check | measured | expected | detail |", "|---|---|---|---|---|"]
+        for c in r["checks"]:
+            mark = "ok" if c["ok"] else ("FAIL" if c["ok"] is False else "info")
+            lines.append(f"| {mark} | {c['title']} | `{fmt(c['measured'])}` | {fmt(c['expected'] or '')} | "
+                         f"{fmt(c['detail'] or '')}{' — ' + c['note'] if c.get('note') else ''} |")
+        lines.append("")
+    path.write_text("\n".join(lines))
+    return "\n".join(lines)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--results", default=None)
+    ap.add_argument("--enable", action="store_true")
+    ap.add_argument("--list", action="store_true")
+    ap.add_argument("scenarios", nargs="*")
+    args = ap.parse_args()
+    files = sorted((HERE / "scenarios").glob("*.yaml"))
+    if args.list:
+        for f in files:
+            sc = yaml.safe_load(f.read_text())
+            print(f"{f.stem:32} {sc.get('title', '')}")
+        return 0
+    if args.scenarios:
+        want = set(args.scenarios)
+        files = [f for f in files if f.stem in want or any(f.stem.startswith(w) for w in want)] + \
+            [Path(s) for s in args.scenarios if s.endswith(".yaml") and Path(s).exists()]
+    results_dir = Path(args.results or f"/tmp/zyn-scenarios-{time.strftime('%Y%m%d-%H%M%S')}")
+    results_dir.mkdir(parents=True, exist_ok=True)
+    t = Target()
+    results = []
+    for f in files:
+        sc = yaml.safe_load(f.read_text())
+        sc.setdefault("name", f.stem)
+        print(f"== {sc['name']}: {sc.get('title', '')}", flush=True)
+        try:
+            r = run_scenario(t, sc, results_dir / sc["name"], args)
+        except Exception as e:
+            r = {"name": sc["name"], "title": sc.get("title", ""), "ok": False, "error": str(e)}
+        (results_dir / sc["name"]).mkdir(parents=True, exist_ok=True)
+        (results_dir / sc["name"] / "result.json").write_text(json.dumps(r, indent=1, default=str))
+        results.append(r)
+        if "error" in r:
+            print('   ERROR: ' + '\n          '.join(r['error'].strip().splitlines()[-6:]))
+        else:
+            for c in r["checks"]:
+                mark = "ok  " if c["ok"] else ("FAIL" if c["ok"] is False else "info")
+                print(f"   [{mark}] {c['title']}: {fmt(c['measured'])}" +
+                      (f" (expected {c['expected']})" if c["expected"] and c["ok"] is not True else ""))
+        print(f"   => {'PASS' if r.get('ok') else 'FAIL'}", flush=True)
+    report(results, results_dir / "report.md", t.target + (f":{t.port}" if t.port else ""))
+    (results_dir / "summary.json").write_text(json.dumps(
+        [{"name": r["name"], "ok": r.get("ok"), "error": r.get("error")} for r in results], indent=1))
+    print(f"\n{sum(1 for r in results if r.get('ok'))}/{len(results)} passed; results: {results_dir}")
+    if any("error" in r for r in results):
+        return 2
+    return 0 if all(r.get("ok") for r in results) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

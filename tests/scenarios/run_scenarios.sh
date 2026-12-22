@@ -1,0 +1,44 @@
+#!/bin/sh
+usage_text='End-to-end scenarios in a running zynthian (tests/scenarios/README.md): real chains built through the
+UI'"'"'s code paths, played by a JACK MIDI device, the output checked.
+
+Usage: run_scenarios.sh [-c CONFIG] [-H HOST] [-u USER] [-P PORT] [-V | --vm NAME]
+                        [-r RESULTS] [-e] [-l] [SCENARIO...]
+
+  -r RESULTS  the results directory (default /tmp/zyn-scenarios-DATE-TIME)
+  -e          enable the plugins the scenarios need that are installed but disabled (make_performance --enable)
+  -l          list the scenarios
+  SCENARIO    names (or prefixes) of tests/scenarios/scenarios/*.yaml, or YAML paths; default all
+
+The target: a VM (--vm NAME: tools/vm_new.sh --testing --test-plugins), the desktop'"'"'s zynthian
+(-H localhost -u $USER), a device (-H HOST -u USER). Each scenario REPLACES the target'"'"'s state (clean_all).
+Exit code: 0 all passed, 1 a check failed, 2 a scenario did not run.'
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+tools=$(cd "$here/../../tools" && pwd)
+. "$tools/common.sh"
+
+results= enable= list= prev=
+common=
+tool_opts="r:el"
+tool_opt() {
+	case $1 in
+		r) results=$2 ;;
+		e) enable=--enable ;;
+		l) list=--list ;;
+	esac
+}
+# the target options as given, one per line (for zyninject.sh / make_performance.sh)
+for a in "$@"; do
+	case $prev in --vm|-c|-H|-u|-P) common="$common
+$prev
+$a" ;; esac
+	case $a in --vm=*|-V) common="$common
+$a" ;; esac
+	prev=$a
+done
+parse_common "$@"
+shift $((OPTIND - 1))
+setup_target
+export SCN_TARGET="$target" SCN_PORT="${port:-}" SCN_SSH_OPTS="$ssh_opts" SCN_COMMON="$common"
+exec python3 "$here/run_scenarios.py" ${results:+--results "$results"} $enable $list "$@"

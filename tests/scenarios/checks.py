@@ -1,0 +1,350 @@
+"""The checks of the scenarios (tests/scenarios/README.md): pure functions on what the player recorded and what
+zynthian reported (no JACK, no zynthian: tested in tests/unit/test_scenario_checks.py).
+
+A capture is a list of [frame, [bytes]] (frames relative to the start of playing). Each check returns
+(ok, measured, expected, detail); ok None is a measurement only (a "record:" entry, reported, never failing)."""
+
+import re
+
+NOTE_NAMES = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
+
+
+def note_number(note):
+    """A MIDI note number from an int or a name ("C4" = 60, "F#3", "Bb2")"""
+    if isinstance(note, int):
+        return note
+    m = re.match(r"^([A-Ga-g])([#b]?)(-?\d)$", str(note))
+    if not m:
+        raise ValueError(f"not a note: {note!r}")
+    return NOTE_NAMES[m.group(1).upper()] + {"#": 1, "b": -1, "": 0}[m.group(2)] + (int(m.group(3)) + 1) * 12
+
+
+def note_name(n):
+    return ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"][n % 12] + str(n // 12 - 1)
+
+
+# --- the MIDI of a capture ----------------------------------------------------------------------------------
+
+def messages(capture):
+    """[(frame, kind, chan 1..16, a, b)]: kind on/off/cc/pp (poly pressure)/cp (channel pressure)/bend/pc/other;
+    a note-on with velocity 0 is an off; bend's a is the 14-bit value (8192 centre)"""
+    out = []
+    for frame, data in capture:
+        if not data:
+            continue
+        st = data[0]
+        if st >= 0xF0:
+            out.append((frame, "other", 0, st, 0))
+            continue
+        kind, chan = st & 0xF0, (st & 0x0F) + 1
+        a = data[1] if len(data) > 1 else 0
+        b = data[2] if len(data) > 2 else 0
+        if kind == 0x90 and b > 0:
+            out.append((frame, "on", chan, a, b))
+        elif kind in (0x80, 0x90):
+            out.append((frame, "off", chan, a, b))
+        elif kind == 0xB0:
+            out.append((frame, "cc", chan, a, b))
+        elif kind == 0xA0:
+            out.append((frame, "pp", chan, a, b))
+        elif kind == 0xD0:
+            out.append((frame, "cp", chan, a, 0))
+        elif kind == 0xE0:
+            out.append((frame, "bend", chan, a | (b << 7), 0))
+        elif kind == 0xC0:
+            out.append((frame, "pc", chan, a, 0))
+        else:
+            out.append((frame, "other", chan, a, b))
+    return out
+
+
+def notes(capture):
+    """(notes, stray offs): each note {key, chan, vel, on, off (None: never ended)}, its note-off the first one of
+    its key on its channel after it (first in, first out for overlapping notes of a key on one channel)"""
+    held = {}
+    out = []
+    stray = 0
+    for frame, kind, chan, a, b in messages(capture):
+        if kind == "on":
+            n = {"key": a, "chan": chan, "vel": b, "on": frame, "off": None}
+            out.append(n)
+            held.setdefault((chan, a), []).append(n)
+        elif kind == "off":
+            q = held.get((chan, a))
+            if q:
+                q.pop(0)["off"] = frame
+            else:
+                stray += 1
+    return out, stray
+
+
+def channel_values(capture, chan, kind, number=None, start=None, end=None):
+    """The values of one kind of message on a channel ([(frame, value)]): cc NUMBER, pp (any key, or NUMBER), cp,
+    bend; within [start, end) frames if given"""
+    out = []
+    for frame, k, ch, a, b in messages(capture):
+        if ch != chan or k != kind:
+            continue
+        if start is not None and frame < start or end is not None and frame >= end:
+            continue
+        if kind == "cc":
+            if number is None or a == number:
+                out.append((frame, b))
+        elif kind == "pp":
+            if number is None or a == number:
+                out.append((frame, b))
+        else:
+            out.append((frame, a))
+    return out
+
+
+# --- comparing --------------------------------------------------------------------------------------------------
+
+def compare(value, spec):
+    """value against an expectation: a number/list/str (equal), or {eq, min, max, tol, in}. (ok, expected text)"""
+    if not isinstance(spec, dict):
+        return value == spec, repr(spec)
+    ok = True
+    parts = []
+    if "eq" in spec:
+        tol = spec.get("tol", 0)
+        if isinstance(spec["eq"], (int, float)) and isinstance(value, (int, float)):
+            ok &= abs(value - spec["eq"]) <= tol
+        else:
+            ok &= value == spec["eq"]
+        parts.append(f"= {spec['eq']!r}" + (f" ±{tol}" if tol else ""))
+    if "min" in spec:
+        ok &= value is not None and value >= spec["min"]
+        parts.append(f">= {spec['min']}")
+    if "max" in spec:
+        ok &= value is not None and value <= spec["max"]
+        parts.append(f"<= {spec['max']}")
+    if "in" in spec:
+        ok &= value in spec["in"]
+        parts.append(f"in {spec['in']!r}")
+    return bool(ok), " and ".join(parts) or "any"
+
+
+def _expect(e):
+    """The expectation of a check entry: "expect" (or the shorthand keys eq/min/max)"""
+    if "expect" in e:
+        return e["expect"]
+    spec = {k: e[k] for k in ("eq", "min", "max", "tol", "in") if k in e}
+    return spec or None
+
+
+def _select(ns, e, rate):
+    """The notes of a check entry's filters: key (name or number), keys, chan, from/to (seconds)"""
+    if "key" in e:
+        ns = [n for n in ns if n["key"] == note_number(e["key"])]
+    if "keys" in e:
+        keys = {note_number(k) for k in e["keys"]}
+        ns = [n for n in ns if n["key"] in keys]
+    if "chan" in e:
+        ns = [n for n in ns if n["chan"] == e["chan"]]
+    if "from" in e:
+        ns = [n for n in ns if n["on"] >= e["from"] * rate]
+    if "to" in e:
+        ns = [n for n in ns if n["on"] < e["to"] * rate]
+    if "index" in e:
+        ns = ns[e["index"]:e["index"] + 1]
+    return ns
+
+
+def _note_window(ns, e, rate):
+    """The frames of the "note" an entry names: {key, index} (the index-th note of that key, 0 first)"""
+    sel = _select(ns, e.get("note", {}), rate)
+    return sel[0] if sel else None
+
+
+# --- the checks ---------------------------------------------------------------------------------------------------
+
+def check_entry(e, ctx):
+    """One expect/record entry against the context {"captures": {name: capture}, "rate", "stats": {"before",
+    "after"} (expander infos by chain ref), "ops": log, "player": result}. Returns a dict for the report"""
+    kind = e["check"]
+    rate = ctx.get("rate", 48000)
+    exp = _expect(e)
+    detail = ""
+    try:
+        if kind in ("notes", "note_count"):
+            ns, _ = notes(ctx["captures"][e["capture"]])
+            ns = _select(ns, e, rate)
+            measured = len(ns)
+            detail = " ".join(f"{note_name(n['key'])}/{n['chan']}@{n['on']}" for n in ns[:24]) + \
+                (" ..." if len(ns) > 24 else "")
+        elif kind == "notes_closed":
+            # every note-on has its note-off (on its channel), no stray note-off; measured: [open, stray]
+            ns, stray = notes(ctx["captures"][e["capture"]])
+            ns = _select(ns, e, rate)
+            open_ = [n for n in ns if n["off"] is None]
+            measured = {"notes": len(ns), "open": len(open_), "stray_offs": stray}
+            exp = exp if exp is not None else {"eq": {"notes": len(ns), "open": 0, "stray_offs": 0}}
+            detail = ", ".join(f"{note_name(n['key'])}/{n['chan']}@{n['on']}" for n in open_[:12])
+        elif kind == "keys":
+            ns, _ = notes(ctx["captures"][e["capture"]])
+            ns = _select(ns, e, rate)
+            measured = [note_name(n["key"]) for n in ns]
+            if exp is not None and not isinstance(exp, dict):
+                exp = [note_name(note_number(k)) for k in exp]
+        elif kind == "distinct_channels":
+            # overlapping notes on their own member channels: the number of channels the notes used
+            ns, _ = notes(ctx["captures"][e["capture"]])
+            ns = _select(ns, e, rate)
+            measured = len({n["chan"] for n in ns})
+            detail = " ".join(f"{note_name(n['key'])}/{n['chan']}" for n in ns)
+        elif kind == "durations":
+            # each selected note's length in seconds (rounded to ms)
+            ns, _ = notes(ctx["captures"][e["capture"]])
+            ns = _select(ns, e, rate)
+            measured = [round((n["off"] - n["on"]) / rate, 3) if n["off"] is not None else None for n in ns]
+            if isinstance(exp, dict) and "each" in exp:
+                tol = exp.get("tol", 0)
+                each = exp["each"]
+                ok = bool(measured) and all(m is not None and abs(m - each) <= tol for m in measured)
+                return _result(e, ok, measured, f"each {each} ±{tol} s", detail)
+        elif kind == "values":
+            # the values of a message kind on the channel of a note, while it sounds: {capture, note: {key,
+            # index}, kind: cc|pp|cp|bend, number, stat: first|last|min|max|count|distinct}
+            ns, _ = notes(ctx["captures"][e["capture"]])
+            n = _note_window(ns, e, rate)
+            if n is None:
+                return _result(e, False, None, exp, "no such note")
+            vals = channel_values(ctx["captures"][e["capture"]], n["chan"], e["kind"], e.get("number"),
+                                  n["on"], n["off"] if n["off"] is not None else None)
+            measured = _stat([v for _, v in vals], e.get("stat", "last"))
+            detail = f"{note_name(n['key'])}/{n['chan']}: {len(vals)} values" + \
+                (f" {vals[0][1]}..{vals[-1][1]}" if vals else "")
+        elif kind == "messages":
+            # the number of messages of a kind (on, off, cc, pp, cp, bend, other) in a capture
+            ms = [m for m in messages(ctx["captures"][e["capture"]]) if m[1] == e["kind"]]
+            if "chan" in e:
+                ms = [m for m in ms if m[2] == e["chan"]]
+            if "number" in e:
+                ms = [m for m in ms if m[3] == e["number"]]
+            measured = len(ms)
+        elif kind == "expander":
+            # a counter of a chain's expander: its change during the scenario (delta: true, default) or its value
+            after = (ctx["stats"]["after"] or {}).get(e["chain"])
+            before = (ctx["stats"]["before"] or {}).get(e["chain"])
+            if after is None:
+                return _result(e, False, None, exp, "no expander (per-note modulation not running?)")
+            if e.get("delta", True):
+                measured = after[e["field"]] - (before or {}).get(e["field"], 0)
+            else:
+                measured = after[e["field"]]
+        elif kind == "voices_idle":
+            # no voice of a chain's expander held or sustained (ZM_VS: 0 idle, 1 held, 2 sustained, 3 released)
+            after = (ctx["stats"]["after"] or {}).get(e["chain"])
+            if after is None:
+                return _result(e, False, None, "no voice held", "no expander")
+            held = [(i, after["voice_note"][i]) for i, s in enumerate(after["voice_state"]) if s in (1, 2)]
+            measured = len(held)
+            exp = exp if exp is not None else 0
+            detail = f"states {after['voice_state']}, notes {after['voice_note']}"
+        elif kind == "ops_ok":
+            log = ctx.get("ops") or []
+            bad = [o for o in log if "error" in o]
+            measured = {"ran": len(log), "errors": len(bad)}
+            exp = exp if exp is not None else {"eq": {"ran": e.get("ops", len(log)), "errors": 0}}
+            detail = "; ".join(o["error"].strip().splitlines()[-1] for o in bad)
+        elif kind == "same_process":
+            # zynthian still the process it was before the scenario played (no crash, no restart)
+            before, after = ctx.get("pids", (None, None))
+            measured = after is not None and before == after
+            exp = exp if exp is not None else True
+            detail = f"pid {before} -> {after}"
+        elif kind == "player":
+            p = ctx.get("player") or {}
+            measured = {"late": p.get("late"), "connected": bool(p.get("connected")) or not e.get("device", True)}
+            exp = exp if exp is not None else {"eq": {"late": 0, "connected": True}}
+            detail = f"connected to {p.get('connected')}, xruns {p.get('xruns')}"
+        else:
+            return _result(e, False, None, exp, f"unknown check {kind!r}")
+    except KeyError as err:
+        return _result(e, False, None, exp, f"missing {err}")
+    if exp is None:
+        return _result(e, None, measured, None, detail)
+    ok, etext = compare(measured, exp)
+    return _result(e, ok, measured, etext, detail)
+
+
+def _stat(vals, stat):
+    if stat == "count":
+        return len(vals)
+    if stat == "distinct":
+        return len(set(vals))
+    if not vals:
+        return None
+    return {"first": vals[0], "last": vals[-1], "min": min(vals), "max": max(vals)}[stat]
+
+
+def _result(e, ok, measured, expected, detail):
+    return {"check": e["check"], "title": e.get("title") or _title(e), "ok": ok, "measured": measured,
+            "expected": expected, "detail": detail, "note": e.get("note_text")}
+
+
+def _title(e):
+    keys = [f"{k}={e[k]}" for k in ("capture", "chain", "field", "key", "kind", "number", "stat") if k in e]
+    return f"{e['check']}" + (f" ({', '.join(keys)})" if keys else "")
+
+
+def run_checks(spec, ctx):
+    """The expect entries (pass/fail) and the record entries (measured only) of a scenario"""
+    res = [check_entry(e, ctx) for e in spec.get("expect") or []]
+    for e in spec.get("record") or []:
+        r = check_entry(e, ctx)
+        r["record"] = True
+        if r["ok"] is not None:
+            r["ok_if_expected"] = r["ok"]
+        r["ok"] = None
+        res.append(r)
+    return res
+
+
+# --- the play section ----------------------------------------------------------------------------------------------
+
+def play_events(play, tempo=120.0):
+    """The player's events from a scenario's play section: [[seconds, [bytes]]]. Entry times: t (seconds) or
+    beat (at the tempo); messages: note_on/note_off KEY (vel), poly_pressure KEY value, cc N value, pressure value,
+    bend value (-8192..8191 or 0..16383 with raw: true), raw [bytes]; ch 1..16 (default 1); "repeat": {count,
+    every} repeats an entry"""
+    out = []
+    for e in play or []:
+        times = [_time(e, tempo)]
+        if "repeat" in e:
+            every = _dur(e["repeat"]["every"], tempo)
+            times = [times[0] + i * every for i in range(int(e["repeat"]["count"]))]
+        ch = int(e.get("ch", 1)) - 1
+        if "note_on" in e:
+            msg = [0x90 | ch, note_number(e["note_on"]), int(e.get("vel", 100))]
+        elif "note_off" in e:
+            msg = [0x80 | ch, note_number(e["note_off"]), int(e.get("vel", 0))]
+        elif "poly_pressure" in e:
+            msg = [0xA0 | ch, note_number(e["poly_pressure"]), int(e["value"])]
+        elif "cc" in e:
+            msg = [0xB0 | ch, int(e["cc"]), int(e["value"])]
+        elif "pressure" in e:
+            msg = [0xD0 | ch, int(e["pressure"])]
+        elif "bend" in e:
+            v = int(e["bend"]) + (0 if e.get("raw") else 8192)
+            msg = [0xE0 | ch, v & 0x7F, (v >> 7) & 0x7F]
+        elif "raw" in e:
+            msg = list(e["raw"])
+        else:
+            raise ValueError(f"play entry without a message: {e!r}")
+        out += [[round(t, 6), msg] for t in times]
+    out.sort(key=lambda x: x[0])
+    return out
+
+
+def _dur(v, tempo):
+    if isinstance(v, str) and v.endswith("b"):
+        return float(v[:-1]) * 60.0 / tempo
+    return float(v)
+
+
+def _time(e, tempo):
+    if "beat" in e:
+        return float(e["beat"]) * 60.0 / tempo
+    return float(e.get("t", 0))

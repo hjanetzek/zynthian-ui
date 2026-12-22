@@ -50,6 +50,12 @@ SIGNATURES = {
     "startRecording": (None, []),
     "stopRecording": (None, []),
     "isRecording": (boolean, []),
+    "setRecordRing": (ctypes.c_int, [u8, vp]),
+    "getRecordRingRead": (u32, []),
+    "getRecordStartFrame": (u32, []),
+    "setRecordOffset": (None, [u8, u32]),
+    "getRecordOffset": (u32, [u8]),
+    "resetRecordOffsets": (None, []),
 }
 NO_EVENT = 0xFFFFFFFF
 EVENT_TYPE_MIDI, EVENT_TYPE_META = 1, 3          # zynsmf event types seen from getEventType()

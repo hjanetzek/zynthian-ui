@@ -37,6 +37,11 @@ extern "C" {
 #endif
 
 #define NO_EVENT 0xFFFFFFFF
+// The recorder's rings (setRecordRing): one per chain zmop (zyncoder NUM_ZMOP_OUT_RINGS)
+#define ZYNSMF_RECORD_RINGS 17
+// The recording offset (setRecordOffset): one per router input (zmip), at most 4 s at 48 kHz (as zynseq's)
+#define RECORD_OFFSET_ZMIPS 256
+#define RECORD_OFFSET_MAX_FRAMES 192000
 
 /** @brief  Add a new empty SMF
  *   @retval Smf* Pointer to the new SMF
@@ -211,21 +216,56 @@ void stopPlayback();
  */
 uint8_t getPlayState();
 
-/** @brief  Create a JACK client if it does note exist and attach JACK recorder to a SMF
+/** @brief  Create a JACK client if it does note exist and attach the recorder to a SMF
  *   @param  pSmf Pointer to the SMF
  *   @retval bool True on success
+ *   @note   The recorder has no JACK input: it records from the router's output rings (setRecordRing)
  */
 bool attachRecorder(Smf* pSmf);
 
-/** @brief  Disconnect JACK recorder from SMF and destroy JACK client if it exists (and player not attached)
+/** @brief  Detach the recorder from its SMF (stops a recording) and destroy JACK client if it exists (and player not attached)
  */
 void removeRecorder();
 
-/** @brief  Start JACK recording
+/** @brief  Record from one of ZynMidiRouter's output rings (zyncore zmop_get_out_ring(): what goes to a chain's
+ *          MIDI output, frame-stamped, with the source input)
+ *   @param  nSlot The ring's slot, 0..ZYNSMF_RECORD_RINGS-1 (the chain zmop's index)
+ *   @param  ring The ring's address (zynring.h zynring*), NULL to stop reading the slot
+ *   @retval int 0, or -1 for a bad slot or a ring that isn't a zynring of this version and zynring_midi records
+ *   @note   The process callback attaches the rings while it records (the router writes them only then)
+ */
+int setRecordRing(uint8_t nSlot, void* ring);
+
+/** @brief  Records taken from the output rings so far (diagnostics, tests)
+ */
+uint32_t getRecordRingRead();
+
+/** @brief  The JACK frame of the last recording's start (its time 0; diagnostics, tests)
+ */
+uint32_t getRecordStartFrame();
+
+/** @brief  Set an input's recording offset: its events are recorded this much earlier than the router stamped them
+ *          (a device's latency, a loop through zynthian; zynautoconnect gives zynseq and zynsmf the same offsets)
+ *   @param  zmip The router input (zmip, as in the ring's records)
+ *   @param  frames The offset in frames, clamped to RECORD_OFFSET_MAX_FRAMES
+ */
+void setRecordOffset(uint8_t zmip, uint32_t frames);
+
+/** @brief  Get an input's recording offset in frames
+ */
+uint32_t getRecordOffset(uint8_t zmip);
+
+/** @brief  Every input's recording offset 0
+ */
+void resetRecordOffsets();
+
+/** @brief  Start recording: the recording's time 0 is the start of the next JACK cycle; an event an offset moves
+ *          to before it is clamped to it. Does nothing while recording or without a recorder
  */
 void startRecording();
 
-/** @brief  Stop JACK recording
+/** @brief  Stop recording: returns once the process callback took the last records and added note-offs for the
+ *          notes still held (at most 0.5 s), so the SMF can be saved
  */
 void stopRecording();
 

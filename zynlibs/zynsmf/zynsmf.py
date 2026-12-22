@@ -114,6 +114,16 @@ def init():
         libsmf.muteTrack.argtypes = [
             ctypes.c_ulong, ctypes.c_uint, ctypes.c_ubyte]
         libsmf.isTrackMuted.argtypes = [ctypes.c_ulong, ctypes.c_uint]
+        # The recorder reads the router's output rings (zyncore zmop_get_out_ring(): addresses) and applies the
+        # inputs' recording offsets (zynautoconnect.apply_record_offsets)
+        libsmf.setRecordRing.argtypes = [ctypes.c_uint8, ctypes.c_void_p]
+        libsmf.setRecordRing.restype = ctypes.c_int
+        libsmf.getRecordRingRead.restype = ctypes.c_uint32
+        libsmf.setRecordOffset.argtypes = [ctypes.c_uint8, ctypes.c_uint32]
+        libsmf.setRecordOffset.restype = None
+        libsmf.getRecordOffset.argtypes = [ctypes.c_uint8]
+        libsmf.getRecordOffset.restype = ctypes.c_uint32
+        libsmf.resetRecordOffsets.restype = None
     except Exception as e:
         libsmf = None
         logging.error(f"Can't initialise zynsmf library: {e}")
@@ -125,6 +135,14 @@ def destroy():
     if libsmf:
         dlclose(libsmf._handle)
     libsmf = None
+
+
+# An input's recording offset for the recorder (zynautoconnect.apply_record_offsets, as zynseq's)
+#  zmip: The router input
+#  frames: The offset in frames (>= 0): its events are recorded this much earlier than the router stamped them
+def set_record_offset(zmip, frames):
+    if libsmf:
+        libsmf.setRecordOffset(int(zmip), max(0, int(frames)))
 
 
 # Load a MIDI file

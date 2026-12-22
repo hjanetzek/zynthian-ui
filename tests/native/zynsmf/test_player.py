@@ -1,8 +1,9 @@
 """libzynsmf JACK player and recorder, on the REAL library with a dummy jackd in freewheel.
 
 Ported from the legacy ``zynlibs/zynsmf/unit_tests.py`` (groups ab: player port, play states, transport). The JACK
-client is called ``zynsmf`` (the legacy tests looked for ``zynmidiplayer``), with ports ``midi_out`` (player) and
-``midi_in`` (recorder). The player follows the JACK transport: it is STARTING until the transport rolls.
+client is called ``zynsmf`` (the legacy tests looked for ``zynmidiplayer``), with the port ``midi_out`` (player); the
+recorder has none (it records from the router's output rings: test_record_rings.py). The player follows the JACK
+transport: it is STARTING until the transport rolls.
 """
 
 import jack
@@ -93,13 +94,6 @@ def test_attach_player_creates_the_midi_out_port_and_remove_deletes_it(song, rig
 
 def test_attach_player_to_an_invalid_smf_fails(zynsmf_lib):
     assert not zynsmf_lib.attachPlayer(None)
-
-
-def test_attach_recorder_creates_the_midi_in_port(smf, rig):
-    assert smf.attachRecorder()
-    assert "zynsmf:midi_in" in rig.ports()
-    smf.lib.removeRecorder()
-    assert "zynsmf:midi_in" not in rig.ports()
 
 
 # --- play state follows the JACK transport ------------------------------------------------------------------
@@ -201,56 +195,4 @@ def test_playback_emits_the_song_on_time(player, rig):
         assert got == pytest.approx(want, abs=FRAME_TOL)
 
 
-# --- recorder -------------------------------------------------------------------------------------------------
-def record(smf, rig, bpm=120.0):
-    """Record 3 MIDI events (note on ch3, note off ch3 one beat later, note on ch4 two beats later); return the events.
-
-    zynsmf takes the recording tempo from the JACK transport (zynseq is the timebase master in a running Zynthian).
-    The transport must be rolling with a timebase master when recording starts: a stopped transport reports 0 BPM,
-    which makes the recorder's ticks-per-frame infinite and puts every event at tick 0."""
-    rig.become_timebase_master(bpm)
-    rig.jack.transport_start()
-    rig.run(0.2)
-    assert smf.attachRecorder()
-    rig.src.port.connect("zynsmf:midi_in")
-    rig.run(0.2)
-    smf.lib.startRecording()
-    assert smf.lib.isRecording()
-    start = rig.runner.frame_time + 2048
-    rig.src.schedule([(start, bytes([0x92, 64, 100])), (start + BEAT, bytes([0x82, 64, 0])),
-                      (start + 2 * BEAT, bytes([0x93, 67, 80]))])
-    rig.run(2.0)
-    smf.lib.stopRecording()
-    assert not smf.lib.isRecording()
-    rig.src.clear()
-    rig.jack.transport_stop()
-    rig.jack.release_timebase()
-    return smf.events()
-
-
-def test_recorder_captures_midi_input_with_timing(smf, rig):
-    """The first MIDI event starts the recording; later events are timed relative to it (96 ticks per beat)."""
-    ev = record(smf, rig)
-    beat = smf.getTicksPerQuarterNote()
-    assert beat == 96
-    notes = [(e["time"], e["status"], e["v1"], e["v2"]) for e in ev if e["status"] in (0x92, 0x82, 0x93)]
-    assert notes[:3] == [(0, 0x92, 64, 100), (beat, 0x82, 64, 0), (2 * beat, 0x93, 67, 80)]
-    # each channel is recorded on its own track
-    assert {e["track"] for e in ev if e["status"] in (0x92, 0x82)} == {2}
-    assert {e["track"] for e in ev if e["status"] == 0x93} == {3}
-
-
-def test_recorder_releases_notes_still_held_when_it_stops(smf, rig):
-    ev = record(smf, rig)
-    assert any(e["status"] == 0x80 and e["v1"] == 67 and e["track"] == 3 for e in ev)
-
-
-@pytest.mark.xfail(strict=True, reason="zynsmf.cpp onJackProcess: `case MIDI_NOTE_OFF:` has no break and falls "
-                                       "through into `case MIDI_NOTE_ON:`, which marks the note as held again, so "
-                                       "stopRecording() appends a spurious note-off for every note ever released")
-def test_recorder_adds_no_note_off_for_notes_already_released(smf, rig):
-    ev = record(smf, rig)
-    assert [e for e in ev if e["status"] in (0x82, 0x80) and e["v1"] == 64 and e["track"] == 2] == [
-        e for e in ev if e["status"] == 0x82 and e["v1"] == 64]            # only the recorded 0x82, no extra 0x80
-
-
+# The recorder (from the router's output rings, no JACK input): test_record_rings.py

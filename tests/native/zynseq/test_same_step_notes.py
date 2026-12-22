@@ -105,3 +105,40 @@ def test_both_play(pat, rig):
     assert len(ons) == 2 and ons[0][0] == ons[1][0] and sorted(v for _, v in ons) == [80, 100]
     assert len(offs) == 2 and offs[1] - offs[0] == pytest.approx(2 * STEP, abs=20)
 
+
+def test_note_ids_origin_1_per_note_and_track(pat, rig):
+    """With a lanes reader attached the ring shows zynseq's ids: origin 1, one per note-on, unique, each note-off
+    with its note-on's; two tracks interleaving their notes keep theirs"""
+    from zynlibs.zynmod import zynmod
+    pat.getLaneRing.restype, pat.getLaneRing.argtypes = ctypes.c_void_p, []
+    ring = zynmod.LaneRing.from_address(pat.getLaneRing())
+    for step in range(0, 16, 2):
+        assert pat.addNote(step, 60, 100, 3.0, 0.0)      # overlapping C4s
+    pat.selectPattern(PATTERN + 2)
+    pat.clearNotes()
+    for step in range(1, 16, 2):
+        assert pat.addNote(step, 62, 100, 1.0, 0.0)
+    assert pat.addPattern(*SEQ0, 0, 0, PATTERN, True)
+    track = pat.addTrackToSequence(*SEQ0, 0)
+    assert pat.addPattern(*SEQ0, track, 0, PATTERN + 2, True)
+    pat.setChannel(*SEQ0, 0, CHAN)
+    pat.setChannel(*SEQ0, track, CHAN + 1)
+    pat.setSequenceMode(*SEQ0, MODE_START_IMMEDIATE | MODE_END_END)
+    pat.setSequenceRepeat(*SEQ0, 1)
+    ring.read = ring.write
+    ring.reader = 1
+    try:
+        start = ring.write
+        pat.setPlayState(*SEQ0, STARTING)
+        rig.run(2.5)
+        pat.setPlayState(*SEQ0, STOPPED)
+        recs = [ring.rec[i % zynmod.LANES_RING_SIZE] for i in range(start, ring.write)]
+    finally:
+        ring.reader = 0
+        ring.read = ring.write
+    ons = [(r.id, r.channel, r.note) for r in recs if r.kind == zynmod.LANES_NOTE_ON]
+    offs = [(r.id, r.channel, r.note) for r in recs if r.kind == zynmod.LANES_NOTE_OFF]
+    assert len(ons) == 16 and len(offs) == 16
+    assert all(id >> 28 == 1 and id & 0x0FFFFFFF for id, _, _ in ons)
+    assert len({id for id, _, _ in ons}) == 16
+    assert sorted(offs) == sorted(ons)

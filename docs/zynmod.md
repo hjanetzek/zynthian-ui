@@ -1282,8 +1282,12 @@ per voice, as the outputs `lane1`..`lane4` of a ZM modulator **ZM/Lanes** ("Clip
   voices by id (above): its note-off releases exactly its voice. The Lanes modulator then takes the record of a
   voice's id. Without a record (live input, no Lanes modulator, a note transposed by the chain) the note gets a
   stand-in id (a new voice on a key that sounds, unless the chain retriggers; its note-off without an id ends
-  the key's oldest note). The matcher stays until the ids travel with the events (design g5). zynseq patterns keep overlapping notes of a pitch that
-  start at different steps (`Pattern::addEvent` replaces only a note at the same step).
+  the key's oldest note). The matcher stays until the ids travel with the events (design g5). zynseq patterns keep overlapping notes of a pitch, also
+  two starting on one step (`addNoteKeep`, the pattern's JSON, copy, paste, undo; `addNote` still replaces a
+  note of the pitch on the step: the editors change a note's length that way, and can't enter a second one
+  yet). zynseq gives every note-on an id (origin 1: `1 << 28 | counter`, `noteIdNext()`), always, not only
+  while the ring has a reader; its note-off and its lane poly pressure carry it (`SEQ_EVENT::noteId`, per
+  track).
 - **Order: zynseq → router → zynmod in one cycle.** zynseq records from the router's step ring, not from a
   JACK port (docs/architecture.md "The step ring"), so `zynseq:output → ZynMidiRouter:step_in` is the only edge
   between the two and the chain gets zynseq's note-ons at the record's frame: the matches are exact. (Before,

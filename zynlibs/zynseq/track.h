@@ -34,7 +34,7 @@ struct SEQ_EVENT {
     uint8_t output;
     MIDI_MESSAGE msg;
     uint32_t lanes = 0;     // A note-on's staged lane data (noteLanesStage), 0: none (the clip lanes bridge)
-    uint32_t noteId = 0;    // A note-off's note id (noteLanesStageId of its note-on), 0: none (the clip lanes bridge)
+    uint32_t noteId = 0;    // The note's id (noteIdNext): a note-on's, its note-off's and its lane poly pressure's; 0 none
 };
 
 /** Track class provides an arbritary quantity of non-overlapping patterns.
@@ -212,6 +212,7 @@ class Track {
     int m_nNextEvent = -1;                    // Index of next event to process or -1 if no more events at this clock cycle
     int8_t m_nEventValue = -1;                // Value of event at current interpolation point or -1 if no event
     float m_fEventOffset = 0;                 // Offset for the currently processed Step event (getEvent)
+    uint32_t m_nNoteId = 0;                   // The id of the note-on getEvent sent last (its note-off's, its poly pressure's)
     uint32_t m_nLastClockTime = 0;            // Time of last clock pulse (ticks)
     uint32_t m_nNextStep = 0;                 // Postion within pattern (step)
     uint32_t m_nTrackLength = 0;              // Quantity of clock cycles in track (last pattern start + length)

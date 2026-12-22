@@ -196,8 +196,19 @@ struct NoteLanesStage {
     uint16_t rest[NOTE_LANES] = {0, 0, 0, 0};
     uint8_t bipolar = 0;            // A bit per lane
     uint32_t tick = 0;              // The note-on's scheduled clock (PPQN_INTERNAL per beat)
-    uint32_t id = 0;                // The note's id (noteLanesStage sets it): its note-on's and note-off's records
+    uint32_t id = 0;                // The note's id (noteIdNext, SEQ_EVENT::noteId): its note-on's and note-off's records
 };
+
+/* Note ids (zynthian-stuff research/2026-12-22-note-ids-design.md §2.3): origin << 28 | counter, bit 31 0, 0 none;
+   zynseq's origin is 1 */
+#define NOTE_ID_ORIGIN_ZYNSEQ (1u << 28)
+#define NOTE_ID_COUNTER_MASK 0x0FFFFFFFu
+
+/** @brief  A new note id (RT: the JACK callback, Track::getEvent): every note-on zynseq plays gets one (a stutter's
+            re-triggers and each pass of a loop too), its note-off carries it; unique in the sequencer, whether a
+            renderer reads the clip lanes or not
+*/
+uint32_t noteIdNext();
 
 /** @brief  True while the renderer takes records (the ring has a reader): stage note-ons then */
 bool noteLanesBridgeActive();
@@ -206,9 +217,6 @@ bool noteLanesBridgeActive();
     @retval uint32_t Its handle for SEQ_EVENT::lanes, 0 if the stage pool is full
 */
 uint32_t noteLanesStage(const NoteLanesStage& stage);
-
-/** @brief  The note id of a staged handle (0: none): the note's note-off carries it (SEQ_EVENT::noteId) */
-uint32_t noteLanesStageId(uint32_t handle);
 
 /** @brief  A note-off of a staged note (its id) was sent at a JACK frame: its record (kind ZYNLANES_NOTE_OFF)
             into the ring, if it has a reader and room (RT)

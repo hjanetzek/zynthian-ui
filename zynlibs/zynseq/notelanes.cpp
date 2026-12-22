@@ -280,18 +280,24 @@ NoteLanesStage s_stage[STAGE_POOL];
 bool s_stageUsed[STAGE_POOL];
 uint32_t s_stageNext = 0;   // Where the search for a free stage starts
 uint32_t s_stageCount = 0;
-uint32_t s_noteIds = 0;     // The notes' ids (records of their note-on and note-off)
+uint32_t s_noteIds = 0;     // The notes' ids' counter (noteIdNext)
 
 } // namespace
 
 bool noteLanesBridgeActive() { return zynlanes_has_reader(&s_ring); }
+
+uint32_t noteIdNext() {
+    s_noteIds = (s_noteIds + 1) & NOTE_ID_COUNTER_MASK;
+    if (!s_noteIds)
+        s_noteIds = 1;     // (never 0 when it wraps)
+    return NOTE_ID_ORIGIN_ZYNSEQ | s_noteIds;
+}
 
 uint32_t noteLanesStage(const NoteLanesStage& stage) {
     for (uint32_t k = 0; k < STAGE_POOL; ++k) {
         uint32_t i = (s_stageNext + k) % STAGE_POOL;
         if (!s_stageUsed[i]) {
             s_stage[i] = stage;
-            s_stage[i].id = ++s_noteIds ? s_noteIds : ++s_noteIds;    // (never 0)
             s_stageUsed[i] = true;
             s_stageNext = (i + 1) % STAGE_POOL;
             ++s_stageCount;
@@ -342,12 +348,6 @@ void noteLanesSent(uint32_t handle, uint32_t frame, uint8_t channel, uint8_t not
         }
     }
     zynlanes_commit(&s_ring);
-}
-
-uint32_t noteLanesStageId(uint32_t handle) {
-    if (handle == 0 || handle > STAGE_POOL || !s_stageUsed[handle - 1])
-        return 0;
-    return s_stage[handle - 1].id;
 }
 
 void noteLanesNoteOff(uint32_t id, uint32_t frame, uint8_t channel, uint8_t note) {

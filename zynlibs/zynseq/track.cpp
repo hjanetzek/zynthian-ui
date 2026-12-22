@@ -185,7 +185,6 @@ SEQ_EVENT* Track::getEvent(uint32_t nCount) {
     static uint32_t nNoteOnTime = 0;       // Scheduled time of the note-on
     static uint32_t nLaneTick = 0;         // Ticks since the note-on of the next pressure value to check
     static int nLaneValue = -1;            // Last pressure value sent
-    static uint32_t nNoteId = 0;           // The clip lanes bridge: the id of the note-on sent last (its note-off's)
     if (m_nCurrentPatternPos < 0 || m_nNextEvent < 0)
         return NULL; //!@todo Can we stop between note on and note off being processed resulting in stuck note?
     // Track is being played and playhead is within a pattern
@@ -325,6 +324,7 @@ SEQ_EVENT* Track::getEvent(uint32_t nCount) {
                 nLaneValue = value;
                 seqEvent.time = nNoteOnTime + nTick;
                 seqEvent.msg.command = MIDI_POLY_PRESSURE | m_nChannel;
+                seqEvent.noteId = m_nNoteId;
                 seqEvent.msg.value1 = pEvent->getValue1start();
                 seqEvent.msg.value2 = value;
                 return &seqEvent;
@@ -364,7 +364,7 @@ SEQ_EVENT* Track::getEvent(uint32_t nCount) {
                         // Stutter alternate note-off and note-on events
                         seqEvent.msg.command = (nStutterCount % 2 ? MIDI_NOTE_ON : MIDI_NOTE_OFF) | m_nChannel;
                         if (!(nStutterCount % 2))
-                            seqEvent.noteId = nNoteId;
+                            seqEvent.noteId = m_nNoteId;
                         nStutterCount++;
                         // Stutter velocity FX => Interpolate velocity
                         nInterpolateCount += nclocks;
@@ -386,14 +386,14 @@ SEQ_EVENT* Track::getEvent(uint32_t nCount) {
                     else {
                         seqEvent.time = nEventEndTime;
                         seqEvent.msg.command = MIDI_NOTE_OFF | m_nChannel;
-                        seqEvent.noteId = nNoteId;
+                        seqEvent.noteId = m_nNoteId;
                         m_nEventValue = pEvent->getValue2end(); // send end value
                     }
                 // Stutter disabled (stutter speed = 0)
                 } else {
                     seqEvent.time = nEventEndTime;
                     seqEvent.msg.command = MIDI_NOTE_OFF | m_nChannel;
-                    seqEvent.noteId = nNoteId;
+                    seqEvent.noteId = m_nNoteId;
                     m_nEventValue = pEvent->getValue2end();     // send end value
                 }
             }
@@ -436,10 +436,18 @@ SEQ_EVENT* Track::getEvent(uint32_t nCount) {
         } else {
             seqEvent.msg.value2 = m_nEventValue;
         }
+        // Each note-on (a stutter's re-triggers and each pass of a loop too) gets a new note id, always; its note-off
+        // and its lane poly pressure carry it (m_nNoteId: per track, getEvent produces a note's events in a row)
+        bool bNoteOn = (seqEvent.msg.command & 0xF0) == MIDI_NOTE_ON && seqEvent.msg.value2 > 0;
+        if (bNoteOn) {
+            m_nNoteId = noteIdNext();
+            seqEvent.noteId = m_nNoteId;
+        }
         // The clip lanes bridge: each note-on (a stutter's re-triggers too: they restart the curve) stages
         // its lane data for the record the callback writes when it sends the note-on (zynlanes.h)
-        if ((seqEvent.msg.command & 0xF0) == MIDI_NOTE_ON && seqEvent.msg.value2 > 0 && noteLanesBridgeActive()) {
+        if (bNoteOn && noteLanesBridgeActive()) {
             NoteLanesStage stage;
+            stage.id = m_nNoteId;
             stage.setId = pEvent->getLanes();
             stage.pSet = stage.setId ? noteLanesGet(stage.setId) : nullptr;
             stage.stepsPerBeat = float(PPQN_INTERNAL) / float(pPattern->getClocksPerStep());
@@ -453,9 +461,6 @@ SEQ_EVENT* Track::getEvent(uint32_t nCount) {
             stage.tick = seqEvent.time;
             seqEvent.lanes = noteLanesStage(stage);
         }
-        // Its note id (for its note-off's record)
-        if ((seqEvent.msg.command & 0xF0) == MIDI_NOTE_ON && seqEvent.msg.value2 > 0)
-            nNoteId = noteLanesStageId(seqEvent.lanes);
 
         return &seqEvent;
     }

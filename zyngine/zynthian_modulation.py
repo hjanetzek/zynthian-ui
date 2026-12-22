@@ -1848,6 +1848,10 @@ class ModulationManager:
         with self.lock:
             self._sync_renderer()
             self._changed()
+            if self._r_exp:
+                # (the tick's renderer polls run its gc: an expander's output newly connected, a device
+                # replugged, gets its setup again; also without bindings)
+                self._start()
 
     def mpe_target(self, proc_id, name):
         """A per-voice target ("pitch", "pressure", "timbre") of a processor (MPETargetController),
@@ -3277,10 +3281,10 @@ class ModulationManager:
         next_t = monotonic()
         while not self.exit_flag:
             if not self.bindings and not self.targets and not any(self.pending.values()) \
-                    and not any(self.ring_pending.values()):
-                # Idle: nothing to do until a binding comes
+                    and not any(self.ring_pending.values()) and not self._r_exp:
+                # Idle: nothing to do until a binding (or an MPE expander) comes
                 self.wake.clear()
-                if not self.bindings:
+                if not self.bindings and not self._r_exp:
                     self.wake.wait()
                 next_t = monotonic()
                 continue

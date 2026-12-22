@@ -131,11 +131,15 @@ def test_the_chain_manager_sets_the_bend_ranges(zyncore):
 # ---------------------------------------------------------------------------
 
 def test_the_expander_plays_the_device_and_tells_it_the_ranges(world, manager, renderer, out_chain):
+    started = []
+    manager._start = lambda: started.append(True)
     env, lanes = per_note_on(world, manager, out_chain, per_note_bend_range=24)
     assert list(renderer.expanders) == [0]
     assert renderer.expanders[0]["params"] == {"voices": 15, "legato": 0, "input": "plain", "bend_range": 24.0,
                                                "master_bend_range": 2.0, "send_bend": 1}
     assert out_chain.mpe_expander == 0
+    # the tick runs (its renderer polls run the gc: a device replugged gets the setup), with no binding too
+    assert not manager.bindings and started
     # the chain's Envelope and Lanes run per voice
     assert renderer.zm_exp[manager._r_zm[60][0]] == 0 and renderer.zm_exp[manager._r_zm[61][0]] == 0
     assert manager.get_renderer_expander_routes() == ((3, "zynmod:mpe_in_0", "zynmod:mpe_out_0"),)

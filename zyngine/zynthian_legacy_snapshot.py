@@ -148,6 +148,21 @@ class zynthian_legacy_snapshot:
                         add_binding(new_learn, key, bindings)
                 dev_cfg["midi_learn"] = new_learn
 
+        # Main mixbus controller symbols renamed in V5 (2026-07): 'aux level' => 'aux_level', etc.
+        renamed = {"aux level": "aux_level", "aux balance": "aux_balance", "aux mute": "aux_mute",
+                   "aux solo": "aux_solo", "pfl level": "pfl_level"}
+        main_id = str(main_mixbus_id())
+        for zs3 in self.snapshot.get("zs3", {}).values():
+            ctrls = zs3.get("processors", {}).get(main_id, {}).get("controllers", {})
+            for old, new in renamed.items():
+                if old in ctrls:
+                    ctrls.setdefault(new, ctrls.pop(old))
+            for dev_cfg in zs3.get("midi_capture", {}).values():
+                for bindings in dev_cfg.get("midi_learn", {}).values():
+                    for binding in bindings:
+                        if len(binding) > 1 and str(binding[0]) == main_id and binding[1] in renamed:
+                            binding[1] = renamed[binding[1]]
+
         # Convert mixer fader law
         fader_unity = 0.75  # Must match FADER_UNITY in mixer.c
         fader_headroom_db = -zynthian_gui_config.fader_zero_db

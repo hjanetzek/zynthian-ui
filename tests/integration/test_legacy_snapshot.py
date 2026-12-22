@@ -206,6 +206,32 @@ def test_v5_levels_of_other_processors_are_untouched(convert):
     assert procs["1"]["controllers"]["level"]["value"] == 0.5          # a synth's own "level" is not a fader
 
 
+def v5_main_mixbus_snapshot(ctrls, midi_learn=None):
+    from zyngine.zynthian_state_manager import MAIN_MIXBUS_ID
+    return {
+        "schema_version": 5,
+        "chains": {"0": {"slots": [{str(MAIN_MIXBUS_ID): "MR"}]}},
+        "zs3": {"zs3-0": {
+            "midi_capture": {"usb:keyboard": {"midi_learn": midi_learn or {}}},
+            "processors": {str(MAIN_MIXBUS_ID): {"controllers": ctrls}},
+        }},
+    }
+
+
+def test_v5_main_mixbus_aux_symbols_with_spaces_are_renamed(convert):
+    # Factory snapshots (e.g. "002-House In RTP") were saved before the rename to aux_level etc.
+    from zyngine.zynthian_state_manager import MAIN_MIXBUS_ID
+    ctrls = {"aux level": {"value": 0.8}, "aux balance": {"value": 0.0}, "aux mute": {"value": 1},
+             "aux solo": {"value": 0}, "pfl level": {"value": 0.5}}
+    state = convert(v5_main_mixbus_snapshot(ctrls, {"7": [[MAIN_MIXBUS_ID, "aux level"]]}))
+    zs3 = state["zs3"]["zs3-0"]
+    converted = zs3["processors"][str(MAIN_MIXBUS_ID)]["controllers"]
+    assert set(converted) == {"aux_level", "aux_balance", "aux_mute", "aux_solo", "pfl_level"}
+    assert converted["aux_mute"]["value"] == 1
+    assert converted["aux_level"]["value"] == pytest.approx(fader_position(0.8), abs=1e-6)  # fader law too
+    assert zs3["midi_capture"]["usb:keyboard"]["midi_learn"]["ff0007"] == [[MAIN_MIXBUS_ID, "aux_level"]]
+
+
 # --- V0: the pre-schema format ------------------------------------------------------------------------------------
 def layer(nick, name, chan):
     return {"engine_nick": nick, "engine_name": name, "midi_chan": chan, "controllers_dict": {},

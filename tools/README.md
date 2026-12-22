@@ -67,3 +67,6 @@ docs, memory notes and other sessions use their paths. Shared shell helpers (`co
 - `push-strands.sh`: push the strand markers as a stack of draft PRs
 - `strand_pr_body.py`: a strand PR's body
 - `nura-dispatch.sh`: CI: start a package build in nura-builds (or another builder)
+- `ease/`: the fork's history and rebase tools: strand-check/place/changelog, the changelog
+  and snapshot tools, refactor_report.py (moved code, lost upstream changes), conflict_map.py
+  (which of our commits an upstream range hits, conflict forecast) ([ease/README.md](ease/README.md))

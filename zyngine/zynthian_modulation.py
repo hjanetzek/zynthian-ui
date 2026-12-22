@@ -1771,7 +1771,7 @@ class ModulationManager:
 
     def poly_configs(self):
         """{chain id: (chain, voices, legato, input mode, bend range, master bend range, send the bend
-        ranges)} of the chains with per-note modulation on whose synth takes MPE, and of the MIDI-out
+        ranges, retrigger a repeated key)} of the chains with per-note modulation on whose synth takes MPE, and of the MIDI-out
         chains with it (an external device: the bend ranges are sent to it); empty without expander
         support"""
         if not self.poly_supported():
@@ -1785,7 +1785,8 @@ class ModulationManager:
             out[cid] = (chain, int(voices), bool(getattr(chain, "per_note_legato", False)),
                         "mpe" if getattr(chain, "mpe_input", False) else "plain",
                         float(getattr(chain, "per_note_bend_range", 48)),
-                        float(getattr(chain, "per_note_master_bend_range", 2)), device)
+                        float(getattr(chain, "per_note_master_bend_range", 2)), device,
+                        bool(getattr(chain, "per_note_retrigger", False)))
         return out
 
     def expander_of(self, chain_id):
@@ -2524,12 +2525,13 @@ class ModulationManager:
         # the renderer
         want_x = {}     # chain id => (chain, synth processor, (voices, legato, input mode))
         if hasattr(r, "add_expander"):
-            for cid, (ichain, voices, legato, mode, bend, mbend, device) in self.poly_configs().items():
+            for cid, (ichain, voices, legato, mode, bend, mbend, device, retrigger) in self.poly_configs().items():
                 target = self.per_note_processor(ichain)
                 if target is None:
                     continue
                 want_x[cid] = (ichain, target,
-                               (max(1, min(zynmod.MPE_MAX_VOICES, voices)), legato, mode, bend, mbend, device))
+                               (max(1, min(zynmod.MPE_MAX_VOICES, voices)), legato, mode, bend, mbend, device,
+                                retrigger))
 
         def synth_client(proc):
             try:
@@ -2921,6 +2923,8 @@ class ModulationManager:
                 r.set_expander_param(entry[0], "master_bend_range", cfg[4])
                 # (an external device is told the ranges: RPN 0 after the MCM, again on a change)
                 r.set_expander_param(entry[0], "send_bend", 1 if cfg[5] else 0)
+                # (a repeated key: a new voice, or its voice restarts; the Q4 chain option)
+                r.set_expander_param(entry[0], "repeat", 1 if cfg[6] else 0)
                 self._r_exp[mcid] = (entry[0], entry[1], cfg)
         for pid, (zslot, xslot) in list(self._r_zm_exp.items()):
             if pid not in self._r_zm or self._r_zm[pid][0] != zslot or pid not in poly_procs:

@@ -164,7 +164,7 @@ def test_mono_allocator_last_note_priority_and_legato():
     assert a.note_off(64) == []
     a.note_on(60, 1)
     a.note_on(60, 2)                                # the same note again: once in the stack
-    assert a.held == [(60, 2)]
+    assert [h[:2] for h in a.held] == [(60, 2)]
     assert a.all_off() == [zm.VoiceEvent("off", 0)] and a.all_off() == []
 
 

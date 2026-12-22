@@ -184,12 +184,14 @@ class VoiceEvent:
     MPE master's), x its value: bend in bend ranges (the member channels' range: +-1), pressure and
     timbre 0..1). Poly events also carry the note's input channel (chan)
     and whether they are a steal's. "off" and "keyup" carry the release velocity (rvel: the note
-    off's, RELEASE_VEL without one)."""
+    off's, RELEASE_VEL without one). "on", "off" and "keyup" carry the note's id (id: its own or the
+    allocator's stand-in, ID_STANDIN | a counter; not part of key())."""
 
-    __slots__ = ("kind", "voice", "note", "velocity", "legato", "chan", "steal", "value", "rvel", "dim", "x")
+    __slots__ = ("kind", "voice", "note", "velocity", "legato", "chan", "steal", "value", "rvel", "dim", "x", "id")
 
     def __init__(self, kind, voice, note=None, velocity=None, legato=False, chan=0, steal=False, value=0,
-                 rvel=RELEASE_VEL, dim=0, x=0.0):
+                 rvel=RELEASE_VEL, dim=0, x=0.0, id=0):
+        self.id = id
         self.kind = kind
         self.voice = voice
         self.note = note
@@ -228,13 +230,21 @@ class VoiceAllocator:
     voice_count = 1
     priority = "last"
 
-    def note_on(self, note, velocity, chan=0):
-        """[VoiceEvent]"""
+    def note_on(self, note, velocity, chan=0, id=0):
+        """[VoiceEvent]; id: the note's (0: a stand-in)"""
         raise NotImplementedError
 
-    def note_off(self, note, chan=0, rvel=RELEASE_VEL):
-        """[VoiceEvent]; rvel: the note off's release velocity"""
+    def note_off(self, note, chan=0, rvel=RELEASE_VEL, id=0):
+        """[VoiceEvent]; rvel: the note off's release velocity; id: the note's (0, or no note has it: the
+        key's oldest note)"""
         raise NotImplementedError
+
+    def _note_id(self, id):
+        """A note on's id: its own, else the next stand-in (zynmod_voices.c note_id)"""
+        if id:
+            return id
+        self.standin = (getattr(self, "standin", 0) + 1) & ID_COUNTER_MASK or 1
+        return ID_STANDIN | self.standin
 
     def sustain(self, on):
         """[VoiceEvent]: the sustain pedal (poly; mono ignores it)"""
@@ -252,37 +262,52 @@ class VoiceAllocator:
 class MonoAllocator(VoiceAllocator):
     """One voice, last-note priority: the newest held note sounds. A note while another is held
     is legato (the gate stays open); releasing the sounding note returns to the newest note still
-    held (legato), the last release closes the gate."""
+    held (legato), the last release closes the gate. Held notes by id (a note off without a known
+    id: the key's oldest); retrigger (the default, a mono chain's): a key held again replaces its
+    earlier note (one note off ends it), else the key is held twice (FIFO)."""
 
     voice_count = 1
     priority = "last"
 
-    def __init__(self):
-        self.held = []          # [(note, velocity)], oldest first
+    def __init__(self, retrigger=True):
+        self.retrigger = bool(retrigger)
+        self.standin = 0
+        self.held = []          # [(note, velocity, id)], oldest first
 
-    def note_on(self, note, velocity, chan=0):
+    def note_on(self, note, velocity, chan=0, id=0):
+        id = self._note_id(id)
         legato = bool(self.held)
-        self.held = [h for h in self.held if h[0] != note]
-        self.held.append((note, velocity))
-        return [VoiceEvent("on", 0, note, velocity, legato)]
+        if self.retrigger:
+            self.held = [h for h in self.held if h[0] != note]
+        if len(self.held) == MONO_MAX_HELD:
+            del self.held[0]
+        self.held.append((note, velocity, id))
+        return [VoiceEvent("on", 0, note, velocity, legato, id=id)]
 
-    def note_off(self, note, chan=0, rvel=RELEASE_VEL):
-        if not self.held:
+    def _find(self, note, id):
+        if id:
+            for i, h in enumerate(self.held):
+                if h[2] == id:
+                    return i
+        return next((i for i, h in enumerate(self.held) if h[0] == note), None)
+
+    def note_off(self, note, chan=0, rvel=RELEASE_VEL, id=0):
+        i = self._find(note, id)
+        if i is None:
             return []
-        sounding = self.held[-1][0]
-        before = len(self.held)
-        self.held = [h for h in self.held if h[0] != note]
-        if len(self.held) == before or note != sounding:
+        sounding = i == len(self.held) - 1
+        was = self.held.pop(i)[2]
+        if not sounding:
             return []
         if self.held:
-            note, velocity = self.held[-1]
-            return [VoiceEvent("on", 0, note, velocity, True)]
-        return [VoiceEvent("off", 0, rvel=rvel)]
+            note, velocity, nid = self.held[-1]
+            return [VoiceEvent("on", 0, note, velocity, True, id=nid)]
+        return [VoiceEvent("off", 0, rvel=rvel, id=was)]
 
     def all_off(self):
-        was = bool(self.held)
+        was = self.held[-1][2] if self.held else 0
         self.held = []
-        return [VoiceEvent("off", 0)] if was else []
+        return [VoiceEvent("off", 0, id=was)] if was else []
 
     def voice_of(self, note, chan=0):
         return 0 if self.held and self.held[-1][0] == note else None
@@ -292,27 +317,37 @@ class MonoAllocator(VoiceAllocator):
 VS_IDLE, VS_HELD, VS_SUSTAINED, VS_RELEASED = range(4)
 POLY_MAX_VOICES = 16
 POLY_MAX_STOLEN = 32
+MONO_MAX_HELD = 128
+# Note ids (zynmod_voices.h ZM_ID_*): origin << 28 | counter; the allocators' stand-ins: origin 3
+ID_ORIGIN_SHIFT = 28
+ID_COUNTER_MASK = 0x0FFFFFFF
+ID_STANDIN = 3 << ID_ORIGIN_SHIFT
 
 
 class PolyAllocator(VoiceAllocator):
-    """N voices (the MPE expander: one member channel per voice), notes keyed by (input channel,
-    note). A note takes the oldest free voice (released longest ago; never used counts as oldest,
-    the lowest index first); with none free it steals the voice whose note started first (held or
-    sustained alike): "oldest released, then oldest held", the order of synths such as AMYX, so the
-    expander's voices and the synth's stay together at the same voice count. The same key again
-    restarts its voice. The sustain pedal keeps released keys' voices (gates open, "keyup") until
-    it lifts. legato: a steal is legato (no restart) and a voice whose note is released takes the
-    newest stolen note still held (legato), as MonoAllocator returns to a held note.
+    """N voices (the MPE expander: one member channel per voice), notes keyed by their id (a note on
+    without one gets a stand-in; a note off whose id no note has: the oldest note of its key, input
+    channel and note). A note takes the oldest free voice (released longest ago; never used counts as
+    oldest, the lowest index first); with none free it steals the voice whose note started first (held
+    or sustained alike): "oldest released, then oldest held", the order of synths such as AMYX, so the
+    expander's voices and the synth's stay together at the same voice count. A key that sounds again:
+    a voice of its own (its note offs end its notes oldest first), with retrigger its voice restarts
+    (one key one note). The sustain pedal keeps released keys' voices (gates open, "keyup") until it
+    lifts. legato: a steal is legato (no restart) and a voice whose note is released takes the newest
+    stolen note still held (legato), as MonoAllocator returns to a held note.
 
     The same rules and order of events as zynmod_voices.c (ZM_ALLOC_POLY); the parity tests
     compare them event by event."""
 
     priority = "oldest-steal"
 
-    def __init__(self, voices=4, legato=False):
+    def __init__(self, voices=4, legato=False, retrigger=False):
         self.voice_count = max(1, min(POLY_MAX_VOICES, int(voices)))
         self.legato = bool(legato)
+        self.retrigger = bool(retrigger)
+        self.standin = 0
         n = self.voice_count
+        self.v_id = [0] * n
         self.v_key = [0] * n
         self.v_vel = [0] * n
         self.v_rvel = [RELEASE_VEL] * n
@@ -322,83 +357,112 @@ class PolyAllocator(VoiceAllocator):
         self.clock = 0
         self.sustained = False
         self.last_voice = 0
-        self.stolen = []            # [(key, velocity)] oldest first (legato only)
+        self.stolen = []            # [(key, velocity, id)] oldest first (legato only)
 
     @staticmethod
     def _key(chan, note):
         return ((int(chan) & 0x0F) << 7) | (int(note) & 0x7F)
 
-    def _ev(self, kind, voice, key, velocity, legato=False, steal=False):
-        return VoiceEvent(kind, voice, key & 0x7F, velocity, bool(legato), key >> 7, bool(steal))
+    def _ev(self, kind, voice, key, velocity, legato=False, steal=False, id=0):
+        return VoiceEvent(kind, voice, key & 0x7F, velocity, bool(legato), key >> 7, bool(steal), id=id)
+
+    def _sounds(self, v):
+        return self.v_state[v] in (VS_HELD, VS_SUSTAINED)
 
     def _voice_of_key(self, key):
+        """The voice of the key's newest note"""
+        best = None
         for v in range(self.voice_count):
-            if self.v_state[v] in (VS_HELD, VS_SUSTAINED) and self.v_key[v] == key:
-                return v
-        return None
+            if self._sounds(v) and self.v_key[v] == key and (best is None or self.v_on[v] > self.v_on[best]):
+                best = v
+        return best
 
-    def _unsteal(self, key):
-        for i, (k, _) in enumerate(self.stolen):
-            if k == key:
-                del self.stolen[i]
-                return True
-        return False
+    def _voice_of_id(self, id):
+        return next((v for v in range(self.voice_count) if id and self._sounds(v) and self.v_id[v] == id), None)
 
-    def _take(self, v, key, velocity):
+    def _stolen_of_id(self, id):
+        return next((i for i, s in enumerate(self.stolen) if id and s[2] == id), None)
+
+    def _stolen_of_key(self, key):
+        return next((i for i, s in enumerate(self.stolen) if s[0] == key), None)
+
+    def _take(self, v, key, velocity, id):
         self.v_key[v] = key
+        self.v_id[v] = id
         self.v_vel[v] = velocity
         self.v_state[v] = VS_HELD
         self.v_on[v] = self.clock
         self.last_voice = v
 
     def _release(self, v):
-        out = [self._ev("off", v, self.v_key[v], self.v_vel[v])]
+        out = [self._ev("off", v, self.v_key[v], self.v_vel[v], id=self.v_id[v])]
         out[0].rvel = self.v_rvel[v]
         if self.legato and self.stolen:
-            key, vel = self.stolen.pop()
-            self._take(v, key, vel)
-            out.append(self._ev("on", v, key, vel, legato=True))
+            key, vel, id = self.stolen.pop()
+            self._take(v, key, vel, id)
+            out.append(self._ev("on", v, key, vel, legato=True, id=id))
             return out
         self.v_state[v] = VS_RELEASED
         self.v_off[v] = self.clock
         return out
 
-    def note_on(self, note, velocity, chan=0):
+    def note_on(self, note, velocity, chan=0, id=0):
         key = self._key(chan, note)
+        id = self._note_id(id)
         self.clock += 1
-        v = self._voice_of_key(key)
-        if v is not None:
-            out = [self._ev("off", v, self.v_key[v], self.v_vel[v])]
-            self._take(v, key, velocity)
-            return out + [self._ev("on", v, key, velocity)]
-        self._unsteal(key)
+        if self.retrigger:
+            v = self._voice_of_key(key)
+            if v is not None:
+                out = [self._ev("off", v, self.v_key[v], self.v_vel[v], id=self.v_id[v])]
+                self._take(v, key, velocity, id)
+                return out + [self._ev("on", v, key, velocity, id=id)]
+            self.stolen = [s for s in self.stolen if s[0] != key]
         free = [i for i in range(self.voice_count) if self.v_state[i] in (VS_IDLE, VS_RELEASED)]
         if free:
             best = min(free, key=lambda i: (0 if self.v_state[i] == VS_IDLE else self.v_off[i], i))
-            self._take(best, key, velocity)
-            return [self._ev("on", best, key, velocity)]
+            self._take(best, key, velocity, id)
+            return [self._ev("on", best, key, velocity, id=id)]
         best = min(range(self.voice_count), key=lambda i: (self.v_on[i], i))
         if self.legato and self.v_state[best] == VS_HELD:
-            self._unsteal(self.v_key[best])
+            i = self._stolen_of_id(self.v_id[best])
+            if i is not None:
+                del self.stolen[i]
             if len(self.stolen) == POLY_MAX_STOLEN:
                 del self.stolen[0]
-            self.stolen.append((self.v_key[best], self.v_vel[best]))
-        out = [self._ev("off", best, self.v_key[best], self.v_vel[best], steal=True)]
-        self._take(best, key, velocity)
-        return out + [self._ev("on", best, key, velocity, legato=self.legato, steal=True)]
+            self.stolen.append((self.v_key[best], self.v_vel[best], self.v_id[best]))
+        out = [self._ev("off", best, self.v_key[best], self.v_vel[best], steal=True, id=self.v_id[best])]
+        self._take(best, key, velocity, id)
+        return out + [self._ev("on", best, key, velocity, legato=self.legato, steal=True, id=id)]
 
-    def note_off(self, note, chan=0, rvel=RELEASE_VEL):
+    def note_off(self, note, chan=0, rvel=RELEASE_VEL, id=0):
         key = self._key(chan, note)
         self.clock += 1
-        if self._unsteal(key):
-            return []
-        v = next((i for i in range(self.voice_count) if self.v_state[i] == VS_HELD and self.v_key[i] == key), None)
+        v = None
+        if id:
+            for i in range(self.voice_count):
+                if self.v_state[i] == VS_HELD and self.v_id[i] == id and (v is None or self.v_on[i] < self.v_on[v]):
+                    v = i
+            if v is None:
+                s = self._stolen_of_id(id)
+                if s is not None:
+                    del self.stolen[s]
+                    return []
+                if self._voice_of_id(id) is not None:
+                    return []
+        if v is None:
+            s = self._stolen_of_key(key)
+            if s is not None:
+                del self.stolen[s]
+                return []
+            for i in range(self.voice_count):
+                if self.v_state[i] == VS_HELD and self.v_key[i] == key and (v is None or self.v_on[i] < self.v_on[v]):
+                    v = i
         if v is None:
             return []
         self.v_rvel[v] = rvel
         if self.sustained:
             self.v_state[v] = VS_SUSTAINED
-            ev = self._ev("keyup", v, key, self.v_vel[v])
+            ev = self._ev("keyup", v, key, self.v_vel[v], id=self.v_id[v])
             ev.rvel = rvel
             return [ev]
         return self._release(v)
@@ -421,9 +485,9 @@ class PolyAllocator(VoiceAllocator):
         out = []
         self.stolen = []
         for v in range(self.voice_count):
-            if self.v_state[v] in (VS_HELD, VS_SUSTAINED):
+            if self._sounds(v):
                 self.clock += 1
-                out.append(self._ev("off", v, self.v_key[v], self.v_vel[v]))
+                out.append(self._ev("off", v, self.v_key[v], self.v_vel[v], id=self.v_id[v]))
                 self.v_state[v] = VS_RELEASED
                 self.v_off[v] = self.clock
         return out
@@ -446,8 +510,8 @@ class ExpanderInput:
     master's) and an MPE member channel's, an RPN 0 sets its channel's. For the parity tests; the
     expander itself runs natively only."""
 
-    def __init__(self, voices=4, legato=False, mpe=False, bend_range=2.0, mpe_bend_range=48.0):
-        self.allocator = PolyAllocator(voices, legato)
+    def __init__(self, voices=4, legato=False, mpe=False, bend_range=2.0, mpe_bend_range=48.0, retrigger=False):
+        self.allocator = PolyAllocator(voices, legato, retrigger)
         self.mpe = mpe
         self.mpe_bend_range = mpe_bend_range
         self.ch_pressure = [0.0] * 16

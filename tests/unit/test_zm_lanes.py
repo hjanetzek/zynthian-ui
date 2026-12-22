@@ -201,3 +201,35 @@ def test_per_note_page_lists_clip_lanes(world, manager, renderer, chains):
     screen.show_per_note(inst)
     labels = [o[0] for o in shown[-1]]
     assert labels[labels.index("Clip lanes") + 1] == "Add clip lanes"
+
+
+def test_per_note_page_offers_the_repeated_key_option(world, manager, renderer, chains):
+    """The Q4 chain option on the per-note page: "New voice" (the default) or "Retrigger", one checked; a tap sets
+    it through the chain manager"""
+    pytest.importorskip("PySide6")
+    from zynqt.screens.chain_options import ChainOptions
+    inst, mc = chains
+    inst.per_note, inst.per_note_voices, inst.per_note_legato, inst.mpe_input = True, None, False, False
+    inst.per_note_retrigger = False
+    inst.get_modulators = lambda: []
+    manager.poly_changed()
+    shown, calls = [], []
+    screen = ChainOptions.__new__(ChainOptions)
+    screen.ui = types.SimpleNamespace(show_options=lambda t, o, s=0: shown.append(o), chain_control=lambda *a: None)
+    screen.state_manager = world
+    world.chain_manager.set_chain_per_note = lambda cid, **k: calls.append((cid, k))
+    world.chain_manager.add_zm_modulator = lambda *a, **k: None
+    type(screen).chain_manager = property(lambda self: world.chain_manager)
+    inst.takes_per_note = lambda: True
+    inst.get_per_note_voices = lambda: 4
+    inst.synth_polyphony = lambda: 4
+    screen.show_per_note(inst)
+    labels = [o[0] for o in shown[-1]]
+    i = labels.index("Repeated key")
+    assert labels[i + 1:i + 3] == ["☒ New voice", "☐ Retrigger"]
+    shown[-1][i + 2][1]()
+    assert calls == [(inst.chain_id, {"retrigger": True})]
+    inst.per_note_retrigger = True
+    screen.show_per_note(inst)
+    labels = [o[0] for o in shown[-1]]
+    assert labels[i + 1:i + 3] == ["☐ New voice", "☒ Retrigger"]

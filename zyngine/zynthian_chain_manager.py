@@ -353,9 +353,10 @@ class zynthian_chain_manager:
     _UNSET = object()
 
     def set_chain_per_note(self, chain_id, on=None, voices=_UNSET, legato=None, mpe_input=None,
-                           bend_range=None, master_bend_range=None):
+                           bend_range=None, master_bend_range=None, retrigger=None):
         """Per-note modulation of an instrument chain (docs/zynmod.md "Per-note modulation"): on/off,
-        voices (1..15, None: the synth's polyphony, else 4; a MIDI-out chain's device 15), legato, MPE
+        voices (1..15, None: the synth's polyphony, else 4; a MIDI-out chain's device 15), legato, a
+        repeated key (retrigger: its voice restarts; else a new voice, note-offs end the oldest), MPE
         controller input (the zmop passes all channels, read as MPE), the bend ranges (semitones: the
         member channels', the master channel's; a MIDI-out chain sends them to its device). Only for a
         synth chain whose synth has the MPE flag or a MIDI-out chain (to switch it off always). The
@@ -366,6 +367,7 @@ class zynthian_chain_manager:
             return False
         state = dict(chain.get_per_note_state() or {"voices": chain.per_note_voices,
                                                     "legato": chain.per_note_legato,
+                                                    "retrigger": chain.per_note_retrigger,
                                                     "mpe_input": chain.mpe_input,
                                                     "bend_range": chain.per_note_bend_range,
                                                     "master_bend_range": chain.per_note_master_bend_range})
@@ -376,6 +378,8 @@ class zynthian_chain_manager:
             state["voices"] = voices
         if legato is not None:
             state["legato"] = bool(legato)
+        if retrigger is not None:
+            state["retrigger"] = bool(retrigger)
         if mpe_input is not None:
             state["mpe_input"] = bool(mpe_input)
         if bend_range is not None:
@@ -389,6 +393,7 @@ class zynthian_chain_manager:
             chain.set_per_note_state(None)
             chain.per_note_voices = state.get("voices")
             chain.per_note_legato = bool(state.get("legato", False))
+            chain.per_note_retrigger = bool(state.get("retrigger", False))
             chain.mpe_input = bool(state.get("mpe_input", False))
             chain.per_note_bend_range = chain._bend_range(state.get("bend_range"), chain.PER_NOTE_BEND_RANGE)
             chain.per_note_master_bend_range = chain._bend_range(state.get("master_bend_range"),

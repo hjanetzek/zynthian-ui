@@ -33,7 +33,7 @@ import ctypes
 import logging
 
 # zynmod.h
-ZYNMOD_VERSION = 12
+ZYNMOD_VERSION = 13
 MAX_SOURCES = 128
 MAX_CV_IN = 32
 MAX_ZM = 32
@@ -57,11 +57,14 @@ MPE_PITCH, MPE_PRESSURE, MPE_CC = range(3)
 REDUCE = {"last": 0, "max": 1, "sum": 2, "mean": 3}
 # expander parameters (zynmod.h ZYNMOD_EP_*)
 EXP_PARAMS = ("voices", "legato", "bend_range", "in_bend_range", "in_mpe_bend_range", "input", "step", "tail_ms",
-              "master_bend_range", "send_bend")
+              "master_bend_range", "send_bend", "repeat")
 EXP_INPUT = {"auto": 0, "plain": 1, "mpe": 2}
 # allocators (zynmod_voices.h)
 ALLOC_MONO, ALLOC_POLY = 0, 1
-ALLOC_LEGATO = 1
+ALLOC_LEGATO, ALLOC_RETRIGGER = 1, 2
+# note ids (zynmod_voices.h ZM_ID_*): origin << 28 | counter
+ID_ORIGIN_SHIFT = 28
+ID_STANDIN = 3 << ID_ORIGIN_SHIFT
 VEV_KINDS = {1: "on", 2: "off", 3: "keyup", 4: "pressure"}
 
 # ZM modulators (zynmod.h ZYNMOD_ZM_*), their parameters (the controllers' symbols) and outputs
@@ -307,7 +310,8 @@ def bind_lib(lib):
         "zynmod_offline_expander_output": (i32, [i32, ctypes.POINTER(u32), ctypes.POINTER(ctypes.c_uint8), i32]),
         "zynmod_offline_capture_voices": (i32, [i32]),
         "zynmod_offline_source_voice_values": (i32, [i32, i32, ctypes.POINTER(dbl), i32]),
-        "zynmod_alloc_run": (i32, [i32, i32, i32, ctypes.POINTER(ctypes.c_uint8), i32, ctypes.POINTER(ctypes.c_uint8),
+        "zynmod_alloc_run": (i32, [i32, i32, i32, ctypes.POINTER(ctypes.c_uint8), ctypes.POINTER(ctypes.c_uint32), i32,
+                                   ctypes.POINTER(ctypes.c_uint8),
                                    i32]),
         "zynmod_midi_in": (i32, []),
         "zynmod_midi_in_remove": (i32, [i32]),
@@ -716,13 +720,14 @@ class Renderer:
         return list(buf[:max(0, k)])
 
 
-def alloc_run(lib, kind, voices, options, events, max_out=4096):
-    """The C allocator alone: events [(status, d1, d2)] => [dict(kind, voice, note, velocity, legato,
-    chan, value, steal, rvel)]"""
+def alloc_run(lib, kind, voices, options, events, max_out=4096, ids=None):
+    """The C allocator alone: events [(status, d1, d2)], their note ids (ids: a list, 0 none; None: none has
+    one) => [dict(kind, voice, note, velocity, legato, chan, value, steal, rvel, dim, id, x)]"""
     n = len(events)
     buf = (ctypes.c_uint8 * max(1, 3 * n))(*[b for e in events for b in e])
+    idbuf = (ctypes.c_uint32 * max(1, n))(*ids) if ids is not None else None
     out = (VoiceEventC * max_out)()
-    k = lib.zynmod_alloc_run(int(kind), int(voices), int(options), buf, n,
+    k = lib.zynmod_alloc_run(int(kind), int(voices), int(options), buf, idbuf, n,
                              ctypes.cast(out, ctypes.POINTER(ctypes.c_uint8)), max_out)
     return [{name: getattr(out[i], name) for name, _ in VoiceEventC._fields_} for i in range(k)]
 

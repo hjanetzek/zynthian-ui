@@ -74,11 +74,14 @@ class zynthian_chain:
         self.modulation_proc = None  # modulation strip (MM) processor: a modulation chain
         # Per-note modulation (docs/zynmod.md "Per-note modulation"): an instrument chain whose synth has
         # the MPE flag gets an MPE expander in its MIDI path, its local ZM modulators run per voice.
-        # Settings: on, voices (None: the synth's polyphony, else 4), legato, MPE controller input (the
-        # zmop passes all channels, the input read as MPE). mpe_expander: the expander runs (the manager)
+        # Settings: on, voices (None: the synth's polyphony, else 4), legato, a repeated key (retrigger: its
+        # voice restarts, one key one note; else a new voice, the key's note-offs end its notes oldest first),
+        # MPE controller input (the zmop passes all channels, the input read as MPE). mpe_expander: the
+        # expander runs (the manager)
         self.per_note = False
         self.per_note_voices = None
         self.per_note_legato = False
+        self.per_note_retrigger = False
         # (bend ranges in semitones: the member channels' the expander codes its pitch with, the master
         # channel's; a MIDI-out chain's expander sends both to the device, RPN 0 after its MCM)
         self.per_note_bend_range = self.PER_NOTE_BEND_RANGE
@@ -403,6 +406,8 @@ class zynthian_chain:
         state = {"voices": self.per_note_voices}
         if self.per_note_legato:
             state["legato"] = True
+        if self.per_note_retrigger:
+            state["retrigger"] = True
         if self.mpe_input:
             state["mpe_input"] = True
         if self.per_note_bend_range != self.PER_NOTE_BEND_RANGE:
@@ -419,6 +424,7 @@ class zynthian_chain:
         voices = state.get("voices")
         self.per_note_voices = max(1, min(15, int(voices))) if voices else None
         self.per_note_legato = bool(state.get("legato", False))
+        self.per_note_retrigger = bool(state.get("retrigger", False))
         self.per_note_bend_range = self._bend_range(state.get("bend_range"), self.PER_NOTE_BEND_RANGE)
         self.per_note_master_bend_range = self._bend_range(state.get("master_bend_range"),
                                                            self.PER_NOTE_MASTER_BEND_RANGE)

@@ -14,15 +14,23 @@
  *   A note takes the oldest free voice (released longest ago; never used counts as oldest); with
  *   none free it steals the voice whose note started first (held or sustained alike). This is the
  *   order of synths that allocate "oldest released, then oldest held" (AMYX), so with the same
- *   voice count the expander's voices and the synth's stay together. A note already held (the same
- *   key: input channel and note) restarts its voice. The sustain pedal keeps released keys'
+ *   voice count the expander's voices and the synth's stay together. The sustain pedal keeps released keys'
  *   voices busy (their gates open) until it lifts. Option ZM_ALLOC_LEGATO: a steal is legato (the
  *   modulators don't restart) and a voice whose note is released takes the newest stolen note
  *   still held (legato), as the mono allocator returns to a held note. docs/zynmod.md "MPE
  *   expander".
- *   Note ids (zm_alloc_note_on_id, _off_id: the clip lanes ring's, zynlanes.h): a note with an id
- *   is a note of its own, also on a key that sounds (a new voice, no restart), and its note off
- *   releases the voice of that id; without an id (0) a key is a note (as above).
+ *   Notes are keyed by their id (zynthian-stuff research/2026-12-22-note-ids-design.md §4.3): a
+ *   note on comes with its id (zynseq's, the router's) or 0, and then gets a stand-in id
+ *   (ZM_ID_STANDIN | a counter of the allocator's); its note off releases the voice of its id. A
+ *   note off whose id no voice has (0, or an id that never reached the note on: a transposing
+ *   chain, a MIDI tool) releases the oldest voice of its key (channel and note), so a note off is
+ *   never dropped and no voice sticks. A second note on of a key that sounds: a new voice of its
+ *   own, the key's note offs end its notes oldest first (FIFO, the default); with the option
+ *   ZM_ALLOC_RETRIGGER the key's voice restarts and takes the new id (one key one note: MIDI 1.0's
+ *   reading, a stutter's retrigger), then the key's first note off ends it. The voice events carry
+ *   the voice's id.
+ * - ZM_ALLOC_MONO keeps its held notes by id the same way (FIFO: a key held twice needs two note
+ *   offs; ZM_ALLOC_RETRIGGER: one).
  *
  * Plain C, no allocation, no locks: the callback runs it on the MIDI events of a cycle.
  *
@@ -57,8 +65,16 @@
 #define ZM_ALLOC_MAX_STOLEN 32
 
 enum { ZM_ALLOC_MONO = 0, ZM_ALLOC_POLY = 1 };
-/* Options (poly) */
-enum { ZM_ALLOC_LEGATO = 1 };
+/* Options (ZM_ALLOC_LEGATO: poly only) */
+enum { ZM_ALLOC_LEGATO = 1, ZM_ALLOC_RETRIGGER = 2 };
+/* Note ids (zynthian-stuff research/2026-12-22-note-ids-design.md §2.3): origin << 28 | counter, bit 31 0
+   (a valid CLAP note_id), 0 none. Origins: 1 zynseq, 2 the router, 3 the allocator's stand-ins, 4 Anton */
+#define ZM_ID_ORIGIN_SHIFT 28
+#define ZM_ID_COUNTER_MASK 0x0FFFFFFFu
+#define ZM_ID_ORIGIN(id) (((id) >> ZM_ID_ORIGIN_SHIFT) & 7u)
+#define ZM_ID_STANDIN (3u << ZM_ID_ORIGIN_SHIFT)
+/* Notes held at most by the mono allocator (a key may be held more than once) */
+#define ZM_ALLOC_MAX_HELD 128
 /* Voice events; ZM_VEV_PRESSURE (a voice's aftertouch) and ZM_VEV_EXPR (its incoming expression) come
    from the expander, not the allocator */
 enum { ZM_VEV_ON = 1, ZM_VEV_OFF = 2, ZM_VEV_KEYUP = 3, ZM_VEV_PRESSURE = 4, ZM_VEV_EXPR = 5 };
@@ -80,7 +96,7 @@ typedef struct {
     uint8_t rvel;                        /* OFF, KEYUP: the release velocity (the note off's; 64 without one:
                                             a note on with velocity 0, steals, all notes off, a restart) */
     uint8_t dim;                         /* EXPR: ZM_XD_* (+ ZM_XD_MASTER) */
-    uint32_t id;                         /* poly ON, OFF, KEYUP: the voice's note id (0: none) */
+    uint32_t id;                         /* ON, OFF, KEYUP: the note's id (a stand-in for a note on without one) */
     double x;                            /* EXPR: bend in bend ranges (-1..1: the member channel's range),
                                             pressure 0..1, timbre (CC74) 0..1 */
 } zm_voice_event;
@@ -93,13 +109,16 @@ _Static_assert(sizeof(zm_voice_event) == 24, "zm_voice_event layout (zynmod.py V
 typedef struct {
     int kind;                            /* ZM_ALLOC_* */
     int voice_count;
-    int options;                         /* ZM_ALLOC_LEGATO */
-    /* mono: the notes held, oldest first (each note once) */
+    int options;                         /* ZM_ALLOC_LEGATO, ZM_ALLOC_RETRIGGER */
+    uint32_t standin;                    /* the last stand-in id's counter */
+    /* mono: the notes held, oldest first */
     int n_held;
-    uint8_t held_note[128], held_vel[128];
-    /* poly: per voice its key (chan << 7 | note), velocity, state, start and release time */
+    uint8_t held_note[ZM_ALLOC_MAX_HELD], held_vel[ZM_ALLOC_MAX_HELD];
+    uint32_t held_id[ZM_ALLOC_MAX_HELD];
+    /* poly: per voice its note's id (the key of the allocation), its key (chan << 7 | note: expression
+       follows the channel, a note off without its id the key), velocity, state, start and release time */
+    uint32_t v_id[ZM_ALLOC_MAX_VOICES];
     uint16_t v_key[ZM_ALLOC_MAX_VOICES];
-    uint32_t v_id[ZM_ALLOC_MAX_VOICES];   /* its note's id (0: none) */
     uint8_t v_vel[ZM_ALLOC_MAX_VOICES];
     uint8_t v_rvel[ZM_ALLOC_MAX_VOICES];   /* a sustained voice's key's release velocity (for its OFF) */
     uint8_t v_state[ZM_ALLOC_MAX_VOICES];
@@ -110,30 +129,29 @@ typedef struct {
     /* poly, legato: keys whose voice was stolen while they were held, oldest first */
     int n_stolen;
     uint16_t st_key[ZM_ALLOC_MAX_STOLEN];
+    uint32_t st_id[ZM_ALLOC_MAX_STOLEN];
     uint8_t st_vel[ZM_ALLOC_MAX_STOLEN];
 } zm_allocator;
 
-void zm_alloc_init(zm_allocator* a, int kind);
+/* An allocator with options (ZM_ALLOC_*) */
+void zm_alloc_init(zm_allocator* a, int kind, int options);
 /* A poly allocator of voices (1..ZM_ALLOC_MAX_VOICES) with options; every voice idle */
 void zm_alloc_init_poly(zm_allocator* a, int voices, int options);
 int zm_alloc_voice_count(const zm_allocator* a);
-/* Each returns the number of events written to out (ZM_ALLOC_MAX_EVENTS at most). chan: the
-   note's input channel (poly: a key is channel and note; mono ignores it); rvel: the note off's
-   release velocity (ZM_RELEASE_VEL for a note on with velocity 0), carried by its OFF / KEYUP */
-int zm_alloc_note_on(zm_allocator* a, uint8_t note, uint8_t velocity, zm_voice_event* out);
-int zm_alloc_note_off(zm_allocator* a, uint8_t note, uint8_t rvel, zm_voice_event* out);
-int zm_alloc_note_on_ch(zm_allocator* a, uint8_t chan, uint8_t note, uint8_t velocity, zm_voice_event* out);
-int zm_alloc_note_off_ch(zm_allocator* a, uint8_t chan, uint8_t note, uint8_t rvel, zm_voice_event* out);
-/* With a note id (0: as without one): poly, a note of its own (see above); mono ignores it */
+/* Each returns the number of events written to out (ZM_ALLOC_MAX_EVENTS at most). chan: the note's input
+   channel (mono ignores it); id: the note's (0: a note on gets a stand-in, a note off takes the oldest
+   voice of its key); rvel: the note off's release velocity (ZM_RELEASE_VEL for a note on with velocity 0),
+   carried by its OFF / KEYUP */
 int zm_alloc_note_on_id(zm_allocator* a, uint8_t chan, uint8_t note, uint8_t velocity, uint32_t id,
                         zm_voice_event* out);
 int zm_alloc_note_off_id(zm_allocator* a, uint8_t chan, uint8_t note, uint8_t rvel, uint32_t id, zm_voice_event* out);
 /* The sustain pedal (poly; mono ignores it) */
 int zm_alloc_sustain(zm_allocator* a, int on, zm_voice_event* out);
 int zm_alloc_all_off(zm_allocator* a, zm_voice_event* out);
-/* The voice playing note now (held or sustained), -1 none */
-int zm_alloc_voice_of(const zm_allocator* a, uint8_t note);
-int zm_alloc_voice_of_ch(const zm_allocator* a, uint8_t chan, uint8_t note);
+/* The voice playing a key now (held or sustained; the newest note of the key), -1 none */
+int zm_alloc_voice_of_key(const zm_allocator* a, uint8_t chan, uint8_t note);
+/* The voice playing the note of an id now (held or sustained), -1 none */
+int zm_alloc_voice_of_id(const zm_allocator* a, uint32_t id);
 /* Poly: a voice's state (ZM_VS_*) */
 int zm_alloc_voice_state(const zm_allocator* a, int voice);
 

@@ -102,7 +102,8 @@ void zm_state_init(zm_state* st) {
     uint32_t epoch = st->epoch;
     memset(st, 0, sizeof *st);
     st->epoch = epoch;
-    zm_alloc_init(&st->alloc, ZM_ALLOC_MONO);
+    /* (a mono chain: one key one note, as MIDI 1.0 reads it; the Q4 chain option is the expander's) */
+    zm_alloc_init(&st->alloc, ZM_ALLOC_MONO, ZM_ALLOC_RETRIGGER);
     for (int v = 0; v < ZYNMOD_ZM_MAX_VOICES; ++v) {
         st->nv[v].note = -1;
         st->nv[v].rvel = -1;
@@ -221,9 +222,9 @@ static int note_input(zm_state* st, const zm_midi_ev* e, zm_voice_event* out, in
     uint8_t type = e->status & 0xF0;
     uint8_t d1 = e->d1 & 0x7F, d2 = e->d2 & 0x7F;
     if (type == 0x90 && d2 > 0)
-        return zm_alloc_note_on(&st->alloc, d1, d2, out);
+        return zm_alloc_note_on_id(&st->alloc, e->status & 0x0F, d1, d2, 0, out);
     if (type == 0x80 || type == 0x90)
-        return zm_alloc_note_off(&st->alloc, d1, type == 0x80 ? d2 : ZM_RELEASE_VEL, out);
+        return zm_alloc_note_off_id(&st->alloc, e->status & 0x0F, d1, type == 0x80 ? d2 : ZM_RELEASE_VEL, 0, out);
     if (type == 0xB0 && (d1 == 120 || d1 == 123))
         return zm_alloc_all_off(&st->alloc, out);
     if (!is_note_model)
@@ -250,7 +251,7 @@ static int note_input(zm_state* st, const zm_midi_ev* e, zm_voice_event* out, in
             st->nv[v].xin[ZM_XD_TIMBRE] = ZM_TIMBRE_REST;
         }
     } else if (type == 0xA0) {
-        int v = zm_alloc_voice_of(&st->alloc, d1);
+        int v = zm_alloc_voice_of_key(&st->alloc, e->status & 0x0F, d1);
         if (v >= 0 && v < ZYNMOD_ZM_MAX_VOICES)
             st->nv[v].pressure = d2;
     }

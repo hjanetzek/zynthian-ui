@@ -682,7 +682,8 @@ input"**; the reduction **mean**; chains without it run the same modulators mono
   `ZYNMOD_EP_*`): voices (1..15, the synth's polyphony), legato, the synth's member bend range (48),
   a plain input's bend range (2; an input RPN 0 sets its channel's), an MPE input's member bend range
   (48), the input mode (auto, plain, MPE), the update step (64 frames), the release tail (3000 ms),
-  the synth's master bend range (2) and "send the bend ranges" (off; ABI 12).
+  the synth's master bend range (2), "send the bend ranges" (off; ABI 12) and a repeated key
+  (`ZYNMOD_EP_REPEAT`: 0 a new voice, 1 retrigger; ABI 13).
   `zynmod_expander_info()`: events in and out, expression events, drops, steals, MCMs sent, the
   output's connections, each voice's note and state. ABI version 4.
 - **Zone setup:** the expander owns the synth's zone. It sends the MCM (RPN 6 on channel 1: the
@@ -697,18 +698,40 @@ input"**; the reduction **mean**; chains without it run the same modulators mono
     cycle's frame 0. A range change sends the whole setup again (an MCM resets a receiver's ranges
     to 48 and 2). Without it (an internal synth) the MCM alone, as before.
 - **The allocator** (`zynmod_voices.c`, `ZM_ALLOC_POLY` behind the `zm_alloc_*` functions; the mono
-  allocator stays for mono chains). Notes are keyed by input channel and note. A note takes the
+  allocator stays for mono chains). Notes are keyed by their **note id** (below). A note takes the
   **oldest free voice** (released longest ago; never used counts as oldest, lowest index first);
   with none free it **steals the voice whose note started first** (held or sustained alike): the
   order of synths that allocate "oldest released, then oldest held" (AMYX's note_id-keyed voices),
   so at the same voice count the expander's voices and the synth's stay together. A steal sends the
-  old note's note off before the new note on, on the same channel. The same key again restarts its
-  voice. The **sustain pedal** keeps released keys' voices busy (their note offs go out at the key
+  old note's note off before the new note on, on the same channel. The **sustain pedal** keeps released keys' voices busy (their note offs go out at the key
   release, their gates stay open, the voice is free again when the pedal lifts), so a sustained
   voice's channel isn't reused. **Legato** (option): a steal doesn't restart the modulators, and a
   voice whose note is released takes the newest stolen note still held (legato), as the mono
   allocator returns to a held note. All notes off (CC 120/123) closes every voice. Python mirrors it
   (`zynmod_modulators.PolyAllocator`, event by event).
+- **Note ids** (ABI 13; zynthian-stuff research/2026-12-22-note-ids-design.md §2.3, §4.3): the only note
+  entry points are `zm_alloc_note_on_id` / `zm_alloc_note_off_id` (chan, note, velocity or release velocity,
+  id); voices are allocated and released by id. An id is `origin << 28 | counter` (bit 31 0, a valid CLAP
+  `note_id`; origins 1 zynseq, 2 the router, 3 stand-ins, 4 Anton; 0 none).
+  - **Stand-ins:** a note on without an id (live input today, a MIDI tool's notes, a transposed chain's
+    sequenced notes) gets one from the allocator: `ZM_ID_STANDIN` (origin 3) | a counter of the allocator's
+    (from 1, skipping 0 when it wraps). The voice events carry the voice's id (`zm_voice_event.id`).
+  - **A note off** releases the voice of its id (the oldest, if an id sounds twice after a wrap). Without an
+    id, or with one no note has (it never reached the note on: a transposition, a MIDI tool), it ends the
+    **oldest note of its key** (input channel and note; a stolen note held for the legato return first): a
+    note off is never dropped, so no voice sticks. A second note off of an id whose voice is released also
+    ends the key's oldest note.
+  - **A repeated key** (the Q4 chain option, `ZM_ALLOC_RETRIGGER`, the expander's `ZYNMOD_EP_REPEAT`): a note
+    on of a key that sounds gets **a new voice** (the default: two notes of one pitch, e.g. two patterns, or
+    two notes on one step; the key's note offs end its notes oldest first, FIFO), or with **retrigger** the
+    key's voice restarts and takes the new id (one key one note, MIDI 1.0's reading; for stutter effects),
+    and the key's first note off ends it. A change of the option ends the notes (as voices and legato).
+  - **Poly pressure** (no id yet) goes to the key's newest note. Expression on a channel follows the voices of
+    the channel's notes (the voice keeps its key for that).
+  - **The mono allocator** keeps its held notes by id the same way; mono chains' ZM modulators run it with
+    retrigger (a key held again replaces its note), the option is the expander's.
+  - `zynmod_alloc_run(kind, voices, options, events, ids, n, out, max_out)` takes the notes' ids (NULL: none)
+    for the parity tests, which compare the voice events with their ids.
 - **Per-voice modulators:** `zynmod_zm_set_expander(zm, x)`: a ZM modulator follows the expander's
   voices (`-1`: mono). LFO and Random keep a position per voice (retrigger restarts the voice at its
   note's frame, at the LFO's phase), Random a seed per voice (`zynmod_voice_seed(seed, voice)`, from
@@ -780,10 +803,12 @@ input"**; the reduction **mean**; chains without it run the same modulators mono
   has it.
 - **The chain's settings** (`zynthian_chain`): `per_note` (on/off), `per_note_voices` (1..15; None:
   the synth's polyphony, read from a controller "polyphony" or "voices" by its label, else 4:
-  `get_per_note_voices()`), `per_note_legato`, `mpe_input` (MPE controller input).
-  `chain_manager.set_chain_per_note(chain_id, on=, voices=, legato=, mpe_input=)` sets them (on only
+  `get_per_note_voices()`), `per_note_legato`, `per_note_retrigger` (a repeated key: False a new voice,
+  True its voice restarts; the Qt per-note page's "Repeated key": "New voice" / "Retrigger"), `mpe_input`
+  (MPE controller input).
+  `chain_manager.set_chain_per_note(chain_id, on=, voices=, legato=, mpe_input=, retrigger=)` sets them (on only
   for `takes_per_note()`; off keeps the settings for the next time) and tells the manager.
-- **State:** `"per_note"` (`{"voices": N or null, "legato": true, "mpe_input": true}`, the flags only
+- **State:** `"per_note"` (`{"voices": N or null, "legato": true, "retrigger": true, "mpe_input": true}`, the flags only
   when set; absent: off) in the chain state and in every ZS3's chain state: a ZS3 recalls it (one
   without it turns it off), snapshots and export carry it, merge keeps it with the new chain id.
   Export also keeps the per-voice targets' bases (`"mpe_bases"`) of the chain only.
@@ -1072,7 +1097,7 @@ version 7.
 
 - `zm_voice_event` gets **`rvel`** (9 bytes now; `zynmod_alloc_run` writes `sizeof(zm_voice_event)`
   per event): an OFF's and a KEYUP's release velocity. The allocators' note off functions take it
-  (`zm_alloc_note_off_ch(a, chan, note, rvel, out)`; Python `note_off(note, chan, rvel)`): a note
+  (`zm_alloc_note_off_id(a, chan, note, rvel, id, out)`; Python `note_off(note, chan, rvel, id)`): a note
   off's velocity, **64** (`ZM_RELEASE_VEL`, MIDI's convention) for a note on with velocity 0, a
   steal, all notes off, a key's restart.
 - **Poly:** a KEYUP (the pedal holds the gate) carries the key's release velocity, and the OFF when
@@ -1253,11 +1278,11 @@ per voice, as the outputs `lane1`..`lane4` of a ZM modulator **ZM/Lanes** ("Clip
   its own channel. Only note-on records match (note-off records carry ids only).
 - **Note ids in the expander (`x_lanes_id`):** an expander that a Lanes modulator follows pairs each input
   note-on and note-off with the record of that kind at its frame (or a period earlier), of the modulator's
-  channel and the same note, not taken yet (the lowest id). A note with an id is a note of its own: on a key
-  that sounds it gets a new voice (another member channel) instead of restarting the key's voice, and its
-  note-off releases exactly its voice (`zm_alloc_note_on_id`, `zm_alloc_note_off_id`). The Lanes modulator then
-  takes the record of a voice's id. Without a record (live input, no Lanes modulator, a note transposed by the
-  chain) a key is a note as before (channel + note). zynseq patterns keep overlapping notes of a pitch that
+  channel and the same note, not taken yet (the lowest id), and hands the id to the allocator, which keys the
+  voices by id (above): its note-off releases exactly its voice. The Lanes modulator then takes the record of a
+  voice's id. Without a record (live input, no Lanes modulator, a note transposed by the chain) the note gets a
+  stand-in id (a new voice on a key that sounds, unless the chain retriggers; its note-off without an id ends
+  the key's oldest note). The matcher stays until the ids travel with the events (design g5). zynseq patterns keep overlapping notes of a pitch that
   start at different steps (`Pattern::addEvent` replaces only a note at the same step).
 - **Order: zynseq → router → zynmod in one cycle.** zynseq records from the router's step ring, not from a
   JACK port (docs/architecture.md "The step ring"), so `zynseq:output → ZynMidiRouter:step_in` is the only edge

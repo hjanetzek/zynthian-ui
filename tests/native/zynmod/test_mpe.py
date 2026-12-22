@@ -22,18 +22,19 @@ RATE = 48000
 N = 512
 
 
-def py_events(evs, rvel=False):
+def py_events(evs, rvel=False, ids=False):
     return [(e.kind, e.voice, e.note, e.velocity, bool(e.legato), e.chan, bool(e.steal))
-            + ((e.rvel if e.kind in ("off", "keyup") else None,) if rvel else ()) for e in evs]
+            + ((e.rvel if e.kind in ("off", "keyup") else None,) if rvel else ()) + ((e.id,) if ids else ())
+            for e in evs]
 
 
-def c_events(evs, rvel=False):
-    """(the release velocity only with rvel, and only for "off" and "keyup")"""
+def c_events(evs, rvel=False, ids=False):
+    """(the release velocity only with rvel, and only for "off" and "keyup"; the note id with ids)"""
     out = []
     for e in evs:
         kind = zynmod.VEV_KINDS[e["kind"]]
         out.append((kind, e["voice"], e["note"], e["velocity"], bool(e["legato"]), e["chan"], bool(e["steal"]))
-                   + ((e["rvel"] if kind in ("off", "keyup") else None,) if rvel else ()))
+                   + ((e["rvel"] if kind in ("off", "keyup") else None,) if rvel else ()) + ((e["id"],) if ids else ()))
     return out
 
 
@@ -60,20 +61,21 @@ def random_stream(rng, n, chans=(0,), sustain=True, notes=range(48, 72)):
             out.append((0xB0, 123, 0))
             held.clear()
         else:
-            # a key again while held: its voice restarts
+            # a key again while held: a voice of its own (FIFO), or its voice restarts (retrigger)
             c, k = rng.choice(sorted(held))
             out.append((0x90 | c, k, rng.randint(1, 127)))
     return out
 
 
-def python_alloc(alloc, stream):
+def python_alloc(alloc, stream, ids=None):
     out = []
-    for st, d1, d2 in stream:
+    for i, (st, d1, d2) in enumerate(stream):
         kind, c = st & 0xF0, st & 0x0F
+        id = ids[i] if ids else 0
         if kind == 0x90 and d2 > 0:
-            out += alloc.note_on(d1, d2, c)
+            out += alloc.note_on(d1, d2, c, id=id)
         elif kind in (0x80, 0x90):
-            out += alloc.note_off(d1, c, d2 if kind == 0x80 else zm.RELEASE_VEL)
+            out += alloc.note_off(d1, c, d2 if kind == 0x80 else zm.RELEASE_VEL, id=id)
         elif kind == 0xB0 and d1 == 64:
             out += alloc.sustain(d2 >= 64)
         elif kind == 0xB0 and d1 in (120, 123):
@@ -85,28 +87,55 @@ def python_alloc(alloc, stream):
 # The allocators: C against Python
 # ---------------------------------------------------------------------------
 
+def stream_ids(rng, stream, share=0.5):
+    """Note ids for a stream: a share of the notes with one (origin 1, as zynseq's), their note offs with the
+    oldest of their key's (some lost: 0, or a wrong one), the rest 0 (stand-ins)"""
+    ids, held, n = [], {}, 0
+    for st, d1, d2 in stream:
+        kind, c = st & 0xF0, st & 0x0F
+        if kind == 0x90 and d2 > 0:
+            n += 1
+            id = (1 << 28) | n if rng.random() < share else 0
+            held.setdefault((c, d1), []).append(id)
+            ids.append(id)
+        elif kind in (0x80, 0x90):
+            q = held.get((c, d1)) or [0]
+            id = q.pop(0) if held.get((c, d1)) else 0
+            r = rng.random()
+            ids.append(0 if r < 0.1 else ((1 << 28) | 999999 if r < 0.15 else id))
+        else:
+            ids.append(0)
+    return ids
+
+
 @pytest.mark.parametrize("voices", [1, 2, 4, 7, 15])
 @pytest.mark.parametrize("legato", [False, True])
-def test_poly_allocator_parity(zmlib, voices, legato):
-    rng = random.Random(voices * 2 + legato)
+@pytest.mark.parametrize("retrigger", [False, True])
+def test_poly_allocator_parity(zmlib, voices, legato, retrigger):
+    rng = random.Random(voices * 4 + legato * 2 + retrigger)
+    opts = (zynmod.ALLOC_LEGATO if legato else 0) | (zynmod.ALLOC_RETRIGGER if retrigger else 0)
     for run in range(20):
         stream = random_stream(rng, 300, chans=(0, 1, 2) if run % 2 else (0,))
-        c = c_events(zynmod.alloc_run(zmlib, zynmod.ALLOC_POLY, voices, zynmod.ALLOC_LEGATO if legato else 0, stream,
-                                      max_out=4096), rvel=True)
-        p = py_events(python_alloc(zm.PolyAllocator(voices, legato), stream), rvel=True)
-        assert c == p, (voices, legato, run)
+        ids = stream_ids(rng, stream) if run % 4 >= 2 else None
+        c = c_events(zynmod.alloc_run(zmlib, zynmod.ALLOC_POLY, voices, opts, stream, max_out=4096, ids=ids),
+                     rvel=True, ids=True)
+        p = py_events(python_alloc(zm.PolyAllocator(voices, legato, retrigger), stream, ids), rvel=True, ids=True)
+        assert c == p, (voices, legato, retrigger, run)
 
 
-def test_mono_allocator_parity(zmlib):
-    rng = random.Random(7)
-    for _ in range(20):
+@pytest.mark.parametrize("retrigger", [True, False])
+def test_mono_allocator_parity(zmlib, retrigger):
+    rng = random.Random(7 + retrigger)
+    for run in range(20):
         stream = [e for e in random_stream(rng, 300, sustain=False)]
-        c = [(k, v, n if k == "on" else None, vel if k == "on" else None, lg, rv)
-             for (k, v, n, vel, lg, _, _, rv) in c_events(zynmod.alloc_run(zmlib, zynmod.ALLOC_MONO, 1, 0, stream),
-                                                           rvel=True)]
-        p = [(e.kind, e.voice, e.note, e.velocity, bool(e.legato), e.rvel if e.kind == "off" else None)
-             for e in python_alloc(zm.MonoAllocator(), stream)]
-        assert c == p
+        ids = stream_ids(rng, stream) if run % 2 else None
+        opts = zynmod.ALLOC_RETRIGGER if retrigger else 0
+        c = [(k, v, n if k == "on" else None, vel if k == "on" else None, lg, rv, id)
+             for (k, v, n, vel, lg, _, _, rv, id) in c_events(zynmod.alloc_run(zmlib, zynmod.ALLOC_MONO, 1, opts, stream,
+                                                                               ids=ids), rvel=True, ids=True)]
+        p = [(e.kind, e.voice, e.note, e.velocity, bool(e.legato), e.rvel if e.kind == "off" else None, e.id)
+             for e in python_alloc(zm.MonoAllocator(retrigger), stream, ids)]
+        assert c == p, run
 
 
 def ons(evs):
@@ -130,9 +159,31 @@ def test_poly_channels_and_stealing_order(zmlib):
                    ("off", 3, 65, 100, False, 0, True), ("on", 3, 72, 100, False, 0, True)]
     # the same key on another channel is another note
     assert ons(run([(0x90, 60, 100), (0x91, 60, 100)])) == [(0, 60), (1, 60)]
-    # the same key again restarts its voice
-    assert run([(0x90, 60, 100), (0x90, 60, 90)])[1:] == [("off", 0, 60, 100, False, 0, False),
-                                                         ("on", 0, 60, 90, False, 0, False)]
+    # the same key again: a voice of its own (FIFO, the default); retrigger: its voice restarts
+    assert run([(0x90, 60, 100), (0x90, 60, 90)])[1:] == [("on", 1, 60, 90, False, 0, False)]
+    rt = c_events(zynmod.alloc_run(zmlib, zynmod.ALLOC_POLY, 4, zynmod.ALLOC_RETRIGGER,
+                                   [(0x90, 60, 100), (0x90, 60, 90)]))
+    assert rt[1:] == [("off", 0, 60, 100, False, 0, False), ("on", 0, 60, 90, False, 0, False)]
+
+
+def test_poly_ids_and_stand_ins(zmlib):
+    """Voices by id: a note-off ends the voice of its id; one without (or with an unknown id) the key's oldest
+    note; notes without ids get stand-ins (origin 3, counting from 1)"""
+    Z = 1 << 28
+    s = [(0x90, 60, 100), (0x90, 60, 90), (0x90, 60, 80), (0x80, 60, 0), (0x80, 60, 0), (0x80, 60, 0)]
+    evs = c_events(zynmod.alloc_run(zmlib, zynmod.ALLOC_POLY, 4, 0, s, ids=[Z | 1, Z | 2, 0, Z | 2, 0, Z | 77]),
+                   ids=True)
+    S = zynmod.ID_STANDIN
+    assert evs == [("on", 0, 60, 100, False, 0, False, Z | 1), ("on", 1, 60, 90, False, 0, False, Z | 2),
+                   ("on", 2, 60, 80, False, 0, False, S | 1),
+                   ("off", 1, 60, 90, False, 0, False, Z | 2),      # its id
+                   ("off", 0, 60, 100, False, 0, False, Z | 1),     # none: the oldest
+                   ("off", 2, 60, 80, False, 0, False, S | 1)]      # unknown: the oldest left
+    # a second note-off of an id whose voice is released: the key's oldest note (a note-off is never dropped)
+    evs = c_events(zynmod.alloc_run(zmlib, zynmod.ALLOC_POLY, 4, 0, [(0x90, 60, 100), (0x90, 60, 90), (0x80, 60, 0),
+                                                                     (0x80, 60, 0)], ids=[Z | 1, Z | 2, Z | 1, Z | 1]),
+                   ids=True)
+    assert [e[0] for e in evs] == ["on", "on", "off", "off"] and evs[3][7] == Z | 2
 
 
 def test_poly_legato_steal_and_return(zmlib):

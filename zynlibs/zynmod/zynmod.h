@@ -51,7 +51,7 @@ extern "C" {
 #endif
 
 /* The ABI version the Python wrapper checks (zynmod.py ZYNMOD_VERSION) */
-#define ZYNMOD_VERSION 12
+#define ZYNMOD_VERSION 13
 
 /* Limits (all memory is allocated before the callback uses it) */
 #define ZYNMOD_MAX_SOURCES 128  /* source slots: 0..ZYNMOD_MAX_CV_IN-1 CV inputs, the others ZM outputs (96: eight
@@ -187,6 +187,9 @@ enum {
                                    channel (MASTER_BEND_RANGE) and each member (BEND_RANGE): an external
                                    device (a MIDI-out chain) is told the ranges the expander uses; a range
                                    change sends the setup again */
+    ZYNMOD_EP_REPEAT,           /* a second note on of a key that sounds (the Q4 chain option): 0 a new voice,
+                                   the key's note offs end its notes oldest first; != 0 the key's voice
+                                   restarts (retrigger: one key one note); a change ends the notes */
     ZYNMOD_EP_COUNT
 };
 
@@ -449,9 +452,11 @@ int zynmod_offline_expander_output(int slot, uint32_t* frames, uint8_t* data, in
 int zynmod_offline_capture_voices(int slot);
 int zynmod_offline_source_voice_values(int slot, int voice, double* out, int n);
 /* The allocators alone (parity tests): n MIDI events of 3 bytes (note on/off of any channel, CC64,
-   CC120/123) through a fresh allocator (ZM_ALLOC_MONO: voices ignored; ZM_ALLOC_POLY), the voice
-   events into out (9 bytes each: zm_voice_event), max_out at most. Returns their number */
-int zynmod_alloc_run(int kind, int voices, int options, const uint8_t* events, int n, uint8_t* out, int max_out);
+   CC120/123) through a fresh allocator (ZM_ALLOC_MONO: voices ignored; ZM_ALLOC_POLY) with options
+   (ZM_ALLOC_*), each note with its id (ids: n, 0 none; NULL: none has one), the voice events into out
+   (24 bytes each: zm_voice_event), max_out at most. Returns their number */
+int zynmod_alloc_run(int kind, int voices, int options, const uint8_t* events, const uint32_t* ids, int n,
+                     uint8_t* out, int max_out);
 
 /* The maths alone, for the parity tests against Python: n bindings of one target, sources'
    raw values src[i] with their ranges. The value the callback would write. */

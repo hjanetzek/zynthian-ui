@@ -445,7 +445,7 @@ typedef struct {
     uint32_t epoch;
     int init;
     zm_allocator alloc;
-    int voices, legato;     /* the allocator's configuration */
+    int voices, legato, retrigger;  /* the allocator's configuration */
     uint32_t mcm_seen;
     double setup_bend[3];   /* the setup last sent: send_bend, the member and master ranges (a change: again) */
     int input_mpe;          /* the input read as MPE (lower zone: channel 0 the master) */
@@ -1371,7 +1371,9 @@ static void x_configure(rt_exp_state* x, int slot) {
         voices = ZYNMOD_MPE_MAX_VOICES;
     x->voices = voices;
     x->legato = x_par(slot, ZYNMOD_EP_LEGATO) != 0.0;
-    zm_alloc_init_poly(&x->alloc, x->voices, x->legato ? ZM_ALLOC_LEGATO : 0);
+    x->retrigger = x_par(slot, ZYNMOD_EP_REPEAT) != 0.0;
+    zm_alloc_init_poly(&x->alloc, x->voices,
+                       (x->legato ? ZM_ALLOC_LEGATO : 0) | (x->retrigger ? ZM_ALLOC_RETRIGGER : 0));
 }
 
 static void x_reset(rt_exp_state* x, int slot) {
@@ -1515,7 +1517,8 @@ static void x_input_event(rt_exp_state* x, int slot, uint32_t f, const uint8_t* 
         x_note_events(x, slot, f, ev, k);
         return;
     case 0xA0: {
-        int v = zm_alloc_voice_of_ch(&x->alloc, c, d1);
+        /* (the key's newest note: poly pressure has no id yet) */
+        int v = zm_alloc_voice_of_key(&x->alloc, c, d1);
         if (v >= 0) {
             x_change(x, f, v, XD_PRESSURE, d2 / 127.0);
             x_vev_pressure(x, f, v, d2 / 127.0);
@@ -1640,7 +1643,8 @@ static void x_cycle_begin(const table* t, int xi, uint32_t nframes, uint64_t fra
     int voices = nv >= 1.0 ? (int)lrint(nv) : 1;
     voices = voices > ZYNMOD_MPE_MAX_VOICES ? ZYNMOD_MPE_MAX_VOICES : voices;
     int legato = x_par(slot, ZYNMOD_EP_LEGATO) != 0.0;
-    if (voices != x->voices || legato != x->legato) {
+    int retrigger = x_par(slot, ZYNMOD_EP_REPEAT) != 0.0;
+    if (voices != x->voices || legato != x->legato || retrigger != x->retrigger) {
         /* a new voice count or mode: the notes end, the voices start over */
         int k = zm_alloc_all_off(&x->alloc, ev);
         x_note_events(x, slot, 0, ev, k);
@@ -2395,7 +2399,7 @@ static void process_table(const table* t, uint32_t nframes, uint64_t frame) {
                     /* a voice's note id (the expander paired its note-on with a record): that record */
                     for (int e = 0; e < nl; ++e) {
                         uint32_t id = x->cvev[e].ev.id;
-                        if (!lev[e].on || !id || (lrec[e] && lrec[e]->id == id))
+                        if (!lev[e].on || ZM_ID_ORIGIN(id) == ZM_ID_ORIGIN(ZM_ID_STANDIN) || (lrec[e] && lrec[e]->id == id))
                             continue;
                         const zynlanes_record* r = lanes_by_id(tz, id);
                         if (r)
@@ -4492,12 +4496,13 @@ int zynmod_offline_source_voice_values(int slot, int voice, double* out, int n) 
     return -1;
 }
 
-int zynmod_alloc_run(int kind, int voices, int options, const uint8_t* events, int n, uint8_t* out, int max_out) {
+int zynmod_alloc_run(int kind, int voices, int options, const uint8_t* events, const uint32_t* ids, int n,
+                     uint8_t* out, int max_out) {
     zm_allocator a;
     if (kind == ZM_ALLOC_POLY)
         zm_alloc_init_poly(&a, voices, options);
     else
-        zm_alloc_init(&a, ZM_ALLOC_MONO);
+        zm_alloc_init(&a, ZM_ALLOC_MONO, options);
     zm_voice_event ev[ZM_ALLOC_MAX_EVENTS];
     int total = 0;
     for (int i = 0; i < n; ++i) {
@@ -4505,9 +4510,9 @@ int zynmod_alloc_run(int kind, int voices, int options, const uint8_t* events, i
         uint8_t type = st & 0xF0, c = st & 0x0F;
         int k = 0;
         if (type == 0x90 && d2 > 0)
-            k = zm_alloc_note_on_ch(&a, c, d1, d2, ev);
+            k = zm_alloc_note_on_id(&a, c, d1, d2, ids ? ids[i] : 0, ev);
         else if (type == 0x80 || type == 0x90)
-            k = zm_alloc_note_off_ch(&a, c, d1, type == 0x80 ? d2 : ZM_RELEASE_VEL, ev);
+            k = zm_alloc_note_off_id(&a, c, d1, type == 0x80 ? d2 : ZM_RELEASE_VEL, ids ? ids[i] : 0, ev);
         else if (type == 0xB0 && d1 == 64)
             k = zm_alloc_sustain(&a, d2 >= 64, ev);
         else if (type == 0xB0 && (d1 == 120 || d1 == 123))

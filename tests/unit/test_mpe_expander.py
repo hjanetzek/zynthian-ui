@@ -77,6 +77,7 @@ class InstrumentChain:
         self.per_note = False
         self.per_note_voices = None
         self.per_note_legato = False
+        self.per_note_retrigger = False
         self.mpe_input = False
         self.expander_calls = []
         proc.chain = self
@@ -221,6 +222,10 @@ def test_the_chains_per_note_settings_and_state(zyncore):
     assert chain.get_state()["per_note"] == {"voices": 15, "legato": True}
     chain.set_per_note_state({"voices": None, "mpe_input": True})
     assert chain.get_state()["per_note"] == {"voices": None, "mpe_input": True}
+    assert not chain.per_note_retrigger
+    # a repeated key (the Q4 chain option): saved only when it retriggers
+    chain.set_per_note_state({"voices": 4, "retrigger": True})
+    assert chain.per_note_retrigger and chain.get_state()["per_note"] == {"voices": 4, "retrigger": True}
     chain.set_per_note_state(None)
     assert not chain.per_note and "per_note" not in chain.get_state()
     # not offered without the MPE flag
@@ -239,6 +244,8 @@ def test_the_chain_manager_sets_per_note_for_mpe_synths_only(zyncore):
     assert chain.per_note and chain.per_note_voices == 6 and chain.per_note_legato and chain.mpe_input
     assert CM.set_chain_per_note(cm, 1, voices=None)
     assert chain.per_note_voices is None and chain.per_note_legato
+    assert CM.set_chain_per_note(cm, 1, retrigger=True) and chain.per_note_retrigger
+    assert CM.set_chain_per_note(cm, 1, retrigger=False) and not chain.per_note_retrigger
     # off: the settings stay for the next time
     assert CM.set_chain_per_note(cm, 1, on=False)
     assert not chain.per_note and chain.per_note_legato and chain.mpe_input
@@ -258,7 +265,7 @@ def test_per_note_runs_the_chains_local_modulators_per_voice(world, manager, ren
     lfo, rnd, note, cc = setup_poly(world, manager, chains)
     assert list(renderer.expanders) == [0]
     assert renderer.expanders[0]["params"] == {"voices": 4, "legato": 0, "input": "plain", "bend_range": 48.0,
-                                               "master_bend_range": 2.0, "send_bend": 0}
+                                               "master_bend_range": 2.0, "send_bend": 0, "repeat": 0}
     # LFO, Random and Note follow its voices, the MIDI CC stays mono
     zslot = {p.id: manager._r_zm[p.id][0] for p in (lfo, rnd, note, cc)}
     assert {renderer.zm_exp.get(zslot[p.id]) for p in (lfo, rnd, note)} == {0}
@@ -274,8 +281,15 @@ def test_per_note_runs_the_chains_local_modulators_per_voice(world, manager, ren
     inst.per_note_voices, inst.per_note_legato, inst.mpe_input = 2, True, True
     manager.poly_changed()
     assert renderer.expanders[0]["params"] == {"voices": 2, "legato": 1, "input": "mpe", "bend_range": 48.0,
-                                                   "master_bend_range": 2.0, "send_bend": 0}
+                                                   "master_bend_range": 2.0, "send_bend": 0, "repeat": 0}
     assert manager.processor_voices(lfo) == 2
+    # a repeated key (the Q4 chain option): retrigger
+    inst.per_note_retrigger = True
+    manager.poly_changed()
+    assert renderer.expanders[0]["params"]["repeat"] == 1
+    inst.per_note_retrigger = False
+    manager.poly_changed()
+    assert renderer.expanders[0]["params"]["repeat"] == 0
     # off: the expander goes, the modulators are mono, the chain's own routes
     inst.per_note = False
     manager.poly_changed()

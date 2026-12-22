@@ -263,6 +263,16 @@ class ChainOptions(SelectorScreen):
         opts.append((f"{'☒' if legato else '☐'} Legato", again(len(opts), legato=not legato),
                      "Steals don't restart the modulators; a released voice returns to a stolen note still held.",
                      None))
+        retrigger = bool(getattr(chain, "per_note_retrigger", False))
+        opts.append(("Repeated key", None, None, None))
+        opts.append((f"{'☐' if retrigger else '☒'} New voice", again(len(opts), retrigger=False),
+                     "A key played again while it sounds (two notes of one pitch, e.g. two patterns or a "
+                     "pattern's notes on one step) gets a voice of its own; the key's note-offs end its notes, "
+                     "the oldest first.", None))
+        opts.append((f"{'☒' if retrigger else '☐'} Retrigger", again(len(opts), retrigger=True),
+                     "A key played again while it sounds restarts its voice: one key is one note, its first "
+                     "note-off ends it (MIDI 1.0's reading; for stutter effects).", None))
+        opts.append(("Input", None, None, None))
         mpe_in = bool(chain.mpe_input)
         opts.append((f"{'☒' if mpe_in else '☐'} MPE controller input", again(len(opts), mpe_input=not mpe_in),
                      "For an MPE controller: the chain takes all MIDI channels and reads them as MPE (channel 1 "

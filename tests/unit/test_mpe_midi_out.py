@@ -26,6 +26,7 @@ class MidiOutChain:
         self.per_note = False
         self.per_note_voices = None
         self.per_note_legato = False
+        self.per_note_retrigger = False
         self.per_note_bend_range = 48
         self.per_note_master_bend_range = 2
         self.mpe_input = False
@@ -136,7 +137,7 @@ def test_the_expander_plays_the_device_and_tells_it_the_ranges(world, manager, r
     env, lanes = per_note_on(world, manager, out_chain, per_note_bend_range=24)
     assert list(renderer.expanders) == [0]
     assert renderer.expanders[0]["params"] == {"voices": 15, "legato": 0, "input": "plain", "bend_range": 24.0,
-                                               "master_bend_range": 2.0, "send_bend": 1}
+                                               "master_bend_range": 2.0, "send_bend": 1, "repeat": 0}
     assert out_chain.mpe_expander == 0
     # the tick runs (its renderer polls run the gc: a device replugged gets the setup), with no binding too
     assert not manager.bindings and started

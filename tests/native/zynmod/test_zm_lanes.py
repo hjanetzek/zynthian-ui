@@ -304,13 +304,13 @@ def test_a_relocation_keeps_the_notes_place_in_its_curve(offline, ring):
     assert all(b >= a - 1e-9 for a, b in zip(v, v[1:]))                    # no restart
 
 
-def overlapping_c4(r, ring, ids=True):
+def overlapping_c4(r, ring, ids=True, repeat=0):
     """Two overlapping C4s of a pattern through an MPE expander with a Lanes modulator: A from frame 700 (lane 1 at
     10000), B from 1300 (lane 1 at 50000); B ends first (2000), A at 2600. With ids: their note-on records (ids
     11, 12) and note-off records (zynseq's, zynlanes.h v2); without: no records at all (live input). Returns the
     expander's output and lane 1's values per voice"""
     r.set_tempo(120.0)
-    x = expander(r, voices=4)
+    x = expander(r, voices=4, repeat=repeat)
     z, _, srcs = lanes_setup(r, x=x)
     assert r.offline_capture_voices(srcs[0]) == 0
     r.commit()
@@ -391,9 +391,22 @@ def test_a_voice_sends_its_curves_first_value_at_its_note_on(offline, ring):
     assert info["matched"] == 3 and info["late"] == 1 and info["unmatched"] == 0 and info["misses"] == 0
 
 
-def test_without_records_a_key_is_one_note(offline, ring):
-    """Live input (no records): keyed by channel and note as before: the second C4 restarts the first's voice"""
+def test_without_records_a_key_sounding_again_is_a_new_voice(offline, ring):
+    """Live input (no records, no ids): the notes get stand-in ids; the second C4 is a voice of its own (the Q4
+    default), and a note-off without an id ends the key's oldest note (A's voice at B's note-off, 2000)"""
     out, _, _ = overlapping_c4(offline, ring, ids=False)
     ons = [(f, d[0] & 0x0F) for f, d in out if d[0] & 0xF0 == 0x90 and d[1] == 60]
+    offs = [(f, d[0] & 0x0F) for f, d in out if d[0] & 0xF0 == 0x80 and d[1] == 60]
+    assert [f for f, _ in ons] == [700, 1300] and ons[0][1] != ons[1][1]
+    assert offs == [(2000, ons[0][1]), (2600, ons[1][1])]
+
+
+def test_without_records_retrigger_a_key_is_one_note(offline, ring):
+    """The Q4 option "retrigger" (expander parameter repeat): the second C4 restarts the first's voice, the first
+    note-off ends it"""
+    out, _, _ = overlapping_c4(offline, ring, ids=False, repeat=1)
+    ons = [(f, d[0] & 0x0F) for f, d in out if d[0] & 0xF0 == 0x90 and d[1] == 60]
+    offs = [(f, d[0] & 0x0F) for f, d in out if d[0] & 0xF0 == 0x80 and d[1] == 60]
     assert [f for f, _ in ons] == [700, 1300] and ons[0][1] == ons[1][1]
+    assert [f for f, _ in offs] == [1300, 2000]
 

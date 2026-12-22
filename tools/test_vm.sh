@@ -453,8 +453,13 @@ sync_tree() {
 	fi
 	# zyncoder (libzyncore's sources; the tree's zyncoder link points to ../zyncoder) and the
 	# public example snapshots (the corpus tests look for ../zynthian-data/snapshots)
+	# Next to the tree, or next to its main checkout (worktrees in .claude/worktrees/NAME)
+	top=$(git -C "$src" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) && top=${top%/.git}
 	zc=$src/zyncoder
 	[ -f "$zc/CMakeLists.txt" ] || zc=$src/../zyncoder
+	[ -f "$zc/CMakeLists.txt" ] || [ -z "$top" ] || zc=$top/../zyncoder
+	zd=$src/../zynthian-data/snapshots
+	[ -d "$zd" ] || [ -z "$top" ] || zd=$top/../zynthian-data/snapshots
 	if [ -f "$zc/CMakeLists.txt" ]; then
 		zc=$(cd "$zc" && pwd -P)
 		echo "sync $zc -> VM:~/$base/zyncoder"
@@ -462,9 +467,9 @@ sync_tree() {
 	else
 		echo "warning: no zyncoder next to $src: the zynmidirouter tests will skip" >&2
 	fi
-	if [ -d "$src/../zynthian-data/snapshots" ]; then
-		echo "sync $(cd "$src/../zynthian-data/snapshots" && pwd -P) -> VM:~/$base/zynthian-data/snapshots"
-		rsync -a --delete -e "$rs" "$src/../zynthian-data/snapshots/" "user@127.0.0.1:$base/zynthian-data/snapshots/"
+	if [ -d "$zd" ]; then
+		echo "sync $(cd "$zd" && pwd -P) -> VM:~/$base/zynthian-data/snapshots"
+		rsync -a --delete -e "$rs" "$zd/" "user@127.0.0.1:$base/zynthian-data/snapshots/"
 	else
 		echo "warning: no zynthian-data/snapshots next to $src: the snapshot corpus tests will skip" >&2
 	fi

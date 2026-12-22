@@ -441,8 +441,8 @@ state manager's `forget_mpe_keygrid_port` / `restore_mpe_keygrid_port`):
   other devices; when it comes back it takes its **last zmip** again (new devices take other free
   slots first; `zynautoconnect.take_free_zmip`, for every device) with those settings. A state in
   the ZS3 wins over the default. No device entry stays behind.
-- **The router's usual rules** apply as to a hardware MPE controller: the MIDI master channel is
-  dropped (a member on it loses only that member: `mpe_input_mode` leaves it out), and a **synth
+- **The router's usual rules** apply as to a hardware MPE controller (except the MIDI master
+  channel: not applied to an MPE device's zone, [MPE devices](#mpe-devices)), and a **synth
   chain drops CCs from devices** unless they are in the chain's **MIDI CC** list (`cc_route`,
   default 64/66/67/69: `FLAG_ZMOP_DROPCC`, the UI input is exempt). CC74 (slide/timbre) needs 74
   in the chain's MIDI CC list, for the synth and for the MPE expander (fed from the zmop): **a chain
@@ -474,7 +474,8 @@ fresh setup and wrong for playing: its member channels reach every chain on them
 here"** (decided 2026-12-20) routes the MPE input devices to one chain, from where one plays:
 
 - **The MPE input devices:** `zynautoconnect.get_mpe_input_zmips()` (`is_mpe_input_zmip`): the
-  ease-mpe keygrids for now; other devices may be marked as MPE later (one place).
+  inputs marked **"MPE device"** ([MPE devices](#mpe-devices), below; the ease-mpe keygrids by
+  default).
 - **The top bar's button** (Qt, `TopBarMpeButton.qml`, `zyn.mpeInput`: `zynqt/mpe_input.py`), right
   of the title, in front of the status area (tk, Slate and the themes built on tk's bar), on the
   **screens about a chain**: chain control, chain options, the chain manager (its selected chain)
@@ -484,16 +485,22 @@ here"** (decided 2026-12-20) routes the MPE input devices to one chain, from whe
 - **States** (`chain_manager.mpe_input_routing(chain)`): **"MPE" filled**: on (the devices are
   routed only to this chain); **"MPE+" outlined**: shared (here and on other chains, e.g. the
   default); **"MPE" dimmed, struck out**: off (not this chain).
-- **A tap** routes them **only to this chain** (`chain_manager.route_mpe_input(chain, "here")`:
+- **A tap** routes them **only to this chain** (`chain_manager.route_mpe_input(chain, "only", zmips)`:
   unrouted from every other zmop; other devices untouched), one tap for the common switch. **When
   already on**, a tap gives a small menu: **back to all chains** (`"all"`) or **off for this
   chain** (`"off"`; the others unchanged).
+- **Several MPE devices** (2026-12-22): the button reads **"MPE▾"** and a tap **lists them**
+  (`chain_manager.mpe_input_devices(chain)`: each device's routing to this chain, ☒ only this
+  chain, ◩ this chain and others, ☐ not this chain), plus "All MPE devices: all chains". The one
+  picked plays **only this chain, and no other MPE device plays it** (`route_mpe_input(chain,
+  "only", [zmip])`); the one already on: its menu. So each MPE chain has its own device, several at
+  the same time. The button's state: "on" if a device plays only this chain, else "shared" if one
+  plays it with others, else "off". The CUIA takes the device's zmip as a second parameter.
 - **A chain that doesn't take MPE** (`mpe_input_mode(chain)["mode"] == "channel"`) gets an
   **offer** first (`chain_manager.mpe_input_fixes(chain)`, `apply_mpe_input_fix`), nothing changed
-  silently: an MPE synth on one channel: **all MIDI channels** (its MPE zone) or **per-note
-  modulation with MPE controller input** (where the renderer supports it); per-note modulation
-  without MPE input: **MPE controller input on**; a synth without the MPE flag: **the flag** (the
-  engine's, everywhere) **and all channels**; always also **"Route it as it is"** (only the members
+  silently: per-note modulation without MPE input: **MPE controller input on**; a synth with the
+  MPE flag on one channel takes MPE already ([MPE devices](#mpe-devices): the channel rule); a synth
+  without the MPE flag: **the flag** (the engine's, everywhere); always also **"Route it as it is"** (only the members
   on its channel play it). Then routed here. Chains without a synth (MIDI chains) are routed as they
   are.
 - **New chains:** a new chain gets an MPE input device only while the device plays all chains
@@ -505,6 +512,40 @@ here"** (decided 2026-12-20) routes the MPE input devices to one chain, from whe
 - **Also:** chain options' **"MPE input → this chain (shared / this chain only / off)"** (the same
   action, for keypad and encoder users), and the Qt CUIA **`MPE_INPUT_HERE`** (the active chain,
   or a chain id as its parameter).
+
+#### MPE devices
+
+**Any MIDI input can be an MPE controller** (2026-12-22, zynthian-stuff
+`results/2026-12-22-mpe-device-option-issues.txt`): the per-device option **"MPE device"** in the
+MIDI input options (Tk `zynthian_gui_midi_config`, Qt `zynqt/screens/routing.py`), next to "SysEx
+to chains"; the device list shows `≋` for it.
+
+- **Default:** off, on for the ease-mpe keygrids (by name: `mpe_device_default`). The setting is
+  kept by uid (`zynautoconnect.mpe_device_uids`, also while the device is away) and stored in the
+  MIDI capture state as **`"mpe_device"`** (snapshot and ZS3, as `zmip_sysex`; a state without it:
+  the default; a state for a device that is away applies when it comes).
+- **Marked:** the router gets its **lower zone** (`zmip_set_mpe_zones(zmip, 15, 0)`: master channel
+  1, members 2-16; the step ring's records carry `ZYNRING_MIDI_MPE` / `ZYNRING_MIDI_MASTER`, so the
+  B5 recording takes its notes per member channel); it is **MULTI** (no channel folding; the input
+  mode isn't offered while marked); "MPE input here" routes it. Switched: applied at once
+  (`set_mpe_device`), the routes with the next autoconnect pass (`apply_mpe_device`,
+  `route_zynseq_record_inputs`, `apply_mpe_chain_routes`). Unmarked: no zone, active chain mode.
+- **The MIDI master channel** (zyncoder `zynmidirouter.c`): **not applied to an MPE device's zone**.
+  zynthian drops its MIDI master channel from every input before routing; on an MPE device that is
+  the zone's master or a member channel, which then never reached the chains nor the recording.
+  An MPE controller's channels are its notes'; zynthian's master-channel functions (program change
+  to ZS3, CUIAs by note) come from other inputs. (Chosen over a warning: a warning leaves the
+  device broken; with the rule nothing to configure.) Other channels and inputs as before.
+- **The per-input channel rule** (zyncoder `zmop_set_route_chans_all`): a chain that takes MPE
+  (`chain.takes_mpe_input()`: per-note modulation with MPE controller input, or a synth with the
+  MPE flag) **keeps its own MIDI channel**; only the routes from the MPE devices (and from the UI
+  input, for screens that send MPE) pass **all their channels untouched**
+  (`chain.apply_mpe_routes`). Every other input reaches it on its channel, active chain /
+  multitimbral as any chain: a plain keyboard on another channel doesn't play it. Which MPE device
+  plays it is its route (above). Without an MPE device routed to it, it is a plain chain on its
+  channel. A chain on **ALL** channels keeps upstream's meaning: every channel from every input
+  (ALL is the explicit omni setting, also used for non-MPE multichannel play; set a channel for the
+  rule).
 
 ### "Add Modulator"'s destinations
 

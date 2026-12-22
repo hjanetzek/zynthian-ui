@@ -13,6 +13,7 @@
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 
 static atomic_int stop;
 static atomic_long cycles;
@@ -108,6 +109,25 @@ static void* router_thread(void* arg) {
 
 static double frand(unsigned* seed) {
     return (double)rand_r(seed) / RAND_MAX;
+}
+
+/* the ring changes (offline: each waits for the offline cycle that runs now, if one does; never for a moment
+   without one, this callback runs them back to back): how many, the longest, all together */
+static long ring_calls;
+static double ring_wait_max, ring_wait_total;
+
+static double now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
+}
+
+static void ring_call_done(double t0) {
+    double dt = now_ms() - t0;
+    ++ring_calls;
+    ring_wait_total += dt;
+    if (dt > ring_wait_max)
+        ring_wait_max = dt;
 }
 
 int main(int argc, char** argv) {
@@ -241,13 +261,21 @@ int main(int argc, char** argv) {
             zynmod_transport_info(&tp);
             zynmod_set_tempo(60.0 + frand(&seed) * 120.0, 1.0, 4);
             /* the clip lanes ring attached or detached, a Lanes modulator's counters */
+            double t0 = now_ms();
             zynmod_set_lane_ring(rand_r(&seed) % 4 ? &lane_ring : NULL);
+            ring_call_done(t0);
             /* the router ring attached to an expander (input or pair mode) or a MIDI input, or detached */
-            if (nx)
+            if (nx) {
+                t0 = now_ms();
                 zynmod_expander_set_ring(exps[rand_r(&seed) % nx], rand_r(&seed) % 4 ? &midi_ring.hdr : NULL,
                                          1 + (int)(rand_r(&seed) % 2));
-            if (nm)
+                ring_call_done(t0);
+            }
+            if (nm) {
+                t0 = now_ms();
                 zynmod_midi_in_set_ring(midis[rand_r(&seed) % nm], rand_r(&seed) % 3 ? &midi_ring.hdr : NULL);
+                ring_call_done(t0);
+            }
             if (nz) {
                 zynmod_lanes_stats ls;
                 zynmod_lanes_info(zms[rand_r(&seed) % nz], &ls);
@@ -264,6 +292,7 @@ int main(int argc, char** argv) {
     printf("ops %ld cycles %ld swaps %llu gen %u acked %u lane records %ld router records %ld\n", ops,
            atomic_load(&cycles), (unsigned long long)st.swaps, st.gen, st.acked_gen, atomic_load(&lane_records),
            atomic_load(&midi_records));
+    printf("ring calls %ld wait max %.1f ms total %.1f ms\n", ring_calls, ring_wait_max, ring_wait_total);
     zynmod_end();
     if (midi_ring.hdr.claimed)
         return 4;     /* a router ring cursor not given back */

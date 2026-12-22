@@ -497,3 +497,21 @@ def test_accept_loop_with_a_long_poll_interval_accepts_connections(caplog):
         while not any("failed" in r.getMessage() for r in caplog.records) and time.monotonic() < deadline:
             time.sleep(0.01)
     assert any("failed" in r.getMessage() for r in caplog.records)  # The connection reached the handler
+
+
+@pytest.mark.skipif("websocket_server" in STUBBED_MODULES,
+                    reason="needs the websocket-server package (stubbed by tests/bootstrap.py when missing)")
+def test_websocket_stop_ends_the_accept_loop_at_once():
+    """websocket_stop() (the Qt UI's exit) under the long poll interval: the loop ends at once, not after 3600 s"""
+    import socketserver
+    from zyngui.zynthian_websocket import zynthian_websocket_feedback
+    server = zynthian_websocket_server(host="127.0.0.1", port=0)
+    loop = threading.Thread(target=socketserver.BaseServer.serve_forever, args=(server, 3600), daemon=True)
+    loop.start()
+    time.sleep(0.1)
+    ui = SimpleNamespace(websocket_queue=SimpleQueue(), websocket_server=server)
+    stopper = threading.Thread(target=zynthian_websocket_feedback.websocket_stop, args=(ui,), daemon=True)
+    stopper.start()
+    stopper.join(3)
+    loop.join(3)
+    assert not stopper.is_alive() and not loop.is_alive()

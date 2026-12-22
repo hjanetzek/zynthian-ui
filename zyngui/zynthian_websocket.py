@@ -54,6 +54,7 @@ import json
 import logging
 import os
 import sys
+import socket
 import socketserver
 import threading
 from queue import SimpleQueue
@@ -190,6 +191,13 @@ class zynthian_websocket_feedback:
         """End the sender thread and close the server"""
         self.websocket_queue.put(None)
         if self.websocket_server:
+            try:
+                # serve_forever() polls with a 3600 s interval (upstream's 9db46e204: no idle wakeups) and
+                # closing the socket doesn't wake it: shutting the listening socket down does, so
+                # shutdown_gracefully() (its shutdown() waits for the loop) returns at once
+                self.websocket_server.socket.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
             try:
                 self.websocket_server.shutdown_gracefully()
             except Exception as e:

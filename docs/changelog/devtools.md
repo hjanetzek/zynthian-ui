@@ -8,6 +8,39 @@ devices, profiling, screenshots) and its docs. File-disjoint from the code stran
 an update commit below the docs snapshot (see [README.md](README.md)). Hashes here name commits of
 this branch.
 
+## 2026-12-22: VM owners and purposes, vm_new.sh --testing / --test-plugins / --factory-content, switch_ui.sh on Arch, dev-integrate.sh, CI against the fork's zyncoder (ease / testing), clangd and Pyright config, tools/README.md (phase 2 of the 2026-12-22 tomita rebase, from dev)
+
+- `d3bd98c63` VM tools: descriptive names, an owner and a purpose for every new VM
+- `a5350792c` VM tools: owner and purpose from qemu_compare.sh, test_vm.sh and the base work VMs
+- `312717914` docs: qemu-testing.md: VM names, owners and purposes; list and idle
+- `8a867b0b3` docs: test-vm.md, tests/README.md, zynthianos-vm.md: VM owners and purposes
+- `6ef45ab94` VM tools: VM_PURPOSE as --purpose's default too, as arch-builds' vm.sh (eecf0ca)
+- `2f4634b39` rescan_plugins.sh --vm NAME: the VM, not this desktop
+- `f0d151778` docs: the forks' branch nura is ease now (zyncoder, zynthian-webconf)
+- `bb6ab4651` vm_new.sh: --testing and testing NAME install arch-builds' testing packages (Arch)
+- `294507659` docs: vm_new.sh --testing for UI checks of dev work; why test_vm.sh has none
+- `f8b9a12c2` vm_new.sh --testing: anton-ctrl from arch-builds' anton-ctrl-testing repository too
+- `92ab55e18` dev-integrate.sh: feature branches onto dev with their name kept (git notes features)
+- `2252adb22` dev-integrate.sh: feature markers (feature/NAME branches) instead of git notes
+- `fc696c59a` clangd and Pyright config for editors and Claude Code's code intelligence
+- `a4a5cddd7` Pyright: typeCheckingMode off (syntax errors and undefined names), as ruff
+- `808f2d70b` sync_ui.sh -h: it deploys the checkout it lives in, not the current directory
+- `1273cbb22` tools: README with the scripts by category; new scripts go into category subdirectories
+- `fba9a3689` CI: build the native router from zyncoder's tomita branch (moved here from strand upstream, where it was `0d91c01c7`: the workflow is devtools')
+- `81f255c05` CI: build the native libraries against the fork's zyncoder (ease), as the packages
+- `d1f8ec827` CI: zyncoder testing for dev/testing, ease for main and the strand PRs
+- `484b4ffb9` switch_ui.sh: Arch and Nura, zyncoder along with the UI
+- `a5aa11323` docs: switch_ui.sh on Arch, zyncoder-testing in the testing packages
+- `0ab6ebd8f` switch_ui.sh: away from testing also blocks zynthian-ui-testing on Nura
+- `89bae97f7` tools/vm_new.sh: --test-plugins and --factory-content (Arch and Nura)
+- `0da62515a` tools/vm_common.sh: the test plugins' Nura versions: package names only
+- `c6d03b0f4` tools/vm_new.sh: count the factory content from its -l list only
+- `884533fad` docs: test VMs' test plugins and factory content (vm_new.sh --test-plugins, --factory-content)
+- `3dcac38c6` tools/vm_new.sh: --factory-content's help: the measured time
+- `16d8d6b73` gitignore: agent worktrees in .claude/worktrees
+- `afdafdc08` test_vm.sh: zyncoder and zynthian-data next to the main checkout too
+- `020ae56d7` gitignore: the agent worktrees entry after the editor entries
+
 ## 2026-12-18: ZynthianOS VMs: versioned bases and overlays (vm_base.sh / vm_new.sh --distro zynthianos), zynthianos_vm.sh --vm NAME, zynctl.sh via webconf, KasmVNC, docs
 
 - `6645a209a` vm_common.sh: distro zynthianos, its base dir and port allocator

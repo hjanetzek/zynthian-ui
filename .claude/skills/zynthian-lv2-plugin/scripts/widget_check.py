@@ -29,6 +29,8 @@ Checks (FAIL = exit code 1):
   - monitor changes update the canvas (WARN if a monitor change draws nothing)
   - gestures: press/drag/release/wheel on every bound item and on a grid over the canvas don't raise and
     leave the controls in range; zynpot_cb/switch hooks (if defined) don't raise
+  - UP/DOWN navigation: a widget that handles cuia_arrow_up/down must list them in short_bold_cuias (short push =
+    subsection, bold push = section; FAIL otherwise), and the handlers must not raise with None, ["S"] and ["B"]
   - hidden widget: update() makes zero canvas calls
 """
 
@@ -45,6 +47,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 # Widget area (width, height) of the control view for each layout. V5/Z2: widget in column 0, controls column at
 # the right (rows 4). V4: widget in the centre column, controls at both sides (rows 2).
+# The "-full" sizes are the fullscreen mode: same heights, but the controls are hidden, so the widget gets the width.
 SIZES = {
     "z2-800x480": ("Z2", 590, 430),
     "z2-800x480-keypad": ("Z2", 470, 350),
@@ -52,6 +55,13 @@ SIZES = {
     "v4-800x480": ("V4", 434, 440),
     "v4-480x320": ("V4", 258, 288),
     "v4-320x240": ("V4", 170, 210),
+    # Fullscreen widget (processor option): the controllers sidebar is hidden, the widget gets the whole width
+    "z2-800x480-full": ("Z2", 800, 430),
+    "z2-800x480-keypad-full": ("Z2", 800, 350),
+    "z2-1280x720-full": ("Z2", 1280, 650),
+    "v4-800x480-full": ("V4", 800, 440),
+    "v4-480x320-full": ("V4", 480, 288),
+    "v4-320x240-full": ("V4", 320, 210),
 }
 LAYOUTS = {
     "Z2": {'name': 'Z2', 'columns': 2, 'rows': 4, 'ctrl_pos': [(0, 1), (1, 1), (2, 1), (3, 1)], 'list_pos': (0, 0),
@@ -1143,6 +1153,8 @@ class Harness:
                     if self.guard(f"{self.tag}: switch({i}, '{t}')", w.switch, i, t):
                         return
             done.append("switch")
+        if self.check_arrows():
+            done.append("UP/DOWN")
         if hasattr(w, "update_wsleds"):
             leds = Recorder("wsleds", self.log)
             if self.guard(f"{self.tag}: update_wsleds([0, 1, 2])", w.update_wsleds, [0, 1, 2]) is None:
@@ -1152,6 +1164,48 @@ class Harness:
             self.guard(f"{self.tag}: update() after hooks", self.refresh)
             self.base_count = self.item_count()
             self.ok(f"{self.tag}: hooks {', '.join(done)} raise nothing")
+
+    def check_arrows(self):
+        """UP/DOWN navigation: short push = subsection, bold = section, through short_bold_cuias (required)
+
+        zynthian calls the CUIAs of short_bold_cuias on release with the parameter "S" or "B", and bypasses their
+        push action (and its auto-repeat). A widget that handles the arrows any other way (it can't tell a short
+        push from a bold one: the push action fires on press) is wrong.
+        """
+        w = self.widget
+        handlers = {d: getattr(w, f"cuia_arrow_{d}", None) for d in ("up", "down")}
+        handlers = {d: f for d, f in handlers.items() if callable(f)}
+        try:
+            cuias = getattr(w, "short_bold_cuias", ())
+        except Exception:
+            traceback.print_exc()
+            self.fail(f"{self.tag}: short_bold_cuias raises (see the traceback)")
+            return False
+        if not isinstance(cuias, (tuple, list)) or any(not isinstance(c, str) or c != c.lower() for c in cuias):
+            self.fail(f"{self.tag}: short_bold_cuias must be a tuple of lower case CUIA names, "
+                      f"e.g. ('arrow_up', 'arrow_down'), not {cuias!r}")
+            return False
+        for side in ("left", "right"):
+            if callable(getattr(w, f"cuia_arrow_{side}", None)):
+                self.warn(f"{self.tag}: cuia_arrow_{side}: LEFT/RIGHT belong to zynthian (chain navigation)")
+        if handlers and not all(f"arrow_{d}" in cuias for d in handlers):
+            self.fail(f"{self.tag}: the widget handles {', '.join('cuia_arrow_' + d for d in handlers)} but doesn't list "
+                      f"it in short_bold_cuias: UP/DOWN navigate with short pushes (subsections) and bold pushes "
+                      f"(sections), which only exist on release (references/zynthian-widget.md, 'UP/DOWN navigation')")
+            return False
+        for cuia in cuias:
+            if not callable(getattr(w, f"cuia_{cuia}", None)):
+                self.fail(f"{self.tag}: short_bold_cuias lists '{cuia}' but the widget has no cuia_{cuia}()")
+                return False
+        for cuia in cuias:
+            func = getattr(w, f"cuia_{cuia}")
+            for params in (None, ["S"], ["B"]):
+                if self.guard(f"{self.tag}: cuia_{cuia}({params})", func, params):
+                    return False
+        if cuias:
+            self.guard(f"{self.tag}: update() after UP/DOWN", self.refresh)
+            self.base_count = self.item_count()
+        return bool(cuias)
 
     def check_hidden(self):
         w = self.widget

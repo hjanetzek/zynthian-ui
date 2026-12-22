@@ -93,6 +93,29 @@ class zynthian_gui_processor_options(zynthian_gui_selector_info):
                                ["Remove CC bindings from all parameters in this processor.", "delete_presets.png"]))
         self.list_data.append((self.midi_restore, None, "Restore MIDI-learn Defaults",
                                ["Clear all CC bindings in this processor and re-apply its engine's default bindings.", "delete_presets.png"]))
+
+        # Allow engine custom GUI (widget)
+        engine = self.processor.engine
+        if engine.custom_gui_fpath:
+            if engine.get_custom_gui_allow():
+                self.list_data.append((self.toggle_custom_gui_allow, None, "\u2612 Custom GUI widget",  ["Load a custom GUI widget for this processor's engine.", "widget.png"]))
+                # Several widgets available: choose one of them (exclusive)
+                if engine.get_custom_gui_fullscreen():
+                    self.list_data.append((self.toggle_custom_gui_fullscreen, None, "    \u2612 Fullscreen widget",
+                                           ["The widget uses the whole screen, hiding the controllers.", "widget.png"]))
+                else:
+                    self.list_data.append((self.toggle_custom_gui_fullscreen, None, "    \u2610 Fullscreen widget",
+                                           ["The widget uses the whole screen, hiding the controllers.", "widget.png"]))
+                widgets = engine.get_custom_gui_widgets()
+                if len(widgets) > 1:
+                    current = engine.get_custom_gui_widget()
+                    for widget in widgets:
+                        mark = "\u25c9" if widget['uri'] == current else "\u25cb"
+                        self.list_data.append((self.select_custom_gui_widget, widget['uri'], f"    {mark} {widget['label']}",
+                                               ["Use this custom GUI widget for this processor's engine.", "widget.png"]))
+            else:
+                self.list_data.append((self.toggle_custom_gui_allow, None, "\u2610 Custom GUI widget",  ["Load a custom GUI widget for this processor's engine.", "widget.png"]))
+
         #self.list_data.append((self.control_view, None, "Control View"))
         # Processor info
         self.list_data.append((self.show_details, None, "Info", ["Show information about this processor.", "info.png"]))
@@ -216,6 +239,19 @@ class zynthian_gui_processor_options(zynthian_gui_selector_info):
 
     def control_view(self):
         self.zyngui.chain_control(hmode=self.zyngui.SCREEN_HMODE_REPLACE)
+
+
+    def toggle_custom_gui_allow(self):
+        self.processor.engine.toggle_custom_gui_allow()
+        self.update_list()
+
+    def toggle_custom_gui_fullscreen(self):
+        self.processor.engine.toggle_custom_gui_fullscreen()
+        self.update_list()
+
+    def select_custom_gui_widget(self, uri):
+        self.processor.engine.set_custom_gui_widget(uri)
+        self.update_list()
 
     # FX-Chain management
 

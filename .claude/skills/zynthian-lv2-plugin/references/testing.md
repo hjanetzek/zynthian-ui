@@ -67,6 +67,8 @@ when the generators' layout is kept (`../spec.json`, `../ports.json`); a built-i
 Sizes: Z2/V5 (rows 4: 590×430, 470×350 with the keypad, 950×650 at 1280×720) and V4 (rows 2: 434×440, 258×288,
 170×210), each layout with a fresh widget; `--sizes z2-800x480,v4-480x320` for a subset. `-v` prints item counts,
 the controls changed by gestures and the full tracebacks.
+Each layout also runs at the fullscreen sizes (`-full`: 800×430, 800×350, 1280×650 on Z2; 800×440, 480×288, 320×210
+on V4), where the controllers sidebar is hidden and the widget gets the whole width.
 
 **Fixtures**, for widgets that need more than a plain jalv processor (engine-specific attributes, several
 processors sharing an engine, custom control pages): `--fixture fixture.py` with `setup(h)` (called for each layout
@@ -75,6 +77,9 @@ for controls, `proc.zctrl_screens` for pages, `h.processors` / `h.processor`) an
 assertions with `h.fail()` / `h.warn()`; `h.log` has the calls to `zyngui`, `zynsigman` and the engine, e.g. a tap
 that must call `zyngui.chain_control`). A FAIL ending in "not in the fake processor/engine" means the widget uses an
 attribute the fake lacks: add it in a fixture.
+
+Worked example: `scripts/fixtures/pianoteq/` (the real engine page builder on recorded parameter lists, for the
+Pianoteq widget; the run command is in its docstring). Copy it as the starting point for another engine widget.
 
 Limits: Tk geometry is approximated (text width = 0.6 × size per character), so it doesn't judge layout or looks:
 `shot` on the device does. PIL/`ImageTk`, OpenGL and real fonts aren't faked.

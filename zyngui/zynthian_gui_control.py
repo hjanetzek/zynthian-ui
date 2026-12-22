@@ -58,6 +58,7 @@ class zynthian_gui_control(zynthian_gui_selector):
 
         self.widgets = {}
         self.current_widget = None
+        self.widget_fullscreen = False  # True while a fullscreen widget hides the sidebar
         self.widget_zctrl = None
 
         self.screen_info = None
@@ -321,9 +322,15 @@ class zynthian_gui_control(zynthian_gui_selector):
     def show_widget(self, processor):
         self.purge_widgets()
 
-        # Widget files can be added, removed or updated while running
-        processor.engine.refresh_custom_gui()
-        module_path = processor.engine.custom_gui_fpath
+        custom_gui_allowed = processor.engine.get_custom_gui_allow()
+        if custom_gui_allowed:
+            # Widget files can be added, removed or updated while running
+            processor.engine.refresh_custom_gui()
+            module_path = processor.engine.custom_gui_fpath
+            fullscreen = bool(module_path) and processor.engine.get_custom_gui_fullscreen()
+        else:
+            module_path = None
+            fullscreen = False
         if not module_path:
             if self.screen_type:
                 module_path = f"/zynthian/zynthian-ui/zyngui/zynthian_widget_{self.screen_type}.py"
@@ -333,6 +340,8 @@ class zynthian_gui_control(zynthian_gui_selector):
 
         module_name = Path(module_path).stem
         if module_name.startswith("zynthian_widget_"):
+            if not custom_gui_allowed or module_path != processor.engine.custom_gui_fpath:
+                fullscreen = False  # Only custom widgets can be fullscreen
             module = self.load_widget_module(module_path)
             if module is None:
                 self.zyngui.after_idle(self.hide_widgets)
@@ -366,18 +375,28 @@ class zynthian_gui_control(zynthian_gui_selector):
                     self.zyngui.after_idle(self.hide_widgets)
                     return
 
+            # If the user chose another widget for this processor, the previous one must give back what it changed,
+            # as the control pages, before this one binds to the processor. O(1): only when the widget changed.
+            previous_name = getattr(processor, "zyngui_widget_name", None)
+            if previous_name != widget_name:
+                previous = self.widgets.get(previous_name)
+                if previous is not None and getattr(previous, "processor", None) is processor:
+                    previous.hide()
+                processor.zyngui_widget_name = widget_name
+
             # Configure widget's processor
             self.widgets[widget_name].set_processor(processor)
 
             # Display widget
-            self.zyngui.after_idle(self.display_widget, widget_name)
+            self.zyngui.after_idle(self.display_widget, widget_name, fullscreen)
 
         else:
             self.zyngui.after_idle(self.hide_widgets)
 
     # Display widget and hide other ones
-    def display_widget(self, widget_name):
+    def display_widget(self, widget_name, fullscreen=False):
         # Display widget and hide other ones
+        self.set_widget_fullscreen(fullscreen)
         for k, widget in self.widgets.items():
             if k == widget_name:
                 self.listbox.grid_remove()
@@ -394,8 +413,19 @@ class zynthian_gui_control(zynthian_gui_selector):
                 widget.grid_remove()
                 widget.hide()
 
+    def set_widget_fullscreen(self, fullscreen):
+        """Use the whole screen for the widget, hiding the controllers sidebar (both sides on V4), or restore it.
+        Only restores what it hid: a sidebar hidden by the user (CUIA) stays hidden."""
+        if fullscreen and not self.widget_fullscreen:
+            self.widget_fullscreen = True
+            self.show_sidebar(False)
+        elif not fullscreen and self.widget_fullscreen:
+            self.widget_fullscreen = False
+            self.show_sidebar(True)
+
     # Hide all widgets
     def hide_widgets(self):
+        self.set_widget_fullscreen(False)
         for k, widget in self.widgets.items():
             widget.grid_remove()
             widget.hide()
@@ -701,7 +731,22 @@ class zynthian_gui_control(zynthian_gui_selector):
     # CUIA => Pass CUIA to widget
     # --------------------------------------------------------------------------
 
+    def move_processor(self, step):
+        """Select the next (step 1) or previous (step -1) processor of the chain, stopping at the ends"""
+        curproc = self.get_current_processor()
+        if curproc not in self.processors:
+            return False
+        index = self.processors.index(curproc) + step
+        if 0 <= index < len(self.processors):
+            self.select_processor(self.processors[index])
+        return True
+
     def callable_ui_action(self, cuia, params=None):
+        # Long push of UP/DOWN (only for views that take short/bold pushes, see zynthian_gui): previous/next
+        # processor of the chain, whatever the widget
+        if cuia in ("ARROW_UP", "ARROW_DOWN", "arrow_up", "arrow_down") and params \
+                and str(params[0]).upper() == "L":
+            return self.move_processor(-1 if cuia.lower() == "arrow_up" else 1)
         if self.current_widget:
             logging.debug("CUIA '{}' => {}".format(cuia, params))
             # Try widget-defined specific cuia function
@@ -715,6 +760,11 @@ class zynthian_gui_control(zynthian_gui_selector):
                 if callable(cuia_func):
                     return cuia_func(params)
         return False
+
+    @property
+    def short_bold_cuias(self):
+        """CUIAs of the push switches that the current widget wants as short/bold pushes (see zynthian_gui)"""
+        return getattr(self.current_widget, "short_bold_cuias", ())
 
     def get_alt_mode(self):
         return self.alt_mode

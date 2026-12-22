@@ -60,7 +60,8 @@ Lifecycle and hooks (base class and `zyngui/zynthian_gui_control.py`):
 | `show()` / `hide()` | Shown/hidden | `self.shown` |
 | `zynpot_cb(i, dval)` | Knob turned | Return True to consume it (otherwise the knob moves its controller) |
 | `switch(i, t)` | Switch pushed (`t`: S/B/L) | Return True to consume |
-| `cuia_<name>(params)` | Any CUIA while the widget is current | Return True to consume (e.g. `cuia_arrow_up`) |
+| `cuia_<name>(params)` | Any CUIA while the widget is current | Return True to consume. UP/DOWN: see "UP/DOWN navigation" below |
+| `short_bold_cuias` | Class attribute or property (tuple) | `("arrow_up", "arrow_down")`: UP/DOWN arrive on release as short/bold pushes |
 | `update_wsleds(leds)` | V5 LED refresh | Optional |
 | `hide_on_select_mode()` | Select mode | Return False to keep it visible while browsing pages |
 
@@ -88,6 +89,23 @@ Performance (it runs on a Raspberry Pi, at ~30 fps, in the UI thread):
 - No `delete()`/`create_*()` per tick, no images regenerated per tick, no threads, no file I/O.
 - Avoid work when nothing changed (compare with the last drawn value).
 
+## Fullscreen (required)
+
+Every widget **must work fullscreen**. The processor options have a "Fullscreen widget" checkbox, shown under
+"Custom GUI widget" and saved as a global preference of the plugin (`custom_gui_fullscreen` in
+`$ZYNTHIAN_CONFIG_DIR/engine_prefs.json`). When it is on, the control view hides the controllers sidebar while
+the widget is shown (the right column on Z2/V5, both side columns on V4) and the widget gets the whole screen width;
+the sidebar comes back when the widget is hidden (select mode, another processor, widget off).
+
+- Nothing to implement: the widget is just resized, so lay out from `self.width`/`self.height` in `on_size` and don't
+  assume the narrow size (Z2: 590 → 800 px, V4: 434 → 800 px at 800×480). Don't use `self.wide`/`self.rows` to
+  choose a layout.
+- The widget must show everything it needs without the sidebar: the encoders and switches still work (they act on the
+  current page's four controllers), but their values are no longer drawn by the sidebar, so the widget should show
+  them (the control values are already visible in a good widget).
+- `widget_check.py` runs every size also in fullscreen (`z2-…-full`, `v4-…-full`): look at those sizes too
+  (`zyn_device.sh shot` with the option on).
+
 ## Touch ergonomics (soft guidance)
 
 Guidelines, not rules: follow them unless the plugin has a good reason not to, and tell the user when you don't.
@@ -108,9 +126,97 @@ Sizes are for the 800×480 display; scale them with `zynthian_gui_config.display
   digits above; 0.1 dB).
 - **Readable at arm's length**: text ≥ ~11 px high on 800×480, high contrast (zynthian colours), nothing important
   in colour alone (a meter in the warning zone also changes shape or shows the value).
+- **Long labels wrap in two lines, they don't shrink the font.** Sizing the font so the longest label fits on one line
+  makes the whole panel tiny when one name is long ("Reverb Early Reflections"). Fit each label in one line, else in
+  two lines split at a space (most even split), and take the biggest font in which all of them fit: two lines only
+  when the row is tall enough for them, and the shrinking font only as the last resort. See `wrap_label()` /
+  `fit_labels()` in `zyngui/zynthian_widget_pianoteq.py`. Check the smallest layouts (V4 480×320 and 320×240) too.
 - **The knobs are the precise input**: touch is for choosing and coarse moves; anything that needs fine control
   must also be reachable from the knobs (next section).
 - Half-height widgets (see Height) leave the page list visible: often enough for simple widgets.
+
+## UP/DOWN navigation: short = subsection, bold = section (the default, required)
+
+A widget with more than one section (tabs, pages, views) navigates them with the **UP/DOWN** keys the zynthian way:
+
+| Push | Moves between | Example |
+|---|---|---|
+| **short** | **subsections**: the next/previous item, carrying on into the adjacent section at its ends | the next panel/group of the page, the next control page of the tab |
+| **bold** | **sections**: the next/previous section | the next/previous tab or page |
+
+A widget with a single section needs nothing. With two levels, short is the finer one and bold the coarser. LEFT/RIGHT
+are not used: zynthian keeps them for chain navigation. The **long** push is reserved: while a widget takes short/bold
+pushes, UP/DOWN long move to the previous/next **processor of the chain** (stopping at the ends), handled by the
+control view before the widget, which only ever gets `"S"` and `"B"`. Don't use it for anything else.
+
+**The short push must carry on across sections.** After the **last** subsection of a section, a short DOWN goes to the
+**first** subsection of the **next** section; before the **first** one, a short UP goes to the **last** subsection of the
+**previous** section. So short pushes alone walk through the whole widget, in the order it is drawn, like the default
+page navigation does (it is the same as stepping through the control pages). **Don't rotate inside the current
+section** (the last subsection must not jump back to the first one). At the very first/last subsection of the widget
+a short push does nothing (no wrap): this is what `zynthian_widget_pianoteq.py` and the KR-106 widget do. The bold
+push is the shortcut: it jumps to the first subsection of the adjacent section.
+
+**Don't build this from the default push action.** The arrows are wired as *push* actions: they fire when the button
+is pressed, before it's known whether the push will be short or bold, and they auto-repeat while held. A widget that
+needs both must take the push action over, which means waiting for the release and giving up auto-repeat. zynthian
+does it for you when the widget lists the CUIAs in `short_bold_cuias`:
+
+```python
+class zynthian_widget_foo(zynthian_widget_base.zynthian_widget_base):
+
+    # UP/DOWN reach the widget on release, as cuia_arrow_up(["S"]) / (["B"]): no push action, no auto-repeat
+    short_bold_cuias = ("arrow_up", "arrow_down")
+
+    def arrow(self, step, params):
+        if params and str(params[0]).upper() == "B":
+            return self.move_section(step)      # bold: first subsection of the adjacent section
+        # short (or None: a keyboard arrow, which has no bold): next/previous subsection, carrying on into the
+        # adjacent section after the last/before the first one, and stopping at the ends of the widget
+        subs = self.subsections(self.section)
+        pos = self.subsection + step
+        if 0 <= pos < len(subs):
+            return self.select_subsection(pos)
+        if 0 <= self.section + step < len(self.sections):
+            self.move_section(step)
+            if step < 0:                        # going up: the last subsection of the previous section
+                self.select_subsection(len(self.subsections(self.section)) - 1)
+        return True
+
+    def cuia_arrow_up(self, params=None):
+        return self.arrow(-1, params)
+
+    def cuia_arrow_down(self, params=None):
+        return self.arrow(1, params)
+```
+
+- Keep the CUIA names in lower case. Return True when the push was used, **False to let zynthian do its default**
+  (the next/previous control page). A widget that has no subsections just returns False for the short push: the
+  default moves one control page and the widget follows (see the next section).
+- **Keep the control view's page in sync**: a move that changes the page the knobs drive calls `show_page()` (next
+  section). Moving to a new section selects its **first** subsection.
+- **At the ends of the widget** the short push stops (no wrap). The bold push may wrap (the KR-106 widget does) or
+  stop (Pianoteq does): say which in the help page.
+- If the widget sometimes shows something else (native controller pages, a dialog, MIDI learn), make
+  `short_bold_cuias` a property that returns `()` then, so the default push and auto-repeat come back:
+
+  ```python
+  @property
+  def short_bold_cuias(self):
+      return ("arrow_up", "arrow_down") if self.custom_panel_visible() else ()
+  ```
+- **Don't emulate it**: no double tap, no timers, no "second press within N ms", no hold detection, no rolling back
+  a provisional move. A widget that needs one of these is missing `short_bold_cuias`.
+- The touch targets (tabs, panels) do the same moves, so the three inputs agree: tap a tab = bold to that section,
+  tap a panel = short to that subsection.
+- Mention it in the help page: "UP/DOWN: short = next group (carries on into the next page), bold = next page".
+
+Examples: `zynthian_widget_pianoteq.py` (tabs = sections, control pages = subsections), the KR-106 widget (pages =
+sections, encoder groups = subsections).
+Test: `widget_check.py` calls the handlers with `None`, `["S"]` and `["B"]` and fails when a widget handles the
+arrows without `short_bold_cuias`. On the device, UP/DOWN need the wiring to have the arrows as push actions (V5)
+or short/bold actions (Z2); `zynctl.py ZYNSWITCH:<n>,P wait:450 ZYNSWITCH:<n>,R` is a bold push (the arrows are
+switches 17 (UP) and 21 (DOWN) on V5: `CUSTOM_SWITCH_<k>` is switch `k+3`).
 
 ## Encoders and widget in sync, both ways
 
@@ -203,7 +309,20 @@ Vocabulary: `http://zynthian.org/ns/lv2/zyngui#` (ontology bundle `zynthian-ui/l
 - Locations (all in `LV2_PATH`): built-in widgets `zynthian-ui/lv2/` (zynthian-ui commits), user widgets
   `/zynthian/zynthian-plugins/lv2-widgets/` (published as zynthian packages, category Widgets), plugins
   `/zynthian/zynthian-plugins/lv2/`.
-- Precedence: highest supported `zyngui:apiVersion`, then user widgets (files outside zynthian-ui) over built-in.
+- **Promoting a user widget to built-in** (it is then shipped with zynthian-ui): copy the bundle to
+  `zynthian-ui/lv2/<symbol>.zyngui.lv2/` (manifest, module, help page), drop `/user/` from the widget UI URI
+  (`http://zynthian.org/plugins/zyngui/<symbol>#<symbol>`), keep the module name unless it clashes with another
+  widget of the same plugin, and remove the user copy from `lv2-widgets` (else it is listed twice).
+  `tests/integration/test_builtin_widget_bundles.py` checks every bundle in `lv2/`.
+- **Several widgets for the same plugin** are fine (LV2 allows any number of UIs per plugin). zynthian lists them
+  sorted by highest supported `zyngui:apiVersion`, then user widgets (files outside zynthian-ui) before built-in ones,
+  then by URI: the first one is the default. With the processor option "Custom GUI widget" enabled, the processor
+  options list them (a `rdfs:label` on the widget UI is the name shown, else it is derived from the end of its URI)
+  and the user checks one, exclusively. The flag and the choice are global preferences of the plugin, saved in
+  `$ZYNTHIAN_CONFIG_DIR/engine_prefs.json` (`zyngine/zynthian_engine_prefs.py`), not in snapshots. Custom widgets are
+  **off by default on V4 layouts and on displays smaller than 800×480** (`zynthian_gui_config.custom_widgets_by_default`):
+  there the user enables them in the processor options. Give your
+  widget a label: `<WIDGET_UI_URI> rdfs:label "native dexed" .`
 - Several plugins sharing one widget: list several `ui:ui` triples to the same UI.
 
 ## Help page
@@ -227,5 +346,6 @@ of controls does, tips.
 
 - `zyngui/zynthian_widget_base.py`, `zyngui/zynthian_gui_control.py` (`show_widget`, `load_widget_module`,
   `plot_zctrls`), `zyngine/zynthian_engine_jalv.py` (`get_custom_gui_fpath`, `refresh_custom_gui`,
-  `get_monitors_dict`), `zyngine/zynthian_lv2.py` (`get_plugin_zyngui_widget`, `check_lv2_changes`,
-  `get_plugin_ports`).
+  `get_monitors_dict`), `zyngine/zynthian_lv2.py` (`get_plugin_zyngui_widgets`, `check_lv2_changes`,
+  `get_plugin_ports`), `zyngine/zynthian_engine.py` (`get_custom_gui_allow/fullscreen/widget`),
+  `zyngine/zynthian_engine_prefs.py` (the saved preferences), `zyngui/zynthian_gui_processor_options.py`.

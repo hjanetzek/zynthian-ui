@@ -152,11 +152,28 @@ Bring-up: `init_zynmidirouter()` (`zyncoder/zynmidirouter.c:64`) → `init_zynmi
 per MIDI chain; 16 `mod_out` (MOD-UI); 17 `step_out` (what zynseq records); 18 `ctrl_out` (controller
 feedback, unconnected, see below); 19–42 `ZMOP_DEV0..23` = `dev{n}_out` to hardware.
 
-**The step ring** (zyncoder `zynring.h`, `zmop_get_step_ring()`): every event the router sends to
+**zynring v2** (zyncoder `zynring.h`, `ZYNRING_VERSION 2`, 2026-12-22; the note-ids design, zynthian-stuff
+`research/2026-12-22-note-ids-design.md` §3): a lock-free ring of fixed-size records, one producer and up to
+`ZYNRING_READERS` (4) readers. The header (128 bytes: the producer's cache line, then the readers') has a cursor per
+reader: a reader claims one (`zynring_claim`, a CAS on `claimed`), which makes it live (`live`) at the current write
+index, reads `[zynring_read_index(r, c), zynring_written(r))` and releases what it is done with
+(`zynring_release(r, c, index)`), and gives it back with `zynring_unclaim`. The producer writes only while some
+cursor is live; its free space is the slowest live cursor's; full: the newest record is dropped (`dropped`). The
+**watchdog**: the producer calls `zynring_watchdog()` once per cycle; a live cursor that holds unread records and
+released none for `stall_cycles` calls is evicted (live bit cleared, `evicted` counted), so a reader whose client
+hangs can't fill the ring for the others. The cursor stays claimed; its reader calls `zynring_resume()` at the start
+of each cycle (1: it had been evicted, records were lost; live again at the write index). The router sets the limit
+to 1 s (sample rate / period). The MIDI record `zynring_midi` (32 bytes): `frame`, `id` and `parent` (note ids,
+`origin << 28 | counter`, 0 for now: later steps of the design), `zmip` (the source input), `zmop` (the router output
+it went to), `flags` (`ZYNRING_MIDI_MPE` / `_MASTER` for MPE devices marked by `zmip_set_mpe_zones()`, `_DERIVED` for
+the tuning bend, `_STANDIN`, `_UMP` reserved), `size`, `src_chan` and `src_key` (the channel and key at the source,
+before the active chain's / zmop's channel translation and the transpose; `ZYNRING_MIDI_NONE` for none), up to 8
+data bytes as they go out. No v1 reader is kept.
+
+**The step ring** (`zmop_get_step_ring()`): every event the router sends to
 `step_out` (its routes and filters as for the port, and the `zynstep_send_*` direct events) also goes
-into a lock-free SPSC ring of 16-byte frame-stamped records (the JACK frame, the source zmip, flags
-`ZYNRING_MIDI_MPE` / `ZYNRING_MIDI_MASTER` for MPE devices marked by `zmip_set_mpe_zones()`, up to 8
-bytes), also while `step_out` is unconnected, but only while a reader is attached. zynseq reads it
+into a zynring v2 of `zynring_midi` records (zmop `ZMOP_STEP`), also while `step_out` is unconnected, but only
+while a reader's cursor is live. zynseq reads it with a cursor of its own
 (`setRecordRing()`, handed over by the state manager after creating zynseq) for pattern recording,
 step entry and song select; it has no MIDI input port. So `zynseq:output → step_in` is the only JACK
 edge between the two: every server runs zynseq before the router in one cycle (no feedback edge, no
@@ -167,18 +184,20 @@ its loop). `step_out` stays a JACK port (webconf's MIDI log listens there). Copi
 Real-time capture keeps a tracker per held note keyed by (source zmip, channel, note), so MPE member
 channels and two devices stay apart; the lane recording (clip lanes B5, `zynlibs/zynseq/lanerecord.h`)
 writes the notes' expression samples from the same records into a second zynring (the capture ring, read by
-the Python worker `lanerecord.py`), and reads the worker's sampled values from a third (the value ring).
+the Python worker `lanerecord.py`), and reads the worker's sampled values from a third (the value ring); each has one
+reader cursor and no watchdog.
 
 **The output rings** (`zmop_get_out_ring(izmop)`, `zmop_get_out_ring_info()`, 2026-12-22): one per chain zmop
-(`ZMOP_CH0..ZMOP_MOD`, `NUM_ZMOP_OUT_RINGS`), the same 16-byte records. Each gets what the router writes to that
+(`ZMOP_CH0..ZMOP_MOD`, `NUM_ZMOP_OUT_RINGS`), the same zynring v2 records. Each gets what the router writes to that
 zmop's JACK output, as it goes there (after the channel filter or translation, note range, transpose and the tuning
-bend: `zmop_push_event_tr`), with the source zmip, and the zmop's direct sends (`ZYNRING_MIDI_NO_ZMIP`); no SysEx.
-Written only while a reader is attached (a bit per zmop, read once per cycle), then also while the port is
+bend: `zmop_push_event_tr`), with the source zmip, the zmop, the source channel and key, and the zmop's direct sends
+(`ZYNRING_MIDI_NO_ZMIP`); no SysEx. Written only while a reader's cursor is live (a bit per zmop, taken once per
+cycle after the watchdog ran), then also while the port is
 unconnected; without a reader the port output is unchanged. The router processes every chain zmop, connected or
 not (its MIDI activity bit, note state, transpose and bend tracking follow its routes): only the JACK write without
 a connection and the ring write without a reader are skipped. Static, initialised once in
-`init_jack_midi` (as the step ring). The reader: **zynsmf's recording** (one reader per ring; the note-ids design,
-zynthian-stuff `research/2026-12-22-note-ids-design.md` §3.2, plans several cursors for the expander too). The
+`init_jack_midi` (as the step ring). The readers: **zynsmf's recording** (a cursor per ring while it records); the
+note-ids design plans the expanders (zynmod) as further readers, each with its own cursor. The
 record type is one typedef (`zmop_ring_record`) and one push (`zmop_ring_push`) for both rings in
 `zynmidirouter.c`.
 

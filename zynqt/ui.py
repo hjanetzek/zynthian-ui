@@ -1949,7 +1949,7 @@ class ZynUI(QObject, zynthian_websocket_feedback):
                             if i >= 4:
                                 # a V5 knob's push down: a momentary controller held (_zynpot_push)
                                 self._cuiaRequested.emit("_zynpot_push", [zpi, i, 1])
-                        elif self._push_action(i):
+                        elif self._push_action(i) and not self._wants_short_bold(self._push_action(i)):
                             # A push action (zynthian_gui.zynswitch_push): now, repeated while held
                             self._cuiaRequested.emit("_zynswitch", [i, "P"])
                             repeating[i] = repeat_delay
@@ -2109,6 +2109,16 @@ class ZynUI(QObject, zynthian_websocket_feedback):
             return None
         return (self.alt_mode and config.get("AP")) or config.get("P")
 
+    def _wants_short_bold(self, cuia):
+        """True if the current screen wants the short and bold pushes of the switches whose push
+        action is cuia (zynthian_gui.screen_wants_short_bold): the screen lists the CUIA in its
+        short_bold_cuias (lower case names; chain control: its widget's). The push action and its
+        auto-repeat are bypassed then, and the CUIA is called on release with "S" or "B"."""
+        if not cuia or self._overlay_shown():
+            return False
+        cuias = getattr(self._screen_obj(), "short_bold_cuias", None)
+        return bool(cuias) and cuia.split(" ", 1)[0].lower() in cuias
+
     @staticmethod
     def _switch_timing(seconds):
         if seconds > zynthian_gui_config.zynswitch_long_seconds:
@@ -2167,7 +2177,15 @@ class ZynUI(QObject, zynthian_websocket_feedback):
             except Exception as e:
                 logging.exception(f"switch {i},{t} of screen {self.current_screen} failed: {e}")
                 return
-        if t == "P" and not self._push_action(i):
+        push = self._push_action(i)
+        if push and self._wants_short_bold(push):
+            # (zynthian_gui.custom_switch_ui_action) the push is done on release, without auto-repeat
+            if t == "P":
+                return
+            if t in ("S", "B"):
+                self._run_cuia(push.split(" ", 1)[0], [t])
+                return
+        if t == "P" and not push:
             return
         try:
             config = zynthian_gui_config.custom_switch_ui_actions[i - 4]

@@ -1773,6 +1773,12 @@ class ChainControl(QObject):
         """The widget shim's view (null without the shim)"""
         return self.tk_view
 
+    @property
+    def short_bold_cuias(self):
+        """The CUIAs whose push switches the shown widget wants as short / bold pushes (Tk's
+        zynthian_gui_control.short_bold_cuias: the widget's; ui._wants_short_bold)"""
+        return self.tk_view.short_bold_cuias() if self._widget_type == "tk" else ()
+
     def widget_cuia(self, name, params):
         """A CUIA for the shown widget first (zynthian_gui_control.callable_ui_action: its
         cuia_<name>); True if it took it"""

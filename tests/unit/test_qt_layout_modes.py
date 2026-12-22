@@ -122,7 +122,7 @@ def nav_ui(mode, monkeypatch):
     for s in ui.list_screens.values():
         s.back = lambda: False
     for name in ("back", "close_screen", "zynswitch", "_screen_obj", "_overlay_shown", "_close_overlays",
-                 "_run_cuia", "cuia_back", "cuia__zynswitch", "_push_action", "_is_current_screen_switch",
+                 "_run_cuia", "cuia_back", "cuia__zynswitch", "_push_action", "_wants_short_bold", "_is_current_screen_switch",
                  "dismissSheet", "panelSwitch", "run_cuia_text", "barPress", "sheet_base", "presented"):
         setattr(ui, name, getattr(ZynUI, name).__get__(ui))
     for name in ("valueEditorCancel", "keyboardCancel", "confirmNo"):

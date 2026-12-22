@@ -18,7 +18,8 @@ from tests.unit.test_mpe_cc74 import KEYBOARD, KEYGRID, ccs, chain, router  # no
 from zyngine.zynthian_chain_manager import zynthian_chain_manager as CM
 
 
-METHODS = ("mpe_input_mode", "mpe_input_routing", "route_mpe_input", "_chain_arg", "mpe_input_fixes",
+METHODS = ("mpe_input_mode", "mpe_input_routing", "route_mpe_input", "mpe_input_devices", "_chain_arg",
+           "mpe_input_fixes",
            "apply_mpe_input_fix", "_mpe_input_narrowed", "_init_chain_zmop", "set_chain_per_note",
            "_per_note_changed")
 
@@ -29,6 +30,7 @@ def manager(*chains, poly=True):
                                state_manager=types.SimpleNamespace(modulation=modulation), calls=[])
     for name in METHODS:
         setattr(cm, name, types.MethodType(getattr(CM, name), cm))
+    cm._mpe_zmips = CM._mpe_zmips
     cm._takes_mpe_input, cm._chain_receives = CM._takes_mpe_input, CM._chain_receives
     cm._UNSET = CM._UNSET
 
@@ -109,9 +111,8 @@ def test_a_new_chain_gets_a_narrowed_device_only_while_it_plays_all_chains(route
 # ---------------------------------------------------------------------------
 
 def test_the_fixes_per_chain(router):
-    one = chain(1, 4)                       # an MPE synth on one channel
-    assert manager(one).mpe_input_fixes(one) == ["all_channels", "per_note"]
-    assert manager(one, poly=False).mpe_input_fixes(one) == ["all_channels"]
+    one = chain(1, 4)                       # an MPE synth on one channel: takes MPE (from its MPE devices)
+    assert manager(one).mpe_input_fixes(one) == []
     assert manager(chain(2, 0xFFFF)).mpe_input_fixes() == []            # takes MPE already
     plain = chain(3, 4, mpe=False)
     assert manager(plain).mpe_input_fixes(plain) == ["mpe_synth"]
@@ -127,18 +128,18 @@ def test_the_fixes_per_chain(router):
 def test_applying_a_fix(router):
     one = chain(1, 4)
     cm = manager(one)
-    assert cm.apply_mpe_input_fix(one, "all_channels")
-    assert ("set_midi_chan", 1, 0xFFFF) in cm.calls and cm.mpe_input_mode(one)["mode"] == "mpe"
-    assert not cm.apply_mpe_input_fix(one, "all_channels")     # nothing to do any more
-    two = chain(2, 4)
+    assert not cm.apply_mpe_input_fix(one, "all_channels")     # not offered: it takes MPE on its channel
+    two = chain(2, 4, mpe=False)
+    two.takes_per_note = lambda: True
     cm = manager(two)
     assert cm.apply_mpe_input_fix(two, "per_note")
     assert two.per_note and two.mpe_input
     plain = chain(3, 4, mpe=False)
     cm = manager(plain)
     assert cm.apply_mpe_input_fix(plain, "mpe_synth")
-    assert cm.calls[0][0] == "set_engine_mpe" and ("set_midi_chan", 3, 0xFFFF) in cm.calls
-    assert cm.mpe_input_mode(plain)["mode"] == "mpe"
+    # the flag only: the chain keeps its channel and takes MPE there
+    assert cm.calls[0][0] == "set_engine_mpe" and not [c for c in cm.calls if c[0] == "set_midi_chan"]
+    assert plain.midi_chan == 4 and cm.mpe_input_mode(plain)["mode"] == "mpe"
 
 
 # ---------------------------------------------------------------------------
@@ -204,7 +205,7 @@ def test_a_tap_routes_here_then_gives_the_menu(qt, router):
     assert ui.infos[-1].startswith("MPE input:") and not ui.options
     m.tap()
     title, options = ui.options[-1]
-    assert [o[0] for o in options] == ["MPE input: this chain only", "Back to all chains", "Off for this chain"]
+    assert [o[0] for o in options] == ["MPE keygrid: this chain only", "Back to all chains", "Off for this chain"]
     ui.choose("Back to all chains")
     assert m.state == "shared"
     m.tap()
@@ -219,7 +220,7 @@ def test_a_tap_routes_here_then_gives_the_menu(qt, router):
 
 def test_a_chain_not_taking_mpe_gets_the_offer(qt, router):
     MpeInput, _ = qt
-    one, other = chain(1, 4), chain(2, 0xFFFF)
+    one, other = chain(1, 4, mpe=False), chain(2, 0xFFFF)
     cm = manager(one, other)
     ui = FakeUI(cm)
     m = MpeInput(ui)
@@ -227,14 +228,14 @@ def test_a_chain_not_taking_mpe_gets_the_offer(qt, router):
     assert cm.mpe_input_routing(one) == "shared"        # nothing changed yet
     title, options = ui.options[-1]
     labels = [o[0] for o in options]
-    assert labels[0] == "Not taking MPE: plays channel 5 only"
-    assert labels[1:] == ["Take MPE: all MIDI channels", "Take MPE: per-note modulation, MPE controller input",
-                          "Route it as it is"]
-    ui.choose("Take MPE: all MIDI channels")
-    assert one.midi_chan == 0xFFFF and cm.mpe_input_routing(one) == "on"
+    assert labels == ["Not taking MPE: plays channel 5 only", "Take MPE: mark as MPE synth", "Route it as it is"]
+    ui.choose("Take MPE: mark as MPE synth")
+    # the flag: it takes MPE on its own channel (its MPE device's route on all channels)
+    assert one.midi_chan == 4 and cm.mpe_input_routing(one) == "on"
     assert cm.mpe_input_mode(one)["mode"] == "mpe" and 74 in ccs(router, one)
     # as it is: routed, the channel kept
-    two = chain(3, 6)
+    two = chain(3, 6, mpe=False)
+    other = chain(2, 0xFFFF, mpe=False)
     cm = manager(two, other)
     ui = FakeUI(cm)
     MpeInput(ui).tap()

@@ -61,7 +61,7 @@ def test_per_note_modulation_with_mpe_controller_input(zyncore, master):
     c = chain(1, 4)
     cm = manager(c)
     c.set_per_note_state({"voices": 4})
-    assert cm.mpe_input_mode(c)["mode"] == "channel"  # not running yet: the chain's channel
+    assert cm.mpe_input_mode(c)["mode"] == "mpe"      # not running yet: the MPE synth on its channel takes MPE
     c.set_mpe_expander(0)
     assert cm.mpe_input_mode(c) == {"mode": "channel", "master": None, "members": [], "channel": 4, "shared": {}}
     c.set_per_note_state({"voices": 4, "mpe_input": True})
@@ -78,8 +78,8 @@ def test_plain_chains_get_their_channel(zyncore, master):
     b = chain(1, 3, mpe=False)
     assert manager(b).mpe_input_mode(b) == {"mode": "channel", "master": None, "members": [], "channel": 3,
                                             "shared": {}}
-    # an MPE synth on one channel: init_MPE switches its zone off, plain notes
-    assert manager(chain(2, 3)).mpe_input_mode()["channel"] == 3
+    # an MPE synth on one channel takes MPE (its zone; the UI input's and MPE devices' routes on all channels)
+    assert manager(chain(2, 3)).mpe_input_mode()["mode"] == "mpe"
     # all channels without the MPE flag, no MIDI channel, the MIDI master channel: none (the UI keyboards')
     assert manager(chain(3, 0xFFFF, mpe=False)).mpe_input_mode()["channel"] is None
     assert manager(chain(4, None)).mpe_input_mode()["channel"] is None

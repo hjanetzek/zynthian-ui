@@ -3,8 +3,9 @@
 // chain) with an MPE input device (the MPE keygrid), zyn.mpeInput (zynqt/mpe_input.py,
 // docs/modulation.md "MPE input here"). "MPE" filled: the devices play only this chain; outlined
 // with a "+": this chain and others (the default: all chains); dimmed and struck out: not this
-// chain. A tap routes them to this chain only (already: a menu, back to all chains or off here).
-// Hidden: no width, the title keeps its room.
+// chain. A tap routes the device to this chain only (already: a menu, back to all chains or off
+// here); with several MPE devices (inputs marked "MPE device") "MPE▾" and a tap lists them, the one
+// picked plays this chain only. Hidden: no width, the title keeps its room.
 import QtQuick
 
 Item {
@@ -17,6 +18,7 @@ Item {
     readonly property string routing: shown ? model.state : ""
     readonly property bool on: routing === "on"
     readonly property bool off: routing === "off"
+    readonly property bool several: shown && model.deviceCount > 1
 
     objectName: "topBarMpeInput"
     width: shown ? Math.max(Theme.fingerMinPx, Math.round(areaHeight * 1.7)) : 0
@@ -39,7 +41,7 @@ Item {
             horizontalAlignment: Text.AlignHCenter
             fontSizeMode: Text.HorizontalFit
             minimumPixelSize: 6
-            text: mb.routing === "shared" ? "MPE+" : "MPE"
+            text: (mb.routing === "shared" ? "MPE+" : "MPE") + (mb.several ? "\u25be" : "")
             color: mb.on ? Theme.background : mb.off ? Theme.disabled : Theme.barLit
             font.family: Theme.fontFamily
             font.bold: mb.on

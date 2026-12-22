@@ -195,7 +195,9 @@ def test_zmop_flags_are_left_alone(zyncore):
     zyncore.reset_fake()
     engine_chan_zctrl(proc).set_value(3)
     engine_chan_zctrl(proc).set_value(0)
-    assert zyncore.names_called() <= {"zmop_set_midi_chan", "zmop_set_midi_chan_trans", "zmop_reset_midi_chans"}
+    # (and the routes' channel modes of a chain taking MPE, zynthian_chain.apply_mpe_routes: none here)
+    assert zyncore.names_called() <= {"zmop_set_midi_chan", "zmop_set_midi_chan_trans", "zmop_reset_midi_chans",
+                                      "zmop_set_route_chans_all", "zmip_get_ctrl_index"}
 
 
 def test_removing_the_synth_removes_the_translation(zyncore, monkeypatch):
@@ -225,14 +227,15 @@ def test_back_from_all_to_one_channel_translates_again(zyncore):
 
 
 def test_mpe_init_is_unchanged(zyncore):
-    """init_MPE sends its RPNs straight to the zmop on channel 1, as before, with or without translation"""
+    """init_MPE sends its RPNs straight to the zmop on channel 1, as before, with or without translation (an MPE
+    synth on its own channel: its lower zone of 15 members, docs/modulation.md "MPE devices")"""
     chain = make_chain(midi_chan=7, zmop_index=3)
     proc = add_synth(chain, make_engine())
     proc.eng_code = "JV/Surge XT"
     engine_chan_zctrl(proc).set_value(3)
     zyncore.reset_fake()
     chain.init_MPE()
-    assert zyncore.calls_to("zmop_send_ccontrol_change") == [(3, 0, 0x65, 0), (3, 0, 0x64, 6), (3, 0, 6, 0)]
+    assert zyncore.calls_to("zmop_send_ccontrol_change") == [(3, 0, 0x65, 0), (3, 0, 0x64, 6), (3, 0, 6, 15)]
 
 
 # --- dsp56300 ---------------------------------------------------------------------------------------------------

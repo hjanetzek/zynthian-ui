@@ -20,9 +20,9 @@ KEYBOARD = 0    # another device's
 
 
 class Port:
-    def __init__(self, name):
+    def __init__(self, name, friendly=None):
         self.name = name
-        self.aliases = [name]
+        self.aliases = [name, friendly or name]
 
 
 @pytest.fixture
@@ -41,8 +41,9 @@ def router(zyncore, monkeypatch):
     zyncore.set_return("zmop_reset_cc_route", lambda iz: cc.__setitem__(iz, [0] * 128))
     devices = [None] * 16
     devices[KEYBOARD] = Port("a2j:Keyboard [20] (capture): MIDI 1")
-    devices[KEYGRID] = Port("ease-mpe:mpe_out")
+    devices[KEYGRID] = Port("ease-mpe:mpe_out", "MPE keygrid")
     monkeypatch.setattr(zac, "devices_in", devices)
+    monkeypatch.setattr(zac, "mpe_device_uids", {})
     monkeypatch.setattr(zynautoconnect, "devices_in", devices)
     monkeypatch.setattr(zynthian_gui_config, "master_midi_channel", -1, raising=False)
     return types.SimpleNamespace(routes=routes, cc=cc, devices=devices)
@@ -69,13 +70,15 @@ def test_cc74_is_added_when_the_chain_takes_mpe_and_kept(router):
     c = chain(1, 4)
     router.cc[c.zmop_index] = [1 if i in (64, 66, 67, 69) else 0 for i in range(128)]
     c.init_MPE()
-    assert ccs(router, c) == [64, 66, 67, 69]          # one channel: no MPE
+    assert ccs(router, c) == [64, 66, 67, 69, 74]      # an MPE synth on its channel takes MPE
     c.set_midi_chan(0xFFFF)
     assert ccs(router, c) == [64, 66, 67, 69, 74]      # all channels: MPE
+    c.synth_slots[0][0].eng_info["URL"] = "urn:other"
     c.set_midi_chan(4)
-    assert 74 in ccs(router, c)                        # kept
+    assert 74 in ccs(router, c)                        # kept when it stops
     # per-note modulation with MPE controller input
-    p = chain(2, 4)
+    # (a synth without the MPE flag: an MPE synth takes MPE on its channel without the expander already)
+    p = chain(2, 4, mpe=False)
     router.cc[p.zmop_index] = [0] * 128
     p.set_per_note_state({"voices": 4, "mpe_input": True})
     assert ccs(router, p) == []                        # not running yet

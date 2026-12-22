@@ -193,16 +193,18 @@ def test_init_mpe_uses_the_flag_and_leaves_the_zone_to_an_expander(zyncore):
     zyncore.log.clear()
     chain.init_MPE()
     assert not [1 for name, _ in zyncore.log if name == "zmop_send_ccontrol_change"]
-    # MPE controller input: all channels while the expander runs
+    # MPE controller input: the chain keeps its channel; the UI input's (and the MPE devices') routes pass all
+    # channels (the per-input channel rule, docs/modulation.md "MPE devices")
     zyncore.log.clear()
     chain.set_per_note_state({"voices": 4, "mpe_input": True})
-    assert ("zmop_set_midi_chan_all", (3,)) in zyncore.log
-    # the expander gone: the chain's channel and zone again (the MPE input setting stays)
+    assert ("zmop_set_midi_chan_all", (3,)) not in zyncore.log and ("zmop_set_midi_chan", (3, 4)) in zyncore.log
+    assert [a for n, a in zyncore.log if n == "zmop_set_route_chans_all" and a[2]]
+    # the expander gone: the synth's own MPE zone on its channel (an MPE synth takes MPE there; the MPE input
+    # setting stays)
     zyncore.log.clear()
     chain.set_mpe_expander(None)
-    names = [name for name, _ in zyncore.log]
-    assert "zmop_reset_midi_chans" in names and ("zmop_set_midi_chan", (3, 4)) in zyncore.log
-    assert [args for name, args in zyncore.log if name == "zmop_send_ccontrol_change"][-1] == (3, 0, 6, 0)
+    assert ("zmop_set_midi_chan", (3, 4)) in zyncore.log
+    assert [args for name, args in zyncore.log if name == "zmop_send_ccontrol_change"][-1] == (3, 0, 6, 15)
     assert chain.mpe_input
 
 

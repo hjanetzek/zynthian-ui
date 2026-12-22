@@ -127,8 +127,9 @@ class ChainOptions(SelectorScreen):
             # MPE input here (docs/modulation.md): the MPE keygrid to this chain only, as the top bar's button
             label = {"on": "this chain only", "shared": "shared", "off": "off"}[routing]
             processors.append(entry(f"MPE input \u2192 this chain ({label})", lambda e: self.mpe_input_here(chain),
-                                    info="Route the MPE input devices (MPE keygrid) to this chain only: their "
-                                         "notes play no other chain. Already so: back to all chains, or off.",
+                                    info="Route an MPE device (MPE keygrid, a device marked \"MPE device\") to "
+                                         "this chain only: its notes play no other chain. Several: pick one. "
+                                         "Already so: back to all chains, or off.",
                                     icon="midi_logo.png"))
         if chain.synth_takes_audio():
             # A synth with audio inputs (docs/architecture.md "Synths with audio inputs"): no input
@@ -193,12 +194,9 @@ class ChainOptions(SelectorScreen):
         self.set_entries(entries)
 
     def mpe_input_here(self, chain):
-        mpe_input = self.ui.mpe_input
-        if self.chain_manager.mpe_input_routing(chain) == "on":
-            mpe_input.show_menu(chain)
-        else:
-            mpe_input.route_here(chain)
-            self.fill()
+        # as the top bar's button: one MPE device routed here (already: its menu), several: the list
+        self.ui.mpe_input.tap(chain)
+        self.fill()
 
     def toggle_mpe(self, code, value):
         self.chain_manager.set_engine_mpe(code, value)

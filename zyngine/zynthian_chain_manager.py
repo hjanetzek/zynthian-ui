@@ -401,8 +401,9 @@ class zynthian_chain_manager:
         (docs/modulation.md "Screens that send MPE"). chain: a chain or chain id, None: the active chain.
 
         {"mode": "mpe", "master": 0 | None, "members": [1..15], "channel": None, "shared": {ch: [ids]}}
-            the chain takes MPE: an MPE synth on all channels (init_MPE's lower zone, 15 members), or
-            per-note modulation running with "MPE controller input". Lower zone: master channel 0, the
+            the chain takes MPE: an MPE synth (init_MPE's lower zone, 15 members; on its own channel the
+            UI input's and its MPE devices' routes pass all channels), or per-note modulation running with
+            "MPE controller input". Lower zone: master channel 0, the
             members 1..15 without zynthian's MIDI master channel (the router drops that channel's
             events from every input). With the MIDI master channel on 0 the zone's master is dropped:
             "master" None, only per-note messages on the members get through.
@@ -442,14 +443,24 @@ class zynthian_chain_manager:
             return self.chains.get(chain)
         return chain
 
-    def mpe_input_routing(self, chain=None):
-        """How the MPE input devices (the keygrids: zynautoconnect.get_mpe_input_zmips) reach a chain
-        (chain, chain id, None: the active chain): "on" (all of them routed to it and to no other
-        chain), "shared" (routed to it and elsewhere, e.g. the MULTI default: every chain), "off"
-        (none routed to it); None without an MPE input device or for a chain without MIDI input
+    @staticmethod
+    def _mpe_zmips(zmips=None):
+        """The MPE devices there (zynautoconnect.get_mpe_input_zmips), only those of zmips if given"""
+        there = zynautoconnect.get_mpe_input_zmips()
+        if zmips is None:
+            return there
+        if isinstance(zmips, int):
+            zmips = [zmips]
+        return [z for z in there if z in zmips]
+
+    def mpe_input_routing(self, chain=None, zmips=None):
+        """How the MPE devices (those marked "MPE device", e.g. the keygrids: zynautoconnect.get_mpe_input_zmips;
+        zmips: only these, a zmip or a list) reach a chain (chain, chain id, None: the active chain): "on" (all of
+        them routed to it and to no other chain), "shared" (routed to it and elsewhere, e.g. the MULTI default:
+        every chain), "off" (none routed to it); None without an MPE device or for a chain without MIDI input
         (no zmop: Main, an audio chain)"""
         chain = self._chain_arg(chain)
-        zmips = zynautoconnect.get_mpe_input_zmips()
+        zmips = self._mpe_zmips(zmips)
         if not zmips or chain is None or chain.zmop_index is None or chain.zmop_index < 0:
             return None
         here = [bool(lib_zyncore.zmop_get_route_from(chain.zmop_index, zmip)) for zmip in zmips]
@@ -461,13 +472,22 @@ class zynthian_chain_manager:
             return "on"
         return "shared"
 
-    def route_mpe_input(self, chain=None, how="here"):
-        """Route the MPE input devices: "here" only to the chain (unrouted from every other zmop),
-        "all" to every chain (the MULTI default), "off" not to the chain (the others unchanged).
-        The routing is the devices' (the MIDI capture state, kept across a keygrid's re-creation).
-        Returns True when there was something to route"""
+    def route_mpe_input(self, chain=None, how="here", zmips=None):
+        """Route the MPE devices (zmips: only these, a zmip or a list): "here" only to the chain (unrouted from
+        every other zmop), "all" to every chain (the MULTI default), "off" not to the chain (the others
+        unchanged), "only" the given devices only to the chain and the other MPE devices not to it (the chain's
+        MPE device: each chain its own, several at once). The routing is the devices' (the MIDI capture state,
+        kept across a keygrid's re-creation). Returns True when there was something to route"""
         chain = self._chain_arg(chain)
-        zmips = zynautoconnect.get_mpe_input_zmips()
+        if how == "only":
+            chosen = self._mpe_zmips(zmips)
+            others = [z for z in self._mpe_zmips() if z not in chosen]
+            if not chosen:
+                return False
+            if others:
+                self.route_mpe_input(chain, "off", others)
+            return self.route_mpe_input(chain, "here", chosen)
+        zmips = self._mpe_zmips(zmips)
         if not zmips:
             return False
         iz = chain.zmop_index if chain is not None and chain.zmop_index is not None else -1
@@ -486,13 +506,26 @@ class zynthian_chain_manager:
                 lib_zyncore.zmop_set_route_from(zmop, zmip, route)
         return True
 
+    def mpe_input_devices(self, chain=None):
+        """The MPE devices there and how each reaches a chain (chain, chain id, None: the active chain), for the
+        MPE input button's choice: [{"zmip", "name", "routing"}] (routing as mpe_input_routing, per device), []
+        without an MPE device or for a chain without MIDI input"""
+        chain = self._chain_arg(chain)
+        result = []
+        for zmip in self._mpe_zmips():
+            routing = self.mpe_input_routing(chain, [zmip])
+            if routing is None:
+                return []
+            result.append({"zmip": zmip, "name": zynautoconnect.get_mpe_device_name(zmip), "routing": routing})
+        return result
+
     def mpe_input_fixes(self, chain=None):
         """What would make a chain take MPE input (mpe_input_mode "mpe"), for "MPE input here" to offer
         (docs/modulation.md): [] when it takes it, or when nothing would (no synth, per-note modulation
-        refused). "all_channels": an MPE synth on one channel to all channels; "per_note": per-note
-        modulation on with MPE controller input (the chain keeps its channel for the rest); "mpe_input":
-        per-note modulation on, MPE controller input off: on; "mpe_synth": a synth without the MPE flag:
-        the flag (the engine's, everywhere) and all channels"""
+        refused). "per_note": per-note modulation on with MPE controller input (the chain keeps its
+        channel for the rest); "mpe_input": per-note modulation on, MPE controller input off: on;
+        "mpe_synth": a synth without the MPE flag: the flag (the engine's, everywhere; an MPE synth takes
+        MPE on its own channel from its MPE devices)"""
         chain = self._chain_arg(chain)
         if chain is None or chain.zmop_index is None or chain.zmop_index < 0 or chain.takes_mpe_input():
             return []
@@ -507,7 +540,8 @@ class zynthian_chain_manager:
             return ["mpe_synth"]
         if chain.per_note:
             return ["mpe_input"] if poly and not chain.mpe_input else []
-        return ["all_channels", "per_note"] if poly else ["all_channels"]
+        # (an MPE synth takes MPE on any channel of its own: takes_mpe_input, zynthian_chain.apply_mpe_routes)
+        return ["per_note"] if poly else []
 
     def apply_mpe_input_fix(self, chain, fix):
         """Apply one of mpe_input_fixes(chain); True when applied"""
@@ -515,11 +549,9 @@ class zynthian_chain_manager:
         if chain is None or fix not in self.mpe_input_fixes(chain):
             return False
         if fix == "mpe_synth":
+            # (an MPE synth takes MPE on its own channel too: from its MPE devices, zynthian_chain.apply_mpe_routes)
             self.set_engine_mpe(chain.synth_slots[0][0].eng_code, True)
-            fix = "all_channels" if chain.midi_chan != 0xFFFF else None
-        if fix == "all_channels":
-            self.set_midi_chan(chain.chain_id, 0xFFFF, send_signal=True)
-            zynautoconnect.request_midi_connect(True)
+            chain.apply_mpe_routes()
         elif fix == "per_note":
             self.set_chain_per_note(chain.chain_id, on=True, mpe_input=True)
         elif fix == "mpe_input":
@@ -541,8 +573,8 @@ class zynthian_chain_manager:
     @staticmethod
     def _chain_receives(chain, ch):
         """The chain's zmop takes MIDI channel ch from the UI input"""
-        return (chain.midi_chan == ch or chain.midi_chan == 0xFFFF
-                or (chain.mpe_expander is not None and chain.mpe_input))
+        # (a chain taking MPE gets every channel of the UI input: zynthian_chain.apply_mpe_routes)
+        return (chain.midi_chan == ch or chain.midi_chan == 0xFFFF or chain.takes_mpe_input())
 
     def _per_note_changed(self, chain):
         modulation = getattr(self.state_manager, "modulation", None)

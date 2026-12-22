@@ -85,7 +85,6 @@ class zynthian_chain:
         self.per_note_master_bend_range = self.PER_NOTE_MASTER_BEND_RANGE
         self.mpe_input = False
         self.mpe_expander = None
-        self._zmop_all_by_mpe = False
         # Mute / solo of a MIDI-only chain (no mixer strip): its MIDI input (zmop) drops notes
         # (zynthian_chain_manager.update_midi_mutes)
         self.midi_mute = False
@@ -252,17 +251,8 @@ class zynthian_chain:
         iz = self.zmop_index
         if iz is None or iz < 0 or self.midi_chan is None:
             return
-        if self.mpe_expander is not None and self.mpe_input:
-            # per-note modulation with MPE controller input: all channels (an MPE keyboard's members)
-            lib_zyncore.zmop_set_midi_chan_all(iz)
-            self._zmop_chan_trans = False
-            self._zmop_all_by_mpe = True
-            self.apply_mpe_cc_route()
-            return
-        if self._zmop_all_by_mpe:
-            # (back from all channels: zmop_set_midi_chan() skips an unchanged channel)
-            lib_zyncore.zmop_reset_midi_chans(iz)
-            self._zmop_all_by_mpe = False
+        # A chain taking MPE keeps its own channel: its MPE devices' routes pass all their channels
+        # (apply_mpe_routes), every other input reaches it on its channel as any chain
         if 0 <= self.midi_chan < 16:
             engine_chan = self.get_engine_midi_chan()
             if engine_chan is None and getattr(self, "_zmop_chan_trans", False):
@@ -276,6 +266,24 @@ class zynthian_chain:
             lib_zyncore.zmop_set_midi_chan_all(iz)
             self._zmop_chan_trans = False
         self.apply_mpe_cc_route()
+        self.apply_mpe_routes()
+
+    def apply_mpe_routes(self):
+        """The per-input channel rule of a chain taking MPE (docs/modulation.md "MPE devices"): the routes from
+        the MPE devices (inputs marked "MPE device") and from the UI input (screens that send MPE) pass all
+        their channels untouched (zmop_set_route_chans_all), so their member and master channels reach the
+        chain, while every other input reaches it only on its own channel (active chain / multitimbral as
+        usual). Which MPE device plays the chain is its route (MPE input here). Not taking MPE: no such route.
+        A chain on ALL channels gets every channel from every input anyway (upstream's ALL)"""
+        iz = self.zmop_index
+        if iz is None or iz < 0:
+            return
+        from zynautoconnect import zynthian_autoconnect as zac
+        mpe = self.takes_mpe_input()
+        for zmip in range(zac.max_num_devs):
+            lib_zyncore.zmop_set_route_chans_all(iz, zmip, int(bool(mpe and zac.is_mpe_input_zmip(zmip))))
+        # the UI input (ZMIP_FAKE_UI follows ZMIP_CTRL, zynmidirouter.h)
+        lib_zyncore.zmop_set_route_chans_all(iz, lib_zyncore.zmip_get_ctrl_index() + 1, int(bool(mpe)))
 
     def takes_mpe_input(self):
         """The zmop passes all channels and the synth reads them as MPE (chain_manager.mpe_input_mode):
@@ -286,7 +294,8 @@ class zynthian_chain:
             return bool(self.mpe_input)
         # (a MIDI-out chain's device isn't known to take MPE without per-note modulation)
         try:
-            return self.midi_chan == 0xFFFF and self.is_synth() and self.is_mpe()
+            return self.is_synth() and self.is_mpe() and isinstance(self.midi_chan, int) and \
+                (0 <= self.midi_chan < 16 or self.midi_chan == 0xFFFF)
         except Exception:
             return False
 
@@ -433,10 +442,9 @@ class zynthian_chain:
             # the expander configures the synth's zone (its own MCM on its output)
             return
         if self.is_synth() and self.is_mpe() and self.zmop_index is not None:
-            if self.midi_chan == 0xFFFF:
-                self.init_MPE_zone(0x0, 15)
-            else:
-                self.init_MPE_zone(0x0, 0)
+            # an MPE synth takes MPE on its own channel too (its MPE devices' routes pass all channels,
+            # apply_mpe_routes): its lower zone, 15 members
+            self.init_MPE_zone(0x0, 15 if self.takes_mpe_input() else 0)
 
     # Init MPE zone:
     #  zone => 0x0=lower, 0xF=upper

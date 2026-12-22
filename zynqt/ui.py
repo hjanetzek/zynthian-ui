@@ -2379,15 +2379,21 @@ class ZynUI(QObject, zynthian_websocket_feedback):
             self.show_screen_reset(name)   # Tk names too ("root": the last root screen)
 
     def cuia_mpe_input_here(self, params=None):
-        """The MPE input devices (MPE keygrid) to the active chain only (zynqt.mpe_input; params: a
-        chain id instead); a chain that doesn't take MPE gets the offer first"""
+        """An MPE device to the active chain only (zynqt.mpe_input; params: a chain id instead, then the
+        device's zmip; several devices and none given: the list); a chain that doesn't take MPE gets the offer
+        first"""
         chain = None
+        zmip = None
         if params:
             try:
                 chain = self.chain_manager.get_chain(int(params[0]))
             except (TypeError, ValueError, IndexError):
                 chain = None
-        self.mpe_input.route_here(chain)
+            try:
+                zmip = int(params[1])
+            except (TypeError, ValueError, IndexError):
+                zmip = None
+        self.mpe_input.route_here(chain, zmip)
 
     def cuia_screen_admin(self, params=None):
         self.show_screen("admin")

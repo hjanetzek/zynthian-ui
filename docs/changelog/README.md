@@ -59,7 +59,7 @@ links in the file become links to the fork.
 
 ## Tools
 
-In zynthian-stuff `tools/history-reorder/` (not in this repository):
+In `tools/ease/` ([README](../../tools/ease/README.md)):
 
 - `strand-place.sh [-m TITLE | -n] STRAND COMMIT...` moves commits from the top of main to the end
   of the strand, before its changelog commit (devtools, docs: appends them to the branch), and

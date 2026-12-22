@@ -62,9 +62,9 @@ The check, after every rebase:
 1. List the upstream commits in `OLD_BASE..NEW_BASE` that touch files our series changes:
    `git log --oneline OLD_BASE..NEW_BASE -- $(git diff --name-only NEW_BASE main)`.
 2. For each one, check whether our series deletes or moves the lines it added or changed. The report
-   tool does this: `refactor_report.py --lost-upstream OLD_BASE NEW_BASE main` (zynthian-stuff
-   `tools/refactor-report/`) lists, for each upstream hunk in code that our commits remove, whether its
-   added lines (normalised) reappear anywhere in the rebased tree.
+   tool does this: `tools/ease/refactor_report.py --lost-upstream OLD_BASE NEW_BASE main` lists,
+   for each upstream hunk in code that our commits remove, whether its added lines (normalised)
+   reappear anywhere in the rebased tree.
 3. Port each lost change into the module that now holds the code, with a regression test, and note
    it in the dated rebase notes.
 
@@ -93,7 +93,7 @@ the bare-hash living docs upstream-candidates.md and upstream-relevance.md (appe
 devtools branch" right on tomita (`strand/devtools`) and "docs: snapshot of the docs branch" at
 the top (`strand/docs`); the message names the branch commit (`devtools@<hash>`,
 `docs@<hash>`), and the commit's changes are that branch commit's changes since its tomita base
-(zynthian-stuff `tools/history-reorder/snapshots.py` makes them, `strand-check.sh` verifies
+(`tools/ease/snapshots.py` makes them, `strand-check.sh` verifies
 them). The branches can sit on an older tomita.
 
 - **devtools between rebases.** Tools commits are made on dev as before. When main needs them
@@ -110,7 +110,7 @@ them). The branches can sit on an older tomita.
 - **Living docs**, whose commit hashes the tools keep current: the changelogs
   (`docs/changelog/<name>.md`, hashes in backticks) and the bare-hash docs
   `docs/upstream-candidates.md` and `docs/upstream-relevance.md` (hashes as bare tokens; the
-  list is `BARE_DOCS` in zynthian-stuff `tools/history-reorder/changelog.py`, `changelog.py
+  list is `BARE_DOCS` in `tools/ease/changelog.py`, `changelog.py
   bare-docs`, which the shell tools read). upstream-relevance.md, the triage of strand
   upstream's fixes for upstream, lives on the docs branch next to upstream-candidates.md: it is
   about strand upstream, whose changelog is on the docs branch too, and strand upstream has no
@@ -243,7 +243,8 @@ Rules:
   (batch it, e.g. before a push), not per commit. Moving rewrites main: the force-push rules apply
   (no push while CI runs; other worktrees on main rebase afterwards).
 
-The helper scripts are in zynthian-stuff `tools/history-reorder/` (not in this repository):
+The helper scripts are in `tools/ease/` ([README](../tools/ease/README.md); they run in any
+worktree, `$EASE_PYTHON` picks the Python):
 
 - `strand-place.sh [-m TITLE | -n] STRAND COMMIT...`, run on `main` (or a branch that is main
   plus commits, e.g. a copy of dev): for `devtools` or `docs`, see "Snapshot strands" above. For a

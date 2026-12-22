@@ -1,0 +1,53 @@
+title: An MPE device on the upper zone (master channel 16) into a per-note chain
+description: |
+  As 040, the device announcing an upper zone with an MCM on channel 16 (7 members: channels 9..15), playing C4 on
+  channel 15 and E4 on channel 14, its master bend on channel 16. The expander supports the upper zone
+  (ZYNMOD_EP_INPUT 3 / 4, auto reads an MCM on channel 16, commit 768643cbd); the chain's per-note option
+  "MPE input" sets the lower zone mode (2) only, and the router's "MPE device" zones are the lower 15 members.
+  Expected (the upper zone working end to end): two voices, each with its own pressure, both released; the master
+  bend on channel 16 to the synth's master channel. Today (2026-12-23) the UI can't select the upper zone: the
+  expander runs the lower zone (input_mpe 1), channels 14/15 play as lower-zone members (the notes pass), the
+  MCM and the master bend on channel 16 (a lower member without a note) are dropped. The record entries show it;
+  expect input_mpe 2 and the master bend once the chain option offers the upper zone (or auto).
+performance:
+  tempo: 120
+  active_chain: modal
+  chains:
+    - id: modal
+      title: Modal
+      channel: 1
+      synth: https://github.com/hjanetzek/amyx/dsp/modal_res_synth
+      controls: {polyphony: 2, note_mode: 1}
+      per_note: {voices: 4, mpe_input: true}
+input:
+  device: true
+  mpe_device: true
+  active_chain: modal
+before:
+  - {op: mpe_input_here, chain: modal}
+play:
+  - {t: 0.20, cc: 101, value: 0, ch: 16}
+  - {t: 0.20, cc: 100, value: 6, ch: 16}
+  - {t: 0.20, cc: 6, value: 7, ch: 16}
+  - {t: 0.30, note_on: C4, ch: 15, vel: 100}
+  - {t: 0.35, note_on: E4, ch: 14, vel: 90}
+  - {t: 0.60, pressure: 70, ch: 15}
+  - {t: 0.70, pressure: 30, ch: 14}
+  - {t: 0.90, bend: 4096, ch: 16}
+  - {t: 1.50, note_off: C4, ch: 15}
+  - {t: 1.60, note_off: E4, ch: 14}
+capture:
+  synth: {expander_out: modal}
+tail: 1.0
+expect:
+  - {check: player}
+  - {check: keys, capture: synth, expect: [C4, E4]}
+  - {check: distinct_channels, capture: synth, eq: 2}
+  - {check: notes_closed, capture: synth}
+  - {check: values, capture: synth, note: {key: C4}, kind: cp, stat: last, eq: 70}
+  - {check: values, capture: synth, note: {key: E4}, kind: cp, stat: last, eq: 30}
+  - {check: voices_idle, chain: modal}
+record:
+  - {check: expander, chain: modal, field: input_mpe, delta: false, note_text: "bit 0 lower, bit 1 upper"}
+  - {check: messages, capture: synth, kind: bend, chan: 1, note_text: "the master bend on the synth's master channel"}
+  - {check: values, capture: synth, note: {key: C4}, kind: bend, stat: last}

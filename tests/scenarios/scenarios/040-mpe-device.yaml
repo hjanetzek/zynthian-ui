@@ -1,0 +1,55 @@
+title: An MPE device into a per-note chain, per-note bend / pressure / timbre on their voices
+description: |
+  The player's device marked "MPE device" (MIDI devices -> MPE device: the router's lower zone, MULTI mode), routed
+  only to chain "Modal" (Chain options -> MPE input here); Modal: AMYX Modal Synth, per-note modulation with MPE
+  input (lower zone: master channel 1, members 2..16), 4 voices. Two notes on member channels 2 (C4) and 3 (E4),
+  each with its own bend, pressure and CC74 after its note-on, and a master bend on channel 1 at the end.
+  Expected: two voices on two output member channels; each voice's pressure and CC74 its own note's (C4 70 / 100,
+  E4 30 / 20), its bend its own direction; both released.
+performance:
+  tempo: 120
+  active_chain: modal
+  chains:
+    - id: modal
+      title: Modal
+      channel: 1
+      synth: https://github.com/hjanetzek/amyx/dsp/modal_res_synth
+      controls: {polyphony: 2, note_mode: 1}
+      per_note: {voices: 4, mpe_input: true}
+input:
+  device: true
+  mpe_device: true
+  active_chain: modal
+before:
+  - {op: mpe_input_here, chain: modal}
+play:
+  - {t: 0.30, note_on: C4, ch: 2, vel: 100}
+  - {t: 0.35, note_on: E4, ch: 3, vel: 90}
+  - {t: 0.60, bend: 2048, ch: 2}
+  - {t: 0.60, pressure: 70, ch: 2}
+  - {t: 0.60, cc: 74, value: 100, ch: 2}
+  - {t: 0.70, bend: -2048, ch: 3}
+  - {t: 0.70, pressure: 30, ch: 3}
+  - {t: 0.70, cc: 74, value: 20, ch: 3}
+  - {t: 1.50, note_off: C4, ch: 2}
+  - {t: 1.60, note_off: E4, ch: 3}
+capture:
+  synth: {expander_out: modal}
+tail: 1.0
+expect:
+  - {check: player}
+  - {check: ops_ok}
+  - {check: keys, capture: synth, expect: [C4, E4]}
+  - {check: distinct_channels, capture: synth, eq: 2}
+  - {check: notes_closed, capture: synth}
+  - {check: values, capture: synth, note: {key: C4}, kind: cp, stat: last, eq: 70}
+  - {check: values, capture: synth, note: {key: E4}, kind: cp, stat: last, eq: 30}
+  - {check: values, capture: synth, note: {key: C4}, kind: cc, number: 74, stat: last, eq: 100}
+  - {check: values, capture: synth, note: {key: E4}, kind: cc, number: 74, stat: last, eq: 20}
+  - {check: values, capture: synth, note: {key: C4}, kind: bend, stat: last, eq: 10240,
+     title: "C4's voice bends +2048 (input and output member bend range 48: unscaled)"}
+  - {check: values, capture: synth, note: {key: E4}, kind: bend, stat: last, eq: 6144, title: "E4's voice bends -2048"}
+  - {check: voices_idle, chain: modal}
+  - {check: expander, chain: modal, field: input_mpe, delta: false, eq: 1, note_text: "the lower zone"}
+record:
+  - {check: expander, chain: modal, field: ring_mode, delta: false}

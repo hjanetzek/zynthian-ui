@@ -102,6 +102,11 @@ def resolve_capture(src, ports):
         return [src]
     (what, ref), = src.items()
     info = ports["chains"].get(ref) or {}
+    if what == "zmop_out":
+        # the router's output of the chain's zmop (stable across snapshot loads, unlike the expander's ports)
+        if info.get("zmop") is None:
+            raise RuntimeError(f"capture {src}: chain {ref} has no zmop")
+        return [f"ZynMidiRouter:ch{info['zmop']}_out"]
     key = {"expander_in": "expander_in_sources"}.get(what, what)
     port = info.get(key)
     if not port:

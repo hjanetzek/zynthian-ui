@@ -1,0 +1,82 @@
+title: Snapshots loaded again and again while sequences play
+description: |
+  Two chains with looping patterns (Modal: per-note modulation and a Clip lanes modulator; Plain: a second AMYX
+  chain without per-note modulation), both sequences playing; the state saved as a snapshot, then loaded five times
+  while the sequences play (each load 1.5 s after the previous one ended), the sequences started again after each
+  load (a load every 3 s: the restarted sequences start at the next bar, 2 s at 120 BPM), everything stopped at
+  the end. Expected: zynthian survives (the same process, every op without an
+  exception: the zynseq lock fix), what the chains get from the router has no stuck note (every note-on its note-off or an all notes off), no voice of the
+  expander held at the end.
+performance:
+  tempo: 120
+  chains:
+    - id: modal
+      title: Modal
+      channel: 1
+      synth: https://github.com/hjanetzek/amyx/dsp/modal_res_synth
+      controls: {polyphony: 2, note_mode: 1}
+      per_note: {voices: 4}
+      modulators:
+        - {id: lanes, kind: Lanes}
+      pattern:
+        name: Loop A
+        beats: 2
+        steps_per_beat: 4
+        notes:
+          - {step: 0, note: C4, duration: 3, lanes: [rise]}
+          - {step: 2, note: C4, duration: 4, lanes: [fall]}
+          - {step: 4, note: G4, duration: 2, lanes: [swell]}
+          - {step: 6, note: E4, duration: 2}
+    - id: plain
+      title: Plain
+      channel: 2
+      synth: https://github.com/hjanetzek/amyx/dsp/modal_res_synth
+      pattern:
+        name: Loop B
+        beats: 2
+        steps_per_beat: 4
+        notes:
+          - {step: 0, note: C3, duration: 7}
+          - {step: 1, note: G3, duration: 1}
+          - {step: 5, note: D3, duration: 3}
+  bindings:
+    - {source: lanes/lane1, target: modal/mpe:timbre, depth: 1.0}
+input:
+  device: false
+ops:
+  - {at: 0.0, op: save_snapshot, path: /tmp/zyn-scenario/loop.zss}
+  - {at: 0.2, op: seq_play, sequence: 0, repeat: 100}
+  - {at: 0.2, op: seq_play, sequence: 1, repeat: 100}
+  - {at: 2.5, op: load_snapshot, path: /tmp/zyn-scenario/loop.zss}
+  - {at: 2.5, op: seq_play, sequence: 0, repeat: 100}
+  - {at: 2.5, op: seq_play, sequence: 1, repeat: 100}
+  - {at: 5.5, op: load_snapshot, path: /tmp/zyn-scenario/loop.zss}
+  - {at: 5.5, op: seq_play, sequence: 0, repeat: 100}
+  - {at: 5.5, op: seq_play, sequence: 1, repeat: 100}
+  - {at: 8.5, op: load_snapshot, path: /tmp/zyn-scenario/loop.zss}
+  - {at: 8.5, op: seq_play, sequence: 0, repeat: 100}
+  - {at: 8.5, op: seq_play, sequence: 1, repeat: 100}
+  - {at: 11.5, op: load_snapshot, path: /tmp/zyn-scenario/loop.zss}
+  - {at: 11.5, op: seq_play, sequence: 0, repeat: 100}
+  - {at: 11.5, op: seq_play, sequence: 1, repeat: 100}
+  - {at: 14.5, op: load_snapshot, path: /tmp/zyn-scenario/loop.zss}
+  - {at: 14.5, op: seq_play, sequence: 0, repeat: 100}
+  - {at: 14.5, op: seq_play, sequence: 1, repeat: 100}
+  - {at: 17.5, op: seq_stop, sequence: 0}
+  - {at: 17.5, op: seq_stop, sequence: 1}
+capture:
+  seq: zynseq:output
+  modal_in: {zmop_out: modal}       # what the chain gets from the router (its zmop's output: stable across loads)
+  plain_in: {zmop_out: plain}
+tail: 3.0
+expect:
+  - {check: ops_ok, ops: 20}
+  - {check: same_process}
+  - {check: notes, capture: seq, min: 40, note_text: "the sequences played again after every load (a bar each)"}
+  - {check: notes_closed, capture: modal_in, note_text: "no note left on in what the chain gets (note-off or all notes off)"}
+  - {check: notes_closed, capture: plain_in}
+  - {check: voices_idle, chain: modal}
+record:
+  - {check: notes_closed, capture: seq, note_text: "zynseq's own output (an all notes off at a load goes through the router)"}
+  - {check: notes, capture: seq, chan: 1}
+  - {check: notes, capture: seq, chan: 2}

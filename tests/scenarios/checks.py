@@ -59,13 +59,20 @@ def messages(capture):
 
 
 def notes(capture):
-    """(notes, stray offs): each note {key, chan, vel, on, off (None: never ended)}, its note-off the first one of
-    its key on its channel after it (first in, first out for overlapping notes of a key on one channel)"""
+    """(notes, stray offs): each note {key, chan, vel, on, off (None: never ended), all_off (ended by an all notes
+    off / all sounds off, CC 123 / 120, of its channel)}, its note-off the first one of its key on its channel after
+    it (first in, first out for overlapping notes of a key on one channel)"""
     held = {}
     out = []
     stray = 0
     for frame, kind, chan, a, b in messages(capture):
-        if kind == "on":
+        if kind == "cc" and a in (120, 123):
+            for (c, _), q in held.items():
+                if c == chan:
+                    for n in q:
+                        n["off"], n["all_off"] = frame, True
+                    q.clear()
+        elif kind == "on":
             n = {"key": a, "chan": chan, "vel": b, "on": frame, "off": None}
             out.append(n)
             held.setdefault((chan, a), []).append(n)
@@ -179,8 +186,12 @@ def check_entry(e, ctx):
             ns = _select(ns, e, rate)
             open_ = [n for n in ns if n["off"] is None]
             measured = {"notes": len(ns), "open": len(open_), "stray_offs": stray}
+            ended_all = sum(1 for n in ns if n.get("all_off"))
+            if ended_all:
+                detail = f"{ended_all} ended by an all notes off; "
             exp = exp if exp is not None else {"eq": {"notes": len(ns), "open": 0, "stray_offs": 0}}
-            detail = ", ".join(f"{note_name(n['key'])}/{n['chan']}@{n['on']}" for n in open_[:12])
+            detail = (detail if ns and any(n.get("all_off") for n in ns) else "") + \
+                ", ".join(f"open {note_name(n['key'])}/{n['chan']}@{n['on']}" for n in open_[:12])
         elif kind == "keys":
             ns, _ = notes(ctx["captures"][e["capture"]])
             ns = _select(ns, e, rate)
@@ -212,7 +223,13 @@ def check_entry(e, ctx):
                 return _result(e, False, None, exp, "no such note")
             vals = channel_values(ctx["captures"][e["capture"]], n["chan"], e["kind"], e.get("number"),
                                   n["on"], n["off"] if n["off"] is not None else None)
-            measured = _stat([v for _, v in vals], e.get("stat", "last"))
+            if e.get("stat") == "at":
+                # the value in force AT seconds after the note-on (the last one sent at or before)
+                frame = n["on"] + int(round(float(e["at"]) * rate))
+                before = [v for f, v in vals if f <= frame]
+                measured = before[-1] if before else None
+            else:
+                measured = _stat([v for _, v in vals], e.get("stat", "last"))
             detail = f"{note_name(n['key'])}/{n['chan']}: {len(vals)} values" + \
                 (f" {vals[0][1]}..{vals[-1][1]}" if vals else "")
         elif kind == "messages":
@@ -285,7 +302,9 @@ def _result(e, ok, measured, expected, detail):
 
 
 def _title(e):
-    keys = [f"{k}={e[k]}" for k in ("capture", "chain", "field", "key", "kind", "number", "stat") if k in e]
+    keys = [f"{k}={e[k]}" for k in ("capture", "chain", "field", "key", "kind", "number", "stat", "at") if k in e]
+    if isinstance(e.get("note"), dict):
+        keys.insert(0, "note=" + ",".join(f"{v}" for v in e["note"].values()))
     return f"{e['check']}" + (f" ({', '.join(keys)})" if keys else "")
 
 

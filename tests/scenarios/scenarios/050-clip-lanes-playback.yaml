@@ -1,0 +1,66 @@
+title: Clip lanes playback, per voice (demo 015/016-like curves at their frames)
+description: |
+  Chain "Modal" (AMYX Modal Synth, per-note modulation, 4 voices), a Clip lanes modulator, lane 1 -> the per-voice
+  MPE timbre (CC74), depth 1, mode "set" (the lane's value is the
+  timbre: 0..127; "modulate" adds it to the rest 64 and clips). Its pattern (120 BPM, 4 steps per beat), a chord at step 0 for 8 steps (1.0 s):
+  C4 a linear ramp 0 -> 65535, E4 the preset "fall", G4 the preset "swell", and D4 without curves. Expected: four
+  voices on four member channels; C4's CC74 at 0.25 / 0.5 / 0.75 s into the note about a quarter / half / three
+  quarters up (32 / 64 / 95); E4's falling, G4's up and down again, D4's constant.
+performance:
+  tempo: 120
+  chains:
+    - id: modal
+      title: Modal
+      channel: 1
+      synth: https://github.com/hjanetzek/amyx/dsp/modal_res_synth
+      controls: {polyphony: 2, note_mode: 1}
+      per_note: {voices: 4}
+      modulators:
+        - {id: lanes, kind: Lanes}
+      pattern:
+        name: Lanes
+        beats: 4
+        steps_per_beat: 4
+        lane_defs:
+          polyPressure: false
+          lanes:
+            - {name: Timbre}
+            - {name: Lane 2}
+            - {name: Lane 3}
+            - {name: Lane 4}
+        notes:
+          - {step: 0, note: C4, duration: 8, lanes: [{points: [[0, 0, 1, 0], [8, 65535, 1, 0]]}]}
+          - {step: 0, note: E4, duration: 8, lanes: [fall]}
+          - {step: 0, note: G4, duration: 8, lanes: [swell]}
+          - {step: 0, note: D4, duration: 8}
+  bindings:
+    - {source: lanes/lane1, target: modal/mpe:timbre, depth: 1.0, mode: set, expect: {path: renderer-mpe}}
+input:
+  device: false
+ops:
+  - {at: 0.2, op: seq_play, sequence: 0}
+  - {at: 2.5, op: seq_stop, sequence: 0}
+capture:
+  synth: {expander_out: modal}
+tail: 1.0
+expect:
+  - {check: ops_ok}
+  - {check: notes, capture: synth, eq: 4}
+  - {check: distinct_channels, capture: synth, eq: 4}
+  - {check: notes_closed, capture: synth}
+  - {check: durations, capture: synth, expect: {each: 1.0, tol: 0.01}}
+  - {check: values, capture: synth, note: {key: C4}, kind: cc, number: 74, stat: at, at: 0.25, expect: {eq: 32, tol: 6}}
+  - {check: values, capture: synth, note: {key: C4}, kind: cc, number: 74, stat: at, at: 0.5, expect: {eq: 64, tol: 6}}
+  - {check: values, capture: synth, note: {key: C4}, kind: cc, number: 74, stat: at, at: 0.75, expect: {eq: 95, tol: 6}}
+  - {check: values, capture: synth, note: {key: C4}, kind: cc, number: 74, stat: max, min: 120}
+  - {check: values, capture: synth, note: {key: E4}, kind: cc, number: 74, stat: at, at: 0.05, min: 110}
+  - {check: values, capture: synth, note: {key: E4}, kind: cc, number: 74, stat: last, max: 10}
+  - {check: values, capture: synth, note: {key: G4}, kind: cc, number: 74, stat: at, at: 0.5, min: 115}
+  - {check: values, capture: synth, note: {key: G4}, kind: cc, number: 74, stat: last, max: 10}
+  - {check: values, capture: synth, note: {key: D4}, kind: cc, number: 74, stat: distinct, eq: 1,
+     title: "D4 (no curve): CC74 constant (0 in set mode: a note without a curve sets the lane's 0)"}
+  - {check: voices_idle, chain: modal}
+record:
+  - {check: values, capture: synth, note: {key: C4}, kind: cc, number: 74, stat: count}
+  - {check: values, capture: synth, note: {key: D4}, kind: cc, number: 74, stat: last}
+  - {check: values, capture: synth, note: {key: G4}, kind: cc, number: 74, stat: at, at: 0.05}

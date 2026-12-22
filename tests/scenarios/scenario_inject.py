@@ -98,6 +98,9 @@ def run_op(sm, op, chains):
         t = time.monotonic()
         ok = sm.load_snapshot(op["path"])
         return {"ok": bool(ok) if ok is not None else None, "seconds": round(time.monotonic() - t, 3)}
+    if kind == "save_snapshot":
+        sm.save_snapshot(op["path"])
+        return {"saved": os.path.exists(op["path"])}
     if kind == "mpe_input_here":
         # Chain options -> MPE input here: the MPE devices (the player's, marked "MPE device") only to the chain
         return {"routed": cm.route_mpe_input(_chain(cm, chains[op["chain"]]), "here")}

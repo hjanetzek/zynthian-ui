@@ -437,6 +437,27 @@ def test_snapshot_merge_maps_routing_references(state_manager, zynthian_dirs, fa
     assert chains.get_chain(new_3).midi_out == [new_4, "Some Device:in"]
 
 
+def test_zs3_sidechain_output_to_a_removed_processor_is_dropped(state_manager, fake_autoconnect, monkeypatch):
+    """A ZS3 saved with a sidechain output to a processor removed since (its chain removed: the
+    ZS3 keeps the other chain's output) loads: the output is dropped, the others are restored"""
+    from tests.integration.test_synth_audio_input import FakeSynth, info
+    chains = state_manager.chain_manager
+    chains.get_engine_info()
+    monkeypatch.setitem(chains.engine_info, "XF", dict(info("Fake Reverb", FakeSynth), TYPE="Audio Effect"))
+    fake_autoconnect.acquire_lock.return_value = True
+    chains.add_chain(3, midi_chan=4)
+    chains.add_chain(4, midi_chan=5)
+    fx = chains.add_processor(4, "XF")
+    sidechain = f"{fx.jackname}:sc_in"
+    fake_autoconnect.get_sidechain_portnames.return_value = [sidechain]
+    chains.get_chain(3).audio_out = [0, sidechain]
+    state_manager.save_zs3("zs3-1")
+    assert state_manager.zs3["zs3-1"]["chains"][3]["audio_out"] == [0, [fx.id, "sc_in"]]
+    chains.remove_chain(4)
+    assert state_manager.load_zs3("zs3-1")
+    assert chains.get_chain(3).audio_out == [0]
+
+
 def test_chain_controllers_are_the_pages_flat_view(state_manager):
     """chain.zctrls is the flat view of the chain's pages (slot n % 4 of page n // 4); the
     toggle adds to the first free slot; remove_all_processors clears the pages"""

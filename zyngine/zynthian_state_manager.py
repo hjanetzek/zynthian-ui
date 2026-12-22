@@ -1722,6 +1722,10 @@ class zynthian_state_manager:
                 if "audio_out" in chain_state:
                     for out in chain_state["audio_out"]:
                         if isinstance(out, list):
+                            # Sidechain output: [processor id, port]
+                            if out[0] not in self.chain_manager.processors:
+                                logging.warning(f"Chain {chain_id} sidechain output to missing processor {out[0]}: ignored")
+                                continue
                             chain.audio_out.append(f"{self.chain_manager.processors[out[0]].jackname}:{out[1]}")
                         elif isinstance(out, str) and out.startswith("system:playback_["):
                             # Nasty temporary fix for change of output routing

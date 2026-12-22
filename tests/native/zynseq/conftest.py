@@ -165,20 +165,18 @@ def seq(zynseq):
     return zynseq
 
 
-@pytest.fixture(scope="session")
-def zynseq_asan(tmp_path_factory):
-    """libzynseq.so built with AddressSanitizer, for a child process that races its threads: ``lib`` (pass it as
-    ZYNTHIAN_TEST_ZYNSEQ_LIB) and ``env`` (the ASan runtime preloaded into the child's Python). The sources are
-    compiled in parallel, Release-like (-O1)."""
+def _build_sanitized(tmp_path_factory, sanitizer, runtime_name, options):
+    """libzynseq.so built with -fsanitize=<sanitizer>: ``lib`` (pass it as ZYNTHIAN_TEST_ZYNSEQ_LIB) and ``env``
+    (the runtime preloaded into the child's Python). The sources are compiled in parallel, Release-like (-O1)."""
     cxx = shutil.which("c++") or shutil.which("g++")
     if cxx is None:
         pytest.skip("no C++ compiler")
-    runtime = subprocess.run([cxx, "-print-file-name=libasan.so"], capture_output=True, text=True).stdout.strip()
+    runtime = subprocess.run([cxx, f"-print-file-name={runtime_name}"], capture_output=True, text=True).stdout.strip()
     if not os.path.isabs(runtime):
-        pytest.skip("no AddressSanitizer runtime")
+        pytest.skip(f"no {sanitizer} sanitizer runtime")
     src = Path(__file__).resolve().parents[3] / "zynlibs" / "zynseq"
-    out = tmp_path_factory.mktemp("zynseq-asan")
-    flags = ["-std=c++17", "-O1", "-g", "-fPIC", "-fsanitize=address", "-fno-omit-frame-pointer"]
+    out = tmp_path_factory.mktemp(f"zynseq-{sanitizer}")
+    flags = ["-std=c++17", "-O1", "-g", "-fPIC", f"-fsanitize={sanitizer}", "-fno-omit-frame-pointer"]
     sources = sorted(src.glob("*.cpp"))
     objs = [out / f"{cpp.stem}.o" for cpp in sources]
     builds = [subprocess.Popen([cxx, *flags, "-c", str(cpp), "-o", str(obj)], stderr=subprocess.PIPE, text=True)
@@ -187,8 +185,24 @@ def zynseq_asan(tmp_path_factory):
         if build.wait(timeout=300):
             pytest.fail(f"build failed:\n{build.stderr.read()}")
     lib = out / "libzynseq.so"
-    res = subprocess.run([cxx, "-shared", "-fsanitize=address", "-o", str(lib), *map(str, objs), "-ljack",
+    res = subprocess.run([cxx, "-shared", f"-fsanitize={sanitizer}", "-o", str(lib), *map(str, objs), "-ljack",
                           "-lpthread"], capture_output=True, text=True)
     if res.returncode:
         pytest.fail(f"link failed:\n{res.stderr}")
-    return types.SimpleNamespace(lib=lib, env={"LD_PRELOAD": runtime, "ASAN_OPTIONS": "detect_leaks=0:halt_on_error=1"})
+    return types.SimpleNamespace(lib=lib, env={"LD_PRELOAD": runtime, options[0]: options[1]})
+
+
+@pytest.fixture(scope="session")
+def zynseq_asan(tmp_path_factory):
+    """libzynseq.so built with AddressSanitizer, for a child process that races its threads (see
+    _build_sanitized())."""
+    return _build_sanitized(tmp_path_factory, "address", "libasan.so",
+                            ("ASAN_OPTIONS", "detect_leaks=0:halt_on_error=1"))
+
+
+@pytest.fixture(scope="session")
+def zynseq_tsan(tmp_path_factory):
+    """libzynseq.so built with ThreadSanitizer, for a child process that races its threads (see _build_sanitized()).
+    Only the library is instrumented: TSan sees its own accesses (and the threads' locks), not Python's or JACK's."""
+    return _build_sanitized(tmp_path_factory, "thread", "libtsan.so",
+                            ("TSAN_OPTIONS", "halt_on_error=1:report_signal_unsafe=0"))

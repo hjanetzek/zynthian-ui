@@ -118,7 +118,7 @@ then the fix, with the steps in the PR text.
     (discussion first), 6a7b2c49c.
 
 Outside strand upstream (candidates doc, "ready", likely A on ZynthianOS):
-- **985ebb61 (branch engine-output-drain)**: a snapshot change hangs under xruns because ZynAddSubFX
+- **d1f46fcd (branch engine-output-drain)**: a snapshot change hangs under xruns because ZynAddSubFX
   blocks writing to an unread pty and jackd stops answering. Reproduced with jackd in a VM, so it is
   jackd2-relevant. Severe (hang) but needs an xrun storm.
 - **zyncoder f55b0ca**: on MCP23017 (V4) kits, encoders and switches stop responding mid-session (lost interrupt edge).

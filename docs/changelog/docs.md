@@ -88,7 +88,7 @@ branch"), see [README.md](README.md). Hashes here name commits of main or of thi
 
 ## 2026-11-29: LV2 plugin state in snapshots; the strands: 02-tkfix retired (archive/tkfix-2026-11-28, its file kept here), 04-ctrldev and 08-dbm merged into 08-ctrldev
 
-- `4bac00e43` docs: LV2 plugin state in snapshots (format, ZS3 decision, jalv commands)
+- `65594f544` docs: LV2 plugin state in snapshots (format, ZS3 decision, jalv commands)
 - `e618b1a88` docs: strands: 02-tkfix retired, 04-ctrldev and 08-dbm merged into 08-ctrldev
 
 ## 2026-11-28: docs: strand PRs (rebasing-onto-upstream, changelog README)
@@ -146,7 +146,7 @@ branch"), see [README.md](README.md). Hashes here name commits of main or of thi
 19 commits on strand 09, written 2026-11-03 to 2026-11-20.
 
 - **Plans:** reimplementing the UI (Qt Quick with PySide6 decided), the CUIAs the Qt UI missed
-  (done: all 126 in both UIs) (`dd362511f`, `dd362511f`, `4b9b3096f`, `5ffd25496`). Docs:
+  (done: all 126 in both UIs) (`61bea8bf2`, `61bea8bf2`, `9215c01b8`, `5ffd25496`). Docs:
   [ui-reimplementation-plan.md](../ui-reimplementation-plan.md),
   [qt-cuia-plan.md](../qt-cuia-plan.md).
 - **Analyses:** architecture, multi-zynthian and Ableton Link, the OSC interface, zynthian widgets

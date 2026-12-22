@@ -1,0 +1,196 @@
+"""Timed automation, the jalv engine's side (docs/modulation.md "Timed automation"): the area and
+its --automation-fd argument, "#AUT> ready", packing records with the control index, the fallback
+to stdin (no option, no libzyntpi, no ready line, ZYNTHIAN_MODULATION_TIMED=0), no stdin for
+ring-automated controllers. Fakes for the area: no jalv, no libzyntpi."""
+
+import struct
+import sys
+import types
+
+import pytest
+
+from zyngine.zynthian_controller import zynthian_controller as Controller
+from zynlibs.zyntpi import zyntpi
+
+SET, RAMP = zyntpi.SET, zyntpi.RAMP
+ASAP, LOG = zyntpi.ASAP, zyntpi.LOG
+HOST, HOST_ASAP = zyntpi.SLOT_HOST, zyntpi.SLOT_HOST_ASAP
+
+FLOAT = {"value_min": 0.0, "value_max": 1.0, "value": 0.5, "is_integer": False}
+
+
+class FakeArea:
+    """zyntpi.TpiArea stand-in: records what is written per slot"""
+
+    def __init__(self, room=1000):
+        self.written = {}
+        self.claimed = set()
+        self.freed = False
+        self.fd_closed = False
+        self.room = room
+
+    def fd(self):
+        return 42
+
+    def close_fd(self):
+        self.fd_closed = True
+
+    def claim(self, slot):
+        self.claimed.add(slot)
+        return True
+
+    def write(self, slot, data):
+        n = min(len(data) // 32, self.room)
+        self.room -= n
+        self.written.setdefault(slot, []).extend(
+            zyntpi.RECORD.unpack_from(data, i * 32) for i in range(n))
+        return n
+
+    def ring_stats(self, slot):
+        return {}
+
+    def free(self):
+        self.freed = True
+
+
+@pytest.fixture
+def jalv():
+    import zyngine.zynthian_engine_jalv  # noqa: F401
+    mod_jalv = sys.modules["zyngine.zynthian_engine_jalv"]
+    engine = mod_jalv.zynthian_engine_jalv.__new__(mod_jalv.zynthian_engine_jalv)
+    engine.name = engine.jackname = "jalv-test"
+    engine.command = ["jalv", "-n", "jalv-test", "urn:plugin"]
+    engine.command_env = {}
+    lines = []
+    engine.proc = types.SimpleNamespace(stdin=types.SimpleNamespace(
+        writelines=lambda ls: lines.extend("".join(ls).rstrip("\n").split("\n"))))
+    engine.stdin_lines = lines
+    z = Controller(engine, "cutoff", dict(FLOAT))
+    z.graph_path = 3
+    engine.lv2_zctrl_dict = {"cutoff": z}
+    return mod_jalv, engine, z
+
+
+def test_jalv_packs_records_with_the_control_index(jalv):
+    mod_jalv, engine, z = jalv
+    engine.tpi = area = FakeArea()
+    assert engine.send_timed_values([(z, HOST, RAMP, 1000, 500, 0.75, LOG),
+                                     (z, HOST_ASAP, SET, 0, 0, 0.5, ASAP)]) == []
+    assert area.written[HOST] == [(1000, 0, RAMP, LOG, 3, 0.75, 500, 0)]
+    assert area.written[HOST_ASAP] == [(0, 0, SET, ASAP, 3, 0.5, 0, 0)]
+    assert z.ignore_engine_fb_modulated()
+    assert engine.stdin_lines == []
+
+
+def test_jalv_reports_records_that_did_not_fit(jalv):
+    mod_jalv, engine, z = jalv
+    other = Controller(engine, "res", dict(FLOAT))
+    other.graph_path = 4
+    engine.tpi = FakeArea(room=1)
+    assert engine.send_timed_values([(z, HOST, SET, 1, 0, 0.1, 0), (other, HOST, SET, 1, 0, 0.2, 0)]) == [other]
+    engine.tpi = None
+    assert engine.send_timed_values([(z, HOST, SET, 1, 0, 0.1, 0)]) == [z]
+
+
+def test_jalv_area_is_used_after_aut_ready(jalv, monkeypatch):
+    mod_jalv, engine, z = jalv
+    area = FakeArea()
+    monkeypatch.setattr(mod_jalv.zyntpi, "TpiArea", lambda: area)
+    monkeypatch.setattr(engine, "timed_automation_wanted", lambda: True)
+    assert engine.timed_automation_prepare() == (42,)
+    assert engine.command == ["jalv", "-n", "jalv-test", "--automation-fd", "42", "urn:plugin"]
+    engine.timed_automation_started("JACK Name: x\n#AUT> ready v1 12\n")
+    assert engine.tpi is area and engine.timed_automation_ready()
+    assert area.claimed == {HOST, HOST_ASAP} and area.fd_closed
+    assert engine.command == ["jalv", "-n", "jalv-test", "urn:plugin"]
+    gen = engine.tpi_generation
+    # A restart: a new area, a new generation; the old one freed
+    area2 = FakeArea()
+    monkeypatch.setattr(mod_jalv.zyntpi, "TpiArea", lambda: area2)
+    engine.timed_automation_prepare()
+    assert area.freed and engine.tpi is None
+    engine.timed_automation_started("#AUT> ready v1 12\n")
+    assert engine.tpi is area2 and engine.tpi_generation != gen
+
+
+@pytest.mark.parametrize("output", ["JACK Name: x\n", "#AUT> error not a TPI v1 area\n", "#AUT> ready v2 3\n", None])
+def test_jalv_without_aut_ready_falls_back_to_stdin(jalv, monkeypatch, output):
+    mod_jalv, engine, z = jalv
+    area = FakeArea()
+    monkeypatch.setattr(mod_jalv.zyntpi, "TpiArea", lambda: area)
+    monkeypatch.setattr(engine, "timed_automation_wanted", lambda: True)
+    engine.timed_automation_prepare()
+    engine.timed_automation_started(output)
+    assert engine.tpi is None and not engine.timed_automation_ready() and area.freed
+    assert "--automation-fd" not in engine.command
+    # stdin as before
+    z.mod_offset = 0.25
+    engine.send_controller_value(z)
+    assert engine.stdin_lines == ["set 3 0.750000"]
+
+
+def test_jalv_not_wanted_passes_nothing(jalv, monkeypatch):
+    mod_jalv, engine, z = jalv
+    monkeypatch.setattr(engine, "timed_automation_wanted", lambda: False)
+    assert engine.timed_automation_prepare() == ()
+    assert engine.command == ["jalv", "-n", "jalv-test", "urn:plugin"]
+
+
+def test_jalv_timed_automation_switch_and_option_probe(jalv, monkeypatch):
+    mod_jalv, engine, z = jalv
+    monkeypatch.setattr(mod_jalv.zyntpi, "load_lib", lambda: object())
+    help_text = {"text": "  -x   Exit if ...\n  --automation-fd FD\n"}
+    monkeypatch.setattr(mod_jalv, "run", lambda *a, **k: types.SimpleNamespace(stdout=help_text["text"]))
+    monkeypatch.setattr(mod_jalv.zynthian_engine_jalv_base, "jalv_automation_support", {})
+    monkeypatch.delenv("ZYNTHIAN_MODULATION_TIMED", raising=False)
+    assert engine.timed_automation_wanted()
+    monkeypatch.setenv("ZYNTHIAN_MODULATION_TIMED", "0")
+    assert not engine.timed_automation_wanted()
+    monkeypatch.delenv("ZYNTHIAN_MODULATION_TIMED")
+    # An older jalv (no option in -h)
+    monkeypatch.setattr(mod_jalv.zynthian_engine_jalv_base, "jalv_automation_support", {})
+    help_text["text"] = "  -x   Exit if ...\n"
+    assert not engine.timed_automation_wanted()
+    # No libzyntpi
+    monkeypatch.setattr(mod_jalv.zynthian_engine_jalv_base, "jalv_automation_support", {"jalv": True})
+    monkeypatch.setattr(mod_jalv.zyntpi, "load_lib", lambda: None)
+    assert not engine.timed_automation_wanted()
+
+
+def test_jalv_skips_stdin_for_ring_automated_controllers(jalv):
+    mod_jalv, engine, z = jalv
+    engine.tpi = FakeArea()
+    engine.tpi_generation = 5
+    z.mod_offset = 0.1
+    z.tpi_slot, z.tpi_gen = HOST, 5
+    engine.send_controller_value(z)
+    assert engine.stdin_lines == []
+    # Another area (restarted) or no longer modulated: stdin again
+    z.tpi_gen = 4
+    engine.send_controller_value(z)
+    z.tpi_gen = 5
+    z.mod_offset = None
+    engine.send_controller_value(z)
+    assert engine.stdin_lines == ["set 3 0.600000", "set 3 0.500000"]
+
+
+def test_jalv_ring_targets(jalv):
+    mod_jalv, engine, z = jalv
+    assert engine.timed_target_ok(z)
+    path = Controller(engine, "file", {"is_path": True, "value": ""})
+    path.graph_path = 5
+    assert not engine.timed_target_ok(path)
+    unknown = Controller(engine, "noidx", dict(FLOAT))
+    assert not engine.timed_target_ok(unknown)      # no control index from jalv yet
+    cc = Controller(engine, "cc", dict(FLOAT, midi_cc=7))
+    cc.graph_path = 6
+    assert not engine.timed_target_ok(cc)
+    engine.dyn_range_ctrls = {"cutoff": None}
+    assert not engine.timed_target_ok(z)
+
+
+def test_record_layout_matches_tpi_h():
+    # tpi_event: t_us u64, t_frames u32, kind u16, flags u16, target u32, value f32, dur_us u32, tag u32
+    assert zyntpi.RECORD.size == 32
+    rec = zyntpi.pack(RAMP, 7, 0.5, t_us=2 ** 40, dur_us=10000, flags=LOG, t_frames=3, tag=9)
+    assert struct.unpack("<QIHHIfII", rec) == (2 ** 40, 3, RAMP, LOG, 7, 0.5, 10000, 9)

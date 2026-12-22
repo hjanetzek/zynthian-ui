@@ -161,6 +161,11 @@ clone), and patches `ctypes.cdll.LoadLibrary` so every `libzyn*.so` is a recordi
 * `tests/integration/conftest.py` – `state_manager` (the real one), `fake_autoconnect`, `fake_subprocess`.
 * The ctrldev tests replace `multiprocessing` process starts (a driver forks a JACK step-sync process) and refuse
   any other process start.
+* Python's automatic garbage collection is off (`tests/conftest.py`); `zynqt/gui_gc.py` collects in the main
+  thread after each test, as the Qt UI collects only in its GUI thread. Run by another thread (zynsigman's queue,
+  a test's worker), it deleted Qt objects left in reference cycles there and their timers stayed registered: a
+  segfault now and then in whichever test ran the event loop next. A test that needs garbage gone calls
+  `gc.collect()` itself.
 
 ## Writing tests
 

@@ -45,17 +45,63 @@ from zyncoder.zyncore import lib_zyncore
 import zyngine.zynthian_lv2 as zynthian_lv2
 from zyngine.zynthian_engine import zynthian_engine, PROC_KILL_TIMEOUT
 from zyngine.zynthian_engine_prefs import engine_prefs
-from zyngine.zynthian_controller import zynthian_controller
+from zyngine.zynthian_controller import zynthian_controller, MODULATION_FB_HOLD
+from zyngine.zynthian_processor import ENGINE_MIDI_CHAN_SYMBOL
 from zyngine.ctrlinfo import *
+from zynlibs.zyntpi import zyntpi
+from itertools import count
+
+_tpi_generations = count(1)     # timed automation areas (zynthian_engine_jalv_base.tpi_generation)
 
 
 # ------------------------------------------------------------------------------
 # Jalv Engine Base Class => Base Class Engine with basic LV2 functionality
 # ------------------------------------------------------------------------------
 
+def set_plugin_qt_platform(env, platform):
+    """The Qt platform of a jalv process (env: its environment, changed in place). Plugins with a
+    Qt UI create their own QApplication in jalv (rncbc's synthv1 & co., even without a GUI shown):
+    with zynthian's own QT_QPA_PLATFORM (eglfs, linuxfb, wayland) one opened the display device
+    and started a touchscreen reader thread, and aborted at exit. The session's Qt platform
+    settings for zynthian (QT_QPA_*, its EGLFS/EVDEV options, QT_SCALE_*) are dropped.
+    platform : "offscreen" for console jalv, "xcb" for jalv.gtk3 on X11 (GDK_BACKEND=x11/DISPLAY)
+    """
+
+    for name in [name for name in env if name.startswith(("QT_QPA_", "QT_SCALE_"))]:
+        del env[name]
+    env["QT_QPA_PLATFORM"] = platform
+
+
+def jack_name_from_output(output, requested):
+    """The JACK client name a jalv got, from its start output ("JACK Name:" in zynthian's jalv,
+    "JACK name:" in jalv >= 1.10). requested : the name it was started with (-n), returned when
+    the output has none.
+    pipewire-jack names a client "pw-<name>" until its own node shows up in its registry; the
+    node is registered asynchronously, after a round trip to the client, so jack_client_open can
+    return first and jalv print "pw-<name>". Its ports are "<name>:..." to everyone: the
+    requested name is the real one then. Other names differing from the requested one are
+    renames (jackd: "<name>-01"; PipeWire, for a duplicate: "<name>-<node id>") and are kept."""
+
+    reported = None
+    for line in (output or "").split("\n"):
+        line = line.strip()
+        if line[0:10].lower() == "jack name:":
+            reported = line[10:].strip()
+            break
+    if not reported:
+        return requested
+    if requested and reported == "pw-" + requested:
+        logging.info(f"jalv {requested}: JACK reported its name as '{reported}' (pipewire-jack, its"
+                     " node not registered yet) => using the requested name")
+        return requested
+    if requested and reported != requested:
+        logging.warning(f"jalv {requested}: JACK client renamed to '{reported}' (the name was in use)")
+    return reported
+
+
 class zynthian_engine_jalv_base(zynthian_engine):
 
-    dyn_range_ctrls = {}  # Controllers with a dynamic range: their <sym>_set trigger controllers, indexed by symbol (see dyn_range_init)
+    dyn_range_ctrls = {}  # Controllers with a dynamic range: their <sym>_set trigger controllers (None: a value follower), indexed by symbol (see dyn_range_find)
     dyn_range_labels = {}  # Labels of a trigger's values (its scale points), indexed by its symbol (see dyn_range_monitor)
     RESTART_MAX = 3  # Automatic restarts allowed in RESTART_WINDOW seconds. More means the plugin crashes every time: give up
     RESTART_WINDOW = 60
@@ -111,8 +157,10 @@ class zynthian_engine_jalv_base(zynthian_engine):
                 else:  # elif self.native_gui=="X11UI":
                     jalv_bin = "jalv.gtk3"
                 self.command = [jalv_bin, "--jack-name", self.jackname, self.plugin_url]
+            set_plugin_qt_platform(self.command_env, "xcb")
         else:
             self.command = ["jalv", "-n", self.jackname, self.plugin_url]
+            set_plugin_qt_platform(self.command_env, "offscreen")
 
         # Use jalv's development version =>
         #self.command[0] = "/zynthian/zynthian-sw/jalv_asyncli/build/" + self.command[0]
@@ -139,13 +187,6 @@ class zynthian_engine_jalv_base(zynthian_engine):
         output = self.start()
         if not self.proc:
             raise RuntimeError(f"Can't start jalv for plugin '{self.plugin_name}'")
-        # Get Plugin & Jack names from Jalv starting text ...
-        if output:
-            for line in output.split("\n"):
-                if line[0:10] == "JACK Name:":
-                    self.jackname = line[11:].strip()
-                    logging.debug("Jack Name => {}".format(self.jackname))
-                    break
 
         self.reset()
 
@@ -169,8 +210,11 @@ class zynthian_engine_jalv_base(zynthian_engine):
                 # errors="replace": jalv's output (plugin messages, preset names) isn't always valid
                 # UTF-8, and a decoding error would end the output thread (nothing reads jalv's
                 # output any more: once the pipe is full, jalv blocks)
+                # Timed automation: a new area for this jalv (--automation-fd), if it has the option
+                pass_fds = self.timed_automation_prepare()
                 self.proc = Popen(self.command, env=self.command_env, cwd=self.command_cwd, shell=False,
-                                  text=True, errors="replace", bufsize=1, stdout=PIPE, stderr=STDOUT, stdin=PIPE)
+                                  text=True, errors="replace", bufsize=1, stdout=PIPE, stderr=STDOUT, stdin=PIPE,
+                                  pass_fds=pass_fds)
                 # Kill a jalv that doesn't show its prompt in time: its output ends and the start fails
                 watchdog = Timer(self.proc_start_timeout, self.proc_start_timed_out, args=(self.proc,))
                 watchdog.daemon = True
@@ -179,12 +223,33 @@ class zynthian_engine_jalv_base(zynthian_engine):
                     output = self.proc_get_output()
                 finally:
                     watchdog.cancel()
+                self.set_jackname_from_output(output)
+                self.timed_automation_started(output)
                 self.start_proc_poll_thread()
                 return output
 
             except Exception as err:
+                self.timed_automation_started(None)
                 exit_code = self.proc_start_cleanup()
                 logging.error(f"Can't start engine {self.name} => {err}, exit code {exit_code}")
+
+    def requested_jackname(self):
+        """The JACK client name jalv is started with (its -n / --jack-name argument)"""
+        for opt in ("-n", "--jack-name"):
+            if opt in self.command[:-1]:
+                return self.command[self.command.index(opt) + 1]
+        return self.jackname
+
+    def set_jackname_from_output(self, output):
+        """Take the JACK name jalv got from its start output (see jack_name_from_output), also
+        after a restart: the processors' jacknames (port name patterns) follow"""
+        jackname = jack_name_from_output(output, self.requested_jackname())
+        if jackname and jackname != self.jackname:
+            for processor in getattr(self, "processors", []):
+                if processor.jackname == self.jackname:
+                    processor.jackname = jackname
+            self.jackname = jackname
+        logging.debug(f"Jack Name => {self.jackname}")
 
     def proc_start_timed_out(self, proc):
         logging.error(f"Jalv engine '{self.name}' didn't start in {self.proc_start_timeout} s. Killing it!")
@@ -274,6 +339,7 @@ class zynthian_engine_jalv_base(zynthian_engine):
                 except Exception as e:
                     logging.error(f"Can't stop engine {self.name} => {e}")
                 self.proc = None
+                self.timed_automation_release()
 
     def proc_cmd(self, cmd):
         #a = datetime.now()
@@ -440,11 +506,17 @@ class zynthian_engine_jalv_base(zynthian_engine):
                         logging.warning(f"Wrong controller value when parsing jalv output => {line}")
                         return
                 #logging.debug(f"#CTR> {symparts[1]} ({symparts[0]}) = {val}")
-                if zctrl.get_ignore_engine_fb():
+                if zctrl.ignore_engine_fb_modulated():
+                    # Modulated (or just was): the echo of an effective value must not become the base
+                    pass
+                elif zctrl.get_ignore_engine_fb():
                     #logging.debug(f"Ignoring feedback value for {zctrl.symbol} from {self.name} => {val}")
                     pass
                 elif zctrl.is_trigger:
                     # The echo of a firing or of its reset: nothing to show (it rests at its default)
+                    pass
+                elif self.dyn_range_ctrls and self.dyn_range_ctrls.get(symparts[1], False) is None:
+                    # A value follower: its value is the plugin's <sym>_val, not what was written to <sym>
                     pass
                 else:
                     zctrl.set_value(val, False)
@@ -502,6 +574,8 @@ class zynthian_engine_jalv_base(zynthian_engine):
     def add_processor(self, processor):
         self.set_midi_chan(processor)
         super().add_processor(processor)
+        # The controllers exist now: apply the "Engine channel" controller's (default) value
+        self.apply_engine_midi_chan(processor)
 
     def get_name(self, processor=None):
         return self.plugin_name
@@ -514,7 +588,19 @@ class zynthian_engine_jalv_base(zynthian_engine):
     # ---------------------------------------------------------------------------
 
     def set_midi_chan(self, processor):
-        processor.midi_chan_engine = processor.midi_chan
+        self.apply_engine_midi_chan(processor)
+
+    def apply_engine_midi_chan(self, processor):
+        """Set the channel the engine gets the chain's events and CCs on (midi_chan_engine): the "Engine channel"
+        controller's channel or, with "Chain" or on a chain on ALL channels, the chain's channel; and the zmop's
+        channel translation to it."""
+        engine_chan = processor.get_engine_midi_chan()
+        if engine_chan is not None and isinstance(processor.midi_chan, int) and 0 <= processor.midi_chan < 16:
+            processor.midi_chan_engine = engine_chan
+        else:
+            processor.midi_chan_engine = processor.midi_chan
+        if processor.chain is not None:
+            processor.chain.apply_zmop_midi_chan()
 
     # ----------------------------------------------------------------------------
     # Controllers Managament
@@ -819,17 +905,19 @@ class zynthian_engine_jalv_base(zynthian_engine):
             period = 1024 / 44100
         return 2 * period + 0.005
 
-    def send_trigger_value(self, zctrl, value=None, coalesce=False):
+    def send_trigger_value(self, zctrl, value=None, coalesce=False, rest=None):
         """Queue a trigger firing: the value is sent, held, then the port is reset to its rest value (LV2
         pprops:trigger => the host resets the port to its default after the run that saw it)
 
         zctrl : Trigger controller
         value : Value to fire (default: the controller's value)
         coalesce : True to replace a firing of the same controller still waiting (only the last value matters)
+        rest : (with value None) a value follower's value: written by follow_write instead of a firing
         """
-        rest = zctrl.get_trigger_rest()
-        if value is None:
-            value = zctrl.value
+        if rest is None:
+            rest = zctrl.get_trigger_rest()
+            if value is None:
+                value = zctrl.value
         if value == rest:
             # Not a firing (e.g. restoring state) => just set the rest value
             self.send_controller_value_now(zctrl, rest)
@@ -866,6 +954,9 @@ class zynthian_engine_jalv_base(zynthian_engine):
                         return
                 zctrl, value, rest = self.trigger_queue.popleft()
             try:
+                if value is None:
+                    self.follow_write(zctrl, rest)
+                    continue
                 hold = self.get_trigger_hold()
                 self.send_controller_value_now(zctrl, value)
                 sleep(hold)
@@ -887,19 +978,42 @@ class zynthian_engine_jalv_base(zynthian_engine):
     # While there is a range, the controller of <sym> has it (absolute: the GUI encoders, MIDI CC and its feedback
     # follow the real value), and its changes are sent through <sym>_set. Without one, <sym> is what the plugin
     # declares (FM1Player: a nudge, -1 / 0 / +1). jalv -p prints the outputs (#MON>) when they change: no polling.
+    #
+    # Value followers: a control input <sym> with a <sym>_val output and no <sym>_set trigger. The plugin may change
+    # the value itself (its own panel, a preset, another control: FM1Player's firmware parameters) and reports it in
+    # <sym>_val; <sym>_min and <sym>_max are optional (without them, or while min == max, the range is the port's).
+    # The controller of <sym> shows <sym>_val, and its changes are written to <sym> itself, which stays an ordinary
+    # absolute control (snapshots keep its value, MIDI learn uses its range). The plugin acts when <sym> changes; so
+    # when <sym> already holds the value to send (the plugin moved away from it meanwhile), it is first set to
+    # another value for a hold, then to the value: the plugin sees the change.
 
     DYN_RANGE_HOLD = 0.5  # Seconds a value sent is kept, before the plugin's own value is shown again
 
+    def get_lv2_control_outputs(self):
+        """The symbols of the plugin's control outputs"""
+        return zynthian_lv2.get_plugin_control_outputs(self.plugin_url)
+
     def dyn_range_find(self):
-        """Find the controllers with a dynamic range (before the controller screens are made: their <sym>_set
-        triggers are not shown, the controller of <sym> stands for them)"""
+        """Find the controllers with a dynamic range or a value to follow (before the controller screens are made:
+        their <sym>_set triggers are not shown, the controller of <sym> stands for them)"""
         self.dyn_range_ctrls = {}
+        outputs = None
         for symbol, zctrl in self.lv2_zctrl_dict.items():
             set_zctrl = self.lv2_zctrl_dict.get(symbol + "_set")
             if set_zctrl is not None and set_zctrl.is_trigger and not zctrl.is_path:
                 self.dyn_range_ctrls[symbol] = set_zctrl
                 set_zctrl.not_on_gui = True
                 zctrl.dyn_range_hold = 0
+            elif not zctrl.is_path and not zctrl.is_trigger:
+                if outputs is None:
+                    outputs = set(self.get_lv2_control_outputs())
+                if symbol + "_val" in outputs:
+                    # A value follower: the port's value until the plugin reports its own
+                    self.dyn_range_ctrls[symbol] = None
+                    zctrl.dyn_range_hold = 0
+                    zctrl.follow_port = zctrl.value if isinstance(zctrl.value, (int, float)) else None
+                    zctrl.follow_value = None
+                    zctrl.follow_sent = None
 
     def dyn_range_command(self):
         """Have jalv print the outputs when they change (-p), if there are controllers with a dynamic range"""
@@ -914,6 +1028,9 @@ class zynthian_engine_jalv_base(zynthian_engine):
         """A monitor value has been received: update the controller it describes"""
         symbol, _, suffix = msymbol.rpartition("_")
         if suffix not in ("val", "min", "max") or symbol not in self.dyn_range_ctrls:
+            return
+        if self.dyn_range_ctrls[symbol] is None:
+            self.follow_monitor(self.lv2_zctrl_dict[symbol])
             return
         try:
             vmin = self.lv2_monitors_dict[symbol + "_min"]
@@ -934,7 +1051,70 @@ class zynthian_engine_jalv_base(zynthian_engine):
             logging.debug(f"Dynamic range '{symbol}' => none")
             zctrl.set_engine_range(None, None, None)
 
+    def follow_monitor(self, zctrl):
+        """A value follower's <sym>_val (or _min / _max) has been received: show it"""
+        mon = self.lv2_monitors_dict
+        val = mon.get(zctrl.symbol + "_val")
+        if val is None:
+            return
+        zctrl.follow_value = val
+        vmin = mon.get(zctrl.symbol + "_min")
+        vmax = mon.get(zctrl.symbol + "_max")
+        if vmin is not None and vmax is not None and vmax > vmin and \
+                (not zctrl.engine_range or zctrl.value_min != vmin or zctrl.value_max != vmax):
+            logging.debug(f"Value follower '{zctrl.symbol}' range => {vmin}..{vmax} = {val}")
+            zctrl.set_engine_range(vmin, vmax, val)
+            zctrl.dyn_range_hold = 0
+            return
+        if zctrl.follow_sent is not None and val == zctrl.follow_sent:
+            # The plugin took the value sent: its own changes show at once from now on
+            zctrl.follow_sent = None
+            zctrl.dyn_range_hold = 0
+        if val != zctrl.value and monotonic() > zctrl.dyn_range_hold:
+            # The plugin's own change: show it, and send it to the devices bound to it (MIDI feedback)
+            zctrl.set_value(val, False)
+
+    def follow_send(self, zctrl):
+        """Write a value follower's value to its port, through the trigger thread (in order, only the last of a
+        fast turn matters): see follow_write"""
+        value = zctrl.get_send_value()
+        zctrl.dyn_range_hold = monotonic() + self.DYN_RANGE_HOLD
+        zctrl.follow_sent = value
+        self.send_trigger_value(zctrl, None, coalesce=True, rest=value)
+
+    def follow_write(self, zctrl, value):
+        """(The trigger thread) Write value to a follower's port and hold it; if the port holds it already, the
+        plugin would not see a change: another value first, for a hold"""
+        port = getattr(zctrl, "follow_port", None)
+        if port is not None and abs(port - value) < 1e-6:
+            other = zctrl.follow_value
+            if other is None or abs(other - value) < 1e-6:
+                other = zctrl.value_max if value != zctrl.value_max else zctrl.value_min
+            self.send_controller_value_now(zctrl, other)
+            sleep(self.get_trigger_hold())
+        self.send_controller_value_now(zctrl, value)
+        zctrl.follow_port = value
+        # (held too: a next value in the same period would hide this one, e.g. a turn back to the port's value)
+        sleep(self.get_trigger_hold())
+
+    # Modulation: values go as jalv commands (get_send_value()), batched per tick
+    supports_modulation = True
+    modulation_max_sends_per_tick = 16
+
     def send_controller_value(self, zctrl):
+        if zctrl.mod_offset is not None and getattr(zctrl, "tpi_slot", None) is not None and self.tpi is not None \
+                and getattr(zctrl, "tpi_gen", None) == self.tpi_generation:
+            # Automated through the ring: the modulation's next segment carries the new base (a
+            # value on stdin now would be overwritten by the segments already queued)
+            return
+        if zctrl.symbol == ENGINE_MIDI_CHAN_SYMBOL:
+            # Not a plugin port: the chain's MIDI channel translation
+            if zctrl.processor is not None:
+                self.set_midi_chan(zctrl.processor)
+            return
+        if self.dyn_range_ctrls and self.dyn_range_ctrls.get(zctrl.symbol, False) is None:
+            self.follow_send(zctrl)
+            return
         if zctrl.engine_range and zctrl.symbol in self.dyn_range_ctrls:
             # An absolute value, through the plugin's <sym>_set trigger (only the last of a fast turn matters)
             zctrl.dyn_range_hold = monotonic() + self.DYN_RANGE_HOLD
@@ -946,38 +1126,192 @@ class zynthian_engine_jalv_base(zynthian_engine):
             self.send_controller_value_now(zctrl)
 
     def send_controller_value_now(self, zctrl, value=None):
-        if value is None:
-            value = zctrl.value
         if zctrl.midi_cc:
-            try:
-                lib_zyncore.zmop_send_ccontrol_change(zctrl.processor.chain.zmop_index,
-                                                      zctrl.processor.midi_chan_engine,
-                                                      zctrl.midi_cc,
-                                                      zctrl.get_ctrl_midi_val())
-            except Exception as e:
-                logging.error(f"Can't send controller '{zctrl.symbol}' with CC{zctrl.midi_cc} to zmop {zctrl.processor.chain.zmop_index} => {e}")
-        elif zctrl.graph_path is not None:
-            if zctrl.is_path:
-                if zctrl.value:
-                    val = zctrl.value
-                else:
-                    # Some engines (Ratatouille, Neuralrack) doesn't reset the path property when sending the null string
-                    val = '_'
-                #logging.debug(f"set {zctrl.graph_path} {val}")
-                self.proc_cmd(f"set {zctrl.graph_path} {val}")
-            else:
-                self.proc_cmd("set %d %.6f" % (zctrl.graph_path, value))
+            self.send_controller_midi_cc(zctrl)
         else:
-            if zctrl.is_path:
-                if zctrl.value:
-                    val = zctrl.value
-                else:
-                    # Some engines (Ratatouille, Neuralrack) doesn't reset the path property when sending the null string
-                    val = '_'
-                #logging.debug(f"{zctrl.symbol}={val}")
-                self.proc_cmd(f"{zctrl.symbol}={val}")
+            self.proc_cmd(self.controller_cmd(zctrl, value))
+
+    def send_controller_midi_cc(self, zctrl):
+        try:
+            lib_zyncore.zmop_send_ccontrol_change(zctrl.processor.chain.zmop_index,
+                                                  zctrl.processor.midi_chan_engine,
+                                                  zctrl.midi_cc,
+                                                  zctrl.get_ctrl_midi_send_val())
+        except Exception as e:
+            logging.error(f"Can't send controller '{zctrl.symbol}' with CC{zctrl.midi_cc} to zmop {zctrl.processor.chain.zmop_index} => {e}")
+
+    def controller_cmd(self, zctrl, value=None):
+        """The jalv command setting zctrl's value: value (a trigger's firing or rest value), else
+        get_send_value() (the base, or modulated the effective value)"""
+        if zctrl.is_path:
+            if zctrl.value:
+                val = zctrl.value
             else:
-                self.proc_cmd("%s=%.6f" % (zctrl.symbol, value))
+                # Some engines (Ratatouille, Neuralrack) doesn't reset the path property when sending the null string
+                val = '_'
+            if zctrl.graph_path is not None:
+                return f"set {zctrl.graph_path} {val}"
+            return f"{zctrl.symbol}={val}"
+        if value is None:
+            value = zctrl.get_send_value()
+        if zctrl.graph_path is not None:
+            return "set %d %.6f" % (zctrl.graph_path, value)
+        return "%s=%.6f" % (zctrl.symbol, value)
+
+    def zctrl_supports_modulation(self, zctrl):
+        # The engine channel isn't a value to modulate
+        return zctrl.symbol != ENGINE_MIDI_CHAN_SYMBOL and super().zctrl_supports_modulation(zctrl)
+
+    def send_modulated_values(self, zctrls):
+        """One write to jalv's stdin for a modulation tick's values"""
+        cmds = []
+        for zctrl in zctrls:
+            zctrl.mod_fb_hold_ts = monotonic() + MODULATION_FB_HOLD
+            if hasattr(zctrl, "follow_port"):
+                zctrl.follow_port = zctrl.get_send_value()
+            if zctrl.midi_cc:
+                self.send_controller_midi_cc(zctrl)
+            else:
+                cmds.append(self.controller_cmd(zctrl))
+        if cmds:
+            self.proc_cmd("\n".join(cmds))
+
+    # Timed automation (docs/modulation.md "Timed automation"): a shared memory area per jalv
+    # (zynlibs/zyntpi, jalv's tpi.h) for timed and ramped values, written by the modulation tick.
+    # jalv gets it as an inherited memfd (--automation-fd) and says "#AUT> ready v1 N" before its
+    # prompt; without the option (an older jalv), libzyntpi or that line, the values go to stdin.
+    supports_timed_automation = True
+    modulation_max_timed_per_tick = 256
+    tpi = None                  # zyntpi.TpiArea, while jalv reads it
+    tpi_generation = 0          # counts the areas: a restarted jalv has a new one
+    jalv_automation_support = {}  # Whether a jalv binary has --automation-fd, indexed by binary
+
+    def jalv_has_automation_option(self):
+        jalv_bin = self.command[0]
+        try:
+            return self.jalv_automation_support[jalv_bin]
+        except KeyError:
+            pass
+        try:
+            res = run([jalv_bin, "-h"], env=self.command_env, stdin=DEVNULL, stdout=PIPE, stderr=STDOUT,
+                      text=True, timeout=5)
+            supported = "--automation-fd" in res.stdout
+        except Exception as e:
+            logging.warning(f"Can't run '{jalv_bin} -h' => {e}")
+            supported = False
+        logging.info(f"'{jalv_bin}' {'has' if supported else 'has no'} timed automation (--automation-fd)")
+        self.jalv_automation_support[jalv_bin] = supported
+        return supported
+
+    def timed_automation_wanted(self):
+        """Timed automation for this jalv: not switched off (ZYNTHIAN_MODULATION_TIMED=0), jalv has
+        the option, libzyntpi loads"""
+        if os.environ.get("ZYNTHIAN_MODULATION_TIMED", "1") == "0":
+            return False
+        if os.path.basename(self.command[0]) not in ("jalv", "jalv.gtk3"):
+            return False
+        return self.jalv_has_automation_option() and zyntpi.load_lib() is not None
+
+    def _strip_automation_args(self):
+        if "--automation-fd" in self.command:
+            i = self.command.index("--automation-fd")
+            del self.command[i:i + 2]
+
+    def timed_automation_prepare(self):
+        """Before jalv starts: a new area and its --automation-fd argument. Returns the fds to
+        pass (Popen pass_fds)"""
+        self.timed_automation_release()
+        self._strip_automation_args()
+        self._tpi_starting = None
+        if not self.timed_automation_wanted():
+            return ()
+        try:
+            area = zyntpi.TpiArea()
+        except Exception as e:
+            logging.warning(f"jalv {self.jackname}: no timed automation => {e}")
+            return ()
+        self.command[-1:-1] = ["--automation-fd", str(area.fd())]
+        self._tpi_starting = area
+        return (area.fd(),)
+
+    def timed_automation_started(self, output):
+        """jalv started (output: what it printed before its prompt; None: it failed): use the area
+        if it said "#AUT> ready v1 N" """
+        area = getattr(self, "_tpi_starting", None)
+        self._tpi_starting = None
+        self._strip_automation_args()
+        if area is None:
+            return
+        area.close_fd()
+        ready = re.search(r"^#AUT> ready v(\d+) (\d+)", output or "", re.MULTILINE)
+        if ready and int(ready.group(1)) == zyntpi.TPI_VERSION and area.claim(zyntpi.SLOT_HOST) \
+                and area.claim(zyntpi.SLOT_HOST_ASAP):
+            with self.tpi_lock():
+                self.tpi = area
+                self.tpi_generation = next(_tpi_generations)
+            logging.info(f"jalv {self.jackname}: timed automation ({ready.group(2)} controls)")
+        else:
+            if output is not None:
+                error = re.search(r"^#AUT> error (.*)$", output, re.MULTILINE)
+                logging.warning(f"jalv {self.jackname}: no timed automation"
+                                f" ({error.group(1) if error else 'no #AUT> ready'}) => stdin")
+            area.free()
+
+    def timed_automation_release(self):
+        """The area goes (jalv stopped or restarting)"""
+        with self.tpi_lock():
+            area = self.tpi
+            self.tpi = None
+        if area is not None:
+            area.free()
+
+    def tpi_lock(self):
+        lock = self.__dict__.get("_tpi_lock")
+        if lock is None:
+            from threading import Lock
+            lock = self.__dict__.setdefault("_tpi_lock", Lock())
+        return lock
+
+    def timed_automation_ready(self):
+        return self.tpi is not None
+
+    def timed_target_ok(self, zctrl):
+        """True if zctrl can be automated through the ring: a plain value with its control index
+        known (the paths, triggers, value followers, dynamic ranges, MIDI CC controllers and the
+        engine channel keep their own send paths, as in send_controller_value)"""
+        return (zctrl.graph_path is not None and not zctrl.is_path and not zctrl.is_trigger
+                and not zctrl.midi_cc and zctrl.symbol != ENGINE_MIDI_CHAN_SYMBOL
+                and not (self.dyn_range_ctrls and zctrl.symbol in self.dyn_range_ctrls)
+                and not zctrl.engine_range)
+
+    def send_timed_values(self, entries):
+        """Write a tick's records: entries of (zctrl, slot, kind, t_us, dur_us, value, flags), one
+        write per ring. Returns the zctrls whose records weren't written (no ring, ring full)"""
+        by_slot = {}
+        now = monotonic()
+        for zctrl, slot, kind, t_us, dur_us, value, flags in entries:
+            by_slot.setdefault(slot, []).append((zctrl, zyntpi.pack(kind, zctrl.graph_path, value, t_us, dur_us, flags)))
+            zctrl.mod_fb_hold_ts = now + MODULATION_FB_HOLD
+            if hasattr(zctrl, "follow_port"):
+                zctrl.follow_port = value
+        unsent = []
+        with self.tpi_lock():
+            area = self.tpi
+            for slot, recs in by_slot.items():
+                n = area.write(slot, b"".join(r for z, r in recs)) if area is not None else 0
+                # Records of one zctrl are adjacent: those from the first unwritten one on are lost
+                for zctrl, rec in recs[n:]:
+                    if not unsent or unsent[-1] is not zctrl:
+                        unsent.append(zctrl)
+        return unsent
+
+    def timed_automation_stats(self):
+        """The rings' counters (for checks and measurements), or None"""
+        with self.tpi_lock():
+            area = self.tpi
+            if area is None:
+                return None
+            return {slot: area.ring_stats(slot) for slot in (zyntpi.SLOT_HOST, zyntpi.SLOT_HOST_ASAP)}
 
 
 # ------------------------------------------------------------------------------
@@ -1109,6 +1443,34 @@ class zynthian_engine_jalv(zynthian_engine_jalv_base):
         }
     }
 
+    # Labels of the "Engine channel" controller: value 0 = the chain's channel, N = MIDI channel N
+    engine_midi_chan_labels = ["Chain"] + [str(i) for i in range(1, 17)]
+
+    def add_engine_midi_chan_ctrl(self):
+        """Add the "Engine channel" controller to the MIDI Controllers page (a page of its own if there is none or
+        it's full): the chain's MIDI channel is translated to it, e.g. to play a multitimbral plugin's part.
+        The dsp56300 plugins (Osirus, ...) default to channel 1, the channel they play on."""
+        value = 1 if self.plugin_name in self.dsp56300_plugins else 0
+        # Copies: the lists may be a ctrlinfo module's, shared by all its engines
+        self._ctrls = list(self._ctrls or []) + [[ENGINE_MIDI_CHAN_SYMBOL, {
+            'name': "Engine channel",
+            'short_name': "Engine chan",
+            'value_max': self.engine_midi_chan_labels,
+            'value': value,
+            'value_default': value,
+            'midi_autolearn': False
+        }]]
+        self._ctrl_screens = [[name, list(symbols)] for name, symbols in (self._ctrl_screens or [])]
+        for screen in reversed(self._ctrl_screens):
+            if screen[0].startswith('MIDI Controllers'):
+                if len(screen[1]) < 4:
+                    screen[1].append(ENGINE_MIDI_CHAN_SYMBOL)
+                    return
+                break
+        n = sum(1 for screen in self._ctrl_screens if screen[0].startswith('MIDI Controllers'))
+        name = 'MIDI Controllers' if n == 0 else f'MIDI Controllers {n + 1}'
+        self._ctrl_screens.append([name, [ENGINE_MIDI_CHAN_SYMBOL]])
+
     # ----------------------------------------------------------------------------
     # ZynAPI variables
     # ----------------------------------------------------------------------------
@@ -1184,6 +1546,7 @@ class zynthian_engine_jalv(zynthian_engine_jalv_base):
                 # output scale); jalv's -S isn't used, it enlarges the window of plugins that don't.
                 self.command = ["jalv.gtk3", "-H", "-m", "--jack-name", self.jackname, self.plugin_url]
                 self.command_env["GDK_BACKEND"] = "x11"
+                set_plugin_qt_platform(self.command_env, "xcb")
                 # dark around plugin GUIs that don't fill the (full-screen) window
                 self.command_env["GTK_THEME"] = "Adwaita:dark"
                 gui_scale = os.environ.get("ZYNTHIAN_NATIVE_GUI_SCALE")
@@ -1203,8 +1566,11 @@ class zynthian_engine_jalv(zynthian_engine_jalv_base):
                         if not self.native_gui:
                             self.minimize_native_gui = True
                     self.command = [jalv_bin, "--jack-name", self.jackname, self.plugin_url]
+                # a remote X11 display (DISPLAY, config_remote_display)
+                set_plugin_qt_platform(self.command_env, "xcb")
             else:
                 self.command = ["jalv", "-n", self.jackname, self.plugin_url]
+                set_plugin_qt_platform(self.command_env, "offscreen")
                 # Some plugins need a X11 display for running headless (QT5, QT6),
                 # but some others can't run headless if there is a valid DISPLAY defined
                 if not self.plugin_name.endswith("v1"):
@@ -1254,6 +1620,9 @@ class zynthian_engine_jalv(zynthian_engine_jalv_base):
                 except Exception as e:
                     logging.error(f"Error setting MIDI controllers for '{self.plugin_name}' => {e}")
 
+            if self.type == 'MIDI Synth':
+                self.add_engine_midi_chan_ctrl()
+
             #logging.debug(f"CTRLS => {self._ctrls}")
             #logging.debug(f"CTRL_SCREENS => {self._ctrl_screens}")
 
@@ -1275,13 +1644,6 @@ class zynthian_engine_jalv(zynthian_engine_jalv_base):
             output = self.start()
             if not self.proc:
                 raise RuntimeError(f"Can't start jalv for plugin '{self.plugin_name}'")
-            # Get Plugin & Jack names from Jalv starting text ...
-            if output:
-                for line in output.split("\n"):
-                    if line[0:10] == "JACK Name:":
-                        self.jackname = line[11:].strip()
-                        logging.debug("Jack Name => {}".format(self.jackname))
-                        break
 
         # Get bank & presets info
         self.load_preset_info()
@@ -1447,15 +1809,11 @@ class zynthian_engine_jalv(zynthian_engine_jalv_base):
 
     def set_midi_chan(self, processor):
         super().set_midi_chan(processor)
+        # The dsp56300 plugins (engine channel 1) get it from the "Engine channel" controller's default
         if self.plugin_name == "Triceratops":
-            self.lv2_zctrl_dict["midi_channel"].set_value(processor.midi_chan + 1.5)
+            self.lv2_zctrl_dict["midi_channel"].set_value(processor.midi_chan_engine + 1.5)
         elif self.plugin_name.startswith("SO-"):
-            self.lv2_zctrl_dict["channel"].set_value(processor.midi_chan)
-        elif self.plugin_name in self.dsp56300_plugins:
-            processor.midi_chan_engine = 0
-            lib_zyncore.zmop_set_midi_chan_trans(processor.chain.zmop_index,
-                                                 processor.midi_chan,
-                                                 processor.midi_chan_engine)
+            self.lv2_zctrl_dict["channel"].set_value(processor.midi_chan_engine)
 
     # ----------------------------------------------------------------------------
     # Bank Managament

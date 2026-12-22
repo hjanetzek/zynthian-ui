@@ -42,8 +42,8 @@ Shared with other consumers (a controller driver, e.g. DrivenByMoss's host pages
   (the Qt UI passes them with set_section_colors / set_chain_color; without it ThemeBase's
   defaults);
 - **the shared selection** (shared_selection, a SharedSelection): chain control's page, selected
-  cell and window, readable and requestable from any thread, with a zynsigman signal for every
-  change (SS_GUI_CONTROL_GRID_PAGE / _CELL / _WINDOW);
+  cell and window, and the Grid layout's active row, readable and requestable from any thread,
+  with a zynsigman signal for every change (SS_GUI_CONTROL_GRID_PAGE / _CELL / _WINDOW / _ROW);
 - **turn_travel**: a strip's travel (delta / 127 of the range) next to turn (an encoder's detent).
 """
 
@@ -108,21 +108,24 @@ def cell_value_text(zctrl):
     return str(label)
 
 
-def cell_fraction(zctrl):
-    """The value's position, 0..1 (logarithmic controllers as their MIDI mapping)"""
+def cell_fraction(zctrl, value=None):
+    """The value's position, 0..1 (logarithmic controllers as their MIDI mapping); value: another
+    value of the controller (the effective value of a modulated one), default its value"""
     if zctrl is None:
         return 0.0
-    if isinstance(zctrl.value, str):
+    if value is None:
+        value = zctrl.value
+    if isinstance(value, str):
         labels = getattr(zctrl, "labels", None) or []
-        if zctrl.value in labels and len(labels) > 1:
-            return labels.index(zctrl.value) / (len(labels) - 1)
+        if value in labels and len(labels) > 1:
+            return labels.index(value) / (len(labels) - 1)
         return 0.0
     try:
-        return max(0.0, min(1.0, zctrl.get_ctrl_midi_val() / 127))
+        return max(0.0, min(1.0, zctrl.get_ctrl_midi_val(value) / 127))
     except Exception:
         rng = zctrl.value_range or 1
         try:
-            return max(0.0, min(1.0, (zctrl.value - zctrl.value_min) / rng))
+            return max(0.0, min(1.0, (value - zctrl.value_min) / rng))
         except TypeError:
             return 0.0
 
@@ -844,6 +847,11 @@ Selection = namedtuple("Selection", "chain page slot first_row rows layout")
 slot (the selected cell's slot in that page, -1: none), first_row / rows / layout (the screen's
 grid window; layout "" without a grid shown)"""
 
+GridRow = namedtuple("GridRow", "chain slot page row layout")
+"""The Grid layout's active row (zyngui.zynthian_grid_model.GridModel of chain control's Grid
+layouts): chain (its chain_id), slot, page (of the slot), row; layout: the Grid layout's name
+("grid", "grid4x2"), "" when chain control shows no Grid layout (slot, page, row -1)"""
+
 
 class SharedSelection:
     """Chain control's selection (the page the encoders turn, its selected cell, the grid's
@@ -866,12 +874,18 @@ class SharedSelection:
       the selection is another chain's (the consumer then uses chain_pages' default).
 
     Page indices are those of chain_pages(chain, chain.get_processors(), chain.current_processor),
-    the same for the screen and the consumers."""
+    the same for the screen and the consumers.
+
+    - **The Grid layout's active row** (report_grid_row, grid_row, request_grid_row): the row the
+      encoders drive in chain control's Grid layouts (GridModel: slot, page of the slot, row),
+      so a consumer building the same GridModel of the chain (the same size: the layout's name)
+      shows and moves the same row; SS_GUI_CONTROL_GRID_ROW with chain, slot, page, row, layout."""
 
     def __init__(self):
         self._lock = threading.Lock()
         self.owner = None
         self._state = Selection(None, -1, -1, 0, 0, "")
+        self._grid_row = GridRow(None, -1, -1, -1, "")
 
     def set_owner(self, owner):
         self.owner = owner
@@ -922,6 +936,22 @@ class SharedSelection:
             zynsigman.send(zynsigman.S_GUI, zynsigman.SS_GUI_CONTROL_GRID_WINDOW, chain=chain, first_row=first_row,
                            rows=rows, layout=layout)
 
+    def report_grid_row(self, chain, slot, page, row, layout):
+        """The Grid layout's active row changed (layout "": no Grid layout shown)"""
+        new = GridRow(chain, slot, page, row, layout)
+        with self._lock:
+            old = self._grid_row
+            self._grid_row = new
+        if old != new and hasattr(zynsigman, "SS_GUI_CONTROL_GRID_ROW"):
+            zynsigman.send(zynsigman.S_GUI, zynsigman.SS_GUI_CONTROL_GRID_ROW, chain=chain, slot=slot, page=page,
+                           row=row, layout=layout)
+
+    def grid_row(self, chain):
+        """The Grid layout's active row of a chain (its chain_id), None if it is another chain's"""
+        with self._lock:
+            state = self._grid_row
+        return state if state.chain is not None and state.chain == chain else None
+
     # Requests (any thread)
 
     def _request(self, kind, chain, page=-1, slot=-1, first_row=0):
@@ -951,6 +981,16 @@ class SharedSelection:
     def request_window(self, chain, first_row):
         """Show the window from first_row (the selection stays)"""
         self._request("window", chain, first_row=first_row)
+
+    def request_grid_row(self, chain, slot, page, row):
+        """Make a row of the Grid layout the active one (GridModel: slot, page of the slot, row):
+        the owner shows it (its zynthian screen with it) when it shows a Grid layout, else drops
+        it; without an owner reported at once (layout "")"""
+        owner = self.owner
+        if owner is not None:
+            owner.grid_selection_request("grid_row", chain, page, slot, row)
+        else:
+            self.report_grid_row(chain, slot, page, row, "")
 
     def request_show(self, chain):
         """Bring chain control of the active chain (chain: its chain_id; another one is dropped)

@@ -39,6 +39,10 @@ MIDI_NUDGE_ABS_STEPS = 4         # Steps of an absolute CC per nudge of a nudge 
 MIDI_NUDGE_ABS_MAX_JUMP = 16     # A bigger change of an absolute CC is not a move of the knob (see midi_nudge_abs)
 MIDI_NUDGE_ABS_RECENTRE = 0.3    # Seconds a knob is still before its device is sent the centre again
 
+# Modulation (docs/modulation.md): engine feedback (e.g. jalv's #CTR> echo) is ignored for this
+# long after the last effective (modulated) value was sent, so an echo in flight doesn't become the base
+MODULATION_FB_HOLD = 0.5
+
 
 class zynthian_controller:
 
@@ -122,6 +126,13 @@ class zynthian_controller:
         self.osc_path = None  # OSC path to send value to
         self.graph_path = None  # Complex map of control to engine parameter
         self.feedback = None  # CC feedback broker (zynthian_cc_feedback) while bound to a device that wants feedback
+
+        # Modulation (zynthian_modulation.ModulationManager, docs/modulation.md): "value" stays the base;
+        # the engine gets get_send_value() = base + offset, in normalised range units
+        self.mod_offset = None       # Sum of the modulating bindings' depth x source (None: not modulated)
+        self.mod_limits = (0.0, 1.0)  # Normalised range the effective value is limited to
+        self.mod_last_sent = None    # Last effective value given to the engine while modulated
+        self.mod_fb_hold_ts = 0      # Engine feedback is ignored until this monotonic() time
 
         self.label2value = None  # Dictionary for fast conversion from discrete label to value
         self.value2label = None  # Dictionary for fast conversion from discrete value to label
@@ -573,25 +584,112 @@ class zynthian_controller:
         self.is_dirty = True
 
     def send_value(self, send=True):
-        mval = None
         if self.engine and send:
-            # Send value using engine method...
-            try:
-                self.engine.send_controller_value(self)
-            # Send value using OSC/MIDI ...
-            except:
-                try:
-                    if self.osc_path:
-                        # logging.debug("Sending OSC Controller '{}', {} => {}".format(self.symbol, self.osc_path, self.get_ctrl_osc_val()))
-                        liblo.send(self.engine.osc_target, self.osc_path, self.get_ctrl_osc_val())
-                    elif self.midi_cc:
-                        mval = self.get_ctrl_midi_val()
-                        # logging.debug("Sending MIDI Controller '{}', CH{}#CC{}={}".format(self.symbol, self.midi_chan, self.midi_cc, mval))
-                        self.send_midi_cc(mval)
-                except Exception as e:
-                    logging.warning("Can't send controller '{}' => {}".format(self.symbol, e))
-
+            self._send_to_engine()
         self.send_feedback()
+
+    def _send_to_engine(self):
+        """Send the value to the engine: get_send_value(), the base or, modulated, the effective value"""
+        # Send value using engine method...
+        try:
+            self.engine.send_controller_value(self)
+        # Send value using OSC/MIDI ...
+        except:
+            try:
+                if self.osc_path:
+                    # logging.debug("Sending OSC Controller '{}', {} => {}".format(self.symbol, self.osc_path, self.get_ctrl_osc_send_val()))
+                    liblo.send(self.engine.osc_target, self.osc_path, self.get_ctrl_osc_send_val())
+                elif self.midi_cc:
+                    mval = self.get_ctrl_midi_send_val()
+                    # logging.debug("Sending MIDI Controller '{}', CH{}#CC{}={}".format(self.symbol, self.midi_chan, self.midi_cc, mval))
+                    self.send_midi_cc(mval)
+            except Exception as e:
+                logging.warning("Can't send controller '{}' => {}".format(self.symbol, e))
+
+    # --------------------------------------------------------------------------
+    # Modulation (docs/modulation.md)
+    # --------------------------------------------------------------------------
+
+    def supports_modulation(self):
+        """True if a modulation binding can drive this controller: a numeric or discrete value
+        whose engine sends get_send_value()"""
+        if self.is_path or self.is_trigger or not self.engine or not self.value_range:
+            return False
+        try:
+            return bool(self.engine.zctrl_supports_modulation(self))
+        except AttributeError:
+            return False
+
+    def is_modulated(self):
+        return self.mod_offset is not None
+
+    def get_send_value(self):
+        """The value engines send: the base (self.value), or base + modulation when modulated"""
+        offset = self.mod_offset
+        if offset is None or self.is_path:
+            return self.value
+        val = self.get_modulated_value(offset)
+        self.mod_last_sent = val
+        return val
+
+    def get_modulated_value(self, offset, base=None, limits=None):
+        """The base moved by offset (in normalised range units: 1.0 = the whole range), limited
+        to the normalised limits and the range. Logarithmic controllers move in their log
+        scale, discrete ones (labels/ticks, toggles) by positions, integers are rounded."""
+        if base is None:
+            base = self.value
+        if self.is_path or self.is_trigger or not self.value_range:
+            return base
+        lo, hi = self.mod_limits if limits is None else limits
+        pos = self.value2pos(base) + offset
+        return self.pos2value(min(hi, max(lo, min(1.0, max(0.0, pos)))))
+
+    def value2pos(self, val):
+        """A value as normalised position 0..1 in the controller's range (log scale for
+        logarithmic controllers, the position in value order for discrete ones)"""
+        if not self.value_range:
+            return 0.0
+        if self.ticks:
+            ticks = sorted(self.ticks)
+            if len(ticks) < 2:
+                return 0.0
+            index = min(range(len(ticks)), key=lambda i: abs(ticks[i] - val))
+            return index / (len(ticks) - 1)
+        if self.is_toggle:
+            return 0.0 if val < self.value_mid else 1.0
+        if self.is_logarithmic:
+            try:
+                return min(1.0, max(0.0, math.log10((9 * val - (10 * self.value_min - self.value_max)) / self.value_range)))
+            except (ValueError, ZeroDivisionError):
+                return 0.0
+        return min(1.0, max(0.0, (val - self.value_min) / self.value_range))
+
+    def pos2value(self, pos):
+        """The value at normalised position pos (0..1), the inverse of value2pos"""
+        if self.ticks:
+            ticks = sorted(self.ticks)
+            return ticks[int(round(pos * (len(ticks) - 1)))]
+        if self.is_toggle:
+            return self.value_max if pos >= 0.5 else self.value_min
+        if self.is_logarithmic:
+            val = (math.pow(10, pos) * self.value_range + (10 * self.value_min - self.value_max)) / 9
+        else:
+            val = self.value_min + pos * self.value_range
+        if self.is_integer:
+            val = int(round(val))
+        return min(self.value_max, max(self.value_min, val))
+
+    def send_effective(self):
+        """Send get_send_value() to the engine without touching the base (value) or the
+        feedback to devices (they show the base)"""
+        if self.engine:
+            self.mod_fb_hold_ts = monotonic() + MODULATION_FB_HOLD
+            self._send_to_engine()
+
+    def ignore_engine_fb_modulated(self):
+        """True while engine feedback must not become the base: modulated, or an effective
+        value sent recently may still echo back"""
+        return self.mod_offset is not None or (self.mod_fb_hold_ts and monotonic() < self.mod_fb_hold_ts)
 
     def send_feedback(self):
         """Send the value to the devices it is bound to, through the CC feedback broker"""
@@ -664,23 +762,36 @@ class zynthian_controller:
             logging.error(e)
             return 0
 
-    def get_ctrl_midi_val(self):
+    def get_ctrl_midi_val(self, value=None):
+        """The value (default: the base, as shown and fed back to devices) as MIDI CC value"""
+        if value is None:
+            value = self.value
         try:
             if self.midi_cc_range == 0:
                 return 0
             elif self.is_logarithmic:
-                val = int(127 * math.log10((9 * self.value - (10 * self.midi_cc_val1 - self.midi_cc_val2)) / self.midi_cc_range))
+                val = int(127 * math.log10((9 * value - (10 * self.midi_cc_val1 - self.midi_cc_val2)) / self.midi_cc_range))
             else:
-                val = max(0, min(127, int(127 * (self.value - self.midi_cc_val1) / self.midi_cc_range)))
+                val = max(0, min(127, int(127 * (value - self.midi_cc_val1) / self.midi_cc_range)))
         except Exception as e:
             logging.error(e)
             val = 0
         return val
 
-    def get_ctrl_osc_val(self):
+    def get_ctrl_midi_send_val(self):
+        """get_send_value() as MIDI CC value: what engines send (the base, or modulated the effective value)"""
+        return self.get_ctrl_midi_val(self.get_send_value())
+
+    def get_ctrl_osc_val(self, value=None):
+        if value is None:
+            value = self.value
         if self.is_toggle:
-            return self.value > 0
-        return self.value
+            return value > 0
+        return value
+
+    def get_ctrl_osc_send_val(self):
+        """get_send_value() as OSC argument: what engines send"""
+        return self.get_ctrl_osc_val(self.get_send_value())
 
     def reset_value(self):
         """Reset value to default"""

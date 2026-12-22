@@ -1196,6 +1196,10 @@ class zynthian_state_manager:
                         for chain_id, chain_config in state["zs3"]["zs3-0"]["chains"].items():
                             if chain_id == '0':
                                 continue
+                            if chain_id not in chain_map:
+                                # Not in the snapshot's chains (a hand-edited or foreign snapshot)
+                                logging.warning(f"Chain {chain_id} in ZS3 but not in the snapshot's chains: ignored")
+                                continue
                             chains[chain_map[chain_id]] = chain_config
 
                             if "midi_cc" in chain_config:

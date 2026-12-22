@@ -308,3 +308,20 @@ def test_snapshot_merge_gives_each_chain_its_own_id(state_manager, zynthian_dirs
     assert len(new_ids) == 2
     assert {int(cid) for cid in seen} == new_ids
     assert sorted(cfg["midi_chan"] for cfg in seen.values()) == [4, 5]
+
+
+def test_snapshot_merge_ignores_zs3_chains_not_in_the_snapshot(state_manager, zynthian_dirs):
+    """A chain in the merged snapshot's ZS3-0 but not in its chains (a hand-edited or foreign
+    snapshot; our own saves purge those) is ignored: the other chains are merged"""
+    import json
+    chains = state_manager.chain_manager
+    chains.add_chain(3, midi_chan=4)
+    path = zynthian_dirs["ZYNTHIAN_MY_DATA_DIR"] / "snapshots" / "merge_orphan.zss"
+    state_manager.save_snapshot(str(path))
+    snapshot = json.loads(path.read_text())
+    snapshot["zs3"]["zs3-0"]["chains"]["9"] = {"midi_chan": 7, "audio_out": [0]}
+    path.write_text(json.dumps(snapshot))
+    before = set(chains.chains)
+    assert state_manager.load_snapshot(str(path), merge=True) is not None
+    new_ids = set(chains.chains) - before
+    assert len(new_ids) == 1

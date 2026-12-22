@@ -174,7 +174,9 @@ the Python worker `lanerecord.py`), and reads the worker's sampled values from a
 zmop's JACK output, as it goes there (after the channel filter or translation, note range, transpose and the tuning
 bend: `zmop_push_event_tr`), with the source zmip, and the zmop's direct sends (`ZYNRING_MIDI_NO_ZMIP`); no SysEx.
 Written only while a reader is attached (a bit per zmop, read once per cycle), then also while the port is
-unconnected; a zmop without a reader costs nothing and its port output is unchanged. Static, initialised once in
+unconnected; without a reader the port output is unchanged. The router processes every chain zmop, connected or
+not (its MIDI activity bit, note state, transpose and bend tracking follow its routes): only the JACK write without
+a connection and the ring write without a reader are skipped. Static, initialised once in
 `init_jack_midi` (as the step ring). The reader: **zynsmf's recording** (one reader per ring; the note-ids design,
 zynthian-stuff `research/2026-12-22-note-ids-design.md` §3.2, plans several cursors for the expander too). The
 record type is one typedef (`zmop_ring_record`) and one push (`zmop_ring_push`) for both rings in

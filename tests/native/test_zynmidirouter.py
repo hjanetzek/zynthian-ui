@@ -646,3 +646,30 @@ def test_only_the_reader_zmops_ring_is_written(router, lib, out_ring):
     got, _ = ring_send(router, out_ring, note_on(2, 66))
     assert [g[3] for g in got] == [bytes(note_on(2, 66))]
     assert other.hdr.pushed == pushed
+
+
+def test_an_unconnected_chain_zmop_without_a_reader_keeps_its_activity_and_note_state(router, lib):
+    """Every chain zmop is processed (zynsmf's JACK input used to connect them all): its MIDI activity bit (the
+    chain's indicator) and note state (all notes off, panic) follow its routes; only the JACK and ring writes are
+    skipped"""
+    router.listen("ch0")
+    lib.zmip_set_flag_active_chain(0, 0)
+    lib.zmop_set_midi_chan(1, 2)
+    reader = RingReader(out_ring_address(lib, 1))
+    reader.detach()
+    pushed = reader.hdr.pushed
+    try:
+        lib.zmop_get_midi_activity()
+        assert router.send(note_on(2, 65)) == {}
+        assert lib.zmop_get_midi_activity() & (1 << 1)
+        assert reader.hdr.pushed == pushed
+        # the held note is known: all notes off on the chain sends its note-off (through the UI input), which now
+        # reaches the ring once it has a reader
+        reader.attach()
+        zmip_ui = lib.zmip_get_ctrl_index() + 1
+        assert lib.zmip_send_all_notes_off_chain(zmip_ui, 1) == 1
+        router.runner.run(FRAMES_PER_SEND)
+        assert [(g[1], g[3]) for g in reader.drain()] == [(zmip_ui, bytes(note_off(2, 65)))]
+    finally:
+        reader.detach()
+        lib.zmip_set_flag_active_chain(0, 1)

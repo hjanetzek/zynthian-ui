@@ -284,13 +284,11 @@ uint32_t s_noteIds = 0;     // The notes' ids' counter (noteIdNext)
 
 } // namespace
 
-bool noteLanesBridgeActive() { return zynlanes_has_reader(&s_ring); }
+bool noteLanesBridgeActive() { return zynring_has_reader(&s_ring.hdr); }
 
 uint32_t noteIdNext() {
-    s_noteIds = (s_noteIds + 1) & NOTE_ID_COUNTER_MASK;
-    if (!s_noteIds)
-        s_noteIds = 1;     // (never 0 when it wraps)
-    return NOTE_ID_ORIGIN_ZYNSEQ | s_noteIds;
+    s_noteIds = zynring_id_next(ZYNRING_ID_ZYNSEQ, s_noteIds);      // (never 0 when it wraps)
+    return s_noteIds;
 }
 
 uint32_t noteLanesStage(const NoteLanesStage& stage) {
@@ -313,9 +311,9 @@ void noteLanesSent(uint32_t handle, uint32_t frame, uint8_t channel, uint8_t not
     const NoteLanesStage& st = s_stage[handle - 1];
     s_stageUsed[handle - 1] = false;
     --s_stageCount;
-    if (!zynlanes_has_reader(&s_ring))
+    if (!zynring_has_reader(&s_ring.hdr))
         return;
-    zynlanes_record* rec = zynlanes_reserve(&s_ring);
+    zynlanes_record* rec = (zynlanes_record*)zynring_reserve(&s_ring.hdr);
     if (!rec)
         return;
     rec->start_beat = double(st.tick) / 1920.0; // PPQN_INTERNAL
@@ -347,13 +345,13 @@ void noteLanesSent(uint32_t handle, uint32_t frame, uint8_t channel, uint8_t not
                 rec->stretch |= uint8_t(1u << i);
         }
     }
-    zynlanes_commit(&s_ring);
+    zynring_commit(&s_ring.hdr);
 }
 
 void noteLanesNoteOff(uint32_t id, uint32_t frame, uint8_t channel, uint8_t note) {
-    if (!id || !zynlanes_has_reader(&s_ring))
+    if (!id || !zynring_has_reader(&s_ring.hdr))
         return;
-    zynlanes_record* rec = zynlanes_reserve(&s_ring);
+    zynlanes_record* rec = (zynlanes_record*)zynring_reserve(&s_ring.hdr);
     if (!rec)
         return;
     memset(rec, 0, offsetof(zynlanes_record, points));     // (no curves: the points stay as they were)
@@ -362,8 +360,10 @@ void noteLanesNoteOff(uint32_t id, uint32_t frame, uint8_t channel, uint8_t note
     rec->id = id;
     rec->channel = channel;
     rec->note = note;
-    zynlanes_commit(&s_ring);
+    zynring_commit(&s_ring.hdr);
 }
+
+void noteLanesCycle() { zynring_watchdog(&s_ring.hdr); }
 
 void noteLanesStageExpire(uint32_t nTick, uint32_t nAge) {
     if (!s_stageCount)

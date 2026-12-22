@@ -85,12 +85,26 @@ ZM_OUTPUTS = {"out": 0, "gate": 0, "velocity": 1, "pitch": 2, "aftertouch": 3, "
               # the clip lanes' (ZM/Lanes)
               "lane1": 0, "lane2": 1, "lane3": 2, "lane4": 3}
 
-# The clip lanes bridge (zynlibs/zynlanes.h): zynseq's ring of note-on and note-off records, read by the renderer
-LANES_VERSION = 2
+# The clip lanes bridge (zynlibs/zynlanes.h): zynseq's ring of note-on and note-off records, read by the renderer; a
+# zynring v2 (zynlibs/zynring.h: the header with reader cursors) of zynlanes_record
+LANES_VERSION = 3
 LANES = 4
 LANES_MAX_POINTS = 64
 LANES_RING_SIZE = 256
 LANES_NOTE_ON, LANES_NOTE_OFF = 0, 1
+RING_MAGIC, RING_VERSION, RING_READERS, RING_STALL_CYCLES = 0x474E525A, 2, 4, 256
+# note ids (zynring.h ZYNRING_ID_*): origin << 28 | counter
+ID_ZYNSEQ, ID_ROUTER, ID_EXPANDER, ID_ANTON = 1, 2, 3, 4
+
+
+class RingHeader(ctypes.Structure):
+    """zynring (v2, 128 bytes)"""
+    _fields_ = [("magic", ctypes.c_uint32), ("version", ctypes.c_uint32), ("record_size", ctypes.c_uint32),
+                ("capacity", ctypes.c_uint32), ("write", ctypes.c_uint32), ("pushed", ctypes.c_uint32),
+                ("dropped", ctypes.c_uint32), ("evicted", ctypes.c_uint32), ("stall_cycles", ctypes.c_uint32),
+                ("wd_read", ctypes.c_uint32 * RING_READERS), ("wd_count", ctypes.c_uint16 * RING_READERS),
+                ("reserved_p", ctypes.c_uint32), ("claimed", ctypes.c_uint32), ("live", ctypes.c_uint32),
+                ("read", ctypes.c_uint32 * RING_READERS), ("reserved_r", ctypes.c_uint32 * 10)]
 
 
 class LanePoint(ctypes.Structure):
@@ -120,27 +134,44 @@ class LaneRecord(ctypes.Structure):
 
 
 class LaneRing(ctypes.Structure):
-    """zynlanes_ring (tests make their own and write records as zynseq does)"""
-    _fields_ = [("version", ctypes.c_uint32), ("size", ctypes.c_uint32), ("write", ctypes.c_uint32),
-                ("read", ctypes.c_uint32), ("reader", ctypes.c_uint32), ("pushed", ctypes.c_uint32),
-                ("dropped", ctypes.c_uint32), ("reserved", ctypes.c_uint32), ("rec", LaneRecord * LANES_RING_SIZE)]
+    """zynlanes_ring: the zynring header and the records (tests make their own and write records as zynseq does,
+    or read zynseq's through a cursor: claim / records / unclaim)"""
+    _fields_ = [("hdr", RingHeader), ("rec", LaneRecord * LANES_RING_SIZE)]
 
     @classmethod
     def new(cls):
         r = cls()
-        r.version, r.size = LANES_VERSION, LANES_RING_SIZE
+        r.hdr.magic, r.hdr.version = RING_MAGIC, RING_VERSION
+        r.hdr.record_size, r.hdr.capacity = ctypes.sizeof(LaneRecord), LANES_RING_SIZE
+        r.hdr.stall_cycles = RING_STALL_CYCLES
         return r
+
+    def _room(self):
+        """As zynring_reserve: the slowest live cursor's free records (the whole ring without a reader)"""
+        used = max([(self.hdr.write - self.hdr.read[c]) & 0xFFFFFFFF for c in range(RING_READERS)
+                    if self.hdr.live >> c & 1] or [0])
+        return used < LANES_RING_SIZE
+
+    def _next(self):
+        if not self._room():
+            self.hdr.dropped += 1
+            return None
+        rec = self.rec[self.hdr.write % LANES_RING_SIZE]
+        ctypes.memset(ctypes.addressof(rec), 0, ctypes.sizeof(rec))
+        return rec
+
+    def _commit(self):
+        self.hdr.pushed += 1
+        self.hdr.write += 1
 
     def push(self, frame, channel, note, lanes=(), velocity=100, steps_per_beat=4.0, duration=1.0, bipolar=0,
              stretch=0, rest=(0, 0, 0, 0), start_beat=0.0, id=None):
         """A note-on record as zynseq writes it (lanes: up to 4 lists of [pos, value, shape, curve]; id: the
         note's, default the record count); False if full"""
-        if self.write - self.read >= LANES_RING_SIZE:
-            self.dropped += 1
+        rec = self._next()
+        if rec is None:
             return False
-        rec = self.rec[self.write % LANES_RING_SIZE]
-        ctypes.memset(ctypes.addressof(rec), 0, ctypes.sizeof(rec))
-        rec.start_beat, rec.frame, rec.id = start_beat, frame & 0xFFFFFFFF, self.pushed + 1 if id is None else id
+        rec.start_beat, rec.frame, rec.id = start_beat, frame & 0xFFFFFFFF, self.hdr.pushed + 1 if id is None else id
         rec.kind = LANES_NOTE_ON
         rec.steps_per_beat, rec.duration = steps_per_beat, duration
         rec.channel, rec.note, rec.velocity = channel, note, velocity
@@ -155,21 +186,38 @@ class LaneRing(ctypes.Structure):
                 q.pos, q.value = p[0], p[1]
                 q.shape = p[2] if len(p) > 2 else 1
                 q.curve = p[3] if len(p) > 3 else 0
-        self.pushed += 1
-        self.write += 1
+        self._commit()
         return True
 
     def push_off(self, frame, channel, note, id):
         """A note-off record (the note's id) as zynseq writes it; False if full"""
-        if self.write - self.read >= LANES_RING_SIZE:
-            self.dropped += 1
+        rec = self._next()
+        if rec is None:
             return False
-        rec = self.rec[self.write % LANES_RING_SIZE]
-        ctypes.memset(ctypes.addressof(rec), 0, ctypes.sizeof(rec))
         rec.kind, rec.frame, rec.id, rec.channel, rec.note = LANES_NOTE_OFF, frame & 0xFFFFFFFF, id, channel, note
-        self.pushed += 1
-        self.write += 1
+        self._commit()
         return True
+
+    # A test's own reader (not RT: plain writes; fine while nothing else claims at the same moment)
+    def claim(self):
+        """A free cursor, live at the write index (zynring_claim), None if all are claimed"""
+        for c in range(RING_READERS):
+            if not self.hdr.claimed >> c & 1:
+                self.hdr.claimed |= 1 << c
+                self.hdr.read[c] = self.hdr.write
+                self.hdr.live |= 1 << c
+                return c
+        return None
+
+    def records(self, c):
+        """Cursor c's records [its read index, written), released"""
+        out = [LaneRecord.from_buffer_copy(self.rec[i % LANES_RING_SIZE]) for i in range(self.hdr.read[c], self.hdr.write)]
+        self.hdr.read[c] = self.hdr.write
+        return out
+
+    def unclaim(self, c):
+        self.hdr.live &= ~(1 << c)
+        self.hdr.claimed &= ~(1 << c)
 
 
 class LanesStats(ctypes.Structure):
@@ -177,7 +225,8 @@ class LanesStats(ctypes.Structure):
     _fields_ = [("slot", ctypes.c_int32), ("ring", ctypes.c_int32), ("matched", ctypes.c_uint64),
                 ("late", ctypes.c_uint64), ("unmatched", ctypes.c_uint64), ("misses", ctypes.c_uint64),
                 ("mismatches", ctypes.c_uint64), ("ring_pushed", ctypes.c_uint32), ("ring_dropped", ctypes.c_uint32),
-                ("bipolar", ctypes.c_int32), ("reserved", ctypes.c_int32)]
+                ("bipolar", ctypes.c_int32), ("reserved", ctypes.c_int32), ("ring_evicted", ctypes.c_uint32),
+                ("resumed", ctypes.c_uint32)]
 
 CURVES = {"linear": 0, "exp": 1, "log": 2}
 MODES = {"modulate": 0, "set": 1}

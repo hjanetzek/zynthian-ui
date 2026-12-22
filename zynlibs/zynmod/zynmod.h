@@ -161,6 +161,8 @@ typedef struct {
     uint32_t ring_dropped;          /* note-ons zynseq couldn't write (the ring full: no reader cycles) */
     int32_t bipolar;                /* the lanes' polarity now (a bit per lane: the newest record's) */
     int32_t reserved;
+    uint32_t ring_evicted;          /* cursors zynseq's watchdog evicted (a reader stalled; zynring.h v2) */
+    uint32_t resumed;               /* the renderer found its cursor evicted and took it up again (records lost) */
 } zynmod_lanes_stats;
 
 /* MPE expanders (docs/zynmod.md "MPE expander"): a per-voice target's dimension */
@@ -396,9 +398,10 @@ const char* zynmod_midi_in_port(int slot);  /* "<client>:midi_in_N" */
 void zynmod_set_tempo(double bpm, double factor, int beats_per_bar);
 int zynmod_transport_info(zynmod_transport* out);
 
-/* Clip lanes: zynseq's ring (getLaneRing(), zynlanes.h; NULL detaches). The callback takes its records from
-   the next cycle on; the ring's reader flag tells zynseq to write them. Returns 0, -1 for a ring of another
-   version */
+/* Clip lanes: zynseq's ring (getLaneRing(), zynlanes.h: a zynring v2; NULL detaches). A cursor is claimed on
+   it here (live: zynseq writes while one is), the callback takes its records from the next cycle on, the old
+   ring's cursor is given back (with JACK after the callback took the new one, waited for up to 1 s). Returns 0,
+   -1 for a ring of another version, record size or capacity, -2 if all its cursors are claimed */
 int zynmod_set_lane_ring(void* ring);
 /* A Lanes modulator's matching counters and the ring's (0, -1 not a Lanes modulator) */
 int zynmod_lanes_info(int zm, zynmod_lanes_stats* out);

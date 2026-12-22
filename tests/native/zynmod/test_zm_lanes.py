@@ -69,7 +69,7 @@ def run_mono(r, m, srcs, ring, cycles, notes, bpm_of=lambda c: 120.0):
                 for data, rec in evs:
                     if rec is not None:
                         assert ring.push(f, **rec)
-                        recs[(f, rec["note"])] = ring.rec[(ring.write - 1) % zynmod.LANES_RING_SIZE].to_dict()
+                        recs[(f, rec["note"])] = ring.rec[(ring.hdr.write - 1) % zynmod.LANES_RING_SIZE].to_dict()
                     assert r.offline_midi(m, f - f0, bytes(data)) == 0
         assert r.offline_process(N) == 0
         for s in srcs:
@@ -87,10 +87,10 @@ STRETCHED = [[0.0, 0, LINEAR, 0], [0.5, V, CURVE, 40], [1.0, 30000, LINEAR, 0]]
 def ring(offline):
     ring = zynmod.LaneRing.new()
     assert offline.set_lane_ring(ring) == 0
-    assert ring.reader == 1
+    assert ring.hdr.live == ring.hdr.claimed == 1          # the renderer's cursor (zynring v2)
     yield ring
     offline.set_lane_ring(None)
-    assert ring.reader == 0
+    assert ring.hdr.live == ring.hdr.claimed == 0
 
 
 def test_mono_parity_by_beats_across_a_tempo_change(offline, ring):
@@ -174,7 +174,7 @@ def test_per_voice_each_voice_its_note_frame_exact(offline, ring):
                 assert ring.push(chord_frame, channel=0, note=note,
                                  lanes=[[[0.0, lvl, LINEAR, 0], [1.0, V - lvl, LINEAR, 0]], [[0.0, lvl, STEP, 0]]],
                                  steps_per_beat=4.0, duration=2.0)
-                recs[note] = ring.rec[(ring.write - 1) % zynmod.LANES_RING_SIZE].to_dict()
+                recs[note] = ring.rec[(ring.hdr.write - 1) % zynmod.LANES_RING_SIZE].to_dict()
             for note in (69, 62, 66):            # transposed +2, sent in another order
                 assert r.offline_expander_midi(x, chord_frame - f0, bytes([0x90, note, 100])) == 0
         assert r.offline_process(N) == 0
@@ -257,22 +257,27 @@ def test_chord_pairs_by_order_and_ids(zmlib):
 
 def test_ring_full_and_stale_records(offline):
     """Records written while no renderer reads are stale: a ring attached later starts at its write index; a
-    full ring refuses records (zynseq counts them as dropped)"""
+    ring full for the renderer's cursor refuses records (zynseq counts them as dropped); a ring of another version
+    or record size is refused"""
     r = offline
     ring = zynmod.LaneRing.new()
-    for i in range(zynmod.LANES_RING_SIZE):
-        assert ring.push(i, channel=0, note=60)
-    assert not ring.push(999, channel=0, note=60) and ring.dropped == 1
+    for i in range(zynmod.LANES_RING_SIZE + 3):
+        assert ring.push(i, channel=0, note=60)          # (no reader: written, nobody waits for them)
     z, m, srcs = lanes_setup(r, channel=1)
     r.commit()
     assert r.set_lane_ring(ring) == 0
     r.offline_process(N)
-    assert ring.read == ring.write                      # stale ones released at once
+    c = 0
+    assert ring.hdr.read[c] == ring.hdr.write          # stale ones: never seen
     assert r.lanes_info(z)["misses"] == 0
+    for i in range(zynmod.LANES_RING_SIZE):
+        assert ring.push(i, channel=5, note=60)
+    assert not ring.push(999, channel=5, note=60) and ring.hdr.dropped == 1
     r.set_lane_ring(None)
-    bad = zynmod.LaneRing.new()
-    bad.version = 99
-    assert r.set_lane_ring(bad) == -1
+    for field, value in (("version", 1), ("record_size", 2048), ("capacity", 128)):
+        bad = zynmod.LaneRing.new()
+        setattr(bad.hdr, field, value)
+        assert r.set_lane_ring(bad) == -1, field
 
 
 def test_a_relocation_keeps_the_notes_place_in_its_curve(offline, ring):

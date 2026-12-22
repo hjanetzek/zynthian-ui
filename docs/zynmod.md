@@ -1241,9 +1241,17 @@ per voice, as the outputs `lane1`..`lane4` of a ZM modulator **ZM/Lanes** ("Clip
 
 ### The bridge (`zynlibs/zynlanes.h`)
 
-- A lock-free **single-producer, single-consumer ring** of 256 records in libzynseq (`getLaneRing()`); Python
-  hands its address to zynmod (`zynmod_set_lane_ring`, the manager while a Lanes modulator is rendered). Header
-  only, C and C++ (`__atomic` builtins); version-checked (`ZYNLANES_VERSION`).
+- A lock-free ring of 256 records in libzynseq (`getLaneRing()`): since `ZYNLANES_VERSION` 3 (zynmod ABI 13) a
+  **zynring v2** (`zynlibs/zynring.h`: its 128-byte header, up to 4 readers with cursors of their own, the
+  stalled-reader watchdog) of `zynlanes_record`, no ring code of its own. Python hands its address to zynmod
+  (`zynmod_set_lane_ring`, the manager while a Lanes modulator is rendered), which checks it (`zynlanes_check`:
+  zynring version, record size, capacity). Header only, C and C++ (`__atomic` builtins).
+- **The reader (zynmod):** `zynmod_set_lane_ring` claims a cursor on the ring (`zynring_claim`; -2 when all
+  are taken) and publishes it to the callback (an attachment with a generation); with JACK it waits up to 1 s
+  for the callback to take it, then gives the old ring's cursor back (so the old ring may go once it returns).
+  The callback releases each cycle's records a cycle later on its cursor. An
+  evicted cursor (the callback stalled past the watchdog's limit) is taken up again at the write index
+  (`zynring_resume`, counted: `zynmod_lanes_stats.resumed`; the watchdog's evictions: `ring_evicted`).
 - **The producer (zynseq's callback):** each note-on it plays (chance and frequency decided; a stutter's
   re-triggers too: they restart the curve) is **staged** when scheduled (`Track::getEvent`: the set's id and
   pointer, the pattern's steps per beat, the note's duration, the pattern's lane definitions; `SEQ_EVENT.lanes`
@@ -1251,9 +1259,9 @@ per voice, as the outputs `lane1`..`lane4` of a ZM modulator **ZM/Lanes** ("Clip
   (`jack_last_frame_time + offset`, 32 bits), channel, note and velocity as sent, and a **copy of its curves**
   (≤ 4 × 64 breakpoints, 2 KiB): the set is read by id inside zynseq's own epoch and taken only if the id still
   names the staged set. Notes without curves get a record without points (a chord pairs by count). Only while
-  the ring has a reader; a full ring counts `dropped`. Stages never sent (a cleared schedule) expire after 16
-  beats.
-- **Note ids (`ZYNLANES_VERSION` 2):** staging gives each note an id (zynseq's note counter, never 0); its
+  a cursor is live; a ring full for the slowest live cursor counts `dropped`. Stages never sent (a cleared
+  schedule) expire after 16 beats. The callback runs the ring's watchdog once a cycle (`noteLanesCycle`).
+- **Note ids (`ZYNLANES_VERSION` 2):** each note has an id (zynseq's, origin 1: `zynring_id_next`); its
   note-on record carries it, and its note-off (`SEQ_EVENT.noteId`) writes a record of kind `ZYNLANES_NOTE_OFF`
   with the same id at the note-off's frame (`noteLanesNoteOff`; no curves). zynseq knows which of two
   overlapping notes of a key ends (it schedules each note-off itself), MIDI 1 on one channel doesn't: the ids

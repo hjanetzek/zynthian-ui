@@ -2,7 +2,8 @@
  * ZYNTHIAN PROJECT: zynlanes, the clip lanes bridge between zynseq and zynmod
  *
  * Per-note clip lanes (zynseq's note lanes, notelanes.h) reach the modulation renderer (zynmod) as
- * curve records over a lock-free single-producer / single-consumer ring in zynthian's process
+ * curve records over a lock-free ring in zynthian's process: a zynring (zynring.h v2: the header, readers
+ * with cursors of their own, the stalled-reader watchdog) of zynlanes_record
  * (design: zynthian-stuff research/2026-12-20-per-note-modulation-and-clip-lanes-design.md §3.3;
  * docs/zynmod.md "Clip lanes"):
  *
@@ -11,14 +12,15 @@
  *   ZYNLANES_LANES x ZYNLANES_MAX_POINTS breakpoints), the pattern's steps per beat, the note's
  *   duration and the pattern's lane definitions (polarity, rest value). Notes without curves get a
  *   record too (no points): a chord's notes are paired by their order.
- * - Each note-on record carries the note's id (zynseq's note counter); the note's note-off gets a
+ * - Each note-on record carries the note's id (zynseq's, origin 1: zynring_id_make); the note's note-off gets a
  *   record of kind ZYNLANES_NOTE_OFF with the same id at the note-off's frame (no curves). So the
  *   consumer tells two overlapping notes of the same key apart (the MPE expander gives each its own
  *   voice and releases exactly the voice whose note ended).
  * - zynmod's JACK callback (the consumer) runs after zynseq in the same cycle (JACK orders the graph
- *   zynseq -> router -> zynmod): it matches each record to the note-on it receives at the same frame
- *   and evaluates the curves by the transport's beats. It keeps a cycle's records one more cycle
- *   (a note-on one period late) and then releases them.
+ *   zynseq -> router -> zynmod): it claims a cursor (zynring_claim), matches each record to the note-on it
+ *   receives at the same frame and evaluates the curves by the transport's beats. It keeps a cycle's records
+ *   one more cycle (a note-on one period late) and then releases them on its cursor. zynseq writes while a
+ *   cursor is live and runs the watchdog once a cycle (a reader that stopped is evicted, zynring.h).
  *
  * The curve is copied (2 KiB at most), so the consumer never reads zynseq's curve store: the sets'
  * lifetime stays zynseq's own (its epoch reclaim covers its callback only).
@@ -49,7 +51,9 @@
 
 #include <stdint.h>
 
-#define ZYNLANES_VERSION 2
+#include "zynring.h"
+
+#define ZYNLANES_VERSION 3          /* 3: on zynring v2 (the ring's header, cursors); records as in 2 */
 #define ZYNLANES_LANES 4            /* lanes per curve set (zynseq NOTE_LANES) */
 #define ZYNLANES_MAX_POINTS 64      /* breakpoints per lane (zynseq NOTE_LANE_MAX_POINTS) */
 #define ZYNLANES_RING_SIZE 256      /* records in the ring (a power of 2): note-ons and note-offs of two periods at most */
@@ -73,7 +77,7 @@ typedef struct {
     double start_beat;          /* zynseq's clock at the note-on (beats since it started; diagnostics: zynmod
                                    evaluates from its own transport beat at the matched note-on's frame) */
     uint32_t frame;             /* the JACK frame time of the note-on (jack_last_frame_time + offset, 32 bits) */
-    uint32_t id;                /* the note's id (the producer's note count): its note-on's and note-off's */
+    uint32_t id;                /* the note's id (zynseq's, origin ZYNRING_ID_ZYNSEQ): its note-on's and note-off's */
     float steps_per_beat;       /* the pattern's */
     float duration;             /* the note's duration in steps (stretched lanes) */
     uint16_t rest[ZYNLANES_LANES];  /* the pattern's lane definitions: the value without a curve, 0..65535 */
@@ -87,77 +91,37 @@ typedef struct {
     zynlanes_point points[ZYNLANES_LANES][ZYNLANES_MAX_POINTS];
 } zynlanes_record;
 
-/* The ring: the producer owns write, the consumer read and reader */
+/* The ring: a zynring (v2) of ZYNLANES_RING_SIZE zynlanes_record; the producer and the readers use zynring.h's
+   functions on hdr (a reader checks it with zynlanes_check) */
 typedef struct {
-    uint32_t version;           /* ZYNLANES_VERSION */
-    uint32_t size;              /* ZYNLANES_RING_SIZE */
-    uint32_t write;             /* records written (wraps; index & (size - 1)) */
-    uint32_t read;              /* records released by the consumer */
-    uint32_t reader;            /* != 0 while a consumer takes records (the producer writes only then) */
-    uint32_t pushed;            /* records written so far */
-    uint32_t dropped;           /* note-ons without a record: the ring was full */
-    uint32_t reserved;
+    zynring hdr;
     zynlanes_record rec[ZYNLANES_RING_SIZE];
 } zynlanes_ring;
 
 #if defined(__cplusplus)
 static_assert(sizeof(zynlanes_point) == 8, "zynlanes_point layout");
 static_assert(sizeof(zynlanes_record) == 48 + 8 * ZYNLANES_LANES * ZYNLANES_MAX_POINTS, "zynlanes_record layout");
+static_assert(sizeof(zynlanes_ring) == sizeof(zynring) + ZYNLANES_RING_SIZE * sizeof(zynlanes_record), "zynlanes_ring layout");
 #else
 _Static_assert(sizeof(zynlanes_point) == 8, "zynlanes_point layout");
 _Static_assert(sizeof(zynlanes_record) == 48 + 8 * ZYNLANES_LANES * ZYNLANES_MAX_POINTS, "zynlanes_record layout");
+_Static_assert(sizeof(zynlanes_ring) == sizeof(zynring) + ZYNLANES_RING_SIZE * sizeof(zynlanes_record), "zynlanes_ring layout");
 #endif
 
 static inline void zynlanes_init(zynlanes_ring* r) {
-    r->version = ZYNLANES_VERSION;
-    r->size = ZYNLANES_RING_SIZE;
-    __atomic_store_n(&r->write, 0, __ATOMIC_RELAXED);
-    __atomic_store_n(&r->read, 0, __ATOMIC_RELAXED);
-    __atomic_store_n(&r->reader, 0, __ATOMIC_RELAXED);
-    r->pushed = r->dropped = 0;
+    zynring_init(&r->hdr, ZYNLANES_RING_SIZE, sizeof(zynlanes_record));
 }
 
-/* ---- The producer (zynseq's callback) ---- */
-
-/* True while a consumer takes records */
-static inline int zynlanes_has_reader(const zynlanes_ring* r) {
-    return __atomic_load_n(&r->reader, __ATOMIC_ACQUIRE) != 0;
+/* 0 if r is a clip lanes ring (zynring v2 of zynlanes_record, ZYNLANES_RING_SIZE of them), else -1 */
+static inline int zynlanes_check(const zynlanes_ring* r) {
+    if (zynring_check(&r->hdr, ZYNRING_VERSION, sizeof(zynlanes_record)) || r->hdr.capacity != ZYNLANES_RING_SIZE)
+        return -1;
+    return 0;
 }
 
-/* The next record to fill, NULL if the ring is full (counted as dropped). Fill it, then zynlanes_commit */
-static inline zynlanes_record* zynlanes_reserve(zynlanes_ring* r) {
-    uint32_t w = __atomic_load_n(&r->write, __ATOMIC_RELAXED);
-    uint32_t rd = __atomic_load_n(&r->read, __ATOMIC_ACQUIRE);
-    if (w - rd >= ZYNLANES_RING_SIZE) {
-        __atomic_store_n(&r->dropped, r->dropped + 1, __ATOMIC_RELAXED);
-        return 0;
-    }
-    return &r->rec[w & (ZYNLANES_RING_SIZE - 1)];
-}
-
-static inline void zynlanes_commit(zynlanes_ring* r) {
-    __atomic_store_n(&r->pushed, r->pushed + 1, __ATOMIC_RELAXED);
-    __atomic_store_n(&r->write, __atomic_load_n(&r->write, __ATOMIC_RELAXED) + 1, __ATOMIC_RELEASE);
-}
-
-/* ---- The consumer (zynmod's callback) ---- */
-
-/* Records written so far (the end of the readable range [read, write)) */
-static inline uint32_t zynlanes_written(const zynlanes_ring* r) {
-    return __atomic_load_n(&r->write, __ATOMIC_ACQUIRE);
-}
-
+/* A record by its index (a reader's: [its read index, zynring_written)) */
 static inline const zynlanes_record* zynlanes_at(const zynlanes_ring* r, uint32_t index) {
     return &r->rec[index & (ZYNLANES_RING_SIZE - 1)];
-}
-
-/* Release the records before index (the producer may write there again) */
-static inline void zynlanes_release(zynlanes_ring* r, uint32_t index) {
-    __atomic_store_n(&r->read, index, __ATOMIC_RELEASE);
-}
-
-static inline void zynlanes_set_reader(zynlanes_ring* r, int on) {
-    __atomic_store_n(&r->reader, on ? 1u : 0u, __ATOMIC_RELEASE);
 }
 
 #endif

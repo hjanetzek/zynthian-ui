@@ -1055,6 +1055,7 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
     }
     // Staged note-ons never sent (the schedule was cleared): free their stages after 16 beats
     noteLanesStageExpire(nTickTime, 16 * PPQN_INTERNAL);
+    noteLanesCycle();
     noteLanesExitRT();
     unlockSeq();
     return 0;

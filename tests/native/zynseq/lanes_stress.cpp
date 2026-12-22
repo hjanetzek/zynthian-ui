@@ -32,13 +32,14 @@ static std::atomic<uint64_t> g_cycles{0}, g_reads{0};
 
 static std::atomic<uint64_t> g_records{0}, g_staged{0}, g_bad{0};
 
-// The renderer's side: records in [read, write), checked, released
+// The renderer's side: records in [its cursor's read index, write), checked, released
 static void renderer() {
     zynlanes_ring* ring = (zynlanes_ring*)noteLanesRing();
-    zynlanes_set_reader(ring, 1);
+    int c = zynring_claim(&ring->hdr);
     while (!g_stop.load()) {
-        uint32_t w = zynlanes_written(ring);
-        for (uint32_t i = __atomic_load_n(&ring->read, __ATOMIC_RELAXED); i != w; ++i) {
+        zynring_resume(&ring->hdr, c);
+        uint32_t w = zynring_written(&ring->hdr);
+        for (uint32_t i = zynring_read_index(&ring->hdr, c); i != w; ++i) {
             const zynlanes_record* r = zynlanes_at(ring, i);
             for (int l = 0; l < ZYNLANES_LANES; ++l) {
                 if (r->n_points[l] > ZYNLANES_MAX_POINTS)
@@ -51,10 +52,10 @@ static void renderer() {
                 g_bad.fetch_add(1);
             g_records.fetch_add(1, std::memory_order_relaxed);
         }
-        zynlanes_release(ring, w);
+        zynring_release(&ring->hdr, c, w);
         std::this_thread::yield();
     }
-    zynlanes_set_reader(ring, 0);
+    zynring_unclaim(&ring->hdr, c);
 }
 
 static void player() {
@@ -176,7 +177,7 @@ int main(int argc, char** argv) {
            "dropped %u bad %llu\n",
            (unsigned long long)g_cycles.load(), (unsigned long long)g_reads.load(), (unsigned long long)collections,
            noteLanesCount(), noteLanesRetired(), noteLanesBytes(), (unsigned long long)g_staged.load(),
-           (unsigned long long)g_records.load(), ring->dropped, (unsigned long long)g_bad.load());
+           (unsigned long long)g_records.load(), ring->hdr.dropped, (unsigned long long)g_bad.load());
     return noteLanesCount() == 0 && noteLanesRetired() == 0 && noteLanesBytes() == 0 && g_bad.load() == 0 &&
                    g_records.load() > 0
                ? 0

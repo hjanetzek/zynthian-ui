@@ -199,10 +199,8 @@ struct NoteLanesStage {
     uint32_t id = 0;                // The note's id (noteIdNext, SEQ_EVENT::noteId): its note-on's and note-off's records
 };
 
-/* Note ids (zynthian-stuff research/2026-12-22-note-ids-design.md §2.3): origin << 28 | counter, bit 31 0, 0 none;
-   zynseq's origin is 1 */
-#define NOTE_ID_ORIGIN_ZYNSEQ (1u << 28)
-#define NOTE_ID_COUNTER_MASK 0x0FFFFFFFu
+/* Note ids (zynthian-stuff research/2026-12-22-note-ids-design.md §2.3, zynring.h zynring_id_make): origin << 28 |
+   counter, bit 31 0, 0 none; zynseq's origin is ZYNRING_ID_ZYNSEQ (1) */
 
 /** @brief  A new note id (RT: the JACK callback, Track::getEvent): every note-on zynseq plays gets one (a stutter's
             re-triggers and each pass of a loop too), its note-off carries it; unique in the sequencer, whether a
@@ -227,6 +225,9 @@ void noteLanesNoteOff(uint32_t id, uint32_t frame, uint8_t channel, uint8_t note
             has a reader and room), the stage freed (RT)
 */
 void noteLanesSent(uint32_t handle, uint32_t frame, uint8_t channel, uint8_t note, uint8_t velocity);
+
+/** @brief  Once per JACK cycle (RT): the ring's watchdog (a reader that stopped releasing records is evicted) */
+void noteLanesCycle();
 
 /** @brief  Free stages scheduled before nTick - nAge (their note-on was never sent: the schedule was cleared) */
 void noteLanesStageExpire(uint32_t nTick, uint32_t nAge);

@@ -437,7 +437,7 @@ def _notes(nframes):
         st = rng.choice((0x90, 0x80, 0xD0, 0xE0, 0xB0)) | rng.randrange(3)
         d1 = rng.choice((64, 74, 123)) if st & 0xF0 == 0xB0 else rng.randrange(36, 84)
         d2 = rng.randrange(1, 128)
-        if st & 0xF0 == 0x90 and lane_ring.reader and rng.random() < 0.9:
+        if st & 0xF0 == 0x90 and lane_ring.hdr.live and rng.random() < 0.9:
             lane_ring.push(f0 + f, st & 0x0F, d1, lanes=[LANE, LANE[:2], [], LANE[1:]], bipolar=2, stretch=4)
         src_out.write_midi_event(f, bytes([st, d1, d2]))
 src_client.activate()
@@ -523,7 +523,7 @@ src_client.deactivate()
 print(json.dumps({"allocs": shim.rtcheck_allocs(), "frees": shim.rtcheck_frees(), "probes": shim.rtcheck_probes(),
                   "cycles": st["cycles"], "swaps": st["swaps"], "records": r.area_info(area)["records"],
                   "expander_events": EXP_EVENTS, "lanes_matched": LANES["matched"], "lanes_misses": LANES["misses"],
-                  "lane_records": lane_ring.pushed}))
+                  "lane_records": lane_ring.hdr.pushed}))
 r.stop()
 """
 

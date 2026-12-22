@@ -408,8 +408,23 @@ static zm_state rt_zm[ZYNMOD_MAX_ZM];
    the records of this cycle and the last one ([lr_prev, lr_end)); a record is matched (per Lanes modulator:
    a bit per ZM slot) to the note-on the modulator sees at its frame, or a period later; the last cycle's are
    released at the next cycle's start (unmatched ones of a modulator's channel are its misses) */
-static _Atomic(zynlanes_ring*) lane_ring_req = NULL;    /* the configuration side's */
+/* An attachment: the ring and the cursor the configuration side claimed on it (zynring.h v2), a generation. The
+   configuration side fills a fresh one of a small pool per change and publishes it; the callback copies it at once */
+typedef struct {
+    zynlanes_ring* ring;
+    int cursor;
+    uint32_t gen;
+} lane_att;
+#define LANE_ATT_POOL 8
+static lane_att lane_att_pool[LANE_ATT_POOL];
+static uint32_t lane_att_gen;                          /* the configuration side's (cfg_lock) */
+static lane_att lane_cfg = {NULL, -1, 0};               /* the configuration side's current attachment */
+static _Atomic(const lane_att*) lane_att_req = NULL;    /* the published one */
+static _Atomic uint32_t lane_att_ack;                   /* the generation the callback took last */
 static zynlanes_ring* lr_ring = NULL;                  /* the callback's */
+static int lr_cursor = -1;                             /* its cursor */
+static uint32_t lr_gen;                                /* its attachment's generation */
+static _Atomic uint32_t lr_resumed;                    /* the callback found its cursor evicted (records lost) */
 static uint32_t lr_prev, lr_cur, lr_end;               /* the last cycle's records, this cycle's, the end */
 static uint32_t lr_nframes_prev, lr_nframes;           /* the last cycle's period, this one's */
 static uint32_t lr_matched[ZYNLANES_RING_SIZE];        /* a bit per ZM slot */
@@ -1451,6 +1466,7 @@ static void x_expression_in(rt_exp_state* x, uint32_t f, int c, int dim, double 
    channel and of the same note, not taken by this expander yet (the lowest id); 0 without one (no Lanes
    modulator follows the expander, live input, a note transposed by the chain: then the key is the note) */
 _Static_assert(ZYNMOD_MAX_EXPANDERS <= 8, "lr_xmatched: a bit per expander slot");
+_Static_assert(ZM_ID_STANDIN == ZYNRING_ID_EXPANDER << ZYNRING_ID_ORIGIN_SHIFT, "stand-ins: the expander's origin");
 static uint32_t x_lanes_id(int slot, int kind, uint32_t f, uint8_t chan, uint8_t note) {
     if (x_lanes_chan < 0 || !lr_ring)
         return 0;
@@ -2114,18 +2130,27 @@ static inline int lanes_channel(const t_zm* tz) {
 /* The cycle's start: the ring attached or detached, the last cycle's records released (their misses
    counted), this cycle's taken (the producer ran before us in this cycle) */
 static void lanes_cycle(const table* t, uint32_t nframes) {
-    zynlanes_ring* ring = atomic_load_explicit(&lane_ring_req, memory_order_acquire);
-    if (ring != lr_ring) {
-        lr_ring = ring;
-        if (ring) {
-            /* (records written before: stale) */
-            lr_prev = lr_cur = lr_end = zynlanes_written(ring);
-            zynlanes_release(ring, lr_end);
-        }
+    const lane_att* att = atomic_load_explicit(&lane_att_req, memory_order_acquire);
+    uint32_t gen = att ? att->gen : 0;
+    if (gen != lr_gen) {
+        /* another attachment (its cursor claimed at the write index then: records before are stale) */
+        lr_ring = att ? att->ring : NULL;
+        lr_cursor = att ? att->cursor : -1;
+        lr_gen = gen;
+        if (lr_ring)
+            lr_prev = lr_cur = lr_end = zynring_read_index(&lr_ring->hdr, lr_cursor);
+        lr_nframes_prev = 0;
+        atomic_store_explicit(&lane_att_ack, gen, memory_order_release);
         lr_nframes = nframes;
     }
     if (!lr_ring)
         return;
+    if (zynring_resume(&lr_ring->hdr, lr_cursor)) {
+        /* the producer's watchdog evicted the cursor (this callback stalled): live again from now on */
+        atomic_fetch_add_explicit(&lr_resumed, 1, memory_order_relaxed);
+        lr_prev = lr_cur = lr_end = zynring_read_index(&lr_ring->hdr, lr_cursor);
+        lr_nframes_prev = 0;
+    }
     for (uint32_t i = lr_prev; i != lr_cur; ++i) {
         const zynlanes_record* r = zynlanes_at(lr_ring, i);
         if (r->kind != ZYNLANES_NOTE_ON)
@@ -2140,10 +2165,10 @@ static void lanes_cycle(const table* t, uint32_t nframes) {
                 atomic_fetch_add_explicit(&ls_misses[tz->slot], 1, memory_order_relaxed);
         }
     }
-    zynlanes_release(lr_ring, lr_cur);
+    zynring_release(&lr_ring->hdr, lr_cursor, lr_cur);
     lr_prev = lr_cur;
     lr_cur = lr_end;
-    lr_end = zynlanes_written(lr_ring);
+    lr_end = zynring_written(&lr_ring->hdr);
     if (lr_end - lr_prev > ZYNLANES_RING_SIZE)
         lr_end = lr_prev + ZYNLANES_RING_SIZE;     /* (can't be: the producer stops at the read index) */
     for (uint32_t i = lr_cur; i != lr_end; ++i) {
@@ -2780,10 +2805,15 @@ void zynmod_end(void) {
     }
     release_all_locked();
     /* (the callback is gone: zynseq stops writing records) */
-    zynlanes_ring* lring = atomic_exchange(&lane_ring_req, NULL);
-    if (lring)
-        zynlanes_set_reader(lring, 0);
+    atomic_store(&lane_att_req, NULL);
+    if (lane_cfg.ring)
+        zynring_unclaim(&lane_cfg.ring->hdr, lane_cfg.cursor);
+    lane_cfg.ring = NULL;
+    lane_cfg.cursor = -1;
     lr_ring = NULL;
+    lr_cursor = -1;
+    lr_gen = 0;
+    atomic_store(&lane_att_ack, 0);
     for (int i = 0; i < ZYNMOD_MAX_AREAS; ++i)
         if (areas[i].mem)
             unmap_area(&areas[i]);
@@ -3699,17 +3729,38 @@ int zynmod_expander_info(int slot, zynmod_expander_stats* out) {
 
 int zynmod_set_lane_ring(void* ring) {
     zynlanes_ring* r = (zynlanes_ring*)ring;
-    if (r && (r->version != ZYNLANES_VERSION || r->size != ZYNLANES_RING_SIZE))
+    if (r && zynlanes_check(r))
         return -1;
     pthread_mutex_lock(&cfg_lock);
-    zynlanes_ring* old = atomic_load(&lane_ring_req);
-    if (old != r) {
-        if (old)
-            zynlanes_set_reader(old, 0);
-        atomic_store(&lane_ring_req, r);
-        if (r)
-            zynlanes_set_reader(r, 1);
+    if (r == lane_cfg.ring) {
+        pthread_mutex_unlock(&cfg_lock);
+        return 0;
     }
+    /* the new ring's cursor (claimed here: live at the write index), published to the callback */
+    int c = -1;
+    if (r && (c = zynring_claim(&r->hdr)) < 0) {
+        pthread_mutex_unlock(&cfg_lock);
+        return -2;
+    }
+    lane_att* att = &lane_att_pool[lane_att_gen % LANE_ATT_POOL];
+    att->ring = r;
+    att->cursor = c;
+    att->gen = ++lane_att_gen ? lane_att_gen : ++lane_att_gen;
+    lane_att old = lane_cfg;
+    lane_cfg = *att;
+    atomic_store_explicit(&lane_att_req, att, memory_order_release);
+    if (client) {
+        /* the callback takes it: then the old ring isn't read any more and may go once this returns */
+        for (int i = 0; i < 1000 && atomic_load(&lane_att_ack) != att->gen; ++i) {
+            struct timespec ts = {0, 1000000};
+            nanosleep(&ts, NULL);
+        }
+        if (atomic_load(&lane_att_ack) != att->gen)
+            fprintf(stderr, "zynmod: the callback didn't take the clip lanes ring within 1 s\n");
+    }
+    /* (offline the callback runs in zynmod_offline_process, on the caller's thread) */
+    if (old.ring)
+        zynring_unclaim(&old.ring->hdr, old.cursor);
     pthread_mutex_unlock(&cfg_lock);
     return 0;
 }
@@ -3723,7 +3774,9 @@ int zynmod_lanes_info(int zm, zynmod_lanes_stats* out) {
     if (!ok)
         return -1;
     memset(out, 0, sizeof *out);
-    zynlanes_ring* r = atomic_load(&lane_ring_req);
+    pthread_mutex_lock(&cfg_lock);
+    zynlanes_ring* r = lane_cfg.ring;
+    pthread_mutex_unlock(&cfg_lock);
     out->slot = zm;
     out->ring = r != NULL;
     out->matched = atomic_load(&ls_matched[zm]);
@@ -3733,8 +3786,10 @@ int zynmod_lanes_info(int zm, zynmod_lanes_stats* out) {
     out->mismatches = atomic_load(&ls_mismatches[zm]);
     out->bipolar = atomic_load(&ls_bip[zm]);
     if (r) {
-        out->ring_pushed = __atomic_load_n(&r->pushed, __ATOMIC_RELAXED);
-        out->ring_dropped = __atomic_load_n(&r->dropped, __ATOMIC_RELAXED);
+        out->ring_pushed = __atomic_load_n(&r->hdr.pushed, __ATOMIC_RELAXED);
+        out->ring_dropped = __atomic_load_n(&r->hdr.dropped, __ATOMIC_RELAXED);
+        out->ring_evicted = __atomic_load_n(&r->hdr.evicted, __ATOMIC_RELAXED);
+        out->resumed = atomic_load(&lr_resumed);
     }
     return 0;
 }

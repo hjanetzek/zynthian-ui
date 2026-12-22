@@ -44,9 +44,10 @@ static void* lane_thread(void* arg) {
     uint32_t frame = 0;
     while (!atomic_load(&stop)) {
         frame += 64;
-        if (!zynlanes_has_reader(&lane_ring))
+        zynring_watchdog(&lane_ring.hdr);
+        if (!zynring_has_reader(&lane_ring.hdr))
             continue;
-        zynlanes_record* r = zynlanes_reserve(&lane_ring);
+        zynlanes_record* r = (zynlanes_record*)zynring_reserve(&lane_ring.hdr);
         if (!r)
             continue;
         r->frame = frame + (uint32_t)(rand_r(&seed) % 64);
@@ -67,7 +68,7 @@ static void* lane_thread(void* arg) {
                 r->points[l][k].curve = (int8_t)rand_r(&seed);
             }
         }
-        zynlanes_commit(&lane_ring);
+        zynring_commit(&lane_ring.hdr);
         atomic_fetch_add(&lane_records, 1);
     }
     return NULL;

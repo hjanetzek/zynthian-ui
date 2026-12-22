@@ -125,17 +125,18 @@ def test_note_ids_origin_1_per_note_and_track(pat, rig):
     pat.setChannel(*SEQ0, track, CHAN + 1)
     pat.setSequenceMode(*SEQ0, MODE_START_IMMEDIATE | MODE_END_END)
     pat.setSequenceRepeat(*SEQ0, 1)
-    ring.read = ring.write
-    ring.reader = 1
+    stall = ring.hdr.stall_cycles
+    ring.hdr.stall_cycles = 0          # (this reader reads at the end only: zynseq's watchdog would evict it)
+    c = ring.claim()
+    assert c is not None
     try:
-        start = ring.write
         pat.setPlayState(*SEQ0, STARTING)
         rig.run(2.5)
         pat.setPlayState(*SEQ0, STOPPED)
-        recs = [ring.rec[i % zynmod.LANES_RING_SIZE] for i in range(start, ring.write)]
+        recs = ring.records(c)
     finally:
-        ring.reader = 0
-        ring.read = ring.write
+        ring.unclaim(c)
+        ring.hdr.stall_cycles = stall
     ons = [(r.id, r.channel, r.note) for r in recs if r.kind == zynmod.LANES_NOTE_ON]
     offs = [(r.id, r.channel, r.note) for r in recs if r.kind == zynmod.LANES_NOTE_OFF]
     assert len(ons) == 16 and len(offs) == 16

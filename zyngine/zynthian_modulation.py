@@ -2425,7 +2425,7 @@ class ModulationManager:
 
     def _sync_lane_ring(self, r, want_z):
         """Clip lanes: zynseq's ring of note-on records (zynlibs/zynlanes.h) to the renderer while it computes a
-        Lanes modulator (zynseq writes records only while the ring has a reader)"""
+        Lanes modulator (zynseq writes records only while a reader's cursor is live: zynring v2)"""
         if not hasattr(r, "set_lane_ring"):
             return
         ptr = None
@@ -2435,8 +2435,11 @@ class ModulationManager:
             except Exception as e:
                 logging.debug(f"No clip lanes ring => {e}")
         if ptr != self._r_lane_ring:
-            if r.set_lane_ring(ptr) == 0:
+            res = r.set_lane_ring(ptr)
+            if res == 0:
                 self._r_lane_ring = ptr
+            elif res == -2:
+                logging.warning("zynseq's clip lanes ring has no free reader cursor")
             else:
                 logging.warning("zynseq's clip lanes ring has another version than the renderer's")
 

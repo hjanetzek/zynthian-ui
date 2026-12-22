@@ -7,8 +7,10 @@ back from it, the REAL libzyncore.so, libzynseq.so and libzynmod.so on the dummy
       -> zynmod:mpe_out (member-channel MPE) -> a JACK loopback -> ZynMidiRouter:dev1_in (marked "MPE device":
          its lower zone, MULTI) -> the step ring -> zynseq's B5 recording into pattern B (track 0, channel CB)
 
-A and B play in one sequence (one clock): a note of A at step s is recorded into B at step s plus the loop's latency
-(one JACK period, loop_latency). Compared: the notes
+A and B play in one sequence (one clock): a note of A at step s is recorded into B at step s. The loopback is a loop
+through zynthian (router -> expander -> router: a cycle in the JACK graph, a period late); zynautoconnect finds it in
+the graph and gives its input the recording offset of a period (docs/architecture.md "Recording offset"), so no
+latency allowance is left. Compared: the notes
 (pitch, start within a tick, length), overlapping notes of a pitch kept apart, each lane's curve within the
 recording's tolerance (thinning 1/512, the 7-bit values of pressure and timbre, the expander's update step), the
 master channel's expression (a master-channel bend of the device with zynthian's MIDI master channel on the
@@ -18,6 +20,7 @@ Timing: 120 BPM, 48 kHz, 4 steps per beat: a step is 6000 frames, a tick 12.5 fr
 
 import ctypes
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -26,6 +29,7 @@ from tests.native.support import lib_path, missing_lib_reason
 from tests.native.stepring import step_ring_address
 from tests.native.zynseq.conftest import CLIENT, REPEAT_ENDLESS, STARTING, STOPPED, MODE_END_END, MODE_START_IMMEDIATE
 from tests.native.zynseq.test_record_ring import declare
+from zynautoconnect import zynthian_autoconnect as zac
 from zynlibs.zynseq import lanerecord, notelanes
 from zynlibs.zynseq.lanerecord import LaneCapture, LaneRecorder, LibOps
 
@@ -82,8 +86,30 @@ def declare_all(seq):
         f.restype, f.argtypes = res, args
 
 
+def auto_offsets(monkeypatch, seq, client):
+    """zynautoconnect's loop check on this JACK graph (update_record_offset_loops: the edges, the period): the
+    loopback's input (dev1_in, fed by the expander that the router's ch0_out feeds) gets a period; zynseq gets it
+    through the state manager's zynseq (set_record_offset)"""
+    seq.setRecordOffset.restype, seq.setRecordOffset.argtypes = None, [ctypes.c_uint8, ctypes.c_uint32]
+    seq.getRecordOffset.restype, seq.getRecordOffset.argtypes = ctypes.c_uint32, [ctypes.c_uint8]
+    seq.resetRecordOffsets.restype, seq.resetRecordOffsets.argtypes = None, []
+    devices_in = [None] * 64
+    devices_in[LOOP_ZMIP] = object()
+    for name, value in (("jclient", client), ("devices_in", devices_in), ("max_num_devs", 4),
+                        ("hw_midi_dst_ports", []), ("record_offset_uids", {}), ("record_offset_loops", {}),
+                        ("record_offset_applied", {}),
+                        ("state_manager", SimpleNamespace(zynseq=SimpleNamespace(
+                            set_record_offset=lambda zmip, frames: seq.setRecordOffset(zmip, frames))))):
+        monkeypatch.setattr(zac, name, value)
+    zac.update_record_offset_loops()
+    assert zac.record_offset_loops == {LOOP_ZMIP: 1}
+    assert zac.get_record_offset_auto(LOOP_ZMIP) == (1, client.blocksize)
+    assert zac.record_offset_label(LOOP_ZMIP) == "0 ms (auto: +1 period)"
+    assert seq.getRecordOffset(LOOP_ZMIP) == client.blocksize and seq.getRecordOffset(0) == 0
+
+
 @pytest.fixture
-def trip(router, seq, jack_server):
+def trip(router, seq, jack_server, monkeypatch):
     """The rig: the router (chain A on zmop 0, chain B on zmop 1), zynseq reading its step ring, zynmod's expander
     with a Clip lanes modulator, the loopback into dev1_in marked as an MPE device"""
     reason = missing_lib_reason("zynmod")
@@ -147,6 +173,7 @@ def trip(router, seq, jack_server):
         rec.client.connect(master_src.port, pin)
         assert seq.setRecordRing(step_ring_address(lib)) == 0
         router.runner.run(1024)
+        auto_offsets(monkeypatch, seq, rec.client)
 
         # the patterns: B (track 0, recorded into: the selected pattern) and A (track 1) in one sequence
         for pat in (PAT_B, PAT_A):
@@ -180,6 +207,7 @@ def trip(router, seq, jack_server):
         seq.setLaneCaptureReader(False)
         r.set_lane_ring(None)
         seq.setRecordRing(None)
+        seq.resetRecordOffsets()
         router.runner.run(1024)
         for pat in (PAT_A, PAT_B):
             notelanes.set_defs(seq, pat, {})
@@ -268,19 +296,11 @@ def slope_tol(note, name, steps):
     return max(vals) - min(vals)
 
 
-def find(got, step, n, late=0.0):
-    """The recorded note of A's (step, n): it starts within a tick of step + late (ticks)"""
-    cand = [g for g in got if g[1] == n and abs(g[0] - step * STEP_TICKS - late) <= 1]
+def find(got, step, n):
+    """The recorded note of A's (step, n): it starts within a tick of step"""
+    cand = [g for g in got if g[1] == n and abs(g[0] - step * STEP_TICKS) <= 1]
     assert len(cand) == 1, (step, n, [(round(g[0] / STEP_TICKS, 3), g[1], g[2]) for g in got])
     return cand[0]
-
-
-def loop_latency(router):
-    """The loopback's latency in ticks: one JACK period. The graph is a cycle (the router feeds the expander, the
-    expander the router's device input), so JACK runs the router first and the device input gets the expander's
-    output a period later, at its frame offset in the next cycle (a hardware loop or an external MPE device adds
-    its own latency the same way). zynseq records what the router stamps: the notes land a period late"""
-    return router.server.period / TICK
 
 
 def test_a_pattern_played_as_mpe_is_recorded_back(trip, router):
@@ -296,8 +316,7 @@ def test_a_pattern_played_as_mpe_is_recorded_back(trip, router):
     assert len({c for _, c, n in ons if n == 67}) == 2 and all(c >= 1 for _, c, _ in ons)
 
     got = notes_of(seq, PAT_B)
-    late = loop_latency(router)
-    print(f"loop latency: {router.server.period} frames = {late} ticks")
+    assert seq.getRecordOffset(LOOP_ZMIP) == router.server.period      # the auto part: one period
     print("recorded:", [(round(t / STEP_TICKS, 3), n, round(d, 3), v) for t, n, d, v, _ in got])
     assert sorted(n for _, n, _, _, _ in got) == sorted(n for _, n, _, _, _ in NOTES)
     defs_b = notelanes.get_defs(seq, PAT_B)
@@ -307,7 +326,7 @@ def test_a_pattern_played_as_mpe_is_recorded_back(trip, router):
     excess = {}
     for note in NOTES:
         step, n, vel, dur, lanes = note
-        start, _, gdur, gvel, sid = find(got, step, n, late)
+        start, _, gdur, gvel, sid = find(got, step, n)
         assert abs(gdur - dur) <= 1 / STEP_TICKS + 1e-6, (n, gdur, dur)
         assert gvel == vel
         rec_lanes = notelanes.get_set(seq, sid)
@@ -350,7 +369,7 @@ def test_the_master_channel_expression_with_zynthians_master_channel_on_it(trip,
     up = (8191 * BEND_MASTER // BEND_MEMBER) * 32767 / 8191 / VMAX      # the master's full bend in the pitch lane
     for step, n in ((1, 60), (2, 64)):
         note = next(nt for nt in NOTES if nt[0] == step and nt[1] == n)
-        start, _, gdur, _, sid = find(got, step, n, loop_latency(router))
+        start, _, gdur, _, sid = find(got, step, n)
         lanes = notelanes.get_set(seq, sid)
         at = 3.8 - step                                  # steps into the note: the master full up
         want = a_value(note, "Pitch", at) + up
@@ -360,5 +379,5 @@ def test_the_master_channel_expression_with_zynthians_master_channel_on_it(trip,
         assert abs(value(lanes, defs_b, "Pitch", before, gdur) - a_value(note, "Pitch", before)) <= \
             TOL["Pitch"] + slope_tol(note, "Pitch", before), n
     # a note that starts after the master went back: no master part
-    start, _, gdur, _, sid = find(got, 6, 67, loop_latency(router))
+    start, _, gdur, _, sid = find(got, 6, 67)
     assert abs(value(notelanes.get_set(seq, sid), defs_b, "Pitch", 1.0, gdur) - 0.5) <= TOL["Pitch"]

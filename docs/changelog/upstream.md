@@ -39,6 +39,8 @@ snapshot). See [README.md](README.md).
 - `5e40a9dcc` keybinding: an entry of modifiers only binds nothing
 - `ac65a71ca` zynseq: changing the steps per beat moves the pattern's events
 
+## 2026-12-22: rebased onto tomita 87fb8b091 (phase 1): "zynthian_gui: the websocket worker thread and the wsled_state stream work without WS LEDs" (`f06094196`) dropped, upstream took it as 2c06efc93; conflicts in "Update the (touch keypad) LEDs right after a screen change" (upstream 9db46e204 removed wsled_state_changed: our update_lock kept), "Engine selector: don't fail on a type without available engines" (our guard, then upstream's fit_categories()), "Snapshot merge: map the chain controllers' processor ids" (tests next to upstream's ZS3 audio levels tests: both); "Widgets without the controller column (SIDEBAR = False)": its test's bare screen gets upstream's widget_fullscreen; see rebase-onto-tomita-2026-12-22.md
+
 ## 2026-12-18: placed from dev: zynseq's JSON getters race, the playing sequences lock, the waiting children of a phrase that never starts (each after its test)
 
 - `acb2264d8` zynseq tests: the children of a phrase that never starts stay STARTING
@@ -219,5 +221,5 @@ snapshot). See [README.md](README.md).
   there).
 - **Robustness and tests:** signal manager unregister_all(), the websocket worker without WS LEDs,
   rebuild_midi_graph() releases its lock, the websocket test skipped where the server is stubbed,
-  strict-xfail markers of fixed defects dropped (`02d7da733`, `f06094196`, `80edb1e5e`,
+  strict-xfail markers of fixed defects dropped (`02d7da733`, `f06094196` (taken upstream as 2c06efc93, 2026-12-21), `80edb1e5e`,
   `d9d334baf`). The per-fix status is in [upstream-candidates.md](../upstream-candidates.md).

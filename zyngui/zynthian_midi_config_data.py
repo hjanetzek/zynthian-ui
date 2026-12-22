@@ -44,10 +44,8 @@ MPE_DEVICE_INFO = ("Toggle MPE device.\n\n"
 
 # The recording offset (docs/architecture.md "Recording offset"), Tk and Qt
 RECORD_OFFSET_INFO = ("Recording offset.\n\n"
-                      "How late this device's MIDI reaches zynthian (ms, 0-500): the sequencer records its notes, "
-                      "lane curves and CCs this much earlier. Its own latency, set by hand or measured. "
-                      "An input fed through zynthian itself (a loop through a processor) gets one period more "
-                      "on its own (auto); both add up.")
+                      "How late this device's MIDI arrives (ms): the sequencer records it this much earlier. "
+                      "Set by hand or measured. A loop through zynthian adds one period (auto).")
 RECORD_OFFSET_MEASURE_INFO = ("Measure the recording offset.\n\n"
                               "Sends a quiet probe note (note 0, velocity 1, channel 16) to this device's MIDI "
                               "output and times its return on this input: connect a loopback cable or switch on "

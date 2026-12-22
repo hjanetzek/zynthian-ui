@@ -589,6 +589,26 @@ def add_hw_port(port):
     return False
 
 
+# The ALSA sequencer's "Midi Through" client (snd-seq-dummy) sends back what it receives: as a
+# MIDI device, its output would come straight back as input. Its JACK ports, by backend:
+#   a2jmidid:           "a2j:Midi Through [14] (capture): Midi Through Port-0", no aliases
+#   jackd -X seq:       "system:midi_capture_1", aliases "alsa_pcm:Midi-Through/midi_playback_1"
+#                       and "Midi-Through:midi/playback_1"
+#   PipeWire (1.6):     "Midi-Bridge:Midi Through: Port-0 (capture)", no aliases
+#   older PipeWire:     "Midi-Bridge:Midi Through:(capture_0) Midi Through Port-0" (not checked)
+MIDI_THROUGH_PORT_RE = re.compile(r"^(a2j:Midi Through \[|Midi-Bridge:Midi Through:|alsa_pcm:Midi-Through/|Midi-Through:)")
+
+
+def is_midi_through_port(port):
+    """True if port is a port of the ALSA "Midi Through" client, by its name or its aliases"""
+
+    try:
+        names = [port.name] + list(port.aliases)
+    except Exception:
+        return False
+    return any(MIDI_THROUGH_PORT_RE.match(name) for name in names if name)
+
+
 def remove_hw_port(port):
     """Remove a hardware port from the global list
 
@@ -751,7 +771,7 @@ def _update_hw_midi_ports(force):
     host_usb_connected = is_host_usb_connected()
     fingerprint = hw_port_fingerprint.copy()
     for port in hw_midi_src_ports + hw_midi_dst_ports:
-        if port.name.startswith("a2j:Midi Through"):
+        if is_midi_through_port(port):
             remove_hw_port(port)
         elif len(port.aliases) > 0 and port.aliases[0].startswith("USB:f_midi") and not host_usb_connected:
             remove_hw_port(port)

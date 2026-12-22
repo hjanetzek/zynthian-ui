@@ -932,6 +932,54 @@ audio:
   gone), the snapshot loaded: the poly chain attached again, the expander running with its routes,
   both bindings `renderer-mpe` exact; ZS3s with 2 and 4 voices recalled.
 
+### External MPE devices (MIDI-out chains)
+
+Per-note modulation also plays an **external MPE device** (a hardware synth over USB or DIN MIDI): the
+expander's output goes to a MIDI-out chain's output devices instead of a synth's MIDI input.
+
+- **Which chains:** a MIDI-out chain is a MIDI chain without a synth or mixer strip (MIDI tools or none;
+  `chain.is_midi_out()`); its MIDI goes to its MIDI outputs (`chain.midi_out`: devices, other chains).
+  It offers per-note modulation as an MPE synth chain does (`takes_per_note()`), while the renderer can
+  run expanders.
+- **Routes** (autoconnect's `add_midi_out_expander_routes`): for each output that is a device (a port
+  name or alias, `get_midi_out_devices()`), the chain's sources of that port (its zmop's
+  `ZynMidiRouter:chN_out`, else its last MIDI tool) go into `mpe_in_N` and the device port gets
+  `mpe_out_N`. The device's other sources (other chains, the router's `devN_out`, the clock) stay.
+  Outputs to other chains keep the chain's plain MIDI. A device that isn't there is skipped (the
+  expander runs, its output goes nowhere; nothing fails).
+- **Graph order:** zynseq → `ZynMidiRouter:step_in` → the router → `chN_out` → `zynmod:mpe_in_N` →
+  `zynmod:mpe_out_N` → the device's port: one JACK cycle, no new edge back (zynmod feeds nothing the
+  router reads). Measured in the VM (results/2026-12-22-mpe-midi-out): each sequenced note-on reaches
+  the device's port at the frame zynseq sent it, **0 frames** (7 of 7 notes, 1024-frame periods).
+- **The device's zone and ranges:** the lower zone, a member channel per voice (channels 2..N+1, voices
+  1..15, default **15** for a device). The chain settings `per_note_bend_range` (members, default 48)
+  and `per_note_master_bend_range` (default 2), 1..96 semitones, stored in the chain's `per_note`
+  state when changed (`set_chain_per_note(bend_range=, master_bend_range=)`). The expander codes its
+  pitch with the member range (`ZYNMOD_EP_BEND_RANGE`, also on internal synths), and for a device
+  (`ZYNMOD_EP_SEND_BEND`) sends after its MCM the RPN 0 of both ranges on the master and every member
+  channel (above, "Zone setup"). Sent when the option is switched on, when a range or the voice count
+  changes, on a snapshot load (a new expander) and when the device's port is newly connected (a
+  replug: zynmod compares the output's connected ports by uuid, so a restarted client's port counts
+  as new also without a disconnect notification; a setup still pending isn't sent twice).
+- **Per-voice targets:** a device has no processor, so its targets belong to a pseudo processor of the
+  chain (`MPEDevice`, `manager.mpe_device(chain)`, `per_note_processor(chain)`), id **−1000 − chain
+  id** (negative as the global processors', far below them): `mpe:pitch`, `mpe:pressure`,
+  `mpe:timbre` (CC74); no extra CCs (a device has no `mpe_cc<n>_number` ports). Bindings and bases are
+  stored with that id: a ZS3 restores them with their chain, a chain import maps the id with the
+  chain's new one, removing the chain removes them (`remove_mpe_device`).
+- **Mono targets and CCs** (kept simple): a MIDI-out chain has no synth controllers, so there are no
+  mono targets on the device side. A mono source (a modulation chain's LFO, a MIDI CC modulator) bound
+  to a per-voice target is sent with the same value on **every member channel** (as for a synth: a
+  global offset) — for an MPE receiver the same as a channel-wide message. Channel-wide CCs on the
+  master channel (a mod wheel, sustain) are the input's: the expander passes the chain's own channel
+  messages to the master channel (channel 1) as for a synth. Master-channel CC *targets* aren't
+  offered. A MIDI tool in the chain stays a normal processor with mono targets of its own.
+- **The UI (Qt):** chain options of a MIDI-out chain: "Per-note modulation (off / 15 voices / …)...";
+  its page: on/off, member channels (all 15, or 1..12), legato, MPE controller input, the member
+  (2, 12, 24, 48, 96) and master (2, 12, 24, 48) bend ranges, the per-voice targets, the clip lanes.
+- **Demo:** zynthian-stuff `performances/test-mpe-midi-out` (a MIDI-out chain to `mpe-device:in`, an
+  Envelope → pressure, Clip lanes → timbre and pitch); the performance tool's `midi_out` chain key.
+
 ## The ZM Envelope
 
 The first of the native set (zynthian-stuff `research/2026-12-20-per-note-modulation-and-clip-lanes-design.md`

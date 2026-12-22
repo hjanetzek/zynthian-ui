@@ -201,6 +201,13 @@ midi_clock_output_ports = []
 # List of MIDI zmips not feeding zynseq
 zynseq_input_exclude_ports = []
 
+# The "MPE device" option of each MIDI input device that has one set (docs/modulation.md "MPE devices"), indexed
+# by uid: True / False. A device without an entry has its default: on for the ease-mpe keygrids, off for others
+# (mpe_device_default). Kept while a device is away; the MIDI capture state (snapshot, ZS3) saves and restores it
+mpe_device_uids = {}
+# An MPE device's zone: the lower zone, master channel 1, 15 member channels (2..16)
+MPE_DEVICE_LOWER_MEMBERS = 15
+
 # Get the main jack audio device
 jack_audio_device = ""
 # Names only (the command line of jackd alone): reading every process's command line took half the
@@ -341,17 +348,91 @@ def is_mpe_keygrid_zmip(zmip):
         return False
 
 
+def mpe_device_default(uid):
+    """The "MPE device" option of a device that has none set: on for the ease-mpe keygrids (by name), else off"""
+    return is_mpe_keygrid_port_name(uid)
+
+
+def is_mpe_device_uid(uid):
+    """True if the MIDI input device uid is marked "MPE device" (its setting, else its default)"""
+    if uid is None:
+        return False
+    return bool(mpe_device_uids.get(uid, mpe_device_default(uid)))
+
+
+def _zmip_uid(zmip):
+    try:
+        return devices_in[zmip].aliases[0]
+    except Exception:
+        return None
+
+
 def is_mpe_input_zmip(zmip):
-    """True if a MIDI input device (zmip) is an MPE input device (docs/modulation.md "MPE input
-    here"): its member channels should reach one chain. The ease-mpe keygrids for now; other
-    devices may be marked as MPE later"""
-    return is_mpe_keygrid_zmip(zmip)
+    """True if a MIDI input device (zmip) is an MPE device: its option "MPE device" is on (docs/modulation.md "MPE
+    devices"; the keygrids by default). The router marks its lower zone (zmip_set_mpe_zones: master channel 1,
+    15 member channels) for recording, zynthian's MIDI master channel doesn't apply to it, it is in MULTI mode,
+    and "MPE input here" routes its member channels to one chain"""
+    if not (0 <= zmip < len(devices_in)) or devices_in[zmip] is None:
+        return False
+    return is_mpe_device_uid(_zmip_uid(zmip))
 
 
 def get_mpe_input_zmips():
-    """The zmips of the MPE input devices there now"""
+    """The zmips of the MPE devices there now"""
     return [i for i in range(min(max_num_devs, len(devices_in)))
             if devices_in[i] is not None and is_mpe_input_zmip(i)]
+
+
+def get_mpe_device_name(zmip):
+    """The name an MPE device is shown with (its friendly name, alias 1)"""
+    try:
+        return devices_in[zmip].aliases[1]
+    except Exception:
+        return f"MIDI input {zmip + 1}"
+
+
+def apply_mpe_device(zmip):
+    """Give a MIDI input device the router settings of its "MPE device" option: on, its lower zone and MULTI mode
+    (the member channels reach the chains as sent); off, no zone"""
+    on = is_mpe_input_zmip(zmip)
+    lib_zyncore.zmip_set_mpe_zones(zmip, MPE_DEVICE_LOWER_MEMBERS if on else 0, 0)
+    if on:
+        lib_zyncore.zmip_set_flag_active_chain(zmip, 0)
+        update_midi_in_dev_mode(zmip)
+
+
+def set_mpe_device(zmip, on):
+    """Switch the "MPE device" option of a MIDI input device (zmip): applied now (zone, input mode: on => MULTI,
+    off => active chain, the default of other devices), the step ring's marks and the routes with the next MIDI
+    autoconnect pass (requested)"""
+    uid = _zmip_uid(zmip)
+    if uid is None:
+        return False
+    on = bool(on)
+    if on == mpe_device_default(uid):
+        mpe_device_uids.pop(uid, None)
+    else:
+        mpe_device_uids[uid] = on
+    apply_mpe_device(zmip)
+    if not on:
+        lib_zyncore.zmip_set_flag_active_chain(zmip, 1)
+        update_midi_in_dev_mode(zmip)
+    apply_mpe_chain_routes()
+    request_midi_connect()
+    return True
+
+
+def set_mpe_device_uid(uid, on):
+    """The "MPE device" option of a device by uid (a state for a device that may be away); None: its default"""
+    if on is None or bool(on) == mpe_device_default(uid):
+        mpe_device_uids.pop(uid, None)
+    else:
+        mpe_device_uids[uid] = bool(on)
+
+
+def reset_mpe_devices():
+    """Every device back to its default "MPE device" option (a state reset)"""
+    mpe_device_uids.clear()
 
 
 def get_mpe_keygrid_ports():
@@ -555,12 +636,15 @@ def update_midi_in_dev_mode_all():
 
 
 def reset_midi_in_dev_all():
-    """Set all MIDI input devices to Active Chain mode (the ease-mpe keygrids to MULTI mode), SysEx
-    disabled and route to all chains (except the audio to MIDI converter)"""
+    """Set all MIDI input devices to Active Chain mode (the MPE devices, e.g. the ease-mpe keygrids, to MULTI mode
+    with their zone), SysEx disabled and route to all chains (except the audio to MIDI converter)"""
 
     for zmip in range(len(devices_in_mode)):
-        mode = 0 if is_mpe_keygrid_zmip(zmip) else 1
+        mpe = is_mpe_input_zmip(zmip)
+        mode = 0 if mpe else 1
         lib_zyncore.zmip_set_flag_active_chain(zmip, mode)
+        if zmip < max_num_devs:
+            lib_zyncore.zmip_set_mpe_zones(zmip, MPE_DEVICE_LOWER_MEMBERS if mpe else 0, 0)
         lib_zyncore.zmip_set_flag_sysex(zmip, 0)
         devices_in_mode[zmip] = mode
         route = 0 if is_audio2midi_zmip(zmip) else 1
@@ -1017,6 +1101,20 @@ def _port_name(port):
         return "(gone)"
 
 
+def apply_mpe_chain_routes():
+    """Every chain's per-input channel rule (zynthian_chain.apply_mpe_routes): a chain taking MPE gets all the
+    channels of the MPE devices (and the UI input), its own channel from other inputs"""
+    if chain_manager is None:
+        return
+    try:
+        for chain in list(chain_manager.chains.values()):
+            apply = getattr(chain, "apply_mpe_routes", None)
+            if callable(apply):
+                apply()
+    except Exception as e:
+        logger.warning(f"Can't apply the MPE chains' routes => {e}")
+
+
 def route_zynseq_record_inputs():
     """Route the MIDI inputs to zmop_step, what zynseq records (pattern recording, step entry, song
     select): the router writes what it sends there into its step ring, which zynseq reads
@@ -1034,7 +1132,9 @@ def route_zynseq_record_inputs():
                 lib_zyncore.zmop_set_route_from(izmop, idev, 0)
             else:
                 lib_zyncore.zmop_set_route_from(izmop, idev, 1)
-        lib_zyncore.zmip_set_mpe_zones(idev, 15 if port and is_mpe_input_zmip(idev) else 0, 0)
+        lib_zyncore.zmip_set_mpe_zones(idev, MPE_DEVICE_LOWER_MEMBERS if port and is_mpe_input_zmip(idev) else 0, 0)
+    # The chains taking MPE: their MPE devices' routes on all channels
+    apply_mpe_chain_routes()
     # The notes played through the UI zmip too: ctrldev drivers which take the device's MIDI from
     # the chains and play the notes themselves (ui_send_note_on, e.g. DrivenByMoss) and the
     # websocket keyboard. init_zyncore routes ZMIP_FAKE_UI to the chain zmops only.
@@ -1348,6 +1448,10 @@ def _midi_autoconnect():
                 last_zmip_by_uid[uid] = i
                 if is_mpe_keygrid_port_name(uid):
                     state_manager.forget_mpe_keygrid_port(i, uid)
+                elif is_mpe_device_uid(uid):
+                    # (an MPE device's MULTI mode isn't the default of the device that takes the slot next)
+                    lib_zyncore.zmip_set_flag_active_chain(i, 1)
+                    update_midi_in_dev_mode(i)
             devices_in[i] = None
             # Disable external MIDI clock sync when device is disconnected
             if ext_clock_zmip == i:
@@ -1601,11 +1705,15 @@ def _midi_autoconnect():
         if is_audio2midi_zmip(i):
             uid = devices_in[i].aliases[0]
             state_manager.restore_audio2midi_port(i, uid, uid in midi_capture_state)
-    # The ease-mpe keygrids: MULTI mode by default, their settings again when they come back
+    # The ease-mpe keygrids: their settings again when they come back
     for i in new_idev:
         if is_mpe_keygrid_zmip(i):
             uid = devices_in[i].aliases[0]
             state_manager.restore_mpe_keygrid_port(i, uid, uid in midi_capture_state)
+    # The MPE devices (the keygrids by default): MULTI mode, their zone
+    for i in new_idev:
+        if is_mpe_input_zmip(i):
+            apply_mpe_device(i)
     # Only the converter outputs routed to chains are analysed
     state_manager.update_audio2midi_outputs()
 

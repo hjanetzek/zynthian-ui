@@ -33,6 +33,14 @@ ZMIP_ICON_MIDI_CLOCK = "⏱"  # \u23F1
 #ZMIP_ICON_MIDI_SYS = "♣" # \u1
 #ZMIP_ICON_MIDI_SYS_RT = "⌛"  # \u231B
 ZMIP_ICON_CTRLDEV_DRIVER = "⌨"  # \u2328
+ZMIP_ICON_MPE_DEVICE = "≋"  # \u224b
+
+# The "MPE device" option (docs/modulation.md "MPE devices"), Tk and Qt
+MPE_DEVICE_INFO = ("Toggle MPE device.\n\n"
+                   f"{ZMIP_ICON_MPE_DEVICE}: An MPE controller (lower zone: master channel 1, notes on 2-16).\n"
+                   "Multitimbral, its notes recorded with their expression (pitch, pressure, timbre lanes); "
+                   "zynthian's MIDI master channel doesn't apply to it. "
+                   "Choose which chain it plays with the MPE button in the top bar.")
 
 
 def midi_config_list(sm, chain, midi_input):
@@ -63,6 +71,8 @@ def midi_config_list(sm, chain, midi_input):
                 mode_str += ZMIP_ICON_MODE_ACTIVE
             else:
                 mode_str += ZMIP_ICON_MODE_MULTI
+            if zynautoconnect.is_mpe_input_zmip(idev):
+                mode_str += " " + ZMIP_ICON_MPE_DEVICE
             if port.aliases[0] not in zynautoconnect.get_zynseq_exclude_ports():
                 mode_str += " " + ZMIP_ICON_SEQ_EXCL
             if zynautoconnect.get_ext_clock_zmip() == idev:
@@ -93,6 +103,7 @@ def midi_config_list(sm, chain, midi_input):
                 mode_info += f"ICONS KEY:\n"
                 mode_info += f"{ZMIP_ICON_MODE_ACTIVE} Active mode\n"
                 mode_info += f"{ZMIP_ICON_MODE_MULTI} Multitimbral mode\n"
+                mode_info += f"{ZMIP_ICON_MPE_DEVICE} MPE device\n"
                 mode_info += f"{ZMIP_ICON_SEQ_EXCL} Sequencer capture\n"
                 mode_info += f"{ZMIP_ICON_MIDI_CLOCK} MIDI Clock\n"
                 #mode_info += f"{ZMIP_ICON_MIDI_SYS} System non-RT\n"

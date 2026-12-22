@@ -5,8 +5,8 @@ zynthian_gui_midi_config in chain mode). The lists and route changes are shared 
 import zynautoconnect
 from zyncoder.zyncore import lib_zyncore
 from zyngui.zynthian_audio_out_data import alsa_input_controls, audio_in_list, audio_out_list
-from zyngui.zynthian_midi_config_data import (device_drivers, driver_description, midi_config_action,
-                                               midi_config_list)
+from zyngui.zynthian_midi_config_data import (MPE_DEVICE_INFO, device_drivers, driver_description,
+                                               midi_config_action, midi_config_list)
 from zynqt.screens.base import NOT_PORTED, SelectorScreen, entry
 from zynqt.screens.chain_screens import list_data_entries
 
@@ -155,7 +155,7 @@ class MidiDevicesOut(MidiDevices):
 
 def show_device_options(ui, midi_input, idev, refresh):
     """Options of MIDI device idev (as zynthian_gui_midi_config.show_options/menu_cb): input mode,
-    sequencer capture, MIDI clock, SysEx to chains, controller drivers (ctrldev), port name."""
+    sequencer capture, MIDI clock, SysEx to chains, MPE device, controller drivers (ctrldev), port name."""
     try:
         port = (zynautoconnect.devices_in if midi_input else zynautoconnect.devices_out)[idev]
     except (IndexError, TypeError):
@@ -181,7 +181,12 @@ def show_device_options(ui, midi_input, idev, refresh):
                      f"Audio input of channel {channel}, onset & release thresholds, noise filter and the"
                      f" mode of output {channel}.", "midi_audio.png"))
     if midi_input:
-        if zynautoconnect.get_midi_in_dev_mode(idev):
+        mpe_device = zynautoconnect.is_mpe_input_zmip(idev)
+        if mpe_device:
+            opts.append(("Input mode (Multitimbral, MPE)", None,
+                         "An MPE device is always multitimbral: its member channels reach the chains as sent. "
+                         "Switch off \"MPE device\" for another input mode.", "midi_input.png"))
+        elif zynautoconnect.get_midi_in_dev_mode(idev):
             opts.append(("Input mode (Active chain)", act(lambda: (lib_zyncore.zmip_set_flag_active_chain(idev, False),
                                                                   zynautoconnect.update_midi_in_dev_mode(idev))),
                          "Active chain mode: MIDI goes to the active chain. Select for multitimbral mode.",
@@ -204,6 +209,9 @@ def show_device_options(ui, midi_input, idev, refresh):
                      act(lambda: lib_zyncore.zmip_set_flag_sysex(idev, not sysex)),
                      "Send System Exclusive messages from this device to chains, e.g. to load patches from an"
                      " editor. Follows input mode: active chain or all routed chains.", "midi_input.png"))
+        opts.append((("☒" if mpe_device else "☐") + " MPE device",
+                     act(lambda: zynautoconnect.set_mpe_device(idev, not mpe_device)),
+                     MPE_DEVICE_INFO.split("\n\n", 1)[1], "midi_input.png"))
     else:
         sending = port.aliases[0] in zynautoconnect.get_midi_clock_output_ports()
         opts.append((("☒" if sending else "☐") + " Send MIDI Clock",

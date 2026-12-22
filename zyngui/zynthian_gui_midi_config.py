@@ -39,7 +39,7 @@ from zyngui import zynthian_gui_config
 from zyngui.zynthian_gui_selector_info import zynthian_gui_selector_info
 from zyngui.zynthian_midi_config_data import (midi_config_list, midi_config_action, device_drivers, driver_description,
     ZMIP_ICON_MODE_ACTIVE, ZMIP_ICON_MODE_MULTI, ZMIP_ICON_SEQ_EXCL, ZMIP_ICON_MIDI_CLOCK,
-    ZMIP_ICON_CTRLDEV_DRIVER)
+    ZMIP_ICON_CTRLDEV_DRIVER, MPE_DEVICE_INFO)
 
 
 # ------------------------------------------------------------------------------
@@ -181,8 +181,12 @@ class zynthian_gui_midi_config(zynthian_gui_selector_info):
             screen_title = f"MIDI-IN: {port.aliases[1]}"
 
             options["Options"] = None
+            mpe_device = zynautoconnect.is_mpe_input_zmip(idev)
             opt_info = "Toggle input mode.\n\n"
-            if zynautoconnect.get_midi_in_dev_mode(idev):
+            if mpe_device:
+                opt_info = f"{ZMIP_ICON_MODE_MULTI}: Multitimbral.\n\nAn MPE device is always multitimbral: its member channels reach the chains as sent. Switch off \"MPE device\" for another input mode."
+                options["Input mode (Multitimbral, MPE)"] = ["MODE_MPE", [opt_info, "midi_input.png"]]
+            elif zynautoconnect.get_midi_in_dev_mode(idev):
                 if lib_zyncore.get_active_midi_chan():
                     opt_info += f"{ZMIP_ICON_MODE_ACTIVE}: Active chain.\n\nTranslate MIDI channel. Send to chains matching active chain's MIDI channel."
                 else:
@@ -209,6 +213,12 @@ class zynthian_gui_midi_config(zynthian_gui_selector_info):
                 options[f"\u2612 SysEx to chains"] = ["SYSEX/OFF", [opt_info, "midi_input.png"]]
             else:
                 options[f"\u2610 SysEx to chains"] = ["SYSEX/ON", [opt_info, "midi_input.png"]]
+
+            opt_info = MPE_DEVICE_INFO
+            if mpe_device:
+                options[f"\u2612 MPE device"] = ["MPE_DEVICE/OFF", [opt_info, "midi_input.png"]]
+            else:
+                options[f"\u2610 MPE device"] = ["MPE_DEVICE/ON", [opt_info, "midi_input.png"]]
 
             """
             opt_info = "Route non real-time system messages from this device.\n\n"
@@ -308,6 +318,10 @@ class zynthian_gui_midi_config(zynthian_gui_selector_info):
                             lib_zyncore.zmip_set_flag_sysex(idev, True)
                         case "SYSEX/OFF":
                             lib_zyncore.zmip_set_flag_sysex(idev, False)
+                        case "MPE_DEVICE/ON":
+                            zynautoconnect.set_mpe_device(idev, True)
+                        case "MPE_DEVICE/OFF":
+                            zynautoconnect.set_mpe_device(idev, False)
                     """
                     case "MIDI_SYS/ON":
                         lib_zyncore.zmip_set_flag_system(idev, True)

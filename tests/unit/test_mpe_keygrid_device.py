@@ -169,6 +169,8 @@ def graph(zyncore, monkeypatch):
     monkeypatch.setattr(zac, "ctrl_fb_procs", [])
     monkeypatch.setattr(zac, "midi_clock_output_ports", [])
     monkeypatch.setattr(zac, "zynseq_input_exclude_ports", [])
+    monkeypatch.setattr(zac, "mpe_device_uids", {})
+    zyncore.set_return("zmip_set_mpe_zones", lambda zmip, lo, up: flags.__setitem__((zmip, "mpe"), (lo, up)) or 1)
 
     def run():
         zac._update_hw_midi_ports(False)
@@ -210,8 +212,8 @@ def test_re_created_client_gets_the_same_zmip_and_its_settings(graph):
     graph.jack.add("ease-mpe:mpe_out")
     graph.run()
     assert zmip_of("ease-mpe:mpe_out") == 0
-    # the user sets it to active chain mode and unroutes chain 3
-    graph.flags[(0, "acti")] = 1
+    # the user enables SysEx and unroutes chain 3
+    graph.flags[(0, "sysex")] = 1
     graph.routes[(3, 0)] = 0
 
     # the screen closes: the device goes, its zmip gets the defaults for other devices
@@ -219,8 +221,8 @@ def test_re_created_client_gets_the_same_zmip_and_its_settings(graph):
     graph.run()
     assert zmip_of("ease-mpe:mpe_out") is None
     assert zac.devices_in[:NUM_DEVS] == [None] * NUM_DEVS
-    assert graph.sm.mpe_keygrid_states["ease-mpe:mpe_out"]["zmip_input_mode"] is True
-    assert graph.routes[(3, 0)] == 1 and graph.flags[(0, "acti")] == 1
+    assert graph.sm.mpe_keygrid_states["ease-mpe:mpe_out"]["zmip_sysex"] is True
+    assert graph.routes[(3, 0)] == 1 and graph.flags[(0, "acti")] == 1 and graph.flags[(0, "sysex")] == 0
 
     # another device comes meanwhile: it doesn't take the keygrid's slot
     graph.jack.add("QmidiNet:out")
@@ -232,7 +234,7 @@ def test_re_created_client_gets_the_same_zmip_and_its_settings(graph):
     graph.run()
     assert zmip_of("ease-mpe:mpe_out") == 0
     assert port.aliases == ["ease-mpe:mpe_out", "MPE keygrid"]
-    assert graph.flags[(0, "acti")] == 1
+    assert graph.flags[(0, "acti")] == 0 and graph.flags[(0, "sysex")] == 1     # an MPE device: MULTI
     assert graph.routes[(3, 0)] == 0 and graph.routes[(2, 0)] == 1
     assert ("ease-mpe:mpe_out", "ZynMidiRouter:dev0_in") in graph.jack.connections
     assert graph.sm.mpe_keygrid_states == {}
@@ -255,8 +257,18 @@ def test_a_zs3_state_wins_over_the_default(graph):
         "zmip_input_mode": True, "zmip_sysex": False, "routed_chains": [0, 1]}
     graph.jack.add("ease-mpe:mpe_out")
     graph.run()
-    assert graph.flags[(0, "acti")] == 1
+    # still an MPE device (the state has no "mpe_device": the default): MULTI whatever the input mode says
+    assert graph.flags[(0, "acti")] == 0 and graph.flags[(0, "mpe")] == (15, 0)
     assert graph.routes[(0, 0)] == 1 and graph.routes[(2, 0)] == 0
+
+
+def test_a_zs3_state_can_unmark_the_keygrid(graph):
+    graph.sm.zs3["zs3-0"]["midi_capture"]["ease-mpe:mpe_out"] = {
+        "zmip_input_mode": True, "zmip_sysex": False, "routed_chains": [0, 1], "mpe_device": False}
+    graph.jack.add("ease-mpe:mpe_out")
+    graph.run()
+    assert not zac.is_mpe_input_zmip(0)
+    assert graph.flags[(0, "acti")] == 1 and graph.flags[(0, "mpe")] == (0, 0)
 
 
 # ---------------------------------------------------------------------------
@@ -294,7 +306,7 @@ def test_snapshot_state_keeps_absent_keygrids(graph):
     graph.sm.audio2midi_in = [[], []]
     state = StateManager.get_midi_capture_state(graph.sm)
     assert state["ease-mpe:mpe_out"] == {"zmip_input_mode": False, "zmip_sysex": False,
-                                         "routed_chains": [0], "midi_learn": {}}
+                                         "routed_chains": [0], "midi_learn": {}, "mpe_device": True}
 
 
 def test_the_keygrid_is_an_mpe_device_for_zynseqs_step_ring(graph, zyncore):

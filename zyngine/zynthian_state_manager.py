@@ -2385,6 +2385,7 @@ class zynthian_state_manager:
             mcstate[uid] = {
                 "zmip_input_mode": bool(lib_zyncore.zmip_get_flag_active_chain(izmip)),
                 "zmip_sysex": bool(lib_zyncore.zmip_get_flag_sysex(izmip)),
+                "mpe_device": zynautoconnect.is_mpe_device_uid(uid),
                 #"zmip_system": bool(lib_zyncore.zmip_get_flag_system(izmip)),
                 #"zmip_system_rt": bool(lib_zyncore.zmip_get_flag_system_rt(izmip)),
                 "disable_ctrldev": self.ctrldev_manager.get_disabled_driver(uid),
@@ -2416,7 +2417,7 @@ class zynthian_state_manager:
         # The ease-mpe keygrids while their client isn't there (the screen closed)
         for uid, state in self.mpe_keygrid_states.items():
             if uid not in mcstate:
-                mcstate[uid] = dict(state, midi_learn={})
+                mcstate[uid] = dict(state, midi_learn={}, mpe_device=zynautoconnect.is_mpe_device_uid(uid))
 
         # Drivers without zmip (HID drivers): only their state
         for uid in self.ctrldev_manager.hid_drivers:
@@ -2479,6 +2480,9 @@ class zynthian_state_manager:
                         if "ctrldev_state" in state:
                             ctrldev_state_drivers[uid] = state["ctrldev_state"]
                         continue
+                    # The "MPE device" option (also for a device that is away: applied when it comes); a state
+                    # without it: the device's default
+                    zynautoconnect.set_mpe_device_uid(uid, state.get("mpe_device"))
                     izmip = zynautoconnect.get_midi_in_devid_by_uid(uid, zynthian_gui_config.midi_usb_by_port)
                     if izmip is None:
                         if zynautoconnect.is_mpe_keygrid_port_name(uid):
@@ -2498,6 +2502,8 @@ class zynthian_state_manager:
                         pass
                     # Snapshots without this key predate the option => SysEx disabled
                     lib_zyncore.zmip_set_flag_sysex(izmip, bool(state.get("zmip_sysex", False)))
+                    # An MPE device: its zone, MULTI mode whatever the state says
+                    zynautoconnect.apply_mpe_device(izmip)
                     """
                     try:
                         lib_zyncore.zmip_set_flag_system(izmip, bool(state["zmip_system"]))
@@ -2565,6 +2571,7 @@ class zynthian_state_manager:
 
         else:
             self.mpe_keygrid_states = {}
+            zynautoconnect.reset_mpe_devices()
             zynautoconnect.reset_midi_in_dev_all()
         self.update_audio2midi_outputs()
 

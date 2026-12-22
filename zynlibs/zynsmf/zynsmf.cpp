@@ -58,13 +58,15 @@ bool g_bDebug                          = false;
 uint8_t g_nPlayState                   = STOPPED;
 // The recording (startRecording, stopRecording): the events the router writes to the chains' outputs, from its
 // output rings (zyncoder zmop_get_out_ring(), zynring.h: setRecordRing), frame-stamped with their source input.
-// The process callback attaches the rings while it records (the router writes them only then), takes the events,
+// The process callback claims a reader cursor on each ring while it records (the router writes them only then: other
+// readers of a ring, up to zynring.h's ZYNRING_READERS, have their own cursors), takes the events,
 // less their input's recording offset (setRecordOffset), and finishes the recording (the held notes' note-offs)
 std::atomic<bool> g_bRecording{false};
 std::atomic<uint32_t> g_nRecordGen{0};     // startRecording counts the recordings
 std::atomic<uint32_t> g_nRecordDone{0};    // the callback: the last recording it finished
 static std::atomic<zynring*> g_apRecordRingReq[ZYNSMF_RECORD_RINGS]; // the rings setRecordRing() asked for
 static zynring* g_apRecordRing[ZYNSMF_RECORD_RINGS];                 // the rings the callback reads (that thread)
+static int g_anRecordCursor[ZYNSMF_RECORD_RINGS];                    // its cursor on each (that thread)
 static bool g_bRecordActive  = false;                                // the callback records (that thread)
 static uint32_t g_nRecordActiveGen = 0;                              // the recording it records
 static std::atomic<uint32_t> g_anRecordOffset[RECORD_OFFSET_ZMIPS];  // an input's recording offset, frames
@@ -312,13 +314,24 @@ static int onJackSamplerate(jack_nframes_t nFrames, void* args) {
     return 0;
 }
 
-// The rings the callback reads: none (the router stops writing them)
+// Read a ring in slot i: claim a cursor there (none free: the slot isn't read, tried again next cycle)
+static void attachRecordRing(size_t i, zynring* pRing) {
+    g_anRecordCursor[i] = pRing ? zynring_claim(pRing) : -1;
+    g_apRecordRing[i] = g_anRecordCursor[i] >= 0 ? pRing : nullptr;
+}
+
+// The ring in slot i: its cursor given back (the router stops writing for it)
+static void detachRecordRing(size_t i) {
+    if (g_apRecordRing[i])
+        zynring_unclaim(g_apRecordRing[i], g_anRecordCursor[i]);
+    g_apRecordRing[i] = nullptr;
+    g_anRecordCursor[i] = -1;
+}
+
+// The rings the callback reads: none
 static void detachRecordRings() {
-    for (size_t i = 0; i < ZYNSMF_RECORD_RINGS; ++i) {
-        if (g_apRecordRing[i])
-            zynring_set_reader(g_apRecordRing[i], 0);
-        g_apRecordRing[i] = nullptr;
-    }
+    for (size_t i = 0; i < ZYNSMF_RECORD_RINGS; ++i)
+        detachRecordRing(i);
 }
 
 // A recorded MIDI message (1..3 bytes) at a frame since the recording's start
@@ -389,20 +402,22 @@ static void recordCycle(jack_nframes_t nNow) {
     // Follow setRecordRing(), also while recording
     for (size_t i = 0; i < ZYNSMF_RECORD_RINGS; ++i) {
         zynring* pReq = g_apRecordRingReq[i].load(std::memory_order_acquire);
-        if (pReq == g_apRecordRing[i])
+        if (pReq == g_apRecordRing[i]) {
+            // evicted by the router's watchdog (this callback didn't run for a second): live again from now
+            if (pReq)
+                zynring_resume(pReq, g_anRecordCursor[i]);
             continue;
-        if (g_apRecordRing[i])
-            zynring_set_reader(g_apRecordRing[i], 0);
-        if (pReq)
-            zynring_attach(pReq);
-        g_apRecordRing[i] = pReq;
+        }
+        detachRecordRing(i);
+        attachRecordRing(i, pReq);
     }
     for (size_t i = 0; i < ZYNSMF_RECORD_RINGS; ++i) {
         zynring* pRing = g_apRecordRing[i];
         if (!pRing)
             continue;
         uint32_t nEnd = zynring_written(pRing);
-        uint32_t nIdx = zynring_read_index(pRing);
+        int nCursor = g_anRecordCursor[i];
+        uint32_t nIdx = zynring_read_index(pRing, nCursor);
         for (; nIdx != nEnd; ++nIdx) {
             const zynring_midi* pRec = (const zynring_midi*)zynring_at(pRing, nIdx);
             g_nRecordRead.fetch_add(1, std::memory_order_relaxed);
@@ -412,7 +427,7 @@ static void recordCycle(jack_nframes_t nNow) {
                            int64_t(g_anRecordOffset[pRec->zmip].load(std::memory_order_relaxed));
             recordEvent(nPos > 0 ? uint32_t(nPos) : 0, pRec->data, pRec->size);
         }
-        zynring_release(pRing, nEnd);
+        zynring_release(pRing, nCursor, nEnd);
     }
     if (!bRecording) {
         // Add note-off for any currently held notes

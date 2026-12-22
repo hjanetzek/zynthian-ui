@@ -51,7 +51,9 @@ static struct RingInit {
     }
 } s_ringInit;
 
-static bool s_bValuesAttached = false; // the callback's (the value ring's consumer)
+// The rings' reader cursors (zynring.h v2; one reader each, no watchdog: their producers don't run one)
+static int s_nValuesCursor = -1;                 // the callback's (the value ring's reader)
+static std::atomic<int> s_nCaptureCursor{-1};    // the worker's (the capture ring's reader)
 
 // ---- Settings (any thread) ----
 
@@ -327,10 +329,8 @@ static bool finishTracker(const LaneRecordCtx& ctx, LaneTracker& t) {
 // ---- The callback's entry points ----
 
 void laneRecordBeginCycle(const LaneRecordCtx& ctx) {
-    if (!s_bValuesAttached) {
-        zynring_attach(&s_values.hdr);
-        s_bValuesAttached = true;
-    }
+    if (s_nValuesCursor < 0)
+        s_nValuesCursor = zynring_claim(&s_values.hdr);
     if (!ctx.recording || !ctx.pattern) {
         for (LaneTracker& t : s_trackers)
             if (t.active)
@@ -503,11 +503,13 @@ void laneRecordExpression(const LaneRecordCtx& ctx, uint8_t zmip, uint8_t flags,
 }
 
 bool laneRecordNextValue(LaneValueIn* out) {
-    uint32_t r = zynring_read_index(&s_values.hdr);
+    if (s_nValuesCursor < 0)
+        return false;
+    uint32_t r = zynring_read_index(&s_values.hdr, s_nValuesCursor);
     if (r == zynring_written(&s_values.hdr))
         return false;
     *out = *(const LaneValueIn*)zynring_at(&s_values.hdr, r);
-    zynring_release(&s_values.hdr, r + 1);
+    zynring_release(&s_values.hdr, s_nValuesCursor, r + 1);
     return true;
 }
 
@@ -536,19 +538,29 @@ uint32_t laneRecordHeld() { return s_nHeld.load(std::memory_order_relaxed); }
 // ---- The worker ----
 
 void laneCaptureSetReader(bool on) {
-    if (on)
-        zynring_attach(&s_capture.hdr);
-    else
-        zynring_set_reader(&s_capture.hdr, 0);
+    // On: a cursor live from the current write index (what an earlier reading left is dropped); off: given back
+    int c = s_nCaptureCursor.load();
+    if (on) {
+        if (c < 0)
+            s_nCaptureCursor.store(zynring_claim(&s_capture.hdr));
+        else
+            zynring_rearm(&s_capture.hdr, c);
+    } else if (c >= 0) {
+        s_nCaptureCursor.store(-1);
+        zynring_unclaim(&s_capture.hdr, c);
+    }
 }
 
 uint32_t laneCaptureRead(LaneCapture* buf, uint32_t max) {
-    uint32_t r = zynring_read_index(&s_capture.hdr);
+    int c = s_nCaptureCursor.load();
+    if (c < 0)
+        return 0;
+    uint32_t r = zynring_read_index(&s_capture.hdr, c);
     uint32_t w = zynring_written(&s_capture.hdr);
     uint32_t n = 0;
     for (; r != w && n < max; ++r, ++n)
         buf[n] = *(const LaneCapture*)zynring_at(&s_capture.hdr, r);
-    zynring_release(&s_capture.hdr, r);
+    zynring_release(&s_capture.hdr, c, r);
     return n;
 }
 

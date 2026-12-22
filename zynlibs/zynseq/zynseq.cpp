@@ -64,6 +64,8 @@
 // the router runs after zynseq in every cycle (no feedback edge, no period of playback latency)
 static std::atomic<zynring*> g_pRecordRingReq{nullptr}; // the ring setRecordRing() asked for (any thread)
 static zynring* g_pRecordRing = nullptr;    // the ring the process callback reads (that thread only)
+static int g_nRecordCursor = -1;            // its cursor there (zynring.h v2: a reader cursor of its own)
+static std::atomic<bool> g_bRecordCursorLive{false}; // the callback holds a live cursor (getRecordRingInfo)
 static std::atomic<uint32_t> g_nRecordRingRead{0};  // records taken from the ring (diagnostics, tests)
 static std::atomic<uint32_t> g_nRecordRingStale{0}; // records older than the router's last cycle (clamped to its start)
 // The recording offset per input (zmip, zynring_midi::zmip), in frames: how much earlier than the router stamped
@@ -569,15 +571,20 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
         g_vTicks.push_back(dNextIntClockFrame - nNow);
     }
 
-    // The router's step ring: attach a ring setRecordRing() asked for (here, so every consumer-side write is
-    // this thread's), drop what an earlier reader left. Lock-free: no lock or wait is added to this callback
+    // The router's step ring: claim a cursor on a ring setRecordRing() asked for (here, so every reader-side write
+    // is this thread's), live from its current write index; give the old one back. A cursor the router's watchdog
+    // evicted (this callback didn't run for a second) is live again from the write index (zynring_resume). Lock-free:
+    // no lock or wait is added to this callback
     zynring* pReqRing = g_pRecordRingReq.load(std::memory_order_acquire);
     if (pReqRing != g_pRecordRing) {
         if (g_pRecordRing)
-            zynring_set_reader(g_pRecordRing, 0);
-        if (pReqRing)
-            zynring_attach(pReqRing);
-        g_pRecordRing = pReqRing;
+            zynring_unclaim(g_pRecordRing, g_nRecordCursor);
+        // (all its cursors taken: not read, tried again next cycle)
+        g_nRecordCursor = pReqRing ? zynring_claim(pReqRing) : -1;
+        g_pRecordRing = g_nRecordCursor >= 0 ? pReqRing : nullptr;
+        g_bRecordCursorLive.store(g_pRecordRing != nullptr, std::memory_order_relaxed);
+    } else if (g_pRecordRing) {
+        zynring_resume(g_pRecordRing, g_nRecordCursor);
     }
 
     // Process normal MIDI input from the step ring (ignore MIDI CLOCK). The router writes a cycle's events after
@@ -588,7 +595,7 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
     // that tick's (the sequence clocks in the tick loop below)
     double dFirstTickFrame = g_vTicks.empty() ? dNextIntClockFrame - double(nNow) : g_vTicks[0];
     uint32_t nRingEnd = g_pRecordRing ? zynring_written(g_pRecordRing) : 0;
-    uint32_t nRingIdx = g_pRecordRing ? zynring_read_index(g_pRecordRing) : 0;
+    uint32_t nRingIdx = g_pRecordRing ? zynring_read_index(g_pRecordRing, g_nRecordCursor) : 0;
     // Lane recording (lanerecord.h): real-time capture keeps a tracker per held note; lane punch (overdub) while
     // the pattern plays without note recording
     Sequence* pRecSequence = g_pPattern ? g_seqMan.getSequence(g_nScene, g_nPhrase, g_nSequence) : nullptr;
@@ -797,7 +804,7 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
     }
     // The router may write there again
     if (g_pRecordRing)
-        zynring_release(g_pRecordRing, nRingEnd);
+        zynring_release(g_pRecordRing, g_nRecordCursor, nRingEnd);
 
     // External values the lane recording worker sampled (the touch slider, encoders) at their JACK frames
     LaneValueIn laneValue;
@@ -1083,10 +1090,12 @@ void end() {
         jack_client_close(g_pJackClient);
     }
     g_pJackClient = NULL;
-    // The callback doesn't run any more: stop the router writing to the step ring
+    // The callback doesn't run any more: give the step ring's cursor back (the router stops writing for it)
     if (g_pRecordRing)
-        zynring_set_reader(g_pRecordRing, 0);
+        zynring_unclaim(g_pRecordRing, g_nRecordCursor);
     g_pRecordRing = nullptr;
+    g_nRecordCursor = -1;
+    g_bRecordCursorLive.store(false, std::memory_order_relaxed);
     g_pRecordRingReq.store(nullptr, std::memory_order_release);
 }
 
@@ -2797,8 +2806,7 @@ int getRecordRingInfo(uint32_t* read, uint32_t* stale) {
         *read = g_nRecordRingRead.load(std::memory_order_relaxed);
     if (stale)
         *stale = g_nRecordRingStale.load(std::memory_order_relaxed);
-    zynring* pRing = g_pRecordRingReq.load(std::memory_order_acquire);
-    return pRing && zynring_has_reader(pRing) ? 1 : 0;
+    return g_bRecordCursorLive.load(std::memory_order_relaxed) ? 1 : 0;
 }
 
 uint32_t getLaneStaged() { return noteLanesStaged(); }

@@ -394,10 +394,11 @@ uint32_t getNoteLanesBytes();
 void* getLaneRing();
 
 /** @brief  Read the recorded MIDI (pattern recording, step entry, song select) from ZynMidiRouter's step ring
-    @param  ring The ring's address (zyncoder zmop_get_step_ring(): a zynring of zynring_midi records,
+    @param  ring The ring's address (zyncoder zmop_get_step_ring(): a zynring v2 of zynring_midi records,
             zynring.h), NULL to detach
     @retval int 0, -1 if ring isn't a zynring of this version and record size (not attached)
-    @note   The process callback attaches it in its next cycle; zynseq has no MIDI input port
+    @note   The process callback claims a reader cursor there in its next cycle (none free: it doesn't read it,
+            getRecordRingInfo returns 0) and gives it back when detached; zynseq has no MIDI input port
 */
 int setRecordRing(void* ring);
 
@@ -424,7 +425,7 @@ void resetRecordOffsets();
 /** @brief  The step ring's counters (diagnostics, tests)
     @param  read Records taken from the ring so far (may be NULL)
     @param  stale Records older than the router's last cycle, clamped to its start (may be NULL)
-    @retval int 1 while the ring is attached (its reader flag set), else 0
+    @retval int 1 while the process callback holds a cursor on the ring, else 0
 */
 int getRecordRingInfo(uint32_t* read, uint32_t* stale);
 

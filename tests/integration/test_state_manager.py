@@ -284,3 +284,27 @@ def test_new_zs3_id_is_never_one_in_use(state_manager):
     state_manager.save_zs3()
     assert state_manager.zs3["zs3-2"]["title"] == "ZS3-1"
     assert len(state_manager.get_zs3_ids()) == 2  # zs3-2 and the new one
+
+
+def test_snapshot_merge_gives_each_chain_its_own_id(state_manager, zynthian_dirs, monkeypatch):
+    """A merged snapshot's chains each get their own new chain id: the merged ZS3-0 keeps one chain
+    state per merged chain, keyed by the id the chain is created with"""
+    chains = state_manager.chain_manager
+    chains.add_chain(3, midi_chan=4)
+    chains.add_chain(4, midi_chan=5)
+    path = str(zynthian_dirs["ZYNTHIAN_MY_DATA_DIR"] / "snapshots" / "merge_two.zss")
+    state_manager.save_snapshot(path)
+    before = set(chains.chains)
+    seen = {}
+    load_zs3 = state_manager.load_zs3
+
+    def capture(zs3_state, *args, **kwargs):
+        seen.update(zs3_state.get("chains", {}))
+        return load_zs3(zs3_state, *args, **kwargs)
+
+    monkeypatch.setattr(state_manager, "load_zs3", capture)
+    assert state_manager.load_snapshot(path, merge=True) is not False
+    new_ids = set(chains.chains) - before
+    assert len(new_ids) == 2
+    assert {int(cid) for cid in seen} == new_ids
+    assert sorted(cfg["midi_chan"] for cfg in seen.values()) == [4, 5]

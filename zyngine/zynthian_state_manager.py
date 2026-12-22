@@ -1171,7 +1171,7 @@ class zynthian_state_manager:
                         for chain_id, chain_state in state["chains"].items():
                             # Fix mixer channel
                             new_chain_id = 1
-                            while new_chain_id in self.chain_manager.chains:
+                            while new_chain_id in self.chain_manager.chains or new_chain_id in chain_map.values():
                                 new_chain_id += 1
                             chain_map[chain_id] = new_chain_id
                             for slot, procs in enumerate(chain_state["slots"]):

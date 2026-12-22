@@ -2306,6 +2306,11 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         else:
             self.show_screen_reset("launcher")
 
+    def cuia_edit_pad(self, params=None):
+        """EDIT_PAD: edit the active chain's pad of the selected phrase (zynthian_gui.cuia_edit_pad,
+        upstream's efbd05caa): the pattern editor, an audio clip's controls, the main bus's options"""
+        self.launcher.edit_pad()
+
     def cuia_screen_zynpad(self, params=None):
         self.showScreen("launcher")
 

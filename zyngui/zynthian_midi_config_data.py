@@ -42,6 +42,32 @@ MPE_DEVICE_INFO = ("Toggle MPE device.\n\n"
                    "zynthian's MIDI master channel doesn't apply to it. "
                    "Choose which chain it plays with the MPE button in the top bar.")
 
+# The recording offset (docs/architecture.md "Recording offset"), Tk and Qt
+RECORD_OFFSET_INFO = ("Recording offset.\n\n"
+                      "How late this device's MIDI reaches zynthian (ms, 0-500): the sequencer records its notes, "
+                      "lane curves and CCs this much earlier. Its own latency, set by hand or measured. "
+                      "An input fed through zynthian itself (a loop through a processor) gets one period more "
+                      "on its own (auto); both add up.")
+RECORD_OFFSET_MEASURE_INFO = ("Measure the recording offset.\n\n"
+                              "Sends a quiet probe note (note 0, velocity 1, channel 16) to this device's MIDI "
+                              "output and times its return on this input: connect a loopback cable or switch on "
+                              "the device's MIDI thru first. The round trip becomes the recording offset.")
+
+
+def record_offset_measure_text(ms):
+    """The result of a measurement, for the info box"""
+    if ms is None:
+        return "No probe came back: connect a loopback cable or switch on the device's MIDI thru."
+    return f"Round trip {ms:g} ms: recording offset set."
+
+
+def parse_record_offset(text):
+    """A typed recording offset: ms (\"12\", \"12.5\", \"12 ms\"), None if it isn't a number"""
+    try:
+        return float(str(text).strip().lower().removesuffix("ms").strip().replace(",", "."))
+    except ValueError:
+        return None
+
 
 def midi_config_list(sm, chain, midi_input):
     """List rows of the MIDI configuration: admin view (chain None: devices and services) or a

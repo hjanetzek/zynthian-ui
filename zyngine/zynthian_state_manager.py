@@ -2409,6 +2409,7 @@ class zynthian_state_manager:
                 "zmip_input_mode": bool(lib_zyncore.zmip_get_flag_active_chain(izmip)),
                 "zmip_sysex": bool(lib_zyncore.zmip_get_flag_sysex(izmip)),
                 "mpe_device": zynautoconnect.is_mpe_device_uid(uid),
+                "record_offset_ms": zynautoconnect.get_record_offset_uid(uid),
                 #"zmip_system": bool(lib_zyncore.zmip_get_flag_system(izmip)),
                 #"zmip_system_rt": bool(lib_zyncore.zmip_get_flag_system_rt(izmip)),
                 "disable_ctrldev": self.ctrldev_manager.get_disabled_driver(uid),
@@ -2440,7 +2441,8 @@ class zynthian_state_manager:
         # The ease-mpe keygrids while their client isn't there (the screen closed)
         for uid, state in self.mpe_keygrid_states.items():
             if uid not in mcstate:
-                mcstate[uid] = dict(state, midi_learn={}, mpe_device=zynautoconnect.is_mpe_device_uid(uid))
+                mcstate[uid] = dict(state, midi_learn={}, mpe_device=zynautoconnect.is_mpe_device_uid(uid),
+                                    record_offset_ms=zynautoconnect.get_record_offset_uid(uid))
 
         # Drivers without zmip (HID drivers): only their state
         for uid in self.ctrldev_manager.hid_drivers:
@@ -2506,6 +2508,8 @@ class zynthian_state_manager:
                     # The "MPE device" option (also for a device that is away: applied when it comes); a state
                     # without it: the device's default
                     zynautoconnect.set_mpe_device_uid(uid, state.get("mpe_device"))
+                    # The recording offset (ms; also for a device that is away)
+                    zynautoconnect.set_record_offset_uid(uid, state.get("record_offset_ms", 0))
                     izmip = zynautoconnect.get_midi_in_devid_by_uid(uid, zynthian_gui_config.midi_usb_by_port)
                     if izmip is None:
                         if zynautoconnect.is_mpe_keygrid_port_name(uid):
@@ -2595,6 +2599,7 @@ class zynthian_state_manager:
         else:
             self.mpe_keygrid_states = {}
             zynautoconnect.reset_mpe_devices()
+            zynautoconnect.reset_record_offsets()
             zynautoconnect.reset_midi_in_dev_all()
         self.update_audio2midi_outputs()
 

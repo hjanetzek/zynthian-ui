@@ -208,6 +208,24 @@ mpe_device_uids = {}
 # An MPE device's zone: the lower zone, master channel 1, 15 member channels (2..16)
 MPE_DEVICE_LOWER_MEMBERS = 15
 
+# The recording offset of each MIDI input device that has one set (docs/architecture.md "Recording offset"), indexed
+# by uid: ms (> 0). How much earlier than zynthian received them the device's events were played (its latency);
+# zynseq places recorded notes, lane curves and CCs that much earlier. Kept while a device is away; the MIDI capture
+# state (snapshot, ZS3) saves and restores it ("record_offset_ms")
+record_offset_uids = {}
+RECORD_OFFSET_MAX_MS = 500
+# The loops through zynthian found by the last check (update_record_offset_loops): {zmip: periods}. An input fed
+# by a client downstream of ZynMidiRouter (router -> processor -> router: a cycle in the JACK graph) gets its
+# events a period after the router sent what caused them: the auto part of its offset, added to the hand-set one
+record_offset_loops = {}
+# The JACK period (frames) and sample rate the offsets were last converted with
+record_offset_period = 0
+record_offset_rate = 48000
+# What zynseq has (zmip: frames), to set only what changed
+record_offset_applied = {}
+# A connection or the buffer size changed (JACK callbacks): check the loops again on the thread's next run
+record_offset_check = False
+
 # Get the main jack audio device
 jack_audio_device = ""
 # Names only (the command line of jackd alone): reading every process's command line took half the
@@ -433,6 +451,212 @@ def set_mpe_device_uid(uid, on):
 def reset_mpe_devices():
     """Every device back to its default "MPE device" option (a state reset)"""
     mpe_device_uids.clear()
+
+
+# ------------------------------------------------------------------------------
+# The recording offset (docs/architecture.md "Recording offset")
+# ------------------------------------------------------------------------------
+
+def _clamp_record_offset_ms(ms):
+    try:
+        ms = float(ms)
+    except (TypeError, ValueError):
+        return 0
+    if ms != ms:    # NaN
+        return 0
+    ms = round(min(max(ms, 0.0), RECORD_OFFSET_MAX_MS), 1)
+    return int(ms) if ms == int(ms) else ms
+
+
+def get_record_offset_uid(uid):
+    """The hand-set recording offset (ms) of the MIDI input device uid (0: none)"""
+    return record_offset_uids.get(uid, 0) if uid is not None else 0
+
+
+def set_record_offset_uid(uid, ms):
+    """The hand-set recording offset of a device by uid (a state for a device that may be away): ms, clamped to
+    0..RECORD_OFFSET_MAX_MS (None, 0: none). Applied to zynseq at once if the device is there"""
+    if uid is None:
+        return
+    ms = _clamp_record_offset_ms(ms)
+    if ms:
+        record_offset_uids[uid] = ms
+    else:
+        record_offset_uids.pop(uid, None)
+    apply_record_offsets()
+
+
+def get_record_offset_ms(zmip):
+    """The hand-set recording offset (ms) of a MIDI input device (zmip)"""
+    return get_record_offset_uid(_zmip_uid(zmip))
+
+
+def set_record_offset_ms(zmip, ms):
+    """Set the hand-set recording offset (ms) of a MIDI input device (zmip): False if there is no device"""
+    uid = _zmip_uid(zmip)
+    if uid is None:
+        return False
+    set_record_offset_uid(uid, ms)
+    return True
+
+
+def reset_record_offsets():
+    """Every device without a hand-set recording offset (a state reset)"""
+    record_offset_uids.clear()
+    apply_record_offsets()
+
+
+def get_record_offset_auto(zmip):
+    """The auto part of a MIDI input device's recording offset: (periods, frames), (0, 0) without a loop"""
+    periods = record_offset_loops.get(zmip, 0)
+    return periods, periods * record_offset_period
+
+
+def record_offset_frames(zmip):
+    """A MIDI input device's whole recording offset in frames: the hand-set ms at the sample rate plus the auto
+    part (the loops' periods)"""
+    ms = get_record_offset_ms(zmip) if 0 <= zmip < len(devices_in) and devices_in[zmip] is not None else 0
+    return int(round(ms * record_offset_rate / 1000.0)) + get_record_offset_auto(zmip)[1]
+
+
+def record_offset_label(zmip):
+    """The option's text: "12 ms", "0 ms (auto: +1 period)", "5 ms (auto: +2 periods)"
+    """
+    ms = get_record_offset_ms(zmip)
+    text = f"{ms:g} ms"
+    periods = get_record_offset_auto(zmip)[0]
+    if periods:
+        text += f" (auto: +{periods} period{'s' if periods > 1 else ''})"
+    return text
+
+
+def apply_record_offsets(force=False):
+    """Give zynseq each MIDI input device's recording offset in frames (only what changed, unless force)"""
+    zynseq = getattr(state_manager, "zynseq", None) if state_manager is not None else None
+    setter = getattr(zynseq, "set_record_offset", None)
+    if not callable(setter):
+        return
+    for zmip in range(max_num_devs):
+        frames = record_offset_frames(zmip)
+        if force or record_offset_applied.get(zmip, 0) != frames:
+            try:
+                setter(zmip, frames)
+            except Exception as e:
+                logger.warning(f"Can't set the recording offset of MIDI input {zmip} => {e}")
+                continue
+            record_offset_applied[zmip] = frames
+
+
+def get_record_offset_measure_ports(zmip):
+    """The JACK ports a MIDI input device's round trip is measured through: (its MIDI output's port, its input's
+    port), None if it has no output (dev_in_2_dev_out) or is no JACK device"""
+    try:
+        src = devices_in[zmip]
+        izmop = dev_in_2_dev_out(zmip)
+        if src is None or izmop is None or isinstance(src, fake_port):
+            return None
+        return devices_out[izmop].name, src.name
+    except Exception:
+        return None
+
+
+def measure_record_offset(zmip, apply=True):
+    """Measure a MIDI input device's round trip (a probe note out of its MIDI output, back on its input: a
+    loopback cable or the device's MIDI thru, zynthian_midi_latency) and, if apply, make it its hand-set
+    recording offset. Returns the round trip in ms, None if nothing came back (or the device has no output).
+    Blocks up to ~2 s (call it off the UI's main loop where that matters)"""
+    ports = get_record_offset_measure_ports(zmip)
+    if ports is None:
+        return None
+    from zynautoconnect.zynthian_midi_latency import measure_round_trip
+    frames = measure_round_trip(*ports)
+    if frames is None:
+        return None
+    try:
+        rate = int(jclient.samplerate)
+    except Exception:
+        rate = record_offset_rate
+    ms = round(frames * 1000.0 / rate, 1)
+    if apply:
+        set_record_offset_ms(zmip, ms)
+    return ms
+
+
+def find_record_loops(edges, zmip_ports, terminal=(), router="ZynMidiRouter"):
+    """The MIDI inputs fed through zynthian itself: {zmip: 1} for each router input (zmip_ports: {zmip: port
+    name}) that a client downstream of the router feeds, i.e. a connection that closes a cycle through the
+    router (router -> processor (-> processor ...) -> router). JACK runs a cycle's clients in one order, so what
+    such an input gets comes a period after the router sent its cause (docs/architecture.md "Recording offset").
+
+    edges: {output port name: [input port names]} (MIDI); terminal: input ports that end a path (hardware
+    outputs and the ports treated as hardware: the MIDI network bridges; what comes back from them is the
+    device's latency, set by hand). A client is downstream when one of its input ports is reached; then all its
+    output ports are (a processor's MIDI output follows its input)"""
+    def client(name):
+        return name.split(":", 1)[0]
+
+    outs_by_client = {}
+    for src in edges:
+        outs_by_client.setdefault(client(src), []).append(src)
+    reached = set()
+    todo = list(outs_by_client.get(router, ()))
+    seen = set(todo)
+    while todo:
+        src = todo.pop()
+        for dst in edges.get(src, ()):
+            c = client(dst)
+            if dst in terminal or c == router or c in reached:
+                continue
+            reached.add(c)
+            for out in outs_by_client.get(c, ()):
+                if out not in seen:
+                    seen.add(out)
+                    todo.append(out)
+    loops = {}
+    for zmip, port in zmip_ports.items():
+        if any(client(src) in reached and dst == port for src, dsts in edges.items() for dst in dsts):
+            loops[zmip] = 1
+    return loops
+
+
+def _midi_edges():
+    """The JACK graph's MIDI connections: {output port name: [input port names]}"""
+    edges = {}
+    for src in _get_ports(is_output=True, is_midi=True):
+        try:
+            dsts = jclient.get_all_connections(src)
+        except Exception:
+            continue
+        if dsts:
+            edges[src.name] = [d.name for d in dsts]
+    return edges
+
+
+def update_record_offset_loops():
+    """Check the JACK graph for the MIDI inputs fed through zynthian (find_record_loops), read the period and the
+    sample rate, give zynseq the offsets (each autoconnect pass, a connection or buffer size change)"""
+    global record_offset_loops, record_offset_period, record_offset_rate, record_offset_check
+    record_offset_check = False
+    if jclient is None:
+        return
+    try:
+        record_offset_period = int(jclient.blocksize)
+        record_offset_rate = int(jclient.samplerate) or record_offset_rate
+    except Exception:
+        pass
+    zmip_ports = {i: f"ZynMidiRouter:dev{i}_in" for i in range(max_num_devs)
+                  if i < len(devices_in) and devices_in[i] is not None}
+    try:
+        terminal = {p.name for p in _get_ports(is_input=True, is_physical=True, is_midi=True)}
+        terminal |= {p.name for p in hw_midi_dst_ports}
+        loops = find_record_loops(_midi_edges(), zmip_ports, terminal)
+    except Exception as e:
+        logger.warning(f"Can't check the MIDI loops => {e}")
+        loops = {}
+    if loops != record_offset_loops:
+        logger.info(f"MIDI inputs fed through zynthian (recording offset +1 period): {sorted(loops)}")
+    record_offset_loops = loops
+    apply_record_offsets()
 
 
 def get_mpe_keygrid_ports():
@@ -1678,6 +1902,9 @@ def _midi_autoconnect():
             except:
                 pass
 
+    # The recording offsets: the loops through zynthian as now connected
+    update_record_offset_loops()
+
     # Connect clippy
     for port in _get_ports("clippy", is_midi=True, is_input=True):
         try:
@@ -2403,6 +2630,12 @@ def auto_connect_thread():
                 if do_midi:
                     midi_autoconnect()
                     do_midi = False
+                elif record_offset_check and acquire_lock():
+                    # A connection or the buffer size changed (not by a pass): the loops again
+                    try:
+                        update_record_offset_loops()
+                    finally:
+                        release_lock()
 
                 if do_audio:
                     audio_autoconnect()
@@ -2489,6 +2722,8 @@ def start(sm):
         jclient.set_xrun_callback(cb_jack_xrun)
         jclient.set_port_registration_callback(cb_jack_port_registration)
         jclient.set_property_change_callback(cb_jack_property_change)
+        jclient.set_port_connect_callback(cb_jack_port_connect)
+        jclient.set_blocksize_callback(cb_jack_blocksize)
         jclient.activate()
     except Exception as e:
         logger.error(f"Can't connect with Jack Audio Server ({e})")
@@ -2616,6 +2851,22 @@ def cb_jack_xrun(delayed_usecs: float):
             state_manager.status_xrun = 2
         else:
             state_manager.status_xrun = 1
+
+
+def cb_jack_port_connect(a, b, connect):
+    """A connection was made or broken: the recording offsets' loops again (the thread's next run, at once).
+    Runs in JACK's notification thread: only sets the flag"""
+    global record_offset_check
+    record_offset_check = True
+    wake_event.set()
+
+
+def cb_jack_blocksize(blocksize):
+    """The period changed: the auto part of the recording offsets (a period per loop) again. Runs in JACK's
+    notification thread: only sets the flag"""
+    global record_offset_check
+    record_offset_check = True
+    wake_event.set()
 
 
 def cb_jack_property_change(subject, key, change):

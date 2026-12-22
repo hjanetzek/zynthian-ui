@@ -39,7 +39,8 @@ from zyngui import zynthian_gui_config
 from zyngui.zynthian_gui_selector_info import zynthian_gui_selector_info
 from zyngui.zynthian_midi_config_data import (midi_config_list, midi_config_action, device_drivers, driver_description,
     ZMIP_ICON_MODE_ACTIVE, ZMIP_ICON_MODE_MULTI, ZMIP_ICON_SEQ_EXCL, ZMIP_ICON_MIDI_CLOCK,
-    ZMIP_ICON_CTRLDEV_DRIVER, MPE_DEVICE_INFO)
+    ZMIP_ICON_CTRLDEV_DRIVER, MPE_DEVICE_INFO, RECORD_OFFSET_INFO, RECORD_OFFSET_MEASURE_INFO,
+    record_offset_measure_text, parse_record_offset)
 
 
 # ------------------------------------------------------------------------------
@@ -220,6 +221,12 @@ class zynthian_gui_midi_config(zynthian_gui_selector_info):
             else:
                 options[f"\u2610 MPE device"] = ["MPE_DEVICE/ON", [opt_info, "midi_input.png"]]
 
+            options[f"Recording offset: {zynautoconnect.record_offset_label(idev)}"] = [
+                "RECORD_OFFSET", [RECORD_OFFSET_INFO, "midi_input.png"]]
+            if zynautoconnect.get_record_offset_measure_ports(idev):
+                options["Measure recording offset"] = ["RECORD_OFFSET_MEASURE",
+                                                       [RECORD_OFFSET_MEASURE_INFO, "midi_input.png"]]
+
             """
             opt_info = "Route non real-time system messages from this device.\n\n"
             if lib_zyncore.zmip_get_flag_system(idev):
@@ -322,6 +329,13 @@ class zynthian_gui_midi_config(zynthian_gui_selector_info):
                             zynautoconnect.set_mpe_device(idev, True)
                         case "MPE_DEVICE/OFF":
                             zynautoconnect.set_mpe_device(idev, False)
+                        case "RECORD_OFFSET":
+                            self.zyngui.show_numpad(lambda text: self.set_record_offset(idev, text),
+                                                      f"{zynautoconnect.get_record_offset_ms(idev):g}", 6)
+                            return
+                        case "RECORD_OFFSET_MEASURE":
+                            self.measure_record_offset(idev)
+                            return
                     """
                     case "MIDI_SYS/ON":
                         lib_zyncore.zmip_set_flag_system(idev, True)
@@ -337,6 +351,22 @@ class zynthian_gui_midi_config(zynthian_gui_selector_info):
         except Exception as e:
             #logging.error(e)
             pass  # Ports may have changed since menu opened
+
+    def set_record_offset(self, idev, text):
+        """The keyboard's recording offset (ms) for MIDI input idev"""
+        ms = parse_record_offset(text)
+        if ms is not None:
+            zynautoconnect.set_record_offset_ms(idev, ms)
+        self.show_options()
+
+    def measure_record_offset(self, idev):
+        """Measure MIDI input idev's round trip off the UI loop, the result in the info box"""
+        self.zyngui.show_info("Measuring the MIDI round trip...")
+
+        def run():
+            ms = zynautoconnect.measure_record_offset(idev)
+            self.zyngui.show_info(record_offset_measure_text(ms), 3000)
+        Thread(target=run, name="record offset measure", daemon=True).start()
 
     def show_controller_options(self, idev):
         """ Show hardware controller options view

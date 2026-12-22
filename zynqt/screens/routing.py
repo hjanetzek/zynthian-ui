@@ -5,8 +5,9 @@ zynthian_gui_midi_config in chain mode). The lists and route changes are shared 
 import zynautoconnect
 from zyncoder.zyncore import lib_zyncore
 from zyngui.zynthian_audio_out_data import alsa_input_controls, audio_in_list, audio_out_list
-from zyngui.zynthian_midi_config_data import (MPE_DEVICE_INFO, device_drivers, driver_description,
-                                               midi_config_action, midi_config_list)
+from zyngui.zynthian_midi_config_data import (MPE_DEVICE_INFO, RECORD_OFFSET_INFO, RECORD_OFFSET_MEASURE_INFO,
+                                               device_drivers, driver_description, midi_config_action,
+                                               midi_config_list, record_offset_measure_text)
 from zynqt.screens.base import NOT_PORTED, SelectorScreen, entry
 from zynqt.screens.chain_screens import list_data_entries
 
@@ -155,7 +156,8 @@ class MidiDevicesOut(MidiDevices):
 
 def show_device_options(ui, midi_input, idev, refresh):
     """Options of MIDI device idev (as zynthian_gui_midi_config.show_options/menu_cb): input mode,
-    sequencer capture, MIDI clock, SysEx to chains, MPE device, controller drivers (ctrldev), port name."""
+    sequencer capture, MIDI clock, SysEx to chains, MPE device, recording offset (set, measured), controller
+    drivers (ctrldev), port name."""
     try:
         port = (zynautoconnect.devices_in if midi_input else zynautoconnect.devices_out)[idev]
     except (IndexError, TypeError):
@@ -212,6 +214,26 @@ def show_device_options(ui, midi_input, idev, refresh):
         opts.append((("☒" if mpe_device else "☐") + " MPE device",
                      act(lambda: zynautoconnect.set_mpe_device(idev, not mpe_device)),
                      MPE_DEVICE_INFO.split("\n\n", 1)[1], "midi_input.png"))
+
+        def set_offset(ms):
+            zynautoconnect.set_record_offset_ms(idev, ms)
+            refresh()
+
+        opts.append((f"Recording offset: {zynautoconnect.record_offset_label(idev)}",
+                     lambda: ui.edit_value("Recording offset (ms)", zynautoconnect.get_record_offset_ms(idev), 0,
+                                           zynautoconnect.RECORD_OFFSET_MAX_MS, set_offset),
+                     RECORD_OFFSET_INFO.split("\n\n", 1)[1], "midi_input.png"))
+        if zynautoconnect.get_record_offset_measure_ports(idev):
+            def measured(ms):
+                ui.show_info(record_offset_measure_text(ms), 4000)
+                refresh()
+
+            def measure():
+                ui.show_info("Measuring the MIDI round trip...", 3000)
+                ui.run_background(lambda: zynautoconnect.measure_record_offset(idev), measured)
+
+            opts.append(("Measure recording offset", measure, RECORD_OFFSET_MEASURE_INFO.split("\n\n", 1)[1],
+                         "midi_input.png"))
     else:
         sending = port.aliases[0] in zynautoconnect.get_midi_clock_output_ports()
         opts.append((("☒" if sending else "☐") + " Send MIDI Clock",

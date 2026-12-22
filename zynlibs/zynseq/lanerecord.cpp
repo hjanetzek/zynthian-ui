@@ -72,6 +72,8 @@ struct LaneTracker {
     uint8_t note = 0;
     uint8_t vel = 0;
     uint32_t id = 0;
+    uint32_t noteId = 0;            // The note's id in the step ring (the router's, zynring_midi::id), 0: none
+    bool overlap = false;           // Another note of its key (input, channel) sounded at once: both are kept
     uint32_t start = 0;             // The sequence position of the note-on (clocks)
     uint32_t startFrame = 0;        // The note-on's JACK frame
     uint32_t order = 0;             // Higher: newer
@@ -289,11 +291,30 @@ static void dropTracker(const LaneRecordCtx& ctx, LaneTracker& t) {
     s_nHeld.fetch_sub(1, std::memory_order_relaxed);
 }
 
-static LaneTracker* findTracker(uint8_t zmip, uint8_t chan, uint8_t note) {
+// The tracker of a note: by its id (the router's, the note-ids design §4.4); else the key's oldest on that input and
+// channel among the trackers without an id (an event with an id never ends another note of its key: its note-on
+// came before the recording, or had no id)
+static LaneTracker* findTracker(uint8_t zmip, uint8_t chan, uint8_t note, uint32_t noteId = 0) {
+    if (noteId)
+        for (LaneTracker& t : s_trackers)
+            if (t.active && t.noteId == noteId)
+                return &t;
+    LaneTracker* best = nullptr;
     for (LaneTracker& t : s_trackers)
-        if (t.active && t.zmip == zmip && t.chan == chan && t.note == note)
-            return &t;
-    return nullptr;
+        if (t.active && !t.noteId && t.zmip == zmip && t.chan == chan && t.note == note &&
+            (!best || int32_t(t.order - best->order) < 0))
+            best = &t;
+    return best;
+}
+
+// The oldest tracker of a key on that input and channel, with an id or not
+static LaneTracker* findKey(uint8_t zmip, uint8_t chan, uint8_t note) {
+    LaneTracker* best = nullptr;
+    for (LaneTracker& t : s_trackers)
+        if (t.active && t.zmip == zmip && t.chan == chan && t.note == note &&
+            (!best || int32_t(t.order - best->order) < 0))
+            best = &t;
+    return best;
 }
 
 // Add a tracked note to the pattern at ctx's position (its end), as the old start table did
@@ -311,7 +332,8 @@ static bool finishTracker(const LaneRecordCtx& ctx, LaneTracker& t) {
         fDuration += p->getSteps();
     if (fDuration < 1.0)
         fDuration = 1.0;
-    bool bAdded = p->addNote(nStart, t.note, t.vel, fDuration, fOffset);
+    // (two overlapping notes of a key are both kept, also at one step; else a note replaces one of its key there)
+    bool bAdded = p->addNote(nStart, t.note, t.vel, fDuration, fOffset, t.overlap);
     LaneCapture r = capRecord(bAdded ? LANE_CAP_NOTE_OFF : LANE_CAP_CANCEL, ctx);
     r.id = t.id;
     r.note = t.note;
@@ -346,12 +368,22 @@ void laneRecordBeginCycle(const LaneRecordCtx& ctx) {
     }
 }
 
-void laneRecordNoteOn(const LaneRecordCtx& ctx, uint8_t zmip, uint8_t flags, uint8_t chan, uint8_t note, uint8_t vel) {
+void laneRecordNoteOn(const LaneRecordCtx& ctx, uint8_t zmip, uint8_t flags, uint8_t chan, uint8_t note, uint8_t vel,
+                      uint32_t noteId) {
     if (!ctx.recording || !ctx.pattern)
         return;
-    // The same key again on that input and channel (MIDI 1 can't tell two apart): the first one ends here
-    if (LaneTracker* old = findTracker(zmip, chan, note))
+    // The same key again on that input and channel: with ids two notes (each ends at its own note-off, both are
+    // kept); without (MIDI 1 can't tell two apart) the first one ends here
+    LaneTracker* old = findKey(zmip, chan, note);
+    bool bOverlap = false;
+    if (old && !noteId)
         finishTracker(ctx, *old);
+    else if (old) {
+        bOverlap = true;
+        for (LaneTracker& x : s_trackers)
+            if (x.active && x.zmip == zmip && x.chan == chan && x.note == note)
+                x.overlap = true;
+    }
     LaneTracker* t = nullptr;
     for (LaneTracker& x : s_trackers)
         if (!x.active) {
@@ -375,6 +407,8 @@ void laneRecordNoteOn(const LaneRecordCtx& ctx, uint8_t zmip, uint8_t flags, uin
     t->start = ctx.pos;
     t->startFrame = ctx.frame;
     t->order = ++s_nOrder;
+    t->noteId = noteId;
+    t->overlap = bOverlap;
     t->id = s_nNextId++;
     if (!s_nNextId)
         s_nNextId = 1;
@@ -412,10 +446,10 @@ void laneRecordNoteOn(const LaneRecordCtx& ctx, uint8_t zmip, uint8_t flags, uin
     }
 }
 
-bool laneRecordNoteOff(const LaneRecordCtx& ctx, uint8_t zmip, uint8_t chan, uint8_t note) {
+bool laneRecordNoteOff(const LaneRecordCtx& ctx, uint8_t zmip, uint8_t chan, uint8_t note, uint32_t noteId) {
     if (!ctx.recording || !ctx.pattern)
         return false;
-    LaneTracker* t = findTracker(zmip, chan, note);
+    LaneTracker* t = findTracker(zmip, chan, note, noteId);
     if (!t)
         return false;
     return finishTracker(ctx, *t);
@@ -434,7 +468,8 @@ static void learn(const LaneRecordCtx& ctx, uint8_t type, uint8_t zmip, uint8_t 
     capture(r);
 }
 
-void laneRecordExpression(const LaneRecordCtx& ctx, uint8_t zmip, uint8_t flags, const uint8_t* msg, uint8_t size) {
+void laneRecordExpression(const LaneRecordCtx& ctx, uint8_t zmip, uint8_t flags, const uint8_t* msg, uint8_t size,
+                          uint32_t noteId) {
     if (size < 2)
         return;
     uint8_t cmd = msg[0] & 0xF0;
@@ -448,7 +483,7 @@ void laneRecordExpression(const LaneRecordCtx& ctx, uint8_t zmip, uint8_t flags,
         case 0xA0: { // Poly pressure: the key's own note
             if (size < 3 || !ctx.pattern || !ctx.recording)
                 break;
-            LaneTracker* t = findTracker(zmip, chan, msg[1] & 0x7F);
+            LaneTracker* t = findTracker(zmip, chan, msg[1] & 0x7F, noteId);
             if (!t)
                 break;
             for (uint8_t l = 0; l < NOTE_LANES; ++l)

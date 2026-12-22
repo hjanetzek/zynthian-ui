@@ -671,7 +671,7 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
             laneCtx.frame = uint32_t(nEvFrame);
             uint8_t nCmd = pMsg[0] & 0xF0;
             if (nCmd == 0xA0 || nCmd == 0xB0 || nCmd == 0xD0 || nCmd == 0xE0)
-                laneRecordExpression(laneCtx, pRec->zmip, pRec->flags, pMsg, pRec->size);
+                laneRecordExpression(laneCtx, pRec->zmip, pRec->flags, pMsg, pRec->size, pRec->id);
         }
         // Process MIDI RT-events => clock/tranport events
         switch (pMsg[0]) {
@@ -722,14 +722,15 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
             if (nPlayState) {
                 // CCs and the pedal at the event's step (its frame less the input's offset), as the notes
                 nStep = laneCtx.pos / g_pPattern->getClocksPerStep();
-                // Note on event: a tracker per held note, keyed by (input, channel, note), so an MPE device's member
-                // channels and two devices stay apart (lanerecord.h)
+                // Note on event: a tracker per held note, keyed by its id (the router's), else (input, channel, note),
+                // so an MPE device's member channels, two devices and two overlapping notes of a key stay apart
+                // (lanerecord.h)
                 if (nCommand == MIDI_NOTE_ON && nNum2 > 0) {
-                    laneRecordNoteOn(laneCtx, pRec->zmip, pRec->flags, nChannel, nNum1, nNum2);
+                    laneRecordNoteOn(laneCtx, pRec->zmip, pRec->flags, nChannel, nNum1, nNum2, pRec->id);
                 }
                 // Note off event: the tracked note is added to the pattern at its start, with its duration
                 else if ((nCommand == MIDI_NOTE_ON && nNum2 == 0) || nCommand == MIDI_NOTE_OFF) {
-                    if (laneRecordNoteOff(laneCtx, pRec->zmip, nChannel, nNum1))
+                    if (laneRecordNoteOff(laneCtx, pRec->zmip, nChannel, nNum1, pRec->id))
                         setPatternModified(g_pPattern, true, false);
                 }
                 // CC event

@@ -539,3 +539,17 @@ def test_recorded_curves_play_back_per_voice(lr, router, jack_server):
         r.set_lane_ring(None)
         mrec.close()
         r.stop()
+
+
+# --- by note id (the note-ids design §4.4, step g4): the router's ids keep two overlapping notes of a key apart ------
+
+def test_two_overlapping_notes_of_one_key_record_separately(lr, router):
+    """A plain keyboard on one channel: a key pressed again while held is a second note (the router gives it its own
+    id); the note-offs end them oldest first (FIFO). Both are recorded with their own lengths, also when both start
+    on one step"""
+    lib, seq, rec, recorder = lr
+    on, off = bytes([0x90 | CHAN, 62, 90]), bytes([0x80 | CHAN, 62, 0])
+    record_pass(router, seq, recorder, rec, [(0, on), (STEP, on), (3 * STEP, off), (5 * STEP, off),
+                                             (8 * STEP, on), (8 * STEP + 300, on), (10 * STEP, off), (12 * STEP + 300, off)])
+    got = sorted((int(start // 480), round(dur, 3)) for start, dur, _ in recorded(seq, 62))
+    assert got == [(2, 3.0), (3, 4.0), (10, 2.0), (10, 4.0)], got

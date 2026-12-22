@@ -27,9 +27,12 @@
     research/2026-12-21-zynseq-router-ring-plan.md "MPE recording").
 
     zynseq's process callback reads the router's step ring (zynring.h) and, while it records a pattern, keeps a
-    tracker per held note, keyed by (source zmip, channel, note): an MPE device's member channel stays its note's,
-    two MPE devices on the same member channels never mix, and two overlapping notes of a pitch on two member
-    channels are two notes. The trackers replace the old "each pitch once" start table.
+    tracker per held note, keyed by the note's id (the router's, zynring_midi::id: the note-ids design §4.4), else
+    by (source zmip, channel, note): an MPE device's member channel stays its note's, two MPE devices on the same
+    member channels never mix, two overlapping notes of a pitch on two member channels are two notes, and so are
+    two overlapping notes of one key on one channel (a plain keyboard too): each ends at its own note-off, and both
+    are kept in the pattern (also when they start on one step). The trackers replace the old "each pitch once"
+    start table.
 
     The callback doesn't build curves (that allocates): it writes samples into the CAPTURE RING (a zynring of
     LaneCapture records, producer: the callback, consumer: the Python worker, zynlibs/zynseq/lanerecord.py), which
@@ -137,16 +140,19 @@ struct LaneRecordCtx {
 /** Start of the ring loop: attach the value ring (once), drop the trackers if not recording, a POS record */
 void laneRecordBeginCycle(const LaneRecordCtx& ctx);
 
-/** A note-on while recording: starts its tracker (an earlier one of the same key on that input and channel is
-    finished first) */
-void laneRecordNoteOn(const LaneRecordCtx& ctx, uint8_t zmip, uint8_t flags, uint8_t chan, uint8_t note, uint8_t vel);
+/** A note-on while recording: starts its tracker. noteId: the record's note id (0: none). An earlier one of the
+    same key on that input and channel: with an id both sound (two notes), without it is finished first */
+void laneRecordNoteOn(const LaneRecordCtx& ctx, uint8_t zmip, uint8_t flags, uint8_t chan, uint8_t note, uint8_t vel,
+                      uint32_t noteId = 0);
 
-/** A note-off while recording: its tracked note is added to the pattern (Pattern::addNote).
+/** A note-off while recording: its tracked note (by noteId, else the key's oldest) is added to the pattern
+    (Pattern::addNote; one that overlapped another of its key keeps both).
     @retval bool True if a note was added (the pattern changed) */
-bool laneRecordNoteOff(const LaneRecordCtx& ctx, uint8_t zmip, uint8_t chan, uint8_t note);
+bool laneRecordNoteOff(const LaneRecordCtx& ctx, uint8_t zmip, uint8_t chan, uint8_t note, uint32_t noteId = 0);
 
-/** Any other channel message (poly / channel pressure, bend, CC) from the step ring */
-void laneRecordExpression(const LaneRecordCtx& ctx, uint8_t zmip, uint8_t flags, const uint8_t* msg, uint8_t size);
+/** Any other channel message (poly / channel pressure, bend, CC) from the step ring; noteId: poly pressure's note */
+void laneRecordExpression(const LaneRecordCtx& ctx, uint8_t zmip, uint8_t flags, const uint8_t* msg, uint8_t size,
+                          uint32_t noteId = 0);
 
 /** The next value the worker sampled (the value ring), false when none is left */
 bool laneRecordNextValue(LaneValueIn* out);

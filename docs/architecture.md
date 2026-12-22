@@ -182,8 +182,9 @@ period of playback latency). zynseq reads a cycle's records in the next cycle an
 sequence position at its frame (`recordPosition`: floored to the tick, wrapped into the sequence or
 its loop). `step_out` stays a JACK port (webconf's MIDI log listens there). Copies: zyncoder's
 `zynring.h` is the master, `zynlibs/zynring.h` the copy (`tests/native/zynring/` compares them).
-Real-time capture keeps a tracker per held note keyed by (source zmip, channel, note), so MPE member
-channels and two devices stay apart; the lane recording (clip lanes B5, `zynlibs/zynseq/lanerecord.h`)
+Real-time capture keeps a tracker per held note keyed by the note's id (the router's, in the step ring's records;
+else by (source zmip, channel, note)), so MPE member channels, two devices and two overlapping notes of one key on
+one channel stay apart (each ends at its own note-off; both are kept in the pattern, also on one step); the lane recording (clip lanes B5, `zynlibs/zynseq/lanerecord.h`)
 writes the notes' expression samples from the same records into a second zynring (the capture ring, read by
 the Python worker `lanerecord.py`), and reads the worker's sampled values from a third (the value ring); each has one
 reader cursor and no watchdog.

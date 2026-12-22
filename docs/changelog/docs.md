@@ -6,6 +6,24 @@ analyses, rebase notes). File-disjoint from the code strands. Since 2026-12-15 d
 carries it as one snapshot commit at its top (`strand/docs`, "docs: snapshot of the docs
 branch"), see [README.md](README.md). Hashes here name commits of main or of this branch.
 
+## 2026-12-22: placed from dev (phase 2 of the 2026-12-22 tomita rebase): upstream-candidates rows of the placed fixes, upstream-relevance.md (a living doc), dev-integrate.sh and zyncoder's branches in the rebasing guide
+
+- `afb5cef34` docs: upstream candidates: chain controllers lost on remove is PR #636
+- `2c3ab91f2` docs: upstream relevance of the strand-upstream fixes on a stock ZynthianOS (triage, status)
+- `50294071a` docs: upstream-relevance.md is a living doc (docs branch, hashes remapped like upstream-candidates.md)
+- `08cd97865` docs: the forks' branch nura is ease now (zyncoder, zynthian-webconf)
+- `712dbc5b3` dev-integrate.sh: feature branches onto dev with their name kept (git notes features)
+- `c2ffd6e66` dev-integrate.sh: feature markers (feature/NAME branches) instead of git notes
+- `3649c8f37` docs: upstream candidates from Pyright's possibly-unbound findings (7 fixes)
+- `17ef091cd` docs: upstream candidates: a new ZS3 after clean all; drivers' JACK clients cancelled inside Python
+- `7f987a98b` docs: upstream candidates, five zynseq fixes and a stutter bug
+- `c71a92410` docs: upstream candidates, zynseq fixes round 2
+- `63f420b18` docs: upstream candidates, zynsmf tempo without BBT
+- `95b9e7731` docs: rebasing: zyncoder's testing and ease branches move with dev and main
+- `09bbbd7aa` docs: upstream-candidates: chain import gives each imported chain its own id
+- `d8c7570bb` docs: upstream candidates: the snapshot merge's routing references and orphan ZS3 chains, sidechain outputs to removed processors
+- `39d2d7211` docs: upstream candidates: the Midi Through filter under PipeWire and jackd -X seq
+
 ## 2026-12-18: notes of the rebase onto tomita 9c0ac559 and the placement of the upstream strand's commits (2026-12-18)
 
 - `24646305b` docs: notes of the rebase onto tomita 9c0ac559 and the placement of the upstream strand's commits (2026-12-18)
@@ -70,7 +88,7 @@ branch"), see [README.md](README.md). Hashes here name commits of main or of thi
 
 ## 2026-11-29: LV2 plugin state in snapshots; the strands: 02-tkfix retired (archive/tkfix-2026-11-28, its file kept here), 04-ctrldev and 08-dbm merged into 08-ctrldev
 
-- `13488f77f` docs: LV2 plugin state in snapshots (format, ZS3 decision, jalv commands)
+- `4bac00e43` docs: LV2 plugin state in snapshots (format, ZS3 decision, jalv commands)
 - `e618b1a88` docs: strands: 02-tkfix retired, 04-ctrldev and 08-dbm merged into 08-ctrldev
 
 ## 2026-11-28: docs: strand PRs (rebasing-onto-upstream, changelog README)
@@ -128,7 +146,7 @@ branch"), see [README.md](README.md). Hashes here name commits of main or of thi
 19 commits on strand 09, written 2026-11-03 to 2026-11-20.
 
 - **Plans:** reimplementing the UI (Qt Quick with PySide6 decided), the CUIAs the Qt UI missed
-  (done: all 126 in both UIs) (`b6090e25d`, `b6090e25d`, `c2d06b6fa`, `5ffd25496`). Docs:
+  (done: all 126 in both UIs) (`dd362511f`, `dd362511f`, `4b9b3096f`, `5ffd25496`). Docs:
   [ui-reimplementation-plan.md](../ui-reimplementation-plan.md),
   [qt-cuia-plan.md](../qt-cuia-plan.md).
 - **Analyses:** architecture, multi-zynthian and Ableton Link, the OSC interface, zynthian widgets

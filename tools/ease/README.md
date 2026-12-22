@@ -20,6 +20,7 @@ when uv is installed, else `python3`).
 | `snapshots.py model \| check \| devtools \| docs \| refresh \| changelog \| snapshot` | the snapshot strands (strand/devtools at main's bottom, strand/docs at its top): makes, checks, appends to the branches. Called by the three shell tools. |
 | `refactor_report.py [RANGE] \| --lost-upstream OLD NEW BRANCH` | which definitions moved where in a series (per commit, AST-matched); after a rebase, upstream changes lost in code our commits moved. Read-only. Text, `--html -o FILE`, `--tui` (needs textual). |
 | `hashrows.py FILE` | resolves zdiff3 conflicts in a working-tree file where ours differs from base only by remapped commit hashes (living docs during a rebase): ours minus the lines the commit removed (hashes normalised) plus the lines it added. Edits FILE. |
+| `conflict_map.py OLD_BASE NEW_BASE [OUR_TIP]` | for an upstream range: which of our commits (strand, feature) touch each upstream hunk, the inverse per strand, a conflict forecast per commit (`git merge-tree`), where moved code went. Read-only. See below. |
 
 ## refactor_report.py
 
@@ -36,3 +37,43 @@ it as one diff. `--no-diffs`, `--bodies`, `--all`, `--context N`, `--threshold`,
 wrapper, moved, unchanged. `--lost-upstream` states per upstream line: lost, partly lost,
 reverted, re-added, changed, arrived, kept / format. OLD_BASE must be the base the branch had
 before the rebase in question (a loss in an earlier rebase isn't visible from a later range).
+
+## conflict_map.py
+
+Before a rebase onto upstream (or during one, for a conflict hunk): which of our commits the
+upstream range runs into.
+
+```sh
+tools/ease/conflict_map.py OLD_BASE NEW_BASE [OUR_TIP]        # Markdown; OUR_TIP default main
+tools/ease/conflict_map.py OLD_BASE NEW_BASE main --json -o map.json   # or --html
+tools/ease/conflict_map.py OLD_BASE NEW_BASE main --hunk zyngui/zynthian_gui.py:240-300 [--at REV]
+tools/ease/conflict_map.py OLD_BASE NEW_BASE main --strand upstream=87d62db6d --strand port=4be74f89b ...
+```
+
+- **Common state: OLD_BASE's lines.** Each side's net diff `git diff -U0 OLD_BASE END` gives the
+  changed spans (deleted lines; insertions at their gap; a replacement over the span it
+  replaces), `git blame OLD_BASE..END` attributes the inserted lines to commits and `git blame
+  --reverse` the deleted ones (the commit after the last one that still had the line; through a
+  merge, the one commit of the other side that changed the file). Spans that overlap or touch
+  are conflict-prone (what git's merge sees), `--near N` (default 10) lines apart is "near".
+- **Upstream commits**: per hunk (file, OLD and NEW lines), our commits with their distance and
+  strand (`strand/*` markers in the range, or `--strand NAME=REV`, bottom to top; commits above
+  the last strand get their feature from the `feature/*` markers, or `--feature NAME=REV`), and
+  the moved-code column; then the upstream commits with no change of ours nearby.
+- **By strand / feature**: the upstream commits hitting each, with counts and our commits.
+- **Forecast**: `git merge-tree --write-tree --merge-base OLD_BASE NEW_BASE C` for each of our
+  commits C that touches a file both sides changed (cumulative: the state the rebase reaches
+  there), in a temporary object directory (the repository isn't written). A conflict hunk is
+  reported at the first commit where it appears, and again at a later commit that itself touches
+  the same lines ("again": in a rebase each of them conflicts unless the earlier resolution made
+  room). `--tips`: one merge per strand tip (faster; repeats not seen).
+- **Moved code** (Python): an upstream hunk in lines one of our commits deleted is looked up in
+  that commit's definition moves (refactor_report.py's matching, by the enclosing definition's
+  name): where it went and its lines at OUR_TIP, i.e. where the upstream change has to be ported.
+- **`--hunk FILE:START-END`**: the same for one range, with the lines in `--at REV` (default
+  NEW_BASE; any revision, mapped to OLD_BASE by its diff).
+
+Not seen: changes a later commit of the same side rewrote completely (only the surviving
+attribution counts), moves outside Python definitions or changed in place (code extracted from
+a function that stays), semantic dependencies (an upstream API change our code relies on without
+touching its lines). Read the upstream commits "without contact" that share files with us.

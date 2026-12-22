@@ -10,6 +10,12 @@ notes of each rebase go into their own file (`docs/rebase-onto-tomita-<date>.md`
    (`origin/tomita`). Check that every earlier rebase attempt's resolutions are in `main`. Work on a new branch in its own worktree, never on `main` directly; keep the
    pre-rebase state as a backup **tag** (`git tag backup/main-<date> main`): a backup *branch*
    at a commit of the rebased range would be moved along by `--update-refs` (see [Strands](#strands)).
+   Before rebasing, `tools/ease/conflict_map.py OLD_BASE NEW_BASE main` forecasts the conflicts
+   (`git merge-tree` per commit, nothing checked out: the commit and strand where each comes up)
+   and lists per upstream commit our commits touching the same lines, and where code we moved
+   went; `--hunk FILE:START-END` does it for one conflict hunk during the rebase
+   ([tools/ease/README.md](../tools/ease/README.md)). Semantic follow-ups (an upstream API our
+   code uses without sharing lines) it doesn't see: read the upstream commits it lists without contact.
 2. A new devtools snapshot on the new base, then the code strands onto it, then a new docs
    snapshot (see [Strands](#strands), "Snapshot strands"): `S=$(snapshots.py snapshot devtools
    origin/tomita)`, `git rebase --update-refs --onto $S strand/devtools strand/anton` on a branch

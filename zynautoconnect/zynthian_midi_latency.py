@@ -75,39 +75,66 @@ class _Probe:
             self.off_due = True
 
 
+# The measuring client per JACK server, made at the first measurement and kept: closing a client with a Python
+# process callback waits for its next cycle (zynthian_jack_process), which PipeWire's JACK doesn't always run for
+# an idle client (seen in the Arch VM: "its process thread didn't end, left active"). Idle, it has no connections
+_probes = {}
+_lock = threading.Lock()
+
+
+def _probe_for(servername):
+    probe = _probes.get(servername)
+    if probe is None:
+        kwargs = {"no_start_server": True}
+        if servername:
+            kwargs["servername"] = servername
+        client = jack.Client("zynthian_midi_latency", **kwargs)
+        outport = client.midi_outports.register("probe_out")
+        inport = client.midi_inports.register("probe_in")
+        probe = _Probe(client, outport, inport)
+        probe.proc = zynthian_jack_process(client, probe.process)
+        probe.proc.activate()
+        _probes[servername] = probe
+    return probe
+
+
 def measure_round_trip(out_port, in_port, tries=3, timeout=0.5, servername=None):
     """The MIDI round trip from the output out_port (a device's JACK input port, name) to the input in_port (its
     JACK output port, name) in frames: the median of tries probes, each waited for up to timeout seconds.
-    None if no probe came back (no loopback, the thru off). A temporary JACK client sends a probe note at a
+    None if no probe came back (no loopback, the thru off). A JACK client of its own sends a probe note at a
     cycle's start and stamps its return as zynthian's router does (the cycle's frame time plus the event's
     offset), so the result is what a recording from that input is late against what zynthian sent"""
-    kwargs = {"no_start_server": True}
-    if servername:
-        kwargs["servername"] = servername
-    client = jack.Client("zynthian_midi_latency", **kwargs)
-    outport = client.midi_outports.register("probe_out")
-    inport = client.midi_inports.register("probe_in")
-    probe = _Probe(client, outport, inport)
-    proc = zynthian_jack_process(client, probe.process)
     results = []
-    try:
-        proc.activate()
-        client.connect(outport, out_port)
-        client.connect(in_port, inport)
-        time.sleep(0.05)   # the connections in place
-        for _ in range(max(1, tries)):
-            probe.got.clear()
+    with _lock:
+        try:
+            probe = _probe_for(servername)
+        except jack.JackError as e:
+            logging.warning(f"Can't make the MIDI round trip client => {e}")
+            return None
+        client = probe.client
+        try:
+            client.connect(probe.outport, out_port)
+            client.connect(in_port, probe.inport)
+            time.sleep(0.05)   # the connections in place
+            for _ in range(max(1, tries)):
+                probe.got.clear()
+                probe.got_frame = None
+                probe.sent_frame = None
+                probe.send.set()
+                if probe.got.wait(timeout):
+                    results.append((probe.got_frame - probe.sent_frame) & 0xFFFFFFFF)
+                else:
+                    probe.send.clear()
+                time.sleep(0.02)  # the note-off out, a stray return over
+        except jack.JackError as e:
+            logging.warning(f"Can't measure the MIDI round trip {out_port} -> {in_port} => {e}")
+        finally:
+            for port in (probe.outport, probe.inport):
+                try:
+                    port.disconnect()
+                except jack.JackError:
+                    pass
             probe.sent_frame = probe.got_frame = None
-            probe.send.set()
-            if probe.got.wait(timeout):
-                results.append((probe.got_frame - probe.sent_frame) & 0xFFFFFFFF)
-            else:
-                probe.send.clear()
-            time.sleep(0.02)  # the note-off out, a stray return over
-    except jack.JackError as e:
-        logging.warning(f"Can't measure the MIDI round trip {out_port} -> {in_port} => {e}")
-    finally:
-        proc.close()
     if not results:
         return None
     results.sort()

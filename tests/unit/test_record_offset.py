@@ -301,3 +301,54 @@ def test_the_qt_options_offer_the_offset(offsets, monkeypatch):
     opts = {o[0]: o for o in shown[-1]}
     opts["Measure recording offset"][1]()
     assert infos[-1] == "Round trip 3.5 ms: recording offset set."
+
+
+# ---------------------------------------------------------------------------
+# zynsmf (MIDI file recording): the same offsets, its input from the router's output rings
+# ---------------------------------------------------------------------------
+
+def test_zynsmf_gets_the_same_offsets_as_zynseq(offsets, monkeypatch):
+    smf = []
+    monkeypatch.setattr(zac.zynsmf, "set_record_offset", lambda zmip, frames: smf.append((zmip, frames)))
+    offsets.jack.add(LINN)
+    offsets.run()
+    zmip = zmip_of(LINN)
+    zac.set_record_offset_ms(zmip, 12.5)
+    assert (zmip, 600) in smf and smf == offsets.applied
+    zac.apply_record_offsets(force=True)
+    assert smf == offsets.applied
+
+
+def test_no_offsets_for_zynsmf_before_zynseq(offsets, monkeypatch):
+    """What was applied is kept once for both recorders: without zynseq neither gets anything"""
+    smf = []
+    monkeypatch.setattr(zac.zynsmf, "set_record_offset", lambda zmip, frames: smf.append((zmip, frames)))
+    offsets.sm.zynseq = None
+    zac.apply_record_offsets(force=True)
+    assert smf == [] and zac.record_offset_applied == {}
+
+
+def test_the_chains_outputs_dont_feed_zynsmf_through_jack(offsets):
+    """zynsmf records from the output rings: no ch*_out -> zynsmf:midi_in edge (no router <-> zynsmf loop)"""
+    for name in ROUTER_OUTS:
+        offsets.jack.add(name)
+    offsets.run()
+    assert not [c for c in offsets.jack.connections if str(getattr(c[1], "name", c[1])).startswith("zynsmf:")]
+
+
+def test_the_state_manager_hands_zynsmf_the_chains_output_rings(monkeypatch):
+    """attach_zynsmf_record_rings: zyncore's ring of each chain zmop ch0..ch15 (not mod_out) to zynsmf's slot of
+    the same index"""
+    import zyngine.zynthian_state_manager as smod
+    given = {}
+    monkeypatch.setattr(smod, "lib_zyncore", SimpleNamespace(zmop_get_out_ring=lambda izmop: 0x1000 + izmop))
+    monkeypatch.setattr(smod, "libsmf", SimpleNamespace(
+        setRecordRing=lambda slot, ring: given.__setitem__(slot, ring) or 0))
+    assert StateManager.attach_zynsmf_record_rings(SimpleNamespace()) is True
+    assert given == {i: 0x1000 + i for i in range(16)}
+    # a ring zynsmf refuses, or none
+    monkeypatch.setattr(smod, "libsmf", SimpleNamespace(setRecordRing=lambda slot, ring: -1))
+    assert StateManager.attach_zynsmf_record_rings(SimpleNamespace()) is False
+    monkeypatch.setattr(smod, "lib_zyncore", SimpleNamespace(zmop_get_out_ring=lambda izmop: None))
+    monkeypatch.setattr(smod, "libsmf", SimpleNamespace(setRecordRing=lambda slot, ring: 0))
+    assert StateManager.attach_zynsmf_record_rings(SimpleNamespace()) is False

@@ -169,6 +169,17 @@ channels and two devices stay apart; the lane recording (clip lanes B5, `zynlibs
 writes the notes' expression samples from the same records into a second zynring (the capture ring, read by
 the Python worker `lanerecord.py`), and reads the worker's sampled values from a third (the value ring).
 
+**The output rings** (`zmop_get_out_ring(izmop)`, `zmop_get_out_ring_info()`, 2026-12-22): one per chain zmop
+(`ZMOP_CH0..ZMOP_MOD`, `NUM_ZMOP_OUT_RINGS`), the same 16-byte records. Each gets what the router writes to that
+zmop's JACK output, as it goes there (after the channel filter or translation, note range, transpose and the tuning
+bend: `zmop_push_event_tr`), with the source zmip, and the zmop's direct sends (`ZYNRING_MIDI_NO_ZMIP`); no SysEx.
+Written only while a reader is attached (a bit per zmop, read once per cycle), then also while the port is
+unconnected; a zmop without a reader costs nothing and its port output is unchanged. Static, initialised once in
+`init_jack_midi` (as the step ring). The reader: **zynsmf's recording** (one reader per ring; the note-ids design,
+zynthian-stuff `research/2026-12-22-note-ids-design.md` §3.2, plans several cursors for the expander too). The
+record type is one typedef (`zmop_ring_record`) and one push (`zmop_ring_push`) for both rings in
+`zynmidirouter.c`.
+
 **`jack_process`** (`zynmidirouter.c:1357`), per period:
 1. Prime one event per zmip (JACK buffer or ring buffer, :1279, :1343); merge all zmips in time
    order (:1389).
@@ -253,9 +264,16 @@ pedal of real-time capture move alike, also by more than a period. Edges:
   then play: the frame the sequence started at; punch-in: the first cycle recording). A later pass: an event
   moved before the loop point **wraps** to the pattern's end (it belongs to the previous pass), as before.
 - **Step entry** (stopped): no timing, no offset.
-- **SMF recording** (zynsmf): not offset. Its recording takes time 0 from its first event, so a uniform offset
-  cancels out; only differences between inputs would matter, and its input (the router's `ch*_out`) carries no
-  source zmip. A follow-up needs a per-event source (a second router ring for `ch*_out`).
+- **SMF recording** (zynsmf, the MIDI recorder): offset as well. zynsmf records from the router's **output rings**
+  of the chains `ch0_out..ch15_out` (handed over by the state manager, `attach_zynsmf_record_rings`; it has no
+  JACK input port any more, and autoconnect no longer connects `ch*_out → zynsmf:midi_in`, so the router ↔ zynsmf
+  loop is gone). zynautoconnect gives zynsmf the same frames as zynseq (`apply_record_offsets`: one table,
+  `record_offset_frames`, both setters); zynsmf subtracts its record's input's offset from each record's frame.
+  **Time 0 is the recording's start** (the first JACK cycle after `startRecording`), no longer the first event:
+  with offsets the first event to arrive needn't be the first played (a later one from a slower input can belong
+  before it), a uniform offset must not cancel out, and a MIDI and an audio recording started together line up. A
+  file now starts with the silence before the first note. An event the offset moves to before the start is
+  **clamped** to it (time 0).
 - Only the device slots (`dev{n}_in`) are recorded into patterns (`route_zynseq_record_inputs`), so only they have
   offsets; negative offsets aren't offered.
 

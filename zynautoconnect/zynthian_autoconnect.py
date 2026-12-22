@@ -37,6 +37,7 @@ from threading import Thread, Event
 # Zynthian specific modules
 import zynconf
 from zyncoder.zyncore import lib_zyncore
+from zynlibs.zynsmf import zynsmf
 from zyngui import zynthian_gui_config
 from zyngine.zynthian_mainloop_lock import MainLoopLock
 from zynautoconnect import zynthian_pipewire_ports
@@ -531,16 +532,19 @@ def record_offset_label(zmip):
 
 
 def apply_record_offsets(force=False):
-    """Give zynseq each MIDI input device's recording offset in frames (only what changed, unless force)"""
+    """Give the recorders each MIDI input device's recording offset in frames (only what changed, unless force):
+    zynseq (patterns, lanes) and zynsmf (MIDI files), the same offsets. Not before the state manager has zynseq
+    (what was applied is kept once for both)"""
     zynseq = getattr(state_manager, "zynseq", None) if state_manager is not None else None
-    setter = getattr(zynseq, "set_record_offset", None)
-    if not callable(setter):
+    if not callable(getattr(zynseq, "set_record_offset", None)):
         return
+    setters = (zynseq.set_record_offset, zynsmf.set_record_offset)
     for zmip in range(max_num_devs):
         frames = record_offset_frames(zmip)
         if force or record_offset_applied.get(zmip, 0) != frames:
             try:
-                setter(zmip, frames)
+                for setter in setters:
+                    setter(zmip, frames)
             except Exception as e:
                 logger.warning(f"Can't set the recording offset of MIDI input {zmip} => {e}")
                 continue
@@ -1833,9 +1837,8 @@ def _midi_autoconnect():
     # Connect zynsmf output to ZynMidiRouter:seq_in
     required_routes["ZynMidiRouter:seq_in"].add("zynsmf:midi_out")
 
-    # Connect chain's MIDI output to zynsmf input => Implement chain selection to record from zynsmf?
-    for i in range(max_num_chains):
-        required_routes["zynsmf:midi_in"].add(f"ZynMidiRouter:ch{i}_out")
+    # zynsmf records the chains' MIDI outputs from the router's output rings (state manager
+    # attach_zynsmf_record_rings), not through JACK: no router -> zynsmf -> router loop
 
     # Add engine's controller-feedback to ZynMidiRouter:ctrl_in
     # Each engine sending controller feedback should use a different zmip

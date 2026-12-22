@@ -200,6 +200,7 @@ class zynthian_state_manager:
         try:
             self.smf_recorder = libsmf.addSmf()
             libsmf.attachRecorder(self.smf_recorder)
+            self.attach_zynsmf_record_rings()
         except Exception as e:
             logging.error(e)
 
@@ -434,6 +435,21 @@ class zynthian_state_manager:
             logging.error("zynseq refused zyncore's step ring (another zynring.h version): it records nothing")
             return False
         return True
+
+    def attach_zynsmf_record_rings(self):
+        """zynsmf records what the router sends to the chains' MIDI outputs (ch0_out..ch15_out) from the router's
+        output rings, with each event's source input (its recording offset), not from a JACK port: zyncore's rings'
+        addresses to zynsmf (the same hand-off as attach_zynseq_record_ring). zynsmf attaches them only while it
+        records"""
+        if not libsmf:
+            return False
+        ok = True
+        for izmop in range(ZMOP_MOD_INDEX):
+            ring = lib_zyncore.zmop_get_out_ring(izmop)
+            if not ring or libsmf.setRecordRing(izmop, ring) != 0:
+                logging.error(f"zynsmf can't record from zyncore's output ring {izmop}")
+                ok = False
+        return ok
 
     def get_zmop_step_index(self):
         return ZMOP_STEP_INDEX

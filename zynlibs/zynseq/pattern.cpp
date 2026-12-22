@@ -78,7 +78,7 @@ Pattern& Pattern::operator=(Pattern& p) {
     // Copy Events
     uint32_t i = 0;
     while (StepEvent* ev = p.getEventAt(i)) {
-        addEvent(ev);
+        addEvent(ev, true);
         i++;
     }
     resetSnapshots();
@@ -104,6 +104,7 @@ void Pattern::pastePattern(Pattern* p, int32_t dstep, float doffset, int8_t dnot
         fScale = float(m_nStepsPerBeat) / p->m_nStepsPerBeat;
     std::map<uint32_t, uint32_t> mLanes; // the scaled curve sets (scaleNoteLanes)
     uint32_t nLanesAdded = 0;
+    std::vector<StepEvent> vPaste;      // the notes to paste
     for (auto it = p->m_vEvents.begin(); it != p->m_vEvents.end(); ++it) {
         StepEvent* ev = *it;
         if (ev->m_nCommand != MIDI_NOTE_ON)
@@ -147,7 +148,7 @@ void Pattern::pastePattern(Pattern* p, int32_t dstep, float doffset, int8_t dnot
         if (note < 0 || note > 127)
             continue;
 
-        // Add event to this pattern. It will overwrite existing notes in the same position.
+        // The note to add to this pattern (below: it overwrites existing notes in the same position)
         StepEvent pasted_ev = *ev;
         pasted_ev.m_nPosition = pos;
         pasted_ev.m_fOffset = offset;
@@ -156,8 +157,26 @@ void Pattern::pastePattern(Pattern* p, int32_t dstep, float doffset, int8_t dnot
         if (fScale != 1.0f && pasted_ev.m_nLanes)
             pasted_ev.m_nLanes = scaledLanes(pasted_ev.m_nLanes, fScale, mLanes, nLanesAdded);
         pasted_ev.m_nValue1start = note;
-        addEvent(&pasted_ev);
+        vPaste.push_back(pasted_ev);
     }
+    // The pasted notes overwrite the notes of their step and pitch that were here; pasted notes of one pitch on one
+    // step (two notes of a pitch, e.g. different lengths) are all kept
+    for (auto it = m_vEvents.begin(); it != m_vEvents.end();) {
+        bool bHit = false;
+        if ((*it)->m_nCommand == MIDI_NOTE_ON)
+            for (const StepEvent& ev : vPaste)
+                if (ev.m_nPosition == (*it)->m_nPosition && ev.m_nValue1start == (*it)->m_nValue1start) {
+                    bHit = true;
+                    break;
+                }
+        if (bHit) {
+            delete *it;
+            it = m_vEvents.erase(it);
+        } else
+            ++it;
+    }
+    for (StepEvent& ev : vPaste)
+        addEvent(&ev, true);
 }
 
 // Returns a new pattern copying note events from this pattern, in the specified step & note range
@@ -186,7 +205,7 @@ Pattern* Pattern::getPatternSelection(uint32_t step1, uint32_t step2, uint8_t no
             it++;
             continue;
         }
-        res->addEvent(ev);
+        res->addEvent(ev, true);
         if (cut) {
             delete ev;
             it = m_vEvents.erase(it);
@@ -228,7 +247,8 @@ uint32_t Pattern::getPatternSelectionKeys(uint32_t* ev_keys, uint32_t limit, uin
     return i;
 }
 
-StepEvent* Pattern::addEvent(uint32_t position, uint8_t command, uint8_t value1, uint8_t value2, float duration, float offset) {
+StepEvent* Pattern::addEvent(uint32_t position, uint8_t command, uint8_t value1, uint8_t value2, float duration, float offset,
+                             bool keep) {
     uint8_t nStutterSpeed = 0;
     uint8_t nStutterVelfx = 0;
     uint8_t nStutterRamp = 0;
@@ -238,7 +258,8 @@ StepEvent* Pattern::addEvent(uint32_t position, uint8_t command, uint8_t value1,
     uint8_t nStutterFreq = 1;
     uint32_t nLanes = 0;
     // Delete overlapping events. Notes: only one at the same step (it is replaced, its settings kept); notes of
-    // the same pitch at other steps may overlap (two voices; the clip lanes bridge's note ids keep them apart)
+    // the same pitch at other steps may overlap (two voices; the note ids keep them apart). keep: notes of the same
+    // pitch on the same step too (the data paths: load, copy, paste), only an identical one (offset, duration) goes
     bool bFirstNote = false;
     for (auto it = m_vEvents.begin(); it != m_vEvents.end(); ++it) {
         if ((*it)->getCommand() == command && (*it)->getValue1start() == value1) {
@@ -246,7 +267,7 @@ StepEvent* Pattern::addEvent(uint32_t position, uint8_t command, uint8_t value1,
             uint32_t nCheckStart = (*it)->getPosition();
             float fCheckEnd = nCheckStart + (*it)->getDuration();
             bool bOverlap = command == MIDI_NOTE_ON
-                                ? nCheckStart == position
+                                ? nCheckStart == position && (!keep || ((*it)->getOffset() == offset && (*it)->getDuration() == duration))
                                 : (nCheckStart >= position && nCheckStart < fEventEnd) || (fCheckEnd > position && fCheckEnd <= fEventEnd);
             if (bOverlap) {
                 if (!bFirstNote) {
@@ -282,9 +303,9 @@ StepEvent* Pattern::addEvent(uint32_t position, uint8_t command, uint8_t value1,
     return *itInserted;
 }
 
-StepEvent* Pattern::addEvent(StepEvent* pEvent) {
-    StepEvent* sev =
-        addEvent(pEvent->getPosition(), pEvent->getCommand(), pEvent->getValue1start(), pEvent->getValue2start(), pEvent->getDuration(), pEvent->getOffset());
+StepEvent* Pattern::addEvent(StepEvent* pEvent, bool keep) {
+    StepEvent* sev = addEvent(pEvent->getPosition(), pEvent->getCommand(), pEvent->getValue1start(), pEvent->getValue2start(),
+                              pEvent->getDuration(), pEvent->getOffset(), keep);
     sev->setValue1end(pEvent->getValue1end());
     sev->setValue2end(pEvent->getValue2end());
     sev->setStutter(pEvent->getStutterSpeed(), pEvent->getStutterVelfx(), pEvent->getStutterRamp());
@@ -306,11 +327,11 @@ void Pattern::deleteEvent(uint32_t position, uint8_t command, uint8_t value1) {
     }
 }
 
-bool Pattern::addNote(uint32_t step, uint8_t note, uint8_t velocity, float duration, float offset) {
+bool Pattern::addNote(uint32_t step, uint8_t note, uint8_t velocity, float duration, float offset, bool keep) {
     //!@todo Should we limit note length to size of pattern?
     if (step >= (m_nBeats * m_nStepsPerBeat) || note > 127 || velocity > 127) // || duration > (m_nBeats * m_nStepsPerBeat))
         return false;
-    addEvent(step, MIDI_NOTE_ON, note, velocity, duration, offset);
+    addEvent(step, MIDI_NOTE_ON, note, velocity, duration, offset, keep);
     return true;
 }
 

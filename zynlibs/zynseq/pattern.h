@@ -296,14 +296,18 @@ class Pattern {
         @param  value1 MIDI value 1
         @param  value2 MIDI value 2
         @param  duration Event duration in steps cycles
+        @param  keep Notes: keep a note of the same pitch starting on the step (only an identical one, same offset
+                and duration, is replaced); false: it is replaced (its settings kept), as the editors expect
     */
-    StepEvent* addEvent(uint32_t position, uint8_t command, uint8_t value1 = 0, uint8_t value2 = 0, float duration = 1.0, float offset = 0.0);
+    StepEvent* addEvent(uint32_t position, uint8_t command, uint8_t value1 = 0, uint8_t value2 = 0, float duration = 1.0, float offset = 0.0,
+                        bool keep = false);
 
     /** @brief  Add event from existing event
         @param  pEvent Pointer to event to copy
+        @param  keep As addEvent's
         @retval StepEvent* Pointer to new event
     */
-    StepEvent* addEvent(StepEvent* pEvent);
+    StepEvent* addEvent(StepEvent* pEvent, bool keep = false);
 
     /** @brief  Add note to pattern
         @param  step Quantity of steps from start of pattern at which to add note
@@ -311,9 +315,12 @@ class Pattern {
         @param  velocity MIDI velocity
         @param  duration Duration of note in steps
         @param  offset Step fraction, from 0.0 to 1.0
+        @param  keep Keep a note of the same pitch starting on the step (two notes of one pitch on a step; only an
+                identical one is replaced); false: it is replaced, its settings kept (the editors' way to change a
+                note's duration or offset)
         @retval bool True on success
     */
-    bool addNote(uint32_t step, uint8_t note, uint8_t velocity, float duration = 1.0, float offset = 0.0);
+    bool addNote(uint32_t step, uint8_t note, uint8_t velocity, float duration = 1.0, float offset = 0.0, bool keep = false);
 
     /** @brief  Remove note from pattern
         @param  position Quantity of steps from start of pattern at which to remove note

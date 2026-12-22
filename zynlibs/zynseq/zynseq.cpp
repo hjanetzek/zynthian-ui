@@ -1812,7 +1812,8 @@ static void patternFromJson(Pattern* pPattern, json& jPattern) {
         uint8_t nCommand = jEvent[3];
         uint8_t nValue1start = jEvent[4];
         uint8_t nValue2start = jEvent[6];
-        StepEvent* pEvent = pPattern->addEvent(nStep, nCommand, nValue1start, nValue2start, fDuration, fOffset);
+        // (notes of one pitch on one step are all kept)
+        StepEvent* pEvent = pPattern->addEvent(nStep, nCommand, nValue1start, nValue2start, fDuration, fOffset, true);
         pEvent->setValue1end(jEvent[5]);
         pEvent->setValue2end(jEvent[7]);
         pEvent->setStutterSpeed(jEvent[8]);
@@ -2599,10 +2600,10 @@ void setPlayChance(float chance) {
     }
 }
 
-bool addNote(uint32_t step, uint8_t note, uint8_t velocity, float duration, float offset) {
+static bool addNoteTo(uint32_t step, uint8_t note, uint8_t velocity, float duration, float offset, bool keep) {
     if (g_pPattern) {
         lockSeq(std::chrono::microseconds(10));
-        bool bAdded = g_pPattern->addNote(step, note, velocity, duration, offset);
+        bool bAdded = g_pPattern->addNote(step, note, velocity, duration, offset, keep);
         unlockSeq();
         if (bAdded) {
             setPatternModified(g_pPattern, true, false);
@@ -2611,6 +2612,14 @@ bool addNote(uint32_t step, uint8_t note, uint8_t velocity, float duration, floa
         }
     }
     return false;
+}
+
+bool addNote(uint32_t step, uint8_t note, uint8_t velocity, float duration, float offset) {
+    return addNoteTo(step, note, velocity, duration, offset, false);
+}
+
+bool addNoteKeep(uint32_t step, uint8_t note, uint8_t velocity, float duration, float offset) {
+    return addNoteTo(step, note, velocity, duration, offset, true);
 }
 
 void removeNote(uint32_t step, uint8_t note) {

@@ -298,6 +298,19 @@ void clearLearnMapping();
 */
 bool addNote(uint32_t step, uint8_t note, uint8_t velocity, float duration, float offset = 0.0);
 
+/** @brief  Adds note to selected pattern, keeping a note of the same pitch that starts on the step (two notes of one
+            pitch on a step, e.g. of different lengths; only an identical one, same offset and duration, is replaced).
+            addNote replaces it instead (the editors change a note's duration that way). The other note functions
+            (step, note) address the step's first note of the pitch.
+    @param  step Index of step at which to add note
+    @param  note MIDI note number
+    @param  velocity MIDI velocity value
+    @param  duration Quantity of steps note should play for
+    @param  offset Offset factor of start of step
+    @retval bool True on success
+*/
+bool addNoteKeep(uint32_t step, uint8_t note, uint8_t velocity, float duration, float offset = 0.0);
+
 /** @brief  Removes note from selected pattern
     @param  step Index of step at which to remove note
     @param  note MIDI note number to remove

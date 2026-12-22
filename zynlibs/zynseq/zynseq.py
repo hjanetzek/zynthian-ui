@@ -227,6 +227,9 @@ class zynseq(zynthian_engine):
             self.libseq.getSequenceName.restype = ctypes.c_char_p
 
             self.libseq.addNote.argtypes = [ctypes.c_uint32, ctypes.c_uint8, ctypes.c_uint8, ctypes.c_float, ctypes.c_float]
+            # (a second note of a pitch on a step: kept, data only; the editors use addNote)
+            self.libseq.addNoteKeep.argtypes = [ctypes.c_uint32, ctypes.c_uint8, ctypes.c_uint8, ctypes.c_float,
+                                                ctypes.c_float]
             self.libseq.pastePatternBuffer.argtypes = [ctypes.c_uint32, ctypes.c_int32, ctypes.c_float, ctypes.c_int8, ctypes.c_bool]
             self.libseq.getPatternSelectionKeys.argtypes = [ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32), ctypes.c_uint32,
                                                             ctypes.c_uint32, ctypes.c_int32, ctypes.c_uint8, ctypes.c_uint8]
@@ -318,7 +321,7 @@ class zynseq(zynthian_engine):
             self.libseq.setPatternZoom.argtypes = [ctypes.c_int16]
             # Functions returning bool: the same (only the low byte is defined)
             for func in ("isModified", "setState", "load", "undoPattern", "redoPattern", "undoPatternAll",
-                         "redoPatternAll", "isMidiRecord", "addNote", "addControl", "addProgramChange",
+                         "redoPatternAll", "isMidiRecord", "addNote", "addNoteKeep", "addControl", "addProgramChange",
                          "isPatternModified", "isPatternEmpty", "getInterpolateCC", "setScene", "addPattern",
                          "isMuted", "isEmpty", "hasSequenceChanged", "selectSequence", "isSolo",
                          "isChannelEnabled"):

@@ -9,7 +9,8 @@ libzyncore.so and libzynmod.so on the dummy jackd (freewheel):
 Expected: two voices on two member channels, each voice's CC1 following its own note's curve, each released at its own
 note-off on its own member channel. A variant with the chain transposed an octave up (the same, keys +12).
 
-Today's state is in the xfail reasons (strict: a pass flags the marker for removal).
+The untransposed case passes since steps c (the expander keyed by id) and e (same-step notes in zynseq); the
+transposed one waits for the id path (its xfail reason; strict: a pass flags the marker for removal).
 
 Timing at 120 BPM and 4 steps per beat: 1 step = 6000 frames."""
 
@@ -92,7 +93,7 @@ def e2e(router, seq, jack_server):
 
 def two_notes_on_one_step(seq):
     """Two C4s at step 0 with their own curves and lengths. The editors can't enter them (they wait for the step
-    editor revamp): the pattern's JSON can (setPattern), as a saved snapshot does"""
+    editor revamp): the pattern's JSON can (setPattern), as a saved snapshot does (addNoteKeep too)"""
     ids = []
     for level in (LEVEL_A, LEVEL_B):
         i = seq.addNoteLanesJson(json.dumps({"lanes": [{"points": []}, {"points": [[0.0, level, 0, 0]]}]}).encode())
@@ -136,17 +137,17 @@ def check(seq, router, rec, key):
         assert ccs and all(abs(v - level / V * 127.0) <= 1.0 for v in ccs), (ch, level, ccs)
 
 
-@pytest.mark.xfail(strict=True, reason="the pattern keeps one of the two notes: Pattern::addEvent replaces a note of "
-                                       "the same pitch on the same step (step e)")
 def test_same_pitch_same_frame_two_voices(e2e):
+    """Passes since steps c and e: the pattern keeps both notes, zynseq gives each an id, the expander pairs them with
+    the clip lanes ring's records (x_lanes_id, by frame, channel and key) and keys its voices by them"""
     seq, lib, router, rec = e2e
     check(seq, router, rec, KEY)
 
 
-@pytest.mark.xfail(strict=True, reason="the pattern keeps one of the two notes (step e); and once it keeps both: a "
-                                       "transposed note has no id (the lanes ring's records carry the untransposed "
-                                       "key), so the first note-off ends the oldest voice, the longer note's "
-                                       "(ids through the router: g2, g3, g5)")
+@pytest.mark.xfail(strict=True, reason="a transposed note has no id at the expander (the lanes ring's records carry "
+                                       "the untransposed key, x_lanes_id pairs by key): two voices with stand-ins, but "
+                                       "the shorter note's note-off ends the oldest voice, the longer note's (ids "
+                                       "through the router and into the expander: g2, g3, g5)")
 def test_same_pitch_same_frame_two_voices_transposed(e2e):
     seq, lib, router, rec = e2e
     assert lib.zmop_set_transpose_octave(0, 1) == 1

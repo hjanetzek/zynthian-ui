@@ -1,4 +1,5 @@
-"""Websocket feedback of zyngui.zynthian_gui: subscriptions, "chain_state", DPM streams and helpers.
+"""Websocket feedback of zyngui.zynthian_gui (the zyngui.zynthian_websocket mixin): subscriptions, "chain_state",
+DPM streams and helpers.
 
 zynthian_gui can't be built in tests (its __init__ starts the whole UI), so the websocket methods run on a
 bare instance (``__new__``) holding only the attributes they use, with a fake websocket server and a fake
@@ -17,7 +18,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests.bootstrap import STUBBED_MODULES
-from zyngui import zynthian_gui as gui_module
+from zyngui import zynthian_websocket as ws_module
 from zyngui import zynthian_gui_config
 from zyngui.zynthian_gui import zynthian_gui, zynthian_websocket_server
 from zyngine.zynthian_signal_manager import zynsigman
@@ -67,7 +68,7 @@ def top(monkeypatch):
 
 @pytest.fixture
 def gui(top, monkeypatch):
-    monkeypatch.setattr(gui_module, "sleep", lambda s: None)  # send_chain_state's coalescing delay
+    monkeypatch.setattr(ws_module, "sleep", lambda s: None)  # send_chain_state's coalescing delay
     g = zynthian_gui.__new__(zynthian_gui)
     g.exit_flag = False
     g.websocket_server = FakeServer()
@@ -496,3 +497,21 @@ def test_accept_loop_with_a_long_poll_interval_accepts_connections(caplog):
         while not any("failed" in r.getMessage() for r in caplog.records) and time.monotonic() < deadline:
             time.sleep(0.01)
     assert any("failed" in r.getMessage() for r in caplog.records)  # The connection reached the handler
+
+
+@pytest.mark.skipif("websocket_server" in STUBBED_MODULES,
+                    reason="needs the websocket-server package (stubbed by tests/bootstrap.py when missing)")
+def test_websocket_stop_ends_the_accept_loop_at_once():
+    """websocket_stop() (the Qt UI's exit) under the long poll interval: the loop ends at once, not after 3600 s"""
+    import socketserver
+    from zyngui.zynthian_websocket import zynthian_websocket_feedback
+    server = zynthian_websocket_server(host="127.0.0.1", port=0)
+    loop = threading.Thread(target=socketserver.BaseServer.serve_forever, args=(server, 3600), daemon=True)
+    loop.start()
+    time.sleep(0.1)
+    ui = SimpleNamespace(websocket_queue=SimpleQueue(), websocket_server=server)
+    stopper = threading.Thread(target=zynthian_websocket_feedback.websocket_stop, args=(ui,), daemon=True)
+    stopper.start()
+    stopper.join(3)
+    loop.join(3)
+    assert not stopper.is_alive() and not loop.is_alive()

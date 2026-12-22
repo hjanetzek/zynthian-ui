@@ -150,3 +150,32 @@ def test_save_config_through_a_symlink_keeps_the_link(zc, envars, tmp_path):
     zc.save_config({"ZYNTHIAN_AUDIO_CHANNELS": "4"}, fpath=str(link))
     assert link.is_symlink()
     assert 'export ZYNTHIAN_AUDIO_CHANNELS="4"\n' in envars.read_text()
+
+
+# --- get_wiring_profile_fpath: the user's profile, else zynthian-sys' ---------------------------
+@pytest.fixture
+def wiring_dirs(zc, tmp_path, monkeypatch):
+    from zynconf import zynthian_paths
+    config, sys_dir = tmp_path / "config", tmp_path / "sys"
+    monkeypatch.setattr(zynthian_paths, "config_dir", str(config))
+    monkeypatch.setattr(zynthian_paths, "sys_dir", str(sys_dir))
+    return config / "wiring-profiles", sys_dir / "config" / "wiring-profiles"
+
+
+def test_wiring_profile_from_the_users_config(zc, wiring_dirs):
+    user, factory = wiring_dirs
+    for d in (user, factory):
+        d.mkdir(parents=True)
+        (d / "v5").write_text("X=1\n")
+    assert zc.get_wiring_profile_fpath("v5") == str(user / "v5")
+
+
+def test_wiring_profile_from_zynthian_sys_before_the_first_run(zc, wiring_dirs):
+    user, factory = wiring_dirs
+    factory.mkdir(parents=True)
+    (factory / "v5").write_text("X=1\n")
+    assert zc.get_wiring_profile_fpath("v5") == str(factory / "v5")
+
+
+def test_no_wiring_profile(zc, wiring_dirs):
+    assert zc.get_wiring_profile_fpath("v5") is None

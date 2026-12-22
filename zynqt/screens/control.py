@@ -84,6 +84,10 @@ def tk_plot(z):
             text = fmt.format(val)
         else:
             text = str(int(val))
+    # The engine's own text (a script's formatter), as zynthian_gui_controller
+    engine_text = z.get_engine_text() if hasattr(z, "get_engine_text") else None
+    if engine_text is not None:
+        text = engine_text
     # Arc (Tk: counter-clockwise degrees)
     degmax = 300
     degd = -degmax * plot
@@ -110,6 +114,8 @@ def tk_plot(z):
         sample = "00000" if z.value_max > 1000 else "000.0"
     else:
         sample = "0" * max(len(str(z.value_min)), len(str(z.value_max)))
+    if engine_text is not None:
+        sample = max(text, sample, key=len)
     return text, -deg0, -degd, sample
 
 
@@ -188,6 +194,16 @@ class ControllerProxy(QObject):
     @Property(bool, notify=changed)
     def active(self):
         return self.zctrl is not None
+
+    @Property(bool, notify=changed)
+    def momentary(self):
+        """A momentary controller: held while pressed (zctrl.press)"""
+        return self.zctrl is not None and getattr(self.zctrl, "is_momentary", False)
+
+    @Property(bool, notify=changed)
+    def held(self):
+        """A momentary controller held down"""
+        return self.zctrl is not None and getattr(self.zctrl, "pressed", False)
 
     @Property(str, notify=changed)
     def name(self):
@@ -348,6 +364,46 @@ def organelle_kit_switches():
     return kit_switches(zynthian_gui_config.check_wiring_layout, zynthian_gui_config.touch_navigation)
 
 
+# The V5's (and the touch keypad's) F1-F4: an Electra One Mini preset's context buttons on its
+# pages in the Grid layouts (ChainControl._context_buttons; keypad_leds.FN_KEYS + 4)
+MINI_BUTTON_SWITCHES = (11, 15, 19, 23)
+
+
+def context_buttons(cc):
+    """The F keys taking a Mini page's context buttons now: {switch: button 0-3} (the V5's or the
+    touch keypad's F1-F4, switches 11, 15, 19, 23), {} elsewhere: another layout or page, ALT
+    (F1-F4 stay the wiring's, PROGRAM_CHANGE), select mode, a kit without F keys. Only the slots
+    with a control: an empty one keeps its F key's own action. (Functions of the module: the
+    tests' chain control stand-ins bind ChainControl's switch and fkey_labels alone.)"""
+    grid = getattr(cc, "grid_pages", None)
+    if grid is None or not getattr(cc, "_shown", False) or not cc._is_grid_pages() or \
+            cc._mode != "control" or getattr(cc.ui, "alt_mode", False):
+        return {}
+    if not (zynthian_gui_config.touch_navigation or zynthian_gui_config.check_wiring_layout(["V5"])):
+        return {}
+    return {sw: n for n, (sw, b) in enumerate(zip(MINI_BUTTON_SWITCHES, grid.model.buttons)) if b is not None}
+
+
+def context_button_switch(cc, i, t):
+    """F1-F4 on a Mini page: its context buttons (context_buttons): pressed with the switch's
+    push (P), let go with its release (S, B, L; no long press while held)"""
+    grid = getattr(cc, "grid_pages", None)
+    if grid is None or i not in MINI_BUTTON_SWITCHES:
+        return False
+    n = MINI_BUTTON_SWITCHES.index(i)
+    held = grid._buttons_held
+    if t in ("S", "B", "L") and n in held:
+        grid.button_press(n, False)
+        if not held:
+            cc._autolong(True)
+        return True
+    if t != "P" or i not in context_buttons(cc):
+        return False
+    cc._autolong(False)
+    grid.button_press(n, True)
+    return True
+
+
 # The daw layout's chain pane shown (docs/qt-layout-modes.md "The chain pane")
 CHAIN_PANE_VAR = "ZYNTHIAN_QT_CHAIN_PANE"
 
@@ -393,6 +449,7 @@ class ChainControl(QObject):
         # Tk's modes (zynthian_gui_control / chain_control): "control" (the knobs turn the
         # controllers) or "select" (the chain is shown: knob 3 the page, knob 2 the processor)
         self._mode = "control"
+        self._pushed = {}           # V5 knob -> the momentary controller its push holds (zynpot_push)
         # The daw layout's chain pane (ChainSidePane.qml): shown or hidden by its toggle (the top
         # bar's view button), independent of select mode; ZYNTHIAN_QT_CHAIN_PANE "on" / "off"
         # (default on), saved when toggled
@@ -686,6 +743,10 @@ class ChainControl(QObject):
         self._apply_widget_sidebar()
         self.audio_view.stop()
         self.organelle_keys.reset()
+        if self.grid_pages._buttons_held:
+            # (F1-F4 held on a Mini page's context buttons: let go, the long press back)
+            self.grid_pages.release_buttons()
+            self._autolong(True)
         self.exit_midi_learn()
         _mod(self).stopLearn()
 
@@ -823,6 +884,14 @@ class ChainControl(QObject):
             return nodes
 
         def add(title, proc, slot=None):
+            if not isinstance(proc, str):
+                # the engine's second line (zynthian_engine.get_subtitle: Anton's preset)
+                try:
+                    subtitle = proc.engine.get_subtitle(proc) if proc.engine else ""
+                except Exception:
+                    subtitle = ""
+                if subtitle:
+                    title = f"{title}\n{subtitle}"
             ptype = proc if isinstance(proc, str) else proc.type
             nodes.append({"title": title, "proc": proc, "slot": slot,
                           "dst": ptype in ("chain_controllers", "MIDI Synth", "Audio Effect", "MIDI Tool", "Special",
@@ -1532,6 +1601,8 @@ class ChainControl(QObject):
             return True
         if self._widget_type == "tk" and self.tk_view.switch(i, t):
             return True
+        if context_button_switch(self, i, t):
+            return True
         if t == "P":
             return False
         if i == 3 and t == "B":
@@ -1601,6 +1672,42 @@ class ChainControl(QObject):
             self.show_menu_processor()
         else:
             self.set_mode("select")
+
+    def zynpot_push(self, i, on):
+        """A V5 knob pushed down (on) / let go (zynqt.ui: cuia__zynpot_push): a momentary controller
+        on knob i (a pad) is held while pushed (zctrl.press). True: pushed down and held (the push's
+        switch actions are not run)."""
+        held = self._pushed
+        if not on:
+            z = held.pop(i, None)
+            if isinstance(z, tuple):
+                # a knob push on a Lua Sources control with a switch callback: its release
+                self.grid_pages.model.push_send(z, False)
+            elif z is not None:
+                z.press(False)
+                self.zctrl_changed(z)
+            return z is not None
+        if self._mode != "control" or self.midi_learning or _mod(self).learn.active:
+            return False
+        if self._is_grid_pages():
+            # The Grid layouts: a control whose script hears knob pushes (setSwitchCallback, an
+            # Electra One Mini preset's push encoders) on knob i's place gets the push and its
+            # release (no MIDI learn on that push)
+            m = self.grid_pages.model
+            pos = m.encoder_pos(i) if i < m.encoders else -1
+            target = m.push_target(pos)
+            if target is not None and m.momentary_at(pos) is None and m.push_send(target, True):
+                held[i] = target
+                return True
+        c = self._knob_controller(i)
+        z = c.zctrl if c is not None else None
+        if z is None or not getattr(z, "is_momentary", False) or getattr(z, "readonly", False):
+            return False
+        if not z.press(True):
+            return False
+        held[i] = z
+        self.zctrl_changed(z)
+        return True
 
     def cuia_v5_zynpot_switch(self, params):
         """V5 knob pushes: in select mode 2 the processor's select, 3 SELECT; in control mode
@@ -1683,7 +1790,8 @@ class ChainControl(QObject):
             self.switch_select("B")
 
     def back(self):
-        """BACK: leave MIDI learn, then select mode (zynthian_gui_chain_control.back_action)"""
+        """BACK: leave MIDI learn, close a detail page of the Grid layout, then select mode
+        (zynthian_gui_chain_control.back_action)"""
         if self.midi_learning or self.note_learn:
             self.exit_midi_learn()
             return True
@@ -1693,10 +1801,18 @@ class ChainControl(QObject):
         if _mod(self).shown:
             _mod(self).close()
             return True
+        if self._is_grid_pages() and self.grid_pages.close_detail():
+            # an Anton source's detail page shows over the Grid page: closed (anton_detail_close)
+            return True
         if self._mode == "select":
             self.set_mode("control")
             return True
         return False
+
+    def can_back(self):
+        """BACK does something here without leaving the screen (the daw bar's back button stays
+        active without a screen to go back to): a detail page shows in the Grid layout"""
+        return bool(self._shown and self._is_grid_pages() and self.grid_pages.model.detail is not None)
 
     # Transport keys (zynthian_gui_control passes them to its widget): the audio player / clippy
     # widget plays its file or clip; SooperLooper in ALT mode. Else the global transport.
@@ -1764,6 +1880,10 @@ class ChainControl(QObject):
         Organelle's F3 (menu select mode) and F4 (AUX)"""
         if self._widget_type == "organelle":
             return self.organelle_keys.labels()
+        buttons = context_buttons(self)
+        if buttons:
+            labels = self.grid_pages.button_labels()
+            return {sw: labels[n] for sw, n in buttons.items()}
         return {}
 
     # The view buttons' glyphs (ForkAwesome): what a tap switches to; the chain pane's toggle

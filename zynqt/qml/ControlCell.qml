@@ -141,7 +141,7 @@ Rectangle {
             anchors.right: parent.right
             anchors.bottom: parent.bottom
             anchors.margins: root.pad
-            color: root.kind === "toggle" && root.active && root.ctrl.listIndex > 0 ? root.accent : "transparent"
+            color: root.active && (root.kind === "toggle" && root.ctrl.listIndex > 0 || root.ctrl.held === true) ? root.accent : "transparent"
             border.color: root.accent
             border.width: Math.max(2, Math.round(side / 10))
         }

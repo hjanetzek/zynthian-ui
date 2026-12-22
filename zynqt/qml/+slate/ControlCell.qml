@@ -20,7 +20,7 @@ Panel {
     readonly property bool greyed: dimmed || (active && !ctrl.enabled)
     readonly property bool continuous: kind === "float" || kind === "integer"
     readonly property bool isPad: kind === "toggle" || kind === "trigger"
-    readonly property bool on: isPad && active && ctrl.listIndex > 0
+    readonly property bool on: isPad && active && (ctrl.listIndex > 0 || ctrl.held === true)
     readonly property int pad: Math.max(3, Math.round(Math.min(width, height) * 0.06))
     readonly property real nameSize: Math.max(8, Math.min(16, height * 0.13)) / Theme.fontScale
     readonly property real valueSize: Math.max(10, Math.min(40, height * 0.32)) / Theme.fontScale

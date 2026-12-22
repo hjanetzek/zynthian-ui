@@ -21,7 +21,7 @@ screen of its own: navigation, encoder pushes, MIDI learn, the controller option
 | Layout | Grid | Encoders |
 |---|---|---|
 | `grid` | 6 columns x 6 rows (the Electra One mk2's: 3 control sets of 2 rows) | the whole active row; with a V4 / V5 kit's 4 encoders (`ZYNTHIAN_KIT_VERSION` V4* / V5*): columns 0-3, then 4-5 |
-| `grid4x2` | 4 x 2 (the Mini's; experimental, its own encoder mapping comes later) | the active row (4 columns: one window) |
+| `grid4x2` | 4 x 2 (the Mini's; mk2 presets and other processors packed in rows of 4) | the active row (4 columns: one window) |
 
 **Encoders** (2026-12-08): without a V4 / V5 kit set explicitly (touch, desktop: `CUSTOM`), the
 active row is one window of all its columns (`control_grid_pages.encoders()` None), so the
@@ -132,6 +132,132 @@ Tests: `tests/unit/test_anton_native.py` (all six Euclidean pages recorded with 
 fd44042: the Config page's places and gaps, colours, groups from the .epr and the .eproj, group
 places, the PATTERNS widget, the Ch page, encoders and row stepping, Send LFO's tall controls,
 the packing kept for 4 x 2 and engines without native pages).
+
+## Mini presets
+
+Status: 2026-12-14 (Anton library API 11; docs/anton-engine.md "Mini presets"); checked in a Qt
+VM at 800x480 and 1280x800 with anton-ctrl's Grid_Test_Mini and HARP 2.4 in its Mini layout
+(zynthian-stuff `screenshots/anton-mini/`).
+
+An Electra One Mini preset's pages are shown **as the Mini shows them, in both layouts**: in
+`grid` (6 x 6) and in `grid4x2` alike, a Mini page has its own 4 x 2 grid (`GridPage.grid`),
+drawn over the whole page area, with its four context buttons in a row below it. Placing the
+4 x 2 page as a block inside the 6 x 6 grid would leave a third of the width and two thirds of the
+height empty and shrink every cell; a source keeps its own device's grid ("each source in its own
+layout", anton-ctrl's mini-plan), so a chain with an mk2 and a Mini source shows each in its own.
+An mk2 preset in `grid4x2` is still packed in rows of 4.
+
+- **Cells**: at the page view's places (cells, spans, a widget over both rows), empty places
+  empty, the page's groups; the whole grid is drawn (its two rows numbered, an empty one too);
+  a page with nothing ("No controllers") keeps zynthian's screen as any empty page.
+- **The model's geometry is the page's**: `columns`, `rows`, `encoders` and `windows` are the
+  current page's (`page_size`, `page_encoders`, `page_windows`; the layout's size for other
+  pages), so the cell places (`row * columns + column`) count in 4 columns there.
+- **Encoders**: the V5's four encoders turn the active row's four controls (one window);
+  ARROW_UP / ARROW_DOWN walk the upper and the lower row (the Mini's two banks of knobs), then
+  the pages. A widget's knob is the input on that place's pot (1-4 the upper row, 5-8 the lower).
+- **Pushes** (a control whose script set `setSwitchCallback`): a V5 knob push on its place is the
+  Mini's encoder push (`anton_switch_control` by the control's id, API 12: press and release; no
+  MIDI learn on that push), a touch on its cell too (a widget's only when its script has no touch
+  callback: then the touch is its own). It reaches the control on any page, whatever the
+  source's current page is (docs/anton-engine.md).
+- **Context buttons** (`GridPage.buttons`, `GridButton`): a row below the grid, half a row high,
+  a button a column, in the control's colour, its name and value (a list's, a number's), lit while
+  on (a toggle) or held. A touch holds it: a pad is held while touched, a toggle switches and a
+  list steps on the press, a switch callback hears the press and the release (pot 9-12). The
+  release goes to the button pressed even if the page changed meanwhile.
+- **F1-F4** (the V5's, and the touch keypad's: switches 11, 15, 19, 23) press the context
+  buttons of a Mini page in control mode (the keypad labels them with the buttons' names): the
+  key's press and release, no long press while held. A slot without a control, ALT, select mode
+  and every other page keep the keys' own action (the wiring's PROGRAM_CHANGE 1-4); as the
+  Organelle's F3 / F4.
+- **Next**: tiling Mini pages on 8 x 8 grid controllers (the DrivenByMoss host page: e.g. 8 pages
+  of a Mini step sequencer, 4 x 2 each, on a JAM's pad grid), MENU / CONTEXT.
+
+## Following the source's page
+
+Status: 2026-12-14, Anton library API 12 (anton-ctrl e9a6052); checked in a Qt VM at 800x480
+with HARP 2.4 and Euclidean 1.2 in their Mini layouts (zynthian-stuff `screenshots/anton-api12/`).
+
+An Anton source's script can switch its own current page (`commands.run("switchPage"...)`,
+`pages.display`: HARP's and Euclidean's `< PAGE >` / PAGE context buttons, HARP's knob-switch
+shortcuts). The library reports each change once (`ANTON_VIEW_PAGE_SWITCHED`, on screen or in the
+background); the engine keeps it (`current_page`) and calls its `page_listeners` on the poller
+thread; `GridPagesModel.source_page_switched` gets it in the UI thread:
+
+- **The Grid layout shows that processor** (chain control shown, the Grid's current slot is the
+  processor): `GridModel.follow_source_page` shows the page, as a page selection through the
+  owner's hooks: zynthian shows its screen, the shared selection reports the row
+  (`SS_GUI_CONTROL_GRID_ROW`), DrivenByMoss host pages follow through their existing paths. A
+  native page is the page with that id (`GridPage.page_id`). **The row**: the active row and
+  window stay when the new page has a controller there (as the Electra keeps the active control
+  set), else the page's first stop (its first row with a controller; an empty page its row 0).
+  Packed pages (an mk2 preset in `grid4x2`): the first row holding a screen of that page
+  (`engine.page_screens`), unless the active row holds one already. Nothing moves on the
+  processor's Lanes page (it isn't a page of the preset), for the page shown already, or for a
+  page the model hasn't (a hidden page).
+- **Another layout shows the processor** (v5, grid4x6): nothing moves (those layouts show
+  zynthian's screens, not the source's pages).
+- **Otherwise** (chain control hidden, another chain, another slot of the chain): nothing moves,
+  but the processor's current screen becomes the page's first (unless it is one of that page's
+  already), so opening the processor later (chain control, a slot tap, `selectProcessor`) starts
+  on the source's current page, as the Electra would show it.
+- **Only events move it**: the user's page choice stays free, the next switch of the script moves
+  it again. zynthian's own selection doesn't change the source's current page (it reads page views
+  with `anton_page_view`, which never switches; no library call switches pages), so it causes no
+  event and no loop (tests/unit/test_anton_mini.py).
+- Latency: on screen 20-60 ms, in the background up to about 100 ms (the library's), then the
+  next poll and the queued signal.
+- Known, not ours: a background source's script doesn't get `pages.onChange`, so its own page
+  displays may lag (anton-ctrl).
+
+## Detail pages
+
+Status: 2026-12-15, Anton library API 15 (anton-ctrl S1b; docs/anton-engine.md "Detail pages").
+
+An Anton source's script may show a **detail page** over its current page (Step Seq: hold a step,
+its "Step" panel). The Grid shows it while the current slot is that source's processor on one of
+its native pages (`GridModel.detail`, a `GridDetail` from the engine's `get_anton_detail()`; the
+model reads it on the engine's `"detail"` view event and on every page or slot change):
+
+- **Drawn** as a framed panel at the overlay's `cell` / `span` (the page's grid; its name on the
+  frame) over the dimmed page, the detail page's controls in their cells inside it (native cells
+  on a proxy set of their own, `detailCellList`; the page's stay on theirs, dimmed). On a Mini
+  preset the panel's context buttons replace the page's while it shows.
+- **The selection and encoders move into the panel**: `GridModel.cells` (what places, the active
+  row and the encoders address) are the detail's; the active row starts on the first row of the
+  panel's control set with a controller (mk2: two rows a set; Mini: the first), chain control's
+  four controllers turn its controls, the arrows walk the panel's rows only (no page or slot
+  stepping); a selection inside it shows no zynthian screen (its zctrls are on none). **On close**
+  the row, window and selected cell return to where they were on the page.
+- **Closing**: a touch outside the panel (the dimmed page, the page tabs) calls
+  `engine.detail_close()`; touches inside go to its controls as usual (Step Seq's step widget in
+  the panel: taps pick steps). BACK (the key, `cuia_back`, and the daw bar's back, which stays
+  active while a detail shows: `zyn.canGoBack` asks the screen's `can_back()`) closes it first;
+  without one BACK does what it did (ANTON_EREFUSED: none). The panel goes when the close comes
+  back as `ANTON_VIEW_OVERLAY`.
+- The panel shows over the page zynthian shows for that source (zynthian's page choice doesn't
+  switch the source's page); leaving the slot or chain keeps the detail open in the source (as the
+  unit keeps it for a pinned source moved off screen) and shows it again on return.
+
+## Long press
+
+- **Widget cells with a touch callback** (Lua Custom controls, `hasTouchCallback`): held
+  `LONG_MS` (500 ms) without moving past the tap slop, `ANTON_TOUCH_LONG` goes to the widget once,
+  while the finger is still down: Down, Move..., Long, Move..., Up, and no Click after it
+  (`WidgetGestures`, a QTimer per touch point; a drag or the release stops it). A script may open
+  a detail page on it.
+- **Momentary pads**: their press and release pass through as they happen (down on touch down, up
+  on touch up), and a long hold never opens the controller options (Step Seq's steppads time the
+  hold themselves: a tap toggles, a 500 ms hold opens the detail).
+- **Other cells** keep zynthian's long press: the controller's options.
+
+## Live colours
+
+A source's control colours may change at any time (Step Seq's step pads carry their state in
+them): the engine's `"colors"` view event updates the cells' and context buttons' colours in place
+(`GridModel.update_colors`: the cells stay, a held pad stays held); the page shown is read again
+once when it becomes shown (`engine.page_shown`). See docs/anton-engine.md "Live colours".
 
 ## Widget cells (L4 part 2)
 
@@ -383,9 +509,10 @@ Layout > Grid / Grid 4x2.
 
 ## Left for later
 
-- Widget cells: a long press (Electra's LONG_HOLD) and MIDI learn of a widget's values from the
-  cell; the Tk UI.
-- The Mini's own mapping for the V5 (§10: the 4 encoders on a row of 4); the 4x2 layout is there
-  but not tuned (texts, header height).
+- Widget cells: MIDI learn of a widget's values from the cell; the Tk UI.
+- Detail pages in DrivenByMoss host pages (the shared selection reports the panel's row while
+  one shows).
+- The 4x2 layout for other processors is there but not tuned (texts, header height); Mini
+  presets: above, "Mini presets".
 - Sections of one small screen each take a row of their own (ZynAddSubFX: 11 screens of 2-4
   controllers on 10 rows); packing short sections together is a rule change for electra-one.

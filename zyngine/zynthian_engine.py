@@ -705,6 +705,12 @@ class zynthian_engine(zynthian_basic_engine):
     def get_name(self, processor=None):
         return self.name
 
+    def get_subtitle(self, processor=None):
+        """A second line under the processor's name where the name alone says little (a UI's
+        chain view: the Qt chain pane): engines whose preset is what the processor does (Anton's
+        Lua sources) return it; "" for the others"""
+        return ""
+
     def get_path(self, processor=None):
         return self.name
 

@@ -89,6 +89,8 @@ class zynthian_controller:
         self.range_reversed = False  # Flag if ticks order is reversed
         self.is_toggle = False  # True if control is Boolean toggle
         self.is_trigger = False  # True if control is a trigger: it fires a value, then rests at its default (see get_trigger_rest)
+        self.is_momentary = False  # A trigger that can be held: press(True) on touch / push down, press(False) on release (engine.send_controller_press)
+        self.pressed = False       # A momentary controller held down (press)
         self.engine_range = False  # True while the engine sets the range and value (see jalv engine: dynamic range): not kept in state
         self.is_integer = True  # True if control is Integer
         self.is_logarithmic = False  # True if control uses logarithmic scale
@@ -136,6 +138,12 @@ class zynthian_controller:
 
         self.label2value = None  # Dictionary for fast conversion from discrete label to value
         self.value2label = None  # Dictionary for fast conversion from discrete value to label
+        # The engine's own text for a value (a script's formatter, e.g. "1.00 Hz"): callable(zctrl, value)
+        # -> str or None (None: the usual label); get_value2label returns it. text_serial counts the
+        # changes of that text without a value change (value_text_changed), for the layouts' snapshots
+        self.value_text_fn = None
+        if full:
+            self.text_serial = 0
         if options:
             self.set_options(options)
 
@@ -193,6 +201,10 @@ class zynthian_controller:
             self.is_toggle = options['is_toggle']
         if 'is_trigger' in options:
             self.is_trigger = options['is_trigger']
+        if 'is_momentary' in options:
+            self.is_momentary = options['is_momentary']
+        if 'value_text_fn' in options:
+            self.value_text_fn = options['value_text_fn']
         if 'midi_cc_momentary_switch' in options:
             self.midi_cc_momentary_switch = options['midi_cc_momentary_switch']
         if 'midi_cc_mode' in options:
@@ -740,9 +752,47 @@ class zynthian_controller:
         except Exception as e:
             logging.error(e)
 
+    def get_engine_text(self, val=None):
+        """The engine's own text for a value (value_text_fn), None without one"""
+        fn = self.value_text_fn
+        if fn is None:
+            return None
+        try:
+            return fn(self, self.value if val is None else val)
+        except Exception as e:
+            logging.debug(f"Can't get the text of {self.symbol} => {e}")
+            return None
+
+    def value_text_changed(self):
+        """The engine's text for the current value changed (the value didn't): the layouts redraw it"""
+        self.text_serial += 1
+        self.is_dirty = True
+
+    def press(self, on=True):
+        """A momentary controller pressed (on) or let go: the engine's send_controller_press(zctrl, on),
+        once per change. False: not momentary (or the engine can't hold it)"""
+        if not self.is_momentary or self.readonly:
+            return False
+        on = bool(on)
+        if on == self.pressed:
+            return True
+        self.pressed = on
+        try:
+            self.engine.send_controller_press(self, on)
+        except Exception as e:
+            logging.warning(f"Can't {'press' if on else 'release'} {self.symbol} => {e}")
+            self.pressed = False
+            return False
+        self.text_serial += 1
+        self.is_dirty = True
+        return True
+
     def get_value2label(self, val=None):
         if val is None:
             val = self.value
+        text = self.get_engine_text(val)
+        if text is not None:
+            return text
         i = self.get_value2index(val)
         if i is not None:
             return self.labels[i]

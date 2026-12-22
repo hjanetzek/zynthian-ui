@@ -271,6 +271,20 @@ def test_a_processor_tap_closes_the_menu_first(grid):
     assert shown_screens == ["processor_options"]
 
 
+def test_a_processor_node_gets_its_engines_subtitle(grid):
+    # zynthian_engine.get_subtitle: Anton's preset under "Anton" (the title's second line, as the
+    # MIDI input's channel); engines without one (or failing) keep the name alone
+    cc, a, b, cm, closed = grid
+    synth = a.procs[0]
+    titles = [n["title"] for n in cc.chainNodes if n["isProcessor"]]
+    assert "\n" not in titles[0]
+    synth.engine.get_subtitle = lambda proc: "Basic LFO" if proc is synth else ""
+    titles = [n["title"] for n in cc.chainNodes if n["isProcessor"]]
+    assert titles[0] == f"{synth.get_name()}\nBasic LFO" and "\n" not in titles[1]
+    synth.engine.get_subtitle = lambda proc: 1 / 0
+    assert "\n" not in [n["title"] for n in cc.chainNodes if n["isProcessor"]][0]
+
+
 def test_long_press_daw_opens_the_processors_options_keypad_moves(grid):
     cc, a, b, cm, closed = grid
     nodes = cc.chainNodes

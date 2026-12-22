@@ -31,7 +31,8 @@ import traceback
 
 TOP_KEYS = {"name", "description", "clear", "tempo", "chains", "bindings", "zs3", "active_chain"}
 CHAIN_KEYS = {"id", "title", "channel", "synth", "bank", "preset", "controls", "effects", "modulators",
-              "per_note", "mixer", "modulation", "pattern", "mpe_input_here", "midi_out"}
+              "per_note", "mixer", "modulation", "pattern", "mpe_input_here", "midi_out",
+              "midi_tools", "transpose"}
 PROC_KEYS = {"id", "plugin", "kind", "bank", "preset", "controls", "device", "post_fader"}
 PER_NOTE_KEYS = {"voices", "legato", "mpe_input", "bend_range", "master_bend_range"}
 BINDING_KEYS = {"source", "target", "depth", "mode", "curve", "range", "reduce", "expect"}
@@ -124,6 +125,10 @@ def chain_procs(chain, index):
     out = []
     if chain.get("synth") is not None:
         out.append((cid, "synth", {"plugin": chain["synth"]}))
+    for i, tool in enumerate(chain.get("midi_tools") or []):
+        if isinstance(tool, str):
+            tool = {"plugin": tool}
+        out.append(((tool.get("id") if isinstance(tool, dict) else None) or f"{cid}.midi{i + 1}", "midi_tool", tool))
     for i, fx in enumerate(chain.get("effects") or []):
         if isinstance(fx, (str, dict)) and not (isinstance(fx, dict) and ("plugin" in fx or "id" in fx)):
             fx = {"plugin": fx}
@@ -188,12 +193,18 @@ def validate_spec(spec):
             # a MIDI-out chain (docs/zynmod.md "External MPE devices"): no synth, its MIDI to devices
             mo = chain["midi_out"]
             if not isinstance(mo, list) or not all(isinstance(o, str) and o for o in mo):
-                errors.append(f"{where}: midi_out: a list of MIDI output port names or aliases")
+                errors.append(f"{where}: midi_out: a list of MIDI output port names, aliases or chain ids")
             for k in ("synth", "effects", "mixer", "bank", "preset", "controls"):
                 if k in chain:
                     errors.append(f"{where}: a MIDI-out chain has no {k}")
         elif chain.get("synth") is None:
             errors.append(f"{where}: synth required (an LV2 URI or an engine key), or midi_out")
+        if "midi_tools" in chain and ("midi_out" not in chain or not isinstance(chain["midi_tools"], list)):
+            errors.append(f"{where}: midi_tools: a list of MIDI tool plugins, on a MIDI-out chain (midi_out)")
+        tr = chain.get("transpose")
+        if tr is not None and not (isinstance(tr, dict) and set(tr) <= {"octave", "semitone"} and
+                                   all(isinstance(v, int) and -11 <= v <= 11 for v in tr.values())):
+            errors.append(f"{where}: transpose: {{octave: -11..11, semitone: -11..11}}: {tr!r}")
         for k in ("controls", "mixer"):
             if k in chain and not isinstance(chain[k], dict):
                 errors.append(f"{where}: {k} must be a mapping symbol: value")
@@ -211,6 +222,8 @@ def validate_spec(spec):
             pwhere = f"{where}: {kind} {ref}"
             if not _unknown(pwhere, entry, PROC_KEYS, errors):
                 continue
+            if kind == "midi_tool" and "plugin" not in entry:
+                errors.append(f"{pwhere}: a MIDI tool needs its plugin")
             if kind == "modulator":
                 if ("kind" in entry) == ("plugin" in entry):
                     errors.append(f"{pwhere}: a modulator has kind (a ZM kind) or plugin")
@@ -272,6 +285,12 @@ def validate_spec(spec):
                         errors.append(f"{where}: {ref!r}: no processor {name!r}")
                 except ValueError as e:
                     errors.append(f"{where}: {e}")
+    ids = {c.get("id") or f"chain{i + 1}" for i, c in enumerate(chains) if isinstance(c, dict)}
+    for i, chain in enumerate(chains):
+        if isinstance(chain, dict) and isinstance(chain.get("midi_out"), list):
+            cid = chain.get("id") or f"chain{i + 1}"
+            if cid in chain["midi_out"]:
+                errors.append(f"chain {cid}: midi_out to itself")
     ac = spec.get("active_chain")
     if ac is not None and (ac not in refs or refs[ac][0] != "chain"):
         errors.append(f"active_chain: no chain {ac!r}")
@@ -525,6 +544,7 @@ class Builder:
             self.build_chain(i, chain)
             if self.errors:
                 return
+        self.routes()
         self.wait_per_note()
         self.bind()
         for i, chain in enumerate(self.spec["chains"]):
@@ -559,15 +579,26 @@ class Builder:
             self.setup_modulator(ref, proc, first)
             rest = [p for p in procs if p[0] != ref]
         elif "midi_out" in chain:
-            # a MIDI-out chain: an empty MIDI chain (Add chain -> MIDI -> None), its outputs the devices
-            result, err = self.chain_edit({"type": "MIDI Tool", "engine": "None", "midi_chan": ch,
+            # a MIDI-out chain: a MIDI chain (Add chain -> MIDI -> its first MIDI tool or None), its outputs
+            # devices or other chains (spec chain ids: set when all chains are there, routes())
+            tools = [p for p in procs if p[1] == "midi_tool"]
+            engine = self.engines[plugin_ref(tools[0][2]["plugin"])] if tools else "None"
+            result, err = self.chain_edit({"type": "MIDI Tool", "engine": engine, "midi_chan": ch,
                                            "midi_thru": True, "audio_thru": False})
             if err:
                 self.errors.append(f"chain {cid_ref}: not made: {err}")
                 return
-            chain_id, _ = result
-            cm.set_chain_midi_outputs(chain_id, list(chain["midi_out"]))
-            rest = procs
+            chain_id, proc = result
+            if tools:
+                if proc is None:
+                    self.errors.append(f"chain {cid_ref}: {engine} didn't start")
+                    return
+                self.procs[tools[0][0]] = proc
+                self.set_preset(tools[0][0], proc, tools[0][2])
+                self.set_controls(tools[0][0], proc, tools[0][2].get("controls"))
+            spec_ids = {c.get("id") or f"chain{n + 1}" for n, c in enumerate(self.spec["chains"])}
+            cm.set_chain_midi_outputs(chain_id, [o for o in chain["midi_out"] if o not in spec_ids])
+            rest = [p for p in procs if not tools or p[0] != tools[0][0]]
         else:
             synth_ref, _, entry = procs[0]
             key = self.engines[plugin_ref(entry["plugin"])]
@@ -595,7 +626,10 @@ class Builder:
             if not cm.set_chain_per_note(chain_id, on=True, **kw):
                 self.errors.append(f"chain {cid_ref}: per-note modulation refused (no MPE synth?)")
         for ref, kind, entry in rest:
-            if kind == "effect":
+            if kind == "midi_tool":
+                status = {"chain_id": chain_id, "type": "MIDI Tool", "engine": self.engines[plugin_ref(entry["plugin"])],
+                          "slot": None, "midi_thru": True, "audio_thru": False}
+            elif kind == "effect":
                 key = self.engines[plugin_ref(entry["plugin"])]
                 # as Chain options -> Add audio effect: before the mixer strip (pre-fader); post_fader:
                 # after it (Processor options of the strip: add post-fader)
@@ -613,17 +647,32 @@ class Builder:
                 continue
             proc = result[1]
             self.procs[ref] = proc
-            if kind == "effect":
+            if kind in ("effect", "midi_tool"):
                 self.set_preset(ref, proc, entry)
                 self.set_controls(ref, proc, entry.get("controls"))
             else:
                 self.setup_modulator(ref, proc, entry)
+        tr = chain.get("transpose")
+        if tr:
+            from zyncoder.zyncore import lib_zyncore
+            zmop = cm.get_chain(chain_id).zmop_index
+            lib_zyncore.zmop_set_transpose_octave(zmop, int(tr.get("octave", 0)))
+            lib_zyncore.zmop_set_transpose_semitone(zmop, int(tr.get("semitone", 0)))
         if chain.get("mixer"):
             strip = cm.get_chain(chain_id).zynmixer_proc
             if strip is None:
                 self.errors.append(f"chain {cid_ref}: mixer controls, but no mixer strip")
             else:
                 self.set_controls(f"{cid_ref} (mixer)", strip, chain["mixer"])
+
+    def routes(self):
+        """MIDI-out chains to other chains of the spec (chain-to-chain MIDI, as the chain's MIDI output menu)"""
+        for i, chain in enumerate(self.spec["chains"]):
+            outs = chain.get("midi_out")
+            if not outs or not any(o in self.chains for o in outs):
+                continue
+            cid = self.chains[chain.get("id") or f"chain{i + 1}"]
+            self.cm.set_chain_midi_outputs(cid, [self.chains.get(o, o) for o in outs])
 
     def mod_engine(self, entry):
         if "plugin" in entry:
@@ -807,8 +856,8 @@ class Builder:
                 # (no audio: its MIDI to its output devices, those there now)
                 there = [o for o in chain.get_midi_out_devices() if zac._midi_dst_port(o)]
                 self.check(f"chain {cref}: a MIDI-out chain", True,
-                           f"outputs {chain.get_midi_out_devices()}, present: {there}")
-                if not there:
+                           f"outputs {chain.midi_out}, devices present: {there}")
+                if not there and chain.get_midi_out_devices():
                     self.warnings.append(f"chain {cref}: no output device present ({chain.get_midi_out_devices()})")
                 continue
             strip = chain.zynmixer_proc

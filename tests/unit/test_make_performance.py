@@ -176,3 +176,31 @@ def test_doc_examples_are_valid(doc):
         spec = yaml.safe_load(block)
         if isinstance(spec, dict) and "chains" in spec:
             assert errors(spec) == [], block
+
+
+ARP = "http://moddevices.com/plugins/mod-devel/arpeggiator"
+
+
+def test_midi_tools_on_a_midi_out_chain_to_another_chain():
+    spec = base(chains=[
+        {"id": "arp", "channel": 2, "midi_out": ["modal"],
+         "midi_tools": [{"id": "arp1", "plugin": ARP, "controls": {"sync": 0}}]},
+        {"id": "modal", "channel": 1, "synth": MODAL, "transpose": {"octave": 1}}])
+    errs, refs = mp.validate_spec(spec)
+    assert errs == []
+    assert refs["arp1"][:2] == ("arp", "midi_tool")
+    procs = mp.chain_procs(spec["chains"][0], 0)
+    assert [(r, k) for r, k, _ in procs] == [("arp1", "midi_tool")]
+
+
+def test_midi_tools_need_a_midi_out_chain_and_a_plugin():
+    errs = errors(base(chains=[{"id": "modal", "channel": 1, "synth": MODAL, "midi_tools": [{"id": "x"}]}]))
+    assert any("midi_tools: a list of MIDI tool plugins, on a MIDI-out chain" in e for e in errs)
+    assert any("a MIDI tool needs its plugin" in e for e in errs)
+    errs = errors(base(chains=[{"id": "a", "channel": 2, "midi_out": ["a"]}]))
+    assert any("midi_out to itself" in e for e in errs)
+
+
+def test_transpose_range():
+    errs = errors(base(chains=[{"id": "modal", "channel": 1, "synth": MODAL, "transpose": {"octave": 12}}]))
+    assert any("transpose" in e for e in errs)

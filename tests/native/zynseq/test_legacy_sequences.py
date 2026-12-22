@@ -13,6 +13,7 @@ import types
 import pytest
 
 from tests.bootstrap import zynthian_data_snapshots
+from tests.native.support import lib_path
 
 pytestmark = [pytest.mark.native, pytest.mark.jack]
 
@@ -24,9 +25,10 @@ RIFF_FILES = sorted(p for p in CORPUS.glob("*.zss") if '"zynseq_riff_b64"' in p.
 def converter(seq):
     import zyngine.zynthian_state_manager  # noqa: F401  (import order: see tests/conftest.py)
     from zyngine.zynthian_legacy_snapshot import zynthian_legacy_snapshot
-    seq.convertToJson.restype = ctypes.c_char_p
-    seq.convertToJson.argtypes = [ctypes.c_char_p]
-    state_manager = types.SimpleNamespace(zynseq=types.SimpleNamespace(libseq=seq))
+    from zynlibs.zynseq.zynseq import declare_string_functions
+    libseq = ctypes.CDLL(str(lib_path("zynseq")))  # the same library; its own ctypes declarations, as zynseq.py's
+    declare_string_functions(libseq)
+    state_manager = types.SimpleNamespace(zynseq=types.SimpleNamespace(libseq=libseq))
     return zynthian_legacy_snapshot(state_manager)
 
 

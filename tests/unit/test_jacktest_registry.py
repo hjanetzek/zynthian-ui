@@ -93,3 +93,30 @@ def test_reclaim_is_idempotent(shm):
 
 def test_missing_registry_is_not_an_error(shm):
     assert reclaim(shm) == []
+
+
+# --- JACK2's metadata database environment ------------------------------------------------------------
+# A JACK process killed while it creates /dev/shm/jack_db-<uid> leaves it half built, and no jackd starts
+# afterwards ("BDB1546 unable to join the environment"). The harness removes it when no process uses it.
+
+def test_unused_metadata_db_is_removed(tmp_path):
+    db = tmp_path / f"jack_db-{os.getuid()}"
+    db.mkdir()
+    (db / "__db.001").write_bytes(b"\0" * 4096)
+    assert jacktest.remove_stale_metadata_db(shm_dir=str(tmp_path)) is True
+    assert not db.exists()
+
+
+def test_metadata_db_in_use_is_kept(tmp_path):
+    import mmap
+    db = tmp_path / f"jack_db-{os.getuid()}"
+    db.mkdir()
+    region = db / "__db.001"
+    region.write_bytes(b"\0" * 4096)
+    with open(region, "r+b") as f, mmap.mmap(f.fileno(), 4096):  # as a living JACK process maps it
+        assert jacktest.remove_stale_metadata_db(shm_dir=str(tmp_path)) is False
+    assert region.exists()
+
+
+def test_missing_metadata_db_is_not_an_error(tmp_path):
+    assert jacktest.remove_stale_metadata_db(shm_dir=str(tmp_path)) is False

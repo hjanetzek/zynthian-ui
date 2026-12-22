@@ -195,6 +195,7 @@ SEQ_EVENT* Track::getEvent(uint32_t nCount) {
             pEvent = pPattern->getEventAt(++m_nNextEvent);
             // No more events or next event is not this step so move to next step
             if (!pEvent || pEvent->getPosition() != m_nNextStep) {
+                m_nNextEvent = -1; // this step is done (see the end of this function)
                 return NULL;
             }
         }
@@ -312,7 +313,7 @@ SEQ_EVENT* Track::getEvent(uint32_t nCount) {
                     }
                     // Calculate stutter event time
                     uint32_t nclocks;
-                    if (speed > clocks_per_step) uint32_t nclocks = 1;
+                    if (speed > clocks_per_step) nclocks = 1;
                     else if (speed <= 0) nclocks = clocks_per_step;
                     else nclocks = clocks_per_step / speed;
                     uint32_t stutter_time = seqEvent.time + nclocks;
@@ -394,6 +395,11 @@ SEQ_EVENT* Track::getEvent(uint32_t nCount) {
         return &seqEvent;
     }
     m_nEventValue = -1;
+    // This step's events are done until the next step (clock() finds its first event): getEvent() runs again within
+    // the step when another track of the sequence reaches a step, and a note recorded into this step meanwhile (MIDI
+    // recording inserts it at this index) would play at once, a second time right after the live note; it plays
+    // from the next pass on
+    m_nNextEvent = -1;
     // m_fEventOffset = 0;
     //        if(++m_nNextStep >= pPattern->getSteps())
     //            m_nNextStep = 0;
@@ -427,14 +433,25 @@ void Track::clear() {
 }
 
 void Track::setPosition(uint32_t position) {
+    // The state clock() leaves after the clock cycle before position, so that clock(position) continues
+    // from there: the step at position plays if position is on a step, events within a step don't.
+    m_nCurrentPatternPos = -1;
+    m_nNextEvent = -1;
+    m_nNextStep = 0;
+    m_nClkPerStep = 1;
+    m_nEventValue = -1;
     m_nDivCount = 0;
-    m_nNextStep = position / m_nClkPerStep;
-    // fprintf(stderr, "setPosition: next step: %d\n", m_nNextStep);
-    m_nNextEvent = -1; // Avoid playing wrong pattern
     for (auto it = m_mPatterns.begin(); it != m_mPatterns.end(); ++it) {
-        if (it->first <= position && it->first + it->second->getLength() > position) {
+        // A pattern starting at position is started by clock() itself
+        if (it->first < position && it->first + it->second->getLength() > position) {
             // Found pattern that spans position
             m_nCurrentPatternPos = it->first;
+            m_nClkPerStep = it->second->getClocksPerStep();
+            if (m_nClkPerStep == 0)
+                m_nClkPerStep = 1;
+            uint32_t nPrevious = position - it->first - 1;
+            m_nNextStep = nPrevious / m_nClkPerStep;
+            m_nDivCount = nPrevious % m_nClkPerStep;
             break;
         }
     }

@@ -243,6 +243,7 @@ def set_html_map(html_map):
     for key_mod, value in html_map.items():
         try:
             mod = 0
+            key = None  # modifiers only: no binding (KeyError below)
             for part in key_mod.split("+"):
                 if part in modifiers:
                     mod |= 1 << modifiers.index(part)

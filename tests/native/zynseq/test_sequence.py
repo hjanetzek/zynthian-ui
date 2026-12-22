@@ -7,6 +7,8 @@ in sequencer clocks (1920 per beat), and the result is checked on the MIDI that 
 Timing at 120 BPM and the default 4 steps per beat: 1 beat = 24000 frames @48 kHz, 1 step = 6000 frames.
 """
 
+import ctypes
+
 import jack
 import pytest
 
@@ -89,6 +91,13 @@ def test_add_track_to_sequence(seq):
     before = seq.getTracksInSequence(*SEQ0)
     seq.addTrackToSequence(*SEQ0, 0xFFFFFFFF)
     assert seq.getTracksInSequence(*SEQ0) == before + 1
+
+
+def test_add_track_default_appends(seq):
+    """addTrackToSequence(..., -1), the API's default, appends; it inserted the new track at index 0"""
+    seq.setChannel(*SEQ0, 0, 5)
+    assert seq.addTrackToSequence(*SEQ0, 0xFFFFFFFF) == 1
+    assert seq.getChannel(*SEQ0, 0) == 5
 
 
 def test_add_get_remove_pattern(seq):
@@ -180,6 +189,18 @@ def test_plays_the_pattern_on_the_track_channel_with_exact_timing(song, rig):
     assert on2 - on1 == 2 * STEP                                    # note at step 2
     assert off1 - on1 == pytest.approx(STEP, abs=40)               # 1 step long (note-off just before the step end)
     assert off2 - on2 == pytest.approx(2 * STEP, abs=40)            # 2 steps long
+
+
+def test_skipped_notes_and_repeated_cc_values_send_nothing(song, rig):
+    """A note skipped by its play chance and a CC whose interpolated value doesn't change are not played: nothing
+    goes out for them (Track::getEvent marks them with command 0xFE, which went out as Active Sensing)."""
+    song.setNotePlayChance.argtypes = [ctypes.c_uint32, ctypes.c_uint8, ctypes.c_float]
+    song.setNotePlayChance(2, 62, 0.0)                              # never plays
+    song.setInterpolateCC(7, True)
+    assert song.addControl(1, 7, 64, 64, 1.0, 0.0)                  # one value, interpolated over a step
+    song.setPlayState(*SEQ0, STARTING)
+    rig.run(3.0)
+    assert [d for _, d in rig.events()] == [bytes([0x93, 60, 100]), bytes([0x83, 60, 0]), bytes([0xB3, 7, 64])]
 
 
 def test_play_state_and_jack_transport_follow_the_sequence(song, rig):
@@ -280,3 +301,148 @@ def test_a_sequence_started_while_another_plays_waits_for_the_sync_point(song, r
     first = [f for f, d in rig.events() if d[:2] == bytes([0x93, 60])]
     second = [f for f, d in rig.events() if d[:2] == bytes([0x94, 60])]
     assert second and first[1] == pytest.approx(second[0], abs=40)  # both start their pattern on the bar line
+
+
+@pytest.fixture
+def long_song(seq, rig):
+    """Sequence 0/0/0 with ONE pattern of 16 beats: a note on each beat, C4 + beat, on channel 3"""
+    seq.selectPattern(TEST_PATTERN)
+    seq.clearNotes()
+    seq.setStepsPerBeat(4)
+    seq.setBeatsInPattern(TEST_PATTERN, 16)
+    for beat in range(16):
+        seq.addNote(beat * 4, 60 + beat, 100, 1.0, 0.0)
+    seq.clearSequence(*SEQ0)
+    assert seq.addPattern(*SEQ0, 0, 0, TEST_PATTERN, True)
+    seq.setChannel(*SEQ0, 0, 3)
+    seq.setSequenceMode(*SEQ0, MODE_START_IMMEDIATE | MODE_END_IMMEDIATE)
+    seq.setSequenceRepeat(*SEQ0, 1)
+    rig.run(0.3)
+    rig.rec.clear()
+    return seq
+
+
+@pytest.mark.parametrize("offset", [0, 1, PPQN // 4])
+def test_located_sequence_plays_from_inside_its_pattern(long_song, rig, offset):
+    """setSequencePlayPosition() into a pattern: its tracks play from there (they played nothing until
+    the next pattern start, or from stale step counters). On a beat: that beat's note first; after it:
+    the next beat's note, at its time."""
+    long_song.setSequencePlayPosition(*SEQ0, 8 * PPQN + offset)
+    long_song.setPlayState(*SEQ0, STARTING)
+    rig.run(1.2)
+    long_song.setPlayState(*SEQ0, STOPPED)
+    rig.run(0.2)
+    ons = [(f, d[1]) for f, d in rig.rec.midi["out"] if d[0] == 0x93]
+    if offset == 0:
+        assert [n for _, n in ons[:3]] == [68, 69, 70]
+        assert ons[1][0] - ons[0][0] == BEAT
+    else:
+        assert [n for _, n in ons[:2]] == [69, 70]
+        assert ons[1][0] - ons[0][0] == BEAT
+
+
+def test_sequence_timebase_sets_tempo_and_time_signature(long_song, rig):
+    """A sequence's timebase events (addTempoEvent/addTimeSigEvent) apply while it plays: 120 BPM in 4/4,
+    60 BPM from bar 2 (beat 4), 3/4 from bar 3 (beat 8). They were saved but never played."""
+    long_song.addTimeSigEvent(*SEQ0, 1, 4)
+    long_song.addTempoEvent(*SEQ0, 120.0, 1, 0)
+    long_song.addTempoEvent(*SEQ0, 60.0, 2, 0)
+    long_song.addTimeSigEvent(*SEQ0, 3, 3)
+    samples = []
+    rig.rec.hooks.append(lambda frame, n: samples.append((long_song.getTempo(), long_song.getBpb())))
+    try:
+        long_song.setPlayState(*SEQ0, STARTING)
+        rig.run(15.0)                                                # 4 beats at 120 (2 s), 12 at 60 (12 s)
+    finally:
+        rig.rec.hooks.clear()
+    ons = [f for f, d in rig.rec.midi["out"] if d[0] == 0x93]
+    assert len(ons) == 16
+    assert ons[1] - ons[0] == BEAT                                   # 120 BPM
+    assert ons[6] - ons[5] == pytest.approx(2 * BEAT, abs=2)         # 60 BPM
+    states = []
+    for st in samples:
+        if not states or states[-1] != st:
+            states.append(st)
+    assert states[-2:] == [(60.0, 4), (60.0, 3)]
+
+
+def test_sequenced_tempo_change_takes_effect_at_its_tick(long_song, rig):
+    """A tempo change played by a sequence applies from its tick on, not from the next JACK period: the
+    ticks left in the period kept the old tempo, shifting all later notes (here by about 5 ticks)"""
+    long_song.addTempoEvent(*SEQ0, 60.0, 1, 0)                        # the transport runs at 120 BPM
+    long_song.setPlayState(*SEQ0, STARTING)
+    rig.run(3.0)
+    ons = [f for f, d in rig.rec.midi["out"] if d[0] == 0x93]
+    assert ons[1] - ons[0] == pytest.approx(2 * BEAT, abs=1)
+
+
+def test_a_hold_point_stops_the_sequence_until_released(long_song, rig):
+    """setSequenceHold: the sequence stops at the clock (nothing of it plays, the position stays),
+    the transport runs on; released, it goes on from there"""
+    long_song.setSequenceHold(*SEQ0, 2 * PPQN)
+    long_song.setPlayState(*SEQ0, STARTING)
+    rig.run(2.0)                                                     # 4 beats of time
+    ons = [(f, d[1]) for f, d in rig.rec.midi["out"] if d[0] == 0x93]
+    assert [n for _, n in ons] == [60, 61]
+    assert long_song.getSequencePlayPosition(*SEQ0) == 2 * PPQN
+    assert long_song.getPlayState(*SEQ0) == PLAYING
+    released = rig.runner.frame_time
+    long_song.setSequenceHold(*SEQ0, 0xFFFFFFFF)
+    rig.run(1.2)
+    long_song.setPlayState(*SEQ0, STOPPED)
+    rig.run(0.2)
+    ons = [(f, d[1]) for f, d in rig.rec.midi["out"] if d[0] == 0x93]
+    assert [n for _, n in ons][:4] == [60, 61, 62, 63]
+    assert ons[2][0] - released < 2 * 256 + 20                       # at once (the next period or so)
+    assert ons[3][0] - ons[2][0] == BEAT
+    offs = [d for _, d in rig.rec.midi["out"] if d[0] == 0x83]
+    assert len(offs) == len([1 for _, n in ons])                     # no note left sounding
+
+
+def test_a_loop_repeats_a_range(long_song, rig):
+    long_song.setSequenceLoop(*SEQ0, 0, 2 * PPQN)
+    long_song.setPlayState(*SEQ0, STARTING)
+    rig.run(2.3)
+    long_song.setPlayState(*SEQ0, STOPPED)
+    long_song.setSequenceLoop(*SEQ0, 0, 0)
+    rig.run(0.2)
+    ons = [(f, d[1]) for f, d in rig.rec.midi["out"] if d[0] == 0x93]
+    assert [n for _, n in ons][:5] == [60, 61, 60, 61, 60]
+    assert all(b[0] - a[0] == BEAT for a, b in zip(ons[:5], ons[1:5]))
+
+
+def test_the_tempo_factor_scales_the_timing(long_song, rig):
+    long_song.setTempoFactor(0.5)
+    try:
+        assert long_song.getTempoFactor() == 0.5 and long_song.getTempo() == 120.0
+        long_song.setPlayState(*SEQ0, STARTING)
+        rig.run(2.5)
+        ons = [f for f, d in rig.rec.midi["out"] if d[0] == 0x93]
+        assert ons[1] - ons[0] == pytest.approx(2 * BEAT, abs=1)
+    finally:
+        long_song.setTempoFactor(1.0)
+        long_song.setPlayState(*SEQ0, STOPPED)
+        rig.run(0.2)
+
+
+def test_jack_position_moves_within_the_beat_and_counts_bars(song, rig):
+    """zynseq is the JACK timebase master: BBT followers (the Electra emulator, tempo-synced plugins)
+    need the tick within the beat and a bar that counts on, not a position in beat steps that
+    jumps back a bar at every bar line"""
+    song.setSequenceRepeat(*SEQ0, REPEAT_ENDLESS)
+    song.setPlayState(*SEQ0, STARTING)
+    rig.run(0.3)
+    positions = []
+    for _ in range(6):
+        rig.run(0.1)                                                # a fifth of a beat at 120 BPM
+        positions.append(rig.jack.transport_query()[1])
+    assert all(0 <= p["tick"] < p["ticks_per_beat"] for p in positions)
+    beats = [(p["bar"] - 1) * p["beats_per_bar"] + p["beat"] - 1 + p["tick"] / p["ticks_per_beat"] for p in positions]
+    for p0, p1, b0, b1 in zip(positions, positions[1:], beats, beats[1:]):
+        # the position moves with the frames at the tempo (the runner runs whole periods)
+        expected = (p1["frame"] - p0["frame"]) / p1["frame_rate"] * p1["beats_per_minute"] / 60
+        assert expected > 0 and b1 - b0 == pytest.approx(expected, abs=0.05), (beats, positions)
+    rig.run(2.5)                                                    # past the bar line
+    assert rig.jack.transport_query()[1]["bar"] >= 2
+    song.setPlayState(*SEQ0, STOPPED)
+    rig.run(2.5)

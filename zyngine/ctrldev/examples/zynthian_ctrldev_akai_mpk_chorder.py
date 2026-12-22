@@ -26,7 +26,6 @@
 import logging
 import multiprocessing as mp
 import struct
-from threading import Event
 
 import jack
 
@@ -69,9 +68,7 @@ class zynthian_ctrldev_akai_mpk_chorder(zynthian_ctrldev_base):
         client = jack.Client(jackname)
         inport = client.midi_inports.register('in_1')
         outport = client.midi_outports.register('out_1')
-        event = Event()
 
-        @client.set_process_callback
         def process(frames):
             chord = self.chords[self.chord.value]
             outport.clear_buffer()
@@ -86,13 +83,7 @@ class zynthian_ctrldev_akai_mpk_chorder(zynthian_ctrldev_base):
                             except:
                                 pass
 
-        @client.set_shutdown_callback
-        def shutdown(status, reason):
-            logging.debug(f'JACK-CLIENT shutdown: {reason} {status}')
-            event.set()
-
-        with client:
-            event.wait()
+        zynthian_ctrldev_base.midiproc_run(client, process)
 
     def midi_event(self, ev):
         evtype = (ev[0] >> 4) & 0x0F

@@ -28,14 +28,31 @@
 import os
 import re
 import glob
+import shutil
 import time
 import struct
 import threading
 import subprocess
+import tempfile
+import importlib.util
+from pathlib import Path
 from collections import deque
 
 import jack
 import numpy as np
+
+
+def _load_jack_process():
+    """zyngine/zynthian_jack_process.py, loaded by path: importing the zyngine package loads all engines (and
+    zynconf, which wants /zynthian), not wanted in the child processes of the native tests."""
+    path = Path(__file__).resolve().parents[1] / "zyngine" / "zynthian_jack_process.py"
+    spec = importlib.util.spec_from_file_location("_jacktest_zynthian_jack_process", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+zynthian_jack_process = _load_jack_process().zynthian_jack_process
 
 
 JACK_SHM_DIR = "/dev/shm"
@@ -94,6 +111,31 @@ def reclaim_dead_test_servers(prefix="zyntest", registry=JACK_SHM_REGISTRY, shm_
     return reclaimed
 
 
+def remove_stale_metadata_db(shm_dir=JACK_SHM_DIR):
+    """Remove JACK2's metadata database environment (<shm_dir>/jack_db-<uid>) when no living process uses it.
+
+    Every JACK2 process (jackd and each libjack client, even one that finds no server) opens this Berkeley DB
+    environment. A process killed while it creates the environment leaves it half built, and every later
+    jackd fails to start ("BDB1546 unable to join the environment", "Cannot open metadata DB ... File exists")
+    or blocks on its lock. The users of the environment map its region files (__db.*), so a directory that
+    no process of this user maps is left over and is removed: jackd creates it again.
+
+    Returns True if it was removed.
+    """
+    path = f"{shm_dir}/jack_db-{os.getuid()}"
+    if not os.path.isdir(path):
+        return False
+    for maps in glob.glob("/proc/[0-9]*/maps"):
+        try:
+            with open(maps) as f:
+                if path + "/" in f.read():
+                    return False
+        except OSError:
+            continue  # Ended meanwhile, or another user's process
+    shutil.rmtree(path, ignore_errors=True)
+    return True
+
+
 def _terminate_with_parent():
     """In the jackd child (Linux): ask the kernel to send SIGTERM when the parent process dies."""
     import ctypes
@@ -115,14 +157,26 @@ class JackTestServer:
         self.rate = rate
         self.period = period
         self.proc = None
+        self.log = None
+
+    def output(self, limit=4000):
+        """The last output of jackd (at most limit characters)"""
+        if not self.log:
+            return ""
+        self.log.flush()
+        self.log.seek(0)
+        return self.log.read().decode(errors="replace")[-limit:]
 
     def start(self, timeout=10):
         if self.proc:
             return
         reclaim_dead_test_servers()
+        remove_stale_metadata_db()
+        # jackd's output, for the error when it doesn't start
+        self.log = tempfile.TemporaryFile()
         self.proc = subprocess.Popen(["jackd", "--no-realtime", "-n", self.name, "-d", "dummy",
                                       "-r", str(self.rate), "-p", str(self.period)],
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                     stdout=self.log, stderr=subprocess.STDOUT,
                                      preexec_fn=_terminate_with_parent if self.die_with_parent else None)
         os.environ["JACK_DEFAULT_SERVER"] = self.name
         # Wait for server, silencing libjack errors while it is starting
@@ -136,7 +190,7 @@ class JackTestServer:
                 except jack.JackError:
                     if self.proc.poll() is not None or time.monotonic() > tend:
                         self.stop()
-                        raise RuntimeError(f"Can't start jackd server '{self.name}'")
+                        raise RuntimeError(f"Can't start jackd server '{self.name}':\n{self.output()}")
                     time.sleep(0.05)
         finally:
             jack.set_error_function()
@@ -157,6 +211,19 @@ class JackTestServer:
         """Convert seconds to frames"""
         return int(round(secs * self.rate))
 
+    def client_env(self, **extra):
+        """A minimal environment for a child process that is a client of this server
+
+        JACK_DEFAULT_SERVER and a plain PATH, plus LD_LIBRARY_PATH when it is set: where the jackd's
+        libjack isn't the system's (Arch's test VM: jack2 in /opt/jack beside pipewire-jack, found through
+        /opt/jack/env.sh) a child without it would load the other libjack and not reach this server.
+        """
+        env = {"JACK_DEFAULT_SERVER": self.name, "PATH": "/usr/bin:/bin"}
+        if os.environ.get("LD_LIBRARY_PATH"):
+            env["LD_LIBRARY_PATH"] = os.environ["LD_LIBRARY_PATH"]
+        env.update(extra)
+        return env
+
 
 class TestClient:
     """JACK client calling process(frame, nframes) on each cycle
@@ -171,7 +238,7 @@ class TestClient:
         self.discontinuities = 0  # Quantity of frame time jumps, e.g. cycles lost by xruns
         self._next_frame = None
         self._stall = 0
-        self.client.set_process_callback(self._process)
+        self._process_cb = zynthian_jack_process(self.client, self._process)
 
     def _process(self, nframes):
         self.frame_time = self.client.last_frame_time
@@ -191,11 +258,13 @@ class TestClient:
         pass
 
     def activate(self):
-        self.client.activate()
+        self._process_cb.activate()
 
-    def close(self):
-        self.client.deactivate()
-        self.client.close()
+    def close(self, timeout=2.0):
+        """Deactivate and close the client, its process thread ended first (zyngine/zynthian_jack_process.py:
+        jack2 cancels the thread of a Python process callback, the test process hung or segfaulted). A thread
+        that doesn't end within timeout leaves the client open (logged)."""
+        self._process_cb.close(timeout)
 
 
 class FreewheelRunner(TestClient):

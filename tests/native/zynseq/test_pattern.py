@@ -8,7 +8,11 @@ were replaced by ``getState``/``setState``.
 Pattern functions act on the *selected* pattern; selecting a pattern that does not exist creates it.
 """
 
+import ctypes
 import json
+import shutil
+import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -64,15 +68,15 @@ def test_unpermitted_steps_per_beat_is_ignored(pat, steps_per_beat):
     check_pattern(pat, steps_per_beat=4, beats=5)
 
 
-@pytest.mark.xfail(strict=True, reason="pattern.cpp Pattern::setStepsPerBeat declares `float fScale` again inside the "
-                                       "else branch, shadowing the outer one, so the 'Move events' loop always "
-                                       "scales by 1.0 and notes keep their step index (they move in musical time)")
 def test_changing_steps_per_beat_keeps_notes_at_the_same_musical_time(pat):
     """A note on step 2 of 4-per-beat (half a beat in) should be on step 4 of 8-per-beat, twice as long in steps."""
     pat.addNote(2, 60, 100, 2.0, 0.0)
     pat.setStepsPerBeat(8)
     assert pat.getNoteVelocity(4, 60) == 100
     assert pat.getNoteDuration(4, 60) == 4.0
+    pat.setStepsPerBeat(4)                           # and back
+    assert pat.getNoteVelocity(2, 60) == 100
+    assert pat.getNoteDuration(2, 60) == 2.0
 
 
 # --- notes --------------------------------------------------------------------------------------------------
@@ -154,6 +158,32 @@ def test_copy_pattern(pat):
     assert pat.getNoteVelocity(0, 60) == 123
     pat.selectPattern(PATTERN)
     assert pat.getNoteVelocity(0, 60) == 123        # the source is untouched
+
+
+def test_copy_pattern_copies_the_cc_interpolation_flags(pat):
+    """Pattern::operator= copies the 128 per-CC interpolation flags (its loop counter was left uninitialised)."""
+    pat.getInterpolateCC.restype = ctypes.c_bool
+    pat.getInterpolateCC.argtypes = [ctypes.c_uint8]
+    flags = [cc % 3 == 0 for cc in range(128)]       # not the defaults (all on but a few switches)
+    for cc, flag in enumerate(flags):
+        pat.setInterpolateCC(cc, flag)
+    pat.copyPattern(PATTERN, 998)
+    pat.selectPattern(998)
+    assert [pat.getInterpolateCC(cc) for cc in range(128)] == flags
+
+
+def test_pattern_source_reads_no_uninitialised_variable(tmp_path):
+    """pattern.cpp compiles without -Wuninitialized / -Wmaybe-uninitialized warnings. The interpolation flags' loop
+    in Pattern::operator= ran from an uninitialised counter: what the copy copies depends on the compiler (GCC 16
+    happens to start at 0, so the test above passes there either way)."""
+    cxx = shutil.which("c++") or shutil.which("g++")
+    if cxx is None:
+        pytest.skip("no C++ compiler")
+    src = Path(__file__).resolve().parents[3] / "zynlibs" / "zynseq" / "pattern.cpp"
+    res = subprocess.run([cxx, "-std=c++17", "-O2", "-fPIC", "-Wuninitialized", "-Wmaybe-uninitialized",
+                          "-c", str(src), "-o", str(tmp_path / "pattern.o")], capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr[-2000:]
+    assert "uninitialized" not in res.stderr, res.stderr[-2000:]
 
 
 def test_clear_pattern(pat):
@@ -246,3 +276,20 @@ def test_state_round_trip_restores_patterns(pat):
 
 def test_set_state_rejects_garbage(seq):
     assert not seq.setState(b"this is not json")
+
+
+# --- selected pattern after a reset / state load ---------------------------------------------------------------
+
+@pytest.mark.parametrize("how", ["reset", "setState"])
+def test_selected_pattern_is_cleared_when_the_patterns_are_deleted(pat, how):
+    """reset() and setState() delete every pattern: the selected one must not dangle (freed memory)"""
+    pat.setBeatsInPattern(PATTERN, 7)
+    pat.addNote(0, 60, 100, 1.0, 0.0)
+    assert pat.getSteps() > 0
+    if how == "reset":
+        pat.reset()
+    else:
+        assert pat.setState(pat.getState())
+    # Nothing selected: the getters return their defaults instead of reading the deleted pattern
+    assert pat.getSteps() == 0
+    assert pat.getNoteVelocity(0, 60) == 0

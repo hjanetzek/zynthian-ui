@@ -24,12 +24,15 @@
  * ******************************************************************
  */
 
+#include <cinttypes>
 #include <cstring> // provides strcmp
 #include <set>
 #include <string>
 #include <vector>
 #include <map>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 
 #include <jack/jack.h>      // provides JACK interface
@@ -80,7 +83,7 @@ uint8_t g_nScene                    = 0;            // Index of currently select
 Pattern* g_pPattern                 = NULL;         // Pointer to currently edited pattern
 uint16_t g_nPhrase                  = 0;            // Index of currently edited phrase
 uint16_t g_nSequence                = 0;            // Index of currently edited sequence
-bool g_bMutex                       = false;        // Mutex lock for access to g_mSchedule
+std::atomic<bool> g_bMutex{false};                // Lock for access to g_mSchedule and the playing sequences (lockSeq)
 bool g_bDebug                       = false;        // True to output debug info
 bool g_bPatternModified             = false;        // True if pattern has changed since last check
 bool g_bDirty                       = false;        // True if anything has been modified
@@ -93,6 +96,17 @@ uint32_t g_nSustainStart            = 0;            // Step when sustain pedal w
 uint32_t g_nLastStepCC              = 0;            // Step when last => WARNING!! Doesn't work if capturing several CC at once!
 uint8_t g_nPlayingSequences         = 0;            // Bitwise flga of playing/starting sequences
 std::map<uint16_t, std::set<uint8_t>> g_amCCmap;    // Map of lists of automation CCs, indexed by learned CC 16-bit packed key [chan,cc]
+
+// Take the lock shared by the JACK process callback (which holds it while it clocks the sequences) and the API
+// calls that change the schedule or the list of playing sequences; wait: sleep between tries
+static void lockSeq(std::chrono::microseconds wait) {
+    while (g_bMutex.exchange(true, std::memory_order_acquire))
+        std::this_thread::sleep_for(wait);
+}
+
+static void unlockSeq() {
+    g_bMutex.store(false, std::memory_order_release);
+}
 
 char g_sName[256];                                  // Buffer to hold sequence name so that it can be sent back for Python to parse
 uint8_t g_nInputRest                = 0xFF;         // MIDI note number that creates rest in pattern
@@ -111,6 +125,7 @@ Timebase* g_pTimebase                 = NULL;      // Pointer to the timebase ob
 uint32_t g_nBar                       = 1;         // Current bar
 uint32_t g_nBeat                      = 1;         // Current beat within bar
 uint32_t g_nTick                      = 0;         // Current tick within bar
+uint32_t g_nBeatTick                  = 0;         // Ticks since the current beat began (the JACK position's tick)
 uint32_t g_nBarStartTick              = 0;         // Quantity of ticks from start of song to start of current bar
 uint32_t g_nExtClockPPQN              = PPQN_MIDI; // Quantity of PPQN of the external clock
 
@@ -156,9 +171,17 @@ struct metro_wav_t g_metro_pip;
 struct metro_wav_t g_metro_peep;
 struct metro_wav_t* g_pMetro = &g_metro_pip; // Pointer to the current metronome sound (pip/peep)
 
-char* g_pState = nullptr; // Pointer used for temporary transfer of state string
-
 using json = nlohmann::ordered_json;
+
+/** @brief  Copy a string into a new buffer for the caller, who frees it with freeState()
+    @note   One buffer per call, so getters may be called from several threads at once
+*/
+static char* newString(const std::string& str) {
+    char* pStr = (char*)malloc(str.size() + 1);
+    if (pStr)
+        std::memcpy(pStr, str.c_str(), str.size() + 1);
+    return pStr;
+}
 
 // ** Internal (non-public) functions  (not delcared in header so need to be in correct order in source file) **
 
@@ -169,8 +192,10 @@ void enableDebug(bool bEnable) {
 }
 
 // Convert tempo to frames per clock
+float g_fTempoFactor = 1.0; // Factor on the tempo (setTempoFactor)
+
 void updateClockTiming() {
-    g_dFramesPerTick = 60.0 * g_nSampleRate / (g_dTempo * PPQN_INTERNAL);
+    g_dFramesPerTick = 60.0 * g_nSampleRate / (g_dTempo * g_fTempoFactor * PPQN_INTERNAL);
 }
 
 /*  Process external clock pulse (PLL)
@@ -328,11 +353,12 @@ void onJackConnect(jack_port_id_t source, jack_port_id_t dest, int connect, void
 }
 
 // Handle timebase change
-void onJackTimebase(jack_transport_state_t /*nState*/, jack_nframes_t /*nFramesInPeriod*/, jack_position_t* pPosition, int bUpdate, void* /*pArgs*/) {
-    if (bUpdate) return;
+void onJackTimebase(jack_transport_state_t /*nState*/, jack_nframes_t /*nFramesInPeriod*/, jack_position_t* pPosition, int /*bUpdate*/, void* /*pArgs*/) {
+    // Also for a new position (bUpdate: a locate, e.g. to 0 at stop, or updateJackPosition's
+    // reposition): returning without BBT left the cycle after it without a valid position
     pPosition->bar = g_nBar;
     pPosition->beat = g_nBeat;
-    pPosition->tick = g_nTick;
+    pPosition->tick = g_nBeatTick;
     pPosition->bar_start_tick = g_nBarStartTick;
     pPosition->beats_per_minute = g_dTempo;
     pPosition->beats_per_bar = g_nBeatsPerBar;
@@ -345,7 +371,7 @@ void updateJackPosition() {
     jack_position_t *pPosition = &position;
     pPosition->bar = g_nBar;
     pPosition->beat = g_nBeat;
-    pPosition->tick = g_nTick;
+    pPosition->tick = g_nBeatTick;
     pPosition->bar_start_tick = g_nBarStartTick;
     pPosition->beats_per_minute = g_dTempo;
     pPosition->beats_per_bar = g_nBeatsPerBar;
@@ -370,6 +396,8 @@ void updateJackPosition() {
 
     Schedule holds events, indexed by their scheduled execution time in frames since jack epoch.
 */
+
+static bool setSceneLocked(uint8_t scene);
 
 int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
     // Transport & Clock
@@ -401,9 +429,7 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
     jack_midi_clear_buffer(pClippyBuffer);
 
     // Get mutex lock to protect access to MIDI output schedule
-    while (g_bMutex)
-        std::this_thread::sleep_for(std::chrono::microseconds(10));
-    g_bMutex = true;
+    lockSeq(std::chrono::microseconds(10));
 
     // Process MIDI input
     jack_midi_event_t midiEvent;
@@ -521,7 +547,7 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
                 uint8_t nSong = midiEvent.buffer[1];
                 DPRINTF("StepJackClient Select song %u\n", nSong);
                 if (nSong < g_seqMan.getNumScenes())
-                    setScene(nSong); //!@todo Restricted to existing scenes but may want to allow creating new scene
+                    setSceneLocked(nSong); // this callback holds lockSeq: setScene() would wait for it forever //!@todo Restricted to existing scenes but may want to allow creating new scene
                 break;
             }
             default:
@@ -665,7 +691,8 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
     // Process clock ticks in this period
     jack_nframes_t nMetronomeFrame = 0; // Position within this period of next metronome sample
     uint32_t nPeriodStartTick = nTickTime; // Store the first tick of this period
-    for (const auto& nFrame: g_vTicks) {
+    for (size_t nTick = 0; nTick < g_vTicks.size(); ++nTick) {
+        jack_nframes_t nFrame = g_vTicks[nTick];
         // Iterate clocks within this jack period to prepare MIDI output schedule events
 
         /* Schedule events in this period
@@ -681,6 +708,8 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
             g_nTransportState = PLAYING;
             nNextBeatTime = nTickTime + PPQN_INTERNAL;
             g_nBeat = 1;
+            if (!g_bTransportRolling)
+                g_nBar = 1;
             bSync = true;
             bBeat = true;
             jack_transport_start(g_pJackClient);
@@ -693,6 +722,8 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
                 g_nTransportState = STOPPED;
                 jack_transport_stop(g_pJackClient);
                 jack_transport_locate(g_pJackClient, 0);
+                if (!g_bTransportRolling)
+                    g_nBar = 1; // Located at the start: followers see bar 1 there, not the last bar played
                 g_seqMan.resetFollowRepeat();
                 g_mSchedule.map.emplace(
                     nTickTime,
@@ -707,14 +738,14 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
                 nNextBeatTime = nTickTime + PPQN_INTERNAL;
                 nMetronomeFrame = nFrame;
                 bBeat = true;
-                DPRINTF("Beat at tick %d, frame %u (%lu)\n", nTickTime, nFrame, nNow + nFrame);
+                DPRINTF("Beat at tick %d, frame %u (%" PRIu64 ")\n", nTickTime, nFrame, nNow + nFrame);
                 if (++g_nBeat > nBeatsPerBar) {
                     // Bar
                     g_nBeat = 1;
                     bSync = true;
-                    if (g_bTransportRolling) {
-                        ++g_nBar;
-                    }
+                    // The JACK position's bar counts on (it was only for the arranger's rolling
+                    // transport: followers saw the position jump back a bar at each bar line)
+                    ++g_nBar;
                 }
             }
 
@@ -725,8 +756,19 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
             // Check for sequenced timebase changes (from patterns)
             if (g_seqMan.isTempoChanged()) {
                 float tempo = g_seqMan.getTempo();
-                if (!g_bExtClockLocked)
+                if (!g_bExtClockLocked) {
+                    double dFramesPerTick = g_dFramesPerTick;
                     setTempo(tempo);
+                    if (g_dFramesPerTick != dFramesPerTick) {
+                        // Retime the rest of this period's ticks: the new tempo starts after this tick,
+                        // not at the next period
+                        double dFrame = nNow + nFrame + g_dFramesPerTick;
+                        g_vTicks.resize(nTick + 1);
+                        for (; dFrame < nNow + nFrames; dFrame += g_dFramesPerTick)
+                            g_vTicks.push_back(dFrame - nNow);
+                        dNextIntClockFrame = dFrame;
+                    }
+                }
             }
             if (g_seqMan.isTimeSigChanged()) {
                 uint8_t newBpb = g_seqMan.getTimeSig(true);
@@ -745,7 +787,7 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
                 if (g_nPlayingSequences != nPlayingSequences) {
                     g_nPlayingSequences = nPlayingSequences;
                     if (!g_nPlayingSequences) {
-                        DPRINTF("No sequences playing now: %lu clock: %u beat: %u tick: %u\n", nNow, nTickTime, g_nBeat, g_nTick);
+                        DPRINTF("No sequences playing now: %" PRIu64 " clock: %u beat: %u tick: %u\n", nNow, nTickTime, g_nBeat, g_nTick);
                         transportStop(TRANSPORT_CLIENT_ZYNSEQ);
                     }
                 }
@@ -779,6 +821,15 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
         }
 
         ++nTickTime;
+    }
+
+    // The JACK position's tick (the timebase callback runs after this, for the next period): ticks
+    // since the beat began, so followers see the position move within a beat, not in beat steps
+    if (g_nTransportState == PLAYING) {
+        int64_t nBeatTick = int64_t(nTickTime) + PPQN_INTERNAL - int64_t(nNextBeatTime);
+        g_nBeatTick = nBeatTick < 0 ? 0 : (nBeatTick >= PPQN_INTERNAL ? PPQN_INTERNAL - 1 : uint32_t(nBeatTick));
+    } else {
+        g_nBeatTick = 0;
     }
 
     // Play metronome sound
@@ -847,13 +898,13 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
                     pBuffer[1] = it->second.msg.value1;
                 if (nSize > 2)
                     pBuffer[2] = it->second.msg.value2;
-                DPRINTF("Sending MIDI event %x,%x,%x at %lu\n", pBuffer[0], pBuffer[1], pBuffer[2], nNow + nFrame);
+                DPRINTF("Sending MIDI event %x,%x,%x at %" PRIu64 "\n", pBuffer[0], pBuffer[1], pBuffer[2], nNow + nFrame);
             }
             ++it;
         }
         g_mSchedule.map.erase(g_mSchedule.map.begin(), it);
     }
-    g_bMutex = false;
+    unlockSeq();
     return 0;
 }
 
@@ -887,7 +938,6 @@ void end() {
         jack_client_close(g_pJackClient);
     }
     g_pJackClient = NULL;
-    freeState();
 }
 
 // ** Library management functions **
@@ -1107,6 +1157,7 @@ void reset() {
     g_nPhrase = 0;
     g_nSequence = 0;
     g_seqMan.init();
+    g_pPattern = NULL; // init() deleted the patterns
     g_nScene = 0;
     g_nBar = 1;
     g_nBarStartTick = g_nTick;
@@ -1118,12 +1169,12 @@ void reset() {
         insertPhrase(g_nScene, phrase);
 }
 
-const char* convertToJson(const char* filename) {
+char* convertToJson(const char* filename) {
     uint32_t nVersion = 0;
     FILE* pFile;
     pFile = fopen(filename, "r");
     if (pFile == NULL)
-        return "{}";
+        return newString("{}");
     char sHeader[4];
     int bs;
     json j;
@@ -1135,13 +1186,13 @@ const char* convertToJson(const char* filename) {
             if (nBlockSize != 16) {
                 fclose(pFile);
                 // printf("Error reading vers block from sequence file\n");
-                return "{}";
+                return newString("{}");
             }
             nVersion = fileRead32(pFile);
             if (nVersion < 4 || nVersion > 10) {
                 fclose(pFile);
                 printf("Unsupported sequence file version %d. Not loading file.\n", nVersion);
-                return "{}";
+                return newString("{}");
             }
             j["tempo"] = fileRead16(pFile); //!@todo save and load tempo as fraction of BPM
             j["bpb"] = fileRead16(pFile);
@@ -1398,10 +1449,7 @@ const char* convertToJson(const char* filename) {
     }
     fclose(pFile);
     std::string json_str = j.dump();
-    free(g_pState);
-    g_pState = (char*)malloc(json_str.size() + 1);
-    std::strcpy(g_pState, json_str.c_str());
-    return g_pState;
+    return newString(json_str);
 }
 
 /** Replace the content of a pattern with the one described by a JSON pattern object
@@ -1507,15 +1555,14 @@ static json patternToJson(Pattern* pPattern) {
 
 void setPattern(uint32_t id, const char* patn_state) {
     json jPattern = json::parse(patn_state);
+    lockSeq(std::chrono::microseconds(10));
     patternFromJson(g_seqMan.getPattern(id), jPattern);
+    unlockSeq();
 }
 
-const char* getPatternState(uint32_t id) {
+char* getPatternState(uint32_t id) {
     std::string json_str = patternToJson(g_seqMan.getPattern(id)).dump();
-    free(g_pState);
-    g_pState = (char*)malloc(json_str.size() + 1);
-    std::strcpy(g_pState, json_str.c_str());
-    return g_pState;
+    return newString(json_str);
 }
 
 bool setState(const char* state) {
@@ -1526,6 +1573,7 @@ bool setState(const char* state) {
         uint8_t nLowestScene = 255;
 
         g_seqMan.init();
+        g_pPattern = NULL; // init() deleted the patterns
 
         setTempo(j.value("tempo", g_dTempo)); //!@todo Do we want to reset tempo to default or use previous if not in state?
         setDefaultBpb(j.value("bpb", DEFAULT_BPB));
@@ -1661,7 +1709,7 @@ bool setState(const char* state) {
     return true;
 }
 
-const char* getState() {
+char* getState() {
     uint8_t nScene = getScene();
     json jState;
     jState["tempo"] = g_dTempo;
@@ -1751,18 +1799,14 @@ const char* getState() {
     }
 
     std::string json_str = jState.dump();
-    free(g_pState);
-    g_pState = (char*)malloc(json_str.size() + 1);
-    std::strcpy(g_pState, json_str.c_str());
-    return g_pState;
+    return newString(json_str);
 }
 
-void freeState() {
-    free (g_pState);
-    g_pState = nullptr;
+void freeState(char* pState) {
+    free(pState);
 }
 
-const char* convertPattern(const char* filename) {
+char* convertPattern(const char* filename) {
     // Legacy binary format
     uint32_t nVersion = 0;
     FILE* pFile;
@@ -1892,10 +1936,7 @@ const char* convertPattern(const char* filename) {
     fclose(pFile);
     // printf("Ver: %d Loaded %lu pattern from file %s\n", nVersion, m_mPatterns.size(), filename);
     std::string json_str = jPattern.dump();
-    freeState();
-    g_pState = (char*)malloc(json_str.size() + 1);
-    std::strcpy(g_pState, json_str.c_str());
-    return g_pState;
+    return newString(json_str);
 }
 
 void savePatternSnapshot() {
@@ -1909,26 +1950,42 @@ void resetPatternSnapshots() {
 }
 
 bool undoPattern() {
-    if (g_pPattern)
-        return g_pPattern->undo();
+    if (g_pPattern) {
+        lockSeq(std::chrono::microseconds(10));
+        bool bResult = g_pPattern->undo();
+        unlockSeq();
+        return bResult;
+    }
     return false;
 }
 
 bool redoPattern() {
-    if (g_pPattern)
-        return g_pPattern->redo();
+    if (g_pPattern) {
+        lockSeq(std::chrono::microseconds(10));
+        bool bResult = g_pPattern->redo();
+        unlockSeq();
+        return bResult;
+    }
     return false;
 }
 
 bool undoPatternAll() {
-    if (g_pPattern)
-        return g_pPattern->undoAll();
+    if (g_pPattern) {
+        lockSeq(std::chrono::microseconds(10));
+        bool bResult = g_pPattern->undoAll();
+        unlockSeq();
+        return bResult;
+    }
     return false;
 }
 
 bool redoPatternAll() {
-    if (g_pPattern)
-        return g_pPattern->redoAll();
+    if (g_pPattern) {
+        lockSeq(std::chrono::microseconds(10));
+        bool bResult = g_pPattern->redoAll();
+        unlockSeq();
+        return bResult;
+    }
     return false;
 }
 
@@ -1949,14 +2006,12 @@ int16_t getPatternZoom() {
 void sendMidiMsg(MIDI_MESSAGE& msg) {
     // Find first available time slot
     uint32_t tick = g_nBarStartTick + g_nTick;;
-    while (g_bMutex)
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    g_bMutex = true;
+    lockSeq(std::chrono::milliseconds(1));
     g_mSchedule.map.emplace(
         tick,
         SEQ_EVENT{tick, 0, msg}
     );
-    g_bMutex = false;
+    unlockSeq();
 }
 
 // Schedule a note off event after 'duration' ms
@@ -2065,7 +2120,9 @@ uint32_t getBeatsInPattern(uint32_t pattern) {
 void setBeatsInPattern(uint32_t pattern, uint32_t beats) {
     Pattern* pPattern = g_seqMan.getPattern(pattern);
     if (pPattern) {
+        lockSeq(std::chrono::microseconds(10));
         pPattern->setBeatsInPattern(beats);
+        unlockSeq();
         g_seqMan.updateAllSequenceLengths();
         setPatternModified(pPattern, true, true);
         g_bDirty = true;
@@ -2165,7 +2222,10 @@ void setPlayChance(float chance) {
 
 bool addNote(uint32_t step, uint8_t note, uint8_t velocity, float duration, float offset) {
     if (g_pPattern) {
-        if (g_pPattern->addNote(step, note, velocity, duration, offset)) {
+        lockSeq(std::chrono::microseconds(10));
+        bool bAdded = g_pPattern->addNote(step, note, velocity, duration, offset);
+        unlockSeq();
+        if (bAdded) {
             setPatternModified(g_pPattern, true, false);
             g_bDirty = true;
             return true;
@@ -2177,7 +2237,9 @@ bool addNote(uint32_t step, uint8_t note, uint8_t velocity, float duration, floa
 void removeNote(uint32_t step, uint8_t note) {
     if (g_pPattern) {
         setPatternModified(g_pPattern, true, false);
+        lockSeq(std::chrono::microseconds(10));
         g_pPattern->removeNote(step, note);
+        unlockSeq();
         g_bDirty = true;
     }
 }
@@ -2185,7 +2247,9 @@ void removeNote(uint32_t step, uint8_t note) {
 void clearNotes() {
     if (g_pPattern) {
         setPatternModified(g_pPattern, true, false);
+        lockSeq(std::chrono::microseconds(10));
         g_pPattern->clearNotes();
+        unlockSeq();
         g_bDirty = true;
     }
 }
@@ -2273,7 +2337,10 @@ void setNoteOffset(uint32_t step, uint8_t note, float offset) {
 
 bool addControl(uint32_t step, uint8_t control, uint8_t valueStart, uint8_t valueEnd, float duration, float offset) {
     if (g_pPattern) {
-        if (g_pPattern->addControl(step, control, valueStart, valueEnd, duration, offset)) {
+        lockSeq(std::chrono::microseconds(10));
+        bool bAdded = g_pPattern->addControl(step, control, valueStart, valueEnd, duration, offset);
+        unlockSeq();
+        if (bAdded) {
             setPatternModified(g_pPattern, true, false);
             g_bDirty = true;
             return true;
@@ -2285,7 +2352,9 @@ bool addControl(uint32_t step, uint8_t control, uint8_t valueStart, uint8_t valu
 void removeControl(uint32_t step, uint8_t control) {
     if (g_pPattern) {
         setPatternModified(g_pPattern, true, false);
+        lockSeq(std::chrono::microseconds(10));
         g_pPattern->removeControl(step, control);
+        unlockSeq();
         g_bDirty = true;
     }
 }
@@ -2293,7 +2362,9 @@ void removeControl(uint32_t step, uint8_t control) {
 void clearControl(uint8_t control) {
     if (g_pPattern) {
         setPatternModified(g_pPattern, true, false);
+        lockSeq(std::chrono::microseconds(10));
         g_pPattern->clearControl(control);
+        unlockSeq();
         g_bDirty = true;
     }
 }
@@ -2458,7 +2529,10 @@ float getNoteDuration(uint32_t step, uint8_t note) {
 
 bool addProgramChange(uint32_t step, uint8_t program) {
     if (g_pPattern) {
-        if (g_pPattern->addProgramChange(step, program)) {
+        lockSeq(std::chrono::microseconds(10));
+        bool bAdded = g_pPattern->addProgramChange(step, program);
+        unlockSeq();
+        if (bAdded) {
             setPatternModified(g_pPattern, true, false);
             g_bDirty = true;
             return true;
@@ -2469,7 +2543,10 @@ bool addProgramChange(uint32_t step, uint8_t program) {
 
 void removeProgramChange(uint32_t step) {
     if (g_pPattern) {
-        if (g_pPattern->removeProgramChange(step))
+        lockSeq(std::chrono::microseconds(10));
+        bool bRemoved = g_pPattern->removeProgramChange(step);
+        unlockSeq();
+        if (bRemoved)
             return;
         setPatternModified(g_pPattern, true, false);
         g_bDirty = true;
@@ -2485,7 +2562,9 @@ uint8_t getProgramChange(uint32_t step) {
 void transpose(int8_t value) {
     if (g_pPattern) {
         setPatternModified(g_pPattern, true, false);
+        lockSeq(std::chrono::microseconds(10));
         g_pPattern->transpose(value);
+        unlockSeq();
         g_bDirty = true;
     }
 }
@@ -2553,14 +2632,18 @@ void clearPattern(uint32_t pattern) {
     Pattern* pPattern = g_seqMan.getPattern(pattern);
     if (pPattern) {
         setPatternModified(pPattern, true, false);
+        lockSeq(std::chrono::microseconds(10));
         pPattern->clear();
+        unlockSeq();
         // pPattern->resetSnapshots();
         g_bDirty = true;
     }
 }
 
 void copyPattern(uint32_t source, uint32_t destination) {
+    lockSeq(std::chrono::microseconds(10));
     g_seqMan.copyPattern(source, destination);
+    unlockSeq();
     g_bDirty = true;
 }
 
@@ -2568,7 +2651,9 @@ void pastePatternBuffer(uint32_t pattern, int32_t dstep, float doffset, int8_t d
     Pattern* pPattern = g_seqMan.getPattern(pattern);
     if (pPattern) {
         if (g_pPatternBuffer) {
+            lockSeq(std::chrono::microseconds(10));
             pPattern->pastePattern(g_pPatternBuffer, dstep, doffset, dnote, truncate);
+            unlockSeq();
             g_bDirty = true;
         }
     }
@@ -2581,7 +2666,9 @@ uint32_t copyPatternBuffer(uint32_t pattern, uint32_t step1, uint32_t step2, uin
         if (g_pPatternBuffer)
             delete g_pPatternBuffer;
         // Copy new selection to buffer
+        lockSeq(std::chrono::microseconds(10));
         g_pPatternBuffer = pPattern->getPatternSelection(step1, step2, note1, note2, cut);
+        unlockSeq();
         // If something was cutted ...
         uint32_t n = g_pPatternBuffer->getEvents();
         if (cut &&  n > 0)
@@ -2798,7 +2885,8 @@ bool isEmpty(uint8_t scene, uint8_t phrase, uint8_t sequence) {
     return true;
 }
 
-void setPlayState(uint8_t scene, uint8_t phrase, uint8_t sequence, uint8_t state) {
+// setPlayState() with the lock held
+static void setPlayStateLocked(uint8_t scene, uint8_t phrase, uint8_t sequence, uint8_t state) {
     Sequence* pSequence = g_seqMan.getSequence(scene, phrase, sequence);
     if (pSequence == nullptr)
         return;
@@ -2815,7 +2903,15 @@ void setPlayState(uint8_t scene, uint8_t phrase, uint8_t sequence, uint8_t state
     g_seqMan.setPlayState(pSequence, state);
 }
 
-void togglePlayState(uint8_t scene, uint8_t phrase, uint8_t sequence) {
+// The list of playing sequences is also changed by the process thread (SequenceManager::clock): change it locked
+void setPlayState(uint8_t scene, uint8_t phrase, uint8_t sequence, uint8_t state) {
+    lockSeq(std::chrono::microseconds(10));
+    setPlayStateLocked(scene, phrase, sequence, state);
+    unlockSeq();
+}
+
+// togglePlayState() with the lock held
+static void togglePlayStateLocked(uint8_t scene, uint8_t phrase, uint8_t sequence) {
     Sequence* pSequence = g_seqMan.getSequence(scene, phrase, sequence);
     if (!pSequence)
         return;
@@ -2848,7 +2944,13 @@ void togglePlayState(uint8_t scene, uint8_t phrase, uint8_t sequence) {
             nState = STARTING;
             break;
     }
-    setPlayState(scene, phrase, sequence, nState);
+    setPlayStateLocked(scene, phrase, sequence, nState);
+}
+
+void togglePlayState(uint8_t scene, uint8_t phrase, uint8_t sequence) {
+    lockSeq(std::chrono::microseconds(10));
+    togglePlayStateLocked(scene, phrase, sequence);
+    unlockSeq();
 }
 
 uint32_t getSequenceState(uint8_t scene, uint8_t phrase, uint8_t sequence) {
@@ -2858,9 +2960,8 @@ uint32_t getSequenceState(uint8_t scene, uint8_t phrase, uint8_t sequence) {
     return 0;
 }
 
-uint32_t getStateChange(uint32_t* states, uint32_t size) {
-    if (size == 0)
-        return 0;
+// getStateChange() with the lock held
+static uint32_t getStateChangeLocked(uint32_t* states, uint32_t size) {
     uint32_t count = 0;
     uint8_t phrase = 0;
     while (Sequence* pPhraseSequence = g_seqMan.getSequence(g_nScene, phrase, PHRASE_CHANNEL)) {
@@ -2881,6 +2982,16 @@ uint32_t getStateChange(uint32_t* states, uint32_t size) {
     return count;
 }
 
+// The sequences' track vectors are changed by other threads (addTrackToSequence...): walk them locked
+uint32_t getStateChange(uint32_t* states, uint32_t size) {
+    if (size == 0)
+        return 0;
+    lockSeq(std::chrono::microseconds(10));
+    uint32_t count = getStateChangeLocked(states, size);
+    unlockSeq();
+    return count;
+}
+
 float* getProgress() {
     return g_seqMan.getProgress();
 }
@@ -2889,9 +3000,16 @@ uint32_t getBeat() {
     return g_nBeat;
 }
 
-void stop() {
+// stop() with the lock held
+static void stopLocked() {
     g_seqMan.stop();
     g_mSchedule.map.clear();
+}
+
+void stop() {
+    lockSeq(std::chrono::microseconds(10));
+    stopLocked();
+    unlockSeq();
 }
 
 uint32_t getSequencePlayPosition(uint8_t scene, uint8_t phrase, uint8_t sequence) {
@@ -2905,8 +3023,25 @@ uint32_t getSequencePlayPosition(uint8_t scene, uint8_t phrase, uint8_t sequence
 void setSequencePlayPosition(uint8_t scene, uint8_t phrase, uint8_t sequence, uint32_t clock) {
     Sequence* pSequence = g_seqMan.getSequence(scene, phrase, sequence);
     if (pSequence) {
-        pSequence->setPlayPosition(clock);
+        pSequence->locate(clock);
     }
+}
+
+void setSequenceHold(uint8_t scene, uint8_t phrase, uint8_t sequence, uint32_t clock) {
+    Sequence* pSequence = g_seqMan.getSequence(scene, phrase, sequence);
+    if (pSequence)
+        pSequence->setHold(clock);
+}
+
+uint32_t getSequenceHold(uint8_t scene, uint8_t phrase, uint8_t sequence) {
+    Sequence* pSequence = g_seqMan.getSequence(scene, phrase, sequence);
+    return pSequence ? pSequence->getHold() : 0xFFFFFFFF;
+}
+
+void setSequenceLoop(uint8_t scene, uint8_t phrase, uint8_t sequence, uint32_t start, uint32_t end) {
+    Sequence* pSequence = g_seqMan.getSequence(scene, phrase, sequence);
+    if (pSequence)
+        pSequence->setLoop(start, end);
 }
 
 uint32_t getSequenceLength(uint8_t scene, uint8_t phrase, uint8_t sequence) {
@@ -2926,7 +3061,9 @@ void setSequenceLength(uint8_t scene, uint8_t phrase, uint8_t sequence, uint32_t
 void clearSequence(uint8_t scene, uint8_t phrase, uint8_t sequence) {
     Sequence* pSequence = g_seqMan.getSequence(scene, phrase, sequence);
     if (pSequence) {
+        lockSeq(std::chrono::microseconds(10));
         pSequence->clear();
+        unlockSeq();
         g_bDirty = true;
     }
 }
@@ -2956,7 +3093,10 @@ void setSequenceGroup(uint8_t scene, uint8_t phrase, uint8_t sequence, uint8_t g
 bool hasSequenceChanged(uint8_t scene, uint8_t phrase, uint8_t sequence) {
     Sequence* pSequence = g_seqMan.getSequence(scene, phrase, sequence);
     if (pSequence) {
-        return pSequence->isModified();
+        lockSeq(std::chrono::microseconds(10));
+        bool bModified = pSequence->isModified();
+        unlockSeq();
+        return bModified;
     }
     return false;
 }
@@ -2964,15 +3104,22 @@ bool hasSequenceChanged(uint8_t scene, uint8_t phrase, uint8_t sequence) {
 uint32_t addTrackToSequence(uint8_t scene, uint8_t phrase, uint8_t sequence, uint32_t track) {
     g_bDirty = true;
     Sequence* pSequence = g_seqMan.getSequence(scene, phrase, sequence);
-    if (pSequence)
-        return pSequence->addTrack(track);
+    if (pSequence) {
+        lockSeq(std::chrono::microseconds(10));
+        uint32_t nTrack = pSequence->addTrack(track);
+        unlockSeq();
+        return nTrack;
+    }
     return 0;
 }
 
 void removeTrackFromSequence(uint8_t scene, uint8_t phrase, uint8_t sequence, uint32_t track) {
     Sequence* pSequence = g_seqMan.getSequence(scene, phrase, sequence);
     if (pSequence) {
-        if (!pSequence->removeTrack(track))
+        lockSeq(std::chrono::microseconds(10));
+        bool bRemoved = pSequence->removeTrack(track);
+        unlockSeq();
+        if (!bRemoved)
            return;
     }
     pSequence->updateLength();
@@ -3109,13 +3256,17 @@ void updateSequenceInfo() {
 
 // ** Scene management **
 
-bool setScene(uint8_t scene) {
-    while (g_bMutex)
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    g_bMutex = true;
+// setScene() with lockSeq held (the process callback: MIDI song select)
+static bool setSceneLocked(uint8_t scene) {
     bool bCreated = g_seqMan.setScene(scene);
-    g_bMutex = false;
     g_nScene = scene;
+    return bCreated;
+}
+
+bool setScene(uint8_t scene) {
+    lockSeq(std::chrono::milliseconds(10));
+    bool bCreated = setSceneLocked(scene);
+    unlockSeq();
     return bCreated;
 }
 
@@ -3253,6 +3404,20 @@ double getTempo() {
     return g_dTempo;
 }
 
+void setTempoFactor(float factor) {
+    if (factor < 0.1)
+        factor = 0.1;
+    if (factor > 4.0)
+        factor = 4.0;
+    g_fTempoFactor = factor;
+    if (!g_bExtClockLocked)
+        updateClockTiming();
+}
+
+float getTempoFactor() {
+    return g_fTempoFactor;
+}
+
 void setBpb(uint8_t beats) {
     //!@todo This should happen at bar boundary
     if (beats > 0) {
@@ -3366,49 +3531,39 @@ uint8_t getNumPhrases(uint8_t scene) {
 
 void insertPhrase(uint8_t scene, uint8_t phrase)
 {
-    while (g_bMutex)
-        std::this_thread::sleep_for(std::chrono::microseconds(10));
-    g_bMutex = true;
+    lockSeq(std::chrono::microseconds(10));
     g_seqMan.insertPhrase(scene, phrase);
-    g_bMutex = false;
+    unlockSeq();
     g_bDirty = true;
 }
 
 void duplicatePhrase(uint8_t scene, uint8_t phrase)
 {
-    while (g_bMutex)
-        std::this_thread::sleep_for(std::chrono::microseconds(10));
-    g_bMutex = true;
+    lockSeq(std::chrono::microseconds(10));
     g_seqMan.duplicatePhrase(scene, phrase);
-    g_bMutex = false;
+    unlockSeq();
     g_bDirty = true;
 }
 
 void removePhrase(uint8_t scene, uint8_t phrase) {
-    while (g_bMutex)
-        std::this_thread::sleep_for(std::chrono::microseconds(10));
-    g_bMutex = true;
-    stop(); //!@todo Blunt stop everything to avoid pointers to events in deleted sequences segfault!
+    lockSeq(std::chrono::microseconds(10));
+    stopLocked(); //!@todo Blunt stop everything to avoid pointers to events in deleted sequences segfault!
     g_seqMan.removePhrase(scene, phrase);
-    g_bMutex = false;
+    unlockSeq();
     g_bDirty = true;
 }
 
 void nudgePhrase(uint8_t scene, uint8_t phrase, bool forward) {
-    while (g_bMutex)
-        std::this_thread::sleep_for(std::chrono::microseconds(10));
-    g_bMutex = true;
+    lockSeq(std::chrono::microseconds(10));
     g_seqMan.nudgePhrase(scene, phrase, forward);
-    g_bMutex = false;
+    unlockSeq();
     g_bDirty = true;
 }
 
 void setPhraseBPB(uint8_t scene, uint8_t phrase, uint8_t bpb) {
-    while (g_bMutex)
-        std::this_thread::sleep_for(std::chrono::microseconds(10));
-    g_bMutex = true;
+    lockSeq(std::chrono::microseconds(10));
     g_seqMan.setPhraseTimeSig(scene, phrase, bpb);
-    g_bMutex = false;
+    unlockSeq();
     g_bDirty = true;
 }
 

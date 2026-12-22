@@ -639,6 +639,12 @@ class zynthian_gui_pated_base(zynthian_gui_base):
         options = {}
         if not self.zyngui.multitouch._f_device:
             options['Grid zoom'] = 'Grid zoom'
+        # Touch navigation: REC is on the touch keypad, hidden unless the status area is tapped
+        if zynthian_gui_config.touch_navigation:
+            if self.zynseq.libseq.isMidiRecord():
+                options['☒ Record from MIDI'] = 'Record MIDI'
+            else:
+                options['☐ Record from MIDI'] = 'Record MIDI'
         if self.seq_info:
             name = self.zynseq.get_sequence_name(self.zynseq.scene, self.phrase, self.sequence)
             options[f"Copy this ({name}) to clipboard #1"] = ('Copy pattern', 0)
@@ -1132,7 +1138,8 @@ class zynthian_gui_pated_base(zynthian_gui_base):
                     program_name = "???"
                 options[f"CH {chan + 1}: {program_name}"] = f"{fpath}#{chan}"
         if len(options) > 1:
-            self.zyngui.screens['option'].config("SMF Channels", options, self.import_smf_cb)
+            self.zyngui.screens['option'].config("SMF Channels", options,
+                                                 lambda chan_name, fpath: self.import_smf_cb(chan_name, fpath, n_bars))
             self.zyngui.show_screen("option", hmode=self.zyngui.SCREEN_HMODE_NONE)
         elif len(options) == 1:
             opt = list(options.items())[0]

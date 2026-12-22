@@ -169,6 +169,39 @@ class Sequence {
     */
     Timebase* getTimebase();
 
+    /** @brief  Get the tempo a clock() returning CLOCK_TRIG_TEMPO triggered
+        @retval float Tempo in BPM: the phrase's tempo (phrase launcher) or the last timebase tempo event played
+    */
+    float getTriggeredTempo();
+
+    /** @brief  Get the time signature a clock() returning CLOCK_TRIG_TIMESIG triggered
+        @retval uint8_t Beats per bar: the phrase's (phrase launcher) or the last timebase time signature event played
+    */
+    uint8_t getTriggeredTimeSig();
+
+    /** @brief  Move the play position, also within patterns, and apply the timebase from there on
+        @param  position Postion in clock cycles from start of sequence
+        @note   The tracks and the timebase follow at the next clock (in the audio thread)
+    */
+    void locate(uint32_t position);
+
+    /** @brief  Set a hold point: the sequence stops advancing when it reaches it (the transport runs on)
+        @param  position Clock cycle at which to hold (0xFFFFFFFF: none). Releasing it (another value) goes on
+        @note   Nothing of the clock cycle at the hold point is played until it is released
+    */
+    void setHold(uint32_t position);
+
+    /** @brief  Get the hold point
+        @retval uint32_t Clock cycle of the hold point, 0xFFFFFFFF for none
+    */
+    uint32_t getHold();
+
+    /** @brief  Set a loop: on reaching end the sequence goes on at start
+        @param  start Clock cycle of the loop start
+        @param  end Clock cycle of the loop end (0 or not after start: no loop)
+    */
+    void setLoop(uint32_t start, uint32_t end);
+
     /** @brief  Handle clock signal
         @param  nTime Time (quantity of ticks since tick epoch)
         @param  bSync True to indicate sync pulse, e.g. to sync tracks
@@ -315,9 +348,23 @@ class Sequence {
     Sequence* m_aChildSequences[32];   // List of pointers to sequences in phrase
 
   private:
+    /** @brief  Get the position of a timebase event
+        @param  index Index of the event in the timebase
+        @retval uint32_t Clock cycles from start of sequence, 0xFFFFFFFF if no such event
+        @note   Bars before the first time signature event have the phrase's time signature
+    */
+    uint32_t getTimebaseEventTime(size_t index);
+
     std::vector<Track> m_vTracks;               // Vector of tracks within sequence
     Timebase m_timebase;                        // Timebase map
-    TimebaseEvent* m_pNextTimebaseEvent = NULL; // Pointer to next timebase event or NULL if none.
+    size_t m_nNextTimebaseEvent = 0;            // Index of the next timebase event to play
+    uint32_t m_nNextTimebaseTime = 0xFFFFFFFF;  // Position (clock cycles) of the next timebase event, 0xFFFFFFFF if none
+    float m_fTimebaseTempo = 0.0;               // Tempo of the last timebase tempo event played
+    uint8_t m_nTimebaseTimeSig = 0;             // Time signature of the last timebase time signature event played
+    uint32_t m_nHold = 0xFFFFFFFF;              // Clock cycle at which to hold (0xFFFFFFFF: none)
+    uint32_t m_nLoopStart = 0;                  // Loop start (clock cycle)
+    uint32_t m_nLoopEnd = 0;                    // Loop end (clock cycle, 0: no loop)
+    bool m_bSeek = false;                       // True to position tracks and timebase at m_nPosition on the next clock
     size_t m_nCurrentTrack = 0;                 // Index of track currently being queried for events
     uint32_t m_nPosition = 0;                   // Play position in clock cycles
     uint32_t m_nLength = 0;                     // Length of sequence/phrase in clock cycles => longest track or longest child sequence

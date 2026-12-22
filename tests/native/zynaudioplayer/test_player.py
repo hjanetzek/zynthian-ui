@@ -168,18 +168,15 @@ def test_set_position_clamps_to_the_file(player, wavs):
     assert player.get_position() == 0.0
 
 
-def test_start_after_seeking_while_stopped_plays_from_the_beginning(player, wavs):
-    """Characterization of what the library does today, which looks unintended: get_position() reports the
-    seek target (1.0 s) before playing, but starting playback outputs the file from its beginning (the ramp is
-    ~0.03 here, not ~0.45). Seeking while playing works (previous test). Decide the intended behaviour and
-    flip this test."""
+def test_start_after_seeking_while_stopped_plays_from_there(player, wavs):
+    """Seeking right after load() used to be lost now and then (the file thread overwrote the new SEEKING with LOADING
+    while handling load's own seek): get_position() reported 1.0 s but playback began at the start of the file."""
     player.load(wavs["ramp"].encode())
     player.set_position(1.0)
-    time.sleep(0.3)
-    assert player.get_position() == pytest.approx(1.0, abs=0.05)
+    assert wait_for(lambda: player.get_position() == pytest.approx(1.0, abs=0.05))
     player.play()
     left, _ = player.heard(0.1)
-    assert left < 0.12
+    assert left == pytest.approx(0.45 * 1.05, abs=0.1)     # ~1.0..1.1 s into the file, not ~0.03 (its start)
 
 
 def test_crop_start_and_end_are_stored(player, wavs):
@@ -199,15 +196,14 @@ def test_crop_end_stops_playback_there(player, wavs):
     assert wait_for(lambda: player.state == STOPPED, timeout=2.0)
 
 
-def test_crop_start_does_not_move_where_playback_begins(player, wavs):
-    """Characterization, same behaviour as the seek test above: with the crop start at 0.5 s playback still
-    begins at the start of the file (ramp ~0.03, not ~0.23)."""
+def test_crop_start_moves_where_playback_begins(player, wavs):
+    """Moving the crop start seeks there (same lost-seek race as above, before the fix)."""
     player.load(wavs["ramp"].encode())
     player.set_crop_start_time(0.5)
-    time.sleep(0.3)
+    assert wait_for(lambda: player.get_position() == pytest.approx(0.5, abs=0.05))
     player.play()
     left, _ = player.heard(0.1)
-    assert left < 0.12
+    assert left == pytest.approx(0.45 * 0.55, abs=0.08)    # ~0.5..0.6 s into the file, not ~0.03 (its start)
 
 
 def test_loop_keeps_playing_past_the_end(player, wavs):

@@ -440,7 +440,10 @@ class zynthian_gui_pated_notes(zynthian_gui_pated_base):
 
         # Draw grid and adjust zoom
         self.draw_grid()
-        self.set_grid_zoom(self.zynseq.libseq.getPatternZoom())
+        if self.set_grid_zoom(self.zynseq.libseq.getPatternZoom()):
+            # The zoom changed the number of view rows: center the cursor row again
+            self.selected_cell[1] = int(self.keymap_offset + self.view_rows / 2)
+            self.select_cell()
 
         self.play_canvas.coords("playCursor", 1, 0, 1 + self.step_width, PLAYHEAD_HEIGHT)
         self.set_title()
@@ -689,7 +692,7 @@ class zynthian_gui_pated_notes(zynthian_gui_pated_base):
     def on_grid_drag(self, event):
         if not self.grid_drag_start:
             return
-        if self.grid_drag_count == 0 and abs(event.x - self.grid_drag_start.x) < 2 or \
+        if self.grid_drag_count == 0 and abs(event.x - self.grid_drag_start.x) < 2 and \
                 abs(event.y - self.grid_drag_start.y) < 2:
             # Avoid interpretting tap as drag (especially on V4 touchscreen)
             return

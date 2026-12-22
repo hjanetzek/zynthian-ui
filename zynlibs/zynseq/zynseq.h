@@ -89,19 +89,22 @@ void reset();
 
 /** @brief  Convert binary sequence file to json
     @param  filename Full path and filename
-    @retval const char* State as json string
+    @retval char* State as json string ("{}" on error)
+    @note   The caller owns the string: free it with freeState()
 */
-const char* convertToJson(const char* filename);
+char* convertToJson(const char* filename);
 
 /** @brief  Get sequences and patterns
     @retval state State as json string
+    @note   The caller owns the string: free it with freeState()
 */
-const char* getState();
+char* getState();
 
-/** @brief  Free buffer used to transfer state
-    @note   Should be called after getState
+/** @brief  Free a string returned by getState, getPatternState, convertToJson or convertPattern
+    @param  pState The string (NULL is ignored)
+    @note   Each of these calls returns a new string, so they may be called from several threads at once
 */
-void freeState();
+void freeState(char* pState);
 
 /** @brief  Set state of a pattern
     @param  id Pattern index
@@ -112,9 +115,9 @@ void setPattern(uint32_t id, const char* patn_state);
 /** @brief  Get state of a pattern
     @param  id Pattern index
     @retval const char* Pattern state as json string (same format as setPattern, see pattern.schema.json)
-    @note   Unlike getState, empty patterns are reported too. Call freeState after use
+    @note   Unlike getState, empty patterns are reported too. The caller owns the string: free it with freeState()
 */
-const char* getPatternState(uint32_t id);
+char* getPatternState(uint32_t id);
 
 /** @brief  Set sequences and patterns
     @param  state State as json string
@@ -123,23 +126,12 @@ const char* getPatternState(uint32_t id);
 */
 bool setState(const char* state);
 
-/** @brief  Load sequences and patterns from file
-    @param  filename Full path and filename
-    @retval bool True on success
-    @note   Pass invalid or empty filename to clear sequences (returns false)
-*/
-bool load(const char* filename);
-
 /** @brief  Convert a legacy pattern from binary file
     @param  filename Full path and filename
     @retval char* JSON representation of pattern as c-string or null on error
+    @note   The caller owns the string: free it with freeState()
 */
-const char* convertPattern(const char* filename);
-
-/** @brief  Save sequences and patterns to file
-    @param  filename Full path and filename
-*/
-void save(const char* filename);
+char* convertPattern(const char* filename);
 
 /** @brief  Store current pattern on undo queue
 */
@@ -165,11 +157,6 @@ void setPatternZoom(int16_t zoom);
 
 /** Set pattern zoom */
 int16_t getPatternZoom();
-
-/** @brief  Get horizontal zoom
-    @retval uint16_t Horizontal zoom
-*/
-uint16_t getHorizontalZoom();
 
 // ** Direct MIDI interface **
 
@@ -1060,6 +1047,27 @@ uint32_t getSequencePlayPosition(uint8_t scene, uint8_t phrase, uint8_t sequence
 */
 void setSequencePlayPosition(uint8_t scene, uint8_t phrase, uint8_t sequence, uint32_t clock);
 
+/** @brief  Set a hold point of a sequence: it stops advancing when it reaches it (the transport runs on)
+    @param  scene Index of scene containing sequence
+    @param  phrase Index of phrase containing sequence
+    @param  sequence Index of sequence within phrase
+    @param  clock Clock cycle at which to hold, 0xFFFFFFFF for none (another value releases a hold)
+    @note   Nothing of the clock cycle at the hold point plays until it is released; notes already sounding end
+            at their time. The play position stays at the hold point.
+*/
+void setSequenceHold(uint8_t scene, uint8_t phrase, uint8_t sequence, uint32_t clock);
+
+/** @brief  Get the hold point of a sequence
+    @retval uint32_t Clock cycle, 0xFFFFFFFF for none
+*/
+uint32_t getSequenceHold(uint8_t scene, uint8_t phrase, uint8_t sequence);
+
+/** @brief  Set a loop within a sequence: on reaching end it goes on at start (as a locate)
+    @param  start Clock cycle of the loop start
+    @param  end Clock cycle of the loop end (0: no loop)
+*/
+void setSequenceLoop(uint8_t scene, uint8_t phrase, uint8_t sequence, uint32_t start, uint32_t end);
+
 /** @brief  Get length of sequence in clock cycles
     @param  scene Index of scene containing sequence
     @param  phrase Index of phrase containing sequence
@@ -1183,11 +1191,6 @@ void removeTimeSigEvent(uint8_t scene, uint8_t phrase, uint8_t sequence, uint16_
     @retval uint8_t Time signature in quarter notes (beats per bar)
 */
 uint8_t getTimeSigAt(uint8_t scene, uint8_t phrase, uint8_t sequence, uint16_t bar);
-
-/** @brief  Get sequence currently in MIDI learn mode
-    @retval uint32_t Index of sequence
-*/
-uint8_t getMidiLearnSequence();
 
 /** @brief  Set the pattern editor sequence
     @param  scene Index of scene
@@ -1363,6 +1366,17 @@ void updateJackPosition();
     @note   Tempo is saved with song but tempo map events override this
 */
 void setTempo(double tempo);
+
+/** @brief  Set a factor on the tempo (e.g. 0.5: half speed), also on tempo changes of sequences
+    @param  factor 0.1 .. 4.0 (1.0: the tempo as set)
+    @note   getTempo() reports the tempo as set (without the factor)
+*/
+void setTempoFactor(float factor);
+
+/** @brief  Get the tempo factor
+    @retval float Factor on the tempo
+*/
+float getTempoFactor();
 
 /** @brief  Get transport tempo
     @retval double Tempo in beats per minute

@@ -6,6 +6,11 @@ The library keeps global state (one JACK client, one sequence manager), so it is
 """
 
 import ctypes
+import os
+import shutil
+import subprocess
+import types
+from pathlib import Path
 
 import pytest
 
@@ -16,6 +21,7 @@ CLIENT = "zyntest_seq"
 u8, u16, u32 = ctypes.c_uint8, ctypes.c_uint16, ctypes.c_uint32
 i8, i32 = ctypes.c_int8, ctypes.c_int32
 flt, dbl, boolean, cstr = ctypes.c_float, ctypes.c_double, ctypes.c_bool, ctypes.c_char_p
+sz = ctypes.c_size_t
 SEQ = [u8, u8, u8]  # (scene, phrase, sequence)
 
 # name: (restype, argtypes). ctypes passes ints as C int and floats wrongly unless declared.
@@ -94,6 +100,31 @@ SIGNATURES = {
     "setSequenceTempo": (None, SEQ + [flt]),
     "getSequenceTempo": (flt, SEQ),
     "stop": (None, []),
+    # scenes, phrases, timebase, play position (arranger songs)
+    "getNumScenes": (u8, []),
+    "insertPhrase": (None, [u8, u8]),
+    "getNumPhrases": (u8, [u8]),
+    "removeTrackFromSequence": (None, SEQ + [u32]),
+    "getPatternAt": (u32, SEQ + [u32, u32]),
+    "addTempoEvent": (None, SEQ + [flt, u16, u16]),
+    "addTimeSigEvent": (None, SEQ + [u16, u8]),
+    "getTempoAt": (flt, SEQ + [u16, u16]),
+    "getTimeSigAt": (u8, SEQ + [u16]),
+    "setSequencePlayPosition": (None, SEQ + [u32]),
+    "getSequencePlayPosition": (u32, SEQ),
+    "setSequenceGroup": (None, SEQ + [u8]),
+    "getSequenceGroup": (u8, SEQ),
+    "setSequenceFollowAction": (None, SEQ + [u8]),
+    "getSequenceFollowAction": (u8, SEQ),
+    "setSequenceFollowParam": (None, SEQ + [ctypes.c_int16]),
+    "getSequenceFollowParam": (ctypes.c_int16, SEQ),
+    "getBpb": (u8, []),
+    "getPlayingSequences": (sz, []),
+    "setSequenceHold": (None, SEQ + [u32]),
+    "getSequenceHold": (u32, SEQ),
+    "setSequenceLoop": (None, SEQ + [u32, u32]),
+    "setTempoFactor": (None, [flt]),
+    "getTempoFactor": (flt, []),
 }
 
 # play states and sequence modes (constants.h)
@@ -132,3 +163,32 @@ def seq(zynseq):
     zynseq.reset()
     zynseq.setTempo(120.0)
     return zynseq
+
+
+@pytest.fixture(scope="session")
+def zynseq_asan(tmp_path_factory):
+    """libzynseq.so built with AddressSanitizer, for a child process that races its threads: ``lib`` (pass it as
+    ZYNTHIAN_TEST_ZYNSEQ_LIB) and ``env`` (the ASan runtime preloaded into the child's Python). The sources are
+    compiled in parallel, Release-like (-O1)."""
+    cxx = shutil.which("c++") or shutil.which("g++")
+    if cxx is None:
+        pytest.skip("no C++ compiler")
+    runtime = subprocess.run([cxx, "-print-file-name=libasan.so"], capture_output=True, text=True).stdout.strip()
+    if not os.path.isabs(runtime):
+        pytest.skip("no AddressSanitizer runtime")
+    src = Path(__file__).resolve().parents[3] / "zynlibs" / "zynseq"
+    out = tmp_path_factory.mktemp("zynseq-asan")
+    flags = ["-std=c++17", "-O1", "-g", "-fPIC", "-fsanitize=address", "-fno-omit-frame-pointer"]
+    sources = sorted(src.glob("*.cpp"))
+    objs = [out / f"{cpp.stem}.o" for cpp in sources]
+    builds = [subprocess.Popen([cxx, *flags, "-c", str(cpp), "-o", str(obj)], stderr=subprocess.PIPE, text=True)
+              for cpp, obj in zip(sources, objs)]
+    for build in builds:
+        if build.wait(timeout=300):
+            pytest.fail(f"build failed:\n{build.stderr.read()}")
+    lib = out / "libzynseq.so"
+    res = subprocess.run([cxx, "-shared", "-fsanitize=address", "-o", str(lib), *map(str, objs), "-ljack",
+                          "-lpthread"], capture_output=True, text=True)
+    if res.returncode:
+        pytest.fail(f"link failed:\n{res.stderr}")
+    return types.SimpleNamespace(lib=lib, env={"LD_PRELOAD": runtime, "ASAN_OPTIONS": "detect_leaks=0:halt_on_error=1"})

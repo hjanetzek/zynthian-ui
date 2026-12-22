@@ -456,19 +456,23 @@ def test_key_events_carry_the_held_modifiers():
 
 # --- LEDs ---------------------------------------------------------------------------------------------------
 
-def test_keypad_leds_give_the_wsled_state_while_clients_are_connected(app):
+def test_keypad_leds_send_the_wsled_state_while_subscribed(app):
     sm = SimpleNamespace(audio_recorder=SimpleNamespace(rec_proc=None), status_audio_player=False)
+    sent = []
     ui = SimpleNamespace(state_manager=sm, current_screen="main_menu", screen_history=[], alt_mode=False,
-                         _screen_obj=lambda name: None, _overlay_shown=lambda: False, websocket_clients={})
+                         _screen_obj=lambda name: None, _overlay_shown=lambda: False,
+                         wsled_state_subscribed=False, cb_wsled_state=sent.append)
     leds = KeypadLeds(ui)
     leds._timer.stop()
     leds.update()
-    assert leds.last_wsled_state == "" and not leds.wsled_state_changed
-    ui.websocket_clients[1] = {"id": 1}
+    assert leds.last_wsled_state == "" and sent == []
+    ui.wsled_state_subscribed = True
     leds.update()
     # As the Tk UI's (zynthian_wsleds_v5touch) on the main menu
     assert leds.last_wsled_state == "G,B,B,B,B,B,B,B,B,B,B,B,B,G,Y,R,Y,Y,Y,B"
-    assert leds.wsled_state_changed
+    assert sent == [leds.last_wsled_state]
+    leds.update()
+    assert len(sent) == 1  # unchanged: not sent again
 
 
 def test_malformed_zynpot_and_zynswitch_cuias_are_dropped():

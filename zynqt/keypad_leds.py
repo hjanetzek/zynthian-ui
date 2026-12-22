@@ -178,7 +178,6 @@ class KeypadLeds(QObject):
                               str(self.wscolor_red): "R", str(self.wscolor_orange): "O",
                               str(self.wscolor_yellow): "Y", str(self.wscolor_purple): "P"}
         self.last_wsled_state = ""
-        self.wsled_state_changed = False
         self._timer = QTimer(self, interval=100)
         self._timer.timeout.connect(self._update)
         self._timer.start()
@@ -251,11 +250,14 @@ class KeypadLeds(QObject):
             colors[LED2BUTTON[i]] = c
             alts[LED2BUTTON[i]] = c == self.wscolor_alt
             lit[LED2BUTTON[i]] = c not in (self.wscolor_default, self.wscolor_off)
-        if getattr(ui, "websocket_clients", None):
+        # While someone is subscribed to the "wsled_state" stream (the websocket mixin's
+        # wsled_state_subscribed): a changed state goes out through cb_wsled_state(), which queues
+        # it for the sender thread (no thread polls the LED state since upstream's 9db46e204)
+        if getattr(ui, "wsled_state_subscribed", False):
             state = ",".join(self.wscolors_dict.get(str(c), "0") for c in w)
             if state != self.last_wsled_state:
                 self.last_wsled_state = state
-                self.wsled_state_changed = True
+                ui.cb_wsled_state(state)
         fn = self._function_labels(screen, cur, alt)
         if colors != self._colors or alts != self._alt or fn != self._fn:
             self._colors = colors

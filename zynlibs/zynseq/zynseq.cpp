@@ -66,6 +66,10 @@ static std::atomic<zynring*> g_pRecordRingReq{nullptr}; // the ring setRecordRin
 static zynring* g_pRecordRing = nullptr;    // the ring the process callback reads (that thread only)
 static std::atomic<uint32_t> g_nRecordRingRead{0};  // records taken from the ring (diagnostics, tests)
 static std::atomic<uint32_t> g_nRecordRingStale{0}; // records older than the router's last cycle (clamped to its start)
+// The recording offset per input (zmip, zynring_midi::zmip), in frames: how much earlier than the router stamped
+// them that input's events were played (a device's latency, a loop through zynthian: setRecordOffset). The process
+// callback subtracts it from a record's frame before it maps it to the sequence position. Relaxed atomics: no lock
+static std::atomic<uint32_t> g_anRecordOffset[RECORD_OFFSET_ZMIPS];
 jack_port_t* g_pClockInputPort;       // Pointer to the JACK MIDI clock input port
 jack_port_t* g_pOutputPort;           // Pointer to the JACK MIDI output port
 jack_port_t* g_pClockOutputPort;      // Pointer to the JACK MIDI clock output port
@@ -434,7 +438,9 @@ static bool setSceneLocked(uint8_t scene);
 */
 static uint32_t recordPosition(Sequence* pSequence, double dTicks) {
     int64_t nP0 = pSequence->getPlayPosition();
-    int64_t nPos = nP0 + int64_t(std::floor(dTicks));
+    // (a frame's tolerance: the ticks' frames are truncated, so an event at a tick's frame, e.g. zynseq's own
+    // note played back to it, can be a fraction of a frame before the tick and would floor to the tick before)
+    int64_t nPos = nP0 + int64_t(std::floor(dTicks + 1.0 / g_dFramesPerTick));
     int64_t nStart = 0;
     int64_t nEnd = pSequence->getLength();
     int64_t nLoopEnd = pSequence->getLoopEnd();
@@ -596,6 +602,32 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
     laneCtx.frame = nNow32;
     laneCtx.startFrames = g_nSampleRate * LANE_START_MS / 1000;
     laneRecordBeginCycle(laneCtx);
+    // The recording's start (real-time capture or lane punch, the sequence playing, not waiting to start): the
+    // frame of the first tick of its first cycle; a sequence that started playing since the last cycle (recording
+    // armed before): the frame it started at (its position then, read while it was stopped or waiting). An event
+    // an input's recording offset moves to before it is clamped to it (the first pass, a one-shot pattern: no
+    // wrap to the pattern's end); later, across the loop point, it wraps (recordPosition)
+    static bool s_bRecStarted = false;
+    static int64_t s_nRecStartFrame = 0;
+    static uint32_t s_nRecStartPos = 0;   // the sequence position there
+    static int64_t s_nPosBeforePlay = -1; // the sequence's position in the last cycle it didn't play, -1: it played
+    uint8_t nRecPlayState = pRecSequence ? pRecSequence->getPlayState() : STOPPED;
+    bool bRecStarting = bRecPlaying && nRecPlayState == STARTING;
+    if (!(laneCtx.recording || laneCtx.overdub) || !bRecPlaying)
+        s_bRecStarted = false;
+    else if (!s_bRecStarted && !bRecStarting) {
+        s_bRecStarted = true;
+        double dStart = dFirstTickFrame;
+        s_nRecStartPos = pRecSequence->getPlayPosition();
+        int64_t nPlayed = s_nPosBeforePlay < 0 ? -1 : int64_t(s_nRecStartPos) - s_nPosBeforePlay;
+        if (nPlayed > 0 && nPlayed * g_dFramesPerTick <= 4.0 * nFrames) {
+            dStart -= nPlayed * g_dFramesPerTick;
+            s_nRecStartPos = uint32_t(s_nPosBeforePlay);
+        }
+        s_nRecStartFrame = int64_t(nNow) + int64_t(std::ceil(dStart));
+    }
+    s_nPosBeforePlay = (pRecSequence && (nRecPlayState == STOPPED || nRecPlayState == STARTING))
+                           ? int64_t(pRecSequence->getPlayPosition()) : -1;
     for (; nRingIdx != nRingEnd; ++nRingIdx) {
         const zynring_midi* pRec = (const zynring_midi*)zynring_at(g_pRecordRing, nRingIdx);
         g_nRecordRingRead.fetch_add(1, std::memory_order_relaxed);
@@ -609,10 +641,20 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
             g_nRecordRingStale.fetch_add(1, std::memory_order_relaxed);
         }
         const uint8_t* pMsg = pRec->data;
-        // The sequence position at the event's frame (lane recording, real-time capture)
+        // The sequence position at the event's frame (lane recording, real-time capture), less the input's
+        // recording offset (frames: also more than a period). Waiting to start: the start; before the recording's
+        // start: clamped to it
         if (bRecPlaying) {
-            laneCtx.pos = recordPosition(pRecSequence, (double(nRecFrame) - dFirstTickFrame) / g_dFramesPerTick);
-            laneCtx.frame = pRec->frame;
+            uint32_t nOffset = g_anRecordOffset[pRec->zmip].load(std::memory_order_relaxed);
+            int64_t nEvFrame = int64_t(nNow) + nRecFrame - int64_t(nOffset);
+            if (bRecStarting)
+                laneCtx.pos = pRecSequence->getPlayPosition();
+            else if (s_bRecStarted && nEvFrame < s_nRecStartFrame) {
+                nEvFrame = s_nRecStartFrame;
+                laneCtx.pos = s_nRecStartPos;
+            } else
+                laneCtx.pos = recordPosition(pRecSequence, (double(nEvFrame - int64_t(nNow)) - dFirstTickFrame) / g_dFramesPerTick);
+            laneCtx.frame = uint32_t(nEvFrame);
             uint8_t nCmd = pMsg[0] & 0xF0;
             if (nCmd == 0xA0 || nCmd == 0xB0 || nCmd == 0xD0 || nCmd == 0xE0)
                 laneRecordExpression(laneCtx, pRec->zmip, pRec->flags, pMsg, pRec->size);
@@ -664,6 +706,8 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
 
             // Real Time Capture (while playing)
             if (nPlayState) {
+                // CCs and the pedal at the event's step (its frame less the input's offset), as the notes
+                nStep = laneCtx.pos / g_pPattern->getClocksPerStep();
                 // Note on event: a tracker per held note, keyed by (input, channel, note), so an MPE device's member
                 // channels and two devices stay apart (lanerecord.h)
                 if (nCommand == MIDI_NOTE_ON && nNum2 > 0) {
@@ -2733,6 +2777,19 @@ int setRecordRing(void* ring) {
     }
     g_pRecordRingReq.store(pRing, std::memory_order_release); // the process callback attaches it
     return 0;
+}
+
+void setRecordOffset(uint8_t zmip, uint32_t frames) {
+    if (frames > RECORD_OFFSET_MAX_FRAMES)
+        frames = RECORD_OFFSET_MAX_FRAMES;
+    g_anRecordOffset[zmip].store(frames, std::memory_order_relaxed);
+}
+
+uint32_t getRecordOffset(uint8_t zmip) { return g_anRecordOffset[zmip].load(std::memory_order_relaxed); }
+
+void resetRecordOffsets() {
+    for (auto& a : g_anRecordOffset)
+        a.store(0, std::memory_order_relaxed);
 }
 
 int getRecordRingInfo(uint32_t* read, uint32_t* stale) {

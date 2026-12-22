@@ -401,6 +401,26 @@ void* getLaneRing();
 */
 int setRecordRing(void* ring);
 
+// The recording offset's inputs (zynring_midi::zmip: any uint8) and its maximum (frames: 1 s at 192 kHz)
+#define RECORD_OFFSET_ZMIPS 256
+#define RECORD_OFFSET_MAX_FRAMES 192000
+
+/** @brief  An input's recording offset: its events were played this much earlier than the router stamped them
+            (an external device's latency, a loop through zynthian's own processors: zynautoconnect sets both).
+            Real-time capture and lane recording place an event at its frame less the offset; an event moved
+            before the recording's start is clamped to it, later passes wrap across the loop point. Step entry
+            has no timing (no offset). RT-safe (an atomic per input), any thread
+    @param  zmip The router's input (zynring_midi::zmip)
+    @param  frames The offset in frames (at most RECORD_OFFSET_MAX_FRAMES)
+*/
+void setRecordOffset(uint8_t zmip, uint32_t frames);
+
+/** @brief  An input's recording offset in frames */
+uint32_t getRecordOffset(uint8_t zmip);
+
+/** @brief  Every input's recording offset back to 0 */
+void resetRecordOffsets();
+
 /** @brief  The step ring's counters (diagnostics, tests)
     @param  read Records taken from the ring so far (may be NULL)
     @param  stale Records older than the router's last cycle, clamped to its start (may be NULL)

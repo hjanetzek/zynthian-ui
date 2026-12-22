@@ -348,6 +348,11 @@ class zynseq(zynthian_engine):
             self.libseq.setRecordRing.restype = ctypes.c_int
             self.libseq.getRecordRingInfo.argtypes = [ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32)]
             self.libseq.getRecordRingInfo.restype = ctypes.c_int
+            # The recording offset per input (zynautoconnect: a device's own, a loop through zynthian)
+            self.libseq.setRecordOffset.argtypes = [ctypes.c_uint8, ctypes.c_uint32]
+            self.libseq.setRecordOffset.restype = None
+            self.libseq.getRecordOffset.argtypes = [ctypes.c_uint8]
+            self.libseq.getRecordOffset.restype = ctypes.c_uint32
 
             self.PPQN = self.libseq.getPPQN()
             self.libseq.init(bytes("zynseq", "utf-8"))
@@ -414,6 +419,18 @@ class zynseq(zynthian_engine):
         if not self.libseq:
             return -1
         return self.libseq.setRecordRing(ring or None)
+
+    def set_record_offset(self, zmip, frames):
+        """An input's recording offset (frames, >= 0): real-time capture and lane recording place its events this
+        much earlier than the router stamped them (zynautoconnect.apply_record_offsets)"""
+        if self.libseq:
+            self.libseq.setRecordOffset(int(zmip), max(0, int(frames)))
+
+    def get_record_offset(self, zmip):
+        """An input's recording offset in frames (what zynseq applies)"""
+        if not self.libseq:
+            return 0
+        return int(self.libseq.getRecordOffset(int(zmip)) or 0)
 
     def start_lane_recorder(self):
         """The lane recording worker (lanerecord.py: the curves recorded with the notes, MPE expression, lane punch),

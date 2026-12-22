@@ -424,6 +424,7 @@ static _Atomic uint32_t lane_att_ack;                   /* the generation the ca
 static zynlanes_ring* lr_ring = NULL;                  /* the callback's */
 static int lr_cursor = -1;                             /* its cursor */
 static uint32_t lr_gen;                                /* its attachment's generation */
+static atomic_int offline_busy;                        /* an offline cycle runs (on another thread maybe) */
 static _Atomic uint32_t lr_resumed;                    /* the callback found its cursor evicted (records lost) */
 static uint32_t lr_prev, lr_cur, lr_end;               /* the last cycle's records, this cycle's, the end */
 static uint32_t lr_nframes_prev, lr_nframes;           /* the last cycle's period, this one's */
@@ -2130,7 +2131,7 @@ static inline int lanes_channel(const t_zm* tz) {
 /* The cycle's start: the ring attached or detached, the last cycle's records released (their misses
    counted), this cycle's taken (the producer ran before us in this cycle) */
 static void lanes_cycle(const table* t, uint32_t nframes) {
-    const lane_att* att = atomic_load_explicit(&lane_att_req, memory_order_acquire);
+    const lane_att* att = atomic_load(&lane_att_req);
     uint32_t gen = att ? att->gen : 0;
     if (gen != lr_gen) {
         /* another attachment (its cursor claimed at the write index then: records before are stale) */
@@ -3748,7 +3749,7 @@ int zynmod_set_lane_ring(void* ring) {
     att->gen = ++lane_att_gen ? lane_att_gen : ++lane_att_gen;
     lane_att old = lane_cfg;
     lane_cfg = *att;
-    atomic_store_explicit(&lane_att_req, att, memory_order_release);
+    atomic_store(&lane_att_req, att);       /* (seq_cst: against offline_busy below) */
     if (client) {
         /* the callback takes it: then the old ring isn't read any more and may go once this returns */
         for (int i = 0; i < 1000 && atomic_load(&lane_att_ack) != att->gen; ++i) {
@@ -3757,8 +3758,14 @@ int zynmod_set_lane_ring(void* ring) {
         }
         if (atomic_load(&lane_att_ack) != att->gen)
             fprintf(stderr, "zynmod: the callback didn't take the clip lanes ring within 1 s\n");
+    } else {
+        /* offline the callback runs in zynmod_offline_process (the caller's thread, or another one: the stress
+           test): a cycle that runs now may still read the old ring; the next one takes the new attachment */
+        for (int i = 0; i < 1000 && atomic_load(&offline_busy); ++i) {
+            struct timespec ts = {0, 100000};
+            nanosleep(&ts, NULL);
+        }
     }
-    /* (offline the callback runs in zynmod_offline_process, on the caller's thread) */
     if (old.ring)
         zynring_unclaim(&old.ring->hdr, old.cursor);
     pthread_mutex_unlock(&cfg_lock);
@@ -4449,7 +4456,9 @@ float* zynmod_offline_target_buffer(int slot) {
 int zynmod_offline_process(uint32_t nframes) {
     if (!offline || !initialised || nframes > offline_max_frames)
         return -1;
+    atomic_store(&offline_busy, 1);
     run_cycle(nframes, offline_frame);
+    atomic_store(&offline_busy, 0);
     offline_frame += nframes;
     return 0;
 }

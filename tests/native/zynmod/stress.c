@@ -86,6 +86,9 @@ int main(int argc, char** argv) {
     zynmod_set_monitor_interval(64);
     pthread_t th, lth;
     zynlanes_init(&lane_ring);
+    /* (the watchdog off: this producer loops far faster than the cycles; an eviction while the reader reads
+       lets the producer overwrite records under it, a race of the eviction itself, zynring.h) */
+    zynring_set_stall_cycles(&lane_ring.hdr, 0);
     pthread_create(&th, NULL, rt_thread, NULL);
     pthread_create(&lth, NULL, lane_thread, NULL);
     int srcs[64], tgts[128], binds[512], zms[32], midis[16], exps[4];

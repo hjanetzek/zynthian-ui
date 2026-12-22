@@ -518,3 +518,131 @@ def test_a_route_on_all_channels_passes_one_input_whole(router, lib):
         lib.zmip_set_flag_active_chain(0, 1)
         lib.zmip_set_flag_active_chain(1, 1)
         lib.set_active_chain(-1)
+
+
+# --- the output rings (zmop_get_out_ring: what goes to a chain zmop's JACK output, frame-stamped, with its source,
+# for zynsmf's recording) ----------------------------------------------------------------------------------------
+from tests.native.stepring import out_ring_address
+
+
+@pytest.fixture
+def out_ring(router, lib):
+    """The output ring of chain zmop 1, a reader attached; chain 1 on MIDI channel 2, multitimbral inputs"""
+    reader = RingReader(out_ring_address(lib, 1))
+    reader.attach()
+    lib.zmip_set_flag_active_chain(0, 0)
+    lib.zmop_set_midi_chan(1, 2)
+    try:
+        yield reader
+    finally:
+        reader.detach()
+        lib.zmip_set_flag_active_chain(0, 1)
+        lib.zmop_reset_note_range_transpose(1)
+
+
+def test_the_chain_zmops_have_an_output_ring_the_others_none(router, lib):
+    addresses = [out_ring_address(lib, i) for i in range(17)]
+    assert all(addresses) and len(set(addresses)) == 17
+    assert addresses[0] != step_ring_address(lib)
+    for izmop in (-1, 17, lib.zmop_get_step_index(), 18, 19, 42, 43):
+        assert out_ring_address(lib, izmop) is None, izmop
+    pushed, dropped = ctypes.c_uint32(), ctypes.c_uint32()
+    assert lib.zmop_get_out_ring_info(17, ctypes.byref(pushed), ctypes.byref(dropped)) == -1
+    assert lib.zmop_get_out_ring_info(1, ctypes.byref(pushed), ctypes.byref(dropped)) == 0
+
+
+def test_an_output_ring_without_a_reader_gets_no_records(router, lib):
+    router.listen("ch1")
+    lib.zmip_set_flag_active_chain(0, 0)
+    lib.zmop_set_midi_chan(1, 2)
+    reader = RingReader(out_ring_address(lib, 1))
+    reader.detach()
+    pushed = reader.hdr.pushed
+    assert router.send(note_on(2)) == {"ch1": [bytes(note_on(2))]}
+    assert reader.hdr.pushed == pushed
+    lib.zmip_set_flag_active_chain(0, 1)
+
+
+def test_an_unconnected_chain_output_fills_its_ring_at_the_frames_with_the_source(router, lib, out_ring):
+    """ch1_out has no JACK connection: with a reader the router still processes it; the step ring is not involved"""
+    router.listen("ch0")
+    got, frames = ring_send(router, out_ring, note_on(2, 64, 90), [CC | 2, 74, 33], note_off(2, 64))
+    assert got == [(frames[0], 0, 0, bytes(note_on(2, 64, 90))), (frames[1], 0, 0, bytes([CC | 2, 74, 33])),
+                   (frames[2], 0, 0, bytes(note_off(2, 64)))]
+    pushed, dropped = ctypes.c_uint32(), ctypes.c_uint32()
+    assert lib.zmop_get_out_ring_info(1, ctypes.byref(pushed), ctypes.byref(dropped)) == 1
+    assert pushed.value >= 3 and dropped.value == 0
+
+
+def test_the_ring_gets_what_the_jack_output_gets(router, lib, out_ring):
+    """The zmop's channel filter, note range and transpose apply; the connected port's output is unchanged. SysEx
+    (here enabled for the input) goes to the port only: a record holds 8 bytes"""
+    router.listen("ch1")
+    lib.zmop_set_note_range_transpose(1, 40, 80, 1, 2)      # notes 40..80, +14 semitones
+    lib.zmip_set_flag_sysex(0, 1)
+    try:
+        router.rec.clear()
+        got, frames = ring_send(router, out_ring, note_on(2, 60), note_on(3, 61), note_on(2, 90), note_off(2, 60),
+                                [PROG | 2, 5], [0xF0, 0x7D, 0x01, 0xF7])
+    finally:
+        lib.zmip_set_flag_sysex(0, 0)
+    expected = [bytes(note_on(2, 74)), bytes(note_off(2, 74)), bytes([PROG | 2, 5])]
+    assert [d for _, d in router.rec.midi["ch1"]] == expected + [bytes([0xF0, 0x7D, 0x01, 0xF7])]
+    assert got == [(frames[0], 0, 0, expected[0]), (frames[3], 0, 0, expected[1]), (frames[4], 0, 0, expected[2])]
+
+
+def test_active_chain_mode_translates_the_channel_in_the_ring_too(router, lib, out_ring):
+    router.listen("ch0")
+    lib.zmip_set_flag_active_chain(0, 1)
+    lib.set_active_chain(1)
+    got, _ = ring_send(router, out_ring, note_on(9, 62))
+    assert [g[3] for g in got] == [bytes(note_on(2, 62))]
+    lib.set_active_chain(0)
+    assert ring_send(router, out_ring, note_on(9, 62))[0] == []
+
+
+def test_each_record_carries_its_input(router, lib, out_ring):
+    """Two devices into one chain: the source zmip per record (an input's recording offset), MPE flags as in the
+    step ring"""
+    from tests.jacktest import MidiSource
+    router.listen("ch0")
+    dev = MidiSource(router.server, "zyntest_out_ring_dev1")
+    dev.activate()
+    dev.client.connect(dev.port, "ZynMidiRouter:dev1_in")
+    lib.zmip_set_flag_active_chain(1, 0)
+    try:
+        router._connect_input("dev0_in")
+        out_ring.drain()
+        start = router.runner.frame_time + 512
+        router.src.schedule([(start, bytes(note_on(2, 60)))])
+        dev.schedule([(start + 50, bytes(note_on(2, 61)))])
+        router.runner.run(FRAMES_PER_SEND)
+        assert out_ring.drain() == [(start, 0, 0, bytes(note_on(2, 60))), (start + 50, 1, 0, bytes(note_on(2, 61)))]
+        assert lib.zmip_set_mpe_zones(1, 15, 0) == 1
+        dev.schedule([(router.runner.frame_time + 512, bytes(note_on(2, 63)))])
+        router.runner.run(FRAMES_PER_SEND)
+        assert [(g[1], g[2]) for g in out_ring.drain()] == [(1, ZYNRING_MIDI_MPE)]
+    finally:
+        dev.close()
+        lib.zmip_set_mpe_zones(1, 0, 0)
+        lib.zmip_set_flag_active_chain(1, 1)
+
+
+def test_direct_sends_to_a_chain_reach_its_ring_without_a_source(router, lib, out_ring):
+    router.listen("ch0")
+    out_ring.drain()
+    assert lib.zmop_send_note_on(1, 2, 70, 80) == 1
+    router.runner.run(FRAMES_PER_SEND)
+    got = out_ring.drain()
+    assert [(g[1], g[3]) for g in got] == [(ZYNRING_MIDI_NO_ZMIP, bytes(note_on(2, 70, 80)))]
+
+
+def test_only_the_reader_zmops_ring_is_written(router, lib, out_ring):
+    router.listen("ch0")
+    lib.zmop_set_midi_chan(0, 2)
+    other = RingReader(out_ring_address(lib, 0))
+    other.detach()
+    pushed = other.hdr.pushed
+    got, _ = ring_send(router, out_ring, note_on(2, 66))
+    assert [g[3] for g in got] == [bytes(note_on(2, 66))]
+    assert other.hdr.pushed == pushed

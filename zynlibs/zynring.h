@@ -19,7 +19,8 @@
  *
  * zynring_midi: a frame-stamped MIDI record (16 bytes): the JACK frame time, the source input (zmip),
  * flags and up to 8 data bytes (a MIDI 1.0 message without SysEx, or a MIDI 2.0 UMP message of up
- * to 64 bits). The first user: ZynMidiRouter's step_out tap for zynseq (zmop_get_step_ring()).
+ * to 64 bits). The users: ZynMidiRouter's step_out tap for zynseq (zmop_get_step_ring()) and its chain
+ * zmops' output rings for zynsmf's recording (zmop_get_out_ring()).
  *
  * The master copy is zyncoder's zynring.h; zynthian-ui keeps an identical copy in zynlibs/zynring.h
  * (a test compares them): keep the two the same, a layout change bumps ZYNRING_VERSION.

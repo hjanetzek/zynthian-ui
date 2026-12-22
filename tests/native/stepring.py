@@ -1,6 +1,6 @@
-"""A Python reader of zynring.h's MIDI ring (the router's step ring, zmop_get_step_ring()), for tests: the
-header and the 16-byte records read through ctypes at the ring's address. Use it only while the producer is
-idle (between the freewheel runs of a test), it is no RT consumer."""
+"""A Python reader of zynring.h's MIDI rings (the router's step ring, zmop_get_step_ring(), and its output rings,
+zmop_get_out_ring()), for tests: the header and the 16-byte records read through ctypes at the ring's address.
+Use it only while the producer is idle (between the freewheel runs of a test), it is no RT consumer."""
 
 import ctypes
 
@@ -29,6 +29,13 @@ def step_ring_address(lib):
     lib.zmop_get_step_ring.restype = ctypes.c_void_p
     lib.zmop_get_step_ring.argtypes = []
     return lib.zmop_get_step_ring()
+
+
+def out_ring_address(lib, izmop):
+    """libzyncore's output ring of a chain zmop (None for another zmop)"""
+    lib.zmop_get_out_ring.restype = ctypes.c_void_p
+    lib.zmop_get_out_ring.argtypes = [ctypes.c_int]
+    return lib.zmop_get_out_ring(izmop)
 
 
 class RingReader:

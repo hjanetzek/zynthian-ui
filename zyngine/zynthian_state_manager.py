@@ -1142,6 +1142,8 @@ class zynthian_state_manager:
                     for slot in state["chains"][id]["slots"]:
                         for proc in slot.keys():
                             procs.append(proc)
+                    # (a MIDI-out chain's MPE device: the owner of its per-voice targets)
+                    procs.append(mpe_device_id(int(id)))
             for zs3 in list(state["zs3"]):
                 if zs3 != "zs3-0":
                     del state["zs3"][zs3]
@@ -2172,6 +2174,14 @@ class zynthian_state_manager:
 
         return zs3_state
 
+    def _target_owner_exists(self, proc_id):
+        """A binding's target owner is there: a processor, or a MIDI-out chain's MPE device (its chain)"""
+        proc_id = int(proc_id)
+        if proc_id in self.chain_manager.processors:
+            return True
+        cid = mpe_device_chain_id(proc_id)
+        return cid is not None and cid in self.chain_manager.chains
+
     def purge_zs3(self):
         """Remove non-existant chains and processors from ZS3 state"""
 
@@ -2192,7 +2202,7 @@ class zynthian_state_manager:
                         del state["chains"][chain_id]
             if "modulation" in state:
                 state["modulation"]["bindings"] = [b for b in state["modulation"].get("bindings", [])
-                                                   if int(b["target"][0]) in self.chain_manager.processors]
+                                                   if self._target_owner_exists(b["target"][0])]
                 if "cv_bases" in state["modulation"]:
                     state["modulation"]["cv_bases"] = {
                         k: v for k, v in state["modulation"]["cv_bases"].items()

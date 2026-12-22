@@ -298,3 +298,18 @@ def test_the_per_note_page_of_a_midi_out_chain(world, manager, renderer, out_cha
     opts[labels.index("☐ Members: 24 semitones")][1]()
     opts[labels.index("☐ Master: 12 semitones")][1]()
     assert calls == [(3, {"bend_range": 24}), (3, {"master_bend_range": 12})]
+
+
+def test_saving_keeps_the_devices_bindings():
+    """purge_zs3 (a snapshot save) keeps a binding whose target is a MIDI-out chain's MPE device while
+    its chain is there, and drops it with the chain"""
+    from zyngine.zynthian_state_manager import zynthian_state_manager as SM
+    sm = types.SimpleNamespace(chain_manager=types.SimpleNamespace(processors={1: object()}, chains={3: object()},
+                                                                   active_chain=types.SimpleNamespace(chain_id=3)))
+    sm._target_owner_exists = types.MethodType(SM._target_owner_exists, sm)
+    sm.zs3 = {"zs3-0": {"active_chain": 3, "modulation": {"bindings": [
+        {"source": "zm:1:out", "target": [-1003, "mpe:pressure"]},
+        {"source": "zm:1:out", "target": [-1004, "mpe:pressure"]},
+        {"source": "zm:1:out", "target": [1, "x"]}, {"source": "zm:1:out", "target": [2, "x"]}]}}}
+    SM.purge_zs3(sm)
+    assert [b["target"][0] for b in sm.zs3["zs3-0"]["modulation"]["bindings"]] == [-1003, 1]

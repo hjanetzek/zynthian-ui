@@ -27,21 +27,23 @@ import os
 import re
 import sys
 import copy
-import signal
+import base64
 import shutil
+import tempfile
+import signal
 import logging
 import traceback
 from time import sleep
 #from datetime import datetime
-from threading import Thread, Condition, RLock, Timer
+from threading import Condition, Event, RLock, Thread, Timer
 from collections import deque
 from time import monotonic
-from subprocess import Popen, check_output, STDOUT, PIPE
+from subprocess import Popen, check_output, run, STDOUT, PIPE, DEVNULL, TimeoutExpired
 
 import zynautoconnect
 from zyncoder.zyncore import lib_zyncore
 import zyngine.zynthian_lv2 as zynthian_lv2
-from zyngine.zynthian_engine import zynthian_engine
+from zyngine.zynthian_engine import zynthian_engine, PROC_KILL_TIMEOUT
 from zyngine.zynthian_engine_prefs import engine_prefs
 from zyngine.zynthian_controller import zynthian_controller
 from zyngine.ctrlinfo import *
@@ -203,25 +205,75 @@ class zynthian_engine_jalv_base(zynthian_engine):
             self.proc = None
         return exit_code
 
+    # Seconds a jalv gets to end after SIGTERM before SIGKILL. zynthian's jalv ends in a few
+    # ms (its quick exit; a Pi: ~0.1 s) and gives up by itself after 2 s if the plugin is stuck
+    # (status 3), so this is only for older jalvs and hangs.
+    JALV_STOP_TIMEOUT = 3.0
+    JALV_EXIT_TIMED_OUT = 3  # jalv's exit status when its exit timed out (plugin stuck)
+
+    @classmethod
+    def jalv_status_text(cls, rc):
+        if rc is None:
+            return "still running"
+        if rc < 0:
+            try:
+                return f"signal {signal.Signals(-rc).name}"
+            except ValueError:
+                return f"signal {-rc}"
+        if rc == cls.JALV_EXIT_TIMED_OUT:
+            return f"exit status {rc} (its exit timed out: plugin stuck)"
+        return f"exit status {rc}"
+
+    def log_jalv_end(self, proc, how, unexpected=False):
+        """Log how a jalv ended, once per process: the plugin, the JACK name and the exit status or
+        signal (which plugin crashed or hung isn't in jalv's own output). A clean exit (status 0)
+        only if it was unexpected (not stopped by zynthian: e.g. a SIGTERM from outside)"""
+        rc = proc.returncode
+        if rc == 0 and not unexpected:
+            return
+        # The output thread and proc_cmd's broken pipe can see the same end
+        with self.restart_lock:
+            if getattr(proc, "zyn_end_logged", False):
+                return
+            proc.zyn_end_logged = True
+        logging.warning(f"jalv {self.jackname} (plugin {self.plugin_url}, pid {proc.pid}) {how}:"
+                        f" {self.jalv_status_text(rc)}")
+
     def stop(self):
         with self.restart_lock:
             if self.proc:
+                proc = self.proc
                 try:
                     logging.info("Stopping Engine " + self.name)
                     self.proc_exit = True
+                    already_ended = proc.poll() is not None
+                    if not already_ended:
+                        try:
+                            proc.stdin.writelines(["\n"])
+                        except OSError:
+                            # Broken pipe: it has just ended
+                            pass
+                        proc.terminate()
+                    # communicate() closes stdin (jalv's exit waits for its command thread's read on
+                    # it) and reaps the process
                     try:
-                        self.proc.stdin.writelines(["\n"])
-                    except Exception as e:
-                        logging.error(f"Exception while ending jalv => {e}")
-                    self.proc.terminate()
-                    try:
-                        self.proc.communicate(timeout=5)
-                    except Exception as e:
-                        logging.warning(f"Jalv engine '{self.name}' can't be terminated. Killing it! => {e}")
-                        self.proc.kill()
-                    self.proc = None
+                        proc.communicate(timeout=self.JALV_STOP_TIMEOUT)
+                    except TimeoutExpired:
+                        logging.warning(f"jalv {self.jackname} (plugin {self.plugin_url}, pid {proc.pid}) didn't end"
+                                        f" in {self.JALV_STOP_TIMEOUT:.0f} s. Killing it!")
+                        proc.kill()
+                        try:
+                            proc.communicate(timeout=PROC_KILL_TIMEOUT)
+                        except TimeoutExpired:
+                            # Still not gone (e.g. its core dump is being written): reap it in the background
+                            logging.warning(f"jalv {self.jackname} still not gone after SIGKILL: reaping it in the background")
+                            Thread(target=proc.wait, name=f"reap {self.jackname}", daemon=True).start()
+                            proc = None
+                    if proc is not None and proc.returncode != -signal.SIGKILL:
+                        self.log_jalv_end(proc, "had already ended when stopped" if already_ended else "ended when stopped with")
                 except Exception as e:
                     logging.error(f"Can't stop engine {self.name} => {e}")
+                self.proc = None
 
     def proc_cmd(self, cmd):
         #a = datetime.now()
@@ -230,6 +282,8 @@ class zynthian_engine_jalv_base(zynthian_engine):
             #logging.debug(f"Executed jalv command '{cmd}'")
         except BrokenPipeError:
             logging.error(f"Broken pipe when executing jalv command '{cmd}'")
+            if self.proc.poll() is not None:
+                self.log_jalv_end(self.proc, "had ended before the command, with", unexpected=not self.proc_exit)
             self.restart_proc(self.proc)
         except Exception as e:
             logging.error(f"Can't execute jalv command '{cmd}' => {e}")
@@ -250,26 +304,8 @@ class zynthian_engine_jalv_base(zynthian_engine):
             if line == self.command_prompt:
                 break
             elif line:
-                res += line
+                res += line + "\n"
         return res
-
-    def log_proc_exit(self, proc):
-        """Log an unexpected exit of the jalv process, with its exit code or signal"""
-        if self.proc_exit or proc is None:
-            return
-        try:
-            proc.wait(timeout=1)
-            code = proc.returncode
-        except Exception:
-            code = None
-        if code is not None and code < 0:
-            try:
-                reason = f"killed by {signal.Signals(-code).name}"
-            except ValueError:
-                reason = f"killed by signal {-code}"
-        else:
-            reason = f"exit code {code}"
-        logging.error(f"jalv process for '{self.jackname}' ended unexpectedly ({reason})")
 
     def restart_proc(self, dead_proc):
         """Restart jalv after an unexpected exit (sporadic crash) and restore the processor's state
@@ -325,8 +361,14 @@ class zynthian_engine_jalv_base(zynthian_engine):
         while proc and not self.proc_exit:
             line = proc.stdout.readline()
             if not line:
-                # EOF: jalv has exited. Leave, or readline() would return "" forever (busy loop)
-                self.log_proc_exit(proc)
+                # End of its output: jalv has ended (crashed) without being stopped. Leave, or
+                # readline() would return "" forever (busy loop)
+                if not self.proc_exit:
+                    try:
+                        proc.wait(timeout=PROC_KILL_TIMEOUT)
+                    except TimeoutExpired:
+                        pass
+                    self.log_jalv_end(proc, "ended unexpectedly with", unexpected=True)
                 # A new poll thread is started for the new process
                 self.restart_proc(proc)
                 break
@@ -343,14 +385,45 @@ class zynthian_engine_jalv_base(zynthian_engine):
                 self.proc_parse_mon_value(line[6:])
             case "#PRS>":
                 self.proc_parse_preset(line[6:])
+            case "#STA>":
+                # Reply of a state command: "saved DIR", "loaded FILE", "error CMD: REASON"
+                self.state_cmd_feedback(line[6:])
             case "#GUI>":
                 # jalv.gtk3 -H (zynthian-jalv-gtk): the plugin GUI window was shown or hidden
                 self.native_gui_shown = line[6:].strip() == "shown"
             case _:
+                # "error: ..." lines (stderr) are logged here: they never answer a state command
                 if line == self.command_prompt:
                     logging.debug(f"PROMPT {self.jackname} >")
                 elif line:
                     logging.debug(f"LOG {self.jackname} > " + line)
+
+    @staticmethod
+    def state_reply_command(reply):
+        """The state command a "#STA>" reply answers: "save state", "load state", "save preset" or
+        None (unknown reply)"""
+        if reply.startswith("saved "):
+            return "save state"
+        if reply.startswith("loaded "):
+            return "load state"
+        if reply.startswith("error ") and ":" in reply:
+            return reply[6:].split(":", 1)[0]
+        return None
+
+    def state_cmd_feedback(self, reply):
+        """A "#STA>" reply: resolves the pending state command it answers (state_cmd()), notes a
+        failed "save preset" (save_preset()); others are logged"""
+        cmd = self.state_reply_command(reply)
+        if cmd == "save preset":
+            logging.error(f"jalv {self.jackname}: can't save the preset => {reply}")
+            self.save_preset_failed = True
+            return
+        done = getattr(self, "state_cmd_done", None)
+        if cmd and done and not done.is_set() and cmd == getattr(self, "state_cmd_pending", None):
+            self.state_cmd_result = reply
+            done.set()
+        else:
+            logging.warning(f"jalv {self.jackname}: state reply without its command => {reply}")
 
     def proc_parse_ctrl_value(self, line):
         parts = line.split("=")
@@ -1056,6 +1129,14 @@ class zynthian_engine_jalv(zynthian_engine_jalv_base):
         self.save_bank = None
         self.save_preset_uri = None
 
+        # Plugin state (snapshots): see get_plugin_state()
+        self.has_lv2_state = False
+        self.state_cmd_done = Event()
+        self.state_cmd_done.set()
+        self.state_cmd_result = None
+        self.state_cmd_pending = None  # "save state" / "load state" while state_cmd() waits
+        self.save_preset_failed = False
+
         if state_manager:
             self.eng_info = self.chain_manager.engine_info[eng_code]
         else:
@@ -1184,6 +1265,7 @@ class zynthian_engine_jalv(zynthian_engine_jalv_base):
             self.lv2_zctrl_dict = self.get_lv2_controllers_dict()
             self.dyn_range_find()
             self.generate_ctrl_screens(self.lv2_zctrl_dict)
+            self.has_lv2_state = zynthian_lv2.plugin_has_state(self.plugin_url)
 
             # Look for a custom GUI
             self.custom_gui_fpath = self.get_custom_gui_fpath()
@@ -1260,6 +1342,64 @@ class zynthian_engine_jalv(zynthian_engine_jalv_base):
     # ---------------------------------------------------------------------------
     # Subprocess Management & IPC
     # ---------------------------------------------------------------------------
+
+    # Small LV2 world (jalv -B): jalv loads only the plugin's bundles instead of all of LV2_PATH,
+    # which takes most of a jalv start on a Pi with ~500 bundles. jalv falls back to all bundles
+    # if the plugin isn't among them.
+    # Both frontends: the console jalv and jalv.gtk3 (plugin GUIs; zynthian-jalv-gtk r4).
+    jalv_bundles_support = {}  # Whether a jalv binary has -B, indexed by binary
+
+    def jalv_has_bundles_option(self):
+        jalv_bin = self.command[0]
+        try:
+            return self.jalv_bundles_support[jalv_bin]
+        except KeyError:
+            pass
+        start = monotonic()
+        try:
+            res = run([jalv_bin, "-h"], env=self.command_env, stdin=DEVNULL, stdout=PIPE, stderr=STDOUT,
+                      text=True, timeout=5)
+            # console jalv: "  -B DIRS ...", jalv.gtk3 (GOption): "  -B, --bundles=DIRS ..."
+            supported = re.search(r"^\s+-B[ ,]", res.stdout, re.MULTILINE) is not None
+        except Exception as e:
+            logging.warning(f"Can't run '{jalv_bin} -h' => {e}")
+            supported = False
+        logging.info(f"'{jalv_bin}' {'loads plugin bundles only (-B)' if supported else 'has no -B option'}"
+                     f" ({monotonic() - start:.2f} s)")
+        self.jalv_bundles_support[jalv_bin] = supported
+        return supported
+
+    def set_command_bundles(self):
+        """Pass the plugin's LV2 bundles to jalv (-B), computed at each start: user presets may
+        have been saved since the last one"""
+        if "-B" in self.command:
+            i = self.command.index("-B")
+            del self.command[i:i + 2]
+        if self.command[0] not in ("jalv", "jalv.gtk3") or not self.jalv_has_bundles_option():
+            return
+        try:
+            bundles = zynthian_lv2.get_plugin_bundles(self.plugin_url)
+        except Exception as e:
+            logging.error(f"Can't get the LV2 bundles of '{self.plugin_name}' => {e}")
+            bundles = None
+        if bundles and not any(":" in b for b in bundles):
+            self.command[1:1] = ["-B", ":".join(bundles)]
+        else:
+            logging.warning(f"jalv {self.plugin_name}: no -B bundle list => it loads all of LV2_PATH")
+
+    def start(self):
+        if not self.proc:
+            self.set_command_bundles()
+        output = super().start()
+        if output:
+            for line in output.split("\n"):
+                # jalv's own warnings and errors at start (on stderr, read with stdout)
+                if "Plugin not in -B bundles" in line:
+                    logging.warning(f"jalv {self.jackname}: plugin {self.plugin_url} not in its -B bundles"
+                                    " => it loaded all of LV2_PATH (slower start)")
+                elif line.startswith(("error:", "warning:")):
+                    logging.warning(f"jalv {self.jackname}: {line}")
+        return output
 
     # Plugin GUI on demand (jalv.gtk3 -H, zynthian-jalv-gtk): in sessions that set
     # ZYNTHIAN_NATIVE_GUI and have an X11 display (zynthian's niri session), for plugins with an X11
@@ -1460,6 +1600,7 @@ class zynthian_engine_jalv(zynthian_engine_jalv_base):
 
         # Reset save_uri
         self.save_preset_uri = None
+        self.save_preset_failed = False
         # Send "save preset" command to jalv
         if self.save_bank[0]:
             cmd = f"save preset {self.save_bank[0]},{preset_name}"
@@ -1469,10 +1610,115 @@ class zynthian_engine_jalv(zynthian_engine_jalv_base):
         self.proc_cmd(cmd)
         # Wait for save preset feedback
         i = 0
-        while i < 20 and self.save_preset_uri is None:
+        while i < 20 and self.save_preset_uri is None and not self.save_preset_failed:
             sleep(0.1)
             i += 1
         return self.save_preset_uri
+
+    # ---------------------------------------------------------------------------
+    # Plugin state in snapshots (docs/snapshot-plugin-state.md)
+    # ---------------------------------------------------------------------------
+
+    STATE_CMD_TIMEOUT = 10
+    STATE_FILES_MAX_SIZE = 16 * 1024 * 1024  # Larger states (e.g. samples) aren't saved
+
+    def state_cmd(self, cmd):
+        """Run jalv's "save state" / "load state" and wait for its reply: a "#STA>" line for this
+        command ("saved DIR", "loaded FILE", "error save state: REASON", ...). Other output
+        ("error: ..." lines of other commands) doesn't end the wait.
+
+        Returns : the reply, or None (no jalv, or no reply in STATE_CMD_TIMEOUT)
+        """
+        if not self.proc:
+            return None
+        self.state_cmd_pending = " ".join(cmd.split(" ", 2)[:2])
+        self.state_cmd_result = None
+        self.state_cmd_done.clear()
+        self.proc_cmd(cmd)
+        if not self.state_cmd_done.wait(self.STATE_CMD_TIMEOUT):
+            self.state_cmd_done.set()
+            logging.error(f"jalv {self.jackname}: no reply to '{cmd}'")
+        self.state_cmd_pending = None
+        return self.state_cmd_result
+
+    def get_plugin_state(self, processor):
+        """The plugin's LV2 state (state:interface) for a snapshot: the bundle jalv's "save state"
+        writes (manifest.ttl, state.ttl, files the plugin adds), its files' contents embedded.
+
+        Returns : {"plugin": URI, "files": {name: text or {"base64": data}}} or None (no state)
+        """
+        if not self.has_lv2_state:
+            return None
+        tmp = tempfile.mkdtemp(prefix="zynthian-lv2state-")
+        try:
+            res = self.state_cmd(f"save state {tmp}")
+            if not res or not res.startswith("saved "):
+                if res:
+                    logging.error(f"jalv {self.jackname}: can't save the plugin state => {res}")
+                return None
+            files = {}
+            size = 0
+            for root, dirs, fnames in os.walk(tmp):
+                for fname in sorted(fnames):
+                    fpath = os.path.join(root, fname)
+                    rpath = os.path.relpath(fpath, tmp)
+                    size += os.path.getsize(fpath)
+                    if size > self.STATE_FILES_MAX_SIZE:
+                        logging.error(f"{processor.get_basepath()}: plugin state larger than"
+                                      f" {self.STATE_FILES_MAX_SIZE} bytes => not saved")
+                        return None
+                    with open(fpath, "rb") as fh:
+                        data = fh.read()
+                    try:
+                        files[rpath] = data.decode("utf-8")
+                    except UnicodeDecodeError:
+                        files[rpath] = {"base64": base64.b64encode(data).decode("ascii")}
+            if "state.ttl" not in files:
+                return None
+            return {"plugin": self.plugin_url, "files": files}
+        except Exception as e:
+            logging.error(f"{processor.get_basepath()}: can't get the plugin state => {e}")
+            return None
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def set_plugin_state(self, processor, lv2_state):
+        """Restore a plugin state saved by get_plugin_state()
+
+        Returns : True if restored
+        """
+        try:
+            if lv2_state.get("plugin") != self.plugin_url:
+                logging.warning(f"{processor.get_basepath()}: plugin state of another plugin"
+                                f" ({lv2_state.get('plugin')}) => ignored")
+                return False
+            files = lv2_state["files"]
+            if "state.ttl" not in files:
+                return False
+            # One directory per jalv instance, kept until the next restore: plugins may refer to
+            # their files in it
+            dpath = os.path.join(tempfile.gettempdir(), "zynthian-lv2state", self.jackname)
+            shutil.rmtree(dpath, ignore_errors=True)
+            for rpath, data in files.items():
+                fpath = os.path.normpath(os.path.join(dpath, rpath))
+                if not fpath.startswith(dpath + os.sep):
+                    logging.warning(f"{processor.get_basepath()}: plugin state file '{rpath}' outside its bundle => ignored")
+                    continue
+                os.makedirs(os.path.dirname(fpath), exist_ok=True)
+                if isinstance(data, dict):
+                    data = base64.b64decode(data["base64"])
+                else:
+                    data = data.encode("utf-8")
+                with open(fpath, "wb") as fh:
+                    fh.write(data)
+            res = self.state_cmd(f"load state {dpath}")
+            if res and res.startswith("loaded "):
+                return True
+            if res:
+                logging.error(f"jalv {self.jackname}: can't load the plugin state => {res}")
+        except Exception as e:
+            logging.error(f"{processor.get_basepath()}: can't restore the plugin state => {e}")
+        return False
 
     # Currently not used
     def add_preset(self, preset_uri, preset_name):
@@ -1820,8 +2066,35 @@ class zynthian_engine_jalv(zynthian_engine_jalv_base):
                 del parts[i]
                 zynthian_engine_jalv.ttl_write_parts(man_fpath, parts)
                 os.remove(preset_path)
+                zynthian_engine_jalv.lv2_remove_empty_user_bundle(bundle_path)
                 return True
         return False
+
+    @staticmethod
+    def lv2_remove_empty_user_bundle(bundle_path):
+        """Remove a user preset bundle (in my-data/presets/lv2) that has no presets or banks left:
+        only prefixes in its manifest and no other .ttl file. Its other files go too (files jalv
+        saved with the presets' state, e.g. sample links). Returns True if removed."""
+        try:
+            user_dir = os.path.realpath(zynthian_paths.my_data_dir + "/presets/lv2")
+            if (os.path.islink(bundle_path) or not bundle_path.endswith(".lv2")
+                    or os.path.dirname(os.path.realpath(bundle_path)) != user_dir):
+                return False
+            names = os.listdir(bundle_path)
+            if any(name.endswith(".ttl") and name != "manifest.ttl" for name in names):
+                return False
+            if "manifest.ttl" in names:
+                with open(bundle_path + "/manifest.ttl") as f:
+                    for line in f:
+                        line = line.strip()
+                        if line and not line.startswith(("@prefix", "#")):
+                            return False
+            shutil.rmtree(bundle_path)
+            logging.info(f"Removed the empty user preset bundle '{bundle_path}'")
+            return True
+        except Exception as e:
+            logging.error(f"Can't remove the empty user preset bundle '{bundle_path}' => {e}")
+            return False
 
     @staticmethod
     #   Remove a preset bank
@@ -1879,6 +2152,7 @@ class zynthian_engine_jalv(zynthian_engine_jalv_base):
                 zynthian_engine.remove_double_spacing(lines)
                 with open(fpath, "w") as ttl:
                     ttl.writelines(lines)
+        zynthian_engine_jalv.lv2_remove_empty_user_bundle(bundle_path)
         return removed
 
     @staticmethod

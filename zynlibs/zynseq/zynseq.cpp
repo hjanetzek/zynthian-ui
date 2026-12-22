@@ -1310,6 +1310,8 @@ bool checkBlock(FILE* pFile, uint32_t nActualSize, uint32_t nExpectedSize) {
 }
 
 void reset() {
+    // init() deletes the patterns, phrases and sequences the process thread plays and getStateChange() walks
+    lockSeq(std::chrono::microseconds(10));
     g_nPhrase = 0;
     g_nSequence = 0;
     g_seqMan.init();
@@ -1320,9 +1322,11 @@ void reset() {
     g_nBeat = 1;
     g_nDefaultBpb = DEFAULT_BPB;
     g_nBeatsPerBar = DEFAULT_BPB;
-    // Create default phrases
+    // Create default phrases (g_seqMan's: insertPhrase() takes the lock)
     for (uint8_t phrase = 0; phrase < 8; ++phrase)
-        insertPhrase(g_nScene, phrase);
+        g_seqMan.insertPhrase(g_nScene, phrase);
+    unlockSeq();
+    g_bDirty = true;
 }
 
 char* convertToJson(const char* filename) {
@@ -1928,16 +1932,22 @@ char* getPatternState(uint32_t id) {
 }
 
 bool setState(const char* state) {
+    bool bLocked = false;
     try {
         json j = json::parse(state);
         g_nPhrase = 0;
         g_nSequence = 0;
         uint8_t nLowestScene = 255;
 
+        setTempo(j.value("tempo", g_dTempo)); //!@todo Do we want to reset tempo to default or use previous if not in state?
+
+        // The sequence manager is rebuilt under the lock: init() deletes the patterns, phrases and sequences the
+        // process thread plays and getStateChange() walks. Only zynseq's own objects are built in it (no JACK
+        // call, nothing that takes the lock itself: g_seqMan's and the *Locked functions)
+        lockSeq(std::chrono::microseconds(10));
+        bLocked = true;
         g_seqMan.init();
         g_pPattern = NULL; // init() deleted the patterns
-
-        setTempo(j.value("tempo", g_dTempo)); //!@todo Do we want to reset tempo to default or use previous if not in state?
         setDefaultBpb(j.value("bpb", DEFAULT_BPB));
         //fprintf(stderr, "Default Timesig = %d\n", j.value("bpb", DEFAULT_BPB));
 
@@ -2064,8 +2074,11 @@ bool setState(const char* state) {
         // Setup scene
         if (nLowestScene == 255)
             nLowestScene = 0;
-        setScene(j.value("scene", nLowestScene));
+        setSceneLocked(j.value("scene", nLowestScene));
+        unlockSeq();
     } catch (const nlohmann::json::exception& e) {
+        if (bLocked)
+            unlockSeq();
         fprintf(stderr, "Failed to set zynseq state due to json handling exception: %s\n", e.what());
         reset();
         return false;
@@ -3362,22 +3375,27 @@ void setPatternModified(Pattern* pPattern, bool bModified, bool bModifiedTracks)
 
 // ** Sequence management functions **
 
+// The process thread looks the tracks' patterns up in their maps: change them under the lock
 bool addPattern(uint8_t scene, uint8_t phrase, uint8_t sequence, uint32_t track, uint32_t position, uint32_t pattern, bool force) {
+    lockSeq(std::chrono::microseconds(10));
     Sequence* pSequence = g_seqMan.getSequence(scene, phrase, sequence);
     bool bUpdated = false;
     if (pSequence) {
         bUpdated = g_seqMan.addPattern(pSequence, track, position, pattern, force);
         g_bDirty |= bUpdated;
     }
+    unlockSeq();
     return bUpdated;
 }
 
 void removePattern(uint8_t scene, uint8_t phrase, uint8_t sequence, uint32_t track, uint32_t position) {
+    lockSeq(std::chrono::microseconds(10));
     Sequence* pSequence = g_seqMan.getSequence(scene, phrase, sequence);
     if (pSequence) {
         g_seqMan.removePattern(pSequence, track, position);
         g_bDirty = true;
     }
+    unlockSeq();
 }
 
 uint32_t getPattern(uint8_t scene, uint8_t phrase, uint8_t sequence, uint32_t track, uint32_t position) {
@@ -3880,7 +3898,11 @@ uint8_t getNumScenes() {
 }
 
 void removeScene(uint8_t scene) {
+    // As removePhrase(): deletes the scene's phrases and sequences, which the process thread may play
+    lockSeq(std::chrono::microseconds(10));
+    stopLocked(); //!@todo Blunt stop everything to avoid pointers to events in deleted sequences segfault!
     g_seqMan.removeScene(scene);
+    unlockSeq();
 }
 
 // ** Track management **

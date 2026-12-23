@@ -1,4 +1,4 @@
-"""zynlibs/anton's wrapper (anton-ctrl's, API 19): a library of the wrapper's API or newer with
+"""zynlibs/anton's wrapper (anton-ctrl's, API 21): a library of the wrapper's API or newer with
 its ABI is accepted, an older API or another ABI refused; a library without anton_abi_version is
 ABI 1. The library is a fake (ctypes.cdll.LoadLibrary replaced)."""
 
@@ -42,16 +42,16 @@ def load(monkeypatch, api, abi):
     return anton.anton("libanton-fake.so")
 
 
-def test_the_wrapper_is_api_19_abi_1():
-    assert anton.ANTON_API_VERSION == 19 and anton.ANTON_ABI_VERSION == 1
+def test_the_wrapper_is_api_21_abi_1():
+    assert anton.ANTON_API_VERSION == 21 and anton.ANTON_ABI_VERSION == 1
 
 
-@pytest.mark.parametrize("api, abi", [(19, 1), (20, 1), (25, None)])
+@pytest.mark.parametrize("api, abi", [(21, 1), (22, 1), (25, None)])
 def test_a_library_of_the_api_or_newer_with_the_abi_loads(monkeypatch, api, abi):
     assert load(monkeypatch, api, abi).libanton.api == api
 
 
-@pytest.mark.parametrize("api, abi", [(18, None), (17, None), (19, 2), (20, 0)])
+@pytest.mark.parametrize("api, abi", [(20, 1), (19, 1), (18, None), (21, 2), (22, 0)])
 def test_an_older_api_or_another_abi_is_refused(monkeypatch, api, abi):
-    with pytest.raises(RuntimeError, match="needs API >= 19, ABI 1"):
+    with pytest.raises(RuntimeError, match="needs API >= 21, ABI 1"):
         load(monkeypatch, api, abi)

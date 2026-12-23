@@ -286,8 +286,9 @@ class ChainOptions(SelectorScreen):
         opts.append((f"{'☐' if follow else '☒'} Rest values", again(len(opts), follow_tool_notes=False),
                      TOOL_NOTES_REST_INFO, None))
         if source == "lv2":
-            opts.append(("☐ Follow the original note's lanes: not with LV2 MIDI tools", None,
-                         TOOL_NOTES_LV2_INFO, None))
+            # (selectable, so its explanation shows; a tap only tells it again)
+            opts.append(("☐ Follow the original note's lanes: not with LV2 MIDI tools",
+                         lambda: self.ui.show_info(TOOL_NOTES_LV2_INFO), TOOL_NOTES_LV2_INFO, None))
         else:
             opts.append((f"{'☒' if follow else '☐'} Follow the original note's lanes",
                          again(len(opts), follow_tool_notes=True), TOOL_NOTES_FOLLOW_INFO, None))

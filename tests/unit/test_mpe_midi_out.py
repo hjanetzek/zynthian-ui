@@ -329,7 +329,11 @@ def test_the_per_note_page_offers_follow_and_the_mpe_zones(world, manager, rende
     screen.show_per_note(out_chain)
     opts = shown[-1][1]
     entry = next(o for o in opts if o[0].startswith("☐ Follow") and "LV2" in o[0])
-    assert entry[1] is None and entry[2] == TOOL_NOTES_LV2_INFO, "unavailable, with why"
+    assert entry[2] == TOOL_NOTES_LV2_INFO, "unavailable, with why"
+    n = len(calls)
+    screen.ui.show_info = lambda text: calls.append(("info", text))
+    entry[1]()
+    assert calls[n:] == [("info", TOOL_NOTES_LV2_INFO)], "a tap tells why, changes nothing"
     out_chain.mpe_input = True
     out_chain.mpe_input_zone = "upper"
     screen.show_per_note(out_chain)

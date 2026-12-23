@@ -35,6 +35,7 @@ import threading
 import subprocess
 import tempfile
 import importlib.util
+from contextlib import contextmanager
 from pathlib import Path
 from collections import deque
 
@@ -282,6 +283,7 @@ class FreewheelRunner(TestClient):
         self._lock = threading.Lock()
         self._remaining = None  # Frames still to process (run)
         self._until = None  # Frame time to reach (run_until)
+        self._held = False  # freewheeling(): run() leaves freewheel mode on
         self.done = threading.Event()
 
     def process(self, frame, nframes):
@@ -306,14 +308,31 @@ class FreewheelRunner(TestClient):
         with self._lock:
             self.done.clear()
             self._remaining, self._until = remaining, until
-        self.client.set_freewheel(True)
+        if not self._held:
+            self.client.set_freewheel(True)
         try:
             if not self.done.wait(timeout):
                 raise TimeoutError(f"Freewheel run of {what} timed out")
         finally:
-            self.client.set_freewheel(False)
+            if not self._held:
+                self.client.set_freewheel(False)
             with self._lock:
                 self._remaining = self._until = None
+
+    @contextmanager
+    def freewheeling(self):
+        """Freewheel mode for a block, one cycle run first (run() inside it leaves it on): the calls made in it
+        meet cycles without a deadline. Outside freewheel the dummy driver runs in real time: a call that blocks
+        a client's process callback (a library's lock held for milliseconds) makes that cycle late, and its
+        output can be lost with the xrun (or a downstream client read it twice)."""
+        self.client.set_freewheel(True)
+        self._held = True
+        try:
+            self.run(256)
+            yield
+        finally:
+            self._held = False
+            self.client.set_freewheel(False)
 
     def run_seconds(self, secs, timeout=60):
         self.run(self.server.seconds(secs), timeout)

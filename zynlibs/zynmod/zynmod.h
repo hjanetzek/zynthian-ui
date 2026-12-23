@@ -221,6 +221,8 @@ typedef struct {
     uint64_t ring_stale;            /* of which from an earlier cycle (applied at frame 0) */
     uint64_t paired;                /* pair mode: port notes that got their ring record's id */
     uint64_t standins;              /* notes without an id (a stand-in: a MIDI tool's own, chain-to-chain MIDI) */
+    uint64_t port_extra;            /* ring mode: port events that weren't the ring's (another source feeding the
+                                       expander's port, e.g. a chain source processor): played, notes with stand-ins */
 } zynmod_expander_stats;
 
 /* How an expander or a MIDI input reads a router output ring (zynmod_expander_set_ring, zynmod_midi_in_set_ring) */

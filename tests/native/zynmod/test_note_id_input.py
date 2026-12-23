@@ -70,21 +70,22 @@ def ringed(offline):
 
 def test_the_ring_is_the_input_with_its_ids(ringed):
     """Two overlapping C4s with the router's ids, the second's note-off first: each note-off ends its own voice
-    (by id: the oldest-of-key rule would end the first); port events are ignored (the JACK edge only orders)"""
+    (by id: the oldest-of-key rule would end the first); the port's events that are the ring's are skipped (the
+    zmop's port), other ones play (test_ring_mode_plays_the_ports_other_events_once)"""
     r, x, ring = ringed
     assert r.set_expander_ring(x, ring, zynmod.RING_INPUT) == 0
     assert ring.hdr.claimed == 1 and ring.hdr.live == 1
     rig = Rig(r, x, ring)
     rig.cycle()
     rig.cycle(records=[(10, b"\x90\x3c\x64", rid(1), 0), (50, b"\x90\x3c\x50", rid(2), 0)],
-              port=[(10, b"\x90\x40\x64", 0)])
+              port=[(10, b"\x90\x3c\x64", 0)])
     rig.cycle(records=[(20, b"\x80\x3c\x00", rid(2), 0)])
     rig.cycle(records=[(30, b"\x80\x3c\x00", rid(1), 0)])
     got = notes(rig.out)
     (fa, _, ca, _), (fb, _, cb, _) = [n for n in got if n[1]]
     assert (fa, fb) == (N + 10, N + 50) and ca != cb
     assert [(f, c) for f, on, c, _ in got if not on] == [(2 * N + 20, cb), (3 * N + 30, ca)]
-    assert not notes(rig.out, 0x40), "the port's note: not read in ring mode"
+    # (the port's C4 at 10 is the ring's first record: played once)
     info = r.expander_info(x)
     assert info["ring_mode"] == zynmod.RING_INPUT and info["ring_read"] == 4 and info["standins"] == 0
 
@@ -289,3 +290,21 @@ def test_a_sources_repeated_key_override(offline):
     finally:
         offline.set_source_repeat(3, "chain")
         offline.set_expander_ring(x, None)
+
+
+def test_ring_mode_plays_the_ports_other_events_once(ringed):
+    """Ring-input mode: the port has the zmop's events (the ring's, each skipped once: same frame and bytes) and
+    another source's (played, a note with a stand-in); merged by frame"""
+    r, x, ring = ringed
+    assert r.set_expander_ring(x, ring) == 0
+    rig = Rig(r, x, ring)
+    rig.cycle()
+    out = rig.cycle(records=[(5, b"\x90\x3c\x64", rid(1), 0), (9, b"\x90\x3c\x64", rid(2), 0)],
+                    port=[(5, b"\x90\x3c\x64", 0), (7, b"\x90\x40\x50", 0), (9, b"\x90\x3c\x64", 0)])
+    ons = [(f, k) for f, on, _, k in notes(out) if on]
+    assert ons == [(N + 5, 0x3c), (N + 7, 0x40), (N + 9, 0x3c)], "two C4s (the ring's, once each), the other E4"
+    info = r.expander_info(x)
+    assert info["port_extra"] == 1 and info["standins"] == 1
+    out = rig.cycle(records=[(3, b"\x80\x3c\x00", rid(1), 0), (4, b"\x80\x3c\x00", rid(2), 0)],
+                    port=[(3, b"\x80\x3c\x00", 0), (4, b"\x80\x3c\x00", 0), (6, b"\x80\x40\x00", 0)])
+    assert len([1 for _, on, _, _ in notes(out) if not on]) == 3

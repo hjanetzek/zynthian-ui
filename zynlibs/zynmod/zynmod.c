@@ -581,6 +581,8 @@ static _Atomic uint64_t xs_events_in[ZYNMOD_MAX_EXPANDERS], xs_notes_in[ZYNMOD_M
     xs_steals[ZYNMOD_MAX_EXPANDERS];
 static _Atomic uint32_t xs_mcm[ZYNMOD_MAX_EXPANDERS], xs_seen[ZYNMOD_MAX_EXPANDERS];
 static _Atomic uint64_t xs_paired[ZYNMOD_MAX_EXPANDERS], xs_standins[ZYNMOD_MAX_EXPANDERS];
+/* ring mode: port events that weren't the ring's (another source into the expander's port) */
+static _Atomic uint64_t xs_port_extra[ZYNMOD_MAX_EXPANDERS];
 /* The MCM request the callback served last (exp_mcm_req's value; != it: one pending) */
 static _Atomic uint32_t xs_mcm_served[ZYNMOD_MAX_EXPANDERS];
 static _Atomic int32_t xs_voices[ZYNMOD_MAX_EXPANDERS], xs_mpe[ZYNMOD_MAX_EXPANDERS];
@@ -1856,16 +1858,68 @@ static void x_input_event(rt_exp_state* x, int slot, uint32_t f, const uint8_t* 
     }
 }
 
-/* Ring mode: the cycle's records are the expander's input, with their ids and MPE flags */
-static void x_ring_input(rt_exp_state* x, int slot, const ring_link* lk_, uint32_t nframes) {
+/* Ring mode: the cycle's records are the expander's input, with their ids and MPE flags; merged by frame with the
+   port's events that aren't the zmop's own (the ring has each event of the zmop's port: one of the same frame and
+   bytes is that one, skipped): another source feeding the expander's port (a chain source processor such as Anton,
+   a manual JACK connection) plays as before ring mode, its notes with stand-ins; and the port's SysEx (the ring has
+   none). port: the port's events (frame, bytes), n_port of them */
+typedef struct {
+    uint32_t frame;
+    const uint8_t* data;
+    uint32_t size;
+    const zynring_midi* rec;    /* a ring record, NULL: a port event */
+} x_in_ev;
+
+static void x_ring_input(rt_exp_state* x, int slot, const ring_link* lk_, uint32_t nframes, const x_in_ev* port,
+                         int n_port) {
     ring_link* lk = (ring_link*)lk_;
+    static x_in_ev rr[ZYNMOD_MPE_IN_EVENTS];
+    static uint8_t dup[ZYNMOD_MPE_IN_EVENTS];
+    int n_rr = 0;
     uint32_t i, end = ring_cycle_end(lk, nframes, &i);
-    for (int n = 0; i != end && n < ZYNMOD_MPE_IN_EVENTS; ++i, ++n) {
+    for (; i != end && n_rr < ZYNMOD_MPE_IN_EVENTS; ++i) {
         const zynring_midi* r = (const zynring_midi*)zynring_at(lk->ring, i);
         atomic_fetch_add_explicit(&lk->read, 1, memory_order_relaxed);
         if (!r->size || r->size > 3 || (r->flags & ZYNRING_MIDI_UMP))
             continue;
-        x_input_event(x, slot, ring_rec_frame(lk, r, nframes), r->data, r->size, 0, r->id, r->parent, r->flags, r->zmip);
+        rr[n_rr].frame = ring_rec_frame(lk, r, nframes);
+        rr[n_rr].data = r->data;
+        rr[n_rr].size = r->size;
+        rr[n_rr].rec = r;
+        ++n_rr;
+    }
+    /* the port's events that are the ring's (the zmop's port): the same frame and bytes, each record once */
+    static uint8_t taken[ZYNMOD_MPE_IN_EVENTS];
+    memset(taken, 0, (size_t)n_rr);
+    for (int j = 0; j < n_port; ++j) {
+        dup[j] = 0;
+        if (port[j].data[0] == 0xF0)
+            continue;
+        for (int k = 0; k < n_rr; ++k)
+            if (!taken[k] && rr[k].frame == port[j].frame && rr[k].size == port[j].size &&
+                !memcmp(rr[k].data, port[j].data, port[j].size)) {
+                taken[k] = dup[j] = 1;
+                break;
+            }
+    }
+    /* both by frame (at one frame the ring's first) */
+    int a = 0, b = 0;
+    while (a < n_rr || b < n_port) {
+        if (b < n_port && dup[b]) {
+            ++b;
+            continue;
+        }
+        if (a < n_rr && (b >= n_port || rr[a].frame <= port[b].frame)) {
+            const x_in_ev* e = &rr[a++];
+            const zynring_midi* r = e->rec;
+            /* (its frame as taken above: ring_rec_frame counts a stale record) */
+            x_input_event(x, slot, e->frame, r->data, r->size, 0, r->id, r->parent, r->flags, r->zmip);
+        } else {
+            const x_in_ev* e = &port[b++];
+            if (e->data[0] != 0xF0)
+                atomic_fetch_add_explicit(&xs_port_extra[slot], 1, memory_order_relaxed);
+            x_input_event(x, slot, e->frame, e->data, e->size, 1, 0, 0, 0, -1);
+        }
     }
     zynring_release(lk->ring, lk->cursor, i);
 }
@@ -2016,18 +2070,36 @@ static void x_cycle_begin(const table* t, int xi, uint32_t nframes, uint64_t fra
     }
     const ring_link* lk = &x_link[slot];
     if (lk->ring && lk->mode == ZYNMOD_RING_INPUT) {
-        /* the router's records (this cycle's, with their ids), then the port's SysEx (the ring has none) */
-        x_ring_input(x, slot, lk, nframes);
+        /* the router's records (this cycle's, with their ids), merged with the port's events that aren't them (other
+           sources: stand-ins; SysEx) */
+        static x_in_ev pe[ZYNMOD_MPE_IN_EVENTS];
+        int n_pe = 0;
         if (te->in_port) {
             void* buf = jack_port_get_buffer(te->in_port, nframes);
             uint32_t count = jack_midi_get_event_count(buf);
-            for (uint32_t j = 0; j < count && j < ZYNMOD_MPE_IN_EVENTS; ++j) {
+            for (uint32_t j = 0; j < count && n_pe < ZYNMOD_MPE_IN_EVENTS; ++j) {
                 jack_midi_event_t e;
-                if (jack_midi_event_get(&e, buf, j) || !e.size || e.buffer[0] != 0xF0)
+                if (jack_midi_event_get(&e, buf, j) || !e.size)
                     continue;
-                x_input_event(x, slot, e.time < nframes ? e.time : nframes - 1, e.buffer, (uint32_t)e.size, 1, 0, 0, 0, -1);
+                pe[n_pe].frame = e.time < nframes ? e.time : nframes - 1;
+                pe[n_pe].data = e.buffer;
+                pe[n_pe].size = (uint32_t)e.size;
+                pe[n_pe].rec = NULL;
+                ++n_pe;
+            }
+        } else if (offline) {
+            for (int j = 0; j < off_xin_n[slot] && n_pe < ZYNMOD_MPE_IN_EVENTS; ++j) {
+                const off_xev* e = &off_xin[slot][j];
+                if (e->frame >= nframes || !e->size)
+                    continue;
+                pe[n_pe].frame = e->frame;
+                pe[n_pe].data = e->data;
+                pe[n_pe].size = e->size;
+                pe[n_pe].rec = NULL;
+                ++n_pe;
             }
         }
+        x_ring_input(x, slot, lk, nframes, pe, n_pe);
     } else {
         /* the port (pair mode: its notes take the ring records' ids) */
         int pair = lk->ring && lk->mode == ZYNMOD_RING_PAIR;
@@ -3970,6 +4042,7 @@ int zynmod_expander_add(void) {
             /* its note id counters start over */
             atomic_store(&xs_paired[slot], 0);
             atomic_store(&xs_standins[slot], 0);
+            atomic_store(&xs_port_extra[slot], 0);
             atomic_store(&x_link[slot].resumed, 0);
             atomic_store(&x_link[slot].read, 0);
             atomic_store(&x_link[slot].stale, 0);
@@ -4062,6 +4135,7 @@ int zynmod_expander_info(int slot, zynmod_expander_stats* out) {
     out->ring_stale = atomic_load(&x_link[slot].stale);
     out->paired = atomic_load(&xs_paired[slot]);
     out->standins = atomic_load(&xs_standins[slot]);
+    out->port_extra = atomic_load(&xs_port_extra[slot]);
     pthread_mutex_unlock(&cfg_lock);
     return 0;
 }

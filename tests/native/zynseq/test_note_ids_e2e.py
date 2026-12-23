@@ -90,6 +90,7 @@ def e2e(router, seq, jack_server):
         seq.setSequenceMode(*SEQ0, MODE_START_IMMEDIATE | MODE_END_END)
         seq.setSequenceRepeat(*SEQ0, 1)
         router.runner.run(8192)
+        router.e2e_expander = (r, x, pin)
         yield seq, lib, router, rec
     finally:
         seq.setPlayState(*SEQ0, STOPPED)
@@ -159,3 +160,38 @@ def test_same_pitch_same_frame_two_voices_transposed(e2e):
     seq, lib, router, rec = e2e
     assert lib.zmop_set_transpose_octave(0, 1) == 1
     check(seq, router, rec, KEY + 12)
+
+
+def test_another_source_into_the_expanders_port_plays_with_stand_ins(e2e, jack_server):
+    """Ring-input mode (nothing between the zmop and the expander) with another source feeding the expander's port, as
+    a chain source processor (Anton) or a manual connection: its notes play (stand-ins), the zmop's own events in the
+    port are the ring's and aren't played twice, zynseq's notes keep their ids and curves (the phase 2 gap: the port
+    was read for SysEx only)"""
+    from tests.jacktest import MidiSource
+    seq, lib, router, rec = e2e
+    r, x, pin = router.e2e_expander
+    other = MidiSource(jack_server, "zyntest_other_source")
+    other.activate()
+    try:
+        other.client.connect(other.port, pin)
+        before = r.expander_info(x)
+        check(seq, router, rec, KEY)
+        rec.clear()
+        start = router.runner.frame_time + STEP
+        other.schedule([(start, bytes([0x90 | CHAN, 64, 90])), (start + STEP, bytes([0x80 | CHAN, 64, 0]))])
+        router.runner.run(4 * STEP)
+        assert other.late == 0
+        out = rec.midi["mpe"]
+        e4 = [(f, d) for f, d in out if d[0] & 0xF0 in (0x80, 0x90) and d[0] & 0x0F and d[1] == 64]
+        assert [d[0] & 0xF0 for _, d in e4] == [0x90, 0x80], f"the other source's note plays and ends: {e4}"
+        after = r.expander_info(x)
+        assert after["standins"] - before["standins"] == 1, "its note: a stand-in; zynseq's keep their ids"
+        assert after["port_extra"] - before["port_extra"] == 2
+        assert after["ring_mode"] == zynmod_ring_input()
+    finally:
+        other.close()
+
+
+def zynmod_ring_input():
+    from zynlibs.zynmod import zynmod
+    return zynmod.RING_INPUT

@@ -361,7 +361,8 @@ class ExpanderStats(ctypes.Structure):
                 ("steals", ctypes.c_uint64), ("mcm_sent", ctypes.c_uint32), ("connected", ctypes.c_uint32),
                 ("voice_note", ctypes.c_int32 * 16), ("voice_state", ctypes.c_int32 * 16),
                 ("ring_mode", ctypes.c_int32), ("ring_resumed", ctypes.c_uint32), ("ring_read", ctypes.c_uint64),
-                ("ring_stale", ctypes.c_uint64), ("paired", ctypes.c_uint64), ("standins", ctypes.c_uint64)]
+                ("ring_stale", ctypes.c_uint64), ("paired", ctypes.c_uint64), ("standins", ctypes.c_uint64),
+                ("port_extra", ctypes.c_uint64)]
 
 
 class VoiceEventC(ctypes.Structure):

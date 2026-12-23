@@ -682,8 +682,12 @@ input"**; the reduction **mean**; chains without it run the same modulators mono
   configuration side and published to the callback (as the clip lanes ring's); an evicted one (the router's
   watchdog) is taken up again (`ring_resumed`). The JACK edge `chK_out → mpe_in_N` stays: the router runs first.
   - `ZYNMOD_RING_INPUT`: the ring **is** the input: this cycle's records with their ids and flags (one of an earlier
-    cycle at frame 0: `ring_stale`; a later one waits). The port is read for SysEx only (the ring has none). The
-    manager uses it when nothing sits between the zmop and the expander.
+    cycle at frame 0: `ring_stale`; a later one waits). The port's events are merged by frame (2026-12-23): one with
+    the frame and bytes of a ring record is the zmop's own (skipped), any other comes from another source feeding the
+    port (a chain source processor such as Anton, a manual JACK connection) and plays as without a ring, a note with a
+    stand-in (`port_extra` counts them); SysEx from the port (the ring has none). Before, the port was read for SysEx
+    only and such sources were silent. The manager uses ring mode when no MIDI tool sits between the zmop and the
+    expander.
   - `ZYNMOD_RING_PAIR` (the design's §5.1): the port is the input (MIDI tools, or other chains' MIDI into the chain);
     the ring's note on / off records wait two periods for their port events: one of the same kind, channel and key
     at the record's frame takes its id (a pass-through tool), else the oldest within two periods (a delaying tool);

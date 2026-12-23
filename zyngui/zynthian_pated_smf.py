@@ -271,7 +271,7 @@ def import_smf(libseq, fpath, midi_chan, bpb):
         ticks_in_pattern = ticks_per_beat * libseq.getSteps() / steps_per_beat
         libseq.clearNotes()
         start_time = None
-        note_on = [None] * 128      # [time, velocity] of a sounding note, for its duration
+        note_on = [[] for _ in range(128)]  # [time, velocity] of each sounding note of a key, oldest first
         n_notes = 0
         for evtime, code, chan in _midi_events(smf):
             if chan != midi_chan or code not in (0x8, 0x9, 0xB):
@@ -286,13 +286,14 @@ def import_smf(libseq, fpath, midi_chan, bpb):
                 step = int((evtime - start_time) / ticks_per_step)
                 libseq.addControl(step, value1, value2, value2, 1, 0)
             elif code == 0x9 and value2:
-                note_on[value1] = [evtime, value2]
+                # (a key played again while it sounds: a second note, both kept)
+                note_on[value1].append([evtime, value2])
             elif note_on[value1]:
-                on_time, velocity = note_on[value1]
+                # the key's oldest note ends (FIFO: the note-ids design Q4)
+                on_time, velocity = note_on[value1].pop(0)
                 fstep = (on_time - start_time) / ticks_per_step
                 step = int(fstep)
-                libseq.addNote(step, value1, velocity, (evtime - on_time) / ticks_per_step, fstep - step)
-                note_on[value1] = None
+                libseq.addNoteKeep(step, value1, velocity, (evtime - on_time) / ticks_per_step, fstep - step)
                 n_notes += 1
         return n_notes
     finally:

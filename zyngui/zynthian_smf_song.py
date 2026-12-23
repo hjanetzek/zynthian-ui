@@ -158,7 +158,7 @@ def read_smf(path):
         events = _read_track(chunk)
         name = None
         by_chan = {}          # channel -> SmfTrack
-        open_notes = {}       # (channel, note) -> (tick, velocity)
+        open_notes = {}       # (channel, note) -> [(tick, velocity)], oldest first (a key may sound twice)
 
         def track_for(chan):
             if chan not in by_chan:
@@ -166,8 +166,12 @@ def read_smf(path):
             return by_chan[chan]
 
         def close(chan, note, tick):
-            on = open_notes.pop((chan, note), None)
-            if on is not None:
+            # the key's oldest sounding note ends (FIFO: the note-ids design Q4)
+            ons = open_notes.get((chan, note))
+            if ons:
+                on = ons.pop(0)
+                if not ons:
+                    del open_notes[(chan, note)]
                 track_for(chan).notes.append(SmfNote(on[0], max(1, tick - on[0]), note, on[1]))
 
         last = 0
@@ -187,8 +191,8 @@ def read_smf(path):
             status, d1, d2 = payload
             code, chan = status & 0xf0, status & 0x0f
             if code == 0x90 and d2:
-                close(chan, d1, tick)           # a note on while the note sounds: retrigger
-                open_notes[(chan, d1)] = (tick, d2)
+                # a note on while the key sounds: a second note (both kept, the pattern holds both)
+                open_notes.setdefault((chan, d1), []).append((tick, d2))
             elif code in (0x80, 0x90):
                 close(chan, d1, tick)
             elif code == 0xb0:
@@ -198,7 +202,8 @@ def read_smf(path):
                 if t.program is None:
                     t.program = d1
         for chan, note in list(open_notes):
-            close(chan, note, last)
+            while (chan, note) in open_notes:
+                close(chan, note, last)
         end_tick = max(end_tick, last)
         for chan in sorted(by_chan):
             t = by_chan[chan]
@@ -403,7 +408,8 @@ def write_song(libseq, plan, scene=None):
             libseq.setStepsPerBeat(plan.steps_per_beat)
             libseq.setBeatsInPattern(pattern, plan.beats)
             for step, note, velocity, duration, offset in t.notes:
-                libseq.addNote(step, note, velocity, duration, offset)
+                # (overlapping notes of a key: both, also on one step)
+                libseq.addNoteKeep(step, note, velocity, duration, offset)
             for step, cc, value, offset in t.controls:
                 libseq.addControl(step, cc, value, value, 1.0, offset)
             libseq.addPattern(scene, phrase, seq, i, 0, pattern, True)

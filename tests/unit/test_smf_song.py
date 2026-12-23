@@ -61,13 +61,14 @@ def test_format0_is_split_by_channel():
     assert song.tracks[0].program == 4
 
 
-def test_running_status_note_on_velocity_0_and_retrigger(tmp_path):
+def test_running_status_note_on_velocity_0_and_overlapping_notes_of_a_key(tmp_path):
     path = smf(tmp_path, [[(0, b"\x90\x3c\x40"), (100, b"\x3c\x00"),        # running status, velocity 0 = off
-                           (0, b"\x90\x3e\x50"), (50, b"\x90\x3e\x60"),     # retrigger: the first ends at 50
-                           (50, b"\x80\x3e\x00")]])
+                           (0, b"\x90\x3e\x50"), (50, b"\x90\x3e\x60"),     # a key again while it sounds:
+                           (50, b"\x80\x3e\x00")]])                          # two notes, the off ends the oldest
     t = smfsong.read_smf(path).tracks[0]
-    assert [(n.tick, n.length, n.note, n.velocity) for n in t.notes] == [(0, 100, 60, 64), (100, 50, 62, 80),
-                                                                         (150, 50, 62, 96)]
+    assert [(n.tick, n.length, n.note, n.velocity) for n in t.notes] == [(0, 100, 60, 64), (100, 100, 62, 80),
+                                                                         (150, 50, 62, 96)], \
+        "both kept (the second ends with the track)"
 
 
 def test_not_a_midi_file(tmp_path):
@@ -195,7 +196,7 @@ def test_write_song_makes_a_new_scene_and_restores_the_selected_pattern():
     assert ("setSequenceGroup", 1, 0, 0, smfsong.SONG_GROUP) in lib.calls
     assert ("addTempoEvent", 1, 0, 0, 132.0, 40, 2 * PPQN) in lib.calls
     assert ("addTimeSigEvent", 1, 0, 0, 80, 3) in lib.calls
-    assert names.count("addNote") == sum(len(t.notes) for t in plan.tracks)
+    assert names.count("addNoteKeep") == sum(len(t.notes) for t in plan.tracks), "overlapping notes of a key kept"
 
 
 def test_song_info_keeps_what_libzynseq_doesnt():

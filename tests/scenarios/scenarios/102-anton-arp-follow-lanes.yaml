@@ -1,0 +1,68 @@
+title: Anton's MPE Arp on a MIDI chain, each arp note following the held note's clip lanes (N2's exact parents)
+description: |
+  N1z with anton-ctrl N2 (API 23; docs/anton-engine.md "Note ids"), 013's case with Anton instead of ZM Arp. A
+  MIDI-only chain "Arp" (channel 2) whose MIDI tool is Anton's MPE Arp (8 steps a second, gate 50 %, up, 1 octave)
+  feeding "Modal" (AMYX Modal Synth, per-note modulation, 4 voices, "Notes from MIDI tools: follow the original
+  note's lanes"). Arp's pattern: one C4 for 8 steps (1.0 s at 120 BPM) with a lane rising 0 -> 65535 over them;
+  Modal's Clip lanes lane 1 sets the per-voice timbre (CC74, mode set).
+  The router writes the pattern's C4 into Arp's zmop ring with its zynseq id; Anton reads that ring (its in_ring,
+  N2) and makes each arp note with the C4's zynseq id as parent; its note ring goes to the chain return, so Modal's
+  expander finds the parent's curve: the arp notes' CC74 at their starts rise (the k-th of 8 about k/8 up). At 8
+  steps a second (Anton's own clock, not the transport) the 1.0 s give 8 arp notes (7 to 9 with the phase), plus
+  the firmware's thru of the held C4 (no parent: CC74 at the timbre's rest, 64), the first of them.
+performance:
+  tempo: 120
+  chains:
+    - id: modal
+      title: Modal
+      channel: 1
+      synth: https://github.com/hjanetzek/amyx/dsp/modal_res_synth
+      controls: {polyphony: 2, note_mode: 1}
+      per_note: {voices: 4, follow_tool_notes: true}
+      modulators:
+        - {id: lanes, kind: Lanes}
+    - id: arp
+      title: Arp
+      channel: 2
+      midi_out: [modal]
+      midi_tools:
+        - {id: arp1, plugin: AT/MPE Arp}
+      pattern:
+        name: Held
+        beats: 4
+        steps_per_beat: 4
+        lane_defs:
+          polyPressure: false
+          lanes:
+            - {name: Timbre}
+            - {name: Lane 2}
+            - {name: Lane 3}
+            - {name: Lane 4}
+        notes:
+          - {step: 0, note: C4, duration: 8, lanes: [{points: [[0, 0, 1, 0], [8, 65535, 1, 0]]}]}
+  bindings:
+    - {source: lanes/lane1, target: modal/mpe:timbre, depth: 1.0, mode: set, expect: {path: renderer-mpe}}
+input:
+  device: false
+ops:
+  - {at: 0.2, op: seq_play, sequence: 1}
+  - {at: 2.1, op: seq_stop, sequence: 1}
+capture:
+  synth: {expander_out: modal}
+tail: 1.0
+expect:
+  - {check: ops_ok}
+  - {check: notes, capture: synth, min: 8, max: 10, note_text: "8 arp notes (7-9) and the thru"}
+  - {check: notes_closed, capture: synth}
+  - {check: values, capture: synth, note: {key: C4, index: 0}, kind: cc, number: 74, stat: first, expect: {eq: 64, tol: 2},
+     note_text: "the thru: no parent, the timbre's rest"}
+  - {check: values, capture: synth, note: {key: C4, index: 1}, kind: cc, number: 74, stat: first, max: 16,
+     note_text: "the first arp note: the curve's start"}
+  - {check: values, capture: synth, note: {key: C4, index: 5}, kind: cc, number: 74, stat: first, expect: {eq: 64, tol: 14}}
+  - {check: values, capture: synth, note: {key: C4, index: 7}, kind: cc, number: 74, stat: first, min: 88}
+  - {check: voices_idle, chain: modal}
+  - {check: expander, chain: modal, field: standins, eq: 0}
+  - {check: expander, chain: modal, field: replay_in, eq: 0}
+record:
+  - {check: expander, chain: modal, field: notes_in}
+  - {check: expander, chain: modal, field: parents_in}

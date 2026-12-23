@@ -10,9 +10,9 @@ after a load (SIGSEGV, glibc "corrupted double-linked list").
 
 The threads run in a child process with its own jackd in freewheel (the process thread clocks the sequencer as
 fast as it can) and libzynseq built with AddressSanitizer (reads of freed memory) or ThreadSanitizer (unlocked
-accesses; tsan-state-load.supp leaves out the unlocked scalars: tempo, transport, a sequence's mode), from
-conftest's ``zynseq_asan`` / ``zynseq_tsan``. The states: a built one (patterns with notes on four phrases) and,
-when zynthian-data is installed, the factory snapshots' zynseq states.
+accesses, without suppressions: the tempo, transport and position globals are atomic, a sequence's mode and repeat
+are set under lockSeq), from conftest's ``zynseq_asan`` / ``zynseq_tsan``. The states: a built one (patterns with
+notes on four phrases) and, when zynthian-data is installed, the factory snapshots' zynseq states.
 """
 
 import json
@@ -27,7 +27,6 @@ import pytest
 pytestmark = [pytest.mark.native, pytest.mark.jack]
 
 REPO = Path(__file__).resolve().parents[3]
-SUPPRESSIONS = Path(__file__).with_name("tsan-state-load.supp")   # TSan: the unlocked scalars, not checked here
 SECONDS = 5.0  # the threads go on this long
 FACTORY = [Path("/usr/share/zynthian/zynthian-data/snapshots"), Path("/zynthian/zynthian-data/snapshots")]
 
@@ -117,17 +116,12 @@ def factory_states():
     return []
 
 
-# The TSan run is intermittent on CI's 2-vCPU runner (a data race on g_nBeatsPerBar, onJackProcess vs reset();
-# zynthian-stuff results/2026-12-23-zynseq-ci-flakes-issues.txt): skipped there until the fix lands, still run locally
-@pytest.mark.parametrize("sanitizer", ["address", pytest.param("thread", marks=pytest.mark.skipif(
-    bool(os.environ.get("CI")), reason="intermittent on CI (zynseq-ci-flakes: g_nBeatsPerBar race), runs locally"))])
+@pytest.mark.parametrize("sanitizer", ["address", "thread"])
 def test_state_loaded_while_sequences_play(zynseq, jack_server, request, sanitizer):
     """reset() and setState() in a loop, the sequences playing in the process thread and getStateChange() polled
     in two more threads: no access to freed memory (ASan), no data race (TSan)"""
     build = request.getfixturevalue("zynseq_asan" if sanitizer == "address" else "zynseq_tsan")
     env = dict(build.env)
-    if sanitizer == "thread":
-        env["TSAN_OPTIONS"] += f":suppressions={SUPPRESSIONS}"
     server = f"{jack_server.name}_load_{sanitizer[0]}"    # the child runs its own jackd (see test_play_state_threads.py)
     result = subprocess.run([sys.executable, "-c", SCRIPT, str(REPO), str(SECONDS), str(build.lib), server,
                              sanitizer, *factory_states()],

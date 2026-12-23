@@ -74,6 +74,14 @@ WATCH_TIME = 2.0
 RENDERER_ENV = "ZYNTHIAN_MODULATION_RENDERER"
 MONITOR_RATE = 50
 RESYNC_TIME = 1.0
+# A wanted MPE expander zynmod couldn't make (add_expander < 0) is tried again this often: the cause passes
+# (-1: the slots of expanders just removed are zombies until the callback ran a table without them; -3: its
+# JACK ports not registered, e.g. PipeWire still holding the previous expander's port names until its
+# notification thread has seen them go), but no other change may come to configure it again (a performance
+# rebuilt after clean_all only waits for it)
+EXPANDER_RETRY_TIME = 0.2
+EXPANDER_ADD_ERRORS = {-1: "no free slot; removed ones are released once the callback ran without them",
+                       -3: "its JACK ports not registered; their names still taken?"}
 # A plugin's CV input as a target: a pseudo-controller with the symbol "cv:<port symbol>"
 CV_PREFIX = "cv:"
 
@@ -857,6 +865,7 @@ class ModulationManager:
         self._r_rings = {}          # ("x" | "m", slot) => (ring address, mode): the router output rings attached
         self._r_mtargets = {}       # (proc_id, symbol) => (slot, config, zctrl): per-voice targets
         self._r_xrefused = {}       # chain id => why its expander isn't made (a loop)
+        self._r_x_missing = {}      # chain id => (add_expander's error, attempts): wanted, not made (retried)
         self._r_extra_targets = frozenset()  # JACK clients the renderer feeds besides its CV targets (synths)
         self.renderer_expander_routes = ()   # (instrument chain id, expander input, output) for autoconnect
 
@@ -1608,6 +1617,7 @@ class ModulationManager:
                 engine.set_note_end_target(None, -1)
             self._r_note_ends = {}
             self._r_exp, self._r_zm_exp, self._r_mtargets, self._r_xrefused = {}, {}, {}, {}
+            self._r_x_missing = {}
             self._r_rings = {}
             self._r_extra_targets = frozenset()
             self._changed()
@@ -1638,6 +1648,7 @@ class ModulationManager:
                 engine.set_note_end_target(None, -1)
             self._r_note_ends = {}
             self._r_exp, self._r_zm_exp, self._r_mtargets, self._r_xrefused = {}, {}, {}, {}
+            self._r_x_missing = {}
             self._r_rings = {}
             self._r_extra_targets = frozenset()
             expander_routes = bool(self.renderer_expander_routes)
@@ -3048,14 +3059,23 @@ class ModulationManager:
                 if z is not None:
                     # (a CC with the chain input follows the chain's channel)
                     r.set_zm_param(entry[0], "channel", self._zm_param_value(proc, "channel", z))
-        # New expanders, their parameters; the poly modulators follow them
+        # New expanders, their parameters; the poly modulators follow them. One zynmod can't make now is tried
+        # again (EXPANDER_RETRY_TIME: poll_renderer, the Modulation thread stays awake for it)
+        missing = {}
         for mcid, (ichain, synth, cfg) in want_x.items():
             entry = self._r_exp.get(mcid)
             if entry is None:
                 slot = r.add_expander()
                 if slot < 0:
-                    logging.warning(f"The modulation renderer has no MPE expander left for chain {mcid}")
+                    code, attempts = self._r_x_missing.get(mcid, (None, 0))
+                    if code != slot:
+                        logging.warning(f"The modulation renderer can't make the MPE expander of chain {mcid} "
+                                        f"({EXPANDER_ADD_ERRORS.get(slot, f'error {slot}')}): tried again")
+                    missing[mcid] = (slot, attempts + 1)
                     continue
+                if mcid in self._r_x_missing:
+                    logging.info(f"The MPE expander of chain {mcid} made after "
+                                 f"{self._r_x_missing[mcid][1] + 1} attempts")
                 entry = self._r_exp[mcid] = (slot, ichain.chain_id, None)
             if entry[2] != cfg:
                 r.set_expander_param(entry[0], "voices", cfg[0])
@@ -3282,6 +3302,9 @@ class ModulationManager:
 
         self._r_owned = frozenset(self._r_rtargets) | frozenset(self._r_ptargets)
         self._resync_t = monotonic()
+        self._r_x_missing = missing
+        if missing:
+            self._start()
         self._push_tempo(r)
         self._set_chain_expanders({entry[1]: entry[0] for entry in self._r_exp.values()})
         xroutes = tuple(sorted((entry[1],) + tuple(r.expander_ports(entry[0])) for entry in self._r_exp.values()))
@@ -3359,6 +3382,9 @@ class ModulationManager:
         resync = self.sources_watched(now) != self._r_watching
         if (self._r_bindings or self._r_exp) and now - self._resync_t >= RESYNC_TIME:
             # the graph may have changed (loops, order edges), a jalv restarted (a new area)
+            resync = True
+        if self._r_x_missing and now - self._resync_t >= EXPANDER_RETRY_TIME:
+            # a wanted expander zynmod couldn't make: again
             resync = True
         for slot, engine, gen, fd in list(self._r_areas.values()):
             if getattr(engine, "tpi_generation", None) != gen or self._ring_fd(engine) != fd:
@@ -3440,15 +3466,20 @@ class ModulationManager:
             self.thread.join(timeout=2)
         self.thread = None
 
+    def _renderer_wants_work(self):
+        """True while the thread's renderer polls have work besides the tick: bindings, expanders (their gc), an
+        expander to make again"""
+        return bool(self.bindings or self._r_exp or self._r_x_missing)
+
     def _thread_task(self):
         period = 1.0 / self.tick_rate
         next_t = monotonic()
         while not self.exit_flag:
-            if not self.bindings and not self.targets and not any(self.pending.values()) \
-                    and not any(self.ring_pending.values()) and not self._r_exp:
+            if not self._renderer_wants_work() and not self.targets and not any(self.pending.values()) \
+                    and not any(self.ring_pending.values()):
                 # Idle: nothing to do until a binding (or an MPE expander) comes
                 self.wake.clear()
-                if not self.bindings and not self._r_exp:
+                if not self._renderer_wants_work():
                     self.wake.wait()
                 next_t = monotonic()
                 continue

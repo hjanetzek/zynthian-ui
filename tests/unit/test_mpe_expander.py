@@ -818,3 +818,67 @@ def test_the_expander_reads_its_chains_zmop_ring(world, manager, chains, zyncore
     inst.per_note = False
     manager.poly_changed()
     assert r.xrings == {} and not r.expanders
+
+
+# ---------------------------------------------------------------------------
+# A failed expander add (CI: "no MPE expander left" after clean_all + a rebuild)
+# ---------------------------------------------------------------------------
+
+class FlakyRenderer(MPERenderer):
+    """zynmod's add_expander failing for a while: -3, its JACK ports not registered (PipeWire: the previous
+    expander's port names are still taken until its client's notification thread has seen them go), or -1, no
+    free slot (removed slots are zombies until the callback ran a table without them)"""
+
+    def __init__(self, fails, code=-3):
+        super().__init__()
+        self.fails, self.code, self.adds = fails, code, 0
+
+    def add_expander(self):
+        self.adds += 1
+        if self.fails > 0:
+            self.fails -= 1
+            return self.code
+        return super().add_expander()
+
+
+@pytest.mark.parametrize("code", [-1, -3])
+def test_a_failed_expander_add_is_retried(world, manager, chains, code):
+    from time import monotonic
+    r = FlakyRenderer(fails=2, code=code)
+    manager.set_renderer(r)
+    inst, mc = chains
+    inst.per_note = True
+    manager.poly_changed()
+    assert not r.expanders and manager.expander_of(1) is None
+    assert manager.per_note_status(inst) == "starting"
+    # the renderer polls try again (no other change comes: the scenario's build only waits); before the fix,
+    # nothing did: no bindings, no expander, the Modulation thread idle
+    now = monotonic()
+    manager.poll_renderer(now + 1.5, force=True)
+    assert r.adds == 2 and not r.expanders
+    manager.poll_renderer(now + 3.0, force=True)
+    assert r.adds == 3 and list(r.expanders) == [0]
+    assert manager.expander_of(1) == 1 and inst.mpe_expander == 0
+    assert manager.get_renderer_expander_routes() == ((1, "zynmod:mpe_in_0", "zynmod:mpe_out_0"),)
+    assert manager.per_note_status(inst) == "4 voices"
+    # (made: nothing to retry; per-note off: no expander, nothing to retry)
+    assert not manager._r_x_missing
+    inst.per_note = False
+    manager.poly_changed()
+    assert not r.expanders and not manager._r_x_missing
+
+
+def test_the_modulation_thread_stays_awake_while_an_expander_is_retried(world, manager, chains):
+    from time import monotonic
+    r = FlakyRenderer(fails=1)
+    manager.set_renderer(r)
+    started = []
+    manager._start = lambda: started.append(True)
+    inst, mc = chains
+    inst.per_note = True
+    manager.poly_changed()
+    # (no bindings, no expander yet: without the retry the thread would idle)
+    assert started and manager._renderer_wants_work() and not manager.bindings
+    # soon, not only every RESYNC_TIME
+    manager.poll_renderer(monotonic() + mod().EXPANDER_RETRY_TIME + 0.05, force=True)
+    assert list(r.expanders) == [0]

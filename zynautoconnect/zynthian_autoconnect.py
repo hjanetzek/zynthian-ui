@@ -1897,6 +1897,8 @@ def _midi_autoconnect():
     all_midi_dst = _get_ports(is_input=True, is_midi=True)
     for dst in all_midi_dst:
         required_routes[dst.name] = set()
+    # (a port registered meanwhile, e.g. a new chain's, can be listed by the lookups below but not here: the
+    # routes to it are added with setdefault, and connected in this pass)
 
     # The MIDI ports which loaded HID drivers keep away from zynthian (e.g. the Maschine Mk2's
     # own USB MIDI port: using it disturbs the HID connection which its driver uses)
@@ -2037,7 +2039,7 @@ def _midi_autoconnect():
                 for src_name in routes[dst_name]:
                     src_ports = _get_ports(src_name, is_output=True, is_midi=True)
                     if src_ports:
-                        required_routes[dst_ports[0].name].add(src_ports[0].name)
+                        required_routes.setdefault(dst_ports[0].name, set()).add(src_ports[0].name)
 
         if chain.is_midi():
             # Add chain MIDI outputs => Route chain's MIDI output to other chains
@@ -2065,7 +2067,7 @@ def _midi_autoconnect():
                             src_ports = _get_ports(proc_jack_name, is_midi=True, is_output=True)
                             if src_ports:
                                 for dst in dests:
-                                    required_routes[dst].add(src_ports[0].name)
+                                    required_routes.setdefault(dst, set()).add(src_ports[0].name)
                 # ... from an audio2MIDI processor
                 for slot in chain.audio_slots:
                     for processor in slot:
@@ -2074,7 +2076,7 @@ def _midi_autoconnect():
                             src_ports = _get_ports(proc_jack_name, is_midi=True, is_output=True)
                             if src_ports:
                                 for dst in dests:
-                                    required_routes[dst].add(src_ports[0].name)
+                                    required_routes.setdefault(dst, set()).add(src_ports[0].name)
 
             # Add MIDI router outputs => Connects zmop to chain's input
             src_ports = []
@@ -2090,7 +2092,7 @@ def _midi_autoconnect():
                     if dst_ports:
                         for src in src_ports:
                             dst = dst_ports[0]
-                            required_routes[dst.name].add(src.name)
+                            required_routes.setdefault(dst.name, set()).add(src.name)
 
     # Processors with MIDI outputs of their own mapped to destinations (Anton's port map)
     add_processor_port_routes(required_routes)
@@ -2276,6 +2278,8 @@ def _audio_autoconnect():
     all_audio_dst = _get_ports(is_input=True, is_audio=True)
     for dst in all_audio_dst:
         required_routes[dst.name] = set()
+    # (a port registered meanwhile, e.g. a new chain's, can be listed by the lookups below but not here: the
+    # routes to it are added with setdefault, and connected in this pass)
 
     # Chain audio routing. The processors' CV ports are audio ports, but not part of the audio routes
     cv_names = get_cv_port_names()
@@ -2326,7 +2330,7 @@ def _audio_autoconnect():
                     for i in range(min(2, max(source_count, dst_count))):
                         src = src_ports[min(i, source_count - 1)]
                         dst = dst_ports[min(i, dst_count - 1)]
-                        required_routes[dst.name].add(src.name)
+                        required_routes.setdefault(dst.name, set()).add(src.name)
 
     try:
         # Connect metronome to aux

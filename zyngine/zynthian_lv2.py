@@ -1175,6 +1175,8 @@ def get_engines_by_type():
 # engine config's "MPE" (true/false, set from the UI: set_engine_mpe) takes precedence.
 MPE_ENGINES = {
     "JV/Surge XT", "JV/OB-Xf", "JV/TAL U-No-LX-V2", "PT",
+    # CLAP builds: clapjack plays MPE to a plugin preferring CLAP notes as note expressions
+    "CP/org.surge-synth-team.surge-xt", "CP/org.surge-synth-team.OB-Xf",
     "https://github.com/hjanetzek/amyx/dsp/modal_res_synth",
 }
 

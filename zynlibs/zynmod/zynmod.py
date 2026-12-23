@@ -33,7 +33,7 @@ import ctypes
 import logging
 
 # zynmod.h
-ZYNMOD_VERSION = 14
+ZYNMOD_VERSION = 15
 MAX_SOURCES = 128
 MAX_CV_IN = 32
 MAX_ZM = 32
@@ -57,7 +57,7 @@ MPE_PITCH, MPE_PRESSURE, MPE_CC = range(3)
 REDUCE = {"last": 0, "max": 1, "sum": 2, "mean": 3}
 # expander parameters (zynmod.h ZYNMOD_EP_*)
 EXP_PARAMS = ("voices", "legato", "bend_range", "in_bend_range", "in_mpe_bend_range", "input", "step", "tail_ms",
-              "master_bend_range", "send_bend", "repeat")
+              "master_bend_range", "send_bend", "repeat", "tool_notes")
 EXP_INPUT = {"auto": 0, "plain": 1, "mpe": 2, "mpe_upper": 3, "mpe_both": 4}
 # how an expander or a MIDI input reads a router output ring (zynmod.h ZYNMOD_RING_*)
 RING_NONE, RING_INPUT, RING_PAIR = 0, 1, 2
@@ -292,7 +292,7 @@ class LanesStats(ctypes.Structure):
     _fields_ = [("slot", ctypes.c_int32), ("ring", ctypes.c_int32), ("matched", ctypes.c_uint64),
                 ("unmatched", ctypes.c_uint64), ("misses", ctypes.c_uint64),
                 ("ring_pushed", ctypes.c_uint32), ("ring_dropped", ctypes.c_uint32),
-                ("bipolar", ctypes.c_int32), ("reserved", ctypes.c_int32), ("ring_evicted", ctypes.c_uint32),
+                ("bipolar", ctypes.c_int32), ("followed", ctypes.c_uint32), ("ring_evicted", ctypes.c_uint32),
                 ("resumed", ctypes.c_uint32)]
 
 CURVES = {"linear": 0, "exp": 1, "log": 2}
@@ -472,6 +472,21 @@ def bind_lib(lib):
         "zynmod_shape": (dbl, [i32, dbl]),
         "zynmod_env_shape": (dbl, [dbl, dbl]),
         "zynmod_set_rt_probe": (None, [vp]),
+        "zynmod_offline_expander_event_parent": (i32, [i32, u32, ctypes.POINTER(ctypes.c_uint8), u32, u32, u32, u32]),
+        "zynmod_offline_expander_event_src": (i32, [i32, u32, ctypes.POINTER(ctypes.c_uint8), u32, u32, u32, u32,
+                                                     i32]),
+        "zynmod_set_source_repeat": (None, [i32, i32]),
+        "zynmod_get_source_repeat": (i32, [i32]),
+        "zynmod_arp_add": (i32, []),
+        "zynmod_arp_remove": (i32, [i32]),
+        "zynmod_arp_set_param": (None, [i32, i32, dbl]),
+        "zynmod_arp_set_input_ring": (i32, [i32, vp]),
+        "zynmod_arp_get_ring": (vp, [i32]),
+        "zynmod_arp_client_name": (ctypes.c_char_p, []),
+        "zynmod_arp_info": (i32, [i32, ctypes.POINTER(u32), ctypes.POINTER(u32), ctypes.POINTER(u32)]),
+        "zm_arp_init": (None, [vp]),
+        "zm_arp_process": (i32, [vp, vp, i32, dbl, dbl, u32, vp, i32]),
+        "zm_arp_reset": (i32, [vp, u32, vp, i32]),
     }
     for name, (restype, argtypes) in sigs.items():
         func = getattr(lib, name)
@@ -541,6 +556,109 @@ def map_of(zctrl):
     else:
         m.kind = MAP_LINEAR
     return m
+
+
+# The per-source "Repeated key" override (zynmod_set_source_repeat)
+REPEAT_MODES = {"chain": 0, "new_voice": 1, "retrigger": 2}
+
+# ZM Arp (zynmod.h "ZM Arp", zynmod_arp.h)
+ARP_PARAMS = ("mode", "rate", "octaves", "gate", "latch")
+ARP_MODES = ("up", "down", "updown", "random", "played")
+ARP_EVENTS = 256
+
+
+class ArpEvent(ctypes.Structure):
+    """zm_arp_ev: frame, size, 3 bytes, id, parent (16 bytes)"""
+    _fields_ = [("frame", ctypes.c_uint32), ("size", ctypes.c_uint8), ("data", ctypes.c_uint8 * 3),
+                ("id", ctypes.c_uint32), ("parent", ctypes.c_uint32)]
+
+
+assert ctypes.sizeof(ArpEvent) == 16
+
+
+class ArpCore:
+    """The arpeggiator core alone (zm_arp_process), for tests and offline use: cycles of events in, events out"""
+
+    SIZE = 4096     # (> sizeof(zm_arp))
+
+    def __init__(self, lib=None, mode="up", rate=4.0, octaves=1, gate=0.5, latch=False):
+        self.lib = lib or load_lib()
+        self._buf = ctypes.create_string_buffer(self.SIZE)
+        self.lib.zm_arp_init(ctypes.cast(self._buf, ctypes.c_void_p))
+        self.set(mode=mode, rate=rate, octaves=octaves, gate=gate, latch=latch)
+
+    def set(self, mode=None, rate=None, octaves=None, gate=None, latch=None):
+        """The parameters: the first fields of zm_arp (int mode, double rate, int octaves, double gate, int latch)"""
+        class Head(ctypes.Structure):
+            _fields_ = [("mode", ctypes.c_int), ("rate", ctypes.c_double), ("octaves", ctypes.c_int),
+                        ("gate", ctypes.c_double), ("latch", ctypes.c_int)]
+        h = Head.from_buffer(self._buf)
+        if mode is not None:
+            h.mode = ARP_MODES.index(mode) if isinstance(mode, str) else int(mode)
+        if rate is not None:
+            h.rate = float(rate)
+        if octaves is not None:
+            h.octaves = int(octaves)
+        if gate is not None:
+            h.gate = float(gate)
+        if latch is not None:
+            h.latch = 1 if latch else 0
+
+    def process(self, events, beat0, bpf, nframes):
+        """events: [(frame, bytes, id)] of a cycle; returns [(frame, bytes, id, parent)]"""
+        inp = (ArpEvent * max(1, len(events)))()
+        for i, (f, data, nid) in enumerate(events):
+            inp[i].frame, inp[i].size, inp[i].id = int(f), len(data), int(nid)
+            for j, b in enumerate(data[:3]):
+                inp[i].data[j] = b
+        out = (ArpEvent * ARP_EVENTS)()
+        n = self.lib.zm_arp_process(ctypes.cast(self._buf, ctypes.c_void_p), ctypes.cast(inp, ctypes.c_void_p),
+                                    len(events), float(beat0), float(bpf), int(nframes),
+                                    ctypes.cast(out, ctypes.c_void_p), ARP_EVENTS)
+        return [(out[i].frame, bytes(out[i].data[:out[i].size]), out[i].id, out[i].parent) for i in range(n)]
+
+
+class Arp:
+    """A ZM Arp in the arpeggiators' JACK client (zynmod_arp_add): its ports, parameters, rings"""
+
+    def __init__(self, lib=None):
+        self.lib = lib or load_lib()
+        if self.lib is None:
+            raise RuntimeError("libzynmod not available")
+        self.slot = self.lib.zynmod_arp_add()
+        if self.slot < 0:
+            raise RuntimeError("No ZM Arp slot left (or no JACK)")
+
+    def close(self):
+        if self.slot >= 0:
+            self.lib.zynmod_arp_remove(self.slot)
+            self.slot = -1
+
+    @property
+    def client(self):
+        return (self.lib.zynmod_arp_client_name() or b"").decode()
+
+    @property
+    def jackname(self):
+        """The prefix of its ports (arp<slot>_in, arp<slot>_out)"""
+        return f"{self.client}:arp{self.slot}"
+
+    def set_param(self, name, value):
+        if name == "mode" and isinstance(value, str):
+            value = ARP_MODES.index(value)
+        self.lib.zynmod_arp_set_param(self.slot, ARP_PARAMS.index(name), float(value))
+
+    def set_input_ring(self, ring):
+        return self.lib.zynmod_arp_set_input_ring(self.slot, ring or None)
+
+    def ring(self):
+        """Its output ring's address (for zmip_set_chain_ring, zynmod_expander_set_ring)"""
+        return self.lib.zynmod_arp_get_ring(self.slot)
+
+    def info(self):
+        steps, held, read = ctypes.c_uint32(), ctypes.c_uint32(), ctypes.c_uint32()
+        ok = self.lib.zynmod_arp_info(self.slot, ctypes.byref(steps), ctypes.byref(held), ctypes.byref(read))
+        return {"used": ok, "steps": steps.value, "held": held.value, "ring_read": read.value}
 
 
 class Renderer:
@@ -752,13 +870,26 @@ class Renderer:
         """A binding's reduction of a poly source for a mono target ("last", "max", "sum", "mean")"""
         return self.lib.zynmod_binding_reduce(slot, REDUCE[reduce] if isinstance(reduce, str) else int(reduce))
 
-    def offline_expander_midi(self, slot, frame, data, id=0, flags=0):
-        """An expander input event for the next offline cycle; with a note id and ring flags (ZYNRING_MIDI_MPE, _MASTER)
-        as a ring record brings them"""
+    def offline_expander_midi(self, slot, frame, data, id=0, flags=0, parent=0, zmip=None):
+        """An expander input event for the next offline cycle; with a note id, its parent (a MIDI tool's note), ring
+        flags (ZYNRING_MIDI_MPE, _MASTER) and its source input (zmip) as a ring record brings them"""
         buf = (ctypes.c_uint8 * len(data))(*data)
+        if zmip is not None:
+            return self.lib.zynmod_offline_expander_event_src(slot, int(frame), buf, len(data), int(id), int(parent),
+                                                              int(flags), int(zmip))
+        if parent:
+            return self.lib.zynmod_offline_expander_event_parent(slot, int(frame), buf, len(data), int(id),
+                                                                 int(parent), int(flags))
         if id or flags:
             return self.lib.zynmod_offline_expander_event(slot, int(frame), buf, len(data), int(id), int(flags))
         return self.lib.zynmod_offline_expander_midi(slot, int(frame), buf, len(data))
+
+    def set_source_repeat(self, zmip, mode):
+        """A source input's "Repeated key" override: "chain" (the chain's option), "new_voice" or "retrigger"."""
+        self.lib.zynmod_set_source_repeat(int(zmip), REPEAT_MODES[mode] if isinstance(mode, str) else int(mode))
+
+    def get_source_repeat(self, zmip):
+        return self.lib.zynmod_get_source_repeat(int(zmip))
 
     def offline_expander_output(self, slot, n=4096):
         """[(frame, bytes)] an expander sent in the last offline cycle (3 bytes each, padded)"""

@@ -35,7 +35,8 @@ def build(tmp_path, sanitizer):
     exe = tmp_path / f"stress-{sanitizer or 'plain'}"
     cmd = [cc, "-std=gnu11", "-O1", "-g", *([f"-fsanitize={sanitizer}"] if sanitizer else []), "-I", str(SRC),
            str(HERE / "stress.c"),
-           str(SRC / "zynmod.c"), str(SRC / "zynmod_zm.c"), str(SRC / "zynmod_voices.c"), "-o", str(exe), "-ljack",
+           str(SRC / "zynmod.c"), str(SRC / "zynmod_zm.c"), str(SRC / "zynmod_voices.c"),
+           str(SRC / "zynmod_arp.c"), "-o", str(exe), "-ljack",
            "-lm", "-lpthread"]
     res = subprocess.run(cmd, capture_output=True, text=True)
     if res.returncode:

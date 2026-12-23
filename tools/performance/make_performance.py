@@ -34,7 +34,8 @@ CHAIN_KEYS = {"id", "title", "channel", "synth", "bank", "preset", "controls", "
               "per_note", "mixer", "modulation", "pattern", "mpe_input_here", "midi_out",
               "midi_tools", "transpose"}
 PROC_KEYS = {"id", "plugin", "kind", "bank", "preset", "controls", "device", "post_fader"}
-PER_NOTE_KEYS = {"voices", "legato", "mpe_input", "bend_range", "master_bend_range"}
+PER_NOTE_KEYS = {"voices", "legato", "mpe_input", "bend_range", "master_bend_range", "retrigger", "follow_tool_notes",
+                 "mpe_zone"}
 BINDING_KEYS = {"source", "target", "depth", "mode", "curve", "range", "reduce", "expect"}
 PATTERN_KEYS = {"sequence", "name", "beats", "steps_per_beat", "notes", "controls", "lane_defs"}
 NOTE_KEYS = {"step", "note", "velocity", "duration", "offset", "lanes"}
@@ -621,8 +622,8 @@ class Builder:
         pn = chain.get("per_note")
         if pn:
             pn = {} if pn is True else pn
-            kw = {k: pn[k] for k in ("voices", "legato", "mpe_input", "bend_range", "master_bend_range")
-                  if k in pn}
+            kw = {k: pn[k] for k in ("voices", "legato", "mpe_input", "bend_range", "master_bend_range", "retrigger",
+                                     "follow_tool_notes", "mpe_zone") if k in pn}
             if not cm.set_chain_per_note(chain_id, on=True, **kw):
                 self.errors.append(f"chain {cid_ref}: per-note modulation refused (no MPE synth?)")
         for ref, kind, entry in rest:

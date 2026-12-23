@@ -704,6 +704,67 @@ input"**; the reduction **mean**; chains without it run the same modulators mono
   zone starts with them (its Note modulator's bend, pressure and timbre outputs), not at rest (as omx-clap's
   `mpe_note_start`). The synth gets the master channel itself.
 
+### Phase 3 (note ids, 2026-12-23; ABI 15)
+
+- **Chain-to-chain MIDI** reaches the expander through the chain's zmop (the router's return stages,
+  docs/architecture.md "Chain-to-chain MIDI"): the expander stays in ring-input mode with other chains' MIDI coming
+  in; pair mode is for MIDI tools in the chain itself, or chains fed past their zmop
+  (`zynautoconnect.direct_chain_inputs`).
+- **Notes from MIDI tools** (`ZYNMOD_EP_TOOL_NOTES`, the chain's per-note option "Notes from MIDI tools: rest
+  values / follow the original note's lanes", saved as `per_note.tool_notes: "follow"`): a note whose ring record has
+  a **parent** (`zynring_midi.parent`: only producers that know it exactly give one, ZM Arp below) gets, with
+  "follow", the parent's clip lanes **from where the parent's curves are at the derived note's start** (its
+  `beat_on` is the parent's note-on beat: an arpeggio of a held note with a sweep sweeps across the arp notes; not
+  "from 0"). The renderer keeps copies of zynseq's last 16 note-on records while an expander follows parents
+  (`LANE_CACHE`: the parent's record has long left the lanes ring when an arp note starts), with their note-on
+  beats (moved by a relocation as the voices'). `zynmod_lanes_stats.followed` counts them. Without "follow", and for
+  notes without a parent (an LV2 MIDI tool's: router ids without parent), the lanes' rest values. Mono Lanes
+  modulators (no expander) don't follow parents.
+- **A per-source "Repeated key"** (`zynmod_set_source_repeat(zmip, mode)`: `ZYNMOD_REPEAT_CHAIN`, `_NEW_VOICE`,
+  `_RETRIGGER`): the expander takes a note-on's mode from its ring record's source input (the device's override),
+  else the chain's option. Set by autoconnect from the devices' "Repeated key" option (by uid, saved with the MIDI
+  capture state as `repeat_key`; Tk and Qt device options).
+- **The chain's MPE controller input zone** (`chain.mpe_input_zone`, per-note page: lower / upper / both / auto;
+  saved as `per_note.mpe_zone`): the expander's input mode 2 / 3 / 4 / 0. With the device's own zone option
+  (docs/modulation.md "MPE devices") an upper-zone device's master bend on channel 16 reaches the voices
+  (tests/scenarios 042, 043).
+
+## ZM Arp: the native arpeggiator (phase 3, 2026-12-23)
+
+**Why native:** an LV2 MIDI tool (jalv: MIDI 1.0 atoms) loses the note ids; its notes can't be traced to the note
+they came from, so per-note modulation and clip lanes can't follow them (no heuristics: decided 2026-12-23). ZM Arp
+knows the input note of every note it plays: each output note gets a new id (origin `ZYNRING_ID_ZYNMOD` = 5) whose
+**parent is the exact held note** (also with the same key held twice, or notes an octave apart over two octaves).
+Later: CLAP note effects in the CLAP engine if they keep the relation; stacking LV2 MIDI tools as N instances with a
+selector (one per voice) is a separate idea.
+
+- **The core** (`zynmod_arp.{h,c}`, plain C, `zm_arp_process`): modes up, down, up-down (the ends once), random, as
+  played; a rate in steps per beat on the transport's beat grid (1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32); 1-4 octaves
+  (octave-major: the notes, then an octave up); gate 5-100 % of a step; latch (released keys stay until a new key
+  after all were up). The first note plays at once when the first key goes down, the next ones on the grid; a note
+  held two beats at 1/16 and 120 BPM plays 8 (tests). Other channel messages pass at their frames.
+- **The JACK client** `zynmod_arp` (opened with the first arp; `zynmod_arp_add/remove/set_param/set_input_ring/
+  get_ring/info`): per arp `arp<slot>_in`, `arp<slot>_out` and an output ring (zynring v2 of `zynring_midi`). Its
+  own client so it runs **before** the router's return stages and the expanders in the cycle (`ZynMidiRouter →
+  zynmod_arp → ZynMidiReturn<n> → … → zynmod`): no loop with zynmod's main client, no latency. Its transport: the
+  JACK transport's BBT (zynseq), else the tempo `zynmod_set_tempo` gave.
+- **Where it goes** (autoconnect `update_zm_arps`): a MIDI tool slot. As a chain's first MIDI tool it reads the
+  chain's zmop ring (the held notes' ids); after another tool its JACK input (no ids: no parents). As the **last
+  MIDI tool of a MIDI-only chain feeding other chains** (the user's case) the router's chain return reads its ring
+  (`zmip_set_chain_ring`): the notes reach the destination through its zmop with their ids and parents. As the
+  **last MIDI tool of an instrument chain with per-note modulation**, the expander reads its ring (ring-input
+  mode) in front of it. Both work; the first is the one the per-note page's "follow" is for.
+- **The engine** `ZA` (`zyngine/zynthian_engine_zm_arp.py`): a built-in MIDI tool ("ZM Arp", category
+  Arpeggiator), one engine per processor; its controllers mode, rate, octaves, gate, latch (snapshots, MIDI learn,
+  modulation as any).
+- **The per-note page:** "Notes from MIDI tools: rest values / follow the original note's lanes"; with an LV2 MIDI
+  tool on the way to the chain the "follow" entry reads "not with LV2 MIDI tools" and explains why
+  (`modulation.tool_notes_source`).
+- **Tests:** `tests/native/zynmod/test_zm_arp.py` (counts and frames at a fixed tempo, modes, octaves, exact
+  parents, same key twice, latch; "follow" plays the parent's curve from its position, rest values without it and
+  for parentless notes), `tests/native/test_router_chain_returns.py` (ZM Arp on a MIDI chain into a staged chain:
+  parents in the destination's ring), scenario 013.
+
 ### The library
 
 - **Expanders:** `zynmod_expander_add()` registers `mpe_in_N` and `mpe_out_N` (up to 4 expanders),

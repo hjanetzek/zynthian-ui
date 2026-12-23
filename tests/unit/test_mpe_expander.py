@@ -265,7 +265,7 @@ def test_per_note_runs_the_chains_local_modulators_per_voice(world, manager, ren
     lfo, rnd, note, cc = setup_poly(world, manager, chains)
     assert list(renderer.expanders) == [0]
     assert renderer.expanders[0]["params"] == {"voices": 4, "legato": 0, "input": "plain", "bend_range": 48.0,
-                                               "master_bend_range": 2.0, "send_bend": 0, "repeat": 0}
+                                               "master_bend_range": 2.0, "send_bend": 0, "repeat": 0, "tool_notes": 0}
     # LFO, Random and Note follow its voices, the MIDI CC stays mono
     zslot = {p.id: manager._r_zm[p.id][0] for p in (lfo, rnd, note, cc)}
     assert {renderer.zm_exp.get(zslot[p.id]) for p in (lfo, rnd, note)} == {0}
@@ -281,7 +281,7 @@ def test_per_note_runs_the_chains_local_modulators_per_voice(world, manager, ren
     inst.per_note_voices, inst.per_note_legato, inst.mpe_input = 2, True, True
     manager.poly_changed()
     assert renderer.expanders[0]["params"] == {"voices": 2, "legato": 1, "input": "mpe", "bend_range": 48.0,
-                                                   "master_bend_range": 2.0, "send_bend": 0, "repeat": 0}
+                                                   "master_bend_range": 2.0, "send_bend": 0, "repeat": 0, "tool_notes": 0}
     assert manager.processor_voices(lfo) == 2
     # a repeated key (the Q4 chain option): retrigger
     inst.per_note_retrigger = True

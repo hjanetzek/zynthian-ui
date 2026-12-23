@@ -125,6 +125,9 @@ typedef struct {
     const double* const* pv_in;
     /* Clip lanes: per event of the chunk, the record matched to its note-on (NULL: none), NULL: no records */
     const zynlanes_record* const* lane_rec;
+    /* Clip lanes: per event, the beat its curves start at (a parent's note-on: a MIDI tool's note follows its parent's
+       curves from where they are), NAN or NULL: the note's own */
+    const double* lane_beat;
 } zm_params;
 
 /* A chunk's clock: its first frame (64-bit, the renderer's), the sample rate, the transport's beat

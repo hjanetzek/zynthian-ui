@@ -8,6 +8,12 @@ from zynqt.screens.base import SelectorScreen, entry, separator
 from zyngui.zynthian_audio_out_data import audio_inputs_label
 
 
+TOOL_NOTES_REST_INFO = ("Notes a MIDI tool makes (an arpeggiator's, a chord tool's) start at the lanes' rest values: "
+                        "only the sequencer's own notes play their clip lanes.")
+TOOL_NOTES_FOLLOW_INFO = ("Each note ZM Arp plays follows the clip lanes of the held note it comes from, from where "
+                          "that note's curves are when it starts: an arpeggio of a held note with a sweep sweeps.")
+TOOL_NOTES_LV2_INFO = ("An LV2 MIDI tool on the way to this chain makes notes without a link to the note they come "
+                       "from: they play rest values. Use ZM Arp (the native arpeggiator) to follow the lanes.")
 PER_NOTE_INFO = ("Per-note modulation: an MPE expander in this chain's MIDI path gives every note a voice (an MPE "
                  "channel to the synth). The chain's own ZM modulators (LFO, Random, MIDI note, Envelope, Slew, "
                  "Clip lanes) run "
@@ -272,12 +278,35 @@ class ChainOptions(SelectorScreen):
         opts.append((f"{'☒' if retrigger else '☐'} Retrigger", again(len(opts), retrigger=True),
                      "A key played again while it sounds restarts its voice: one key is one note, its first "
                      "note-off ends it (MIDI 1.0's reading; for stutter effects).", None))
+        # notes MIDI tools make (an arpeggiator's): their own lanes' rest values, or their parent's lanes (the Q5
+        # option; only ZM Arp's notes know their parent)
+        follow = bool(getattr(chain, "per_note_follow_tool_notes", False))
+        source = mod.tool_notes_source(chain) if hasattr(mod, "tool_notes_source") else None
+        opts.append(("Notes from MIDI tools", None, None, None))
+        opts.append((f"{'☐' if follow else '☒'} Rest values", again(len(opts), follow_tool_notes=False),
+                     TOOL_NOTES_REST_INFO, None))
+        if source == "lv2":
+            opts.append(("☐ Follow the original note's lanes: not with LV2 MIDI tools", None,
+                         TOOL_NOTES_LV2_INFO, None))
+        else:
+            opts.append((f"{'☒' if follow else '☐'} Follow the original note's lanes",
+                         again(len(opts), follow_tool_notes=True), TOOL_NOTES_FOLLOW_INFO, None))
         opts.append(("Input", None, None, None))
         mpe_in = bool(chain.mpe_input)
         opts.append((f"{'☒' if mpe_in else '☐'} MPE controller input", again(len(opts), mpe_input=not mpe_in),
                      "For an MPE controller: the chain takes all MIDI channels and reads them as MPE (channel 1 "
                      "the master, the others a note each). Off: the chain's own channel, as a keyboard or the "
                      "sequencer plays it.", None))
+        if mpe_in:
+            zone = getattr(chain, "mpe_input_zone", "lower")
+            for z, label, info in (("lower", "Lower zone", "Channel 1 the master, 2-16 a note each (most MPE "
+                                    "controllers)."),
+                                   ("upper", "Upper zone", "Channel 16 the master, 1-15 a note each."),
+                                   ("both", "Both zones", "Two zones: channel 1 the lower one's master, 16 the "
+                                    "upper one's, 7 note channels each."),
+                                   ("auto", "Auto", "As the controller's MPE configuration message says (plain "
+                                    "until it sends one).")):
+                opts.append((f"  {'☒' if zone == z else '☐'} {label}", again(len(opts), mpe_zone=z), info, None))
         reason = mod.poly_refusal(chain.chain_id)
         if reason:
             opts.append((f"Not running: {reason}", None, None, None))

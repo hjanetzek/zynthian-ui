@@ -137,7 +137,7 @@ def test_the_expander_plays_the_device_and_tells_it_the_ranges(world, manager, r
     env, lanes = per_note_on(world, manager, out_chain, per_note_bend_range=24)
     assert list(renderer.expanders) == [0]
     assert renderer.expanders[0]["params"] == {"voices": 15, "legato": 0, "input": "plain", "bend_range": 24.0,
-                                               "master_bend_range": 2.0, "send_bend": 1, "repeat": 0}
+                                               "master_bend_range": 2.0, "send_bend": 1, "repeat": 0, "tool_notes": 0}
     assert out_chain.mpe_expander == 0
     # the tick runs (its renderer polls run the gc: a device replugged gets the setup), with no binding too
     assert not manager.bindings and started
@@ -303,6 +303,40 @@ def test_the_per_note_page_of_a_midi_out_chain(world, manager, renderer, out_cha
     opts[labels.index("☐ Members: 24 semitones")][1]()
     opts[labels.index("☐ Master: 12 semitones")][1]()
     assert calls == [(3, {"bend_range": 24}), (3, {"master_bend_range": 12})]
+
+
+def test_the_per_note_page_offers_follow_and_the_mpe_zones(world, manager, renderer, out_chain):
+    """Note ids phase 3: "Notes from MIDI tools: rest values / follow the original note's lanes" (unavailable with an
+    LV2 MIDI tool on the way, with why) and MPE controller input's zones"""
+    pytest.importorskip("PySide6")
+    from zynqt.screens.chain_options import ChainOptions, TOOL_NOTES_LV2_INFO
+    per_note_on(world, manager, out_chain)
+    out_chain.takes_per_note = lambda: True
+    shown, calls = [], []
+    screen = ChainOptions.__new__(ChainOptions)
+    screen.ui = types.SimpleNamespace(show_options=lambda t, o, s=0: shown.append((t, o)), chain_control=lambda *a: None)
+    screen.state_manager = world
+    world.chain_manager.set_chain_per_note = lambda cid, **k: calls.append((cid, k))
+    world.chain_manager.add_zm_modulator = lambda *a, **k: None
+    type(screen).chain_manager = property(lambda self: world.chain_manager)
+    screen.show_per_note(out_chain)
+    labels = [o[0] for o in shown[-1][1]]
+    i = labels.index("Notes from MIDI tools")
+    assert labels[i + 1:i + 3] == ["☒ Rest values", "☐ Follow the original note's lanes"]
+    shown[-1][1][i + 2][1]()
+    assert calls[-1] == (3, {"follow_tool_notes": True})
+    manager.tool_notes_source = lambda chain: "lv2"
+    screen.show_per_note(out_chain)
+    opts = shown[-1][1]
+    entry = next(o for o in opts if o[0].startswith("☐ Follow") and "LV2" in o[0])
+    assert entry[1] is None and entry[2] == TOOL_NOTES_LV2_INFO, "unavailable, with why"
+    out_chain.mpe_input = True
+    out_chain.mpe_input_zone = "upper"
+    screen.show_per_note(out_chain)
+    labels = [o[0] for o in shown[-1][1]]
+    assert "  ☒ Upper zone" in labels and "  ☐ Lower zone" in labels and "  ☐ Auto" in labels
+    shown[-1][1][labels.index("  ☐ Both zones")][1]()
+    assert calls[-1] == (3, {"mpe_zone": "both"})
 
 
 def test_saving_keeps_the_devices_bindings():

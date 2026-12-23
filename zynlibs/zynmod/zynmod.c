@@ -68,6 +68,7 @@
 #include "../zyntpi/tpi.h"
 
 #include "zynmod_zm.h"
+#include "zynmod_arp.h"
 
 #include <jack/jack.h>
 #include <jack/metadata.h>
@@ -431,6 +432,18 @@ static uint32_t lr_prev, lr_cur, lr_end;               /* the last cycle's recor
 static uint32_t lr_nframes_prev, lr_nframes;           /* the last cycle's period, this one's */
 static uint32_t lr_matched[ZYNLANES_RING_SIZE];        /* a bit per ZM slot */
 static _Atomic uint64_t ls_matched[ZYNMOD_MAX_ZM], ls_unmatched[ZYNMOD_MAX_ZM], ls_misses[ZYNMOD_MAX_ZM];
+static _Atomic uint32_t ls_followed[ZYNMOD_MAX_ZM];
+/* The parents' curves (ZYNMOD_EP_TOOL_NOTES): zynseq's note-on records copied while an expander follows them (a
+   MIDI tool's note may start long after its parent's record left the ring), their note-on beats */
+#define LANE_CACHE 16
+static struct {
+    uint32_t id;
+    uint64_t frame;             /* the note-on's frame (64-bit) */
+    double beat;                /* its beat (NAN until the cycle's transport is known) */
+    zynlanes_record rec;
+} lane_cache[LANE_CACHE];
+static uint32_t lane_cache_n;
+static int lanes_follow;        /* an expander of the table follows parents (this cycle) */
 static _Atomic int32_t ls_bip[ZYNMOD_MAX_ZM];
 
 /* The router's output rings (zyncore zmop_get_out_ring(), zynring.h v2 zynring_midi records: the events of a
@@ -535,6 +548,7 @@ typedef struct {
     double in_bend_range[16];
     double ch_val[16][XD_IN];   /* the input channels' expression: bend (semitones), pressure, CC74 (0..1) */
     int midi_note[XV];      /* the note sounding on each member channel (its note off not sent yet), -1 */
+    uint32_t v_parent[XV];  /* each voice's note's parent (a MIDI tool's note: ZM Arp's), 0 none */
     /* the voices' timeline (the chunks follow the cycle's voice events) */
     int vstate[XV], vchan[XV], last_voice;
     uint64_t vrel[XV];      /* the frame its gate closed */
@@ -578,6 +592,8 @@ typedef struct {
     uint8_t data[3];
     uint8_t flags;          /* ZYNRING_MIDI_* (as a ring record's) */
     uint32_t id;            /* its note id, 0 none */
+    uint32_t parent;        /* its parent's id (a MIDI tool's note), 0 none */
+    int zmip;               /* its source input (a ring record's), -1 none */
 } off_xev;
 static off_xev off_xin[ZYNMOD_MAX_EXPANDERS][ZYNMOD_MPE_IN_EVENTS];
 static int off_xin_n[ZYNMOD_MAX_EXPANDERS];
@@ -1669,8 +1685,23 @@ _Static_assert(ZM_ID_STANDIN == ZYNRING_ID_EXPANDER << ZYNRING_ID_ORIGIN_SHIFT, 
    plain. Other channel messages go to the output's master channel (1), system messages unchanged; the input's MCM
    is read (auto mode: channel 1 the lower zone, 16 the upper), its RPN/NRPN traffic kept (passed only from an MPE
    master) */
+/* The per-source "Repeated key" overrides (zynmod_set_source_repeat), by zmip */
+static _Atomic uint8_t src_repeat[ZYNMOD_REPEAT_SOURCES];
+
+void zynmod_set_source_repeat(int zmip, int mode) {
+    if (zmip < 0 || zmip >= ZYNMOD_REPEAT_SOURCES || mode < 0 || mode > ZYNMOD_REPEAT_RETRIGGER)
+        return;
+    atomic_store_explicit(&src_repeat[zmip], (uint8_t)mode, memory_order_relaxed);
+}
+
+int zynmod_get_source_repeat(int zmip) {
+    if (zmip < 0 || zmip >= ZYNMOD_REPEAT_SOURCES)
+        return -1;
+    return atomic_load_explicit(&src_repeat[zmip], memory_order_relaxed);
+}
+
 static void x_input_event(rt_exp_state* x, int slot, uint32_t f, const uint8_t* d, uint32_t size, int may_ext,
-                          uint32_t id, uint32_t flags) {
+                          uint32_t id, uint32_t parent, uint32_t flags, int zmip) {
     zm_voice_event ev[ZM_ALLOC_MAX_EVENTS];
     atomic_fetch_add_explicit(&xs_events_in[slot], 1, memory_order_relaxed);
     if (!size)
@@ -1695,7 +1726,21 @@ static void x_input_event(rt_exp_state* x, int slot, uint32_t f, const uint8_t* 
             atomic_fetch_add_explicit(&xs_notes_in[slot], 1, memory_order_relaxed);
             if (!id)
                 atomic_fetch_add_explicit(&xs_standins[slot], 1, memory_order_relaxed);
-            k = zm_alloc_note_on_id(&x->alloc, c, d1, d2, id, ev);
+            {
+                /* the source's "Repeated key" override (a ring record's zmip), else the chain's option */
+                int rep = zmip >= 0 && zmip < ZYNMOD_REPEAT_SOURCES
+                              ? atomic_load_explicit(&src_repeat[zmip], memory_order_relaxed) : ZYNMOD_REPEAT_CHAIN;
+                int opts = x->alloc.options;
+                if (rep == ZYNMOD_REPEAT_NEW_VOICE)
+                    x->alloc.options &= ~ZM_ALLOC_RETRIGGER;
+                else if (rep == ZYNMOD_REPEAT_RETRIGGER)
+                    x->alloc.options |= ZM_ALLOC_RETRIGGER;
+                k = zm_alloc_note_on_id(&x->alloc, c, d1, d2, id, ev);
+                x->alloc.options = opts;
+            }
+            for (int j = 0; j < k; ++j)
+                if (ev[j].kind == ZM_VEV_ON && ev[j].voice < XV)
+                    x->v_parent[ev[j].voice] = parent;
             x_note_events(x, slot, f, ev, k);
             return;
         }
@@ -1814,7 +1859,7 @@ static void x_ring_input(rt_exp_state* x, int slot, const ring_link* lk_, uint32
         atomic_fetch_add_explicit(&lk->read, 1, memory_order_relaxed);
         if (!r->size || r->size > 3 || (r->flags & ZYNRING_MIDI_UMP))
             continue;
-        x_input_event(x, slot, ring_rec_frame(lk, r, nframes), r->data, r->size, 0, r->id, r->flags);
+        x_input_event(x, slot, ring_rec_frame(lk, r, nframes), r->data, r->size, 0, r->id, r->parent, r->flags, r->zmip);
     }
     zynring_release(lk->ring, lk->cursor, i);
 }
@@ -1974,7 +2019,7 @@ static void x_cycle_begin(const table* t, int xi, uint32_t nframes, uint64_t fra
                 jack_midi_event_t e;
                 if (jack_midi_event_get(&e, buf, j) || !e.size || e.buffer[0] != 0xF0)
                     continue;
-                x_input_event(x, slot, e.time < nframes ? e.time : nframes - 1, e.buffer, (uint32_t)e.size, 1, 0, 0);
+                x_input_event(x, slot, e.time < nframes ? e.time : nframes - 1, e.buffer, (uint32_t)e.size, 1, 0, 0, 0, -1);
             }
         }
     } else {
@@ -1991,7 +2036,7 @@ static void x_cycle_begin(const table* t, int xi, uint32_t nframes, uint64_t fra
                     continue;
                 uint32_t f = e.time < nframes ? e.time : nframes - 1;
                 uint32_t id = pair ? x_pair_id(x, slot, f, nframes, e.buffer, (uint32_t)e.size) : 0;
-                x_input_event(x, slot, f, e.buffer, (uint32_t)e.size, 1, id, 0);
+                x_input_event(x, slot, f, e.buffer, (uint32_t)e.size, 1, id, 0, 0, -1);
             }
         } else if (offline) {
             for (int j = 0; j < off_xin_n[slot]; ++j) {
@@ -2001,7 +2046,7 @@ static void x_cycle_begin(const table* t, int xi, uint32_t nframes, uint64_t fra
                 uint32_t id = e->id;
                 if (pair && !id)
                     id = x_pair_id(x, slot, e->frame, nframes, e->data, e->size);
-                x_input_event(x, slot, e->frame, e->data, e->size, 0, id, e->flags);
+                x_input_event(x, slot, e->frame, e->data, e->size, 0, id, e->parent, e->flags, e->zmip);
             }
         }
         if (pair)
@@ -2447,6 +2492,21 @@ static void lanes_cycle(const table* t, uint32_t nframes) {
         lr_end = lr_prev + ZYNLANES_RING_SIZE;     /* (can't be: the producer stops at the read index) */
     for (uint32_t i = lr_cur; i != lr_end; ++i)
         lr_matched[i & (ZYNLANES_RING_SIZE - 1)] = 0;
+    lanes_follow = 0;
+    for (int x = 0; t && x < t->n_exp; ++x)
+        if (x_par(t->exp[x].slot, ZYNMOD_EP_TOOL_NOTES) != 0.0)
+            lanes_follow = 1;
+    if (lanes_follow)
+        for (uint32_t i = lr_cur; i != lr_end; ++i) {
+            const zynlanes_record* r = zynlanes_at(lr_ring, i);
+            if (r->kind != ZYNLANES_NOTE_ON || !r->id)
+                continue;
+            int k = (int)(lane_cache_n++ % LANE_CACHE);
+            lane_cache[k].id = r->id;
+            lane_cache[k].frame = x_frame0 + (int64_t)zynring_frame_offset(r->frame, (uint32_t)x_frame0);
+            lane_cache[k].beat = NAN;
+            memcpy(&lane_cache[k].rec, r, sizeof *r);
+        }
     lr_nframes_prev = lr_nframes;
     lr_nframes = nframes;
 }
@@ -2469,6 +2529,19 @@ static const zynlanes_record* lanes_of_note(const t_zm* tz, uint32_t id) {
         return r;
     }
     atomic_fetch_add_explicit(&ls_unmatched[tz->slot], 1, memory_order_relaxed);
+    return NULL;
+}
+
+/* A parent's curves (ZYNMOD_EP_TOOL_NOTES): its cached record and its note-on beat, NULL if not known (a parent of
+   another origin: live input has no curves) */
+static const zynlanes_record* lanes_of_parent(uint32_t parent, double* beat) {
+    if (!parent || zynring_id_origin(parent) != ZYNRING_ID_ZYNSEQ)
+        return NULL;
+    for (int k = 0; k < LANE_CACHE; ++k)
+        if (lane_cache[k].id == parent && !isnan(lane_cache[k].beat)) {
+            *beat = lane_cache[k].beat;
+            return &lane_cache[k].rec;
+        }
     return NULL;
 }
 
@@ -2534,7 +2607,14 @@ static void process_table(const table* t, uint32_t nframes, uint64_t frame) {
     if (t->n_zm) {
         transport_cycle(nframes);
         read_midi(t, nframes);
+        /* the parents' curves: their note-on beats */
+        for (int k = 0; k < LANE_CACHE; ++k)
+            if (lane_cache[k].id && isnan(lane_cache[k].beat))
+                lane_cache[k].beat = rt_tp.beat + (double)(int64_t)(lane_cache[k].frame - frame) * rt_tp.bpf;
         if (rt_tp.jump != 0.0) {
+            for (int k = 0; k < LANE_CACHE; ++k)
+                if (lane_cache[k].id && !isnan(lane_cache[k].beat))
+                    lane_cache[k].beat += rt_tp.jump;
             /* clip lanes: a relocation (the transport started, a locate) moves the beat clock; the notes
                sounding keep their place in their curves (LanesModel.relocate) */
             for (int z = 0; z < t->n_zm; ++z)
@@ -2568,6 +2648,7 @@ static void process_table(const table* t, uint32_t nframes, uint64_t frame) {
             zm_params prm;
             prm.pv_in = NULL;
             prm.lane_rec = NULL;
+            prm.lane_beat = NULL;
             for (int p = 0; p < ZYNMOD_ZP_COUNT; ++p) {
                 prm.base[p] = zbase[z][p];
                 prm.pv[p] = NULL;
@@ -2610,12 +2691,23 @@ static void process_table(const table* t, uint32_t nframes, uint64_t frame) {
                 if (tz->kind == ZYNMOD_ZM_LANES) {
                     /* clip lanes: a voice's note on finds its curves by its note id */
                     static const zynlanes_record* lrec[X_MAX_VEV];
+                    static double lbeat[X_MAX_VEV];
                     int nl = x->n_cvev < X_MAX_VEV ? x->n_cvev : X_MAX_VEV;
+                    int follow = x_par(t->exp[tz->exp].slot, ZYNMOD_EP_TOOL_NOTES) != 0.0;
                     for (int e = 0; e < nl; ++e) {
                         const zm_voice_event* ve = &x->cvev[e].ev;
                         lrec[e] = ve->kind == ZM_VEV_ON ? lanes_of_note(tz, ve->id) : NULL;
+                        lbeat[e] = NAN;
+                        if (!lrec[e] && follow && ve->kind == ZM_VEV_ON && ve->voice < XV) {
+                            /* a MIDI tool's note (ZM Arp's: its parent known): the parent's curves from where they
+                               are at its start */
+                            lrec[e] = lanes_of_parent(x->v_parent[ve->voice], &lbeat[e]);
+                            if (lrec[e])
+                                atomic_fetch_add_explicit(&ls_followed[tz->slot], 1, memory_order_relaxed);
+                        }
                     }
                     prm.lane_rec = lrec;
+                    prm.lane_beat = lbeat;
                     zm_render_poly(tz->kind, &rt_zm[tz->slot], &prm, &ck, x->cvev, nl, x->voices, x->active, n,
                                    pouts, pfv);
                     atomic_store_explicit(&ls_bip[tz->slot], rt_zm[tz->slot].lane_bip, memory_order_relaxed);
@@ -3612,6 +3704,7 @@ int zynmod_zm_add(int kind) {
         atomic_store(&ls_matched[slot], 0);
         atomic_store(&ls_unmatched[slot], 0);
         atomic_store(&ls_misses[slot], 0);
+        atomic_store(&ls_followed[slot], 0);
         atomic_store(&ls_bip[slot], 0);
         atomic_fetch_add(&zm_epoch[slot], 1);
         dirty = 1;
@@ -3812,7 +3905,7 @@ static const double exp_defaults[ZYNMOD_EP_COUNT] = {
     [ZYNMOD_EP_VOICES] = 4.0,    [ZYNMOD_EP_LEGATO] = 0.0,  [ZYNMOD_EP_BEND_RANGE] = 48.0,
     [ZYNMOD_EP_IN_BEND_RANGE] = 2.0, [ZYNMOD_EP_IN_MPE_BEND_RANGE] = 48.0, [ZYNMOD_EP_INPUT] = 0.0,
     [ZYNMOD_EP_STEP] = 64.0,     [ZYNMOD_EP_TAIL_MS] = 3000.0, [ZYNMOD_EP_MASTER_BEND_RANGE] = 2.0,
-    [ZYNMOD_EP_SEND_BEND] = 0.0};
+    [ZYNMOD_EP_SEND_BEND] = 0.0, [ZYNMOD_EP_REPEAT] = 0.0, [ZYNMOD_EP_TOOL_NOTES] = 0.0};
 
 static int slot_free_exp(int i) {
     return !exps[i].used && !exps[i].removed && !exps[i].zombie_gen;
@@ -4090,6 +4183,7 @@ int zynmod_lanes_info(int zm, zynmod_lanes_stats* out) {
     out->unmatched = atomic_load(&ls_unmatched[zm]);
     out->misses = atomic_load(&ls_misses[zm]);
     out->bipolar = atomic_load(&ls_bip[zm]);
+    out->followed = atomic_load(&ls_followed[zm]);
     if (r) {
         out->ring_pushed = __atomic_load_n(&r->hdr.pushed, __ATOMIC_RELAXED);
         out->ring_dropped = __atomic_load_n(&r->hdr.dropped, __ATOMIC_RELAXED);
@@ -4811,8 +4905,9 @@ int zynmod_offline_expander_midi(int slot, uint32_t frame, const uint8_t* data, 
     e->size = (uint8_t)size;
     memset(e->data, 0, sizeof e->data);
     memcpy(e->data, data, size);
-    e->id = 0;
+    e->id = e->parent = 0;
     e->flags = 0;
+    e->zmip = -1;
     return 0;
 }
 
@@ -4822,7 +4917,24 @@ int zynmod_offline_expander_event(int slot, uint32_t frame, const uint8_t* data,
         return -1;
     off_xev* e = &off_xin[slot][off_xin_n[slot] - 1];
     e->id = id;
+    e->parent = 0;
     e->flags = (uint8_t)flags;
+    return 0;
+}
+
+int zynmod_offline_expander_event_parent(int slot, uint32_t frame, const uint8_t* data, uint32_t size, uint32_t id,
+                                         uint32_t parent, uint32_t flags) {
+    if (zynmod_offline_expander_event(slot, frame, data, size, id, flags))
+        return -1;
+    off_xin[slot][off_xin_n[slot] - 1].parent = parent;
+    return 0;
+}
+
+int zynmod_offline_expander_event_src(int slot, uint32_t frame, const uint8_t* data, uint32_t size, uint32_t id,
+                                      uint32_t parent, uint32_t flags, int zmip) {
+    if (zynmod_offline_expander_event_parent(slot, frame, data, size, id, parent, flags))
+        return -1;
+    off_xin[slot][off_xin_n[slot] - 1].zmip = zmip;
     return 0;
 }
 
@@ -4904,4 +5016,283 @@ int zynmod_alloc_run(int kind, int voices, int options, const uint8_t* events, c
             memcpy(&out[sizeof(zm_voice_event) * total++], &ev[j], sizeof(zm_voice_event));
     }
     return total;
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * ZM Arp: the arpeggiators' JACK client (zynmod.h "ZM Arp", zynmod_arp.h the core)
+ * ------------------------------------------------------------------------------------------- */
+
+typedef struct {
+    zynring hdr;
+    zynring_midi ev[ZYNMOD_ARP_RING_SIZE];
+} arp_ring_t;
+typedef struct {
+    _Atomic int used;
+    jack_port_t* in;
+    jack_port_t* out;
+    adouble par[ZYNMOD_ARP_COUNT];
+    _Atomic(zynring*) in_req;   /* the input ring asked for */
+    _Atomic uint32_t reset_req;
+    /* the callback's */
+    zynring* in_ring;
+    int in_cursor;
+    uint32_t reset_seen;
+    int live;                   /* the callback runs it (reset at add) */
+    zm_arp core;
+    _Atomic uint32_t st_steps, st_held, st_read;
+} arp_slot_t;
+static arp_slot_t arps[ZYNMOD_MAX_ARPS];
+static arp_ring_t arp_rings[ZYNMOD_MAX_ARPS];
+static jack_client_t* arp_client = NULL;
+static char arp_client_name[64];
+static pthread_mutex_t arp_lock = PTHREAD_MUTEX_INITIALIZER;
+/* the arp client's transport: the beat at the cycle's start, beats per frame */
+static struct {
+    int init, rolling;
+    double beat, bpf;
+    uint32_t n;
+} arp_tp;
+
+static void arp_transport(uint32_t nframes, uint32_t rate) {
+    jack_position_t pos;
+    jack_transport_state_t state = jack_transport_query(arp_client, &pos);
+    int rolling = state == JackTransportRolling;
+    double factor = ad_load(&tempo_factor), bpm_py = ad_load(&tempo_bpm);
+    if (!(factor > 0.0))
+        factor = 1.0;
+    double bpm = 0.0, T = 0.0;
+    int bbt = (pos.valid & JackPositionBBT) && pos.beats_per_bar > 0 && pos.ticks_per_beat > 0 && pos.beats_per_minute > 0;
+    if (bbt) {
+        bpm = pos.beats_per_minute * factor;
+        T = (pos.bar - 1) * (double)pos.beats_per_bar + (pos.beat - 1) + pos.tick / pos.ticks_per_beat;
+    }
+    if (!(rolling && bbt))
+        bpm = bpm_py > 0.0 ? bpm_py * factor : (bbt ? bpm : 120.0 * factor);
+    double pred = arp_tp.init ? arp_tp.beat + arp_tp.n * arp_tp.bpf : 0.0;
+    /* rolling: the transport's beat (a start or a locate jumps there), else on from the last at the tempo */
+    arp_tp.beat = rolling && bbt && (!arp_tp.rolling || fabs(T - pred) > TP_JUMP) ? T : pred;
+    arp_tp.rolling = rolling && bbt;
+    arp_tp.bpf = bpm / 60.0 / (rate ? rate : 48000);
+    arp_tp.n = nframes;
+    arp_tp.init = 1;
+}
+
+static int arp_process(jack_nframes_t nframes, void* arg) {
+    (void)arg;
+    jack_nframes_t frame0 = jack_last_frame_time(arp_client);
+    arp_transport(nframes, jack_get_sample_rate(arp_client));
+    for (int s = 0; s < ZYNMOD_MAX_ARPS; ++s) {
+        arp_slot_t* a = &arps[s];
+        int used = atomic_load_explicit(&a->used, memory_order_acquire);
+        zynring* req = used ? atomic_load_explicit(&a->in_req, memory_order_acquire) : NULL;
+        if (req != a->in_ring) {
+            if (a->in_ring)
+                zynring_unclaim(a->in_ring, a->in_cursor);
+            a->in_cursor = req ? zynring_claim(req) : -1;
+            a->in_ring = a->in_cursor >= 0 ? req : NULL;
+        } else if (a->in_ring) {
+            zynring_resume(a->in_ring, a->in_cursor);
+        }
+        if (!used || !a->in || !a->out)
+            continue;
+        if (used == 2) {
+            /* removed: its sounding note ends, the slot is free */
+            void* obuf = jack_port_get_buffer(a->out, nframes);
+            jack_midi_clear_buffer(obuf);
+            zm_arp_ev off[2];
+            int n = a->live ? zm_arp_reset(&a->core, 0, off, 2) : 0;
+            for (int i = 0; i < n; ++i)
+                jack_midi_event_write(obuf, 0, off[i].data, off[i].size);
+            if (a->in_ring)
+                zynring_unclaim(a->in_ring, a->in_cursor);
+            a->in_ring = NULL;
+            a->in_cursor = -1;
+            a->live = 0;
+            atomic_store_explicit(&a->used, 0, memory_order_release);
+            continue;
+        }
+        if (!a->live) {
+            zm_arp_init(&a->core);
+            a->reset_seen = atomic_load(&a->reset_req);
+            a->live = 1;
+        }
+        void* obuf = jack_port_get_buffer(a->out, nframes);
+        jack_midi_clear_buffer(obuf);
+        a->core.mode = (int)ad_load(&a->par[ZYNMOD_ARP_MODE]);
+        a->core.rate = ad_load(&a->par[ZYNMOD_ARP_RATE]);
+        a->core.octaves = (int)ad_load(&a->par[ZYNMOD_ARP_OCTAVES]);
+        a->core.gate = ad_load(&a->par[ZYNMOD_ARP_GATE]);
+        a->core.latch = ad_load(&a->par[ZYNMOD_ARP_LATCH]) != 0.0;
+        static zm_arp_ev in[ZM_ARP_EVENTS], out[ZM_ARP_EVENTS];
+        int n_in = 0, n_out = 0;
+        uint32_t reset = atomic_load_explicit(&a->reset_req, memory_order_relaxed);
+        if (reset != a->reset_seen) {
+            a->reset_seen = reset;
+            n_out = zm_arp_reset(&a->core, 0, out, ZM_ARP_EVENTS);
+        }
+        if (a->in_ring) {
+            uint32_t i = zynring_read_index(a->in_ring, a->in_cursor), end = zynring_written(a->in_ring);
+            for (; i != end && n_in < ZM_ARP_EVENTS; ++i) {
+                const zynring_midi* r = (const zynring_midi*)zynring_at(a->in_ring, i);
+                int32_t off = zynring_frame_offset(r->frame, frame0);
+                if (off >= (int32_t)nframes)
+                    break;
+                atomic_fetch_add_explicit(&a->st_read, 1, memory_order_relaxed);
+                if (!r->size || r->size > 3 || (r->flags & (ZYNRING_MIDI_UMP | ZYNRING_MIDI_DERIVED)))
+                    continue;
+                zm_arp_ev* e = &in[n_in++];
+                e->frame = off < 0 ? 0 : (uint32_t)off;
+                e->size = r->size;
+                memcpy(e->data, r->data, 3);
+                e->id = r->id;
+                e->parent = 0;
+            }
+            zynring_release(a->in_ring, a->in_cursor, i);
+        } else {
+            void* ibuf = jack_port_get_buffer(a->in, nframes);
+            uint32_t count = jack_midi_get_event_count(ibuf);
+            for (uint32_t j = 0; j < count && n_in < ZM_ARP_EVENTS; ++j) {
+                jack_midi_event_t ev;
+                if (jack_midi_event_get(&ev, ibuf, j) || !ev.size || ev.size > 3)
+                    continue;
+                zm_arp_ev* e = &in[n_in++];
+                e->frame = ev.time;
+                e->size = (uint8_t)ev.size;
+                memset(e->data, 0, 3);
+                memcpy(e->data, ev.buffer, ev.size);
+                e->id = e->parent = 0;
+            }
+        }
+        n_out += zm_arp_process(&a->core, in, n_in, arp_tp.beat, arp_tp.bpf, nframes, out + n_out, ZM_ARP_EVENTS - n_out);
+        zynring* ring = &arp_rings[s].hdr;
+        int tap = 0;
+        if (zynring_has_reader(ring)) {
+            zynring_watchdog(ring);
+            tap = zynring_has_reader(ring);
+        }
+        for (int i = 0; i < n_out; ++i) {
+            const zm_arp_ev* e = &out[i];
+            jack_midi_event_write(obuf, e->frame < nframes ? e->frame : nframes - 1, e->data, e->size);
+            if (tap) {
+                zynring_midi_meta meta = {frame0 + e->frame, e->id, e->parent, ZYNRING_MIDI_NO_ZMIP, ZYNRING_MIDI_NO_ZMOP,
+                                          0, (uint8_t)(e->data[0] < 0xF0 ? e->data[0] & 0x0F : ZYNRING_MIDI_NONE),
+                                          (uint8_t)(e->size > 1 && (e->data[0] & 0xE0) == 0x80 ? e->data[1] : ZYNRING_MIDI_NONE)};
+                zynring_midi_push(ring, &meta, e->data, e->size);
+            }
+        }
+        atomic_store_explicit(&a->st_steps, a->core.steps, memory_order_relaxed);
+        atomic_store_explicit(&a->st_held, (uint32_t)a->core.n_held, memory_order_relaxed);
+    }
+    return 0;
+}
+
+static int arp_client_open_locked(void) {
+    if (arp_client)
+        return 0;
+    jack_status_t status;
+    arp_client = jack_client_open("zynmod_arp", JackNoStartServer, &status);
+    if (!arp_client)
+        return -1;
+    snprintf(arp_client_name, sizeof arp_client_name, "%s", jack_get_client_name(arp_client));
+    for (int s = 0; s < ZYNMOD_MAX_ARPS; ++s)
+        if (arp_rings[s].hdr.magic != ZYNRING_MAGIC)
+            zynring_init(&arp_rings[s].hdr, ZYNMOD_ARP_RING_SIZE, sizeof(zynring_midi));
+    jack_set_process_callback(arp_client, arp_process, NULL);
+    if (jack_activate(arp_client)) {
+        jack_client_close(arp_client);
+        arp_client = NULL;
+        arp_client_name[0] = 0;
+        return -1;
+    }
+    return 0;
+}
+
+int zynmod_arp_add(void) {
+    pthread_mutex_lock(&arp_lock);
+    int slot = -1;
+    if (arp_client_open_locked() == 0) {
+        for (int s = 0; s < ZYNMOD_MAX_ARPS; ++s) {
+            arp_slot_t* a = &arps[s];
+            if (atomic_load(&a->used))
+                continue;
+            char name[32];
+            if (!a->in) {
+                snprintf(name, sizeof name, "arp%d_in", s);
+                a->in = jack_port_register(arp_client, name, JACK_DEFAULT_MIDI_TYPE, JackPortIsInput, 0);
+            }
+            if (!a->out) {
+                snprintf(name, sizeof name, "arp%d_out", s);
+                a->out = jack_port_register(arp_client, name, JACK_DEFAULT_MIDI_TYPE, JackPortIsOutput, 0);
+            }
+            if (!a->in || !a->out)
+                break;
+            ad_store(&a->par[ZYNMOD_ARP_MODE], ZM_ARP_UP);
+            ad_store(&a->par[ZYNMOD_ARP_RATE], 4.0);
+            ad_store(&a->par[ZYNMOD_ARP_OCTAVES], 1.0);
+            ad_store(&a->par[ZYNMOD_ARP_GATE], 0.5);
+            ad_store(&a->par[ZYNMOD_ARP_LATCH], 0.0);
+            atomic_store(&a->in_req, NULL);
+            atomic_store(&a->st_steps, 0);
+            atomic_store(&a->st_held, 0);
+            atomic_store(&a->st_read, 0);
+            a->live = 0;
+            atomic_store_explicit(&a->used, 1, memory_order_release);
+            slot = s;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&arp_lock);
+    return slot;
+}
+
+int zynmod_arp_remove(int slot) {
+    if (slot < 0 || slot >= ZYNMOD_MAX_ARPS)
+        return -1;
+    pthread_mutex_lock(&arp_lock);
+    arp_slot_t* a = &arps[slot];
+    atomic_store(&a->in_req, NULL);
+    /* the callback ends its note and frees the slot (the ports stay for the next one of the slot) */
+    if (atomic_load(&a->used) == 1)
+        atomic_store_explicit(&a->used, 2, memory_order_release);
+    pthread_mutex_unlock(&arp_lock);
+    return 0;
+}
+
+void zynmod_arp_set_param(int slot, int param, double value) {
+    if (slot < 0 || slot >= ZYNMOD_MAX_ARPS || param < 0 || param >= ZYNMOD_ARP_COUNT)
+        return;
+    ad_store(&arps[slot].par[param], value);
+}
+
+int zynmod_arp_set_input_ring(int slot, void* ring) {
+    if (slot < 0 || slot >= ZYNMOD_MAX_ARPS)
+        return -1;
+    zynring* r = (zynring*)ring;
+    if (r && zynring_check(r, ZYNRING_VERSION, sizeof(zynring_midi)))
+        return -1;
+    atomic_store_explicit(&arps[slot].in_req, r, memory_order_release);
+    return 0;
+}
+
+void* zynmod_arp_get_ring(int slot) {
+    if (slot < 0 || slot >= ZYNMOD_MAX_ARPS || arp_rings[slot].hdr.magic != ZYNRING_MAGIC)
+        return NULL;
+    return &arp_rings[slot].hdr;
+}
+
+const char* zynmod_arp_client_name(void) {
+    return arp_client_name;
+}
+
+int zynmod_arp_info(int slot, uint32_t* steps, uint32_t* held, uint32_t* ring_read) {
+    if (slot < 0 || slot >= ZYNMOD_MAX_ARPS)
+        return 0;
+    arp_slot_t* a = &arps[slot];
+    if (steps)
+        *steps = atomic_load(&a->st_steps);
+    if (held)
+        *held = atomic_load(&a->st_held);
+    if (ring_read)
+        *ring_read = atomic_load(&a->st_read);
+    return atomic_load(&a->used);
 }

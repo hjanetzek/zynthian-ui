@@ -2,16 +2,14 @@ title: An arpeggiator on a MIDI chain into a per-note instrument chain
 description: |
   A MIDI-only chain "Arp" (channel 2) with the MOD arpeggiator as its MIDI tool (free running at 120 BPM, 1/16,
   1 octave, up, note length 0.5), its MIDI output routed to the instrument chain "Modal" (AMYX Modal Synth, per-note
-  modulation, 4 voices). Chain-to-chain MIDI bypasses the destination's zmop (note-ids design Q8), so Modal's
-  expander pairs its port's notes with its zmop's ring (pair mode) and the arp's notes, which never pass
-  Modal's zmop, get stand-in ids.
+  modulation, 4 voices). Chain-to-chain MIDI goes through the router (note-ids design Q8, phase 3): the arp's notes
+  come back as Arp's chain return, Modal's return stage applies Modal's zmop (its channel, transpose, range) and
+  writes Modal's ring, so Modal's expander reads its ring (ring-input mode) and every arp note has an id there
+  (a router id: an LV2 tool's notes have no parent; no stand-ins in the expander).
   One C4 is held into the Arp chain for 2.000 s = 16 sixteenths (125 ms each = 6000 frames at 48 kHz): any
   half-open window of 16 steps holds exactly 16 step starts, whatever the arp's phase, so exactly 16 arp notes
-  (±0), each with its note-off, all C4 (one held key, one octave, mode up). After the release no voice of
-  Modal's expander is held, the expander saw 16 notes in (pair mode), none matched a ring record
-  (paired 0), all 16 with stand-in ids.
-  Modal is transposed +1 octave and its note range is C3..B3 (C4 is outside): per Q8 neither applies to the
-  arp's notes today (current behaviour, changes with Q8: then expect C5, or no note at all with the range).
+  (±0), each with its note-off. Modal is transposed +1 octave: all 16 are C5 (before Q8: C4, the transpose didn't
+  apply). The note range: scenario 012. After the release no voice of Modal's expander is held.
 performance:
   tempo: 120
   active_chain: arp
@@ -35,8 +33,6 @@ performance:
           controls: {sync: 0, Bpm: 120, Divisions: 9, octaveSpread: 1, arpMode: 0, noteLength: 0.5, latch: 0}
   bindings:
     - {source: env/out, target: modal/mpe:pressure, depth: 1.0, expect: {path: renderer-mpe}}
-before:
-  - {op: note_range, chain: modal, low: 48, high: 59}
 input:
   device: true
   active_chain: arp
@@ -51,14 +47,13 @@ expect:
   - {check: player}
   - {check: notes, capture: synth, eq: 16, note_text: "16 sixteenths in 2 s at 120 BPM"}
   - {check: notes_closed, capture: synth}
-  - {check: keys, capture: synth, expect: [C4, C4, C4, C4, C4, C4, C4, C4, C4, C4, C4, C4, C4, C4, C4, C4],
-     note_text: "current behaviour, changes with Q8: Modal's transpose (+12) and note range (C3..B3) don't apply to chain-to-chain MIDI"}
+  - {check: keys, capture: synth, expect: [C5, C5, C5, C5, C5, C5, C5, C5, C5, C5, C5, C5, C5, C5, C5, C5],
+     note_text: "Q8: Modal's transpose (+12) applies to chain-to-chain MIDI"}
   - {check: durations, capture: synth, expect: {each: 0.0625, tol: 0.006}, note_text: "note length 0.5 of a 1/16"}
   - {check: voices_idle, chain: modal}
   - {check: expander, chain: modal, field: notes_in, eq: 16}
-  - {check: expander, chain: modal, field: paired, eq: 0, note_text: "paired: port notes that found their ring record's id; the arp's have none"}
-  - {check: expander, chain: modal, field: standins, eq: 16, note_text: "the arp's notes never pass Modal's zmop"}
-  - {check: expander, chain: modal, field: ring_mode, delta: false, eq: 2, note_text: "RING_PAIR"}
+  - {check: expander, chain: modal, field: standins, eq: 0, note_text: "Q8: the arp's notes come with router ids (Modal's ring)"}
+  - {check: expander, chain: modal, field: ring_mode, delta: false, eq: 1, note_text: "RING_INPUT (Q8; before: 2, pair mode)"}
 record:
   - {check: notes, capture: arp_in}
   - {check: expander, chain: modal, field: dropped}

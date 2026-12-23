@@ -887,14 +887,15 @@ int zm_lanes_bipolar(const zm_state* st, int output) {
     return output >= 0 && output < ZYNLANES_LANES && ((st->lane_bip >> output) & 1u);
 }
 
-/* LanesModel.start: a note-on's record (NULL: none, the rest values) at beat B */
-static void lanes_start(zm_state* st, zm_lane_voice* v, const zynlanes_record* r, double B) {
+/* LanesModel.start: a note-on's record (NULL: none, the rest values) at beat B; its curves from beat_on (NAN: B; a
+   parent's note-on beat: a MIDI tool's note plays its parent's curves from where they are at B) */
+static void lanes_start(zm_state* st, zm_lane_voice* v, const zynlanes_record* r, double B, double beat_on) {
     if (!r) {
         v->have = 0;
         return;
     }
     v->have = 1;
-    v->beat_on = B;
+    v->beat_on = isnan(beat_on) ? B : beat_on;
     v->spb = r->steps_per_beat;
     v->duration = r->duration;
     v->stretch = r->stretch;
@@ -932,7 +933,7 @@ static void render_lanes(zm_state* st, const zm_params* p, const zm_clock* ck, c
         double B = ck->beat0 + (double)i * ck->bpf;
         for (; e < n_ev && ev[e].frame <= i; ++e)
             if ((ev[e].status & 0xF0) == 0x90 && (ev[e].d2 & 0x7F) > 0)
-                lanes_start(st, v, p->lane_rec ? p->lane_rec[e] : NULL, B);
+                lanes_start(st, v, p->lane_rec ? p->lane_rec[e] : NULL, B, p->lane_beat ? p->lane_beat[e] : NAN);
         lanes_write(st, v, B, i, out);
     }
 }
@@ -1016,7 +1017,7 @@ void zm_render_poly(int kind, zm_state* st, const zm_params* p, const zm_clock* 
                 double B = ck->beat0 + (double)i * ck->bpf;
                 for (; e < n_ev && ev[e].frame <= i; ++e)
                     if (ev[e].ev.voice == vo && ev[e].ev.kind == ZM_VEV_ON)
-                        lanes_start(st, v, p->lane_rec ? p->lane_rec[e] : NULL, B);
+                        lanes_start(st, v, p->lane_rec ? p->lane_rec[e] : NULL, B, p->lane_beat ? p->lane_beat[e] : NAN);
                 lanes_write(st, v, B, i, o);
             }
         }

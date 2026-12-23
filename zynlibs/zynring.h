@@ -125,6 +125,7 @@ typedef struct {
 #define ZYNRING_ID_ROUTER 2u
 #define ZYNRING_ID_EXPANDER 3u
 #define ZYNRING_ID_ANTON 4u
+#define ZYNRING_ID_ZYNMOD 5u        /* zynmod's MIDI tools (ZM Arp): a note it makes, its parent the input note it came from */
 
 #if defined(__cplusplus)
 static_assert(sizeof(zynring) == 128, "zynring layout");

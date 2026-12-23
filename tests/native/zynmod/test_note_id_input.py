@@ -260,3 +260,32 @@ def test_no_voice_is_held_after_all_notes_off_whatever_the_tools_did(offline):
             offline.set_expander_ring(x, None)
             offline.remove_expander(x)
             offline.commit()
+
+
+def test_a_sources_repeated_key_override(offline):
+    """zynmod_set_source_repeat: a device's override of the chain's "Repeated key" by the ring record's zmip: the chain
+    says new voice, device 3 retriggers (one voice for its key twice), device 4 follows the chain (two voices)"""
+    ring = zynmod.MidiRing.new()
+    x = expander(offline, voices=4)
+    offline.commit()
+    assert offline.set_expander_ring(x, ring) == 0
+    offline.set_source_repeat(3, "retrigger")
+    try:
+        assert offline.get_source_repeat(3) == 2 and offline.get_source_repeat(4) == 0
+        rig = Rig(offline, x, ring)
+        rig.cycle()
+        f0 = rig.c * N
+        ring.push(f0 + 5, b"\x90\x3c\x64", id=rid(1), zmip=3)
+        ring.push(f0 + 6, b"\x90\x3c\x64", id=rid(2), zmip=3)
+        ring.push(f0 + 7, b"\x90\x40\x64", id=rid(3), zmip=4)
+        ring.push(f0 + 8, b"\x90\x40\x64", id=rid(4), zmip=4)
+        ring.watchdog()
+        assert offline.offline_process(N) == 0
+        out = offline.offline_expander_output(x)
+        on60 = [d for _, d in out if d[0] & 0xF0 == 0x90 and d[1] == 0x3c and d[2]]
+        on64 = [d for _, d in out if d[0] & 0xF0 == 0x90 and d[1] == 0x40 and d[2]]
+        assert len({d[0] & 0x0F for d in on60}) == 1, "retrigger: the key's one voice restarts"
+        assert len({d[0] & 0x0F for d in on64}) == 2, "the chain's option: a new voice"
+    finally:
+        offline.set_source_repeat(3, "chain")
+        offline.set_expander_ring(x, None)

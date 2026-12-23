@@ -663,6 +663,8 @@ class ModulationBinding:
 
 
 ROUTER = "ZynMidiRouter"
+# A chain's MPE controller input zones -> the expander's input mode (zynmod.EXP_INPUT)
+MPE_INPUT_MODES = {"lower": "mpe", "upper": "mpe_upper", "both": "mpe_both", "auto": "auto"}
 
 
 def router_node(port_name):
@@ -1774,7 +1776,7 @@ class ModulationManager:
 
     def poly_configs(self):
         """{chain id: (chain, voices, legato, input mode, bend range, master bend range, send the bend
-        ranges, retrigger a repeated key)} of the chains with per-note modulation on whose synth takes MPE, and of the MIDI-out
+        ranges, retrigger a repeated key, notes from MIDI tools follow their parent's lanes)} of the chains with per-note modulation on whose synth takes MPE, and of the MIDI-out
         chains with it (an external device: the bend ranges are sent to it); empty without expander
         support"""
         if not self.poly_supported():
@@ -1786,11 +1788,38 @@ class ModulationManager:
             voices = chain.get_per_note_voices() if hasattr(chain, "get_per_note_voices") else 4
             device = self.mpe_device(chain) is not None
             out[cid] = (chain, int(voices), bool(getattr(chain, "per_note_legato", False)),
-                        "mpe" if getattr(chain, "mpe_input", False) else "plain",
+                        MPE_INPUT_MODES.get(getattr(chain, "mpe_input_zone", "lower"), "mpe")
+                        if getattr(chain, "mpe_input", False) else "plain",
                         float(getattr(chain, "per_note_bend_range", 48)),
                         float(getattr(chain, "per_note_master_bend_range", 2)), device,
-                        bool(getattr(chain, "per_note_retrigger", False)))
+                        bool(getattr(chain, "per_note_retrigger", False)),
+                        bool(getattr(chain, "per_note_follow_tool_notes", False)))
         return out
+
+    def tool_notes_source(self, chain):
+        """What makes the notes MIDI tools add on the way to a chain (its own MIDI tools, the chains feeding it and
+        theirs): "zm_arp" when only ZM Arps do (their notes' parents are known: "follow the original note's lanes"
+        works), "lv2" when another MIDI tool does (an LV2 tool's notes have no parent: rest values), None without MIDI
+        tools on the way"""
+        kinds = set()
+        seen = set()
+
+        def walk(c):
+            if c is None or id(c) in seen:
+                return
+            seen.add(id(c))
+            for slot in getattr(c, "midi_slots", None) or ():
+                for proc in slot:
+                    kinds.add("zm_arp" if getattr(proc, "eng_code", None) == "ZA" else "lv2")
+            cid = getattr(c, "chain_id", None)
+            for other in self._chains().values():
+                if other is not c and cid in (getattr(other, "midi_out", None) or ()):
+                    walk(other)
+
+        walk(chain)
+        if "lv2" in kinds:
+            return "lv2"
+        return "zm_arp" if kinds else None
 
     def expander_of(self, chain_id):
         """The chain id when its expander runs (per-note modulation), else None"""
@@ -2489,6 +2518,15 @@ class ModulationManager:
         want = {}
         for slot, icid, _ in self._r_exp.values():
             chain = get_chain(icid)
+            # a ZM Arp as the chain's last MIDI tool: its ring is the expander's input (its notes' ids and parents)
+            try:
+                from zynautoconnect import zynthian_autoconnect as zac
+                arp_ring = zac.chain_arp_ring(chain) if chain is not None else None
+            except Exception:
+                arp_ring = None
+            if arp_ring:
+                want[("x", slot)] = (arp_ring, zynmod.RING_INPUT)
+                continue
             ring = self._router_ring(chain) if chain is not None else None
             if ring:
                 want[("x", slot)] = (ring, self._expander_ring_mode(chain))
@@ -2598,13 +2636,14 @@ class ModulationManager:
         # the renderer
         want_x = {}     # chain id => (chain, synth processor, (voices, legato, input mode))
         if hasattr(r, "add_expander"):
-            for cid, (ichain, voices, legato, mode, bend, mbend, device, retrigger) in self.poly_configs().items():
+            for cid, (ichain, voices, legato, mode, bend, mbend, device, retrigger,
+                      follow) in self.poly_configs().items():
                 target = self.per_note_processor(ichain)
                 if target is None:
                     continue
                 want_x[cid] = (ichain, target,
                                (max(1, min(zynmod.MPE_MAX_VOICES, voices)), legato, mode, bend, mbend, device,
-                                retrigger))
+                                retrigger, follow))
 
         def synth_client(proc):
             try:
@@ -3001,6 +3040,8 @@ class ModulationManager:
                 r.set_expander_param(entry[0], "send_bend", 1 if cfg[5] else 0)
                 # (a repeated key: a new voice, or its voice restarts; the Q4 chain option)
                 r.set_expander_param(entry[0], "repeat", 1 if cfg[6] else 0)
+                # (notes from MIDI tools: their parent's lanes, or the rest values; the Q5 chain option)
+                r.set_expander_param(entry[0], "tool_notes", 1 if cfg[7] else 0)
                 self._r_exp[mcid] = (entry[0], entry[1], cfg)
         for pid, (zslot, xslot) in list(self._r_zm_exp.items()):
             if pid not in self._r_zm or self._r_zm[pid][0] != zslot or pid not in poly_procs:

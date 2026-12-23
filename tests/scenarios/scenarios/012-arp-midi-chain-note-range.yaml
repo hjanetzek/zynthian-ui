@@ -1,0 +1,42 @@
+title: Chain-to-chain MIDI takes the destination's note range (Q8)
+description: |
+  As 010, without the transpose, Modal's note range C3..B3: the Arp chain's notes come back into the router (Q8)
+  and Modal's zmop drops what is outside its range. C4 held for 2 s into the arp (16 arp notes of C4): none reaches
+  Modal's synth (before Q8 all 16 did: the range didn't apply). A held B3 plays 16 B3s (inside the range).
+performance:
+  tempo: 120
+  active_chain: arp
+  chains:
+    - id: modal
+      title: Modal
+      channel: 1
+      synth: https://github.com/hjanetzek/amyx/dsp/modal_res_synth
+      controls: {polyphony: 2, note_mode: 1}
+      per_note: {voices: 4}
+    - id: arp
+      title: Arp
+      channel: 2
+      midi_out: [modal]
+      midi_tools:
+        - id: arp1
+          plugin: http://moddevices.com/plugins/mod-devel/arpeggiator
+          controls: {sync: 0, Bpm: 120, Divisions: 9, octaveSpread: 1, arpMode: 0, noteLength: 0.5, latch: 0}
+before:
+  - {op: note_range, chain: modal, low: 48, high: 59}
+input:
+  device: true
+  active_chain: arp
+play:
+  - {t: 0.5, note_on: C4, ch: 2, vel: 100}
+  - {t: 2.5, note_off: C4, ch: 2}
+  - {t: 3.0, note_on: B3, ch: 2, vel: 100}
+  - {t: 5.0, note_off: B3, ch: 2}
+capture:
+  synth: {expander_out: modal}
+tail: 1.0
+expect:
+  - {check: player}
+  - {check: notes, capture: synth, key: C4, eq: 0, note_text: "outside Modal's range C3..B3"}
+  - {check: notes, capture: synth, key: B3, eq: 16}
+  - {check: notes_closed, capture: synth}
+  - {check: voices_idle, chain: modal}

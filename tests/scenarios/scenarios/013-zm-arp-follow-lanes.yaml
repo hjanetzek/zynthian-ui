@@ -1,0 +1,63 @@
+title: ZM Arp on a MIDI chain, each arp note following the held note's clip lanes
+description: |
+  The user's case (note-ids phase 3): a MIDI-only chain "Arp" (channel 2) with ZM Arp (the native arpeggiator: up,
+  1/16, 1 octave, gate 50 %) feeding "Modal" (AMYX Modal Synth, per-note modulation, 4 voices, "Notes from MIDI
+  tools: follow the original note's lanes"). Arp's pattern: one C4 for 8 steps (1.0 s at 120 BPM, 4 steps a beat)
+  with a lane rising linearly 0 -> 65535 over the 8 steps; Modal's Clip lanes lane 1 sets the per-voice timbre
+  (CC74, mode set). ZM Arp gives each of its notes the held C4's id as parent; Modal's expander plays each arp
+  note with the parent's curve from where it is at the arp note's start: the arp notes' CC74 at their starts rise
+  step by step (the k-th of 8 about k/8 up: 0, 16, 32, ... 111 of 127).
+  8 arp notes in the 8 steps (the first at once, then one per sixteenth; the pattern's note-off at step 8 ends
+  the held note before the 9th), all C4 on Modal's channel.
+performance:
+  tempo: 120
+  chains:
+    - id: modal
+      title: Modal
+      channel: 1
+      synth: https://github.com/hjanetzek/amyx/dsp/modal_res_synth
+      controls: {polyphony: 2, note_mode: 1}
+      per_note: {voices: 4, follow_tool_notes: true}
+      modulators:
+        - {id: lanes, kind: Lanes}
+    - id: arp
+      title: Arp
+      channel: 2
+      midi_out: [modal]
+      midi_tools:
+        - {id: arp1, plugin: ZA, controls: {mode: 0, rate: 3, octaves: 1, gate: 50, latch: 0}}
+      pattern:
+        name: Held
+        beats: 4
+        steps_per_beat: 4
+        lane_defs:
+          polyPressure: false
+          lanes:
+            - {name: Timbre}
+            - {name: Lane 2}
+            - {name: Lane 3}
+            - {name: Lane 4}
+        notes:
+          - {step: 0, note: C4, duration: 8, lanes: [{points: [[0, 0, 1, 0], [8, 65535, 1, 0]]}]}
+  bindings:
+    - {source: lanes/lane1, target: modal/mpe:timbre, depth: 1.0, mode: set, expect: {path: renderer-mpe}}
+input:
+  device: false
+ops:
+  - {at: 0.2, op: seq_play, sequence: 1}
+  - {at: 2.1, op: seq_stop, sequence: 1}
+capture:
+  synth: {expander_out: modal}
+tail: 1.0
+expect:
+  - {check: ops_ok}
+  - {check: notes, capture: synth, eq: 8, note_text: "8 sixteenths of the held C4"}
+  - {check: keys, capture: synth, expect: [C4, C4, C4, C4, C4, C4, C4, C4]}
+  - {check: notes_closed, capture: synth}
+  - {check: values, capture: synth, note: {key: C4, index: 0}, kind: cc, number: 74, stat: first, max: 12}
+  - {check: values, capture: synth, note: {key: C4, index: 4}, kind: cc, number: 74, stat: first, expect: {eq: 64, tol: 10}}
+  - {check: values, capture: synth, note: {key: C4, index: 7}, kind: cc, number: 74, stat: first, min: 100}
+  - {check: voices_idle, chain: modal}
+  - {check: expander, chain: modal, field: ring_mode, delta: false, eq: 1, note_text: "ZM Arp's ids through Modal's zmop"}
+record:
+  - {check: values, capture: synth, note: {key: C4, index: 2}, kind: cc, number: 74, stat: first}

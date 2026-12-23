@@ -51,7 +51,7 @@ extern "C" {
 #endif
 
 /* The ABI version the Python wrapper checks (zynmod.py ZYNMOD_VERSION) */
-#define ZYNMOD_VERSION 14
+#define ZYNMOD_VERSION 15
 
 /* Limits (all memory is allocated before the callback uses it) */
 #define ZYNMOD_MAX_SOURCES 128  /* source slots: 0..ZYNMOD_MAX_CV_IN-1 CV inputs, the others ZM outputs (96: eight
@@ -157,7 +157,7 @@ typedef struct {
     uint32_t ring_pushed;           /* the ring's records so far (zynseq's) */
     uint32_t ring_dropped;          /* note-ons zynseq couldn't write (the ring full: no reader cycles) */
     int32_t bipolar;                /* the lanes' polarity now (a bit per lane: the newest record's) */
-    int32_t reserved;
+    uint32_t followed;              /* notes a MIDI tool made that played their parent's curves (ZYNMOD_EP_TOOL_NOTES) */
     uint32_t ring_evicted;          /* cursors zynseq's watchdog evicted (a reader stalled; zynring.h v2) */
     uint32_t resumed;               /* the renderer found its cursor evicted and took it up again (records lost) */
 } zynmod_lanes_stats;
@@ -192,6 +192,9 @@ enum {
     ZYNMOD_EP_REPEAT,           /* a second note on of a key that sounds (the Q4 chain option): 0 a new voice,
                                    the key's note offs end its notes oldest first; != 0 the key's voice
                                    restarts (retrigger: one key one note); a change ends the notes */
+    ZYNMOD_EP_TOOL_NOTES,       /* notes a MIDI tool made (their note-on has a parent: ZM Arp's): 0 their lanes' rest
+                                   values; != 0 the parent's clip lanes, from the curve position at the note's start
+                                   (the Q5 chain option "Notes from MIDI tools: follow the original note's lanes") */
     ZYNMOD_EP_COUNT
 };
 
@@ -480,6 +483,49 @@ int zynmod_offline_expander_event(int slot, uint32_t frame, const uint8_t* data,
                                   uint32_t flags);
 /* A MIDI input's event with its note id for the next offline cycle */
 int zynmod_offline_midi_id(int slot, uint32_t frame, const uint8_t* data, uint32_t size, uint32_t id);
+/* An expander's input event with its id and the id of its parent (a note a MIDI tool made: ZM Arp's) */
+int zynmod_offline_expander_event_parent(int slot, uint32_t frame, const uint8_t* data, uint32_t size, uint32_t id,
+                                         uint32_t parent, uint32_t flags);
+/* ... and its source input (zmip: the per-source "Repeated key", zynmod_set_source_repeat) */
+int zynmod_offline_expander_event_src(int slot, uint32_t frame, const uint8_t* data, uint32_t size, uint32_t id,
+                                      uint32_t parent, uint32_t flags, int zmip);
+
+/* A per-source override of the expanders' "Repeated key" (ZYNMOD_EP_REPEAT) by the router input (zmip) a note comes
+   from (its ring record's): ZYNMOD_REPEAT_CHAIN the chain's option, _NEW_VOICE, _RETRIGGER. Any thread */
+enum { ZYNMOD_REPEAT_CHAIN = 0, ZYNMOD_REPEAT_NEW_VOICE = 1, ZYNMOD_REPEAT_RETRIGGER = 2 };
+#define ZYNMOD_REPEAT_SOURCES 256
+void zynmod_set_source_repeat(int zmip, int mode);
+int zynmod_get_source_repeat(int zmip);
+
+/* ZM Arp (docs/zynmod.md "ZM Arp", zynmod_arp.h): native arpeggiators, MIDI tools in a JACK client of their own
+   ("zynmod_arp", opened with the first one), so they run before the router's return stages and the expanders in
+   the cycle: ZynMidiRouter -> zynmod_arp -> ZynMidiReturn<n> / zynmod. Each has a MIDI input (arp<slot>_in) and output
+   (arp<slot>_out) and an output ring (zynring v2 of zynring_midi records: its notes' ids, origin ZYNRING_ID_ZYNMOD,
+   each with its parent, the input note it plays) for the next stage: the router's chain return
+   (zmip_set_chain_ring: a MIDI chain feeding other chains) or an expander (zynmod_expander_set_ring, ring input:
+   in front of the expander in an instrument chain). Its input: the JACK port, or a router output ring (the
+   chain's zmop's: its notes' ids; the port then only orders). The tempo: the JACK transport's (zynseq), else
+   zynmod_set_tempo's */
+#define ZYNMOD_MAX_ARPS 8
+#define ZYNMOD_ARP_RING_SIZE 1024
+enum { ZYNMOD_ARP_MODE = 0,     /* zynmod_arp.h ZM_ARP_UP, _DOWN, _UPDOWN, _RANDOM, _PLAYED */
+       ZYNMOD_ARP_RATE,         /* steps per beat (4: sixteenths) */
+       ZYNMOD_ARP_OCTAVES,      /* 1..4 */
+       ZYNMOD_ARP_GATE,         /* 0.05..1 of a step */
+       ZYNMOD_ARP_LATCH,        /* != 0: notes stay after their keys go up */
+       ZYNMOD_ARP_COUNT };
+/* A new arpeggiator: its slot, -1 none free or no JACK */
+int zynmod_arp_add(void);
+int zynmod_arp_remove(int slot);
+void zynmod_arp_set_param(int slot, int param, double value);
+/* Its input from a router output ring (zyncore zmop_get_out_ring()), NULL: its JACK port. 0, -1 bad */
+int zynmod_arp_set_input_ring(int slot, void* ring);
+/* Its output ring (a zynring*), NULL for a bad slot */
+void* zynmod_arp_get_ring(int slot);
+/* The arpeggiators' JACK client name ("" before the first) */
+const char* zynmod_arp_client_name(void);
+/* Its counters: notes played, notes held now; 1 while it exists */
+int zynmod_arp_info(int slot, uint32_t* steps, uint32_t* held, uint32_t* ring_read);
 /* The events an expander sent in the last offline cycle (n at most): frames and 3 bytes each
    (shorter events padded with 0), the number copied */
 int zynmod_offline_expander_output(int slot, uint32_t* frames, uint8_t* data, int n);

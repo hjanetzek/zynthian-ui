@@ -82,11 +82,17 @@ class zynthian_chain:
         self.per_note_voices = None
         self.per_note_legato = False
         self.per_note_retrigger = False
+        # notes from MIDI tools (the Q5 option): False their lanes' rest values; True they follow the original note's
+        # lanes (their parent's clip lanes; only notes whose parent is known: ZM Arp's, docs/zynmod.md "ZM Arp")
+        self.per_note_follow_tool_notes = False
         # (bend ranges in semitones: the member channels' the expander codes its pitch with, the master
         # channel's; a MIDI-out chain's expander sends both to the device, RPN 0 after its MCM)
         self.per_note_bend_range = self.PER_NOTE_BEND_RANGE
         self.per_note_master_bend_range = self.PER_NOTE_MASTER_BEND_RANGE
         self.mpe_input = False
+        # MPE controller input's zones (the expander's input mode): "lower" (master channel 1), "upper" (16), "both",
+        # "auto" (as the input's MPE configuration message says)
+        self.mpe_input_zone = "lower"
         self.mpe_expander = None
         # Mute / solo of a MIDI-only chain (no mixer strip): its MIDI input (zmop) drops notes
         # (zynthian_chain_manager.update_midi_mutes)
@@ -408,8 +414,12 @@ class zynthian_chain:
             state["legato"] = True
         if self.per_note_retrigger:
             state["retrigger"] = True
+        if self.per_note_follow_tool_notes:
+            state["tool_notes"] = "follow"
         if self.mpe_input:
             state["mpe_input"] = True
+            if self.mpe_input_zone != "lower":
+                state["mpe_zone"] = self.mpe_input_zone
         if self.per_note_bend_range != self.PER_NOTE_BEND_RANGE:
             state["bend_range"] = self.per_note_bend_range
         if self.per_note_master_bend_range != self.PER_NOTE_MASTER_BEND_RANGE:
@@ -425,13 +435,18 @@ class zynthian_chain:
         self.per_note_voices = max(1, min(15, int(voices))) if voices else None
         self.per_note_legato = bool(state.get("legato", False))
         self.per_note_retrigger = bool(state.get("retrigger", False))
+        self.per_note_follow_tool_notes = state.get("tool_notes") == "follow"
         self.per_note_bend_range = self._bend_range(state.get("bend_range"), self.PER_NOTE_BEND_RANGE)
         self.per_note_master_bend_range = self._bend_range(state.get("master_bend_range"),
                                                            self.PER_NOTE_MASTER_BEND_RANGE)
+        zone = state.get("mpe_zone", "lower")
+        self.mpe_input_zone = zone if zone in self.MPE_INPUT_ZONES else "lower"
         mpe_input = bool(state.get("mpe_input", False))
         if mpe_input != self.mpe_input:
             self.mpe_input = mpe_input
             self.apply_zmop_midi_chan()
+
+    MPE_INPUT_ZONES = ("lower", "upper", "both", "auto")
 
     @staticmethod
     def _bend_range(value, default):

@@ -530,6 +530,14 @@ to chains"; the device list shows `≋` for it.
   mode isn't offered while marked); "MPE input here" routes it. Switched: applied at once
   (`set_mpe_device`), the routes with the next autoconnect pass (`apply_mpe_device`,
   `route_zynseq_record_inputs`, `apply_mpe_chain_routes`). Unmarked: no zone, active chain mode.
+- **Its zone layout** (phase 3, 2026-12-23): "MPE device" offers **lower** (the default: master channel 1, members
+  2-16), **upper** (master 16, members 1-15), **both** (7 + 7) or **auto**: the router learns the zones from the
+  device's own MPE configuration message (`zmip_set_mpe_auto`: RPN 6 on channel 1 sets the lower zone's members, on
+  16 the upper's; an overlapping zone shrinks the other; 0 ends a zone; the lower zone until one comes). Kept by uid
+  (`mpe_zone_uids`), stored in the MIDI capture state as **`"mpe_zone"`**; Tk and Qt device options. The chain's
+  "MPE controller input" has the same choices for its expander (per-note page; docs/zynmod.md "Phase 3").
+- **"Repeated key"** per device (phase 3): as each chain says (default), new voice or retrigger, for chains with
+  per-note modulation (the expander by the note's source input); stored as **`"repeat_key"`**.
 - **The MIDI master channel** (zyncoder `zynmidirouter.c`): **not applied to an MPE device's zone**.
   zynthian drops its MIDI master channel from every input before routing; on an MPE device that is
   the zone's master or a member channel, which then never reached the chains nor the recording.

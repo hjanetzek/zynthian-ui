@@ -208,6 +208,95 @@ zynseq_input_exclude_ports = []
 mpe_device_uids = {}
 # An MPE device's zone: the lower zone, master channel 1, 15 member channels (2..16)
 MPE_DEVICE_LOWER_MEMBERS = 15
+# An MPE device's zone layout (docs/modulation.md "MPE devices"), by uid: "lower" (master channel 1, members 2..16;
+# the default), "upper" (master 16, members 1..15), "both" (7 + 7: members 2..8 and 9..15), "auto" (as the device's
+# own MPE configuration messages say, learned by the router; the lower zone until one comes). Saved with the MIDI
+# capture state ("mpe_zone")
+MPE_ZONES = ("lower", "upper", "both", "auto")
+MPE_ZONE_LABELS = {"lower": "Lower zone", "upper": "Upper zone", "both": "Both zones", "auto": "Auto (from the device)"}
+mpe_zone_uids = {}
+# A per-source override of the chains' "Repeated key" option (per-note modulation, docs/zynmod.md "MPE expander"),
+# by uid: "new_voice" or "retrigger"; a device without an entry follows each chain's option ("chain"). The expanders
+# apply it by the input a note comes from (zynmod_set_source_repeat). Saved with the MIDI capture state ("repeat_key")
+REPEAT_KEY_MODES = ("chain", "new_voice", "retrigger")
+REPEAT_KEY_LABELS = {"chain": "As the chain says", "new_voice": "New voice", "retrigger": "Retrigger"}
+repeat_key_uids = {}
+_repeat_key_applied = {}        # zmip -> the mode the renderer has
+
+
+def get_repeat_key_uid(uid):
+    mode = repeat_key_uids.get(uid, "chain")
+    return mode if mode in REPEAT_KEY_MODES else "chain"
+
+
+def set_repeat_key_uid(uid, mode):
+    """A device's "Repeated key" override by uid ("chain", None: none)"""
+    if mode in (None, "chain") or mode not in REPEAT_KEY_MODES:
+        repeat_key_uids.pop(uid, None)
+    else:
+        repeat_key_uids[uid] = mode
+
+
+def get_repeat_key(zmip):
+    return get_repeat_key_uid(_zmip_uid(zmip))
+
+
+def set_repeat_key(zmip, mode):
+    """An input device's "Repeated key" override, applied now"""
+    uid = _zmip_uid(zmip)
+    if uid is None or mode not in REPEAT_KEY_MODES:
+        return False
+    set_repeat_key_uid(uid, mode)
+    apply_repeat_keys()
+    return True
+
+
+def apply_repeat_keys():
+    """The devices' "Repeated key" overrides to the modulation renderer (by their zmips now); changes only"""
+    renderer = getattr(getattr(state_manager, "modulation", None), "renderer", None)
+    setter = getattr(renderer, "set_source_repeat", None)
+    if not callable(setter):
+        _repeat_key_applied.clear()
+        return
+    for zmip in range(max_num_devs):
+        mode = get_repeat_key(zmip) if devices_in[zmip] is not None else "chain"
+        if _repeat_key_applied.get(zmip) != mode:
+            try:
+                setter(zmip, mode)
+                _repeat_key_applied[zmip] = mode
+            except Exception as e:
+                logger.warning(f"Can't set the repeated key mode of MIDI input {zmip} => {e}")
+                return
+
+
+def mpe_zone_members(zone):
+    """(lower, upper) member channels of a zone layout"""
+    if zone == "upper":
+        return 0, 15
+    if zone == "both":
+        return 7, 7
+    return MPE_DEVICE_LOWER_MEMBERS, 0
+
+
+def get_mpe_zone_uid(uid):
+    zone = mpe_zone_uids.get(uid, "lower")
+    return zone if zone in MPE_ZONES else "lower"
+
+
+def set_mpe_zone_uid(uid, zone):
+    """An MPE device's zone layout by uid (a state for a device that may be away); None: the default (lower)"""
+    if zone in (None, "lower") or zone not in MPE_ZONES:
+        mpe_zone_uids.pop(uid, None)
+    else:
+        mpe_zone_uids[uid] = zone
+
+
+def _apply_mpe_zones(zmip, on):
+    """The router's zones of an input: its layout while it is an MPE device, else none"""
+    zone = get_mpe_zone_uid(_zmip_uid(zmip)) if on else None
+    lower, upper = mpe_zone_members(zone) if on else (0, 0)
+    lib_zyncore.zmip_set_mpe_zones(zmip, lower, upper)
+    lib_zyncore.zmip_set_mpe_auto(zmip, 1 if zone == "auto" else 0)
 
 # The recording offset of each MIDI input device that has one set (docs/architecture.md "Recording offset"), indexed
 # by uid: ms (> 0). How much earlier than zynthian received them the device's events were played (its latency);
@@ -414,7 +503,7 @@ def apply_mpe_device(zmip):
     """Give a MIDI input device the router settings of its "MPE device" option: on, its lower zone and MULTI mode
     (the member channels reach the chains as sent); off, no zone"""
     on = is_mpe_input_zmip(zmip)
-    lib_zyncore.zmip_set_mpe_zones(zmip, MPE_DEVICE_LOWER_MEMBERS if on else 0, 0)
+    _apply_mpe_zones(zmip, on)
     if on:
         lib_zyncore.zmip_set_flag_active_chain(zmip, 0)
         update_midi_in_dev_mode(zmip)
@@ -441,6 +530,22 @@ def set_mpe_device(zmip, on):
     return True
 
 
+def get_mpe_device_zone(zmip):
+    """An input device's zone layout (MPE_ZONES)"""
+    return get_mpe_zone_uid(_zmip_uid(zmip))
+
+
+def set_mpe_device_zone(zmip, zone):
+    """An MPE device's zone layout (MPE_ZONES), applied now"""
+    uid = _zmip_uid(zmip)
+    if uid is None or zone not in MPE_ZONES:
+        return False
+    set_mpe_zone_uid(uid, zone)
+    apply_mpe_device(zmip)
+    request_midi_connect()
+    return True
+
+
 def set_mpe_device_uid(uid, on):
     """The "MPE device" option of a device by uid (a state for a device that may be away); None: its default"""
     if on is None or bool(on) == mpe_device_default(uid):
@@ -452,6 +557,8 @@ def set_mpe_device_uid(uid, on):
 def reset_mpe_devices():
     """Every device back to its default "MPE device" option (a state reset)"""
     mpe_device_uids.clear()
+    mpe_zone_uids.clear()
+    repeat_key_uids.clear()
 
 
 # ------------------------------------------------------------------------------
@@ -872,7 +979,7 @@ def reset_midi_in_dev_all():
         mode = 0 if mpe else 1
         lib_zyncore.zmip_set_flag_active_chain(zmip, mode)
         if zmip < max_num_devs:
-            lib_zyncore.zmip_set_mpe_zones(zmip, MPE_DEVICE_LOWER_MEMBERS if mpe else 0, 0)
+            _apply_mpe_zones(zmip, mpe)
         lib_zyncore.zmip_set_flag_sysex(zmip, 0)
         devices_in_mode[zmip] = mode
         route = 0 if is_audio2midi_zmip(zmip) else 1
@@ -1360,9 +1467,17 @@ def route_zynseq_record_inputs():
                 lib_zyncore.zmop_set_route_from(izmop, idev, 0)
             else:
                 lib_zyncore.zmop_set_route_from(izmop, idev, 1)
-        lib_zyncore.zmip_set_mpe_zones(idev, MPE_DEVICE_LOWER_MEMBERS if port and is_mpe_input_zmip(idev) else 0, 0)
+        mpe = bool(port and is_mpe_input_zmip(idev))
+        # (an auto device keeps the zones it learned from its MCMs)
+        if not (mpe and get_mpe_device_zone(idev) == "auto" and lib_zyncore.zmip_get_mpe_auto(idev) == 1):
+            _apply_mpe_zones(idev, mpe)
     # The chains taking MPE: their MPE devices' routes on all channels
     apply_mpe_chain_routes()
+    # The devices' "Repeated key" overrides (the expanders, by zmip)
+    try:
+        apply_repeat_keys()
+    except Exception as e:
+        logger.warning(f"Can't apply the repeated key overrides => {e}")
     # The notes played through the UI zmip too: ctrldev drivers which take the device's MIDI from
     # the chains and play the notes themselves (ui_send_note_on, e.g. DrivenByMoss) and the
     # websocket keyboard. init_zyncore routes ZMIP_FAKE_UI to the chain zmops only.

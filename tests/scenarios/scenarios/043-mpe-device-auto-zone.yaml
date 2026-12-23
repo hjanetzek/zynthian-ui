@@ -1,0 +1,42 @@
+title: An MPE device's zone learned from its MCM (zone "auto", phase 3)
+description: |
+  The device's "MPE device" zone "auto": the router learns its zones from its own MPE configuration message. The
+  device announces an upper zone of 7 members on channel 16 (RPN 6 = 7), then plays C4 on channel 15 and a master
+  bend on channel 16. Modal's per-note "MPE controller input" zone "auto": the expander reads the same MCM. Expected
+  as 042: the note on a voice, the bend on the synth's master channel, input_mpe 2.
+performance:
+  tempo: 120
+  active_chain: modal
+  chains:
+    - id: modal
+      title: Modal
+      channel: 1
+      synth: https://github.com/hjanetzek/amyx/dsp/modal_res_synth
+      controls: {polyphony: 2, note_mode: 1}
+      per_note: {voices: 4, mpe_input: true, mpe_zone: auto}
+input:
+  device: true
+  mpe_device: true
+  mpe_zone: auto
+  active_chain: modal
+before:
+  - {op: mpe_input_here, chain: modal}
+play:
+  - {t: 0.20, cc: 101, value: 0, ch: 16}
+  - {t: 0.20, cc: 100, value: 6, ch: 16}
+  - {t: 0.20, cc: 6, value: 7, ch: 16}
+  - {t: 0.30, note_on: C4, ch: 15, vel: 100}
+  - {t: 0.60, pressure: 70, ch: 15}
+  - {t: 0.90, bend: 4096, ch: 16}
+  - {t: 1.50, note_off: C4, ch: 15}
+capture:
+  synth: {expander_out: modal}
+tail: 1.0
+expect:
+  - {check: player}
+  - {check: keys, capture: synth, expect: [C4]}
+  - {check: notes_closed, capture: synth}
+  - {check: values, capture: synth, note: {key: C4}, kind: cp, stat: last, eq: 70}
+  - {check: expander, chain: modal, field: input_mpe, delta: false, eq: 2}
+  - {check: messages, capture: synth, kind: bend, chan: 1, min: 1}
+  - {check: voices_idle, chain: modal}

@@ -1,0 +1,46 @@
+title: The chain's MPE input on the upper zone, the device's zone upper (phase 3)
+description: |
+  As 041, with the zone options of phase 3: the device's "MPE device" zone "upper" (the router marks channel 16 as
+  its master, 1..15 members) and Modal's per-note "MPE controller input" zone "upper" (the expander's input mode
+  3). The device plays C4 on channel 15 and E4 on channel 14 (pressure each), and a master bend on channel 16.
+  Expected: two voices on two member channels with their own pressure, the expander's input_mpe 2 (the upper
+  zone), the master bend on the synth's master channel (channel 1 of the expander's lower-zone output), both voices
+  released.
+performance:
+  tempo: 120
+  active_chain: modal
+  chains:
+    - id: modal
+      title: Modal
+      channel: 1
+      synth: https://github.com/hjanetzek/amyx/dsp/modal_res_synth
+      controls: {polyphony: 2, note_mode: 1}
+      per_note: {voices: 4, mpe_input: true, mpe_zone: upper}
+input:
+  device: true
+  mpe_device: true
+  mpe_zone: upper
+  active_chain: modal
+before:
+  - {op: mpe_input_here, chain: modal}
+play:
+  - {t: 0.30, note_on: C4, ch: 15, vel: 100}
+  - {t: 0.35, note_on: E4, ch: 14, vel: 90}
+  - {t: 0.60, pressure: 70, ch: 15}
+  - {t: 0.70, pressure: 30, ch: 14}
+  - {t: 0.90, bend: 4096, ch: 16}
+  - {t: 1.50, note_off: C4, ch: 15}
+  - {t: 1.60, note_off: E4, ch: 14}
+capture:
+  synth: {expander_out: modal}
+tail: 1.0
+expect:
+  - {check: player}
+  - {check: keys, capture: synth, expect: [C4, E4]}
+  - {check: distinct_channels, capture: synth, eq: 2}
+  - {check: notes_closed, capture: synth}
+  - {check: values, capture: synth, note: {key: C4}, kind: cp, stat: last, eq: 70}
+  - {check: values, capture: synth, note: {key: E4}, kind: cp, stat: last, eq: 30}
+  - {check: expander, chain: modal, field: input_mpe, delta: false, eq: 2, note_text: "bit 1: the upper zone"}
+  - {check: messages, capture: synth, kind: bend, chan: 1, min: 1, note_text: "the master bend on the synth's master channel"}
+  - {check: voices_idle, chain: modal}

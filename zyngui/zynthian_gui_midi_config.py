@@ -39,7 +39,7 @@ from zyngui import zynthian_gui_config
 from zyngui.zynthian_gui_selector_info import zynthian_gui_selector_info
 from zyngui.zynthian_midi_config_data import (midi_config_list, midi_config_action, device_drivers, driver_description,
     ZMIP_ICON_MODE_ACTIVE, ZMIP_ICON_MODE_MULTI, ZMIP_ICON_SEQ_EXCL, ZMIP_ICON_MIDI_CLOCK,
-    ZMIP_ICON_CTRLDEV_DRIVER, MPE_DEVICE_INFO, RECORD_OFFSET_INFO, RECORD_OFFSET_MEASURE_INFO,
+    ZMIP_ICON_CTRLDEV_DRIVER, MPE_DEVICE_INFO, MPE_ZONE_INFO, REPEAT_KEY_INFO, RECORD_OFFSET_INFO, RECORD_OFFSET_MEASURE_INFO,
     record_offset_measure_text, parse_record_offset)
 
 
@@ -218,8 +218,16 @@ class zynthian_gui_midi_config(zynthian_gui_selector_info):
             opt_info = MPE_DEVICE_INFO
             if mpe_device:
                 options[f"\u2612 MPE device"] = ["MPE_DEVICE/OFF", [opt_info, "midi_input.png"]]
+                zone = zynautoconnect.get_mpe_device_zone(idev)
+                for z in zynautoconnect.MPE_ZONES:
+                    mark = "\u2612" if z == zone else "\u2610"
+                    options[f"  {mark} {zynautoconnect.MPE_ZONE_LABELS[z]}"] = [f"MPE_ZONE/{z}", [MPE_ZONE_INFO,
+                                                                                               "midi_input.png"]]
             else:
                 options[f"\u2610 MPE device"] = ["MPE_DEVICE/ON", [opt_info, "midi_input.png"]]
+            repeat = zynautoconnect.get_repeat_key(idev)
+            options[f"Repeated key: {zynautoconnect.REPEAT_KEY_LABELS[repeat]}"] = ["REPEAT_KEY",
+                                                                                   [REPEAT_KEY_INFO, "midi_input.png"]]
 
             options[f"Recording offset: {zynautoconnect.record_offset_label(idev)}"] = [
                 "RECORD_OFFSET", [RECORD_OFFSET_INFO, "midi_input.png"]]
@@ -329,6 +337,12 @@ class zynthian_gui_midi_config(zynthian_gui_selector_info):
                             zynautoconnect.set_mpe_device(idev, True)
                         case "MPE_DEVICE/OFF":
                             zynautoconnect.set_mpe_device(idev, False)
+                        case "REPEAT_KEY":
+                            modes = zynautoconnect.REPEAT_KEY_MODES
+                            mode = zynautoconnect.get_repeat_key(idev)
+                            zynautoconnect.set_repeat_key(idev, modes[(modes.index(mode) + 1) % len(modes)])
+                        case str() if params.startswith("MPE_ZONE/"):
+                            zynautoconnect.set_mpe_device_zone(idev, params[9:])
                         case "RECORD_OFFSET":
                             self.zyngui.show_numpad(lambda text: self.set_record_offset(idev, text),
                                                       f"{zynautoconnect.get_record_offset_ms(idev):g}", 6)

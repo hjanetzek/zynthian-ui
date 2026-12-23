@@ -307,7 +307,7 @@ def test_snapshot_state_keeps_absent_keygrids(graph):
     state = StateManager.get_midi_capture_state(graph.sm)
     assert state["ease-mpe:mpe_out"] == {"zmip_input_mode": False, "zmip_sysex": False,
                                          "routed_chains": [0], "midi_learn": {}, "mpe_device": True,
-                                         "record_offset_ms": 0}
+                                         "mpe_zone": "lower", "repeat_key": "chain", "record_offset_ms": 0}
 
 
 def test_the_keygrid_is_an_mpe_device_for_zynseqs_step_ring(graph, zyncore):

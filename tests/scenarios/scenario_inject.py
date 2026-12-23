@@ -127,7 +127,8 @@ def run_op(sm, op, chains):
         return {"routed": cm.route_mpe_input(_chain(cm, chains[op["chain"]]), "here")}
     if kind == "per_note":
         # the chain's per-note settings (chain options -> Per-note modulation), e.g. {mpe_input: true}
-        kw = {k: op[k] for k in ("voices", "legato", "mpe_input", "bend_range", "master_bend_range") if k in op}
+        kw = {k: op[k] for k in ("voices", "legato", "mpe_input", "bend_range", "master_bend_range", "retrigger",
+                                 "follow_tool_notes", "mpe_zone") if k in op}
         return {"ok": cm.set_chain_per_note(int(chains[op["chain"]]), on=op.get("on", True), **kw)}
     if kind == "sleep":
         time.sleep(float(op["seconds"]))
@@ -179,7 +180,13 @@ def start(args):
         if zmip is not None and args.get("mpe_device"):
             from zynautoconnect import zynthian_autoconnect as zac
             out["mpe_device"] = zac.set_mpe_device(zmip, True)
+            if args.get("mpe_zone"):
+                # (the device's zone layout: lower, upper, both, auto)
+                out["mpe_zone"] = zac.set_mpe_device_zone(zmip, args["mpe_zone"])
             time.sleep(0.5)       # (the routes with the next autoconnect pass)
+        if zmip is not None and args.get("repeat_key"):
+            from zynautoconnect import zynthian_autoconnect as zac
+            out["repeat_key"] = zac.set_repeat_key(zmip, args["repeat_key"])
     global ZMIP
     ZMIP = out.get("zmip")
     if args.get("active_chain") is not None:
@@ -218,6 +225,11 @@ def stats(args):
         uid = args.get("device_uid")
         if uid:
             zac.set_mpe_device_uid(uid, None)
+            zac.set_mpe_zone_uid(uid, None)
+    uid = args.get("device_uid")
+    if uid:
+        from zynautoconnect import zynthian_autoconnect as zac
+        zac.set_repeat_key_uid(uid, None)
     return out
 
 

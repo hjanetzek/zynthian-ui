@@ -5,7 +5,7 @@ zynthian_gui_midi_config in chain mode). The lists and route changes are shared 
 import zynautoconnect
 from zyncoder.zyncore import lib_zyncore
 from zyngui.zynthian_audio_out_data import alsa_input_controls, audio_in_list, audio_out_list
-from zyngui.zynthian_midi_config_data import (MPE_DEVICE_INFO, RECORD_OFFSET_INFO, RECORD_OFFSET_MEASURE_INFO,
+from zyngui.zynthian_midi_config_data import (MPE_DEVICE_INFO, MPE_ZONE_INFO, REPEAT_KEY_INFO, RECORD_OFFSET_INFO, RECORD_OFFSET_MEASURE_INFO,
                                                device_drivers, driver_description, midi_config_action,
                                                midi_config_list, record_offset_measure_text)
 from zynqt.screens.base import NOT_PORTED, SelectorScreen, entry
@@ -214,6 +214,18 @@ def show_device_options(ui, midi_input, idev, refresh):
         opts.append((("☒" if mpe_device else "☐") + " MPE device",
                      act(lambda: zynautoconnect.set_mpe_device(idev, not mpe_device)),
                      MPE_DEVICE_INFO.split("\n\n", 1)[1], "midi_input.png"))
+        if mpe_device:
+            zone = zynautoconnect.get_mpe_device_zone(idev)
+            for z in zynautoconnect.MPE_ZONES:
+                opts.append(((" ☒ " if z == zone else " ☐ ") + zynautoconnect.MPE_ZONE_LABELS[z],
+                             act(lambda z=z: zynautoconnect.set_mpe_device_zone(idev, z)),
+                             MPE_ZONE_INFO.split("\n\n", 1)[1], "midi_input.png"))
+        repeat = zynautoconnect.get_repeat_key(idev)
+        nxt = zynautoconnect.REPEAT_KEY_MODES[(zynautoconnect.REPEAT_KEY_MODES.index(repeat) + 1)
+                                              % len(zynautoconnect.REPEAT_KEY_MODES)]
+        opts.append((f"Repeated key: {zynautoconnect.REPEAT_KEY_LABELS[repeat]}",
+                     act(lambda: zynautoconnect.set_repeat_key(idev, nxt)),
+                     REPEAT_KEY_INFO.split("\n\n", 1)[1], "midi_input.png"))
 
         def set_offset(ms):
             zynautoconnect.set_record_offset_ms(idev, ms)

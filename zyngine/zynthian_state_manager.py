@@ -2443,6 +2443,8 @@ class zynthian_state_manager:
                 "zmip_input_mode": bool(lib_zyncore.zmip_get_flag_active_chain(izmip)),
                 "zmip_sysex": bool(lib_zyncore.zmip_get_flag_sysex(izmip)),
                 "mpe_device": zynautoconnect.is_mpe_device_uid(uid),
+                "mpe_zone": zynautoconnect.get_mpe_zone_uid(uid),
+                "repeat_key": zynautoconnect.get_repeat_key_uid(uid),
                 "record_offset_ms": zynautoconnect.get_record_offset_uid(uid),
                 #"zmip_system": bool(lib_zyncore.zmip_get_flag_system(izmip)),
                 #"zmip_system_rt": bool(lib_zyncore.zmip_get_flag_system_rt(izmip)),
@@ -2476,6 +2478,8 @@ class zynthian_state_manager:
         for uid, state in self.mpe_keygrid_states.items():
             if uid not in mcstate:
                 mcstate[uid] = dict(state, midi_learn={}, mpe_device=zynautoconnect.is_mpe_device_uid(uid),
+                                    mpe_zone=zynautoconnect.get_mpe_zone_uid(uid),
+                                    repeat_key=zynautoconnect.get_repeat_key_uid(uid),
                                     record_offset_ms=zynautoconnect.get_record_offset_uid(uid))
 
         # Drivers without zmip (HID drivers): only their state
@@ -2545,6 +2549,8 @@ class zynthian_state_manager:
                     # The "MPE device" option (also for a device that is away: applied when it comes); a state
                     # without it: the device's default
                     zynautoconnect.set_mpe_device_uid(uid, state.get("mpe_device"))
+                    zynautoconnect.set_mpe_zone_uid(uid, state.get("mpe_zone"))
+                    zynautoconnect.set_repeat_key_uid(uid, state.get("repeat_key"))
                     # The recording offset (ms; also for a device that is away)
                     zynautoconnect.set_record_offset_uid(uid, state.get("record_offset_ms", 0))
                     izmip = zynautoconnect.get_midi_in_devid_by_uid(uid, zynthian_gui_config.midi_usb_by_port)

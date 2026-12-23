@@ -182,3 +182,41 @@ def test_the_active_chain_release_finds_the_note_by_its_id(router):
         r0.detach()
         r1.detach()
         lib.set_active_chain(0)
+
+
+def test_an_auto_mpe_device_learns_its_zones_from_its_mcm(router):
+    """zmip_set_mpe_auto: the device's own MPE configuration messages set its zones (RPN 6 on channel 1: the lower
+    zone's members, on 16: the upper's; a zone that overlaps shrinks the other), and its upper zone's events are
+    marked in the rings then (its master channel 16)"""
+    lib = router.lib
+    router.listen("ch1")
+    lib.zmip_set_flag_active_chain(0, 0)
+    lib.zmop_set_midi_chan_all(1)
+    try:
+        assert lib.zmip_set_mpe_zones(0, 15, 0) == 1 and lib.zmip_set_mpe_auto(0, 1) == 1
+        assert lib.zmip_get_mpe_auto(0) == 1
+        mcm = lambda ch, n: [bytes([CC | ch, 101, 0]), bytes([CC | ch, 100, 6]), bytes([CC | ch, 6, n])]
+        router.send(*mcm(15, 15))
+        assert lib.zmip_get_mpe_zones(0) == 0 | 15 << 8, "an upper zone of 15: the lower one gives way"
+        router.send(*mcm(0, 7))
+        assert lib.zmip_get_mpe_zones(0) == 7 | 7 << 8, "both zones: 7 + 7"
+        router.send(*mcm(15, 0))
+        assert lib.zmip_get_mpe_zones(0) == 7, "the upper zone ended"
+        lib.zmip_set_mpe_auto(0, 0)
+        router.send(*mcm(15, 15))
+        assert lib.zmip_get_mpe_zones(0) == 7, "not learning: the zones as set"
+        # a device's master channel 16 in its upper zone is marked in the ring
+        lib.zmip_set_mpe_zones(0, 0, 15)
+        reader = RingReader(out_ring_address(lib, 1))
+        reader.attach()
+        try:
+            router.send(bytes([0xEF, 0, 0x50]))
+            (r,) = reader.drain_records()
+            assert r.flags & 0x03 == 0x03, "MPE | MASTER"
+        finally:
+            reader.detach()
+    finally:
+        lib.zmip_set_mpe_auto(0, 0)
+        lib.zmip_set_mpe_zones(0, 0, 0)
+        lib.zmip_set_flag_active_chain(0, 1)
+        lib.zmop_reset_midi_chans(1)

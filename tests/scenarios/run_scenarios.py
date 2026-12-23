@@ -174,7 +174,8 @@ def run_scenario(t, sc, outdir, args):
         start_args = {"chains": chains, "go": f"{REMOTE}/go", "ops": sc.get("ops") or [],
                       "before": sc.get("before") or [], "active_chain": inp.get("active_chain"),
                       "device_port": f"{CLIENT}:{DEVICE}" if use_device else None,
-                      "mpe_device": bool(inp.get("mpe_device"))}
+                      "mpe_device": bool(inp.get("mpe_device")), "mpe_zone": inp.get("mpe_zone"),
+                      "repeat_key": inp.get("repeat_key")}
         started = t.inject("start", start_args, outdir)
         res["start"] = {k: v for k, v in started.items() if k != "expanders_before"}
         if use_device and started.get("zmip") is None:

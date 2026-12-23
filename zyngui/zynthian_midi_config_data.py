@@ -41,6 +41,16 @@ MPE_DEVICE_INFO = ("Toggle MPE device.\n\n"
                    "Multitimbral, its notes recorded with their expression (pitch, pressure, timbre lanes); "
                    "zynthian's MIDI master channel doesn't apply to it. "
                    "Choose which chain it plays with the MPE button in the top bar.")
+# A device's "Repeated key" override (zynautoconnect.REPEAT_KEY_MODES), Tk and Qt
+REPEAT_KEY_INFO = ("Repeated key.\n\n"
+                   "A key this device plays again while it sounds, in chains with per-note modulation: as each "
+                   "chain's own option says, a new voice (the key's note-offs end its notes, the oldest first) or "
+                   "retrigger (its voice restarts: one key, one note).")
+# An MPE device's zone layout (zynautoconnect.MPE_ZONES), Tk and Qt
+MPE_ZONE_INFO = ("MPE zone.\n\n"
+                 "The device's zones: lower (master channel 1, notes on 2-16), upper (master 16, notes on 1-15), both "
+                 "(7 + 7 note channels) or auto: as the device's own MPE configuration message says (lower until "
+                 "it sends one).")
 
 # The recording offset (docs/architecture.md "Recording offset"), Tk and Qt
 RECORD_OFFSET_INFO = ("Recording offset.\n\n"

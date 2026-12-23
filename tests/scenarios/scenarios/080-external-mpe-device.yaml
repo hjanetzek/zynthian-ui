@@ -1,0 +1,52 @@
+title: Per-note modulation to an external MPE device (a MIDI-out chain)
+description: |
+  A MIDI-out chain "MPE out" (channel 2, no synth) whose MIDI output is an external device: the player's own
+  input "zyn-scenario:mpe_dev" stands in for a USB MPE synth (results 2026-12-22-mpe-midi-out). Per-note modulation
+  on: 15 member channels, bend ranges 48 (members) and 2 (master), an Envelope -> MPE pressure per voice. When the
+  device appears (the player starts), the expander tells it its setup once: the MCM (RPN 6 = 15 members on channel
+  1) and RPN 0 (the bend ranges: 48 on the member channels, 2 on the master). Then a keyboard plays C4 and E4
+  overlapping into the chain (active chain): two notes on two member channels, each with its own pressure (the
+  envelope), each released on its own channel.
+performance:
+  tempo: 120
+  active_chain: mpe
+  chains:
+    - id: mpe
+      title: MPE out
+      channel: 2
+      midi_out: ["zyn-scenario:mpe_dev"]
+      per_note: {voices: 15, bend_range: 48, master_bend_range: 2}
+      modulators:
+        - {id: env, kind: Envelope, controls: {attack: 0.1, decay: 0.2, sustain: 0.6, release: 0.2}}
+  bindings:
+    - {source: env/out, target: mpe/mpe:pressure, depth: 1.0, expect: {path: renderer-mpe}}
+input:
+  device: true
+  active_chain: mpe
+play:
+  - {t: 0.3, note_on: C4, ch: 2, vel: 100}
+  - {t: 0.5, note_on: E4, ch: 2, vel: 90}
+  - {t: 1.3, note_off: C4, ch: 2}
+  - {t: 1.5, note_off: E4, ch: 2}
+capture:
+  device: {port: mpe_dev}
+tail: 1.0
+expect:
+  - {check: player}
+  - {check: contains, capture: device, sequence: [[0xB0, 101, 0], [0xB0, 100, 6], [0xB0, 6, 15]],
+     title: "the MCM: 15 members on channel 1"}
+  - {check: contains, capture: device, sequence: [[0xB1, 101, 0], [0xB1, 100, 0], [0xB1, 6, 48]],
+     title: "RPN 0 on a member channel: 48 semitones"}
+  - {check: contains, capture: device, sequence: [[0xB0, 101, 0], [0xB0, 100, 0], [0xB0, 6, 2]],
+     title: "RPN 0 on the master channel: 2 semitones"}
+  - {check: messages, capture: device, kind: cc, chan: 1, number: 100, min: 1, max: 4,
+     title: "the setup once (MCM + RPN 0 on the master), not per note"}
+  - {check: keys, capture: device, expect: [C4, E4]}
+  - {check: distinct_channels, capture: device, eq: 2}
+  - {check: notes_closed, capture: device}
+  - {check: values, capture: device, note: {key: C4}, kind: cp, stat: max, min: 60, title: "C4's envelope pressure"}
+  - {check: values, capture: device, note: {key: E4}, kind: cp, stat: max, min: 60, title: "E4's envelope pressure"}
+  - {check: voices_idle, chain: mpe}
+record:
+  - {check: messages, capture: device, kind: cc}
+  - {check: notes, capture: device, chan: 1, note_text: "notes on the master channel (expected none)"}

@@ -1,0 +1,124 @@
+# Scenario tests: end-to-end checks in a running zynthian
+
+The native tests (`tests/native`) check the libraries alone on a private dummy jackd. A **scenario** checks the
+whole thing as a player meets it: real chains in a **running zynthian** (the packaged testing build plus the
+branch's Python), built through the UI's own code paths, played by a MIDI device, the output measured. Each
+scenario asserts concrete numbers (16 arp notes ±0, two voices on two member channels, CC74 64 at half a note,
+a recorded note within a tick).
+
+```
+tests/scenarios/run_scenarios.sh --vm NAME                 # all scenarios in a VM, results in /tmp/zyn-scenarios-DATE
+tests/scenarios/run_scenarios.sh --vm NAME -r DIR 010 04   # some (names or prefixes), results in DIR
+tests/scenarios/run_scenarios.sh -H localhost -u $USER     # the desktop's zynthian (replaces its state!)
+tests/scenarios/run_scenarios.sh -l                        # the list
+```
+
+Exit code 0: all passed; 1: a check failed; 2: a scenario didn't run (its build, the device, the player).
+
+## How a scenario runs
+
+```
+ host: run_scenarios.py                         target (VM / device)
+ ───────────────────────                        ─────────────────────────────────────────────────────────
+ 1 make_performance.sh  ──zyninject──▶  the UI builds the performance (ChainEdit, per-note, bindings,
+                                        patterns, MIDI tools, chain routes), verifies it, saves the .zss
+ 2 scenario_inject.py prepare ───────▶  the chains' ports: expander in/out, zmops, synth inputs, pid
+ 3 scenario_jack.py (ssh, background) ─▶ a JACK client "zyn-scenario": a PHYSICAL MIDI output "keys"
+                                        (autoconnect takes it for a hardware keyboard: a zmip, aliases,
+                                        "MPE device" option) and recorders connected to the captures;
+                                        writes READY once the router has the device
+ 4 scenario_inject.py start ─────────▶  the device's zmip ("MPE device" on if asked), the active chain, the
+                                        "before" ops, the expanders' counters; a thread writes GO and runs
+                                        the timed ops (transpose, sequences, snapshot loads, ...)
+                                        the player plays its events frame-exactly from GO, records, ends
+ 5 scenario_inject.py stats ─────────▶  the counters after, the ops' log, the recorded patterns, pid
+ 6 checks.py: expect (pass/fail) and record (measured only) entries → report.md, result.json
+```
+
+- **Input:** the player's MIDI output is registered as a *physical* JACK port, so zynthian treats it exactly
+  like a USB keyboard (no test hook in zynthian): it gets a router slot, the input mode (active chain / MULTI),
+  the "MPE device" option (`input: {mpe_device: true}`: the router's lower zone, MULTI), the recording offset.
+  Events are played from the JACK process callback at their frames (`late` counts any that weren't).
+- **Output:** recorders on JACK outputs: the chain's **expander output** (`{expander_out: CHAIN}`: what the synth
+  gets, per member channel), what reaches the expander (`{expander_in: CHAIN}`: its sources), the router's
+  **zmop output** (`{zmop_out: CHAIN}`: stable across snapshot loads), `zynseq:output`, any port by name, or an
+  **own input port** of the player (`{port: NAME}` = `zyn-scenario:NAME`, e.g. an external MPE device a MIDI-out
+  chain sends to). Frames are relative to GO (negative before it: a device's setup on connecting).
+- **State:** the expanders' counters (`zynmod_expander_info`: notes_in, paired, standins, ring_mode, voices'
+  states ...) before and after; the ops' log; the patterns after recording (`inspect: {patterns: [SEQ]}`);
+  zynthian's pid before and after (no crash).
+
+Why not `tools/test_vm.sh run scenarios`: the test VM stops the kiosk session (greetd) for the hermetic suite;
+scenarios need the running UI. They run against any running zynthian instead: a testing VM
+(`tools/vm_new.sh --testing --test-plugins`), the desktop's, a device.
+
+## A scenario
+
+`scenarios/NNN-name.yaml` (the number orders them: 01x arp, 02x zynseq, 03x live input, 04x MPE input, 05x clip
+lanes, 06x recording, 07x snapshots, 08x MIDI out):
+
+```yaml
+title: one line
+description: |
+  What it builds, plays and expects, with the arithmetic (16 sixteenths in 2 s at 120 BPM)
+performance:          # a make_performance spec (tools/performance/README.md), name: scenario-<file>
+  tempo: 120
+  chains:
+    - {id: modal, channel: 1, synth: ..., per_note: {voices: 4}, transpose: {octave: 1}}
+    - {id: arp, channel: 2, midi_out: [modal], midi_tools: [{id: arp1, plugin: URI, controls: {...}}]}
+input:                # the player's device (default on); mpe_device: mark it "MPE device"; the active chain
+  device: true
+  mpe_device: false
+  active_chain: arp
+before:               # ops before GO
+  - {op: note_range, chain: modal, low: 48, high: 59}
+play:                 # seconds after GO (t) or beats (beat); ch 1..16
+  - {t: 0.5, note_on: C4, ch: 2, vel: 100}
+  - {t: 2.5, note_off: C4, ch: 2}
+  # also: poly_pressure KEY value, cc N value, pressure V, bend -8192..8191, raw [bytes], repeat {count, every}
+ops:                  # zynthian ops at seconds after GO (scenario_inject.py run_op)
+  - {at: 1.0, op: transpose, chain: modal, octave: 1}
+  # also: note_range, seq_play {sequence, repeat}, seq_stop, tempo, save_snapshot / load_snapshot {path},
+  # mpe_input_here {chain}, per_note {chain, ...}, record_start / record_stop {sequence}, record_offset {frames},
+  # all_notes_off, sleep
+capture:
+  synth: {expander_out: modal}
+tail: 1.0             # seconds recorded after the last event
+expect:               # pass/fail
+  - {check: notes, capture: synth, eq: 16}
+record:               # measured and reported, never failing (e.g. current behaviour that a design step changes)
+  - {check: expander, chain: modal, field: dropped}
+```
+
+The checks (`checks.py`, tested in `tests/unit/test_scenario_checks.py`); filters `key`, `keys`, `chan`, `from`/`to`
+(seconds), `index`; expectations `eq` (`tol`), `min`, `max`, `in`, or `expect:` (a value or the same mapping):
+
+| check | measures |
+|---|---|
+| `notes` | the number of notes (note-ons) |
+| `notes_closed` | every note-on has its note-off on its channel (or an all notes / sounds off), no stray note-off |
+| `keys` | the notes' keys in order (`expect: [C4, E4]`) |
+| `distinct_channels` | how many channels the notes used (voices on member channels) |
+| `durations` | each note's length (`expect: {each: 0.0625, tol: 0.006}`) |
+| `values` | a message kind (`cc` + `number`, `pp`, `cp`, `bend`) on a note's channel while it sounds (`note: {key, index}`): `stat` first, last, min, max, count, distinct, or `at` seconds into the note |
+| `messages` | the number of messages of a kind (`chan`, `number`) |
+| `contains` | raw messages in this order (an MCM, RPN 0) |
+| `expander` | an expander counter of a chain: its change (default) or its value (`delta: false`) |
+| `voices_idle` | no voice of the chain's expander held or sustained at the end |
+| `recorded` | the played notes against the recorded pattern: positions (mod the pattern) and lengths within a tick, a recording offset |
+| `ops_ok`, `player`, `same_process` | the ops ran without an exception; the device connected, no late event; zynthian's pid unchanged |
+
+## Results
+
+`RESULTS/report.md` (per scenario: check, measured, expected, detail), `RESULTS/summary.json`, and per scenario
+`RESULTS/<name>/`: `scenario.yaml`, `performance.yaml` + the built `.zss` + `build.log` (the performance tool's
+verification), `plan.json` (what the player played), `capture.json`, `midi-<capture>.txt` (the MIDI as text: frame,
+seconds, channel, message), `stats.json`, the inject calls' arguments and answers, `result.json`.
+
+## Targets
+
+- **A VM:** `tools/vm_new.sh --owner WHO --purpose "scenario tests" --testing --test-plugins NAME`, then
+  `tools/sync_ui.sh --vm NAME -R` when the branch's Python differs from the testing build. The scenarios need the
+  MOD arpeggiator and AMYX (both in the test plugins); `-e` enables plugins that are installed but disabled.
+- **The desktop's zynthian:** `-H localhost -u $USER` (sshd, passwordless sudo for zyninject). Each scenario
+  **replaces the state** (`clean_all`): save your work first.

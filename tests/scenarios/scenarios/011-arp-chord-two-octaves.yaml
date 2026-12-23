@@ -1,0 +1,48 @@
+title: The arpeggiator on a MIDI chain, a held chord over two octaves
+description: |
+  As 010 (the MOD arpeggiator on the MIDI chain "Arp", routed to the per-note chain "Modal"), the arp at 1/8
+  (250 ms at 120 BPM, free running), 2 octaves, mode up. A chord C4 E4 G4 held for 3.000 s = 12 eighths: exactly
+  12 arp notes (±0), each with its note-off, cycling through C4 E4 G4 C5 E5 G5 (twice); no voice held after the
+  release, all 12 with stand-in ids (chain-to-chain MIDI, design Q8).
+performance:
+  tempo: 120
+  active_chain: arp
+  chains:
+    - id: modal
+      title: Modal
+      channel: 1
+      synth: https://github.com/hjanetzek/amyx/dsp/modal_res_synth
+      controls: {polyphony: 2, note_mode: 1}
+      per_note: {voices: 4}
+    - id: arp
+      title: Arp
+      channel: 2
+      midi_out: [modal]
+      midi_tools:
+        - id: arp1
+          plugin: http://moddevices.com/plugins/mod-devel/arpeggiator
+          controls: {sync: 0, Bpm: 120, Divisions: 6, octaveSpread: 2, arpMode: 0, noteLength: 0.5, latch: 0}
+input:
+  device: true
+  active_chain: arp
+play:
+  - {t: 0.5, note_on: C4, ch: 2}
+  - {t: 0.5, note_on: E4, ch: 2}
+  - {t: 0.5, note_on: G4, ch: 2}
+  - {t: 3.5, note_off: C4, ch: 2}
+  - {t: 3.5, note_off: E4, ch: 2}
+  - {t: 3.5, note_off: G4, ch: 2}
+capture:
+  synth: {expander_out: modal}
+tail: 1.0
+expect:
+  - {check: player}
+  - {check: notes, capture: synth, eq: 12, note_text: "12 eighths in 3 s at 120 BPM"}
+  - {check: notes_closed, capture: synth}
+  - {check: notes, capture: synth, keys: [C4, E4, G4, C5, E5, G5], eq: 12, title: "only the chord's keys over 2 octaves"}
+  - {check: keys, capture: synth, expect: [C4, E4, G4, C5, E5, G5, C4, E4, G4, C5, E5, G5], title: "up, two cycles"}
+  - {check: durations, capture: synth, expect: {each: 0.125, tol: 0.006}}
+  - {check: voices_idle, chain: modal}
+  - {check: expander, chain: modal, field: standins, eq: 12}
+record:
+  - {check: expander, chain: modal, field: steals}

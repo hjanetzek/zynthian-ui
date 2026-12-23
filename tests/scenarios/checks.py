@@ -265,6 +265,18 @@ def check_entry(e, ctx):
             measured = {"ran": len(log), "errors": len(bad)}
             exp = exp if exp is not None else {"eq": {"ran": e.get("ops", len(log)), "errors": 0}}
             detail = "; ".join(o["error"].strip().splitlines()[-1] for o in bad)
+        elif kind == "contains":
+            # raw messages in this order (other messages between them allowed); measured: how many were found
+            seq = [list(m) for m in e["sequence"]]
+            i = 0
+            for _, data in ctx["captures"][e["capture"]]:
+                if i < len(seq) and list(data) == seq[i]:
+                    i += 1
+            measured = i
+            exp = exp if exp is not None else len(seq)
+            detail = f"{i} of {len(seq)} in order" + (f"; missing from {seq[i]}" if i < len(seq) else "")
+        elif kind == "recorded":
+            measured, exp, detail = check_recorded(e, ctx, rate)
         elif kind == "same_process":
             # zynthian still the process it was before the scenario played (no crash, no restart)
             before, after = ctx.get("pids", (None, None))
@@ -367,3 +379,39 @@ def _time(e, tempo):
     if "beat" in e:
         return float(e["beat"]) * 60.0 / tempo
     return float(e.get("t", 0))
+
+
+def check_recorded(e, ctx, rate):
+    """Real-time recording: the notes the player played against the notes the pattern got. Entry: sequence, ref (the
+    pattern's reference note: its note-ons in the capture "seq_capture" mark the pattern's starts), steps (the
+    pattern's), step_seconds, offset_frames (the input's recording offset: the notes expected that much earlier),
+    tol (steps, default 1/6: one tick at 24 PPQN and 4 steps per beat). (measured, expected, detail)"""
+    step = float(e["step_seconds"]) * rate
+    steps = int(e["steps"])
+    ref = note_number(e["ref"])
+    tol = float(e.get("tol", 1.0 / 6))
+    starts = [n["on"] for n in notes(ctx["captures"][e.get("seq_capture", "seq")])[0] if n["key"] == ref]
+    played = [n for n in notes(ctx["played"])[0] if n["key"] != ref]
+    pat = (ctx.get("patterns") or {}).get(str(e["sequence"])) or {}
+    rec = sorted([ev for ev in pat.get("events", []) if ev["command"] == 0x90 and ev["key"] != ref],
+                 key=lambda ev: (ev["step"] + ev["offset"], ev["key"]))
+    want = []
+    for n in played:
+        s0 = [f for f in starts if f <= n["on"]]
+        if not s0:
+            return {"played": len(played), "recorded": len(rec)}, None, "no pattern start before a played note"
+        pos = ((n["on"] - s0[-1] - float(e.get("offset_frames", 0))) / step) % steps
+        dur = (n["off"] - n["on"]) / step if n["off"] is not None else None
+        want.append((n["key"], pos, dur))
+    want.sort(key=lambda w: (w[1], w[0]))
+    pairs = list(zip(want, rec))
+    dpos = [round(abs(r["step"] + r["offset"] - w[1]), 3) for w, r in pairs]
+    ddur = [round(abs(r["duration"] - w[2]), 3) for w, r in pairs if w[2] is not None]
+    keys_ok = all(w[0] == r["key"] for w, r in pairs)
+    measured = {"played": len(want), "recorded": len(rec), "keys_match": keys_ok,
+                "max_pos_err": max(dpos, default=None), "max_dur_err": max(ddur, default=None)}
+    detail = "; ".join(f"{note_name(w[0])} want {w[1]:.3f}/{w[2]:.3f} got {note_name(r['key'])} "
+                       f"{r['step'] + r['offset']:.3f}/{r['duration']:.3f}" for w, r in pairs)
+    ok = len(want) == len(rec) and keys_ok and all(d <= tol for d in dpos) and all(d <= tol for d in ddur)
+    return measured, {"eq": measured} if ok else f"{len(want)} notes, positions and lengths within {tol:.3f} steps", \
+        detail

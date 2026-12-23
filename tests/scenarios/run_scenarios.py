@@ -191,10 +191,12 @@ def run_scenario(t, sc, outdir, args):
     for name, c in cap["captures"].items():
         (outdir / f"midi-{name}.txt").write_text(midi_text(c, cap["rate"]))
     stats = t.inject("stats", {"chains": chains, "device_port": start_args["device_port"],
-                               "mpe_device": start_args["mpe_device"], "device_uid": started.get("device_uid")},
+                               "mpe_device": start_args["mpe_device"], "device_uid": started.get("device_uid"),
+                               "zmip": started.get("zmip"), "patterns": (sc.get("inspect") or {}).get("patterns")},
                      outdir)
     (outdir / "stats.json").write_text(json.dumps({"before": started.get("expanders_before"), **stats}, indent=1))
     ctx = {"captures": cap["captures"], "rate": cap["rate"], "player": cap, "ops": stats.get("ops"), "pids": (ports.get("pid"), stats.get("pid")),
+           "patterns": stats.get("patterns") or {}, "played": [[int(round(t * cap["rate"])), m] for t, m in events],
            "stats": {"before": started.get("expanders_before"), "after": stats.get("expanders")}}
     res["checks"] = checks.run_checks(sc, ctx)
     res["ok"] = all(c["ok"] is not False for c in res["checks"])

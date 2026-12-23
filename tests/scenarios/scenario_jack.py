@@ -73,11 +73,11 @@ def main(plan_path, out_path):
                 done.set()
         elif start is not None:
             done.set()
-        if start is not None:
-            with lock:
-                for name, port in caps.items():
-                    for t, d in port.incoming_midi_events():
-                        got[name].append([f0 + t - start, list(bytes(d))])
+        # (all along, absolute frames: what comes before GO too, e.g. an MPE device's setup on connecting)
+        with lock:
+            for name, port in caps.items():
+                for t, d in port.incoming_midi_events():
+                    got[name].append([f0 + t, list(bytes(d))])
 
     client.activate()
     period = client.blocksize
@@ -108,6 +108,10 @@ def main(plan_path, out_path):
         client.deactivate()
         client.close()
     with lock:
+        # frames relative to the start of playing (before GO: negative)
+        for evs in got.values():
+            for ev in evs:
+                ev[0] -= state["start"] or 0
         res = {"rate": rate, "period": period, "connected": connected, "start": state["start"],
                "late": state["late"], "xruns": state["xruns"], "captures": got}
     with open(out_path + ".part", "w") as f:

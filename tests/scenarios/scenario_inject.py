@@ -8,6 +8,7 @@ OUTPUT = "/tmp/scenario-inject-result.json"
 ACTION = "prepare"
 ARGS = "/tmp/scenario-inject-args.json"
 OPS_LOG = "/tmp/scenario-ops.json"
+ZMIP = None         # (the player's device, for the ops: set by start)
 
 import json
 import os
@@ -98,6 +99,26 @@ def run_op(sm, op, chains):
         t = time.monotonic()
         ok = sm.load_snapshot(op["path"])
         return {"ok": bool(ok) if ok is not None else None, "seconds": round(time.monotonic() - t, 3)}
+    if kind in ("record_start", "record_stop"):
+        # as the pattern editor's record: its pattern selected, MIDI record on, the sequence playing
+        zs = sm.zynseq
+        ls = zs.libseq
+        seq = int(op["sequence"])
+        if kind == "record_start":
+            pattern = ls.getPattern(zs.scene, 0, seq, 0, 0)
+            ls.selectPattern(pattern)
+            ls.enableMidiRecord(True)
+            ls.setSequenceRepeat(zs.scene, 0, seq, int(op.get("repeat", 1)))
+            ls.setPlayState(zs.scene, 0, seq, 2)
+            return {"pattern": pattern, "record": bool(ls.isMidiRecord())}
+        ls.enableMidiRecord(False)
+        ls.setPlayState(zs.scene, 0, seq, 3)
+        return {"record": bool(ls.isMidiRecord())}
+    if kind == "record_offset":
+        # the recording offset of the player's device (as MIDI input options -> recording offset)
+        zmip = op.get("zmip", ZMIP)
+        sm.zynseq.set_record_offset(zmip, int(op["frames"]))
+        return {"zmip": zmip, "offset": sm.zynseq.get_record_offset(zmip)}
     if kind == "save_snapshot":
         sm.save_snapshot(op["path"])
         return {"saved": os.path.exists(op["path"])}
@@ -159,6 +180,8 @@ def start(args):
             from zynautoconnect import zynthian_autoconnect as zac
             out["mpe_device"] = zac.set_mpe_device(zmip, True)
             time.sleep(0.5)       # (the routes with the next autoconnect pass)
+    global ZMIP
+    ZMIP = out.get("zmip")
     if args.get("active_chain") is not None:
         cm.set_active_chain_by_id(int(args["chains"][args["active_chain"]]))
     for op in args.get("before", []):
@@ -179,6 +202,16 @@ def stats(args):
             out["ops"] = json.load(f)
     except OSError:
         out["ops"] = None
+    zs = sm.zynseq
+    for seq in args.get("patterns") or []:
+        pattern = zs.libseq.getPattern(zs.scene, 0, int(seq), 0, 0)
+        data = zs.get_pattern_data(pattern)
+        out.setdefault("patterns", {})[str(seq)] = {
+            "pattern": pattern, "steps": zs.libseq.getSteps() if hasattr(zs.libseq, "getSteps") else None,
+            "events": [{"step": e[0], "offset": e[1], "duration": e[2], "command": e[3], "key": e[4], "vel": e[6]}
+                       for e in data.get("events", [])]}
+    if args.get("zmip") is not None:
+        zs.set_record_offset(int(args["zmip"]), 0)
     if args.get("device_port") and args.get("mpe_device"):
         # (the device is gone: its option back to the default for the next scenario)
         from zynautoconnect import zynthian_autoconnect as zac

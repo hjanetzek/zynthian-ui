@@ -1,0 +1,49 @@
+title: Real-time recording with a recording offset on the input (a looped input)
+description: |
+  Chain "Modal" (AMYX Modal Synth) with a 4-beat pattern (16 steps of 0.125 s at 120 BPM) holding only a
+  reference note D2 at step 0 (its note-ons in zynseq's output mark each pass's start). Recording as the pattern
+  editor does (its pattern selected, MIDI record on, the sequence playing twice); the player's keyboard plays four
+  notes (C4, E4, G4, C5) at times that don't fall on steps. Expected: the pattern gets the four notes, each at the
+  position it was played (step + offset, modulo the pattern) and with its length, within one tick (1/6 step).
+performance:
+  tempo: 120
+  active_chain: modal
+  chains:
+    - id: modal
+      title: Modal
+      channel: 1
+      synth: https://github.com/hjanetzek/amyx/dsp/modal_res_synth
+      pattern:
+        name: Record
+        beats: 4
+        steps_per_beat: 4
+        notes:
+          - {step: 0, note: D2, duration: 1}
+input:
+  device: true
+  active_chain: modal
+ops:
+  - {at: 0.05, op: record_offset, frames: 3000}
+  - {at: 0.1, op: record_start, sequence: 0, repeat: 2}
+  - {at: 4.6, op: record_stop, sequence: 0}
+play:
+  - {t: 0.80, note_on: C4, vel: 100}
+  - {t: 1.10, note_off: C4}
+  - {t: 1.13, note_on: E4, vel: 90}
+  - {t: 1.33, note_off: E4}
+  - {t: 1.57, note_on: G4, vel: 80}
+  - {t: 2.07, note_off: G4}
+  - {t: 2.44, note_on: C5, vel: 70}
+  - {t: 2.69, note_off: C5}
+capture:
+  seq: zynseq:output
+inspect:
+  patterns: [0]
+tail: 1.0
+expect:
+  - {check: player}
+  - {check: ops_ok}
+  - {check: recorded, sequence: 0, ref: D2, steps: 16, step_seconds: 0.125, seq_capture: seq, offset_frames: 3000,
+     note_text: "the recording offset (3000 frames = half a step) places each note that much earlier"}
+record:
+  - {check: notes, capture: seq, key: D2, note_text: "pattern passes played"}

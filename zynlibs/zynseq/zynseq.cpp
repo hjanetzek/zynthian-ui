@@ -128,6 +128,14 @@ static void lockSeq(std::chrono::microseconds wait) {
     t_bSeqLocked = true;
 }
 
+// lockSeq() without waiting: false if another thread holds it
+static bool tryLockSeq() {
+    if (g_bMutex.exchange(true, std::memory_order_acquire))
+        return false;
+    t_bSeqLocked = true;
+    return true;
+}
+
 static void unlockSeq() {
     t_bSeqLocked = false;
     g_bMutex.store(false, std::memory_order_release);
@@ -498,8 +506,18 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
     jack_midi_clear_buffer(pClockBuffer);
     jack_midi_clear_buffer(pClippyBuffer);
 
-    // Get mutex lock to protect access to MIDI output schedule
-    lockSeq(std::chrono::microseconds(10));
+    // Get mutex lock to protect access to MIDI output schedule. An API call that holds it long (reset() and
+    // setState() rebuild the sequence manager under it: milliseconds) makes this cycle late: waited for over half
+    // the period, its output would likely miss the cycle's deadline and be lost with the xrun, e.g. the note-offs
+    // the stop, reset or state load queued for exactly this cycle (releaseHeldNotesLocked): the schedule's events
+    // are then kept for the next period (sent at its first tick)
+    bool bLateCycle = false;
+    if (!tryLockSeq()) {
+        auto tWait = std::chrono::steady_clock::now();
+        lockSeq(std::chrono::microseconds(10));
+        double dWaited = std::chrono::duration<double>(std::chrono::steady_clock::now() - tWait).count();
+        bLateCycle = dWaited * g_nSampleRate > nFrames / 2;
+    }
     noteLanesEnterRT(); // The player reads note lane sets until noteLanesExitRT()
 
     // Process MIDI input
@@ -1007,11 +1025,11 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
         bSeqRing = zynring_has_reader(&g_seqRing.hdr);
     }
 
-    // Process events scheduled to be sent to MIDI output
+    // Process events scheduled to be sent to MIDI output (a late cycle: none, see lockSeq above)
     size_t nTickIdx = 0;
     auto it = g_mSchedule.map.begin();
     // Iterate the ticks in this period and events for each tick
-    while (it != g_mSchedule.map.end() && nTickIdx < g_vTicks.size()) {
+    while (!bLateCycle && it != g_mSchedule.map.end() && nTickIdx < g_vTicks.size()) {
         // it->first is the scheduled tickTime of the event
         if (it->first > nPeriodStartTick + nTickIdx)
             ++nTickIdx;

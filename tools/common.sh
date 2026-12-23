@@ -60,7 +60,8 @@ parse_common() {
 						OPTIND=$((OPTIND + 1))
 						;;
 					help) usage ;;
-					*) usage 1 ;;
+					# (a tool's own long options: tool_long_opt NAME, non-zero when it isn't one)
+					*) { command -v tool_long_opt >/dev/null && tool_long_opt "$OPTARG"; } || usage 1 ;;
 				esac
 				;;
 			\?) usage 1 ;;

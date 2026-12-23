@@ -94,6 +94,10 @@ EvSchedule g_mSchedule;                             // Schedule of sequence even
 SequenceManager g_seqMan;                           // Instance of sequence manager
 
 uint8_t g_anHeldNotes[16][128];                     // How many notes of each key sound on the output port, per MIDI channel (process callback)
+// Their note ids (SEQ_EVENT::noteId), oldest first, for the first HELD_NOTE_IDS of a key: the note-offs
+// releaseHeldNotesLocked() queues carry them (more overlapping notes of one key than that: without an id)
+static constexpr uint8_t HELD_NOTE_IDS = 8;
+static uint32_t g_anHeldNoteIds[16][128][HELD_NOTE_IDS];
 uint8_t g_nScene                    = 0;            // Index of currently selected scene
 Pattern* g_pPattern                 = NULL;         // Pointer to currently edited pattern
 uint32_t g_nPatternId               = 0;            // Index of the currently edited pattern (selectPattern)
@@ -1056,10 +1060,24 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
                 // (overlapping notes of a key are counted: each gets its note-off, as when they play to their end)
                 if (it->second.output != 0xfe && pBuffer[0] < 0xF0 && (nSentType == MIDI_NOTE_ON || nSentType == MIDI_NOTE_OFF)) {
                     uint8_t& nHeld = g_anHeldNotes[pBuffer[0] & 0x0F][pBuffer[1] & 0x7F];
+                    uint32_t* pIds = g_anHeldNoteIds[pBuffer[0] & 0x0F][pBuffer[1] & 0x7F];
                     if (nSentType == MIDI_NOTE_ON && pBuffer[2]) {
+                        if (nHeld < HELD_NOTE_IDS)
+                            pIds[nHeld] = it->second.noteId;
                         if (nHeld < 255)
                             ++nHeld;
                     } else if (nHeld) {
+                        // The note with this note-off's id (none or not found: the oldest) ends
+                        uint8_t nIds = nHeld < HELD_NOTE_IDS ? nHeld : HELD_NOTE_IDS;
+                        uint8_t i = 0;
+                        while (it->second.noteId && i < nIds && pIds[i] != it->second.noteId)
+                            ++i;
+                        if (i == nIds)
+                            i = 0;
+                        for (; i + 1 < nIds; ++i)
+                            pIds[i] = pIds[i + 1];
+                        if (nHeld > HELD_NOTE_IDS)
+                            pIds[HELD_NOTE_IDS - 1] = 0; // (the next one's id wasn't kept)
                         --nHeld;
                     }
                 }
@@ -1368,7 +1386,9 @@ static void releaseHeldNotesLocked(bool bDropNotes) {
     for (uint8_t nChan = 0; nChan < 16; ++nChan)
         for (uint8_t nNote = 0; nNote < 128; ++nNote)
             for (uint8_t i = 0; i < g_anHeldNotes[nChan][nNote]; ++i)
-                g_mSchedule.map.emplace(0, SEQ_EVENT{0, 0, MIDI_MESSAGE{uint8_t(MIDI_NOTE_OFF | nChan), nNote, 0}});
+                // With the note's id: the seq ring carries it to the router (and the clip lanes bridge ends its note)
+                g_mSchedule.map.emplace(0, SEQ_EVENT{0, 0, MIDI_MESSAGE{uint8_t(MIDI_NOTE_OFF | nChan), nNote, 0}, 0,
+                                                     i < HELD_NOTE_IDS ? g_anHeldNoteIds[nChan][nNote][i] : 0});
 }
 
 void reset() {

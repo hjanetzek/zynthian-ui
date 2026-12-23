@@ -12,7 +12,8 @@ Usage: run_scenarios.sh [-c CONFIG] [-H HOST] [-u USER] [-P PORT] [-V | --vm NAM
 
 The target: a VM (--vm NAME: tools/vm_new.sh --testing --test-plugins), the desktop'"'"'s zynthian
 (-H localhost -u $USER), a device (-H HOST -u USER). Each scenario REPLACES the target'"'"'s state (clean_all).
-Exit code: 0 all passed, 1 a check failed, 2 a scenario did not run.'
+Exit code: 0 all passed, 1 a check failed (a scenario'"'"'s, or the verification of its performance), 2 a
+scenario did not run (no target, its performance did not build, the device, the player).'
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 tools=$(cd "$here/../../tools" && pwd)

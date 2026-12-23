@@ -954,11 +954,17 @@ def run():
                 b.build()
                 if not res["errors"]:
                     b.verify()
+                    # (built, a check failed: "verify"; make_performance.sh exits 1 then, 2 when it didn't build)
+                    if res["errors"]:
+                        res["failed"] = "verify"
                 if not res["errors"]:
                     b.save()
     except Exception:
         res["errors"].append("exception: " + traceback.format_exc())
+        res.pop("failed", None)
     res["ok"] = not res["errors"]
+    if not res["ok"]:
+        res.setdefault("failed", "build")
     tmp = OUTPUT + ".part"
     with open(tmp, "w") as f:
         json.dump(res, f, indent=1, default=str)

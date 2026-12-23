@@ -8,7 +8,8 @@ the chains' ports (scenario_inject.py prepare), the player/recorder on the targe
 device connected by zynthian's autoconnect, GO and the timed ops (scenario_inject.py start), the counters after
 (stats), the checks (checks.py). Results: RESULTS/<scenario>/ (the spec, the snapshot, the build log, the
 player's plan and captures, the MIDI as text, the stats, result.json) and RESULTS/report.md, RESULTS/summary.json.
-Exit code: 0 all passed, 1 a check failed, 2 a scenario didn't run."""
+Exit code: 0 all passed, 1 a check failed (also make_performance's verification: the performance built, a check of
+it failed), 2 a scenario didn't run (no target, the build failed, the device, the player)."""
 
 import argparse
 import datetime
@@ -74,8 +75,32 @@ class Target:
         return res["result"]
 
 
+class BuildCheckFailed(Exception):
+    """The performance built, but make_performance's verification failed (its exit code 1): the scenario's
+    checks failed (exit code 1), not "didn't run" (2)"""
+
+    def __init__(self, checks, text):
+        super().__init__(text)
+        self.checks = checks
+
+
+def build_checks(text):
+    """make_performance.sh's failed checks ("  [FAIL] name: detail") as checks.py results"""
+    out = []
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("[FAIL] "):
+            name, _, detail = line[len("[FAIL] "):].partition(": ")
+            out.append({"check": "build", "title": f"build: {name}", "ok": False, "measured": detail or "failed",
+                        "expected": None, "detail": ""})
+        elif line.startswith("warning: ") and out:
+            out[-1]["detail"] = (out[-1]["detail"] + "; " if out[-1]["detail"] else "") + line
+    return out
+
+
 def build_performance(t, sc, outdir, args):
-    """The scenario's performance, built and verified by make_performance.sh: the chain ids by spec id"""
+    """The scenario's performance, built and verified by make_performance.sh: the chain ids by spec id. Its exit code
+    1 (built, a verification check failed): BuildCheckFailed; any other failure: RuntimeError (didn't run)"""
     spec = dict(sc["performance"])
     spec.setdefault("name", f"scenario-{sc['name']}")
     path = outdir / "performance.yaml"
@@ -84,6 +109,10 @@ def build_performance(t, sc, outdir, args):
            *(["--enable"] if args.enable else []), str(path)]
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=400)
     (outdir / "build.log").write_text(r.stdout + r.stderr)
+    if r.returncode == 1:
+        failed = build_checks(r.stdout)
+        if failed:
+            raise BuildCheckFailed(failed, (r.stdout + r.stderr).strip())
     if r.returncode:
         raise RuntimeError("the performance didn't build:\n" + (r.stdout + r.stderr).strip())
     ids = None
@@ -259,6 +288,10 @@ def main():
         print(f"== {sc['name']}: {sc.get('title', '')}", flush=True)
         try:
             r = run_scenario(t, sc, results_dir / sc["name"], args)
+        except BuildCheckFailed as e:
+            # (a check failed: exit code 1)
+            r = {"name": sc["name"], "title": sc.get("title", ""), "ok": False, "checks": e.checks,
+                 "build_log": str(e)}
         except Exception as e:
             r = {"name": sc["name"], "title": sc.get("title", ""), "ok": False, "error": str(e)}
         (results_dir / sc["name"]).mkdir(parents=True, exist_ok=True)

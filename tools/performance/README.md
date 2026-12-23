@@ -20,7 +20,9 @@ tools/performance/make_performance.sh -H HOST -u USER -o out.zss --install 000 S
   snapshot of that name already has), `--enable` (enable needed plugins that are installed but
   disabled), `--keep` (leave the snapshot on the target), `-t TIMEOUT` (default 300 s), `--wait S`
   (each step's wait, default 30 s).
-- **Exit code** 0: built, verified, saved; 1: the list of problems (nothing saved).
+- **Exit code** 0: built, verified, saved; 1: built, but a verification check failed (the list of problems,
+  nothing saved); 2: it didn't build or run (the spec, a plugin, a build step, the target, zyninject; the list
+  of problems). tests/scenarios counts 1 as a failed check, 2 as a scenario that didn't run.
 - `make_performance.py` is the part that runs inside zynthian (`zyninject.sh`, parameters `SPEC`,
   `MODE`, `SAVE`, `INSTALL`, `ENABLE`, `WAIT`); its spec checks are tested in
   `tests/unit/test_make_performance.py`.

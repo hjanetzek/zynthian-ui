@@ -19,10 +19,15 @@ Usage: make_performance.sh [-c CONFIG] [-H HOST] [-u USER] [-P PORT] [-V | --vm 
 The target: the desktop'"'"'s local zynthian (-H localhost -u $USER), a VM (--vm NAME, tools/vm_new.sh),
 a device (-H HOST -u USER, default from the pmbootstrap config), as tools/zyninject.sh.
 The spec: YAML (converted to JSON here with PyYAML) or JSON. Exit code 0 when built, verified and
-saved; 1 with the list of problems otherwise.'
+saved; 1 when built but a verification check failed (the list of problems, nothing saved); 2 when it
+did not build or run (the spec, a plugin, a build step, the target, zyninject; the list of problems).'
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 tools=$(dirname "$here")
+# Exit code 1 is the verification's alone: any other failure (an option, the target, scp, zyninject, a
+# command under set -e) is 2, "didn't run"
+tmp= check_failed=0
+trap 'rc=$?; [ -z "$tmp" ] || rm -rf "$tmp"; [ "$rc" != 1 ] || [ "$check_failed" = 1 ] || rc=2; exit "$rc"' EXIT
 
 dry=0 out= install= enable=0 keep=0 timeout=300 wait=30
 common=()
@@ -39,14 +44,14 @@ while [ $# -gt 0 ]; do
 		--vm|-c|-H|-u|-P) common+=("$1" "$2"); shift ;;
 		--vm=*|-V) common+=("$1") ;;
 		-h|--help) printf '%s\n' "$usage_text"; exit 0 ;;
-		-*) echo "unknown option: $1" >&2; exit 1 ;;
-		*) [ -z "$spec" ] || { echo "one spec only" >&2; exit 1; }; spec=$1 ;;
+		-*) echo "unknown option: $1" >&2; exit 2 ;;
+		*) [ -z "$spec" ] || { echo "one spec only" >&2; exit 2; }; spec=$1 ;;
 	esac
 	shift
 done
-[ -n "$spec" ] || { printf '%s\n' "$usage_text" >&2; exit 1; }
-[ -f "$spec" ] || { echo "no such spec: $spec" >&2; exit 1; }
-case $install in ''|[0-9A-Za-z]*) ;; *) echo "--install: a bank name" >&2; exit 1 ;; esac
+[ -n "$spec" ] || { printf '%s\n' "$usage_text" >&2; exit 2; }
+[ -f "$spec" ] || { echo "no such spec: $spec" >&2; exit 2; }
+case $install in ''|[0-9A-Za-z]*) ;; *) echo "--install: a bank name" >&2; exit 2 ;; esac
 
 # The target, as zyninject.sh resolves it (common.sh)
 usage_text=
@@ -56,7 +61,6 @@ parse_common "$@"
 setup_target
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
 # YAML -> JSON here (and the name the files get)
 python3 - "$spec" "$tmp/spec.json" <<'EOF'
 import json, sys
@@ -72,7 +76,7 @@ with open(dst, "w") as f:
     json.dump(spec, f)
 EOF
 name=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("name") or "")' "$tmp/spec.json")
-[ -n "$name" ] || { echo "$spec: no name" >&2; exit 1; }
+[ -n "$name" ] || { echo "$spec: no name" >&2; exit 2; }
 # (a name for the files on the target: no spaces or quotes)
 fname=$(printf '%s' "$name" | tr -c 'A-Za-z0-9._+-' '_')
 rspec=/tmp/make_performance-$fname.json
@@ -89,8 +93,9 @@ status=0
 	"$here/make_performance.py" > "$tmp/result.json" || status=$?
 dev "rm -f '$rspec'"
 if [ "$status" != 0 ]; then
+	# (zyninject: no target, no zynthian, a timeout: it didn't run)
 	cat "$tmp/result.json" >&2
-	exit "$status"
+	exit 2
 fi
 python3 - "$tmp/result.json" <<'EOF' || status=$?
 import json, sys
@@ -100,7 +105,7 @@ try:
     r = json.loads(text)
 except ValueError:
     print(text)
-    sys.exit(1)
+    sys.exit(2)
 print(f"{r.get('name')}: {r.get('mode')} {'OK' if r.get('ok') else 'FAILED'}")
 for c in r.get("checks", []):
     print(f"  [{'ok' if c['ok'] else 'FAIL'}] {c['check']}" + (f": {c['detail']}" if c.get("detail") else ""))
@@ -112,8 +117,10 @@ if r.get("ids"):
     print(f"  ids: {json.dumps(r['ids'])}")
 if r.get("installed"):
     print(f"  installed on the target: {r['installed']}")
-sys.exit(0 if r.get("ok") else 1)
+# 1: built, a verification check failed; 2: it didn't build
+sys.exit(0 if r.get("ok") else 1 if r.get("failed") == "verify" else 2)
 EOF
+[ "$status" != 1 ] || check_failed=1
 [ "$status" = 0 ] || exit "$status"
 if [ "$dry" = 0 ] && [ "$keep" = 0 ]; then
 	[ -n "$out" ] || out=${spec%.*}.zss

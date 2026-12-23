@@ -107,9 +107,9 @@ std::atomic<bool> g_bMutex{false};                // Lock for access to g_mSched
 bool g_bDebug                       = false;        // True to output debug info
 bool g_bPatternModified             = false;        // True if pattern has changed since last check
 bool g_bDirty                       = false;        // True if anything has been modified
-uint32_t g_nTransportClients        = 0;            // Bitwise flags indicating which clients have requested local transport
-uint8_t g_nTransportState           = STOPPED;      // State of local (non-jack) transport
-bool g_bTransportRolling            = false;        // True if (arranger) transport rolling forward bars
+std::atomic<uint32_t> g_nTransportClients{0};      // Bitwise flags indicating which clients have requested local transport
+std::atomic<uint8_t> g_nTransportState{STOPPED};   // State of local (non-jack) transport
+std::atomic<bool> g_bTransportRolling{false};      // True if (arranger) transport rolling forward bars
 bool g_bMidiRecord                  = false;        // True to add events to current pattern from MIDI input
 uint8_t g_nSustainValue             = 0;            // Last sustain pedal value during note input (recording)
 uint32_t g_nSustainStart            = 0;            // Step when sustain pedal was last pressed
@@ -167,19 +167,20 @@ uint8_t g_nInputRest                = 0xFF;         // MIDI note number that cre
 // Patter copy/paste buffer
 Pattern* g_pPatternBuffer           = NULL;         // Pointer to pattern copy/paste buffer
 
-// Transport variables apply to next period
-uint32_t g_nDefaultBpb                = DEFAULT_BPB; // Default quantity of beats (quater notes) in each bar
-uint32_t g_nBeatsPerBar               = DEFAULT_BPB; // Current quantity of beats (quater notes) in each bar (sync point division)
+// Transport variables apply to next period. Atomic (as the transport state above): the API sets them from its
+// threads, without lockSeq, while the JACK process and timebase callbacks read and update them
+std::atomic<uint32_t> g_nDefaultBpb{DEFAULT_BPB}; // Default quantity of beats (quater notes) in each bar
+std::atomic<uint32_t> g_nBeatsPerBar{DEFAULT_BPB}; // Current quantity of beats (quater notes) in each bar (sync point division)
 uint32_t g_nBeatType                  = 4;           // Time signature denominator (not used)
-double g_dTempo                       = 120.0;
-double g_dFramesPerTick;                           // Quantity of frames in each sequence clock cycle (tick)
+std::atomic<double> g_dTempo{120.0};
+std::atomic<double> g_dFramesPerTick{0.0};         // Quantity of frames in each sequence clock cycle (tick)
 bool g_bTimebaseChanged               = false;     // True to trigger recalculation of timebase parameters
 Timebase* g_pTimebase                 = NULL;      // Pointer to the timebase object for selected song
-uint32_t g_nBar                       = 1;         // Current bar
-uint32_t g_nBeat                      = 1;         // Current beat within bar
-uint32_t g_nTick                      = 0;         // Current tick within bar
-uint32_t g_nBeatTick                  = 0;         // Ticks since the current beat began (the JACK position's tick)
-uint32_t g_nBarStartTick              = 0;         // Quantity of ticks from start of song to start of current bar
+std::atomic<uint32_t> g_nBar{1};                   // Current bar
+std::atomic<uint32_t> g_nBeat{1};                  // Current beat within bar
+std::atomic<uint32_t> g_nTick{0};                  // Current tick within bar
+std::atomic<uint32_t> g_nBeatTick{0};              // Ticks since the current beat began (the JACK position's tick)
+std::atomic<uint32_t> g_nBarStartTick{0};          // Quantity of ticks from start of song to start of current bar
 uint32_t g_nExtClockPPQN              = PPQN_MIDI; // Quantity of PPQN of the external clock
 
 // External clock synchronisation (2nd order DLL/PLL)
@@ -245,7 +246,7 @@ void enableDebug(bool bEnable) {
 }
 
 // Convert tempo to frames per clock
-float g_fTempoFactor = 1.0; // Factor on the tempo (setTempoFactor)
+std::atomic<float> g_fTempoFactor{1.0f}; // Factor on the tempo (setTempoFactor)
 
 void updateClockTiming() {
     g_dFramesPerTick = 60.0 * g_nSampleRate / (g_dTempo * g_fTempoFactor * PPQN_INTERNAL);
@@ -958,14 +959,14 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
                 if (g_nPlayingSequences != nPlayingSequences) {
                     g_nPlayingSequences = nPlayingSequences;
                     if (!g_nPlayingSequences) {
-                        DPRINTF("No sequences playing now: %" PRIu64 " clock: %u beat: %u tick: %u\n", nNow, nTickTime, g_nBeat, g_nTick);
+                        DPRINTF("No sequences playing now: %" PRIu64 " clock: %u beat: %u tick: %u\n", nNow, nTickTime, g_nBeat.load(), g_nTick.load());
                         transportStop(TRANSPORT_CLIENT_ZYNSEQ);
                     }
                 }
             }
 
             // Update transport parameters
-            g_nBarStartTick = g_nTick;
+            g_nBarStartTick = g_nTick.load();
         }
 
         // Send MIDI CLOCK...
@@ -1419,7 +1420,7 @@ void reset() {
     g_pPattern = NULL; // init() deleted the patterns
     g_nScene = 0;
     g_nBar = 1;
-    g_nBarStartTick = g_nTick;
+    g_nBarStartTick = g_nTick.load();
     g_nBeat = 1;
     g_nDefaultBpb = DEFAULT_BPB;
     g_nBeatsPerBar = DEFAULT_BPB;
@@ -2040,7 +2041,7 @@ bool setState(const char* state) {
         g_nSequence = 0;
         uint8_t nLowestScene = 255;
 
-        setTempo(j.value("tempo", g_dTempo)); //!@todo Do we want to reset tempo to default or use previous if not in state?
+        setTempo(j.value("tempo", g_dTempo.load())); //!@todo Do we want to reset tempo to default or use previous if not in state?
 
         // The sequence manager is rebuilt under the lock: init() deletes the patterns, phrases and sequences the
         // process thread plays and getStateChange() walks. Only zynseq's own objects are built in it (no JACK
@@ -2191,8 +2192,8 @@ bool setState(const char* state) {
 char* getState() {
     uint8_t nScene = getScene();
     json jState;
-    jState["tempo"] = g_dTempo;
-    jState["bpb"] = g_nDefaultBpb;
+    jState["tempo"] = g_dTempo.load();
+    jState["bpb"] = g_nDefaultBpb.load();
     jState["scene"] = nScene;
     // Iterate through patterns
     int32_t nPattern = 0;
@@ -3544,6 +3545,7 @@ uint8_t getSequenceMode(uint8_t scene, uint8_t phrase, uint8_t sequence) {
 }
 
 void setSequenceMode(uint8_t scene, uint8_t phrase, uint8_t sequence, uint8_t mode) {
+    PatternLock lock; // the process thread reads the sequence's mode and repeat (and its phrase's length)
     Sequence* pSequence = g_seqMan.getSequence(scene, phrase, sequence);
     if (pSequence) {
         pSequence->setPlayMode(mode);
@@ -3560,6 +3562,7 @@ uint8_t getPlayState(uint8_t scene, uint8_t phrase, uint8_t sequence) {
 }
 
 void setSequenceRepeat(uint8_t scene, uint8_t phrase, uint8_t sequence, uint8_t repeat) {
+    PatternLock lock; // the process thread reads the sequence's mode and repeat (and its phrase's length)
     Sequence* pSequence = g_seqMan.getSequence(scene, phrase, sequence);
     if (pSequence) {
         pSequence->setRepeat(repeat);
@@ -4130,7 +4133,10 @@ void setTempo(double tempo) {
     if (tempo >= 10.0 && tempo < 500.0) {
         g_dTempo = tempo;
         updateClockTiming();
-        g_seqMan.setTempo(tempo);
+        {
+            PatternLock lock; // the process thread reads it (taken already there: a sequenced tempo change)
+            g_seqMan.setTempo(tempo);
+        }
         updateJackPosition();
         //DPRINTF("Tempo set to: %f FramesPerClock: %u\n", g_dTempo, g_dFramesPerTick);
     }

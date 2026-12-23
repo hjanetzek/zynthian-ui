@@ -525,7 +525,8 @@ cycle, at the note's frame; synced LFOs follow the JACK transport. Python's mode
 ### The library
 
 - **Units:** `zynmod_zm.c` (the modulators' maths, mirroring `zynmod_modulators.py`: the same
-  operations in the same order, double precision), `zynmod_voices.c` (the voice allocator, its own
+  operations in the same order, double precision), `zynmod_voices.c` (since 2026-12-23 zynmpe's `mpe_alloc.c`:
+  [zynmpe.md](zynmpe.md); the voice allocator, its own
   unit: notes in, voice events out; the mono last-note allocator with legato is the one there is,
   a polyphonic one goes behind the same functions, design §4.2). ABI version 3.
 - **Modulators:** `zynmod_zm_add(kind)` (`ZYNMOD_ZM_LFO`, `_RANDOM`, `_CC`, `_NOTE`; up to 32),
@@ -703,7 +704,9 @@ input"**; the reduction **mean**; chains without it run the same modulators mono
   member, plain) follows the zones. Auto reads an MCM on channel 1 (the lower zone) and on 16 (the upper; an
   overlapping zone shrinks), and a ring record's marks (`ZYNRING_MIDI_MPE` / `_MASTER`: the router's zones for an MPE
   device). A zone master's messages go to the synth's master channel (the output is a lower zone) and to the master
-  part of its zone's voices. `zynmod_expander_stats.input_mpe`: bit 0 lower, bit 1 upper.
+  part of its zone's voices. `zynmod_expander_stats.input_mpe`: bit 0 lower, bit 1 upper. The zones, the input's
+  decoding and the member-channel output are zynmpe's (`mpe_zones`, `mpe_decode`, `mpe_encode`: [zynmpe.md](zynmpe.md));
+  an upper zone of 15 has channel 1 as a member (until 2026-12-23 it stayed plain).
 - **Master values replayed:** each zone keeps its master's bend, pressure and timbre; a voice starting a note of the
   zone starts with them (its Note modulator's bend, pressure and timbre outputs), not at rest (as omx-clap's
   `mpe_note_start`). The synth gets the master channel itself.
@@ -876,7 +879,8 @@ selector (one per voice) is a separate idea.
     each member channel (the member range, the one the pitch targets are coded with), all at the
     cycle's frame 0. A range change sends the whole setup again (an MCM resets a receiver's ranges
     to 48 and 2). Without it (an internal synth) the MCM alone, as before.
-- **The allocator** (`zynmod_voices.c`, `ZM_ALLOC_POLY` behind the `zm_alloc_*` functions; the mono
+- **The allocator** (zynmpe's `mpe_alloc.c`, until 2026-12-23 `zynmod_voices.c`; `ZM_ALLOC_POLY` behind the
+  `zm_alloc_*` functions; the mono
   allocator stays for mono chains). Notes are keyed by their **note id** (below). A note takes the
   **oldest free voice** (idle or ended: never used counts as oldest, lowest index first, then released longest
   ago), else the **oldest releasing voice** (released, its sound not ended yet: [Note

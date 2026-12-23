@@ -167,7 +167,8 @@ of each cycle (1: it had been evicted, records were lost; live again at the writ
 to 1 s (sample rate / period). The MIDI record `zynring_midi` (32 bytes): `frame`, `id` and `parent` (note ids,
 `origin << 28 | counter`: 1 zynseq, 2 the router for live input, 3 the expander's stand-ins; 0 none), `zmip` (the
 source input), `zmop` (the router output
-it went to), `flags` (`ZYNRING_MIDI_MPE` / `_MASTER` for MPE devices marked by `zmip_set_mpe_zones()`, `_DERIVED` for
+it went to), `flags` (`ZYNRING_MIDI_MPE` / `_MASTER` for MPE devices marked by `zmip_set_mpe_zones()`: zynmpe's
+`mpe_zones`, a copy in zyncoder, [zynmpe.md](zynmpe.md); `_DERIVED` for
 the tuning bend, `_STANDIN`, `_UMP` reserved), `size`, `src_chan` and `src_key` (the channel and key at the source,
 before the active chain's / zmop's channel translation and the transpose; `ZYNRING_MIDI_NONE` for none), up to 8
 data bytes as they go out. No v1 reader is kept.

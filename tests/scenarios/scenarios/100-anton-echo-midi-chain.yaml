@@ -1,0 +1,57 @@
+title: Anton's Echo on a MIDI chain into a per-note instrument chain, with Anton's own note ids
+description: |
+  N1z (anton-ctrl docs/note-ids-plan.md, API 22; docs/anton-engine.md "Note ids"). A MIDI-only chain "Echo"
+  (channel 2) whose MIDI tool is Anton's shipped Echo preset (Time 250 ms, Repeats 3, Feedback 70 %), its MIDI
+  output routed to "Modal" (AMYX Modal Synth, per-note modulation, 4 voices). Anton writes its notes into its note
+  ring with their ids (origin 4) and parents; the router's chain return reads the ring (zmip_set_chain_ring), so
+  Modal's zmop ring, which Modal's expander reads, has Anton's ids: no stand-ins.
+  One C4 held 0.3 s into the Echo chain: Echo plays it at once (its parent: the input note, during its life) and
+  three echoes 250 ms apart (the same parent, from the parent's start: ZYNRING_MIDI_REPLAY), each 0.3 s long;
+  the firmware's MIDI thru also passes the input C4 (an id of Anton's, no parent): 5 notes at the synth, 4 with
+  a parent, 3 with REPLAY (REPLAY needs zyncoder 4788b56: the chain return kept only STANDIN).
+performance:
+  tempo: 120
+  active_chain: echo
+  chains:
+    - id: modal
+      title: Modal
+      channel: 1
+      synth: https://github.com/hjanetzek/amyx/dsp/modal_res_synth
+      controls: {polyphony: 2, note_mode: 1}
+      per_note: {voices: 4}
+      modulators:
+        - {id: env, kind: Envelope, controls: {attack: 0.01, decay: 0.1, sustain: 0.8, release: 0.1}}
+    - id: echo
+      title: Echo
+      channel: 2
+      midi_out: [modal]
+      midi_tools:
+        - {id: echo1, plugin: AT/Echo}
+  bindings:
+    - {source: env/out, target: modal/mpe:pressure, depth: 1.0, expect: {path: renderer-mpe}}
+input:
+  device: true
+  active_chain: echo
+play:
+  - {t: 0.5, note_on: C4, ch: 2, vel: 100}
+  - {t: 0.8, note_off: C4, ch: 2}
+capture:
+  synth: {expander_out: modal}
+  echo_in: {expander_in: modal}
+tail: 1.5
+expect:
+  - {check: player}
+  - {check: notes, capture: synth, eq: 5, note_text: "at once, 3 echoes, the firmware's thru"}
+  - {check: keys, capture: synth, expect: [C4, C4, C4, C4, C4]}
+  - {check: notes_closed, capture: synth}
+  - {check: durations, capture: synth, expect: {each: 0.3, tol: 0.03}, note_text: "each echo as long as the note"}
+  - {check: voices_idle, chain: modal}
+  - {check: expander, chain: modal, field: notes_in, eq: 5}
+  - {check: expander, chain: modal, field: standins, eq: 0, note_text: "Anton's ids through the chain return"}
+  - {check: expander, chain: modal, field: parents_in, eq: 4, note_text: "Echo's notes made from the input note"}
+  - {check: expander, chain: modal, field: replay_in, eq: 3, note_text: "the echoes: from the parent's start"}
+  - {check: expander, chain: modal, field: ring_mode, delta: false, eq: 1, note_text: "RING_INPUT"}
+record:
+  - {check: notes, capture: echo_in}
+  - {check: expander, chain: modal, field: port_extra}
+  - {check: expander, chain: modal, field: steals}

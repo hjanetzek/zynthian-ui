@@ -200,8 +200,8 @@ def validate_spec(spec):
                     errors.append(f"{where}: a MIDI-out chain has no {k}")
         elif chain.get("synth") is None:
             errors.append(f"{where}: synth required (an LV2 URI or an engine key), or midi_out")
-        if "midi_tools" in chain and ("midi_out" not in chain or not isinstance(chain["midi_tools"], list)):
-            errors.append(f"{where}: midi_tools: a list of MIDI tool plugins, on a MIDI-out chain (midi_out)")
+        if "midi_tools" in chain and not isinstance(chain["midi_tools"], list):
+            errors.append(f"{where}: midi_tools: a list of MIDI tool plugins")
         tr = chain.get("transpose")
         if tr is not None and not (isinstance(tr, dict) and set(tr) <= {"octave", "semitone"} and
                                    all(isinstance(v, int) and -11 <= v <= 11 for v in tr.values())):

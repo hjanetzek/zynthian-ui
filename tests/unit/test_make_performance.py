@@ -193,10 +193,12 @@ def test_midi_tools_on_a_midi_out_chain_to_another_chain():
     assert [(r, k) for r, k, _ in procs] == [("arp1", "midi_tool")]
 
 
-def test_midi_tools_need_a_midi_out_chain_and_a_plugin():
+def test_midi_tools_are_a_list_of_plugins_on_any_chain():
     errs = errors(base(chains=[{"id": "modal", "channel": 1, "synth": MODAL, "midi_tools": [{"id": "x"}]}]))
-    assert any("midi_tools: a list of MIDI tool plugins, on a MIDI-out chain" in e for e in errs)
+    assert not any("midi_tools: a list" in e for e in errs), "an instrument chain takes MIDI tools too"
     assert any("a MIDI tool needs its plugin" in e for e in errs)
+    errs = errors(base(chains=[{"id": "modal", "channel": 1, "synth": MODAL, "midi_tools": "AT/Echo"}]))
+    assert any("midi_tools: a list of MIDI tool plugins" in e for e in errs)
     errs = errors(base(chains=[{"id": "a", "channel": 2, "midi_out": ["a"]}]))
     assert any("midi_out to itself" in e for e in errs)
 

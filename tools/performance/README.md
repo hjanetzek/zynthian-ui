@@ -127,7 +127,8 @@ zs3:
 - **MIDI tools, chain-to-chain MIDI:** a MIDI-out chain takes `midi_tools: [{id, plugin, controls}, ...]` (the first
   as Add chain -> MIDI -> the tool, the others as Chain options -> Add MIDI tool), and `midi_out` may name other
   chains of the spec by id (`midi_out: [modal]`: its MIDI goes to that chain, set when all chains are there):
-  e.g. an arpeggiator chain playing an instrument chain (tests/scenarios 010).
+  e.g. an arpeggiator chain playing an instrument chain (tests/scenarios 010). An instrument chain takes
+  `midi_tools` too (Chain options -> Add MIDI tool, in front of its synth and its expander: tests/scenarios 101).
 - **Transpose:** `transpose: {octave: -11..11, semitone: -11..11}` (the chain's zmop, as the chain's transpose option).
 - **Effects:** a string is a plugin (`effects: [JV/AMYX Plate Reverb]`); ids default to `<chain>.fx1`, ...
 - **Modulators:** `kind` (a ZM kind: LFO, Random, CC, Note, Envelope, Slew, Lanes) or `plugin` (an LV2

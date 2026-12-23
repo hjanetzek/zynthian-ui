@@ -38,7 +38,8 @@ def stage_env(zyncore, monkeypatch):
     zyncore.set_return("zmop_get_out_ring", lambda iz: 0x7F000000 + iz)
     monkeypatch.setattr(zac, "lib_zyncore", zyncore)
     monkeypatch.setattr(zac, "_chain_return_routes", {})
-    monkeypatch.setattr(zac, "_zm_arp_rings", {})
+    monkeypatch.setattr(zac, "_tool_rings", {})
+    monkeypatch.setattr(zac, "_tool_rings_seen", {})
     monkeypatch.setattr(zac, "chain_return_stage", {})
     monkeypatch.setattr(zac, "direct_chain_inputs", set())
 
@@ -99,10 +100,10 @@ def test_zm_arp_rings(stage_env):
     src = Chain(1, zmop=3, midi_out=[2], midi_slots=[[arp]])
     stage_env([src, Chain(2, zmop=4)])
     assert rings["in"] == 0x7F000003
-    assert zac.chain_arp_ring(src) == 0xA000
+    assert zac.chain_tool_ring(src) == 0xA000
     assert (3, 0xA000) in zac.lib_zyncore.calls_to("zmip_set_chain_ring")
     lv2 = Proc(id=8, eng_code="JV/x", engine=None)
-    assert zac.chain_arp_ring(Chain(3, zmop=5, midi_slots=[[arp], [lv2]])) is None, "not the last tool"
+    assert zac.chain_tool_ring(Chain(3, zmop=5, midi_slots=[[arp], [lv2]])) is None, "not the last tool"
 
 
 def test_the_state_keeps_the_router_port():

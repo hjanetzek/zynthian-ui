@@ -743,6 +743,11 @@ input"**; the reduction **mean**; chains without it run the same modulators mono
   "Modulate" bindings add the lane's rest value as before (the MPE round trip relies on it). A poly Lanes output
   reduced for a mono target isn't covered.
 
+- **The voices' notes in the stats** (ABI 18): `zynmod_expander_stats.voice_id`, `voice_parent`, `voice_flags` per
+  voice (the id the voice's note is keyed by, its record's parent and flags: REPLAY, STANDIN, ...), `parents_in` (note
+  ons with a parent) and `replay_in` (of them with `ZYNRING_MIDI_REPLAY`). REPLAY is counted and kept, not acted on
+  yet. Anton's note ring is an expander input like ZM Arp's (docs/anton-engine.md "Note ids").
+
 ### Note ends: releasing voices and choke (ABI 16)
 
 The design: zynthian-stuff `research/2026-12-22-note-ids-design.md` "Decisions (user, 2026-12-23): derived-note
@@ -839,7 +844,7 @@ selector (one per voice) is a separate idea.
   own client so it runs **before** the router's return stages and the expanders in the cycle (`ZynMidiRouter →
   zynmod_arp → ZynMidiReturn<n> → … → zynmod`): no loop with zynmod's main client, no latency. Its transport: the
   JACK transport's BBT (zynseq), else the tempo `zynmod_set_tempo` gave.
-- **Where it goes** (autoconnect `update_zm_arps`): a MIDI tool slot. As a chain's first MIDI tool it reads the
+- **Where it goes** (autoconnect `update_tool_rings`, shared with Anton's note ring): a MIDI tool slot. As a chain's first MIDI tool it reads the
   chain's zmop ring (the held notes' ids); after another tool its JACK input (no ids: no parents). As the **last
   MIDI tool of a MIDI-only chain feeding other chains** (the user's case) the router's chain return reads its ring
   (`zmip_set_chain_ring`): the notes reach the destination through its zmop with their ids and parents. As the

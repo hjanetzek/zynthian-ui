@@ -284,7 +284,7 @@ output ring (the MPE expander reads them in ring-input mode; ZM/Lanes finds thei
   key at the same frame: an empty chain, a pass-through tool; else the oldest within two periods: a delaying tool).
   Notes an LV2 MIDI tool made get a new router id **without a parent** (`ZYNRING_MIDI_STANDIN`): rest values. A
   producer that knows its notes' ids and parents gives the chain's events by a ring (`zmip_set_chain_ring`): ZM Arp
-  (docs/zynmod.md "ZM Arp").
+  (docs/zynmod.md "ZM Arp"), Anton (docs/anton-engine.md "Note ids"; its REPLAY flag kept since zyncoder 4788b56).
 - **zynsmf** doesn't record the chain returns (the SMF has what the chains got from the inputs; played back, the
   chains make their MIDI again).
 - **Cost:** a stage client per depth in use (usually one), its callback only touches the staged zmops.

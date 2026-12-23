@@ -1514,57 +1514,95 @@ direct_chain_inputs = set()     # chain ids fed by another chain past their zmop
 _chain_return_routes = {}       # (destination zmop, source zmop) -> routed, as set in the router
 
 
-_zm_arp_rings = {}             # ("in", arp processor id) / ("chain", zmop) -> the ring set
+_tool_rings = {}               # ("in", tool processor id) / ("chain", zmop) -> the ring set
+_tool_rings_seen = {}          # chain id -> its last MIDI tool's ring (chain_tool_ring) when the expanders last heard
 
 
-def chain_arp(chain):
-    """A chain's last MIDI tool if it is a ZM Arp alone in its slot (its output ring has the chain's notes with their
-    ids and parents), else None"""
+def is_ring_tool(proc):
+    """A MIDI tool that gives its notes by a ring, with their ids and parents: ZM Arp (docs/zynmod.md "ZM Arp"),
+    Anton (docs/anton-engine.md "Note ids")"""
+    code = getattr(proc, "eng_code", None) or ""
+    return code == "ZA" or code[:2] == "AT"
+
+
+def chain_ring_tool(chain):
+    """A chain's last MIDI tool if it is a ring tool (is_ring_tool) alone in its slot (its output ring has the chain's
+    notes with their ids and parents), else None"""
     slots = getattr(chain, "midi_slots", None) or ()
     if not slots or len(slots[-1]) != 1:
         return None
     proc = slots[-1][0]
-    return proc if getattr(proc, "eng_code", None) == "ZA" else None
+    return proc if is_ring_tool(proc) else None
 
 
-def chain_arp_ring(chain):
-    """The output ring of a chain's last MIDI tool if it is a ZM Arp (chain_arp), None"""
-    proc = chain_arp(chain)
-    get = getattr(getattr(proc, "engine", None), "output_ring", None)
+def _engine_ring(proc, name):
+    get = getattr(getattr(proc, "engine", None), name, None)
     return (get() or None) if callable(get) else None
 
 
-def update_zm_arps(chains):
-    """The ZM Arps' rings (docs/zynmod.md "ZM Arp"): one as its chain's first MIDI tool reads the chain's zmop ring
-    (the input notes' ids), else its JACK input; one as a chain's last MIDI tool gives the chain's notes to the
-    router's chain return by its ring (ids and parents). Changes only"""
+def chain_tool_ring(chain):
+    """The output ring of a chain's last MIDI tool if it is a ring tool (chain_ring_tool), None: what an expander
+    behind it reads"""
+    return _engine_ring(chain_ring_tool(chain), "output_ring")
+
+
+def chain_return_ring(chain):
+    """The ring the router's chain return of a chain reads instead of its port (zmip_set_chain_ring): its last ring
+    tool's chain_return_ring (Anton: none while its own ports send to other chains: they come by the port), else its
+    output_ring"""
+    proc = chain_ring_tool(chain)
+    if callable(getattr(getattr(proc, "engine", None), "chain_return_ring", None)):
+        return _engine_ring(proc, "chain_return_ring")
+    return _engine_ring(proc, "output_ring")
+
+
+def update_tool_rings(chains):
+    """The ring tools' rings (ZM Arp, Anton): one as its chain's first MIDI tool reads the chain's zmop ring (the
+    input notes' ids; Anton keeps it for N2), else its JACK input; one as a chain's last MIDI tool gives the chain's
+    notes to the router's chain return by its ring (ids and parents). Changes only; the expanders hear of a chain
+    whose last tool's ring changed (ModulationManager.router_rings_changed)"""
     want = {}
     for chain in chains.values():
         iz = getattr(chain, "zmop_index", None)
         slots = getattr(chain, "midi_slots", None) or ()
         for i, slot in enumerate(slots):
             for proc in slot:
-                if getattr(proc, "eng_code", None) != "ZA":
+                if not is_ring_tool(proc) or not callable(getattr(getattr(proc, "engine", None), "set_input_ring", None)):
                     continue
                 ring = None
                 if i == 0 and iz is not None and iz >= 0:
                     ring = lib_zyncore.zmop_get_out_ring(iz) or None
                 want[("in", proc.id)] = (proc, ring)
         if iz is not None and iz >= 0:
-            want[("chain", iz)] = (None, chain_arp_ring(chain))
+            want[("chain", iz)] = (None, chain_return_ring(chain))
     for key, (proc, ring) in want.items():
-        if _zm_arp_rings.get(key, "unset") == ring:
+        if _tool_rings.get(key, "unset") == ring:
             continue
         if key[0] == "in":
             proc.engine.set_input_ring(ring)
         elif lib_zyncore.zmip_set_chain_ring(key[1], ring) != 0:
-            logger.warning(f"The router refused ZM Arp's ring for chain zmop {key[1]}")
+            logger.warning(f"The router refused a MIDI tool's ring for chain zmop {key[1]}")
             continue
-        _zm_arp_rings[key] = ring
-    for key in [k for k in _zm_arp_rings if k not in want]:
+        _tool_rings[key] = ring
+    for key in [k for k in _tool_rings if k not in want]:
         if key[0] == "chain":
             lib_zyncore.zmip_set_chain_ring(key[1], None)
-        del _zm_arp_rings[key]
+        del _tool_rings[key]
+    seen = {cid: chain_tool_ring(chain) for cid, chain in chains.items()}
+    seen = {cid: ring for cid, ring in seen.items() if ring}
+    if seen != _tool_rings_seen:
+        _tool_rings_seen.clear()
+        _tool_rings_seen.update(seen)
+        _tell_expanders()
+
+
+def _tell_expanders():
+    """The modulation manager's expanders read their chains' rings again (a thread of its own: the caller holds
+    the autoconnect lock)"""
+    modulation = getattr(state_manager, "modulation", None)
+    tell = getattr(modulation, "router_rings_changed", None)
+    if callable(tell):
+        Thread(target=tell, name="tool rings", daemon=True).start()
 
 
 def chain_midi_sources(chains):
@@ -1662,9 +1700,9 @@ def update_chain_returns():
     # (the chains' own MIDI routes were rebuilt with the new inputs above: their outputs to chains are
     # resolved to the stages' inputs in _midi_autoconnect)
     try:
-        update_zm_arps(chains)
+        update_tool_rings(chains)
     except Exception as e:
-        logger.warning(f"Can't set the ZM Arps' rings => {e}")
+        logger.warning(f"Can't set the MIDI tools' rings => {e}")
 
 
 def chain_zmop_procs(chain):

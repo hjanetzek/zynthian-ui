@@ -2548,14 +2548,15 @@ class ModulationManager:
         want = {}
         for slot, icid, _ in self._r_exp.values():
             chain = get_chain(icid)
-            # a ZM Arp as the chain's last MIDI tool: its ring is the expander's input (its notes' ids and parents)
+            # a ring tool as the chain's last MIDI tool (ZM Arp, Anton): its ring is the expander's input (its notes'
+            # ids and parents; the port's copies of its records skipped)
             try:
                 from zynautoconnect import zynthian_autoconnect as zac
-                arp_ring = zac.chain_arp_ring(chain) if chain is not None else None
+                tool_ring = zac.chain_tool_ring(chain) if chain is not None else None
             except Exception:
-                arp_ring = None
-            if arp_ring:
-                want[("x", slot)] = (arp_ring, zynmod.RING_INPUT)
+                tool_ring = None
+            if tool_ring:
+                want[("x", slot)] = (tool_ring, zynmod.RING_INPUT)
                 continue
             ring = self._router_ring(chain) if chain is not None else None
             if ring:
@@ -2580,6 +2581,18 @@ class ModulationManager:
                 self._r_rings[key] = (ring, mode)
             else:
                 logging.warning(f"The router's output ring for {key} refused ({res}): no note ids there")
+
+    def router_rings_changed(self):
+        """A chain's last MIDI tool's ring came or went (zynautoconnect.update_tool_rings: Anton's note ring once
+        Anton has it, a ring tool added, moved or removed): the expanders' inputs again"""
+        with self.lock:
+            r = self.renderer
+            if r is None:
+                return
+            try:
+                self._sync_router_rings(r)
+            except Exception as e:
+                logging.warning(f"Can't give the expanders their rings => {e}")
 
     def lanes_info(self, proc):
         """A Lanes modulator's matching counters in the renderer (zynmod_lanes_stats), None"""

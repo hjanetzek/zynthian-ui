@@ -31,6 +31,7 @@ import os
 import re
 import sys
 import json
+import ctypes
 import logging
 from threading import Lock, Event, Timer, Thread
 from time import monotonic
@@ -919,6 +920,11 @@ class zynthian_engine_anton(zynthian_engine):
         self.loaded_layout = None       # the layout the last load passed (resolve_layout)
         self.device = "mk2"             # the loaded preset's device (anton_pages "device")
         self.current_page = None        # the source's current page (the script's; anton_pages)
+        # The note rings (API 22, docs/anton-engine.md "Note ids"): the slot's ring Anton writes each note's id and
+        # parent into (the runtime's, kept per slot), and the ring its input is to read (N2: zynautoconnect gives
+        # the chain's zmop ring when the source is the chain's first MIDI tool); what Anton took: (out, in)
+        self.note_in_ring = None
+        self.note_rings_set = None
         self.reset()
         self.start()
 
@@ -949,6 +955,7 @@ class zynthian_engine_anton(zynthian_engine):
         if hasattr(zynsigman, "SS_GUI_CONTROL_GRID_LAYOUT"):
             zynsigman.register(zynsigman.S_GUI, zynsigman.SS_GUI_CONTROL_GRID_LAYOUT, self.cb_grid_layout)
         logging.info(f"Anton {self.jackname}: source slot {slot} of the runtime")
+        self._apply_note_rings()
 
     def stop(self):
         """The source ends (anton_source_unload on the worker: its JACK client closes); the slot
@@ -971,6 +978,13 @@ class zynthian_engine_anton(zynthian_engine):
         with self.widget_lock:
             self.watched.clear()
             self.widget_frames.clear()
+        # (the note rings detached first: the call returns once no cycle uses them; the ring stays the runtime's)
+        if self.note_rings_set is not None and not runtime.dead:
+            try:
+                runtime.run(lambda ze: ze.source_note_rings(slot, None, None))
+            except Exception as e:
+                logging.warning(f"Anton {self.jackname}: can't detach the note rings of slot {slot} => {e}")
+        self.note_rings_set = None
         if loaded and not runtime.dead:
             try:
                 runtime.run(lambda ze: ze.source_unload(slot, timeout_ms=UNLOAD_TIMEOUT_MS))
@@ -1824,6 +1838,60 @@ class zynthian_engine_anton(zynthian_engine):
             if kind in ("dev", "to-chain"):
                 routes.append((f"{self.jackname}:{PORT_JACK[pid]}", kind, arg))
         return routes
+
+    # ---------------------------------------------------------------------------
+    # The note rings (API 22, docs/anton-engine.md "Note ids"; anton-ctrl docs/note-ids-plan.md N1)
+    # ---------------------------------------------------------------------------
+
+    def _apply_note_rings(self):
+        """The slot's note ring (and the input ring asked for) to Anton, on the worker (anton_source_note_rings
+        returns once no cycle uses the rings it had: up to a second). Once Anton has the ring, zynautoconnect is
+        asked to give it to its readers (the router's chain return, an expander)"""
+        runtime, slot = self.lib, self.lib_slot
+        if not runtime or runtime.dead or not hasattr(runtime.ze, "source_note_rings"):
+            return
+        out = ctypes.addressof(runtime.note_ring(slot))
+        want = (out, self.note_in_ring)
+
+        def attach(ze):
+            if self.lib is not runtime or self.note_rings_set == want:
+                return
+            ze.source_note_rings(slot, want[0], want[1])
+            first = self.note_rings_set is None
+            self.note_rings_set = want
+            if first:
+                logging.info(f"Anton {self.jackname}: note ring of slot {slot} attached")
+                try:
+                    from zynautoconnect import request_midi_connect
+                    request_midi_connect()
+                except Exception as e:
+                    logging.debug(f"Can't request the MIDI connections => {e}")
+        attach.__name__ = "source_note_rings"
+        runtime.submit(attach)
+
+    def output_ring(self):
+        """The address of the ring Anton writes the source's notes into (their ids and parents: zmip_set_chain_ring,
+        zynmod_expander_set_ring), None until Anton has it"""
+        runtime = self.lib
+        if not runtime or runtime.dead or self.note_rings_set is None:
+            return None
+        return self.note_rings_set[0]
+
+    def chain_return_ring(self):
+        """The ring for the router's chain return of the source's chain: it replaces that input's JACK port, which
+        also takes the outputs the port map sends to other chains (their own ports, not in the ring): None then"""
+        if any(kind == "to-chain" for _, kind, _ in self.get_midi_port_routes()):
+            return None
+        return self.output_ring()
+
+    def set_input_ring(self, ring):
+        """The ring the source's input is to read (N2: Anton keeps it, doesn't read it yet): the chain's zmop output
+        ring when the source is the chain's first MIDI tool, None else (zynautoconnect.update_tool_rings)"""
+        ring = ring or None
+        if ring == self.note_in_ring:
+            return
+        self.note_in_ring = ring
+        self._apply_note_rings()
 
     def _read_preset_devices(self, preset_json):
         """The preset's devices [{port, name}] (eproj or epr JSON), for the picker's labels"""

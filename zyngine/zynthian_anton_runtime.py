@@ -159,6 +159,11 @@ class AntonRuntime:
         self.lane_rules_dirty = True    # lane_rules_changed(): the poller sets the rules anew
         self.lanes_watched = False      # a UI shows the sources' values: every lane read
         self.lane_seqs = {}             # lane_id => its last sample's lane_seq
+        # The sources' note rings (API 22, docs/anton-engine.md "Note ids"): slot => a zynring v2 ring of
+        # zynring_midi records the slot's audio thread writes (each note's id and parent), made once per slot outside
+        # any audio thread and kept while the runtime lives (Anton keeps a slot's rings across loads; a reader that
+        # hasn't been told of a detach yet never reads freed memory)
+        self.note_rings = {}
         self.stats = {"polls": 0, "values": 0, "views": 0, "lanes": 0, "logs": 0, "resyncs": 0, "frames": 0,
                       "lane_overflows": 0,  # reads whose reader overflowed
                       "lane_lost": 0,       # samples after a lane's lost ones (ANTON_LANE_LOST): that lane restarted
@@ -187,6 +192,16 @@ class AntonRuntime:
         with self.lock:
             self.engines.pop(slot, None)
         self.lane_rules_changed()
+
+    def note_ring(self, slot):
+        """The slot's note ring (zynmod.MidiRing: the zynring v2 header and 512 zynring_midi records), made on the
+        first call"""
+        with self.lock:
+            ring = self.note_rings.get(slot)
+            if ring is None:
+                from zynlibs.zynmod.zynmod import MidiRing
+                ring = self.note_rings[slot] = MidiRing.new()
+            return ring
 
     def lane_rules_changed(self):
         """Any thread (only flags): the lanes to read changed (a binding, a lane's source, an

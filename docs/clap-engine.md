@@ -126,12 +126,12 @@ Processor options > **Plugin GUI** (Tk and Qt, the same entry as LV2's): the plu
 window (CLAPJACK.md "Windows": `ui show|hide`, its X11 host window, XWayland under Wayland). Offered as for LV2 in a
 session that shows plugin windows: `ZYNTHIAN_NATIVE_GUI` set (desktop/zynthian_desktop_env.sh: a desktop with
 `DISPLAY`, not fullscreen; zynthian's niri session) and `DISPLAY`. Then the engine starts clapjack with Qt
-plugins on xcb (not offscreen) and `DPF_SCALE_FACTOR` from `ZYNTHIAN_NATIVE_GUI_SCALE`, as jalv.gtk3.
+plugins on xcb (not offscreen) and `DPF_SCALE_FACTOR` from `ZYNTHIAN_NATIVE_GUI_SCALE`, as the jalv engine its `jalv --x11-ui`.
 
 The UI side is the jalv engines' base's (`zynthian_engine_jalv_base`: `native_gui_session()`, `has_native_gui()`,
 `show_native_gui()`, `set_native_gui_shown()`); each engine says when its host offers the window
-(`native_gui_on_demand()`: LV2 an X11 UI and jalv.gtk3, CLAP a plugin whose `--describe` has an X11 editor). The entry's mark
-follows clapjack's (and jalv.gtk3's) `#GUI> shown|hidden`, also when the person closes the window (clapjack hides
+(`native_gui_on_demand()`: LV2 a plugin with an X11 UI, in `jalv --x11-ui` (docs/desktop.md "Plugin GUIs"), CLAP a
+plugin whose `--describe` has an X11 editor). The entry's mark follows clapjack's (and jalv's) `#GUI> shown|hidden`, also when the person closes the window (clapjack hides
 it and keeps the editor: the next show is quick): `SS_PROCESSOR_NATIVE_GUI` (engine=) refreshes the processor
 options (Tk: zynsigman, Qt: the bridge's `nativeGuiChanged`). A new host process (start, a crash's restart) has
 no window shown.
@@ -142,7 +142,8 @@ its note input in `notes.json` (zynthian_clap `notes_x11_gui()`; refreshed with 
 The entry is offered where `x11` or `x11_floating` is true: Surge XT, OB-Xf, DPF plugins; not Kars (null) or a
 Wayland-only editor. A plugin not described yet has none (the engine describes it before clapjack starts). Should
 clapjack still answer a show with `error: no plugin window: Plugin has no window here` (the editor failed), the
-entry is removed for that processor (logged); other window errors (e.g. no X display) are logged and keep it.
+entry is removed for that processor (logged); other window errors (e.g. no X display) are logged and keep it (the
+base's `proc_parse_no_window()`, each engine's `NO_WINDOW_PLUGIN` reasons).
 
 Snapshots don't keep whether the window is shown (as for LV2).
 

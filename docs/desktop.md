@@ -187,6 +187,33 @@ its presence means the directories are complete. Exit status 0 when they are the
 `sidechain.json` or a factory snapshot the user changed stays as it is, one that is missing (deleted,
 or new in zynthian-sys) is copied.
 
+## Plugin GUIs
+
+Processor options > **Plugin GUI** shows or hides the plugin's own window, in a session that shows plugin
+windows: `ZYNTHIAN_NATIVE_GUI` set (`desktop/zynthian_desktop_env.sh` sets it on a desktop with `DISPLAY` that
+isn't fullscreen; zynthian's niri session; a kiosk can set it in `zynthian_envars.sh`) and `DISPLAY` (the
+windows are X11 ones, XWayland under Wayland). Elsewhere the entry isn't there and the hosts run without one.
+
+- **LV2** (the jalv engine): a plugin whose UIs include an X11 UI (`ui:X11UI`: DPF's, JUCE's, x42's, rncbc's
+  beside their Qt UI) runs in the console jalv with `--x11-ui` (zynthian-jalv; jalv ZYNTHIAN.md "X11 UIs in the
+  console"): `ui show|hide` answered `#GUI> shown|hidden`, the person's close of the window said as hidden;
+  hidden, the UI is freed, shown again it is made with the current values. Plugins with GTK or Qt UIs only
+  have no entry and run in the plain console jalv. The engine reads all of a plugin's installed UI classes
+  (`zynthian_lv2.get_plugin_ui_classes()`; `get_plugin_ui()`'s single preferred class may be Qt's) and picks
+  the command in `set_host_command()`; Qt plugins on xcb, DPF's scaled by `ZYNTHIAN_NATIVE_GUI_SCALE`
+  (`DPF_SCALE_FACTOR`). A plugin whose UI jalv can't show (`error: no plugin window: the plugin has no X11 UI`,
+  `... the UI didn't instantiate`) loses the entry; other window errors (no X display) are logged and keep it.
+- **CLAP**: clapjack's window (docs/clap-engine.md "Plugin GUI").
+
+Without GTK a jalv is much smaller than the jalv.gtk3 -H it replaces (Arch VM, pipewire-jack, XWayland;
+RSS / threads; `jalv --x11-ui` vs `jalv.gtk3 -H` for the same plugin):
+
+| Plugin | started (hidden) | shown | hidden again |
+|---|---|---|---|
+| Nekobi (DPF) | 20.7 MB / 4 vs 76.5 MB / 9 | 67.5 MB / 5 vs 91.2 MB / 10 | 52.8 MB / 4 vs 88.2 MB / 9 |
+| Surge XT (JUCE) | 77.9 MB / 5 vs 97.3 MB / 9 | 107.5 MB / 5 vs 127.9 MB / 9 | 105.5 MB / 6 vs 126.4 MB / 10 |
+| synthv1 (Qt X11 UI) | 43.3 MB / 7 vs 60.8 MB / 11 | 66.8 MB / 11 vs 83.0 MB / 15 | 64.6 MB / 11 vs 80.8 MB / 15 |
+
 ## The theme playground: `desktop/theme_playground.sh`
 
 A dev tool, not zynthian: the Qt UI's real theme QML (`zynqt/qml` and its `+theme` directories,

@@ -5065,6 +5065,7 @@ static pthread_mutex_t arp_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct {
     int init, rolling;
     double beat, bpf;
+    double jump;            /* this cycle's relocation (the new beat - the predicted one), 0 none */
     uint32_t n;
 } arp_tp;
 
@@ -5085,7 +5086,14 @@ static void arp_transport(uint32_t nframes, uint32_t rate) {
         bpm = bpm_py > 0.0 ? bpm_py * factor : (bbt ? bpm : 120.0 * factor);
     double pred = arp_tp.init ? arp_tp.beat + arp_tp.n * arp_tp.bpf : 0.0;
     /* rolling: the transport's beat (a start or a locate jumps there), else on from the last at the tempo */
-    arp_tp.beat = rolling && bbt && (!arp_tp.rolling || fabs(T - pred) > TP_JUMP) ? T : pred;
+    arp_tp.jump = 0.0;
+    if (rolling && bbt && (!arp_tp.rolling || fabs(T - pred) > TP_JUMP)) {
+        if (arp_tp.init)
+            arp_tp.jump = T - pred;
+        arp_tp.beat = T;
+    } else {
+        arp_tp.beat = pred;
+    }
     arp_tp.rolling = rolling && bbt;
     arp_tp.bpf = bpm / 60.0 / (rate ? rate : 48000);
     arp_tp.n = nframes;
@@ -5138,6 +5146,9 @@ static int arp_process(jack_nframes_t nframes, void* arg) {
         a->core.octaves = (int)ad_load(&a->par[ZYNMOD_ARP_OCTAVES]);
         a->core.gate = ad_load(&a->par[ZYNMOD_ARP_GATE]);
         a->core.latch = ad_load(&a->par[ZYNMOD_ARP_LATCH]) != 0.0;
+        if (arp_tp.jump != 0.0)
+            /* (the transport started or moved: the steps on its grid from here) */
+            zm_arp_relocate(&a->core, arp_tp.beat, arp_tp.jump);
         static zm_arp_ev in[ZM_ARP_EVENTS], out[ZM_ARP_EVENTS];
         int n_in = 0, n_out = 0;
         uint32_t reset = atomic_load_explicit(&a->reset_req, memory_order_relaxed);

@@ -95,6 +95,9 @@ int zm_arp_pattern_len(const zm_arp* a);
    out[] (max entries, frames ascending), returns the count. A new output id: zynring_id_next(origin, counter) */
 int zm_arp_process(zm_arp* a, const zm_arp_ev* in, int n_in, double beat0, double bpf, uint32_t nframes,
                    zm_arp_ev* out, int max);
+/* The transport jumped (a start, a locate: the new beat - the old one): the next step on the new beat's grid, the
+   sounding note's end moved with it */
+void zm_arp_relocate(zm_arp* a, double beat, double jump);
 /* All notes off: the held notes forgotten, the sounding note's off at frame into out (returns the count) */
 int zm_arp_reset(zm_arp* a, uint32_t frame, zm_arp_ev* out, int max);
 

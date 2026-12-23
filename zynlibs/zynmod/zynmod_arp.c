@@ -177,6 +177,14 @@ static int arp_any_down(const zm_arp* a) {
     return 0;
 }
 
+void zm_arp_relocate(zm_arp* a, double beat, double jump) {
+    double rate = a->rate > 0.0 ? a->rate : 1.0;
+    if (a->playing)
+        a->next_step = (int64_t)floor(beat * rate + 1e-9) + 1;
+    if (a->out_on)
+        a->out_off_beat += jump;
+}
+
 int zm_arp_reset(zm_arp* a, uint32_t frame, zm_arp_ev* out, int max) {
     a->n_held = 0;
     a->playing = 0;

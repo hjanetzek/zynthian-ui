@@ -110,6 +110,25 @@ def test_latch_keeps_the_notes_and_a_new_chord_replaces_them(arp):
     assert {p for f, _, _, p in on if f > 6000 * 4} == {B}, "a key after all were up: a new set"
 
 
+def test_a_transport_jump_moves_the_grid(arp):
+    """Free running at beat 95 when the key goes down, then the transport starts (beat 0): the steps go on on the new
+    grid at once, the sounding note ends a half step after its start (not 95 beats later)"""
+    out = []
+    beat = 95.0
+    for c in range(60):
+        ins = [(0, b"\x90\x3c\x64", A)] if c == 0 else []
+        if c == 5:
+            arp.relocate(0.0, 0.0 - beat)
+            beat = 0.0
+        for f, d, i, p in arp.process(ins, beat, BPF, N):
+            out.append((c * N + f, d))
+        beat += N * BPF
+    on = [f for f, d in out if d[0] == 0x90]
+    off = [f for f, d in out if d[0] == 0x80]
+    assert len(on) >= 2 and on[1] < 5 * N + 6000 + N, on
+    assert off and off[0] <= 3000 + N, "the first note's end moved with the jump"
+
+
 def test_other_messages_pass(arp):
     out = run(arp, {10: [(b"\xb0\x01\x40", 0), (b"\xe0\x00\x50", 0)]}, 2)
     assert [(f, d) for f, d, _, _ in out] == [(10, b"\xb0\x01\x40"), (10, b"\xe0\x00\x50")]

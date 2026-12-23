@@ -487,6 +487,7 @@ def bind_lib(lib):
         "zm_arp_init": (None, [vp]),
         "zm_arp_process": (i32, [vp, vp, i32, dbl, dbl, u32, vp, i32]),
         "zm_arp_reset": (i32, [vp, u32, vp, i32]),
+        "zm_arp_relocate": (None, [vp, dbl, dbl]),
     }
     for name, (restype, argtypes) in sigs.items():
         func = getattr(lib, name)
@@ -603,6 +604,10 @@ class ArpCore:
             h.gate = float(gate)
         if latch is not None:
             h.latch = 1 if latch else 0
+
+    def relocate(self, beat, jump):
+        """The transport jumped to beat (by jump beats): the steps go on on its grid"""
+        self.lib.zm_arp_relocate(ctypes.cast(self._buf, ctypes.c_void_p), float(beat), float(jump))
 
     def process(self, events, beat0, bpf, nframes):
         """events: [(frame, bytes, id)] of a cycle; returns [(frame, bytes, id, parent)]"""

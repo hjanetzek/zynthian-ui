@@ -659,6 +659,8 @@ static uint32_t mon_countdown = 0;         /* the callback's */
    value: a MIDI CC before its first CC has none), a modulator's parameter values; an area's records */
 static double nbuf[N_ROWS][ZYNMOD_CHUNK];
 static int nvalid[N_ROWS];
+/* ... for bindings in "set" mode, if not the same (-1): a Lanes output without its note's curve (zm_state.lane_set_fv) */
+static int nsvalid[N_ROWS];
 static zynmod_range zm_ranges[N_ROWS];
 static const double* rows[N_ROWS];         /* nbuf's rows (a voice's: rows_v) */
 /* Poly sources (ZM outputs of modulators following an expander): their values per voice, the first
@@ -666,6 +668,7 @@ static const double* rows[N_ROWS];         /* nbuf's rows (a voice's: rows_v) */
 #define N_PSLOTS (ZYNMOD_MAX_SOURCES - ZYNMOD_MAX_CV_IN)
 static double pvbuf[N_PSLOTS][ZYNMOD_ZM_MAX_VOICES][ZYNMOD_CHUNK];
 static int pvvalid[N_PSLOTS][ZYNMOD_ZM_MAX_VOICES];
+static int pvsvalid[N_PSLOTS][ZYNMOD_ZM_MAX_VOICES];   /* as nsvalid, per voice */
 static double pbuf[ZYNMOD_ZP_COUNT][ZYNMOD_CHUNK];
 #define REC_MAX (ZYNMOD_MAX_TARGETS * (ZYNMOD_TPI_MAX_STEPS + 2))
 static tpi_event recbuf[REC_MAX];
@@ -794,8 +797,8 @@ static inline double set_value_of(const zynmod_map* m, double v) {
    is skipped (as the tick skips a source without a value) and a "modulate" one adds 0; a target
    whose "modulate" bindings have no value in the chunk at all stays at its base (unlimited). */
 static void render_chunk(const t_tgt* tg, const t_bind* binds_, const double* dep, double base, double base_pos,
-                         const double* const* nb, const zynmod_range* const* ranges, const int* fv, uint32_t n,
-                         double* vals, double* pos_last, double* base_last) {
+                         const double* const* nb, const zynmod_range* const* ranges, const int* fv, const int* sfv,
+                         uint32_t n, double* vals, double* pos_last, double* base_last) {
     const zynmod_map* m = &tg->map;
     double range = tg->range;
     double bvs[ZYNMOD_CHUNK], bps[ZYNMOD_CHUNK], off[ZYNMOD_CHUNK];
@@ -808,6 +811,8 @@ static void render_chunk(const t_tgt* tg, const t_bind* binds_, const double* de
                 const t_bind* b = &binds_[k];
                 if (fv && (int)i < fv[b->src])
                     continue;
+                if (sfv && sfv[b->src] >= 0 && (int)i < sfv[b->src])
+                    continue;   /* (a Lanes output without its note's curve: the target's rest) */
                 /* ModulationManager.tick, mode "set" */
                 double v = apply_curve(b->curve, nb[b->src][i]);
                 if (ranges[b->src]->bipolar)
@@ -938,7 +943,7 @@ double zynmod_eval(const zynmod_map* map, double base, int n, const double* src,
         nrows[j] = nb[j];
     }
     double pos, bv, v;
-    render_chunk(&tg, bs, dep, base, value2pos(map, tg.range, base), nrows, rs, NULL, 1, &v, &pos, &bv);
+    render_chunk(&tg, bs, dep, base, value2pos(map, tg.range, base), nrows, rs, NULL, NULL, 1, &v, &pos, &bv);
     free(nb);
     return v;
 }
@@ -1374,7 +1379,8 @@ static void target_chunk(const table* t, int k, uint32_t o, uint32_t n, const do
     const t_tgt* tg = &t->tgt[k];
     rt_tgt_state* st = &rt_tgt[tg->slot];
     double pos = base_pos[k], bv = base[k];
-    render_chunk(tg, &t->bind[tg->b0], &dep[tg->b0], base[k], base_pos[k], rows, ranges, nvalid, n, vals, &pos, &bv);
+    render_chunk(tg, &t->bind[tg->b0], &dep[tg->b0], base[k], base_pos[k], rows, ranges, nvalid, nsvalid, n, vals, &pos,
+                 &bv);
     if (outp) {
         float* y = outp + o;
         for (uint32_t i = 0; i < n; ++i)
@@ -2203,6 +2209,7 @@ static inline int x_message(int dim, int cc, double value, double bend_range, ui
    the other sources as they are */
 static const double* xv_rows[N_ROWS];
 static int xv_fv[N_ROWS];
+static int xv_sfv[N_ROWS];
 
 static void x_voice_rows(const table* t, int xi, int v) {
     int nrows = t->n_src + t->n_red;
@@ -2211,9 +2218,11 @@ static void x_voice_rows(const table* t, int xi, int v) {
         if (ts->kind == SRC_ZM && ts->poly && ts->exp == xi) {
             xv_rows[s] = pvbuf[ts->pslot][v];
             xv_fv[s] = pvvalid[ts->pslot][v];
+            xv_sfv[s] = pvsvalid[ts->pslot][v];
         } else {
             xv_rows[s] = rows[s];
             xv_fv[s] = nvalid[s];
+            xv_sfv[s] = nsvalid[s];
         }
     }
 }
@@ -2246,7 +2255,7 @@ static void x_chunk_output(const table* t, int xi, uint32_t o, uint32_t n, uint6
             if (k >= 0) {
                 const t_tgt* tg = &t->tgt[k];
                 double pos = base_pos[k], bv = base[k];
-                render_chunk(tg, &t->bind[tg->b0], &dep[tg->b0], base[k], base_pos[k], xv_rows, ranges, xv_fv, n,
+                render_chunk(tg, &t->bind[tg->b0], &dep[tg->b0], base[k], base_pos[k], xv_rows, ranges, xv_fv, xv_sfv, n,
                              xvals[d], &pos, &bv);
                 if (v == newest) {
                     rt_tgt_state* st = &rt_tgt[tg->slot];
@@ -2563,6 +2572,7 @@ static void process_table(const table* t, uint32_t nframes, uint64_t frame) {
             ranges[s] = &zm_ranges[s];
         }
         nvalid[s] = 0;
+        nsvalid[s] = -1;
         rt_src_state* st = &rt_src[ts->slot];
         if (st->epoch != ts->epoch) {
             memset(st, 0, sizeof *st);
@@ -2574,6 +2584,7 @@ static void process_table(const table* t, uint32_t nframes, uint64_t frame) {
     for (int s = t->n_src; s < t->n_src + t->n_red; ++s) {
         ranges[s] = &zm_ranges[s];
         nvalid[s] = 0;
+        nsvalid[s] = -1;
     }
     for (int k = 0; k < t->n_tgt; ++k) {
         const t_tgt* tg = &t->tgt[k];
@@ -2683,7 +2694,7 @@ static void process_table(const table* t, uint32_t nframes, uint64_t frame) {
                             continue;
                         x_voice_rows(t, tz->exp, v);
                         double pos = base_pos[k], bv = base[k];
-                        render_chunk(tg, &t->bind[tg->b0], &dep[tg->b0], base[k], base_pos[k], xv_rows, ranges, xv_fv,
+                        render_chunk(tg, &t->bind[tg->b0], &dep[tg->b0], base[k], base_pos[k], xv_rows, ranges, xv_fv, xv_sfv,
                                      n, slew_in[v], &pos, &bv);
                     }
                     prm.pv_in = slew_rows;
@@ -2719,8 +2730,11 @@ static void process_table(const table* t, uint32_t nframes, uint64_t frame) {
                     if (s < 0)
                         continue;
                     int ps = t->src[s].pslot;
-                    for (int v = 0; v < ZYNMOD_ZM_MAX_VOICES; ++v)
+                    for (int v = 0; v < ZYNMOD_ZM_MAX_VOICES; ++v) {
                         pvvalid[ps][v] = (x->active >> v) & 1u ? pfv[v * ZYNMOD_ZM_OUTPUTS + q] : (int)n;
+                        pvsvalid[ps][v] = tz->kind == ZYNMOD_ZM_LANES && q < ZYNLANES_LANES && ((x->active >> v) & 1u)
+                                              ? rt_zm[tz->slot].lane_set_fv[v][q] : -1;
+                    }
                     int bip = tz->kind == ZYNMOD_ZM_LANES ? zm_lanes_bipolar(&rt_zm[tz->slot], q)
                                                            : zm_bipolar(tz->kind, q, &prm);
                     zm_ranges[s].vmin = bip ? -1.0 : 0.0;
@@ -2788,6 +2802,7 @@ static void process_table(const table* t, uint32_t nframes, uint64_t frame) {
                 zm_ranges[s].vmax = 1.0;
                 zm_ranges[s].bipolar = bip;
                 nvalid[s] = fv[q];
+                nsvalid[s] = tz->kind == ZYNMOD_ZM_LANES && q < ZYNLANES_LANES ? rt_zm[tz->slot].lane_set_fv[0][q] : -1;
                 if (fv[q] < (int)n)
                     src_stats(&rt_src[t->src[s].slot], nbuf[s] + fv[q], n - (uint32_t)fv[q]);
             }

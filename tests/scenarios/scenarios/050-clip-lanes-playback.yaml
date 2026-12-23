@@ -5,7 +5,8 @@ description: |
   timbre: 0..127; "modulate" adds it to the rest 64 and clips). Its pattern (120 BPM, 4 steps per beat), a chord at step 0 for 8 steps (1.0 s):
   C4 a linear ramp 0 -> 65535, E4 the preset "fall", G4 the preset "swell", and D4 without curves. Expected: four
   voices on four member channels; C4's CC74 at 0.25 / 0.5 / 0.75 s into the note about a quarter / half / three
-  quarters up (32 / 64 / 95); E4's falling, G4's up and down again, D4's constant.
+  quarters up (32 / 64 / 95); E4's falling, G4's up and down again, D4's constant at the timbre's rest 64 (a note
+  without a curve leaves a "set" binding's target at its rest value).
 performance:
   tempo: 120
   chains:
@@ -58,7 +59,9 @@ expect:
   - {check: values, capture: synth, note: {key: G4}, kind: cc, number: 74, stat: at, at: 0.5, min: 115}
   - {check: values, capture: synth, note: {key: G4}, kind: cc, number: 74, stat: last, max: 10}
   - {check: values, capture: synth, note: {key: D4}, kind: cc, number: 74, stat: distinct, eq: 1,
-     title: "D4 (no curve): CC74 constant (0 in set mode: a note without a curve sets the lane's 0)"}
+     title: "D4 (no curve): CC74 constant"}
+  - {check: values, capture: synth, note: {key: D4}, kind: cc, number: 74, stat: last, eq: 64,
+     title: "D4 (no curve): the timbre's rest 64 in set mode (not the lane's rest 0)"}
   - {check: voices_idle, chain: modal}
 record:
   - {check: values, capture: synth, note: {key: C4}, kind: cc, number: 74, stat: count}

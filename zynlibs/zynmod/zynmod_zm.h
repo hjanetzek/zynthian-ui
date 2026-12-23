@@ -105,6 +105,8 @@ typedef struct {
     double cc_y0, cc_t0;        /* the value when it came and its time (smoothing: closed form from there) */
     /* Clip lanes: the voices, the lane definitions of the newest record (polarity, rest 0..1) */
     zm_lane_voice lane[ZYNMOD_ZM_MAX_VOICES];
+    /* the chunk's first sample per voice and lane where its note has a curve (for "set" bindings), n: none */
+    int lane_set_fv[ZYNMOD_ZM_MAX_VOICES][ZYNLANES_LANES];
     uint8_t lane_bip;
     double lane_rest[ZYNLANES_LANES];
 } zm_state;

@@ -729,6 +729,13 @@ input"**; the reduction **mean**; chains without it run the same modulators mono
   (docs/modulation.md "MPE devices") an upper-zone device's master bend on channel 16 reaches the voices
   (tests/scenarios 042, 043).
 
+- **A note without a curve leaves a "set" binding at its target's rest** (2026-12-23, scenario 050): for bindings in
+  "set" mode a Lanes output counts only while its voice's note has breakpoints in that lane (`zm_state.lane_set_fv`,
+  the renderer's `nsvalid` / `pvsvalid`); without (no record, an empty lane) the target keeps its own rest value (MPE
+  timbre / CC74 64, pressure 0, pitch the centre, a parameter its base) instead of the lane's rest value (0).
+  "Modulate" bindings add the lane's rest value as before (the MPE round trip relies on it). A poly Lanes output
+  reduced for a mono target isn't covered.
+
 ## ZM Arp: the native arpeggiator (phase 3, 2026-12-23)
 
 **Why native:** an LV2 MIDI tool (jalv: MIDI 1.0 atoms) loses the note ids; its notes can't be traced to the note

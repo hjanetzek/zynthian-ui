@@ -422,3 +422,35 @@ def test_without_records_retrigger_a_key_is_one_note(offline, ring):
     assert [f for f, _ in ons] == [700, 1300] and ons[0][1] == ons[1][1]
     assert [f for f, _ in offs] == [1300, 2000]
 
+
+
+def test_set_mode_leaves_a_note_without_a_curve_at_the_targets_rest(offline, ring):
+    """Lane 1 -> the per-voice timbre (CC74, rest 64/127) and pressure (rest 0) in "set" mode: a note with a curve
+    (constant full) sets them; a note without one (no record) and a note whose record has no points in the lane
+    leave them at their rest values (CC74 64, pressure 0), not at the lane's rest value 0 (scenario 050's finding)"""
+    r = offline
+    r.set_tempo(120.0)
+    x = expander(r, voices=4, step=64)
+    z, _, srcs = lanes_setup(r, x=x)
+    tt = r.add_mpe_target(x, zynmod.MPE_CC, 74, linear_map(0.0, 1.0), 64 / 127)
+    tp = r.add_mpe_target(x, zynmod.MPE_PRESSURE, 0, linear_map(0.0, 1.0), 0.0)
+    r.add_binding(srcs[0], tt, 1.0, mode="set")
+    r.add_binding(srcs[0], tp, 1.0, mode="set")
+    r.commit()
+    out = []
+    for c in range(8):
+        f0 = c * N
+        if c == 2:
+            assert ring.push(f0 + 10, channel=0, note=60, lanes=[[[0.0, V, STEP, 0]]], duration=8.0, id=zid(1))
+            assert ring.push(f0 + 12, channel=0, note=64, lanes=[[], [[0.0, V, STEP, 0]]], duration=8.0, id=zid(2))
+            for f, key, nid in ((10, 60, zid(1)), (11, 62, 0), (12, 64, zid(2))):
+                assert r.offline_expander_midi(x, f, bytes([0x90, key, 100]), id=nid) == 0
+        assert r.offline_process(N) == 0
+        out += [(f0 + f, d) for f, d in r.offline_expander_output(x)]
+    chan = {d[1]: d[0] & 0x0F for _, d in out if d[0] & 0xF0 == 0x90 and d[2]}
+    cc74 = {k: [d[2] for _, d in out if d[0] == 0xB0 | ch and d[1] == 74] for k, ch in chan.items()}
+    press = {k: [d[1] for _, d in out if d[0] == 0xD0 | ch] for k, ch in chan.items()}
+    assert cc74[60] and cc74[60][-1] == 127 and press[60][-1] == 127, "the curve sets them"
+    for k in (62, 64):
+        assert all(v == 64 for v in cc74[k]), (k, cc74[k])
+        assert all(v == 0 for v in press[k]), (k, press[k])

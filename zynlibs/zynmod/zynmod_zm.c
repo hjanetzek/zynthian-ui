@@ -923,18 +923,32 @@ static inline void lanes_write(zm_state* st, zm_lane_voice* v, double B, uint32_
     }
 }
 
+/* A lane of a voice has a curve now (its note's record has breakpoints in it). Without one (no record, an empty lane)
+   the output is the lane's rest value, and for a binding in "set" mode not valid (zm_state.lane_set_fv): it leaves its
+   target at the target's own rest value (MPE timbre 64, pressure 0, no bend; a parameter's base) instead of setting
+   it to the lane's rest; "modulate" bindings add the rest value as before */
+static inline int lanes_has_curve(const zm_lane_voice* v, int lane) {
+    return v->have && v->n[lane] > 0;
+}
+
 static void render_lanes(zm_state* st, const zm_params* p, const zm_clock* ck, const zm_midi_ev* ev, int n_ev,
                          uint32_t n, double* const* out, int* first_valid) {
     zm_lane_voice* v = &st->lane[0];
     int e = 0;
-    for (int l = 0; l < ZYNLANES_LANES; ++l)
+    int* sfv = st->lane_set_fv[0];
+    for (int l = 0; l < ZYNLANES_LANES; ++l) {
         first_valid[l] = 0;
+        sfv[l] = (int)n;
+    }
     for (uint32_t i = 0; i < n; ++i) {
         double B = ck->beat0 + (double)i * ck->bpf;
         for (; e < n_ev && ev[e].frame <= i; ++e)
             if ((ev[e].status & 0xF0) == 0x90 && (ev[e].d2 & 0x7F) > 0)
                 lanes_start(st, v, p->lane_rec ? p->lane_rec[e] : NULL, B, p->lane_beat ? p->lane_beat[e] : NAN);
         lanes_write(st, v, B, i, out);
+        for (int l = 0; l < ZYNLANES_LANES; ++l)
+            if (sfv[l] == (int)n && lanes_has_curve(v, l))
+                sfv[l] = (int)i;
     }
 }
 
@@ -1010,8 +1024,11 @@ void zm_render_poly(int kind, zm_state* st, const zm_params* p, const zm_clock* 
                 continue;
             zm_lane_voice* v = &st->lane[vo];
             double* const* o = &out[vo * ZYNMOD_ZM_OUTPUTS];
-            for (int l = 0; l < ZYNLANES_LANES; ++l)
+            int* sfv = st->lane_set_fv[vo];
+            for (int l = 0; l < ZYNLANES_LANES; ++l) {
                 first_valid[vo * ZYNMOD_ZM_OUTPUTS + l] = 0;
+                sfv[l] = (int)n;
+            }
             int e = 0;
             for (uint32_t i = 0; i < n; ++i) {
                 double B = ck->beat0 + (double)i * ck->bpf;
@@ -1019,6 +1036,10 @@ void zm_render_poly(int kind, zm_state* st, const zm_params* p, const zm_clock* 
                     if (ev[e].ev.voice == vo && ev[e].ev.kind == ZM_VEV_ON)
                         lanes_start(st, v, p->lane_rec ? p->lane_rec[e] : NULL, B, p->lane_beat ? p->lane_beat[e] : NAN);
                 lanes_write(st, v, B, i, o);
+                /* (no curve: not valid for "set" bindings, they leave the target at its rest: lanes_has_curve) */
+                for (int l = 0; l < ZYNLANES_LANES; ++l)
+                    if (sfv[l] == (int)n && lanes_has_curve(v, l))
+                        sfv[l] = (int)i;
             }
         }
         return;

@@ -392,6 +392,7 @@ def _init_lilv(reason):
     plugin_ports_cache.clear()
     plugin_mod_ports_cache.clear()
     plugin_audio_inputs_cache.clear()
+    plugin_ui_classes_cache.clear()
     logging.info(f"LV2 data loaded in {time.monotonic() - start:.2f} s ({reason}, thread '{_world_loader}',"
                  f" generation {lv2_generation})")
 
@@ -1339,21 +1340,51 @@ def get_modulator_engines():
 UI_CLASSES = ("Qt5UI", "Qt4UI", "GtkUI", "X11UI")
 
 
-def get_plugin_ui(plugin):
-    # The UIs the plugin declares whose binary is installed (packagers may build a plugin without
-    # its GUI and leave the UI in the TTL)
+def _installed_ui_classes(uis):
+    """The classes ("X11UI", "Qt5UI", ...) of the UIs whose binary is installed (packagers may build a
+    plugin without its GUI and leave the UI in the TTL). Returns (declared, classes): declared is
+    whether there was any UI at all"""
+    declared = False
+    installed = set()
+    for ui in uis:
+        declared = True
+        binary = ui.get_binary_uri()
+        path = urllib.parse.unquote(str(binary)[7:]) if binary is not None else ""
+        if not path or not os.path.isfile(path):
+            continue
+        for cls in ui.get_classes():
+            installed.add(str(cls).rsplit("#", 1)[-1])
+    return declared, installed
+
+
+plugin_ui_classes_cache = {}  # Installed UI classes indexed by plugin URI, cleared when LV2 data is reloaded
+
+
+def get_plugin_ui_classes(plugin_url):
+    """The classes of a plugin's installed UIs (all of them, not only the preferred one get_plugin_ui
+    gives: a plugin may have a Qt5UI and an X11UI), e.g. {"X11UI"}; empty for an unknown plugin or
+    one without UIs. The jalv engine hosts an X11UI in the console jalv (--x11-ui)."""
     try:
-        uis = plugin.get_uis()
-        declared = False
-        installed = set()
-        for ui in uis:
-            declared = True
-            binary = ui.get_binary_uri()
-            path = urllib.parse.unquote(str(binary)[7:]) if binary is not None else ""
-            if not path or not os.path.isfile(path):
-                continue
-            for cls in ui.get_classes():
-                installed.add(str(cls).rsplit("#", 1)[-1])
+        return plugin_ui_classes_cache[plugin_url]
+    except KeyError:
+        pass
+    world = get_world()
+    try:
+        plugin = world.get_all_plugins()[world.new_uri(plugin_url)]
+    except Exception:
+        return frozenset()
+    try:
+        classes = frozenset(_installed_ui_classes(get_plugin_uis(plugin))[1])
+    except Exception as e:
+        logging.warning(f"Can't get the UIs of plugin {plugin_url} => {e}")
+        classes = frozenset()
+    plugin_ui_classes_cache[plugin_url] = classes
+    return classes
+
+
+def get_plugin_ui(plugin):
+    try:
+        declared, installed = _installed_ui_classes(get_plugin_uis(plugin))
         if declared:
             for res in UI_CLASSES:
                 if res in installed:

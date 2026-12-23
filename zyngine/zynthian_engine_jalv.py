@@ -72,7 +72,7 @@ def set_plugin_qt_platform(env, platform):
     env["QT_QPA_PLATFORM"] = platform
 
 
-def jack_name_from_output(output, requested):
+def jack_name_from_output(output, requested, program="jalv"):
     """The JACK client name a jalv got, from its start output ("JACK Name:" in zynthian's jalv,
     "JACK name:" in jalv >= 1.10). requested : the name it was started with (-n), returned when
     the output has none.
@@ -91,11 +91,11 @@ def jack_name_from_output(output, requested):
     if not reported:
         return requested
     if requested and reported == "pw-" + requested:
-        logging.info(f"jalv {requested}: JACK reported its name as '{reported}' (pipewire-jack, its"
+        logging.info(f"{program} {requested}: JACK reported its name as '{reported}' (pipewire-jack, its"
                      " node not registered yet) => using the requested name")
         return requested
     if requested and reported != requested:
-        logging.warning(f"jalv {requested}: JACK client renamed to '{reported}' (the name was in use)")
+        logging.warning(f"{program} {requested}: JACK client renamed to '{reported}' (the name was in use)")
     return reported
 
 
@@ -207,6 +207,12 @@ class zynthian_engine_jalv_base(zynthian_engine):
         self.state_cmd_pending = None  # "save state" / "load state" while state_cmd() waits
         self.save_preset_failed = False
 
+    @property
+    def program(self):
+        """The host program's name (jalv, jalv.gtk3, clapjack), for its messages"""
+        command = getattr(self, "command", None)
+        return os.path.basename(command[0]) if command else "jalv"
+
     # ---------------------------------------------------------------------------
     # Subprocess Management & IPC
     # ---------------------------------------------------------------------------
@@ -260,7 +266,7 @@ class zynthian_engine_jalv_base(zynthian_engine):
     def set_jackname_from_output(self, output):
         """Take the JACK name jalv got from its start output (see jack_name_from_output), also
         after a restart: the processors' jacknames (port name patterns) follow"""
-        jackname = jack_name_from_output(output, self.requested_jackname())
+        jackname = jack_name_from_output(output, self.requested_jackname(), self.program)
         if jackname and jackname != self.jackname:
             for processor in getattr(self, "processors", []):
                 if processor.jackname == self.jackname:
@@ -318,7 +324,7 @@ class zynthian_engine_jalv_base(zynthian_engine):
             if getattr(proc, "zyn_end_logged", False):
                 return
             proc.zyn_end_logged = True
-        logging.warning(f"jalv {self.jackname} (plugin {self.plugin_url}, pid {proc.pid}) {how}:"
+        logging.warning(f"{self.program} {self.jackname} (plugin {self.plugin_url}, pid {proc.pid}) {how}:"
                         f" {self.jalv_status_text(rc)}")
 
     def stop(self):
@@ -341,14 +347,14 @@ class zynthian_engine_jalv_base(zynthian_engine):
                     try:
                         proc.communicate(timeout=self.JALV_STOP_TIMEOUT)
                     except TimeoutExpired:
-                        logging.warning(f"jalv {self.jackname} (plugin {self.plugin_url}, pid {proc.pid}) didn't end"
+                        logging.warning(f"{self.program} {self.jackname} (plugin {self.plugin_url}, pid {proc.pid}) didn't end"
                                         f" in {self.JALV_STOP_TIMEOUT:.0f} s. Killing it!")
                         proc.kill()
                         try:
                             proc.communicate(timeout=PROC_KILL_TIMEOUT)
                         except TimeoutExpired:
                             # Still not gone (e.g. its core dump is being written): reap it in the background
-                            logging.warning(f"jalv {self.jackname} still not gone after SIGKILL: reaping it in the background")
+                            logging.warning(f"{self.program} {self.jackname} still not gone after SIGKILL: reaping it in the background")
                             Thread(target=proc.wait, name=f"reap {self.jackname}", daemon=True).start()
                             proc = None
                     if proc is not None and proc.returncode != -signal.SIGKILL:
@@ -364,12 +370,12 @@ class zynthian_engine_jalv_base(zynthian_engine):
             self.proc.stdin.writelines([cmd + "\n"])
             #logging.debug(f"Executed jalv command '{cmd}'")
         except BrokenPipeError:
-            logging.error(f"Broken pipe when executing jalv command '{cmd}'")
+            logging.error(f"Broken pipe when executing {self.program} command '{cmd}'")
             if self.proc.poll() is not None:
                 self.log_jalv_end(self.proc, "had ended before the command, with", unexpected=not self.proc_exit)
             self.restart_proc(self.proc)
         except Exception as e:
-            logging.error(f"Can't execute jalv command '{cmd}' => {e}")
+            logging.error(f"Can't execute {self.program} command '{cmd}' => {e}")
         #tdus = (datetime.now() - a).microseconds
         #logging.debug(f"COMMAND ({tdus}): {cmd}")
 
@@ -380,7 +386,7 @@ class zynthian_engine_jalv_base(zynthian_engine):
             line = self.proc.stdout.readline()
             if not line:
                 # End of output before the prompt: jalv has ended (e.g. the plugin can't be loaded)
-                raise EOFError("jalv ended before its prompt" + (f" ({last_error})" if last_error else ""))
+                raise EOFError(f"{self.program} ended before its prompt" + (f" ({last_error})" if last_error else ""))
             line = line.strip()
             if line.startswith("error:"):
                 last_error = line
@@ -403,7 +409,7 @@ class zynthian_engine_jalv_base(zynthian_engine):
             while self.restart_times and now - self.restart_times[0] > self.RESTART_WINDOW:
                 self.restart_times.popleft()
             if len(self.restart_times) >= self.RESTART_MAX:
-                logging.error(f"jalv process for '{self.jackname}' crashed {len(self.restart_times) + 1} times"
+                logging.error(f"{self.program} process for '{self.jackname}' crashed {len(self.restart_times) + 1} times"
                               f" in {self.RESTART_WINDOW}s. Not restarting it again!")
                 self.proc_exit = True
                 return
@@ -501,7 +507,7 @@ class zynthian_engine_jalv_base(zynthian_engine):
         failed "save preset" (save_preset()); others are logged"""
         cmd = self.state_reply_command(reply)
         if cmd == "save preset":
-            logging.error(f"jalv {self.jackname}: can't save the preset => {reply}")
+            logging.error(f"{self.program} {self.jackname}: can't save the preset => {reply}")
             self.save_preset_failed = True
             return
         done = getattr(self, "state_cmd_done", None)
@@ -509,7 +515,7 @@ class zynthian_engine_jalv_base(zynthian_engine):
             self.state_cmd_result = reply
             done.set()
         else:
-            logging.warning(f"jalv {self.jackname}: state reply without its command => {reply}")
+            logging.warning(f"{self.program} {self.jackname}: state reply without its command => {reply}")
 
     def proc_parse_ctrl_value(self, line):
         parts = line.split("=")
@@ -1065,7 +1071,7 @@ class zynthian_engine_jalv_base(zynthian_engine):
             if p['min'] is None and p['max'] is None:
                 return p['symbol']
             return f"{p['symbol']} [{p['min']}..{p['max']}]"
-        logging.info(f"jalv {self.jackname}: modulation ports: CV in {[fmt(p) for p in ports['cv_in']]},"
+        logging.info(f"{self.program} {self.jackname}: modulation ports: CV in {[fmt(p) for p in ports['cv_in']]},"
                      f" CV out {[fmt(p) for p in ports['cv_out']]},"
                      f" control out {[fmt(p) for p in ports['ctl_out'] if not p['is_latency']]}")
 
@@ -1416,7 +1422,7 @@ class zynthian_engine_jalv_base(zynthian_engine):
         self.proc_cmd(cmd)
         if not self.state_cmd_done.wait(self.STATE_CMD_TIMEOUT):
             self.state_cmd_done.set()
-            logging.error(f"jalv {self.jackname}: no reply to '{cmd}'")
+            logging.error(f"{self.program} {self.jackname}: no reply to '{cmd}'")
         self.state_cmd_pending = None
         return self.state_cmd_result
 
@@ -1437,7 +1443,7 @@ class zynthian_engine_jalv_base(zynthian_engine):
             res = self.state_cmd(f"save state {tmp}")
             if not res or not res.startswith("saved "):
                 if res:
-                    logging.error(f"jalv {self.jackname}: can't save the plugin state => {res}")
+                    logging.error(f"{self.program} {self.jackname}: can't save the plugin state => {res}")
                 return None
             files = {}
             size = 0
@@ -1498,7 +1504,7 @@ class zynthian_engine_jalv_base(zynthian_engine):
             if res and res.startswith("loaded "):
                 return True
             if res:
-                logging.error(f"jalv {self.jackname}: can't load the plugin state => {res}")
+                logging.error(f"{self.program} {self.jackname}: can't load the plugin state => {res}")
         except Exception as e:
             logging.error(f"{processor.get_basepath()}: can't restore the plugin state => {e}")
         return False
@@ -1568,7 +1574,7 @@ class zynthian_engine_jalv_base(zynthian_engine):
         try:
             area = zyntpi.TpiArea()
         except Exception as e:
-            logging.warning(f"jalv {self.jackname}: no timed automation => {e}")
+            logging.warning(f"{self.program} {self.jackname}: no timed automation => {e}")
             return ()
         self.command[-1:-1] = ["--automation-fd", str(area.fd())]
         if "--automation-order" in self.jalv_automation_options():
@@ -1593,13 +1599,13 @@ class zynthian_engine_jalv_base(zynthian_engine):
                 self.tpi = area
                 self.tpi_generation = next(_tpi_generations)
                 self.tpi_order_port = order.group(1) if order else None
-            logging.info(f"jalv {self.jackname}: timed automation ({ready.group(2)} controls"
+            logging.info(f"{self.program} {self.jackname}: timed automation ({ready.group(2)} controls"
                          f"{', order port ' + self.tpi_order_port if self.tpi_order_port else ''})")
             self.learn_control_indices()
         else:
             if output is not None:
                 error = re.search(r"^#AUT> error (.*)$", output, re.MULTILINE)
-                logging.warning(f"jalv {self.jackname}: no timed automation"
+                logging.warning(f"{self.program} {self.jackname}: no timed automation"
                                 f" ({error.group(1) if error else 'no #AUT> ready'}) => stdin")
             area.free()
 
@@ -1634,7 +1640,7 @@ class zynthian_engine_jalv_base(zynthian_engine):
             self.proc_cmd("controls")
         except Exception as e:
             self.ctr_index_only_until = 0.0
-            logging.warning(f"jalv {self.jackname}: can't ask for the control indices => {e}")
+            logging.warning(f"{self.program} {self.jackname}: can't ask for the control indices => {e}")
 
     def timed_automation_fd(self):
         """The area's memfd for the modulation renderer (it maps it itself), -1 without an area"""

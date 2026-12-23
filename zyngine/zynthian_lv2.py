@@ -542,6 +542,8 @@ def load_engines():
     add_anton_preset_engines()
     # The ZM modulators (built in, modulation chains only)
     add_zm_engines()
+    # The CLAP plugins (clapjack, zynthian_clap): cached, libraries scanned when they changed
+    add_clap_engines()
 
     # Remove not supported engines
     for key in list(engines.keys()):
@@ -728,6 +730,18 @@ def zm_engine_entries():
             "BUILTIN": True
         }
     return entries
+
+
+def add_clap_engines(refresh=False):
+    """The CLAP plugins' entries into the engine list (zynthian_clap.add_clap_engines): "CP/<id>",
+    saved with the engine config as the LV2 plugins' entries (their ENABLED etc. are the user's)"""
+    if engines is None:
+        return
+    try:
+        import zyngine.zynthian_clap as zynthian_clap
+        zynthian_clap.add_clap_engines(engines, refresh)
+    except Exception as e:
+        logging.error(f"Can't list the CLAP plugins => {e}")
 
 
 def add_zm_engines():
@@ -1105,6 +1119,13 @@ def generate_engines_config_file(refresh=True, reset_rankings=None):
     # Save plugin info cache (only the currently installed plugins), if changed
     if new_plugin_info_cache != plugin_info_cache:
         save_plugin_info_cache(new_plugin_info_cache)
+
+    # The CLAP plugins (zynthian_clap), with the user's settings of the current list
+    try:
+        import zyngine.zynthian_clap as zynthian_clap
+        zynthian_clap.add_clap_engines(genengines, refresh, engines if isinstance(engines, dict) else {})
+    except Exception as e:
+        logging.error(f"Can't list the CLAP plugins => {e}")
 
     # The user's MPE flags (set_engine_mpe) stay
     for key, info in genengines.items():

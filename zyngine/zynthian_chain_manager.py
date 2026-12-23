@@ -38,6 +38,7 @@ from zyngine import zynthian_lv2
 from zyngine import zynthian_anton_runtime
 from zyngine.zynthian_chain import *
 from zyngine.zynthian_engine_jalv import *
+from zyngine.zynthian_engine_clap import *
 from zyngine.zynthian_engine_pianoteq import *
 from zyngine.zynthian_signal_manager import zynsigman
 from zyngine.zynthian_processor import zynthian_processor
@@ -77,6 +78,7 @@ engine2class = {
     "LS": zynthian_engine_linuxsampler,
     "BF": zynthian_engine_setbfree,
     'JV': zynthian_engine_jalv,
+    "CP": zynthian_engine_clap,
     "AE": zynthian_engine_aeolus,
     "PT": zynthian_engine_pianoteq,
     "AP": zynthian_engine_audioplayer,
@@ -144,6 +146,7 @@ engine2program = {
     "LS": "linuxsampler",
     "BF": "setBfree",
     "JV": "jalv",
+    "CP": "clapjack",
     "AE": "aeolus",
     "SL": "sooperlooper",
     "PD": "pd",
@@ -2319,8 +2322,9 @@ class zynthian_chain_manager:
             info = self.engine_info[eng_code]
             zynthian_engine_class = info["ENGINE"]
             try:
-                if eng_code[0:3] == "JV/":
-                    eng_key = f"JV/{self.zyngine_counter}"
+                if eng_code[0:3] in ("JV/", "CP/"):
+                    # an LV2 or CLAP plugin: a jalv / clapjack per processor
+                    eng_key = f"{eng_code[0:2]}/{self.zyngine_counter}"
                     zyngine = zynthian_engine_class(eng_code, self.state_manager, False)
                 elif eng_code[0:3] == "ZM/":
                     # one ZM engine per kind (its controllers and pages), shared by its processors
@@ -2389,12 +2393,12 @@ class zynthian_chain_manager:
 
     def stop_unused_single_proc_engines(self):
         """Stop engines that need restart and are not used by any processors.
-        Engines with one process per processor (jalv, sfizz, Pure Data: keys "JV/<n>", "SF/<n>",
-        "PD/<n>", see start_engine) are never reused, so the old ones are stopped here, in parallel,
+        Engines with one process per processor (jalv, clapjack, sfizz, Pure Data: keys "JV/<n>",
+        "CP/<n>", "SF/<n>", "PD/<n>", see start_engine) are never reused, so the old ones are stopped here, in parallel,
         before set_state loads the new chains: otherwise the old sfizz and Pure Data processes (and
         their samples) stayed until stop_unused_engines after the load."""
         self.stop_engines([eng_key for eng_key, engine in self.zyngines.items()
-                           if not engine.processors and (eng_key.startswith(("JV/", "SF/", "PD/", "AT/"))
+                           if not engine.processors and (eng_key.startswith(("JV/", "CP/", "SF/", "PD/", "AT/"))
                                                          or eng_key in self.single_processor_engines)])
 
     def filtered_engines_by_cat(self, etype, all=False):

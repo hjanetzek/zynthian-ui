@@ -93,7 +93,7 @@ std::vector<jack_nframes_t> g_vTicks;               // Vector of internal tick o
 EvSchedule g_mSchedule;                             // Schedule of sequence events (queue for sending), indexed by scheduled play time (ticks since tick epoch)
 SequenceManager g_seqMan;                           // Instance of sequence manager
 
-bool g_naHeldNote[16][128];                         // Array of flags indicating a note has been played on a MIDI channel
+uint8_t g_anHeldNotes[16][128];                     // How many notes of each key sound on the output port, per MIDI channel (process callback)
 uint8_t g_nScene                    = 0;            // Index of currently selected scene
 Pattern* g_pPattern                 = NULL;         // Pointer to currently edited pattern
 uint32_t g_nPatternId               = 0;            // Index of the currently edited pattern (selectPattern)
@@ -1032,14 +1032,6 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
                         bSkip = true;
                     nSize = 3;
                     break;
-                case MIDI_NOTE_ON:
-                    g_naHeldNote[it->second.msg.command & 0x0f][it->second.msg.value1] = it->second.msg.value2;
-                    nSize = 3;
-                    break;
-                case MIDI_NOTE_OFF:
-                    g_naHeldNote[it->second.msg.command & 0x0f][it->second.msg.value1] = 0;
-                    nSize = 3;
-                    break;
                 default:
                     nSize = 3;
                 }
@@ -1059,6 +1051,18 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
                     pBuffer[1] = it->second.msg.value1;
                 if (nSize > 2)
                     pBuffer[2] = it->second.msg.value2;
+                // The notes sounding on the output (releaseHeldNotesLocked), not clippy's
+                uint8_t nSentType = pBuffer[0] & 0xF0;
+                // (overlapping notes of a key are counted: each gets its note-off, as when they play to their end)
+                if (it->second.output != 0xfe && pBuffer[0] < 0xF0 && (nSentType == MIDI_NOTE_ON || nSentType == MIDI_NOTE_OFF)) {
+                    uint8_t& nHeld = g_anHeldNotes[pBuffer[0] & 0x0F][pBuffer[1] & 0x7F];
+                    if (nSentType == MIDI_NOTE_ON && pBuffer[2]) {
+                        if (nHeld < 255)
+                            ++nHeld;
+                    } else if (nHeld) {
+                        --nHeld;
+                    }
+                }
                 // The seq ring: the event as it goes out, with its note id (the router takes ZMIP_STEP from there)
                 if (bSeqRing && it->second.output != 0xfe) {
                     uint8_t nStatus = pBuffer[0];
@@ -1344,9 +1348,33 @@ bool checkBlock(FILE* pFile, uint32_t nActualSize, uint32_t nExpectedSize) {
     return false;
 }
 
+// Note-offs for the notes the output port left sounding (one each: overlapping notes of a key too), queued in the
+// schedule for the next period: the process callback sends them at its first tick, before that period's other
+// events (key 0 is never later than the period's start). Called with lockSeq held where the events that would end
+// the notes go: stop() clears the schedule, reset() and setState() delete the sequences that play them (bDropNotes:
+// their notes' events still in the schedule go too: a note-on not sent yet would sound after the release, a
+// note-off would follow it)
+static void releaseHeldNotesLocked(bool bDropNotes) {
+    if (bDropNotes) {
+        for (auto it = g_mSchedule.map.begin(); it != g_mSchedule.map.end();) {
+            uint8_t nType = it->second.msg.command & 0xF0;
+            if (it->second.output != 0xfe && it->second.msg.command < 0xF0 &&
+                    (nType == MIDI_NOTE_ON || nType == MIDI_NOTE_OFF || nType == MIDI_POLY_PRESSURE))
+                it = g_mSchedule.map.erase(it);
+            else
+                ++it;
+        }
+    }
+    for (uint8_t nChan = 0; nChan < 16; ++nChan)
+        for (uint8_t nNote = 0; nNote < 128; ++nNote)
+            for (uint8_t i = 0; i < g_anHeldNotes[nChan][nNote]; ++i)
+                g_mSchedule.map.emplace(0, SEQ_EVENT{0, 0, MIDI_MESSAGE{uint8_t(MIDI_NOTE_OFF | nChan), nNote, 0}});
+}
+
 void reset() {
     // init() deletes the patterns, phrases and sequences the process thread plays and getStateChange() walks
     lockSeq(std::chrono::microseconds(10));
+    releaseHeldNotesLocked(true);
     g_nPhrase = 0;
     g_nSequence = 0;
     g_seqMan.init();
@@ -1981,6 +2009,7 @@ bool setState(const char* state) {
         // call, nothing that takes the lock itself: g_seqMan's and the *Locked functions)
         lockSeq(std::chrono::microseconds(10));
         bLocked = true;
+        releaseHeldNotesLocked(true);
         g_seqMan.init();
         g_pPattern = NULL; // init() deleted the patterns
         setDefaultBpb(j.value("bpb", DEFAULT_BPB));
@@ -3668,6 +3697,7 @@ uint32_t getBeat() {
 static void stopLocked() {
     g_seqMan.stop();
     g_mSchedule.map.clear();
+    releaseHeldNotesLocked(false); // the notes' note-offs were in the schedule
 }
 
 void stop() {

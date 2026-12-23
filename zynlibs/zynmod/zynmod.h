@@ -51,7 +51,7 @@ extern "C" {
 #endif
 
 /* The ABI version the Python wrapper checks (zynmod.py ZYNMOD_VERSION) */
-#define ZYNMOD_VERSION 17
+#define ZYNMOD_VERSION 18
 
 /* Limits (all memory is allocated before the callback uses it) */
 #define ZYNMOD_MAX_SOURCES 128  /* source slots: 0..ZYNMOD_MAX_CV_IN-1 CV inputs, the others ZM outputs (96: eight
@@ -242,6 +242,14 @@ typedef struct {
     uint64_t ended_by_time;         /* releasing voices ended by the release time (or ZYNMOD_END_CAP_MS) */
     uint64_t chokes;                /* CC 120 sent for a steal (ZYNMOD_EP_CHOKE) */
     uint64_t releasing_taken;       /* notes that took a releasing voice (none was free) */
+    /* ABI 18: the voices' notes as the expander keys them (their ring records': Anton's own, ZM Arp's, the
+       router's; else the allocator's stand-ins), each note's parent (0 none) and its record's flags (ZYNRING_MIDI_*:
+       REPLAY, STANDIN, ...); the note ons read with a parent, and of them with REPLAY */
+    uint32_t voice_id[16];
+    uint32_t voice_parent[16];
+    uint8_t voice_flags[16];
+    uint64_t parents_in;
+    uint64_t replay_in;
 } zynmod_expander_stats;
 
 /* A note end's kind (zynmod_expander_note_end) */

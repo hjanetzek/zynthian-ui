@@ -33,7 +33,7 @@ import ctypes
 import logging
 
 # zynmod.h
-ZYNMOD_VERSION = 17
+ZYNMOD_VERSION = 18
 MAX_SOURCES = 128
 MAX_CV_IN = 32
 MAX_ZM = 32
@@ -371,7 +371,10 @@ class ExpanderStats(ctypes.Structure):
                 ("port_extra", ctypes.c_uint64), ("ends_in", ctypes.c_uint64), ("end_timeouts", ctypes.c_uint64),
                 ("ends_unmatched", ctypes.c_uint64), ("ends_held", ctypes.c_uint64), ("ends_dropped", ctypes.c_uint64),
                 ("ends_lost", ctypes.c_uint64), ("ended_by_time", ctypes.c_uint64), ("chokes", ctypes.c_uint64),
-                ("releasing_taken", ctypes.c_uint64)]
+                ("releasing_taken", ctypes.c_uint64),
+                # ABI 18: the voices' note ids, parents and record flags; note ons with a parent, with REPLAY
+                ("voice_id", ctypes.c_uint32 * 16), ("voice_parent", ctypes.c_uint32 * 16),
+                ("voice_flags", ctypes.c_uint8 * 16), ("parents_in", ctypes.c_uint64), ("replay_in", ctypes.c_uint64)]
 
 
 class VoiceEventC(ctypes.Structure):
@@ -845,9 +848,10 @@ class Renderer:
         st = ExpanderStats()
         if self.lib.zynmod_expander_info(slot, ctypes.byref(st)):
             return None
-        res = {name: getattr(st, name) for name, _ in ExpanderStats._fields_ if name not in ("voice_note", "voice_state")}
-        res["voice_note"] = list(st.voice_note)[:st.voices]
-        res["voice_state"] = list(st.voice_state)[:st.voices]
+        per_voice = ("voice_note", "voice_state", "voice_id", "voice_parent", "voice_flags")
+        res = {name: getattr(st, name) for name, _ in ExpanderStats._fields_ if name not in per_voice}
+        for name in per_voice:
+            res[name] = list(getattr(st, name))[:st.voices]
         return res
 
     def expander_note_end(self, slot, chan, key, kind="plugin"):

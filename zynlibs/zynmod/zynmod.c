@@ -547,7 +547,8 @@ typedef struct {
                                starts with them: replayed) */
     mpe_encoder enc;        /* the output (zynmpe): the note sounding on each member channel, the setup served last
                                (exp_mcm_req's value), the bend setup last set */
-    uint32_t v_parent[XV];  /* each voice's note's parent (a MIDI tool's note: ZM Arp's), 0 none */
+    uint32_t v_parent[XV];  /* each voice's note's parent (a MIDI tool's note: ZM Arp's, Anton's), 0 none */
+    uint8_t v_flags[XV];    /* each voice's note's record flags (ZYNRING_MIDI_*: REPLAY ...) */
     int8_t v_pvoice[XV];    /* the voice playing that parent in this expander when the note started (its life: until
                                the parent's voice ends), -1 none (a parent not played here: ZM Arp's held keys) */
     /* note ends (ZYNMOD_EP_NOTE_ENDS, zynmod_expander_note_end): per voice the keys of the notes sent on its member
@@ -607,6 +608,10 @@ static _Atomic uint32_t x_endq_w[ZYNMOD_MAX_EXPANDERS], x_endq_r[ZYNMOD_MAX_EXPA
 static _Atomic uint32_t xs_mcm_served[ZYNMOD_MAX_EXPANDERS];
 static _Atomic int32_t xs_voices[ZYNMOD_MAX_EXPANDERS], xs_mpe[ZYNMOD_MAX_EXPANDERS];
 static _Atomic int32_t xs_note[ZYNMOD_MAX_EXPANDERS][XV], xs_state[ZYNMOD_MAX_EXPANDERS][XV];
+/* the voices' note ids, parents and record flags (zynmod_expander_info, ABI 18); note ons with a parent, with REPLAY */
+static _Atomic uint32_t xs_vid[ZYNMOD_MAX_EXPANDERS][XV], xs_vparent[ZYNMOD_MAX_EXPANDERS][XV];
+static _Atomic uint8_t xs_vflags[ZYNMOD_MAX_EXPANDERS][XV];
+static _Atomic uint64_t xs_parents_in[ZYNMOD_MAX_EXPANDERS], xs_replay_in[ZYNMOD_MAX_EXPANDERS];
 /* Offline: an expander's input queued for the next cycle, its output of the last one */
 typedef struct {
     uint32_t frame;
@@ -1691,6 +1696,11 @@ static void x_input_event(rt_exp_state* x, int slot, uint32_t f, const uint8_t* 
             atomic_fetch_add_explicit(&xs_notes_in[slot], 1, memory_order_relaxed);
             if (!id)
                 atomic_fetch_add_explicit(&xs_standins[slot], 1, memory_order_relaxed);
+            if (parent) {
+                atomic_fetch_add_explicit(&xs_parents_in[slot], 1, memory_order_relaxed);
+                if (flags & ZYNRING_MIDI_REPLAY)
+                    atomic_fetch_add_explicit(&xs_replay_in[slot], 1, memory_order_relaxed);
+            }
             {
                 /* the source's "Repeated key" override (a ring record's zmip), else the chain's option */
                 int rep = zmip >= 0 && zmip < ZYNMOD_REPEAT_SOURCES
@@ -1707,6 +1717,7 @@ static void x_input_event(rt_exp_state* x, int slot, uint32_t f, const uint8_t* 
                 if (ev[j].kind == ZM_VEV_ON && ev[j].voice < XV) {
                     int v = ev[j].voice;
                     x->v_parent[v] = parent;
+                    x->v_flags[v] = (uint8_t)flags;
                     /* the parent's voice here, if it plays in this expander (its life ends at its end) */
                     x->v_pvoice[v] = -1;
                     int follow = x_par(slot, ZYNMOD_EP_TOOL_NOTES) != 0.0;
@@ -2126,6 +2137,9 @@ static void x_cycle_begin(const table* t, int xi, uint32_t nframes, uint64_t fra
     for (int v = 0; v < XV; ++v) {
         atomic_store_explicit(&xs_note[slot][v], v < x->voices ? x->enc.note[v] : -1, memory_order_relaxed);
         atomic_store_explicit(&xs_state[slot][v], v < x->voices ? x->alloc.v_state[v] : 0, memory_order_relaxed);
+        atomic_store_explicit(&xs_vid[slot][v], v < x->voices ? x->alloc.v_id[v] : 0, memory_order_relaxed);
+        atomic_store_explicit(&xs_vparent[slot][v], v < x->voices ? x->v_parent[v] : 0, memory_order_relaxed);
+        atomic_store_explicit(&xs_vflags[slot][v], v < x->voices ? x->v_flags[v] : 0, memory_order_relaxed);
     }
     atomic_store_explicit(&xs_seen[slot], te->epoch, memory_order_relaxed);
 }
@@ -4040,6 +4054,8 @@ int zynmod_expander_add(void) {
             atomic_store(&xs_ended_time[slot], 0);
             atomic_store(&xs_chokes[slot], 0);
             atomic_store(&xs_rel_taken[slot], 0);
+            atomic_store(&xs_parents_in[slot], 0);
+            atomic_store(&xs_replay_in[slot], 0);
             /* (ends posted before are dropped: the callback's reader starts at the writer's index) */
             atomic_store(&x_endq_r[slot], atomic_load(&x_endq_w[slot]));
             atomic_store(&x_link[slot].resumed, 0);
@@ -4127,6 +4143,9 @@ int zynmod_expander_info(int slot, zynmod_expander_stats* out) {
     for (int v = 0; v < 16; ++v) {
         out->voice_note[v] = atomic_load(&xs_note[slot][v]);
         out->voice_state[v] = atomic_load(&xs_state[slot][v]);
+        out->voice_id[v] = atomic_load(&xs_vid[slot][v]);
+        out->voice_parent[v] = atomic_load(&xs_vparent[slot][v]);
+        out->voice_flags[v] = atomic_load(&xs_vflags[slot][v]);
     }
     out->ring_mode = x_link[slot].cfg.ring ? x_link[slot].cfg.mode : ZYNMOD_RING_NONE;
     out->ring_resumed = atomic_load(&x_link[slot].resumed);
@@ -4144,6 +4163,8 @@ int zynmod_expander_info(int slot, zynmod_expander_stats* out) {
     out->ended_by_time = atomic_load(&xs_ended_time[slot]);
     out->chokes = atomic_load(&xs_chokes[slot]);
     out->releasing_taken = atomic_load(&xs_rel_taken[slot]);
+    out->parents_in = atomic_load(&xs_parents_in[slot]);
+    out->replay_in = atomic_load(&xs_replay_in[slot]);
     pthread_mutex_unlock(&cfg_lock);
     return 0;
 }

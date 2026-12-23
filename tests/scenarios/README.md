@@ -77,7 +77,16 @@ Exit code 0: all that ran passed; 1: a check failed; 2: a scenario didn't run (a
   gets, per member channel), what reaches the expander (`{expander_in: CHAIN}`: its sources), the router's
   **zmop output** (`{zmop_out: CHAIN}`: stable across snapshot loads), `zynseq:output`, any port by name, or an
   **own input port** of the player (`{port: NAME}` = `zyn-scenario:NAME`, e.g. an external MPE device a MIDI-out
-  chain sends to). Frames are relative to GO (negative before it: a device's setup on connecting).
+  chain sends to), or a port of a **device client** (`{client: C, port: NAME}`, the client from `devices:`: its own
+  JACK client, so the player's ops can restart it). Frames are relative to GO (negative before it: a device's setup
+  on connecting).
+- **The player's ops** (`player_ops:`, scenario_jack.py, a thread from GO): `reconnect` {port, gap} (a port's
+  connections broken and made again after `gap` seconds: a quick replug), `disconnect` {port}, `restart` {client,
+  gap} (a device client closed and opened again with the same name and ports: a USB replug, a restarted synth;
+  zynthian's autoconnect connects it again, on its deferred pass within 2 s). Their log (time, start and end
+  frame) is `capture.json`'s `ops`; the windows `from_op` / `from_connect` start from it. The player's client
+  also logs the **graph notifications** it gets (port connect / disconnect, register / unregister, with frames:
+  `graph.txt`): what the server notified, e.g. whether pipewire-jack reported a reconnect.
 - **State:** the expanders' counters (`zynmod_expander_info`: notes_in, paired, standins, ring_mode, voices'
   states ...) before and after; the ops' log; the patterns after recording (`inspect: {patterns: [SEQ]}`);
   zynthian's pid before and after (no crash).
@@ -115,6 +124,11 @@ ops:                  # zynthian ops at seconds after GO (scenario_inject.py run
   # also: note_range, seq_play {sequence, repeat}, seq_stop, tempo, save_snapshot / load_snapshot {path},
   # mpe_input_here {chain}, per_note {chain, ...}, record_start / record_stop {sequence}, record_offset {frames},
   # all_notes_off, sleep
+devices:              # device clients of the player's own (e.g. an external device a MIDI-out chain sends to)
+  zyn-mpe-dev: [mpe_in]
+player_ops:           # the player's own ops at seconds after GO (scenario_jack.py)
+  - {at: 1.0, op: reconnect, port: "zyn-mpe-dev:mpe_in", gap: 0.002}
+  - {at: 2.0, op: restart, client: zyn-mpe-dev, gap: 0.3}
 capture:
   synth: {expander_out: modal}
 tail: 1.0             # seconds recorded after the last event
@@ -125,7 +139,9 @@ record:               # measured and reported, never failing (e.g. current behav
 ```
 
 The checks (`checks.py`, tested in `tests/unit/test_scenario_checks.py`); filters `key`, `keys`, `chan`, `from`/`to`
-(seconds), `index`; expectations `eq` (`tol`), `min`, `max`, `in`, or `expect:` (a value or the same mapping):
+(seconds), `index`, a window `from_op: N` (the start of the player's N-th op) or `from_connect: {port, op: N}` (the
+first connect notification of the port from that op on) with `within: S` seconds (notes, `messages`, `contains`,
+`graph`); expectations `eq` (`tol`), `min`, `max`, `in`, or `expect:` (a value or the same mapping):
 
 | check | measures |
 |---|---|
@@ -135,12 +151,13 @@ The checks (`checks.py`, tested in `tests/unit/test_scenario_checks.py`); filter
 | `distinct_channels` | how many channels the notes used (voices on member channels) |
 | `durations` | each note's length (`expect: {each: 0.0625, tol: 0.006}`) |
 | `values` | a message kind (`cc` + `number`, `pp`, `cp`, `bend`) on a note's channel while it sounds (`note: {key, index}`): `stat` first, last, min, max, count, distinct, or `at` seconds into the note |
-| `messages` | the number of messages of a kind (`chan`, `number`) |
+| `messages` | the number of messages of a kind (`chan`, `number`, `value`: a cc's value, e.g. the MCM's cc 100 = 6) |
 | `contains` | raw messages in this order (an MCM, RPN 0) |
 | `expander` | an expander counter of a chain: its change (default) or its value (`delta: false`) |
 | `voices_idle` | no voice of the chain's expander held or sustained at the end |
 | `recorded` | the played notes against the recorded pattern: positions (mod the pattern) and lengths within a tick, a recording offset |
-| `ops_ok`, `player`, `same_process` | the ops ran without an exception; the device connected, no late event; zynthian's pid unchanged |
+| `graph` | the player's graph notifications of an `event` (connect, disconnect, register, unregister) of a `port` |
+| `ops_ok`, `player`, `same_process` | the ops ran without an exception (`of: player`: the player's ops); the device connected, no late event; zynthian's pid unchanged |
 
 ## Results
 
@@ -150,7 +167,8 @@ xruns), `RESULTS/summary.json` (`passed`, `failed`, `errors`, `not_run` (plugins
 1), `xruns` (each run's count: `[3, 0]` retried; `null` for a run that didn't capture)), and per scenario
 `RESULTS/<name>/`: `scenario.yaml`, `performance.yaml` + the built `.zss` + `build.log` (the performance tool's
 verification), `plan.json` (what the player played), `capture.json`, `midi-<capture>.txt` (the MIDI as text: frame,
-seconds, channel, message), `stats.json`, the inject calls' arguments and answers, `result.json`.
+seconds, channel, message), `graph.txt` (the player's graph notifications), `stats.json`, the inject calls' arguments
+and answers, `result.json`.
 
 ## Targets
 

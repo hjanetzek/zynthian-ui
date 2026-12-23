@@ -56,6 +56,7 @@ SIGNATURES = {
     "getClocksPerStep": (u32, [u32]),
     "getPatternLength": (u32, [u32]),
     "addNote": (boolean, [u32, u8, u8, flt, flt]),
+    "addNoteKeep": (boolean, [u32, u8, u8, flt, flt]),
     "removeNote": (None, [u32, u8]),
     "getNoteVelocity": (u8, [u32, u8]),
     "setNoteVelocity": (None, [u32, u8, u8]),

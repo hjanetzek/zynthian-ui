@@ -119,6 +119,11 @@ zs3:
   instead of `synth` (JACK MIDI input port names or aliases; a device that isn't there is a warning, the snapshot
   loads without it); no effects, controls or mixer. `per_note` adds `bend_range` and `master_bend_range`
   (semitones, default 48 and 2); the per-voice targets are the chain's: `<chain id>/mpe:pressure`.
+- **MIDI tools, chain-to-chain MIDI:** a MIDI-out chain takes `midi_tools: [{id, plugin, controls}, ...]` (the first
+  as Add chain -> MIDI -> the tool, the others as Chain options -> Add MIDI tool), and `midi_out` may name other
+  chains of the spec by id (`midi_out: [modal]`: its MIDI goes to that chain, set when all chains are there):
+  e.g. an arpeggiator chain playing an instrument chain (tests/scenarios 010).
+- **Transpose:** `transpose: {octave: -11..11, semitone: -11..11}` (the chain's zmop, as the chain's transpose option).
 - **Effects:** a string is a plugin (`effects: [JV/AMYX Plate Reverb]`); ids default to `<chain>.fx1`, ...
 - **Modulators:** `kind` (a ZM kind: LFO, Random, CC, Note, Envelope, Slew, Lanes) or `plugin` (an LV2
   modulator); a `Lanes` modulator's outputs `lane1`..`lane4` are the pattern's clip lanes per note (bind them as

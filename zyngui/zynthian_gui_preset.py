@@ -154,7 +154,7 @@ class zynthian_gui_preset(zynthian_gui_selector_info, zynthian_gui_save_preset):
         global_options = {}
         if hasattr(engine, "save_preset"):
             global_options["Save new preset"] = [True, ["Save as new preset", "file_save.png"]]
-        if self.processor.eng_code.startswith("JV/"):
+        if self.processor.eng_code.startswith(("JV/", "CP/")):
             global_options["Scan for new presets"] = [True, ["Scan new presets, e.g. added via webconf", "reload.png"]]
         if global_options:
             options["Global"] = None

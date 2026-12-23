@@ -474,9 +474,9 @@ class Bank(SelectorScreen):
 
 # The flat preset list (theme token flatPresetList, docs/qt-theming.md): engines whose preset lists
 # are cheap to read for every bank. sfizz scans the bank's directory (a few ms per bank); LV2
-# plugins (JV/...) have their presets in memory (zynthian_lv2's cache). Not FluidSynth: its
+# plugins (JV/...) have their presets in memory (zynthian_lv2's cache), CLAP plugins (CP/...) too. Not FluidSynth: its
 # preset list loads the bank's SoundFont into the synth.
-FLAT_PRESET_ENGINES = ("SF", "JV/")
+FLAT_PRESET_ENGINES = ("SF", "JV/", "CP/")
 # Knob turning from group to group (section title to section title) in the flat list: the BACK
 # knob (Tk's knob 1; V4: bottom left), unused in Tk's lists
 GROUP_KNOB = 1
@@ -788,7 +788,7 @@ class Preset(SelectorScreen):
         global_options = []
         if hasattr(engine, "save_preset"):
             global_options.append(("Save new preset", self._save_new, "Save as new preset", "file_save.png"))
-        if proc.eng_code.startswith("JV/"):
+        if proc.eng_code.startswith(("JV/", "CP/")):
             global_options.append(("Scan for new presets", self._scan, "Scan new presets, e.g. added via webconf",
                                    "reload.png"))
         if global_options:

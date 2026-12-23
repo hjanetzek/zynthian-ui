@@ -67,9 +67,9 @@ class ProcessorOptions(SelectorScreen):
                 e.append(entry(f"Replace {p.name}", lambda x: self.replace(), icon="replace_processor.png",
                                info="Replace this processor with another of similar type.\n\nThe engine selection list will show, "
                                     "allowing selection of a new engine type."))
-            # Reload an LV2 plugin processor (Tk since upstream 6d8ca287, between Replace and
+            # Reload an LV2 or CLAP plugin processor (Tk since upstream 6d8ca287, between Replace and
             # Remove since d7d241aa)
-            if p.eng_code.startswith("JV/") and p.chain is not None:
+            if p.eng_code.startswith(("JV/", "CP/")) and p.chain is not None:
                 e.append(entry(f"Reload {p.name}", lambda x: self.reload(), icon="replace_processor.png",
                                info="Reload this processor, keeping its position, preset, parameters and MIDI-learn.\n\n"
                                     "Use it to load an updated plugin or widget, or to recover a plugin that stopped working."))

@@ -73,7 +73,7 @@ class zynthian_gui_processor_options(zynthian_gui_selector_info):
                                            ["Replace this processor with another of similar type.\n\nThe engine selection list will show, allowing selection of a new engine type.", "replace_processor.png"]))
 
             # Reload LV2 plugin processor
-            if self.processor.eng_code.startswith("JV/") and self.processor.chain is not None:
+            if self.processor.eng_code.startswith(("JV/", "CP/")) and self.processor.chain is not None:
                 self.list_data.append((self.reload, None, f"Reload {self.processor.name}",
                                        ["Reload this processor, keeping its position, preset, parameters and MIDI-learn.\n\nUse it to load an updated plugin or widget, or to recover a plugin that stopped working.", "replace_processor.png"]))
 

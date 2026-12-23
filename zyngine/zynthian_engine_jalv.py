@@ -190,6 +190,23 @@ class zynthian_engine_jalv_base(zynthian_engine):
 
         self.reset()
 
+    def init_host_state(self):
+        """The host process's state, before it starts (the engines' __init__)"""
+        self.proc_poll_thread = None
+        self.restart_lock = RLock()  # Serializes restarting (crash recovery) and stopping jalv
+        self.restart_times = deque()  # monotonic() of the recent automatic restarts
+
+        self.save_bank = None
+        self.save_preset_uri = None
+
+        # Plugin state (snapshots): see get_plugin_state()
+        self.has_lv2_state = False
+        self.state_cmd_done = Event()
+        self.state_cmd_done.set()
+        self.state_cmd_result = None
+        self.state_cmd_pending = None  # "save state" / "load state" while state_cmd() waits
+        self.save_preset_failed = False
+
     # ---------------------------------------------------------------------------
     # Subprocess Management & IPC
     # ---------------------------------------------------------------------------
@@ -851,7 +868,13 @@ class zynthian_engine_jalv_base(zynthian_engine):
                 #logging.error(e)
                 logging.exception(traceback.format_exc())
 
-        # Setup zynthian bypass toggle
+        self.setup_bypass_zctrl(zctrls)
+        return zctrls
+
+    def setup_bypass_zctrl(self, zctrls):
+        """The processor's bypass toggle: the plugin's own bypass (bypass_zctrl, its options
+        unified), else for an audio effect the host's soft bypass ("bypass", jalv's "bypass 0|1"),
+        added to zctrls"""
         if self.bypass_zctrl:
             # Reconfigure bypass zctrl to unify behaviour
             self.bypass_zctrl.set_options({"short_name": "bypass",
@@ -873,8 +896,6 @@ class zynthian_engine_jalv_base(zynthian_engine):
                 'ticks': [0, 1],
                 "display_priority": 0
             })
-
-        return zctrls
 
     def get_monitors_dict(self):
         self.proc_cmd("monitors")
@@ -1249,6 +1270,239 @@ class zynthian_engine_jalv_base(zynthian_engine):
         if cmds:
             self.proc_cmd("\n".join(cmds))
 
+    # ---------------------------------------------------------------------------
+    # Shared by the jalv and CLAP engines (a host process per processor, jalv's line
+    # protocol): the "Engine channel" controller, banks and presets from preset_info,
+    # the preset commands, the plugin state in snapshots
+    # ---------------------------------------------------------------------------
+
+    # Labels of the "Engine channel" controller: value 0 = the chain's channel, N = MIDI channel N
+    engine_midi_chan_labels = ["Chain"] + [str(i) for i in range(1, 17)]
+
+    def add_engine_midi_chan_ctrl(self):
+        """Add the "Engine channel" controller to the MIDI Controllers page (a page of its own if there is none or
+        it's full; the MIDI Controllers pages go after the plugin's own, midi_ctrl_screens_last): the chain's MIDI channel is translated to it, e.g. to play a multitimbral plugin's part.
+        Its default: engine_midi_chan_default()."""
+        value = self.engine_midi_chan_default()
+        # Copies: the lists may be a ctrlinfo module's, shared by all its engines
+        self._ctrls = list(self._ctrls or []) + [[ENGINE_MIDI_CHAN_SYMBOL, {
+            'name': "Engine channel",
+            'short_name': "Engine chan",
+            'value_max': self.engine_midi_chan_labels,
+            'value': value,
+            'value_default': value,
+            'midi_autolearn': False
+        }]]
+        self._ctrl_screens = [[name, list(symbols)] for name, symbols in (self._ctrl_screens or [])]
+        for screen in reversed(self._ctrl_screens):
+            if screen[0].startswith('MIDI Controllers'):
+                if len(screen[1]) < 4:
+                    screen[1].append(ENGINE_MIDI_CHAN_SYMBOL)
+                    return
+                break
+        n = sum(1 for screen in self._ctrl_screens if screen[0].startswith('MIDI Controllers'))
+        name = 'MIDI Controllers' if n == 0 else f'MIDI Controllers {n + 1}'
+        self._ctrl_screens.append([name, [ENGINE_MIDI_CHAN_SYMBOL]])
+
+    def midi_ctrl_screens_last(self):
+        """The MIDI Controllers pages (the standard MIDI controllers, the "Engine channel") after the
+        plugin's own pages: its pages come first, and with controller paging 8 the windows of two
+        screens pair the plugin's own pages (zynthian_ctrl_paging), not a leading MIDI page with them"""
+        screens = self._ctrl_screens or []
+        midi = [s for s in screens if s[0].startswith('MIDI Controllers')]
+        if midi:
+            self._ctrl_screens = [s for s in screens if not s[0].startswith('MIDI Controllers')] + midi
+
+    def engine_midi_chan_default(self):
+        """The "Engine channel" controller's default: 0, the chain's channel"""
+        return 0
+
+    def get_bank_list(self, processor=None):
+        bank_list = []
+        for bank_label, info in self.preset_info.items():
+            if info['bank_url'] is None:
+                bank_uri = ""
+            else:
+                bank_uri = str(info['bank_url'])
+            bank_list.append((bank_uri, None, bank_label, None))
+        if len(bank_list) == 0:
+            bank_list.append(("", None, "None", None))
+        return bank_list
+
+    def set_bank(self, processor, bank):
+        return True
+
+    def get_preset_list(self, bank, processor=None):
+        preset_list = []
+        try:
+            for info in self.preset_info[bank[2]]['presets']:
+                title = info['label'].replace("_", " ").strip()
+                preset_list.append([info['url'], None, title, bank[0]])
+        except:
+            preset_list.append(("", None, "", None))
+
+        return preset_list
+
+    def set_preset(self, processor, preset, preload=False):
+        if not preset[0]:
+            return
+        self.proc_cmd(f"preset {preset[0]}")
+        return True
+
+    def cmp_presets(self, preset1, preset2):
+        try:
+            if preset1[0] == preset2[0]:
+                return True
+            else:
+                return False
+        except:
+            return False
+
+    def preset_exists(self, bank, preset_name):
+        # TODO: This would be more robust using URI but that is created dynamically by save_preset()
+        if not bank or bank[2] not in self.preset_info:
+            return False
+        try:
+            for preset in self.preset_info[bank[2]]['presets']:
+                if preset['label'] == preset_name:
+                    return True
+        except Exception as e:
+            logging.error(e)
+        return False
+
+    def save_preset(self, bank, preset_name):
+        if not bank:
+            self.save_bank = ["", None, "None", None]
+        else:
+            self.save_bank = bank
+
+        # Reset save_uri
+        self.save_preset_uri = None
+        self.save_preset_failed = False
+        # Send "save preset" command to jalv
+        if self.save_bank[0]:
+            cmd = f"save preset {self.save_bank[0]},{preset_name}"
+        else:
+            cmd = f"save preset {preset_name}"
+        #logging.debug(f"SAVE PRESET COMMAND => {cmd}")
+        self.proc_cmd(cmd)
+        # Wait for save preset feedback
+        i = 0
+        while i < 20 and self.save_preset_uri is None and not self.save_preset_failed:
+            sleep(0.1)
+            i += 1
+        return self.save_preset_uri
+
+    # ---------------------------------------------------------------------------
+    # Plugin state in snapshots (docs/snapshot-plugin-state.md)
+    # ---------------------------------------------------------------------------
+
+    STATE_CMD_TIMEOUT = 10
+    STATE_FILE = "state.ttl"  # what "save state" writes the plugin's state into (jalv: an LV2 state bundle's)
+    STATE_FILES_MAX_SIZE = 16 * 1024 * 1024  # Larger states (e.g. samples) aren't saved
+
+    def state_cmd(self, cmd):
+        """Run jalv's "save state" / "load state" and wait for its reply: a "#STA>" line for this
+        command ("saved DIR", "loaded FILE", "error save state: REASON", ...). Other output
+        ("error: ..." lines of other commands) doesn't end the wait.
+
+        Returns : the reply, or None (no jalv, or no reply in STATE_CMD_TIMEOUT)
+        """
+        if not self.proc:
+            return None
+        self.state_cmd_pending = " ".join(cmd.split(" ", 2)[:2])
+        self.state_cmd_result = None
+        self.state_cmd_done.clear()
+        self.proc_cmd(cmd)
+        if not self.state_cmd_done.wait(self.STATE_CMD_TIMEOUT):
+            self.state_cmd_done.set()
+            logging.error(f"jalv {self.jackname}: no reply to '{cmd}'")
+        self.state_cmd_pending = None
+        return self.state_cmd_result
+
+    def state_plugin_id(self):
+        """The plugin a state of get_plugin_state() is of (its "plugin")"""
+        return self.plugin_url
+
+    def get_plugin_state(self, processor):
+        """The plugin's LV2 state (state:interface) for a snapshot: the bundle jalv's "save state"
+        writes (manifest.ttl, state.ttl, files the plugin adds), its files' contents embedded.
+
+        Returns : {"plugin": URI, "files": {name: text or {"base64": data}}} or None (no state)
+        """
+        if not self.has_lv2_state:
+            return None
+        tmp = tempfile.mkdtemp(prefix="zynthian-lv2state-")
+        try:
+            res = self.state_cmd(f"save state {tmp}")
+            if not res or not res.startswith("saved "):
+                if res:
+                    logging.error(f"jalv {self.jackname}: can't save the plugin state => {res}")
+                return None
+            files = {}
+            size = 0
+            for root, dirs, fnames in os.walk(tmp):
+                for fname in sorted(fnames):
+                    fpath = os.path.join(root, fname)
+                    rpath = os.path.relpath(fpath, tmp)
+                    size += os.path.getsize(fpath)
+                    if size > self.STATE_FILES_MAX_SIZE:
+                        logging.error(f"{processor.get_basepath()}: plugin state larger than"
+                                      f" {self.STATE_FILES_MAX_SIZE} bytes => not saved")
+                        return None
+                    with open(fpath, "rb") as fh:
+                        data = fh.read()
+                    try:
+                        files[rpath] = data.decode("utf-8")
+                    except UnicodeDecodeError:
+                        files[rpath] = {"base64": base64.b64encode(data).decode("ascii")}
+            if self.STATE_FILE not in files:
+                return None
+            return {"plugin": self.state_plugin_id(), "files": files}
+        except Exception as e:
+            logging.error(f"{processor.get_basepath()}: can't get the plugin state => {e}")
+            return None
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def set_plugin_state(self, processor, lv2_state):
+        """Restore a plugin state saved by get_plugin_state()
+
+        Returns : True if restored
+        """
+        try:
+            if lv2_state.get("plugin") != self.state_plugin_id():
+                logging.warning(f"{processor.get_basepath()}: plugin state of another plugin"
+                                f" ({lv2_state.get('plugin')}) => ignored")
+                return False
+            files = lv2_state["files"]
+            if self.STATE_FILE not in files:
+                return False
+            # One directory per jalv instance, kept until the next restore: plugins may refer to
+            # their files in it
+            dpath = os.path.join(tempfile.gettempdir(), "zynthian-lv2state", self.jackname)
+            shutil.rmtree(dpath, ignore_errors=True)
+            for rpath, data in files.items():
+                fpath = os.path.normpath(os.path.join(dpath, rpath))
+                if not fpath.startswith(dpath + os.sep):
+                    logging.warning(f"{processor.get_basepath()}: plugin state file '{rpath}' outside its bundle => ignored")
+                    continue
+                os.makedirs(os.path.dirname(fpath), exist_ok=True)
+                if isinstance(data, dict):
+                    data = base64.b64decode(data["base64"])
+                else:
+                    data = data.encode("utf-8")
+                with open(fpath, "wb") as fh:
+                    fh.write(data)
+            res = self.state_cmd(f"load state {dpath}")
+            if res and res.startswith("loaded "):
+                return True
+            if res:
+                logging.error(f"jalv {self.jackname}: can't load the plugin state => {res}")
+        except Exception as e:
+            logging.error(f"{processor.get_basepath()}: can't restore the plugin state => {e}")
+        return False
+
     # Timed automation (docs/modulation.md "Timed automation"): a shared memory area per jalv
     # (zynlibs/zyntpi, jalv's tpi.h) for timed and ramped values, written by the modulation tick
     # and the modulation renderer (zynmod, docs/zynmod.md: its own ring). jalv gets it as an
@@ -1263,6 +1517,7 @@ class zynthian_engine_jalv_base(zynthian_engine):
     tpi_generation = 0          # counts the areas: a restarted jalv has a new one
     tpi_order_port = None       # jalv's order port (automation_in), while it has one
     jalv_automation_support = {}  # The automation options a jalv binary has (a set), indexed by binary
+    automation_programs = ("jalv", "jalv.gtk3")  # the host programs with timed automation (not jalv.qt5)
 
     def jalv_automation_options(self):
         """The automation options of this jalv binary: a set of "--automation-fd", "--automation-order" """
@@ -1291,7 +1546,7 @@ class zynthian_engine_jalv_base(zynthian_engine):
         the option, libzyntpi loads"""
         if os.environ.get("ZYNTHIAN_MODULATION_TIMED", "1") == "0":
             return False
-        if os.path.basename(self.command[0]) not in ("jalv", "jalv.gtk3"):
+        if os.path.basename(self.command[0]) not in self.automation_programs:
             return False
         return self.jalv_has_automation_option() and zyntpi.load_lib() is not None
 
@@ -1558,42 +1813,9 @@ class zynthian_engine_jalv(zynthian_engine_jalv_base):
         }
     }
 
-    # Labels of the "Engine channel" controller: value 0 = the chain's channel, N = MIDI channel N
-    engine_midi_chan_labels = ["Chain"] + [str(i) for i in range(1, 17)]
-
-    def add_engine_midi_chan_ctrl(self):
-        """Add the "Engine channel" controller to the MIDI Controllers page (a page of its own if there is none or
-        it's full; the MIDI Controllers pages go after the plugin's own, midi_ctrl_screens_last): the chain's MIDI channel is translated to it, e.g. to play a multitimbral plugin's part.
-        The dsp56300 plugins (Osirus, ...) default to channel 1, the channel they play on."""
-        value = 1 if self.plugin_name in self.dsp56300_plugins else 0
-        # Copies: the lists may be a ctrlinfo module's, shared by all its engines
-        self._ctrls = list(self._ctrls or []) + [[ENGINE_MIDI_CHAN_SYMBOL, {
-            'name': "Engine channel",
-            'short_name': "Engine chan",
-            'value_max': self.engine_midi_chan_labels,
-            'value': value,
-            'value_default': value,
-            'midi_autolearn': False
-        }]]
-        self._ctrl_screens = [[name, list(symbols)] for name, symbols in (self._ctrl_screens or [])]
-        for screen in reversed(self._ctrl_screens):
-            if screen[0].startswith('MIDI Controllers'):
-                if len(screen[1]) < 4:
-                    screen[1].append(ENGINE_MIDI_CHAN_SYMBOL)
-                    return
-                break
-        n = sum(1 for screen in self._ctrl_screens if screen[0].startswith('MIDI Controllers'))
-        name = 'MIDI Controllers' if n == 0 else f'MIDI Controllers {n + 1}'
-        self._ctrl_screens.append([name, [ENGINE_MIDI_CHAN_SYMBOL]])
-
-    def midi_ctrl_screens_last(self):
-        """The MIDI Controllers pages (the standard MIDI controllers, the "Engine channel") after the
-        plugin's own pages: its pages come first, and with controller paging 8 the windows of two
-        screens pair the plugin's own pages (zynthian_ctrl_paging), not a leading MIDI page with them"""
-        screens = self._ctrl_screens or []
-        midi = [s for s in screens if s[0].startswith('MIDI Controllers')]
-        if midi:
-            self._ctrl_screens = [s for s in screens if not s[0].startswith('MIDI Controllers')] + midi
+    def engine_midi_chan_default(self):
+        """The dsp56300 plugins (Osirus, ...) default to channel 1, the channel they play on"""
+        return 1 if self.plugin_name in self.dsp56300_plugins else 0
 
     # ----------------------------------------------------------------------------
     # ZynAPI variables
@@ -1607,21 +1829,7 @@ class zynthian_engine_jalv(zynthian_engine_jalv_base):
 
     def __init__(self, eng_code, state_manager, dryrun=False, jackname=None):
         zynthian_engine.__init__(self, state_manager)
-
-        self.proc_poll_thread = None
-        self.restart_lock = RLock()  # Serializes restarting (crash recovery) and stopping jalv
-        self.restart_times = deque()  # monotonic() of the recent automatic restarts
-
-        self.save_bank = None
-        self.save_preset_uri = None
-
-        # Plugin state (snapshots): see get_plugin_state()
-        self.has_lv2_state = False
-        self.state_cmd_done = Event()
-        self.state_cmd_done.set()
-        self.state_cmd_result = None
-        self.state_cmd_pending = None  # "save state" / "load state" while state_cmd() waits
-        self.save_preset_failed = False
+        self.init_host_state()
 
         if state_manager:
             self.eng_info = self.chain_manager.engine_info[eng_code]
@@ -1950,21 +2158,6 @@ class zynthian_engine_jalv(zynthian_engine_jalv_base):
     # Bank Managament
     # ----------------------------------------------------------------------------
 
-    def get_bank_list(self, processor=None):
-        bank_list = []
-        for bank_label, info in self.preset_info.items():
-            if info['bank_url'] is None:
-                bank_uri = ""
-            else:
-                bank_uri = str(info['bank_url'])
-            bank_list.append((bank_uri, None, bank_label, None))
-        if len(bank_list) == 0:
-            bank_list.append(("", None, "None", None))
-        return bank_list
-
-    def set_bank(self, processor, bank):
-        return True
-
     def get_user_bank_urid(self, bank_name):
         return "file://{}/presets/lv2/{}.presets.lv2/{}".format(self.my_data_dir,
                                                                 zynthian_engine_jalv.sanitize_text(self.plugin_name),
@@ -2040,174 +2233,8 @@ class zynthian_engine_jalv(zynthian_engine_jalv_base):
     # Preset Management
     # ----------------------------------------------------------------------------
 
-    def get_preset_list(self, bank, processor=None):
-        preset_list = []
-        try:
-            for info in self.preset_info[bank[2]]['presets']:
-                title = info['label'].replace("_", " ").strip()
-                preset_list.append([info['url'], None, title, bank[0]])
-        except:
-            preset_list.append(("", None, "", None))
-
-        return preset_list
-
-    def set_preset(self, processor, preset, preload=False):
-        if not preset[0]:
-            return
-        self.proc_cmd(f"preset {preset[0]}")
-        return True
-
-    def cmp_presets(self, preset1, preset2):
-        try:
-            if preset1[0] == preset2[0]:
-                return True
-            else:
-                return False
-        except:
-            return False
-
     def is_preset_user(self, preset):
         return isinstance(preset[0], str) and preset[0].startswith(f"file://{self.my_data_dir}/presets/lv2/")
-
-    def preset_exists(self, bank, preset_name):
-        # TODO: This would be more robust using URI but that is created dynamically by save_preset()
-        if not bank or bank[2] not in self.preset_info:
-            return False
-        try:
-            for preset in self.preset_info[bank[2]]['presets']:
-                if preset['label'] == preset_name:
-                    return True
-        except Exception as e:
-            logging.error(e)
-        return False
-
-    def save_preset(self, bank, preset_name):
-        if not bank:
-            self.save_bank = ["", None, "None", None]
-        else:
-            self.save_bank = bank
-
-        # Reset save_uri
-        self.save_preset_uri = None
-        self.save_preset_failed = False
-        # Send "save preset" command to jalv
-        if self.save_bank[0]:
-            cmd = f"save preset {self.save_bank[0]},{preset_name}"
-        else:
-            cmd = f"save preset {preset_name}"
-        #logging.debug(f"SAVE PRESET COMMAND => {cmd}")
-        self.proc_cmd(cmd)
-        # Wait for save preset feedback
-        i = 0
-        while i < 20 and self.save_preset_uri is None and not self.save_preset_failed:
-            sleep(0.1)
-            i += 1
-        return self.save_preset_uri
-
-    # ---------------------------------------------------------------------------
-    # Plugin state in snapshots (docs/snapshot-plugin-state.md)
-    # ---------------------------------------------------------------------------
-
-    STATE_CMD_TIMEOUT = 10
-    STATE_FILES_MAX_SIZE = 16 * 1024 * 1024  # Larger states (e.g. samples) aren't saved
-
-    def state_cmd(self, cmd):
-        """Run jalv's "save state" / "load state" and wait for its reply: a "#STA>" line for this
-        command ("saved DIR", "loaded FILE", "error save state: REASON", ...). Other output
-        ("error: ..." lines of other commands) doesn't end the wait.
-
-        Returns : the reply, or None (no jalv, or no reply in STATE_CMD_TIMEOUT)
-        """
-        if not self.proc:
-            return None
-        self.state_cmd_pending = " ".join(cmd.split(" ", 2)[:2])
-        self.state_cmd_result = None
-        self.state_cmd_done.clear()
-        self.proc_cmd(cmd)
-        if not self.state_cmd_done.wait(self.STATE_CMD_TIMEOUT):
-            self.state_cmd_done.set()
-            logging.error(f"jalv {self.jackname}: no reply to '{cmd}'")
-        self.state_cmd_pending = None
-        return self.state_cmd_result
-
-    def get_plugin_state(self, processor):
-        """The plugin's LV2 state (state:interface) for a snapshot: the bundle jalv's "save state"
-        writes (manifest.ttl, state.ttl, files the plugin adds), its files' contents embedded.
-
-        Returns : {"plugin": URI, "files": {name: text or {"base64": data}}} or None (no state)
-        """
-        if not self.has_lv2_state:
-            return None
-        tmp = tempfile.mkdtemp(prefix="zynthian-lv2state-")
-        try:
-            res = self.state_cmd(f"save state {tmp}")
-            if not res or not res.startswith("saved "):
-                if res:
-                    logging.error(f"jalv {self.jackname}: can't save the plugin state => {res}")
-                return None
-            files = {}
-            size = 0
-            for root, dirs, fnames in os.walk(tmp):
-                for fname in sorted(fnames):
-                    fpath = os.path.join(root, fname)
-                    rpath = os.path.relpath(fpath, tmp)
-                    size += os.path.getsize(fpath)
-                    if size > self.STATE_FILES_MAX_SIZE:
-                        logging.error(f"{processor.get_basepath()}: plugin state larger than"
-                                      f" {self.STATE_FILES_MAX_SIZE} bytes => not saved")
-                        return None
-                    with open(fpath, "rb") as fh:
-                        data = fh.read()
-                    try:
-                        files[rpath] = data.decode("utf-8")
-                    except UnicodeDecodeError:
-                        files[rpath] = {"base64": base64.b64encode(data).decode("ascii")}
-            if "state.ttl" not in files:
-                return None
-            return {"plugin": self.plugin_url, "files": files}
-        except Exception as e:
-            logging.error(f"{processor.get_basepath()}: can't get the plugin state => {e}")
-            return None
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-
-    def set_plugin_state(self, processor, lv2_state):
-        """Restore a plugin state saved by get_plugin_state()
-
-        Returns : True if restored
-        """
-        try:
-            if lv2_state.get("plugin") != self.plugin_url:
-                logging.warning(f"{processor.get_basepath()}: plugin state of another plugin"
-                                f" ({lv2_state.get('plugin')}) => ignored")
-                return False
-            files = lv2_state["files"]
-            if "state.ttl" not in files:
-                return False
-            # One directory per jalv instance, kept until the next restore: plugins may refer to
-            # their files in it
-            dpath = os.path.join(tempfile.gettempdir(), "zynthian-lv2state", self.jackname)
-            shutil.rmtree(dpath, ignore_errors=True)
-            for rpath, data in files.items():
-                fpath = os.path.normpath(os.path.join(dpath, rpath))
-                if not fpath.startswith(dpath + os.sep):
-                    logging.warning(f"{processor.get_basepath()}: plugin state file '{rpath}' outside its bundle => ignored")
-                    continue
-                os.makedirs(os.path.dirname(fpath), exist_ok=True)
-                if isinstance(data, dict):
-                    data = base64.b64decode(data["base64"])
-                else:
-                    data = data.encode("utf-8")
-                with open(fpath, "wb") as fh:
-                    fh.write(data)
-            res = self.state_cmd(f"load state {dpath}")
-            if res and res.startswith("loaded "):
-                return True
-            if res:
-                logging.error(f"jalv {self.jackname}: can't load the plugin state => {res}")
-        except Exception as e:
-            logging.error(f"{processor.get_basepath()}: can't restore the plugin state => {e}")
-        return False
 
     # Currently not used
     def add_preset(self, preset_uri, preset_name):

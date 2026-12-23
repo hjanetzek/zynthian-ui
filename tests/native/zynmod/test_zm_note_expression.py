@@ -112,8 +112,8 @@ def test_per_voice_plain_input_parity(offline):
 
 
 def test_per_voice_mpe_input_parity(offline):
-    """MPE input (lower zone, set): members 1..5 (range 48; member 3's set to 24 by RPN 0), the master's
-    bend (range 2), pressure and CC74 added to every voice"""
+    """MPE input (lower zone, set): members 1..5 (range 48; set to 24 by an RPN 0 on member 3: every member's, MPE
+    1.0 §2.4), the master's bend (range 2), pressure and CC74 added to every voice"""
     r = offline
     x, srcs = per_voice(r, 4, input="mpe")
     cycles = 24

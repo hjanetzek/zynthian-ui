@@ -288,6 +288,20 @@ def test_plain_input_bend_follows_its_notes_voices(offline):
         assert v == pytest.approx(2.0 * 8191 / 8192, abs=48 / 8192)
 
 
+def test_a_members_rpn0_sets_its_zones_member_range(offline):
+    """MPE input (lower zone): an RPN 0 of 24 semitones on member channel 3 sets every member channel's input range
+    (MPE 1.0 §2.4, zynmpe's mpe_zones_cc), so member 2's bend +2048 of 8192 is 6 semitones (not 12 of 48): the
+    synth's member channel bends 6 of its 48"""
+    r = offline
+    x = expander(r, voices=2, input="mpe")
+    r.commit()
+    events = {5: [b"\xb2\x65\x00", b"\xb2\x64\x00", b"\xb2\x06\x18", b"\xb2\x26\x00"],
+              10: [b"\x91\x3c\x64"], 300: [b"\xe1\x00\x50"]}
+    out, _ = run(r, x, 2, events=events)
+    bends = [bend_semis(d) for f, d in out if f >= 300 and d[0] == 0xE1]
+    assert bends and bends[-1] == pytest.approx(6.0, abs=48 / 8192)
+
+
 def lfo_setup(r, x, rate=3.0, retrigger=1, phase=0, shape=0, polarity=0):
     z = r.add_zm("LFO")
     for sym, v in (("rate", rate), ("retrigger", retrigger), ("phase", phase), ("shape", shape),

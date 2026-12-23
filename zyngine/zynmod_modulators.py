@@ -527,8 +527,8 @@ class ExpanderInput:
     gate) and "expr" events (a voice's incoming bend, pressure and timbre: its channel's at its note on
     and when they change while it sounds; an MPE master's to every voice). mpe: the input's channel 0
     is an MPE master (lower zone; set, not read from an MCM); bend ranges: a plain channel's (and the
-    master's) and an MPE member channel's, an RPN 0 sets its channel's. For the parity tests; the
-    expander itself runs natively only."""
+    master's) and an MPE member channel's, an RPN 0 sets its channel's (a member's: every member
+    channel's). For the parity tests; the expander itself runs natively only."""
 
     def __init__(self, voices=4, legato=False, mpe=False, bend_range=2.0, mpe_bend_range=48.0, retrigger=False):
         self.allocator = PolyAllocator(voices, legato, retrigger)
@@ -538,6 +538,12 @@ class ExpanderInput:
         self.ch_val = [[0.0, 0.0, TIMBRE_REST] for _ in range(16)]
         self.bend_range = [mpe_bend_range if mpe and c != 0 else bend_range for c in range(16)]
         self.rpn = [[127, 127] for _ in range(16)]
+
+    def _set_bend_range(self, chan, semis):
+        """RPN 0: a member's sets every member channel's (MPE 1.0 §2.4, zynmpe's mpe_zones_cc), the master's or a
+        plain channel's its own"""
+        for c in range(1, 16) if self.mpe and chan != 0 else (chan,):
+            self.bend_range[c] = semis
 
     def _pressure(self, voice, p):
         return VoiceEvent("pressure", voice, value=max(0, min(127, int(round(p * 127.0)))))
@@ -625,9 +631,9 @@ class ExpanderInput:
             elif d1 in (98, 99):
                 rpn[0] = rpn[1] = 127
             elif d1 == 6 and rpn == [0, 0]:
-                self.bend_range[chan] = float(d2)
+                self._set_bend_range(chan, float(d2))
             elif d1 == 38 and rpn == [0, 0]:
-                self.bend_range[chan] = math.floor(self.bend_range[chan]) + d2 / 100.0
+                self._set_bend_range(chan, math.floor(self.bend_range[chan]) + d2 / 100.0)
         return []
 
 

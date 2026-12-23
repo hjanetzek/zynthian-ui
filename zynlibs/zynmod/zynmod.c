@@ -1762,7 +1762,7 @@ static void x_input_event(rt_exp_state* x, int slot, uint32_t f, const uint8_t* 
             x_out(x, slot, f, 0, NULL, size, d);
     } else if (pass == MPE_PASS_MASTER) {
         uint8_t m[3];
-        int ms = mpe_pass_master(d, size, m);
+        int ms = mpe_pass_master(d, size, mpe_encode_master(&x->enc), m);
         x_out3(x, slot, f, 0, m[0], m[1], m[2], ms);
     }
 }
@@ -1945,7 +1945,7 @@ static void x_ends(const table* t, int xi, rt_exp_state* x, int slot, uint64_t f
         atomic_fetch_add_explicit(kind == ZYNMOD_END_TIMEOUT ? &xs_end_timeouts[slot] : &xs_ends_in[slot], 1,
                                   memory_order_relaxed);
         /* the voice of the member channel, the oldest note of the key sent there without an end */
-        int v = c - 1, i = -1;
+        int v = mpe_encode_voice_of(&x->enc, (uint8_t)c), i = -1;
         if (v >= 0 && v < x->voices)
             for (int j = 0; j < x->oq_n[v] && i < 0; ++j)
                 if (x->oq_key[v][j] == key)
@@ -2315,7 +2315,7 @@ static void x_chunk_output(const table* t, int xi, uint32_t o, uint32_t n, uint6
                     xvals[d][i] = rest;
             }
         }
-        uint8_t ch = (uint8_t)((v + 1) & 0x0F);
+        uint8_t ch = mpe_encode_chan(&x->enc, v);
         for (uint32_t i = 0; i < n; ++i) {
             uint32_t F = o + i;
             uint32_t chg = 0;

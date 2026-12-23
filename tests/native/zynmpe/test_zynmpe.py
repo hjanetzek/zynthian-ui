@@ -68,7 +68,8 @@ def test_the_unit_tests_pass(tmp_path, sanitizer):
 def test_the_headers_work_from_cxx_and_the_parts_play_an_mpe_synth(tmp_path):
     """C++17 includes every header and links the C objects; an MPE controller's MCM, note, bend and note off reach
     the synth as the setup, the note on its member channel (the first voice: channel 2), its starting bend (centred),
-    its bend (+24 of 48 semitones) and its note off"""
+    its bend (+24 of 48 semitones) and its note off; the same from an upper-zone controller to an upper-zone synth
+    (the MCM on 16, RPN 0 24 on its members, the note on member channel 15, the bend scaled to 24 semitones)"""
     objs = []
     for s in SOURCES:
         o = tmp_path / s.replace(".c", ".o")
@@ -81,12 +82,20 @@ def test_the_headers_work_from_cxx_and_the_parts_play_an_mpe_synth(tmp_path):
                                capture_output=True, text=True))
     res = run(exe)
     assert res.returncode == 0, res.stderr
+    rpn0 = lambda ch, semis: [f"b{ch:x} 65 00", f"b{ch:x} 64 00", f"b{ch:x} 06 {semis:02x}", f"b{ch:x} 26 00",
+                              f"b{ch:x} 65 7f", f"b{ch:x} 64 7f"]
     assert res.stdout.splitlines() == [
-        "zones 15",
+        "lower zones 15 events 1",                                      # the controller's MCM: one zones event
         "b0 65 00", "b0 64 06", "b0 06 02", "b0 65 7f", "b0 64 7f",     # the MCM: 2 member channels, the null RPN
         "91 3c 64", "e1 00 40",                                         # the note on voice 0, its starting bend
         "e1 00 60",                                                     # its bend: +24 of 48
         "81 3c 00",                                                     # its note off
+        "upper zones 3840 events 1",                                    # the upper zone of 15 (15 << 8)
+        "bf 65 00", "bf 64 06", "bf 06 02", "bf 65 7f", "bf 64 7f",     # the MCM on 16
+        *rpn0(0xF, 2), *rpn0(0xE, 24), *rpn0(0xD, 24),                  # RPN 0: the master 2, members 15, 14 24
+        "9e 3c 64", "ee 00 40",                                         # the note on voice 0: member channel 15
+        "ee 7f 7f",                                                     # its bend: +24 over 24 (the top)
+        "8e 3c 00",                                                     # its note off
     ]
 
 

@@ -1,7 +1,7 @@
 /* zynmpe's unit tests (tests/native/zynmpe/test_zynmpe.py builds and runs them, plain and under ASan + UBSan):
  * mpe_zones (set, modes, MCM learning and overlaps, RPN 0, marks), mpe_decode (ids and stand-ins, expression, master
  * values and their replay, the pass rules, MPE_DEC_NOTES' notes and sustain), mpe_alloc (steal order, ids, ends),
- * mpe_encode (the setup, notes and choke, bend scaling). Prints "ok N" and exits 0, else each failed check. */
+ * mpe_encode (the setup, notes and choke, bend scaling, the upper zone). Prints "ok N" and exits 0, else each failed check. */
 
 #include <math.h>
 #include <stdio.h>
@@ -24,8 +24,9 @@ static int checks, failed;
     } while (0)
 #define NEAR(a, b) (fabs((a) - (b)) < 1e-9)
 
+/* (the kind; the change bits: test_zones_changes) */
 static void cc(mpe_zones* z, uint8_t ch, uint8_t num, uint8_t val, int expect) {
-    CHECK(mpe_zones_cc(z, ch, num, val) == expect);
+    CHECK(MPE_CC_KIND(mpe_zones_cc(z, ch, num, val)) == expect);
 }
 
 static void mcm(mpe_zones* z, uint8_t ch, uint8_t members) {
@@ -107,23 +108,83 @@ static void test_zones_mcm_learning_and_overlaps(void) {
     cc(&z, 0, 7, 100, MPE_CC_OTHER);
 }
 
+static void rpn0(mpe_zones* z, uint8_t ch, uint8_t semis) {
+    cc(z, ch, 101, 0, MPE_CC_RPN);
+    cc(z, ch, 100, 0, MPE_CC_RPN);
+    cc(z, ch, 6, semis, MPE_CC_RPN);
+}
+
 static void test_zones_rpn0_bend_range(void) {
     mpe_zones z;
     mpe_zones_init(&z, 2.0, 48.0);
     mpe_zones_set(&z, 15, 0);
-    cc(&z, 3, 101, 0, MPE_CC_RPN);
-    cc(&z, 3, 100, 0, MPE_CC_RPN);
-    cc(&z, 3, 6, 24, MPE_CC_RPN);
-    CHECK(NEAR(z.bend_range[3], 24.0));
+    /* a member's RPN 0: every member channel of its zone (MPE 1.0 §2.4), not the master */
+    rpn0(&z, 3, 24);
+    for (int c = 1; c < 16; ++c)
+        CHECK(NEAR(z.bend_range[c], 24.0));
+    CHECK(NEAR(z.bend_range[0], 2.0));
     cc(&z, 3, 38, 50, MPE_CC_RPN);
-    CHECK(NEAR(z.bend_range[3], 24.5));
-    cc(&z, 3, 38, 25, MPE_CC_RPN);
-    CHECK(NEAR(z.bend_range[3], 24.25));
-    CHECK(NEAR(z.bend_range[4], 48.0));
+    CHECK(NEAR(z.bend_range[3], 24.5) && NEAR(z.bend_range[15], 24.5) && NEAR(z.bend_range[1], 24.5));
+    cc(&z, 9, 101, 0, MPE_CC_RPN);
+    cc(&z, 9, 100, 0, MPE_CC_RPN);
+    cc(&z, 9, 38, 25, MPE_CC_RPN);
+    CHECK(NEAR(z.bend_range[3], 24.25) && NEAR(z.bend_range[9], 24.25) && NEAR(z.bend_range[0], 2.0));
+    /* the master's: its own */
+    rpn0(&z, 0, 7);
+    CHECK(NEAR(z.bend_range[0], 7.0) && NEAR(z.bend_range[1], 24.25));
     /* the zones change: the ranges as set */
     z.learn = 1;
     mcm(&z, 0, 14);
-    CHECK(NEAR(z.bend_range[3], 48.0) && NEAR(z.bend_range[15], 2.0));
+    CHECK(NEAR(z.bend_range[3], 48.0) && NEAR(z.bend_range[0], 2.0) && NEAR(z.bend_range[15], 2.0));
+    /* both zones: a member's RPN 0 is its zone's only; the upper master's its own */
+    mpe_zones_set(&z, 5, 9);
+    rpn0(&z, 2, 12);
+    for (int c = 1; c <= 5; ++c)
+        CHECK(NEAR(z.bend_range[c], 12.0));
+    for (int c = 6; c < 15; ++c)
+        CHECK(NEAR(z.bend_range[c], 48.0));
+    rpn0(&z, 14, 36);
+    CHECK(NEAR(z.bend_range[6], 36.0) && NEAR(z.bend_range[14], 36.0) && NEAR(z.bend_range[5], 12.0));
+    CHECK(NEAR(z.bend_range[15], 2.0) && NEAR(z.bend_range[0], 2.0));
+    rpn0(&z, 15, 3);
+    CHECK(NEAR(z.bend_range[15], 3.0) && NEAR(z.bend_range[14], 36.0) && NEAR(z.bend_range[0], 2.0));
+    /* a plain channel's: its own */
+    mpe_zones_set(&z, 4, 0);
+    rpn0(&z, 9, 5);
+    CHECK(NEAR(z.bend_range[9], 5.0) && NEAR(z.bend_range[10], 2.0) && NEAR(z.bend_range[3], 48.0));
+}
+
+/* mpe_zones_cc's change bits: ZONES on an MCM that changes the zones, RANGE on a data entry that changes a range */
+static void test_zones_changes(void) {
+    mpe_zones z;
+    mpe_zones_init(&z, 2.0, 48.0);
+    z.learn = 1;
+    CHECK(mpe_zones_cc(&z, 0, 101, 0) == MPE_CC_RPN && mpe_zones_cc(&z, 0, 100, 6) == MPE_CC_RPN);
+    CHECK(mpe_zones_cc(&z, 0, 6, 15) == (MPE_CC_MCM | MPE_CC_ZONES | MPE_CC_RANGE));
+    CHECK(mpe_zones_cc(&z, 0, 6, 15) == MPE_CC_MCM);                /* the same zones and ranges */
+    CHECK(mpe_zones_cc(&z, 15, 101, 0) == MPE_CC_RPN && mpe_zones_cc(&z, 15, 100, 6) == MPE_CC_RPN);
+    CHECK(mpe_zones_cc(&z, 15, 6, 4) == (MPE_CC_MCM | MPE_CC_ZONES | MPE_CC_RANGE));   /* 11 + 4: 12..15 masters */
+    /* an MCM that keeps the zones but resets a range RPN 0 set */
+    rpn0(&z, 2, 24);
+    CHECK(mpe_zones_cc(&z, 0, 101, 0) == MPE_CC_RPN && mpe_zones_cc(&z, 0, 100, 6) == MPE_CC_RPN);
+    CHECK(mpe_zones_cc(&z, 0, 6, 10) == (MPE_CC_MCM | MPE_CC_RANGE));
+    /* not learning, or on another channel: no change */
+    z.learn = 0;
+    CHECK(mpe_zones_cc(&z, 0, 6, 3) == MPE_CC_MCM && z.lower_members == 10);
+    z.learn = 1;
+    CHECK(mpe_zones_cc(&z, 4, 101, 0) == MPE_CC_RPN && mpe_zones_cc(&z, 4, 100, 6) == MPE_CC_RPN);
+    CHECK(mpe_zones_cc(&z, 4, 6, 3) == MPE_CC_MCM);
+    /* RPN 0: a change, then the same again none; its cents */
+    CHECK(mpe_zones_cc(&z, 3, 101, 0) == MPE_CC_RPN && mpe_zones_cc(&z, 3, 100, 0) == MPE_CC_RPN);
+    CHECK(mpe_zones_cc(&z, 3, 6, 24) == (MPE_CC_RPN | MPE_CC_RANGE));
+    CHECK(mpe_zones_cc(&z, 3, 6, 24) == MPE_CC_RPN);
+    CHECK(mpe_zones_cc(&z, 5, 101, 0) == MPE_CC_RPN && mpe_zones_cc(&z, 5, 100, 0) == MPE_CC_RPN);
+    CHECK(mpe_zones_cc(&z, 5, 6, 24) == MPE_CC_RPN);                /* (the zone's members have it already) */
+    CHECK(mpe_zones_cc(&z, 3, 38, 50) == (MPE_CC_RPN | MPE_CC_RANGE));
+    /* other RPN traffic and other CCs: none */
+    CHECK(mpe_zones_cc(&z, 3, 101, 0) == MPE_CC_RPN && mpe_zones_cc(&z, 3, 100, 1) == MPE_CC_RPN);
+    CHECK(mpe_zones_cc(&z, 3, 6, 64) == MPE_CC_RPN);
+    CHECK(mpe_zones_cc(&z, 3, 7, 100) == MPE_CC_OTHER);
 }
 
 static void test_zones_marks(void) {
@@ -241,13 +302,17 @@ static void test_decode_expression_and_pass(void) {
     CHECK(n == 0 && pass == MPE_PASS_NONE && mpe_zones_get(&d.zones) == 15);
     d.zones.learn = 1;
     n = decode(&d, 0xB0, 6, 4, 0, e, &pass);
-    CHECK(n == 0 && pass == MPE_PASS_NONE && mpe_zones_get(&d.zones) == 4);
-    /* RPN 0 on a member: its bend range */
+    CHECK(n == 1 && e[0].kind == MPE_EV_ZONES && pass == MPE_PASS_NONE && mpe_zones_get(&d.zones) == 4);
+    /* RPN 0 on a member: its zone's members' bend range (MPE 1.0 §2.4) */
     decode(&d, 0xB2, 101, 0, 0, e, NULL);
     decode(&d, 0xB2, 100, 0, 0, e, NULL);
     decode(&d, 0xB2, 6, 12, 0, e, NULL);
     decode(&d, 0xE2, 0, 0x60, 0, e, NULL);
     CHECK(NEAR(e[0].value, 6.0));
+    decode(&d, 0xE4, 0, 0x60, 0, e, NULL);
+    CHECK(NEAR(e[0].value, 6.0));
+    decode(&d, 0xE0, 0, 0x60, 0, e, NULL);          /* (the master keeps its 2) */
+    CHECK(NEAR(e[0].value, 1.0));
     /* system messages and short ones: as they are */
     uint8_t clk = 0xF8, sx[4] = {0xF0, 1, 2, 0xF7}, rs[2] = {60, 100};
     CHECK(mpe_decode(&d, &clk, 1, 0, e, &pass) == 0 && pass == MPE_PASS_RAW);
@@ -256,9 +321,10 @@ static void test_decode_expression_and_pass(void) {
     CHECK(mpe_decode(&d, rs, 0, 0, e, &pass) == 0 && pass == MPE_PASS_NONE);
     /* the master channel's message */
     uint8_t out[3], at[2] = {0xD5, 0x90}, pb[3] = {0xE5, 1, 2}, pc[2] = {0xC7, 5};
-    CHECK(mpe_pass_master(at, 2, out) == 2 && out[0] == 0xD0 && out[1] == 0x10 && out[2] == 0);
-    CHECK(mpe_pass_master(pb, 3, out) == 3 && out[0] == 0xE0 && out[1] == 1 && out[2] == 2);
-    CHECK(mpe_pass_master(pc, 2, out) == 2 && out[0] == 0xC0 && out[1] == 5 && out[2] == 0);
+    CHECK(mpe_pass_master(at, 2, 0, out) == 2 && out[0] == 0xD0 && out[1] == 0x10 && out[2] == 0);
+    CHECK(mpe_pass_master(pb, 3, 0, out) == 3 && out[0] == 0xE0 && out[1] == 1 && out[2] == 2);
+    CHECK(mpe_pass_master(pc, 2, 0, out) == 2 && out[0] == 0xC0 && out[1] == 5 && out[2] == 0);
+    CHECK(mpe_pass_master(pb, 3, 15, out) == 3 && out[0] == 0xEF && out[1] == 1 && out[2] == 2);   /* upper */
 }
 
 static int count_kind(const mpe_event* e, int n, int kind) {
@@ -328,9 +394,12 @@ static void test_decode_notes_mode(void) {
     CHECK(e[0].id == 0);                            /* (released already) */
     decode(&d, 0xB5, 64, 0, 0, e, NULL);
     CHECK(d.n_notes == 0);
-    /* all notes off */
+    /* all notes off on a plain channel: its notes only */
     decode(&d, 0x95, 60, 90, 41, e, NULL);
-    decode(&d, 0xB5, 123, 0, 0, e, NULL);
+    decode(&d, 0x96, 61, 90, 42, e, NULL);
+    n = decode(&d, 0xB5, 123, 0, 0, e, NULL);
+    CHECK(n == 1 && e[0].kind == MPE_EV_ALL_OFF && !e[0].master && d.n_notes == 1 && d.n_id[0] == 42);
+    decode(&d, 0xB6, 120, 0, 0, e, NULL);
     CHECK(d.n_notes == 0);
     /* full: the oldest goes; a master's reset of all its zone's notes fits the events */
     mpe_decode_init(&d, MPE_DEC_NOTES, NULL, 0, 2.0, 48.0);
@@ -344,6 +413,82 @@ static void test_decode_notes_mode(void) {
     /* reset: no notes, expression at rest, the zones kept */
     mpe_decode_reset(&d);
     CHECK(d.n_notes == 0 && NEAR(d.ch_val[3][MPE_DIM_TIMBRE], MPE_TIMBRE_REST) && mpe_zones_get(&d.zones) == 15);
+}
+
+/* All notes / sound off with MPE_DEC_NOTES: a member's (or plain) channel's its notes, a master's its zone's */
+static void test_decode_all_off(void) {
+    mpe_decoder d;
+    mpe_event e[MPE_DEC_MAX_EVENTS];
+    int n, pass;
+    mpe_decode_init(&d, MPE_DEC_NOTES, NULL, 0, 2.0, 48.0);
+    mpe_zones_set(&d.zones, 5, 9);                  /* lower: 1, 2..6; upper: 7..15, 16 */
+    decode(&d, 0x91, 60, 90, 1, e, NULL);           /* lower members 2, 3 */
+    decode(&d, 0x92, 61, 90, 2, e, NULL);
+    decode(&d, 0x92, 62, 90, 3, e, NULL);
+    decode(&d, 0x99, 63, 90, 4, e, NULL);           /* upper members 10, 15 */
+    decode(&d, 0x9E, 64, 90, 5, e, NULL);
+    decode(&d, 0x90, 65, 90, 6, e, NULL);           /* the lower master's own note */
+    CHECK(d.n_notes == 6);
+    /* CC 123 on member 3: its two notes */
+    n = decode(&d, 0xB2, 123, 0, 0, e, &pass);
+    CHECK(n == 1 && e[0].kind == MPE_EV_ALL_OFF && e[0].chan == 2 && !e[0].master && pass == MPE_PASS_MASTER);
+    CHECK(d.n_notes == 4 && d.n_id[0] == 1 && d.n_id[1] == 4 && d.n_id[2] == 5 && d.n_id[3] == 6);
+    /* CC 120 on member 15 (an encoder's choke): its note */
+    decode(&d, 0xBE, 120, 0, 0, e, NULL);
+    CHECK(d.n_notes == 3 && d.n_id[2] == 6);
+    /* CC 123 on the upper master: the upper zone's (member 10) */
+    decode(&d, 0x9E, 66, 90, 7, e, NULL);
+    n = decode(&d, 0xBF, 123, 0, 0, e, &pass);
+    CHECK(n == 1 && e[0].master && e[0].zone == 1 && pass == MPE_PASS_MASTER);
+    CHECK(d.n_notes == 2 && d.n_id[0] == 1 && d.n_id[1] == 6);
+    /* CC 120 on the lower master: the lower zone's, its own note too */
+    n = decode(&d, 0xB0, 120, 0, 0, e, NULL);
+    CHECK(n == 1 && e[0].master && e[0].zone == 0 && d.n_notes == 0);
+    /* reset all controllers on a member: its channel only (the others' values and notes stay) */
+    decode(&d, 0x91, 60, 90, 8, e, NULL);
+    decode(&d, 0xE1, 0, 0x60, 0, e, NULL);
+    decode(&d, 0xE2, 0, 0x60, 0, e, NULL);
+    n = decode(&d, 0xB1, 121, 0, 0, e, NULL);
+    CHECK(n == 6 && count_kind(e, n, MPE_EV_EXPR) == 3 && count_kind(e, n, MPE_EV_NOTE_EXPR) == 3);
+    CHECK(NEAR(d.ch_val[1][MPE_DIM_PITCH], 0.0) && NEAR(d.ch_val[2][MPE_DIM_PITCH], 24.0) && d.n_notes == 1);
+}
+
+/* MPE_EV_ZONES: an MCM that changes the zones, an RPN 0 that changes a range; none otherwise */
+static void test_decode_zones_event(void) {
+    mpe_decoder d;
+    mpe_event e[MPE_DEC_MAX_EVENTS];
+    int n, pass;
+    mpe_decode_init(&d, MPE_DEC_NOTES, NULL, 0, 2.0, 48.0);
+    d.zones.learn = 1;
+    CHECK(decode(&d, 0xB0, 101, 0, 0, e, &pass) == 0 && decode(&d, 0xB0, 100, 6, 0, e, &pass) == 0);
+    n = decode(&d, 0xB0, 6, 15, 0, e, &pass);
+    CHECK(n == 1 && e[0].kind == MPE_EV_ZONES && e[0].chan == 0 && pass == MPE_PASS_NONE);
+    CHECK(e[0].changed == (MPE_CC_ZONES | MPE_CC_RANGE) && mpe_zones_get(&d.zones) == 15);
+    CHECK(decode(&d, 0xB0, 6, 15, 0, e, &pass) == 0);   /* the same MCM again: nothing changed */
+    /* the upper zone's MCM */
+    decode(&d, 0xBF, 101, 0, 0, e, NULL);
+    decode(&d, 0xBF, 100, 6, 0, e, NULL);
+    n = decode(&d, 0xBF, 6, 3, 0, e, NULL);
+    CHECK(n == 1 && e[0].kind == MPE_EV_ZONES && e[0].chan == 15 && (e[0].changed & MPE_CC_ZONES));
+    CHECK(mpe_zones_get(&d.zones) == (11 | 3 << 8));
+    /* RPN 0 on a member: a range changed (once for the zone: the next member's same value changes nothing) */
+    decode(&d, 0xB1, 101, 0, 0, e, NULL);
+    decode(&d, 0xB1, 100, 0, 0, e, NULL);
+    n = decode(&d, 0xB1, 6, 24, 0, e, &pass);
+    CHECK(n == 1 && e[0].kind == MPE_EV_ZONES && e[0].changed == MPE_CC_RANGE && pass == MPE_PASS_NONE);
+    decode(&d, 0xB2, 101, 0, 0, e, NULL);
+    decode(&d, 0xB2, 100, 0, 0, e, NULL);
+    CHECK(decode(&d, 0xB2, 6, 24, 0, e, NULL) == 0);
+    /* RPN 0 on the master */
+    decode(&d, 0xB0, 100, 0, 0, e, NULL);
+    n = decode(&d, 0xB0, 6, 12, 0, e, &pass);
+    CHECK(n == 1 && e[0].kind == MPE_EV_ZONES && e[0].changed == MPE_CC_RANGE && pass == MPE_PASS_MASTER);
+    /* none otherwise: other RPNs, other CCs, notes, expression */
+    decode(&d, 0xB1, 100, 1, 0, e, NULL);
+    CHECK(decode(&d, 0xB1, 6, 64, 0, e, NULL) == 0);
+    CHECK(decode(&d, 0xB1, 7, 100, 0, e, NULL) == 0);
+    CHECK(count_kind(e, decode(&d, 0x91, 60, 90, 1, e, NULL), MPE_EV_ZONES) == 0);
+    CHECK(count_kind(e, decode(&d, 0xE1, 0, 0x60, 0, e, NULL), MPE_EV_ZONES) == 0);
 }
 
 /* ---- mpe_alloc ---- */
@@ -492,6 +637,49 @@ static void test_encode_notes_choke_end(void) {
     CHECK(msg_is(&m[2], 0x83, 70, ZM_RELEASE_VEL, 3) && msg_is(&m[3], 0xE3, 0, 0x40, 3) && e.note[2] == -1);
 }
 
+/* The upper zone: the MCM on channel 16, the members from 15 down, RPN 0 there, notes and the end there */
+static void test_encode_upper_zone(void) {
+    mpe_encoder e;
+    mpe_msg m[MPE_ENC_MAX_SETUP_MSGS];
+    mpe_encode_init(&e, 3);
+    CHECK(mpe_encode_set_zone(&e, MPE_ENC_UPPER) == 1);
+    int n = mpe_encode_setup(&e, 1, m);
+    CHECK(n == 5 && msg_is(&m[0], 0xBF, 101, 0, 3) && msg_is(&m[1], 0xBF, 100, 6, 3) && msg_is(&m[2], 0xBF, 6, 3, 3));
+    CHECK(msg_is(&m[3], 0xBF, 101, 127, 3) && msg_is(&m[4], 0xBF, 100, 127, 3));
+    mpe_encode_set_bend(&e, 1, 24.0, 2.0);
+    n = mpe_encode_setup(&e, 2, m);
+    CHECK(n == 5 + 4 * 6);
+    CHECK(msg_is(&m[5], 0xBF, 101, 0, 3) && msg_is(&m[7], 0xBF, 6, 2, 3));      /* the master's 2 on 16 */
+    CHECK(msg_is(&m[11], 0xBE, 101, 0, 3) && msg_is(&m[13], 0xBE, 6, 24, 3));   /* members 15, 14, 13: 24 */
+    CHECK(msg_is(&m[19], 0xBD, 6, 24, 3) && msg_is(&m[25], 0xBC, 6, 24, 3) && msg_is(&m[28], 0xBC, 100, 127, 3));
+    /* 15 voices: members 15..1, the setup's largest */
+    mpe_encode_set_voices(&e, 15);
+    n = mpe_encode_setup(&e, 3, m);
+    CHECK(n == 5 + 16 * 6 && msg_is(&m[2], 0xBF, 6, 15, 3) && msg_is(&m[5 + 15 * 6 + 2], 0xB0, 6, 24, 3));
+    mpe_encode_set_voices(&e, 3);
+    /* notes on the members 15 down, the choke there */
+    mpe_msg v[MPE_ENC_MAX_VOICE_MSGS];
+    zm_voice_event on = vev(ZM_VEV_ON, 0, 60, 100);
+    CHECK(mpe_encode_voice(&e, &on, 1, v) == 1 && msg_is(&v[0], 0x9E, 60, 100, 3));
+    on = vev(ZM_VEV_ON, 2, 62, 100);
+    CHECK(mpe_encode_voice(&e, &on, 1, v) == 1 && msg_is(&v[0], 0x9C, 62, 100, 3));
+    on = vev(ZM_VEV_ON, 2, 64, 100);
+    on.steal = 1;
+    CHECK(mpe_encode_voice(&e, &on, 1, v) == 3 && msg_is(&v[0], 0x8C, 62, ZM_RELEASE_VEL, 3));
+    CHECK(msg_is(&v[1], 0xBC, 120, 0, 3) && msg_is(&v[2], 0x9C, 64, 100, 3));
+    /* a voice's bend: +12 over 24 on its member channel */
+    uint8_t b[3];
+    int q;
+    CHECK(mpe_encode_expr(MPE_ENC_PITCH, 0, 12.0, 24.0, mpe_encode_chan(&e, 2), b, &q) == 3 && q == 12288);
+    CHECK(b[0] == 0xEC && b[1] == 0 && b[2] == 0x60);
+    /* the end: each voice's note off and bend centred on its member channel */
+    n = mpe_encode_end(&e, m);
+    CHECK(n == 5 && msg_is(&m[0], 0x8E, 60, ZM_RELEASE_VEL, 3) && msg_is(&m[1], 0xEE, 0, 0x40, 3));
+    CHECK(msg_is(&m[2], 0xED, 0, 0x40, 3) && msg_is(&m[3], 0x8C, 64, ZM_RELEASE_VEL, 3) && msg_is(&m[4], 0xEC, 0, 0x40, 3));
+    /* back to the lower zone */
+    CHECK(mpe_encode_set_zone(&e, MPE_ENC_LOWER) == 1 && mpe_encode_setup(&e, 4, m) > 5 && msg_is(&m[0], 0xB0, 101, 0, 3));
+}
+
 static void test_encode_expression(void) {
     uint8_t m[3];
     int q;
@@ -503,21 +691,33 @@ static void test_encode_expression(void) {
     CHECK(mpe_encode_expr(MPE_ENC_PRESSURE, 0, 0.5, 48.0, 2, m, &q) == 2 && q == 64 && m[0] == 0xD2 && m[1] == 64);
     CHECK(mpe_encode_expr(MPE_ENC_CC, 74, 1.5, 48.0, 1, m, &q) == 3 && q == 127 && m[0] == 0xB1 && m[1] == 74);
     CHECK(mpe_encode_expr(MPE_ENC_CC, 74, -1.0, 48.0, 1, m, &q) == 3 && q == 0 && m[2] == 0);
-    CHECK(mpe_encode_chan(0) == 1 && mpe_encode_chan(14) == 15 && mpe_encode_chan(15) == 0);
+    mpe_encoder e;
+    mpe_encode_init(&e, 15);
+    CHECK(mpe_encode_chan(&e, 0) == 1 && mpe_encode_chan(&e, 14) == 15 && mpe_encode_chan(&e, 15) == 0);
+    CHECK(mpe_encode_master(&e) == 0 && mpe_encode_voice_of(&e, 1) == 0 && mpe_encode_voice_of(&e, 15) == 14);
+    CHECK(mpe_encode_voice_of(&e, 0) == -1);
+    CHECK(mpe_encode_set_zone(&e, MPE_ENC_UPPER) == 1 && mpe_encode_set_zone(&e, MPE_ENC_UPPER) == 0);
+    CHECK(mpe_encode_chan(&e, 0) == 14 && mpe_encode_chan(&e, 14) == 0 && mpe_encode_chan(&e, 15) == 15);
+    CHECK(mpe_encode_master(&e) == 15 && mpe_encode_voice_of(&e, 14) == 0 && mpe_encode_voice_of(&e, 0) == 14);
+    CHECK(mpe_encode_voice_of(&e, 15) == -1);
 }
 
 int main(void) {
     test_zones_set_and_modes();
     test_zones_mcm_learning_and_overlaps();
     test_zones_rpn0_bend_range();
+    test_zones_changes();
     test_zones_marks();
     test_decode_notes_ids_standins();
     test_decode_expression_and_pass();
     test_decode_notes_mode();
+    test_decode_all_off();
+    test_decode_zones_event();
     test_alloc_poly();
     test_alloc_mono_legato();
     test_encode_setup();
     test_encode_notes_choke_end();
+    test_encode_upper_zone();
     test_encode_expression();
     if (failed) {
         fprintf(stderr, "%d of %d checks failed\n", failed, checks);

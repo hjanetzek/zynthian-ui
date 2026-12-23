@@ -151,3 +151,119 @@ def test_make_performance_sh_exit_codes(tmp_path):
     assert subprocess.run([str(sh), "--help"], capture_output=True).returncode == 0
     assert subprocess.run([str(sh), "--bogus"], capture_output=True).returncode == 2
     assert subprocess.run([str(sh), str(tmp_path / "none.yaml")], capture_output=True).returncode == 2
+
+
+def xrun_runs(monkeypatch, rs, runs):
+    """run_scenario's results in turn: (ok, xruns), or an exception to raise; the calls made"""
+    calls = []
+
+    def run_scenario(t, sc, outdir, args):
+        outdir.mkdir(parents=True, exist_ok=True)
+        (outdir / "capture.json").write_text(json.dumps({"run": len(calls)}))
+        what = runs[len(calls)]
+        calls.append(sc["name"])
+        if isinstance(what, Exception):
+            raise what
+        ok, xruns = what
+        return {"name": sc["name"], "title": "t", "ok": ok, "xruns": xruns,
+                "checks": [{"check": "notes", "title": "notes", "ok": ok, "measured": 1, "expected": "== 2",
+                            "detail": ""}]}
+    monkeypatch.setattr(rs, "run_scenario", run_scenario)
+    return calls
+
+
+def retry(rs, tmp_path, no_retry=False):
+    sc = {"name": "011", "title": "t"}
+    return rs.run_with_retry(None, sc, tmp_path / "011", types.SimpleNamespace(no_xrun_retry=no_retry))
+
+
+def test_failed_with_xruns_runs_again_and_passes(rs, tmp_path, monkeypatch):
+    calls = xrun_runs(monkeypatch, rs, [(False, 3), (True, 0)])
+    r = retry(rs, tmp_path)
+    assert calls == ["011", "011"]
+    assert rs.status(r) == "pass" and r["retries"] == 1 and r["xruns"] == [3, 0]
+    assert rs.xrun_note(r) == "Retried after 3 xruns: the second run passed (no xruns)"
+    # (the first run's files apart: RESULTS/011-attempt1, with its result)
+    assert json.loads((tmp_path / "011-attempt1/capture.json").read_text()) == {"run": 0}
+    assert json.loads((tmp_path / "011-attempt1/result.json").read_text())["xruns"] == [3]
+    assert json.loads((tmp_path / "011/capture.json").read_text()) == {"run": 1}
+
+
+def test_failed_with_xruns_twice_is_not_run(rs, tmp_path, monkeypatch):
+    xrun_runs(monkeypatch, rs, [(False, 2), (False, 5)])
+    r = retry(rs, tmp_path)
+    assert rs.status(r) == "not_run" and r["not_run"] == "xruns" and r["ok"] is None
+    assert r["retries"] == 1 and r["xruns"] == [2, 5]
+    assert rs.exit_code([r]) == 0 and rs.counts([r])["not_run"] == 1
+    assert rs.xrun_note(r) == "Failed with xruns in both runs (2 and 5 xruns): didn't run"
+
+
+def test_failed_with_xruns_then_without_is_a_failure(rs, tmp_path, monkeypatch):
+    xrun_runs(monkeypatch, rs, [(False, 1), (False, 0)])
+    r = retry(rs, tmp_path)
+    assert rs.status(r) == "fail" and r["retries"] == 1 and r["xruns"] == [1, 0]
+    assert rs.exit_code([r]) == 1
+    # (the second run an error: the error)
+    xrun_runs(monkeypatch, rs, [(False, 1), RuntimeError("the player failed")])
+    r = retry(rs, tmp_path)
+    assert rs.status(r) == "error" and r["retries"] == 1 and r["xruns"] == [1, None]
+
+
+def test_failed_without_xruns_fails_at_once(rs, tmp_path, monkeypatch):
+    calls = xrun_runs(monkeypatch, rs, [(False, 0)])
+    r = retry(rs, tmp_path)
+    assert calls == ["011"] and rs.status(r) == "fail" and r["retries"] == 0 and r["xruns"] == [0]
+    assert not (tmp_path / "011-attempt1").exists()
+    # (didn't capture: an error, a build check: no retry either)
+    calls = xrun_runs(monkeypatch, rs, [RuntimeError("no target")])
+    assert rs.status(retry(rs, tmp_path)) == "error" and calls == ["011"]
+    calls = xrun_runs(monkeypatch, rs, [rs.BuildCheckFailed(rs.build_checks(BUILD_FAILED), "log")])
+    assert rs.status(retry(rs, tmp_path)) == "fail" and calls == ["011"]
+
+
+def test_passed_with_xruns_passes(rs, tmp_path, monkeypatch):
+    calls = xrun_runs(monkeypatch, rs, [(True, 4)])
+    r = retry(rs, tmp_path)
+    assert calls == ["011"] and rs.status(r) == "pass" and r["retries"] == 0 and r["xruns"] == [4]
+    assert rs.xrun_note(r) == "Passed with 4 xruns"
+
+
+def test_no_xrun_retry(rs, tmp_path, monkeypatch):
+    calls = xrun_runs(monkeypatch, rs, [(False, 3)])
+    r = retry(rs, tmp_path, no_retry=True)
+    assert calls == ["011"] and rs.status(r) == "fail" and r["retries"] == 0
+
+
+def test_main_reports_retries_and_xruns(rs, tmp_path, monkeypatch):
+    monkeypatch.setenv("SCN_TARGET", "zyn@127.0.0.1")
+    # 010 passes with xruns, 011 fails with xruns then passes, 013 fails with xruns twice, 090 plugins missing
+    runs = {"010": [(True, 2)], "011": [(False, 3), (True, 0)], "013": [(False, 1), (False, 2)],
+            "090": [rs.NotRun(["CP/x"])]}
+
+    def run_scenario(t, sc, outdir, args):
+        what = runs[sc["name"][:3]].pop(0)
+        if isinstance(what, Exception):
+            raise what
+        return {"name": sc["name"], "title": "t", "ok": what[0], "xruns": what[1],
+                "checks": [{"check": "notes", "title": "notes", "ok": what[0], "measured": 1, "expected": None,
+                            "detail": ""}]}
+    monkeypatch.setattr(rs, "run_scenario", run_scenario)
+    monkeypatch.setattr(sys, "argv", ["run_scenarios.py", "--results", str(tmp_path), "010", "011", "013", "090"])
+    assert rs.main() == 0
+    summary = json.loads((tmp_path / "summary.json").read_text())
+    assert (summary["passed"], summary["failed"], summary["errors"], summary["not_run"]) == (2, 0, 0, 2)
+    assert (summary["not_run_xruns"], summary["retried"]) == (1, 2)
+    by = {s["name"][:3]: s for s in summary["scenarios"]}
+    assert [by[k]["status"] for k in ("010", "011", "013", "090")] == ["pass", "pass", "not_run", "not_run"]
+    assert (by["010"]["retries"], by["010"]["xruns"]) == (0, [2])
+    assert (by["011"]["retries"], by["011"]["xruns"]) == (1, [3, 0])
+    assert (by["013"]["retries"], by["013"]["xruns"], by["013"]["not_run"]) == (1, [1, 2], "xruns")
+    assert by["090"]["missing"] == ["CP/x"] and by["090"]["xruns"] == [None]
+    assert {"name", "status", "ok", "error"} <= set(by["090"])
+    report = (tmp_path / "report.md").read_text()
+    assert "**2/2 scenarios passed**; 2 didn't run (plugins not installed: 090-" in report
+    assert "xruns in both runs: 013-" in report
+    assert "Retried after xruns: 011-" in report and "(3 + 0 xruns, PASS)" in report
+    assert "Passed with 2 xruns" in report and "Retried after 3 xruns: the second run passed" in report
+    assert "## NOT RUN: 013" in report
+    assert "Failed with xruns in both runs (1 and 2 xruns): didn't run; the second run's checks:" in report

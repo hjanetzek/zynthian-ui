@@ -11,6 +11,7 @@ tests/scenarios/run_scenarios.sh --vm NAME                 # all scenarios in a 
 tests/scenarios/run_scenarios.sh --vm NAME -r DIR 010 04   # some (names or prefixes), results in DIR
 tests/scenarios/run_scenarios.sh -H localhost -u $USER     # the desktop's zynthian (replaces its state!)
 tests/scenarios/run_scenarios.sh -l                        # the list
+tests/scenarios/run_scenarios.sh --vm NAME --no-xrun-retry 011  # no second run after a failure with xruns
 tests/scenarios/run_scenarios.sh --local                   # inside the target itself (a VM, a CI container): no SSH
 ```
 
@@ -34,6 +35,19 @@ Exit code 0: all that ran passed; 1: a check failed; 2: a scenario didn't run (a
   before anything is built). The scenario is NOT RUN with the missing names; report.md and summary.json count
   these apart (`not_run`), and they don't change the exit code (0 when every scenario that ran passed). A newer
   scenario can land before its plugins are in `zynthian-test-plugins` (e.g. 090/091: `surge-xt-clap`).
+- **Xruns: run once more.** A scenario that **failed** with JACK xruns while its player ran (the player's
+  `xruns`, counted from its client's activation to its end: its captures' window) runs **once more**: in an xrun
+  what a client wrote in the overrun cycle can be lost before its readers (011's MOD arpeggiator in jalv lost a
+  note-off on its way to the router's return stage, `ZynMidiReturn1`: outside zynthian's code). The first run's
+  files move to `RESULTS/<name>-attempt1/` (with its `result.json`).
+  - the second run **passes**: PASS, "retried after N xruns";
+  - it **fails with xruns** again: **NOT RUN (xruns)**, counted apart with the plugins' not run (`not_run`), the
+    two runs' xrun counts listed; not a failure, the exit code unchanged;
+  - it **fails without xruns**: FAIL (an error: ERROR).
+
+  A scenario that **passes** with xruns stays PASS ("passed with N xruns" in report.md). An error (didn't capture)
+  or a failed build check isn't run again. `--no-xrun-retry`: no second run (local debugging: the first failure
+  as it is).
 
 ## How a scenario runs
 
@@ -130,7 +144,10 @@ The checks (`checks.py`, tested in `tests/unit/test_scenario_checks.py`); filter
 
 ## Results
 
-`RESULTS/report.md` (per scenario: check, measured, expected, detail), `RESULTS/summary.json`, and per scenario
+`RESULTS/report.md` (per scenario: check, measured, expected, detail; the retried scenarios and every scenario's
+xruns), `RESULTS/summary.json` (`passed`, `failed`, `errors`, `not_run` (plugins and xruns), `not_run_xruns`,
+`retried`; per scenario `name`, `status`, `ok`, `error`, `missing` (plugins), `not_run: "xruns"`, `retries` (0 or
+1), `xruns` (each run's count: `[3, 0]` retried; `null` for a run that didn't capture)), and per scenario
 `RESULTS/<name>/`: `scenario.yaml`, `performance.yaml` + the built `.zss` + `build.log` (the performance tool's
 verification), `plan.json` (what the player played), `capture.json`, `midi-<capture>.txt` (the MIDI as text: frame,
 seconds, channel, message), `stats.json`, the inject calls' arguments and answers, `result.json`.

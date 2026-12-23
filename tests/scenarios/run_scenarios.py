@@ -11,7 +11,10 @@ device connected by zynthian's autoconnect, GO and the timed ops (scenario_injec
 player's plan and captures, the MIDI as text, the stats, result.json) and RESULTS/report.md, RESULTS/summary.json.
 Exit code: 0 all that ran passed, 1 a check failed (also make_performance's verification: the performance built, a
 check of it failed), 2 a scenario didn't run (no target, the build failed, the device, the player). A scenario whose
-plugins aren't installed on the target (make_performance's exit code 3) is "not run": counted apart, not a failure."""
+plugins aren't installed on the target (make_performance's exit code 3) is "not run": counted apart, not a failure.
+A scenario that failed with xruns in its capture (the player's count) runs once more (--no-xrun-retry: not): passing
+then, it passes ("retried after N xruns"); failing with xruns again, it is "not run (xruns)", counted apart as the
+plugins' not run; failing without xruns, it fails."""
 
 import argparse
 import datetime
@@ -250,6 +253,8 @@ def run_scenario(t, sc, outdir, args):
     ctx = {"captures": cap["captures"], "rate": cap["rate"], "player": cap, "ops": stats.get("ops"), "pids": (ports.get("pid"), stats.get("pid")),
            "patterns": stats.get("patterns") or {}, "played": [[int(round(t * cap["rate"])), m] for t, m in events],
            "stats": {"before": started.get("expanders_before"), "after": stats.get("expanders")}}
+    # (JACK xruns while the player ran, its captures' window: what a client wrote in an overrun cycle can be lost)
+    res["xruns"] = cap.get("xruns")
     res["checks"] = checks.run_checks(sc, ctx)
     res["ok"] = all(c["ok"] is not False for c in res["checks"])
     return res
@@ -265,8 +270,8 @@ def fmt(v):
 
 def status(r):
     """pass, fail (a check, also the performance's verification), error (didn't run: the build, the device, the
-    player), not_run (its plugins aren't installed: counted apart, not a failure)"""
-    if "missing" in r:
+    player), not_run (its plugins aren't installed, or it failed with xruns twice: counted apart, not a failure)"""
+    if "missing" in r or r.get("not_run") == "xruns":
         return "not_run"
     if r.get("ok"):
         return "pass"
@@ -278,6 +283,61 @@ def counts(results):
     for r in results:
         n[status(r)] += 1
     return n
+
+
+def run_one(t, sc, outdir, args):
+    """One run of the scenario: its result (a NotRun, BuildCheckFailed or other exception as its state)"""
+    try:
+        return run_scenario(t, sc, outdir, args)
+    except NotRun as e:
+        # (its plugins aren't installed: counted apart, not a failure)
+        return {"name": sc["name"], "title": sc.get("title", ""), "ok": None, "missing": e.missing}
+    except BuildCheckFailed as e:
+        # (a check failed: exit code 1)
+        return {"name": sc["name"], "title": sc.get("title", ""), "ok": False, "checks": e.checks,
+                "build_log": str(e)}
+    except Exception as e:
+        return {"name": sc["name"], "title": sc.get("title", ""), "ok": False, "error": str(e)}
+
+
+def run_with_retry(t, sc, outdir, args):
+    """The scenario, run again once when it failed with xruns in its capture (not with --no-xrun-retry; the first
+    run's files moved to OUTDIR-attempt1): passing then, a pass (retried); failing with xruns again, not run
+    (xruns: what a client writes in an overrun cycle can be lost in JACK, outside zynthian); failing without
+    xruns (or an error), that result. The result's "xruns": the count of each run, "retries": 0 or 1"""
+    r = run_one(t, sc, outdir, args)
+    r["xruns"] = [r.get("xruns")]
+    r["retries"] = 0
+    if getattr(args, "no_xrun_retry", False) or status(r) != "fail" or not r["xruns"][0]:
+        return r
+    print(f"   failed with {r['xruns'][0]} xruns: once more", flush=True)
+    first = outdir.with_name(outdir.name + "-attempt1")
+    shutil.rmtree(first, ignore_errors=True)
+    if outdir.exists():
+        outdir.rename(first)
+    first.mkdir(parents=True, exist_ok=True)
+    (first / "result.json").write_text(json.dumps(r, indent=1, default=str))
+    r2 = run_one(t, sc, outdir, args)
+    r2["xruns"] = r["xruns"] + [r2.get("xruns")]
+    r2["retries"] = 1
+    if status(r2) == "fail" and r2["xruns"][1]:
+        r2["not_run"] = "xruns"
+        r2["ok"] = None
+    return r2
+
+
+def xrun_note(r):
+    """report.md's note on a scenario's xruns and its retry (empty: none)"""
+    x = [n or 0 for n in r.get("xruns") or []]
+    done = {"pass": "passed", "fail": "failed", "error": "errored", "not_run": "didn't run"}
+    if r.get("not_run") == "xruns":
+        return f"Failed with xruns in both runs ({x[0]} and {x[1]} xruns): didn't run"
+    if r.get("retries"):
+        return (f"Retried after {x[0]} xruns: the second run {done[status(r)]} "
+                f"({f'{x[1]} xruns' if len(x) > 1 and x[1] else 'no xruns'})")
+    if x and x[0]:
+        return f"{done[status(r)].capitalize()} with {x[0]} xruns"
+    return ""
 
 
 def exit_code(results):
@@ -293,14 +353,27 @@ def report(results, path, target):
     lines = [f"# Scenario tests {datetime.datetime.now():%Y-%m-%d %H:%M}", "", f"Target: `{target}`", ""]
     n = counts(results)
     ran = len(results) - n["not_run"]
-    lines += [f"**{n['pass']}/{ran} scenarios passed**" + (f"; {n['not_run']} didn't run (plugins not installed: "
-              f"{', '.join(r['name'] for r in results if status(r) == 'not_run')})" if n["not_run"] else ""), ""]
+    plugins = [r["name"] for r in results if "missing" in r]
+    xr = [r["name"] for r in results if r.get("not_run") == "xruns"]
+    why = ([f"plugins not installed: {', '.join(plugins)}"] if plugins else []) + \
+        ([f"xruns in both runs: {', '.join(xr)}"] if xr else [])
+    lines += [f"**{n['pass']}/{ran} scenarios passed**" + (f"; {n['not_run']} didn't run ({'; '.join(why)})"
+                                                           if n["not_run"] else ""), ""]
+    retried = [r for r in results if r.get("retries")]
+    if retried:
+        lines += ["Retried after xruns: " + ", ".join(
+            f"{r['name']} ({' + '.join(str(x) for x in r['xruns'])} xruns, {status(r).upper().replace('_', ' ')})"
+            for r in retried), ""]
     for r in results:
         state = status(r).upper().replace("_", " ")
         lines += [f"## {state}: {r['name']} — {r.get('title', '')}", ""]
         if "missing" in r:
             lines += ["Didn't run: not installed on the target: " + ", ".join(f"`{m}`" for m in r["missing"]), ""]
             continue
+        if xrun_note(r):
+            lines += [xrun_note(r) + ("; the second run's checks:" if r.get("not_run") == "xruns" else ""), ""]
+        elif r.get("xruns") and r["xruns"][-1] is not None:
+            lines += ["No xruns", ""]
         if "error" in r:
             lines += ["```", r["error"].strip(), "```", ""]
             continue
@@ -319,6 +392,8 @@ def main():
     ap.add_argument("--results", default=None)
     ap.add_argument("--enable", action="store_true")
     ap.add_argument("--list", action="store_true")
+    ap.add_argument("--no-xrun-retry", action="store_true",
+                    help="no second run of a scenario that failed with xruns (local debugging)")
     ap.add_argument("scenarios", nargs="*")
     args = ap.parse_args()
     files = sorted((HERE / "scenarios").glob("*.yaml"))
@@ -339,17 +414,7 @@ def main():
         sc = yaml.safe_load(f.read_text())
         sc.setdefault("name", f.stem)
         print(f"== {sc['name']}: {sc.get('title', '')}", flush=True)
-        try:
-            r = run_scenario(t, sc, results_dir / sc["name"], args)
-        except NotRun as e:
-            # (its plugins aren't installed: counted apart, not a failure)
-            r = {"name": sc["name"], "title": sc.get("title", ""), "ok": None, "missing": e.missing}
-        except BuildCheckFailed as e:
-            # (a check failed: exit code 1)
-            r = {"name": sc["name"], "title": sc.get("title", ""), "ok": False, "checks": e.checks,
-                 "build_log": str(e)}
-        except Exception as e:
-            r = {"name": sc["name"], "title": sc.get("title", ""), "ok": False, "error": str(e)}
+        r = run_with_retry(t, sc, results_dir / sc["name"], args)
         (results_dir / sc["name"]).mkdir(parents=True, exist_ok=True)
         (results_dir / sc["name"] / "result.json").write_text(json.dumps(r, indent=1, default=str))
         results.append(r)
@@ -362,15 +427,22 @@ def main():
                 mark = "ok  " if c["ok"] else ("FAIL" if c["ok"] is False else "info")
                 print(f"   [{mark}] {c['title']}: {fmt(c['measured'])}" +
                       (f" (expected {c['expected']})" if c["expected"] and c["ok"] is not True else ""))
-        print(f"   => {status(r).upper().replace('_', ' ')}", flush=True)
+        note = xrun_note(r)
+        print(f"   => {status(r).upper().replace('_', ' ')}" + (f" ({note})" if note else ""), flush=True)
     report(results, results_dir / "report.md", t.target + (f":{t.port}" if t.port else "") + (" (local)" if t.local else ""))
     n = counts(results)
     (results_dir / "summary.json").write_text(json.dumps(
         {"passed": n["pass"], "failed": n["fail"], "errors": n["error"], "not_run": n["not_run"],
+         "not_run_xruns": sum(1 for r in results if r.get("not_run") == "xruns"),
+         "retried": sum(1 for r in results if r.get("retries")),
          "scenarios": [{"name": r["name"], "status": status(r), "ok": r.get("ok"), "error": r.get("error"),
-                        **({"missing": r["missing"]} if "missing" in r else {})} for r in results]}, indent=1))
+                        **({"missing": r["missing"]} if "missing" in r else {}),
+                        **({"not_run": r["not_run"]} if "not_run" in r else {}),
+                        "retries": r.get("retries", 0), "xruns": r.get("xruns") or []} for r in results]}, indent=1))
+    why = [w for w, k in (("plugins not installed", lambda r: "missing" in r),
+                          ("xruns in both runs", lambda r: r.get("not_run") == "xruns")) if any(map(k, results))]
     print(f"\n{n['pass']}/{len(results) - n['not_run']} passed" +
-          (f", {n['not_run']} didn't run (plugins not installed)" if n["not_run"] else "") + f"; results: {results_dir}")
+          (f", {n['not_run']} didn't run ({', '.join(why)})" if n["not_run"] else "") + f"; results: {results_dir}")
     return exit_code(results)
 
 

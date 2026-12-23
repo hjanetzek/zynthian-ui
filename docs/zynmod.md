@@ -748,8 +748,11 @@ selector (one per voice) is a separate idea.
 - **The core** (`zynmod_arp.{h,c}`, plain C, `zm_arp_process`): modes up, down, up-down (the ends once), random, as
   played; a rate in steps per beat on the transport's beat grid (1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32); 1-4 octaves
   (octave-major: the notes, then an octave up); gate 5-100 % of a step; latch (released keys stay until a new key
-  after all were up). The first note plays at once when the first key goes down, the next ones on the grid; a note
-  held two beats at 1/16 and 120 BPM plays 8 (tests). Other channel messages pass at their frames.
+  after all were up). The first note plays at once when the first key goes down, the next ones on the grid (a grid
+  step less than a quarter step after the key down is the key down's own: the sequencer's notes come a little early
+  on the transport's quantised ticks); a note held two beats at 1/16 and 120 BPM plays 8 (tests). A transport jump
+  (the sequencer starting at beat 0 while the arp ran free at beat 95) moves its grid (`zm_arp_relocate`). Other
+  channel messages pass at their frames.
 - **The JACK client** `zynmod_arp` (opened with the first arp; `zynmod_arp_add/remove/set_param/set_input_ring/
   get_ring/info`): per arp `arp<slot>_in`, `arp<slot>_out` and an output ring (zynring v2 of `zynring_midi`). Its
   own client so it runs **before** the router's return stages and the expanders in the cycle (`ZynMidiRouter →

@@ -121,6 +121,46 @@ def test_contains_in_order():
     assert not ck.check_entry({"check": "contains", "capture": "s", "sequence": seq[::-1]}, ctx({"s": cap}))["ok"]
 
 
+def test_windows_values_and_the_player_ops():
+    # an MCM (cc 100 = 6 on channel 1) before GO, one after each of two player ops, an RPN 0 (cc 100 = 0) between
+    cap = [cc(-R, 100, 6), cc(R + 480, 100, 6), cc(R + 960, 100, 0), cc(3 * R + 10, 100, 6), on(3 * R + 100, 60, 2)]
+    c = ctx({"d": cap})
+    c["player_ops"] = [{"frame": R, "end_frame": R + 96}, {"frame": 3 * R, "end_frame": 3 * R + 96}]
+    mcm = {"check": "messages", "capture": "d", "kind": "cc", "chan": 1, "number": 100, "value": 6}
+    assert ck.check_entry(dict(mcm, eq=3), c)["ok"]
+    assert ck.check_entry(dict(mcm, to=0.0, eq=1), c)["ok"], "before GO"
+    assert ck.check_entry(dict(mcm, from_op=0, within=1.0, eq=1), c)["ok"]
+    assert ck.check_entry(dict(mcm, from_op=1, within=0.0001, eq=0), c)["ok"], "10 frames after the op: outside"
+    assert ck.check_entry(dict(mcm, from_op=1, eq=1), c)["ok"], "no within: to the end"
+    assert ck.check_entry(dict(mcm, from_op=2, eq=1), c)["ok"] is False, "no such op: fails, doesn't raise"
+    seq = [[0xB0, 100, 6], [0xB0, 100, 0]]
+    assert ck.check_entry({"check": "contains", "capture": "d", "sequence": seq, "from_op": 0, "within": 1.0}, c)["ok"]
+    assert not ck.check_entry({"check": "contains", "capture": "d", "sequence": seq, "from": 2.0}, c)["ok"]
+    assert ck.check_entry({"check": "notes", "capture": "d", "from_op": 1, "within": 1.0, "eq": 1}, c)["ok"]
+    c["player_ops"].append({"frame": 4 * R, "end_frame": 4 * R, "error": "JackError: x"})
+    r = ck.check_entry({"check": "ops_ok", "of": "player"}, c)
+    assert r["ok"] is False and r["measured"] == {"ran": 3, "errors": 1}
+
+
+def test_graph_notifications():
+    c = ctx({})
+    c["graph"] = [[R, "disconnect", ["a:out", "dev:in"]], [R + 100, "connect", ["a:out", "dev:in"]],
+                  [R + 200, "connect", ["a:out", "other:in"]], [3 * R, "connect", ["a:out", "dev:in"]]]
+    c["player_ops"] = [{"frame": R, "end_frame": R + 96}]
+    e = {"check": "graph", "event": "connect", "port": "dev:in"}
+    assert ck.check_entry(dict(e, eq=2), c)["ok"]
+    assert ck.check_entry(dict(e, from_op=0, within=1.0, eq=1), c)["ok"]
+    assert ck.check_entry(dict(e, event="disconnect", from_op=0, within=1.0, eq=1), c)["ok"]
+    # a window from the first connect notification of a port after an op (R + 100), 0.01 s
+    cap = [cc(R + 50, 100, 6), cc(R + 300, 100, 6), cc(R + 1000, 100, 6)]
+    c["captures"] = {"d": cap}
+    m = {"check": "messages", "capture": "d", "kind": "cc", "number": 100,
+         "from_connect": {"port": "dev:in", "op": 0}, "within": 0.01}
+    assert ck.check_entry(dict(m, eq=1), c)["ok"], "R + 300 only: R + 50 before, R + 1000 after"
+    r = ck.check_entry(dict(m, from_connect={"port": "none:in", "op": 0}, eq=1), c)
+    assert r["ok"] is False and "connect notification" in r["detail"]
+
+
 def test_recorded_positions_modulo_the_pattern_with_an_offset():
     step = 6000
     seq = [on(1000, 38), off(1000 + step, 38), on(1000 + 16 * step, 38), off(1000 + 17 * step, 38)]
@@ -143,7 +183,7 @@ def test_record_entries_never_fail():
 
 
 KNOWN = {"notes", "note_count", "notes_closed", "keys", "distinct_channels", "durations", "values", "messages",
-         "expander", "voices_idle", "ops_ok", "player", "same_process", "contains", "recorded"}
+         "expander", "voices_idle", "ops_ok", "player", "same_process", "contains", "recorded", "graph"}
 
 
 @pytest.mark.parametrize("path", sorted((REPO / "tests/scenarios/scenarios").glob("*.yaml")), ids=lambda p: p.stem)

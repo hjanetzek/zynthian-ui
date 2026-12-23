@@ -140,8 +140,36 @@ def _expect(e):
     return spec or None
 
 
-def _select(ns, e, rate):
-    """The notes of a check entry's filters: key (name or number), keys, chan, from/to (seconds)"""
+def window(e, ctx, rate):
+    """The frames [start, end) of a check entry's window (None: open): from/to (seconds after GO), or from_op N
+    (the start of the player's N-th op, its log in the order they ran), or from_connect {port, op: N} (the first
+    connect notification of that port the player got from op N's start on: e.g. autoconnect connecting a restarted
+    device), and within S seconds after it. No such op or notification: LookupError (the check fails)"""
+    start = int(round(e["from"] * rate)) if "from" in e else None
+    end = int(round(e["to"] * rate)) if "to" in e else None
+    if "from_op" in e or "from_connect" in e:
+        log = ctx.get("player_ops") or []
+        fc = e.get("from_connect")
+        n = fc.get("op", 0) if fc else e["from_op"]
+        if n >= len(log):
+            raise LookupError(f"player op {n} (ran {len(log)})")
+        start = log[n]["frame"]
+        if fc:
+            conns = [g[0] for g in (ctx.get("graph") or []) if g[1] == "connect" and fc["port"] in g[2] and g[0] >= start]
+            if not conns:
+                raise LookupError(f"a connect notification of {fc['port']} after player op {n}")
+            start = conns[0]
+        if "within" in e:
+            end = start + int(round(float(e["within"]) * rate))
+    return start, end
+
+
+def in_window(frame, w):
+    return (w[0] is None or frame >= w[0]) and (w[1] is None or frame < w[1])
+
+
+def _select(ns, e, rate, ctx=None):
+    """The notes of a check entry's filters: key (name or number), keys, chan, from/to (seconds), from_op/within"""
     if "key" in e:
         ns = [n for n in ns if n["key"] == note_number(e["key"])]
     if "keys" in e:
@@ -149,10 +177,8 @@ def _select(ns, e, rate):
         ns = [n for n in ns if n["key"] in keys]
     if "chan" in e:
         ns = [n for n in ns if n["chan"] == e["chan"]]
-    if "from" in e:
-        ns = [n for n in ns if n["on"] >= e["from"] * rate]
-    if "to" in e:
-        ns = [n for n in ns if n["on"] < e["to"] * rate]
+    w = window(e, ctx or {}, rate)
+    ns = [n for n in ns if in_window(n["on"], w)]
     if "index" in e:
         ns = ns[e["index"]:e["index"] + 1]
     return ns
@@ -176,14 +202,14 @@ def check_entry(e, ctx):
     try:
         if kind in ("notes", "note_count"):
             ns, _ = notes(ctx["captures"][e["capture"]])
-            ns = _select(ns, e, rate)
+            ns = _select(ns, e, rate, ctx)
             measured = len(ns)
             detail = " ".join(f"{note_name(n['key'])}/{n['chan']}@{n['on']}" for n in ns[:24]) + \
                 (" ..." if len(ns) > 24 else "")
         elif kind == "notes_closed":
             # every note-on has its note-off (on its channel), no stray note-off; measured: [open, stray]
             ns, stray = notes(ctx["captures"][e["capture"]])
-            ns = _select(ns, e, rate)
+            ns = _select(ns, e, rate, ctx)
             open_ = [n for n in ns if n["off"] is None]
             measured = {"notes": len(ns), "open": len(open_), "stray_offs": stray}
             ended_all = sum(1 for n in ns if n.get("all_off"))
@@ -194,20 +220,20 @@ def check_entry(e, ctx):
                 ", ".join(f"open {note_name(n['key'])}/{n['chan']}@{n['on']}" for n in open_[:12])
         elif kind == "keys":
             ns, _ = notes(ctx["captures"][e["capture"]])
-            ns = _select(ns, e, rate)
+            ns = _select(ns, e, rate, ctx)
             measured = [note_name(n["key"]) for n in ns]
             if exp is not None and not isinstance(exp, dict):
                 exp = [note_name(note_number(k)) for k in exp]
         elif kind == "distinct_channels":
             # overlapping notes on their own member channels: the number of channels the notes used
             ns, _ = notes(ctx["captures"][e["capture"]])
-            ns = _select(ns, e, rate)
+            ns = _select(ns, e, rate, ctx)
             measured = len({n["chan"] for n in ns})
             detail = " ".join(f"{note_name(n['key'])}/{n['chan']}" for n in ns)
         elif kind == "durations":
             # each selected note's length in seconds (rounded to ms)
             ns, _ = notes(ctx["captures"][e["capture"]])
-            ns = _select(ns, e, rate)
+            ns = _select(ns, e, rate, ctx)
             measured = [round((n["off"] - n["on"]) / rate, 3) if n["off"] is not None else None for n in ns]
             if isinstance(exp, dict) and "each" in exp:
                 tol = exp.get("tol", 0)
@@ -233,13 +259,18 @@ def check_entry(e, ctx):
             detail = f"{note_name(n['key'])}/{n['chan']}: {len(vals)} values" + \
                 (f" {vals[0][1]}..{vals[-1][1]}" if vals else "")
         elif kind == "messages":
-            # the number of messages of a kind (on, off, cc, pp, cp, bend, other) in a capture
-            ms = [m for m in messages(ctx["captures"][e["capture"]]) if m[1] == e["kind"]]
+            # the number of messages of a kind (on, off, cc, pp, cp, bend, other) in a capture: chan, number (a
+            # cc's number, a note), value (a cc's value), within the window (from/to, from_op/from_connect + within)
+            w = window(e, ctx, rate)
+            ms = [m for m in messages(ctx["captures"][e["capture"]]) if m[1] == e["kind"] and in_window(m[0], w)]
             if "chan" in e:
                 ms = [m for m in ms if m[2] == e["chan"]]
             if "number" in e:
                 ms = [m for m in ms if m[3] == e["number"]]
+            if "value" in e:
+                ms = [m for m in ms if m[4] == e["value"]]
             measured = len(ms)
+            detail = " ".join(f"{m[0] / rate:.3f}s" for m in ms[:12]) + (" ..." if len(ms) > 12 else "")
         elif kind == "expander":
             # a counter of a chain's expander: its change during the scenario (delta: true, default) or its value
             after = (ctx["stats"]["after"] or {}).get(e["chain"])
@@ -260,7 +291,8 @@ def check_entry(e, ctx):
             exp = exp if exp is not None else 0
             detail = f"states {after['voice_state']}, notes {after['voice_note']}"
         elif kind == "ops_ok":
-            log = ctx.get("ops") or []
+            # (of: player: the player's own ops, player_ops)
+            log = ctx.get("player_ops" if e.get("of") == "player" else "ops") or []
             bad = [o for o in log if "error" in o]
             measured = {"ran": len(log), "errors": len(bad)}
             exp = exp if exp is not None else {"eq": {"ran": e.get("ops", len(log)), "errors": 0}}
@@ -268,13 +300,22 @@ def check_entry(e, ctx):
         elif kind == "contains":
             # raw messages in this order (other messages between them allowed); measured: how many were found
             seq = [list(m) for m in e["sequence"]]
+            w = window(e, ctx, rate)
             i = 0
-            for _, data in ctx["captures"][e["capture"]]:
-                if i < len(seq) and list(data) == seq[i]:
+            for frame, data in ctx["captures"][e["capture"]]:
+                if i < len(seq) and in_window(frame, w) and list(data) == seq[i]:
                     i += 1
             measured = i
             exp = exp if exp is not None else len(seq)
             detail = f"{i} of {len(seq)} in order" + (f"; missing from {seq[i]}" if i < len(seq) else "")
+        elif kind == "graph":
+            # the graph's notifications the player got (port connect / registration): how many of an event
+            # (connect, disconnect, register, unregister) of a port, within the window
+            w = window(e, ctx, rate)
+            evs = [g for g in (ctx.get("graph") or []) if g[1] == e.get("event", "connect") and in_window(g[0], w)
+                   and ("port" not in e or e["port"] in g[2])]
+            measured = len(evs)
+            detail = "; ".join(f"{g[0] / rate:.3f}s {' '.join(str(n) for n in g[2])}" for g in evs[:6])
         elif kind == "recorded":
             measured, exp, detail = check_recorded(e, ctx, rate)
         elif kind == "same_process":
@@ -290,7 +331,7 @@ def check_entry(e, ctx):
             detail = f"connected to {p.get('connected')}, xruns {p.get('xruns')}"
         else:
             return _result(e, False, None, exp, f"unknown check {kind!r}")
-    except KeyError as err:
+    except LookupError as err:
         return _result(e, False, None, exp, f"missing {err}")
     if exp is None:
         return _result(e, None, measured, None, detail)
@@ -314,7 +355,8 @@ def _result(e, ok, measured, expected, detail):
 
 
 def _title(e):
-    keys = [f"{k}={e[k]}" for k in ("capture", "chain", "field", "key", "kind", "number", "stat", "at") if k in e]
+    keys = [f"{k}={e[k]}" for k in ("capture", "chain", "field", "key", "kind", "number", "value", "stat", "at",
+                                    "event", "port", "from_op", "from_connect", "within") if k in e]
     if isinstance(e.get("note"), dict):
         keys.insert(0, "note=" + ",".join(f"{v}" for v in e["note"].values()))
     return f"{e['check']}" + (f" ({', '.join(keys)})" if keys else "")

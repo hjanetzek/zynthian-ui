@@ -1,0 +1,119 @@
+title: An external MPE device gets its setup again after each reconnect (quick replug, client restarted)
+description: |
+  080's MIDI-out chain "MPE out" (channel 2, per-note modulation: 15 member channels, bend ranges 48 and 2) whose
+  output is an external MPE device, here a device client of its own, "zyn-mpe-dev:mpe_in" (so the player can
+  restart it). zynmod counts the connect notifications of the expander's output (exp_conn_gen, dev 938fe0dc7) and
+  sends the setup (the MCM, then RPN 0 on the master and each member channel) once per new connection. The player
+  drops the device twice in two ways:
+    (a) at 1.0 s and 5.5 s its port's connection is broken and made again 2 ms later (faster than zynmod's 10 ms
+        tick: the miss the fix is about, a disconnect + connect between two checks);
+    (b) at 2.0 s and 6.5 s the device client is closed and, 0.3 s later, opened again with the same name and port
+        (a USB replug, a restarted synth); zynthian's autoconnect connects it as it did at first: on its deferred
+        pass after the port registration, within 2 s (cb_jack_port_registration; PipeWire 2026-12-23: 0.65 to
+        1.65 s after the new port).
+  Expected: the setup once when the device first appears (before GO), then exactly once per reconnect: within
+  1 s of the device's connect notification (the player's client gets them too), and once in the op's window
+  (1 s for a replug; 3.5 s for a restart: the 0.3 s gap, autoconnect's 2 s, 1.2 s), 5 MCMs in all; a note played
+  after each reconnect (C4 before, then E4, G4, A4, B4) still goes to a member channel, none on the master.
+  Recorded: the connect / registration notifications the player's own client got (graph.txt: what the server
+  notified, PipeWire or JACK2) and the expander's mcm_sent.
+performance:
+  tempo: 120
+  active_chain: mpe
+  chains:
+    - id: mpe
+      title: MPE out
+      channel: 2
+      midi_out: ["zyn-mpe-dev:mpe_in"]
+      per_note: {voices: 15, bend_range: 48, master_bend_range: 2}
+      modulators:
+        - {id: env, kind: Envelope, controls: {attack: 0.05, decay: 0.1, sustain: 0.6, release: 0.1}}
+  bindings:
+    - {source: env/out, target: mpe/mpe:pressure, depth: 1.0, expect: {path: renderer-mpe}}
+input:
+  device: true
+  active_chain: mpe
+# the device: a client of its own (restartable), captured below
+devices:
+  zyn-mpe-dev: [mpe_in]
+play:
+  - {t: 0.3, note_on: C4, ch: 2, vel: 100}
+  - {t: 0.6, note_off: C4, ch: 2}
+  - {t: 1.5, note_on: E4, ch: 2, vel: 100}
+  - {t: 1.8, note_off: E4, ch: 2}
+  - {t: 5.0, note_on: G4, ch: 2, vel: 100}
+  - {t: 5.3, note_off: G4, ch: 2}
+  - {t: 6.0, note_on: A4, ch: 2, vel: 100}
+  - {t: 6.3, note_off: A4, ch: 2}
+  - {t: 9.5, note_on: B4, ch: 2, vel: 100}
+  - {t: 9.8, note_off: B4, ch: 2}
+player_ops:
+  - {at: 1.0, op: reconnect, port: "zyn-mpe-dev:mpe_in", gap: 0.002}
+  - {at: 2.0, op: restart, client: zyn-mpe-dev, gap: 0.3}
+  - {at: 5.5, op: reconnect, port: "zyn-mpe-dev:mpe_in", gap: 0.002}
+  - {at: 6.5, op: restart, client: zyn-mpe-dev, gap: 0.3}
+capture:
+  device: {client: zyn-mpe-dev, port: mpe_in}
+tail: 1.0
+expect:
+  - {check: player}
+  - {check: ops_ok, of: player, ops: 4, title: "the player's replugs and restarts ran"}
+  - {check: messages, capture: device, kind: cc, chan: 1, number: 100, value: 6, to: 0.0, eq: 1,
+     title: "the setup once when the device appeared (MCM, before GO)"}
+  - {check: messages, capture: device, kind: cc, chan: 1, number: 100, value: 6, from_connect: {port: "zyn-mpe-dev:mpe_in", op: 0}, within: 1.0, eq: 1,
+     title: "(a) replug 1: the MCM once within 1 s of the connect notification"}
+  - {check: messages, capture: device, kind: cc, chan: 1, number: 100, value: 6, from_op: 0, within: 1.0, eq: 1,
+     title: "(a) replug 1: the MCM once within 1.0 s of the op"}
+  - {check: contains, capture: device, from_connect: {port: "zyn-mpe-dev:mpe_in", op: 0}, within: 1.0,
+     sequence: [[0xB0, 101, 0], [0xB0, 100, 0], [0xB0, 6, 2]], title: "(a) replug 1: RPN 0 on the master (2)"}
+  - {check: contains, capture: device, from_connect: {port: "zyn-mpe-dev:mpe_in", op: 0}, within: 1.0,
+     sequence: [[0xBF, 101, 0], [0xBF, 100, 0], [0xBF, 6, 48]], title: "(a) replug 1: RPN 0 on the last member channel (48)"}
+  - {check: messages, capture: device, kind: cc, chan: 1, number: 100, value: 6, from_connect: {port: "zyn-mpe-dev:mpe_in", op: 1}, within: 1.0, eq: 1,
+     title: "(b) restart 1: the MCM once within 1 s of the connect notification"}
+  - {check: messages, capture: device, kind: cc, chan: 1, number: 100, value: 6, from_op: 1, within: 3.5, eq: 1,
+     title: "(b) restart 1: the MCM once within 3.5 s of the op"}
+  - {check: contains, capture: device, from_connect: {port: "zyn-mpe-dev:mpe_in", op: 1}, within: 1.0,
+     sequence: [[0xB0, 101, 0], [0xB0, 100, 0], [0xB0, 6, 2]], title: "(b) restart 1: RPN 0 on the master (2)"}
+  - {check: contains, capture: device, from_connect: {port: "zyn-mpe-dev:mpe_in", op: 1}, within: 1.0,
+     sequence: [[0xBF, 101, 0], [0xBF, 100, 0], [0xBF, 6, 48]], title: "(b) restart 1: RPN 0 on the last member channel (48)"}
+  - {check: messages, capture: device, kind: cc, chan: 1, number: 100, value: 6, from_connect: {port: "zyn-mpe-dev:mpe_in", op: 2}, within: 1.0, eq: 1,
+     title: "(a) replug 2: the MCM once within 1 s of the connect notification"}
+  - {check: messages, capture: device, kind: cc, chan: 1, number: 100, value: 6, from_op: 2, within: 1.0, eq: 1,
+     title: "(a) replug 2: the MCM once within 1.0 s of the op"}
+  - {check: contains, capture: device, from_connect: {port: "zyn-mpe-dev:mpe_in", op: 2}, within: 1.0,
+     sequence: [[0xB0, 101, 0], [0xB0, 100, 0], [0xB0, 6, 2]], title: "(a) replug 2: RPN 0 on the master (2)"}
+  - {check: contains, capture: device, from_connect: {port: "zyn-mpe-dev:mpe_in", op: 2}, within: 1.0,
+     sequence: [[0xBF, 101, 0], [0xBF, 100, 0], [0xBF, 6, 48]], title: "(a) replug 2: RPN 0 on the last member channel (48)"}
+  - {check: messages, capture: device, kind: cc, chan: 1, number: 100, value: 6, from_connect: {port: "zyn-mpe-dev:mpe_in", op: 3}, within: 1.0, eq: 1,
+     title: "(b) restart 2: the MCM once within 1 s of the connect notification"}
+  - {check: messages, capture: device, kind: cc, chan: 1, number: 100, value: 6, from_op: 3, within: 3.5, eq: 1,
+     title: "(b) restart 2: the MCM once within 3.5 s of the op"}
+  - {check: contains, capture: device, from_connect: {port: "zyn-mpe-dev:mpe_in", op: 3}, within: 1.0,
+     sequence: [[0xB0, 101, 0], [0xB0, 100, 0], [0xB0, 6, 2]], title: "(b) restart 2: RPN 0 on the master (2)"}
+  - {check: contains, capture: device, from_connect: {port: "zyn-mpe-dev:mpe_in", op: 3}, within: 1.0,
+     sequence: [[0xBF, 101, 0], [0xBF, 100, 0], [0xBF, 6, 48]], title: "(b) restart 2: RPN 0 on the last member channel (48)"}
+  - {check: messages, capture: device, kind: cc, chan: 1, number: 100, value: 6, eq: 5,
+     title: "5 setups in all: once at first and once per reconnect"}
+  # the notes after each reconnect
+  - {check: keys, capture: device, expect: [C4, E4, G4, A4, B4]}
+  - {check: notes, capture: device, chan: 1, eq: 0, title: "no note on the master channel"}
+  - {check: notes_closed, capture: device}
+  - {check: values, capture: device, note: {key: B4}, kind: cp, stat: max, min: 60,
+     title: "B4's envelope pressure (after the last restart)"}
+  - {check: voices_idle, chain: mpe}
+  - {check: same_process}
+record:
+  - {check: expander, chain: mpe, field: mcm_sent}
+  - {check: distinct_channels, capture: device}
+  - {check: graph, event: disconnect, port: "zyn-mpe-dev:mpe_in", from_op: 0, within: 1.0, title: "(a) replug 1: disconnect notifications"}
+  - {check: graph, event: connect, port: "zyn-mpe-dev:mpe_in", from_op: 0, within: 1.0, title: "(a) replug 1: connect notifications"}
+  - {check: graph, event: disconnect, port: "zyn-mpe-dev:mpe_in", from_op: 1, within: 3.5, title: "(b) restart 1: disconnect notifications"}
+  - {check: graph, event: unregister, port: "zyn-mpe-dev:mpe_in", from_op: 1, within: 3.5, title: "(b) restart 1: unregister notifications"}
+  - {check: graph, event: register, port: "zyn-mpe-dev:mpe_in", from_op: 1, within: 3.5, title: "(b) restart 1: register notifications"}
+  - {check: graph, event: connect, port: "zyn-mpe-dev:mpe_in", from_op: 1, within: 3.5, title: "(b) restart 1: connect notifications"}
+  - {check: graph, event: disconnect, port: "zyn-mpe-dev:mpe_in", from_op: 2, within: 1.0, title: "(a) replug 2: disconnect notifications"}
+  - {check: graph, event: connect, port: "zyn-mpe-dev:mpe_in", from_op: 2, within: 1.0, title: "(a) replug 2: connect notifications"}
+  - {check: graph, event: disconnect, port: "zyn-mpe-dev:mpe_in", from_op: 3, within: 3.5, title: "(b) restart 2: disconnect notifications"}
+  - {check: graph, event: unregister, port: "zyn-mpe-dev:mpe_in", from_op: 3, within: 3.5, title: "(b) restart 2: unregister notifications"}
+  - {check: graph, event: register, port: "zyn-mpe-dev:mpe_in", from_op: 3, within: 3.5, title: "(b) restart 2: register notifications"}
+  - {check: graph, event: connect, port: "zyn-mpe-dev:mpe_in", from_op: 3, within: 3.5, title: "(b) restart 2: connect notifications"}

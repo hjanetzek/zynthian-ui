@@ -192,14 +192,19 @@ def run_scenario(t, sc, outdir, args):
     use_device = inp.get("device", True)
     tempo = float(sc["performance"].get("tempo") or 120)
     events = checks.play_events(sc.get("play"), tempo)
-    caps, own = {}, {}
+    caps, own, dev_ports = {}, {}, {}
     for name, srcs in (sc.get("capture") or {}).items():
-        if isinstance(srcs, dict) and "port" in srcs:
+        if isinstance(srcs, dict) and "port" in srcs and "client" in srcs:
+            # (a port of a device client: "devices")
+            dev_ports[name] = [srcs["client"], srcs["port"]]
+        elif isinstance(srcs, dict) and "port" in srcs:
             own[name] = srcs["port"]
         else:
             caps[name] = [p for s in (srcs if isinstance(srcs, list) else [srcs]) for p in resolve_capture(s, ports)]
-    last = max([e[0] for e in events] + [float(o.get("at", 0)) for o in sc.get("ops") or []] + [0])
+    player_ops = sc.get("player_ops") or []
+    last = max([e[0] for e in events] + [float(o.get("at", 0)) for o in (sc.get("ops") or []) + player_ops] + [0])
     plan = {"client": CLIENT, "device": DEVICE if use_device else None, "events": events, "captures": caps, "ports": own,
+            "clients": sc.get("devices") or {}, "device_ports": dev_ports, "ops": player_ops,
             "ready": f"{REMOTE}/ready", "go": f"{REMOTE}/go", "tail": float(sc.get("tail", 1.0)),
             "max_seconds": last + 30}
     if not use_device:
@@ -245,12 +250,16 @@ def run_scenario(t, sc, outdir, args):
     cap = json.loads((outdir / "capture.json").read_text())
     for name, c in cap["captures"].items():
         (outdir / f"midi-{name}.txt").write_text(midi_text(c, cap["rate"]))
+    if cap.get("graph"):
+        (outdir / "graph.txt").write_text("".join(f"{f:9d} {f / cap['rate']:8.4f}s {what:10} {' '.join(map(str, names))}\n"
+                                                  for f, what, names in cap["graph"]))
     stats = t.inject("stats", {"chains": chains, "device_port": start_args["device_port"],
                                "mpe_device": start_args["mpe_device"], "device_uid": started.get("device_uid"),
                                "zmip": started.get("zmip"), "patterns": (sc.get("inspect") or {}).get("patterns")},
                      outdir)
     (outdir / "stats.json").write_text(json.dumps({"before": started.get("expanders_before"), **stats}, indent=1))
-    ctx = {"captures": cap["captures"], "rate": cap["rate"], "player": cap, "ops": stats.get("ops"), "pids": (ports.get("pid"), stats.get("pid")),
+    ctx = {"captures": cap["captures"], "rate": cap["rate"], "player": cap, "ops": stats.get("ops"),
+           "player_ops": cap.get("ops"), "graph": cap.get("graph"), "pids": (ports.get("pid"), stats.get("pid")),
            "patterns": stats.get("patterns") or {}, "played": [[int(round(t * cap["rate"])), m] for t, m in events],
            "stats": {"before": started.get("expanders_before"), "after": stats.get("expanders")}}
     # (JACK xruns while the player ran, its captures' window: what a client wrote in an overrun cycle can be lost)

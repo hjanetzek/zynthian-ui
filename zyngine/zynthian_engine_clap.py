@@ -106,8 +106,10 @@ class zynthian_engine_clap(zynthian_engine_jalv_base):
             # Qt plugins create their own QApplication (as in jalv)
             set_plugin_qt_platform(self.command_env, "offscreen")
             self.command_prompt = ">"
-            # As jalv's: clapjack saves the host-side presets in PWD/PLUGIN.presets.clap
-            self.command_cwd = zynthian_engine.my_data_dir + "/presets/lv2"
+            # clapjack saves the host-side presets in PWD/PLUGIN.presets.clap (as jalv its LV2
+            # presets in PWD/PLUGIN.presets.lv2). Not jalv's directory: it is in LV2_PATH, and lilv
+            # takes each directory there for a bundle (errors for a .presets.clap)
+            self.command_cwd = self.presets_dir()
             os.makedirs(self.command_cwd, exist_ok=True)
 
             # The MIDI controllers of a synth, as jalv's default
@@ -133,6 +135,11 @@ class zynthian_engine_clap(zynthian_engine_jalv_base):
             self.load_preset_info()
 
         self.reset()
+
+    @staticmethod
+    def presets_dir():
+        """The host-side presets' directory (clapjack's working directory)"""
+        return zynthian_engine.my_data_dir + "/presets/clap"
 
     def get_pref_key(self):
         """Engine preferences are per plugin, whatever the instance"""

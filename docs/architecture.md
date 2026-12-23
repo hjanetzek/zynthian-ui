@@ -670,6 +670,7 @@ prompt; `zynthian_engine` adds bank/preset file handling, controller dict genera
 | Engine (code) | Process | Control channel UI → engine | Engine → UI |
 |---|---|---|---|
 | LV2 plugins via jalv (`JV/…`) | one `jalv -n <jackname> <uri>` per processor, `Popen` with pipes (`zyngine/zynthian_engine_jalv.py:88-103, 135-155`) | stdin `set <index> <value>` or `symbol=value` (:571-601); MIDI CC for controllers with `midi_cc` | stdout parsed by the poll thread (:211-293): control port values, monitors, presets |
+| CLAP plugins via clapjack (`CP/…`) | one `clapjack -n <jackname> PATH#ID` per processor (`zyngine/zynthian_engine_clap.py`, docs/clap-engine.md); the plugin list from `clapjack --scan` (`zyngine/zynthian_clap.py`) | as jalv's (shared base `zynthian_engine_jalv_base`): `set <index> <value>`, timed automation ring | as jalv's; presets listed by the running clapjack |
 | ZynAddSubFX (`ZY`) | `zynaddsubfx -O jack-multi -I jack -P 6693 -a` (`zynthian_engine_zynaddsubfx.py:140-165`) | OSC to 6693 (:292-301) | OSC replies |
 | setBfree (`BF`) | pexpect | MIDI CC/PC through the chain's zmop (`zynthian_engine_setbfree.py:547, 604-610`) | CC feedback on `ZMIP_CTRL` (§2.2) |
 | FluidSynth (`FS`) | `fluidsynth -a jack -m jack …` | stdin shell (`load`, `select`, …, :281-426); controllers by MIDI CC | prompt output |
@@ -692,7 +693,7 @@ core dump being written) a background thread reaps it. jalv has no quit command:
 Several unused engines are stopped in parallel (`stop_engines`).
 
 Engine instances are shared per engine code (one ZynAddSubFX for all its processors, parts by
-MIDI channel), except jalv, sfizz and Pd (one process per processor,
+MIDI channel), except jalv, clapjack, sfizz and Pd (one process per processor,
 `zyngine/zynthian_chain_manager.py:1464-1475`) and the single-processor engines BF, MD, PT,
 AE, SL, IR (:113).
 

@@ -66,8 +66,8 @@ performance:          # a make_performance spec (tools/performance/README.md), n
   chains:
     - {id: modal, channel: 1, synth: ..., per_note: {voices: 4}, transpose: {octave: 1}}
     - {id: arp, channel: 2, midi_out: [modal], midi_tools: [{id: arp1, plugin: URI, controls: {...}}]}
-input:                # the player's device (default on); mpe_device: mark it "MPE device"; the active chain
-  device: true
+input:                # the player's device (default on); mpe_device: mark it "MPE device" (mpe_zone: lower, upper,
+  device: true        # both, auto); repeat_key: its "Repeated key" (new_voice, retrigger); the active chain
   mpe_device: false
   active_chain: arp
 before:               # ops before GO

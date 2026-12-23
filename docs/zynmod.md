@@ -827,8 +827,9 @@ input"**; the reduction **mean**; chains without it run the same modulators mono
 
 - **The MPE flag** (`zynthian_lv2.is_mpe_engine(key, info)`): the engine config's `"MPE"` (chain
   options "MPE synth" of an instrument chain: `chain_manager.set_engine_mpe()`, saved, kept through
-  rescans), else the built-in list `MPE_ENGINES` (Surge XT, OB-Xf, TAL U-No-LX-V2, Pianoteq, the AMYX
-  Modal Synth's URI). `chain.init_MPE()` uses it; `chain.takes_per_note()`: a synth chain whose synth
+  rescans), else for a CLAP plugin who reads its MPE (`CLAP` `"mpe"` from clapjack --describe:
+  docs/clap-engine.md), else the built-in list `MPE_ENGINES` (Surge XT, OB-Xf, TAL U-No-LX-V2,
+  Pianoteq, the AMYX Modal Synth's URI; OB-Xf's CLAP build). `chain.init_MPE()` uses it; `chain.takes_per_note()`: a synth chain whose synth
   has it.
 - **The chain's settings** (`zynthian_chain`): `per_note` (on/off), `per_note_voices` (1..15; None:
   the synth's polyphony, read from a controller "polyphony" or "voices" by its label, else 4:

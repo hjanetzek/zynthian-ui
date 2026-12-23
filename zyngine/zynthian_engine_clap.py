@@ -29,14 +29,17 @@ the preset commands are zynthian_engine_jalv_base's. What differs:
 
 - the plugin list: zynthian_clap (clapjack --scan, cached), engine codes "CP/<clap id>";
 - the controllers: the plugin's parameters from clapjack --describe (cached), their CLAP id as
-  symbol, the pages by the parameters' module paths;
+  symbol, the pages by the parameters' module paths; the plugin's rescans ("#PAR> changed")
+  update them;
 - the presets: listed by the running clapjack ("presets": the plugin's own clap-preset: URIs, then
-  the host-side presets, file:// URIs), banks by the presets' folders and preset.txt;
+  the host-side presets, file:// URIs, then "#PRS> end N"), banks by the presets' folders and
+  preset.txt;
 - the state: "save state" writes plugin.id and state.clap.
 """
 
 import os
 import re
+import json
 import shutil
 import logging
 from time import sleep
@@ -56,11 +59,8 @@ class zynthian_engine_clap(zynthian_engine_jalv_base):
     STATE_FILE = "state.clap"
     # The bank of host-side presets saved without one
     USER_BANK = "User"
-    # Seconds to wait for the end of the "presets" answer
+    # Seconds to wait for the end of the "presets" answer ("#PRS> end N")
     PRESETS_TIMEOUT = 10
-    # clapjack's "presets" has no end line: a SYMBOL=VALUE of an unknown symbol after it answers
-    # "error: unknown control `SYMBOL'" (stderr, after the flushed #PRS> lines) and ends the list
-    PRESETS_END = "zynclap_presets_end"
 
     # ----------------------------------------------------------------------------
     # Initialization
@@ -94,7 +94,9 @@ class zynthian_engine_clap(zynthian_engine_jalv_base):
         self.presets_listing = None     # the #PRS> lines of a "presets" answer, while it comes
         self.presets_done = Event()
         self.presets_done.set()
-        self.params_changed = False     # the plugin rescanned its parameters ("#PAR> changed")
+        self.params_changed = False     # the plugin changed its parameter list ("#PAR> changed all")
+        self.params_rescan = None       # while a rescan's #PAR> lines come: "all", "info" or "text"
+        self.params_lines = []          # their parameters
         self.clap_monitors = {}         # the read-only parameters (#MON>): their names by symbol
         self.has_lv2_state = True       # a CLAP plugin without the state extension saves nothing
 
@@ -127,6 +129,10 @@ class zynthian_engine_clap(zynthian_engine_jalv_base):
             self.dyn_range_find()
             self.generate_ctrl_screens(self.lv2_zctrl_dict)
             self.midi_ctrl_screens_last()
+            # Who reads MPE (--describe's note input: "host", "plugin", None): the MPE flag
+            # (zynthian_lv2.is_mpe_engine), also of the engine list entry (eng_info)
+            clap["mpe"] = zynthian_clap.notes_mpe(zynthian_clap.get_notes(self.nickname, self.plugin_url,
+                                                                           self.clap_path))
 
             self.dyn_range_command()
             self.start()
@@ -155,24 +161,107 @@ class zynthian_engine_clap(zynthian_engine_jalv_base):
 
     def proc_poll_parse_line(self, line):
         if line.startswith("#PAR>"):
-            if line[6:].strip() == "changed":
-                # The controllers stay the loaded ones until clapjack runs again: a reload (or
-                # the next start) describes the plugin anew
-                logging.warning(f"clapjack {self.jackname}: the plugin changed its parameters => they"
-                                " change at its next start")
-                self.params_changed = True
-                zynthian_clap.forget_params(self.nickname)
-            return
-        if line.startswith("error: unknown control `" + self.PRESETS_END):
-            self.presets_done.set()
+            self.proc_parse_params(line[6:].strip())
             return
         super().proc_poll_parse_line(line)
 
+    @staticmethod
+    def end_count(text):
+        """N of an end line's text ("end N"), None if it isn't one"""
+        parts = text.split()
+        if len(parts) == 2 and parts[0] == "end" and parts[1].isdigit():
+            return int(parts[1])
+        return None
+
+    def proc_parse_params(self, text):
+        """A #PAR> line (CLAPJACK.md "For a host"): a rescan's "changed all" (the list: "params"
+        gives the new one), "changed info" / "changed text" (the changed parameters' lines follow),
+        a parameter's JSON line, "end N" (the end of the lines)"""
+        if text.startswith("{"):
+            if self.params_rescan is None:
+                return
+            try:
+                self.params_lines.append(json.loads(text))
+            except ValueError:
+                logging.warning(f"clapjack {self.jackname}: not a parameter line => {text}")
+            return
+        count = self.end_count(text)
+        if count is not None:
+            kind, params = self.params_rescan, self.params_lines
+            self.params_rescan, self.params_lines = None, []
+            if count != len(params):
+                logging.warning(f"clapjack {self.jackname}: {len(params)} parameter lines, the end says {count}")
+            if kind == "all":
+                self.params_list_changed(params)
+            elif kind:
+                self.params_info_changed(kind, params)
+            return
+        kind = text[8:].strip() if text.startswith("changed ") else None
+        if kind == "all":
+            self.params_rescan, self.params_lines = "all", []
+            self.proc_cmd("params")
+        elif kind in ("info", "text"):
+            self.params_rescan, self.params_lines = kind, []
+        else:
+            logging.warning(f"clapjack {self.jackname}: unknown parameter line => #PAR> {text}")
+
+    def params_list_changed(self, params):
+        """The plugin changed its parameter list ("#PAR> changed all", then "params"): the cache
+        gets the new one. The controllers stay the loaded ones, as clapjack's controls do until it
+        runs again"""
+        logging.warning(f"clapjack {self.jackname}: the plugin changed its parameter list ({len(params)}"
+                        " parameters) => the controllers change at its next start")
+        self.params_changed = True
+        zynthian_clap.save_params(self.nickname, params)
+
+    def params_info_changed(self, kind, params):
+        """The plugin changed some parameters' description ("info") or value labels ("text"):
+        those controllers and their cache entries updated, the pages made anew"""
+        logging.info(f"clapjack {self.jackname}: {len(params)} parameters changed their {kind}")
+        if not params:
+            return
+        zynthian_clap.update_params(self.nickname, params)
+        for param in params:
+            try:
+                symbol = str(param["id"])
+                if symbol in self.clap_monitors:
+                    self.clap_monitors[symbol] = param.get("name")
+                    continue
+                zctrl = self.lv2_zctrl_dict.get(symbol)
+                if zctrl is None or param.get("readonly"):
+                    # (a monitor that became a controller or the reverse: at the next start)
+                    continue
+                self.update_param_zctrl(zctrl, param)
+            except Exception as e:
+                logging.error(f"CLAP plugin '{self.plugin_name}': bad parameter {param} => {e}")
+        self.regenerate_ctrl_screens()
+        for processor in list(self.processors):
+            try:
+                processor.init_ctrl_screens(force_refresh=True)
+            except Exception as e:
+                logging.error(f"Can't refresh the controller pages of {processor} => {e}")
+
+    def regenerate_ctrl_screens(self):
+        """The plugin's pages made anew from its controllers (the MIDI Controllers pages kept, last)"""
+        midi = [s for s in self._ctrl_screens or [] if s[0].startswith("MIDI Controllers")]
+        self._ctrl_screens = []
+        self.generate_ctrl_screens(self.lv2_zctrl_dict)
+        self._ctrl_screens += midi
+
     def proc_parse_preset(self, line):
-        """A #PRS> line: one of a "presets" answer, else the reply of "save preset" (the preset list
-        is made anew by save_preset, not here: this is the output thread, which the "presets"
-        answer needs)"""
-        if self.presets_listing is not None and not self.presets_done.is_set():
+        """A #PRS> line: one of a "presets" answer (until "end N"), else the reply of "save preset"
+        (the preset list is made anew by save_preset, not here: this is the output thread, which
+        the "presets" answer needs)"""
+        listing = self.presets_listing is not None and not self.presets_done.is_set()
+        count = self.end_count(line)
+        if count is not None:
+            if listing:
+                if count != len(self.presets_listing):
+                    logging.warning(f"clapjack {self.jackname}: {len(self.presets_listing)} preset lines,"
+                                    f" the end says {count}")
+                self.presets_done.set()
+            return
+        if listing:
             self.presets_listing.append(line)
             return
         parts = line.split(" ", maxsplit=1)
@@ -216,8 +305,8 @@ class zynthian_engine_clap(zynthian_engine_jalv_base):
         module = (param.get("module") or "").strip("/")
         return module or None
 
-    def param_zctrl(self, param):
-        """The zynthian controller of a CLAP parameter (clapjack --describe's line)"""
+    def param_options(self, param):
+        """The zynthian controller options of a CLAP parameter (clapjack --describe's line)"""
         symbol = str(param["id"])
         vmin, vmax = float(param["min"]), float(param["max"])
         vdef = float(param["default"])
@@ -254,10 +343,29 @@ class zynthian_engine_clap(zynthian_engine_jalv_base):
         else:
             options.update({'value': vdef, 'value_default': vdef, 'value_min': vmin, 'value_max': vmax,
                             'is_toggle': False, 'is_integer': False})
-        zctrl = zynthian_controller(self, symbol, options)
+        return options
+
+    def param_zctrl(self, param):
+        """The zynthian controller of a CLAP parameter (clapjack --describe's line)"""
+        zctrl = zynthian_controller(self, str(param["id"]), self.param_options(param))
         zctrl.not_automatic = not param.get("automatable", True)
         zctrl.clap_param = param
         return zctrl
+
+    def update_param_zctrl(self, zctrl, param):
+        """A controller updated from its parameter's new description (a rescan), its value kept"""
+        options = self.param_options(param)
+        options['value'] = zctrl.value
+        options['short_name'] = options['name']
+        # (the bypass stays the one chosen at the start)
+        options.pop('is_bypass', None)
+        options.pop('bypass_value', None)
+        zctrl.set_options(options)
+        # (set_options keeps a group for None)
+        zctrl.group_symbol = options['group_symbol']
+        zctrl.group_name = options['group_name']
+        zctrl.not_automatic = not param.get("automatable", True)
+        zctrl.clap_param = param
 
     def get_lv2_controllers_dict(self):
         """The plugin's parameters (clapjack --describe, cached) as controllers, by symbol (the CLAP
@@ -297,7 +405,7 @@ class zynthian_engine_clap(zynthian_engine_jalv_base):
             return None
         self.presets_listing = []
         self.presets_done.clear()
-        self.proc_cmd(f"presets\n{self.PRESETS_END}=0")
+        self.proc_cmd("presets")
         if not self.presets_done.wait(self.PRESETS_TIMEOUT):
             logging.error(f"clapjack {self.jackname}: no end of the preset list in {self.PRESETS_TIMEOUT} s")
             self.presets_done.set()

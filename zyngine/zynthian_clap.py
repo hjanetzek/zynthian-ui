@@ -27,12 +27,15 @@
 clapjack (zynthian's jalv with CLAP hosting) keeps no caches: this module does, as
 zynthian_lv2 does for LV2 (jalv/plugins.json, jalv/plugin_info_cache.json):
 
-- CLAP_DIR/plugin_info_cache.json: per library (a .clap file) its stamp (mtime, size) and the lines
-  `clapjack --scan` printed for it (its plugins, or {"error"}). A library whose stamp didn't change
-  isn't scanned again; a changed or new one is (one `clapjack --scan PATH...` for all of them).
+- CLAP_DIR/plugin_info_cache.json: per library (a .clap file) its stamp (mtime, size), clapjack's
+  stamp and the lines `clapjack --scan` printed for it (its plugins, or {"error"}). A library whose
+  stamp (and clapjack's) didn't change isn't scanned again; a changed or new one is (one
+  `clapjack --scan PATH...` for all of them).
 - CLAP_DIR/plugins.json: the plugins found, by engine code ("CP/<clap id>").
 - CLAP_DIR/params/<engine code>.json: a plugin's `clapjack --describe` (its parameters), with the
-  library's stamp.
+  library's and clapjack's stamps; the running clapjack's rescans update it.
+- CLAP_DIR/notes.json: per engine code the note input --describe gave ("notes": its dialects and
+  who reads MPE; "per_note_params"), with the same stamps: the engine list's MPE flag (CLAP "mpe").
 
 The engine list (zynthian_lv2.engines, the engine config) gets an entry per plugin
 (add_clap_engines): "CP/<clap id>", or "CP/<clap id>@<file>" for plugins whose id another library
@@ -55,6 +58,7 @@ CLAP_DIR = os.path.join(zynthian_paths.config_dir, "clap")
 PLUGINS_FILE = os.path.join(CLAP_DIR, "plugins.json")
 PLUGIN_INFO_CACHE_FILE = os.path.join(CLAP_DIR, "plugin_info_cache.json")
 PARAMS_DIR = os.path.join(CLAP_DIR, "params")
+NOTES_FILE = os.path.join(CLAP_DIR, "notes.json")
 
 # clapjack's scan gives each library 20 s (a child process each); the whole scan gets that per
 # library and a margin
@@ -82,6 +86,11 @@ def clap_dirs():
         if d not in res:
             res.append(d)
     return res
+
+
+def program_stamp(program=None):
+    """clapjack's stamp (mtime, size): what it prints may change with it, so the caches go with it"""
+    return library_stamp(program or clapjack_bin())
 
 
 def find_libraries(dirs=None):
@@ -171,12 +180,13 @@ def scan(force=False, dirs=None, program=None):
     if not program:
         return []
     libs = find_libraries(dirs)
+    pstamp = program_stamp(program)
     cache = {} if force else _load_json(PLUGIN_INFO_CACHE_FILE, {})
     new_cache = {}
     todo = []
     for path, stamp in libs.items():
         entry = cache.get(path)
-        if isinstance(entry, dict) and entry.get("stamp") == stamp:
+        if isinstance(entry, dict) and entry.get("stamp") == stamp and entry.get("program") == pstamp:
             new_cache[path] = entry
         else:
             todo.append(path)
@@ -188,7 +198,7 @@ def scan(force=False, dirs=None, program=None):
             for line in lines:
                 if "error" in line:
                     logging.warning(f"CLAP library {path} => {line['error']}")
-            new_cache[path] = {"stamp": libs[path], "lines": lines}
+            new_cache[path] = {"stamp": libs[path], "program": pstamp, "lines": lines}
     if new_cache != cache:
         _save_json(PLUGIN_INFO_CACHE_FILE, new_cache)
     found = []
@@ -236,9 +246,10 @@ def plugin_ref(line):
     return f"{line['path']}#{line['id']}"
 
 
-def engine_entry(key, line, old=None, index=0):
+def engine_entry(key, line, old=None, index=0, notes=None):
     """The engine list entry of a CLAP plugin (as zynthian_lv2's for LV2 plugins): the user's
-    settings of old (title, category, enabled, rankings, MPE) kept"""
+    settings of old (title, category, enabled, rankings, MPE) kept. notes: the plugin's entry of
+    NOTES_FILE (its --describe), for CLAP "mpe" (who reads MPE: "host", "plugin" or None)"""
     etype = TYPE_MAP.get(line.get("type"), line.get("type") or "Audio Effect")
     entry = {
         'ID': hashlib.sha1(key.encode()).hexdigest()[:10],
@@ -258,7 +269,7 @@ def engine_entry(key, line, old=None, index=0):
         "EDIT": 0,
         "CLAP": {"id": line["id"], "path": line["path"], "vendor": line.get("vendor", ""),
                  "version": line.get("version", ""), "features": line.get("features", []),
-                 "presets": bool(line.get("presets"))}
+                 "presets": bool(line.get("presets")), "mpe": notes_mpe(notes)}
     }
     if isinstance(old, dict):
         for k in ("ID", "TITLE", "ENABLED", "INDEX", "QUALITY", "COMPLEX", "EDIT", "MPE"):
@@ -279,10 +290,11 @@ def add_clap_engines(engines, refresh=False, old_engines=None):
     if engines is None:
         return engines
     found = get_plugins(refresh) if clapjack_bin() else {}
+    notes = load_notes(found)
     old = {key: info for key, info in (old_engines if old_engines is not None else engines).items()
            if key.startswith(ENG_PREFIX)}
     rest = [(key, info) for key, info in engines.items() if not key.startswith(ENG_PREFIX)]
-    new = sorted(((key, engine_entry(key, line, old.get(key), i)) for i, (key, line) in enumerate(found.items())),
+    new = sorted(((key, engine_entry(key, line, old.get(key), i, notes.get(key))) for i, (key, line) in enumerate(found.items())),
                  key=lambda item: item[1]["TITLE"].casefold())
     # (the list isn't sorted throughout: entries added at load, the ZM modulators', come last)
     queues = {}
@@ -310,6 +322,8 @@ def params_file(eng_code):
 
 
 def library_stamp(path):
+    if not path:
+        return None
     try:
         st = os.stat(path)
         return [int(st.st_mtime), st.st_size]
@@ -339,26 +353,92 @@ def run_describe(ref, program=None):
     return head, params
 
 
+def cache_key(ref, path, program=None):
+    """What a plugin's cached --describe is valid for: its reference, its library's and clapjack's
+    stamps"""
+    return {"ref": ref, "stamp": library_stamp(path), "program": program_stamp(program)}
+
+
+def is_valid(cached, key):
+    return isinstance(cached, dict) and all(cached.get(k) == v for k, v in key.items())
+
+
 def get_params(eng_code, ref, path, refresh=False, program=None):
-    """A plugin's parameters ([param line, ...] in the plugin's order), cached while its library's
-    stamp stays; None if clapjack can't describe it"""
-    stamp = library_stamp(path)
+    """A plugin's parameters ([param line, ...] in the plugin's order), cached while its library
+    and clapjack stay; None if clapjack can't describe it. A describe also notes the plugin's note
+    input (NOTES_FILE)"""
+    key = cache_key(ref, path, program)
     fpath = params_file(eng_code)
     if not refresh:
         cached = _load_json(fpath, None)
-        if isinstance(cached, dict) and cached.get("ref") == ref and cached.get("stamp") == stamp:
+        if is_valid(cached, key):
             return cached.get("params", [])
     res = run_describe(ref, program)
     if res is None:
         return None
     head, params = res
-    _save_json(fpath, {"ref": ref, "stamp": stamp, "plugin": head, "params": params})
+    _save_json(fpath, dict(key, plugin=head, params=params))
+    notes = _load_json(NOTES_FILE, {})
+    notes[eng_code] = dict(key, notes=head.get("notes"), per_note_params=head.get("per_note_params"))
+    _save_json(NOTES_FILE, notes)
     return params
 
 
-def forget_params(eng_code):
-    """Drop a plugin's cached parameters (it changed their description: "#PAR> changed")"""
-    try:
-        os.remove(params_file(eng_code))
-    except OSError:
-        pass
+def save_params(eng_code, params):
+    """A plugin's cached parameters replaced by params (its new list: "#PAR> changed all", then
+    "params"); nothing without a cache"""
+    fpath = params_file(eng_code)
+    cached = _load_json(fpath, None)
+    if isinstance(cached, dict):
+        cached["params"] = params
+        _save_json(fpath, cached)
+
+
+def update_params(eng_code, changed):
+    """The cached parameters of changed (param lines: "#PAR> changed info|text") replaced, the
+    others kept. Returns how many were replaced"""
+    fpath = params_file(eng_code)
+    cached = _load_json(fpath, None)
+    if not isinstance(cached, dict):
+        return 0
+    by_id = {p.get("id"): p for p in changed}
+    params = cached.get("params", [])
+    n = 0
+    for i, param in enumerate(params):
+        new = by_id.get(param.get("id"))
+        if new is not None:
+            params[i] = new
+            n += 1
+    if n:
+        _save_json(fpath, cached)
+    return n
+
+
+def load_notes(found=None):
+    """NOTES_FILE's entries still valid ({eng_code: entry}), of the plugins found ({eng_code: scan
+    line}, default get_plugins())"""
+    found = get_plugins() if found is None else found
+    notes = _load_json(NOTES_FILE, {})
+    if not isinstance(notes, dict):
+        return {}
+    program = program_stamp()
+    res = {}
+    for eng_code, line in found.items():
+        entry = notes.get(eng_code)
+        if is_valid(entry, {"ref": plugin_ref(line), "stamp": library_stamp(line["path"]), "program": program}):
+            res[eng_code] = entry
+    return res
+
+
+def get_notes(eng_code, ref, path):
+    """A plugin's NOTES_FILE entry (from its last --describe), None if there is none or it's stale"""
+    entry = _load_json(NOTES_FILE, {}).get(eng_code)
+    return entry if is_valid(entry, cache_key(ref, path)) else None
+
+
+def notes_mpe(entry):
+    """Who reads MPE for a plugin (its NOTES_FILE entry): "host" (clapjack: MPE as CLAP note
+    expressions), "plugin" (MPE as MIDI) or None (MIDI only, or not described yet)"""
+    notes = entry.get("notes") if isinstance(entry, dict) else None
+    mpe = notes.get("mpe") if isinstance(notes, dict) else None
+    return mpe if mpe in ("host", "plugin") else None

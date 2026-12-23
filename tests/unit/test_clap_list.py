@@ -37,7 +37,10 @@ elif sys.argv[1] == "--describe":
         print(json.dumps({"error": "no such plugin"}))
         sys.exit(1)
     print("a plugin's own print to stdout")
-    print(json.dumps({"plugin": ref.split("#")[1], "name": "X", "params": 2}))
+    synth = "synth" in ref
+    notes = {"inputs": 1, "supported": ["clap", "midi"], "preferred": "clap", "mpe": "host"} if synth else None
+    print(json.dumps({"plugin": ref.split("#")[1], "name": "X", "params": 2, "notes": notes,
+                      "per_note_params": 1 if synth else 0}))
     for i in range(2):
         print(json.dumps({"index": i, "id": 10 + i, "name": "P%d" % i, "module": "", "min": 0, "max": 1,
                           "default": 0, "stepped": False, "toggle": False, "readonly": False,
@@ -60,6 +63,7 @@ def clap(tmp_path, monkeypatch):
     monkeypatch.setattr(zynthian_clap, "PLUGINS_FILE", str(cache / "plugins.json"))
     monkeypatch.setattr(zynthian_clap, "PLUGIN_INFO_CACHE_FILE", str(cache / "plugin_info_cache.json"))
     monkeypatch.setattr(zynthian_clap, "PARAMS_DIR", str(cache / "params"))
+    monkeypatch.setattr(zynthian_clap, "NOTES_FILE", str(cache / "notes.json"))
     monkeypatch.setattr(zynthian_clap, "plugins", None)
     lib = tmp_path / "lib"
     lib.mkdir()
@@ -179,10 +183,74 @@ def test_params_cached(clap):
     with open(path, "ab") as fh:
         fh.write(b"v2")
     zynthian_clap.get_params("CP/org.example.synth", ref, path)
-    # forgotten ("#PAR> changed"): described again
-    zynthian_clap.forget_params("CP/org.example.synth")
+    # another clapjack: described again
+    prog = zynthian_clap.clapjack_bin()
+    with open(prog, "a") as fh:
+        fh.write("\n# v2\n")
     zynthian_clap.get_params("CP/org.example.synth", ref, path)
     assert [c[0] for c in calls()] == ["--describe"] * 3
+    assert zynthian_clap.get_params("CP/org.example.synth", ref, path) == params
+    assert len(calls()) == 3
+
+
+def test_scan_again_for_another_clapjack(clap):
+    lib, calls = clap
+    library(lib, "Synth")
+    zynthian_clap.scan()
+    zynthian_clap.scan()
+    with open(zynthian_clap.clapjack_bin(), "a") as fh:
+        fh.write("\n# v2\n")
+    zynthian_clap.scan()
+    assert [c[0] for c in calls()] == ["--scan"] * 2
+
+
+def test_params_rescans_update_the_cache(clap):
+    lib, calls = clap
+    path = library(lib, "Synth")
+    ref = f"{path}#org.example.synth"
+    code = "CP/org.example.synth"
+    params = zynthian_clap.get_params(code, ref, path)
+    # "changed info": only the changed ones
+    renamed = dict(params[1], name="Renamed")
+    assert zynthian_clap.update_params(code, [renamed]) == 1
+    assert [p["name"] for p in zynthian_clap.get_params(code, ref, path)] == ["P0", "Renamed"]
+    # "changed all": the new list
+    zynthian_clap.save_params(code, [renamed])
+    assert zynthian_clap.get_params(code, ref, path) == [renamed]
+    assert [c[0] for c in calls()] == ["--describe"]
+    # without a cache: nothing
+    assert zynthian_clap.update_params("CP/none", [renamed]) == 0
+    zynthian_clap.save_params("CP/none", [renamed])
+    assert not os.path.exists(zynthian_clap.params_file("CP/none"))
+
+
+def test_mpe_from_describe(clap):
+    # --describe's note input (who reads MPE) is the entry's CLAP "mpe" and the MPE flag
+    from zyngine import zynthian_lv2
+    lib, calls = clap
+    synth = library(lib, "Synth")
+    fx = library(lib, "Fx")
+    engines = {}
+    zynthian_clap.add_clap_engines(engines)
+    # not described yet: unknown
+    assert engines["CP/org.example.synth"]["CLAP"]["mpe"] is None
+    zynthian_clap.get_params("CP/org.example.synth", f"{synth}#org.example.synth", synth)
+    zynthian_clap.get_params("CP/org.example.fx", f"{fx}#org.example.fx", fx)
+    notes = zynthian_clap.get_notes("CP/org.example.synth", f"{synth}#org.example.synth", synth)
+    assert notes["notes"]["mpe"] == "host" and notes["per_note_params"] == 1
+    zynthian_clap.add_clap_engines(engines)
+    entry = engines["CP/org.example.synth"]
+    assert entry["CLAP"]["mpe"] == "host" and engines["CP/org.example.fx"]["CLAP"]["mpe"] is None
+    assert zynthian_lv2.is_mpe_engine("CP/org.example.synth", entry)
+    assert not zynthian_lv2.is_mpe_engine("CP/org.example.fx", engines["CP/org.example.fx"])
+    # the user's flag first
+    assert not zynthian_lv2.is_mpe_engine("CP/org.example.synth", dict(entry, MPE=False))
+    # a changed library: unknown again until described
+    with open(synth, "ab") as fh:
+        fh.write(b"v2")
+    zynthian_clap.add_clap_engines(engines, refresh=True)
+    assert engines["CP/org.example.synth"]["CLAP"]["mpe"] is None
+    assert zynthian_clap.get_notes("CP/org.example.synth", f"{synth}#org.example.synth", synth) is None
 
 
 def test_describe_failure(clap):

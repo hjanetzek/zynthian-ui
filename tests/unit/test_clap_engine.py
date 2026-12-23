@@ -7,6 +7,7 @@ stdin answers with lines in that pipe. The controllers come from clapjack --desc
 """
 
 import base64
+import json
 import os
 import threading
 import types
@@ -49,12 +50,10 @@ class FakeClapjack:
 
 
 def presets_answer(prs_lines):
-    """clapjack's answers to "presets" and to the end marker after it"""
+    """clapjack's answer to "presets": a #PRS> line per preset, then "#PRS> end N" """
     def answer(cmd):
         if cmd == "presets":
-            return [f"#PRS> {line}" for line in prs_lines]
-        if cmd.startswith(zynthian_engine_clap.PRESETS_END + "="):
-            return [f"error: unknown control `{zynthian_engine_clap.PRESETS_END}'"]
+            return [f"#PRS> {line}" for line in prs_lines] + [f"#PRS> end {len(prs_lines)}"]
         return []
     return answer
 
@@ -88,6 +87,11 @@ def bare_engine(etype="MIDI Synth"):
     eng.presets_done = Event()
     eng.presets_done.set()
     eng.params_changed = False
+    eng.params_rescan = None
+    eng.params_lines = []
+    eng.processors = []
+    eng._ctrl_screens = []
+    eng.ignore_not_on_gui = False
     eng.clap_monitors = {}
     eng.lv2_zctrl_dict = {}
     eng.lv2_monitors_dict = {}
@@ -122,7 +126,7 @@ def host_preset(tmp_path, name, label, bank):
     return "file://" + str(d).replace(" ", "%20") + "/"
 
 
-def test_presets_listed_until_the_end_marker(engine, tmp_path):
+def test_presets_listed_until_the_end_line(engine, tmp_path):
     mine = host_preset(tmp_path, "Soft", "Soft", "My Bank")
     plain = host_preset(tmp_path, "Plain", "Plain", "")
     engine.fake.answer = presets_answer([
@@ -133,7 +137,7 @@ def test_presets_listed_until_the_end_marker(engine, tmp_path):
         f"{plain} (Plain)",
     ])
     engine.load_preset_info()
-    assert engine.fake.commands == ["presets", f"{zynthian_engine_clap.PRESETS_END}=0"]
+    assert engine.fake.commands == ["presets"]
     assert list(engine.preset_info) == ["Basses", "Leads", "Factory", "My Bank", "User"]
     assert engine.preset_info["Basses"]["presets"] == [
         {"label": "Deep Bass", "url": "clap-preset:0:/usr/share/Example/Patches/Basses/Deep%20Bass.fxp#"}]
@@ -154,13 +158,23 @@ def test_empty_preset_list(engine):
     assert engine.get_bank_list() == [("", None, "None", None)]
 
 
-def test_no_end_marker_keeps_what_came(engine):
-    # (a clapjack that doesn't answer the marker: the wait ends after PRESETS_TIMEOUT)
+def test_no_end_line_keeps_what_came(engine):
+    # (an answer without its end line: the wait ends after PRESETS_TIMEOUT)
     engine.fake.answer = lambda cmd: ["#PRS> clap-preset:1:x#1 (One)"] if cmd == "presets" else []
     engine.load_preset_info()
     assert engine.preset_info == {"Factory": {"bank_url": "Factory",
                                               "presets": [{"label": "One", "url": "clap-preset:1:x#1"}]}}
     assert engine.presets_listing is None and engine.presets_done.is_set()
+
+
+def test_end_line_isnt_a_preset(engine):
+    # a count that differs (logged) still ends the list; an end line outside a list is no preset
+    engine.fake.answer = lambda cmd: ["#PRS> clap-preset:1:x#1 (One)", "#PRS> end 2"] if cmd == "presets" else []
+    engine.load_preset_info()
+    assert [p["label"] for p in engine.preset_info["Factory"]["presets"]] == ["One"]
+    engine.save_preset_uri = None
+    engine.proc_poll_parse_line("#PRS> end 0")
+    assert engine.save_preset_uri is None and engine.presets_done.is_set()
 
 
 def test_set_preset(engine):
@@ -293,12 +307,80 @@ def test_ctr_echo_and_commands(engine, monkeypatch):
     assert engine.controller_cmd(cutoff) == "set 0 2500.000000"
 
 
-def test_params_changed(engine, monkeypatch):
-    forgotten = []
-    monkeypatch.setattr(zynthian_clap, "forget_params", forgotten.append)
-    engine.proc_poll_parse_line("#PAR> changed")
-    engine.proc_poll_parse_line('#PAR> {"index":0}')
-    assert engine.params_changed and forgotten == [engine.nickname]
+def par_line(p):
+    return "#PAR> " + json.dumps(p)
+
+
+def test_params_list_changed(engine, monkeypatch):
+    # "changed all": "params" gives the new list, which the cache gets; the controllers stay
+    monkeypatch.setattr(zynthian_clap, "get_params", lambda *a, **kw: PARAMS)
+    engine.lv2_zctrl_dict = engine.get_lv2_controllers_dict()
+    saved = []
+    monkeypatch.setattr(zynthian_clap, "save_params", lambda code, params: saved.append((code, params)))
+    new = [param(0, name="New"), param(1, name="Other")]
+    engine.fake.answer = lambda cmd: [par_line(p) for p in new] + ["#PAR> end 2"] if cmd == "params" else []
+    engine.proc_poll_parse_line("#PAR> changed all")
+    for _ in range(50):
+        if saved:
+            break
+        threading.Event().wait(0.02)
+    assert engine.fake.commands == ["params"]
+    assert saved == [(engine.nickname, new)] and engine.params_changed
+    assert engine.lv2_zctrl_dict["100"].name == "Cutoff" and engine.params_rescan is None
+
+
+class FakeProcessor:
+    def __init__(self):
+        self.refreshed = 0
+
+    def init_ctrl_screens(self, force_refresh=False):
+        self.refreshed += force_refresh
+
+
+def test_params_info_changed(engine, monkeypatch):
+    # "changed info": the changed parameters' lines, then the end: only those controllers change,
+    # their value kept, and the cache's entries; the pages are made anew
+    monkeypatch.setattr(zynthian_clap, "get_params", lambda *a, **kw: PARAMS)
+    engine.lv2_zctrl_dict = engine.get_lv2_controllers_dict()
+    engine.generate_ctrl_screens(engine.lv2_zctrl_dict)
+    engine._ctrl_screens.append(["MIDI Controllers", ["modulation_wheel"]])
+    updated = []
+    monkeypatch.setattr(zynthian_clap, "update_params", lambda code, params: updated.append((code, params)))
+    monkeypatch.setattr(zynthian_clap, "save_params", lambda *a: pytest.fail("not a list change"))
+    proc = FakeProcessor()
+    engine.processors = [proc]
+    cutoff = engine.lv2_zctrl_dict["100"]
+    cutoff.set_value(2500, False)
+    wave = engine.lv2_zctrl_dict["102"]
+    renamed = param(0, name="Brightness", module="/B Filters/", min=20, max=20000, default=1000)
+    for line in ["#PAR> changed info", par_line(renamed), par_line(param(4, name="Out level", readonly=True)),
+                 "#PAR> end 2"]:
+        engine.proc_poll_parse_line(line)
+    assert updated == [(engine.nickname, [renamed, param(4, name="Out level", readonly=True)])]
+    assert (cutoff.name, cutoff.short_name, cutoff.group_name, cutoff.value) == \
+        ("Brightness", "Brightness", "B Filters", 2500)
+    assert engine.clap_monitors["104"] == "Out level"
+    assert wave.name == "Wave" and engine.lv2_zctrl_dict["102"] is wave
+    names = [s[0] for s in engine._ctrl_screens]
+    assert any(n.startswith("B Filters") for n in names) and not any(n.startswith("A Filters") for n in names)
+    assert names[-1] == "MIDI Controllers" and proc.refreshed == 1
+    assert engine.params_rescan is None and not engine.params_changed
+    # "changed text": a stepped parameter's new value labels
+    relabeled = param(2, name="Wave", stepped=True, min=0, max=2, default=1, module="/Osc",
+                      labels=[{"value": 0, "label": "Tri"}, {"value": 1, "label": "Pulse"}, {"value": 2, "label": "Noise"}])
+    for line in ["#PAR> changed text", par_line(relabeled), "#PAR> end 1"]:
+        engine.proc_poll_parse_line(line)
+    assert wave.labels == ["Tri", "Pulse", "Noise"] and proc.refreshed == 2
+
+
+def test_param_lines_outside_a_rescan(engine, monkeypatch):
+    # a "params" answer nobody asked for, an empty rescan: nothing changes
+    monkeypatch.setattr(zynthian_clap, "update_params", lambda *a: pytest.fail("no rescan"))
+    engine.proc_poll_parse_line(par_line(param(0, name="X")))
+    engine.proc_poll_parse_line("#PAR> end 1")
+    engine.proc_poll_parse_line("#PAR> changed info")
+    engine.proc_poll_parse_line("#PAR> end 0")
+    assert engine.params_rescan is None and not engine.params_changed
 
 
 def test_timed_automation_program():

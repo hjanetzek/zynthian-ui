@@ -1172,19 +1172,25 @@ def get_engines_by_type():
 
 # Engines that take MPE (the MCM, RPN 6, opens a zone with a member channel per note), by engine key or
 # plugin URI: init_MPE configures their zone, their chains offer per-note modulation. The
-# engine config's "MPE" (true/false, set from the UI: set_engine_mpe) takes precedence.
+# engine config's "MPE" (true/false, set from the UI: set_engine_mpe) takes precedence. CLAP plugins
+# say it themselves (their entry's CLAP "mpe", from clapjack --describe: docs/clap-engine.md).
 MPE_ENGINES = {
     "JV/Surge XT", "JV/OB-Xf", "JV/TAL U-No-LX-V2", "PT",
-    # CLAP builds: clapjack plays MPE to a plugin preferring CLAP notes as note expressions
-    "CP/org.surge-synth-team.surge-xt", "CP/org.surge-synth-team.OB-Xf",
+    # OB-Xf's CLAP build reads MPE as MIDI itself but its note port says only "midi" (clapjack
+    # --describe: "mpe": null)
+    "CP/org.surge-synth-team.OB-Xf",
     "https://github.com/hjanetzek/amyx/dsp/modal_res_synth",
 }
 
 
 def is_mpe_engine(key, info=None):
-    """Whether an engine takes MPE: its info's "MPE" if set, else MPE_ENGINES (key or URL)"""
+    """Whether an engine takes MPE: its info's "MPE" if set, else a CLAP plugin's CLAP "mpe" (who
+    reads it: "host" or "plugin"), else MPE_ENGINES (key or URL)"""
     if isinstance(info, dict) and info.get("MPE") is not None:
         return bool(info["MPE"])
+    clap = info.get("CLAP") if isinstance(info, dict) else None
+    if isinstance(clap, dict) and clap.get("mpe"):
+        return True
     if key in MPE_ENGINES:
         return True
     url = info.get("URL") if isinstance(info, dict) else None

@@ -61,6 +61,7 @@ class zynthian_signal_manager:
     # Processors
     SS_PROCESSOR_CTRL_SCREENS = 0
     SS_PROCESSOR_BYPASS = 1
+    SS_PROCESSOR_NATIVE_GUI = 2  # the plugin's own window shown or hidden (engine=)
 
     # State manager
     SS_LOAD_SNAPSHOT = 1

@@ -46,6 +46,7 @@ import zyngine.zynthian_lv2 as zynthian_lv2
 from zyngine.zynthian_engine import zynthian_engine, PROC_KILL_TIMEOUT
 from zyngine.zynthian_engine_prefs import engine_prefs
 from zyngine.zynthian_controller import zynthian_controller, MODULATION_FB_HOLD
+from zyngine.zynthian_signal_manager import zynsigman
 from zyngine.zynthian_processor import ENGINE_MIDI_CHAN_SYMBOL
 from zyngine.ctrlinfo import *
 from zynlibs.zyntpi import zyntpi
@@ -109,6 +110,9 @@ class zynthian_engine_jalv_base(zynthian_engine):
     # Seconds jalv gets to load the plugin and show its prompt (generous: some plugins take
     # several seconds to load on a Raspberry Pi)
     proc_start_timeout = 60
+    # The plugin's own window (Processor options > Plugin GUI) shown, as the host last said
+    # ("#GUI> shown|hidden"); per instance from the first change
+    native_gui_shown = False
 
     # ----------------------------------------------------------------------------
     # Initialization
@@ -214,6 +218,41 @@ class zynthian_engine_jalv_base(zynthian_engine):
         return os.path.basename(command[0]) if command else "jalv"
 
     # ---------------------------------------------------------------------------
+    # Plugin GUI on demand (Processor options > Plugin GUI; docs/clap-engine.md "Plugin GUI")
+    # ---------------------------------------------------------------------------
+
+    @staticmethod
+    def native_gui_session():
+        """A session that can show plugin windows: ZYNTHIAN_NATIVE_GUI set (desktop/zynthian_desktop_env.sh,
+        zynthian's niri session) and an X display (the plugin windows are X11's, XWayland under Wayland)"""
+        return os.environ.get("ZYNTHIAN_NATIVE_GUI", "") not in ("", "0") and bool(os.environ.get("DISPLAY"))
+
+    def native_gui_on_demand(self):
+        """The host runs with the plugin's window available on "ui show" (the engines say for their hosts)"""
+        return False
+
+    def has_native_gui(self):
+        return self.native_gui_on_demand() and self.proc is not None
+
+    def show_native_gui(self, show=None):
+        """Show (True), hide (False) or toggle (None) the plugin's GUI window"""
+        if not self.has_native_gui():
+            return
+        if show is None:
+            show = not self.native_gui_shown
+        self.proc_cmd("ui show" if show else "ui hide")
+        # assumed until the host reports it ("#GUI>")
+        self.set_native_gui_shown(bool(show))
+
+    def set_native_gui_shown(self, shown):
+        """The window's state as the host says it (also the person's close of the window): the processor
+        options follow it (SS_PROCESSOR_NATIVE_GUI)"""
+        if shown == self.native_gui_shown:
+            return
+        self.native_gui_shown = shown
+        zynsigman.send_queued(zynsigman.S_PROCESSOR, zynsigman.SS_PROCESSOR_NATIVE_GUI, engine=self)
+
+    # ---------------------------------------------------------------------------
     # Subprocess Management & IPC
     # ---------------------------------------------------------------------------
 
@@ -248,6 +287,8 @@ class zynthian_engine_jalv_base(zynthian_engine):
                     watchdog.cancel()
                 self.set_jackname_from_output(output)
                 self.timed_automation_started(output)
+                # A new host: no plugin window (also after a crash's restart)
+                self.set_native_gui_shown(False)
                 self.start_proc_poll_thread()
                 return output
 
@@ -478,8 +519,8 @@ class zynthian_engine_jalv_base(zynthian_engine):
                 # Reply of a state command: "saved DIR", "loaded FILE", "error CMD: REASON"
                 self.state_cmd_feedback(line[6:])
             case "#GUI>":
-                # jalv.gtk3 -H (zynthian-jalv-gtk): the plugin GUI window was shown or hidden
-                self.native_gui_shown = line[6:].strip() == "shown"
+                # jalv.gtk3 -H (zynthian-jalv-gtk), clapjack: the plugin GUI window was shown or hidden
+                self.set_native_gui_shown(line[6:].strip() == "shown")
             case _:
                 # "error: ..." lines (stderr) are logged here: they never answer a state command
                 if line.startswith("bypass=") and self.ctr_index_only_until:
@@ -1860,7 +1901,6 @@ class zynthian_engine_jalv(zynthian_engine_jalv_base):
 
         self.native_gui = False
         self.minimize_native_gui = False
-        self.native_gui_shown = False
         if 'UI' in self.eng_info:
             if self.plugin_url in self.broken_ui:
                 self.native_gui = self.broken_ui[self.plugin_url][self.rpi]
@@ -2112,23 +2152,9 @@ class zynthian_engine_jalv(zynthian_engine_jalv_base):
     # ZYNTHIAN_NATIVE_GUI and have an X11 display (zynthian's niri session), for plugins with an X11
     # UI (suil embeds it in GTK 3; GTK 2 and Qt UIs can't be hosted there)
     def native_gui_on_demand(self):
-        return (os.environ.get("ZYNTHIAN_NATIVE_GUI", "") not in ("", "0")
-                and bool(os.environ.get("DISPLAY"))
+        return (self.native_gui_session()
                 and self.native_gui == "X11UI"
                 and shutil.which("jalv.gtk3") is not None)
-
-    def has_native_gui(self):
-        return self.native_gui_on_demand() and self.proc is not None
-
-    def show_native_gui(self, show=None):
-        """Show (True), hide (False) or toggle (None) the plugin's GUI window"""
-        if not self.has_native_gui():
-            return
-        if show is None:
-            show = not self.native_gui_shown
-        self.proc_cmd("ui show" if show else "ui hide")
-        # assumed until jalv reports it ("#GUI>")
-        self.native_gui_shown = bool(show)
 
     # Resize and minimize window for auto-generated native GUIs
     def minimize_autogenerated_gui(self):

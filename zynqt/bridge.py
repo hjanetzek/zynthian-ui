@@ -46,6 +46,8 @@ class SignalBridge(QObject):
     # An engine asks the control screen for a mode (SS_GUI_CONTROL_MODE: SooperLooper's loop
     # selection, "control")
     controlMode = Signal(str)
+    # A plugin's own window shown or hidden, or found to be missing (SS_PROCESSOR_NATIVE_GUI): its engine
+    nativeGuiChanged = Signal(object)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -60,6 +62,7 @@ class SignalBridge(QObject):
         self._register(zynsigman.S_STATE_MAN, zynsigman.SS_LOAD_SNAPSHOT, self._cb_snapshot)
         self._register(zynsigman.S_PROCESSOR, zynsigman.SS_PROCESSOR_CTRL_SCREENS,
                        self._cb_ctrl_screens)
+        self._register(zynsigman.S_PROCESSOR, zynsigman.SS_PROCESSOR_NATIVE_GUI, self._cb_native_gui)
         self._register(zynsigman.S_AUDIO_RECORDER, zynsigman.SS_AUDIO_RECORDER_STATE, self._cb_recorder)
         self._register(zynsigman.S_STATE_MAN, zynsigman.SS_MIDI_RECORDER_STATE, self._cb_recorder)
         self._register(zynsigman.S_STATE_MAN, zynsigman.SS_MIDI_PLAYER_STATE, self._cb_recorder)
@@ -136,6 +139,9 @@ class SignalBridge(QObject):
             return
         self.showFileSelector.emit({"cb_func": cb_func, "fexts": fexts, "dirnames": dirnames, "path": path,
                                     "preload": bool(preload)})
+
+    def _cb_native_gui(self, engine=None, **kwargs):
+        self.nativeGuiChanged.emit(engine)
 
     def _cb_control_mode(self, mode="control", **kwargs):
         self.controlMode.emit(str(mode))

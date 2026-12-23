@@ -60,6 +60,13 @@ class zynthian_gui_processor_options(zynthian_gui_selector_info):
                 title = "\u2610 Bypass"
             self.list_data.append((self.processor.toggle_bypass, None, title, ["Bypass this processor.", "bypass.png"]))
 
+        # The plugin's own window (LV2: jalv.gtk3 -H, CLAP: clapjack), in sessions with ZYNTHIAN_NATIVE_GUI
+        engine = self.processor.engine
+        if engine is not None and getattr(engine, "has_native_gui", None) and engine.has_native_gui():
+            title = ("\u2612" if engine.native_gui_shown else "\u2610") + " Plugin GUI"
+            self.list_data.append((self.toggle_native_gui, None, title,
+                                   ["Show or hide the plugin's own window.", "view_controllers.png"]))
+
         # Move processor
         if self.processor.type not in ("MIDI Synth", "Audio Generator") and self.processor.chain is not None:
             if self.processor.chain.get_processor_count(self.processor.type) > 1:
@@ -158,11 +165,18 @@ class zynthian_gui_processor_options(zynthian_gui_selector_info):
         if self.index >= len(self.list_data):
             self.index = len(self.list_data) - 1
         zynsigman.register_queued(zynsigman.S_PROCESSOR, zynsigman.SS_PROCESSOR_BYPASS, self.bypass_cb)
+        zynsigman.register_queued(zynsigman.S_PROCESSOR, zynsigman.SS_PROCESSOR_NATIVE_GUI, self.native_gui_cb)
         return True
 
     def hide(self):
         zynsigman.unregister(zynsigman.S_PROCESSOR, zynsigman.SS_PROCESSOR_BYPASS, self.bypass_cb)
+        zynsigman.unregister(zynsigman.S_PROCESSOR, zynsigman.SS_PROCESSOR_NATIVE_GUI, self.native_gui_cb)
         super().hide()
+
+    def native_gui_cb(self, engine=None):
+        # The plugin window shown or hidden (also closed by the person), or found to be missing
+        if self.processor and engine is self.processor.engine:
+            self.after_idle_shown(self.update_list)
 
     def bypass_cb(self, zctrl):
         # Called from the signal queue thread: update the list in the Tk thread
@@ -326,6 +340,10 @@ class zynthian_gui_processor_options(zynthian_gui_selector_info):
     def control_view(self):
         self.zyngui.chain_control(hmode=self.zyngui.SCREEN_HMODE_REPLACE)
 
+
+    def toggle_native_gui(self):
+        self.processor.engine.show_native_gui()
+        self.update_list()
 
     def toggle_custom_gui_allow(self):
         self.processor.engine.toggle_custom_gui_allow()

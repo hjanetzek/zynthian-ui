@@ -54,6 +54,7 @@ from zyngine import zynthian_clap
 from zyngine.zynthian_engine import zynthian_engine
 from zyngine.zynthian_engine_jalv import zynthian_engine_jalv_base, zynthian_engine_jalv, set_plugin_qt_platform
 from zyngine.zynthian_controller import zynthian_controller
+from zyngine.zynthian_signal_manager import zynsigman
 
 
 class zynthian_engine_clap(zynthian_engine_jalv_base):
@@ -91,8 +92,9 @@ class zynthian_engine_clap(zynthian_engine_jalv_base):
         self.plugin_url = zynthian_clap.plugin_ref(clap)    # PATH#ID, what clapjack runs
 
         self.bypass_zctrl = None
-        self.native_gui = False
-        self.native_gui_shown = False
+        # The plugin's own window (Processor options > Plugin GUI): --describe doesn't say whether it has
+        # one, so it is offered until clapjack answers "ui show" with "Plugin has no window here"
+        self.native_gui = True
         self.preset_info = {}
         self.presets_listing = None     # the #PRS> lines of a "presets" answer, while it comes
         self.presets_done = Event()
@@ -114,8 +116,16 @@ class zynthian_engine_clap(zynthian_engine_jalv_base):
             logging.debug(f"CREATING CLAP ENGINE => {self.jackname}")
 
             self.command = [zynthian_clap.PROGRAM, "-n", self.jackname, self.plugin_url]
-            # Qt plugins create their own QApplication (as in jalv)
-            set_plugin_qt_platform(self.command_env, "offscreen")
+            if self.native_gui_on_demand():
+                # Plugin windows on "ui show" (clapjack's X11 host window, XWayland under Wayland): as
+                # jalv.gtk3's, Qt plugins on xcb, DPF's scaled by the session's ZYNTHIAN_NATIVE_GUI_SCALE
+                set_plugin_qt_platform(self.command_env, "xcb")
+                gui_scale = os.environ.get("ZYNTHIAN_NATIVE_GUI_SCALE")
+                if gui_scale:
+                    self.command_env["DPF_SCALE_FACTOR"] = gui_scale
+            else:
+                # Qt plugins create their own QApplication (as in jalv)
+                set_plugin_qt_platform(self.command_env, "offscreen")
             self.command_prompt = ">"
             # clapjack saves the host-side presets in PWD/PLUGIN.presets.clap (as jalv its LV2
             # presets in PWD/PLUGIN.presets.lv2). Not jalv's directory: it is in LV2_PATH, and lilv
@@ -175,7 +185,32 @@ class zynthian_engine_clap(zynthian_engine_jalv_base):
         if line.startswith("#NOTE>"):
             self.proc_parse_note(line[6:].strip())
             return
+        if line.startswith(self.NO_WINDOW):
+            self.proc_parse_no_window(line[len(self.NO_WINDOW):].strip())
+            return
         super().proc_poll_parse_line(line)
+
+    # ---------------------------------------------------------------------------
+    # The plugin's own window (CLAPJACK.md "Windows"; docs/clap-engine.md "Plugin GUI")
+    # ---------------------------------------------------------------------------
+
+    # clapjack's answer to a "ui show" it can't show (then "#GUI> hidden"), and its reason for a plugin
+    # without a GUI (no CLAP gui extension, or none of an X11 window)
+    NO_WINDOW = "error: no plugin window:"
+    NO_WINDOW_PLUGIN = "Plugin has no window here"
+
+    def native_gui_on_demand(self):
+        return self.native_gui_session() and self.native_gui
+
+    def proc_parse_no_window(self, reason):
+        if reason.startswith(self.NO_WINDOW_PLUGIN):
+            # Not offered any more (the processor options follow the signal)
+            logging.info(f"clapjack {self.jackname}: plugin {self.plugin_name} has no window => no Plugin GUI")
+            self.native_gui = False
+            zynsigman.send_queued(zynsigman.S_PROCESSOR, zynsigman.SS_PROCESSOR_NATIVE_GUI, engine=self)
+        else:
+            logging.warning(f"clapjack {self.jackname}: can't show the plugin window => {reason}")
+        self.set_native_gui_shown(False)
 
     # ---------------------------------------------------------------------------
     # Note ends (CLAPJACK.md "Note ends", "Choke"; docs/clap-engine.md "Note ends")

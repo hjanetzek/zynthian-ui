@@ -16,6 +16,13 @@ class ProcessorOptions(SelectorScreen):
         super().__init__(ui, parent)
         self.processor = None
         self.last_random = {}
+        # The Plugin GUI entry follows the window (also the person's close of it)
+        ui.bridge.nativeGuiChanged.connect(self.native_gui_changed)
+
+    def native_gui_changed(self, engine):
+        if self.processor is not None and engine is getattr(self.processor, "engine", None) \
+                and self.ui.current_screen == self.name:
+            self.fill()
 
     def build(self):
         proc = self.ui.current_processor
@@ -42,7 +49,8 @@ class ProcessorOptions(SelectorScreen):
             e.append(entry(("☒ " if engine.native_gui_shown else "☐ ") + "Plugin GUI",
                            lambda x: self.toggle_native_gui(), icon="view_controllers.png",
                            info="Show or hide the plugin's own window (on a workspace of its own; the "
-                                "overview switches between zynthian and the plugin windows)."))
+                                "overview switches between zynthian and the plugin windows). "
+                                "Closing the window hides it."))
         if engine is not None and hasattr(engine, "get_port_outputs"):
             # A Lua Sources (AT) processor's port map (docs/anton-engine.md "Port map")
             e.append(entry("Outputs", lambda x: self.ui.show_screen("anton_ports"), icon="midi_output.png", level=True,

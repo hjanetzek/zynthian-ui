@@ -120,17 +120,40 @@ None of the CLAP synths packaged for Arch (Surge XT, OneTrick KEYS, Dexed, JC303
 
 Scenarios `tests/scenarios/scenarios/090-clap-note-ends.yaml` and `091-clap-note-ends-fast.yaml` (Surge XT).
 
+## Plugin GUI
+
+Processor options > **Plugin GUI** (Tk and Qt, the same entry as LV2's): the plugin's own editor in clapjack's
+window (CLAPJACK.md "Windows": `ui show|hide`, its X11 host window, XWayland under Wayland). Offered as for LV2 in a
+session that shows plugin windows: `ZYNTHIAN_NATIVE_GUI` set (desktop/zynthian_desktop_env.sh: a desktop with
+`DISPLAY`, not fullscreen; zynthian's niri session) and `DISPLAY`. Then the engine starts clapjack with Qt
+plugins on xcb (not offscreen) and `DPF_SCALE_FACTOR` from `ZYNTHIAN_NATIVE_GUI_SCALE`, as jalv.gtk3.
+
+The UI side is the jalv engines' base's (`zynthian_engine_jalv_base`: `native_gui_session()`, `has_native_gui()`,
+`show_native_gui()`, `set_native_gui_shown()`); each engine says when its host offers the window
+(`native_gui_on_demand()`: LV2 an X11 UI and jalv.gtk3, CLAP every plugin until it has none). The entry's mark
+follows clapjack's (and jalv.gtk3's) `#GUI> shown|hidden`, also when the person closes the window (clapjack hides
+it and keeps the editor: the next show is quick): `SS_PROCESSOR_NATIVE_GUI` (engine=) refreshes the processor
+options (Tk: zynsigman, Qt: the bridge's `nativeGuiChanged`). A new host process (start, a crash's restart) has
+no window shown.
+
+`--describe` doesn't say whether a plugin has an editor (a clapjack gap): the entry is offered for every CLAP
+plugin, and clapjack's `error: no plugin window: Plugin has no window here` at the first show (no CLAP gui
+extension, or none with an X11 window) removes it for that processor. Other window errors (e.g. no X display)
+are logged and keep it.
+
+Snapshots don't keep whether the window is shown (as for LV2).
+
 ## Not yet
 
-Frame-accurate note ends (clapjack's lines come at its main loop's rate; a return ring later), Plugin windows
-("PLUGIN GUI"), SysEx, several plugins per process, the zynapi preset functions
+Frame-accurate note ends (clapjack's lines come at its main loop's rate; a return ring later), SysEx, several plugins per process, the zynapi preset functions
 (webconf's preset pages). webconf's engine page reads zynthian_lv2's list, which has the CLAP
 entries; not checked there yet.
 
 ## Tests
 
 `tests/unit/test_clap_engine.py` (a FakeClapjack as `test_jalv_state_replies.py`'s FakeJalv),
-the `#NOTE>` lines and the choke rule are in `test_clap_engine.py` too;
+the `#NOTE>` lines, the choke rule and the Plugin GUI entry (offered or not, show/hide, the person's close, a
+plugin without a window) are in `test_clap_engine.py` too;
 `tests/unit/test_clap_list.py` (a fake clapjack program: scan, caches, rescans into the cache,
 notes and the MPE flag, engine entries). Live
 checks: zynthian-stuff `performances/test-clap-obxf-lfo` (ring modulation) and

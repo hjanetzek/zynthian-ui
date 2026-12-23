@@ -101,6 +101,8 @@ def bare_engine(etype="MIDI Synth"):
     eng.reports_note_ends = False
     eng.note_end_counts = {"plugin": 0, "timeout": 0, "lost": 0, "dropped": 0, "bad": 0}
     eng.clap_notes = None
+    eng.native_gui = True
+    eng.native_gui_shown = False
     return eng
 
 
@@ -511,3 +513,146 @@ def test_choke_only_for_a_port_taking_clap_notes_alone(supported, choke):
     eng.clap_notes = {"notes": {"inputs": 1, "supported": supported, "preferred": "clap", "mpe": "host"}} \
         if supported is not None else None
     assert eng.chokes_voices() is choke
+
+
+# --- Plugin GUI (docs/clap-engine.md "Plugin GUI") ---------------------------------------------
+
+def until(cond):
+    for _ in range(200):
+        if cond():
+            return True
+        threading.Event().wait(0.01)
+    return False
+
+
+@pytest.fixture
+def gui_session(monkeypatch):
+    """A session that shows plugin windows (desktop/zynthian_desktop_env.sh); the signals sent"""
+    monkeypatch.setenv("ZYNTHIAN_NATIVE_GUI", "1")
+    monkeypatch.setenv("DISPLAY", ":0")
+    sent = []
+    from zyngine.zynthian_signal_manager import zynsigman
+    monkeypatch.setattr(zynsigman, "send_queued", lambda s, ss, **kw: sent.append((s, ss, kw)))
+    return sent
+
+
+def gui_signals(sent, engine):
+    from zyngine.zynthian_signal_manager import zynsigman
+    return [kw["engine"] for s, ss, kw in sent
+            if (s, ss) == (zynsigman.S_PROCESSOR, zynsigman.SS_PROCESSOR_NATIVE_GUI)] == [engine] * len(sent) \
+        and len(sent)
+
+
+def window_answer(cmd):
+    """clapjack with a plugin window (an X display)"""
+    if cmd == "ui show":
+        return ["#GUI> shown"]
+    if cmd == "ui hide":
+        return ["#GUI> hidden"]
+    return []
+
+
+def qt_titles(engine):
+    screen_mod = pytest.importorskip("zynqt.screens.processor_options")
+    engine.options = {"replace": True}
+    proc = types.SimpleNamespace(eng_code=engine.nickname, type=engine.type, name="Test", chain=None,
+                                 preset_list=[], engine=engine, get_bank_list=lambda: [],
+                                 is_bypassed=lambda: False, get_basepath=lambda: "1#Test")
+    entries = []
+    screen = types.SimpleNamespace(processor=proc, last_random={}, set_title=lambda t: None,
+                                   set_entries=entries.extend)
+    screen_mod.ProcessorOptions.fill(screen)
+    return [e["title"] for e in entries]
+
+
+def tk_titles(engine):
+    from zyngui.zynthian_gui_processor_options import zynthian_gui_processor_options
+    engine.custom_gui_fpath = None
+    engine.options = {"replace": True}
+    proc = types.SimpleNamespace(eng_code=engine.nickname, type=engine.type, name="Test", chain=None,
+                                 engine=engine, controllers_dict={})
+    screen = zynthian_gui_processor_options.__new__(zynthian_gui_processor_options)
+    screen.processor = proc
+    screen.last_random = {}
+    screen.zyngui = types.SimpleNamespace(state_manager=types.SimpleNamespace())
+    try:
+        zynthian_gui_processor_options.fill_list(screen)
+    except AttributeError:
+        pass  # the base selector's part (no Tk here): the list is filled by then
+    return [entry[2] for entry in screen.list_data]
+
+
+def test_plugin_gui_offered_in_a_gui_session(engine, gui_session):
+    assert engine.has_native_gui()
+    assert "\u2610 Plugin GUI" in tk_titles(engine)
+    assert "☐ Plugin GUI" in qt_titles(engine)
+
+
+@pytest.mark.parametrize("env", [{}, {"ZYNTHIAN_NATIVE_GUI": "0", "DISPLAY": ":0"}, {"ZYNTHIAN_NATIVE_GUI": "1"}])
+def test_no_plugin_gui_without_a_gui_session(engine, monkeypatch, env):
+    for name in ("ZYNTHIAN_NATIVE_GUI", "DISPLAY"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    assert not engine.has_native_gui()
+    engine.show_native_gui(True)
+    assert "ui show" not in engine.fake.commands
+    assert not any("Plugin GUI" in t for t in qt_titles(engine))
+    assert not any("Plugin GUI" in t for t in tk_titles(engine))
+
+
+def test_plugin_gui_show_and_hide(engine, gui_session):
+    engine.fake.answer = window_answer
+    engine.show_native_gui()            # toggle: show
+    assert engine.fake.commands[-1] == "ui show"
+    assert until(lambda: engine.native_gui_shown)
+    assert "☒ Plugin GUI" in qt_titles(engine)
+    engine.show_native_gui()            # toggle: hide
+    assert engine.fake.commands[-1] == "ui hide"
+    assert until(lambda: not engine.native_gui_shown)
+    engine.show_native_gui(False)       # already hidden: said again, no change
+    assert engine.fake.commands[-1] == "ui hide"
+    # one signal per change (show, hide)
+    assert gui_signals(gui_session, engine) == 2
+
+
+def test_plugin_gui_closed_by_the_person(engine, gui_session):
+    engine.fake.answer = window_answer
+    engine.show_native_gui(True)
+    assert until(lambda: engine.native_gui_shown)
+    sent = len(gui_session)
+    # The person closes the window: clapjack says so by itself
+    os.write(engine.fake.wfd, b"#GUI> hidden\n")
+    assert until(lambda: not engine.native_gui_shown)
+    assert len(gui_session) == sent + 1
+    assert "☐ Plugin GUI" in qt_titles(engine)
+    # shown again on the next show
+    engine.show_native_gui()
+    assert engine.fake.commands[-1] == "ui show"
+    assert until(lambda: engine.native_gui_shown)
+
+
+def test_plugin_without_a_window_isnt_offered_any_more(engine, gui_session):
+    engine.fake.answer = lambda cmd: ["error: no plugin window: Plugin has no window here", "#GUI> hidden"] \
+        if cmd == "ui show" else []
+    engine.show_native_gui(True)
+    assert until(lambda: not engine.has_native_gui())
+    assert until(lambda: not engine.native_gui_shown)
+    assert not any("Plugin GUI" in t for t in qt_titles(engine))
+    assert gui_signals(gui_session, engine)
+
+
+def test_other_window_errors_keep_the_option(engine, gui_session):
+    engine.fake.answer = lambda cmd: ["error: no plugin window: can't open the X display", "#GUI> hidden"] \
+        if cmd == "ui show" else []
+    engine.show_native_gui(True)
+    assert until(lambda: not engine.native_gui_shown)
+    assert engine.has_native_gui()
+
+
+def test_messages_name_clapjack(engine):
+    """The shared base's messages name the host program (not "jalv")"""
+    assert engine.program == "clapjack"
+    engine.proc = types.SimpleNamespace(stdout=types.SimpleNamespace(readline=lambda: ""))
+    with pytest.raises(EOFError, match="^clapjack ended before its prompt"):
+        engine.proc_get_output()

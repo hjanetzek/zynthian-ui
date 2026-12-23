@@ -77,7 +77,9 @@ bindings:                                        # SOURCE NAME/output -> TARGET 
 - `expect` makes a binding's evaluation path part of the test (renderer-cv, renderer-ring,
   renderer-param, renderer-mpe, tick; latency exact, +P, tick).
 - Also: `mixer` (strip controls), `post_fader: true` effects, `device: ":chain"` for ZM CC/Note,
-  pattern `controls` (CC events), `zs3` entries, `mpe_input_here`, `active_chain`, `clear: false`.
+  pattern `controls` (CC events), `zs3` entries, `mpe_input_here`, `active_chain`, `clear: false`,
+  `transpose`, MIDI chains with `midi_tools` and `midi_out: [other chain id]` (chain-to-chain MIDI).
+- End-to-end checks that play a performance and measure the output: `tests/scenarios/README.md`.
 
 ## Verification
 

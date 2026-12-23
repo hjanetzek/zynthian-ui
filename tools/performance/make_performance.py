@@ -413,6 +413,12 @@ class Builder:
                         if what == "LV2 plugin" else "unknown engine key (ZM kinds: " +
                         ", ".join(sorted(k[3:] for k in info if k.startswith("ZM/"))) + ")")
                 self.errors.append(f"{ref}: {what} {p!r} not found: {hint}")
+                # (a plugin not installed, an LV2 URI or a plugin engine key like CP/... (CLAP), not a ZM kind:
+                # tests/scenarios counts the scenario as "didn't run", not as failed)
+                if not p.startswith("ZM/"):
+                    self.res.setdefault("missing", [])
+                    if p not in self.res["missing"]:
+                        self.res["missing"].append(p)
                 continue
             self.engines[p] = key
             if not info[key].get("ENABLED", False) and not key.startswith("ZM/"):
@@ -963,8 +969,10 @@ def run():
         res["errors"].append("exception: " + traceback.format_exc())
         res.pop("failed", None)
     res["ok"] = not res["errors"]
-    if not res["ok"]:
-        res.setdefault("failed", "build")
+    if not res["ok"] and "failed" not in res:
+        # "missing": every problem is a plugin or engine that isn't installed (make_performance.sh exits 3)
+        nmiss = sum(1 for e in res["errors"] if " not found: " in e and any(repr(m) in e for m in res.get("missing", ())))
+        res["failed"] = "missing" if res.get("missing") and nmiss == len(res["errors"]) else "build"
     tmp = OUTPUT + ".part"
     with open(tmp, "w") as f:
         json.dump(res, f, indent=1, default=str)

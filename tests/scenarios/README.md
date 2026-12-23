@@ -13,15 +13,20 @@ tests/scenarios/run_scenarios.sh -H localhost -u $USER     # the desktop's zynth
 tests/scenarios/run_scenarios.sh -l                        # the list
 ```
 
-Exit code 0: all passed; 1: a check failed; 2: a scenario didn't run.
+Exit code 0: all that ran passed; 1: a check failed; 2: a scenario didn't run (an error).
 
 - **1, a check failed:** a scenario's `expect` entry, or the **verification** of its performance: make_performance
   built it, then one of its checks failed (`per-note modulation running`, `audio reaches zynmixer`, a binding's
   path, ...; its exit code 1). The scenario is FAIL with those checks as `build: ...` entries (their detail, the
   build's warnings); its `build.log` has the whole output.
-- **2, didn't run:** no target (SSH, zyninject), the performance didn't build (the spec, a plugin missing or
-  disabled, a chain or processor not made: make_performance's exit code 2), the device not connected, the player.
+- **2, didn't run:** no target (SSH, zyninject), the performance didn't build (the spec, a plugin disabled,
+  a chain or processor not made: make_performance's exit code 2), the device not connected, the player.
   The scenario is ERROR with the reason.
+- **Not run (not counted as a failure):** the plugins its performance needs aren't installed on the target (an LV2
+  URI or a plugin engine key such as `CP/...`, a CLAP plugin; make_performance's plugin check, its exit code 3,
+  before anything is built). The scenario is NOT RUN with the missing names; report.md and summary.json count
+  these apart (`not_run`), and they don't change the exit code (0 when every scenario that ran passed). A newer
+  scenario can land before its plugins are in `zynthian-test-plugins` (e.g. 090/091: `surge-xt-clap`).
 
 ## How a scenario runs
 

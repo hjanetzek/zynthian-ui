@@ -8,8 +8,9 @@ the chains' ports (scenario_inject.py prepare), the player/recorder on the targe
 device connected by zynthian's autoconnect, GO and the timed ops (scenario_inject.py start), the counters after
 (stats), the checks (checks.py). Results: RESULTS/<scenario>/ (the spec, the snapshot, the build log, the
 player's plan and captures, the MIDI as text, the stats, result.json) and RESULTS/report.md, RESULTS/summary.json.
-Exit code: 0 all passed, 1 a check failed (also make_performance's verification: the performance built, a check of
-it failed), 2 a scenario didn't run (no target, the build failed, the device, the player)."""
+Exit code: 0 all that ran passed, 1 a check failed (also make_performance's verification: the performance built, a
+check of it failed), 2 a scenario didn't run (no target, the build failed, the device, the player). A scenario whose
+plugins aren't installed on the target (make_performance's exit code 3) is "not run": counted apart, not a failure."""
 
 import argparse
 import datetime
@@ -84,35 +85,44 @@ class BuildCheckFailed(Exception):
         self.checks = checks
 
 
-def build_checks(text):
-    """make_performance.sh's failed checks ("  [FAIL] name: detail") as checks.py results"""
-    out = []
-    for line in text.splitlines():
-        line = line.strip()
-        if line.startswith("[FAIL] "):
-            name, _, detail = line[len("[FAIL] "):].partition(": ")
-            out.append({"check": "build", "title": f"build: {name}", "ok": False, "measured": detail or "failed",
-                        "expected": None, "detail": ""})
-        elif line.startswith("warning: ") and out:
-            out[-1]["detail"] = (out[-1]["detail"] + "; " if out[-1]["detail"] else "") + line
-    return out
+class NotRun(Exception):
+    """The scenario's plugins aren't installed on the target (make_performance's exit code 3): it didn't run, counted
+    apart, not a failure"""
+
+    def __init__(self, missing):
+        super().__init__("not installed: " + ", ".join(missing))
+        self.missing = missing
+
+
+def build_checks(result):
+    """make_performance's failed checks (its --result JSON) as checks.py results"""
+    warnings = "; ".join(result.get("warnings") or [])
+    return [{"check": "build", "title": f"build: {c['check']}", "ok": False, "measured": c.get("detail") or "failed",
+             "expected": None, "detail": warnings} for c in result.get("checks") or [] if not c.get("ok")]
 
 
 def build_performance(t, sc, outdir, args):
     """The scenario's performance, built and verified by make_performance.sh: the chain ids by spec id. Its exit code
-    1 (built, a verification check failed): BuildCheckFailed; any other failure: RuntimeError (didn't run)"""
+    1 (built, a verification check failed): BuildCheckFailed; 3 (plugins not installed): NotRun; any other failure:
+    RuntimeError (an error: didn't run)"""
     spec = dict(sc["performance"])
     spec.setdefault("name", f"scenario-{sc['name']}")
     path = outdir / "performance.yaml"
     path.write_text(yaml.safe_dump(spec, sort_keys=False))
+    rpath = outdir / "build-result.json"
+    rpath.unlink(missing_ok=True)
     cmd = [str(REPO / "tools/performance/make_performance.sh"), *t.common, "-o", str(outdir / f"{spec['name']}.zss"),
-           *(["--enable"] if args.enable else []), str(path)]
+           "--result", str(rpath), *(["--enable"] if args.enable else []), str(path)]
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=400)
     (outdir / "build.log").write_text(r.stdout + r.stderr)
-    if r.returncode == 1:
-        failed = build_checks(r.stdout)
-        if failed:
-            raise BuildCheckFailed(failed, (r.stdout + r.stderr).strip())
+    try:
+        result = json.loads(rpath.read_text())
+    except (OSError, ValueError):
+        result = {}
+    if r.returncode == 3 and result.get("missing"):
+        raise NotRun(result["missing"])
+    if r.returncode == 1 and build_checks(result):
+        raise BuildCheckFailed(build_checks(result), (r.stdout + r.stderr).strip())
     if r.returncode:
         raise RuntimeError("the performance didn't build:\n" + (r.stdout + r.stderr).strip())
     ids = None
@@ -241,13 +251,44 @@ def fmt(v):
     return s if len(s) <= 120 else s[:117] + "..."
 
 
+def status(r):
+    """pass, fail (a check, also the performance's verification), error (didn't run: the build, the device, the
+    player), not_run (its plugins aren't installed: counted apart, not a failure)"""
+    if "missing" in r:
+        return "not_run"
+    if r.get("ok"):
+        return "pass"
+    return "error" if "error" in r else "fail"
+
+
+def counts(results):
+    n = {"pass": 0, "fail": 0, "error": 0, "not_run": 0}
+    for r in results:
+        n[status(r)] += 1
+    return n
+
+
+def exit_code(results):
+    """0: every scenario that ran passed (those whose plugins aren't installed don't count); 1: a check failed;
+    2: a scenario didn't run for another reason (an error)"""
+    n = counts(results)
+    if n["error"]:
+        return 2
+    return 1 if n["fail"] else 0
+
+
 def report(results, path, target):
     lines = [f"# Scenario tests {datetime.datetime.now():%Y-%m-%d %H:%M}", "", f"Target: `{target}`", ""]
-    npass = sum(1 for r in results if r.get("ok"))
-    lines += [f"**{npass}/{len(results)} scenarios passed**", ""]
+    n = counts(results)
+    ran = len(results) - n["not_run"]
+    lines += [f"**{n['pass']}/{ran} scenarios passed**" + (f"; {n['not_run']} didn't run (plugins not installed: "
+              f"{', '.join(r['name'] for r in results if status(r) == 'not_run')})" if n["not_run"] else ""), ""]
     for r in results:
-        state = "PASS" if r.get("ok") else ("ERROR" if "error" in r else "FAIL")
+        state = status(r).upper().replace("_", " ")
         lines += [f"## {state}: {r['name']} — {r.get('title', '')}", ""]
+        if "missing" in r:
+            lines += ["Didn't run: not installed on the target: " + ", ".join(f"`{m}`" for m in r["missing"]), ""]
+            continue
         if "error" in r:
             lines += ["```", r["error"].strip(), "```", ""]
             continue
@@ -288,6 +329,9 @@ def main():
         print(f"== {sc['name']}: {sc.get('title', '')}", flush=True)
         try:
             r = run_scenario(t, sc, results_dir / sc["name"], args)
+        except NotRun as e:
+            # (its plugins aren't installed: counted apart, not a failure)
+            r = {"name": sc["name"], "title": sc.get("title", ""), "ok": None, "missing": e.missing}
         except BuildCheckFailed as e:
             # (a check failed: exit code 1)
             r = {"name": sc["name"], "title": sc.get("title", ""), "ok": False, "checks": e.checks,
@@ -297,21 +341,25 @@ def main():
         (results_dir / sc["name"]).mkdir(parents=True, exist_ok=True)
         (results_dir / sc["name"] / "result.json").write_text(json.dumps(r, indent=1, default=str))
         results.append(r)
-        if "error" in r:
+        if "missing" in r:
+            print(f"   didn't run: not installed: {', '.join(r['missing'])}")
+        elif "error" in r:
             print('   ERROR: ' + '\n          '.join(r['error'].strip().splitlines()[-6:]))
         else:
             for c in r["checks"]:
                 mark = "ok  " if c["ok"] else ("FAIL" if c["ok"] is False else "info")
                 print(f"   [{mark}] {c['title']}: {fmt(c['measured'])}" +
                       (f" (expected {c['expected']})" if c["expected"] and c["ok"] is not True else ""))
-        print(f"   => {'PASS' if r.get('ok') else 'FAIL'}", flush=True)
+        print(f"   => {status(r).upper().replace('_', ' ')}", flush=True)
     report(results, results_dir / "report.md", t.target + (f":{t.port}" if t.port else ""))
+    n = counts(results)
     (results_dir / "summary.json").write_text(json.dumps(
-        [{"name": r["name"], "ok": r.get("ok"), "error": r.get("error")} for r in results], indent=1))
-    print(f"\n{sum(1 for r in results if r.get('ok'))}/{len(results)} passed; results: {results_dir}")
-    if any("error" in r for r in results):
-        return 2
-    return 0 if all(r.get("ok") for r in results) else 1
+        {"passed": n["pass"], "failed": n["fail"], "errors": n["error"], "not_run": n["not_run"],
+         "scenarios": [{"name": r["name"], "status": status(r), "ok": r.get("ok"), "error": r.get("error"),
+                        **({"missing": r["missing"]} if "missing" in r else {})} for r in results]}, indent=1))
+    print(f"\n{n['pass']}/{len(results) - n['not_run']} passed" +
+          (f", {n['not_run']} didn't run (plugins not installed)" if n["not_run"] else "") + f"; results: {results_dir}")
+    return exit_code(results)
 
 
 if __name__ == "__main__":

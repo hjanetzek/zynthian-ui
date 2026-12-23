@@ -4,7 +4,7 @@ usage_text='Build a performance (a snapshot) from a spec inside a running zynthi
 
 Usage: make_performance.sh [-c CONFIG] [-H HOST] [-u USER] [-P PORT] [-V | --vm NAME]
                            [--dry-run] [-o OUT.zss] [--install BANK] [--enable] [--keep]
-                           [-t TIMEOUT] [--wait SECONDS] SPEC.yaml|SPEC.json
+                           [-t TIMEOUT] [--wait SECONDS] [--result FILE] SPEC.yaml|SPEC.json
 
   --dry-run       only validate the spec against what is installed (plugins, ZM kinds, enabled
                   engines, the controller symbols of LV2 plugins); builds nothing, saves nothing
@@ -15,12 +15,15 @@ Usage: make_performance.sh [-c CONFIG] [-H HOST] [-u USER] [-P PORT] [-V | --vm 
   --keep          leave the snapshot on the target only (/tmp/make_performance-<name>.zss)
   -t TIMEOUT      seconds for the whole build (default 300)
   --wait SECONDS  how long each step waits for processes, per-note, sources, JACK (default 30)
+  --result FILE   also write make_performance.py'"'"'s result (JSON: checks, errors, warnings, ids, missing,
+                  failed: verify | build | missing) to FILE here (tests/scenarios reads it)
 
 The target: the desktop'"'"'s local zynthian (-H localhost -u $USER), a VM (--vm NAME, tools/vm_new.sh),
 a device (-H HOST -u USER, default from the pmbootstrap config), as tools/zyninject.sh.
 The spec: YAML (converted to JSON here with PyYAML) or JSON. Exit code 0 when built, verified and
 saved; 1 when built but a verification check failed (the list of problems, nothing saved); 2 when it
-did not build or run (the spec, a plugin, a build step, the target, zyninject; the list of problems).'
+did not build or run (the spec, a build step, the target, zyninject; the list of problems); 3 when
+plugins the spec needs are not installed (nothing built; the line "missing: [...]" names them).'
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 tools=$(dirname "$here")
@@ -29,7 +32,7 @@ tools=$(dirname "$here")
 tmp= check_failed=0
 trap 'rc=$?; [ -z "$tmp" ] || rm -rf "$tmp"; [ "$rc" != 1 ] || [ "$check_failed" = 1 ] || rc=2; exit "$rc"' EXIT
 
-dry=0 out= install= enable=0 keep=0 timeout=300 wait=30
+dry=0 out= install= enable=0 keep=0 timeout=300 wait=30 result=
 common=()
 spec=
 while [ $# -gt 0 ]; do
@@ -41,6 +44,7 @@ while [ $# -gt 0 ]; do
 		--keep) keep=1 ;;
 		-t) timeout=$2; shift ;;
 		--wait) wait=$2; shift ;;
+		--result) result=$2; shift ;;
 		--vm|-c|-H|-u|-P) common+=("$1" "$2"); shift ;;
 		--vm=*|-V) common+=("$1") ;;
 		-h|--help) printf '%s\n' "$usage_text"; exit 0 ;;
@@ -92,6 +96,7 @@ status=0
 	-s "INSTALL=\"$install\"" -s "ENABLE=$enable" -s "WAIT=$wait" \
 	"$here/make_performance.py" > "$tmp/result.json" || status=$?
 dev "rm -f '$rspec'"
+[ -z "$result" ] || cp "$tmp/result.json" "$result"
 if [ "$status" != 0 ]; then
 	# (zyninject: no target, no zynthian, a timeout: it didn't run)
 	cat "$tmp/result.json" >&2
@@ -117,8 +122,10 @@ if r.get("ids"):
     print(f"  ids: {json.dumps(r['ids'])}")
 if r.get("installed"):
     print(f"  installed on the target: {r['installed']}")
-# 1: built, a verification check failed; 2: it didn't build
-sys.exit(0 if r.get("ok") else 1 if r.get("failed") == "verify" else 2)
+if r.get("missing"):
+    print(f"  missing: {json.dumps(r['missing'])}")
+# 1: built, a verification check failed; 2: it didn't build; 3: plugins not installed
+sys.exit(0 if r.get("ok") else {"verify": 1, "missing": 3}.get(r.get("failed"), 2))
 EOF
 [ "$status" != 1 ] || check_failed=1
 [ "$status" = 0 ] || exit "$status"

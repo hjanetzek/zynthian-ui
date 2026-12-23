@@ -98,7 +98,8 @@ scenarios need the running UI. They run against any running zynthian instead: a 
 ## A scenario
 
 `scenarios/NNN-name.yaml` (the number orders them: 01x arp, 02x zynseq, 03x live input, 04x MPE input, 05x clip
-lanes, 06x recording, 07x snapshots, 08x MIDI out, 09x CLAP plugins):
+lanes, 06x recording, 07x snapshots, 08x MIDI out, 09x CLAP plugins, 10x Anton: they need anton-ctrl API 22 with its
+MPE presets, `AT/Echo` and `AT/MPE Arp`; without them they don't run):
 
 ```yaml
 title: one line

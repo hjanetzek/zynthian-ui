@@ -63,6 +63,12 @@ def test_a_long_note_gives_one_note_per_step(arp):
     assert [i for _, _, i in off] == [i for _, _, i, _ in on], "each note-off with its note's id"
 
 
+def test_a_key_down_just_before_a_grid_step_is_that_step(arp):
+    """The sequencer's note on the grid, a few frames early (the transport's quantised ticks): one note there, not two"""
+    out = run(arp, {6000 - 20: [(b"\x90\x3c\x64", A)], 6000 * 5 - 20: [(b"\x80\x3c\x00", A)]}, 6 * 6000 // N + 2)
+    assert [f for f, *_ in ons(out)] == [5980, 12000, 18000, 24000], "4 sixteenths held: 4 notes"
+
+
 def test_rates_and_gate(arp):
     arp.set(rate=2.0, gate=1.0)          # eighths, full gate
     out = run(arp, {0: [(b"\x90\x3c\x64", A)], 48000: [(b"\x80\x3c\x00", A)]}, 48000 // N + 60)

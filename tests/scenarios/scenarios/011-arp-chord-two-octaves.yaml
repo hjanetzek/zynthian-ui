@@ -3,7 +3,8 @@ description: |
   As 010 (the MOD arpeggiator on the MIDI chain "Arp", routed to the per-note chain "Modal"), the arp at 1/8
   (250 ms at 120 BPM, free running), 2 octaves, mode up. A chord C4 E4 G4 held for 3.000 s = 12 eighths: exactly
   12 arp notes (±0), each with its note-off, cycling through C4 E4 G4 C5 E5 G5 (twice); no voice held after the
-  release, all 12 with stand-in ids (chain-to-chain MIDI, design Q8).
+  release, all 12 with router ids, none a stand-in in the expander (chain-to-chain MIDI through the router, Q8: the
+  ids are in Modal's ring; before Q8 all 12 were stand-ins).
 performance:
   tempo: 120
   active_chain: arp
@@ -43,6 +44,6 @@ expect:
   - {check: keys, capture: synth, expect: [C4, E4, G4, C5, E5, G5, C4, E4, G4, C5, E5, G5], title: "up, two cycles"}
   - {check: durations, capture: synth, expect: {each: 0.125, tol: 0.006}}
   - {check: voices_idle, chain: modal}
-  - {check: expander, chain: modal, field: standins, eq: 12}
+  - {check: expander, chain: modal, field: standins, eq: 0, note_text: "Q8: router ids (before: 12 stand-ins)"}
 record:
   - {check: expander, chain: modal, field: steals}

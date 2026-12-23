@@ -245,6 +245,10 @@ int zm_arp_process(zm_arp* a, const zm_arp_ev* in, int n_in, double beat0, doubl
                     a->playing = 1;
                     a->pos = 0;
                     a->next_step = (int64_t)floor(b * rate + 1e-9) + 1;
+                    /* (a key down just before a grid step, e.g. the sequencer's note on the grid a little early
+                       on the transport's quantised ticks: that step is this one, not a second note) */
+                    if ((double)a->next_step / rate - b < 0.25 / rate)
+                        ++a->next_step;
                     n = arp_step(a, t, b, out, n, max);
                 }
             } else if (type == 0x80 || type == 0x90) {

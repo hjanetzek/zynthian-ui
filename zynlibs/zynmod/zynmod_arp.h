@@ -9,7 +9,8 @@
  *
  * - Modes: up, down, up-down (the ends once), random, as played; an octave range (each held note in 1..4 octaves).
  * - The rate: steps per beat (a tempo division), on the beat grid of the transport; the first note plays at once
- *   when the first key goes down, the next ones on the grid.
+ *   when the first key goes down, the next ones on the grid (a grid step less than a quarter step after the key
+ *   down is taken as the key down's own).
  * - Gate: the step's fraction a note sounds (0.05..1).
  * - Latch: the notes stay after their keys go up; a new key after all were up starts a new set.
  * - Two notes of one key held at once (two ids) are two notes in the pattern, each its own parent. Notes an octave

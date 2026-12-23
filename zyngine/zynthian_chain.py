@@ -85,6 +85,9 @@ class zynthian_chain:
         # notes from MIDI tools (the Q5 option): False their lanes' rest values; True they follow the original note's
         # lanes (their parent's clip lanes; only notes whose parent is known: ZM Arp's, docs/zynmod.md "ZM Arp")
         self.per_note_follow_tool_notes = False
+        # the release time (seconds): a voice released by its note off counts as sounding this long (its modulation
+        # goes on, a note takes it only when none is free), for synths without note ends (docs/zynmod.md "Note ends")
+        self.per_note_release = self.PER_NOTE_RELEASE
         # (bend ranges in semitones: the member channels' the expander codes its pitch with, the master
         # channel's; a MIDI-out chain's expander sends both to the device, RPN 0 after its MCM)
         self.per_note_bend_range = self.PER_NOTE_BEND_RANGE
@@ -393,6 +396,8 @@ class zynthian_chain:
     PER_NOTE_BEND_RANGE = 48
     PER_NOTE_MASTER_BEND_RANGE = 2
     PER_NOTE_DEVICE_VOICES = 15
+    PER_NOTE_RELEASE = 0.5
+    PER_NOTE_RELEASES = (0.1, 0.25, 0.5, 1.0, 2.0, 4.0)
 
     def per_note_default_voices(self):
         """The voices without a setting: the synth's polyphony, else 4; a MIDI-out chain's device 15"""
@@ -424,6 +429,8 @@ class zynthian_chain:
             state["bend_range"] = self.per_note_bend_range
         if self.per_note_master_bend_range != self.PER_NOTE_MASTER_BEND_RANGE:
             state["master_bend_range"] = self.per_note_master_bend_range
+        if self.per_note_release != self.PER_NOTE_RELEASE:
+            state["release"] = self.per_note_release
         return state
 
     def set_per_note_state(self, state):
@@ -436,6 +443,7 @@ class zynthian_chain:
         self.per_note_legato = bool(state.get("legato", False))
         self.per_note_retrigger = bool(state.get("retrigger", False))
         self.per_note_follow_tool_notes = state.get("tool_notes") == "follow"
+        self.per_note_release = self._release(state.get("release"))
         self.per_note_bend_range = self._bend_range(state.get("bend_range"), self.PER_NOTE_BEND_RANGE)
         self.per_note_master_bend_range = self._bend_range(state.get("master_bend_range"),
                                                            self.PER_NOTE_MASTER_BEND_RANGE)
@@ -455,6 +463,15 @@ class zynthian_chain:
             return max(1, min(96, int(round(float(value)))))
         except (TypeError, ValueError):
             return default
+
+    @classmethod
+    def _release(cls, value):
+        """A release time setting: 0..30 s, the default when unset or invalid"""
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            return cls.PER_NOTE_RELEASE
+        return max(0.0, min(30.0, value)) if value == value else cls.PER_NOTE_RELEASE
 
     # Enable/Disable MPE for synth engines with the MPE flag:
     def init_MPE(self):

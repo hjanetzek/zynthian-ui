@@ -14,6 +14,15 @@ TOOL_NOTES_FOLLOW_INFO = ("Each note ZM Arp plays follows the clip lanes of the 
                           "that note's curves are when it starts: an arpeggio of a held note with a sweep sweeps.")
 TOOL_NOTES_LV2_INFO = ("An LV2 MIDI tool on the way to this chain makes notes without a link to the note they come "
                        "from: they play rest values. Use ZM Arp (the native arpeggiator) to follow the lanes.")
+# the per-note release times offered (seconds; zynthian_chain.PER_NOTE_RELEASES), the default
+PER_NOTE_RELEASES = (0.1, 0.25, 0.5, 1.0, 2.0, 4.0)
+PER_NOTE_RELEASE = 0.5
+RELEASE_INFO = ("How long a released note still sounds in the synth: its voice keeps its modulation until "
+                "then, and new notes take free voices first. For synths without note ends (LV2, external).")
+NOTE_ENDS_INFO = ("The synth (CLAP) reports when each voice's sound ends: a released voice keeps its modulation "
+                  "until then, and new notes take free voices first.")
+VOICES_NOW_INFO = ("The voices now: sounding (a key held or the pedal), releasing (released, the synth's sound may go "
+                   "on), free. Shown when the page opens.")
 PER_NOTE_INFO = ("Per-note modulation: an MPE expander in this chain's MIDI path gives every note a voice (an MPE "
                  "channel to the synth). The chain's own ZM modulators (LFO, Random, MIDI note, Envelope, Slew, "
                  "Clip lanes) run "
@@ -239,6 +248,14 @@ class ChainOptions(SelectorScreen):
         opts = [(f"{'☒' if on else '☐'} Per-note modulation", again(0, on=not on),
                  PER_NOTE_DEVICE_INFO if device else PER_NOTE_INFO, None)]
         opts.append(("Voices (member channels)" if device else "Voices", None, None, None))
+        # the voices now (sounding, releasing, free; as the page opens)
+        info = mod.expander_info(chain.chain_id) if on and hasattr(mod, "expander_info") else None
+        if info and info.get("voice_state"):
+            states = info["voice_state"]
+            sounding = sum(1 for st in states if st in (1, 2))
+            releasing = sum(1 for st in states if st == 3)
+            opts.append((f"Now: {sounding} sounding, {releasing} releasing, {len(states) - sounding - releasing} free",
+                         lambda: self.ui.show_info(VOICES_NOW_INFO), VOICES_NOW_INFO, None))
         cur = chain.per_note_voices
         if device:
             opts.append((f"{'☒' if cur is None else '☐'} All 15", again(len(opts), voices=None),
@@ -292,6 +309,21 @@ class ChainOptions(SelectorScreen):
         else:
             opts.append((f"{'☒' if follow else '☐'} Follow the original note's lanes",
                          again(len(opts), follow_tool_notes=True), TOOL_NOTES_FOLLOW_INFO, None))
+        # how long a released voice counts as sounding: the synth's note ends (a CLAP plugin that reports them), else
+        # the release time (docs/zynmod.md "Note ends")
+        slots = getattr(chain, "synth_slots", None)
+        synth_eng = getattr(slots[0][0], "engine", None) if slots and slots[0] else None
+        if getattr(synth_eng, "reports_note_ends", False):
+            opts.append(("Voice ends", None, None, None))
+            opts.append(("The synth's note ends (CLAP)", lambda: self.ui.show_info(NOTE_ENDS_INFO), NOTE_ENDS_INFO,
+                         None))
+        else:
+            opts.append(("Release time", None, None, None))
+            release = float(getattr(chain, "per_note_release", PER_NOTE_RELEASE))
+            for t in PER_NOTE_RELEASES:
+                label = f"{t:g} s" if t >= 1 else f"{int(round(t * 1000))} ms"
+                opts.append((f"{'☒' if abs(release - t) < 1e-6 else '☐'} {label}", again(len(opts), release=t),
+                             RELEASE_INFO, None))
         opts.append(("Input", None, None, None))
         mpe_in = bool(chain.mpe_input)
         opts.append((f"{'☒' if mpe_in else '☐'} MPE controller input", again(len(opts), mpe_input=not mpe_in),
@@ -311,6 +343,7 @@ class ChainOptions(SelectorScreen):
         reason = mod.poly_refusal(chain.chain_id)
         if reason:
             opts.append((f"Not running: {reason}", None, None, None))
+
         # the synth's per-voice targets, named after its MPE routing ("MPE pressure → Damping",
         # docs/modulation.md "The synth's MPE routing"), a MIDI-out chain's device's: the detail view binds them
         if hasattr(mod, "per_note_processor"):

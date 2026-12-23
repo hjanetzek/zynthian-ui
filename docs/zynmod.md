@@ -740,6 +740,69 @@ input"**; the reduction **mean**; chains without it run the same modulators mono
   "Modulate" bindings add the lane's rest value as before (the MPE round trip relies on it). A poly Lanes output
   reduced for a mono target isn't covered.
 
+### Note ends: releasing voices and choke (ABI 16)
+
+The design: zynthian-stuff `research/2026-12-22-note-ids-design.md` "Decisions (user, 2026-12-23): derived-note
+modulation, NOTE_END". A voice's note off doesn't end its sound: the synth's release goes on. The expander keeps such
+a voice **releasing** until its **end**, and only then is it free.
+
+- **Voice states** (`ZM_VS_*`, `zynmod_expander_stats.voice_state`): 0 idle (never used), 1 held, 2 sustained (the
+  pedal), 3 **releasing** (its note off came, the synth's voice may still sound), 4 **ended** (free). `zm_alloc_end(a,
+  voice)` ends a releasing voice.
+- **Stealing order:** a note takes a free voice (idle first, then the one released longest ago), else the oldest
+  releasing one (released longest ago; its ON event says `releasing`, `releasing_taken` counts them), else the oldest
+  sounding note (a steal). With a fixed release time this is the order of before (oldest released first); with the
+  synth's ends a voice whose sound still goes on isn't taken while another is silent.
+- **The modulation runs until the end:** a releasing voice is rendered (its ZM Envelope's release, LFOs, clip lanes:
+  a voice's lanes past its note's last breakpoint hold their last value), its per-voice targets are sent; an ended
+  voice is not (no traffic).
+- **The end, with the synth's note ends** (`ZYNMOD_EP_NOTE_ENDS`, the CLAP engine sets it once its plugin reported
+  one, [docs/clap-engine.md](clap-engine.md) "Note ends"): `zynmod_expander_note_end(slot, chan, key, kind)` (any
+  thread, lock-free: a 256-entry multi-producer queue per expander, a slot claimed by CAS and published by its
+  sequence; full: -1 and `ends_dropped`). The callback takes the queue at its next cycle's start, before the cycle's
+  input. `chan` is the member channel the expander played the note on (voice + 1), `key` its key. Per voice the
+  expander keeps the keys of the notes it sent there without an end yet (8, oldest first): the end goes to the
+  oldest of its key, so an older note's end (a choked note, a key repeated fast on the same voice) doesn't end the
+  voice's newer note (`ends_unmatched` counts ends of no note). The voice's own note's end ends a releasing voice; one
+  while its key is still held (a one-shot the plugin ended) ends the voice at its note off (`ends_held`). Kinds:
+  `ZYNMOD_END_PLUGIN` (`ends_in`), `_TIMEOUT` (clapjack sent no end within 2 s of the note off; the voice ends too,
+  `end_timeouts`), `_LOST` (clapjack's queue overflowed: every releasing voice ends, `ends_lost`). At the latest a
+  releasing voice ends `ZYNMOD_END_CAP_MS` (5 s) after its note off (`ended_by_time`). The ends come at clapjack's
+  main-loop rate, so an end is applied one to a few periods after the sound ended.
+- **The end without them** (LV2 synths, external MPE devices, a CLAP plugin before its first end): the chain's
+  **release time** (`ZYNMOD_EP_RELEASE_MS`, the per-note setting "Release time", default 0.5 s, saved as
+  `per_note.release` in seconds): a releasing voice ends that long after its note off, **and not before the ZM
+  Envelopes following the expander are idle for it** (an envelope releasing longer keeps it; the release time is the
+  minimum). Checked at each cycle's start (`ended_by_time`).
+- **Choke on stealing** (`ZYNMOD_EP_CHOKE`): a note taking a voice that still sounds (a steal) or releases gets **all
+  sound off (CC 120) on the voice's member channel** after the stolen note's note off and before its note on (legato
+  steals excepted). clapjack turns CC 120 on a channel into a NOTE_CHOKE of every key of that channel for a note port
+  taking CLAP notes only: on a member channel that's the one voice. The manager sets it only for such a port
+  (`--describe`'s `notes.supported` == `["clap"]`); a port also taking MIDI (Surge XT) gets CC 120 as MIDI, which may
+  cut all its voices, and an LV2 or external synth reads CC 120 as MIDI too: those keep the note off only. `chokes`
+  counts them.
+- **Parent lifetime** (derived notes, "during the parent's life"): a note whose parent (its ring record's) plays in
+  the same expander (`tool_notes` on) follows the parent's clip lanes until the **parent's voice ends** (not its note
+  off; or takes another note), then its lanes hold their values from that cycle on (`zm_lane_voice.hold_beat`). A
+  parent that doesn't play there (ZM Arp's held keys: the arp consumes them) is followed as before (its record's
+  curves, which hold their last value past their end).
+- **The manager** (`zynthian_modulation._sync_renderer`): the chain's `per_note_release` → `release_ms`; a synth
+  engine with `set_note_end_target` (the CLAP engine) is told its expander `(renderer, slot)` and posts its ends
+  there; `note_ends` from the engine's `reports_note_ends`, `choke` from its `chokes_voices()`. The per-note page
+  (Qt) shows the release time for chains without note ends, "Voice ends: the synth's note ends (CLAP)" for a CLAP
+  plugin that reports them, and the voices now ("Now: N sounding, M releasing, K free", as the page opens).
+- **ABI 16:** `zm_voice_event.releasing`, `ZYNMOD_EP_RELEASE_MS` (was `TAIL_MS`), `ZYNMOD_EP_NOTE_ENDS`,
+  `ZYNMOD_EP_CHOKE`, `zynmod_expander_note_end`, `ZYNMOD_END_*`, the stats' end counters, `ZM_VS_ENDED`;
+  `zynmod_alloc_run` takes `0xF4 VOICE` as `zm_alloc_end` (the parity tests).
+- **Not yet:** frame-accurate ends (clapjack's return ring: the lines are main-loop rate); "during the parent's
+  life" with the parent voice's live modulation (MPE expression, its LFOs) rather than its stored curves; ends for
+  mono chains (no expander: nothing to free).
+- **Tests:** `tests/native/zynmod/test_note_ends.py` (ended before releasing, releasing oldest first, timeout, lost,
+  an older note's end, an end while held, choke on steal and on a releasing voice only with the option, the release
+  time and a following Envelope, modulation until the end, fast repeated notes with ends, a child following its
+  parent until the parent's end, the allocator's parity with ends); `tests/unit/test_clap_engine.py` (the `#NOTE>`
+  lines), `tests/unit/test_mpe_expander.py` (the release time, the engine hook); scenario 090.
+
 ## ZM Arp: the native arpeggiator (phase 3, 2026-12-23)
 
 **Why native:** an LV2 MIDI tool (jalv: MIDI 1.0 atoms) loses the note ids; its notes can't be traced to the note
@@ -785,7 +848,8 @@ selector (one per voice) is a separate idea.
   `zynmod_expander_remove()`. Parameters (`zynmod_expander_set_param`, atomic fast path,
   `ZYNMOD_EP_*`): voices (1..15, the synth's polyphony), legato, the synth's member bend range (48),
   a plain input's bend range (2; an input RPN 0 sets its channel's), an MPE input's member bend range
-  (48), the input mode (auto, plain, MPE), the update step (64 frames), the release tail (3000 ms),
+  (48), the input mode (auto, plain, MPE), the update step (64 frames), the release time (500 ms; until 2026-12-23
+  the release tail, 3000 ms: [Note ends](#note-ends-releasing-voices-and-choke-abi-16)),
   the synth's master bend range (2), "send the bend ranges" (off; ABI 12) and a repeated key
   (`ZYNMOD_EP_REPEAT`: 0 a new voice, 1 retrigger; ABI 13).
   `zynmod_expander_info()`: events in and out, expression events, drops, steals, MCMs sent, the
@@ -803,8 +867,10 @@ selector (one per voice) is a separate idea.
     to 48 and 2). Without it (an internal synth) the MCM alone, as before.
 - **The allocator** (`zynmod_voices.c`, `ZM_ALLOC_POLY` behind the `zm_alloc_*` functions; the mono
   allocator stays for mono chains). Notes are keyed by their **note id** (below). A note takes the
-  **oldest free voice** (released longest ago; never used counts as oldest, lowest index first);
-  with none free it **steals the voice whose note started first** (held or sustained alike): the
+  **oldest free voice** (idle or ended: never used counts as oldest, lowest index first, then released longest
+  ago), else the **oldest releasing voice** (released, its sound not ended yet: [Note
+  ends](#note-ends-releasing-voices-and-choke-abi-16)), and with none of those it **steals the voice whose note
+  started first** (held or sustained alike): the
   order of synths that allocate "oldest released, then oldest held" (AMYX's note_id-keyed voices),
   so at the same voice count the expander's voices and the synth's stay together. A steal sends the
   old note's note off before the new note on, on the same channel. The **sustain pedal** keeps released keys' voices busy (their note offs go out at the key
@@ -872,10 +938,11 @@ selector (one per voice) is a separate idea.
 - **Frames and order:** notes go out at their input frame (0 frames: the expander runs in the same
   JACK cycle, after the zmop, before the synth). A voice's expression goes before its note on at the
   same frame (MPE's order), then at the update frames (every `step` frames of the JACK frame time)
-  when its 14- or 7-bit value changed, and at an incoming change's frame; for `tail_ms` after the
-  release, **or longer while a ZM Envelope following the expander hasn't finished that voice's
-  release** (the envelope's per-voice busy bits, as of the last chunk), then nothing (no traffic from
-  idle voices). A steal still cuts the release (the synth restarts the voice anyway).
+  when its 14- or 7-bit value changed, and at an incoming change's frame; after the release until the
+  voice **ends** ([Note ends](#note-ends-releasing-voices-and-choke-abi-16): the synth's note end, else `release_ms`
+  **or longer while a ZM Envelope following the expander hasn't finished that voice's release**, the envelope's
+  per-voice busy bits as of the last chunk), then nothing (no traffic from idle voices). A steal still cuts the
+  release (the synth restarts the voice anyway; a CLAP synth taking CLAP notes only is choked).
 - **Order guarantees** (`x_order`): the output is causal per member channel, so a synth with more
   voices than the expander has no hanging notes.
   - **Note and passed events keep the input's order**, also at one frame: with fewer voices than
@@ -1151,8 +1218,8 @@ last-note priority), per voice in an MPE expander (each voice its own envelope, 
   the release; keyup with the pedal: the gate stays open; a steal: the old note's off then the new
   note's on at the same frame, so "from current" restarts at the release's level, as the synth
   restarts its voice). After each chunk the envelope's **busy bits** (the voices not idle at the
-  chunk's last sample) tell the expander to keep rendering a released voice past `tail_ms` until its
-  release ends ([Per-note modulation](#per-note-modulation-the-mpe-expander-in-the-instrument-chain) "Frames and order").
+  chunk's last sample) tell the expander to keep a released voice releasing (rendered, and taken by a new note only
+  when no voice is free) past `release_ms` until its release ends ([Per-note modulation](#per-note-modulation-the-mpe-expander-in-the-instrument-chain) "Frames and order").
 - **Release velocity** reaches it in the voice events (`rvel`, [below](#note-outputs-and-slew)); the
   Envelope doesn't use it yet (a "release velocity → release time" control would).
 - **Tests** (`tests/native/zynmod/test_zm_envelope.py`, offline): the stage shape equal to Python's;

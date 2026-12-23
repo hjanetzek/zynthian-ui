@@ -34,7 +34,10 @@ the preset commands are zynthian_engine_jalv_base's. What differs:
 - the presets: listed by the running clapjack ("presets": the plugin's own clap-preset: URIs, then
   the host-side presets, file:// URIs, then "#PRS> end N"), banks by the presets' folders and
   preset.txt;
-- the state: "save state" writes plugin.id and state.clap.
+- the state: "save state" writes plugin.id and state.clap;
+- note ends ("#NOTE> end ID KEY CHAN plugin|timeout", "#NOTE> lost N"): posted to the chain's MPE expander
+  (set_note_end_target, by the modulation manager), which frees its voices by them (docs/clap-engine.md "Note
+  ends").
 """
 
 import os
@@ -99,6 +102,12 @@ class zynthian_engine_clap(zynthian_engine_jalv_base):
         self.params_lines = []          # their parameters
         self.clap_monitors = {}         # the read-only parameters (#MON>): their names by symbol
         self.has_lv2_state = True       # a CLAP plugin without the state extension saves nothing
+        # Note ends (clapjack's "#NOTE>" lines): the expander they go to ((renderer, slot), None), whether the
+        # plugin sent one (NOTE_END: then the expander frees voices by them, not after its release time), the counts
+        self.note_end_target = None
+        self.reports_note_ends = False
+        self.note_end_counts = {"plugin": 0, "timeout": 0, "lost": 0, "dropped": 0, "bad": 0}
+        self.clap_notes = None          # the plugin's notes entry (zynthian_clap.get_notes: --describe's "notes")
 
         if not dryrun:
             self.jackname = jackname or self.chain_manager.get_next_jackname(self.plugin_name)
@@ -131,8 +140,8 @@ class zynthian_engine_clap(zynthian_engine_jalv_base):
             self.midi_ctrl_screens_last()
             # Who reads MPE (--describe's note input: "host", "plugin", None): the MPE flag
             # (zynthian_lv2.is_mpe_engine), also of the engine list entry (eng_info)
-            clap["mpe"] = zynthian_clap.notes_mpe(zynthian_clap.get_notes(self.nickname, self.plugin_url,
-                                                                           self.clap_path))
+            self.clap_notes = zynthian_clap.get_notes(self.nickname, self.plugin_url, self.clap_path)
+            clap["mpe"] = zynthian_clap.notes_mpe(self.clap_notes)
 
             self.dyn_range_command()
             self.start()
@@ -163,7 +172,74 @@ class zynthian_engine_clap(zynthian_engine_jalv_base):
         if line.startswith("#PAR>"):
             self.proc_parse_params(line[6:].strip())
             return
+        if line.startswith("#NOTE>"):
+            self.proc_parse_note(line[6:].strip())
+            return
         super().proc_poll_parse_line(line)
+
+    # ---------------------------------------------------------------------------
+    # Note ends (CLAPJACK.md "Note ends", "Choke"; docs/clap-engine.md "Note ends")
+    # ---------------------------------------------------------------------------
+
+    @staticmethod
+    def parse_note_line(text):
+        """A #NOTE> line's text: ("end", id, key, chan, "plugin" | "timeout") (id -1: a plugin given MIDI), ("lost",
+        n), None if it isn't one"""
+        parts = text.split()
+        try:
+            if len(parts) == 5 and parts[0] == "end" and parts[4] in ("plugin", "timeout"):
+                nid, key, chan = int(parts[1]), int(parts[2]), int(parts[3])
+                if 0 <= key <= 127 and 0 <= chan <= 15 and nid >= -1:
+                    return ("end", nid, key, chan, parts[4])
+            elif len(parts) == 2 and parts[0] == "lost":
+                n = int(parts[1])
+                if n >= 0:
+                    return ("lost", n)
+        except ValueError:
+            pass
+        return None
+
+    def proc_parse_note(self, text):
+        """A #NOTE> line (the output thread): a voice's end goes to the chain's expander (its member channel and
+        key), the first "plugin" end makes the expander free voices by the plugin's ends; lost ends are logged and
+        end the expander's releasing voices"""
+        note = self.parse_note_line(text)
+        if note is None:
+            self.note_end_counts["bad"] += 1
+            logging.warning(f"clapjack {self.jackname}: unknown note line => #NOTE> {text}")
+            return
+        target = self.note_end_target
+        if note[0] == "lost":
+            self.note_end_counts["lost"] += note[1]
+            logging.warning(f"clapjack {self.jackname}: {note[1]} note ends lost (clapjack's queue was full)"
+                            f" => the expander's releasing voices end")
+            kind, chan, key = "lost", 0, 0
+        else:
+            kind, key, chan = note[4], note[2], note[3]
+            self.note_end_counts[kind] += 1
+            if kind == "plugin" and not self.reports_note_ends:
+                self.reports_note_ends = True
+                logging.info(f"clapjack {self.jackname}: the plugin reports its note ends => the expander frees"
+                             " voices by them")
+                if target is not None:
+                    target[0].set_expander_param(target[1], "note_ends", 1)
+        if target is not None and not target[0].expander_note_end(target[1], chan, key, kind):
+            self.note_end_counts["dropped"] += 1
+
+    def set_note_end_target(self, renderer, slot):
+        """The expander (a zynmod Renderer and its expander slot) this plugin's note ends go to; None: none (no
+        per-note modulation). Called by the modulation manager"""
+        self.note_end_target = (renderer, int(slot)) if renderer is not None and slot >= 0 else None
+        if self.note_end_target is not None and self.reports_note_ends:
+            renderer.set_expander_param(int(slot), "note_ends", 1)
+
+    def chokes_voices(self):
+        """True if a steal may choke the voice: all sound off (CC 120) on its member channel becomes a NOTE_CHOKE of
+        that voice only when the plugin's note port takes CLAP notes alone (a port also taking MIDI gets the CC
+        itself, which may cut all its voices)"""
+        entry = self.clap_notes if isinstance(self.clap_notes, dict) else {}
+        notes = entry.get("notes") if isinstance(entry.get("notes"), dict) else {}
+        return list(notes.get("supported") or []) == ["clap"]
 
     @staticmethod
     def end_count(text):

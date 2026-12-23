@@ -142,6 +142,45 @@ def setup_poly(world, manager, chains, voices=None):
     return lfo, rnd, note, cc
 
 
+class NoteEndEngine:
+    """A synth engine reporting its note ends (as the CLAP engine): the expander it posts to"""
+
+    def __init__(self, ends=False, choke=False):
+        self.reports_note_ends = ends
+        self.choke = choke
+        self.targets = []
+
+    def chokes_voices(self):
+        return self.choke
+
+    def set_note_end_target(self, renderer, slot):
+        self.targets.append((renderer, slot))
+
+
+def test_note_ends_release_time_and_choke_reach_the_expander(world, manager, renderer, chains):
+    """docs/zynmod.md "Note ends": the chain's release time; a synth engine with note ends is told its expander,
+    the expander takes its ends (note_ends) once the plugin sent one, and chokes on steals for a CLAP-only port"""
+    inst, mc = chains
+    synth = inst.synth_slots[0][0]
+    saved = getattr(synth, "engine", None)
+    synth.engine = eng = NoteEndEngine()
+    try:
+        setup_poly(world, manager, chains)
+        params = renderer.expanders[0]["params"]
+        assert (params["release_ms"], params["note_ends"], params["choke"]) == (500.0, 0, 0)
+        assert eng.targets == [(renderer, 0)]
+        inst.per_note_release = 2.0
+        eng.reports_note_ends, eng.choke = True, True
+        manager.poly_changed()
+        assert (params["release_ms"], params["note_ends"], params["choke"]) == (2000.0, 1, 1)
+        assert eng.targets == [(renderer, 0)], "hooked once"
+        inst.per_note = False
+        manager.poly_changed()
+        assert eng.targets[-1] == (None, -1), "the expander gone: unhooked"
+    finally:
+        synth.engine = saved
+
+
 # ---------------------------------------------------------------------------
 # The MPE flag
 # ---------------------------------------------------------------------------
@@ -209,6 +248,23 @@ def test_init_mpe_uses_the_flag_and_leaves_the_zone_to_an_expander(zyncore):
     assert chain.mpe_input
 
 
+def test_the_chains_release_time_in_its_state(zyncore):
+    """docs/zynmod.md "Note ends": the release time (0.5 s by default, 0..30 s) in the per-note state when not the
+    default; set_chain_per_note sets it"""
+    from zyngine.zynthian_chain_manager import zynthian_chain_manager as CM
+    chain, proc = amyx_chain()
+    chain.set_per_note_state({"voices": 4})
+    assert chain.per_note_release == 0.5 and "release" not in chain.get_per_note_state()
+    chain.set_per_note_state({"voices": 4, "release": 2.0})
+    assert chain.per_note_release == 2.0 and chain.get_per_note_state()["release"] == 2.0
+    for bad, want in ((-1, 0.0), (99, 30.0), ("x", 0.5), (None, 0.5), (float("nan"), 0.5)):
+        chain.set_per_note_state({"voices": 4, "release": bad})
+        assert chain.per_note_release == want, bad
+    cm = types.SimpleNamespace(chains={1: chain}, _UNSET=CM._UNSET, _per_note_changed=lambda c: None)
+    assert CM.set_chain_per_note(cm, 1, release=0.25) and chain.per_note_release == 0.25
+    assert CM.set_chain_per_note(cm, 1, on=False) and chain.per_note_release == 0.25, "kept when off"
+
+
 def test_the_chains_per_note_settings_and_state(zyncore):
     chain, proc = amyx_chain(polyphony=6)
     assert chain.takes_per_note() and chain.get_per_note_state() is None
@@ -265,7 +321,8 @@ def test_per_note_runs_the_chains_local_modulators_per_voice(world, manager, ren
     lfo, rnd, note, cc = setup_poly(world, manager, chains)
     assert list(renderer.expanders) == [0]
     assert renderer.expanders[0]["params"] == {"voices": 4, "legato": 0, "input": "plain", "bend_range": 48.0,
-                                               "master_bend_range": 2.0, "send_bend": 0, "repeat": 0, "tool_notes": 0}
+                                               "master_bend_range": 2.0, "send_bend": 0, "repeat": 0, "tool_notes": 0,
+                                               "release_ms": 500.0, "note_ends": 0, "choke": 0}
     # LFO, Random and Note follow its voices, the MIDI CC stays mono
     zslot = {p.id: manager._r_zm[p.id][0] for p in (lfo, rnd, note, cc)}
     assert {renderer.zm_exp.get(zslot[p.id]) for p in (lfo, rnd, note)} == {0}
@@ -281,7 +338,8 @@ def test_per_note_runs_the_chains_local_modulators_per_voice(world, manager, ren
     inst.per_note_voices, inst.per_note_legato, inst.mpe_input = 2, True, True
     manager.poly_changed()
     assert renderer.expanders[0]["params"] == {"voices": 2, "legato": 1, "input": "mpe", "bend_range": 48.0,
-                                                   "master_bend_range": 2.0, "send_bend": 0, "repeat": 0, "tool_notes": 0}
+                                                   "master_bend_range": 2.0, "send_bend": 0, "repeat": 0, "tool_notes": 0,
+                                                   "release_ms": 500.0, "note_ends": 0, "choke": 0}
     assert manager.processor_voices(lfo) == 2
     # a repeated key (the Q4 chain option): retrigger
     inst.per_note_retrigger = True

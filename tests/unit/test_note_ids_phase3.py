@@ -171,6 +171,7 @@ def test_follow_and_the_mpe_zone_round_trip_in_the_per_note_state():
     chain.mpe_input_zone = "upper"
     chain.per_note_bend_range = chain.PER_NOTE_BEND_RANGE
     chain.per_note_master_bend_range = chain.PER_NOTE_MASTER_BEND_RANGE
+    chain.per_note_release = chain.PER_NOTE_RELEASE
     state = chain.get_per_note_state()
     assert state["tool_notes"] == "follow" and state["mpe_zone"] == "upper"
     other = zynthian_chain.__new__(zynthian_chain)

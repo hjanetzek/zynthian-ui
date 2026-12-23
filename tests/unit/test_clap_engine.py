@@ -97,6 +97,10 @@ def bare_engine(etype="MIDI Synth"):
     eng.lv2_monitors_dict = {}
     eng.dyn_range_ctrls = {}
     eng.bypass_zctrl = None
+    eng.note_end_target = None
+    eng.reports_note_ends = False
+    eng.note_end_counts = {"plugin": 0, "timeout": 0, "lost": 0, "dropped": 0, "bad": 0}
+    eng.clap_notes = None
     return eng
 
 
@@ -425,3 +429,85 @@ def test_state_save_and_load(engine):
 def test_state_error(engine):
     engine.fake.answer = lambda cmd: ["#STA> error save state: no state extension"]
     assert engine.get_plugin_state(PROC) is None
+
+
+# --- Note ends (CLAPJACK.md "Note ends"; docs/clap-engine.md "Note ends") ---------------------------
+
+class FakeExpanders:
+    """The renderer's expander side the engine posts to: the ends and parameters it got"""
+
+    def __init__(self, full=False):
+        self.ends = []
+        self.params = []
+        self.full = full
+
+    def expander_note_end(self, slot, chan, key, kind):
+        self.ends.append((slot, chan, key, kind))
+        return not self.full
+
+    def set_expander_param(self, slot, name, value):
+        self.params.append((slot, name, value))
+
+
+@pytest.mark.parametrize("text, parsed", [
+    ("end 17 60 1 plugin", ("end", 17, 60, 1, "plugin")),
+    ("end 3 127 15 timeout", ("end", 3, 127, 15, "timeout")),
+    ("end -1 64 0 plugin", ("end", -1, 64, 0, "plugin")),        # a plugin given MIDI: no clapjack note id
+    ("lost 12", ("lost", 12)),
+    ("end 1 60 16 plugin", None), ("end 1 128 0 plugin", None), ("end 1 60 1 gone", None), ("end x 60 1 plugin", None),
+    ("end 1 60 1", None), ("lost", None), ("lost -1", None), ("", None), ("start 1 60 1 plugin", None),
+])
+def test_note_line_parsing(text, parsed):
+    assert zynthian_engine_clap.parse_note_line(text) == parsed
+
+
+def test_note_ends_go_to_the_expander_and_switch_it_to_note_ends():
+    eng = bare_engine()
+    eng.proc_poll_parse_line("#NOTE> end 5 60 1 plugin")       # (no expander: counted, nothing posted)
+    assert eng.reports_note_ends and eng.note_end_counts["plugin"] == 1
+    x = FakeExpanders()
+    eng.set_note_end_target(x, 2)
+    # (a plugin known to send its ends: the expander frees voices by them)
+    assert x.params == [(2, "note_ends", 1)]
+    eng.proc_poll_parse_line("#NOTE> end 6 62 3 timeout")
+    eng.proc_poll_parse_line("#NOTE> end -1 64 4 plugin")
+    eng.proc_poll_parse_line("#NOTE> lost 7")
+    eng.proc_poll_parse_line("#NOTE> what")
+    assert x.ends == [(2, 3, 62, "timeout"), (2, 4, 64, "plugin"), (2, 0, 0, "lost")]
+    assert eng.note_end_counts == {"plugin": 2, "timeout": 1, "lost": 7, "dropped": 0, "bad": 1}
+    eng.set_note_end_target(None, -1)
+    eng.proc_poll_parse_line("#NOTE> end 8 65 5 plugin")
+    assert len(x.ends) == 3
+
+
+def test_the_first_plugin_end_sets_note_ends_a_timeout_doesnt():
+    eng = bare_engine()
+    x = FakeExpanders(full=True)
+    eng.set_note_end_target(x, 0)
+    assert x.params == []
+    eng.proc_poll_parse_line("#NOTE> end 6 62 3 timeout")
+    assert not eng.reports_note_ends and x.params == []
+    eng.proc_poll_parse_line("#NOTE> end 7 62 3 plugin")
+    assert eng.reports_note_ends and x.params == [(0, "note_ends", 1)]
+    assert eng.note_end_counts["dropped"] == 2         # (the expander's queue was full)
+
+
+def test_note_lines_from_clapjacks_output(engine):
+    """The reader thread passes #NOTE> lines to the parser (not logged as text)"""
+    x = FakeExpanders()
+    engine.set_note_end_target(x, 1)
+    os.write(engine.fake.wfd, b"#NOTE> end 9 72 2 plugin\n")
+    for _ in range(100):
+        if x.ends:
+            break
+        threading.Event().wait(0.01)
+    assert x.ends == [(1, 2, 72, "plugin")]
+
+
+@pytest.mark.parametrize("supported, choke", [(["clap"], True), (["clap", "midi"], False), (["midi"], False),
+                                              ([], False), (None, False)])
+def test_choke_only_for_a_port_taking_clap_notes_alone(supported, choke):
+    eng = bare_engine()
+    eng.clap_notes = {"notes": {"inputs": 1, "supported": supported, "preferred": "clap", "mpe": "host"}} \
+        if supported is not None else None
+    assert eng.chokes_voices() is choke

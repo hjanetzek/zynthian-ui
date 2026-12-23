@@ -137,7 +137,8 @@ def test_the_expander_plays_the_device_and_tells_it_the_ranges(world, manager, r
     env, lanes = per_note_on(world, manager, out_chain, per_note_bend_range=24)
     assert list(renderer.expanders) == [0]
     assert renderer.expanders[0]["params"] == {"voices": 15, "legato": 0, "input": "plain", "bend_range": 24.0,
-                                               "master_bend_range": 2.0, "send_bend": 1, "repeat": 0, "tool_notes": 0}
+                                               "master_bend_range": 2.0, "send_bend": 1, "repeat": 0, "tool_notes": 0,
+                                               "release_ms": 500.0, "note_ends": 0, "choke": 0}
     assert out_chain.mpe_expander == 0
     # the tick runs (its renderer polls run the gc: a device replugged gets the setup), with no binding too
     assert not manager.bindings and started
@@ -356,3 +357,38 @@ def test_saving_keeps_the_devices_bindings():
         {"source": "zm:1:out", "target": [1, "x"]}, {"source": "zm:1:out", "target": [2, "x"]}]}}}
     SM.purge_zs3(sm)
     assert [b["target"][0] for b in sm.zs3["zs3-0"]["modulation"]["bindings"]] == [-1003, 1]
+
+
+def test_the_per_note_page_offers_the_release_time_or_the_synths_note_ends(world, manager, renderer, out_chain):
+    """docs/zynmod.md "Note ends": the release time for a synth without note ends (an external device here); a synth
+    engine reporting them (a CLAP plugin's NOTE_END) shows that instead; the voices now (sounding, releasing, free)"""
+    pytest.importorskip("PySide6")
+    from zynqt.screens.chain_options import ChainOptions, NOTE_ENDS_INFO, RELEASE_INFO
+    per_note_on(world, manager, out_chain)
+    out_chain.takes_per_note = lambda: True
+    shown, calls = [], []
+    screen = ChainOptions.__new__(ChainOptions)
+    screen.ui = types.SimpleNamespace(show_options=lambda t, o, s=0: shown.append((t, o)), chain_control=lambda *a: None)
+    screen.state_manager = world
+    world.chain_manager.set_chain_per_note = lambda cid, **k: calls.append((cid, k))
+    world.chain_manager.add_zm_modulator = lambda *a, **k: None
+    type(screen).chain_manager = property(lambda self: world.chain_manager)
+    manager.expander_info = lambda cid: {"voice_state": [1, 3, 3, 4, 0]}
+    screen.show_per_note(out_chain)
+    opts = shown[-1][1]
+    labels = [o[0] for o in opts]
+    assert "Now: 1 sounding, 2 releasing, 2 free" in labels
+    i = labels.index("Release time")
+    assert labels[i + 1:i + 7] == ["☐ 100 ms", "☐ 250 ms", "☒ 500 ms", "☐ 1 s", "☐ 2 s", "☐ 4 s"]
+    assert opts[i + 3][2] == RELEASE_INFO
+    opts[i + 5][1]()
+    assert calls[-1] == (3, {"release": 2.0})
+    out_chain.synth_slots = [[types.SimpleNamespace(engine=types.SimpleNamespace(reports_note_ends=True))]]
+    try:
+        screen.show_per_note(out_chain)
+    finally:
+        out_chain.synth_slots = []
+    labels = [o[0] for o in shown[-1][1]]
+    assert "Release time" not in labels
+    i = labels.index("Voice ends")
+    assert labels[i + 1] == "The synth's note ends (CLAP)" and shown[-1][1][i + 1][2] == NOTE_ENDS_INFO

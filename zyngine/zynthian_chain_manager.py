@@ -360,13 +360,14 @@ class zynthian_chain_manager:
 
     def set_chain_per_note(self, chain_id, on=None, voices=_UNSET, legato=None, mpe_input=None,
                            bend_range=None, master_bend_range=None, retrigger=None, follow_tool_notes=None,
-                           mpe_zone=None):
+                           mpe_zone=None, release=None):
         """Per-note modulation of an instrument chain (docs/zynmod.md "Per-note modulation"): on/off,
         voices (1..15, None: the synth's polyphony, else 4; a MIDI-out chain's device 15), legato, a
         repeated key (retrigger: its voice restarts; else a new voice, note-offs end the oldest), notes from MIDI
         tools (follow_tool_notes: they follow the original note's lanes; else rest values), MPE
         controller input (the zmop passes all channels, read as MPE), the bend ranges (semitones: the
-        member channels', the master channel's; a MIDI-out chain sends them to its device). Only for a
+        member channels', the master channel's; a MIDI-out chain sends them to its device), the release time
+        (release, seconds: a released voice counts as sounding this long without the synth's note ends). Only for a
         synth chain whose synth has the MPE flag or a MIDI-out chain (to switch it off always). The
         modulation manager makes or removes the chain's expander, its local ZM modulators follow it.
         Returns True when applied"""
@@ -381,7 +382,8 @@ class zynthian_chain_manager:
                                                     "mpe_input": chain.mpe_input,
                                                     "mpe_zone": chain.mpe_input_zone,
                                                     "bend_range": chain.per_note_bend_range,
-                                                    "master_bend_range": chain.per_note_master_bend_range})
+                                                    "master_bend_range": chain.per_note_master_bend_range,
+                                                    "release": chain.per_note_release})
         want_on = chain.per_note if on is None else bool(on)
         if want_on and not chain.takes_per_note():
             return False
@@ -398,6 +400,8 @@ class zynthian_chain_manager:
         if mpe_zone is not None:
             # (MPE controller input's zones: lower, upper, both, auto)
             state["mpe_zone"] = mpe_zone
+        if release is not None:
+            state["release"] = release
         if bend_range is not None:
             state["bend_range"] = bend_range
         if master_bend_range is not None:
@@ -411,6 +415,7 @@ class zynthian_chain_manager:
             chain.per_note_legato = bool(state.get("legato", False))
             chain.per_note_retrigger = bool(state.get("retrigger", False))
             chain.per_note_follow_tool_notes = state.get("tool_notes") == "follow"
+            chain.per_note_release = chain._release(state.get("release"))
             chain.mpe_input = bool(state.get("mpe_input", False))
             zone = state.get("mpe_zone", "lower")
             chain.mpe_input_zone = zone if zone in chain.MPE_INPUT_ZONES else "lower"

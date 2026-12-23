@@ -129,6 +129,17 @@ MPE_CC_MAX = 119    # (120..127: channel mode messages)
 MPE_DEVICE_ID_BASE = -1000
 
 
+# Per-note modulation's release time (seconds, the chain's default): a voice released by its note off counts as
+# sounding this long (synths without note ends: LV2, external MPE devices; docs/zynmod.md "Note ends")
+PER_NOTE_RELEASE = 0.5
+
+
+def note_end_engine(proc):
+    """The engine of a processor that reports its voices' ends (the CLAP engine: clapjack's "#NOTE> end"), None"""
+    engine = getattr(proc, "engine", None)
+    return engine if callable(getattr(engine, "set_note_end_target", None)) else None
+
+
 def mpe_device_id(chain_id):
     return MPE_DEVICE_ID_BASE - int(chain_id)
 
@@ -842,6 +853,7 @@ class ModulationManager:
                                     #   master bend range, send the ranges))
         self._mpe_devices = {}      # chain id => MPEDevice: a MIDI-out chain's per-voice targets' owner
         self._r_zm_exp = {}         # ZM proc id => the expander slot its voices follow
+        self._r_note_ends = {}      # chain id => (engine, expander slot): an engine posting its note ends there
         self._r_rings = {}          # ("x" | "m", slot) => (ring address, mode): the router output rings attached
         self._r_mtargets = {}       # (proc_id, symbol) => (slot, config, zctrl): per-voice targets
         self._r_xrefused = {}       # chain id => why its expander isn't made (a loop)
@@ -1592,6 +1604,9 @@ class ModulationManager:
             self._r_extra_clients = frozenset()
             self._r_tempo = None
             self._r_lane_ring = None
+            for engine, slot in getattr(self, "_r_note_ends", {}).values():
+                engine.set_note_end_target(None, -1)
+            self._r_note_ends = {}
             self._r_exp, self._r_zm_exp, self._r_mtargets, self._r_xrefused = {}, {}, {}, {}
             self._r_rings = {}
             self._r_extra_targets = frozenset()
@@ -1619,6 +1634,9 @@ class ModulationManager:
             self._r_lane_ring = None
             for slot, config, z in list(self._r_mtargets.values()):
                 z.mod_offset = None
+            for engine, slot in self._r_note_ends.values():
+                engine.set_note_end_target(None, -1)
+            self._r_note_ends = {}
             self._r_exp, self._r_zm_exp, self._r_mtargets, self._r_xrefused = {}, {}, {}, {}
             self._r_rings = {}
             self._r_extra_targets = frozenset()
@@ -1793,7 +1811,8 @@ class ModulationManager:
                         float(getattr(chain, "per_note_bend_range", 48)),
                         float(getattr(chain, "per_note_master_bend_range", 2)), device,
                         bool(getattr(chain, "per_note_retrigger", False)),
-                        bool(getattr(chain, "per_note_follow_tool_notes", False)))
+                        bool(getattr(chain, "per_note_follow_tool_notes", False)),
+                        float(getattr(chain, "per_note_release", PER_NOTE_RELEASE)))
         return out
 
     def tool_notes_source(self, chain):
@@ -2637,13 +2656,18 @@ class ModulationManager:
         want_x = {}     # chain id => (chain, synth processor, (voices, legato, input mode))
         if hasattr(r, "add_expander"):
             for cid, (ichain, voices, legato, mode, bend, mbend, device, retrigger,
-                      follow) in self.poly_configs().items():
+                      follow, release) in self.poly_configs().items():
                 target = self.per_note_processor(ichain)
                 if target is None:
                     continue
+                # (a synth reporting its voices' ends, a CLAP plugin's NOTE_END: the expander frees voices by them,
+                # else after the release time; choke on a steal only for a port taking CLAP notes alone)
+                ends = note_end_engine(target)
                 want_x[cid] = (ichain, target,
                                (max(1, min(zynmod.MPE_MAX_VOICES, voices)), legato, mode, bend, mbend, device,
-                                retrigger, follow))
+                                retrigger, follow, release,
+                                bool(ends is not None and ends.reports_note_ends),
+                                bool(ends is not None and ends.chokes_voices())))
 
         def synth_client(proc):
             try:
@@ -2918,6 +2942,9 @@ class ModulationManager:
             r.remove_expander(slot)
             self._r_rings.pop(("x", slot), None)     # (zynmod gave its ring cursor back)
             del self._r_exp[mcid]
+            hooked = self._r_note_ends.pop(mcid, None)
+            if hooked is not None:
+                hooked[0].set_note_end_target(None, -1)
             for tkey, (tslot, config, z) in list(self._r_mtargets.items()):
                 if config[0] == slot:
                     del self._r_mtargets[tkey]
@@ -3042,7 +3069,22 @@ class ModulationManager:
                 r.set_expander_param(entry[0], "repeat", 1 if cfg[6] else 0)
                 # (notes from MIDI tools: their parent's lanes, or the rest values; the Q5 chain option)
                 r.set_expander_param(entry[0], "tool_notes", 1 if cfg[7] else 0)
+                # (note ends: a releasing voice ends after the release time, or at the synth's note end)
+                r.set_expander_param(entry[0], "release_ms", 1000.0 * cfg[8])
+                r.set_expander_param(entry[0], "note_ends", 1 if cfg[9] else 0)
+                r.set_expander_param(entry[0], "choke", 1 if cfg[10] else 0)
                 self._r_exp[mcid] = (entry[0], entry[1], cfg)
+            # (the synth's engine posts its note ends to the expander: clapjack's "#NOTE> end")
+            engine = note_end_engine(synth)
+            hooked = self._r_note_ends.get(mcid)
+            if hooked is not None and (hooked[0] is not engine or hooked[1] != entry[0]):
+                hooked[0].set_note_end_target(None, -1)
+                hooked = None
+            if engine is not None and hooked is None:
+                engine.set_note_end_target(r, entry[0])
+                self._r_note_ends[mcid] = (engine, entry[0])
+            elif engine is None:
+                self._r_note_ends.pop(mcid, None)
         for pid, (zslot, xslot) in list(self._r_zm_exp.items()):
             if pid not in self._r_zm or self._r_zm[pid][0] != zslot or pid not in poly_procs:
                 del self._r_zm_exp[pid]

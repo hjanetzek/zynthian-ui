@@ -8,7 +8,8 @@ one clapjack process per processor. LV2 plugins stay on jalv.
 
 Without `clapjack` in `PATH` there are no CLAP entries (no error). clapjack's host protocol as of
 clapjack 53f6a82 (`#PRS> end N`, `#PAR> end N`, the rescan kinds, `--describe`'s `notes`); no
-fallback for older builds.
+fallback for older builds. Note ends (`#NOTE>`) need clapjack 8bc766a; without them the expander uses the
+chain's release time.
 
 ## Code
 
@@ -94,15 +95,42 @@ there for a bundle.
   CLAP build reads MPE as MIDI itself but its note port says only `midi` (`"mpe": null`): it stays
   in `MPE_ENGINES` by hand.
 
+## Note ends
+
+clapjack (from 8bc766a, CLAPJACK.md "Note ends", "Choke") prints `#NOTE> end ID KEY CHAN plugin|timeout` when the
+plugin ends a voice (CLAP's NOTE_END; `timeout`: none came within 2 s of the note off, the voice may still sound;
+ID -1 for a plugin given MIDI) and `#NOTE> lost N` when its queue overflowed, at its main loop's rate. The engine
+(`proc_parse_note`, `parse_note_line`) reads them on its output thread:
+
+- an end goes to the chain's MPE expander (`set_note_end_target(renderer, slot)`, set by the modulation manager while
+  the chain has per-note modulation): `zynmod_expander_note_end(slot, CHAN, KEY, kind)`, lock-free; CHAN is the
+  member channel the expander played the note on, so the expander maps it back to its voice by member channel and
+  key (docs/zynmod.md "Note ends");
+- the first `plugin` end sets `reports_note_ends` and the expander's `note_ends`: from then on its releasing voices
+  end at the plugin's ends, not after the chain's release time (`--describe` doesn't say whether a plugin sends
+  NOTE_END, so until the first end the release time applies);
+- `lost N` is logged (a warning) and posted as "lost": the expander's releasing voices end;
+- counts in `note_end_counts` (plugin, timeout, lost, dropped: the expander's queue full, bad: an unknown line).
+
+**Choke on steals:** `chokes_voices()` is true when the note port takes CLAP notes only (`notes.supported` ==
+`["clap"]`): then the expander sends all sound off (CC 120) on a stolen or releasing voice's member channel before
+the new note, which clapjack makes a NOTE_CHOKE of that voice. A port that also takes MIDI (Surge XT, OneTrick
+KEYS: `["clap", "midi"]`) gets CC 120 as MIDI, which may cut all its voices: no choke there, the note off only.
+None of the CLAP synths packaged for Arch (Surge XT, OneTrick KEYS, Dexed, JC303, Odin 2) takes CLAP notes alone.
+
+Scenarios `tests/scenarios/scenarios/090-clap-note-ends.yaml` and `091-clap-note-ends-fast.yaml` (Surge XT).
+
 ## Not yet
 
-Plugin windows ("PLUGIN GUI"), SysEx, several plugins per process, the zynapi preset functions
+Frame-accurate note ends (clapjack's lines come at its main loop's rate; a return ring later), Plugin windows
+("PLUGIN GUI"), SysEx, several plugins per process, the zynapi preset functions
 (webconf's preset pages). webconf's engine page reads zynthian_lv2's list, which has the CLAP
 entries; not checked there yet.
 
 ## Tests
 
 `tests/unit/test_clap_engine.py` (a FakeClapjack as `test_jalv_state_replies.py`'s FakeJalv),
+the `#NOTE>` lines and the choke rule are in `test_clap_engine.py` too;
 `tests/unit/test_clap_list.py` (a fake clapjack program: scan, caches, rescans into the cache,
 notes and the MPE flag, engine entries). Live
 checks: zynthian-stuff `performances/test-clap-obxf-lfo` (ring modulation) and

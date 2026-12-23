@@ -601,6 +601,34 @@ def test_no_plugin_gui_without_a_gui_session(engine, monkeypatch, env):
     assert not any("Plugin GUI" in t for t in tk_titles(engine))
 
 
+X11 = {"x11": True, "x11_floating": False, "wayland": False, "wayland_floating": False}
+
+
+@pytest.mark.parametrize("gui, offered", [
+    (X11, True),                                                    # Surge XT, OB-Xf
+    (dict(X11, x11=False, x11_floating=True), True),                # a floating window only
+    (dict(X11, x11=True, x11_floating=True), True),                 # DPF's
+    (dict(X11, x11=False, wayland=True, wayland_floating=True), False),  # Wayland only: clapjack shows X11
+    (None, False),                                                  # no editor (Kars)
+])
+def test_plugin_gui_offered_by_describe(engine, gui_session, gui, offered):
+    """--describe's "gui" (the notes entry) says whether the entry is there, and clapjack's Qt platform"""
+    engine.clap_notes = {"notes": None, "per_note_params": 0, "gui": gui}
+    engine.command_env = {"QT_QPA_PLATFORM": "wayland"}
+    engine.setup_native_gui()
+    assert engine.has_native_gui() is offered
+    assert ("☐ Plugin GUI" in qt_titles(engine)) is offered
+    assert ("\u2610 Plugin GUI" in tk_titles(engine)) is offered
+    assert engine.command_env["QT_QPA_PLATFORM"] == ("xcb" if offered else "offscreen")
+
+
+def test_plugin_gui_not_offered_before_a_describe(engine, gui_session):
+    engine.clap_notes = None
+    engine.command_env = {}
+    engine.setup_native_gui()
+    assert not engine.has_native_gui()
+
+
 def test_plugin_gui_show_and_hide(engine, gui_session):
     engine.fake.answer = window_answer
     engine.show_native_gui()            # toggle: show
@@ -633,6 +661,7 @@ def test_plugin_gui_closed_by_the_person(engine, gui_session):
 
 
 def test_plugin_without_a_window_isnt_offered_any_more(engine, gui_session):
+    """A plugin whose "gui" had an X11 window, but clapjack can't create it: the entry goes (logged)"""
     engine.fake.answer = lambda cmd: ["error: no plugin window: Plugin has no window here", "#GUI> hidden"] \
         if cmd == "ui show" else []
     engine.show_native_gui(True)

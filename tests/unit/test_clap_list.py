@@ -39,8 +39,9 @@ elif sys.argv[1] == "--describe":
     print("a plugin's own print to stdout")
     synth = "synth" in ref
     notes = {"inputs": 1, "supported": ["clap", "midi"], "preferred": "clap", "mpe": "host"} if synth else None
+    gui = {"x11": True, "x11_floating": False, "wayland": False, "wayland_floating": False} if synth else None
     print(json.dumps({"plugin": ref.split("#")[1], "name": "X", "params": 2, "notes": notes,
-                      "per_note_params": 1 if synth else 0}))
+                      "per_note_params": 1 if synth else 0, "gui": gui}))
     for i in range(2):
         print(json.dumps({"index": i, "id": 10 + i, "name": "P%d" % i, "module": "", "min": 0, "max": 1,
                           "default": 0, "stepped": False, "toggle": False, "readonly": False,
@@ -238,6 +239,11 @@ def test_mpe_from_describe(clap):
     zynthian_clap.get_params("CP/org.example.fx", f"{fx}#org.example.fx", fx)
     notes = zynthian_clap.get_notes("CP/org.example.synth", f"{synth}#org.example.synth", synth)
     assert notes["notes"]["mpe"] == "host" and notes["per_note_params"] == 1
+    # and its editor (the engine's Plugin GUI entry)
+    assert notes["gui"]["x11"] and zynthian_clap.notes_x11_gui(notes)
+    fx_notes = zynthian_clap.get_notes("CP/org.example.fx", f"{fx}#org.example.fx", fx)
+    assert fx_notes["gui"] is None and not zynthian_clap.notes_x11_gui(fx_notes)
+    assert not zynthian_clap.notes_x11_gui(None)
     zynthian_clap.add_clap_engines(engines)
     entry = engines["CP/org.example.synth"]
     assert entry["CLAP"]["mpe"] == "host" and engines["CP/org.example.fx"]["CLAP"]["mpe"] is None

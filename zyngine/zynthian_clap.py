@@ -35,7 +35,8 @@ zynthian_lv2 does for LV2 (jalv/plugins.json, jalv/plugin_info_cache.json):
 - CLAP_DIR/params/<engine code>.json: a plugin's `clapjack --describe` (its parameters), with the
   library's and clapjack's stamps; the running clapjack's rescans update it.
 - CLAP_DIR/notes.json: per engine code the note input --describe gave ("notes": its dialects and
-  who reads MPE; "per_note_params"), with the same stamps: the engine list's MPE flag (CLAP "mpe").
+  who reads MPE; "per_note_params") and its editor ("gui": null or the window APIs it supports),
+  with the same stamps: the engine list's MPE flag (CLAP "mpe"), the engine's Plugin GUI entry.
 
 The engine list (zynthian_lv2.engines, the engine config) gets an entry per plugin
 (add_clap_engines): "CP/<clap id>", or "CP/<clap id>@<file>" for plugins whose id another library
@@ -366,7 +367,7 @@ def is_valid(cached, key):
 def get_params(eng_code, ref, path, refresh=False, program=None):
     """A plugin's parameters ([param line, ...] in the plugin's order), cached while its library
     and clapjack stay; None if clapjack can't describe it. A describe also notes the plugin's note
-    input (NOTES_FILE)"""
+    input and editor (NOTES_FILE)"""
     key = cache_key(ref, path, program)
     fpath = params_file(eng_code)
     if not refresh:
@@ -379,7 +380,8 @@ def get_params(eng_code, ref, path, refresh=False, program=None):
     head, params = res
     _save_json(fpath, dict(key, plugin=head, params=params))
     notes = _load_json(NOTES_FILE, {})
-    notes[eng_code] = dict(key, notes=head.get("notes"), per_note_params=head.get("per_note_params"))
+    notes[eng_code] = dict(key, notes=head.get("notes"), per_note_params=head.get("per_note_params"),
+                          gui=head.get("gui"))
     _save_json(NOTES_FILE, notes)
     return params
 
@@ -442,3 +444,11 @@ def notes_mpe(entry):
     notes = entry.get("notes") if isinstance(entry, dict) else None
     mpe = notes.get("mpe") if isinstance(notes, dict) else None
     return mpe if mpe in ("host", "plugin") else None
+
+
+def notes_x11_gui(entry):
+    """Whether clapjack can show a plugin's editor (its NOTES_FILE entry: --describe's "gui"): one
+    in an X11 window, embedded or floating (CLAPJACK.md "Windows"); False without one or not
+    described yet"""
+    gui = entry.get("gui") if isinstance(entry, dict) else None
+    return isinstance(gui, dict) and bool(gui.get("x11") or gui.get("x11_floating"))

@@ -130,16 +130,19 @@ plugins on xcb (not offscreen) and `DPF_SCALE_FACTOR` from `ZYNTHIAN_NATIVE_GUI_
 
 The UI side is the jalv engines' base's (`zynthian_engine_jalv_base`: `native_gui_session()`, `has_native_gui()`,
 `show_native_gui()`, `set_native_gui_shown()`); each engine says when its host offers the window
-(`native_gui_on_demand()`: LV2 an X11 UI and jalv.gtk3, CLAP every plugin until it has none). The entry's mark
+(`native_gui_on_demand()`: LV2 an X11 UI and jalv.gtk3, CLAP a plugin whose `--describe` has an X11 editor). The entry's mark
 follows clapjack's (and jalv.gtk3's) `#GUI> shown|hidden`, also when the person closes the window (clapjack hides
 it and keeps the editor: the next show is quick): `SS_PROCESSOR_NATIVE_GUI` (engine=) refreshes the processor
 options (Tk: zynsigman, Qt: the bridge's `nativeGuiChanged`). A new host process (start, a crash's restart) has
 no window shown.
 
-`--describe` doesn't say whether a plugin has an editor (a clapjack gap): the entry is offered for every CLAP
-plugin, and clapjack's `error: no plugin window: Plugin has no window here` at the first show (no CLAP gui
-extension, or none with an X11 window) removes it for that processor. Other window errors (e.g. no X display)
-are logged and keep it.
+Whether a plugin has an editor comes from `--describe`'s `gui` (CLAPJACK.md: null without one, else
+`{x11, x11_floating, wayland, wayland_floating}` as the plugin answers them, also without a display), cached with
+its note input in `notes.json` (zynthian_clap `notes_x11_gui()`; refreshed with the library's or clapjack's stamp).
+The entry is offered where `x11` or `x11_floating` is true: Surge XT, OB-Xf, DPF plugins; not Kars (null) or a
+Wayland-only editor. A plugin not described yet has none (the engine describes it before clapjack starts). Should
+clapjack still answer a show with `error: no plugin window: Plugin has no window here` (the editor failed), the
+entry is removed for that processor (logged); other window errors (e.g. no X display) are logged and keep it.
 
 Snapshots don't keep whether the window is shown (as for LV2).
 
@@ -152,9 +155,9 @@ entries; not checked there yet.
 ## Tests
 
 `tests/unit/test_clap_engine.py` (a FakeClapjack as `test_jalv_state_replies.py`'s FakeJalv),
-the `#NOTE>` lines, the choke rule and the Plugin GUI entry (offered or not, show/hide, the person's close, a
+the `#NOTE>` lines, the choke rule and the Plugin GUI entry (offered or not by `gui` and the session, show/hide, the person's close, a
 plugin without a window) are in `test_clap_engine.py` too;
 `tests/unit/test_clap_list.py` (a fake clapjack program: scan, caches, rescans into the cache,
-notes and the MPE flag, engine entries). Live
+notes and the MPE flag, the editor (`gui`), engine entries). Live
 checks: zynthian-stuff `performances/test-clap-obxf-lfo` (ring modulation) and
 `test-clap-surge-mpe` (per-note MPE into Surge XT).

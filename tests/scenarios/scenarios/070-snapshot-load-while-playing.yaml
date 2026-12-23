@@ -5,7 +5,7 @@ description: |
   while the sequences play (each load 1.5 s after the previous one ended), the sequences started again after each
   load (a load every 3 s: the restarted sequences start at the next bar, 2 s at 120 BPM), everything stopped at
   the end. Expected: zynthian survives (the same process, every op without an
-  exception: the zynseq lock fix), what the chains get from the router has no stuck note (every note-on its note-off or an all notes off), no voice of the
+  exception: the zynseq lock fix), zynseq's own output and what the chains get from the router have no stuck note (every note-on its note-off or an all notes off), no voice of the
   expander held at the end.
 performance:
   tempo: 120
@@ -76,7 +76,7 @@ expect:
   - {check: notes_closed, capture: modal_in, note_text: "no note left on in what the chain gets (note-off or all notes off)"}
   - {check: notes_closed, capture: plain_in}
   - {check: voices_idle, chain: modal}
+  - {check: notes_closed, capture: seq, note_text: "zynseq's own output: a load sends the sounding notes' note-offs"}
 record:
-  - {check: notes_closed, capture: seq, note_text: "zynseq's own output (an all notes off at a load goes through the router)"}
   - {check: notes, capture: seq, chan: 1}
   - {check: notes, capture: seq, chan: 2}

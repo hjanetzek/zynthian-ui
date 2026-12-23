@@ -55,7 +55,7 @@ scenarios need the running UI. They run against any running zynthian instead: a 
 ## A scenario
 
 `scenarios/NNN-name.yaml` (the number orders them: 01x arp, 02x zynseq, 03x live input, 04x MPE input, 05x clip
-lanes, 06x recording, 07x snapshots, 08x MIDI out):
+lanes, 06x recording, 07x snapshots, 08x MIDI out, 09x CLAP plugins):
 
 ```yaml
 title: one line

@@ -1,0 +1,57 @@
+title: CLAP note ends free the expander's voices; no releasing voice taken while one is free
+description: |
+  Surge XT as a CLAP plugin (clapjack; its note port takes CLAP notes and MIDI), its amp envelope's release long (more
+  than 0.3 s, measured by 091), per-note modulation with 4 voices (docs/zynmod.md "Note ends"). clapjack reports each
+  voice's end ("#NOTE> end ... plugin") when Surge's release is over; the CLAP engine posts it to the chain's
+  expander, which switches to the plugin's ends at the first one and frees a voice only at its end (before it: the
+  release time, 0.5 s). Five keys (C4 D4 E4 F4 G4) one after the other, a note every 0.3 s, each 0.1 s long, 4 rounds:
+  20 notes, one held at a time, a voice taken again after 1.2 s: there is always a free (ended) voice.
+  Expected: all 20 notes on the expander's output and closed; no steal; no note takes a releasing voice (one whose
+  sound still goes on); the ends arrive (one per note); no choke (Surge's port also takes MIDI: CC 120 would reach it
+  as MIDI, so the expander keeps note offs); all voices idle or ended at the end.
+performance:
+  tempo: 120
+  active_chain: surge
+  chains:
+    - id: surge
+      title: Surge CLAP
+      channel: 1
+      synth: CP/org.surge-synth-team.surge-xt
+      # (A Amp EG Release, CLAP parameter 3817344714, normalised: 0.55 releases longer than 0.3 s)
+      controls: {"3817344714": 0.55}
+      per_note: {voices: 4}
+input:
+  device: true
+  active_chain: surge
+play:
+  - {t: 0.50, note_on: C4, repeat: {count: 4, every: 1.50}}
+  - {t: 0.60, note_off: C4, repeat: {count: 4, every: 1.50}}
+  - {t: 0.80, note_on: D4, repeat: {count: 4, every: 1.50}}
+  - {t: 0.90, note_off: D4, repeat: {count: 4, every: 1.50}}
+  - {t: 1.10, note_on: E4, repeat: {count: 4, every: 1.50}}
+  - {t: 1.20, note_off: E4, repeat: {count: 4, every: 1.50}}
+  - {t: 1.40, note_on: F4, repeat: {count: 4, every: 1.50}}
+  - {t: 1.50, note_off: F4, repeat: {count: 4, every: 1.50}}
+  - {t: 1.70, note_on: G4, repeat: {count: 4, every: 1.50}}
+  - {t: 1.80, note_off: G4, repeat: {count: 4, every: 1.50}}
+capture:
+  synth: {expander_out: surge}
+tail: 3.0
+expect:
+  - {check: player}
+  - {check: ops_ok}
+  - {check: same_process}
+  - {check: notes, capture: synth, eq: 20}
+  - {check: notes_closed, capture: synth}
+  - {check: expander, chain: surge, field: notes_in, eq: 20}
+  - {check: expander, chain: surge, field: steals, eq: 0}
+  - {check: expander, chain: surge, field: ends_in, min: 20}
+  - {check: expander, chain: surge, field: chokes, eq: 0}
+  - {check: expander, chain: surge, field: releasing_taken, eq: 0}
+  - {check: voices_idle, chain: surge}
+record:
+  - {check: expander, chain: surge, field: ended_by_time}
+  - {check: expander, chain: surge, field: end_timeouts}
+  - {check: expander, chain: surge, field: ends_unmatched}
+  - {check: expander, chain: surge, field: ends_held}
+  - {check: distinct_channels, capture: synth}

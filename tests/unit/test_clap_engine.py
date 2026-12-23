@@ -1,0 +1,345 @@
+"""CLAP engine (zynthian_engine_clap, docs/clap-engine.md): clapjack's protocol as the engine reads it.
+
+clapjack is faked as a stream, as jalv in test_jalv_state_replies.py: its stdout is a pipe the
+engine's real reader thread (proc_poll_thread_task()) reads; each command line written to its
+stdin answers with lines in that pipe. The controllers come from clapjack --describe lines
+(zynthian_clap.get_params, monkeypatched).
+"""
+
+import base64
+import os
+import threading
+import types
+from threading import Event, RLock
+
+import pytest
+
+import zyngine.zynthian_engine_jalv  # noqa: F401  (the clap engine's base, imported first as zyngine does)
+from zyngine import zynthian_clap
+from zyngine.zynthian_engine_clap import zynthian_engine_clap
+from zyngine.zynthian_engine_jalv import zynthian_engine_jalv
+
+CLAP_ID = "org.example.synth"
+
+
+class FakeClapjack:
+    """stdin: the engine's commands (a write may hold several lines), answered by answer(cmd) ->
+    lines; stdout: a pipe"""
+
+    def __init__(self, answer):
+        self.answer = answer
+        self.commands = []
+        rfd, self.wfd = os.pipe()
+        self.stdout = os.fdopen(rfd, "r")
+        self.stdin = self
+
+    def writelines(self, chunks):
+        for chunk in chunks:
+            for cmd in chunk.rstrip("\n").split("\n"):
+                self.commands.append(cmd)
+                out = "".join(line + "\n" for line in self.answer(cmd))
+                if out:
+                    os.write(self.wfd, out.encode())
+
+    def poll(self):
+        return None
+
+    def close(self):
+        os.close(self.wfd)
+
+
+def presets_answer(prs_lines):
+    """clapjack's answers to "presets" and to the end marker after it"""
+    def answer(cmd):
+        if cmd == "presets":
+            return [f"#PRS> {line}" for line in prs_lines]
+        if cmd.startswith(zynthian_engine_clap.PRESETS_END + "="):
+            return [f"error: unknown control `{zynthian_engine_clap.PRESETS_END}'"]
+        return []
+    return answer
+
+
+def bare_engine(etype="MIDI Synth"):
+    """An engine without clapjack and without __init__"""
+    eng = zynthian_engine_clap.__new__(zynthian_engine_clap)
+    eng.name = "CLAP/Test"
+    eng.jackname = "Test-01"
+    eng.nickname = "CP/" + CLAP_ID
+    eng.plugin_name = "Test"
+    eng.type = etype
+    eng.clap_id = CLAP_ID
+    eng.clap_path = "/usr/lib/clap/Test.clap"
+    eng.plugin_url = f"/usr/lib/clap/Test.clap#{CLAP_ID}"
+    eng.command = ["clapjack", "-n", "Test-01", eng.plugin_url]
+    eng.command_prompt = ">"
+    eng.ctr_index_only_until = 0.0
+    eng.proc_exit = False
+    eng.restart_lock = RLock()
+    eng.state_cmd_done = Event()
+    eng.state_cmd_done.set()
+    eng.state_cmd_result = None
+    eng.state_cmd_pending = None
+    eng.save_preset_failed = False
+    eng.save_preset_uri = None
+    eng.save_bank = None
+    eng.has_lv2_state = True
+    eng.preset_info = {}
+    eng.presets_listing = None
+    eng.presets_done = Event()
+    eng.presets_done.set()
+    eng.params_changed = False
+    eng.clap_monitors = {}
+    eng.lv2_zctrl_dict = {}
+    eng.lv2_monitors_dict = {}
+    eng.dyn_range_ctrls = {}
+    eng.bypass_zctrl = None
+    return eng
+
+
+@pytest.fixture
+def engine(monkeypatch):
+    """An engine reading a FakeClapjack; set engine.fake.answer to script it"""
+    monkeypatch.setattr(zynthian_engine_clap, "STATE_CMD_TIMEOUT", 0.5)
+    monkeypatch.setattr(zynthian_engine_clap, "PRESETS_TIMEOUT", 0.5)
+    eng = bare_engine()
+    eng.fake = FakeClapjack(lambda cmd: [])
+    eng.proc = eng.fake
+    reader = threading.Thread(target=eng.proc_poll_thread_task, daemon=True)
+    reader.start()
+    yield eng
+    eng.proc_exit = True
+    eng.fake.close()
+    reader.join(2)
+
+
+# --- Presets ------------------------------------------------------------------------------------
+
+def host_preset(tmp_path, name, label, bank):
+    d = tmp_path / "Test.presets.clap" / name
+    d.mkdir(parents=True)
+    (d / "preset.txt").write_text(f"label={label}\nbank={bank}\nplugin={CLAP_ID}\n")
+    (d / "state.clap").write_bytes(b"\0state")
+    return "file://" + str(d).replace(" ", "%20") + "/"
+
+
+def test_presets_listed_until_the_end_marker(engine, tmp_path):
+    mine = host_preset(tmp_path, "Soft", "Soft", "My Bank")
+    plain = host_preset(tmp_path, "Plain", "Plain", "")
+    engine.fake.answer = presets_answer([
+        "clap-preset:0:/usr/share/Example/Patches/Basses/Deep%20Bass.fxp# (Deep Bass)",
+        "clap-preset:0:/usr/share/Example/Patches/Leads/Saw.fxp# (Saw)",
+        "clap-preset:1:builtin#7 (Init)",
+        f"{mine} (Soft)",
+        f"{plain} (Plain)",
+    ])
+    engine.load_preset_info()
+    assert engine.fake.commands == ["presets", f"{zynthian_engine_clap.PRESETS_END}=0"]
+    assert list(engine.preset_info) == ["Basses", "Leads", "Factory", "My Bank", "User"]
+    assert engine.preset_info["Basses"]["presets"] == [
+        {"label": "Deep Bass", "url": "clap-preset:0:/usr/share/Example/Patches/Basses/Deep%20Bass.fxp#"}]
+    assert engine.preset_info["My Bank"]["presets"] == [{"label": "Soft", "url": mine}]
+    # jalv's bank and preset lists from it
+    banks = engine.get_bank_list()
+    assert [b[2] for b in banks] == ["Basses", "Leads", "Factory", "My Bank", "User"]
+    assert engine.get_preset_list(banks[3]) == [[mine, None, "Soft", "My Bank"]]
+    assert engine.is_preset_user(engine.get_preset_list(banks[3])[0])
+    assert not engine.is_preset_user(engine.get_preset_list(banks[0])[0])
+
+
+def test_empty_preset_list(engine):
+    engine.fake.answer = presets_answer([])
+    engine.preset_info = {"old": {}}
+    engine.load_preset_info()
+    assert engine.preset_info == {}
+    assert engine.get_bank_list() == [("", None, "None", None)]
+
+
+def test_no_end_marker_keeps_what_came(engine):
+    # (a clapjack that doesn't answer the marker: the wait ends after PRESETS_TIMEOUT)
+    engine.fake.answer = lambda cmd: ["#PRS> clap-preset:1:x#1 (One)"] if cmd == "presets" else []
+    engine.load_preset_info()
+    assert engine.preset_info == {"Factory": {"bank_url": "Factory",
+                                              "presets": [{"label": "One", "url": "clap-preset:1:x#1"}]}}
+    assert engine.presets_listing is None and engine.presets_done.is_set()
+
+
+def test_set_preset(engine):
+    engine.set_preset(None, ["clap-preset:1:x#1", None, "One", "Factory"])
+    assert engine.fake.commands == ["preset clap-preset:1:x#1"]
+
+
+def test_save_preset(engine, tmp_path):
+    uri = host_preset(tmp_path, "New", "New", "Mine")
+
+    def answer(cmd):
+        if cmd.startswith("save preset "):
+            return [f"#PRS> {uri} (New)"]
+        return presets_answer([f"{uri} (New)"])(cmd)
+    engine.fake.answer = answer
+    assert engine.save_preset(("Mine", None, "Mine", None), "New") == uri
+    assert engine.fake.commands[0] == "save preset Mine,New"
+    # the list made anew, with the preset in its bank
+    assert engine.preset_info["Mine"]["presets"] == [{"label": "New", "url": uri}]
+    assert engine.preset_exists(("Mine", None, "Mine", None), "New")
+
+
+def test_save_preset_without_bank_and_comma_in_bank(engine):
+    engine.fake.answer = lambda cmd: ["#STA> error save preset: can't save"] if cmd.startswith("save preset") else []
+    assert engine.save_preset(None, "X") is None
+    assert engine.save_preset(("a,b", None, "a,b", None), "Y") is None
+    assert engine.fake.commands == ["save preset User,X", "save preset a b,Y"]
+    assert engine.get_user_bank_urid("New, Bank") == "New  Bank"
+
+
+def test_delete_and_rename_host_preset(engine, tmp_path):
+    uri = host_preset(tmp_path, "Gone", "Gone", "Mine")
+    keep = host_preset(tmp_path, "Keep", "Keep", "Mine")
+    engine.fake.answer = presets_answer([f"{keep} (Keep)"])
+    bank = ("Mine", None, "Mine", None)
+    assert engine.delete_preset(bank, [uri, None, "Gone", "Mine"]) == 1
+    assert not (tmp_path / "Test.presets.clap" / "Gone").exists()
+    engine.rename_preset(bank, [keep, None, "Keep", "Mine"], "Kept")
+    assert "label=Kept\n" in (tmp_path / "Test.presets.clap" / "Keep" / "preset.txt").read_text()
+    # a plugin preset isn't touched
+    assert engine.delete_preset(bank, ["clap-preset:1:x#1", None, "x", "Factory"], refresh_cache=False) == 1
+
+
+def test_preset_bank():
+    f = zynthian_engine_clap.preset_bank
+    assert f("clap-preset:0:/a/My%20Folder/x.fxp#") == "My Folder"
+    assert f("clap-preset:1:/a/b/x#k") == "Factory"
+    assert f("clap-preset:0:x.fxp#") == "Factory"
+    assert f("file:///nonexistent/dir/") == "User"
+
+
+# --- Controllers --------------------------------------------------------------------------------
+
+def param(i, **kw):
+    p = {"index": i, "id": 100 + i, "name": f"P{i}", "module": "", "min": 0, "max": 1, "default": 0,
+         "stepped": False, "enum": False, "toggle": False, "readonly": False, "hidden": False,
+         "automatable": True, "bypass": False, "periodic": False, "modulatable": False,
+         "per_note": False, "labels": []}
+    p.update(kw)
+    return p
+
+
+PARAMS = [
+    param(0, name="Cutoff", module="/A Filters/", min=20, max=20000, default=1000),
+    param(1, name="Sustain", stepped=True, toggle=True, default=1,
+          labels=[{"value": 0, "label": "0.000000"}, {"value": 1, "label": "1.000000"}]),
+    param(2, name="Wave", stepped=True, min=0, max=2, default=1, module="/Osc",
+          labels=[{"value": 0, "label": "Saw"}, {"value": 1, "label": "Square"}, {"value": 2, "label": "Sine"}]),
+    param(3, name="Voices", stepped=True, min=1, max=16, default=8,
+          labels=[{"value": v, "label": f"{v}.000000"} for v in range(1, 17)]),
+    param(4, name="Level", readonly=True),
+    param(5, name="Internal", hidden=True, automatable=False),
+    param(6, name="Bad default", min=0, max=1, default=5),
+]
+
+
+def controllers(monkeypatch, params, etype="MIDI Synth"):
+    monkeypatch.setattr(zynthian_clap, "get_params", lambda *a, **kw: params)
+    eng = bare_engine(etype)
+    return eng, eng.get_lv2_controllers_dict()
+
+
+def test_params_as_controllers(monkeypatch):
+    eng, zctrls = controllers(monkeypatch, PARAMS)
+    assert list(zctrls) == ["100", "101", "102", "103", "105", "106"]
+    cutoff = zctrls["100"]
+    assert (cutoff.name, cutoff.value_min, cutoff.value_max, cutoff.value_default) == ("Cutoff", 20, 20000, 1000)
+    assert not cutoff.is_integer and cutoff.group_symbol == "A Filters" and cutoff.group_name == "A Filters"
+    sustain = zctrls["101"]
+    assert sustain.is_toggle and sustain.labels == ["off", "on"] and sustain.value_default == "on"
+    wave = zctrls["102"]
+    assert wave.is_integer and wave.labels == ["Saw", "Square", "Sine"] and wave.ticks == [0, 1, 2]
+    assert wave.group_symbol == "Osc"
+    voices = zctrls["103"]   # labels that only print the values: none
+    assert voices.is_integer and not voices.labels and (voices.value_min, voices.value_max) == (1, 16)
+    assert eng.clap_monitors == {"104": "Level"}
+    hidden = zctrls["105"]
+    assert hidden.not_on_gui and hidden.not_automatic
+    assert zctrls["106"].value_default == 0
+    # a synth gets no soft bypass
+    assert eng.bypass_zctrl is None
+
+
+def test_pages_by_module(monkeypatch):
+    eng, zctrls = controllers(monkeypatch, PARAMS)
+    eng._ctrl_screens = []
+    eng.ignore_not_on_gui = False
+    eng.generate_ctrl_screens(zctrls)
+    names = [s[0] for s in eng._ctrl_screens]
+    assert any(n.startswith("A Filters") for n in names) and any(n.startswith("Osc") for n in names)
+    assert not any("105" in s[1] for s in eng._ctrl_screens)
+
+
+def test_effect_bypass(monkeypatch):
+    # the host's soft bypass for an effect without a bypass parameter
+    eng, zctrls = controllers(monkeypatch, [param(0)], "Audio Effect")
+    assert eng.bypass_zctrl is zctrls["bypass"] and eng.controller_cmd(zctrls["bypass"], 1) == "bypass=1.000000"
+    # the plugin's own: the first of its bypass parameters
+    eng, zctrls = controllers(monkeypatch, [param(0, stepped=True, toggle=True, bypass=True),
+                                            param(1, stepped=True, toggle=True, bypass=True)], "Audio Effect")
+    assert eng.bypass_zctrl is zctrls["100"] and "bypass" not in zctrls and not zctrls["101"].is_bypass
+
+
+def test_ctr_echo_and_commands(engine, monkeypatch):
+    monkeypatch.setattr(zynthian_clap, "get_params", lambda *a, **kw: PARAMS)
+    engine.lv2_zctrl_dict = engine.get_lv2_controllers_dict()
+    cutoff = engine.lv2_zctrl_dict["100"]
+    engine.proc_poll_parse_line("#CTR> 0#100=2500.000000")
+    assert cutoff.value == 2500 and cutoff.graph_path == 0
+    assert engine.controller_cmd(cutoff) == "set 0 2500.000000"
+
+
+def test_params_changed(engine, monkeypatch):
+    forgotten = []
+    monkeypatch.setattr(zynthian_clap, "forget_params", forgotten.append)
+    engine.proc_poll_parse_line("#PAR> changed")
+    engine.proc_poll_parse_line('#PAR> {"index":0}')
+    assert engine.params_changed and forgotten == [engine.nickname]
+
+
+def test_timed_automation_program():
+    eng = bare_engine()
+    assert os.path.basename(eng.command[0]) in eng.automation_programs
+    assert "clapjack" not in zynthian_engine_jalv.automation_programs
+
+
+# --- Plugin state in snapshots ------------------------------------------------------------------
+
+PROC = types.SimpleNamespace(get_basepath=lambda: "1#Test")
+
+
+def test_state_save_and_load(engine):
+    loaded = []
+
+    def answer(cmd):
+        if cmd.startswith("save state "):
+            d = cmd[11:]
+            with open(os.path.join(d, "plugin.id"), "w") as fh:
+                fh.write(CLAP_ID)
+            with open(os.path.join(d, "state.clap"), "wb") as fh:
+                fh.write(b"\x00\xffbinary")
+            return [f"#STA> saved {d}"]
+        if cmd.startswith("load state "):
+            d = cmd[11:]
+            with open(os.path.join(d, "state.clap"), "rb") as fh:
+                loaded.append(fh.read())
+            return [f"#STA> loaded {d}/state.clap"]
+        return []
+    engine.fake.answer = answer
+    state = engine.get_plugin_state(PROC)
+    assert state["plugin"] == CLAP_ID and state["files"]["plugin.id"] == CLAP_ID
+    assert base64.b64decode(state["files"]["state.clap"]["base64"]) == b"\x00\xffbinary"
+    assert engine.set_plugin_state(PROC, state) is True
+    assert loaded == [b"\x00\xffbinary"]
+    # another plugin's state isn't loaded
+    assert engine.set_plugin_state(PROC, dict(state, plugin="org.other")) is False
+    assert len(loaded) == 1
+
+
+def test_state_error(engine):
+    engine.fake.answer = lambda cmd: ["#STA> error save state: no state extension"]
+    assert engine.get_plugin_state(PROC) is None

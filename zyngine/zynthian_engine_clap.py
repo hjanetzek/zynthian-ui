@@ -176,20 +176,15 @@ class zynthian_engine_clap(zynthian_engine_jalv_base):
         if line.startswith("#NOTE>"):
             self.proc_parse_note(line[6:].strip())
             return
-        if line.startswith(self.NO_WINDOW):
-            self.proc_parse_no_window(line[len(self.NO_WINDOW):].strip())
-            return
         super().proc_poll_parse_line(line)
 
     # ---------------------------------------------------------------------------
     # The plugin's own window (CLAPJACK.md "Windows"; docs/clap-engine.md "Plugin GUI")
     # ---------------------------------------------------------------------------
 
-    # clapjack's answer to a "ui show" it can't show (then "#GUI> hidden"), and its reason for a plugin
-    # without a GUI: not offered then (--describe's "gui"), so a plugin that said it has one and then
-    # hasn't (its editor failed); other reasons, e.g. no X display, keep the entry
-    NO_WINDOW = "error: no plugin window:"
-    NO_WINDOW_PLUGIN = "Plugin has no window here"
+    # clapjack's reason for a plugin without a GUI (the base's proc_parse_no_window): not offered then
+    # (--describe's "gui"), so a plugin that said it has one and then hasn't (its editor failed)
+    NO_WINDOW_PLUGIN = ("Plugin has no window here",)
 
     def setup_native_gui(self):
         """Whether the plugin has an editor clapjack can show (--describe's "gui", in the notes entry), and
@@ -197,7 +192,7 @@ class zynthian_engine_clap(zynthian_engine_jalv_base):
         self.native_gui = zynthian_clap.notes_x11_gui(self.clap_notes)
         if self.native_gui_on_demand():
             # Plugin windows on "ui show" (clapjack's X11 host window, XWayland under Wayland): as
-            # jalv.gtk3's, Qt plugins on xcb, DPF's scaled by the session's ZYNTHIAN_NATIVE_GUI_SCALE
+            # jalv --x11-ui's, Qt plugins on xcb, DPF's scaled by the session's ZYNTHIAN_NATIVE_GUI_SCALE
             set_plugin_qt_platform(self.command_env, "xcb")
             gui_scale = os.environ.get("ZYNTHIAN_NATIVE_GUI_SCALE")
             if gui_scale:
@@ -208,16 +203,6 @@ class zynthian_engine_clap(zynthian_engine_jalv_base):
 
     def native_gui_on_demand(self):
         return self.native_gui_session() and self.native_gui
-
-    def proc_parse_no_window(self, reason):
-        if reason.startswith(self.NO_WINDOW_PLUGIN):
-            # Not offered any more (the processor options follow the signal)
-            logging.warning(f"clapjack {self.jackname}: plugin {self.plugin_name} has no window ({reason}) => no Plugin GUI")
-            self.native_gui = False
-            zynsigman.send_queued(zynsigman.S_PROCESSOR, zynsigman.SS_PROCESSOR_NATIVE_GUI, engine=self)
-        else:
-            logging.warning(f"clapjack {self.jackname}: can't show the plugin window => {reason}")
-        self.set_native_gui_shown(False)
 
     # ---------------------------------------------------------------------------
     # Note ends (CLAPJACK.md "Note ends", "Choke"; docs/clap-engine.md "Note ends")

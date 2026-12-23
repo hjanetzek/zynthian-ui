@@ -65,7 +65,8 @@ def set_plugin_qt_platform(env, platform):
     with zynthian's own QT_QPA_PLATFORM (eglfs, linuxfb, wayland) one opened the display device
     and started a touchscreen reader thread, and aborted at exit. The session's Qt platform
     settings for zynthian (QT_QPA_*, its EGLFS/EVDEV options, QT_SCALE_*) are dropped.
-    platform : "offscreen" for console jalv, "xcb" for jalv.gtk3 on X11 (GDK_BACKEND=x11/DISPLAY)
+    platform : "offscreen" for console jalv, "xcb" for a host with plugin windows (jalv --x11-ui,
+    clapjack, jalv.gtk3 on a remote display)
     """
 
     for name in [name for name in env if name.startswith(("QT_QPA_", "QT_SCALE_"))]:
@@ -213,7 +214,7 @@ class zynthian_engine_jalv_base(zynthian_engine):
 
     @property
     def program(self):
-        """The host program's name (jalv, jalv.gtk3, clapjack), for its messages"""
+        """The host program's name (jalv, jalv.gtk3, jalv.qt5, clapjack), for its messages"""
         command = getattr(self, "command", None)
         return os.path.basename(command[0]) if command else "jalv"
 
@@ -251,6 +252,23 @@ class zynthian_engine_jalv_base(zynthian_engine):
             return
         self.native_gui_shown = shown
         zynsigman.send_queued(zynsigman.S_PROCESSOR, zynsigman.SS_PROCESSOR_NATIVE_GUI, engine=self)
+
+    # The host's answer to a "ui show" it can't show (then "#GUI> hidden"), and its reasons that say the
+    # plugin has no window after all (each engine's host's): not offered any more then; other reasons
+    # (e.g. no X display) keep the entry
+    NO_WINDOW = "error: no plugin window:"
+    NO_WINDOW_PLUGIN = ()
+
+    def proc_parse_no_window(self, reason):
+        if reason.startswith(self.NO_WINDOW_PLUGIN):
+            # Not offered any more (the processor options follow the signal)
+            logging.warning(f"{self.program} {self.jackname}: plugin {self.plugin_name} has no window ({reason})"
+                            " => no Plugin GUI")
+            self.native_gui = False
+            zynsigman.send_queued(zynsigman.S_PROCESSOR, zynsigman.SS_PROCESSOR_NATIVE_GUI, engine=self)
+        else:
+            logging.warning(f"{self.program} {self.jackname}: can't show the plugin window => {reason}")
+        self.set_native_gui_shown(False)
 
     # ---------------------------------------------------------------------------
     # Subprocess Management & IPC
@@ -508,6 +526,9 @@ class zynthian_engine_jalv_base(zynthian_engine):
 
     def proc_poll_parse_line(self, line):
         #logging.debug(f"{self.jackname} PARSE => " + line)
+        if line.startswith(self.NO_WINDOW):
+            self.proc_parse_no_window(line[len(self.NO_WINDOW):].strip())
+            return
         match line[0:5]:
             case "#CTR>":
                 self.proc_parse_ctrl_value(line[6:])
@@ -519,7 +540,7 @@ class zynthian_engine_jalv_base(zynthian_engine):
                 # Reply of a state command: "saved DIR", "loaded FILE", "error CMD: REASON"
                 self.state_cmd_feedback(line[6:])
             case "#GUI>":
-                # jalv.gtk3 -H (zynthian-jalv-gtk), clapjack: the plugin GUI window was shown or hidden
+                # jalv --x11-ui, clapjack: the plugin GUI window was shown or hidden
                 self.set_native_gui_shown(line[6:].strip() == "shown")
             case _:
                 # "error: ..." lines (stderr) are logged here: they never answer a state command
@@ -1900,6 +1921,7 @@ class zynthian_engine_jalv(zynthian_engine_jalv_base):
         self.custom_gui_generation = None
 
         self.native_gui = False
+        self.native_gui_classes = frozenset()  # all its UI classes, in a session with plugin windows (set_host_command)
         self.minimize_native_gui = False
         if 'UI' in self.eng_info:
             if self.plugin_url in self.broken_ui:
@@ -1915,44 +1937,7 @@ class zynthian_engine_jalv(zynthian_engine_jalv_base):
 
             logging.debug("CREATING JALV ENGINE => {}".format(self.jackname))
 
-            if self.native_gui_on_demand():
-                # A session that can show plugin windows (ZYNTHIAN_NATIVE_GUI, zynthian's niri
-                # session): jalv.gtk3 with the GUI window hidden; show_native_gui() opens it.
-                # GDK on X11: suil embeds X11 UIs through XEmbed. Without jalv's menu (presets are
-                # zynthian's). X11 windows show at native pixels (xwayland-satellite): DPF plugins
-                # scale themselves by DPF_SCALE_FACTOR (ZYNTHIAN_NATIVE_GUI_SCALE, the session's
-                # output scale); jalv's -S isn't used, it enlarges the window of plugins that don't.
-                self.command = ["jalv.gtk3", "-H", "-m", "--jack-name", self.jackname, self.plugin_url]
-                self.command_env["GDK_BACKEND"] = "x11"
-                set_plugin_qt_platform(self.command_env, "xcb")
-                # dark around plugin GUIs that don't fill the (full-screen) window
-                self.command_env["GTK_THEME"] = "Adwaita:dark"
-                gui_scale = os.environ.get("ZYNTHIAN_NATIVE_GUI_SCALE")
-                if gui_scale:
-                    self.command_env["DPF_SCALE_FACTOR"] = gui_scale
-            elif self.config_remote_display() and self.native_gui:
-                if self.native_gui == "UI":
-                    self.command = ["jalv", "-s", "-n", self.jackname, self.plugin_url]
-                else:
-                    if self.native_gui == "Qt5UI":
-                        jalv_bin = "jalv.qt5"
-                    elif self.native_gui == "Qt4UI":
-                        # jalv_bin = "jalv.qt4"
-                        jalv_bin = "jalv.gtk3"
-                    else:  # elif self.native_gui=="X11UI":
-                        jalv_bin = "jalv.gtk3"
-                        if not self.native_gui:
-                            self.minimize_native_gui = True
-                    self.command = [jalv_bin, "--jack-name", self.jackname, self.plugin_url]
-                # a remote X11 display (DISPLAY, config_remote_display)
-                set_plugin_qt_platform(self.command_env, "xcb")
-            else:
-                self.command = ["jalv", "-n", self.jackname, self.plugin_url]
-                set_plugin_qt_platform(self.command_env, "offscreen")
-                # Some plugins need a X11 display for running headless (QT5, QT6),
-                # but some others can't run headless if there is a valid DISPLAY defined
-                if not self.plugin_name.endswith("v1"):
-                    self.command_env['DISPLAY'] = "X"
+            self.set_host_command()
 
             # Add custom (per-plugin) jalv arguments:
             if self.plugin_url in self.plugins_custom_jalv_args:
@@ -2035,6 +2020,50 @@ class zynthian_engine_jalv(zynthian_engine_jalv_base):
 
         self.reset()
 
+    def set_host_command(self):
+        """The host's command line and environment: console jalv with the plugin's X11 UI on demand
+        (--x11-ui) in a session that shows plugin windows, a GUI frontend on a remote display, else
+        the plain console jalv"""
+        # The classes of the plugin's UIs, all of them (the preferred one, native_gui, may be a Qt one
+        # where the plugin has an X11 UI too: rncbc's)
+        self.native_gui_classes = zynthian_lv2.get_plugin_ui_classes(self.plugin_url) \
+            if self.native_gui_session() else frozenset()
+        if self.native_gui_on_demand():
+            # A session that can show plugin windows (ZYNTHIAN_NATIVE_GUI, zynthian's niri
+            # session), a plugin with an X11 UI: the console jalv shows it in an X11 window of its
+            # own on "ui show" (--x11-ui, zynthian-jalv; no GTK: 17-56 MB and 4-5 threads less than a
+            # jalv.gtk3 -H, docs/desktop.md "Plugin GUIs"). X11 windows show at native pixels (xwayland-satellite): DPF plugins
+            # scale themselves by DPF_SCALE_FACTOR (ZYNTHIAN_NATIVE_GUI_SCALE, the session's
+            # output scale). Qt plugins (rncbc's X11 UIs are Qt ones) on xcb.
+            self.command = ["jalv", "--x11-ui", "-n", self.jackname, self.plugin_url]
+            set_plugin_qt_platform(self.command_env, "xcb")
+            gui_scale = os.environ.get("ZYNTHIAN_NATIVE_GUI_SCALE")
+            if gui_scale:
+                self.command_env["DPF_SCALE_FACTOR"] = gui_scale
+        elif self.config_remote_display() and self.native_gui:
+            if self.native_gui == "UI":
+                self.command = ["jalv", "-s", "-n", self.jackname, self.plugin_url]
+            else:
+                if self.native_gui == "Qt5UI":
+                    jalv_bin = "jalv.qt5"
+                elif self.native_gui == "Qt4UI":
+                    # jalv_bin = "jalv.qt4"
+                    jalv_bin = "jalv.gtk3"
+                else:  # elif self.native_gui=="X11UI":
+                    jalv_bin = "jalv.gtk3"
+                    if not self.native_gui:
+                        self.minimize_native_gui = True
+                self.command = [jalv_bin, "--jack-name", self.jackname, self.plugin_url]
+            # a remote X11 display (DISPLAY, config_remote_display)
+            set_plugin_qt_platform(self.command_env, "xcb")
+        else:
+            self.command = ["jalv", "-n", self.jackname, self.plugin_url]
+            set_plugin_qt_platform(self.command_env, "offscreen")
+            # Some plugins need a X11 display for running headless (QT5, QT6),
+            # but some others can't run headless if there is a valid DISPLAY defined
+            if not self.plugin_name.endswith("v1"):
+                self.command_env['DISPLAY'] = "X"
+
     def load_preset_info(self):
         # The plugin may have rewritten its presets when jalv instantiated it => regenerate the cache if so
         try:
@@ -2093,7 +2122,7 @@ class zynthian_engine_jalv(zynthian_engine_jalv_base):
     # Small LV2 world (jalv -B): jalv loads only the plugin's bundles instead of all of LV2_PATH,
     # which takes most of a jalv start on a Pi with ~500 bundles. jalv falls back to all bundles
     # if the plugin isn't among them.
-    # Both frontends: the console jalv and jalv.gtk3 (plugin GUIs; zynthian-jalv-gtk r4).
+    # Both frontends: the console jalv and jalv.gtk3 (a remote display; zynthian-jalv-gtk r4).
     jalv_bundles_support = {}  # Whether a jalv binary has -B, indexed by binary
 
     def jalv_has_bundles_option(self):
@@ -2148,13 +2177,17 @@ class zynthian_engine_jalv(zynthian_engine_jalv_base):
                     logging.warning(f"jalv {self.jackname}: {line}")
         return output
 
-    # Plugin GUI on demand (jalv.gtk3 -H, zynthian-jalv-gtk): in sessions that set
+    # Plugin GUI on demand (console jalv --x11-ui, zynthian-jalv): in sessions that set
     # ZYNTHIAN_NATIVE_GUI and have an X11 display (zynthian's niri session), for plugins with an X11
-    # UI (suil embeds it in GTK 3; GTK 2 and Qt UIs can't be hosted there)
+    # UI (also beside a Qt or GTK one); a plugin with GTK or Qt UIs only has none there. Not for a
+    # plugin whose UI is off (broken_ui: False)
     def native_gui_on_demand(self):
         return (self.native_gui_session()
-                and self.native_gui == "X11UI"
-                and shutil.which("jalv.gtk3") is not None)
+                and bool(self.native_gui)
+                and "X11UI" in self.native_gui_classes)
+
+    # jalv --x11-ui's reasons for a plugin without a window it can show
+    NO_WINDOW_PLUGIN = ("the plugin has no X11 UI", "the UI didn't instantiate")
 
     # Resize and minimize window for auto-generated native GUIs
     def minimize_autogenerated_gui(self):

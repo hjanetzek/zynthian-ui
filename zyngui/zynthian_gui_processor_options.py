@@ -60,7 +60,7 @@ class zynthian_gui_processor_options(zynthian_gui_selector_info):
                 title = "\u2610 Bypass"
             self.list_data.append((self.processor.toggle_bypass, None, title, ["Bypass this processor.", "bypass.png"]))
 
-        # The plugin's own window (LV2: jalv.gtk3 -H, CLAP: clapjack), in sessions with ZYNTHIAN_NATIVE_GUI
+        # The plugin's own window (LV2: jalv --x11-ui, CLAP: clapjack), in sessions with ZYNTHIAN_NATIVE_GUI
         engine = self.processor.engine
         if engine is not None and getattr(engine, "has_native_gui", None) and engine.has_native_gui():
             title = ("\u2612" if engine.native_gui_shown else "\u2610") + " Plugin GUI"

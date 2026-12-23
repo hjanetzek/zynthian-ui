@@ -978,8 +978,9 @@ class zynthian_engine_anton(zynthian_engine):
         with self.widget_lock:
             self.watched.clear()
             self.widget_frames.clear()
-        # (the note rings detached first: the call returns once no cycle uses them; the ring stays the runtime's)
-        if self.note_rings_set is not None and not runtime.dead:
+        # (the note rings detached first, after an attach still on the worker: the call returns once no cycle uses
+        # them; the ring stays the runtime's)
+        if hasattr(runtime.ze, "source_note_rings") and not runtime.dead:
             try:
                 runtime.run(lambda ze: ze.source_note_rings(slot, None, None))
             except Exception as e:

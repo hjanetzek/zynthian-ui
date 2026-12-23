@@ -274,7 +274,10 @@ def test_song_survives_save_and_load(song, rig):
     rig.runner.run_seconds(0.2)
     # note ons and CCs (a note off left from before reset() comes at the next start)
     after = [d for _, d in rig.rec.midi["out"] if d[0] & 0xf0 in (0x90, 0xb0)]
-    # the same events (the second start may wait for a bar line of the still rolling transport: fewer in 20 s)
-    assert len(after) > 0.9 * len(before)
-    assert after == before[:len(after)]
+    # the same events, as far as both runs got: the second start may wait for a bar line of the still rolling
+    # transport (fewer in 20 s), and the cycles between the end of the freewheel run and setPlayState(STOPPED) run
+    # in real time, a varying number of them (either run can have a few more events at its end)
+    n = min(len(after), len(before))
+    assert n > 0.9 * len(before)
+    assert after[:n] == before[:n]
 

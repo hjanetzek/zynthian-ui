@@ -7,7 +7,11 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 
 link_directories(/usr/local/lib)
 
-add_library(zynmod SHARED zynmod.c zynmod.h zynmod_zm.c zynmod_zm.h zynmod_voices.c zynmod_voices.h zynmod_arp.c zynmod_arp.h)
+# zynmpe (../zynmpe, docs/zynmpe.md): the MPE zones, decoder, voice allocators and encoder, compiled in
+set(ZYNMPE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../zynmpe)
+set(ZYNMPE_SOURCES ${ZYNMPE_DIR}/mpe_zones.c ${ZYNMPE_DIR}/mpe_decode.c ${ZYNMPE_DIR}/mpe_alloc.c ${ZYNMPE_DIR}/mpe_encode.c)
+add_library(zynmod SHARED zynmod.c zynmod.h zynmod_zm.c zynmod_zm.h zynmod_arp.c zynmod_arp.h ${ZYNMPE_SOURCES})
+target_include_directories(zynmod PRIVATE ${ZYNMPE_DIR})
 add_definitions(-Werror)
 # -ffp-contract=off: no fused multiply-adds (aarch64 contracts by default), so the ZM maths round as
 # Python's (zyngine/zynmod_modulators.py) and the parity holds on every target

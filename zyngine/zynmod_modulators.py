@@ -171,7 +171,7 @@ class VoicePosition:
 RELEASE_VEL = 64
 
 # The incoming expression a MIDI note voice keeps (VoiceEvent "expr": its dim): its channel's bend,
-# pressure and timbre (CC74), then (+ XD_MASTER) an MPE input's master channel's (zynmod_voices.h ZM_XD_*)
+# pressure and timbre (CC74), then (+ XD_MASTER) an MPE input's master channel's (zynmpe mpe_alloc.h ZM_XD_*)
 XD_BEND, XD_PRESSURE, XD_TIMBRE, XD_MASTER = range(4)
 TIMBRE_REST = 64.0 / 127.0      # CC74's resting value (MPE: the centre)
 
@@ -228,7 +228,7 @@ class VoiceAllocator:
     """The interface: notes in, voice events out. voice_count voices (0..n-1); priority the rule
     choosing the sounding note(s). MonoAllocator (one voice: a mono modulation chain),
     PolyAllocator (N voices: the MPE expander, design §4.2: an MPE channel per voice). The C
-    allocators (zynlibs/zynmod/zynmod_voices.c) mirror both."""
+    allocators (zynlibs/zynmpe/mpe_alloc.c) mirror both."""
 
     voice_count = 1
     priority = "last"
@@ -243,7 +243,7 @@ class VoiceAllocator:
         raise NotImplementedError
 
     def _note_id(self, id):
-        """A note on's id: its own, else the next stand-in (zynmod_voices.c note_id)"""
+        """A note on's id: its own, else the next stand-in (zynmpe mpe_alloc.c note_id)"""
         if id:
             return id
         self.standin = (getattr(self, "standin", 0) + 1) & ID_COUNTER_MASK or 1
@@ -316,13 +316,13 @@ class MonoAllocator(VoiceAllocator):
         return 0 if self.held and self.held[-1][0] == note else None
 
 
-# Poly voice states (zynmod_voices.h ZM_VS_*)
+# Poly voice states (zynmpe mpe_alloc.h ZM_VS_*)
 # (VS_RELEASED: releasing, its sound may go on; VS_ENDED: released and ended, free)
 VS_IDLE, VS_HELD, VS_SUSTAINED, VS_RELEASED, VS_ENDED = range(5)
 POLY_MAX_VOICES = 16
 POLY_MAX_STOLEN = 32
 MONO_MAX_HELD = 128
-# Note ids (zynmod_voices.h ZM_ID_*): origin << 28 | counter; the allocators' stand-ins: origin 3
+# Note ids (zynmpe mpe_alloc.h ZM_ID_*): origin << 28 | counter; the allocators' stand-ins: origin 3
 ID_ORIGIN_SHIFT = 28
 ID_COUNTER_MASK = 0x0FFFFFFF
 ID_STANDIN = 3 << ID_ORIGIN_SHIFT
@@ -342,7 +342,7 @@ class PolyAllocator(VoiceAllocator):
     lifts. legato: a steal is legato (no restart) and a voice whose note is released takes the newest
     stolen note still held (legato), as MonoAllocator returns to a held note.
 
-    The same rules and order of events as zynmod_voices.c (ZM_ALLOC_POLY); the parity tests
+    The same rules and order of events as zynmpe mpe_alloc.c (ZM_ALLOC_POLY); the parity tests
     compare them event by event."""
 
     priority = "oldest-steal"

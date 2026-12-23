@@ -26,6 +26,7 @@ TEST_TIMEOUT = 150  # s: the build and the run
 
 HERE = Path(__file__).resolve().parent
 SRC = HERE.parents[2] / "zynlibs" / "zynmod"
+MPE = SRC.parent / "zynmpe"
 
 
 def build(tmp_path, sanitizer):
@@ -33,10 +34,10 @@ def build(tmp_path, sanitizer):
     if cc is None:
         pytest.skip("no C compiler")
     exe = tmp_path / f"stress-{sanitizer or 'plain'}"
-    cmd = [cc, "-std=gnu11", "-O1", "-g", *([f"-fsanitize={sanitizer}"] if sanitizer else []), "-I", str(SRC),
+    cmd = [cc, "-std=gnu11", "-O1", "-g", *([f"-fsanitize={sanitizer}"] if sanitizer else []), "-I", str(SRC), "-I", str(MPE),
            str(HERE / "stress.c"),
-           str(SRC / "zynmod.c"), str(SRC / "zynmod_zm.c"), str(SRC / "zynmod_voices.c"),
-           str(SRC / "zynmod_arp.c"), "-o", str(exe), "-ljack",
+           str(SRC / "zynmod.c"), str(SRC / "zynmod_zm.c"), str(SRC / "zynmod_arp.c"),
+           *(str(MPE / f"mpe_{p}.c") for p in ("zones", "decode", "alloc", "encode")), "-o", str(exe), "-ljack",
            "-lm", "-lpthread"]
     res = subprocess.run(cmd, capture_output=True, text=True)
     if res.returncode:

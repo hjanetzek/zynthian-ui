@@ -69,6 +69,8 @@
 
 #include "zynmod_zm.h"
 #include "zynmod_arp.h"
+#include "mpe_decode.h"
+#include "mpe_encode.h"
 
 #include <jack/jack.h>
 #include <jack/metadata.h>
@@ -532,25 +534,19 @@ typedef struct {
     uint32_t id;
     uint8_t on, chan, key;
 } x_pend;
-enum { X_ROLE_PLAIN = 0, X_ROLE_MEMBER = 1, X_ROLE_MASTER = 2 };
+_Static_assert((int)XD_PITCH == (int)MPE_DIM_PITCH && (int)XD_PRESSURE == (int)MPE_DIM_PRESSURE &&
+                   (int)XD_TIMBRE == (int)MPE_DIM_TIMBRE && (int)XD_IN == (int)MPE_DIMS,
+               "the incoming dimensions: zynmpe's");
 typedef struct {
     uint32_t epoch;
     int init;
     zm_allocator alloc;
     int voices, legato, retrigger;  /* the allocator's configuration */
-    uint32_t mcm_seen;
-    double setup_bend[3];   /* the setup last sent: send_bend, the member and master ranges (a change: again) */
-    int input_mpe;          /* the input read as MPE: bit 0 its lower zone (channel 0 the master), bit 1 its upper
-                               zone (channel 15 the master) */
-    uint8_t lower_members;  /* the zones' member channels (an MCM's, else the mode's): lower 1.., upper ..14 */
-    uint8_t upper_members;
-    uint8_t ch_role[16];    /* each input channel's role: X_ROLE_PLAIN, _MEMBER, _MASTER */
-    double master_val[2][XD_IN];    /* each zone's master channel expression now (lower, upper): a new note's
-                                       voice starts with it (replayed), not at rest */
-    uint8_t rpn_msb[16], rpn_lsb[16];
-    double in_bend_range[16];
-    double ch_val[16][XD_IN];   /* the input channels' expression: bend (semitones), pressure, CC74 (0..1) */
-    int midi_note[XV];      /* the note sounding on each member channel (its note off not sent yet), -1 */
+    mpe_decoder dec;        /* the input (zynmpe): its zones (the mode's, an MCM's, the router's marks), its channels'
+                               bend ranges, its channels' and zone masters' expression now (a new note's voice
+                               starts with them: replayed) */
+    mpe_encoder enc;        /* the output (zynmpe): the note sounding on each member channel, the setup served last
+                               (exp_mcm_req's value), the bend setup last set */
     uint32_t v_parent[XV];  /* each voice's note's parent (a MIDI tool's note: ZM Arp's), 0 none */
     int8_t v_pvoice[XV];    /* the voice playing that parent in this expander when the note started (its life: until
                                the parent's voice ends), -1 none (a parent not played here: ZM Arp's held keys) */
@@ -1501,19 +1497,12 @@ static inline void x_vev_expr(rt_exp_state* x, uint32_t f, int v, int dim, int m
 
 /* The zone of an MPE input channel (0 lower, 1 upper): its master's, a member's by the zones' member channels */
 static inline int x_zone_of(const rt_exp_state* x, int c) {
-    if (c == 0)
-        return 0;
-    if (c == 15 && (x->input_mpe & 2))
-        return 1;
-    if ((x->input_mpe & 3) == 3)
-        return c > x->lower_members ? 1 : 0;
-    return (x->input_mpe & 2) ? 1 : 0;
+    return mpe_zones_zone_of(&x->dec.zones, (uint8_t)c);
 }
 
-/* An MPE input's master channel expression (zone: 0 lower, 1 upper): kept (a new note's voice starts with it), and
-   the master part of every voice whose last note is of the zone */
+/* An MPE input's master channel expression (zone: 0 lower, 1 upper; kept by the decoder: a new note's voice starts
+   with it): the master part of every voice whose last note is of the zone */
 static void x_master_expr(rt_exp_state* x, int slot, uint32_t f, int zone, int dim, double value) {
-    x->master_val[zone][dim] = value;
     for (int v = 0; v < x->voices; ++v)
         if (x_zone_of(x, x->alloc.v_key[v] >> 7) == zone)
             x_vev_expr(x, f, v, dim, 1, value, x_par(slot, ZYNMOD_EP_IN_MPE_BEND_RANGE));
@@ -1529,93 +1518,20 @@ static inline void x_change(rt_exp_state* x, uint32_t f, int v, int dim, double 
     c->value = value;
 }
 
-/* The input channels' roles (the zones: masters 0 and 15, their member channels) and bend ranges (a member's the
-   MPE range, the rest the plain one) */
-static void x_bend_ranges(rt_exp_state* x, int slot) {
-    double plain = x_par(slot, ZYNMOD_EP_IN_BEND_RANGE), mpe = x_par(slot, ZYNMOD_EP_IN_MPE_BEND_RANGE);
-    memset(x->ch_role, X_ROLE_PLAIN, sizeof x->ch_role);
-    if (x->input_mpe & 1) {
-        x->ch_role[0] = X_ROLE_MASTER;
-        for (int c = 1; c <= x->lower_members && c < 16; ++c)
-            x->ch_role[c] = X_ROLE_MEMBER;
-    }
-    if (x->input_mpe & 2) {
-        x->ch_role[15] = X_ROLE_MASTER;
-        for (int c = 15 - x->upper_members; c < 15; ++c)
-            if (c >= 1 && x->ch_role[c] != X_ROLE_MASTER)
-                x->ch_role[c] = X_ROLE_MEMBER;
-    }
-    for (int c = 0; c < 16; ++c)
-        x->in_bend_range[c] = x->ch_role[c] == X_ROLE_MEMBER ? mpe : plain;
-}
-
-/* The zones of an input mode (ZYNMOD_EP_INPUT 1..4; 0 auto: as they are) */
-static void x_zones_of_mode(rt_exp_state* x, int mode) {
-    switch (mode) {
-    case 1:
-        x->input_mpe = 0;
-        break;
-    case 2:
-        x->input_mpe = 1;
-        x->lower_members = 15;
-        x->upper_members = 0;
-        break;
-    case 3:
-        x->input_mpe = 2;
-        x->lower_members = 0;
-        x->upper_members = 15;
-        break;
-    case 4:
-        if (x->input_mpe != 3) {
-            x->input_mpe = 3;
-            x->lower_members = x->upper_members = 7;
-        }
-        break;
-    }
-}
-
-/* An MCM (auto mode): the zone of its master channel (0 lower, 15 upper) with that many members (0: no zone); the
-   other zone shrinks if they overlap (MPE: at most 14 members in both) */
-static void x_mcm_in(rt_exp_state* x, int slot, int c, int members) {
-    if (members > 15)
-        members = 15;
-    if (c == 0) {
-        x->lower_members = (uint8_t)members;
-        x->input_mpe = members ? (x->input_mpe | 1) : (x->input_mpe & ~1);
-        if ((x->input_mpe & 2) && x->lower_members + x->upper_members > 14)
-            x->upper_members = (uint8_t)(members >= 14 ? 0 : 14 - members);
-        if (!x->upper_members)
-            x->input_mpe &= ~2;
-    } else {
-        x->upper_members = (uint8_t)members;
-        x->input_mpe = members ? (x->input_mpe | 2) : (x->input_mpe & ~2);
-        if ((x->input_mpe & 1) && x->lower_members + x->upper_members > 14)
-            x->lower_members = (uint8_t)(members >= 14 ? 0 : 14 - members);
-        if (!x->lower_members)
-            x->input_mpe &= ~1;
-    }
-    x_bend_ranges(x, slot);
-}
-
 /* A ring record's MPE marks (the router knows its device's zones, zmip_set_mpe_zones): a master channel's message
    makes its zone known; a member's message its channel a member (auto and MPE modes; plain mode ignores them) */
 static void x_ring_roles(rt_exp_state* x, int slot, int c, uint32_t flags) {
     if (!(flags & ZYNRING_MIDI_MPE) || (int)x_par(slot, ZYNMOD_EP_INPUT) == 1)
         return;
-    if (flags & ZYNRING_MIDI_MASTER) {
-        if (x->ch_role[c] == X_ROLE_MASTER)
-            return;
-        int bit = c == 15 ? 2 : 1;
-        if (bit == 1 && !x->lower_members)
-            x->lower_members = (x->input_mpe & 2) ? (uint8_t)(14 - x->upper_members) : 15;
-        if (bit == 2 && !x->upper_members)
-            x->upper_members = (x->input_mpe & 1) ? (uint8_t)(14 - x->lower_members) : 15;
-        x->input_mpe |= bit;
-        x_bend_ranges(x, slot);
-    } else if (x->ch_role[c] == X_ROLE_PLAIN) {
-        x->ch_role[c] = X_ROLE_MEMBER;
-        x->in_bend_range[c] = x_par(slot, ZYNMOD_EP_IN_MPE_BEND_RANGE);
-    }
+    mpe_zones_mark(&x->dec.zones, (uint8_t)c, (flags & ZYNRING_MIDI_MASTER) != 0);
+}
+
+/* The input's zones of its mode (ZYNMOD_EP_INPUT 1..4: plain, lower, upper, both; 0 auto: as they are, an MCM sets
+   them) */
+static void x_input_mode(rt_exp_state* x, int mode) {
+    if (mode >= 1 && mode <= 4)
+        mpe_zones_set_mode(&x->dec.zones, mode - 1);
+    x->dec.zones.learn = mode == 0;
 }
 
 static void x_configure(rt_exp_state* x, int slot) {
@@ -1624,6 +1540,7 @@ static void x_configure(rt_exp_state* x, int slot) {
     if (voices > ZYNMOD_MPE_MAX_VOICES)
         voices = ZYNMOD_MPE_MAX_VOICES;
     x->voices = voices;
+    mpe_encode_set_voices(&x->enc, voices);
     x->legato = x_par(slot, ZYNMOD_EP_LEGATO) != 0.0;
     x->retrigger = x_par(slot, ZYNMOD_EP_REPEAT) != 0.0;
     zm_alloc_init_poly(&x->alloc, x->voices,
@@ -1637,16 +1554,13 @@ static void x_configure(rt_exp_state* x, int slot) {
 
 static void x_reset(rt_exp_state* x, int slot) {
     memset(x, 0, sizeof *x);
+    /* (the allocator gives stand-ins: the decoder none) */
+    mpe_decode_init(&x->dec, 0, NULL, 0, x_par(slot, ZYNMOD_EP_IN_BEND_RANGE),
+                    x_par(slot, ZYNMOD_EP_IN_MPE_BEND_RANGE));
+    mpe_encode_init(&x->enc, 1);
     x_configure(x, slot);
-    x_zones_of_mode(x, (int)x_par(slot, ZYNMOD_EP_INPUT));
-    for (int c = 0; c < 16; ++c) {
-        x->rpn_msb[c] = x->rpn_lsb[c] = 127;
-        x->ch_val[c][XD_TIMBRE] = X_TIMBRE_REST;
-    }
-    x->master_val[0][XD_TIMBRE] = x->master_val[1][XD_TIMBRE] = X_TIMBRE_REST;
-    x_bend_ranges(x, slot);
+    x_input_mode(x, (int)x_par(slot, ZYNMOD_EP_INPUT));
     for (int v = 0; v < XV; ++v) {
-        x->midi_note[v] = -1;
         x->v_pvoice[v] = -1;
         x->in_val[v][XD_TIMBRE] = X_TIMBRE_REST;
         for (int d = 0; d < ZYNMOD_MPE_DIMS; ++d)
@@ -1672,13 +1586,17 @@ static void x_note_events(rt_exp_state* x, int slot, uint32_t f, const zm_voice_
     for (int j = 0; j < k; ++j) {
         const zm_voice_event* e = &ev[j];
         int v = e->voice;
-        uint8_t ch = (uint8_t)((v + 1) & 0x0F);
+        /* the member channel's messages (zynmpe: a note off, a legato return's, the choke, the note on) */
+        mpe_msg m[MPE_ENC_MAX_VOICE_MSGS];
+        int nm = mpe_encode_voice(&x->enc, e, choke, m);
+        for (int i = 0; i < nm; ++i) {
+            uint8_t type = m[i].data[0] & 0xF0;
+            x_out3(x, slot, f, type == 0x90 ? 2 : 0, m[i].data[0], m[i].data[1], m[i].data[2], m[i].size);
+            if (type == 0xB0 && m[i].data[1] == 120)
+                /* (all sound off: a NOTE_CHOKE of that voice for a port taking CLAP notes only, clapjack) */
+                atomic_fetch_add_explicit(&xs_chokes[slot], 1, memory_order_relaxed);
+        }
         if (e->kind == ZM_VEV_OFF || e->kind == ZM_VEV_KEYUP) {
-            if (x->midi_note[v] >= 0) {
-                int vel = e->steal ? X_RELEASE_VEL : e->rvel;
-                x_out3(x, slot, f, 0, (uint8_t)(0x80 | ch), (uint8_t)x->midi_note[v], (uint8_t)vel, 3);
-                x->midi_note[v] = -1;
-            }
             if (e->kind == ZM_VEV_OFF && e->steal)
                 atomic_fetch_add_explicit(&xs_steals[slot], 1, memory_order_relaxed);
             if (e->kind == ZM_VEV_OFF && x->v_end_held[v]) {
@@ -1690,36 +1608,24 @@ static void x_note_events(rt_exp_state* x, int slot, uint32_t f, const zm_voice_
             x_vev(x, f, e);
         } else if (e->kind == ZM_VEV_ON) {
             int c = e->chan & 0x0F;
+            double cv[XD_IN], mv[XD_IN];
+            int zoned = mpe_decode_note_start(&x->dec, (uint8_t)c, cv, mv);
             for (int d = 0; d < XD_IN; ++d)
-                x_change(x, f, v, d, x->ch_val[c][d]);
-            if (x->midi_note[v] >= 0)
-                /* (a legato return: the old note's off first) */
-                x_out3(x, slot, f, 0, (uint8_t)(0x80 | ch), (uint8_t)x->midi_note[v], X_RELEASE_VEL, 3);
+                x_change(x, f, v, d, cv[d]);
             if (e->releasing)
                 atomic_fetch_add_explicit(&xs_rel_taken[slot], 1, memory_order_relaxed);
-            if (choke && (e->steal || e->releasing) && !e->legato) {
-                /* the voice still sounds (a steal) or is releasing: all sound off on its member channel, a NOTE_CHOKE
-                   of that voice for a port taking CLAP notes only (clapjack), after its note off */
-                x_out3(x, slot, f, 0, (uint8_t)(0xB0 | ch), 120, 0, 3);
-                atomic_fetch_add_explicit(&xs_chokes[slot], 1, memory_order_relaxed);
-            }
-            x_out3(x, slot, f, 2, (uint8_t)(0x90 | ch), e->note, e->velocity ? e->velocity : 1, 3);
-            x->midi_note[v] = e->note;
             x_oq_push(x, v, e->note);
             x->v_end_held[v] = 0;
             x_vev(x, f, e);
             /* the note model's aftertouch: its channel's pressure (a new note starts at 0) */
-            if (e->legato || x->ch_val[c][XD_PRESSURE] > 0.0)
-                x_vev_pressure(x, f, v, x->ch_val[c][XD_PRESSURE]);
+            if (e->legato || cv[XD_PRESSURE] > 0.0)
+                x_vev_pressure(x, f, v, cv[XD_PRESSURE]);
             /* its bend, pressure and timbre outputs: its channel's, and its zone's master's now (replayed: the
                master's values apply to notes that start later too, as omx-clap's mpe_note_start) */
             for (int d = 0; d < XD_IN; ++d)
-                x_vev_expr(x, f, v, d, 0, x->ch_val[c][d], x->in_bend_range[c]);
-            if (x->input_mpe && x->ch_role[c] != X_ROLE_PLAIN) {
-                int z = x_zone_of(x, c);
-                for (int d = 0; d < XD_IN; ++d)
-                    x_vev_expr(x, f, v, d, 1, x->master_val[z][d], x_par(slot, ZYNMOD_EP_IN_MPE_BEND_RANGE));
-            }
+                x_vev_expr(x, f, v, d, 0, cv[d], x->dec.zones.bend_range[c]);
+            for (int d = 0; zoned && d < XD_IN; ++d)
+                x_vev_expr(x, f, v, d, 1, mv[d], x_par(slot, ZYNMOD_EP_IN_MPE_BEND_RANGE));
         }
     }
 }
@@ -1727,7 +1633,6 @@ static void x_note_events(rt_exp_state* x, int slot, uint32_t f, const zm_voice_
 /* An input channel's expression (bend in semitones, pressure, CC74): kept for its next notes, and
    the voices playing its notes now follow it */
 static void x_expression_in(rt_exp_state* x, uint32_t f, int c, int dim, double value) {
-    x->ch_val[c][dim] = value;
     for (int v = 0; v < x->voices; ++v) {
         int st = x->alloc.v_state[v];
         if ((st != ZM_VS_HELD && st != ZM_VS_SUSTAINED) || (x->alloc.v_key[v] >> 7) != c)
@@ -1735,7 +1640,7 @@ static void x_expression_in(rt_exp_state* x, uint32_t f, int c, int dim, double 
         x_change(x, f, v, dim, value);
         if (dim == XD_PRESSURE)
             x_vev_pressure(x, f, v, value);
-        x_vev_expr(x, f, v, dim, 0, value, x->in_bend_range[c]);
+        x_vev_expr(x, f, v, dim, 0, value, x->dec.zones.bend_range[c]);
     }
 }
 
@@ -1767,26 +1672,22 @@ int zynmod_get_source_repeat(int zmip) {
 static void x_input_event(rt_exp_state* x, int slot, uint32_t f, const uint8_t* d, uint32_t size, int may_ext,
                           uint32_t id, uint32_t parent, uint32_t flags, int zmip) {
     zm_voice_event ev[ZM_ALLOC_MAX_EVENTS];
+    mpe_event de[MPE_DEC_MAX_EVENTS];
     atomic_fetch_add_explicit(&xs_events_in[slot], 1, memory_order_relaxed);
     if (!size)
         return;
-    uint8_t st = d[0];
-    if (st < 0x80 || st >= 0xF0 || size < 2) {
-        if (size <= 3)
-            x_out(x, slot, f, 0, d, size, NULL);
-        else if (may_ext)
-            x_out(x, slot, f, 0, NULL, size, d);
-        return;
-    }
-    uint8_t type = st & 0xF0, c = st & 0x0F;
-    uint8_t d1 = d[1] & 0x7F, d2 = size > 2 ? d[2] & 0x7F : 0;
-    x_ring_roles(x, slot, c, flags);
-    int master = x->ch_role[c] == X_ROLE_MASTER;
-    int zone = c == 15 ? 1 : 0;
-    int k;
-    switch (type) {
-    case 0x90:
-        if (d2 > 0) {
+    if (d[0] >= 0x80 && d[0] < 0xF0 && size >= 2)
+        x_ring_roles(x, slot, d[0] & 0x0F, flags);
+    /* zynmpe's decoder: notes (the ids as they came: the allocator gives stand-ins), the channels' and zone masters'
+       expression, the zones' MCM and RPN 0, what to pass on */
+    int pass;
+    int n = mpe_decode(&x->dec, d, size, id, de, &pass);
+    for (int i = 0; i < n; ++i) {
+        const mpe_event* e = &de[i];
+        uint8_t c = e->chan;
+        int k;
+        switch (e->kind) {
+        case MPE_EV_NOTE_ON:
             atomic_fetch_add_explicit(&xs_notes_in[slot], 1, memory_order_relaxed);
             if (!id)
                 atomic_fetch_add_explicit(&xs_standins[slot], 1, memory_order_relaxed);
@@ -1799,7 +1700,7 @@ static void x_input_event(rt_exp_state* x, int slot, uint32_t f, const uint8_t* 
                     x->alloc.options &= ~ZM_ALLOC_RETRIGGER;
                 else if (rep == ZYNMOD_REPEAT_RETRIGGER)
                     x->alloc.options |= ZM_ALLOC_RETRIGGER;
-                k = zm_alloc_note_on_id(&x->alloc, c, d1, d2, id, ev);
+                k = zm_alloc_note_on_id(&x->alloc, c, e->note, e->velocity, id, ev);
                 x->alloc.options = opts;
             }
             for (int j = 0; j < k; ++j)
@@ -1816,111 +1717,53 @@ static void x_input_event(rt_exp_state* x, int slot, uint32_t f, const uint8_t* 
                     }
                 }
             x_note_events(x, slot, f, ev, k);
-            return;
-        }
-        /* fall through: a note off */
-    case 0x80:
-        k = zm_alloc_note_off_id(&x->alloc, c, d1, type == 0x80 ? d2 : X_RELEASE_VEL, id, ev);
-        x_note_events(x, slot, f, ev, k);
-        return;
-    case 0xA0: {
-        /* its note's voice by the id, else the key's newest note */
-        int v = id ? zm_alloc_voice_of_id(&x->alloc, id) : -1;
-        if (v < 0)
-            v = zm_alloc_voice_of_key(&x->alloc, c, d1);
-        if (v >= 0) {
-            x_change(x, f, v, XD_PRESSURE, d2 / 127.0);
-            x_vev_pressure(x, f, v, d2 / 127.0);
-        }
-        return;
-    }
-    case 0xD0:
-        if (master) {
-            x_out3(x, slot, f, 0, 0xD0, d1, 0, 2);
-            for (int v = 0; v < x->voices; ++v)
-                if ((x->alloc.v_state[v] == ZM_VS_HELD || x->alloc.v_state[v] == ZM_VS_SUSTAINED) &&
-                    x_zone_of(x, x->alloc.v_key[v] >> 7) == zone)
-                    x_vev_pressure(x, f, v, d1 / 127.0);
-            x_master_expr(x, slot, f, zone, XD_PRESSURE, d1 / 127.0);
-        } else
-            x_expression_in(x, f, c, XD_PRESSURE, d1 / 127.0);
-        return;
-    case 0xE0:
-        if (master) {
-            x_out3(x, slot, f, 0, 0xE0, d1, d2, 3);
-            x_master_expr(x, slot, f, zone, XD_PITCH, ((double)(d1 | (d2 << 7)) - 8192.0) / 8192.0 * x->in_bend_range[c]);
-        } else
-            x_expression_in(x, f, c, XD_PITCH, ((double)(d1 | (d2 << 7)) - 8192.0) / 8192.0 * x->in_bend_range[c]);
-        return;
-    case 0xB0:
-        switch (d1) {
-        case X_TIMBRE_CC:
-            if (master) {
-                x_out3(x, slot, f, 0, 0xB0, d1, d2, 3);
-                x_master_expr(x, slot, f, zone, XD_TIMBRE, d2 / 127.0);
-            } else
-                x_expression_in(x, f, c, XD_TIMBRE, d2 / 127.0);
-            return;
-        case 64:
-            k = zm_alloc_sustain(&x->alloc, d2 >= 64, ev);
+            break;
+        case MPE_EV_NOTE_OFF:
+            k = zm_alloc_note_off_id(&x->alloc, c, e->note, e->velocity, id, ev);
             x_note_events(x, slot, f, ev, k);
-            x_out3(x, slot, f, 0, 0xB0, d1, d2, 3);
-            return;
-        case 120:
-        case 123:
+            break;
+        case MPE_EV_POLY_PRESSURE: {
+            /* its note's voice by the id, else the key's newest note */
+            int v = id ? zm_alloc_voice_of_id(&x->alloc, id) : -1;
+            if (v < 0)
+                v = zm_alloc_voice_of_key(&x->alloc, c, e->note);
+            if (v >= 0) {
+                x_change(x, f, v, XD_PRESSURE, e->value);
+                x_vev_pressure(x, f, v, e->value);
+            }
+            break;
+        }
+        case MPE_EV_EXPR:
+            x_expression_in(x, f, c, e->dim, e->value);
+            break;
+        case MPE_EV_MASTER:
+            if (e->dim == XD_PRESSURE && !e->reset)
+                /* (the note model's aftertouch of the zone's sounding voices) */
+                for (int v = 0; v < x->voices; ++v)
+                    if ((x->alloc.v_state[v] == ZM_VS_HELD || x->alloc.v_state[v] == ZM_VS_SUSTAINED) &&
+                        x_zone_of(x, x->alloc.v_key[v] >> 7) == e->zone)
+                        x_vev_pressure(x, f, v, e->value);
+            x_master_expr(x, slot, f, e->zone, e->dim, e->value);
+            break;
+        case MPE_EV_SUSTAIN:
+            k = zm_alloc_sustain(&x->alloc, e->on, ev);
+            x_note_events(x, slot, f, ev, k);
+            break;
+        case MPE_EV_ALL_OFF:
             k = zm_alloc_all_off(&x->alloc, ev);
             x_note_events(x, slot, f, ev, k);
-            x_out3(x, slot, f, 0, 0xB0, d1, d2, 3);
-            return;
-        case 121:
-            if (!master) {
-                x_expression_in(x, f, c, XD_PITCH, 0.0);
-                x_expression_in(x, f, c, XD_PRESSURE, 0.0);
-                x_expression_in(x, f, c, XD_TIMBRE, X_TIMBRE_REST);
-            } else {
-                x_master_expr(x, slot, f, zone, XD_PITCH, 0.0);
-                x_master_expr(x, slot, f, zone, XD_PRESSURE, 0.0);
-                x_master_expr(x, slot, f, zone, XD_TIMBRE, X_TIMBRE_REST);
-            }
-            x_out3(x, slot, f, 0, 0xB0, d1, d2, 3);
-            return;
-        case 101:
-            x->rpn_msb[c] = d2;
             break;
-        case 100:
-            x->rpn_lsb[c] = d2;
-            break;
-        case 99:
-        case 98:
-            x->rpn_msb[c] = x->rpn_lsb[c] = 127;
-            break;
-        case 6:
-            if (x->rpn_msb[c] == 0 && x->rpn_lsb[c] == 6) {
-                /* an MCM: the input's zone (read in auto mode, never passed: the expander's own MCM
-                   configures the synth): on channel 1 the lower zone, on 16 the upper */
-                if ((c == 0 || c == 15) && (int)x_par(slot, ZYNMOD_EP_INPUT) == 0)
-                    x_mcm_in(x, slot, c, d2);
-                return;
-            }
-            if (x->rpn_msb[c] == 0 && x->rpn_lsb[c] == 0)
-                x->in_bend_range[c] = (double)d2;
-            break;
-        case 38:
-            if (x->rpn_msb[c] == 0 && x->rpn_lsb[c] == 0)
-                x->in_bend_range[c] = floor(x->in_bend_range[c]) + d2 / 100.0;
-            break;
-        default:
-            x_out3(x, slot, f, 0, 0xB0, d1, d2, 3);
-            return;
         }
-        /* RPN / NRPN traffic: passed from an MPE input's master channel only */
-        if (master)
-            x_out3(x, slot, f, 0, 0xB0, d1, d2, 3);
-        return;
-    default:
-        /* program change and the rest: the master channel */
-        x_out3(x, slot, f, 0, type, d1, d2, (int)(size > 3 ? 3 : size));
-        return;
+    }
+    if (pass == MPE_PASS_RAW) {
+        if (size <= 3)
+            x_out(x, slot, f, 0, d, size, NULL);
+        else if (may_ext)
+            x_out(x, slot, f, 0, NULL, size, d);
+    } else if (pass == MPE_PASS_MASTER) {
+        uint8_t m[3];
+        int ms = mpe_pass_master(d, size, m);
+        x_out3(x, slot, f, 0, m[0], m[1], m[2], ms);
     }
 }
 
@@ -2165,8 +2008,11 @@ static void x_cycle_begin(const table* t, int xi, uint32_t nframes, uint64_t fra
     if (!x->init || x->epoch != te->epoch) {
         x_reset(x, slot);
         x->epoch = te->epoch;
-        x->mcm_seen = atomic_load_explicit(&exp_mcm_req[slot], memory_order_relaxed) - 1;
+        /* (a setup due) */
+        x->enc.served = atomic_load_explicit(&exp_mcm_req[slot], memory_order_relaxed) - 1;
     }
+    /* the input's bend ranges at its zones' next change */
+    mpe_zones_set_ranges(&x->dec.zones, x_par(slot, ZYNMOD_EP_IN_BEND_RANGE), x_par(slot, ZYNMOD_EP_IN_MPE_BEND_RANGE));
     x->n_out = x->n_vev = x->vev_pos = x->n_xc = x->xc_pos = 0;
     x->seq = 0;
     zm_voice_event ev[ZM_ALLOC_MAX_EVENTS];
@@ -2184,44 +2030,19 @@ static void x_cycle_begin(const table* t, int xi, uint32_t nframes, uint64_t fra
         if (voices != was)
             atomic_fetch_add_explicit(&exp_mcm_req[slot], 1, memory_order_relaxed);
     }
-    double setup[3] = {x_par(slot, ZYNMOD_EP_SEND_BEND) != 0.0, x_par(slot, ZYNMOD_EP_BEND_RANGE),
-                       x_par(slot, ZYNMOD_EP_MASTER_BEND_RANGE)};
-    if (setup[0] != x->setup_bend[0] || (setup[0] && (setup[1] != x->setup_bend[1] || setup[2] != x->setup_bend[2])))
+    if (mpe_encode_set_bend(&x->enc, x_par(slot, ZYNMOD_EP_SEND_BEND) != 0.0, x_par(slot, ZYNMOD_EP_BEND_RANGE),
+                            x_par(slot, ZYNMOD_EP_MASTER_BEND_RANGE)))
         /* the device's bend ranges changed (or are to be sent now): the setup again */
         atomic_fetch_add_explicit(&exp_mcm_req[slot], 1, memory_order_relaxed);
-    for (int k = 0; k < 3; ++k)
-        x->setup_bend[k] = setup[k];
     uint32_t req = atomic_load_explicit(&exp_mcm_req[slot], memory_order_relaxed);
-    if (req != x->mcm_seen) {
-        /* the MPE configuration message: the lower zone with a member channel per voice (RPN 6 on the
-           master channel), then the null RPN; the synth's channels start over */
-        x->mcm_seen = req;
+    if (mpe_encode_due(&x->enc, req)) {
+        /* the MPE configuration message (the lower zone with a member channel per voice), the bend sensitivity if
+           sent (zynmpe); the synth's channels start over */
         atomic_store_explicit(&xs_mcm_served[slot], req, memory_order_relaxed);
-        x_out3(x, slot, 0, 0, 0xB0, 101, 0, 3);
-        x_out3(x, slot, 0, 0, 0xB0, 100, 6, 3);
-        x_out3(x, slot, 0, 0, 0xB0, 6, (uint8_t)x->voices, 3);
-        x_out3(x, slot, 0, 0, 0xB0, 101, 127, 3);
-        x_out3(x, slot, 0, 0, 0xB0, 100, 127, 3);
-        if (setup[0]) {
-            /* the pitch bend sensitivity (RPN 0: semitones, cents) on the master channel and each member
-               channel, after the MCM (which resets them to 2 and 48), then the null RPN */
-            for (int c = 0; c <= x->voices && c < 16; ++c) {
-                double range = c == 0 ? setup[2] : setup[1];
-                range = range < 0.0 ? 0.0 : range > 96.0 ? 96.0 : range;
-                int semis = (int)floor(range), cents = (int)lrint((range - semis) * 100.0);
-                if (cents > 99) {
-                    ++semis;
-                    cents = 0;
-                }
-                uint8_t st = (uint8_t)(0xB0 | c);
-                x_out3(x, slot, 0, 0, st, 101, 0, 3);
-                x_out3(x, slot, 0, 0, st, 100, 0, 3);
-                x_out3(x, slot, 0, 0, st, 6, (uint8_t)(semis > 127 ? 127 : semis), 3);
-                x_out3(x, slot, 0, 0, st, 38, (uint8_t)cents, 3);
-                x_out3(x, slot, 0, 0, st, 101, 127, 3);
-                x_out3(x, slot, 0, 0, st, 100, 127, 3);
-            }
-        }
+        mpe_msg sm[MPE_ENC_MAX_SETUP_MSGS];
+        int ns = mpe_encode_setup(&x->enc, req, sm);
+        for (int i = 0; i < ns; ++i)
+            x_out3(x, slot, 0, 0, sm[i].data[0], sm[i].data[1], sm[i].data[2], sm[i].size);
         for (int v = 0; v < XV; ++v)
             for (int d = 0; d < ZYNMOD_MPE_DIMS; ++d)
                 x->last_sent[v][d] = -1;
@@ -2229,12 +2050,11 @@ static void x_cycle_begin(const table* t, int xi, uint32_t nframes, uint64_t fra
     }
     int mode = (int)x_par(slot, ZYNMOD_EP_INPUT);
     if (mode >= 1 && mode <= 4) {
-        static const int zones[5] = {0, 0, 1, 2, 3};
-        if (zones[mode] != x->input_mpe) {
-            x_zones_of_mode(x, mode);
-            x_bend_ranges(x, slot);
-        }
+        static const int zones[5] = {0, 0, MPE_ZONE_LOWER, MPE_ZONE_UPPER, MPE_ZONE_BOTH};
+        if (zones[mode] != x->dec.zones.zones)
+            x_input_mode(x, mode);
     }
+    x->dec.zones.learn = mode == 0;
     x_ends(t, xi, x, slot, frame);
     const ring_link* lk = &x_link[slot];
     if (lk->ring && lk->mode == ZYNMOD_RING_INPUT) {
@@ -2302,9 +2122,9 @@ static void x_cycle_begin(const table* t, int xi, uint32_t nframes, uint64_t fra
         off_xin_n[slot] = 0;
     x_parents(t, xi, x);
     atomic_store_explicit(&xs_voices[slot], x->voices, memory_order_relaxed);
-    atomic_store_explicit(&xs_mpe[slot], x->input_mpe, memory_order_relaxed);
+    atomic_store_explicit(&xs_mpe[slot], x->dec.zones.zones, memory_order_relaxed);
     for (int v = 0; v < XV; ++v) {
-        atomic_store_explicit(&xs_note[slot][v], v < x->voices ? x->midi_note[v] : -1, memory_order_relaxed);
+        atomic_store_explicit(&xs_note[slot][v], v < x->voices ? x->enc.note[v] : -1, memory_order_relaxed);
         atomic_store_explicit(&xs_state[slot][v], v < x->voices ? x->alloc.v_state[v] : 0, memory_order_relaxed);
     }
     atomic_store_explicit(&xs_seen[slot], te->epoch, memory_order_relaxed);
@@ -2420,30 +2240,10 @@ static void x_reduce(const table* t, const t_zm* tz, const rt_exp_state* x, uint
 }
 
 /* Quantise a voice's value of a dimension into its MIDI message (3 bytes, the size): pitch in
-   semitones over the synth's bend range, pressure and CCs 0..1 */
+   semitones over the synth's bend range, pressure and CCs 0..1 (zynmpe) */
 static inline int x_message(int dim, int cc, double value, double bend_range, uint8_t ch, uint8_t* m, int* q) {
-    if (dim == ZYNMOD_MPE_PITCH) {
-        long b = bend_range > 0.0 ? lrint(8192.0 + value / bend_range * 8192.0) : 8192;
-        b = b < 0 ? 0 : (b > 16383 ? 16383 : b);
-        *q = (int)b;
-        m[0] = (uint8_t)(0xE0 | ch);
-        m[1] = (uint8_t)(b & 0x7F);
-        m[2] = (uint8_t)(b >> 7);
-        return 3;
-    }
-    long v = lrint(value * 127.0);
-    v = v < 0 ? 0 : (v > 127 ? 127 : v);
-    *q = (int)v;
-    if (dim == ZYNMOD_MPE_PRESSURE) {
-        m[0] = (uint8_t)(0xD0 | ch);
-        m[1] = (uint8_t)v;
-        m[2] = 0;
-        return 2;
-    }
-    m[0] = (uint8_t)(0xB0 | ch);
-    m[1] = (uint8_t)(cc & 0x7F);
-    m[2] = (uint8_t)v;
-    return 3;
+    int kind = dim == ZYNMOD_MPE_PITCH ? MPE_ENC_PITCH : dim == ZYNMOD_MPE_PRESSURE ? MPE_ENC_PRESSURE : MPE_ENC_CC;
+    return mpe_encode_expr(kind, cc, value, bend_range, ch, m, q);
 }
 
 /* A chunk's expression per sounding voice: its per-voice targets rendered with its rows (the
@@ -2671,21 +2471,18 @@ static void x_release_removed(const table* old, const table* t, uint32_t nframes
             jack_midi_clear_buffer(buf);
         if (offline)
             off_xout_n[te->slot] = 0;
-        for (int v = 0; v < x->voices; ++v) {
-            uint8_t ch = (uint8_t)((v + 1) & 0x0F);
-            uint8_t m[2][3] = {{(uint8_t)(0x80 | ch), (uint8_t)(x->midi_note[v] & 0x7F), X_RELEASE_VEL},
-                               {(uint8_t)(0xE0 | ch), 0x00, 0x40}};
-            for (int k = x->midi_note[v] >= 0 ? 0 : 1; k < 2; ++k) {
-                if (buf)
-                    jack_midi_event_write(buf, 0, m[k], 3);
-                else if (offline && off_xout_n[te->slot] < ZYNMOD_MPE_EVENTS) {
-                    off_xev* o = &off_xout[te->slot][off_xout_n[te->slot]++];
-                    o->frame = 0;
-                    o->size = 3;
-                    memcpy(o->data, m[k], 3);
-                }
+        /* (zynmpe: each sounding note's off, each member channel's bend centred) */
+        mpe_msg m[2 * MPE_ENC_MAX_VOICES];
+        int nm = mpe_encode_end(&x->enc, m);
+        for (int k = 0; k < nm; ++k) {
+            if (buf)
+                jack_midi_event_write(buf, 0, m[k].data, m[k].size);
+            else if (offline && off_xout_n[te->slot] < ZYNMOD_MPE_EVENTS) {
+                off_xev* o = &off_xout[te->slot][off_xout_n[te->slot]++];
+                o->frame = 0;
+                o->size = m[k].size;
+                memcpy(o->data, m[k].data, 3);
             }
-            x->midi_note[v] = -1;
         }
         x->init = 0;
     }

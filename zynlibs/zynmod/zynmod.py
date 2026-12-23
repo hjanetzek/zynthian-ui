@@ -62,15 +62,15 @@ EXP_PARAMS = ("voices", "legato", "bend_range", "in_bend_range", "in_mpe_bend_ra
 END_KINDS = {"plugin": 0, "timeout": 1, "lost": 2}
 # with note_ends a releasing voice ends this long after its note off at the latest (ZYNMOD_END_CAP_MS)
 END_CAP_MS = 5000
-# a poly voice's state (zynmod_voices.h ZM_VS_*)
+# a poly voice's state (zynmpe mpe_alloc.h ZM_VS_*)
 VS_IDLE, VS_HELD, VS_SUSTAINED, VS_RELEASED, VS_ENDED = range(5)
 EXP_INPUT = {"auto": 0, "plain": 1, "mpe": 2, "mpe_upper": 3, "mpe_both": 4}
 # how an expander or a MIDI input reads a router output ring (zynmod.h ZYNMOD_RING_*)
 RING_NONE, RING_INPUT, RING_PAIR = 0, 1, 2
-# allocators (zynmod_voices.h)
+# allocators (zynmpe mpe_alloc.h)
 ALLOC_MONO, ALLOC_POLY = 0, 1
 ALLOC_LEGATO, ALLOC_RETRIGGER = 1, 2
-# note ids (zynmod_voices.h ZM_ID_*): origin << 28 | counter
+# note ids (zynmpe mpe_alloc.h ZM_ID_*): origin << 28 | counter
 ID_ORIGIN_SHIFT = 28
 ID_STANDIN = 3 << ID_ORIGIN_SHIFT
 VEV_KINDS = {1: "on", 2: "off", 3: "keyup", 4: "pressure"}

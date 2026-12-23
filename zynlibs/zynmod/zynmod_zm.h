@@ -7,7 +7,7 @@
  * frames and the tempo-synced position from the JACK transport (docs/zynmod.md "M2b").
  *
  * Parameters are shared by the voices, the state is per voice (design §4.3): positions, note
- * states. Voice events come from the voice allocator (zynmod_voices.h).
+ * states. Voice events come from the voice allocator (zynmpe: mpe_alloc.h).
  *
  * Copyright (C) 2026 Hannes Janetzek
  *
@@ -31,7 +31,7 @@
 #define ZYNMOD_ZM_H
 
 #include "zynmod.h"
-#include "zynmod_voices.h"
+#include "mpe_alloc.h"
 #include "../zynlanes.h"
 
 #include <stdint.h>

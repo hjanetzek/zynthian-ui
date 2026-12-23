@@ -8,9 +8,12 @@
  * clip lanes ("Notes from MIDI tools: follow the original note's lanes").
  *
  * - Modes: up, down, up-down (the ends once), random, as played; an octave range (each held note in 1..4 octaves).
- * - The rate: steps per beat (a tempo division), on the beat grid of the transport; the first note plays at once
- *   when the first key goes down, the next ones on the grid (a grid step less than a quarter step after the key
- *   down is taken as the key down's own).
+ * - The rate: steps per beat (a tempo division). The first note plays at once when the first key goes down, the
+ *   next ones on a grid: the transport's beat grid while it rolls; while it doesn't (stopped, or starting) a step
+ *   after the first note (the key down's own grid: no transport to follow). A grid step less than a quarter step
+ *   after the last note played (the key down's, or a step on the free grid just before the transport started or
+ *   moved) is that note's own, not a second one: the sequencer's note a little early on the transport's quantised
+ *   ticks, or the transport starting a few periods after the sequencer sent its first note.
  * - Gate: the step's fraction a note sounds (0.05..1).
  * - Latch: the notes stay after their keys go up; a new key after all were up starts a new set.
  * - Two notes of one key held at once (two ids) are two notes in the pattern, each its own parent. Notes an octave
@@ -71,6 +74,7 @@ typedef struct {
     int octaves;                /* 1..ZM_ARP_MAX_OCTAVES */
     double gate;                /* 0.05..1 of a step */
     int latch;
+    int rolling;                /* the transport rolls: the steps on its beat grid (else a step after the first) */
     /* state */
     zm_arp_note held[ZM_ARP_HELD];
     int n_held;
@@ -79,7 +83,9 @@ typedef struct {
     int dir;                    /* up-down: +1, -1 */
     uint32_t rnd;
     int playing;                /* the pattern runs */
-    int64_t next_step;          /* the next grid step's index (beat * rate) */
+    double next_beat;           /* the next step's beat */
+    double last_beat;           /* the last step's beat (a grid step a quarter step after it is its own) */
+    int grid_rolling;           /* the steps are on the transport's grid (rolling when they were set) */
     /* the sounding output note */
     int out_on;
     uint8_t out_key, out_chan;
@@ -96,8 +102,8 @@ int zm_arp_pattern_len(const zm_arp* a);
    out[] (max entries, frames ascending), returns the count. A new output id: zynring_id_next(origin, counter) */
 int zm_arp_process(zm_arp* a, const zm_arp_ev* in, int n_in, double beat0, double bpf, uint32_t nframes,
                    zm_arp_ev* out, int max);
-/* The transport jumped (a start, a locate: the new beat - the old one): the next step on the new beat's grid, the
-   sounding note's end moved with it */
+/* The transport jumped (a start, a locate: the new beat - the old one): the next step on the new beat's grid (rolling;
+   not one a quarter step after the last note: that note's own), the sounding note's end moved with it */
 void zm_arp_relocate(zm_arp* a, double beat, double jump);
 /* All notes off: the held notes forgotten, the sounding note's off at frame into out (returns the count) */
 int zm_arp_reset(zm_arp* a, uint32_t frame, zm_arp_ev* out, int max);

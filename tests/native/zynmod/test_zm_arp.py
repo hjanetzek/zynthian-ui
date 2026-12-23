@@ -135,6 +135,163 @@ def test_a_transport_jump_moves_the_grid(arp):
     assert off and off[0] <= 3000 + N, "the first note's end moved with the jump"
 
 
+# timing at the grid's edges (the scenario flakes of 2026-12-23: 013's ninth note) ---------------------------------
+
+def notes_of(out):
+    """[(on frame, off frame or None, key, id)] in the order played; asserts the output's order (frames ascending,
+    one note sounding at a time, each note-off of the sounding note's key and id)"""
+    notes, sounding, last = [], None, -1
+    for f, d, i, p in out:
+        assert f >= last, f"frames ascending: {f} after {last}"
+        last = f
+        if d[0] & 0xF0 == 0x90 and d[2]:
+            assert sounding is None, f"a note-on at {f} while {notes[sounding]} sounds"
+            notes.append([f, None, d[1], i])
+            sounding = len(notes) - 1
+        elif d[0] & 0xF0 == 0x80 or d[0] & 0xF0 == 0x90:
+            assert sounding is not None, f"a stray note-off at {f}"
+            assert (d[1], i) == (notes[sounding][2], notes[sounding][3]), "the note-off of the sounding note"
+            notes[sounding][1] = f
+            sounding = None
+    return [tuple(n) for n in notes]
+
+
+def run_free(arp, n, key, off, free0, start=None, skew=0, cycles=None):
+    """Free running at beat free0 (the transport stopped: rolling 0) with a key down at frame key and up at off;
+    the transport starts at the cycle start (start, a cycle index) with beat 0 at frame key + skew (zynseq's first
+    note a little before or after its tick), as the arp client does (rolling, a relocation by the jump)"""
+    arp.set(rolling=False)
+    out, beat = [], free0
+    for c in range(cycles or (off + 3 * 6000) // n + 2):
+        f0 = c * n
+        if c == start:
+            t = (f0 - (key + skew)) * BPF
+            arp.set(rolling=True)
+            arp.relocate(t, t - beat)
+            beat = t
+        ins = [(f - f0, d, A) for f, d in ((key, b"\x90\x3c\x64"), (off, b"\x80\x3c\x00")) if f0 <= f < f0 + n]
+        for f, d, i, p in arp.process(ins, beat, BPF, n):
+            out.append((f0 + f, d, i, p))
+        beat += n * BPF
+    return out
+
+
+@pytest.mark.parametrize("d, count", [(-1600, 5), (-1499, 4), (-N - 1, 4), (-N, 4), (-20, 4), (-1, 4), (0, 4), (1, 4),
+                                      (N, 4), (N + 1, 4), (1500, 4)])
+def test_a_key_down_around_a_grid_step(arp, d, count):
+    """The transport rolling, a key down d frames from a grid step (6000) and up 4 steps after that step: the key's
+    note at once, then the grid's steps; a step less than a quarter step (1500 frames) after the key down is its
+    own (one period early, a frame, the same frame, a frame or a period late: 4 notes); earlier: that step too"""
+    out = run(arp, {6000 + d: [(b"\x90\x3c\x64", A)], 6000 * 5 - 10: [(b"\x80\x3c\x00", A)]}, 6 * 6000 // N + 4)
+    notes = notes_of(out)
+    assert [n[0] for n in notes] == [6000 + d] + [6000] * (count - 4) + [12000, 18000, 24000], notes
+    assert all(n[1] is not None for n in notes), "every note ends"
+
+
+@pytest.mark.parametrize("n", [256, 1024])
+def test_the_transport_starting_after_the_first_note(zmlib, n):
+    """Scenario 013: zynseq starts the transport and sends its first note in the same cycle; the arp client sees the
+    note while the transport doesn't roll yet (JACK applies a start at a later cycle: one or more periods), then the
+    transport at beat 0 on the note's frame (a few frames off: its ticks). The key held 8 steps: exactly 8 notes,
+    each ended, the 2nd..8th on the transport's sixteenths - for keys anywhere in a cycle, free beats of any phase,
+    the transport rolling 1..6 periods (up to 6144 frames, more than a step) after the note. Before: a step of the
+    free grid between the key and the start was a 9th note (the 2nd, 0.02-0.04 s after the first)"""
+    bad = []
+    for key in (3 * n, 3 * n + n // 3, 4 * n - 1):
+        for free0 in [95.0 + k * 0.0497 for k in range(5)]:
+            for delay in range(1, 7):
+                for skew in (-20, -1, 0, 1, 20):
+                    arp = zynmod.ArpCore(zmlib)
+                    out = run_free(arp, n, key, key + skew + 8 * 6000 - 30, free0, key // n + delay, skew)
+                    notes = notes_of(out)
+                    grid = [key + skew + 6000 * k for k in range(1, 8)]
+                    ok = len(notes) == 8 and all(x[1] is not None for x in notes)
+                    # (the steps after the start on the transport's grid; one started before it a step after the key)
+                    ok = ok and all(abs(x[0] - g) <= skew_tol(skew) for x, g in zip(notes[1:], grid))
+                    if not ok:
+                        bad.append((key, round(free0, 4), delay, skew, [x[0] - key for x in notes]))
+    assert not bad, f"{len(bad)} cases, e.g. {bad[:3]}"
+
+
+def skew_tol(skew):
+    return abs(skew) + 1
+
+
+def test_stopped_the_steps_follow_the_first_note(arp):
+    """The transport stopped (free running at any beat): a step after the key's note, not on the free beat's grid
+    (no transport to follow): a key at an odd beat plays its 8 steps evenly"""
+    out = run_free(arp, N, 1234, 1234 + 8 * 6000 - 30, 95.3777)
+    notes = notes_of(out)
+    # (a frame either way: the free beat is summed cycle by cycle, as the client's, its rounding on the frames' ceil)
+    assert len(notes) == 8 and all(abs(x[0] - (1234 + 6000 * k)) <= 1 for k, x in enumerate(notes)), notes
+    assert all(abs(x[1] - x[0] - 3000) <= 1 for x in notes)
+
+
+@pytest.mark.parametrize("jump_frames", [-30, -1, 1, 30])
+def test_a_reposition_while_rolling_repeats_no_step_and_drops_none(arp, jump_frames):
+    """zynseq repositions the transport at a tempo change (JACK: a cycle starting, then rolling, a few frames off):
+    the arp client sees a cycle not rolling and a relocation by the difference. Around a step (the cycle before it,
+    the step's, the one after): no step twice, none missed"""
+    for at in range(-3, 4):
+        a = zynmod.ArpCore(arp.lib)
+        out, beat = [], 0.0
+        rep = (6000 * 4) // N + at          # around the 5th step (frame 24000)
+        for c in range(9 * 6000 // N):
+            f0 = c * N
+            if c == rep:
+                a.set(rolling=False)        # starting
+            elif c == rep + 1:
+                a.set(rolling=True)
+                jump = jump_frames * BPF
+                a.relocate(beat + jump, jump)
+                beat += jump
+            ins = [(0, b"\x90\x3c\x64", A)] if c == 0 else []
+            ins += [(51000 - f0, b"\x80\x3c\x00", A)] if f0 <= 51000 < f0 + N else []
+            for f, d, i, p in a.process(ins, beat, BPF, N):
+                out.append((f0 + f, d, i, p))
+            beat += N * BPF
+        notes = notes_of(out)
+        assert len(notes) == 9 and all(x[1] is not None for x in notes), (at, [x[0] for x in notes])
+        steps = [x[0] for x in notes]
+        assert all(5000 < b - a_ < 7000 for a_, b in zip(steps, steps[1:])), (at, steps)
+
+
+def test_a_rate_change_while_playing_goes_on_at_the_new_rate(arp):
+    """1/16 to 1/8 while a key is held: the next step a step of the new rate later on its grid, not a silence
+    (before: the grid step's index kept for the new rate, its beat doubled)"""
+    out = []
+    for c in range(12 * 6000 // N):
+        f0 = c * N
+        if f0 <= 3 * 6000 + 100 < f0 + N:
+            arp.set(rate=2.0)
+        ins = [(0, b"\x90\x3c\x64", A)] if c == 0 else []
+        for f, d, i, p in arp.process(ins, f0 * BPF, BPF, N):
+            out.append((f0 + f, d, i, p))
+    steps = [x[0] for x in notes_of(out)]
+    assert steps[:6] == [0, 6000, 12000, 18000, 24000, 36000], steps
+
+
+@pytest.mark.parametrize("gate", [0.5, 1.0])
+def test_fast_retriggers_end_every_note(arp, gate):
+    """A key down and up again and again around the grid's steps and the notes' ends (the same frame as a step, as
+    the sounding note's end, one frame before or after, a key up and down on one frame): every note-on gets its
+    note-off with its id, never two at once, frames ascending"""
+    arp.set(gate=gate)
+    ev = {}
+    t = 100
+    for k, gap in enumerate([1, 0, 5999, 1, 2999, 3000, 3001, 6000, 6001, 1, 0, 0, 2, 256, 255, 1499, 1500, 1501]):
+        # a key up at t, the next key down gap frames later (0: the same frame, up first)
+        ev.setdefault(t, []).append((b"\x90\x3c\x64", 0x20000100 + k))
+        up = t + 700 + 37 * k
+        ev.setdefault(up, []).append((b"\x80\x3c\x00", 0x20000100 + k))
+        t = up + gap
+    out = run(arp, ev, (t + 2 * 6000) // N + 2)
+    notes = notes_of(out)
+    assert notes and all(x[1] is not None for x in notes), notes
+    downs = sorted(f for f, es in ev.items() for d, _ in es if d[0] == 0x90)
+    assert [x[0] for x in notes if x[0] in downs] == downs, "each key down (after all were up) plays at once"
+
+
 def test_other_messages_pass(arp):
     out = run(arp, {10: [(b"\xb0\x01\x40", 0), (b"\xe0\x00\x50", 0)]}, 2)
     assert [(f, d) for f, d, _, _ in out] == [(10, b"\xb0\x01\x40"), (10, b"\xe0\x00\x50")]

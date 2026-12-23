@@ -33,7 +33,7 @@ import ctypes
 import logging
 
 # zynmod.h
-ZYNMOD_VERSION = 16
+ZYNMOD_VERSION = 17
 MAX_SOURCES = 128
 MAX_CV_IN = 32
 MAX_ZM = 32
@@ -593,17 +593,18 @@ class ArpCore:
 
     SIZE = 4096     # (> sizeof(zm_arp))
 
-    def __init__(self, lib=None, mode="up", rate=4.0, octaves=1, gate=0.5, latch=False):
+    def __init__(self, lib=None, mode="up", rate=4.0, octaves=1, gate=0.5, latch=False, rolling=True):
         self.lib = lib or load_lib()
         self._buf = ctypes.create_string_buffer(self.SIZE)
         self.lib.zm_arp_init(ctypes.cast(self._buf, ctypes.c_void_p))
-        self.set(mode=mode, rate=rate, octaves=octaves, gate=gate, latch=latch)
+        self.set(mode=mode, rate=rate, octaves=octaves, gate=gate, latch=latch, rolling=rolling)
 
-    def set(self, mode=None, rate=None, octaves=None, gate=None, latch=None):
-        """The parameters: the first fields of zm_arp (int mode, double rate, int octaves, double gate, int latch)"""
+    def set(self, mode=None, rate=None, octaves=None, gate=None, latch=None, rolling=None):
+        """The parameters: the first fields of zm_arp (int mode, double rate, int octaves, double gate, int latch,
+        int rolling: the transport rolls, the steps on its grid; else a step after the first note)"""
         class Head(ctypes.Structure):
             _fields_ = [("mode", ctypes.c_int), ("rate", ctypes.c_double), ("octaves", ctypes.c_int),
-                        ("gate", ctypes.c_double), ("latch", ctypes.c_int)]
+                        ("gate", ctypes.c_double), ("latch", ctypes.c_int), ("rolling", ctypes.c_int)]
         h = Head.from_buffer(self._buf)
         if mode is not None:
             h.mode = ARP_MODES.index(mode) if isinstance(mode, str) else int(mode)
@@ -615,6 +616,8 @@ class ArpCore:
             h.gate = float(gate)
         if latch is not None:
             h.latch = 1 if latch else 0
+        if rolling is not None:
+            h.rolling = 1 if rolling else 0
 
     def relocate(self, beat, jump):
         """The transport jumped to beat (by jump beats): the steps go on on its grid"""

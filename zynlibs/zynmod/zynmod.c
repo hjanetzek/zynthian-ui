@@ -5442,6 +5442,7 @@ static int arp_process(jack_nframes_t nframes, void* arg) {
         a->core.octaves = (int)ad_load(&a->par[ZYNMOD_ARP_OCTAVES]);
         a->core.gate = ad_load(&a->par[ZYNMOD_ARP_GATE]);
         a->core.latch = ad_load(&a->par[ZYNMOD_ARP_LATCH]) != 0.0;
+        a->core.rolling = arp_tp.rolling;
         if (arp_tp.jump != 0.0)
             /* (the transport started or moved: the steps on its grid from here) */
             zm_arp_relocate(&a->core, arp_tp.beat, arp_tp.jump);

@@ -35,6 +35,26 @@ void zm_arp_init(zm_arp* a) {
     a->gate = 0.5;
     a->dir = 1;
     a->rnd = 0x9E3779B9u;
+    a->rolling = 1;
+}
+
+static double arp_rate(const zm_arp* a) {
+    return a->rate > 0.0 ? a->rate : 1.0;
+}
+
+/* The transport's next grid step after beat b, not one less than a quarter step after the last note played (that
+   note's own: a key down a little before the step, the free grid's step just before the transport started) */
+static double arp_grid_next(const zm_arp* a, double b) {
+    double rate = arp_rate(a);
+    double nb = (floor(b * rate + 1e-9) + 1.0) / rate;
+    if (nb - a->last_beat < 0.25 / rate)
+        nb += 1.0 / rate;
+    return nb;
+}
+
+/* The step after one at beat b: on the transport's grid while it rolls, else a step later */
+static double arp_after(const zm_arp* a, double b) {
+    return a->rolling ? arp_grid_next(a, b) : b + 1.0 / arp_rate(a);
 }
 
 /* The pattern: (index into held, octave) per position. Up / down / random by key (ties: arrival), as played by
@@ -156,7 +176,8 @@ static int arp_step(zm_arp* a, uint32_t frame, double b, zm_arp_ev* out, int n, 
     a->out_key = (uint8_t)(h->key + 12 * p.oct[i]);
     a->out_chan = h->chan;
     a->out_id = a->counter;
-    double rate = a->rate > 0.0 ? a->rate : 1.0;
+    a->last_beat = b;
+    double rate = arp_rate(a);
     double gate = a->gate < 0.05 ? 0.05 : a->gate > 1.0 ? 1.0 : a->gate;
     /* (a full gate ends just before the next step's note on) */
     a->out_off_beat = b + gate / rate - (gate >= 1.0 ? 1e-9 : 0.0);
@@ -178,9 +199,14 @@ static int arp_any_down(const zm_arp* a) {
 }
 
 void zm_arp_relocate(zm_arp* a, double beat, double jump) {
-    double rate = a->rate > 0.0 ? a->rate : 1.0;
-    if (a->playing)
-        a->next_step = (int64_t)floor(beat * rate + 1e-9) + 1;
+    a->last_beat += jump;
+    if (a->playing) {
+        if (a->rolling)
+            a->next_beat = arp_grid_next(a, beat);
+        else
+            a->next_beat += jump;
+        a->grid_rolling = a->rolling;
+    }
     if (a->out_on)
         a->out_off_beat += jump;
 }
@@ -207,13 +233,19 @@ static uint32_t arp_frame_of(double beat, double beat0, double bpf, uint32_t nfr
 int zm_arp_process(zm_arp* a, const zm_arp_ev* in, int n_in, double beat0, double bpf, uint32_t nframes,
                    zm_arp_ev* out, int max) {
     int n = 0, k = 0;
-    double rate = a->rate > 0.0 ? a->rate : 1.0;
+    if (a->playing && a->rolling != a->grid_rolling) {
+        /* the transport started without a jump (a start, the arp's beat already the transport's): its grid from here;
+           stopped: the steps go on a step apart */
+        if (a->rolling)
+            a->next_beat = arp_grid_next(a, beat0);
+        a->grid_rolling = a->rolling;
+    }
     while (1) {
         uint32_t fi = k < n_in ? in[k].frame : nframes;
         if (fi >= nframes && k < n_in)
             fi = nframes - 1;   /* (late input: at the cycle's end) */
         uint32_t fo = a->out_on ? arp_frame_of(a->out_off_beat, beat0, bpf, nframes) : nframes;
-        uint32_t fs = a->playing ? arp_frame_of((double)a->next_step / rate, beat0, bpf, nframes) : nframes;
+        uint32_t fs = a->playing ? arp_frame_of(a->next_beat, beat0, bpf, nframes) : nframes;
         uint32_t t = fo < fi ? fo : fi;
         t = fs < t ? fs : t;
         if (t >= nframes && k >= n_in)
@@ -244,12 +276,11 @@ int zm_arp_process(zm_arp* a, const zm_arp_ev* in, int n_in, double beat0, doubl
                 if (!a->playing) {
                     a->playing = 1;
                     a->pos = 0;
-                    a->next_step = (int64_t)floor(b * rate + 1e-9) + 1;
+                    n = arp_step(a, t, b, out, n, max);
                     /* (a key down just before a grid step, e.g. the sequencer's note on the grid a little early
                        on the transport's quantised ticks: that step is this one, not a second note) */
-                    if ((double)a->next_step / rate - b < 0.25 / rate)
-                        ++a->next_step;
-                    n = arp_step(a, t, b, out, n, max);
+                    a->next_beat = arp_after(a, b);
+                    a->grid_rolling = a->rolling;
                 }
             } else if (type == 0x80 || type == 0x90) {
                 int found = -1;
@@ -293,12 +324,12 @@ int zm_arp_process(zm_arp* a, const zm_arp_ev* in, int n_in, double beat0, doubl
             continue;
         }
         if (a->playing && fs == t) {
+            double sb = a->next_beat;
             n = arp_step(a, t, b, out, n, max);
-            ++a->next_step;
+            a->next_beat = arp_after(a, sb);   /* (from the step's own beat: no drift by the frames' rounding) */
             /* (a stalled transport: no catching up on the steps missed) */
-            double nb = (double)a->next_step / rate;
-            if (nb < b)
-                a->next_step = (int64_t)floor(b * rate + 1e-9) + 1;
+            if (a->next_beat <= b)
+                a->next_beat = arp_after(a, b);
             continue;
         }
         break;

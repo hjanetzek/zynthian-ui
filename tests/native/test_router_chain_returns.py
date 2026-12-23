@@ -233,8 +233,9 @@ def test_zm_arp_on_a_midi_chain_gives_each_note_its_exact_parent(router, chains)
     """The user's case: ZM Arp the MIDI tool of a MIDI-only chain (SRC) feeding an instrument chain (DST, stage 1).
     The arp reads SRC's zmop ring (the held notes' router ids) and gives its notes to the chain return by its ring:
     in DST's ring every arp note has its own id (origin 5, ZM Arp's) and the held note it plays as parent; two held
-    notes alternate. At 120 BPM, 1/16: notes held a beat (half a second) play the first note at once and one per
-    sixteenth of the arp's grid until the keys go up: 4 or 5 (the grid's phase against the key-down is free)"""
+    notes alternate. At 120 BPM, 1/16: notes held 3.5 sixteenths play the first note at once and one per sixteenth
+    after it (the test's transport is stopped: the arp's steps a sixteenth apart from the key down) until the keys
+    go up: 4"""
     from tests.native.support import lib_path, missing_lib_reason
     reason = missing_lib_reason("zynmod")
     if reason:
@@ -250,15 +251,15 @@ def test_zm_arp_on_a_midi_chain_gives_each_note_its_exact_parent(router, chains)
         connect(router, f"{arp.jackname}_out", f"ZynMidiReturn1:ch{SRC}_in")
         router.rec.clear()
         start = router.runner.frame_time + 512
-        router.src.schedule([(start, on(60)), (start + 1, on(64)), (start + 24000, off(60)), (start + 24001, off(64))])
+        router.src.schedule([(start, on(60)), (start + 1, on(64)), (start + 21000, off(60)), (start + 21001, off(64))])
         router.runner.run(24000 + 8192)
         held = [r for r in records(readers[SRC]) if r[0][0] & 0xF0 == NOTE_ON]
         a, b = held[0][1], held[1][1]
         dst = records(readers[DST])
         notes = [r for r in dst if r[0][0] & 0xF0 == NOTE_ON and r[0][2]]
-        assert len(notes) in (4, 5), [r[0] for r in dst]
-        assert [r[0][1] for r in notes] == [60, 64, 60, 64, 60][:len(notes)]
-        assert [r[2] for r in notes] == [a, b, a, b, a][:len(notes)], "each arp note's parent: the exact held note"
+        assert len(notes) == 4, [r[0] for r in dst]
+        assert [r[0][1] for r in notes] == [60, 64, 60, 64]
+        assert [r[2] for r in notes] == [a, b, a, b], "each arp note's parent: the exact held note"
         assert all(r[1] >> 28 == 5 for r in notes) and len({r[1] for r in notes}) == len(notes)
         assert all(r[0][0] & 0x0F == 3 for r in dst if r[0][0] < 0xF0), "the destination's channel"
         offs_ = [r for r in dst if r[0][0] & 0xF0 == NOTE_OFF or (r[0][0] & 0xF0 == NOTE_ON and not r[0][2])]

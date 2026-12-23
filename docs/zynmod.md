@@ -815,11 +815,22 @@ selector (one per voice) is a separate idea.
 - **The core** (`zynmod_arp.{h,c}`, plain C, `zm_arp_process`): modes up, down, up-down (the ends once), random, as
   played; a rate in steps per beat on the transport's beat grid (1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32); 1-4 octaves
   (octave-major: the notes, then an octave up); gate 5-100 % of a step; latch (released keys stay until a new key
-  after all were up). The first note plays at once when the first key goes down, the next ones on the grid (a grid
-  step less than a quarter step after the key down is the key down's own: the sequencer's notes come a little early
-  on the transport's quantised ticks); a note held two beats at 1/16 and 120 BPM plays 8 (tests). A transport jump
-  (the sequencer starting at beat 0 while the arp ran free at beat 95) moves its grid (`zm_arp_relocate`). Other
-  channel messages pass at their frames.
+  after all were up). The first note plays at once when the first key goes down, the next ones on a grid: the
+  transport's beat grid while it rolls (`zm_arp.rolling`, set by the client each cycle); while it doesn't (stopped,
+  starting) a step after the first note, the key down's own grid. A grid step less than a quarter step after the last
+  note played is that note's own (the key down's: the sequencer's notes come a little early on the transport's
+  quantised ticks; a free step just before the transport started or repositioned); a note held two beats at 1/16 and
+  120 BPM plays 8 (tests). A transport jump (the sequencer starting at beat 0 while the arp ran free at beat 95)
+  moves its grid (`zm_arp_relocate`). The steps are kept as beats (`next_beat`): a rate change goes on at the new
+  rate from the next step. Other channel messages pass at their frames.
+- **Why the free grid starts at the key (2026-12-23, scenario 013's ninth note):** zynseq starts the transport and
+  sends its first note in the same cycle; JACK applies the start a cycle or more later (PipeWire: up to a few
+  periods), so the arp sees the note while the transport is stopped. On the free-running beat's grid the next step
+  came anywhere up to a step later, and when it came before the transport rolled it was a second note 0.02-0.04 s
+  after the first, then the transport's grid (8 % of the runs on PipeWire x86_64). A step after the key down agrees
+  with the transport's grid (the key down is the transport's beat 0), and the relocation's step a quarter step after
+  the last note is that note's own. ABI 17 (the `zm_arp` fields: `rolling`, `next_beat`, `last_beat`,
+  `grid_rolling` for `next_step`; zynmod.py `ArpCore(rolling=)`).
 - **The JACK client** `zynmod_arp` (opened with the first arp; `zynmod_arp_add/remove/set_param/set_input_ring/
   get_ring/info`): per arp `arp<slot>_in`, `arp<slot>_out` and an output ring (zynring v2 of `zynring_midi`). Its
   own client so it runs **before** the router's return stages and the expanders in the cycle (`ZynMidiRouter →

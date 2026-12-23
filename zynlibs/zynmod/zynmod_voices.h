@@ -11,10 +11,14 @@
  *
  * - ZM_ALLOC_MONO: one voice, last-note priority, legato (a mono modulation chain).
  * - ZM_ALLOC_POLY: N voices (the MPE expander, design §4.2: one MPE member channel per voice).
- *   A note takes the oldest free voice (released longest ago; never used counts as oldest); with
- *   none free it steals the voice whose note started first (held or sustained alike). This is the
- *   order of synths that allocate "oldest released, then oldest held" (AMYX), so with the same
- *   voice count the expander's voices and the synth's stay together. The sustain pedal keeps released keys'
+ *   A voice released by its note off is "releasing" (ZM_VS_RELEASED: the synth's voice may still
+ *   sound) until it ends (zm_alloc_end: the synth's note end, CLAP's NOTE_END, or the expander's
+ *   release time; ZM_VS_ENDED). A note takes the oldest free voice (idle or ended; never used counts as
+ *   oldest, then released longest ago), else the oldest releasing one (released longest ago; its ON
+ *   says "releasing"), else it steals the voice whose note started first (held or sustained alike).
+ *   This is the order of synths that allocate "oldest released, then oldest held" (AMYX), so with the
+ *   same voice count the expander's voices and the synth's stay together; with the synth's note ends
+ *   a voice whose sound goes on isn't taken while another is silent. The sustain pedal keeps released keys'
  *   voices busy (their gates open) until it lifts. Option ZM_ALLOC_LEGATO: a steal is legato (the
  *   modulators don't restart) and a voice whose note is released takes the newest stolen note
  *   still held (legato), as the mono allocator returns to a held note. docs/zynmod.md "MPE
@@ -83,7 +87,9 @@ enum { ZM_XD_BEND = 0, ZM_XD_PRESSURE = 1, ZM_XD_TIMBRE = 2, ZM_XD_MASTER = 3 };
 /* CC74's resting value (timbre: the centre) */
 #define ZM_TIMBRE_REST (64.0 / 127.0)
 /* A poly voice's state */
-enum { ZM_VS_IDLE = 0, ZM_VS_HELD = 1, ZM_VS_SUSTAINED = 2, ZM_VS_RELEASED = 3 };
+enum { ZM_VS_IDLE = 0, ZM_VS_HELD = 1, ZM_VS_SUSTAINED = 2,
+       ZM_VS_RELEASED = 3,              /* releasing: its note off came, its sound may go on (until zm_alloc_end) */
+       ZM_VS_ENDED = 4 };               /* released and ended: free */
 
 typedef struct {
     uint8_t kind;                        /* ZM_VEV_* */
@@ -96,6 +102,7 @@ typedef struct {
     uint8_t rvel;                        /* OFF, KEYUP: the release velocity (the note off's; 64 without one:
                                             a note on with velocity 0, steals, all notes off, a restart) */
     uint8_t dim;                         /* EXPR: ZM_XD_* (+ ZM_XD_MASTER) */
+    uint8_t releasing;                   /* poly ON: the voice was releasing (not ended: its sound may go on) */
     uint32_t id;                         /* ON, OFF, KEYUP: the note's id (a stand-in for a note on without one) */
     double x;                            /* EXPR: bend in bend ranges (-1..1: the member channel's range),
                                             pressure 0..1, timbre (CC74) 0..1 */
@@ -154,5 +161,7 @@ int zm_alloc_voice_of_key(const zm_allocator* a, uint8_t chan, uint8_t note);
 int zm_alloc_voice_of_id(const zm_allocator* a, uint32_t id);
 /* Poly: a voice's state (ZM_VS_*) */
 int zm_alloc_voice_state(const zm_allocator* a, int voice);
+/* Poly: a releasing voice ended (the synth's note end, or the release time): free. 1 if it was releasing, else 0 */
+int zm_alloc_end(zm_allocator* a, int voice);
 
 #endif

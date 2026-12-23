@@ -33,7 +33,7 @@ import ctypes
 import logging
 
 # zynmod.h
-ZYNMOD_VERSION = 15
+ZYNMOD_VERSION = 16
 MAX_SOURCES = 128
 MAX_CV_IN = 32
 MAX_ZM = 32
@@ -56,8 +56,14 @@ MAX_REDUCED = 32
 MPE_PITCH, MPE_PRESSURE, MPE_CC = range(3)
 REDUCE = {"last": 0, "max": 1, "sum": 2, "mean": 3}
 # expander parameters (zynmod.h ZYNMOD_EP_*)
-EXP_PARAMS = ("voices", "legato", "bend_range", "in_bend_range", "in_mpe_bend_range", "input", "step", "tail_ms",
-              "master_bend_range", "send_bend", "repeat", "tool_notes")
+EXP_PARAMS = ("voices", "legato", "bend_range", "in_bend_range", "in_mpe_bend_range", "input", "step", "release_ms",
+              "master_bend_range", "send_bend", "repeat", "tool_notes", "note_ends", "choke")
+# a note end's kind (zynmod.h ZYNMOD_END_*): the synth ended the voice, none came in time, ends were lost
+END_KINDS = {"plugin": 0, "timeout": 1, "lost": 2}
+# with note_ends a releasing voice ends this long after its note off at the latest (ZYNMOD_END_CAP_MS)
+END_CAP_MS = 5000
+# a poly voice's state (zynmod_voices.h ZM_VS_*)
+VS_IDLE, VS_HELD, VS_SUSTAINED, VS_RELEASED, VS_ENDED = range(5)
 EXP_INPUT = {"auto": 0, "plain": 1, "mpe": 2, "mpe_upper": 3, "mpe_both": 4}
 # how an expander or a MIDI input reads a router output ring (zynmod.h ZYNMOD_RING_*)
 RING_NONE, RING_INPUT, RING_PAIR = 0, 1, 2
@@ -362,15 +368,18 @@ class ExpanderStats(ctypes.Structure):
                 ("voice_note", ctypes.c_int32 * 16), ("voice_state", ctypes.c_int32 * 16),
                 ("ring_mode", ctypes.c_int32), ("ring_resumed", ctypes.c_uint32), ("ring_read", ctypes.c_uint64),
                 ("ring_stale", ctypes.c_uint64), ("paired", ctypes.c_uint64), ("standins", ctypes.c_uint64),
-                ("port_extra", ctypes.c_uint64)]
+                ("port_extra", ctypes.c_uint64), ("ends_in", ctypes.c_uint64), ("end_timeouts", ctypes.c_uint64),
+                ("ends_unmatched", ctypes.c_uint64), ("ends_held", ctypes.c_uint64), ("ends_dropped", ctypes.c_uint64),
+                ("ends_lost", ctypes.c_uint64), ("ended_by_time", ctypes.c_uint64), ("chokes", ctypes.c_uint64),
+                ("releasing_taken", ctypes.c_uint64)]
 
 
 class VoiceEventC(ctypes.Structure):
-    """zm_voice_event (10 bytes, the note id at 12, the double x at 16: 24)"""
+    """zm_voice_event (11 bytes, the note id at 12, the double x at 16: 24)"""
     _fields_ = [("kind", ctypes.c_uint8), ("voice", ctypes.c_uint8), ("note", ctypes.c_uint8),
                 ("velocity", ctypes.c_uint8), ("legato", ctypes.c_uint8), ("chan", ctypes.c_uint8),
                 ("value", ctypes.c_uint8), ("steal", ctypes.c_uint8), ("rvel", ctypes.c_uint8),
-                ("dim", ctypes.c_uint8), ("id", ctypes.c_uint32), ("x", ctypes.c_double)]
+                ("dim", ctypes.c_uint8), ("releasing", ctypes.c_uint8), ("id", ctypes.c_uint32), ("x", ctypes.c_double)]
 
 
 RT_PROBE = ctypes.CFUNCTYPE(None, ctypes.c_int)
@@ -420,6 +429,7 @@ def bind_lib(lib):
         "zynmod_expander_get_param": (dbl, [i32, i32]),
         "zynmod_expander_send_mcm": (None, [i32]),
         "zynmod_expander_info": (i32, [i32, ctypes.POINTER(ExpanderStats)]),
+        "zynmod_expander_note_end": (i32, [i32, i32, i32, i32]),
         "zynmod_set_lane_ring": (i32, [ctypes.c_void_p]),
         "zynmod_expander_set_ring": (i32, [i32, ctypes.c_void_p, i32]),
         "zynmod_midi_in_set_ring": (i32, [i32, ctypes.c_void_p]),
@@ -836,6 +846,11 @@ class Renderer:
         res["voice_note"] = list(st.voice_note)[:st.voices]
         res["voice_state"] = list(st.voice_state)[:st.voices]
         return res
+
+    def expander_note_end(self, slot, chan, key, kind="plugin"):
+        """A voice's end as the synth reports it (any thread, lock-free): the MIDI channel the expander played it on (its
+        member channel) and key; kind END_KINDS' ("lost": every releasing voice ends). True if queued"""
+        return self.lib.zynmod_expander_note_end(int(slot), int(chan), int(key), END_KINDS.get(kind, kind)) == 0
 
     def set_lane_ring(self, ring):
         """The clip lanes ring (zynseq's getLaneRing() address, a LaneRing; None detaches): 0, -1 another version"""

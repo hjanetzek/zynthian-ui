@@ -299,17 +299,28 @@ def lfo_setup(r, x, rate=3.0, retrigger=1, phase=0, shape=0, polarity=0):
     return z, s
 
 
-def python_voices(make_model, voices, frames, events, mpe=False, legato=False):
+def python_voices(make_model, voices, frames, events, mpe=False, legato=False, busy=None, release=0):
     """A Python model with N voices fed the expander's voice events (ExpanderInput) at their frames:
-    per voice its values at frames 0..frames-1 for each output"""
+    per voice its values at frames 0..frames-1 for each output. The releasing voices end at a cycle's start (N frames)
+    as the expander's (release_ms): release frames after their note off and when busy(model, voice, t) (its envelopes
+    at the last cycle's last frame t, None: idle) is False"""
     inp = zm.ExpanderInput(voices, legato, mpe)
     model = make_model(zm.PolyAllocator(voices))
     vals = {o: [[None] * frames for _ in range(voices)] for o in model.outputs}
+    released = {}
     for f in range(frames):
         t = f / RATE
+        a = inp.allocator
+        if f % N == 0:
+            for v in range(voices):
+                if a.voice_state(v) == zm.VS_RELEASED and f - released.get(v, 0) >= release and \
+                        not (f and busy and busy(model, v, (f - 1) / RATE)):
+                    a.end(v)
         for data in events.get(f, ()):
             for ev in inp.event(bytes(data)):
                 model.voice_event(ev, t)
+                if ev.kind == "off":
+                    released[ev.voice] = f
         for o in model.outputs:
             for v in range(voices):
                 vals[o][v][f] = model.value(o, t, v)
@@ -590,7 +601,7 @@ def test_reductions_for_mono_targets(offline):
 
 def test_expression_tail_and_no_traffic_when_idle(offline):
     r = offline
-    x = expander(r, voices=2, step=64, tail_ms=10)
+    x = expander(r, voices=2, step=64, release_ms=10)
     z, s = lfo_setup(r, x, rate=20.0)
     t = r.add_mpe_target(x, zynmod.MPE_PITCH, 0, linear_map(-12.0, 12.0), 0.0)
     r.add_binding(s, t, 0.2)
@@ -687,8 +698,8 @@ def replay(out, members, tail=True):
     return {ch: s for ch, s in sounding.items() if s}
 
 
-def order_rig(r, voices, legato=0, tail_ms=0):
-    x = expander(r, voices=voices, legato=legato, step=64, tail_ms=tail_ms)
+def order_rig(r, voices, legato=0, release_ms=0):
+    x = expander(r, voices=voices, legato=legato, step=64, release_ms=release_ms)
     z, s = lfo_setup(r, x, rate=7.0)
     t = r.add_mpe_target(x, zynmod.MPE_PITCH, 0, linear_map(-12.0, 12.0), 0.0)
     r.add_binding(s, t, 0.3)
@@ -722,20 +733,20 @@ ORDER_CASES = {
 }
 
 
-@pytest.mark.parametrize("tail_ms", [0, 10])
+@pytest.mark.parametrize("release_ms", [0, 10])
 @pytest.mark.parametrize("case", sorted(ORDER_CASES))
-def test_output_order_with_steals_in_one_period(offline, case, tail_ms):
+def test_output_order_with_steals_in_one_period(offline, case, release_ms):
     """Notes in one period with fewer voices than notes: every member channel's stream is causal (a
     note's on before its off), the expression of a note on right before it (after the stolen note's
     off), no note left hanging in a synth with more voices than the expander"""
     voices, legato, events = ORDER_CASES[case]
     r = offline
-    x = order_rig(r, voices, legato, tail_ms)
+    x = order_rig(r, voices, legato, release_ms)
     out, _ = run(r, x, 4, events={**events, **END})
     # the MCM first, before any expression or note at frame 0
     assert [d for _, d in out[:5]] == [b"\xb0\x65\x00", b"\xb0\x64\x06", bytes((0xB0, 6, voices)),
                                        b"\xb0\x65\x7f", b"\xb0\x64\x7f"]
-    assert replay(out, voices, tail=tail_ms > 0) == {}
+    assert replay(out, voices, tail=release_ms > 0) == {}
     assert r.expander_info(x)["dropped"] == 0
 
 
@@ -753,11 +764,11 @@ def test_output_order_the_report(offline):
 
 @pytest.mark.parametrize("voices", [1, 2, 3])
 @pytest.mark.parametrize("legato", [0, 1])
-@pytest.mark.parametrize("tail_ms", [0, 10])
-def test_output_order_random_streams(offline, voices, legato, tail_ms):
+@pytest.mark.parametrize("release_ms", [0, 10])
+def test_output_order_random_streams(offline, voices, legato, release_ms):
     """Random notes, sustain and all notes off, clustered on few frames of each period (several
     events per frame): causal per channel, nothing hanging at the end"""
-    rng = random.Random(1000 * voices + 10 * legato + tail_ms)
+    rng = random.Random(1000 * voices + 10 * legato + release_ms)
     stream = random_stream(rng, 240, chans=(0, 1, 2))
     events = {}
     for i, ev in enumerate(stream):
@@ -765,9 +776,9 @@ def test_output_order_random_streams(offline, voices, legato, tail_ms):
         f = cycle * N + rng.choice((0, 3, 3, 100, 100, 101, N - 1))
         events.setdefault(f, []).append(bytes(ev))
     r = offline
-    x = order_rig(r, voices, legato, tail_ms)
+    x = order_rig(r, voices, legato, release_ms)
     out, _ = run(r, x, 14, events={**events, 13 * N: [b"\xb0\x40\x00", b"\xb0\x7b\x00"]})
-    assert replay(out, voices, tail=tail_ms > 0) == {}
+    assert replay(out, voices, tail=release_ms > 0) == {}
     assert r.expander_info(x)["dropped"] == 0
 
 
@@ -775,7 +786,7 @@ def test_voice_count_change_mid_note_order(offline):
     """A voice count change while notes sound: their note offs, then the MCM, then the new notes'
     expression and notes on the new zone's channels; no expression on a channel the zone lost"""
     r = offline
-    x = order_rig(r, 3, tail_ms=10)
+    x = order_rig(r, 3, release_ms=10)
     out1, _ = run(r, x, 1, events={5: [ON(0, 60), ON(0, 62), ON(0, 64)]})
     r.set_expander_param(x, "voices", 1)
     out2, _ = run(r, x, 3, events={0: [ON(0, 67)], 10: [ON(0, 69)], 600: [OFF(0, 69)]})

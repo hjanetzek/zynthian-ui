@@ -295,7 +295,7 @@ def make_env(**params):
 @pytest.mark.parametrize("legato", [False, True])
 def test_per_voice_parity(offline, retrigger, legato):
     r = offline
-    x = expander(r, voices=4, legato=1 if legato else 0, tail_ms=0)
+    x = expander(r, voices=4, legato=1 if legato else 0, release_ms=0)
     params = dict(retrigger=retrigger, attack=0.003, decay=0.004, release=0.006, attack_curve=-0.5, key_track=0.3)
     z, s = env_voices(r, x, **params)
     r.commit()
@@ -303,13 +303,15 @@ def test_per_voice_parity(offline, retrigger, legato):
     cycles = 24
     events = chord_events(rng, cycles * N, chans=(0, 1))
     _, vals = run_x(r, x, cycles, events=events, sources=[s])
-    py = python_voices(make_env(**params), 4, cycles * N, events, legato=legato)
+    # (a voice whose envelope still releases isn't free: python_voices ends it as the expander does)
+    py = python_voices(make_env(**params), 4, cycles * N, events, legato=legato,
+                       busy=lambda m, v, t: m.busy(t, v))
     assert compare_voices(vals[s], py["out"]) > cycles * N
 
 
 def test_each_voice_its_own_envelope_and_a_steal_restarts_it(offline):
     r = offline
-    x = expander(r, voices=2, tail_ms=0)
+    x = expander(r, voices=2, release_ms=0)
     z, s = env_voices(r, x, attack=0.002, release=0.05, vel_amount=0.0)
     r.commit()
     a = int(0.002 * RATE)
@@ -327,7 +329,7 @@ def test_a_released_voice_is_rendered_until_its_envelope_is_idle(offline):
     whole release and ends at 0, then no more traffic; with a release shorter than the tail the tail
     holds as before"""
     r = offline
-    x = expander(r, voices=2, step=64, tail_ms=10)
+    x = expander(r, voices=2, step=64, release_ms=10)
     z, s = env_voices(r, x, attack=0.001, decay=0.001, sustain=1.0, release=0.2, release_curve=0.0,
                       vel_amount=0.0)
     t = r.add_mpe_target(x, zynmod.MPE_PRESSURE, 0, linear_map(0.0, 1.0), 0.0)
@@ -345,7 +347,7 @@ def test_a_released_voice_is_rendered_until_its_envelope_is_idle(offline):
 
 def test_a_release_shorter_than_the_tail_ends_its_changes(offline):
     r = offline
-    x = expander(r, voices=2, step=64, tail_ms=100)
+    x = expander(r, voices=2, step=64, release_ms=100)
     z, s = env_voices(r, x, attack=0.001, sustain=1.0, release=0.005, vel_amount=0.0)
     t = r.add_mpe_target(x, zynmod.MPE_PRESSURE, 0, linear_map(0.0, 1.0), 0.0)
     r.add_binding(s, t, 1.0, mode="set")

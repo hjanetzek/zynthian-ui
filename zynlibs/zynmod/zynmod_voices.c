@@ -247,18 +247,31 @@ static int poly_note_on(zm_allocator* a, uint8_t chan, uint8_t note, uint8_t vel
         for (int i; (i = stolen_of_key(a, key)) >= 0;)
             unsteal_at(a, i);
     }
-    /* the oldest free voice: released longest ago (never used: 0, the lowest index first) */
-    int best = -1;
+    /* the oldest free voice: idle or ended (never used: 0, the lowest index first; then released longest ago), else the
+       oldest releasing one (released longest ago) */
+    int best = -1, rel = -1;
     for (int i = 0; i < a->voice_count; ++i) {
-        if (a->v_state[i] != ZM_VS_IDLE && a->v_state[i] != ZM_VS_RELEASED)
+        int st = a->v_state[i];
+        if (st == ZM_VS_RELEASED) {
+            if (rel < 0 || a->v_off[i] < a->v_off[rel])
+                rel = i;
             continue;
-        uint32_t t = a->v_state[i] == ZM_VS_IDLE ? 0 : a->v_off[i];
+        }
+        if (st != ZM_VS_IDLE && st != ZM_VS_ENDED)
+            continue;
+        uint32_t t = st == ZM_VS_IDLE ? 0 : a->v_off[i];
         if (best < 0 || t < (a->v_state[best] == ZM_VS_IDLE ? 0 : a->v_off[best]))
             best = i;
     }
     if (best >= 0) {
         take(a, best, key, velocity, id);
         return pev(out, ZM_VEV_ON, best, key, velocity, 0, 0, id);
+    }
+    if (rel >= 0) {
+        take(a, rel, key, velocity, id);
+        pev(out, ZM_VEV_ON, rel, key, velocity, 0, 0, id);
+        out->releasing = 1;
+        return 1;
     }
     /* none free: steal the oldest note (held or sustained) */
     best = 0;
@@ -381,6 +394,13 @@ int zm_alloc_voice_of_id(const zm_allocator* a, uint32_t id) {
         if (sounds(a, v) && a->v_id[v] == id)
             return v;
     return -1;
+}
+
+int zm_alloc_end(zm_allocator* a, int voice) {
+    if (a->kind != ZM_ALLOC_POLY || voice < 0 || voice >= a->voice_count || a->v_state[voice] != ZM_VS_RELEASED)
+        return 0;
+    a->v_state[voice] = ZM_VS_ENDED;
+    return 1;
 }
 
 int zm_alloc_voice_state(const zm_allocator* a, int voice) {

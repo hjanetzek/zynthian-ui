@@ -51,7 +51,7 @@ extern "C" {
 #endif
 
 /* The ABI version the Python wrapper checks (zynmod.py ZYNMOD_VERSION) */
-#define ZYNMOD_VERSION 15
+#define ZYNMOD_VERSION 16
 
 /* Limits (all memory is allocated before the callback uses it) */
 #define ZYNMOD_MAX_SOURCES 128  /* source slots: 0..ZYNMOD_MAX_CV_IN-1 CV inputs, the others ZM outputs (96: eight
@@ -183,7 +183,10 @@ enum {
                                    1 plain, 2 MPE (lower zone), 3 MPE (upper zone), 4 MPE (both zones, 7 members
                                    each until an MCM says otherwise) */
     ZYNMOD_EP_STEP,             /* frames between a voice's expression updates (64): sent when it changed */
-    ZYNMOD_EP_TAIL_MS,          /* a released voice's expression goes on this long (3000) */
+    ZYNMOD_EP_RELEASE_MS,       /* the release time (500): a voice released by its note off is "releasing" (its
+                                   modulation goes on, a note takes it only when no voice is free) until this long
+                                   after its note off and until the ZM Envelopes following the expander are idle
+                                   for it; then it ended. With NOTE_ENDS the synth's note ends end it instead */
     ZYNMOD_EP_MASTER_BEND_RANGE,/* the synth's master-channel pitch bend range in semitones (MPE: 2) */
     ZYNMOD_EP_SEND_BEND,        /* != 0: the MCM is followed by RPN 0 (pitch bend sensitivity) on the master
                                    channel (MASTER_BEND_RANGE) and each member (BEND_RANGE): an external
@@ -195,6 +198,13 @@ enum {
     ZYNMOD_EP_TOOL_NOTES,       /* notes a MIDI tool made (their note-on has a parent: ZM Arp's): 0 their lanes' rest
                                    values; != 0 the parent's clip lanes, from the curve position at the note's start
                                    (the Q5 chain option "Notes from MIDI tools: follow the original note's lanes") */
+    ZYNMOD_EP_NOTE_ENDS,        /* != 0: the synth reports its voices' ends (a CLAP plugin's NOTE_END, through
+                                   zynmod_expander_note_end): a releasing voice ends at its note end (or
+                                   ZYNMOD_END_CAP_MS after its note off at the latest), not after RELEASE_MS */
+    ZYNMOD_EP_CHOKE,            /* != 0: a voice taken while it still sounds or is releasing (a steal) gets all sound
+                                   off (CC 120) on its member channel before the new note on: the synth's port takes
+                                   CLAP notes only, clapjack makes it a NOTE_CHOKE of that voice. 0: a steal's note
+                                   off only (CC 120 would cut more than the voice on a synth reading MIDI) */
     ZYNMOD_EP_COUNT
 };
 
@@ -214,7 +224,7 @@ typedef struct {
     uint32_t mcm_sent;              /* MPE configuration messages sent */
     uint32_t connected;             /* the output's connections (configuration side's last check) */
     int32_t voice_note[16];         /* the note sounding on each voice's channel (-1 none) */
-    int32_t voice_state[16];        /* ZM_VS_*: 0 idle, 1 held, 2 sustained, 3 released */
+    int32_t voice_state[16];        /* ZM_VS_*: 0 idle, 1 held, 2 sustained, 3 releasing, 4 ended */
     int32_t ring_mode;              /* its input: ZYNMOD_RING_NONE (the JACK port), _INPUT or _PAIR */
     uint32_t ring_resumed;          /* the router's watchdog had evicted its cursor (records lost), taken up again */
     uint64_t ring_read;             /* records read from the ring */
@@ -223,7 +233,23 @@ typedef struct {
     uint64_t standins;              /* notes without an id (a stand-in: a MIDI tool's own, chain-to-chain MIDI) */
     uint64_t port_extra;            /* ring mode: port events that weren't the ring's (another source feeding the
                                        expander's port, e.g. a chain source processor): played, notes with stand-ins */
+    uint64_t ends_in;               /* note ends taken from zynmod_expander_note_end (ZYNMOD_END_PLUGIN) */
+    uint64_t end_timeouts;          /* of which ZYNMOD_END_TIMEOUT (the synth sent none in time) */
+    uint64_t ends_unmatched;        /* ends of no note sent on that channel and key (an older one's, a stray) */
+    uint64_t ends_held;             /* ends of a note whose key was still held (it ends at its note off) */
+    uint64_t ends_dropped;          /* ends that didn't fit the queue (zynmod_expander_note_end returned -1) */
+    uint64_t ends_lost;             /* ZYNMOD_END_LOST posts (the synth's ends were lost: its releasing voices ended) */
+    uint64_t ended_by_time;         /* releasing voices ended by the release time (or ZYNMOD_END_CAP_MS) */
+    uint64_t chokes;                /* CC 120 sent for a steal (ZYNMOD_EP_CHOKE) */
+    uint64_t releasing_taken;       /* notes that took a releasing voice (none was free) */
 } zynmod_expander_stats;
+
+/* A note end's kind (zynmod_expander_note_end) */
+enum { ZYNMOD_END_PLUGIN = 0,   /* the synth ended the voice (CLAP NOTE_END) */
+       ZYNMOD_END_TIMEOUT = 1,  /* no note end came in time (clapjack: 2 s after the note off); the voice ends too */
+       ZYNMOD_END_LOST = 2 };   /* ends were lost (clapjack's "lost N"): every releasing voice ends */
+/* With ZYNMOD_EP_NOTE_ENDS a releasing voice ends this long after its note off at the latest (an end lost) */
+#define ZYNMOD_END_CAP_MS 5000
 
 /* How an expander or a MIDI input reads a router output ring (zynmod_expander_set_ring, zynmod_midi_in_set_ring) */
 enum { ZYNMOD_RING_NONE = 0,    /* not: the JACK port's events (no ids: stand-ins) */
@@ -398,6 +424,12 @@ void zynmod_expander_set_param(int slot, int param, double value);
 double zynmod_expander_get_param(int slot, int param);
 void zynmod_expander_send_mcm(int slot);
 int zynmod_expander_info(int slot, zynmod_expander_stats* out);
+/* A voice's end as the synth reports it (any thread, lock-free; a CLAP engine's reader thread with clapjack's
+   "#NOTE> end ID KEY CHAN plugin|timeout"): chan the MIDI channel the expander played it on (its member channel,
+   0..15), key its key; kind ZYNMOD_END_* (LOST: chan and key ignored). The callback takes it at its next cycle's
+   start: the oldest note sent on that channel and key without an end gets it; the voice's own note: a releasing
+   voice ends (free, its modulation stops), a held one ends at its note off. 0, -1 the queue is full or a bad slot */
+int zynmod_expander_note_end(int slot, int chan, int key, int kind);
 /* A ZM modulator's voices follow an expander (poly: per voice, its notes from the expander), -1:
    mono (its own MIDI input and mono allocator). MIDI CC modulators stay mono */
 int zynmod_zm_set_expander(int zm, int expander);

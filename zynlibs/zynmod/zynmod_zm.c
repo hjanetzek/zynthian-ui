@@ -109,6 +109,7 @@ void zm_state_init(zm_state* st) {
         st->nv[v].rvel = -1;
         st->nv[v].xin[ZM_XD_TIMBRE] = ZM_TIMBRE_REST;
         st->nv[v].xin[ZM_XD_MASTER + ZM_XD_TIMBRE] = ZM_TIMBRE_REST;
+        st->lane[v].hold_beat = NAN;
     }
 }
 
@@ -890,6 +891,7 @@ int zm_lanes_bipolar(const zm_state* st, int output) {
 /* LanesModel.start: a note-on's record (NULL: none, the rest values) at beat B; its curves from beat_on (NAN: B; a
    parent's note-on beat: a MIDI tool's note plays its parent's curves from where they are at B) */
 static void lanes_start(zm_state* st, zm_lane_voice* v, const zynlanes_record* r, double B, double beat_on) {
+    v->hold_beat = NAN;
     if (!r) {
         v->have = 0;
         return;
@@ -912,6 +914,8 @@ static void lanes_start(zm_state* st, zm_lane_voice* v, const zynlanes_record* r
 
 /* LanesModel.value: a voice's lanes at sample i (beat B) into o[] (NULL: not needed) */
 static inline void lanes_write(zm_state* st, zm_lane_voice* v, double B, uint32_t i, double* const* o) {
+    if (!isnan(v->hold_beat) && B > v->hold_beat)
+        B = v->hold_beat;     /* (its parent's life ended: the values there) */
     double steps = v->have ? (B - v->beat_on) * v->spb : 0.0;
     if (steps < 0.0)
         steps = 0.0;

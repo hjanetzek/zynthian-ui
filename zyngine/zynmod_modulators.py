@@ -187,11 +187,14 @@ class VoiceEvent:
     off's, RELEASE_VEL without one). "on", "off" and "keyup" carry the note's id (id: its own or the
     allocator's stand-in, ID_STANDIN | a counter; not part of key())."""
 
-    __slots__ = ("kind", "voice", "note", "velocity", "legato", "chan", "steal", "value", "rvel", "dim", "x", "id")
+    __slots__ = ("kind", "voice", "note", "velocity", "legato", "chan", "steal", "value", "rvel", "dim", "x", "id",
+                 "releasing")
 
     def __init__(self, kind, voice, note=None, velocity=None, legato=False, chan=0, steal=False, value=0,
-                 rvel=RELEASE_VEL, dim=0, x=0.0, id=0):
+                 rvel=RELEASE_VEL, dim=0, x=0.0, id=0, releasing=False):
         self.id = id
+        # poly "on": the voice was releasing (its note off came, its sound may go on: none was free)
+        self.releasing = releasing
         self.kind = kind
         self.voice = voice
         self.note = note
@@ -314,7 +317,8 @@ class MonoAllocator(VoiceAllocator):
 
 
 # Poly voice states (zynmod_voices.h ZM_VS_*)
-VS_IDLE, VS_HELD, VS_SUSTAINED, VS_RELEASED = range(4)
+# (VS_RELEASED: releasing, its sound may go on; VS_ENDED: released and ended, free)
+VS_IDLE, VS_HELD, VS_SUSTAINED, VS_RELEASED, VS_ENDED = range(5)
 POLY_MAX_VOICES = 16
 POLY_MAX_STOLEN = 32
 MONO_MAX_HELD = 128
@@ -327,9 +331,11 @@ ID_STANDIN = 3 << ID_ORIGIN_SHIFT
 class PolyAllocator(VoiceAllocator):
     """N voices (the MPE expander: one member channel per voice), notes keyed by their id (a note on
     without one gets a stand-in; a note off whose id no note has: the oldest note of its key, input
-    channel and note). A note takes the oldest free voice (released longest ago; never used counts as
-    oldest, the lowest index first); with none free it steals the voice whose note started first (held
-    or sustained alike): "oldest released, then oldest held", the order of synths such as AMYX, so the
+    channel and note). A voice released by its note off is releasing (VS_RELEASED) until end() (the synth's
+    note end or the expander's release time: VS_ENDED). A note takes the oldest free voice (idle or ended;
+    never used counts as oldest, the lowest index first, then released longest ago), else the oldest
+    releasing one (its "on" says releasing), else it steals the voice whose note started first (held or
+    sustained alike): "oldest released, then oldest held", the order of synths such as AMYX, so the
     expander's voices and the synth's stay together at the same voice count. A key that sounds again:
     a voice of its own (its note offs end its notes oldest first), with retrigger its voice restarts
     (one key one note). The sustain pedal keeps released keys' voices (gates open, "keyup") until it
@@ -417,11 +423,18 @@ class PolyAllocator(VoiceAllocator):
                 self._take(v, key, velocity, id)
                 return out + [self._ev("on", v, key, velocity, id=id)]
             self.stolen = [s for s in self.stolen if s[0] != key]
-        free = [i for i in range(self.voice_count) if self.v_state[i] in (VS_IDLE, VS_RELEASED)]
+        free = [i for i in range(self.voice_count) if self.v_state[i] in (VS_IDLE, VS_ENDED)]
         if free:
             best = min(free, key=lambda i: (0 if self.v_state[i] == VS_IDLE else self.v_off[i], i))
             self._take(best, key, velocity, id)
             return [self._ev("on", best, key, velocity, id=id)]
+        releasing = [i for i in range(self.voice_count) if self.v_state[i] == VS_RELEASED]
+        if releasing:
+            best = min(releasing, key=lambda i: (self.v_off[i], i))
+            self._take(best, key, velocity, id)
+            ev = self._ev("on", best, key, velocity, id=id)
+            ev.releasing = True
+            return [ev]
         best = min(range(self.voice_count), key=lambda i: (self.v_on[i], i))
         if self.legato and self.v_state[best] == VS_HELD:
             i = self._stolen_of_id(self.v_id[best])
@@ -497,6 +510,13 @@ class PolyAllocator(VoiceAllocator):
 
     def voice_state(self, voice):
         return self.v_state[voice] if 0 <= voice < self.voice_count else VS_IDLE
+
+    def end(self, voice):
+        """A releasing voice ended (the synth's note end, or the release time): free. True if it was releasing"""
+        if 0 <= voice < self.voice_count and self.v_state[voice] == VS_RELEASED:
+            self.v_state[voice] = VS_ENDED
+            return True
+        return False
 
 
 class ExpanderInput:

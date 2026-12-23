@@ -507,6 +507,8 @@ static inline uint32_t ring_rec_frame(ring_link* lk, const zynring_midi* r, uint
 #define XV ZYNMOD_ZM_MAX_VOICES
 #define X_MAX_VEV 512           /* voice events per cycle */
 #define X_MAX_XC 512            /* incoming expression changes per cycle */
+#define X_OQ 8                  /* notes per voice awaiting their note end (more: the oldest forgotten) */
+#define X_ENDQ 256              /* note ends queued per expander (zynmod_expander_note_end) */
 enum { XD_PITCH = 0, XD_PRESSURE = 1, XD_TIMBRE = 2, XD_IN = 3 };   /* the incoming dimensions */
 typedef struct {
     uint32_t frame;         /* in the cycle */
@@ -549,6 +551,15 @@ typedef struct {
     double ch_val[16][XD_IN];   /* the input channels' expression: bend (semitones), pressure, CC74 (0..1) */
     int midi_note[XV];      /* the note sounding on each member channel (its note off not sent yet), -1 */
     uint32_t v_parent[XV];  /* each voice's note's parent (a MIDI tool's note: ZM Arp's), 0 none */
+    int8_t v_pvoice[XV];    /* the voice playing that parent in this expander when the note started (its life: until
+                               the parent's voice ends), -1 none (a parent not played here: ZM Arp's held keys) */
+    /* note ends (ZYNMOD_EP_NOTE_ENDS, zynmod_expander_note_end): per voice the keys of the notes sent on its member
+       channel without an end yet, oldest first (the newest: the voice's own note while it plays) */
+    uint8_t oq_key[XV][X_OQ];
+    uint8_t oq_n[XV];
+    uint8_t v_end_held[XV]; /* the voice's own note ended while its key was held: it ends at its note off */
+    uint8_t v_ended[XV];    /* the timeline: a released voice ended (its modulation stops), until its next note on */
+    uint8_t v_end_at_off[XV];   /* the timeline: the voice's next note off ends it (v_end_held at the off) */
     /* the voices' timeline (the chunks follow the cycle's voice events) */
     int vstate[XV], vchan[XV], last_voice;
     uint64_t vrel[XV];      /* the frame its gate closed */
@@ -583,6 +594,18 @@ static _Atomic uint32_t xs_mcm[ZYNMOD_MAX_EXPANDERS], xs_seen[ZYNMOD_MAX_EXPANDE
 static _Atomic uint64_t xs_paired[ZYNMOD_MAX_EXPANDERS], xs_standins[ZYNMOD_MAX_EXPANDERS];
 /* ring mode: port events that weren't the ring's (another source into the expander's port) */
 static _Atomic uint64_t xs_port_extra[ZYNMOD_MAX_EXPANDERS];
+/* note ends (zynmod_expander_note_end): the counters, the queue (multi-producer: a slot claimed by CAS on its write
+   index, published by its sequence; the callback reads in order up to the first slot not published yet) */
+static _Atomic uint64_t xs_ends_in[ZYNMOD_MAX_EXPANDERS], xs_end_timeouts[ZYNMOD_MAX_EXPANDERS],
+    xs_ends_unmatched[ZYNMOD_MAX_EXPANDERS], xs_ends_held[ZYNMOD_MAX_EXPANDERS], xs_ends_dropped[ZYNMOD_MAX_EXPANDERS],
+    xs_ends_lost[ZYNMOD_MAX_EXPANDERS], xs_ended_time[ZYNMOD_MAX_EXPANDERS], xs_chokes[ZYNMOD_MAX_EXPANDERS],
+    xs_rel_taken[ZYNMOD_MAX_EXPANDERS];
+typedef struct {
+    _Atomic uint32_t seq;   /* its write index + 1 once written */
+    uint8_t chan, key, kind;
+} x_end_ev;
+static x_end_ev x_endq[ZYNMOD_MAX_EXPANDERS][X_ENDQ];
+static _Atomic uint32_t x_endq_w[ZYNMOD_MAX_EXPANDERS], x_endq_r[ZYNMOD_MAX_EXPANDERS];
 /* The MCM request the callback served last (exp_mcm_req's value; != it: one pending) */
 static _Atomic uint32_t xs_mcm_served[ZYNMOD_MAX_EXPANDERS];
 static _Atomic int32_t xs_voices[ZYNMOD_MAX_EXPANDERS], xs_mpe[ZYNMOD_MAX_EXPANDERS];
@@ -1604,6 +1627,11 @@ static void x_configure(rt_exp_state* x, int slot) {
     x->retrigger = x_par(slot, ZYNMOD_EP_REPEAT) != 0.0;
     zm_alloc_init_poly(&x->alloc, x->voices,
                        (x->legato ? ZM_ALLOC_LEGATO : 0) | (x->retrigger ? ZM_ALLOC_RETRIGGER : 0));
+    /* (the notes awaiting their ends are forgotten: the voices start over) */
+    memset(x->oq_n, 0, sizeof x->oq_n);
+    memset(x->v_end_held, 0, sizeof x->v_end_held);
+    for (int v = 0; v < XV; ++v)
+        x->v_pvoice[v] = -1;
 }
 
 static void x_reset(rt_exp_state* x, int slot) {
@@ -1618,6 +1646,7 @@ static void x_reset(rt_exp_state* x, int slot) {
     x_bend_ranges(x, slot);
     for (int v = 0; v < XV; ++v) {
         x->midi_note[v] = -1;
+        x->v_pvoice[v] = -1;
         x->in_val[v][XD_TIMBRE] = X_TIMBRE_REST;
         for (int d = 0; d < ZYNMOD_MPE_DIMS; ++d)
             x->last_sent[v][d] = -1;
@@ -1628,7 +1657,17 @@ static void x_reset(rt_exp_state* x, int slot) {
 /* The allocator's voice events of an input event at frame f: the member channels' notes (a note
    off with its release velocity: the event's rvel, X_RELEASE_VEL for a steal), the voices' incoming
    expression at a note on (its channel's), the poly modulators' events */
+/* A note sent on a voice's member channel awaits its end (note ends) */
+static void x_oq_push(rt_exp_state* x, int v, uint8_t key) {
+    if (x->oq_n[v] == X_OQ) {
+        memmove(x->oq_key[v], x->oq_key[v] + 1, X_OQ - 1);
+        x->oq_n[v]--;
+    }
+    x->oq_key[v][x->oq_n[v]++] = key & 0x7F;
+}
+
 static void x_note_events(rt_exp_state* x, int slot, uint32_t f, const zm_voice_event* ev, int k) {
+    int choke = x_par(slot, ZYNMOD_EP_CHOKE) != 0.0;
     for (int j = 0; j < k; ++j) {
         const zm_voice_event* e = &ev[j];
         int v = e->voice;
@@ -1641,6 +1680,12 @@ static void x_note_events(rt_exp_state* x, int slot, uint32_t f, const zm_voice_
             }
             if (e->kind == ZM_VEV_OFF && e->steal)
                 atomic_fetch_add_explicit(&xs_steals[slot], 1, memory_order_relaxed);
+            if (e->kind == ZM_VEV_OFF && x->v_end_held[v]) {
+                /* (its note ended while the key was held: the voice ends with its note off) */
+                x->v_end_held[v] = 0;
+                x->v_end_at_off[v] = 1;
+                zm_alloc_end(&x->alloc, v);
+            }
             x_vev(x, f, e);
         } else if (e->kind == ZM_VEV_ON) {
             int c = e->chan & 0x0F;
@@ -1649,8 +1694,18 @@ static void x_note_events(rt_exp_state* x, int slot, uint32_t f, const zm_voice_
             if (x->midi_note[v] >= 0)
                 /* (a legato return: the old note's off first) */
                 x_out3(x, slot, f, 0, (uint8_t)(0x80 | ch), (uint8_t)x->midi_note[v], X_RELEASE_VEL, 3);
+            if (e->releasing)
+                atomic_fetch_add_explicit(&xs_rel_taken[slot], 1, memory_order_relaxed);
+            if (choke && (e->steal || e->releasing) && !e->legato) {
+                /* the voice still sounds (a steal) or is releasing: all sound off on its member channel, a NOTE_CHOKE
+                   of that voice for a port taking CLAP notes only (clapjack), after its note off */
+                x_out3(x, slot, f, 0, (uint8_t)(0xB0 | ch), 120, 0, 3);
+                atomic_fetch_add_explicit(&xs_chokes[slot], 1, memory_order_relaxed);
+            }
             x_out3(x, slot, f, 2, (uint8_t)(0x90 | ch), e->note, e->velocity ? e->velocity : 1, 3);
             x->midi_note[v] = e->note;
+            x_oq_push(x, v, e->note);
+            x->v_end_held[v] = 0;
             x_vev(x, f, e);
             /* the note model's aftertouch: its channel's pressure (a new note starts at 0) */
             if (e->legato || x->ch_val[c][XD_PRESSURE] > 0.0)
@@ -1747,8 +1802,18 @@ static void x_input_event(rt_exp_state* x, int slot, uint32_t f, const uint8_t* 
                 x->alloc.options = opts;
             }
             for (int j = 0; j < k; ++j)
-                if (ev[j].kind == ZM_VEV_ON && ev[j].voice < XV)
-                    x->v_parent[ev[j].voice] = parent;
+                if (ev[j].kind == ZM_VEV_ON && ev[j].voice < XV) {
+                    int v = ev[j].voice;
+                    x->v_parent[v] = parent;
+                    /* the parent's voice here, if it plays in this expander (its life ends at its end) */
+                    x->v_pvoice[v] = -1;
+                    int follow = x_par(slot, ZYNMOD_EP_TOOL_NOTES) != 0.0;
+                    for (int u = 0; parent && follow && u < x->voices; ++u) {
+                        int su = x->alloc.v_state[u];
+                        if (u != v && x->alloc.v_id[u] == parent && su != ZM_VS_IDLE && su != ZM_VS_ENDED)
+                            x->v_pvoice[v] = (int8_t)u;
+                    }
+                }
             x_note_events(x, slot, f, ev, k);
             return;
         }
@@ -1990,6 +2055,107 @@ static void x_pair_expire(rt_exp_state* x, uint32_t nframes) {
     x->n_pend = j;
 }
 
+/* The voices whose ZM Envelope (one following the expander) isn't idle, as of the last chunk */
+static uint32_t x_env_busy(const table* t, int xi) {
+    uint32_t busy = 0;
+    for (int z = 0; z < t->n_zm; ++z)
+        if (t->zm[z].exp == xi && t->zm[z].kind == ZYNMOD_ZM_ENV)
+            busy |= rt_zm[t->zm[z].slot].env_busy;
+    return busy;
+}
+
+/* A releasing voice ends: free for the allocator, its modulation stops (the timeline) */
+static void x_end_voice(rt_exp_state* x, int v) {
+    if (zm_alloc_end(&x->alloc, v))
+        x->v_ended[v] = 1;
+}
+
+/* The release time and the cap in frames */
+static inline uint64_t x_ms_frames(double ms) {
+    return ms > 0.0 ? (uint64_t)(ms * rt_rate / 1000.0) : 0;
+}
+
+/* The cycle's note ends before its input (frame: the cycle's first): the ends the synth reported (the queue), then
+   the releasing voices whose release time is over (without NOTE_ENDS; with it the cap) */
+static void x_ends(const table* t, int xi, rt_exp_state* x, int slot, uint64_t frame) {
+    uint32_t r = atomic_load_explicit(&x_endq_r[slot], memory_order_relaxed);
+    for (;; ++r) {
+        x_end_ev* q = &x_endq[slot][r % X_ENDQ];
+        if (atomic_load_explicit(&q->seq, memory_order_acquire) != r + 1)
+            break;
+        int kind = q->kind, c = q->chan & 0x0F, key = q->key & 0x7F;
+        if (kind == ZYNMOD_END_LOST) {
+            atomic_fetch_add_explicit(&xs_ends_lost[slot], 1, memory_order_relaxed);
+            for (int v = 0; v < x->voices; ++v) {
+                x_end_voice(x, v);
+                /* (the older notes' ends may be among the lost ones: only the voice's own note waits) */
+                if (x->oq_n[v] > 1) {
+                    x->oq_key[v][0] = x->oq_key[v][x->oq_n[v] - 1];
+                    x->oq_n[v] = 1;
+                }
+                if (x->alloc.v_state[v] == ZM_VS_ENDED || x->alloc.v_state[v] == ZM_VS_IDLE)
+                    x->oq_n[v] = 0;
+            }
+            continue;
+        }
+        atomic_fetch_add_explicit(kind == ZYNMOD_END_TIMEOUT ? &xs_end_timeouts[slot] : &xs_ends_in[slot], 1,
+                                  memory_order_relaxed);
+        /* the voice of the member channel, the oldest note of the key sent there without an end */
+        int v = c - 1, i = -1;
+        if (v >= 0 && v < x->voices)
+            for (int j = 0; j < x->oq_n[v] && i < 0; ++j)
+                if (x->oq_key[v][j] == key)
+                    i = j;
+        if (i < 0) {
+            atomic_fetch_add_explicit(&xs_ends_unmatched[slot], 1, memory_order_relaxed);
+            continue;
+        }
+        int own = i == x->oq_n[v] - 1;
+        memmove(x->oq_key[v] + i, x->oq_key[v] + i + 1, (size_t)(x->oq_n[v] - i - 1));
+        x->oq_n[v]--;
+        if (!own)
+            continue;
+        int st = x->alloc.v_state[v];
+        if (st == ZM_VS_RELEASED)
+            x_end_voice(x, v);
+        else if (st == ZM_VS_HELD || st == ZM_VS_SUSTAINED) {
+            x->v_end_held[v] = 1;
+            atomic_fetch_add_explicit(&xs_ends_held[slot], 1, memory_order_relaxed);
+        }
+    }
+    atomic_store_explicit(&x_endq_r[slot], r, memory_order_release);
+    /* the release time (without the synth's ends; with them the cap) */
+    int ends = x_par(slot, ZYNMOD_EP_NOTE_ENDS) != 0.0;
+    uint64_t rel = x_ms_frames(ends ? (double)ZYNMOD_END_CAP_MS : x_par(slot, ZYNMOD_EP_RELEASE_MS));
+    uint32_t busy = ends ? 0 : x_env_busy(t, xi);
+    for (int v = 0; v < x->voices; ++v)
+        if (x->alloc.v_state[v] == ZM_VS_RELEASED && x->vstate[v] == ZM_VS_RELEASED && frame - x->vrel[v] >= rel &&
+            !((busy >> v) & 1u)) {
+            x_end_voice(x, v);
+            atomic_fetch_add_explicit(&xs_ended_time[slot], 1, memory_order_relaxed);
+        }
+}
+
+/* After the cycle's input: a note whose parent played in this expander follows the parent's curves during the
+   parent's life (until its voice ends, or takes another note), then its lanes hold their values there */
+static void x_parents(const table* t, int xi, rt_exp_state* x) {
+    for (int v = 0; v < x->voices; ++v) {
+        int u = x->v_pvoice[v];
+        if (u < 0)
+            continue;
+        int su = x->alloc.v_state[u];
+        if (x->alloc.v_id[u] == x->v_parent[v] && su != ZM_VS_IDLE && su != ZM_VS_ENDED)
+            continue;
+        x->v_pvoice[v] = -1;
+        for (int z = 0; z < t->n_zm; ++z)
+            if (t->zm[z].exp == xi && t->zm[z].kind == ZYNMOD_ZM_LANES) {
+                zm_lane_voice* lv = &rt_zm[t->zm[z].slot].lane[v];
+                if (isnan(lv->hold_beat))
+                    lv->hold_beat = rt_tp.beat;
+            }
+    }
+}
+
 /* The cycle's start: configuration changes, the MCM, the input through the allocator (frame: the cycle's first) */
 static void x_cycle_begin(const table* t, int xi, uint32_t nframes, uint64_t frame) {
     const t_exp* te = &t->exp[xi];
@@ -2068,6 +2234,7 @@ static void x_cycle_begin(const table* t, int xi, uint32_t nframes, uint64_t fra
             x_bend_ranges(x, slot);
         }
     }
+    x_ends(t, xi, x, slot, frame);
     const ring_link* lk = &x_link[slot];
     if (lk->ring && lk->mode == ZYNMOD_RING_INPUT) {
         /* the router's records (this cycle's, with their ids), merged with the port's events that aren't them (other
@@ -2132,6 +2299,7 @@ static void x_cycle_begin(const table* t, int xi, uint32_t nframes, uint64_t fra
     }
     if (offline)
         off_xin_n[slot] = 0;
+    x_parents(t, xi, x);
     atomic_store_explicit(&xs_voices[slot], x->voices, memory_order_relaxed);
     atomic_store_explicit(&xs_mpe[slot], x->input_mpe, memory_order_relaxed);
     for (int v = 0; v < XV; ++v) {
@@ -2147,17 +2315,16 @@ static void x_cycle_begin(const table* t, int xi, uint32_t nframes, uint64_t fra
 static void x_chunk_begin(const table* t, int xi, uint32_t o, uint32_t n, uint64_t frame) {
     const t_exp* te = &t->exp[xi];
     rt_exp_state* x = &rt_exp[te->slot];
-    double tail_ms = x_par(te->slot, ZYNMOD_EP_TAIL_MS);
-    uint64_t tail = tail_ms > 0.0 ? (uint64_t)(tail_ms * rt_rate / 1000.0) : 0;
+    /* a released voice's modulation goes on until it ends: the synth's note end (NOTE_ENDS: v_ended, the cap at the
+       latest), else the release time and its ZM Envelopes */
+    int ends = x_par(te->slot, ZYNMOD_EP_NOTE_ENDS) != 0.0;
+    uint64_t tail = x_ms_frames(ends ? (double)ZYNMOD_END_CAP_MS : x_par(te->slot, ZYNMOD_EP_RELEASE_MS));
     int voices = x->voices;
     int e = x->vev_pos;
     uint32_t sounding = 0, active = 0, evv = 0;
     /* the voices whose envelope (a ZM Envelope following the expander) hasn't finished: their
        release goes on past the tail (as of the last chunk: an envelope finishing ends it) */
-    uint32_t busy = 0;
-    for (int z = 0; z < t->n_zm; ++z)
-        if (t->zm[z].exp == xi && t->zm[z].kind == ZYNMOD_ZM_ENV)
-            busy |= rt_zm[t->zm[z].slot].env_busy;
+    uint32_t busy = ends ? 0 : x_env_busy(t, xi);
     x->n_cvev = 0;
     for (uint32_t i = 0; i < n; ++i) {
         uint32_t F = o + i;
@@ -2175,10 +2342,13 @@ static void x_chunk_begin(const table* t, int xi, uint32_t o, uint32_t n, uint64
                 x->vstate[v] = ZM_VS_HELD;
                 x->vchan[v] = ev->chan;
                 x->last_voice = v;
+                x->v_ended[v] = 0;
                 on |= 1u << v;
             } else if (ev->kind == ZM_VEV_OFF) {
                 x->vstate[v] = ZM_VS_RELEASED;
                 x->vrel[v] = frame + F;
+                x->v_ended[v] = x->v_end_at_off[v];
+                x->v_end_at_off[v] = 0;
             } else if (ev->kind == ZM_VEV_KEYUP) {
                 x->vstate[v] = ZM_VS_SUSTAINED;
             }
@@ -2186,7 +2356,9 @@ static void x_chunk_begin(const table* t, int xi, uint32_t o, uint32_t n, uint64
         for (int v = 0; v < voices; ++v) {
             int g = x->vstate[v] == ZM_VS_HELD || x->vstate[v] == ZM_VS_SUSTAINED;
             /* (a note on has its expression, also a note released at its own frame without a tail) */
-            int a = g || ((on >> v) & 1u) || (x->vstate[v] == ZM_VS_RELEASED && (frame + F - x->vrel[v] < tail || ((busy >> v) & 1u)));
+            int a = g || ((on >> v) & 1u) ||
+                    (x->vstate[v] == ZM_VS_RELEASED && !x->v_ended[v] &&
+                     (frame + F - x->vrel[v] < tail || ((busy >> v) & 1u)));
             x->gate[v][i] = (uint8_t)g;
             x->act[v][i] = (uint8_t)a;
             x->force[v][i] = (uint8_t)((on >> v) & 1u);
@@ -2702,8 +2874,10 @@ static void process_table(const table* t, uint32_t nframes, uint64_t frame) {
                sounding keep their place in their curves (LanesModel.relocate) */
             for (int z = 0; z < t->n_zm; ++z)
                 if (t->zm[z].kind == ZYNMOD_ZM_LANES)
-                    for (int v = 0; v < ZYNMOD_ZM_MAX_VOICES; ++v)
+                    for (int v = 0; v < ZYNMOD_ZM_MAX_VOICES; ++v) {
                         rt_zm[t->zm[z].slot].lane[v].beat_on += rt_tp.jump;
+                        rt_zm[t->zm[z].slot].lane[v].hold_beat += rt_tp.jump;   /* (NAN stays) */
+                    }
         }
     }
     for (int x = 0; x < t->n_exp; ++x)
@@ -3994,8 +4168,9 @@ const char* zynmod_midi_in_port(int slot) {
 static const double exp_defaults[ZYNMOD_EP_COUNT] = {
     [ZYNMOD_EP_VOICES] = 4.0,    [ZYNMOD_EP_LEGATO] = 0.0,  [ZYNMOD_EP_BEND_RANGE] = 48.0,
     [ZYNMOD_EP_IN_BEND_RANGE] = 2.0, [ZYNMOD_EP_IN_MPE_BEND_RANGE] = 48.0, [ZYNMOD_EP_INPUT] = 0.0,
-    [ZYNMOD_EP_STEP] = 64.0,     [ZYNMOD_EP_TAIL_MS] = 3000.0, [ZYNMOD_EP_MASTER_BEND_RANGE] = 2.0,
-    [ZYNMOD_EP_SEND_BEND] = 0.0, [ZYNMOD_EP_REPEAT] = 0.0, [ZYNMOD_EP_TOOL_NOTES] = 0.0};
+    [ZYNMOD_EP_STEP] = 64.0,     [ZYNMOD_EP_RELEASE_MS] = 500.0, [ZYNMOD_EP_MASTER_BEND_RANGE] = 2.0,
+    [ZYNMOD_EP_SEND_BEND] = 0.0, [ZYNMOD_EP_REPEAT] = 0.0, [ZYNMOD_EP_TOOL_NOTES] = 0.0,
+    [ZYNMOD_EP_NOTE_ENDS] = 0.0, [ZYNMOD_EP_CHOKE] = 0.0};
 
 static int slot_free_exp(int i) {
     return !exps[i].used && !exps[i].removed && !exps[i].zombie_gen;
@@ -4046,6 +4221,17 @@ int zynmod_expander_add(void) {
             atomic_store(&xs_paired[slot], 0);
             atomic_store(&xs_standins[slot], 0);
             atomic_store(&xs_port_extra[slot], 0);
+            atomic_store(&xs_ends_in[slot], 0);
+            atomic_store(&xs_end_timeouts[slot], 0);
+            atomic_store(&xs_ends_unmatched[slot], 0);
+            atomic_store(&xs_ends_held[slot], 0);
+            atomic_store(&xs_ends_dropped[slot], 0);
+            atomic_store(&xs_ends_lost[slot], 0);
+            atomic_store(&xs_ended_time[slot], 0);
+            atomic_store(&xs_chokes[slot], 0);
+            atomic_store(&xs_rel_taken[slot], 0);
+            /* (ends posted before are dropped: the callback's reader starts at the writer's index) */
+            atomic_store(&x_endq_r[slot], atomic_load(&x_endq_w[slot]));
             atomic_store(&x_link[slot].resumed, 0);
             atomic_store(&x_link[slot].read, 0);
             atomic_store(&x_link[slot].stale, 0);
@@ -4139,7 +4325,37 @@ int zynmod_expander_info(int slot, zynmod_expander_stats* out) {
     out->paired = atomic_load(&xs_paired[slot]);
     out->standins = atomic_load(&xs_standins[slot]);
     out->port_extra = atomic_load(&xs_port_extra[slot]);
+    out->ends_in = atomic_load(&xs_ends_in[slot]);
+    out->end_timeouts = atomic_load(&xs_end_timeouts[slot]);
+    out->ends_unmatched = atomic_load(&xs_ends_unmatched[slot]);
+    out->ends_held = atomic_load(&xs_ends_held[slot]);
+    out->ends_dropped = atomic_load(&xs_ends_dropped[slot]);
+    out->ends_lost = atomic_load(&xs_ends_lost[slot]);
+    out->ended_by_time = atomic_load(&xs_ended_time[slot]);
+    out->chokes = atomic_load(&xs_chokes[slot]);
+    out->releasing_taken = atomic_load(&xs_rel_taken[slot]);
     pthread_mutex_unlock(&cfg_lock);
+    return 0;
+}
+
+int zynmod_expander_note_end(int slot, int chan, int key, int kind) {
+    if (slot < 0 || slot >= ZYNMOD_MAX_EXPANDERS || kind < ZYNMOD_END_PLUGIN || kind > ZYNMOD_END_LOST)
+        return -1;
+    if (kind != ZYNMOD_END_LOST && (chan < 0 || chan > 15 || key < 0 || key > 127))
+        return -1;
+    uint32_t w = atomic_load_explicit(&x_endq_w[slot], memory_order_relaxed);
+    do {
+        if (w - atomic_load_explicit(&x_endq_r[slot], memory_order_acquire) >= X_ENDQ) {
+            atomic_fetch_add_explicit(&xs_ends_dropped[slot], 1, memory_order_relaxed);
+            return -1;
+        }
+    } while (!atomic_compare_exchange_weak_explicit(&x_endq_w[slot], &w, w + 1, memory_order_acq_rel,
+                                                    memory_order_relaxed));
+    x_end_ev* q = &x_endq[slot][w % X_ENDQ];
+    q->chan = (uint8_t)chan;
+    q->key = (uint8_t)key;
+    q->kind = (uint8_t)kind;
+    atomic_store_explicit(&q->seq, w + 1, memory_order_release);
     return 0;
 }
 
@@ -5104,6 +5320,9 @@ int zynmod_alloc_run(int kind, int voices, int options, const uint8_t* events, c
             k = zm_alloc_sustain(&a, d2 >= 64, ev);
         else if (type == 0xB0 && (d1 == 120 || d1 == 123))
             k = zm_alloc_all_off(&a, ev);
+        else if (st == 0xF4)
+            /* (not MIDI: voice d1's note end) */
+            zm_alloc_end(&a, d1);
         for (int j = 0; j < k && total < max_out; ++j)
             memcpy(&out[sizeof(zm_voice_event) * total++], &ev[j], sizeof(zm_voice_event));
     }

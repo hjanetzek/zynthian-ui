@@ -84,6 +84,7 @@ typedef struct {
 typedef struct {
     int have;                   /* a record was matched to its note (else the rest values) */
     double beat_on;             /* the renderer's beat at the note-on's frame */
+    double hold_beat;           /* NAN, else the curves hold their values from this beat on (a parent's life ended) */
     double spb, duration;       /* the pattern's steps per beat, the note's duration (steps) */
     uint8_t n[ZYNLANES_LANES];  /* breakpoints per lane */
     uint8_t stretch;            /* a bit per lane */

@@ -3,7 +3,8 @@ description: |
   The device's "MPE device" zone "auto": the router learns its zones from its own MPE configuration message. The
   device announces an upper zone of 7 members on channel 16 (RPN 6 = 7), then plays C4 on channel 15 and a master
   bend on channel 16. Modal's per-note "MPE controller input" zone "auto": the expander reads the same MCM. Expected
-  as 042: the note on a voice, the bend on the synth's master channel, input_mpe 2.
+  as 042: the note on a voice, the bend on the synth's master channel, input_mpe with the upper zone (bit 1; the
+  default lower zone, shrunk to 7 members by the MCM, may stay: 3).
 performance:
   tempo: 120
   active_chain: modal
@@ -37,6 +38,7 @@ expect:
   - {check: keys, capture: synth, expect: [C4]}
   - {check: notes_closed, capture: synth}
   - {check: values, capture: synth, note: {key: C4}, kind: cp, stat: last, eq: 70}
-  - {check: expander, chain: modal, field: input_mpe, delta: false, eq: 2}
+  - {check: expander, chain: modal, field: input_mpe, delta: false, in: [2, 3],
+     note_text: "the upper zone (bit 1); the lower zone may stay with 7 members (MPE: an upper zone of 7 shrinks the default lower zone of 15, it doesn't end it)"}
   - {check: messages, capture: synth, kind: bend, chan: 1, min: 1}
   - {check: voices_idle, chain: modal}

@@ -3012,6 +3012,9 @@ static void reset_slots(void) {
     memset(midis, 0, sizeof midis);
     memset(exps, 0, sizeof exps);
     memset(rt_exp, 0, sizeof rt_exp);
+    /* (the parents' curves of an earlier session: a renderer started again mustn't find them) */
+    memset(lane_cache, 0, sizeof lane_cache);
+    lane_cache_n = 0;
     memset(off_xin_n, 0, sizeof off_xin_n);
     memset(off_xout_n, 0, sizeof off_xout_n);
     for (int i = 0; i < OFF_CAPTURE; ++i) {

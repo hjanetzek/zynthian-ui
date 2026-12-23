@@ -2460,19 +2460,20 @@ class ModulationManager:
 
     def _expander_ring_mode(self, chain):
         """How a chain's expander reads its zmop's ring (the note-ids design §4.3): its input when nothing sits between
-        the zmop and the expander; paired with its port's notes when MIDI tools do, or other chains' MIDI comes in
-        too (it reaches the expander's port only)"""
+        the zmop and the expander; paired with its port's notes when MIDI tools do. Other chains' MIDI comes through
+        the zmop (its return stage, docs/architecture.md "Chain-to-chain MIDI"), so it is in the ring too; only where it
+        can't (zynautoconnect.direct_chain_inputs: a chain of chains too deep, a source without a zmop) it reaches
+        the expander's port alone, paired then"""
         from zynlibs.zynmod import zynmod
         if getattr(chain, "midi_slots", None):
             return zynmod.RING_PAIR
-        cid = getattr(chain, "chain_id", None)
         try:
-            chains = self.state_manager.chain_manager.chains.values()
-        except AttributeError:
-            chains = ()
-        for other in chains:
-            if other is not chain and cid in (getattr(other, "midi_out", None) or ()):
-                return zynmod.RING_PAIR
+            from zynautoconnect import zynthian_autoconnect as zac
+            direct = zac.direct_chain_inputs
+        except Exception:
+            direct = ()
+        if getattr(chain, "chain_id", None) in direct:
+            return zynmod.RING_PAIR
         return zynmod.RING_INPUT
 
     def _sync_router_rings(self, r):

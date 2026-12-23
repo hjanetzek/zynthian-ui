@@ -421,7 +421,8 @@ static void recordCycle(jack_nframes_t nNow) {
         for (; nIdx != nEnd; ++nIdx) {
             const zynring_midi* pRec = (const zynring_midi*)zynring_at(pRing, nIdx);
             g_nRecordRead.fetch_add(1, std::memory_order_relaxed);
-            if (pRec->size == 0)
+            if (pRec->size == 0 || (pRec->zmip >= RECORD_CHAIN_RETURN_ZMIP0 &&
+                                    pRec->zmip < RECORD_CHAIN_RETURN_ZMIP0 + RECORD_CHAIN_RETURN_ZMIPS))
                 continue;
             int64_t nPos = int64_t(zynring_frame_offset(pRec->frame, g_nRecordStartPosition)) -
                            int64_t(g_anRecordOffset[pRec->zmip].load(std::memory_order_relaxed));

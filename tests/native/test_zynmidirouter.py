@@ -55,7 +55,7 @@ def test_router_exposes_the_expected_jack_ports(router):
         client.close()
     assert ins == {f"dev{i}_in" for i in range(24)} | {"seq_in", "step_in", "ctrl_in"}
     assert outs == ({f"ch{i}_out" for i in range(16)} | {"mod_out", "step_out", "ctrl_out"}
-                    | {f"dev{i}_out" for i in range(24)})
+                    | {f"dev{i}_out" for i in range(24)} | {"sync_out"}), "sync_out: the return stages' order"
 
 
 # --- channel routing ------------------------------------------------------------------------------------

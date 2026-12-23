@@ -1387,6 +1387,171 @@ def chain_midi_input_ports(chain):
     return names
 
 
+# Chain-to-chain MIDI through the router (the note-ids design Q8, docs/architecture.md "Chain-to-chain MIDI"): a chain's
+# MIDI that feeds another chain comes back into the router as its chain return input (zmip_get_chain_index), and a
+# return stage (the JACK client ZynMidiReturn<stage>) gives it to the destination through the destination's zmop:
+# its channel, note range, transpose and filters apply, its notes keep their ids. A destination's stage is one more
+# than its sources' highest (ZMR_MAX_STAGES at most: a deeper chain of chains, or a source without a zmop, is
+# connected past the zmop as before)
+ZMR_MAX_STAGES = 4
+chain_return_stage = {}         # chain id -> its zmop's return stage (0: the router's own output)
+direct_chain_inputs = set()     # chain ids fed by another chain past their zmop (no stage: see above)
+_chain_return_routes = {}       # (destination zmop, source zmop) -> routed, as set in the router
+
+
+_zm_arp_rings = {}             # ("in", arp processor id) / ("chain", zmop) -> the ring set
+
+
+def chain_arp(chain):
+    """A chain's last MIDI tool if it is a ZM Arp alone in its slot (its output ring has the chain's notes with their
+    ids and parents), else None"""
+    slots = getattr(chain, "midi_slots", None) or ()
+    if not slots or len(slots[-1]) != 1:
+        return None
+    proc = slots[-1][0]
+    return proc if getattr(proc, "eng_code", None) == "ZA" else None
+
+
+def chain_arp_ring(chain):
+    """The output ring of a chain's last MIDI tool if it is a ZM Arp (chain_arp), None"""
+    proc = chain_arp(chain)
+    get = getattr(getattr(proc, "engine", None), "output_ring", None)
+    return (get() or None) if callable(get) else None
+
+
+def update_zm_arps(chains):
+    """The ZM Arps' rings (docs/zynmod.md "ZM Arp"): one as its chain's first MIDI tool reads the chain's zmop ring
+    (the input notes' ids), else its JACK input; one as a chain's last MIDI tool gives the chain's notes to the
+    router's chain return by its ring (ids and parents). Changes only"""
+    want = {}
+    for chain in chains.values():
+        iz = getattr(chain, "zmop_index", None)
+        slots = getattr(chain, "midi_slots", None) or ()
+        for i, slot in enumerate(slots):
+            for proc in slot:
+                if getattr(proc, "eng_code", None) != "ZA":
+                    continue
+                ring = None
+                if i == 0 and iz is not None and iz >= 0:
+                    ring = lib_zyncore.zmop_get_out_ring(iz) or None
+                want[("in", proc.id)] = (proc, ring)
+        if iz is not None and iz >= 0:
+            want[("chain", iz)] = (None, chain_arp_ring(chain))
+    for key, (proc, ring) in want.items():
+        if _zm_arp_rings.get(key, "unset") == ring:
+            continue
+        if key[0] == "in":
+            proc.engine.set_input_ring(ring)
+        elif lib_zyncore.zmip_set_chain_ring(key[1], ring) != 0:
+            logger.warning(f"The router refused ZM Arp's ring for chain zmop {key[1]}")
+            continue
+        _zm_arp_rings[key] = ring
+    for key in [k for k in _zm_arp_rings if k not in want]:
+        if key[0] == "chain":
+            lib_zyncore.zmip_set_chain_ring(key[1], None)
+        del _zm_arp_rings[key]
+
+
+def chain_midi_sources(chains):
+    """For each chain id, the chain ids whose MIDI goes to it: their MIDI outputs to chains, the processors' own
+    ports mapped to a chain (Anton's port map)"""
+    feeds = {cid: set() for cid in chains}
+    for sid, chain in chains.items():
+        for out in getattr(chain, "midi_out", None) or ():
+            if isinstance(out, int) and out in feeds and out != sid:
+                feeds[out].add(sid)
+    for proc in list(chain_manager.processors.values()):
+        get_routes = getattr(getattr(proc, "engine", None), "get_midi_port_routes", None)
+        if not callable(get_routes):
+            continue
+        try:
+            routes = get_routes()
+        except Exception:
+            continue
+        for _src, kind, arg in routes:
+            sid = getattr(proc, "chain_id", None)
+            if kind == "to-chain" and arg in feeds and sid in chains and sid != arg:
+                feeds[arg].add(sid)
+    return feeds
+
+
+def _has_zmop(chain):
+    iz = getattr(chain, "zmop_index", None)
+    return iz is not None and iz >= 0
+
+
+def chain_return_port(dst_chain, src_chain):
+    """The return stage input a source chain's MIDI to a destination chain goes to, None: past the destination's
+    zmop (its first processors, as before)"""
+    stage = chain_return_stage.get(getattr(dst_chain, "chain_id", None), 0)
+    if not stage or not _has_zmop(src_chain):
+        return None
+    return f"ZynMidiReturn{stage}:ch{src_chain.zmop_index}_in"
+
+
+def update_chain_returns():
+    """The return stages of the chains fed by other chains and the chain return routes in the router; a staged
+    chain's input (chain.midi_in) is its stage's output port then. The caller holds the lock"""
+    chains = dict(chain_manager.chains)
+    feeds = chain_midi_sources(chains)
+    depth = {}
+
+    def stage_of(cid, seen=()):
+        if cid in depth:
+            return depth[cid]
+        srcs = [s for s in feeds.get(cid, ()) if _has_zmop(chains[s]) and s not in seen]
+        d = 0
+        if srcs and _has_zmop(chains[cid]):
+            d = 1 + max(stage_of(s, seen + (cid,)) for s in srcs)
+        depth[cid] = d
+        return d
+
+    direct_chain_inputs.clear()
+    for cid, chain in chains.items():
+        stage = stage_of(cid)
+        if stage > ZMR_MAX_STAGES:
+            logger.warning(f"Chain {cid} is fed through {stage} chains: its chains' MIDI reaches it past its zmop")
+            stage = 0
+        if feeds.get(cid) and (not stage or any(not _has_zmop(chains[s]) for s in feeds[cid])):
+            direct_chain_inputs.add(cid)
+        chain_return_stage[cid] = stage
+    for cid in [c for c in chain_return_stage if c not in chains]:
+        del chain_return_stage[cid]
+    want = {}
+    for cid, chain in chains.items():
+        if not _has_zmop(chain):
+            continue
+        iz = chain.zmop_index
+        stage = chain_return_stage.get(cid, 0)
+        if lib_zyncore.zmop_get_return_stage(iz) != stage and not lib_zyncore.zmop_set_return_stage(iz, stage):
+            logger.error(f"Can't give chain {cid} the MIDI return stage {stage}")
+            chain_return_stage[cid] = stage = 0
+            direct_chain_inputs.add(cid)
+        port = f"ZynMidiReturn{stage}:ch{iz}_out" if stage else f"ZynMidiRouter:ch{iz}_out"
+        if getattr(chain, "midi_in", None) != [port]:
+            chain.midi_in = [port]
+            rebuild = getattr(chain, "_rebuild_midi_routes", None)
+            if callable(rebuild):
+                rebuild()
+        for sid in feeds.get(cid, ()):
+            if stage and _has_zmop(chains[sid]):
+                want[(iz, chains[sid].zmop_index)] = 1
+    for (iz, isrc), routed in list(_chain_return_routes.items()):
+        if (iz, isrc) not in want:
+            lib_zyncore.zmop_set_route_from(iz, lib_zyncore.zmip_get_chain_index(isrc), 0)
+            del _chain_return_routes[(iz, isrc)]
+    for key in want:
+        if key not in _chain_return_routes:
+            lib_zyncore.zmop_set_route_from(key[0], lib_zyncore.zmip_get_chain_index(key[1]), 1)
+            _chain_return_routes[key] = 1
+    # (the chains' own MIDI routes were rebuilt with the new inputs above: their outputs to chains are
+    # resolved to the stages' inputs in _midi_autoconnect)
+    try:
+        update_zm_arps(chains)
+    except Exception as e:
+        logger.warning(f"Can't set the ZM Arps' rings => {e}")
+
+
 def chain_zmop_procs(chain):
     """The processors a chain's MIDI input (its zmop) feeds: its first MIDI tools, else its first
     synth; and all its modulators, side by side (those with a MIDI input get it): a modulation
@@ -1415,7 +1580,9 @@ def add_processor_port_routes(required_routes):
             if kind == "dev":
                 dsts = [p.name for p in devices_out if p is not None and p.aliases and p.aliases[0] == arg]
             elif kind == "to-chain":
-                dsts = chain_midi_input_ports(chain_manager.get_chain(arg))
+                dst_chain = chain_manager.get_chain(arg)
+                ret = chain_return_port(dst_chain, chain_manager.get_chain(getattr(proc, "chain_id", None)))
+                dsts = [ret] if ret else chain_midi_input_ports(dst_chain)
             else:
                 dsts = []
             for dst in dsts:
@@ -1606,6 +1773,10 @@ def _midi_autoconnect():
 
     new_idev = []  # List of newly detected input ports
 
+    # Chain-to-chain MIDI through the router: the return stages (their clients' ports before the graph is
+    # read), the chains' inputs
+    update_chain_returns()
+
     # Create graph of required chain routes as sets of sources indexed by destination
     required_routes = {}
     all_midi_dst = _get_ports(is_input=True, is_midi=True)
@@ -1722,13 +1893,16 @@ def _midi_autoconnect():
     # TODO: Handle processors with multiple MIDI ports
     for chain_id, chain in chain_manager.chains.items():
         # Add chain internal routes
-        routes = chain_manager.get_chain_midi_routing(chain_id)
+        routes = dict(chain_manager.get_chain_midi_routing(chain_id))
         for dst in list(routes):
             if isinstance(dst, int):
-                # Destination is a chain
+                # Destination is a chain: through the router (its return stage), else its first processors
                 route = routes.pop(dst)
                 dst_chain = chain_manager.get_chain(dst)
-                if dst_chain:
+                ret = chain_return_port(dst_chain, chain) if dst_chain else None
+                if ret:
+                    routes[ret] = route
+                elif dst_chain:
                     if dst_chain.midi_slots:
                         for proc in dst_chain.midi_slots[0]:
                             routes[proc.engine.get_jackname()] = route
@@ -1755,7 +1929,10 @@ def _midi_autoconnect():
             if chain.midi_thru:
                 dests = []
                 for out in chain.midi_out:
-                    if out in chain_manager.chains:
+                    ret = chain_return_port(chain_manager.get_chain(out), chain) if out in chain_manager.chains else None
+                    if ret:
+                        dests.append(ret)
+                    elif out in chain_manager.chains:
                         chain_midi_first_procs = chain_manager.get_processors(out, "MIDI Tool", 0)
                         if not chain_midi_first_procs:
                             chain_midi_first_procs = chain_manager.get_processors(out, "Synth", 0)

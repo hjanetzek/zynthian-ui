@@ -137,7 +137,8 @@ Bring-up: `init_zynmidirouter()` (`zyncoder/zynmidirouter.c:64`) → `init_zynmi
 (:2172), `init_midi_router` (:99), `init_jack_midi("ZynMidiRouter")` (:1192).
 (`zyncoder/zynmidirouter.txt` is outdated; don't rely on it.)
 
-**zmips** (inputs, `zynmidirouter.h:144-191`, 29 in all):
+**zmips** (inputs, `zynmidirouter.h:144-191`, 46 in all: the router reads 29, the chain returns 29..45 are the
+return stages', below):
 
 | Index | Name | JACK port | Flags |
 |---|---|---|---|
@@ -254,6 +255,38 @@ record type is one typedef (`zmop_ring_record`) and one push (`zmop_ring_push`) 
 Consequence: **notes and pedals reach synth engines directly through the router; CCs to synth
 chains don't — they go through Python** (below), which maps them to controllers and sends them
 on by the engine's own channel.
+
+#### Chain-to-chain MIDI (return stages; the note-ids design Q8, 2026-12-23)
+
+**Behaviour change for MIDI chains** (before: a chain's MIDI to another chain went straight to the destination's
+first MIDI tool or synth, past its zmop). A chain's MIDI to another chain now comes back into the router: the
+destination's **zmop settings apply** (its channel: the notes arrive on the destination chain's channel, as from an
+active-chain input; a chain on all channels gets them as they are; note range, transpose, tuning, the note and
+system filters; CCs and program changes pass as from the UI input), and the notes have **ids** in the destination's
+output ring (the MPE expander reads them in ring-input mode; ZM/Lanes finds their curves).
+
+- **Inputs:** `ZMIP_CHAIN0 + N` (29..45, `zmip_get_chain_index(zmop)`), one per chain zmop: the chain return of
+  chain zmop N. The route: `zmop_set_route_from(destination, zmip_get_chain_index(source), 1)`.
+- **No JACK loop, no added latency:** a destination zmop gets a **return stage** (`zmop_set_return_stage`, 1..4),
+  a JACK client of libzyncore's own, `ZynMidiReturn<stage>`, with `ch<N>_in` per source chain and `ch<N>_out` per
+  destination. The graph: `ZynMidiRouter → source chains → ZynMidiReturn1 → their destinations → ZynMidiReturn2 → …`
+  (`sync_out → sync_in` edges keep the stages after the router also without chain connections). The router hands a
+  staged zmop's events of the cycle (its inputs' as routed, its direct sends) to the stage, which merges them by
+  frame with the chain returns and writes the zmop's output port and output ring. A note keeps its frame: measured
+  0 frames between the source zmop's output and the destination's (tests/native/test_router_chain_returns.py),
+  through one stage and through two.
+- **Stages:** autoconnect (`update_chain_returns`) gives each chain fed by chains the stage one above its sources'
+  highest; the destination chain's input (`chain.midi_in`) is then `ZynMidiReturn<stage>:ch<N>_out` (saved in the
+  state as its router port). Deeper than 4 stages, or a source without a zmop (an audio chain's audio-to-MIDI
+  processor): connected past the zmop as before (`direct_chain_inputs`; the expander pairs then).
+- **Ids:** a source chain's output notes take the ids its zmop sent this cycle or the two before (same channel and
+  key at the same frame: an empty chain, a pass-through tool; else the oldest within two periods: a delaying tool).
+  Notes an LV2 MIDI tool made get a new router id **without a parent** (`ZYNRING_MIDI_STANDIN`): rest values. A
+  producer that knows its notes' ids and parents gives the chain's events by a ring (`zmip_set_chain_ring`): ZM Arp
+  (docs/zynmod.md "ZM Arp").
+- **zynsmf** doesn't record the chain returns (the SMF has what the chains got from the inputs; played back, the
+  chains make their MIDI again).
+- **Cost:** a stage client per depth in use (usually one), its callback only touches the staged zmops.
 
 #### Devices → zmips (autoconnect)
 

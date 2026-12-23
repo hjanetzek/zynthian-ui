@@ -729,8 +729,8 @@ class RingRenderer(MPERenderer):
 
 
 def test_the_expander_reads_its_chains_zmop_ring(world, manager, chains, zyncore):
-    """Nothing between the zmop and the expander: the ring is its input; MIDI tools or another chain's MIDI into the
-    chain: paired with the port; per-note off: detached. A ZM modulator taking the chain's notes reads it too"""
+    """Nothing between the zmop and the expander: the ring is its input (also with another chain's MIDI: through the
+    zmop); MIDI tools, or another chain's MIDI past the zmop: paired with the port; per-note off: detached. A ZM modulator taking the chain's notes reads it too"""
     from zynlibs.zynmod import zynmod
     r = RingRenderer()
     manager.set_renderer(r)
@@ -744,9 +744,16 @@ def test_the_expander_reads_its_chains_zmop_ring(world, manager, chains, zyncore
     manager.poly_changed()
     assert r.xrings == {0: (0x7F000003, zynmod.RING_PAIR)}
     inst.midi_slots = []
+    from zynautoconnect import zynthian_autoconnect as zac
     mc.midi_out = [1]
     manager.poly_changed()
-    assert r.xrings == {0: (0x7F000003, zynmod.RING_PAIR)}, "another chain's MIDI comes in"
+    assert r.xrings == {0: (0x7F000003, zynmod.RING_INPUT)}, "another chain's MIDI comes through the zmop (Q8)"
+    zac.direct_chain_inputs.add(inst.chain_id)
+    try:
+        manager.poly_changed()
+        assert r.xrings == {0: (0x7F000003, zynmod.RING_PAIR)}, "another chain's MIDI past the zmop: paired"
+    finally:
+        zac.direct_chain_inputs.discard(inst.chain_id)
     mc.midi_out = []
     manager.poly_changed()
     assert r.xrings == {0: (0x7F000003, zynmod.RING_INPUT)}

@@ -91,6 +91,9 @@ AUDIO_PLAYER_ID = -3
 TEMPO_ID = -4
 AUDIO2MIDI_ID = -5
 ROUTER_CHAIN_OUT_RE = re.compile(r"^ZynMidiRouter:ch\d+_out$")  # MIDI router output feeding a chain (zmop)
+# A chain fed by other chains is fed by its zmop's return stage (docs/architecture.md "Chain-to-chain MIDI"), saved as its
+# router output
+RETURN_CHAIN_OUT_RE = re.compile(r"^ZynMidiReturn\d+:ch(\d+)_out$")
 AUDIO2MIDI_UID = zynautoconnect.AUDIO2MIDI_UID  # MIDI port UID of the audio to MIDI converter's output 1
 AUDIO2MIDI_UIDS = zynautoconnect.AUDIO2MIDI_UIDS  # MIDI port UID of each output
 
@@ -1987,7 +1990,8 @@ class zynthian_state_manager:
                 if per_note is not None:
                     chain_state["per_note"] = per_note
                 if chain.midi_in:
-                    chain_state["midi_in"] = chain.midi_in.copy()
+                    chain_state["midi_in"] = [RETURN_CHAIN_OUT_RE.sub(r"ZynMidiRouter:ch\1_out", p) if isinstance(p, str)
+                                              else p for p in chain.midi_in]
                 if chain.midi_out:
                     chain_state["midi_out"] = chain.midi_out.copy()
             chain_state["audio_in"] = chain.audio_in.copy()
@@ -2507,6 +2511,8 @@ class zynthian_state_manager:
 
         result = []
         for src in midi_in:
+            if isinstance(src, str) and RETURN_CHAIN_OUT_RE.match(src):
+                src = RETURN_CHAIN_OUT_RE.sub(r"ZynMidiRouter:ch\1_out", src)
             if isinstance(src, str) and ROUTER_CHAIN_OUT_RE.match(src):
                 if chain.zmop_index is None or chain.zmop_index < 0:
                     logging.warning(f"Chain {chain.chain_id} has no MIDI router output: ignoring MIDI input {src}")

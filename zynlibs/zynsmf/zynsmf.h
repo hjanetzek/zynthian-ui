@@ -41,6 +41,11 @@ extern "C" {
 #define ZYNSMF_RECORD_RINGS 17
 // The recording offset (setRecordOffset): one per router input (zmip), at most 4 s at 48 kHz (as zynseq's)
 #define RECORD_OFFSET_ZMIPS 256
+// The router's chain return inputs (zynmidirouter.h ZMIP_CHAIN0, NUM_ZMIP_CHAINS): a chain's MIDI to another chain
+// (an arpeggiator's notes) is in the destination's output ring too. Not recorded: the SMF has the notes the chains
+// got from the inputs, played back they make the chain's MIDI again
+#define RECORD_CHAIN_RETURN_ZMIP0 29
+#define RECORD_CHAIN_RETURN_ZMIPS 17
 #define RECORD_OFFSET_MAX_FRAMES 192000
 
 /** @brief  Add a new empty SMF

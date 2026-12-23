@@ -867,8 +867,8 @@ selector (one per voice) is a separate idea.
   output's connections, each voice's note and state. ABI version 4.
 - **Zone setup:** the expander owns the synth's zone. It sends the MCM (RPN 6 on channel 1: the
   lower zone with one member per voice, then the null RPN) at the start, when the voice count
-  changes, when its output gets connected (a restarted synth: the configuration side counts the
-  port's connections after a JACK graph change) and on request (`zynmod_expander_send_mcm`). After
+  changes, when its output gets connected (a restarted synth: JACK's connect notification counts
+  it, the next gc requests the setup) and on request (`zynmod_expander_send_mcm`). After
   an MCM every voice's expression is sent again.
   - **With "send the bend ranges"** (`ZYNMOD_EP_SEND_BEND`, an external device: "External MPE
     devices" below) the MCM is followed by the **pitch bend sensitivity** (RPN 0: CC101 0, CC100 0,
@@ -1167,8 +1167,11 @@ expander's output goes to a MIDI-out chain's output devices instead of a synth's
   (`ZYNMOD_EP_SEND_BEND`) sends after its MCM the RPN 0 of both ranges on the master and every member
   channel (above, "Zone setup"). Sent when the option is switched on, when a range or the voice count
   changes, on a snapshot load (a new expander) and when the device's port is newly connected (a
-  replug: zynmod compares the output's connected ports by uuid, so a restarted client's port counts
-  as new also without a disconnect notification; a setup still pending isn't sent twice).
+  replug: zynmod counts the connect notifications of the output's port (`on_connect`), and the gc
+  after one requests the setup while the output has a connection; so a disconnect and a connect
+  between two gcs, or a restarted client without a disconnect notification, still count. Comparing
+  the connections at gc time couldn't tell them apart: the native test's flake, 2026-12-23. A setup
+  still pending isn't sent twice).
 - **Per-voice targets:** a device has no processor, so its targets belong to a pseudo processor of the
   chain (`MPEDevice`, `manager.mpe_device(chain)`, `per_note_processor(chain)`), id **−1000 − chain
   id** (negative as the global processors', far below them): `mpe:pitch`, `mpe:pressure`,

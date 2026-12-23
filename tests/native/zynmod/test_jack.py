@@ -329,9 +329,22 @@ def setup_events(got, ch_count):
     return [i for i in range(len(data) - 1) if data[i:i + 2] == mcm and len(data) >= i + 5 + 6 * ch_count]
 
 
-# Intermittent on CI's 2-vCPU runner (no setup after the reconnect; zynthian-stuff
-# results/2026-12-23-zynmod-reconnect-flake-issues.txt): skipped there until the fix lands, still run locally and in VMs
-@pytest.mark.skipif(bool(os.environ.get("CI")), reason="intermittent on CI (zynmod-reconnect-flake), runs locally")
+def gc_until_setup(r, rec, runner, dev, n_before, timeout=1.0):
+    """The device's events from index n_before on, once they hold a setup (or after timeout s), then 8 periods more:
+    a gc per period, as the product's tick (10 ms) runs it while there are expanders. A connection is seen at a
+    gc after JACK's connect notification reached zynmod (its notification thread: asynchronous), so there is no
+    fixed number of periods to wait for"""
+    p = runner.server.period
+    deadline = time.monotonic() + timeout
+    while not setup_events(list(dev.midi["in"])[n_before:], 4) and time.monotonic() < deadline:
+        r.gc()
+        record(rec, runner, p)
+    for _ in range(8):      # (a second setup would come in these)
+        r.gc()
+        record(rec, runner, p)
+    return list(dev.midi["in"])[n_before:]
+
+
 def test_mpe_expander_to_a_device_port(rig, jack_server):
     """An external MPE device (a MIDI-out chain): a JACK client's MIDI input stands in for it. The setup
     (MCM, then RPN 0 on the master and each member channel) once when it gets connected and again after a
@@ -351,11 +364,11 @@ def test_mpe_expander_to_a_device_port(rig, jack_server):
         pin, pout = r.expander_ports(x)
         midi.client.connect(midi.port, pin)
         record(rec, runner, jack_server.period * 4)
+        # (the expander's first setup went out at its first cycle, before the device was there: the
+        # connection asks for it again)
         dev.client.connect(pout, dev.midi_ports["in"])
-        r.gc()
         p = jack_server.period
-        record(rec, runner, p * 4)
-        got = list(dev.midi["in"])
+        got = gc_until_setup(r, rec, runner, dev, 0)
         blocks = setup_events(got, 4)
         assert len(blocks) == 1, got[:12]
         i = blocks[0]
@@ -383,15 +396,50 @@ def test_mpe_expander_to_a_device_port(rig, jack_server):
         r.gc()
         record(rec, runner, p * 2)
         dev.client.connect(pout, dev.midi_ports["in"])
-        r.gc()
-        record(rec, runner, p * 4)
-        again = list(dev.midi["in"])[n_before:]
+        again = gc_until_setup(r, rec, runner, dev, n_before)
         assert len(setup_events(again, 4)) == 1, again[:12]
         info = r.expander_info(x)
         assert info["dropped"] == 0 and info["connected"] == 1 and info["mcm_sent"] >= 2
     finally:
         dev.close()
         midi.close()
+
+
+def test_mpe_expander_device_reconnected_between_two_checks(rig, jack_server):
+    """A device port disconnected and connected again with no gc in between (a quick replug, a patchbay
+    reconnect, or the disconnect's notification arriving after the gc): its connections look as before, the
+    connect notification tells. The setup again, once; a second device gets it too, a disconnect alone doesn't"""
+    r, src, rec, runner = rig
+    dev = Recorder(jack_server, "zyntest_mpe_device", midi_ports=("in",))
+    dev2 = Recorder(jack_server, "zyntest_mpe_device2", midi_ports=("in",))
+    dev.activate()
+    dev2.activate()
+    try:
+        x = r.add_expander()
+        for k, v in (("voices", 3), ("send_bend", 1)):
+            r.set_expander_param(x, k, v)
+        assert x >= 0 and r.commit(500) == 0
+        _, pout = r.expander_ports(x)
+        dev.client.connect(pout, dev.midi_ports["in"])
+        assert len(setup_events(gc_until_setup(r, rec, runner, dev, 0), 4)) == 1
+        assert r.expander_info(x)["connected"] == 1
+        for round in range(3):
+            n_before = len(dev.midi["in"])
+            dev.client.disconnect(pout, dev.midi_ports["in"])
+            dev.client.connect(pout, dev.midi_ports["in"])
+            again = gc_until_setup(r, rec, runner, dev, n_before)
+            assert len(setup_events(again, 4)) == 1, (round, again[:12])
+        # a second device: the setup (to both); then it goes: nothing
+        dev2.client.connect(pout, dev2.midi_ports["in"])
+        assert len(setup_events(gc_until_setup(r, rec, runner, dev2, 0), 4)) == 1
+        assert r.expander_info(x)["connected"] == 2
+        dev2.client.disconnect(pout, dev2.midi_ports["in"])
+        assert setup_events(gc_until_setup(r, rec, runner, dev, len(dev.midi["in"]), timeout=0.2), 4) == []
+        assert r.expander_info(x)["connected"] == 1
+        assert r.expander_info(x)["dropped"] == 0
+    finally:
+        dev2.close()
+        dev.close()
 
 
 RT_CHILD = r"""

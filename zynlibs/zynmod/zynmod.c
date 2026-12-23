@@ -164,7 +164,6 @@ typedef struct {
 } midi_cfg;
 
 /* An MPE expander: its input and output ports */
-#define ZYNMOD_EXP_MAX_CONN 16
 typedef struct {
     int used;
     uint32_t zombie_gen;
@@ -173,7 +172,7 @@ typedef struct {
     jack_port_t* out_port;
     char in_name[128], out_name[128];
     int connected;          /* the output's connections at the last check */
-    jack_uuid_t conn_uuid[ZYNMOD_EXP_MAX_CONN];   /* their ports (a port of a restarted client is new) */
+    uint32_t conn_gen_seen; /* exp_conn_gen at the last check */
 } exp_cfg;
 
 /* A jalv automation area: the renderer's own mapping of its memfd, its ring TPI_SLOT_RENDERER */
@@ -345,6 +344,8 @@ static _Atomic int area_edge[ZYNMOD_MAX_AREAS];    /* the order edge exists (con
 static jack_port_t* order_out = NULL;
 static char order_out_name[128] = "";
 static _Atomic uint32_t graph_seq = 0;             /* JACK connections changed (a notification) */
+static _Atomic uint64_t exp_out_uuid[ZYNMOD_MAX_EXPANDERS];  /* an expander's output port (0: none) */
+static _Atomic uint32_t exp_conn_gen[ZYNMOD_MAX_EXPANDERS];  /* bumped: its output got connected (a notification) */
 static uint32_t graph_seen = 0;                    /* the configuration side checked the edges at */
 static uint32_t exp_graph_seen = 0;                /* ... and the expanders' output connections */
 static uint32_t rt_rate = 48000;                   /* the callback's sample rate */
@@ -3146,12 +3147,24 @@ static int on_process(jack_nframes_t nframes, void* arg) {
 }
 
 /* JACK's notification thread: connections changed (the order edges are checked on the
-   configuration side, zynmod_gc: no JACK calls and no locks here) */
+   configuration side, zynmod_gc: no locks here). A connection to an expander's output is counted as
+   it happens: a disconnect and a connect of the same port between two checks leave the same
+   connections behind, so the configuration side can't tell a reconnect from its snapshots */
 static void on_connect(jack_port_id_t a, jack_port_id_t b, int connect, void* arg) {
-    (void)a;
-    (void)b;
-    (void)connect;
     (void)arg;
+    jack_client_t* c = client;
+    if (connect && c) {
+        jack_port_id_t ids[2] = {a, b};
+        for (int k = 0; k < 2; ++k) {
+            jack_port_t* p = jack_port_by_id(c, ids[k]);
+            uint64_t u = p ? (uint64_t)jack_port_uuid(p) : 0;
+            if (!u)
+                continue;
+            for (int i = 0; i < ZYNMOD_MAX_EXPANDERS; ++i)
+                if (atomic_load_explicit(&exp_out_uuid[i], memory_order_relaxed) == u)
+                    atomic_fetch_add_explicit(&exp_conn_gen[i], 1, memory_order_relaxed);
+        }
+    }
     atomic_fetch_add_explicit(&graph_seq, 1, memory_order_release);
 }
 
@@ -3207,6 +3220,8 @@ static void reset_slots(void) {
         atomic_store(&xs_seen[i], 0);
     }
     exp_graph_seen = atomic_load(&graph_seq) - 1;
+    for (int i = 0; i < ZYNMOD_MAX_EXPANDERS; ++i)
+        atomic_store(&exp_out_uuid[i], 0);
     memset(rt_area, 0, sizeof rt_area);
     memset(rt_zm, 0, sizeof rt_zm);
     memset(&rt_tp, 0, sizeof rt_tp);
@@ -3499,6 +3514,7 @@ static void gc_locked(void) {
     for (int i = 0; i < ZYNMOD_MAX_EXPANDERS; ++i) {
         exp_cfg* x = &exps[i];
         if (x->zombie_gen && acked(x->zombie_gen)) {
+            atomic_store(&exp_out_uuid[i], 0);
             if (client) {
                 if (x->in_port)
                     jack_port_unregister(client, x->in_port);
@@ -3517,30 +3533,24 @@ static void gc_locked(void) {
             exp_cfg* x = &exps[i];
             if (!x->used || !x->out_port || !client)
                 continue;
-            /* by the connected ports' ids, not their count: a device's client gone and back (a USB
-               replug, a synth restarted) may come without a disconnect notification (PipeWire) */
+            /* by the connect notifications (exp_conn_gen), not by comparing the connections with the
+               last check's: a disconnect and a connect between two checks (a quick replug, a patchbay
+               reconnect, a notification arriving after the check) look unchanged, and a device's client
+               gone and back (a USB replug, a synth restarted) may come without a disconnect
+               notification (PipeWire). The generation is read first: a connect notified later is seen
+               at the next check */
+            uint32_t gen = atomic_load(&exp_conn_gen[i]);
             const char** conns = jack_port_get_connections(x->out_port);
-            jack_uuid_t now[ZYNMOD_EXP_MAX_CONN];
-            int c = 0, fresh = 0;
+            int c = 0;
             if (conns) {
-                for (int k = 0; conns[k]; ++k) {
-                    jack_port_t* p = jack_port_by_name(client, conns[k]);
-                    jack_uuid_t u = p ? jack_port_uuid(p) : 0;
-                    int known = 0;
-                    for (int j = 0; j < x->connected && j < ZYNMOD_EXP_MAX_CONN; ++j)
-                        if (x->conn_uuid[j] == u)
-                            known = 1;
-                    if (!known)
-                        fresh = 1;
-                    if (c < ZYNMOD_EXP_MAX_CONN)
-                        now[c++] = u;
-                }
+                while (conns[c])
+                    ++c;
                 jack_free(conns);
             }
             /* (a setup still pending reaches the new connection anyway: not twice) */
-            if (fresh && atomic_load(&xs_mcm_served[i]) == atomic_load(&exp_mcm_req[i]))
+            if (gen != x->conn_gen_seen && c > 0 && atomic_load(&xs_mcm_served[i]) == atomic_load(&exp_mcm_req[i]))
                 atomic_fetch_add(&exp_mcm_req[i], 1);
-            memcpy(x->conn_uuid, now, sizeof(jack_uuid_t) * (size_t)c);
+            x->conn_gen_seen = gen;
             x->connected = c;
         }
     }
@@ -4213,6 +4223,9 @@ int zynmod_expander_add(void) {
         if (slot >= 0) {
             x->used = 1;
             x->connected = 0;
+            /* its connections from now on (a notification from before the port has none of it) */
+            x->conn_gen_seen = atomic_load(&exp_conn_gen[slot]);
+            atomic_store(&exp_out_uuid[slot], client && x->out_port ? (uint64_t)jack_port_uuid(x->out_port) : 0);
             for (int p = 0; p < ZYNMOD_EP_COUNT; ++p)
                 ad_store(&exp_par[slot][p], exp_defaults[p]);
             /* (its first setup is pending: the callback sends it at its first cycle) */

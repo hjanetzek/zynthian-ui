@@ -1828,19 +1828,29 @@ class ModulationManager:
 
     def tool_notes_source(self, chain):
         """What makes the notes MIDI tools add on the way to a chain (its own MIDI tools, the chains feeding it and
-        theirs): "zm_arp" when only ZM Arps do (their notes' parents are known: "follow the original note's lanes"
-        works), "lv2" when another MIDI tool does (an LV2 tool's notes have no parent: rest values), None without MIDI
-        tools on the way"""
+        theirs): "zm_arp" when only tools that know their notes' parents do (ZM Arp; Anton as its chain's first MIDI
+        tool with its note ring: it reads the chain's zmop ring, N2, so its parents are zynthian's ids): "follow the
+        original note's lanes" works; "lv2" when another MIDI tool does (an LV2 tool's notes have no parent: rest
+        values), None without MIDI tools on the way"""
         kinds = set()
         seen = set()
+
+        def exact(proc, first):
+            code = getattr(proc, "eng_code", None) or ""
+            if code == "ZA":
+                return True
+            if code[:2] == "AT" and first:
+                get = getattr(getattr(proc, "engine", None), "output_ring", None)
+                return bool(callable(get) and get())
+            return False
 
         def walk(c):
             if c is None or id(c) in seen:
                 return
             seen.add(id(c))
-            for slot in getattr(c, "midi_slots", None) or ():
+            for i, slot in enumerate(getattr(c, "midi_slots", None) or ()):
                 for proc in slot:
-                    kinds.add("zm_arp" if getattr(proc, "eng_code", None) == "ZA" else "lv2")
+                    kinds.add("zm_arp" if exact(proc, i == 0) else "lv2")
             cid = getattr(c, "chain_id", None)
             for other in self._chains().values():
                 if other is not c and cid in (getattr(other, "midi_out", None) or ()):

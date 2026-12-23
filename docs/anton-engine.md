@@ -585,12 +585,12 @@ Its outputs start at the library's default (the preset's device port to the chai
 which the chain's MIDI output routing sends on); the Outputs picker maps them to hardware outs, USB
 devices, the USB gadget (`ctrl` -> the gadget: the DrivenByMoss / editor case) or other chains.
 
-## Note ids (N1z, API 22; not for integration before anton-ctrl releases API 22)
+## Note ids (N1z, API 23; not for integration before anton-ctrl releases API 23)
 
-anton-ctrl `docs/note-ids-plan.md` N1 (Anton writes its notes' ids into a zynring v2 ring per source) and N1z,
-zynthian's side (this section). The design: zynthian-stuff `research/2026-12-22-note-ids-design.md` (Q10, "Later:
-derived notes for delays"). The wrapper is anton-ctrl 25cc535's (unreleased master, API 22): **this branch needs a
-library of API 22**.
+anton-ctrl `docs/note-ids-plan.md` N1 (Anton writes its notes' ids into a zynring v2 ring per source), N2 (Anton
+reads its chain's zmop ring: the input notes' zynthian ids, exact parents) and N1z, zynthian's side (this section). The design: zynthian-stuff `research/2026-12-22-note-ids-design.md` (Q10, "Later:
+derived notes for delays"). The wrapper is anton-ctrl 39c29c9's (unreleased master, API 23): **this branch needs a
+library of API 23**.
 
 - **The ring:** one per slot, the runtime's (`AntonRuntime.note_ring(slot)`: a `zynmod.MidiRing`, the zynring v2
   header and 512 `zynring_midi` records), made once outside any audio thread and **never freed while the runtime
@@ -616,19 +616,26 @@ library of API 22**.
   `zynautoconnect.chain_tool_ring`), so the voices get Anton's ids and parents; the port's copies of the ring's
   records are skipped (`port_extra` stays 0). The expanders hear of a tool's ring coming or going
   (`ModulationManager.router_rings_changed`, from autoconnect).
-- **The input ring (N2):** as the chain's first MIDI tool the source is given its chain's zmop output ring
-  (`set_input_ring`, sent with the next `anton_source_note_rings`); Anton keeps it, reads it from N2 on.
-- **Not yet:** Anton's parents are its input stage's stand-ins (origin 4, counter bit 27) until N2, so zynthian can't
-  follow a parent's lanes ("Notes from MIDI tools" still says LV2-like rest values for Anton: `tool_notes_source`
-  unchanged); the expander doesn't implement REPLAY ("from the parent's start") yet; SysEx from Anton doesn't reach
+- **The input ring (N2, API 23):** as the chain's first MIDI tool the source is given its chain's zmop output ring
+  (`set_input_ring` from `update_tool_rings`, sent with the next `anton_source_note_rings`). Anton claims one of its 4
+  cursors and takes the records as Port 1's messages with the router's ids (a port event of the same frame and
+  bytes is the record's copy, dropped; other port events keep stand-ins: zynmod's ring-input rule). The router runs
+  before Anton by the JACK edge `ZynMidiRouter:chN_out -> anton-NN:Port 1 in` (the chain's own connection), else the
+  records would come stale at frame 0 (anton_stats "ringIn" "stale"). Its notes' **parents are then zynthian's ids**
+  (the arp's held note, a pattern's `parent`): the per-note option "Follow the original note's lanes" is offered
+  for an Anton first in its chain (`tool_notes_source`: like ZM Arp). Not as the first tool: no input ring
+  (stand-ins inside Anton, parents zynthian doesn't know).
+- **Not yet:** the expander doesn't implement REPLAY ("from the parent's start") yet; SysEx from Anton doesn't reach
   a chain return that reads the ring (records carry no SysEx); the firmware's MIDI thru also sends the input note,
   with a new id of Anton's and no parent (asked of anton-ctrl).
 - **Tests:** `tests/unit/test_anton_note_ids.py` (fakes: the attach on the worker, no ring before Anton has it, the
   input ring, the detach, port-map outputs to other chains, autoconnect's chain return and input rings, the
   expander's ring, the expanders told); `tests/native/test_anton_note_ring.py` (the real libanton, libzyncore and
-  libzynmod on the dummy jackd in real time: Echo on a MIDI chain into a staged chain, its ids, parents and REPLAY
-  in the destination's ring; the same without the ring: router stand-ins; MPE Arp in front of an expander: its
-  voices' ids and parents, no stand-ins, no port copies); scenario `100-anton-echo-per-note`.
+  libzynmod on the dummy jackd in real time, both rings given: Echo on a MIDI chain into a staged chain, its ids,
+  the input note's router id as parent, REPLAY, in the destination's ring; the same without the rings: router
+  stand-ins; MPE Arp on a MIDI chain with two keys held: each arp note's parent the router id of its held note;
+  MPE Arp in front of an expander: its voices' ids and router parents, no stand-ins, no port copies; Anton's
+  "ringIn" figures); scenarios `100-anton-echo-midi-chain`, `101-anton-arp-per-note`, `102-anton-arp-follow-lanes`.
 
 ## State
 

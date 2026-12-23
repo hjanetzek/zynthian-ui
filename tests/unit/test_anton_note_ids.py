@@ -212,3 +212,21 @@ def test_an_instrument_chains_expander_reads_antons_ring(zyncore):
     inst.midi_slots = [[proc], [Proc(id=8, eng_code="JV/x", engine=None)]]
     mod.router_rings_changed()
     assert r.rings[0] == (0x7F000001, zynmod.RING_PAIR), "a tool after it: the zmop's ring, paired"
+
+
+def test_antons_notes_know_their_parents_as_its_chains_first_tool():
+    """N2: Anton as its chain's first MIDI tool, its ring attached, reads the chain's zmop ring: its notes' parents
+    are zynthian's ids ("follow the original note's lanes" works, as with ZM Arp); after another tool, or without
+    its ring: like an LV2 tool"""
+    from zyngine.zynthian_modulation import ModulationManager
+    proc, _ = anton_proc()
+    inst = Chain(2, zmop=1)
+    src = Chain(1, zmop=0, midi_out=[2], midi_slots=[[proc]])
+    mod = ModulationManager.__new__(ModulationManager)
+    mod._chains = lambda: {1: src, 2: inst}
+    assert ModulationManager.tool_notes_source(mod, inst) == "zm_arp"
+    src.midi_slots = [[Proc(id=8, eng_code="JV/x", engine=None)], [proc]]
+    assert ModulationManager.tool_notes_source(mod, inst) == "lv2"
+    unattached, _ = anton_proc(out=None)
+    src.midi_slots = [[unattached]]
+    assert ModulationManager.tool_notes_source(mod, inst) == "lv2"

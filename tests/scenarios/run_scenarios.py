@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The scenario runner (tests/scenarios/README.md), on the host. Started by run_scenarios.sh, which resolves the
 target (as the other tools: --vm NAME, -H HOST -u USER) into the environment: SCN_TARGET (user@host), SCN_PORT,
-SCN_SSH_OPTS, SCN_COMMON (the target options for zyninject.sh / make_performance.sh, one per line).
+SCN_SSH_OPTS, SCN_COMMON (the target options for zyninject.sh / make_performance.sh, one per line), SCN_LOCAL (-L:
+this machine, sh -c and copies instead of ssh and scp).
 
 Per scenario: build its performance (tools/performance/make_performance.sh: the UI's own code paths, verified),
 the chains' ports (scenario_inject.py prepare), the player/recorder on the target (scenario_jack.py) with its
@@ -17,6 +18,7 @@ import datetime
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -40,8 +42,12 @@ class Target:
         self.port = os.environ.get("SCN_PORT") or ""
         self.opts = shlex.split(os.environ.get("SCN_SSH_OPTS", ""))
         self.common = [a for a in os.environ.get("SCN_COMMON", "").split("\n") if a]
+        # --local (-L): this machine, without SSH (inside the VM or the CI container)
+        self.local = bool(os.environ.get("SCN_LOCAL"))
 
     def ssh_cmd(self, cmd):
+        if self.local:
+            return ["sh", "-c", cmd]
         return ["ssh", *self.opts, *(["-p", self.port] if self.port else []), self.target, cmd]
 
     def sh(self, cmd, check=True, timeout=120):
@@ -51,10 +57,16 @@ class Target:
         return r.stdout
 
     def put(self, src, dst):
+        if self.local:
+            shutil.copy(src, dst)
+            return
         subprocess.run(["scp", "-q", *self.opts, *(["-P", self.port] if self.port else []), str(src),
                         f"{self.target}:{dst}"], check=True, timeout=60)
 
     def get(self, src, dst):
+        if self.local:
+            shutil.copy(src, dst)
+            return
         subprocess.run(["scp", "-q", *self.opts, *(["-P", self.port] if self.port else []),
                         f"{self.target}:{src}", str(dst)], check=True, timeout=60)
 
@@ -351,7 +363,7 @@ def main():
                 print(f"   [{mark}] {c['title']}: {fmt(c['measured'])}" +
                       (f" (expected {c['expected']})" if c["expected"] and c["ok"] is not True else ""))
         print(f"   => {status(r).upper().replace('_', ' ')}", flush=True)
-    report(results, results_dir / "report.md", t.target + (f":{t.port}" if t.port else ""))
+    report(results, results_dir / "report.md", t.target + (f":{t.port}" if t.port else "") + (" (local)" if t.local else ""))
     n = counts(results)
     (results_dir / "summary.json").write_text(json.dumps(
         {"passed": n["pass"], "failed": n["fail"], "errors": n["error"], "not_run": n["not_run"],

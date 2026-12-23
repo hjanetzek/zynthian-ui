@@ -2,7 +2,7 @@
 usage_text='Build a performance (a snapshot) from a spec inside a running zynthian, verify it and save it
 (tools/performance/README.md, .claude/skills/zynthian-performance/SKILL.md).
 
-Usage: make_performance.sh [-c CONFIG] [-H HOST] [-u USER] [-P PORT] [-V | --vm NAME]
+Usage: make_performance.sh [-c CONFIG] [-H HOST] [-u USER] [-P PORT] [-V | --vm NAME | -L]
                            [--dry-run] [-o OUT.zss] [--install BANK] [--enable] [--keep]
                            [-t TIMEOUT] [--wait SECONDS] [--result FILE] SPEC.yaml|SPEC.json
 
@@ -19,7 +19,8 @@ Usage: make_performance.sh [-c CONFIG] [-H HOST] [-u USER] [-P PORT] [-V | --vm 
                   failed: verify | build | missing) to FILE here (tests/scenarios reads it)
 
 The target: the desktop'"'"'s local zynthian (-H localhost -u $USER), a VM (--vm NAME, tools/vm_new.sh),
-a device (-H HOST -u USER, default from the pmbootstrap config), as tools/zyninject.sh.
+a device (-H HOST -u USER, default from the pmbootstrap config), as tools/zyninject.sh; -L (--local):
+the zynthian of this machine without SSH (inside a VM or CI container; passwordless sudo).
 The spec: YAML (converted to JSON here with PyYAML) or JSON. Exit code 0 when built, verified and
 saved; 1 when built but a verification check failed (the list of problems, nothing saved); 2 when it
 did not build or run (the spec, a build step, the target, zyninject; the list of problems); 3 when
@@ -46,7 +47,7 @@ while [ $# -gt 0 ]; do
 		--wait) wait=$2; shift ;;
 		--result) result=$2; shift ;;
 		--vm|-c|-H|-u|-P) common+=("$1" "$2"); shift ;;
-		--vm=*|-V) common+=("$1") ;;
+		--vm=*|-V|-L|--local) common+=("$1") ;;
 		-h|--help) printf '%s\n' "$usage_text"; exit 0 ;;
 		-*) echo "unknown option: $1" >&2; exit 2 ;;
 		*) [ -z "$spec" ] || { echo "one spec only" >&2; exit 2; }; spec=$1 ;;

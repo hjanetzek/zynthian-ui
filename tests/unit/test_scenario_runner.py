@@ -1,6 +1,7 @@
 """tests/scenarios/run_scenarios.py and the tools' target options (no zynthian, no JACK): make_performance's exit codes
 as the scenario's state (1: its verification failed = a failed check; 3: its plugins aren't installed = didn't run,
-counted apart; else an error), the summary's counts and the exit code."""
+counted apart; else an error), the summary's counts and the exit code, --local (sh -c and copies instead of ssh and
+scp; common.sh -L)."""
 
 import importlib.util
 import json
@@ -108,6 +109,40 @@ def test_main_reports_the_not_run_apart(rs, tmp_path, monkeypatch):
     # only the not run besides passes: 0
     monkeypatch.setattr(sys, "argv", ["run_scenarios.py", "--results", str(tmp_path), "010", "090"])
     assert rs.main() == 0
+
+
+def test_local_target_runs_and_copies_here(rs, tmp_path, monkeypatch):
+    monkeypatch.setenv("SCN_TARGET", "zyn@localhost")
+    monkeypatch.setenv("SCN_LOCAL", "1")
+    t = rs.Target()
+    assert t.ssh_cmd("echo hi") == ["sh", "-c", "echo hi"]
+    assert t.sh("echo hi; echo there").split() == ["hi", "there"]
+    src = tmp_path / "a.json"
+    src.write_text("{}")
+    t.put(src, tmp_path / "b.json")
+    t.get(tmp_path / "b.json", tmp_path / "c.json")
+    assert (tmp_path / "c.json").read_text() == "{}"
+    monkeypatch.delenv("SCN_LOCAL")
+    assert rs.Target().ssh_cmd("x")[0] == "ssh"
+
+
+def test_common_sh_local(tmp_path):
+    script = f"""
+usage_text=x
+. "{REPO}/tools/common.sh"
+parse_common -L
+setup_target
+echo "target=$target local=$local"
+dev 'echo one' two
+echo hello > "{tmp_path}/src"
+devcp "{tmp_path}/src" "$target:{tmp_path}/dst"
+cat "{tmp_path}/dst"
+"""
+    r = subprocess.run(["sh", "-c", script], capture_output=True, text=True, env={**os.environ, "HOME": str(tmp_path)})
+    assert r.returncode == 0, r.stderr
+    lines = r.stdout.splitlines()
+    assert lines[0].startswith("target=") and lines[0].endswith("@localhost local=1")
+    assert lines[1:] == ["one two", "hello"]
 
 
 def test_make_performance_sh_exit_codes(tmp_path):

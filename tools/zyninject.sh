@@ -1,7 +1,7 @@
 #!/bin/sh
 usage_text='Run a Python script inside the running zynthian on the device and print its result.
 
-Usage: zyninject.sh [-c CONFIG] [-H HOST] [-u USER] [-P PORT] [-V | --vm NAME] [-s NAME=VALUE]... [-t TIMEOUT] SCRIPT
+Usage: zyninject.sh [-c CONFIG] [-H HOST] [-u USER] [-P PORT] [-V | --vm NAME | -L] [-s NAME=VALUE]... [-t TIMEOUT] SCRIPT
 
   -s NAME=VALUE  replace the line "NAME = ..." in SCRIPT (a parameter), e.g. -s DURATION=20
   -t TIMEOUT     seconds to wait for the result (default 60)

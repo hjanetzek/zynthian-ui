@@ -13,7 +13,8 @@ tools/performance/make_performance.sh -H HOST -u USER -o out.zss --install 000 S
 
 - **Target:** as `tools/zyninject.sh`: a VM (`--vm NAME`, `tools/vm_new.sh`), a device (`-H HOST -u USER`,
   default from the pmbootstrap config), the desktop's local zynthian (`-H localhost -u $USER`, needs
-  sshd and passwordless sudo for `sys.remote_exec`). The build **replaces the target's current state**
+  sshd and passwordless sudo for `sys.remote_exec`), or `-L` (`--local`): this machine's zynthian without
+  SSH (inside a VM or a CI container; `dev` = `sh -c`, `devcp` = `cp`, tools/common.sh). The build **replaces the target's current state**
   (`clean_all`, unless `clear: false`): use a VM for dev work.
 - **Options:** `-o OUT.zss` (default: the spec's path with `.zss`), `--install BANK` (also into the
   target's `my-data/snapshots/BANK/` as `NNN-<name>.zss`: the next free number, or the number a

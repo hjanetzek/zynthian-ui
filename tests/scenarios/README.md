@@ -11,7 +11,14 @@ tests/scenarios/run_scenarios.sh --vm NAME                 # all scenarios in a 
 tests/scenarios/run_scenarios.sh --vm NAME -r DIR 010 04   # some (names or prefixes), results in DIR
 tests/scenarios/run_scenarios.sh -H localhost -u $USER     # the desktop's zynthian (replaces its state!)
 tests/scenarios/run_scenarios.sh -l                        # the list
+tests/scenarios/run_scenarios.sh --local                   # inside the target itself (a VM, a CI container): no SSH
 ```
+
+**`--local` (`-L`):** the runner runs on the target itself, as the user zynthian runs as: the target commands go
+through `sh -c` instead of ssh, the files are copied instead of scp'd (common.sh `-L`: `dev` = `sh -c`, `devcp` =
+`cp`; make_performance.sh and zyninject.sh take `-L` too). No sshd needed (CI's container); zyninject still needs
+passwordless sudo (`sys.remote_exec`). The repository's tree must be on the target (the runner's Python, the
+player's script and the specs are read from it); results go to the target's `/tmp/zyn-scenarios-DATE` (or `-r`).
 
 Exit code 0: all that ran passed; 1: a check failed; 2: a scenario didn't run (an error).
 

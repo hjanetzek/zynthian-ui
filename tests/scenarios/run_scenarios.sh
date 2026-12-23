@@ -2,7 +2,7 @@
 usage_text='End-to-end scenarios in a running zynthian (tests/scenarios/README.md): real chains built through the
 UI'"'"'s code paths, played by a JACK MIDI device, the output checked.
 
-Usage: run_scenarios.sh [-c CONFIG] [-H HOST] [-u USER] [-P PORT] [-V | --vm NAME]
+Usage: run_scenarios.sh [-c CONFIG] [-H HOST] [-u USER] [-P PORT] [-V | --vm NAME | -L]
                         [-r RESULTS] [-e] [-l] [SCENARIO...]
 
   -r RESULTS  the results directory (default /tmp/zyn-scenarios-DATE-TIME)
@@ -11,7 +11,9 @@ Usage: run_scenarios.sh [-c CONFIG] [-H HOST] [-u USER] [-P PORT] [-V | --vm NAM
   SCENARIO    names (or prefixes) of tests/scenarios/scenarios/*.yaml, or YAML paths; default all
 
 The target: a VM (--vm NAME: tools/vm_new.sh --testing --test-plugins), the desktop'"'"'s zynthian
-(-H localhost -u $USER), a device (-H HOST -u USER). Each scenario REPLACES the target'"'"'s state (clean_all).
+(-H localhost -u $USER), a device (-H HOST -u USER), or -L (--local): the zynthian of the machine it
+runs on, without SSH (inside a VM or a CI container, as zynthian'"'"'s user, passwordless sudo).
+Each scenario REPLACES the target'"'"'s state (clean_all).
 Exit code: 0 all that ran passed, 1 a check failed (a scenario'"'"'s, or the verification of its performance),
 2 a scenario did not run (no target, its performance did not build, the device, the player). Scenarios whose
 plugins are not installed on the target do not run: counted apart in the report, not a failure.'
@@ -35,12 +37,12 @@ for a in "$@"; do
 	case $prev in --vm|-c|-H|-u|-P) common="$common
 $prev
 $a" ;; esac
-	case $a in --vm=*|-V) common="$common
+	case $a in --vm=*|-V|-L|--local) common="$common
 $a" ;; esac
 	prev=$a
 done
 parse_common "$@"
 shift $((OPTIND - 1))
 setup_target
-export SCN_TARGET="$target" SCN_PORT="${port:-}" SCN_SSH_OPTS="$ssh_opts" SCN_COMMON="$common"
+export SCN_TARGET="$target" SCN_PORT="${port:-}" SCN_SSH_OPTS="$ssh_opts" SCN_COMMON="$common" SCN_LOCAL="$local"
 exec python3 "$here/run_scenarios.py" ${results:+--results "$results"} $enable $list "$@"

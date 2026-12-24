@@ -32,7 +32,7 @@ import logging
 import alsaaudio
 import traceback
 from time import sleep, monotonic
-from threading import Thread, Event
+from threading import Thread, Event, Lock
 
 # Zynthian specific modules
 import zynconf
@@ -1882,6 +1882,8 @@ def _midi_autoconnect():
 
     global deferred_midi_connect
     deferred_midi_connect = False
+    # This pass covers the ports registered so far (the requests during it start a new burst)
+    prompt_pass.cancel()
 
     # logger.info("ZynAutoConnect: MIDI ...")
     global zyn_routed_midi, ext_clock_zmip
@@ -2909,6 +2911,11 @@ def auto_connect_thread():
     while not exit_flag:
         if not paused_flag:
             try:
+                prompt = prompt_pass.take(monotonic())
+                if prompt:
+                    # A port that matters registered (cb_jack_port_registration): the MIDI pass now
+                    update_hw_midi_ports()
+                    do_midi = True
                 if monotonic() >= next_check:
                     next_check = monotonic() + deferred_timeout
                     # Check if hardware MIDI ports changed, e.g. USB inserted/removed
@@ -2927,7 +2934,11 @@ def auto_connect_thread():
                         do_audio = True
 
                 if do_midi:
-                    midi_autoconnect()
+                    try:
+                        midi_autoconnect()
+                    finally:
+                        if prompt:
+                            prompt_pass.done(monotonic())
                     do_midi = False
                 elif record_offset_check and acquire_lock():
                     # A connection or the buffer size changed (not by a pass): the loops again
@@ -2945,7 +2956,16 @@ def auto_connect_thread():
                 logging.exception(traceback.format_exc())
 
         # Sleep until the next port check instead of polling (stop() wakes the thread)
-        wake_event.wait(max(0.0, next_check - monotonic()) if not paused_flag else deferred_timeout)
+        # (or a prompt pass is due: cb_jack_port_registration wakes the thread, PromptPass says when)
+        if paused_flag:
+            timeout = deferred_timeout
+        else:
+            wake_at = next_check
+            due = prompt_pass.due()
+            if due is not None:
+                wake_at = min(wake_at, due)
+            timeout = max(0.0, wake_at - monotonic())
+        wake_event.wait(timeout)
         wake_event.clear()
 
 
@@ -3097,8 +3117,117 @@ def reset_xruns():
     global xruns
     xruns = 0
 
+class PromptPass:
+    """A prompt MIDI pass after the registration of a port that matters (prompt_pass_port): a replugged
+    device, a restarted client of a chain's MIDI output. Without it the port waits for the thread's
+    deferred pass (up to 2 s; 0.85..1.76 s measured on PipeWire), and the notes played meanwhile are lost.
+
+    Coalesced: the first request of a burst (a USB device registers several ports, a client restart
+    unregisters and registers) is due after `debounce` s, each further one moves that on by `debounce`,
+    at most to `max_delay` s after the first. Rate-limited: a pass is not due before `min_interval` s
+    after the previous prompt pass ended, so a burst of registrations (startup, a snapshot load opening
+    many clients) costs one pass per interval at most, not one per port. The clock is the caller's
+    (monotonic seconds): unit-testable with fake times. The JACK notification thread requests, the
+    autoconnect thread takes; a small lock of its own keeps the two consistent."""
+
+    def __init__(self, debounce=0.03, max_delay=0.12, min_interval=0.25):
+        self.debounce = debounce
+        self.max_delay = max_delay
+        self.min_interval = min_interval
+        self._lock = Lock()
+        self._first = None      # the burst's first request, None: none pending
+        self._due = None        # when the burst's pass is due (before the rate limit)
+        self._last_end = None   # when the last prompt pass ended
+        self.requests = 0       # counters (tests, measurements)
+        self.passes = 0
+
+    def request(self, now):
+        with self._lock:
+            self.requests += 1
+            if self._first is None:
+                self._first = now
+            self._due = min(now + self.debounce, self._first + self.max_delay)
+
+    def due(self):
+        """When the pending pass may run, None: none pending"""
+        with self._lock:
+            if self._due is None:
+                return None
+            if self._last_end is None:
+                return self._due
+            return max(self._due, self._last_end + self.min_interval)
+
+    def take(self, now):
+        """True (and the request cleared) if the pending pass is due: the caller runs it, then done().
+        A request during the pass starts a new burst"""
+        due = self.due()
+        if due is None or now < due:
+            return False
+        with self._lock:
+            self._first = self._due = None
+            self.passes += 1
+        return True
+
+    def done(self, now):
+        with self._lock:
+            self._last_end = now
+
+    def cancel(self):
+        """A MIDI pass starting (_midi_autoconnect: a prompt one, the deferred one, a load's request)
+        covers what is pending"""
+        with self._lock:
+            self._first = self._due = None
+
+
+prompt_pass = PromptPass()
+
+# The virtual MIDI ports treated as hardware (_update_hw_midi_ports), by client
+_HW_LIKE_MIDI_CLIENTS = ("QmidiNet", "jackrtpmidid", "jacknetumpd", "RtMidiIn Client", "RtMidiOut Client",
+                         AUDIO2MIDI_CLIENT, MPE_KEYGRID_CLIENT)
+
+
+def prompt_pass_port(port):
+    """True if a newly registered port wants a prompt MIDI pass (PromptPass): a MIDI port of a hardware
+    device (or a virtual one treated as such), a port a chain's MIDI output names (name or alias), a
+    known MPE device's, a MIDI return stage's (ZynMidiReturn*), an Anton or clapjack processor's. Other
+    ports (a new engine's during a load: the load requests its own pass) keep the deferred pass. Runs in
+    JACK's notification thread: reads only, any error means "no"."""
+    try:
+        if not port.is_midi:
+            return False
+        name = port.name
+        client = name.split(":", 1)[0]
+        if port.is_physical or client.startswith("ZynMidiReturn") or client.startswith(_HW_LIKE_MIDI_CLIENTS):
+            return True
+        aliases = None
+        if chain_manager is not None:
+            for chain in list(chain_manager.chains.values()):
+                for out in getattr(chain, "midi_out", None) or ():
+                    if not isinstance(out, str):
+                        continue
+                    if out == name:
+                        return True
+                    if aliases is None:
+                        aliases = port.aliases
+                    if out in aliases:
+                        return True
+            for proc in list(chain_manager.processors.values()):
+                code = getattr(proc, "eng_code", "") or ""
+                if (code == "AT" or code.startswith("CP")) and proc.get_jackname(True) == client:
+                    return True
+        if mpe_device_uids:
+            if aliases is None:
+                aliases = port.aliases
+            if any(mpe_device_uids.get(uid) for uid in aliases[:1] or (name,)):
+                return True
+    except Exception:
+        return False
+    return False
+
+
 def cb_jack_port_registration(port, register):
-    """A port appeared: autoconnect on the thread's next pass (deferred, in at most 2 s).
+    """A port appeared: autoconnect on the thread's next pass (deferred, in at most 2 s); a MIDI port
+    that matters (prompt_pass_port) gets a prompt MIDI pass, a few tens of ms later (PromptPass).
 
     The routes are only made when requested, mostly right after a change (snapshot load, chain
     edit). With PipeWire (pipewire-jack) the ports another client registers reach this client
@@ -3106,11 +3235,15 @@ def cb_jack_port_registration(port, register):
     here, so the pass right after a change can miss them, and nothing connected them until the
     next request (factory snapshot 006-Tide in CI: the main chain's compressor, the last
     processor started, never connected to the main output). jackd lists new ports at once; there
-    this is a redundant deferred pass. Runs in JACK's notification thread: only sets the flags."""
+    this is a redundant deferred pass. Runs in JACK's notification thread: only sets the flags (and
+    requests the prompt pass, waking the thread)."""
     global deferred_audio_connect, deferred_midi_connect
     if register:
         deferred_audio_connect = True
         deferred_midi_connect = True
+        if prompt_pass_port(port):
+            prompt_pass.request(monotonic())
+            wake_event.set()
 
 
 def wait_for_ports(names, timeout=2.0):

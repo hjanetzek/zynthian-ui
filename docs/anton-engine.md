@@ -625,9 +625,14 @@ library of API 23**.
   (the arp's held note, a pattern's `parent`): the per-note option "Follow the original note's lanes" is offered
   for an Anton first in its chain (`tool_notes_source`: like ZM Arp). Not as the first tool: no input ring
   (stand-ins inside Anton, parents zynthian doesn't know).
+- **The firmware's MIDI thru (API 25):** a note the firmware's router forwards (Port 1 in to MIDI 1 and USB HOST 1)
+  keeps the input's id (the router's, from the input ring; else Anton's stand-in), no parent, one note on per id;
+  its poly pressure and note off the same id. Presets that play the notes themselves turn the thru off
+  (`midi.thru(false)`: Echo, MPE Arp), so the chain gets only their notes (Echo: 4 note ons for one input, all made
+  from it). **Known:** one input note forwarded to two outputs that both go to the chain (e.g. midi1 and usbhost1
+  with "merge") comes twice with the same id; the expander then gives it a second voice (same id, same key).
 - **Not yet:** the expander doesn't implement REPLAY ("from the parent's start") yet; SysEx from Anton doesn't reach
-  a chain return that reads the ring (records carry no SysEx); the firmware's MIDI thru also sends the input note,
-  with a new id of Anton's and no parent (asked of anton-ctrl).
+  a chain return that reads the ring (records carry no SysEx).
 - **Tests:** `tests/unit/test_anton_note_ids.py` (fakes: the attach on the worker, no ring before Anton has it, the
   input ring, the detach, port-map outputs to other chains, autoconnect's chain return and input rings, the
   expander's ring, the expanders told); `tests/native/test_anton_note_ring.py` (the real libanton, libzyncore and
@@ -635,7 +640,8 @@ library of API 23**.
   the input note's router id as parent, REPLAY, in the destination's ring; the same without the rings: router
   stand-ins; MPE Arp on a MIDI chain with two keys held: each arp note's parent the router id of its held note;
   MPE Arp in front of an expander: its voices' ids and router parents, no stand-ins, no port copies; Anton's
-  "ringIn" figures); scenarios `100-anton-echo-midi-chain`, `101-anton-arp-per-note`, `102-anton-arp-follow-lanes`.
+  "ringIn" figures; a thru-only preset: the forwarded note once with the input's router id, no parent; the same
+  note forwarded to two chain outputs in front of an expander); scenarios `100-anton-echo-midi-chain`, `101-anton-arp-per-note`, `102-anton-arp-follow-lanes`.
 
 ## State
 

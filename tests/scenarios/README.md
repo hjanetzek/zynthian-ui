@@ -83,8 +83,8 @@ Exit code 0: all that ran passed; 1: a check failed; 2: a scenario didn't run (a
 - **The player's ops** (`player_ops:`, scenario_jack.py, a thread from GO): `reconnect` {port, gap} (a port's
   connections broken and made again after `gap` seconds: a quick replug), `disconnect` {port}, `restart` {client,
   gap} (a device client closed and opened again with the same name and ports: a USB replug, a restarted synth;
-  zynthian's autoconnect connects it again, on its deferred pass within 2 s). Their log (time, start and end
-  frame) is `capture.json`'s `ops`; the windows `from_op` / `from_connect` start from it. The player's client
+  zynthian's autoconnect connects it again, by its prompt pass ~35 ms after the registration). Their log (time, start and end
+  frame) is `capture.json`'s `ops`; the windows `from_op` / `from_op_end` / `from_connect` start from it. The player's client
   also logs the **graph notifications** it gets (port connect / disconnect, register / unregister, with frames:
   `graph.txt`): what the server notified, e.g. whether pipewire-jack reported a reconnect.
 - **State:** the expanders' counters (`zynmod_expander_info`: notes_in, paired, standins, ring_mode, voices'
@@ -139,7 +139,8 @@ record:               # measured and reported, never failing (e.g. current behav
 ```
 
 The checks (`checks.py`, tested in `tests/unit/test_scenario_checks.py`); filters `key`, `keys`, `chan`, `from`/`to`
-(seconds), `index`, a window `from_op: N` (the start of the player's N-th op) or `from_connect: {port, op: N}` (the
+(seconds), `index`, a window `from_op: N` (the start of the player's N-th op), `from_op_end: N` (its end: a
+`restart`'s client opened again) or `from_connect: {port, op: N}` (the
 first connect notification of the port from that op on) with `within: S` seconds (notes, `messages`, `contains`,
 `graph`); expectations `eq` (`tol`), `min`, `max`, `in`, or `expect:` (a value or the same mapping):
 

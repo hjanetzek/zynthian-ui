@@ -137,6 +137,10 @@ def test_windows_values_and_the_player_ops():
     assert ck.check_entry({"check": "contains", "capture": "d", "sequence": seq, "from_op": 0, "within": 1.0}, c)["ok"]
     assert not ck.check_entry({"check": "contains", "capture": "d", "sequence": seq, "from": 2.0}, c)["ok"]
     assert ck.check_entry({"check": "notes", "capture": "d", "from_op": 1, "within": 1.0, "eq": 1}, c)["ok"]
+    # from the op's end (a restart's client opened again)
+    ends = [op["end_frame"] for op in c["player_ops"]]
+    assert ck.window({"from_op_end": 1, "within": 0.5}, c, R) == (ends[1], ends[1] + R // 2)
+    assert ck.window({"from_op": 1, "within": 0.5}, c, R)[0] == c["player_ops"][1]["frame"]
     c["player_ops"].append({"frame": 4 * R, "end_frame": 4 * R, "error": "JackError: x"})
     r = ck.check_entry({"check": "ops_ok", "of": "player"}, c)
     assert r["ok"] is False and r["measured"] == {"ran": 3, "errors": 1}

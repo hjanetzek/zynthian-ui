@@ -142,18 +142,19 @@ def _expect(e):
 
 def window(e, ctx, rate):
     """The frames [start, end) of a check entry's window (None: open): from/to (seconds after GO), or from_op N
-    (the start of the player's N-th op, its log in the order they ran), or from_connect {port, op: N} (the first
+    (the start of the player's N-th op, its log in the order they ran), or from_op_end N (its end: a restart's
+    device client opened again), or from_connect {port, op: N} (the first
     connect notification of that port the player got from op N's start on: e.g. autoconnect connecting a restarted
     device), and within S seconds after it. No such op or notification: LookupError (the check fails)"""
     start = int(round(e["from"] * rate)) if "from" in e else None
     end = int(round(e["to"] * rate)) if "to" in e else None
-    if "from_op" in e or "from_connect" in e:
+    if "from_op" in e or "from_op_end" in e or "from_connect" in e:
         log = ctx.get("player_ops") or []
         fc = e.get("from_connect")
-        n = fc.get("op", 0) if fc else e["from_op"]
+        n = fc.get("op", 0) if fc else e["from_op_end"] if "from_op_end" in e else e["from_op"]
         if n >= len(log):
             raise LookupError(f"player op {n} (ran {len(log)})")
-        start = log[n]["frame"]
+        start = log[n]["end_frame"] if "from_op_end" in e else log[n]["frame"]
         if fc:
             conns = [g[0] for g in (ctx.get("graph") or []) if g[1] == "connect" and fc["port"] in g[2] and g[0] >= start]
             if not conns:
@@ -260,7 +261,7 @@ def check_entry(e, ctx):
                 (f" {vals[0][1]}..{vals[-1][1]}" if vals else "")
         elif kind == "messages":
             # the number of messages of a kind (on, off, cc, pp, cp, bend, other) in a capture: chan, number (a
-            # cc's number, a note), value (a cc's value), within the window (from/to, from_op/from_connect + within)
+            # cc's number, a note), value (a cc's value), within the window (from/to, from_op/from_op_end/from_connect + within)
             w = window(e, ctx, rate)
             ms = [m for m in messages(ctx["captures"][e["capture"]]) if m[1] == e["kind"] and in_window(m[0], w)]
             if "chan" in e:
@@ -356,7 +357,7 @@ def _result(e, ok, measured, expected, detail):
 
 def _title(e):
     keys = [f"{k}={e[k]}" for k in ("capture", "chain", "field", "key", "kind", "number", "value", "stat", "at",
-                                    "event", "port", "from_op", "from_connect", "within") if k in e]
+                                    "event", "port", "from_op", "from_op_end", "from_connect", "within") if k in e]
     if isinstance(e.get("note"), dict):
         keys.insert(0, "note=" + ",".join(f"{v}" for v in e["note"].values()))
     return f"{e['check']}" + (f" ({', '.join(keys)})" if keys else "")

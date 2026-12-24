@@ -46,7 +46,7 @@ import os
 import struct
 
 # additions only: a library of this API or newer works (anton.h "Versions")
-ANTON_API_VERSION = 23
+ANTON_API_VERSION = 25
 # breaking changes: required exactly (a library without anton_abi_version is ABI 1)
 ANTON_ABI_VERSION = 1
 
@@ -527,7 +527,11 @@ class anton:
 		{"label": "Off", "to": None}, ...}, "inputs": {"midi1": {"label":
 		"Keys"}}, "merge": False}, ids midi1, midi2, usbdev1, usbdev2,
 		usbhost1, usbhost2, ctrl; "to" "chain", "port" or None; "encoding"
-		(API 22) "plain", "mpe", "ids" or None (the default). None: back
+		(API 22) "plain", "mpe", "ids" or None (the default); "mpe" (API 24)
+		an output's zone {"zone": "lower"|"upper", "members", "bendRange",
+		"masterBendRange", "sendBendRange", "choke", "release"} and an
+		input's decoding ("learn", "off", "lower", "upper", "both" or
+		{"lower", "upper", "learn", "bendRange", "masterBendRange"}). None: back
 		to the default. A refused map raises AntonError (EINVAL, EREFUSED for
 		two interfaces of one port to the chain without "merge"), its reason
 		in the message."""
@@ -543,8 +547,10 @@ class anton:
 		one it reads (API 23, N2: the router's output ring of the source's
 		chain, its records Port 1's messages with zynthian's ids, their port
 		copies dropped); None for none. Returns once no cycle uses an old
-		ring (the in ring's cursor given back). Raises AntonError (EINVAL)
-		for something that is not such a ring."""
+		ring (the in ring's cursor given back). The rings are the slot's:
+		source_unload and source_load keep them until replaced; detach with
+		None before freeing them. Raises AntonError (EINVAL) for something
+		that is not such a ring."""
 		def address(ring):
 			if ring is None:
 				return None

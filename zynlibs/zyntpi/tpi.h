@@ -1,7 +1,7 @@
 // Copyright 2026 Hannes Janetzek
 // SPDX-License-Identifier: ISC
 //
-// A copy of jalv's src/tpi.h (https://github.com/hjanetzek/jalv, branch automation):
+// A copy of jalv's src/tpi.h (https://github.com/hjanetzek/jalv, branch ease-1.10):
 // keep the two the same (the layout is shared with jalv; TPI_VERSION changes with it).
 
 /**
@@ -14,7 +14,9 @@
    the host's audio thread reads all of them.
 
    Records say "at time T, set target N to V" (SET), "from T on, go linearly
-   to V within DUR" (RAMP) or "N is no longer automated" (RELEASE). T is
+   to V within DUR" (RAMP), "offset N by V" (MOD: a modulation around N's
+   value, which stays; ramped within DUR) or "N is no longer automated"
+   (RELEASE: also ends its offset). T is
    CLOCK_MONOTONIC in microseconds, or a JACK frame time with TPI_FRAMES, or
    "as soon as possible" with TPI_ASAP. The host maps T to a frame of its
    process cycle (tpi_cycle_frame()) and applies the value there.
@@ -65,7 +67,10 @@ enum tpi_kind {
   TPI_SET     = 1, ///< value at t
   TPI_RAMP    = 2, ///< from the current value at t to value at t + dur_us
   TPI_RELEASE = 3, ///< the target is no longer automated (keeps its value)
-  TPI_MOD     = 4  ///< reserved: an offset around a base (CLAP-style)
+  TPI_MOD     = 4  ///< an offset around the target's value, which it doesn't change (CLAP's PARAM_MOD),
+                   ///< ramped from the offset it has over dur_us; RELEASE ends it (offset 0). Only for
+                   ///< targets that take modulation (CLAP: parameters marked modulatable); a host counts
+                   ///< it invalid elsewhere (jalv's LV2 controls: always)
 };
 
 enum tpi_flags {

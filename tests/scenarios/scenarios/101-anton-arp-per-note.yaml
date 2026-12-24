@@ -4,8 +4,9 @@ description: |
   voices) whose MIDI tool is Anton's shipped MPE Arp (8 steps a second, gate 50 %, up, 1 octave). Anton is the
   chain's last MIDI tool, so the expander reads Anton's note ring as its input (RING_INPUT): each arp note keeps
   Anton's id and the held note as parent ("during the parent's life"), the port's copies of the ring's records
-  are skipped. One E4 held 0.6 s: steps at 0, 125, ... 500 ms: 5 arp notes, each 62.5 ms; the firmware's thru also
-  plays the held E4 (no parent): 6 notes, 5 with a parent, none with REPLAY.
+  are skipped. One E4 held 0.6 s: steps at 0, 125, ... 500 ms: 5 arp notes, each 62.5 ms. MPE Arp turns the
+  firmware's MIDI thru off (midi.thru(false), API 25), so the held E4 doesn't come besides: 5 notes, all 5 with a
+  parent, none with REPLAY.
 performance:
   tempo: 120
   active_chain: modal
@@ -33,10 +34,10 @@ capture:
 tail: 1.0
 expect:
   - {check: player}
-  - {check: notes, capture: synth, eq: 6, note_text: "5 arp steps in 0.6 s at 8/s, the firmware's thru"}
+  - {check: notes, capture: synth, eq: 5, note_text: "5 arp steps in 0.6 s at 8/s (no thru: midi.thru(false))"}
   - {check: notes_closed, capture: synth}
   - {check: voices_idle, chain: modal}
-  - {check: expander, chain: modal, field: notes_in, eq: 6}
+  - {check: expander, chain: modal, field: notes_in, eq: 5}
   - {check: expander, chain: modal, field: standins, eq: 0, note_text: "Anton's ids from its ring"}
   - {check: expander, chain: modal, field: parents_in, eq: 5, note_text: "each arp note made from the held E4"}
   - {check: expander, chain: modal, field: replay_in, eq: 0}

@@ -1,4 +1,4 @@
-"""Anton's note ids through zynthian (N1z, anton-ctrl docs/note-ids-plan.md N1 + N2, API 23; docs/anton-engine.md
+"""Anton's note ids through zynthian (N1z, anton-ctrl docs/note-ids-plan.md N1 + N2, API 25; docs/anton-engine.md
 "Note ids") on the REAL libanton, libzyncore and libzynmod (dummy jackd, real time: Anton's firmware thread
 schedules in wall-clock time, so no freewheel). Anton gets both rings as zynthian gives them: its note ring (what
 it plays) and its chain's zmop output ring as its input (N2: Port 1's messages with the router's ids).
@@ -13,10 +13,13 @@ it plays) and its chain's zmop output ring as its input (N2: Port 1's messages w
 - MPE Arp in front of an instrument chain's expander (it reads Anton's ring): the voices get Anton's ids and the
   held note's router id as parent; the port's copies skipped (port_extra 0), no stand-ins.
 
-Anton's firmware also passes the input note through to midi_out (its MIDI thru): that note gets an id of Anton's own
-without a parent (a question for anton-ctrl).
+The firmware's MIDI thru (API 25, note-ids-plan "As built: the thru"): a forwarded note keeps the input's id (the
+router's, from the in ring), no parent, one note on per id; Echo and MPE Arp turn the thru off (midi.thru(false)),
+so the chain gets only their notes. A preset that plays nothing (a thru-only one, written here: anton-ctrl's
+tests/fixtures/thruids): the input note once, with its router id. One input note forwarded to two outputs that both
+go to the chain (midi1 and usbhost1, "merge") comes twice with the same id: what the expander makes of it.
 
-The library: $ZYNTHIAN_ANTON_LIB / $ANTON_LIB, else zynthian's search (zyngine.zynthian_anton_runtime); API >= 23,
+The library: $ZYNTHIAN_ANTON_LIB / $ANTON_LIB, else zynthian's search (zyngine.zynthian_anton_runtime); API >= 25,
 or the tests skip. The presets: $ZYNTHIAN_ANTON_PRESETS, /usr/share/anton/presets or the library's tree's."""
 
 import ctypes
@@ -63,8 +66,8 @@ def anton_rt(jack_server, tmp_path_factory):
         ze = anton.anton(path)
     except Exception as e:
         pytest.skip(f"libanton ({path}) can't be used: {e}")
-    if ze.libanton.anton_api_version() < 23:
-        pytest.skip("libanton before API 23: no ring read (N2)")
+    if ze.libanton.anton_api_version() < 25:
+        pytest.skip("libanton before API 25: the thru gives new ids (N2's ring read since 23)")
     ze.create(str(tmp_path_factory.mktemp("anton")), transport=anton.ANTON_TRANSPORT_INTERNAL, timeout_ms=30000)
     ze.path = path
     yield ze
@@ -74,10 +77,10 @@ def anton_rt(jack_server, tmp_path_factory):
 class Source:
     """A preset in an Anton slot with its own JACK client and note ring"""
 
-    def __init__(self, ze, slot, bank, name, jackname, in_ring=None):
+    def __init__(self, ze, slot, bank, name, jackname, in_ring=None, fpath=None):
         from zynlibs.anton import anton
         from zynlibs.zynmod.zynmod import MidiRing
-        fpath = preset_path(ze.path, bank, name)
+        fpath = fpath or preset_path(ze.path, bank, name)
         if not fpath:
             pytest.skip(f"Anton's {bank}/{name} preset not found")
         self.ze, self.slot, self.jackname = ze, slot, jackname
@@ -164,7 +167,7 @@ def check_ring_in(src, records):
 def test_echo_on_a_midi_chain_gives_the_destination_antons_ids_parents_and_replay(router, chains, anton_rt):
     """Echo (Time 250 ms, Repeats 3): one note in, four out (at once and three echoes), each Anton's own id, each
     made from the input note: its router id as parent (N2); the one at once during its life (no REPLAY), the echoes
-    from its start (REPLAY); in DST's ring on DST's channel, each once"""
+    from its start (REPLAY); in DST's ring on DST's channel, each once; no thru of the input (midi.thru(false))"""
     lib, readers = chains
     src = Source(anton_rt, 0, "MPE", "Echo", "zyntest_anton_echo", in_ring=out_ring_address(lib, SRC))
     try:
@@ -179,17 +182,17 @@ def test_echo_on_a_midi_chain_gives_the_destination_antons_ids_parents_and_repla
         held = ons(got[SRC])
         assert len(held) == 1 and origin(held[0].id) == 2, "the input note: a router id"
         dump = [(r.frame, hex(r.id), hex(r.parent), r.flags, r.data.hex()) for r in got[DST]]
-        # (the firmware's MIDI thru also plays the input note: an id of Anton's own, no parent; see the module doc)
+        # (Echo turns the firmware's MIDI thru off: no note without a parent, API 25)
         thru = [r for r in ons(got[DST]) if not r.parent]
         notes, ends = [r for r in ons(got[DST]) if r.parent], offs(got[DST])
-        assert len(thru) <= 1 and len(notes) == 4, dump
+        assert not thru and len(notes) == 4, ("4 note ons for one input, no thru", dump)
         assert all(r.data[1] == 60 and r.data[0] & 0x0F == 3 for r in notes), "the key, the destination's channel"
         assert all(origin(r.id) == ORIGIN_ANTON and not r.id & STANDIN_BIT for r in notes), "Anton's own ids"
         assert len({r.id for r in notes}) == 4
         assert all(r.parent == held[0].id for r in notes), ("made from the input note: its router id", dump)
         assert not notes[0].flags & REPLAY, "at once: during the parent's life"
         assert all(r.flags & REPLAY for r in notes[1:]), "the echoes: from the parent's start"
-        assert sorted(r.id for r in ends) == sorted(r.id for r in notes + thru), "each note's off, by its id"
+        assert sorted(r.id for r in ends) == sorted(r.id for r in notes), "each note's off, by its id"
         # the echoes Time apart (250 ms = 12000 frames), the frames Anton placed them at
         gaps = [b.frame - a.frame for a, b in zip(notes, notes[1:])]
         assert all(abs(g - 12000) < 1200 for g in gaps), gaps
@@ -214,7 +217,7 @@ def test_without_the_rings_the_chain_return_gives_stand_ins(router, chains, anto
         t0 = router.runner.frame_time + 2048
         router.src.schedule([(t0, bytes([NOTE_ON, 62, 100])), (t0 + 4800, bytes([NOTE_OFF, 62, 0]))])
         notes = ons(drain_for(readers, 1.5)[DST])
-        assert len(notes) in (4, 5), "at once, three echoes (and the firmware's thru)"
+        assert len(notes) == 4, "at once, three echoes (no thru: midi.thru(false))"
         assert all(origin(r.id) == 2 and r.flags & 0x08 and not r.parent for r in notes)
         assert src.ring_stats().get("noReader", 0) > 0 or src.ring_stats().get("records", 0) == 0, \
             "no reader: Anton writes nothing"
@@ -243,7 +246,7 @@ def test_mpe_arp_on_a_midi_chain_gives_each_note_the_router_id_of_its_held_note(
         assert set(held) == {60, 64} and all(origin(i) == 2 for i in held.values()), "the router's ids"
         dump = [(r.frame, hex(r.id), hex(r.parent), r.data.hex()) for r in got[DST]]
         arp = [r for r in ons(got[DST]) if r.parent]
-        assert len(arp) >= 6, dump
+        assert len(arp) >= 6 and len(arp) == len(ons(got[DST])), ("arp notes only, no thru", dump)
         assert all(r.parent == held[r.data[1]] for r in arp), ("each arp note: its held note's router id", dump)
         assert {r.data[1] for r in arp} == {60, 64}
         assert all(origin(r.id) == ORIGIN_ANTON and not r.id & STANDIN_BIT for r in arp)
@@ -306,8 +309,8 @@ def test_mpe_arp_in_front_of_an_expander_gives_its_voices_antons_ids_and_router_
         assert 4 <= info["notes_in"] <= 7, info
         assert len(played) == info["notes_in"], "every arp note once at the synth (the port's copies skipped)"
         assert info["standins"] == 0 and info["port_extra"] == 0 and info["ring_mode"] == zynmod.RING_INPUT
-        # (the arp's notes are made from the held note; the firmware's thru of the held note has no parent)
-        assert info["notes_in"] - info["parents_in"] in (0, 1) and info["replay_in"] == 0, info
+        # (the arp's notes are made from the held note; MPE Arp turns the firmware's thru off)
+        assert info["notes_in"] == info["parents_in"] and info["replay_in"] == 0, info
         voices = [(i, p) for i, p in zip(mid["voice_id"], mid["voice_parent"]) if i and p]
         assert voices and all(origin(i) == ORIGIN_ANTON and not i & STANDIN_BIT for i, _ in voices), mid
         assert len(held) == 1 and origin(held[0]) == 2
@@ -318,6 +321,134 @@ def test_mpe_arp_in_front_of_an_expander_gives_its_voices_antons_ids_and_router_
         if x >= 0:
             r.set_expander_ring(x, None)
         time.sleep(0.05)
+        src.close()
+        zmop_ring.detach()
+        synth.close()
+        r.stop()
+
+
+# anton-ctrl's tests/fixtures/thruids (GPL-3.0): a preset that plays no notes of its own, so what reaches the chain
+# from Port 1 in is the firmware router's thru (midi.thru on, the default)
+THRU_EPR = ('{"version": 3, "name": "THRUIDS", "projectId": "thruids-test", "pages": [{"id": 1, "name": "THRU"}], '
+            '"devices": [{"id": 1, "name": "GENERIC", "port": 1, "channel": 1}], "overlays": [], "groups": [], '
+            '"controls": [{"id": 1, "type": "fader", "name": "CUTOFF", "color": "529DEC", "bounds": [20, 28, 146, 56], '
+            '"pageId": 1, "controlSetId": 1, "visible": true, "inputs": [{"potId": 1, "valueId": "value"}], '
+            '"values": [{"id": "value", "min": 0, "max": 127, "defaultValue": 64, "message": {"deviceId": 1, '
+            '"type": "cc7", "parameterNumber": 74, "min": 0, "max": 127}}]}]}')
+THRU_LUA = 'function preset.onReady()\n    print("THRU ready " .. tostring(midi.thru()))\nend\n'
+
+
+@pytest.fixture
+def thru_preset(tmp_path):
+    (tmp_path / "thruids.epr").write_text(THRU_EPR)
+    (tmp_path / "thruids.lua").write_text(THRU_LUA)
+    return str(tmp_path / "thruids.epr")
+
+
+def test_a_forwarded_note_arrives_once_with_the_inputs_router_id(router, chains, anton_rt, thru_preset):
+    """A preset without midi.thru(false) that plays nothing on a MIDI chain feeding DST: the firmware's thru forwards
+    the input note (API 25): in DST's ring one note on of the key, with the input's ROUTER id (from Anton's in ring),
+    no parent, no REPLAY; its poly pressure and note off the same id"""
+    lib, readers = chains
+    src = Source(anton_rt, 4, None, None, "zyntest_anton_thru", in_ring=out_ring_address(lib, SRC), fpath=thru_preset)
+    try:
+        connect(router, f"ZynMidiRouter:ch{SRC}_out", f"{src.jackname}:Port 1 in")
+        connect(router, f"{src.jackname}:midi_out", f"ZynMidiReturn1:ch{SRC}_in")
+        assert lib.zmip_set_chain_ring(SRC, src.addr) == 0
+        time.sleep(0.3)
+        drain_for(readers, 0.1)
+        t0 = router.runner.frame_time + 2048
+        router.src.schedule([(t0, bytes([NOTE_ON, 60, 100])), (t0 + 2400, bytes([0xA0, 60, 70])),
+                             (t0 + 9600, bytes([NOTE_OFF, 60, 0]))])
+        got = drain_for(readers, 1.0)
+        held = ons(got[SRC])
+        assert len(held) == 1 and origin(held[0].id) == 2, "the input note: a router id"
+        dump = [(r.frame, hex(r.id), hex(r.parent), r.flags, r.data.hex()) for r in got[DST]]
+        notes = ons(got[DST])
+        assert len(notes) == 1 and notes[0].data[1] == 60 and notes[0].data[0] & 0x0F == 3, ("once", dump)
+        assert notes[0].id == held[0].id and not notes[0].parent and not notes[0].flags & REPLAY, \
+            ("the input's router id, no parent", dump)
+        pressure = [r for r in got[DST] if r.data[0] & 0xF0 == 0xA0]
+        assert [r.id for r in pressure] == [held[0].id], ("its poly pressure: the same id", dump)
+        assert [r.id for r in offs(got[DST])] == [held[0].id], ("its note off: the same id", dump)
+        check_ring_in(src, 2)
+    finally:
+        lib.zmip_set_chain_ring(SRC, None)
+        time.sleep(0.05)
+        src.close()
+
+
+def test_a_note_forwarded_to_two_chain_outputs_in_front_of_an_expander(router, anton_rt, jack_server, thru_preset):
+    """Known (anton-ctrl API 25): one input note forwarded to two outputs that both go to the chain (midi1 and
+    usbhost1, "merge") comes into Anton's ring twice with the same id (the input's router id). What the expander
+    (RING_INPUT, 4 voices, the chain's default repeated-key option) does with the second note on of a sounding id:
+    recorded in DUP below and asserted as observed"""
+    from tests.jacktest import Recorder
+    from tests.native.support import lib_path, missing_lib_reason
+    from zynlibs.zynmod import zynmod
+    reason = missing_lib_reason("zynmod")
+    if reason:
+        pytest.skip(reason)
+    zm = zynmod.bind_lib(ctypes.CDLL(str(lib_path("zynmod"))))
+    r = zynmod.Renderer(zm)
+    assert r.start("zynmod_anton_dup")
+    router.listen("ch1")
+    zmop_ring = RingReader(out_ring_address(router.lib, 1))
+    zmop_ring.attach()
+    src = Source(anton_rt, 5, None, None, "zyntest_anton_dup", in_ring=out_ring_address(router.lib, 1),
+                 fpath=thru_preset)
+    tap = RingReader(src.addr)
+    tap.attach()
+    synth = Recorder(jack_server, "zyntest_anton_dupsynth", midi_ports=("in",))
+    synth.activate()
+    x = -1
+    try:
+        anton_rt.source_ports(src.slot, {"outputs": {"midi1": {"label": "Chain", "to": "chain"},
+                                                     "usbhost1": {"label": "Chain", "to": "chain"}},
+                                         "merge": True})
+        x = r.add_expander()
+        assert x >= 0
+        r.set_expander_param(x, "voices", 4)
+        assert r.commit(1000) == 0
+        pin, pout = r.expander_ports(x)
+        connect(router, "ZynMidiRouter:ch1_out", f"{src.jackname}:Port 1 in")
+        connect(router, f"{src.jackname}:midi_out", pin)
+        synth.client.connect(pout, synth.midi_ports["in"])
+        assert r.set_expander_ring(x, src.addr, zynmod.RING_INPUT) == 0
+        router.lib.zmip_set_flag_active_chain(0, 0)
+        router.lib.zmop_set_midi_chan(1, 0)
+        time.sleep(0.4)
+        zmop_ring.drain_records()
+        tap.drain_records()
+        synth.clear()
+        t0 = router.runner.frame_time + 2048
+        router.src.schedule([(t0, bytes([NOTE_ON, 64, 100])), (t0 + 14400, bytes([NOTE_OFF, 64, 0]))])
+        time.sleep(0.15)
+        mid = r.expander_info(x)
+        time.sleep(0.6)
+        info = r.expander_info(x)
+        recs = tap.drain_records()
+        held = [rec.id for rec in ons(zmop_ring.drain_records())]
+        ring_ons = [(hex(rec.id), hex(rec.parent)) for rec in ons(recs)]
+        ring_offs = [hex(rec.id) for rec in offs(recs)]
+        played = [d for _, d in synth.midi["in"] if d[0] & 0xF0 in (NOTE_ON, NOTE_OFF)]
+        sounding = [(hex(i), s) for i, s in zip(mid["voice_id"], mid["voice_state"]) if i]
+        print("DUP ring ons", ring_ons, "offs", ring_offs, "held", [hex(i) for i in held])
+        print("DUP expander mid", sounding, "notes_in", info["notes_in"], "steals", info.get("steals"))
+        print("DUP synth", [bytes(d).hex() for d in played])
+        print("DUP voices after", list(zip(map(hex, info["voice_id"]), info["voice_state"])))
+        assert len(held) == 1 and len(ring_ons) == 2 and {i for i, _ in ring_ons} == {hex(held[0])}, \
+            "the known doubling: twice the input's id in Anton's ring"
+        voices_of_id = [i for i, _ in sounding if i == hex(held[0])]
+        # as observed (2026-12-24): the allocator gives the second note on its own voice (same id, same key); both
+        # end with the two note offs
+        assert info["notes_in"] == 2 and len(voices_of_id) == 2, (info, sounding)
+    finally:
+        router.lib.zmip_set_flag_active_chain(0, 1)
+        if x >= 0:
+            r.set_expander_ring(x, None)
+        time.sleep(0.05)
+        tap.detach()
         src.close()
         zmop_ring.detach()
         synth.close()

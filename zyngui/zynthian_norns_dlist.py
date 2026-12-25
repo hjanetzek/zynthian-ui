@@ -174,7 +174,9 @@ def _load_qt_font(path):
     if "PySide6.QtGui" not in sys.modules:
         return
     try:
-        from PySide6.QtGui import QFontDatabase
+        from PySide6.QtGui import QFontDatabase, QGuiApplication
+        if not isinstance(QGuiApplication.instance(), QGuiApplication):
+            return                              # (no Qt UI here: Qt's font database needs a GUI application)
         QFontDatabase.addApplicationFont(path)
         model = sys.modules.get("uniwidgets.qt.model")
         if model is not None and hasattr(model, "_families"):

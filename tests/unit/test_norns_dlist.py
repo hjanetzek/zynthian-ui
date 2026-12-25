@@ -103,7 +103,8 @@ def test_bitmap_as_image():
     assert kinds(g) == ["rgb"]
 
 
-def test_text_per_glyph_with_the_font_files_family(tmp_path):
+def test_text_per_glyph_with_the_font_files_family(tmp_path, monkeypatch):
+    monkeypatch.setattr(ND, "_load_qt_font", lambda path: None)   # (the fake font below is no font for Qt)
     fam = "Testface"
     name = fam.encode("utf-16-be")
     # a minimal sfnt with only a name table: one record, platform 3 (Windows), English, ID 1

@@ -215,6 +215,30 @@ class zynthian_engine_norns(zynthian_engine):
         """norns runs: its shared memory is alive"""
         return self.shm.attach()[0]
 
+    def get_loading(self, processor=None):
+        """norns' startup (SuperCollider takes a while) and the chosen script's load, for the UI's
+        loading indicator (the poll thread keeps the shared memory mapped; nothing is mapped here)"""
+        if self.proc is None or self.instance is None:
+            return None
+        try:
+            if not self.shm.alive():
+                return "starting"
+            h = self.shm.header()
+            if h["state"] == zynthian_norns_shm.STATE_STARTING:
+                return "starting SuperCollider"
+            if h["state"] != zynthian_norns_shm.STATE_READY or not self.script:
+                return None
+            running = self.shm.read_script()
+            name = os.path.splitext(os.path.basename(self.script))[0]
+            if running is None:
+                return None
+            mine = running["path"] == self.norns_path(self.script) or running["real_path"] == self.script
+            if mine and running["state"] in (zynthian_norns_shm.SCRIPT_RUNNING, zynthian_norns_shm.SCRIPT_ERROR):
+                return None
+            return f"loading {name}"
+        except (ValueError, TypeError, KeyError):   # (the poll thread remapped the file meanwhile)
+            return None
+
     def ws_close(self):
         if self.ws is not None:
             try:

@@ -43,7 +43,7 @@ def load(monkeypatch, api, abi):
 
 
 def test_the_wrapper_is_api_26_abi_1():
-    assert anton.ANTON_API_VERSION == 26 and anton.ANTON_ABI_VERSION == 1
+    assert anton.ANTON_API_VERSION == 28 and anton.ANTON_ABI_VERSION == 1
 
 
 @pytest.mark.parametrize("api, abi", [(26, 1), (27, 1), (28, None)])

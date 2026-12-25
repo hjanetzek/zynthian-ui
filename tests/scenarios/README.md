@@ -88,7 +88,8 @@ Exit code 0: all that ran passed; 1: a check failed; 2: a scenario didn't run (a
   also logs the **graph notifications** it gets (port connect / disconnect, register / unregister, with frames:
   `graph.txt`): what the server notified, e.g. whether pipewire-jack reported a reconnect.
 - **State:** the expanders' counters (`zynmod_expander_info`: notes_in, paired, standins, ring_mode, voices'
-  states ...) before and after; the ops' log; the patterns after recording (`inspect: {patterns: [SEQ]}`);
+  states ..., the note ring's ring_*_out) before and after, with a CLAP synth's clapjack counters (`clapjack_*`: its
+  note ring's `notes stats`, `clapjack_aut_*`: its automation ring's `automation stats`; scenario 110); the ops' log; the patterns after recording (`inspect: {patterns: [SEQ]}`);
   zynthian's pid before and after (no crash).
 
 Why not `tools/test_vm.sh run scenarios`: the test VM stops the kiosk session (greetd) for the hermetic suite;

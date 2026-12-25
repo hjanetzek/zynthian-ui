@@ -126,6 +126,7 @@ class zynthian_engine_clap(zynthian_engine_jalv_base):
         # (attached: its "#NOTE> ring attached"), None; the memfd a (re)start passes (--notes-fd) until it started
         self.note_ring = None
         self.note_ring_stats = {}
+        self.automation_stats = {}
         self._notes_starting = None
 
         if not dryrun:
@@ -192,6 +193,10 @@ class zynthian_engine_clap(zynthian_engine_jalv_base):
             return
         if line.startswith("#NOTE>"):
             self.proc_parse_note(line[6:].strip())
+            return
+        if line.startswith("#AUT> stats"):
+            # ("automation stats": applied, late, dropped, invalid (a MOD to a parameter that takes none), cycles)
+            self.automation_stats = dict(kv.split("=", 1) for kv in line[11:].split() if "=" in kv)
             return
         super().proc_poll_parse_line(line)
 

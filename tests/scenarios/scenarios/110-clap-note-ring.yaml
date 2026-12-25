@@ -11,7 +11,9 @@ description: |
   Expected: 4 notes on the expander's output, closed; the ring live; its records: 8 notes (on and off), at least 3
   expression records per note (at its note on), PARAM records, none dropped; clapjack took its notes from the ring
   (its JACK note ons and offs skipped: "ignored"), no per-voice bend, channel pressure or CC74 on the member
-  channels; the plugin's note ends still reach the expander (by the ring's ids).
+  channels; the plugin's note ends still reach the expander (by the ring's ids). A modulation chain's LFO on Surge's
+  Global Volume (modulatable, not per note): TPI_MOD records through the automation ring, which clapjack applies as
+  PARAM_MOD (none refused: "invalid" 0).
   clapjack before its step 5 skips the expression and PARAM records ("other", recorded): that per-note pitch,
   pressure, timbre and the PARAM_MOD reach Surge is its part (record: clapjack_other then 0).
 performance:
@@ -26,12 +28,19 @@ performance:
       modulators:
         - {id: lfo, kind: LFO, controls: {rate: 4.0, retrigger: 1}}
         - {id: note, kind: Note}
-bindings:
-  - {source: lfo/out, target: surge/mpe:pitch, depth: 0.125}
-  - {source: note/velocity, target: surge/mpe:pressure, depth: 0.8}
-  - {source: note/gate, target: surge/mpe:timbre, depth: 0.3}
-  # (A Filter 1 Cutoff: modulatable per note)
-  - {source: note/velocity, target: surge/4092842705, depth: 0.3}
+    - id: shared
+      title: Shared
+      modulation: true
+      modulators:
+        - {id: lfo2, kind: LFO, controls: {rate: 2.0}}
+  bindings:
+    - {source: lfo/out, target: surge/mpe:pitch, depth: 0.125, expect: {path: renderer-mpe}}
+    - {source: note/velocity, target: surge/mpe:pressure, depth: 0.8, expect: {path: renderer-mpe}}
+    - {source: note/gate, target: surge/mpe:timbre, depth: 0.3, expect: {path: renderer-mpe}}
+    # (A Filter 1 Cutoff: modulatable per note)
+    - {source: note/velocity, target: surge/4092842705, depth: 0.3, expect: {path: renderer-mpe}}
+    # (Global Volume: modulatable, not per note: a mono ring target, TPI_MOD -> clapjack's PARAM_MOD)
+    - {source: lfo2/out, target: surge/3484083994, depth: 0.1, expect: {path: renderer-ring, latency: exact}}
 input:
   device: true
   active_chain: surge
@@ -56,7 +65,7 @@ expect:
   - {check: expander, chain: surge, field: notes_in, eq: 4}
   - {check: expander, chain: surge, field: note_ring_live, delta: false, eq: 1}
   - {check: expander, chain: surge, field: ring_notes_out, eq: 8}
-  - {check: expander, chain: surge, field: ring_expr_out, min: 12}
+  - {check: expander, chain: surge, field: ring_expr_out, min: 100}
   - {check: expander, chain: surge, field: ring_params_out, min: 4}
   - {check: expander, chain: surge, field: ring_dropped, eq: 0}
   - {check: expander, chain: surge, field: clapjack_attached, delta: false, eq: 1}
@@ -67,6 +76,8 @@ expect:
   - {check: messages, capture: synth, kind: bend, chan: 3, eq: 0}
   - {check: messages, capture: synth, kind: cp, chan: 2, eq: 0}
   - {check: messages, capture: synth, kind: cc, chan: 2, number: 74, eq: 0}
+  - {check: expander, chain: surge, field: clapjack_aut_applied, min: 50}
+  - {check: expander, chain: surge, field: clapjack_aut_invalid, eq: 0}
   - {check: voices_idle, chain: surge}
 record:
   - {check: expander, chain: surge, field: clapjack_other}

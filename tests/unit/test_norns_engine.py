@@ -135,12 +135,33 @@ def test_a_script_waits_for_norns_ready_and_follows_a_restart(engine, tmp_path):
     poll(eng)
     poll(eng)
     assert sent == ['norns.script.load("/home/we/dust/code/x/x.lua")']   # once
+    fake.script(1, "/home/we/dust/code/x/x.lua")         # loading, then running: nothing more
+    poll(eng)
+    fake.script(2, "/home/we/dust/code/x/x.lua")
+    poll(eng)
+    assert len(sent) == 1
     fake.start(0x4242)                                  # norns restarted (SYSTEM > RESTART): a new instance
     poll(eng)
     assert len(sent) == 1                               # (starting again)
     fake.set_state(1)
     poll(eng)
     assert len(sent) == 2 and sent[1] == sent[0]
+
+
+def test_another_running_script_is_replaced_a_failed_one_not_retried(engine, tmp_path, caplog):
+    eng, proc, fake = engine
+    sent = []
+    eng.lua = lambda code: sent.append(code) or True
+    fake.set_state(1)
+    fake.script(2, "/home/we/dust/code/y/y.lua")        # norns resumed its own last script
+    poll(eng)
+    eng.set_preset(proc, [str(tmp_path / "home/dust/code/x/x.lua"), 0, "x", "x.lua"])
+    assert sent == ['norns.script.load("/home/we/dust/code/x/x.lua")']
+    fake.script(3, "/home/we/dust/code/x/x.lua")        # its init failed
+    poll(eng)
+    poll(eng)
+    assert len(sent) == 1
+    assert sum("failed" in r.message for r in caplog.records) == 1
 
 
 def test_inf_ranges_become_finite():

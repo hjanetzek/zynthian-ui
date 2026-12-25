@@ -21,7 +21,7 @@ class FakeNorns:
         self.instance = instance
         self.prmv = prmv
         with open(self.path, "wb") as f:
-            f.write(b"\0" * (ns.SIZE_PRMV if prmv else ns.SIZE))
+            f.write(b"\0" * (ns.SIZE_SCRIPT if prmv else ns.SIZE))
         os.chmod(self.path, 0o600)
         self.f = open(self.path, "r+b")
         self.seq = 0
@@ -45,8 +45,8 @@ class FakeNorns:
     def start(self, instance_id, pid=None):
         self.instance_id = instance_id
         self.begin()
-        self.put(0, struct.pack("<6I", ns.MAGIC, ns.VERSION, self.seq, ns.SIZE_PRMV if self.prmv else ns.SIZE,
-                                0x7F if self.prmv else 0x3F, 0))
+        self.put(0, struct.pack("<6I", ns.MAGIC, ns.VERSION, self.seq, ns.SIZE_SCRIPT if self.prmv else ns.SIZE,
+                                0xFF if self.prmv else 0x3F, 0))
         self.put(24, struct.pack("<4I", self.instance, instance_id, os.getpid() if pid is None else pid, 0))   # (state 0: starting)
         self.beat()
         for block, size in ((ns.SCREEN, 33048), (ns.GRID, ns.GRID_SIZE), (ns.ARC, ns.ARC_SIZE),
@@ -54,6 +54,8 @@ class FakeNorns:
             self.put(block[0], struct.pack("<4I", block[1], 1, size, 0))
         if self.prmv:
             self.put(ns.PRMV[0], struct.pack("<4I", ns.PRMV[1], 1, ns.SIZE_PRMV - ns.PRMV[0], 0))
+            self.put(ns.SCRIPT[0], struct.pack("<4I", ns.SCRIPT[1], 1, ns.SCRIPT_SIZE, 0))
+            self.put(ns.SCRIPT[0] + 16, bytes(ns.SCRIPT_SIZE - 16))    # (a new norns runs no script yet)
         self.layout_frame = self.values_frame = 0
         self.end()
 
@@ -71,6 +73,15 @@ class FakeNorns:
         self.values_frame += 1
         self.put(ns.PRMV_COUNTS + 4, struct.pack("<I", self.values_frame))
         self.put(ns.PRMV_VALUES + i * 48, struct.pack("<IId32s", gen, 0, value, text.encode()))
+        self.end()
+
+    def script(self, state, path="", real=""):
+        """The running script block: a new frame, its state and paths"""
+        self.begin()
+        self.frames[ns.SCRIPT[0]] = self.frames.get(ns.SCRIPT[0], 0) + 1
+        self.put(ns.SCRIPT[0] + 12, struct.pack("<I", self.frames[ns.SCRIPT[0]]))
+        self.put(ns.SCRIPT[0] + 16, struct.pack("<II", state, 0) + path.encode().ljust(512, b"\0")
+                 + real.encode().ljust(512, b"\0"))
         self.end()
 
     def set_state(self, state):
@@ -136,6 +147,15 @@ def test_ready(fake):
     assert r.ready()
     fake.set_state(ns.STATE_FAILED)
     assert not r.ready()
+
+
+def test_script_block(fake):
+    r = ns.NornsShm()
+    attach(r)
+    assert r.read_script()["state"] == ns.SCRIPT_NONE
+    fake.script(ns.SCRIPT_RUNNING, "/home/we/dust/code/x/x.lua", "/h/norns/dust/code/x/x.lua")
+    s = r.read_script()
+    assert s == {"frame": 1, "state": 2, "path": "/home/we/dust/code/x/x.lua", "real_path": "/h/norns/dust/code/x/x.lua"}
 
 
 def test_missing_and_short(tmp_path, monkeypatch):
@@ -271,7 +291,7 @@ def test_c_reader_agrees(fake, tmp_path):
     assert "home: /home/we" in out
     assert re.search(r"grid: 8x8 \(frame 1\)", out)
     assert re.search(r"knob list: %d bytes \(frame 1\)" % len(t), out)
-    assert "features 0x7f" in out
+    assert "features 0xff" in out
     fake.layout(LAYOUT)
     fake.value(1, 1200.0, "1200.0 Hz", gen=7)
     out = subprocess.run([PEEK, "--params"], capture_output=True, text=True, timeout=10,

@@ -6,7 +6,8 @@ description: |
   Anton's id and the held note as parent ("during the parent's life"), the port's copies of the ring's records
   are skipped. One E4 held 0.6 s: steps at 0, 125, ... 500 ms: 5 arp notes, each 62.5 ms. MPE Arp turns the
   firmware's MIDI thru off (midi.thru(false), API 25), so the held E4 doesn't come besides: 5 notes, all 5 with a
-  parent, none with REPLAY.
+  parent, none with REPLAY. No step at the key's release (anton-ctrl API 28, 359534d: a derived note whose parent
+  ended at or before its note on isn't placed): no zero-length note, every step a full one at the held key.
 performance:
   tempo: 120
   active_chain: modal
@@ -36,6 +37,8 @@ expect:
   - {check: player}
   - {check: notes, capture: synth, eq: 5, note_text: "5 arp steps in 0.6 s at 8/s (no thru: midi.thru(false))"}
   - {check: notes_closed, capture: synth}
+  - {check: keys, capture: synth, expect: [E4, E4, E4, E4, E4], note_text: "every step at its parent's key"}
+  - {check: durations, capture: synth, expect: {each: 0.0625, tol: 0.015}, note_text: "full steps (gate 50 %), none cut to zero at the release"}
   - {check: voices_idle, chain: modal}
   - {check: expander, chain: modal, field: notes_in, eq: 5}
   - {check: expander, chain: modal, field: standins, eq: 0, note_text: "Anton's ids from its ring"}

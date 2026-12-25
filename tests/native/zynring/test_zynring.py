@@ -24,14 +24,14 @@ def zyncoder_dir():
     return Path(os.environ.get("ZYNCODER_DIR") or UI.parent / "zyncoder")
 
 
-def build(tmp_path, sanitizer=None, cxx=False):
+def build(tmp_path, sanitizer=None, cxx=False, name="ring_test"):
     cc = (shutil.which("c++") or shutil.which("g++")) if cxx else (shutil.which("cc") or shutil.which("gcc"))
     if cc is None:
         pytest.skip(f"no {'C++' if cxx else 'C'} compiler")
-    exe = tmp_path / f"ring-{'layout-cxx' if cxx else 'test'}-{sanitizer or 'plain'}"
-    src, std = ("ring_layout.cpp", "-std=c++17") if cxx else ("ring_test.c", "-std=c11")
+    exe = tmp_path / f"{'ring-layout-cxx' if cxx else name}-{sanitizer or 'plain'}"
+    src, std = ("ring_layout.cpp", "-std=c++17") if cxx else (f"{name}.c", "-std=c11")
     cmd = [cc, std, "-D_GNU_SOURCE", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-I", str(COPY.parent),
-           str(HERE / src), "-o", str(exe), "-lpthread"]
+           str(HERE / src), "-o", str(exe), "-lpthread", "-lm"]
     if sanitizer:
         cmd.insert(1, f"-fsanitize={sanitizer}")
     res = subprocess.run(cmd, capture_output=True, text=True)
@@ -103,3 +103,13 @@ def test_address_and_undefined_sanitizers(tmp_path):
         res = run(exe, *args, env_extra={"ASAN_OPTIONS": "detect_leaks=1", "UBSAN_OPTIONS": "halt_on_error=1"})
         assert "Sanitizer" not in res.stderr and "runtime error" not in res.stderr, res.stderr[-4000:]
         assert res.returncode == 0, res.stdout + res.stderr[-2000:]
+
+
+def test_per_note_expression_and_param_helpers(tmp_path):
+    """N3: the UMP per-note pitch bend (+-48 semitones, centre 0x80000000), poly pressure and per-note controller 74
+    (0..1) and the PARAM records' encodings: round trips, clamping, the bit layout; also under ASan/UBSan"""
+    res = run(build(tmp_path, name="expr_test"))
+    assert res.returncode == 0 and "ok expr" in res.stdout, res.stdout + res.stderr
+    exe = build(tmp_path, "address,undefined", name="expr_test")
+    res = run(exe, env_extra={"UBSAN_OPTIONS": "halt_on_error=1"})
+    assert "runtime error" not in res.stderr and res.returncode == 0, res.stdout + res.stderr[-2000:]

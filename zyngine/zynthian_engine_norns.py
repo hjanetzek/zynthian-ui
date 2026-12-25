@@ -36,6 +36,8 @@ One norns per device: SuperCollider is too heavy for more, and norns-run refuses
 import os
 import math
 import time
+import socket
+import struct
 import logging
 import threading
 
@@ -50,6 +52,10 @@ from zyngine.zynthian_engine import zynthian_engine
 class zynthian_engine_norns(zynthian_engine):
 
     OSC_PORT = 10111                 # matron's OSC
+    REMOTE_PORT = 10204              # norns' controls for its window and plugin (remote_protocol.h), + 10 * instance
+    # remote_protocol.h's sn_control_t kinds
+    SN_GRID_KEY, SN_GRID_PLUG, SN_ARC_ENC, SN_ARC_KEY, SN_ARC_PLUG = 8, 9, 10, 11, 12
+    SN_XY, SN_XY_MAP, SN_XY_DEPTH = 16, 17, 19
     WS_URL = "ws://127.0.0.1:5555/"  # matron's REPL (maiden), nng's bus protocol over websocket
     WS_PROTOCOL = "bus.sp.nanomsg.org"
     PROGRAM = "norns-run"
@@ -86,6 +92,7 @@ class zynthian_engine_norns(zynthian_engine):
             "NORNS_HOME": self.home_dir,
         })
         self.shm = zynthian_norns_shm.NornsShm()
+        self.remote = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.script = None                      # the script wanted (its path), or None
         self.script_sent = None                 # (norns' instance_id, path) of the last load sent
         self.script_failed = None               # the script block's frame of a failure logged
@@ -153,6 +160,14 @@ class zynthian_engine_norns(zynthian_engine):
                 self.ws_close()
         logging.error(f"Can't send Lua to norns: {code}")
         return False
+
+    def send_control(self, kind, n, value):
+        """A control of norns' window (remote_protocol.h sn_control_t: u8 kind, u8 n, i16 value) by UDP"""
+        value = max(-32768, min(32767, int(value)))
+        try:
+            self.remote.sendto(struct.pack("<BBh", kind, n, value), ("127.0.0.1", self.REMOTE_PORT + 10 * self.shm.instance))
+        except OSError as e:
+            logging.debug(f"norns remote control => {e}")
 
     def send_key(self, n, z):
         """K1..K3 down (z 1) or up (0)"""

@@ -373,8 +373,10 @@ def proc_alive(processor):
 
 
 def jack_client(processor):
-    """The JACK client name of a processor's engine (jalv's own, the mixer's zynmixer_chan)"""
-    return processor.get_jackname(True) or processor.get_jackname()
+    """The JACK client name of a processor's engine's audio (jalv's own, the mixer's zynmixer_chan;
+    norns: crone, its engine's JACK name is its MIDI)"""
+    audio = getattr(getattr(processor, "engine", None), "audio_jackclient", None)
+    return audio or processor.get_jackname(True) or processor.get_jackname()
 
 
 class Builder:

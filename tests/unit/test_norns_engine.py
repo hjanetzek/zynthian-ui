@@ -101,7 +101,7 @@ def test_a_new_script_replaces_the_controllers(engine):
     poll(eng)
     fake.layout([(1, "rate", "rate", "", "control", "0", "1", "0.5", "", "", "script")])
     poll(eng)
-    assert list(proc.controllers_dict) == ["rate"] and proc.screens == [["Params", ["rate"]]]
+    assert list(proc.controllers_dict) == ["rate"] and proc.screens == [["norns", ["rate"]]]   # (no script name known)
 
 
 def test_scripts_as_banks_and_presets(engine, tmp_path):
@@ -168,3 +168,23 @@ def test_inf_ranges_become_finite():
     o = M.zynthian_engine_norns.ctrl_options({"name": "lvl", "group": "", "type": "control", "min": float("-inf"),
                                               "max": float("inf"), "default": 0.0, "step": None, "options": []})
     assert (o["value_min"], o["value_max"]) == (-96.0, 96.0)
+
+
+def test_unnamed_separators_make_sections_named_by_their_parameters(engine):
+    eng, proc, fake = engine
+    eng.script = "/x/dust/code/mlr/mlr.lua"
+    sep = []
+    # mlr: params:add_separator() without a name before each track (norns names them all "separator");
+    # the separators themselves aren't records: the index jumps there
+    for t, base in ((1, 10), (2, 20)):
+        for k, n in enumerate(("vol", "pan", "rec", "pre")):
+            sep.append((base + k, f"{t}{n}", f"{t}{n}", "separator", "control", "0", "1", "0", "", "", "script"))
+    sep.append((30, "cutoff", "filter cutoff", "separator", "control", "0", "1", "0", "", "", "script"))
+    sep.append((31, "res", "filter res", "separator", "control", "0", "1", "0", "", "", "script"))
+    sep.append((40, "a", "alpha", "separator", "control", "0", "1", "0", "", "", "script"))
+    sep.append((41, "b", "beta", "separator", "control", "0", "1", "0", "", "", "script"))
+    sep.append((50, "rate", "rate", "crow", "control", "0", "1", "0", "", "", "script"))
+    fake.layout(sep)
+    poll(eng)
+    titles = [t for t, _syms in proc.screens]
+    assert titles == ["mlr 1", "mlr 2", "filter", "mlr 4", "crow"]

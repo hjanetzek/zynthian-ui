@@ -280,7 +280,7 @@ def fmt(v):
 def status(r):
     """pass, fail (a check, also the performance's verification), error (didn't run: the build, the device, the
     player), not_run (its plugins aren't installed, or it failed with xruns twice: counted apart, not a failure)"""
-    if "missing" in r or r.get("not_run") == "xruns":
+    if "missing" in r or r.get("not_run"):
         return "not_run"
     if r.get("ok"):
         return "pass"
@@ -294,10 +294,25 @@ def counts(results):
     return n
 
 
+# DEV-COMPAT(clapjack<step5): remove once clapjack decodes UMP/PARAM records (its step 5 packaged). A scenario with
+# `dev_compat: clapjack<step5` (110) whose clapjack skipped the note ring's records (clapjack_other > 0: an older
+# clapjack reads note ons and offs only) didn't run, instead of failing: zynthian targets the clapjack that decodes
+# them. Remove this function, its call in run_one, the "clapjack<step5" reasons in report() and main, the key in
+# scenario 110 and its test in tests/unit/test_scenario_runner.py.
+def dev_compat_clapjack(sc, r):
+    if sc.get("dev_compat") != "clapjack<step5" or not r.get("checks"):
+        return r
+    other = [c for c in r["checks"] if "field=clapjack_other" in c["title"]]
+    if other and isinstance(other[0]["measured"], (int, float)) and other[0]["measured"] > 0:
+        r["not_run"] = "clapjack<step5"
+        r["ok"] = None
+    return r
+
+
 def run_one(t, sc, outdir, args):
     """One run of the scenario: its result (a NotRun, BuildCheckFailed or other exception as its state)"""
     try:
-        return run_scenario(t, sc, outdir, args)
+        return dev_compat_clapjack(sc, run_scenario(t, sc, outdir, args))
     except NotRun as e:
         # (its plugins aren't installed: counted apart, not a failure)
         return {"name": sc["name"], "title": sc.get("title", ""), "ok": None, "missing": e.missing}
@@ -364,8 +379,10 @@ def report(results, path, target):
     ran = len(results) - n["not_run"]
     plugins = [r["name"] for r in results if "missing" in r]
     xr = [r["name"] for r in results if r.get("not_run") == "xruns"]
+    old = [r["name"] for r in results if r.get("not_run") == "clapjack<step5"]
     why = ([f"plugins not installed: {', '.join(plugins)}"] if plugins else []) + \
-        ([f"xruns in both runs: {', '.join(xr)}"] if xr else [])
+        ([f"xruns in both runs: {', '.join(xr)}"] if xr else []) + \
+        ([f"clapjack skips the note ring's expression/PARAM records (DEV-COMPAT): {', '.join(old)}"] if old else [])
     lines += [f"**{n['pass']}/{ran} scenarios passed**" + (f"; {n['not_run']} didn't run ({'; '.join(why)})"
                                                            if n["not_run"] else ""), ""]
     retried = [r for r in results if r.get("retries")]
@@ -379,6 +396,9 @@ def report(results, path, target):
         if "missing" in r:
             lines += ["Didn't run: not installed on the target: " + ", ".join(f"`{m}`" for m in r["missing"]), ""]
             continue
+        if r.get("not_run") == "clapjack<step5":
+            lines += ["Didn't run: the target's clapjack skips the note ring's expression and PARAM records "
+                      "(older than its step 5; DEV-COMPAT)", ""]
         if xrun_note(r):
             lines += [xrun_note(r) + ("; the second run's checks:" if r.get("not_run") == "xruns" else ""), ""]
         elif r.get("xruns") and r["xruns"][-1] is not None:
@@ -449,7 +469,10 @@ def main():
                         **({"not_run": r["not_run"]} if "not_run" in r else {}),
                         "retries": r.get("retries", 0), "xruns": r.get("xruns") or []} for r in results]}, indent=1))
     why = [w for w, k in (("plugins not installed", lambda r: "missing" in r),
-                          ("xruns in both runs", lambda r: r.get("not_run") == "xruns")) if any(map(k, results))]
+                          ("xruns in both runs", lambda r: r.get("not_run") == "xruns"),
+                          # DEV-COMPAT(clapjack<step5): remove with dev_compat_clapjack
+                          ("clapjack skips the ring records", lambda r: r.get("not_run") == "clapjack<step5"))
+           if any(map(k, results))]
     print(f"\n{n['pass']}/{len(results) - n['not_run']} passed" +
           (f", {n['not_run']} didn't run ({', '.join(why)})" if n["not_run"] else "") + f"; results: {results_dir}")
     return exit_code(results)

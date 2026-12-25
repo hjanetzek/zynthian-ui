@@ -58,6 +58,17 @@ def load_engines_env(lv2, monkeypatch, tmp_path):
         # raising=False: not every version has all of them (add_anton_preset_engines: the Lua Sources
         # engine)
         monkeypatch.setattr(lv2, name, lambda: None, raising=False)
+    # The CLAP entries (add_clap_engines, run for real): no clapjack, so no CLAP plugins, whatever
+    # is installed (else a clapjack in PATH scans /usr/lib/clap and e.g. Surge XT's "CP/..." entries
+    # come in); its caches in tmp_path
+    import zyngine.zynthian_clap as clap
+    monkeypatch.setattr(clap, "clapjack_bin", lambda: None)
+    monkeypatch.setattr(clap, "clap_dirs", lambda: [])
+    monkeypatch.setattr(clap, "plugins", None)
+    for name, fname in (("CLAP_DIR", ""), ("PLUGINS_FILE", "plugins.json"),
+                        ("PLUGIN_INFO_CACHE_FILE", "plugin_info_cache.json"), ("PARAMS_DIR", "params"),
+                        ("NOTES_FILE", "notes.json")):
+        monkeypatch.setattr(clap, name, str(tmp_path / "clap" / fname))
     monkeypatch.setattr(lv2, "engines", None)
     return config, generated
 

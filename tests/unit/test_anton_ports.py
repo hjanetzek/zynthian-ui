@@ -70,12 +70,12 @@ def test_the_chains_mpe_input_reaches_the_library(lib, tmp_path):
     chain.takes_mpe_input = lambda: chain.mpe
     processor.chain = chain
     engine.chain_mpe_changed()
-    drain_worker(engine)
-    assert calls(lib, "source_ports")[-1]["inputs"]["usbdev1"]["mpe"] == "lower"
+    drain_worker()
+    assert calls(lib, "source_ports")[-1][1]["inputs"]["usbdev1"]["mpe"] == "lower"
     chain.mpe = False
     engine.chain_mpe_changed()
-    drain_worker(engine)
-    assert calls(lib, "source_ports")[-1] is None, "back to the library's default"
+    drain_worker()
+    assert calls(lib, "source_ports")[-1][1] is None, "back to the library's default"
 
 
 def test_merge_matters_only_for_two_interfaces_of_one_port_to_the_chain():

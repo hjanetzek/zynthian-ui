@@ -28,6 +28,10 @@ N3 (API 28, zynring.h "Per-note expression"): a note's pitch, pressure and timbr
   its pressure record's copy; through a chain return as records, byte for byte;
 - in: zynthian's UMP records (a synthetic producer ring: the router writes none yet) for the notes Anton read,
   passed on by the thru, followed by a child (API 27's follow table) and by MPE Arp's notes; an unknown id counted.
+- MPE Arp's steps (359534d): none at or after the held note's end (no on/off pair at one frame), each after the
+  held note's pitch record with its pitch;
+- zones from the router's marks (359534d): no zone in the port map, a member channel's bend marked
+  ZYNRING_MIDI_MPE is its note's (the follow child gets it), unmarked the channel's, marked MASTER the zone's.
 
 The library: $ZYNTHIAN_ANTON_LIB / $ANTON_LIB, else zynthian's search (zyngine.zynthian_anton_runtime); API >= 25,
 or the tests skip (the N3 tests: API >= 28). The presets: $ZYNTHIAN_ANTON_PRESETS, /usr/share/anton/presets or the library's tree's."""
@@ -49,6 +53,7 @@ REPLAY = 0x20
 ORIGIN_ANTON = 4
 STANDIN_BIT = 1 << 27       # Anton's input stage's stand-ins (counter bit 27)
 UMP = 0x10                  # ZYNRING_MIDI_UMP: a note's expression (N3, API 28)
+MPE, MASTER = 0x01, 0x02    # ZYNRING_MIDI_MPE (an MPE device's message), ZYNRING_MIDI_MASTER (its zone master's)
 PITCH, PRESSURE, TIMBRE = 0, 1, 2
 
 
@@ -111,6 +116,14 @@ class Source:
             if s.get("slot") == self.slot:
                 return s.get("jack", {}).get(key, {})
         return {}
+
+
+def src_stats(ze, slot):
+    """A source's anton_stats entry"""
+    for s in ze.stats().get("sources", []):
+        if s.get("slot") == slot:
+            return s
+    return {}
 
 
 def drain_for(readers, secs):
@@ -692,8 +705,13 @@ class Producer:
         self.ring = zynmod.MidiRing.new()
         self.addr = ctypes.addressof(self.ring)
 
-    def note(self, frame, status, key, vel, nid):
-        assert self.ring.push(frame, bytes([status, key, vel]), id=nid, zmip=0, zmop=1)
+    def note(self, frame, status, key, vel, nid, flags=0):
+        assert self.ring.push(frame, bytes([status, key, vel]), id=nid, flags=flags, zmip=0, zmop=1)
+
+    def bend(self, frame, chan, value, flags=0):
+        """A channel's pitch bend (14 bits), no id: as the router writes a device's channel message"""
+        assert self.ring.push(frame, bytes([0xE0 | chan, value & 0x7F, value >> 7]), id=0, flags=flags, zmip=0,
+                              zmop=1)
 
     def expr(self, frame, kind, key, value, nid):
         assert self.ring.push(frame, self.zynmod.ump_expr(kind, key, value), id=nid, flags=UMP, zmip=0, zmop=1)
@@ -765,6 +783,64 @@ def test_zynthians_expression_records_reach_anton_for_their_ids(router, anton_rt
         src.close()
 
 
+def test_the_routers_mpe_marks_give_anton_its_zones_without_a_port_map_zone(router, anton_rt, tmp_path):
+    """Zones from the router's marks (API 28, 359534d; anton-ctrl docs/note-ids-plan.md "As built: MPE zones from
+    the router's marks"): a source whose port map has NO input zone (zynthian's zone for a chain taking MPE input
+    left out) and the router's records as an MPE device's (zmop_ring_push: ZYNRING_MIDI_MPE on all of them, MASTER
+    on a zone master's): a member channel's bend marked MPE becomes the expression of that channel's newest note
+    (the follow child gets it as its UMP pitch record; the thru forwards the bend as it came); the same bend
+    unmarked before stays a channel bend (no note's: the child gets nothing); a bend marked MASTER on channel 1 is the zone's, no note's.
+    Stat "mpe" "in" "marked"."""
+    if anton_rt.libanton.anton_api_version() < 28:
+        pytest.skip("libanton before API 28: no expression records (N3)")
+    router.listen("ch1")
+    prod = Producer()
+    src = Source(anton_rt, 9, None, None, "zyntest_anton_mpemarks", in_ring=prod.addr,
+                 fpath=write_preset(tmp_path, "mpemarks", NEXIN_EPR.replace("NEXIN", "MPEMARKS"), NEXIN_LUA))
+    tap = RingReader(src.addr)
+    tap.attach()
+    try:
+        time.sleep(0.4)
+        assert src.ring_stats("ringIn").get("live"), src.ring_stats("ringIn")
+        tap.drain_records()
+        b, c, d = router_id(0x301), router_id(0x302), router_id(0x303)
+        t0 = router.runner.frame_time + 4800
+        # unmarked (a plain device): channel 2's bend is the channel's
+        prod.note(t0, NOTE_ON | 1, 64, 100, b)
+        prod.bend(t0 + 1200, 1, 8192 + 2048)
+        prod.note(t0 + 3600, NOTE_OFF | 1, 64, 0, b)
+        prod.bend(t0 + 4800, 1, 8192)
+        # marked MPE: channel 2 a member channel, its bend the note's (+2048 over 48 semitones: +12)
+        prod.note(t0 + 7200, NOTE_ON | 1, 62, 100, c, flags=MPE)
+        prod.bend(t0 + 8400, 1, 8192 + 2048, flags=MPE)
+        prod.note(t0 + 12000, NOTE_OFF | 1, 62, 0, c, flags=MPE)
+        # MASTER on channel 1 (the lower zone known): its bend the zone's, no note's
+        prod.note(t0 + 14400, NOTE_ON | 2, 67, 100, d, flags=MPE)
+        prod.bend(t0 + 15600, 0, 8192 + 4096, flags=MPE | MASTER)
+        prod.note(t0 + 19200, NOTE_OFF | 2, 67, 0, d, flags=MPE)
+        prod.bend(t0 + 20400, 0, 8192, flags=MPE | MASTER)
+        got = drain_for({"out": tap}, 1.0)["out"]
+        st = src_stats(anton_rt, src.slot)
+        dump = [(rec.frame - t0, hex(rec.id), hex(rec.parent), rec.flags, rec.data.hex()) for rec in got]
+        print("MPEMARKS ring", dump, "mpe", st.get("jack", {}).get("mpe"))
+        ex = exprs(got)
+        notes = ons(got)
+        assert {n.id for n in notes} >= {b, c, d}, ("the thru's notes", dump)
+        assert not [e for e in ex if e[1] == b], ("unmarked: the channel's bend, no note's", dump)
+        assert not [e for e in ex if e[1] == c], ("the thru forwards the bend as it came (MIDI 1.0)", dump)
+        assert [r for r in got if not r.flags & UMP and r.data == bytes([0xE1, 0, 80])], dump
+        child = [n for n in notes if n.parent == c]
+        assert len(child) == 1, dump
+        of_child = [(k, v) for _, i, k, _, v in ex if i == child[0].id]
+        assert of_child and of_child[-1] == (PITCH, pytest.approx(12.0, abs=0.05)), ("the child follows", dump)
+        assert not [e for e in ex if e[1] == d], ("MASTER: the zone's bend, no note's", dump)
+        marked = st.get("jack", {}).get("mpe", {}).get("in", {}).get("marked", 0)
+        assert marked >= 2, st.get("jack", {}).get("mpe")
+    finally:
+        tap.detach()
+        src.close()
+
+
 def test_mpe_arp_notes_follow_their_held_notes_pitch_record(router, anton_rt):
     """N3 in + API 27's follow: MPE Arp (8 steps a second) over a held C4 whose pitch comes as zynthian's UMP record
     (+3 semitones, 0.3 s in): the arp notes after it carry the held note's pitch as UMP records of their own ids
@@ -789,12 +865,18 @@ def test_mpe_arp_notes_follow_their_held_notes_pitch_record(router, anton_rt):
         print("ARPEXPR ring", dump)
         print("ARPEXPR frames from t0", [(hex(rec.id), rec.flags, rec.frame - t0) for rec in got])
         off_at = {o.id: o.frame for o in offs(got)}
-        # (an arp step at the key's release frame: its note on and off at one frame; no expression for it)
-        arp = [n for n in ons(got) if n.parent == a and off_at.get(n.id, 1 << 40) > n.frame]
+        # every step (API 28, 359534d: a step at or after the held key's end isn't placed, its off dropped too)
+        arp = [n for n in ons(got) if n.parent == a]
+        assert all(n.id in off_at for n in arp), ("each step's note off", dump)
+        assert all(off_at[n.id] > n.frame for n in arp), ("no step on and off at one frame", dump)
+        st = src_stats(anton_rt, src.slot)
+        print("ARPEXPR stats follow", st.get("jack", {}).get("follow"), "modulation",
+              (anton_rt.stats().get("modulation") or st.get("modulation") or {}).get("afterParent"))
         assert len(arp) >= 6, dump
         ex = exprs(got)
         late = [n for n in arp if n.frame > t0 + 14400 + 480]
         assert len(late) >= 3, dump
+        # (a step just before the key's end too: an ended parent keeps its values 20 ms for such children)
         for n in late:
             p = [v for _, i, k, _, v in ex if i == n.id and k == PITCH]
             assert p and p[-1] == pytest.approx(3.0, abs=1e-6), ("an arp note after the bend: +3", hex(n.id), dump)

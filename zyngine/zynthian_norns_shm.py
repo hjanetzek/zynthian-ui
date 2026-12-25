@@ -51,6 +51,7 @@ F_SCREEN, F_GRID, F_ARC, F_FOLLOW, F_HOME, F_PARAMS, F_PRMV = (1 << i for i in r
 # header: magic version seq size features reader instance instance_id pid reserved0 heartbeat_ms
 HDR = struct.Struct("<10IQ")
 SEQ_OFF, READER_OFF = 8, 20
+STATE_STARTING, STATE_READY, STATE_FAILED = 0, 1, 2   # the header's state word (@36): startup done or not
 BLOCK_HEAD = struct.Struct("<4I")   # magic, version, size, frame
 
 # the blocks: offset, magic (nshm_t in noodles_shm.h, pinned there by _Static_assert)
@@ -175,7 +176,7 @@ class NornsShm:
             return None
         v = HDR.unpack_from(self.mm, 0)
         return {"magic": v[0], "version": v[1], "seq": v[2], "size": v[3], "features": v[4], "reader": v[5],
-                "instance": v[6], "instance_id": v[7], "pid": v[8], "heartbeat_ms": v[10]}
+                "instance": v[6], "instance_id": v[7], "pid": v[8], "state": v[9], "heartbeat_ms": v[10]}
 
     def alive(self):
         """A norns runs behind the file mapped: the right magic and version, a pid, a recent heartbeat"""
@@ -248,6 +249,11 @@ class NornsShm:
         if self.mm is None:
             return None
         return BLOCK_HEAD.unpack_from(self.mm, block[0])[3]
+
+    def ready(self):
+        """norns' startup is done (SuperCollider up, its last state resumed): scripts load now"""
+        h = self.header()
+        return bool(h and h["state"] == STATE_READY) and self.alive()
 
     def has(self, feature):
         h = self.header()

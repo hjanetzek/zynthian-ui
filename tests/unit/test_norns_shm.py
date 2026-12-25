@@ -47,7 +47,7 @@ class FakeNorns:
         self.begin()
         self.put(0, struct.pack("<6I", ns.MAGIC, ns.VERSION, self.seq, ns.SIZE_PRMV if self.prmv else ns.SIZE,
                                 0x7F if self.prmv else 0x3F, 0))
-        self.put(24, struct.pack("<3I", self.instance, instance_id, os.getpid() if pid is None else pid))
+        self.put(24, struct.pack("<4I", self.instance, instance_id, os.getpid() if pid is None else pid, 0))   # (state 0: starting)
         self.beat()
         for block, size in ((ns.SCREEN, 33048), (ns.GRID, ns.GRID_SIZE), (ns.ARC, ns.ARC_SIZE),
                             (ns.FOLLOW, ns.FOLLOW_SIZE), (ns.HOME, ns.HOME_SIZE), (ns.PARAMS, 65560)):
@@ -71,6 +71,12 @@ class FakeNorns:
         self.values_frame += 1
         self.put(ns.PRMV_COUNTS + 4, struct.pack("<I", self.values_frame))
         self.put(ns.PRMV_VALUES + i * 48, struct.pack("<IId32s", gen, 0, value, text.encode()))
+        self.end()
+
+    def set_state(self, state):
+        """The header's state word: 0 starting, 1 ready, 2 failed"""
+        self.begin()
+        self.put(36, struct.pack("<I", state))
         self.end()
 
     def beat(self, ago_ms=0):
@@ -120,6 +126,16 @@ def test_attach_alive_restart(fake):
     fake.beat()
     fake.start(0x5678, pid=0)                       # pid 0: stopped
     assert attach(r)[0] is False
+
+
+def test_ready(fake):
+    r = ns.NornsShm()
+    attach(r)
+    assert not r.ready()
+    fake.set_state(ns.STATE_READY)
+    assert r.ready()
+    fake.set_state(ns.STATE_FAILED)
+    assert not r.ready()
 
 
 def test_missing_and_short(tmp_path, monkeypatch):

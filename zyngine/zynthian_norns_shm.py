@@ -44,11 +44,12 @@ SIZE = 100456                   # the whole file, version 1's first blocks
 SIZE_PRMV = 280712              # with the parameters block (PRMV, features bit 6), added after them
 SIZE_SCRIPT = 281760            # with the running script's block (SCRP, features bit 7), after PRMV
 SIZE_DLIST = 543952             # with the screen as a display list (DLST, features bit 8), after SCRP
+SIZE_CROW = 551744              # with the virtual crow (CROW, features bit 9), after DLST
 ALIVE_MS = 2000                 # no heartbeat for this long: norns is gone (or hangs)
 SCREEN_W, SCREEN_H = 128, 64
 FOLLOWS = 24                    # 0-15 CC knobs 1-16, 16 X, 17 Y (0-16383), 18-23 X/Y slot amounts (0-100)
 
-F_SCREEN, F_GRID, F_ARC, F_FOLLOW, F_HOME, F_PARAMS, F_PRMV, F_SCRIPT, F_DLIST = (1 << i for i in range(9))
+F_SCREEN, F_GRID, F_ARC, F_FOLLOW, F_HOME, F_PARAMS, F_PRMV, F_SCRIPT, F_DLIST, F_CROW = (1 << i for i in range(10))
 
 # header: magic version seq size features reader instance instance_id pid reserved0 heartbeat_ms
 HDR = struct.Struct("<10IQ")
@@ -80,6 +81,10 @@ SCRIPT_NONE, SCRIPT_LOADING, SCRIPT_RUNNING, SCRIPT_ERROR = range(4)
 DLIST = (281760, 0x54534C44)
 DLIST_SEQ = DLIST[0] + 16
 DLIST_BUF, DLIST_BYTES = DLIST[0] + 48, 131072
+# "CROW": i32 plugged @+16, f32 in[2] @+24, out[4] @+32, char mode[2][32] @+48 (the inputs' modes),
+# f32 scope_min[6][160] @+112, scope_max[6][160] @+3952: rows in1, in2, out1-4, the last 2 s in 12.5 ms bins
+CROW = (543952, 0x574F5243)
+CROW_SIZE, CROW_SCOPE = SIZE_CROW - CROW[0], 160
 PRMV_TYPES = ("number", "option", "control", "taper", "binary", "trigger", "file", "text")
 
 SCREEN_PIX_OFF, SCREEN_PIX_SIZE = SCREEN[0] + 280, SCREEN_W * SCREEN_H * 4
@@ -214,7 +219,7 @@ class NornsShm:
             self.close()
             if st.st_size < SIZE:
                 return False, False
-            size = next(n for n in (SIZE_DLIST, SIZE_SCRIPT, SIZE_PRMV, SIZE) if st.st_size >= n)
+            size = next(n for n in (SIZE_CROW, SIZE_DLIST, SIZE_SCRIPT, SIZE_PRMV, SIZE) if st.st_size >= n)
             try:
                 # read-write for the reader word only; never a link put in the file's place
                 fd = os.open(path, os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW)
@@ -379,6 +384,22 @@ class NornsShm:
             return data[off:off + 512].split(b"\0", 1)[0].decode("utf-8", "replace")
         return {"frame": BLOCK_HEAD.unpack_from(data, 0)[3], "state": struct.unpack_from("<I", data, 16)[0],
                 "path": text(24), "real_path": text(536)}
+
+    def read_crow(self):
+        """The virtual crow: {'plugged', 'ins' [2], 'outs' [4] (volts), 'modes' [2], 'scope': 6 rows of
+        (min, max) pairs, oldest first}, or None"""
+        if self.mm is None or len(self.mm) < SIZE_CROW or not self.has(F_CROW):
+            return None
+        data = self._block(CROW, CROW_SIZE)
+        if data is None:
+            return None
+        n = CROW_SCOPE
+        lo = struct.unpack_from(f"<{6 * n}f", data, 112)
+        hi = struct.unpack_from(f"<{6 * n}f", data, 112 + 6 * n * 4)
+        return {"plugged": struct.unpack_from("<i", data, 16)[0],
+                "ins": list(struct.unpack_from("<2f", data, 24)), "outs": list(struct.unpack_from("<4f", data, 32)),
+                "modes": [data[48 + 32 * i:80 + 32 * i].split(b"\0", 1)[0].decode("utf-8", "replace") for i in range(2)],
+                "scope": [list(zip(lo[r * n:(r + 1) * n], hi[r * n:(r + 1) * n])) for r in range(6)]}
 
     def dlist_generation(self):
         """The newest display list's generation (no copy: to see whether it moved), or None"""

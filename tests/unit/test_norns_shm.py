@@ -21,7 +21,7 @@ class FakeNorns:
         self.instance = instance
         self.prmv = prmv
         with open(self.path, "wb") as f:
-            f.write(b"\0" * (ns.SIZE_DLIST if prmv else ns.SIZE))
+            f.write(b"\0" * (ns.SIZE_CROW if prmv else ns.SIZE))
         os.chmod(self.path, 0o600)
         self.f = open(self.path, "r+b")
         self.seq = 0
@@ -45,8 +45,8 @@ class FakeNorns:
     def start(self, instance_id, pid=None):
         self.instance_id = instance_id
         self.begin()
-        self.put(0, struct.pack("<6I", ns.MAGIC, ns.VERSION, self.seq, ns.SIZE_DLIST if self.prmv else ns.SIZE,
-                                0x1FF if self.prmv else 0x3F, 0))
+        self.put(0, struct.pack("<6I", ns.MAGIC, ns.VERSION, self.seq, ns.SIZE_CROW if self.prmv else ns.SIZE,
+                                0x3FF if self.prmv else 0x3F, 0))
         self.put(24, struct.pack("<4I", self.instance, instance_id, os.getpid() if pid is None else pid, 0))   # (state 0: starting)
         self.beat()
         for block, size in ((ns.SCREEN, 33048), (ns.GRID, ns.GRID_SIZE), (ns.ARC, ns.ARC_SIZE),
@@ -56,6 +56,7 @@ class FakeNorns:
             self.put(ns.PRMV[0], struct.pack("<4I", ns.PRMV[1], 1, ns.SIZE_PRMV - ns.PRMV[0], 0))
             self.put(ns.SCRIPT[0], struct.pack("<4I", ns.SCRIPT[1], 1, ns.SCRIPT_SIZE, 0))
             self.put(ns.SCRIPT[0] + 16, bytes(ns.SCRIPT_SIZE - 16))    # (a new norns runs no script yet)
+            self.put(ns.CROW[0], struct.pack("<4I", ns.CROW[1], 1, ns.CROW_SIZE, 0))
         self.layout_frame = self.values_frame = 0
         self.end()
 
@@ -181,6 +182,20 @@ def test_dlist_double_buffer(fake):
     assert r.dlist_generation() == 5 and r.read_dlist() == (5, b"ND-one")
     fake.dlist(b"ND-second", 6)
     assert r.read_dlist() == (6, b"ND-second")
+
+
+def test_crow_block(fake):
+    n = ns.CROW_SCOPE
+    lo = [0.0] * (6 * n)
+    hi = [0.0] * (6 * n)
+    lo[n - 1], hi[n - 1] = -1.0, 2.5                    # in1's newest bin
+    body = struct.pack("<iI2f4f", 1, 0, 1.5, -2.0, 0, 0, 5.0, 0) + b"stream 0.1s".ljust(32, b"\0") + bytes(32)
+    fake.block(ns.CROW, 16, body + struct.pack(f"<{6 * n}f", *lo) + struct.pack(f"<{6 * n}f", *hi))
+    r = ns.NornsShm()
+    attach(r)
+    c = r.read_crow()
+    assert c["plugged"] == 1 and c["ins"] == [1.5, -2.0] and c["outs"][2] == 5.0
+    assert c["modes"] == ["stream 0.1s", ""] and c["scope"][0][-1] == (-1.0, 2.5) and len(c["scope"][5]) == n
 
 
 def test_missing_and_short(tmp_path, monkeypatch):
@@ -316,7 +331,7 @@ def test_c_reader_agrees(fake, tmp_path):
     assert "home: /home/we" in out
     assert re.search(r"grid: 8x8 \(frame 1\)", out)
     assert re.search(r"knob list: %d bytes \(frame 1\)" % len(t), out)
-    assert "features 0x1ff" in out
+    assert "features 0x3ff" in out
     fake.layout(LAYOUT)
     fake.value(1, 1200.0, "1200.0 Hz", gen=7)
     out = subprocess.run([PEEK, "--params"], capture_output=True, text=True, timeout=10,

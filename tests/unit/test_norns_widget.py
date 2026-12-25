@@ -181,3 +181,32 @@ def test_views_draw(norns):
         host.clock.advance(0.2)
         rt.tick()
         assert rt.nodes
+
+
+def test_crow_tab_plugs_crow_and_sets_inputs(norns):
+    rt, host, eng = make()
+    show_view(rt, host, W.V_CROW)
+    assert eng.sent[-1] == ("ctl", W.SN_CROW_PLUG, 1, 1)
+    eng.sent.clear()
+    rt.user_set("cin2", 2.5)
+    rt.w.crow_zero(1)
+    assert eng.sent == [("ctl", W.SN_CROW_IN, 2, 2500), ("ctl", W.SN_CROW_IN, 1, 0)]
+
+
+def test_xy_pad_and_slots(norns):
+    text = "P\t12\t0\tfilter\tcutoff\nP\t13\t0\tfilter\tres\nX\t1\t13\tres\nA\t1\t40\n".encode()
+    norns.block(ns.PARAMS, 16, struct.pack("<II", len(text), 0) + text)
+    rt, host, eng = make()
+    show_view(rt, host, W.V_XY)
+    assert ("ctl", W.SN_PARAMS, 0, 0) in eng.sent
+    host.clock.advance(0.2)
+    rt.tick()
+    assert rt.w.virtual("xs1").labels == ["-", "cutoff", "res"]
+    assert rt.w.virtual("xs1").value == 2 and rt.w.virtual("xd1").value == 40     # res, 40 %
+    eng.sent.clear()
+    rt.user_set("xs4", 1)                               # Y1 -> cutoff (params index 12)
+    rt.user_set("xd4", 75)
+    rt.w.xy_wh = (200, 200)
+    rt.w.xy_touched("down", 100, 50, 0)                 # x 0.5, y 0.75 of a 192 px pad at 4, 4
+    assert eng.sent[:2] == [("ctl", W.SN_XY_MAP, 4, 12), ("ctl", W.SN_XY_DEPTH, 4, 75)]
+    assert ("ctl", W.SN_XY, 2, 7604) in eng.sent

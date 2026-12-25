@@ -80,6 +80,10 @@ Exit code 0: all that ran passed; 1: a check failed; 2: a scenario didn't run (a
   chain sends to), or a port of a **device client** (`{client: C, port: NAME}`, the client from `devices:`: its own
   JACK client, so the player's ops can restart it). Frames are relative to GO (negative before it: a device's setup
   on connecting).
+- **Audio:** `{audio_out: CHAIN, channels: N}` records the chain's synth's first N audio outputs (default 2, the main
+  pair) from GO on, in a JACK client of its own (`zyn-scenario-audio`: the player's client feeds the router, so a
+  synth connected to it would look like a feedback loop to the modulation renderer); `audio-NAME-I.f32` (float32),
+  the checks get the channels' mean (numpy on the runner's machine).
 - **The player's ops** (`player_ops:`, scenario_jack.py, a thread from GO): `reconnect` {port, gap} (a port's
   connections broken and made again after `gap` seconds: a quick replug), `disconnect` {port}, `restart` {client,
   gap} (a device client closed and opened again with the same name and ports: a USB replug, a restarted synth;
@@ -159,6 +163,7 @@ first connect notification of the port from that op on) with `within: S` seconds
 | `expander` | an expander counter of a chain: its change (default) or its value (`delta: false`) |
 | `voices_idle` | no voice of the chain's expander held or sustained at the end |
 | `recorded` | the played notes against the recorded pattern: positions (mod the pattern) and lengths within a tick, a recording offset |
+| `tone` | a tone of an `audio` capture in a `window` [t0, t1] (s) `near` a note (or `{hz}`; searched within `cents`, default 50; Hann window, interpolated peak): `measure: cents` (default) from the note's 12-TET frequency, or with `ref: {window, near}` from the ref's times their notes' ratio (C5 against C4: twice); `measure: db` its level against the ref's. A tone or ref below `floor` (default -80 dB) fails: silence isn't in tune |
 | `graph` | the player's graph notifications of an `event` (connect, disconnect, register, unregister) of a `port` |
 | `ops_ok`, `player`, `same_process` | the ops ran without an exception (`of: player`: the player's ops); the device connected, no late event; zynthian's pid unchanged |
 

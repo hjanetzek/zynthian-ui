@@ -192,9 +192,15 @@ def run_scenario(t, sc, outdir, args):
     use_device = inp.get("device", True)
     tempo = float(sc["performance"].get("tempo") or 120)
     events = checks.play_events(sc.get("play"), tempo)
-    caps, own, dev_ports = {}, {}, {}
+    caps, own, dev_ports, audio = {}, {}, {}, {}
     for name, srcs in (sc.get("capture") or {}).items():
-        if isinstance(srcs, dict) and "port" in srcs and "client" in srcs:
+        if isinstance(srcs, dict) and "audio_out" in srcs:
+            # (the chain's synth's first audio outputs: {audio_out: CHAIN, channels: N (default 2, its main pair)})
+            audio[name] = ((ports["chains"].get(srcs["audio_out"]) or {}).get("synth_audio_out") or [])[
+                :int(srcs.get("channels", 2))]
+            if not audio[name]:
+                raise RuntimeError(f"capture {srcs}: no audio outputs of its synth")
+        elif isinstance(srcs, dict) and "port" in srcs and "client" in srcs:
             # (a port of a device client: "devices")
             dev_ports[name] = [srcs["client"], srcs["port"]]
         elif isinstance(srcs, dict) and "port" in srcs:
@@ -204,7 +210,7 @@ def run_scenario(t, sc, outdir, args):
     player_ops = sc.get("player_ops") or []
     last = max([e[0] for e in events] + [float(o.get("at", 0)) for o in (sc.get("ops") or []) + player_ops] + [0])
     plan = {"client": CLIENT, "device": DEVICE if use_device else None, "events": events, "captures": caps, "ports": own,
-            "clients": sc.get("devices") or {}, "device_ports": dev_ports, "ops": player_ops,
+            "audio": audio, "clients": sc.get("devices") or {}, "device_ports": dev_ports, "ops": player_ops,
             "ready": f"{REMOTE}/ready", "go": f"{REMOTE}/go", "tail": float(sc.get("tail", 1.0)),
             "max_seconds": last + 30}
     if not use_device:
@@ -250,6 +256,15 @@ def run_scenario(t, sc, outdir, args):
     cap = json.loads((outdir / "capture.json").read_text())
     for name, c in cap["captures"].items():
         (outdir / f"midi-{name}.txt").write_text(midi_text(c, cap["rate"]))
+    audio = {}
+    for name, files in (cap.get("audio") or {}).items():
+        import numpy as np
+        chans = []
+        for fname in files:
+            t.get(f"{REMOTE}/{fname}", outdir / fname)
+            chans.append(np.fromfile(outdir / fname, dtype=np.float32))
+        # (mono: the channels' mean)
+        audio[name] = np.mean(chans, axis=0) if chans else np.zeros(0, np.float32)
     if cap.get("graph"):
         (outdir / "graph.txt").write_text("".join(f"{f:9d} {f / cap['rate']:8.4f}s {what:10} {' '.join(map(str, names))}\n"
                                                   for f, what, names in cap["graph"]))
@@ -258,7 +273,7 @@ def run_scenario(t, sc, outdir, args):
                                "zmip": started.get("zmip"), "patterns": (sc.get("inspect") or {}).get("patterns")},
                      outdir)
     (outdir / "stats.json").write_text(json.dumps({"before": started.get("expanders_before"), **stats}, indent=1))
-    ctx = {"captures": cap["captures"], "rate": cap["rate"], "player": cap, "ops": stats.get("ops"),
+    ctx = {"captures": cap["captures"], "audio": audio, "rate": cap["rate"], "player": cap, "ops": stats.get("ops"),
            "player_ops": cap.get("ops"), "graph": cap.get("graph"), "pids": (ports.get("pid"), stats.get("pid")),
            "patterns": stats.get("patterns") or {}, "played": [[int(round(t * cap["rate"])), m] for t, m in events],
            "stats": {"before": started.get("expanders_before"), "after": stats.get("expanders")}}

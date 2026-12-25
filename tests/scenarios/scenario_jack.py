@@ -8,6 +8,11 @@ plan's events frame-exactly from the process callback. Recorders: MIDI inputs co
 sources (the expander's output = what the synth gets, zynseq:output, a MIDI-out chain's device ...), every
 event with its frame relative to the start of playing.
 
+Audio recorders (plan "audio": {name: [source ports]}): an audio input per source in a client of their own
+("<client>-audio": the player's client feeds the router, so a synth connected to it would look like a feedback loop
+to zynthian's modulation renderer), its samples from the start of playing to the end (float32, native order) in
+OUT.json's directory as audio-NAME-I.f32 ("audio" in the result: {name: [files]}).
+
 Device clients (plan "clients": {name: [ports]}): extra JACK clients with MIDI inputs, e.g. an external MPE
 device a MIDI-out chain sends to ("<name>:<port>"); captured as {name: [client, port]} in plan "device_ports". Their
 own clients so that the player's ops can restart them.
@@ -94,6 +99,11 @@ def main(plan_path, out_path):
     caps = {name: client.midi_inports.register(f"cap_{name}") for name in plan.get("captures", {})}
     own = {name: client.midi_inports.register(pname) for name, pname in plan.get("ports", {}).items()}
     caps.update(own)
+    aclient = jack.Client(client.name + "-audio", no_start_server=True) if plan.get("audio") else None
+    auds = {name: [aclient.inports.register(f"{name}_{i}") for i in range(len(srcs))]
+            for name, srcs in plan.get("audio", {}).items()}
+    # ([(frame, [bytes per port])] per capture, from its connections on: trimmed to the start of playing at the end)
+    aud_data = {name: [] for name in auds}
     rate = client.samplerate
     lock = threading.Lock()
     dev_caps = {name: list(cp) for name, cp in plan.get("device_ports", {}).items()}
@@ -206,15 +216,32 @@ def main(plan_path, out_path):
             entry["end_frame"] = frame_now()
             ops_log.append(entry)
 
+    if aclient is not None:
+        audio_on = threading.Event()
+
+        @aclient.set_process_callback
+        def audio_process(nframes):
+            if audio_on.is_set():
+                f0 = aclient.last_frame_time
+                for name, ports in auds.items():
+                    aud_data[name].append((f0, [bytes(p.get_buffer()) for p in ports]))
+
     for dev in devices.values():
         dev.open()
     client.activate()
+    if aclient is not None:
+        aclient.activate()
     period = client.blocksize
     ops_thread = None
     try:
         for name, sources in plan.get("captures", {}).items():
             for src in sources:
                 client.connect(src, caps[name])
+        for name, sources in plan.get("audio", {}).items():
+            for src, port in zip(sources, auds[name]):
+                aclient.connect(src, port)
+        if aclient is not None:
+            audio_on.set()
         connected = []
         if out is not None:
             t0 = time.monotonic()
@@ -250,6 +277,9 @@ def main(plan_path, out_path):
     finally:
         for dev in devices.values():
             dev.close()
+        if aclient is not None:
+            aclient.deactivate()
+            aclient.close()
         client.deactivate()
         client.close()
     with lock:
@@ -263,7 +293,19 @@ def main(plan_path, out_path):
         for entry in ops_log:
             entry["frame"] -= start
             entry["end_frame"] -= start
-        res = {"rate": rate, "period": period, "connected": connected, "start": state["start"],
+        audio = {}
+        for name, chunks in aud_data.items():
+            audio[name] = []
+            # (the samples from the start of playing: the chunks before it dropped, zeros for a late first one)
+            skip = (state["start"] or 0) - (chunks[0][0] if chunks else 0)
+            for i in range(len(auds[name])):
+                data = b"".join(c[1][i] for c in chunks)
+                data = data[skip * 4:] if skip >= 0 else bytes(-skip * 4) + data
+                fname = f"audio-{name}-{i}.f32"
+                with open(os.path.join(os.path.dirname(os.path.abspath(out_path)), fname), "wb") as f:
+                    f.write(data)
+                audio[name].append(fname)
+        res = {"rate": rate, "period": period, "audio": audio, "connected": connected, "start": state["start"],
                "late": state["late"], "xruns": state["xruns"], "captures": got, "ops": ops_log, "graph": graph,
                "connections": connections}
     with open(out_path + ".part", "w") as f:

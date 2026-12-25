@@ -181,13 +181,50 @@ def test_recorded_positions_modulo_the_pattern_with_an_offset():
     assert not ck.check_entry(dict(e, offset_frames=0), c)["ok"], "without the offset half a step off"
 
 
+def saw(hz, seconds, amp=0.5, rate=R, harmonics=12):
+    """A band-limited sawtooth (its harmonics' sines), as numpy samples"""
+    np = pytest.importorskip("numpy")
+    t = np.arange(int(seconds * rate)) / rate
+    return amp * sum(np.sin(2 * np.pi * hz * k * t) / k for k in range(1, harmonics + 1))
+
+
+def test_tone_pitch_and_level_of_an_audio_capture():
+    """Two notes sounding together: C4 bent up an octave after 1 s, E4 held and 6 dB quieter after 1 s; the pitch to
+    a fraction of a cent, a note's level against its own earlier or another note's"""
+    np = pytest.importorskip("numpy")
+    first = saw(ck.note_hz("C4"), 1.0) + saw(ck.note_hz("E4"), 1.0)
+    then = saw(ck.note_hz("C5") * 2 ** (3 / 1200), 1.0) + saw(ck.note_hz("E4"), 1.0, amp=0.25)
+    c = ctx({}, audio={"a": np.concatenate([first, then])})
+    w1, w2 = [0.25, 0.75], [1.25, 1.75]
+    e = {"check": "tone", "audio": "a", "window": w2, "near": "C5", "ref": {"window": w1, "near": "C4"}}
+    r = ck.check_entry(dict(e, eq=0, tol=5), c)
+    assert r["ok"] and r["measured"] == pytest.approx(3.0, abs=0.3), r
+    assert not ck.check_entry(dict(e, eq=0, tol=1), c)["ok"], "3 cents off"
+    r = ck.check_entry({"check": "tone", "audio": "a", "window": w2, "near": "E4", "eq": 0, "tol": 0.5}, c)
+    assert r["ok"], r
+    r = ck.check_entry({"check": "tone", "audio": "a", "window": w2, "near": "E4", "measure": "db",
+                        "ref": {"window": w1}, "max": -5}, c)
+    assert r["ok"] and r["measured"] == pytest.approx(-6.02, abs=0.2), r
+    r = ck.check_entry({"check": "tone", "audio": "a", "window": w2, "near": "C5", "measure": "db",
+                        "ref": {"window": w1, "near": "C4"}, "min": -1, "max": 1}, c)
+    assert r["ok"], r
+    # (C4 gone after the bend: what's left near it is the window's leakage)
+    r = ck.check_entry({"check": "tone", "audio": "a", "window": w2, "near": "C4", "measure": "db",
+                        "ref": {"window": w1}, "max": -40}, c)
+    assert r["ok"], r
+    assert ck.check_entry({"check": "tone", "audio": "a", "window": [5, 6], "near": "C4", "eq": 0}, c)["ok"] is False
+    silent = ctx({}, audio={"a": np.zeros(R)})
+    r = ck.check_entry({"check": "tone", "audio": "a", "window": [0.25, 0.75], "near": "C4", "eq": 0, "tol": 5}, silent)
+    assert r["ok"] is False and r["measured"] is None and "no tone" in r["detail"]
+
+
 def test_record_entries_never_fail():
     res = ck.run_checks({"record": [{"check": "notes", "capture": "s", "eq": 5}]}, ctx({"s": []}))
     assert res[0]["ok"] is None and res[0]["ok_if_expected"] is False
 
 
 KNOWN = {"notes", "note_count", "notes_closed", "keys", "distinct_channels", "durations", "values", "messages",
-         "expander", "voices_idle", "ops_ok", "player", "same_process", "contains", "recorded", "graph"}
+         "expander", "voices_idle", "ops_ok", "player", "same_process", "contains", "recorded", "graph", "tone"}
 
 
 @pytest.mark.parametrize("path", sorted((REPO / "tests/scenarios/scenarios").glob("*.yaml")), ids=lambda p: p.stem)

@@ -75,11 +75,12 @@ def prepare(args):
             out["chains"][ref] = None
             continue
         synth = chain.synth_slots[0][0] if chain.synth_slots else None
-        synth_in = None
+        synth_in, synth_audio = None, []
         if synth is not None:
             from zynautoconnect import zynthian_autoconnect as zac
             ports = zac._get_ports(synth.get_jackname(True), is_midi=True, is_input=True)
             synth_in = ports[0].name if ports else None
+            synth_audio = [p.name for p in zac._get_ports(synth.get_jackname(True), is_audio=True, is_output=True)]
         xin, xout = routes.get(int(cid), (None, None))
         from zynautoconnect import zynthian_autoconnect as zac
         xin_sources = []
@@ -89,7 +90,7 @@ def prepare(args):
             "chain_id": int(cid), "zmop": chain.zmop_index, "midi_chan": chain.midi_chan,
             "midi_out": [o for o in chain.midi_out], "per_note": m.per_note_status(chain),
             "expander_in": xin, "expander_in_sources": xin_sources, "expander_out": xout, "synth": synth.eng_code if synth else None,
-            "synth_in": synth_in, "midi_tools": [p.eng_code for slot in chain.midi_slots for p in slot]}
+            "synth_in": synth_in, "synth_audio_out": synth_audio, "midi_tools": [p.eng_code for slot in chain.midi_slots for p in slot]}
     return out
 
 

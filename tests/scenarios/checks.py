@@ -1,9 +1,11 @@
 """The checks of the scenarios (tests/scenarios/README.md): pure functions on what the player recorded and what
 zynthian reported (no JACK, no zynthian: tested in tests/unit/test_scenario_checks.py).
 
-A capture is a list of [frame, [bytes]] (frames relative to the start of playing). Each check returns
-(ok, measured, expected, detail); ok None is a measurement only (a "record:" entry, reported, never failing)."""
+A capture is a list of [frame, [bytes]] (frames relative to the start of playing); an audio capture a sequence of
+samples from the start of playing (its tone checks need numpy). Each check returns (ok, measured, expected, detail);
+ok None is a measurement only (a "record:" entry, reported, never failing)."""
 
+import math
 import re
 
 NOTE_NAMES = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
@@ -17,6 +19,13 @@ def note_number(note):
     if not m:
         raise ValueError(f"not a note: {note!r}")
     return NOTE_NAMES[m.group(1).upper()] + {"#": 1, "b": -1, "": 0}[m.group(2)] + (int(m.group(3)) + 1) * 12
+
+
+def note_hz(note):
+    """A note's frequency (12-TET, A4 440 Hz) from a name or number, or {hz: F}"""
+    if isinstance(note, dict):
+        return float(note["hz"])
+    return 440.0 * 2.0 ** ((note_number(note) - 69) / 12.0)
 
 
 def note_name(n):
@@ -103,6 +112,58 @@ def channel_values(capture, chan, kind, number=None, start=None, end=None):
         else:
             out.append((frame, a))
     return out
+
+
+# --- the audio of a capture ---------------------------------------------------------------------------------------
+
+def tone(samples, rate, win, hz, cents=50.0):
+    """The strongest component within +-cents of hz in the samples of the window [t0, t1) (seconds after the start):
+    (its frequency, its level in dB re full scale as a sine's peak). A Hann window, zero-padded to 2^17 bins or more,
+    the peak interpolated on the log magnitudes: for a steady tone far below a cent at 0.5 s"""
+    import numpy as np
+    a = np.asarray(samples, dtype=float)[int(round(win[0] * rate)):int(round(win[1] * rate))]
+    if len(a) < 64:
+        raise LookupError(f"audio in {win} (only {len(a)} samples)")
+    w = np.hanning(len(a))
+    n = 1 << max(17, int(np.ceil(np.log2(len(a)))) + 2)
+    mag = np.abs(np.fft.rfft(a * w, n))
+    lo = max(1, int(np.floor(hz * 2.0 ** (-cents / 1200.0) * n / rate)))
+    hi = min(len(mag) - 2, int(np.ceil(hz * 2.0 ** (cents / 1200.0) * n / rate)))
+    k = lo + int(np.argmax(mag[lo:hi + 1]))
+    al, be, ga = (float(np.log(max(m, 1e-30))) for m in mag[k - 1:k + 2])
+    den = al - 2.0 * be + ga
+    p = 0.5 * (al - ga) / den if den else 0.0
+    peak = np.exp(be - 0.25 * (al - ga) * p)
+    return float((k + p) * rate / n), float(20.0 * np.log10(max(2.0 * peak / w.sum(), 1e-12)))
+
+
+def check_tone(e, ctx, rate):
+    """A tone of an audio capture: {audio, window: [t0, t1], near: NOTE (or {hz}), cents (the search, default 50),
+    measure: cents|db, ref: {window, near} (default the entry's own), floor (dB, default -80)}. cents: how far its
+    frequency is from near's (12-TET), or with a ref from the ref's times their notes' ratio (C5 against C4: twice);
+    db: its level against the ref's. A tone (cents) or ref below the floor: measured None (the check fails: silence
+    isn't in tune). (measured, detail)"""
+    audio = ctx["audio"][e["audio"]]
+    arate = ctx.get("audio_rate", rate)
+    search = float(e.get("cents", 50))
+    floor = float(e.get("floor", -80))
+    f, db = tone(audio, arate, e["window"], note_hz(e["near"]), search)
+    detail = f"{f:.2f} Hz, {db:.1f} dB"
+    ref = e.get("ref")
+    if ref is not None:
+        rwin, rnear = ref.get("window", e["window"]), ref.get("near", e["near"])
+        rf, rdb = tone(audio, arate, rwin, note_hz(rnear), search)
+        detail += f"; ref {rf:.2f} Hz, {rdb:.1f} dB"
+        if rdb < floor:
+            return None, detail + f": no ref tone (below {floor} dB)"
+    if e.get("measure", "cents") == "db":
+        return round(db - rdb, 2) if ref is not None else round(db, 2), detail
+    if db < floor:
+        return None, detail + f": no tone (below {floor} dB)"
+    if ref is not None:
+        want = note_hz(e["near"]) / note_hz(rnear)
+        return round(1200.0 * math.log2(f / rf / want), 2), detail
+    return round(1200.0 * math.log2(f / note_hz(e["near"])), 2), detail
 
 
 # --- comparing --------------------------------------------------------------------------------------------------
@@ -319,6 +380,8 @@ def check_entry(e, ctx):
             detail = "; ".join(f"{g[0] / rate:.3f}s {' '.join(str(n) for n in g[2])}" for g in evs[:6])
         elif kind == "recorded":
             measured, exp, detail = check_recorded(e, ctx, rate)
+        elif kind == "tone":
+            measured, detail = check_tone(e, ctx, rate)
         elif kind == "same_process":
             # zynthian still the process it was before the scenario played (no crash, no restart)
             before, after = ctx.get("pids", (None, None))
@@ -356,7 +419,7 @@ def _result(e, ok, measured, expected, detail):
 
 
 def _title(e):
-    keys = [f"{k}={e[k]}" for k in ("capture", "chain", "field", "key", "kind", "number", "value", "stat", "at",
+    keys = [f"{k}={e[k]}" for k in ("capture", "audio", "near", "measure", "window", "chain", "field", "key", "kind", "number", "value", "stat", "at",
                                     "event", "port", "from_op", "from_op_end", "from_connect", "within") if k in e]
     if isinstance(e.get("note"), dict):
         keys.insert(0, "note=" + ",".join(f"{v}" for v in e["note"].values()))

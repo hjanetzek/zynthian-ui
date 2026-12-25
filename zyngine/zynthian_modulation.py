@@ -864,6 +864,8 @@ class ModulationManager:
         self._r_note_ends = {}      # chain id => (engine, expander slot): an engine posting its note ends there
         self._r_rings = {}          # ("x" | "m", slot) => (ring address, mode): the router output rings attached
         self._r_mtargets = {}       # (proc_id, symbol) => (slot, config, zctrl): per-voice targets
+        self._r_ntargets = {}       # (proc_id, symbol) => (slot, config, zctrl): per-voice parameter targets (N3: a
+                                    #   CLAP synth's per-note modulatable parameters, PARAM records in its note ring)
         self._r_xrefused = {}       # chain id => why its expander isn't made (a loop)
         self._r_x_missing = {}      # chain id => (add_expander's error, attempts): wanted, not made (retried)
         self._r_extra_targets = frozenset()  # JACK clients the renderer feeds besides its CV targets (synths)
@@ -1617,6 +1619,7 @@ class ModulationManager:
                 engine.set_note_end_target(None, -1)
             self._r_note_ends = {}
             self._r_exp, self._r_zm_exp, self._r_mtargets, self._r_xrefused = {}, {}, {}, {}
+            self._r_ntargets = {}
             self._r_x_missing = {}
             self._r_rings = {}
             self._r_extra_targets = frozenset()
@@ -1648,6 +1651,7 @@ class ModulationManager:
                 engine.set_note_end_target(None, -1)
             self._r_note_ends = {}
             self._r_exp, self._r_zm_exp, self._r_mtargets, self._r_xrefused = {}, {}, {}, {}
+            self._r_ntargets = {}
             self._r_x_missing = {}
             self._r_rings = {}
             self._r_extra_targets = frozenset()
@@ -1994,6 +1998,12 @@ class ModulationManager:
         r = self.renderer
         if entry is not None and r is not None:
             r.set_base(entry[0], z.value)
+
+    def _forget_target_bindings(self, tkey, tslot):
+        """The renderer's bindings to target slot tslot (zynmod removed them with it): forgotten. By the slot, as a
+        controller may have a ring target and a per-voice parameter target at once (mono and per-voice sources)"""
+        for key in [k for k, (slot, config) in self._r_bindings.items() if (k[1], k[2]) == tkey and config[7] == tslot]:
+            del self._r_bindings[key]
 
     def _set_chain_expanders(self, active):
         """The instrument chains' expander (chain.set_mpe_expander): init_MPE leaves the zone to it while
@@ -2835,6 +2845,28 @@ class ModulationManager:
             want_mt[(b.proc_id, b.symbol)] = (z, mcid)
             want_mb[(b.source_id, b.proc_id, b.symbol)] = (b, rank, source, z)
 
+        # Per-voice parameter targets (N3): a per-voice source (the chain's poly modulator) => a parameter its CLAP synth
+        # modulates per note ("per_note" in clapjack's #PAR> line), while the expander plays it through its note ring
+        # (the CLAP output mode): PARAM records per voice instead of the reduced mono value
+        want_nb = {}    # binding key => (binding, rank, source, zctrl)
+        want_nt = {}    # (proc_id, symbol) => (zctrl, modulation chain id)
+
+        def per_note_param(b, source, z):
+            """The expander chain id if b is a per-voice parameter binding, else None"""
+            mcid = x_chain.get(getattr(getattr(z, "processor", None), "chain_id", None))
+            if mcid is None or z.processor is not want_x[mcid][1]:
+                return None
+            param = getattr(z, "clap_param", None) or {}
+            if not param.get("per_note") or param.get("id") is None:
+                return None
+            engine = note_end_engine(z.processor)
+            if engine is None or not getattr(engine, "note_ring_wanted", lambda: False)():
+                return None
+            sp = self._zm_proc(source)
+            if sp is None or sp.id not in poly_procs or getattr(sp, "chain", None) is not want_x[mcid][0]:
+                return None
+            return mcid
+
         # Ring targets: the renderer's sources => controllers of jalvs with an automation ring
         want_rb = {}    # binding key => (binding, rank, source, zctrl)
         want_rt = {}    # (proc_id, symbol) => (zctrl, engine)
@@ -2846,6 +2878,12 @@ class ModulationManager:
             if not ok or self.source_scale(source) is None:
                 continue
             z = self._resolve(b.proc_id, b.symbol)
+            mcid = per_note_param(b, source, z) if z is not None else None
+            if mcid is not None:
+                want_s[source.id] = (source, sport)
+                want_nt[(b.proc_id, b.symbol)] = (z, mcid)
+                want_nb[(b.source_id, b.proc_id, b.symbol)] = (b, rank, source, z)
+                continue
             engine = self._ring_engine(z)
             if engine is None:
                 continue
@@ -2965,7 +3003,8 @@ class ModulationManager:
 
         removed = False
         for key in [k for k in self._r_bindings
-                    if k not in want_b and k not in want_rb and k not in want_pb and k not in want_mb]:
+                    if k not in want_b and k not in want_rb and k not in want_pb and k not in want_mb
+                    and k not in want_nb]:
             r.remove_binding(self._r_bindings.pop(key)[0])
             removed = True
         # expanders gone or moved to another chain (their per-voice targets and bindings go with them)
@@ -2985,6 +3024,10 @@ class ModulationManager:
                     for key in [k for k in self._r_bindings if (k[1], k[2]) == tkey]:
                         del self._r_bindings[key]
                     z.mod_offset = None
+            for tkey, (tslot, config, z) in list(self._r_ntargets.items()):
+                if config[0] == slot:
+                    del self._r_ntargets[tkey]
+                    self._forget_target_bindings(tkey, tslot)
             removed = True
         # per-voice targets gone
         for tkey, (tslot, config, z) in list(self._r_mtargets.items()):
@@ -2998,6 +3041,15 @@ class ModulationManager:
                 for key in [k for k in self._r_bindings if (k[1], k[2]) == tkey]:
                     del self._r_bindings[key]
                 z.mod_offset = None
+                removed = True
+        # per-voice parameter targets gone (or their expander)
+        for tkey, (tslot, config, z) in list(self._r_ntargets.items()):
+            want = want_nt.get(tkey)
+            xentry = self._r_exp.get(want[1]) if want is not None else None
+            if want is None or want[0] is not z or xentry is None or xentry[0] != config[0]:
+                r.remove_target(tslot)
+                del self._r_ntargets[tkey]
+                self._forget_target_bindings(tkey, tslot)
                 removed = True
         # ZM parameter targets gone (or their modulator replaced)
         for tkey, (slot, config, z) in list(self._r_ptargets.items()):
@@ -3039,8 +3091,8 @@ class ModulationManager:
                     or want_a[config[0]][1:3] != (area[3], area[2]) or config[1] != z.graph_path:
                 r.remove_target(slot)
                 del self._r_rtargets[tkey]
-                for key in [k for k in self._r_bindings if (k[1], k[2]) == tkey]:
-                    del self._r_bindings[key]
+                # (by the slot: a per-voice parameter target of the same controller keeps its bindings)
+                self._forget_target_bindings(tkey, slot)
                 self._disown(z)
                 removed = True
         # areas no longer needed or replaced (a restarted jalv: a new area)
@@ -3227,8 +3279,7 @@ class ModulationManager:
             entry = self._r_rtargets.get(tkey)
             if entry is not None and entry[1][3] != flags:
                 r.remove_target(entry[0])
-                for key in [k for k in self._r_bindings if (k[1], k[2]) == tkey]:
-                    del self._r_bindings[key]
+                self._forget_target_bindings(tkey, entry[0])
                 del self._r_rtargets[tkey]
                 entry = None
                 removed = True
@@ -3282,13 +3333,38 @@ class ModulationManager:
                     r.set_target_map(entry[0], zmap)
                     self._r_mtargets[tkey] = (entry[0], config, z)
                 r.set_base(entry[0], z.value)
+        for tkey, (z, mcid) in want_nt.items():
+            xentry = self._r_exp.get(mcid)
+            if xentry is None:
+                continue
+            zmap = zynmod.map_of(z)
+            config = (xentry[0], zmap.key(), int(z.clap_param["id"]))
+            entry = self._r_ntargets.get(tkey)
+            if entry is not None and entry[1][2] != config[2]:
+                r.remove_target(entry[0])
+                entry = None
+                removed = True
+            if entry is None:
+                slot = r.add_mpe_param_target(xentry[0], config[2], zmap, z.value)
+                if slot < 0:
+                    logging.warning(f"The modulation renderer has no per-voice parameter target left for {tkey}")
+                    continue
+                self._r_ntargets[tkey] = (slot, config, z)
+            else:
+                if entry[1] != config:
+                    r.set_target_map(entry[0], zmap)
+                    self._r_ntargets[tkey] = (entry[0], config, z)
+                r.set_base(entry[0], z.value)
+            z.mod_renderer = self
         for key, (b, rank, source, z) in (list(want_b.items()) + list(want_rb.items()) + list(want_pb.items())
-                                          + list(want_mb.items())):
+                                          + list(want_mb.items()) + list(want_nb.items())):
             s_entry = self._r_sources.get(source.id)
             if is_cv_symbol(b.symbol):
                 t_entry = self._r_targets.get((b.proc_id, z.port_symbol))
             elif key in want_mb:
                 t_entry = self._r_mtargets.get((b.proc_id, b.symbol))
+            elif key in want_nb:
+                t_entry = self._r_ntargets.get((b.proc_id, b.symbol))
             elif key in want_pb:
                 t_entry = self._r_ptargets.get((b.proc_id, b.symbol))
             else:

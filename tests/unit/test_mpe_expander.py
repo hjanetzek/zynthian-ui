@@ -63,6 +63,12 @@ class MPERenderer(ZMRenderer):
     def set_binding_reduce(self, slot, reduce):
         self.reduce[slot] = reduce
 
+    def add_mpe_param_target(self, expander, param_id, zmap, base):
+        slot = next(i for i in range(32, 128) if i not in self.targets)
+        self.targets[slot] = {"map": zmap.key(), "kind": zmap.kind, "base": base, "exp": expander,
+                              "param_id": param_id}
+        return slot
+
 
 class InstrumentChain:
     """An instrument chain stand-in: its synth (the ring world's processor 2), the MPE flag, the
@@ -179,6 +185,48 @@ def test_note_ends_release_time_and_choke_reach_the_expander(world, manager, ren
         assert eng.targets[-1] == (None, -1), "the expander gone: unhooked"
     finally:
         synth.engine = saved
+
+
+def test_per_note_parameters_of_a_clap_synth_are_per_voice_targets(world, manager, renderer, chains):
+    """N3: while the expander plays a CLAP synth through its note ring, a binding from the chain's per-voice modulator
+    to a parameter the plugin modulates per note ("per_note") is a per-voice parameter target of the expander (PARAM
+    records), not a ring target with a reduction; a mono source to the same parameter stays a ring target; without
+    the note ring (or the mark) the per-voice binding is a ring target again"""
+    inst, mc = chains
+    synth = inst.synth_slots[0][0]
+    eng = synth.engine
+    wanted = [True]
+    eng.reports_note_ends = False
+    eng.chokes_voices = lambda: False
+    eng.set_note_end_target = lambda r, slot: None
+    eng.note_ring_wanted = lambda: wanted[0]
+    z = ctl(world, 2, "cutoff")
+    z.clap_param = {"id": 1717, "per_note": True, "modulatable": True}
+    setup_poly(world, manager, chains)
+    b = manager.add_binding("zm:52:velocity", z, depth=0.5)
+    key = ("zm:52:velocity", 2, "cutoff")
+    tslot = manager._r_bindings[key][1][7]
+    assert renderer.targets[tslot]["param_id"] == 1717 and renderer.targets[tslot]["exp"] == 0
+    assert renderer.targets[tslot]["base"] == z.value
+    assert (2, "cutoff") in manager._r_ntargets and (2, "cutoff") not in manager._r_rtargets
+    # a mono source (the chain's MIDI CC modulator) to the same parameter: a ring target, both kept
+    manager.add_binding("zm:53:out", z, depth=0.2)
+    rslot = manager._r_bindings[("zm:53:out", 2, "cutoff")][1][7]
+    assert "area" in renderer.targets[rslot] and (2, "cutoff") in manager._r_rtargets
+    assert manager._r_bindings[key][1][7] == tslot, "the per-voice binding kept"
+    n_bindings = len(renderer.bindings)
+    manager.poly_changed()
+    assert len(renderer.bindings) == n_bindings, "nothing doubled by a resync"
+    # no note ring: the per-voice binding goes to the ring target (through its reduction)
+    wanted[0] = False
+    manager.poly_changed()
+    assert (2, "cutoff") not in manager._r_ntargets and tslot not in renderer.targets
+    assert manager._r_bindings[key][1][7] == rslot
+    wanted[0] = True
+    z.clap_param = {"id": 1717, "per_note": False}
+    manager.poly_changed()
+    assert (2, "cutoff") not in manager._r_ntargets
+    manager.remove_binding(b)
 
 
 # ---------------------------------------------------------------------------

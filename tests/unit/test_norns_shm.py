@@ -4,6 +4,7 @@ fake writer that lays the file out as norns' C struct does (nshm_t). Where norns
 
 import os
 import re
+import shutil
 import struct
 import subprocess
 
@@ -15,11 +16,12 @@ from zyngine import zynthian_norns_shm as ns
 class FakeNorns:
     """Writes a version 1 file the way norns' remote.c does: seq odd while it writes"""
 
-    def __init__(self, directory, instance=0):
+    def __init__(self, directory, instance=0, prmv=True):
         self.path = f"{directory}/{instance}.shm"
         self.instance = instance
+        self.prmv = prmv
         with open(self.path, "wb") as f:
-            f.write(b"\0" * ns.SIZE)
+            f.write(b"\0" * (ns.SIZE_PRMV if prmv else ns.SIZE))
         os.chmod(self.path, 0o600)
         self.f = open(self.path, "r+b")
         self.seq = 0
@@ -43,12 +45,32 @@ class FakeNorns:
     def start(self, instance_id, pid=None):
         self.instance_id = instance_id
         self.begin()
-        self.put(0, struct.pack("<6I", ns.MAGIC, ns.VERSION, self.seq, ns.SIZE, 0x3F, 0))
+        self.put(0, struct.pack("<6I", ns.MAGIC, ns.VERSION, self.seq, ns.SIZE_PRMV if self.prmv else ns.SIZE,
+                                0x7F if self.prmv else 0x3F, 0))
         self.put(24, struct.pack("<3I", self.instance, instance_id, os.getpid() if pid is None else pid))
         self.beat()
         for block, size in ((ns.SCREEN, 33048), (ns.GRID, ns.GRID_SIZE), (ns.ARC, ns.ARC_SIZE),
                             (ns.FOLLOW, ns.FOLLOW_SIZE), (ns.HOME, ns.HOME_SIZE), (ns.PARAMS, 65560)):
             self.put(block[0], struct.pack("<4I", block[1], 1, size, 0))
+        if self.prmv:
+            self.put(ns.PRMV[0], struct.pack("<4I", ns.PRMV[1], 1, ns.SIZE_PRMV - ns.PRMV[0], 0))
+        self.layout_frame = self.values_frame = 0
+        self.end()
+
+    def layout(self, lines):
+        """The parameters' layout (lines of 11 fields); the values all 0 with gen 1"""
+        t = "".join("\t".join(str(f) for f in line) + "\n" for line in lines).encode()
+        self.begin()
+        self.layout_frame += 1
+        self.put(ns.PRMV_COUNTS, struct.pack("<4I", self.layout_frame, self.values_frame, len(lines), len(t)))
+        self.put(ns.PRMV_LAYOUT, t)
+        self.end()
+
+    def value(self, i, value, text, gen):
+        self.begin()
+        self.values_frame += 1
+        self.put(ns.PRMV_COUNTS + 4, struct.pack("<I", self.values_frame))
+        self.put(ns.PRMV_VALUES + i * 48, struct.pack("<IId32s", gen, 0, value, text.encode()))
         self.end()
 
     def beat(self, ago_ms=0):
@@ -184,10 +206,44 @@ def test_show_bumps_the_reader_word(fake):
         assert struct.unpack("<I", f.read(4))[0] == r.shown != 0
 
 
-PEEK = os.environ.get("NORNS_SHM_PEEK", os.path.expanduser("~/bastel/github/plugins/noodles/build-linux/shm-peek"))
+LAYOUT = [
+    (1, "output_level", "output", "LEVELS", "control", "-inf", "6", "0", "", "", "system"),
+    (2, "cutoff", "cutoff", "filter", "control", "50", "5000", "800", "", "", "script"),
+    (3, "shape", "shape", "osc", "option", "", "", "1", "", "sine\x1fsaw\x1fsquare", "script"),
+    (4, "steps", "steps", "seq", "number", "1", "16", "8", "1", "", "script"),
+    (5, "hold", "hold", "seq", "binary", "", "", "0", "", "", "script"),
+    (6, "sample", "sample", "", "file", "", "", "", "", "", "script"),
+]
 
 
-@pytest.mark.skipif(not os.access(PEEK, os.X_OK), reason="norns' shm-peek isn't built here")
+def test_prmv_layout_and_values(fake):
+    fake.layout(LAYOUT)
+    fake.value(1, 1200.0, "1200.0 Hz", gen=7)
+    r = ns.NornsShm()
+    attach(r)
+    lf, params = r.read_prmv_layout()
+    assert lf == 1 and len(params) == 6
+    assert params[0]["min"] == float("-inf") and params[0]["owner"] == "system"
+    assert params[2]["options"] == ["sine", "saw", "square"] and params[3]["step"] == 1.0
+    assert params[5]["min"] is None and params[5]["group"] == ""
+    vf, values = r.read_prmv_values()
+    assert vf == 1 and len(values) == 6 and values[1] == (7, 1200.0, "1200.0 Hz")
+    assert r.prmv_frames() == (1, 1)
+
+
+def test_no_prmv_in_an_older_file(tmp_path, monkeypatch):
+    monkeypatch.setenv("NOODLES_SHM_DIR", str(tmp_path))
+    f = FakeNorns(str(tmp_path), prmv=False)
+    r = ns.NornsShm()
+    assert attach(r)[0]
+    assert r.prmv_frames() is None and r.read_prmv_layout() is None
+    f.close()
+
+
+PEEK = os.environ.get("NORNS_SHM_PEEK") or shutil.which("norns-shm-peek") or ""
+
+
+@pytest.mark.skipif(not os.access(PEEK, os.X_OK), reason="norns' shm-peek isn't here (NORNS_SHM_PEEK)")
 def test_c_reader_agrees(fake, tmp_path):
     lv = bytearray(256)
     fake.block(ns.GRID, 16, struct.pack("<3iI", 8, 8, 15, 0) + bytes(lv))
@@ -199,4 +255,10 @@ def test_c_reader_agrees(fake, tmp_path):
     assert "home: /home/we" in out
     assert re.search(r"grid: 8x8 \(frame 1\)", out)
     assert re.search(r"knob list: %d bytes \(frame 1\)" % len(t), out)
-    assert "features 0x3f" in out
+    assert "features 0x7f" in out
+    fake.layout(LAYOUT)
+    fake.value(1, 1200.0, "1200.0 Hz", gen=7)
+    out = subprocess.run([PEEK, "--params"], capture_output=True, text=True, timeout=10,
+                         env=dict(os.environ, NOODLES_SHM_DIR=str(tmp_path))).stdout
+    assert "parameters: 6 (layout frame 1, values frame 1)" in out
+    assert re.search(r"1  2\tcutoff\tcutoff\tfilter.*= 1200  \"1200.0 Hz\"  \(gen 7\)", out), out

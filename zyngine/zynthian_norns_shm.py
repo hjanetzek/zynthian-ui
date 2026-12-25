@@ -40,12 +40,13 @@ import logging
 
 MAGIC = 0x314C444E              # "NDL1"
 VERSION = 1
-SIZE = 100456                   # the whole file, version 1
+SIZE = 100456                   # the whole file, version 1's first blocks
+SIZE_PRMV = 280712              # with the parameters block (PRMV, features bit 6), added after them
 ALIVE_MS = 2000                 # no heartbeat for this long: norns is gone (or hangs)
 SCREEN_W, SCREEN_H = 128, 64
 FOLLOWS = 24                    # 0-15 CC knobs 1-16, 16 X, 17 Y (0-16383), 18-23 X/Y slot amounts (0-100)
 
-F_SCREEN, F_GRID, F_ARC, F_FOLLOW, F_HOME, F_PARAMS = (1 << i for i in range(6))
+F_SCREEN, F_GRID, F_ARC, F_FOLLOW, F_HOME, F_PARAMS, F_PRMV = (1 << i for i in range(7))
 
 # header: magic version seq size features reader instance instance_id pid reserved0 heartbeat_ms
 HDR = struct.Struct("<10IQ")
@@ -59,6 +60,14 @@ ARC = (33400, 0x20435241)       # "ARC ": plugged intensity i32, level[4][64], f
 FOLLOW = (33696, 0x4C4C4F46)    # "FOLL": u32 seq[24], u16 value[24]
 HOME = (33856, 0x454D4F48)      # "HOME": char path[1024]
 PARAMS = (34896, 0x4D524150)    # "PARM": u32 length, reserved, char text[65536]
+# "PRMV": u32 layout_frame values_frame count layout_length, char layout[131072], then 1024 records of
+# {u32 gen, u32 pad, f64 value, char text[32]}
+PRMV = (100456, 0x564D5250)
+PRMV_COUNTS = PRMV[0] + 16
+PRMV_LAYOUT, PRMV_LAYOUT_SIZE = PRMV[0] + 32, 131072
+PRMV_VALUES, PRMV_MAX = PRMV_LAYOUT + PRMV_LAYOUT_SIZE, 1024
+PRMV_REC = struct.Struct("<IId32s")
+PRMV_TYPES = ("number", "option", "control", "taper", "binary", "trigger", "file", "text")
 
 SCREEN_PIX_OFF, SCREEN_PIX_SIZE = SCREEN[0] + 280, SCREEN_W * SCREEN_H * 4
 GRID_SIZE, ARC_SIZE, FOLLOW_SIZE, HOME_SIZE = 288, 296, 160, 1040
@@ -82,6 +91,36 @@ def shm_path(instance=0):
 
 def now_ms():
     return time.clock_gettime_ns(time.CLOCK_MONOTONIC) // 1000000
+
+
+def _num(f):
+    """A layout's number field: None where it means nothing (empty); -inf / inf as floats"""
+    f = f.strip()
+    if not f:
+        return None
+    try:
+        return float(f)
+    except ValueError:
+        return None
+
+
+def parse_prmv_layout(text):
+    """The parameters' layout (PRMV): a list of dicts, record i = line i: index, id, name, group, type,
+    min, max, default, step (floats or None), options (labels), owner ("script" or "system")"""
+    out = []
+    for line in text.split("\n"):
+        if not line:
+            continue
+        f = line.split("\t")
+        f += [""] * (11 - len(f))
+        try:
+            index = int(f[0])
+        except ValueError:
+            index = len(out) + 1
+        out.append({"index": index, "id": f[1], "name": f[2] or f[1], "group": f[3], "type": f[4],
+                    "min": _num(f[5]), "max": _num(f[6]), "default": _num(f[7]), "step": _num(f[8]),
+                    "options": [o for o in f[9].split("\x1f") if o] if f[9] else [], "owner": f[10] or "script"})
+    return out
 
 
 def parse_params(text):
@@ -162,13 +201,14 @@ class NornsShm:
             self.close()
             if st.st_size < SIZE:
                 return False, False
+            size = SIZE_PRMV if st.st_size >= SIZE_PRMV else SIZE
             try:
                 # read-write for the reader word only; never a link put in the file's place
                 fd = os.open(path, os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW)
             except OSError:
                 return False, False
             try:
-                self.mm = mmap.mmap(fd, SIZE, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE)
+                self.mm = mmap.mmap(fd, size, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE)
             except (OSError, ValueError):
                 self.mm = None
                 return False, False
@@ -186,14 +226,19 @@ class NornsShm:
 
     def read(self, offset, size):
         """A consistent copy of size bytes at offset, or None"""
-        if self.mm is None or offset + size > SIZE:
+        got = self.read_parts((offset, size))
+        return got[0] if got else None
+
+    def read_parts(self, *parts):
+        """Consistent copies of several (offset, size) parts under one seqlock, or None"""
+        if self.mm is None or any(o + n > len(self.mm) for o, n in parts):
             return None
         for _ in range(1000):
             s1 = struct.unpack_from("<I", self.mm, SEQ_OFF)[0]
             if s1 & 1:
                 time.sleep(0)
                 continue
-            data = self.mm[offset:offset + size]
+            data = [self.mm[o:o + n] for o, n in parts]
             if struct.unpack_from("<I", self.mm, SEQ_OFF)[0] == s1:
                 return data
         return None
@@ -270,6 +315,39 @@ class NornsShm:
             return None
         n = min(struct.unpack_from("<I", data, 16)[0], PARAMS_TEXT)
         return parse_params(data[24:24 + n].decode("utf-8", "replace"))
+
+    def prmv_frames(self):
+        """(layout_frame, values_frame) of the parameters block, to see whether either moved (not
+        consistent with anything), or None without the block"""
+        if self.mm is None or len(self.mm) < SIZE_PRMV or not self.has(F_PRMV):
+            return None
+        return struct.unpack_from("<2I", self.mm, PRMV_COUNTS)
+
+    def read_prmv_layout(self):
+        """(layout_frame, parameters (parse_prmv_layout)), or None"""
+        if self.prmv_frames() is None:
+            return None
+        got = self.read_parts((PRMV[0], 32 + PRMV_LAYOUT_SIZE))   # (all: the length is only consistent in the copy)
+        if got is None or BLOCK_HEAD.unpack_from(got[0], 0)[0] != PRMV[1]:
+            return None
+        layout_frame, _values_frame, count, length = struct.unpack_from("<4I", got[0], 16)
+        params = parse_prmv_layout(got[0][32:32 + min(length, PRMV_LAYOUT_SIZE)].decode("utf-8", "replace"))
+        return layout_frame, params[:min(count, PRMV_MAX)]
+
+    def read_prmv_values(self):
+        """(values_frame, [(gen, value, text)] for each record), or None"""
+        if self.prmv_frames() is None:
+            return None
+        got = self.read_parts((PRMV_COUNTS, 16), (PRMV_VALUES, PRMV_MAX * PRMV_REC.size))
+        if got is None:
+            return None
+        _lf, values_frame, n, _length = struct.unpack_from("<4I", got[0], 0)
+        n = min(n, PRMV_MAX)
+        out = []
+        for i in range(n):
+            gen, _pad, value, text = PRMV_REC.unpack_from(got[1], i * PRMV_REC.size)
+            out.append((gen, value, text.split(b"\0", 1)[0].decode("utf-8", "replace")))
+        return values_frame, out
 
     def show(self):
         """This reader shows the screen: call it at least once a second while it does"""

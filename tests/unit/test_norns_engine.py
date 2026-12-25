@@ -1,0 +1,127 @@
+"""zyngine.zynthian_engine_norns without norns: the script's parameters (the PRMV layout of
+test_norns_shm's fake writer) as controllers and pages, values from norns into them (with norns'
+texts), changes back as OSC /param/<id>, and scripts as banks and presets. norns-run isn't started
+(start() is a no-op here)."""
+
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+import zyngine.zynthian_engine_norns  # noqa: F401 (the module: zyngine star-imports the classes)
+
+try:
+    from tests.unit.test_norns_shm import FakeNorns, LAYOUT
+except ImportError:
+    from test_norns_shm import FakeNorns, LAYOUT
+
+M = sys.modules["zyngine.zynthian_engine_norns"]
+
+
+class FakeProcessor:
+    midi_autolearn = False
+
+    def __init__(self):
+        self.controllers_dict = {}
+        self.screens = None
+
+    def get_midi_chan(self):
+        return 0
+
+    def refresh_controllers(self):
+        self.engine.get_controllers_dict(self)
+
+    def init_ctrl_screens(self, force_refresh=False):
+        self.screens = list(self.engine._ctrl_screens)
+
+
+@pytest.fixture
+def engine(tmp_path, monkeypatch):
+    monkeypatch.setenv("NOODLES_SHM_DIR", str(tmp_path / "shm"))
+    (tmp_path / "shm").mkdir()
+    monkeypatch.setattr(M.zynthian_engine_norns, "home_dir", str(tmp_path / "home"))
+    monkeypatch.setattr(M.zynthian_engine_norns, "start", lambda self: None)
+    sm = SimpleNamespace(chain_manager=SimpleNamespace(clear_midi_binding=lambda *a: None))
+    eng = M.zynthian_engine_norns(sm)
+    sent = []
+    eng.osc_server = SimpleNamespace(send=lambda target, path, *args: sent.append((path, args)))
+    eng.sent = sent
+    proc = FakeProcessor()
+    proc.engine = eng
+    eng.processors.append(proc)
+    fake = FakeNorns(str(tmp_path / "shm"))
+    yield eng, proc, fake
+    fake.close()
+
+
+def poll(eng):
+    eng.shm.t_check = 0
+    eng.poll()
+
+
+def test_layout_makes_controllers_in_group_pages(engine):
+    eng, proc, fake = engine
+    fake.layout(LAYOUT)
+    poll(eng)
+    # the system's parameters and those zynthian can't turn (file) are left out
+    assert list(proc.controllers_dict) == ["cutoff", "shape", "steps", "hold"]
+    assert proc.screens == [["filter", ["cutoff"]], ["osc", ["shape"]], ["seq", ["steps", "hold"]]]
+    cut, shape, steps, hold = (proc.controllers_dict[s] for s in ("cutoff", "shape", "steps", "hold"))
+    assert (cut.value_min, cut.value_max) == (50, 5000) and not cut.is_integer
+    assert shape.labels == ["sine", "saw", "square"] and shape.ticks == [1, 2, 3]
+    assert steps.is_integer and (steps.value_min, steps.value_max) == (1, 16)
+    assert hold.is_toggle
+
+
+def test_values_follow_norns_with_its_texts(engine):
+    eng, proc, fake = engine
+    fake.layout(LAYOUT)
+    poll(eng)
+    fake.value(1, 1200.0, "1200.0 Hz", gen=3)
+    poll(eng)
+    cut = proc.controllers_dict["cutoff"]
+    assert cut.value == 1200.0 and cut.get_engine_text() == "1200.0 Hz"
+    assert eng.sent == []                               # (norns' own change: not sent back)
+    assert cut.get_engine_text(900.0) is None           # another value: zynthian's own text
+
+
+def test_a_change_goes_to_norns(engine):
+    eng, proc, fake = engine
+    fake.layout(LAYOUT)
+    poll(eng)
+    zc = proc.controllers_dict["cutoff"]
+    zc.value = 2000.0
+    eng.send_controller_value(zc)
+    assert eng.sent == [("/param/cutoff", (("f", 2000.0),))]
+
+
+def test_a_new_script_replaces_the_controllers(engine):
+    eng, proc, fake = engine
+    fake.layout(LAYOUT)
+    poll(eng)
+    fake.layout([(1, "rate", "rate", "", "control", "0", "1", "0.5", "", "", "script")])
+    poll(eng)
+    assert list(proc.controllers_dict) == ["rate"] and proc.screens == [["Params", ["rate"]]]
+
+
+def test_scripts_as_banks_and_presets(engine, tmp_path):
+    eng, proc, fake = engine
+    code = tmp_path / "home" / "dust" / "code"
+    (code / "awake").mkdir(parents=True)
+    for f in ("awake.lua", "a_helper.lua", "README.md"):
+        (code / "awake" / f).write_text("")
+    (code / "empty").mkdir()
+    banks = eng.get_bank_list()
+    assert [b[2] for b in banks] == ["awake"]
+    presets = eng.get_preset_list(banks[0])
+    assert [p[2] for p in presets] == ["awake", "a_helper"]       # the main script first
+    sent = []
+    eng.lua = lambda code: sent.append(code) or True
+    assert eng.set_preset(proc, presets[0])
+    assert sent == [f'norns.script.load("{code}/awake/awake.lua")']
+
+
+def test_inf_ranges_become_finite():
+    o = M.zynthian_engine_norns.ctrl_options({"name": "lvl", "group": "", "type": "control", "min": float("-inf"),
+                                              "max": float("inf"), "default": 0.0, "step": None, "options": []})
+    assert (o["value_min"], o["value_max"]) == (-96.0, 96.0)

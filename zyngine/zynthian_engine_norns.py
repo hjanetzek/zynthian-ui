@@ -30,11 +30,18 @@ JACK name (MIDI) is matron's virtual port, the processor's (audio) crone's.
 - The screen and the script's knob list: the shared memory (zynthian_norns_shm).
 - norns' home (NORNS_HOME): zynthian-my-data/norns (dust/code: the scripts, dust/data: their data).
 
-One norns per device: SuperCollider is too heavy for more, and norns-run refuses a second one.
+Several norns chains, one SuperCollider: each chain is its own engine with a norns instance N (matron,
+crone and softcut in one process: `NORNS_INSTANCE=N norns-run --instance`), all sharing one sclang and
+scsynth (`NORNS_INSTANCES=<max> norns-run --server`), started with the first chain and stopped after
+the last. Instance N has ports + 10 * N (matron's OSC, its websocket, the UDP controls) and JACK
+clients crone-N / matron-midi-N (instance 0: today's crone / matron-midi), its shared memory N.shm.
+The most chains (the server's outputs) is fixed when the server starts: ZYNTHIAN_NORNS_MAX (4).
 """
 
 import os
 import math
+import signal
+import subprocess
 import time
 import socket
 import struct
@@ -51,20 +58,71 @@ from zyngine.zynthian_engine import zynthian_engine
 
 class zynthian_engine_norns(zynthian_engine):
 
-    OSC_PORT = 10111                 # matron's OSC
+    OSC_PORT = 10111                 # matron's OSC, + 10 * instance
+    WS_PORT = 5555                   # matron's REPL (maiden), nng's bus protocol over websocket, + 10 * instance
     REMOTE_PORT = 10204              # norns' controls for its window and plugin (remote_protocol.h), + 10 * instance
     # remote_protocol.h's sn_control_t kinds
     SN_GRID_KEY, SN_GRID_PLUG, SN_ARC_ENC, SN_ARC_KEY, SN_ARC_PLUG = 8, 9, 10, 11, 12
     SN_XY, SN_XY_MAP, SN_XY_DEPTH = 16, 17, 19
     SN_PARAMS, SN_CROW_PLUG, SN_CROW_IN = 14, 20, 21
-    WS_URL = "ws://127.0.0.1:5555/"  # matron's REPL (maiden), nng's bus protocol over websocket
     WS_PROTOCOL = "bus.sp.nanomsg.org"
     PROGRAM = "norns-run"
-    CRONE = "crone:(input|output)_[12]"   # the chain's audio: crone's main pair (3-6 are softcut's, SuperCollider's)
-    audio_jackclient = "crone"       # (the JACK client of the audio, for tools: the engine's JACK name is the MIDI)
-    MIDI = "matron-midi:virtual"     # the chain's MIDI: "virtual in" (and "virtual out")
 
     home_dir = zynthian_engine.my_data_dir + "/norns"
+
+    # ---------------------------------------------------------------------------
+    # The shared SuperCollider server and the instances
+    # ---------------------------------------------------------------------------
+
+    instances = {}                   # instance number -> engine
+    server = None                    # the norns-run --server process (subprocess.Popen)
+
+    @classmethod
+    def max_instances(cls):
+        try:
+            return max(1, min(16, int(os.environ.get("ZYNTHIAN_NORNS_MAX", "4"))))
+        except ValueError:
+            return 4
+
+    @classmethod
+    def take_instance(cls, engine):
+        """The lowest free instance number, or None: all the server's chains are taken"""
+        for n in range(cls.max_instances()):
+            if n not in cls.instances:
+                cls.instances[n] = engine
+                return n
+        return None
+
+    @classmethod
+    def server_up(cls, env):
+        """The shared sclang + scsynth, started with the first instance"""
+        if cls.server is not None and cls.server.poll() is None:
+            return
+        env = dict(env, NORNS_INSTANCES=str(cls.max_instances()))
+        logging.info(f"Starting norns' SuperCollider server for {cls.max_instances()} chains")
+        cls.server = subprocess.Popen([cls.PROGRAM, "--server"], env=env, stdout=subprocess.DEVNULL,
+                                      stderr=subprocess.DEVNULL, start_new_session=True)
+
+    @classmethod
+    def server_down(cls):
+        """The server goes with the last instance (SIGTERM: norns-run stops what it started)"""
+        if cls.server is None or cls.instances:
+            return
+        logging.info("Stopping norns' SuperCollider server")
+        try:
+            cls.server.send_signal(signal.SIGTERM)
+            cls.server.wait(timeout=10)
+        except Exception:
+            try:
+                cls.server.kill()
+            except Exception:
+                pass
+        cls.server = None
+
+    @staticmethod
+    def instance_name(name, n):
+        """A JACK client of instance n: crone, crone-1, crone-2 .."""
+        return name if n == 0 else f"{name}-{n}"
 
     # ---------------------------------------------------------------------------
     # Initialization
@@ -74,25 +132,33 @@ class zynthian_engine_norns(zynthian_engine):
         super().__init__(state_manager)
         self.name = "norns"
         self.nickname = "NR"
-        self.jackname = self.MIDI
         self.type = "MIDI Synth"
+        self.instance = self.take_instance(self)
+        n = self.instance or 0
+        # the chain's MIDI: matron's virtual device ("virtual in" / "virtual out"); its audio: crone's main
+        # pair (3-6 are softcut's, SuperCollider's)
+        self.jackname = f"{self.instance_name('matron-midi', n)}:virtual"
+        self.crone = f"{self.instance_name('crone', n)}:(input|output)_[12]"
+        self.audio_jackclient = self.instance_name("crone", n)   # (for tools: the engine's JACK name is the MIDI)
+        self.ws_url = f"ws://127.0.0.1:{self.WS_PORT + 10 * n}/"
 
         self.options['midi_chan'] = False       # (a script takes every channel; norns has no channel setting)
         self.options['replace'] = False
         self.allow_preset_preload = False
         self.show_favs_bank = False
 
-        self.osc_target_port = self.OSC_PORT
+        self.osc_target_port = self.OSC_PORT + 10 * n
         self.custom_gui_fpath = f"{self.ui_dir}/zyngui/zynthian_widget_norns.py"
 
-        self.command = self.PROGRAM
+        self.command = f"{self.PROGRAM} --instance"
         self.command_env.update({
             "NORNS_HEADLESS": "1",
             "NORNS_MIDI": "virtual",
             "NORNS_AUTOCONNECT": "0",
             "NORNS_HOME": self.home_dir,
+            "NORNS_INSTANCE": str(n),
         })
-        self.shm = zynthian_norns_shm.NornsShm()
+        self.shm = zynthian_norns_shm.NornsShm(instance=n)
         self.remote = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.script = None                      # the script wanted (its path), or None
         self.script_sent = None                 # (norns' instance_id, path) of the last load sent
@@ -120,6 +186,11 @@ class zynthian_engine_norns(zynthian_engine):
     # ---------------------------------------------------------------------------
 
     def start(self):
+        if self.instance is None:
+            logging.error(f"norns: all {self.max_instances()} chains of the SuperCollider server are taken "
+                          "(ZYNTHIAN_NORNS_MAX)")
+            return None
+        self.server_up(self.command_env)
         out = super().start()
         if self.poll_thread is None or not self.poll_thread.is_alive():
             self.poll_stop.clear()
@@ -127,14 +198,18 @@ class zynthian_engine_norns(zynthian_engine):
             self.poll_thread.start()
         if self.proc is not None:
             time.sleep(0.5)
-            if not self.proc.isalive():          # (exit 1: no JACK, no sclang, or a norns runs already)
-                logging.error("norns-run ended at once (no JACK server, no sclang, or a norns runs already): see its output above")
+            if not self.proc.isalive():          # (exit 1: no JACK server, or the instance runs already)
+                logging.error(f"norns-run --instance {self.instance} ended at once: see its output above")
         return out
 
     def stop(self):
         self.poll_stop.set()
         self.ws_close()
         super().stop()
+        if self.instance is not None and self.instances.get(self.instance) is self:
+            del self.instances[self.instance]
+            self.instance = None
+        self.server_down()
 
     def ready(self):
         """norns runs: its shared memory is alive"""
@@ -154,7 +229,7 @@ class zynthian_engine_norns(zynthian_engine):
         for _ in range(2):
             try:
                 if self.ws is None:
-                    self.ws = websocket.create_connection(self.WS_URL, timeout=2, subprotocols=[self.WS_PROTOCOL])
+                    self.ws = websocket.create_connection(self.ws_url, timeout=2, subprotocols=[self.WS_PROTOCOL])
                 self.ws.send(code + "\n")
                 return True
             except Exception as e:
@@ -190,7 +265,7 @@ class zynthian_engine_norns(zynthian_engine):
 
     def add_processor(self, processor):
         super().add_processor(processor)
-        processor.jackname = self.CRONE         # (the audio: crone's ports; the MIDI is the engine's)
+        processor.jackname = self.crone         # (the audio: crone's ports; the MIDI is the engine's)
 
     # ---------------------------------------------------------------------------
     # Bank Management: the folders in dust/code

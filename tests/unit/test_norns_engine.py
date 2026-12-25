@@ -41,6 +41,9 @@ def engine(tmp_path, monkeypatch):
     (tmp_path / "shm").mkdir()
     monkeypatch.setattr(M.zynthian_engine_norns, "home_dir", str(tmp_path / "home"))
     monkeypatch.setattr(M.zynthian_engine_norns, "start", lambda self: None)
+    monkeypatch.setattr(M.zynthian_engine_norns, "server_up", classmethod(lambda cls, env: None))
+    monkeypatch.setattr(M.zynthian_engine_norns, "server_down", classmethod(lambda cls: None))
+    monkeypatch.setattr(M.zynthian_engine_norns, "instances", {})
     sm = SimpleNamespace(chain_manager=SimpleNamespace(clear_midi_binding=lambda *a: None))
     eng = M.zynthian_engine_norns(sm)
     sent = []
@@ -198,3 +201,23 @@ def test_unnamed_separators_make_sections_named_by_their_parameters(engine):
     poll(eng)
     titles = [t for t, _syms in proc.screens]
     assert titles == ["mlr 1", "mlr 2", "filter", "mlr 4", "crow"]
+
+
+def test_instances_ports_names_and_the_limit(engine, monkeypatch):
+    eng0, proc, fake = engine                           # (instance 0: today's names and ports)
+    assert eng0.instance == 0 and eng0.jackname == "matron-midi:virtual"
+    assert eng0.crone == "crone:(input|output)_[12]" and eng0.osc_target_port == 10111
+    monkeypatch.setenv("ZYNTHIAN_NORNS_MAX", "3")
+    sm = eng0.state_manager
+    eng1 = M.zynthian_engine_norns(sm)
+    eng2 = M.zynthian_engine_norns(sm)
+    assert eng1.instance == 1 and eng1.jackname == "matron-midi-1:virtual"
+    assert eng1.crone == "crone-1:(input|output)_[12]" and eng1.audio_jackclient == "crone-1"
+    assert eng1.osc_target_port == 10121 and eng1.ws_url == "ws://127.0.0.1:5565/"
+    assert eng1.shm.instance == 1 and eng1.command_env["NORNS_INSTANCE"] == "1"
+    assert eng1.command == "norns-run --instance"
+    assert M.zynthian_engine_norns(sm).instance is None      # (all 3 of the server's chains taken)
+    eng1.proc = None
+    eng1.stop()
+    assert M.zynthian_engine_norns(sm).instance == 1        # (freed: the lowest free one again)
+    del eng2

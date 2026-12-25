@@ -101,6 +101,9 @@ def bare_engine(etype="MIDI Synth"):
     eng.reports_note_ends = False
     eng.note_end_counts = {"plugin": 0, "timeout": 0, "lost": 0, "dropped": 0, "bad": 0}
     eng.clap_notes = None
+    eng.note_ring = None
+    eng.note_ring_stats = {}
+    eng._notes_starting = None
     eng.native_gui = True
     eng.native_gui_shown = False
     return eng
@@ -513,6 +516,123 @@ def test_choke_only_for_a_port_taking_clap_notes_alone(supported, choke):
     eng.clap_notes = {"notes": {"inputs": 1, "supported": supported, "preferred": "clap", "mpe": "host"}} \
         if supported is not None else None
     assert eng.chokes_voices() is choke
+
+
+# --- The note ring (N3: CLAPJACK.md "The note ring"; docs/clap-engine.md "The note ring") ------------------
+
+class FakeRingRenderer(FakeExpanders):
+    """The renderer's note ring side: the rings it made (name, fd), the expanders' rings, the names unlinked"""
+
+    def __init__(self):
+        super().__init__()
+        self.made, self.set, self.unlinked = [], [], []
+
+    def note_ring_create(self, name=None):
+        fd = os.open(os.devnull, os.O_RDONLY)
+        self.made.append((name, fd))
+        return fd
+
+    def set_expander_note_ring(self, slot, fd):
+        self.set.append((slot, fd))
+        return 0
+
+    def note_ring_unlink(self, name):
+        self.unlinked.append(name)
+        return 0
+
+
+def wait_for(cond):
+    for _ in range(200):
+        if cond():
+            return True
+        threading.Event().wait(0.01)
+    return cond()
+
+
+@pytest.fixture
+def ring_engine(engine, monkeypatch):
+    """A plugin whose note input takes CLAP notes, a clapjack with the note ring"""
+    monkeypatch.setattr(zynthian_engine_clap, "_note_ring_option", True)
+    monkeypatch.setattr(zynthian_engine_clap, "NOTE_RING_DETACH_DELAY", 0.05)
+    engine.clap_notes = {"notes": {"inputs": 1, "supported": ["clap", "midi"], "preferred": "clap", "mpe": "host"}}
+    return engine
+
+
+def test_the_expander_gets_a_note_ring_clapjack_attaches_by_name(ring_engine):
+    """The expander's note end target also gets the note ring: zynmod makes it (a named shared memory object) and maps
+    it as the expander's, clapjack attaches it by name; the name goes once clapjack has it"""
+    r = FakeRingRenderer()
+    ring_engine.set_note_end_target(r, 2)
+    (name, fd), = r.made
+    assert name.startswith(f"/zynthian-notes-{os.getpid()}-") and r.set == [(2, fd)]
+    assert ring_engine.fake.commands[-1] == f"notes attach {name}"
+    assert ring_engine.note_ring["attached"] is False and r.unlinked == []
+    os.write(ring_engine.fake.wfd, b"#NOTE> ring attached 1024\n")
+    assert wait_for(lambda: r.unlinked == [name])
+    assert ring_engine.note_ring["attached"] is True and ring_engine.note_end_counts["bad"] == 0
+    # stats
+    os.write(ring_engine.fake.wfd, b"#NOTE> ring stats attached=1 notes=4 late=0 resumed=0 other=9 far=0 full=0 "
+                                   b"ignored=4\n")
+    assert wait_for(lambda: ring_engine.note_ring_stats.get("other") == "9")
+    # the same target again: nothing new
+    ring_engine.set_note_end_target(r, 2)
+    assert len(r.made) == 1
+
+
+def test_no_expander_any_more_detaches_later(ring_engine):
+    """The expander gone: clapjack detaches after the delay (the expander's last note offs are in the ring first);
+    a new ring meanwhile isn't detached (its attach replaced the old one)"""
+    r = FakeRingRenderer()
+    ring_engine.set_note_end_target(r, 1)
+    ring_engine.set_note_end_target(None, -1)
+    assert ring_engine.note_ring is None and r.unlinked == [r.made[0][0]], "the name goes at once"
+    assert wait_for(lambda: "notes detach" in ring_engine.fake.commands)
+    ring_engine.set_note_end_target(r, 1)
+    ring_engine.set_note_end_target(r, 3)
+    threading.Event().wait(0.15)
+    assert ring_engine.fake.commands.count("notes detach") == 1
+    assert [c for c in ring_engine.fake.commands if c.startswith("notes attach")][-1] == f"notes attach {r.made[-1][0]}"
+
+
+def test_a_refused_ring_is_unlinked(ring_engine):
+    r = FakeRingRenderer()
+    ring_engine.set_note_end_target(r, 0)
+    os.write(ring_engine.fake.wfd, b"#NOTE> ring error all its cursors are taken\n")
+    assert wait_for(lambda: r.unlinked == [r.made[0][0]])
+    assert ring_engine.note_end_counts["bad"] == 0
+
+
+@pytest.mark.parametrize("supported, option", [(["midi"], True), (["clap"], False)])
+def test_no_note_ring_without_clap_notes_or_the_option(engine, monkeypatch, supported, option):
+    monkeypatch.setattr(zynthian_engine_clap, "_note_ring_option", option)
+    engine.clap_notes = {"notes": {"inputs": 1, "supported": supported}}
+    r = FakeRingRenderer()
+    engine.set_note_end_target(r, 0)
+    assert r.made == [] and not [c for c in engine.fake.commands if c.startswith("notes")]
+
+
+def test_a_restart_passes_a_memfd_ring(ring_engine, monkeypatch):
+    """clapjack (re)started while an expander plays it: a ring (a memfd) passed with --notes-fd, mapped as the
+    expander's once clapjack said it attached (before its prompt); the option goes from the command again"""
+    from zyngine.zynthian_engine_jalv import zynthian_engine_jalv_base
+    monkeypatch.setattr(zynthian_engine_jalv_base, "timed_automation_prepare", lambda self: ())
+    monkeypatch.setattr(zynthian_engine_jalv_base, "timed_automation_started", lambda self, output: None)
+    r = FakeRingRenderer()
+    ring_engine.note_end_target = (r, 3)
+    fds = ring_engine.timed_automation_prepare()
+    (name, fd), = r.made
+    assert name is None and fds == (fd,)
+    i = ring_engine.command.index("--notes-fd")
+    assert ring_engine.command[i + 1] == str(fd) and ring_engine.command[-1] == ring_engine.plugin_url
+    ring_engine.timed_automation_started("#NOTE> ring attached 1024\n")
+    assert r.set == [(3, fd)] and "--notes-fd" not in ring_engine.command
+    assert ring_engine.note_ring["attached"] is True
+    # (without the attach line: not mapped)
+    r2 = FakeRingRenderer()
+    ring_engine.note_end_target = (r2, 0)
+    ring_engine.timed_automation_prepare()
+    ring_engine.timed_automation_started("")
+    assert r2.set == []
 
 
 # --- Plugin GUI (docs/clap-engine.md "Plugin GUI") ---------------------------------------------

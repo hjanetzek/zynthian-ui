@@ -83,7 +83,9 @@ there for a bundle.
   the CLAP id, files `plugin.id` and `state.clap` (base64).
 - ZS3s and MIDI learn work on the controllers, as for any engine.
 - Modulation and timed automation as jalv's: the modulation renderer writes the parameters
-  through clapjack's automation ring (path `renderer-ring`, exact with the order port).
+  through clapjack's automation ring (path `renderer-ring`, exact with the order port). A parameter the plugin
+  marks modulatable (`"modulatable":true`) gets TPI_MOD records there (CLAP PARAM_MOD: an offset around its
+  value, which stays; docs/zynmod.md "TPI_MOD for CLAP parameters"); the others values, as LV2 controls.
 - MPE: clapjack plays the MPE zynthian sends (the per-note expander's member channels) to a
   plugin preferring CLAP notes as note expressions. `--describe`'s plugin line says who reads
   MPE (`"notes": {"inputs", "supported", "preferred", "mpe": "host" | "plugin" | null}`,
@@ -119,6 +121,31 @@ KEYS: `["clap", "midi"]`) gets CC 120 as MIDI, which may cut all its voices: no 
 None of the CLAP synths packaged for Arch (Surge XT, OneTrick KEYS, Dexed, JC303, Odin 2) takes CLAP notes alone.
 
 Scenarios `tests/scenarios/scenarios/090-clap-note-ends.yaml` and `091-clap-note-ends-fast.yaml` (Surge XT).
+
+## The note ring
+
+N3 (zynthian-stuff `research/2026-12-22-note-ids-design.md` "N3"; CLAPJACK.md "The note ring"): while the chain has
+per-note modulation, its MPE expander plays the plugin through a note ring (docs/zynmod.md "The CLAP output mode"):
+notes, per-note expression (tuning, pressure, brightness) and per-note parameter modulation by note id, past MIDI's
+MPE.
+
+- `set_note_end_target(renderer, slot)` (the modulation manager's) also attaches the ring
+  (`note_ring_attach`) when `note_ring_wanted()`: the note input takes CLAP notes (`notes.supported` has `clap`) and
+  clapjack has the option (`--help` names `--notes-fd`, probed once). zynmod makes the ring as a POSIX shared memory
+  object (`/zynthian-notes-PID-N`) and maps it as the expander's; the engine sends `notes attach NAME` and unlinks
+  the name at `#NOTE> ring attached N` (or `ring error WHY`: the expander has no reader and plays MPE).
+- No more expander (`set_note_end_target(None)`): `notes detach` `NOTE_RING_DETACH_DELAY` (0.5 s) later, so the
+  expander's last note offs (written at zynmod's table swap) are read first; a new ring meanwhile replaces it
+  instead. zynmod unmaps its ring with the expander.
+- A clapjack (re)start while an expander plays it: a memfd ring passed with `--notes-fd` (Popen `pass_fds`, as the
+  automation area); clapjack prints `#NOTE> ring attached` before its prompt and zynmod maps the new ring.
+- `#NOTE> ring stats ...` (`notes stats`) goes to `note_ring_stats`.
+- While attached, clapjack takes the notes from the ring (by id) and skips the JACK note ons and offs (the
+  expander's port keeps them, for the graph's order); the expander sends no per-voice pitch, pressure or CC74 on
+  its port then. **clapjack reads the ring's expression and PARAM records from its step 5 on** (the clapjack
+  session's; 0.1.0_git20261224 counts them as `other`).
+- Per-note parameter modulation: a binding from the chain's per-voice modulator to a parameter with `"per_note":true`
+  is a per-voice parameter target in zynmod (PARAM records, the offset from the parameter's value per note).
 
 ## Plugin GUI
 

@@ -221,3 +221,20 @@ def test_instances_ports_names_and_the_limit(engine, monkeypatch):
     eng1.stop()
     assert M.zynthian_engine_norns(sm).instance == 1        # (freed: the lowest free one again)
     del eng2
+
+
+def test_loading_state_for_the_ui(engine, tmp_path):
+    eng, proc, fake = engine
+    eng.proc = SimpleNamespace(pid=1)                    # (started)
+    eng.lua = lambda code: True
+    poll(eng)
+    assert eng.get_loading() == "starting SuperCollider"
+    eng.set_preset(proc, [str(tmp_path / "home/dust/code/x/x.lua"), 0, "x", "x.lua"])
+    fake.set_state(1)
+    poll(eng)
+    assert eng.get_loading() == "loading x"             # (sent, norns runs no script yet)
+    fake.script(1, "/home/we/dust/code/x/x.lua")
+    assert eng.get_loading() == "loading x"             # (its engine loading)
+    fake.script(2, "/home/we/dust/code/x/x.lua")
+    assert eng.get_loading() is None                    # (running: nothing to show)
+    eng.proc = None

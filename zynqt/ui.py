@@ -497,14 +497,16 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         return self.alt_mode
 
     def _engines_loading(self):
-        """The processors' engines still loading: "<name>: <what>", "+ n more" for the others"""
+        """The processors' engines still loading: "<chain>: <what>", "(+n)" for the others"""
         texts = []
         try:
             for proc in self.state_manager.chain_manager.get_processors():
                 eng = proc.engine
                 what = eng.get_loading(proc) if eng is not None else None
                 if what:
-                    texts.append(f"{proc.get_name()}: {what}")
+                    chain = getattr(proc, "chain", None)
+                    title = (chain.get_title() if chain is not None else "") or proc.get_name()
+                    texts.append(f"{title}: {what}")
         except Exception as e:
             logging.debug(f"engines' loading state => {e}")
         if not texts:

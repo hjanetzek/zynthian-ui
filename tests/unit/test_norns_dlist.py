@@ -1,0 +1,123 @@
+"""norns' "ND" display lists (zyngui/zynthian_norns_dlist.py): decoding, the drawing items they make
+(uniwidgets' Graphics, as a zw.Canvas draw callback gets it), fonts from a registered folder."""
+
+import struct
+
+import pytest
+
+pytest.importorskip("uniwidgets")
+from uniwidgets.core.draw import Graphics             # noqa: E402
+
+from zyngui import zynthian_norns_dlist as ND          # noqa: E402
+
+
+def op(code, payload=b""):
+    payload += bytes(-len(payload) % 4)
+    return struct.pack("<HHI", code, 0, len(payload)) + payload
+
+
+def nd(*ops, flags=0, version=1):
+    return struct.pack("<2sBBHHIHH", b"ND", version, 16, 128, 64, len(ops), flags, 0) + b"".join(ops)
+
+
+def f(*v):
+    return struct.pack("<%df" % len(v), *v)
+
+
+def u(*v):
+    return struct.pack("<%dI" % len(v), *v)
+
+
+def kinds(g):
+    return [it[0] for it in g.items]
+
+
+def style(item):
+    return dict(item[2])
+
+
+def test_decode_header_ops_and_unknown_skipped():
+    data = nd(op(ND.OP_CLEAR), op(ND.OP_LEVEL, u(15)), op(0x7F, b"abcd"), op(ND.OP_MOVE, f(1, 2)))
+    dl = ND.decode(data)
+    assert isinstance(dl, ND.NdList) and (dl.width, dl.height) == (128, 64)
+    assert [o for o, _ in dl.ops] == [ND.OP_CLEAR, ND.OP_LEVEL, ND.OP_MOVE]
+
+
+def test_version_refused():
+    try:
+        ND.decode(nd(version=2))
+    except ND.NdListError:
+        return
+    raise AssertionError("version 2 decoded")
+
+
+def test_rect_fill_and_stroke_scaled():
+    data = nd(op(ND.OP_CLEAR), op(ND.OP_LEVEL, u(15)), op(ND.OP_RECT, f(10, 10, 20, 8)), op(ND.OP_FILL),
+              op(ND.OP_LEVEL, u(5)), op(ND.OP_LINE_WIDTH, f(1)), op(ND.OP_MOVE, f(0.5, 40.5)),
+              op(ND.OP_LINE, f(127.5, 40.5)), op(ND.OP_STROKE))
+    g = Graphics(512, 256)
+    ND.render(ND.decode(data), g, 512, 256)
+    assert kinds(g) == ["rect", "polygon", "line"]       # (Graphics records polylines as "line")
+    clear, poly, line = g.items
+    assert style(clear)["color"] == "#000000"
+    assert poly[1] == (40.0, 40.0, 120.0, 40.0, 120.0, 72.0, 40.0, 72.0) and style(poly)["color"] == "#ffffff"
+    assert line[1] == (2.0, 162.0, 510.0, 162.0)
+    assert style(line)["width"] == 4.0 and style(line)["color"] == ND.GREYS[5]
+
+
+def test_matrix_and_arc_flattened():
+    data = nd(op(ND.OP_MATRIX, f(1, 0, 0, 1, 64, 32)), op(ND.OP_LEVEL, u(10)),
+              op(ND.OP_ARC, f(0, 0, 10, 0, 3.14159265)), op(ND.OP_STROKE))
+    g = Graphics(128, 64)
+    ND.render(ND.decode(data), g, 128, 64)
+    pl = next(it for it in g.items if it[0] == "line")
+    pts = pl[1]
+    assert (round(pts[0]), round(pts[1])) == (74, 32) and (round(pts[-2]), round(pts[-1])) == (54, 32)
+    assert len(pts) >= 8
+
+
+def test_levels_from_a_palette():
+    data = nd(op(ND.OP_LEVEL, u(3)), op(ND.OP_RECT, f(0, 0, 4, 4)), op(ND.OP_FILL))
+    g = Graphics(128, 64)
+    ND.render(ND.decode(data), g, 128, 64, levels={3: "#ff8000"})
+    assert style(next(it for it in g.items if it[0] == "polygon"))["color"] == "#ff8000"
+
+
+def test_mask_as_runs_of_pixels():
+    alpha = bytes([0, 255, 255, 0,
+                   255, 0, 0, 255])
+    data = nd(op(ND.OP_LEVEL, u(15)), op(ND.OP_MASK, f(10, 20, 4, 2) + u(4, 2) + alpha))
+    g = Graphics(256, 128)
+    ND.render(ND.decode(data), g, 256, 128)
+    rects = [it[1] for it in g.items if it[0] == "rect"]
+    assert rects == [(22.0, 40.0, 26.0, 42.0), (20.0, 42.0, 22.0, 44.0), (26.0, 42.0, 28.0, 44.0)]   # (x0, y0, x1, y1)
+
+
+def test_bitmap_as_image():
+    px = bytes([0x10, 0x20, 0x30, 0xFF]) * 4
+    data = nd(op(ND.OP_BITMAP, f(0, 0, 2, 2) + u(2, 2, 1) + px), flags=ND.FLAG_BITMAP)
+    dl = ND.decode(data)
+    assert dl.bitmap
+    g = Graphics(128, 64)
+    ND.render(dl, g, 128, 64)
+    assert kinds(g) == ["rgb"]
+
+
+def test_text_per_glyph_with_the_font_files_family(tmp_path):
+    fam = "Testface"
+    name = fam.encode("utf-16-be")
+    # a minimal sfnt with only a name table: one record, platform 3 (Windows), English, ID 1
+    names = struct.pack(">HHH", 0, 1, 18) + struct.pack(">6H", 3, 1, 0x409, 1, len(name), 0) + name
+    sfnt = struct.pack(">IHHHH", 0x00010000, 1, 16, 0, 0) + struct.pack(">4sIII", b"name", 0, 28, len(names)) + names
+    (tmp_path / "test.ttf").write_bytes(sfnt)
+    ND.register_fonts(str(tmp_path))
+    glyphs = struct.pack("<Iff", 5, 2.0, 10.0) + struct.pack("<Iff", 6, 8.0, 10.0)
+    text, fname = b"hi", b"test.ttf"
+    data = nd(op(ND.OP_LEVEL, u(15)),
+              op(ND.OP_TEXT, struct.pack("<fIIII", 8.0, 3, 2, len(text), len(fname)) + glyphs + text + fname))
+    g = Graphics(256, 128)
+    ND.render(ND.decode(data), g, 256, 128)
+    texts = [it for it in g.items if it[0] == "text"]
+    assert len(texts) == 2
+    assert all(style(t).get("family") == fam for t in texts)
+    assert ND.font_family("test.ttf") == fam

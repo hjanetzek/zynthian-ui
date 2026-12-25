@@ -16,8 +16,8 @@
 # General Public License see the LICENSE.txt file.
 #
 # ******************************************************************************
-"""norns' face: its screen (norns' display list from the shared memory it publishes itself in, drawn
-sharp at any size; uniwidgets API 0.11), keys K1-K3
+"""norns' face: its screen (norns' display list from the shared memory it publishes itself in, replayed
+into a canvas by zynthian_norns_dlist: sharp at any size), keys K1-K3
 and encoders E1-E3, as a uniwidgets declaration (zynthian's Tk and Qt UIs from one file); and as
 the norns window on a desktop has them, a virtual grid (GRID) and arc (ARC).
 
@@ -42,12 +42,13 @@ from are the PARAMS block's (asked for again with SN_PARAMS when the tab shows).
 import uniwidgets as zw
 
 from zyngine import zynthian_norns_shm as nshm
+from zyngui import zynthian_norns_dlist as ndl
 
 # remote_protocol.h's sn_control_t kinds (the engine sends them by UDP)
 SN_GRID_KEY, SN_GRID_PLUG, SN_ARC_ENC, SN_ARC_KEY, SN_ARC_PLUG = 8, 9, 10, 11, 12
 SN_PARAMS, SN_XY, SN_XY_MAP, SN_XY_DEPTH, SN_CROW_PLUG, SN_CROW_IN = 14, 16, 17, 19, 20, 21
 
-API = (0, 11)                   # (norns' "ND" display lists in zw.DisplayList)
+API = (0, 8)
 
 ENC_RANGE = 128                 # the encoders' virtual values wrap in 0..127: the change is the turn
 ARC_TICKS = 16                  # an arc ring's ticks a detent (1024 to the turn: one of its 64 lights)
@@ -70,7 +71,7 @@ class Norns(zw.Widget):
     def __init__(self):
         self.shm = nshm.NornsShm()
         self.alive = False
-        self.dlist = None           # (generation, bytes) of the screen's display list last read
+        self.dlist = None           # (generation, decoded list) of the screen last read
         self.fonts = None           # the font folder registered (norns' resources)
         self.enc_last = [0, 0, 0]
         self.keys_down = set()
@@ -263,22 +264,37 @@ class Norns(zw.Widget):
                     self.invalidate("xy")
         self.follow_seen = seq
 
+    def screen_gen(self):
+        """The screen canvas's generation: the display list's (it redraws when that moved)"""
+        return self.shm.dlist_generation() if self.alive else None
+
     def screen(self):
-        """zw.DisplayList's source: (generation, the screen's ND display list), or None without a running
-        norns; copied only when norns drew a new one"""
+        """The screen's display list (decoded), copied only when norns drew a new one; None without one"""
         if not self.alive:
             return None
         if self.fonts is None:
             home = self.shm.read_home()
             if home:
                 self.fonts = f"{home}/norns/resources"        # (NORNS_HOME/norns: norns' share folder)
-                zw.register_fonts(self.fonts)
+                ndl.register_fonts(self.fonts)
         gen = self.shm.dlist_generation()
         if gen is not None and (self.dlist is None or self.dlist[0] != gen):
             got = self.shm.read_dlist()
             if got is not None:
-                self.dlist = (got[0], bytes(got[1]))
-        return self.dlist
+                try:
+                    self.dlist = (got[0], ndl.decode(bytes(got[1])))
+                except ndl.NdListError:
+                    pass
+        return self.dlist[1] if self.dlist else None
+
+    def draw_screen(self, g, node):
+        _, _, w, h = node.rect
+        dl = self.screen()
+        g.rect(0, 0, w, h, role="background")
+        if dl is None:
+            g.text(w / 2, h / 2, "norns is starting..." if not self.alive else "", role="text_off", anchor="center")
+            return
+        ndl.render(dl, g, w, h, fit="aspect")
 
     def grid(self):
         """The GRID block (cols, rows, intensity, level), or None"""
@@ -467,7 +483,7 @@ class Norns(zw.Widget):
             return zw.Encoder(f"e{n}", label=f"E{n}", group="enc")
 
         return zw.Free(590, 400,
-                       zw.Place(zw.DisplayList(self.screen, fps=30, fit="aspect", bg="background"), 39, 0, 512, 256),
+                       zw.Place(zw.Canvas(self.draw_screen, fps=30, gen=self.screen_gen, key="screen"), 39, 0, 512, 256),
                        zw.Place(key(1), 24, 270, 80, 80),
                        zw.Place(enc(1), 120, 262, 100, 100),
                        zw.Place(key(2), 262, 300, 80, 80),

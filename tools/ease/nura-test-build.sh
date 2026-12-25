@@ -18,8 +18,10 @@ Usage: nura-test-build.sh [TARGET OPTIONS] [--ui REF] [--zyncoder REF] [--anton 
                   of the testing names (target zynthian-testing, what the Duet runs)
   --no-install    build and download only (into $NURA_TEST_BUILD_DIR, default ./nura-test-build/RUN)
   --run RUN_ID    no new build: download and install the artifact of this packages.yml run
-  --rollback      reinstall the versions recorded on the target before the last install
-                  (from the repositories: apk add NAME=VERSION)
+  --rollback      back to the repositories'"'"' packages: the versions recorded on the target before
+                  the last install if the repositories still have them, else their newest
+                  (apk add NAME=VERSION, so it downgrades from a test build); packages that
+                  weren'"'"'t installed before are removed
 
 TARGET OPTIONS (tools/common.sh): -H HOST -u USER [-P PORT] | -V | --vm NAME | -L (this machine).
 Without one, the pmbootstrap config'"'"'s device (e.g. the Duet).
@@ -75,10 +77,32 @@ pkgs="zynthian-ui-testing zyncoder-testing anton-ctrl clapjack"
 if [ -n "$rollback" ]; then
 	setup_target
 	dev "test -s $state" || { echo "no recorded versions on $target ($state)" >&2; exit 1; }
-	echo "== reinstalling on $target:"; dev "cat $state"
-	# NAME=VERSION from the repositories; packages that weren't installed before are removed
-	dev "set -e; cd; add=; del=; while read -r n v; do if [ \"\$v\" = - ]; then del=\"\$del \$n\"; else add=\"\$add \$n=\$v\"; fi; done < $state
-		[ -z \"\$add\" ] || sudo apk add \$add; [ -z \"\$del\" ] || sudo apk del \$del || true"
+	echo "== rollback on $target (recorded before the last install):"; dev "cat $state"
+	# Back to what the repositories offer: the recorded version if they still have it, else their
+	# newest (the repositories keep mostly the latest build, and a test build is versioned newer, so
+	# a plain "apk add NAME" would keep it: NAME=VERSION downgrades); packages that weren't
+	# installed before are removed. apk policy lists a package's versions oldest first, each with
+	# its sources ("lib/apk/db/installed" for the installed one).
+	dev "sh -s" <<EOF
+set -e
+add= del=
+while read -r n v; do
+	if [ "\$v" = - ]; then
+		if apk info -e "\$n" >/dev/null; then del="\$del \$n"; echo "  \$n: remove (not installed before)"; fi
+		continue
+	fi
+	repo=\$(apk policy "\$n" 2>/dev/null | awk -v want="\$v" '
+		/^  [^ ].*:\$/ { ver = \$1; sub(/:\$/, "", ver); next }
+		/^    / && \$1 != "lib/apk/db/installed" { last = ver; if (ver == want) found = 1 }
+		END { print (found ? want : last) }')
+	if [ -z "\$repo" ]; then echo "  \$n: no version in the repositories, left as is"; continue; fi
+	if [ "\$repo" = "\$v" ]; then echo "  \$n: \$v (as before)"
+	else echo "  \$n: \$repo (the repositories' newest; \$v is gone)"; fi
+	add="\$add \$n=\$repo"
+done < $state
+[ -z "\$add" ] || sudo apk add \$add
+[ -z "\$del" ] || sudo apk del \$del
+EOF
 	exit 0
 fi
 

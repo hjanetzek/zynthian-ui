@@ -142,8 +142,9 @@ MPE.
 - `#NOTE> ring stats ...` (`notes stats`) goes to `note_ring_stats`.
 - While attached, clapjack takes the notes from the ring (by id) and skips the JACK note ons and offs (the
   expander's port keeps them, for the graph's order); the expander sends no per-voice pitch, pressure or CC74 on
-  its port then. zynthian targets the clapjack that decodes the ring's expression and PARAM records (its step 5;
-  0.1.0_git20261224 skips them, `other`): no fallback for older ones.
+  its port then. clapjack turns the ring's expression records into CLAP NOTE_EXPRESSION by the note's id (pitch
+  -> tuning, pressure, timbre -> brightness) and its PARAM records into PARAM_MOD with the note's id (parameters
+  with `CLAP_PARAM_IS_MODULATABLE_PER_NOTE_ID`).
 - Per-note parameter modulation: a binding from the chain's per-voice modulator to a parameter with `"per_note":true`
   is a per-voice parameter target in zynmod (PARAM records, the offset from the parameter's value per note).
 
@@ -175,11 +176,6 @@ base's `proc_parse_no_window()`, each engine's `NO_WINDOW_PLUGIN` reasons).
 Snapshots don't keep whether the window is shown (as for LV2).
 
 ## Not yet
-
-- **DEV-COMPAT(clapjack<step5)**, to remove once clapjack's step 5 (it decodes the note ring's UMP and PARAM
-  records) is packaged: `tests/scenarios/run_scenarios.py` `dev_compat_clapjack` (and its call in `run_one`, the
-  reasons in `report()` and `main`), the `dev_compat:` key of scenario 110 and the test in `tests/unit/test_scenario_runner.py`.
-  Until then scenario 110 "didn't run" against a clapjack that skips the records (`clapjack_other` > 0).
 
 Frame-accurate note ends (clapjack's lines come at its main loop's rate; a return ring later), SysEx, several plugins per process, the zynapi preset functions
 (webconf's preset pages). webconf's engine page reads zynthian_lv2's list, which has the CLAP

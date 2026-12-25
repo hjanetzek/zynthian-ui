@@ -267,24 +267,3 @@ def test_main_reports_retries_and_xruns(rs, tmp_path, monkeypatch):
     assert "Passed with 2 xruns" in report and "Retried after 3 xruns: the second run passed" in report
     assert "## NOT RUN: 013" in report
     assert "Failed with xruns in both runs (1 and 2 xruns): didn't run; the second run's checks:" in report
-
-
-# DEV-COMPAT(clapjack<step5): remove with run_scenarios.dev_compat_clapjack
-@pytest.mark.parametrize("dev_compat, other, state", [("clapjack<step5", 2268, "not_run"), ("clapjack<step5", 0, "fail"),
-                                                      (None, 2268, "fail")])
-def test_a_clapjack_skipping_the_ring_records_is_didnt_run(rs, tmp_path, monkeypatch, dev_compat, other, state):
-    """Scenario 110 with a clapjack before its step 5 (it skips the note ring's expression and PARAM records: its
-    "other" counter) didn't run instead of failing; another failure stays one"""
-    def run_scenario(t, sc, outdir, args):
-        return {"name": sc["name"], "title": "t", "ok": False, "xruns": 0, "checks": [
-            {"check": "expander", "title": "expander (chain=surge, field=clapjack_other)", "ok": other == 0,
-             "measured": other, "expected": {"eq": 0}, "detail": ""},
-            {"check": "notes", "title": "notes (capture=synth)", "ok": False, "measured": 3, "expected": {"eq": 4},
-             "detail": ""}]}
-    monkeypatch.setattr(rs, "run_scenario", run_scenario)
-    sc = {"name": "110", "title": "t", **({"dev_compat": dev_compat} if dev_compat else {})}
-    r = rs.run_with_retry(None, sc, tmp_path / "110", types.SimpleNamespace(no_xrun_retry=False))
-    assert rs.status(r) == state
-    rs.report([r], tmp_path / "report.md", "vm")
-    if state == "not_run":
-        assert "DEV-COMPAT" in (tmp_path / "report.md").read_text() and rs.exit_code([r]) == 0

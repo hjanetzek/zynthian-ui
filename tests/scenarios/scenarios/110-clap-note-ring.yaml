@@ -1,6 +1,3 @@
-# DEV-COMPAT(clapjack<step5): remove this key once clapjack decodes UMP/PARAM records (run_scenarios.py
-# dev_compat_clapjack): with an older clapjack the scenario didn't run
-dev_compat: clapjack<step5
 title: The expander plays a CLAP synth through its note ring (N3) - notes, per-note expression and PARAMs by id
 description: |
   Surge XT as a CLAP plugin (clapjack; its note port takes CLAP notes), per-note modulation with 4 voices
@@ -18,8 +15,7 @@ description: |
   Global Volume (modulatable, not per note): TPI_MOD records through the automation ring, which clapjack applies as
   PARAM_MOD (none refused: "invalid" 0).
   clapjack decodes the expression and PARAM records: none skipped ("other" 0), so they reach Surge as
-  NOTE_EXPRESSION and per-note PARAM_MOD. An older clapjack (before its step 5) skips them: the scenario didn't
-  run (DEV-COMPAT, run_scenarios.py).
+  NOTE_EXPRESSION and per-note PARAM_MOD.
 performance:
   tempo: 120
   active_chain: surge

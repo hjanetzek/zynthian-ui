@@ -118,7 +118,7 @@ def test_scripts_as_banks_and_presets(engine, tmp_path):
     sent = []
     eng.lua = lambda code: sent.append(code) or True
     assert eng.set_preset(proc, presets[0])
-    assert sent == [f'norns.script.load("{code}/awake/awake.lua")']
+    assert sent == ['norns.script.load("/home/we/dust/code/awake/awake.lua")']    # (norns' own name for it)
 
 
 def test_inf_ranges_become_finite():

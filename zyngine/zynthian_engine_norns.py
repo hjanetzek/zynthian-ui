@@ -206,9 +206,15 @@ class zynthian_engine_norns(zynthian_engine):
         scripts.sort(key=lambda f: f != f"{name}.lua")      # (the main script first)
         return [[f"{folder}/{f}", i, f[:-4], f] for i, f in enumerate(scripts)]
 
+    def norns_path(self, path):
+        """A path in norns' home as norns names it (/home/we/...): matron's virtual home translates it
+        back, and the script's data (dust/data/<script>) lands where norns expects it"""
+        rel = os.path.relpath(path, self.home_dir)
+        return path if rel.startswith("..") else f"/home/we/{rel}"
+
     def set_preset(self, processor, preset, preload=False):
         path = preset[0]
-        if self.lua(f'norns.script.load("{self.lua_str(path)}")'):
+        if self.lua(f'norns.script.load("{self.lua_str(self.norns_path(path))}")'):
             self.script = path
             return True
         return False

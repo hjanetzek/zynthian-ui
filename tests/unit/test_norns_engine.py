@@ -204,9 +204,9 @@ def test_unnamed_separators_make_sections_named_by_their_parameters(engine):
 
 
 def test_instances_ports_names_and_the_limit(engine, monkeypatch):
-    eng0, proc, fake = engine                           # (instance 0: today's names and ports)
-    assert eng0.instance == 0 and eng0.jackname == "matron-midi:virtual"
-    assert eng0.crone == "crone:(input|output)_[12]" and eng0.osc_target_port == 10111
+    eng0, proc, fake = engine
+    assert eng0.instance == 0 and eng0.jackname == "matron-midi-0:virtual"
+    assert eng0.crone == "crone-0:(input|output)_[12]" and eng0.osc_target_port == 10111
     monkeypatch.setenv("ZYNTHIAN_NORNS_MAX", "3")
     sm = eng0.state_manager
     eng1 = M.zynthian_engine_norns(sm)

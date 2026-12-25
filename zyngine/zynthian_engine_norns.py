@@ -18,11 +18,11 @@
 """norns as an engine: norns-run (norns' Linux port, its launcher) started headless, its scripts as
 presets, its screen, keys and encoders in the widget (zyngui/zynthian_widget_norns.py).
 
-norns-run starts norns (matron, crone, SuperCollider) in the foreground until it gets SIGTERM; it needs
-the running JACK server and doesn't connect anything itself (NORNS_AUTOCONNECT=0): the chain's audio
-is crone's (crone:input_1/2, crone:output_1/2), its MIDI matron's virtual device (matron-midi:virtual
-in / out; NORNS_MIDI=virtual: no other MIDI device, zynthian owns the controllers). So the engine's
-JACK name (MIDI) is matron's virtual port, the processor's (audio) crone's.
+norns-run runs in the foreground until it gets SIGTERM; it needs the running JACK server and doesn't
+connect anything itself (NORNS_AUTOCONNECT=0): the chain's audio is its instance's crone
+(crone-N:input_1/2, output_1/2), its MIDI matron's virtual device (matron-midi-N:virtual in / out;
+NORNS_MIDI=virtual: no other MIDI device, zynthian owns the controllers). So the engine's JACK name
+(MIDI) is matron's virtual port, the processor's (audio) crone's.
 
 - Banks: the folders in dust/code; presets: each folder's scripts (its main one, <folder>.lua, first).
   A preset is loaded as maiden does, Lua over matron's websocket (nng's bus over ws, port 5555).
@@ -34,7 +34,7 @@ Several norns chains, one SuperCollider: each chain is its own engine with a nor
 crone and softcut in one process: `NORNS_INSTANCE=N norns-run --instance`), all sharing one sclang and
 scsynth (`NORNS_INSTANCES=<max> norns-run --server`), started with the first chain and stopped after
 the last. Instance N has ports + 10 * N (matron's OSC, its websocket, the UDP controls) and JACK
-clients crone-N / matron-midi-N (instance 0: today's crone / matron-midi), its shared memory N.shm.
+clients crone-N / matron-midi-N, its shared memory N.shm.
 The most chains (the server's outputs) is fixed when the server starts: ZYNTHIAN_NORNS_MAX (4).
 """
 
@@ -121,8 +121,8 @@ class zynthian_engine_norns(zynthian_engine):
 
     @staticmethod
     def instance_name(name, n):
-        """A JACK client of instance n: crone, crone-1, crone-2 .."""
-        return name if n == 0 else f"{name}-{n}"
+        """A JACK client of instance n: crone-0, crone-1 .."""
+        return f"{name}-{n}"
 
     # ---------------------------------------------------------------------------
     # Initialization

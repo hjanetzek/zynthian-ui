@@ -1,7 +1,8 @@
 /* zynmpe's unit tests (tests/native/zynmpe/test_zynmpe.py builds and runs them, plain and under ASan + UBSan):
  * mpe_zones (set, modes, MCM learning and overlaps, RPN 0, marks), mpe_decode (ids and stand-ins, expression, master
  * values and their replay, the pass rules, MPE_DEC_NOTES' notes and sustain), mpe_alloc (steal order, ids, ends),
- * mpe_encode (the setup, notes and choke, bend scaling, the upper zone). Prints "ok N" and exits 0, else each failed check. */
+ * mpe_encode (the setup, notes and choke, bend scaling, the upper zone), mpe_ump (NOTE_EXPR <-> the note rings' UMP
+ * expression records). Prints "ok N" and exits 0, else each failed check. */
 
 #include <math.h>
 #include <stdio.h>
@@ -10,6 +11,7 @@
 #include "mpe_alloc.h"
 #include "mpe_decode.h"
 #include "mpe_encode.h"
+#include "mpe_ump.h"
 #include "mpe_zones.h"
 
 static int checks, failed;
@@ -702,6 +704,98 @@ static void test_encode_expression(void) {
     CHECK(mpe_encode_voice_of(&e, 15) == -1);
 }
 
+/* ---- mpe_ump ---- */
+
+/* The decoder's per-note expression as UMP records and back: a member's bend (semitones: its range) round trips as
+   the per-note pitch bend, the centre 0x80000000 at 0, clamped at +-48 (an MPE member range of 96); pressure and
+   CC74 as 0..1; a master's part isn't converted; an unknown UMP decodes as nothing */
+static void test_ump_note_expr(void) {
+    mpe_decoder d;
+    mpe_event ev[MPE_DEC_MAX_EVENTS];
+    int pass;
+    mpe_decode_init(&d, MPE_DEC_NOTES, NULL, 0, 2.0, 48.0);
+    mpe_zones_set_mode(&d.zones, MPE_ZONE_LOWER);
+    uint8_t on[3] = {0x91, 60, 100};
+    CHECK(mpe_decode(&d, on, 3, 0x20000007u, ev, &pass) >= 1);
+    /* a bend of +12 semitones on member channel 2 (48: 8192 + 2048) */
+    uint8_t bend[3] = {0xE1, 0x00, 0x50};
+    int n = mpe_decode(&d, bend, 3, 0, ev, &pass);
+    const mpe_event* ne = NULL;
+    for (int i = 0; i < n; ++i)
+        if (ev[i].kind == MPE_EV_NOTE_EXPR)
+            ne = &ev[i];
+    CHECK(ne && ne->dim == MPE_DIM_PITCH && NEAR(ne->value, 12.0) && ne->id == 0x20000007u);
+    uint8_t data[8];
+    uint32_t w[2];
+    int clamped = -1;
+    CHECK(ne && mpe_note_expr_to_ump(ne, data, &clamped) == 1 && clamped == 0);
+    memcpy(w, data, 8);
+    CHECK(w[0] == 0x40603C00u && w[1] == 0xA0000000u);
+    mpe_event back;
+    CHECK(mpe_ump_to_note_expr(data, 0x20000007u, 1, &back) == 1);
+    CHECK(back.kind == MPE_EV_NOTE_EXPR && back.dim == MPE_DIM_PITCH && back.note == 60 && back.chan == 1 &&
+          back.id == 0x20000007u && !back.master && NEAR(back.value, 12.0));
+    /* the centre, and the clamping (a member range of 96: a full bend is 96 semitones) */
+    mpe_event e = {0};
+    e.kind = MPE_EV_NOTE_EXPR;
+    e.note = 61;
+    e.dim = MPE_DIM_PITCH;
+    e.value = 0.0;
+    CHECK(mpe_note_expr_to_ump(&e, data, &clamped) == 1 && clamped == 0);
+    memcpy(w, data, 8);
+    CHECK(w[1] == 0x80000000u);
+    e.value = 96.0;
+    CHECK(mpe_note_expr_to_ump(&e, data, &clamped) == 1 && clamped == 1);
+    CHECK(mpe_ump_to_note_expr(data, 5, 0, &back) == 1 && fabs(back.value - 48.0) < 1e-6);
+    e.value = -48.0;
+    CHECK(mpe_note_expr_to_ump(&e, data, &clamped) == 1 && clamped == 0);
+    CHECK(mpe_ump_to_note_expr(data, 5, 0, &back) == 1 && NEAR(back.value, -48.0));
+    e.value = -50.0;
+    CHECK(mpe_note_expr_to_ump(&e, data, &clamped) == 1 && clamped == 1);
+    CHECK(mpe_ump_to_note_expr(data, 5, 0, &back) == 1 && NEAR(back.value, -48.0));
+    /* pressure and timbre (a member's channel pressure, its CC74) */
+    uint8_t press[2] = {0xD1, 127};
+    n = mpe_decode(&d, press, 2, 0, ev, &pass);
+    for (int i = 0; i < n; ++i)
+        if (ev[i].kind == MPE_EV_NOTE_EXPR) {
+            CHECK(mpe_note_expr_to_ump(&ev[i], data, &clamped) == 1 && clamped == 0);
+            CHECK(mpe_ump_to_note_expr(data, ev[i].id, 1, &back) == 1 && back.dim == MPE_DIM_PRESSURE &&
+                  fabs(back.value - 1.0) < 1e-9);
+        }
+    uint8_t tim[3] = {0xB1, 74, 32};
+    n = mpe_decode(&d, tim, 3, 0, ev, &pass);
+    int seen = 0;
+    for (int i = 0; i < n; ++i)
+        if (ev[i].kind == MPE_EV_NOTE_EXPR) {
+            CHECK(mpe_note_expr_to_ump(&ev[i], data, NULL) == 1);
+            memcpy(w, data, 8);
+            CHECK(w[0] == 0x40003C4Au);
+            CHECK(mpe_ump_to_note_expr(data, ev[i].id, 1, &back) == 1 && back.dim == MPE_DIM_TIMBRE &&
+                  fabs(back.value - 32.0 / 127.0) < 1e-9);
+            ++seen;
+        }
+    CHECK(seen == 1);
+    /* a zone master's bend: its notes' master part, not a note's own expression (stays a channel message) */
+    uint8_t mbend[3] = {0xE0, 0x00, 0x50};
+    n = mpe_decode(&d, mbend, 3, 0, ev, &pass);
+    seen = 0;
+    for (int i = 0; i < n; ++i)
+        if (ev[i].kind == MPE_EV_NOTE_EXPR) {
+            CHECK(ev[i].master == 1 && mpe_note_expr_to_ump(&ev[i], data, NULL) == 0);
+            ++seen;
+        }
+    CHECK(seen == 1);
+    /* other events aren't expression; a reserved per-note controller (#7 volume) decodes as none */
+    mpe_event other = {0};
+    other.kind = MPE_EV_EXPR;
+    CHECK(mpe_note_expr_to_ump(&other, data, NULL) == 0);
+    w[0] = 0x40003C07u;
+    w[1] = 1;
+    memcpy(data, w, 8);
+    memset(&back, 0x55, sizeof back);
+    CHECK(mpe_ump_to_note_expr(data, 5, 0, &back) == 0 && back.kind == 0x55);
+}
+
 int main(void) {
     test_zones_set_and_modes();
     test_zones_mcm_learning_and_overlaps();
@@ -719,6 +813,7 @@ int main(void) {
     test_encode_notes_choke_end();
     test_encode_upper_zone();
     test_encode_expression();
+    test_ump_note_expr();
     if (failed) {
         fprintf(stderr, "%d of %d checks failed\n", failed, checks);
         return 1;

@@ -10,6 +10,7 @@
 #include "mpe_alloc.h"
 #include "mpe_decode.h"
 #include "mpe_encode.h"
+#include "mpe_ump.h"
 #include "mpe_zones.h"
 
 static std::vector<mpe_msg> sent;

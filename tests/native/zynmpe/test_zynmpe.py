@@ -16,7 +16,7 @@ pytestmark = [pytest.mark.native]
 HERE = Path(__file__).resolve().parent
 UI = HERE.parents[2]
 SRC = UI / "zynlibs" / "zynmpe"
-SOURCES = ["mpe_zones.c", "mpe_decode.c", "mpe_alloc.c", "mpe_encode.c"]
+SOURCES = ["mpe_zones.c", "mpe_decode.c", "mpe_alloc.c", "mpe_encode.c", "mpe_ump.c"]
 # The files other repositories vendor, byte for byte: zyncoder (ZynMidiRouter's MPE zones) next to its zynring.h
 VENDORED_IN_ZYNCODER = ["mpe_zones.h", "mpe_zones.c"]
 
@@ -43,6 +43,7 @@ def check_build(res, sanitizer=None):
 def build_test(tmp_path, sanitizer=None):
     exe = tmp_path / f"mpe-test-{sanitizer or 'plain'}"
     cmd = [compiler(), "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-ffp-contract=off", "-I", str(SRC),
+           "-I", str(SRC.parent),
            str(HERE / "mpe_test.c"), *(str(SRC / s) for s in SOURCES), "-o", str(exe), "-lm"]
     if sanitizer:
         cmd[1:1] = [f"-fsanitize={sanitizer}", "-fno-sanitize-recover=all"]
@@ -73,12 +74,12 @@ def test_the_headers_work_from_cxx_and_the_parts_play_an_mpe_synth(tmp_path):
     objs = []
     for s in SOURCES:
         o = tmp_path / s.replace(".c", ".o")
-        check_build(subprocess.run([compiler(), "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", "-c", str(SRC / s),
-                                    "-o", str(o)], capture_output=True, text=True))
+        check_build(subprocess.run([compiler(), "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", "-I", str(SRC.parent),
+                                    "-c", str(SRC / s), "-o", str(o)], capture_output=True, text=True))
         objs.append(str(o))
     exe = tmp_path / "mpe-api"
     check_build(subprocess.run([compiler(cxx=True), "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", "-I", str(SRC),
-                                str(HERE / "mpe_api.cpp"), *objs, "-o", str(exe), "-lm"],
+                                "-I", str(SRC.parent), str(HERE / "mpe_api.cpp"), *objs, "-o", str(exe), "-lm"],
                                capture_output=True, text=True))
     res = run(exe)
     assert res.returncode == 0, res.stderr

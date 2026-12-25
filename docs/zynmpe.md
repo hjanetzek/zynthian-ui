@@ -6,14 +6,15 @@ works from C and C++ (`extern "C"` headers). Its users:
 
 | User | What it takes | How |
 |---|---|---|
-| zynmod's MPE expander ([zynmod.md](zynmod.md) "Per-note modulation") | all four parts | compiled into libzynmod (`zynlibs/zynmod/CMakeLists.txt`: `ZYNMPE_SOURCES`) |
+| zynmod's MPE expander ([zynmod.md](zynmod.md) "Per-note modulation") | all five parts | compiled into libzynmod (`zynlibs/zynmod/CMakeLists.txt`: `ZYNMPE_SOURCES`) |
 | zyncoder's ZynMidiRouter: an MPE device's zones, learned from its MCM (`zmip_set_mpe_zones`, `zmip_set_mpe_auto`) | `mpe_zones` | a byte-identical copy (`mpe_zones.h`, `mpe_zones.c` at zyncoder's top, next to `zynring.h`) |
-| Anton (anton-ctrl's libanton, standalone mode) | all four | a vendored copy |
+| Anton (anton-ctrl's libanton, standalone mode) | all five (`mpe_ump` since N3) | a vendored copy (with zynring.h) |
 
 **The master copy is here.** A vendored copy is never edited where it lives: change `zynlibs/zynmpe`, then copy the
 files over. `tests/native/zynmpe/test_zynmpe.py` compares zyncoder's copy with the master (it skips when the zyncoder
 checkout has no copy). `mpe_zones.c` and `.h` build on their own; the other parts include `mpe_zones.h`
-(`mpe_decode`) and `mpe_alloc.h` (`mpe_encode`).
+(`mpe_decode`) and `mpe_alloc.h` (`mpe_encode`); `mpe_ump` includes `mpe_decode.h` and `zynring.h` (in `zynlibs/`:
+vendor it with it).
 
 Build: `zynlibs/zynmpe/build.sh` (CMake: a static, position-independent `libzynmpe.a`, for a standalone check).
 zynmod compiles the sources itself, and the packages need nothing extra. Tests: `tests/native/zynmpe` (unit tests
@@ -176,6 +177,29 @@ n = mpe_encode_end(&e, msgs);                    // every sounding note off, eve
   - Pressure: 0..1 as channel pressure. A CC: 0..1.
   - `q` is the quantised value. The caller keeps the last value sent per voice and dimension to skip repeats
     (zynmod's `last_sent`).
+
+## mpe_ump: a note's expression as a note ring's UMP record
+
+N3 (zynthian-stuff research/2026-12-22-note-ids-design.md "N3"): the note rings carry a note's expression as its
+own records next to its note on and off, addressed by the note id: flag `ZYNRING_MIDI_UMP`, one 64-bit MIDI 2.0
+Channel Voice message in `data` (zynring.h "Per-note expression" has the layouts, the scaling and the rules).
+
+```c
+uint8_t data[8];
+int clamped;
+if (mpe_note_expr_to_ump(&ev, data, &clamped))   // ev: an MPE_EV_NOTE_EXPR (a member's or plain channel's part)
+    push(record with flags ZYNRING_MIDI_UMP, size 8, id ev.id, data);
+mpe_event e;
+if (mpe_ump_to_note_expr(rec->data, rec->id, rec->src_chan, &e))   // a record back as MPE_EV_NOTE_EXPR
+    ...;
+```
+
+- Pitch: the member channel's bend in semitones (the offset from the note's key) as per-note pitch bend, linear over
+  ±48 (`ZYNRING_UMP_BEND_SEMITONES`), clamped (`clamped` says so: Anton counts them).
+- Pressure: poly pressure, 0..1. Timbre: registered per-note controller 74, 0..1.
+- A zone master's part (`master` 1) isn't converted: master expression stays a channel message with
+  `ZYNRING_MIDI_MASTER`.
+- Decoding: the three kinds; anything else (a reserved controller, another message) returns 0.
 
 ## What stays in zynmod
 

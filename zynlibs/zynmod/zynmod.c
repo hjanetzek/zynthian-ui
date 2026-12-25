@@ -1949,6 +1949,15 @@ static void x_ring_input(rt_exp_state* x, int slot, const ring_link* lk_, uint32
                 taken[k] = dup[j] = 1;
                 break;
             }
+        /* (N3: a note's pressure is a UMP record on the ring, its port copy MIDI 1.0 poly pressure: the one of the
+           record's frame and key (the UMP's note), each record once; the values' resolutions differ) */
+        if (!dup[j] && port[j].size == 3 && (port[j].data[0] & 0xF0) == 0xA0)
+            for (int k = 0; k < n_rr; ++k)
+                if (!taken[k] && (rr[k].rec->flags & ZYNRING_MIDI_UMP) && rr[k].frame == port[j].frame &&
+                    rr[k].data[2] >> 4 == ZYNRING_UMP_POLY_PRESSURE && (rr[k].data[1] & 0x7F) == port[j].data[1]) {
+                    taken[k] = dup[j] = 1;
+                    break;
+                }
     }
     /* both by frame (at one frame the ring's first) */
     int a = 0, b = 0;

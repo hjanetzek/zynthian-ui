@@ -847,7 +847,9 @@ expression"), with the notes, their expression and per-note parameter modulation
   order, after their note on: the voice of the record's id (held or sustained) follows them as MPE input's member
   channel expression (its incoming bend, pressure, timbre: the MIDI note modulator's outputs, the per-voice
   targets' deviations); a record for an id no voice plays is skipped (`expr_unknown`); PARAM records are not for
-  the expander (`params_in`).
+  the expander (`params_in`). A producer's JACK port stays MIDI 1.0 (Anton's: a note's pressure as poly pressure
+  there, a UMP record on the ring): a port poly pressure at a UMP pressure record's frame and key (the UMP's note) is
+  that record's copy and skipped, as the port's other copies are.
 - **Stats (ABI 19):** `note_ring`, `note_ring_live`, `ring_notes_out`, `ring_expr_out`, `ring_params_out`,
   `ring_dropped`, `ring_evicted`, `expr_in`, `expr_unknown`, `params_in`, `expr_clamped`.
 - **The manager:** the CLAP engine makes and attaches the ring when it gets its expander

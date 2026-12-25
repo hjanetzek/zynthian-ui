@@ -192,6 +192,32 @@ def test_ring_input_takes_a_notes_expression_records(offline):
     r.set_expander_ring(x, None)
 
 
+def test_ring_input_takes_a_ports_poly_pressure_as_its_pressure_records_copy(offline):
+    """A producer with a JACK port of MIDI 1.0 beside its ring (Anton, API 28): a note's pressure is a UMP record on
+    the ring and a poly pressure on the port, at one frame. The port's poly pressure of the record's frame and key
+    (the UMP's note) is its copy, skipped (port_extra 0): the voice gets the record's pressure once; a port poly
+    pressure without a record (another frame) plays as before"""
+    r = offline
+    ring = zynmod.MidiRing.new()
+    x = expander(r, voices=4, step=64)
+    r.commit()
+    assert r.set_expander_ring(x, ring, zynmod.RING_INPUT) == 0
+    rig = Rig(r, x, ring)
+    rig.cycle()
+    rig.cycle(records=[(10, b"\x90\x3c\x64", rid(1), 0), (40, zynmod.ump_expr(PRESSURE, 60, 0.4), rid(1), UMP)],
+              port=[(10, b"\x90\x3c\x64", 0), (40, b"\xa0\x3c\x33", 0)])
+    info = r.expander_info(x)
+    assert info["expr_in"] == 1 and info["expr_unknown"] == 0 and info["port_extra"] == 0, info
+    out = [(f - 256, d) for f, d in rig.out if f >= 256]
+    # (the voice's values before its note on, then the record's pressure once)
+    assert [(f, bytes(d[:2])) for f, d in out if d[0] & 0xF0 == 0xD0 and f > 10] == [(40, b"\xd1\x33")], \
+        ("the pressure once", out)
+    # (a poly pressure of the port alone: no record at its frame)
+    rig.cycle(port=[(20, b"\xa0\x3c\x10", 0)])
+    assert r.expander_info(x)["port_extra"] == 1
+    r.set_expander_ring(x, None)
+
+
 READER = textwrap.dedent("""
     import json, os, sys, time
     sys.path.insert(0, sys.argv[1])

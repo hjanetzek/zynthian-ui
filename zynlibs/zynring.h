@@ -364,8 +364,9 @@ static inline int zynring_midi_push(zynring* r, const zynring_midi_meta* meta, c
 /* ---- Per-note expression (N3: zynthian-stuff research/2026-12-22-note-ids-design.md "N3") ----
 
    A note's expression travels as its own record next to its note on and off: flag ZYNRING_MIDI_UMP, data one 64-bit
-   MIDI 2.0 Channel Voice message (UMP message type 0x4), size 8. The layouts (MIDI 2.0 UMP Format and MIDI 2.0
-   Protocol, M2-104-UM v1.1, §7.4 "MIDI 2.0 Channel Voice Messages"; checked against alsa-lib's ump_msg.h):
+   MIDI 2.0 Channel Voice message (UMP message type 0x4), size 8. The layouts (Universal MIDI Packet (UMP) Format
+   and MIDI 2.0 Protocol, M2-104-UM v1.1.1, §7.4 "MIDI 2.0 Channel Voice Messages", the controller numbers in its
+   Appendix A "MIDI 2.0 Registered Per-Note Controllers"; the bit fields as alsa-lib's ump_msg.h has them):
 
      word 0 = mt (4 bits, 0x4) | group (4) | status (4) | channel (4) | note number (8) | index (8)
      word 1 = the 32-bit data
@@ -380,9 +381,11 @@ static inline int zynring_midi_push(zynring* r, const zynring_midi_meta* meta, c
    What the ring carries (one form per kind; JACK ports keep MIDI 1.0):
    - pitch: Per-Note Pitch Bend, linear over +-ZYNRING_UMP_BEND_SEMITONES: semitones = (v - 2^31) / 2^31 * 48. It is
      the offset from the note's own key (0 at its note on), absolute (each record replaces the last); producers clamp
-     to +-48. (CLAP: NOTE_EXPRESSION tuning.)
+     to +-48. The range is fixed for the ring: no Per-Note Pitch Bend Sensitivity (§7.4.13, RPN #00/07) is sent or
+     read. (CLAP: NOTE_EXPRESSION tuning.)
    - pressure: Poly Pressure, v / 2^32 -> 0..1. (CLAP: pressure.)
-   - timbre: Registered Per-Note Controller 74 (ZYNRING_UMP_RPNC_TIMBRE), v / 2^32 -> 0..1. (CLAP: brightness.)
+   - timbre: Registered Per-Note Controller 74 (ZYNRING_UMP_RPNC_TIMBRE; Appendix A: Sound Controller 5,
+     Brightness), v / 2^32 -> 0..1. (CLAP: brightness.)
    - reserved (no producer writes them yet; a consumer maps them once one does): Registered Per-Note Controllers
      #1 modulation (CLAP vibrato), #7 volume, #10 pan, #11 expression.
    - a zone master's expression stays a channel message (MIDI 1.0 bytes, flag ZYNRING_MIDI_MASTER), as before.

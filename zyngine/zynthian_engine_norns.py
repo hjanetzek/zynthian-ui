@@ -88,6 +88,7 @@ class zynthian_engine_norns(zynthian_engine):
         self.shm = zynthian_norns_shm.NornsShm()
         self.script = None                      # the script wanted (its path), or None
         self.script_sent = None                 # (norns' instance_id, path) of the last load sent
+        self.script_failed = None               # the script block's frame of a failure logged
         self.ws = None
 
         # the script's parameters (norns' PRMV block) as controllers
@@ -221,9 +222,21 @@ class zynthian_engine_norns(zynthian_engine):
         return True
 
     def load_script(self):
-        """Loads the wanted script once per norns start, when norns is ready (a script loaded during
-        norns' startup is cleared by it)"""
-        if not self.script or self.script_sent == (self.shm.instance_id, self.script) or not self.shm.ready():
+        """Loads the wanted script when norns is ready (a script loaded during norns' startup is cleared
+        by it) and runs another one (its own last script, or none): once per norns start, so a script
+        that fails isn't loaded again and again"""
+        if not self.script or not self.shm.ready():
+            return
+        running = self.shm.read_script()
+        if running is not None:
+            if running["path"] == self.norns_path(self.script) or running["real_path"] == self.script:
+                if running["state"] == zynthian_norns_shm.SCRIPT_ERROR and self.script_failed != running["frame"]:
+                    self.script_failed = running["frame"]
+                    logging.error(f"norns: the script {self.script} failed (see norns.log in {self.home_dir})")
+                return
+            if running["state"] == zynthian_norns_shm.SCRIPT_LOADING:
+                return                          # (norns loads one now: then ours)
+        if self.script_sent == (self.shm.instance_id, self.script):
             return
         if self.lua(f'norns.script.load("{self.lua_str(self.norns_path(self.script))}")'):
             self.script_sent = (self.shm.instance_id, self.script)

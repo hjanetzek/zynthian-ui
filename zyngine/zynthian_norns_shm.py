@@ -42,11 +42,12 @@ MAGIC = 0x314C444E              # "NDL1"
 VERSION = 1
 SIZE = 100456                   # the whole file, version 1's first blocks
 SIZE_PRMV = 280712              # with the parameters block (PRMV, features bit 6), added after them
+SIZE_SCRIPT = 281760            # with the running script's block (SCRP, features bit 7), after PRMV
 ALIVE_MS = 2000                 # no heartbeat for this long: norns is gone (or hangs)
 SCREEN_W, SCREEN_H = 128, 64
 FOLLOWS = 24                    # 0-15 CC knobs 1-16, 16 X, 17 Y (0-16383), 18-23 X/Y slot amounts (0-100)
 
-F_SCREEN, F_GRID, F_ARC, F_FOLLOW, F_HOME, F_PARAMS, F_PRMV = (1 << i for i in range(7))
+F_SCREEN, F_GRID, F_ARC, F_FOLLOW, F_HOME, F_PARAMS, F_PRMV, F_SCRIPT = (1 << i for i in range(8))
 
 # header: magic version seq size features reader instance instance_id pid reserved0 heartbeat_ms
 HDR = struct.Struct("<10IQ")
@@ -68,6 +69,10 @@ PRMV_COUNTS = PRMV[0] + 16
 PRMV_LAYOUT, PRMV_LAYOUT_SIZE = PRMV[0] + 32, 131072
 PRMV_VALUES, PRMV_MAX = PRMV_LAYOUT + PRMV_LAYOUT_SIZE, 1024
 PRMV_REC = struct.Struct("<IId32s")
+# "SCRP": u32 state (SCRIPT_*), reserved, char path[512] (/home/we/dust/code/x/x.lua), char real_path[512]
+SCRIPT = (280712, 0x50524353)
+SCRIPT_SIZE = SIZE_SCRIPT - SCRIPT[0]
+SCRIPT_NONE, SCRIPT_LOADING, SCRIPT_RUNNING, SCRIPT_ERROR = range(4)
 PRMV_TYPES = ("number", "option", "control", "taper", "binary", "trigger", "file", "text")
 
 SCREEN_PIX_OFF, SCREEN_PIX_SIZE = SCREEN[0] + 280, SCREEN_W * SCREEN_H * 4
@@ -202,7 +207,7 @@ class NornsShm:
             self.close()
             if st.st_size < SIZE:
                 return False, False
-            size = SIZE_PRMV if st.st_size >= SIZE_PRMV else SIZE
+            size = next(n for n in (SIZE_SCRIPT, SIZE_PRMV, SIZE) if st.st_size >= n)
             try:
                 # read-write for the reader word only; never a link put in the file's place
                 fd = os.open(path, os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW)
@@ -354,6 +359,19 @@ class NornsShm:
             gen, _pad, value, text = PRMV_REC.unpack_from(got[1], i * PRMV_REC.size)
             out.append((gen, value, text.split(b"\0", 1)[0].decode("utf-8", "replace")))
         return values_frame, out
+
+    def read_script(self):
+        """The running script: {'frame', 'state' (SCRIPT_*), 'path' (norns' name), 'real_path'}, or None"""
+        if self.mm is None or len(self.mm) < SIZE_SCRIPT or not self.has(F_SCRIPT):
+            return None
+        data = self._block(SCRIPT, SCRIPT_SIZE)
+        if data is None:
+            return None
+
+        def text(off):
+            return data[off:off + 512].split(b"\0", 1)[0].decode("utf-8", "replace")
+        return {"frame": BLOCK_HEAD.unpack_from(data, 0)[3], "state": struct.unpack_from("<I", data, 16)[0],
+                "path": text(24), "real_path": text(536)}
 
     def show(self):
         """This reader shows the screen: call it at least once a second while it does"""

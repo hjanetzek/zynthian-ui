@@ -52,6 +52,32 @@ def test_the_map_from_the_model():
     json.dumps(ports)   # JSON for anton_source_ports
 
 
+def test_a_chain_taking_mpe_gives_the_chain_input_its_zones():
+    """A chain with MPE controller input passes its member channels to its MIDI tools: Anton's chain input
+    decodes them in the chain's zones ("inputs".ID."mpe", API 24; the chain's "auto" Anton's "learn"), with the
+    outputs at the library's default routes when the model sets none"""
+    ports = el().build_port_map({}, defaults={"midi1": "chain"}, input_mpe="lower")
+    assert ports["inputs"] == {"usbdev1": {"label": "Chain In", "mpe": "lower"}}
+    assert ports["outputs"]["midi1"] == {"to": "chain"} and ports["outputs"]["midi2"] == {"to": "port"}
+    assert el().MPE_INPUT_ZONES == {"lower": "lower", "upper": "upper", "both": "both", "auto": "learn"}
+
+
+def test_the_chains_mpe_input_reaches_the_library(lib, tmp_path):
+    """The source's chain takes MPE input (lower zone): the port map after the load has the zones; the chain
+    stops taking it: the map goes back to the default (no outputs set)"""
+    engine, processor = loaded(lib, tmp_path)
+    chain = SimpleNamespace(mpe_input_zone="lower", mpe=True)
+    chain.takes_mpe_input = lambda: chain.mpe
+    processor.chain = chain
+    engine.chain_mpe_changed()
+    drain_worker(engine)
+    assert calls(lib, "source_ports")[-1]["inputs"]["usbdev1"]["mpe"] == "lower"
+    chain.mpe = False
+    engine.chain_mpe_changed()
+    drain_worker(engine)
+    assert calls(lib, "source_ports")[-1] is None, "back to the library's default"
+
+
 def test_merge_matters_only_for_two_interfaces_of_one_port_to_the_chain():
     assert el().port_map_doubles({"midi2": "chain", "usbdev2": "chain", "midi1": "chain"}) == [2]
     assert el().port_map_doubles({"midi1": "chain", "usbdev2": "chain", "ctrl": "chain"}) == []

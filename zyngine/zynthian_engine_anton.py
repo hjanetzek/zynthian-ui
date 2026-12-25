@@ -203,14 +203,21 @@ def clean_port_model(outputs):
     return out
 
 
-def build_port_map(outputs, merge=False, defaults=None, label_of=None):
-    """The JSON object for anton_source_ports from the model: None when no output is set (the
-    library's default). outputs {id: target}; defaults {id: "chain"|"port"|None}: the library's
-    default routes, for the outputs the model leaves out (else their own port); label_of(target):
-    the label of a destination ("dev:"/"chain:"). Chain -> "chain", Off -> null, a destination ->
-    "port" (zynautoconnect connects the output's JACK port to it)."""
+# A chain's MPE controller input zone (zynthian_chain.mpe_input_zone) as Anton's input setting
+# ("inputs".ID."mpe", API 24): the member channels Anton decodes on its chain input
+MPE_INPUT_ZONES = {"lower": "lower", "upper": "upper", "both": "both", "auto": "learn"}
+
+
+def build_port_map(outputs, merge=False, defaults=None, label_of=None, input_mpe=None):
+    """The JSON object for anton_source_ports from the model: None when no output is set and the
+    input takes no MPE (the library's default). outputs {id: target}; defaults {id:
+    "chain"|"port"|None}: the library's default routes, for the outputs the model leaves out (else
+    their own port); label_of(target): the label of a destination ("dev:"/"chain:"). Chain ->
+    "chain", Off -> null, a destination -> "port" (zynautoconnect connects the output's JACK port
+    to it). input_mpe: the chain input's MPE zones ("lower", "upper", "both", "learn"; the chain's
+    MPE controller input), else None (Anton's default: learned from an MCM)."""
     outputs = clean_port_model(outputs)
-    if not outputs:
+    if not outputs and not input_mpe:
         return None
     result = {}
     for pid in PORT_IDS:
@@ -226,7 +233,10 @@ def build_port_map(outputs, merge=False, defaults=None, label_of=None):
         else:
             to = (defaults or {}).get(pid, "port")
             result[pid] = {"to": to} if to in ("chain", "port", None) else {"to": "port"}
-    return {"outputs": result, "inputs": {CHAIN_INPUT: {"label": "Chain In"}}, "merge": bool(merge)}
+    chain_in = {"label": "Chain In"}
+    if input_mpe:
+        chain_in["mpe"] = input_mpe
+    return {"outputs": result, "inputs": {CHAIN_INPUT: chain_in}, "merge": bool(merge)}
 
 
 def port_destinations(state_manager, own_chain=None):
@@ -910,6 +920,7 @@ class zynthian_engine_anton(zynthian_engine):
         self.port_outputs = {}          # id => target (TARGET_CHAIN, TARGET_OFF, "dev:<uid>", "chain:<id>")
         self.port_merge = False
         self.port_applied = {}          # the outputs of the last map the library took
+        self.port_input_mpe = None      # its chain input's MPE zones (chain_input_mpe)
         self.port_defaults = {}         # id => the library's default "to" (stats, without a map)
         self.port_routes = {}           # id => "to" in effect (stats after the last apply)
         self.port_error = ""            # the last refusal's reason ("" when the map is in effect)
@@ -974,6 +985,7 @@ class zynthian_engine_anton(zynthian_engine):
         self.lib = None
         self.lib_loaded = False
         self.port_applied = {}          # the unload takes the library's map with it
+        self.port_input_mpe = None
         self.port_routes = {}
         with self.widget_lock:
             self.watched.clear()
@@ -1703,17 +1715,20 @@ class zynthian_engine_anton(zynthian_engine):
         slot = self.lib_slot
         outputs = clean_port_model(self.port_outputs)
         merge = self.port_merge
+        input_mpe = self.chain_input_mpe()
 
         def apply(ze):
             if after_load or not self.port_defaults:
-                if self.port_applied or outputs:
+                if self.port_applied or outputs or self.port_input_mpe:
                     ze.source_ports(slot, None, timeout_ms=PORT_TIMEOUT_MS)
                 self.port_applied = {}
+                self.port_input_mpe = None
                 self.port_defaults = {k: v.get("to") for k, v in self._read_port_routes(ze).items()}
-            ports = build_port_map(outputs, merge, self.port_defaults, self.destination_label)
-            if ports is not None or self.port_applied:
+            ports = build_port_map(outputs, merge, self.port_defaults, self.destination_label, input_mpe)
+            if ports is not None or self.port_applied or self.port_input_mpe:
                 ze.source_ports(slot, ports, timeout_ms=PORT_TIMEOUT_MS)
             self.port_applied = dict(outputs)
+            self.port_input_mpe = input_mpe
             self.port_routes = self._read_port_routes(ze)
         apply.__name__ = f"ports {self.jackname}"
         try:
@@ -1752,6 +1767,24 @@ class zynthian_engine_anton(zynthian_engine):
         else:
             self.port_outputs[port_id] = target
         return self._apply_ports()
+
+    def chain_input_mpe(self):
+        """The MPE zones of the chain input (MPE_INPUT_ZONES' value) when the source's chain takes MPE
+        controller input (zynthian_chain.takes_mpe_input: its member channels reach the chain's MIDI
+        tools untouched), else None"""
+        chain = getattr(self.processor, "chain", None)
+        try:
+            if chain is None or not chain.takes_mpe_input():
+                return None
+            return MPE_INPUT_ZONES.get(getattr(chain, "mpe_input_zone", "lower"), "lower")
+        except Exception:
+            return None
+
+    def chain_mpe_changed(self):
+        """The chain's MPE input changed (zynthian_chain.apply_mpe_routes): the input's zones to the
+        library when they differ from the applied ones"""
+        if self.lib and self.lib_loaded and self.chain_input_mpe() != self.port_input_mpe:
+            self._apply_ports()
 
     def set_port_merge(self, merge):
         self.port_merge = bool(merge)

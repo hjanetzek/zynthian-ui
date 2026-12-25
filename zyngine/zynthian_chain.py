@@ -296,6 +296,15 @@ class zynthian_chain:
             lib_zyncore.zmop_set_route_chans_all(iz, zmip, int(bool(mpe and zac.is_mpe_input_zmip(zmip))))
         # the UI input (ZMIP_FAKE_UI follows ZMIP_CTRL, zynmidirouter.h)
         lib_zyncore.zmop_set_route_chans_all(iz, lib_zyncore.zmip_get_ctrl_index() + 1, int(bool(mpe)))
+        # (MIDI tools that decode MPE themselves: Anton's chain input takes the zones)
+        for slot in self.midi_slots:
+            for processor in slot:
+                changed = getattr(processor.engine, "chain_mpe_changed", None)
+                if changed:
+                    try:
+                        changed()
+                    except Exception as e:
+                        logging.warning(f"{processor.get_name()}: the chain's MPE input => {e}")
 
     def takes_mpe_input(self):
         """The zmop passes all channels and the synth reads them as MPE (chain_manager.mpe_input_mode):

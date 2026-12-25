@@ -65,14 +65,15 @@ def test_screen_from_the_display_list(norns):
     norns.dlist(ND_FRAME, 9)
     rt, host, eng = make()
     assert rt.w.alive
-    assert rt.w.screen() == (9, ND_FRAME)
+    dl = rt.w.screen()
+    assert rt.w.dlist[0] == 9 and len(dl.ops) == 4
     assert rt.w.fonts == "/tmp/no-such-norns/norns/resources"
+    assert rt.w.screen_gen() == 9
     norns.dlist(ND_FRAME + b"", 10)
-    assert rt.w.screen()[0] == 10
+    assert rt.w.screen_gen() == 10 and rt.w.screen() is not dl
     host.clock.advance(0.2)
-    rt.poll()
     rt.tick()
-    n = next(x for x in rt.nodes if x.kind == "displaylist")
+    n = next(x for x in rt.nodes if x.kind == "canvas")                 # (the screen: SCREEN has one canvas)
     assert any(it[0] == "polygon" for it in (rt.drawings.get(n.id) or []))
 
 

@@ -77,6 +77,9 @@ extern "C" {
 #define ZYNMOD_MAX_EXPANDERS 4  /* MPE expanders (poly modulation chains attached to instrument chains) */
 #define ZYNMOD_MPE_MAX_VOICES 15 /* an expander's voices at most: MPE's member channels */
 #define ZYNMOD_MPE_DIMS 6       /* per-voice outputs of an expander: pitch, pressure, timbre (CC74), 3 more CCs */
+#define ZYNMOD_MPE_PARAMS 8     /* per-voice parameter targets of an expander at most (a CLAP plugin's per-note
+                                   modulatable parameters: the note ring's PARAM records) */
+#define ZYNMOD_NOTE_RING_SIZE 1024  /* records of a note ring (zynmod_note_ring_create) */
 #define ZYNMOD_MPE_EVENTS 1024  /* MIDI events an expander sends per cycle at most (the rest are counted, dropped) */
 #define ZYNMOD_MPE_IN_EVENTS 512 /* MIDI events an expander reads per cycle at most */
 #define ZYNMOD_MAX_REDUCED 32   /* a poly source's reductions (max, sum, mean) the bindings to mono targets use */
@@ -165,7 +168,9 @@ typedef struct {
 /* MPE expanders (docs/zynmod.md "MPE expander"): a per-voice target's dimension */
 enum { ZYNMOD_MPE_PITCH = 0,    /* the member channel's pitch bend: the target's value in semitones */
        ZYNMOD_MPE_PRESSURE = 1, /* channel pressure: 0..1 */
-       ZYNMOD_MPE_CC = 2 };     /* a CC per channel (74: timbre): 0..1 */
+       ZYNMOD_MPE_CC = 2,       /* a CC per channel (74: timbre): 0..1 */
+       ZYNMOD_MPE_PARAM = 3 };  /* a CLAP parameter per note (zynmod_target_mpe_param): the note ring's PARAM records, the
+                                   value's offset from the base (the parameter's own value) */
 /* How a binding from a poly source (an expander's ZM modulator) to a mono target reads the voices */
 enum { ZYNMOD_REDUCE_LAST = 0,  /* the voice of the newest note (the source's own value, the monitor's) */
        ZYNMOD_REDUCE_MAX = 1,   /* the largest value of the voices with an open gate (none: 0) */
@@ -250,6 +255,23 @@ typedef struct {
     uint8_t voice_flags[16];
     uint64_t parents_in;
     uint64_t replay_in;
+    /* ABI 19 (N3): the note ring (the CLAP output mode, zynmod_expander_set_note_ring): mapped, a reader live on it
+       (clapjack: then the per-voice expression and PARAMs go there, not to the port), the records written (notes,
+       expression, PARAMs), the ones that didn't fit (dropped), the reader's evictions (the producer's watchdog);
+       ring input: the expression records read (UMP), those for a note id no voice plays (skipped), the PARAM
+       records read (skipped: not for the expander), the expression values clamped on the way out */
+    int32_t note_ring;
+    int32_t note_ring_live;
+    uint64_t ring_notes_out;
+    uint64_t ring_expr_out;
+    uint64_t ring_params_out;
+    uint64_t ring_dropped;
+    uint32_t ring_evicted;
+    uint32_t reserved19;
+    uint64_t expr_in;
+    uint64_t expr_unknown;
+    uint64_t params_in;
+    uint64_t expr_clamped;
 } zynmod_expander_stats;
 
 /* A note end's kind (zynmod_expander_note_end) */
@@ -448,6 +470,23 @@ int zynmod_zm_set_expander(int zm, int expander);
    mapping and base. Bindings from the expander's poly sources apply per voice, other sources the
    same to every voice. One target per dimension (and CC) */
 int zynmod_target_mpe(int expander, int dim, int cc, const zynmod_map* map, double base);
+/* A per-voice parameter target of an expander (N3): a CLAP plugin's parameter modulatable per note (param_id: its
+   CLAP id), its value mapping and base (the parameter's value). In the CLAP output mode (a note ring with a live
+   reader) each sounding voice's value goes to the note ring as PARAM records (the offset from the base, by the
+   voice's note id); without one it renders nothing. One target per parameter, ZYNMOD_MPE_PARAMS per expander */
+int zynmod_target_mpe_param(int expander, uint32_t param_id, const zynmod_map* map, double base);
+/* Note rings (N3, the CLAP output mode): a zynring v2 of zynring_midi records (ZYNMOD_NOTE_RING_SIZE) in shared
+   memory for an out-of-process reader (clapjack's --notes-fd / "notes attach NAME"). Made: name NULL or "" a
+   memfd, else a POSIX shared memory object of that name ("/...", created new, mode 0600; unlink it once the
+   reader has it open). Returns its fd (the caller's: close it when done; mappings stay), < 0 on errors */
+int zynmod_note_ring_create(const char* name);
+int zynmod_note_ring_unlink(const char* name);
+/* An expander's note ring (fd: zynmod_note_ring_create's, mapped here: the fd may be closed after; < 0 none). While
+   a reader is live on it the expander writes its notes (copies: the port still gets them), its voices' expression
+   (UMP records: pitch, pressure, timbre) and its per-voice parameter targets (PARAM records) there, by note id,
+   and its port gets no per-voice expression but extra CCs; without a reader it plays MPE on its port as before.
+   The ring goes with the expander (once the callback has ended its notes in it). 0, -1 bad slot or ring */
+int zynmod_expander_set_note_ring(int slot, int fd);
 /* A binding's reduction (ZYNMOD_REDUCE_*) when its source is poly and its target is not per voice */
 int zynmod_binding_reduce(int binding, int reduce);
 

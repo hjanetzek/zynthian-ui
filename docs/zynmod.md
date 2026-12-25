@@ -811,6 +811,63 @@ a voice **releasing** until its **end**, and only then is it free.
   parent until the parent's end, the allocator's parity with ends); `tests/unit/test_clap_engine.py` (the `#NOTE>`
   lines), `tests/unit/test_mpe_expander.py` (the release time, the engine hook); scenario 090.
 
+### The CLAP output mode: the note ring (N3, ABI 19)
+
+The design: zynthian-stuff `research/2026-12-22-note-ids-design.md` "N3" (agreed with anton-zynthian and clapjack).
+When the chain's synth is a CLAP plugin (clapjack) whose note input takes CLAP notes, the expander plays it through a
+**note ring** besides its MIDI port: a zynring v2 of `zynring_midi` records in shared memory (`zynring.h` "Per-note
+expression"), with the notes, their expression and per-note parameter modulation **by note id**.
+
+- **The ring:** `zynmod_note_ring_create(name)` makes it (`ZYNMOD_NOTE_RING_SIZE` 1024 records; name NULL: a memfd,
+  else a new POSIX shared memory object); `zynmod_expander_set_note_ring(slot, fd)` maps it as the expander's (its
+  own mapping: the fd may be closed; < 0 none). The callback takes a new ring at its cycle's start (acked: the old
+  mapping goes then) and runs the producer's watchdog on it once per cycle. The ring goes with the expander, at the
+  garbage collection after the callback ran the table without it (its note offs are in the ring by then).
+- **The mode:** on while a reader is live on the ring (clapjack attached; `note_ring_live`), per cycle. Then:
+  - every note on and off the expander sends on a member channel is also a ring record (a copy: the port still
+    gets it, clapjack skips its JACK notes while attached), with the voice's note id (a note off: the id of the
+    note on its channel), the parent, STANDIN for the expander's own stand-ins, REPLAY from the input's record;
+  - the voices' **pitch, pressure and timbre** (the per-voice targets plus the incoming expression) go to the ring
+    as UMP records (per-note pitch bend over ±48 semitones from the note's key, poly pressure, registered per-note
+    controller 74), not to the port; the extra CCs (cc1–3) stay MIDI CCs on the member channels;
+  - the **per-voice parameter targets** (`zynmod_target_mpe_param(expander, param_id, map, base)`, dimension
+    `ZYNMOD_MPE_PARAM`, `ZYNMOD_MPE_PARAMS` 8 per expander: a CLAP plugin's per-note modulatable parameters) are
+    rendered per sounding voice and go as PARAM records: the offset from the parameter's own value (the base),
+    by the voice's note id; without the mode they render nothing;
+  - the records are made as the port's expression (every `ZYNMOD_EP_STEP` frames when they changed, at a note on,
+    at an incoming change; compared at 16 bits, PARAMs at 1e-5 of the range) and written in the port's order: an
+    id's expression and PARAM records **right after its note on** (`x_order`, class 3), never before it; the
+    frame is the JACK frame of the cycle's event (due in the same cycle: the expander runs before clapjack);
+  - a mode change sends every value again (the other way); a reader evicted by the watchdog: MPE on the port
+    until it resumes.
+- **The expander's end:** its sounding notes' offs go to the ring too (by their ids) at the table swap.
+- **Note ends** keep working: clapjack reports `#NOTE> end ID KEY CHAN` with the ring's ids, the key and the member
+  channel of the note record, which the expander maps as before.
+- **Ring input** (ZYNMOD_RING_INPUT): a note's expression records (Anton's, later the router's) are read in ring
+  order, after their note on: the voice of the record's id (held or sustained) follows them as MPE input's member
+  channel expression (its incoming bend, pressure, timbre: the MIDI note modulator's outputs, the per-voice
+  targets' deviations); a record for an id no voice plays is skipped (`expr_unknown`); PARAM records are not for
+  the expander (`params_in`).
+- **Stats (ABI 19):** `note_ring`, `note_ring_live`, `ring_notes_out`, `ring_expr_out`, `ring_params_out`,
+  `ring_dropped`, `ring_evicted`, `expr_in`, `expr_unknown`, `params_in`, `expr_clamped`.
+- **The manager:** the CLAP engine makes and attaches the ring when it gets its expander
+  (`set_note_end_target`, docs/clap-engine.md "The note ring"); a binding from a per-voice source (the chain's
+  poly modulator) to a parameter its CLAP synth modulates per note (`"per_note"` of clapjack's parameter line) is a
+  per-voice parameter target (`_r_ntargets`), not a ring target with a reduction; mono sources to the same
+  parameter stay ring targets.
+- **Tests:** `tests/native/zynmod/test_note_ring.py` (notes, expression and PARAM records after their note on, no
+  per-voice expression on the port, MPE without a reader and every value anew when one attaches, eviction, the
+  expander's end, ring input's expression records, the ring between two processes by memfd and by name).
+
+### TPI_MOD for CLAP parameters (N3, ABI 19)
+
+A ring target with `ZYNMOD_TPI_MOD` (Python's `tpi_flags_of`: a CLAP parameter clapjack marks `"modulatable"`)
+gets `TPI_MOD` records instead of SET and RAMP values: the offset of the rendered value from the target's base
+(the parameter's own value, `zynmod_set_base`), a MOD at the cycle's first frame and one ramped to its last (as SET
+and RAMP; a discrete one MODs at its changes). clapjack makes them CLAP PARAM_MOD: the value stays (presets, the
+state, the plugin's window keep it). A removed target gets a RELEASE only (the offset back to 0). LV2 controls and
+CLAP parameters without the mark keep SET/RAMP values. Tests: `tests/native/zynmod/test_tpi.py` (the TPI_MOD part).
+
 ## ZM Arp: the native arpeggiator (phase 3, 2026-12-23)
 
 **Why native:** an LV2 MIDI tool (jalv: MIDI 1.0 atoms) loses the note ids; its notes can't be traced to the note

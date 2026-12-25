@@ -54,7 +54,9 @@ MAX_EXPANDERS = 4
 MPE_MAX_VOICES = 15
 MPE_DIMS = 6
 MAX_REDUCED = 32
-MPE_PITCH, MPE_PRESSURE, MPE_CC = range(3)
+MPE_PITCH, MPE_PRESSURE, MPE_CC, MPE_PARAM = range(4)
+MPE_PARAMS = 8      # per-voice parameter targets of an expander (a CLAP plugin's per-note modulatable parameters)
+NOTE_RING_SIZE = 1024   # records of a note ring (zynmod_note_ring_create)
 REDUCE = {"last": 0, "max": 1, "sum": 2, "mean": 3}
 # expander parameters (zynmod.h ZYNMOD_EP_*)
 EXP_PARAMS = ("voices", "legato", "bend_range", "in_bend_range", "in_mpe_bend_range", "input", "step", "release_ms",
@@ -145,6 +147,47 @@ class LaneRecord(ctypes.Structure):
 # zynring_midi (zynring.h v2): the router's output rings' records
 MIDI_RING_SIZE = 512
 RING_MIDI_MPE, RING_MIDI_MASTER, RING_MIDI_DERIVED, RING_MIDI_STANDIN = 0x01, 0x02, 0x04, 0x08
+RING_MIDI_UMP, RING_MIDI_REPLAY, RING_MIDI_PARAM = 0x10, 0x20, 0x40
+# N3's per-note expression records (zynring.h "Per-note expression"): UMP per-note pitch bend over +-48 semitones,
+# poly pressure, registered per-note controller 74 (0..1)
+UMP_BEND_SEMITONES = 48
+EXPR_PITCH, EXPR_PRESSURE, EXPR_TIMBRE = 0, 1, 2
+
+
+def ump_expr(kind, note, value):
+    """zynring_ump_expr_encode: a note's expression (pitch in semitones from its key, pressure and timbre 0..1) as the
+    record's 8 data bytes (two native little-endian words)"""
+    import struct
+    if kind == EXPR_PITCH:
+        v = max(-1.0, min(1.0, value / UMP_BEND_SEMITONES))
+        w0, w1 = 0x40600000 | (note & 0x7F) << 8, min(0xFFFFFFFF, int(2147483648.0 + v * 2147483648.0 + 0.5))
+    else:
+        u = max(0.0, min(1.0, value))
+        w1 = min(0xFFFFFFFF, int(u * 4294967296.0 + 0.5))
+        w0 = (0x40A00000 if kind == EXPR_PRESSURE else 0x40000000 | 74) | (note & 0x7F) << 8
+    return struct.pack("<II", w0, w1)
+
+
+def ump_expr_decode(data):
+    """zynring_ump_expr_decode: (kind, note, value), kind None for another message"""
+    import struct
+    w0, w1 = struct.unpack("<II", bytes(data[:8]))
+    if w0 >> 28 != 0x4:
+        return None, None, None
+    status, note, index = (w0 >> 20) & 0xF, (w0 >> 8) & 0x7F, w0 & 0xFF
+    if status == 0x6:
+        return EXPR_PITCH, note, (w1 - 2147483648.0) / 2147483648.0 * UMP_BEND_SEMITONES
+    if status == 0xA:
+        return EXPR_PRESSURE, note, w1 / 4294967296.0
+    if status == 0x0 and index == 74:
+        return EXPR_TIMBRE, note, w1 / 4294967296.0
+    return None, None, None
+
+
+def param_decode(data):
+    """A PARAM record's data: (param id, amount)"""
+    import struct
+    return struct.unpack("<If", bytes(data[:8]))
 
 
 class MidiRecord(ctypes.Structure):
@@ -184,6 +227,10 @@ class MidiRing(ctypes.Structure):
         st = data[0]
         rec.src_chan = st & 0x0F if st < 0xF0 else 0xFF
         rec.src_key = data[1] if st & 0xF0 in (0x80, 0x90, 0xA0) and len(data) > 1 else 0xFF
+        if flags & (RING_MIDI_UMP | RING_MIDI_PARAM):
+            # (an expression or PARAM record: the sounding key, the UMP's note)
+            rec.src_chan = 0
+            rec.src_key = data[1] & 0x7F if flags & RING_MIDI_UMP else 0xFF
         self.hdr.pushed += 1
         self.hdr.write = (self.hdr.write + 1) & 0xFFFFFFFF
         return True
@@ -203,6 +250,43 @@ class MidiRing(ctypes.Structure):
                 self.hdr.evicted += 1
                 self.hdr.wd_count[c] = 0
                 out |= 1 << c
+        return out
+
+
+class NoteRing(ctypes.Structure):
+    """A note ring (zynmod_note_ring_create: NOTE_RING_SIZE records) mapped from its fd, read through a cursor as
+    clapjack reads it (tests): claim / records / unclaim"""
+    _fields_ = [("hdr", RingHeader), ("rec", MidiRecord * NOTE_RING_SIZE)]
+
+    @classmethod
+    def map(cls, fd):
+        import mmap
+        mem = mmap.mmap(fd, ctypes.sizeof(cls), mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE)
+        r = cls.from_buffer(mem)
+        r._mem = mem
+        return r
+
+    def claim(self):
+        """zynring_claim (not atomic: a test's reader while no cycle runs): the cursor"""
+        for c in range(RING_READERS):
+            if not self.hdr.claimed >> c & 1:
+                self.hdr.claimed |= 1 << c
+                self.hdr.read[c] = self.hdr.write
+                self.hdr.live |= 1 << c
+                return c
+        return -1
+
+    def unclaim(self, c):
+        self.hdr.live &= ~(1 << c)
+        self.hdr.claimed &= ~(1 << c)
+
+    def records(self, c):
+        """The records since cursor c's read index (released): [(frame, id, parent, flags, src_chan, src_key, bytes)]"""
+        out = []
+        while self.hdr.read[c] != self.hdr.write:
+            r = self.rec[self.hdr.read[c] % NOTE_RING_SIZE]
+            out.append((r.frame, r.id, r.parent, r.flags, r.src_chan, r.src_key, bytes(r.data[:r.size])))
+            self.hdr.read[c] = (self.hdr.read[c] + 1) & 0xFFFFFFFF
         return out
 
 
@@ -375,7 +459,13 @@ class ExpanderStats(ctypes.Structure):
                 ("releasing_taken", ctypes.c_uint64),
                 # ABI 18: the voices' note ids, parents and record flags; note ons with a parent, with REPLAY
                 ("voice_id", ctypes.c_uint32 * 16), ("voice_parent", ctypes.c_uint32 * 16),
-                ("voice_flags", ctypes.c_uint8 * 16), ("parents_in", ctypes.c_uint64), ("replay_in", ctypes.c_uint64)]
+                ("voice_flags", ctypes.c_uint8 * 16), ("parents_in", ctypes.c_uint64), ("replay_in", ctypes.c_uint64),
+                # ABI 19 (N3): the note ring (the CLAP output mode), ring input's expression records
+                ("note_ring", ctypes.c_int32), ("note_ring_live", ctypes.c_int32), ("ring_notes_out", ctypes.c_uint64),
+                ("ring_expr_out", ctypes.c_uint64), ("ring_params_out", ctypes.c_uint64),
+                ("ring_dropped", ctypes.c_uint64), ("ring_evicted", ctypes.c_uint32), ("reserved19", ctypes.c_uint32),
+                ("expr_in", ctypes.c_uint64), ("expr_unknown", ctypes.c_uint64), ("params_in", ctypes.c_uint64),
+                ("expr_clamped", ctypes.c_uint64)]
 
 
 class VoiceEventC(ctypes.Structure):
@@ -440,6 +530,10 @@ def bind_lib(lib):
         "zynmod_lanes_info": (i32, [i32, ctypes.POINTER(LanesStats)]),
         "zynmod_zm_set_expander": (i32, [i32, i32]),
         "zynmod_target_mpe": (i32, [i32, i32, i32, ctypes.POINTER(Map), dbl]),
+        "zynmod_target_mpe_param": (i32, [i32, u32, ctypes.POINTER(Map), dbl]),
+        "zynmod_note_ring_create": (i32, [ctypes.c_char_p]),
+        "zynmod_note_ring_unlink": (i32, [ctypes.c_char_p]),
+        "zynmod_expander_set_note_ring": (i32, [i32, i32]),
         "zynmod_binding_reduce": (i32, [i32, i32]),
         "zynmod_offline_expander_midi": (i32, [i32, u32, ctypes.POINTER(ctypes.c_uint8), u32]),
         "zynmod_offline_expander_event": (i32, [i32, u32, ctypes.POINTER(ctypes.c_uint8), u32, u32, u32]),
@@ -897,6 +991,23 @@ class Renderer:
     def add_mpe_target(self, expander, dim, cc, zmap, base):
         """A per-voice target of an expander (MPE_PITCH, MPE_PRESSURE, MPE_CC with cc): the slot, or < 0"""
         return self.lib.zynmod_target_mpe(expander, int(dim), int(cc), ctypes.byref(zmap), float(base))
+
+    def add_mpe_param_target(self, expander, param_id, zmap, base):
+        """A per-voice parameter target of an expander (N3: a CLAP plugin's per-note modulatable parameter, its CLAP id;
+        PARAM records in the CLAP output mode): the slot, or < 0"""
+        return self.lib.zynmod_target_mpe_param(expander, int(param_id) & 0xFFFFFFFF, ctypes.byref(zmap), float(base))
+
+    def note_ring_create(self, name=None):
+        """A note ring in shared memory (N3): a memfd (name None), else a POSIX shared memory object ("/..."). Its fd
+        (the caller's), < 0 on errors"""
+        return self.lib.zynmod_note_ring_create(name.encode() if name else None)
+
+    def note_ring_unlink(self, name):
+        return self.lib.zynmod_note_ring_unlink(name.encode())
+
+    def set_expander_note_ring(self, slot, fd):
+        """An expander's note ring (the CLAP output mode; fd: note_ring_create's, mapped here, < 0 none): 0, -1"""
+        return self.lib.zynmod_expander_set_note_ring(int(slot), int(fd))
 
     def set_binding_reduce(self, slot, reduce):
         """A binding's reduction of a poly source for a mono target ("last", "max", "sum", "mean")"""

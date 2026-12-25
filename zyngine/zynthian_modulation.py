@@ -1349,6 +1349,10 @@ class ModulationManager:
             if key in self._r_loops:
                 return PATH_MPE, "", self._r_loops[key]
             return PATH_MPE, LATENCY_EXACT, ""
+        entry = self._r_bindings.get(key)
+        if entry is not None and any(entry[1][7] == t[0] for t in self._r_ntargets.values()):
+            # (a CLAP synth's per-note parameter, per voice through the expander's note ring: N3)
+            return PATH_MPE, LATENCY_EXACT, ""
         if is_cv_symbol(binding.symbol):
             if key in self._r_bindings:
                 return PATH_CV, LATENCY_EXACT, ""

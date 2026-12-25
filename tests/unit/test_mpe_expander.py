@@ -209,6 +209,7 @@ def test_per_note_parameters_of_a_clap_synth_are_per_voice_targets(world, manage
     assert renderer.targets[tslot]["param_id"] == 1717 and renderer.targets[tslot]["exp"] == 0
     assert renderer.targets[tslot]["base"] == z.value
     assert (2, "cutoff") in manager._r_ntargets and (2, "cutoff") not in manager._r_rtargets
+    assert manager.binding_path(b)[:2] == (mod().PATH_MPE, mod().LATENCY_EXACT), "per voice"
     # a mono source (the chain's MIDI CC modulator) to the same parameter: a ring target, both kept
     manager.add_binding("zm:53:out", z, depth=0.2)
     rslot = manager._r_bindings[("zm:53:out", 2, "cutoff")][1][7]
@@ -222,6 +223,7 @@ def test_per_note_parameters_of_a_clap_synth_are_per_voice_targets(world, manage
     manager.poly_changed()
     assert (2, "cutoff") not in manager._r_ntargets and tslot not in renderer.targets
     assert manager._r_bindings[key][1][7] == rslot
+    assert manager.binding_path(b)[0] == mod().PATH_RING
     wanted[0] = True
     z.clap_param = {"id": 1717, "per_note": False}
     manager.poly_changed()

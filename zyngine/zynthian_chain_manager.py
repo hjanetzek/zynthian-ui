@@ -164,7 +164,7 @@ engine2program = {
 class zynthian_chain_manager:
 
     engine_info = None
-    single_processor_engines = ["BF", "MD", "PT", "AE", "SL", "IR", "NR"]
+    single_processor_engines = ["BF", "MD", "PT", "AE", "SL", "IR"]
 
     def __init__(self, state_manager):
         """ Create an instance of a chain manager
@@ -2353,7 +2353,7 @@ class zynthian_chain_manager:
                     # one ZM engine per kind (its controllers and pages), shared by its processors
                     eng_key = eng_code
                     zyngine = zynthian_engine_class(self.state_manager, eng_code[3:])
-                elif eng_code in ("SF", "PD", "ZA") or eng_code[0:2] == "AT":
+                elif eng_code in ("SF", "PD", "ZA", "NR") or eng_code[0:2] == "AT":
                     # an Anton preset's entry "AT/<preset>" (zynthian_lv2.add_anton_preset_engines)
                     # too: one engine per processor, "AT/<n>"
                     eng_key = f"{eng_code[0:2]}/{self.zyngine_counter}"
@@ -2421,7 +2421,7 @@ class zynthian_chain_manager:
         before set_state loads the new chains: otherwise the old sfizz and Pure Data processes (and
         their samples) stayed until stop_unused_engines after the load."""
         self.stop_engines([eng_key for eng_key, engine in self.zyngines.items()
-                           if not engine.processors and (eng_key.startswith(("JV/", "CP/", "SF/", "PD/", "AT/"))
+                           if not engine.processors and (eng_key.startswith(("JV/", "CP/", "SF/", "PD/", "AT/", "NR/"))
                                                          or eng_key in self.single_processor_engines)])
 
     def filtered_engines_by_cat(self, etype, all=False):

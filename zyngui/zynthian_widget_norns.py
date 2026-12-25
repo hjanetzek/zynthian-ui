@@ -204,6 +204,11 @@ class Norns(zw.Widget):
 
     def tick(self, now):
         self.ensure_virtuals()
+        n = getattr(self.engine(), "instance", 0) or 0
+        if n != self.shm.instance:                  # (this chain's norns: its own shared memory file)
+            self.shm.close()
+            self.shm = nshm.NornsShm(instance=n)
+            self.dlist, self.alive = None, False
         alive, restarted = self.shm.attach()
         if restarted:
             self.release_keys()

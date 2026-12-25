@@ -56,6 +56,7 @@ class zynthian_engine_norns(zynthian_engine):
     # remote_protocol.h's sn_control_t kinds
     SN_GRID_KEY, SN_GRID_PLUG, SN_ARC_ENC, SN_ARC_KEY, SN_ARC_PLUG = 8, 9, 10, 11, 12
     SN_XY, SN_XY_MAP, SN_XY_DEPTH = 16, 17, 19
+    SN_PARAMS, SN_CROW_PLUG, SN_CROW_IN = 14, 20, 21
     WS_URL = "ws://127.0.0.1:5555/"  # matron's REPL (maiden), nng's bus protocol over websocket
     WS_PROTOCOL = "bus.sp.nanomsg.org"
     PROGRAM = "norns-run"

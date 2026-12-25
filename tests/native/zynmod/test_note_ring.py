@@ -1,5 +1,5 @@
 """N3 (zynthian-stuff research/2026-12-22-note-ids-design.md "N3"), offline: the expander's note ring (the CLAP output
-mode: a shared-memory zynring of zynring_midi records for clapjack, zynmod_note_ring_create /
+mode: a memfd zynring of zynring_midi records for clapjack, zynmod_note_ring_create /
 zynmod_expander_set_note_ring) and its input's expression records:
 
 - with a live reader on the ring, the expander writes its notes (copies of the port's), its voices' expression as UMP
@@ -10,8 +10,8 @@ zynmod_expander_set_note_ring) and its input's expression records:
   every value anew;
 - ring input: a note's expression records (a producer such as Anton) move the voice of their id as MPE member
   channel expression does; records for unknown ids are skipped and counted, PARAM records left alone;
-- the ring between two processes: a memfd passed to a reader process, a POSIX shared memory object opened by name
-  (clapjack's "notes attach NAME"), records read there as written."""
+- the ring between two processes: a memfd passed to a reader process (clapjack's --notes-fd) or opened by it through
+  /proc/PID/fd/N (its "notes attach PATH"), records read there as written."""
 
 import json
 import os
@@ -200,8 +200,7 @@ READER = textwrap.dedent("""
     if how == "fd":
         fd = int(arg)
     else:
-        import _posixshmem
-        fd = _posixshmem.shm_open(arg, os.O_RDWR, 0)
+        fd = os.open(arg, os.O_RDWR | os.O_CLOEXEC)
     ring = zynmod.NoteRing.map(fd)
     os.close(fd)
     c = ring.claim()
@@ -213,24 +212,20 @@ READER = textwrap.dedent("""
 """)
 
 
-@pytest.mark.parametrize("how", ["fd", "shm"])
+@pytest.mark.parametrize("how", ["fd", "proc"])
 def test_the_ring_between_two_processes(offline, how):
-    """The writer here, a reader in another process (as clapjack): a memfd it inherits (--notes-fd), or a POSIX
-    shared memory object it opens by name ("notes attach NAME"; unlinked once it has it); it claims a cursor, the
-    expander sees it live and writes; the reader gets the notes and expression records in order"""
+    """The writer here, a reader in another process (as clapjack): a memfd it inherits (--notes-fd), or one it opens
+    through /proc/PID/fd/N ("notes attach PATH"; the fd closed here once it has it); it claims a cursor, the expander
+    sees it live and writes; the reader gets the notes and expression records in order"""
     r = offline
-    name = f"/zynmod-test-notes-{os.getpid()}" if how == "shm" else None
-    fd = r.note_ring_create(name)
+    fd = r.note_ring_create()
     assert fd >= 0
-    if how == "shm":
-        assert r.note_ring_create(name) < 0, "a new object, not an old one's"
-    proc = subprocess.Popen([sys.executable, "-c", READER, UI, how, str(fd) if how == "fd" else name],
+    proc = subprocess.Popen([sys.executable, "-c", READER, UI, how,
+                             str(fd) if how == "fd" else f"/proc/{os.getpid()}/fd/{fd}"],
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
                             pass_fds=(fd,) if how == "fd" else ())
     try:
         assert proc.stdout.readline().split()[0] == "ready"
-        if how == "shm":
-            assert r.note_ring_unlink(name) == 0
         x = expander(r, voices=2, step=64)
         gate_rig(r, x)
         assert r.set_expander_note_ring(x, fd) == 0

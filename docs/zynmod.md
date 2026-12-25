@@ -818,8 +818,8 @@ When the chain's synth is a CLAP plugin (clapjack) whose note input takes CLAP n
 **note ring** besides its MIDI port: a zynring v2 of `zynring_midi` records in shared memory (`zynring.h` "Per-note
 expression"), with the notes, their expression and per-note parameter modulation **by note id**.
 
-- **The ring:** `zynmod_note_ring_create(name)` makes it (`ZYNMOD_NOTE_RING_SIZE` 1024 records; name NULL: a memfd,
-  else a new POSIX shared memory object); `zynmod_expander_set_note_ring(slot, fd)` maps it as the expander's (its
+- **The ring:** `zynmod_note_ring_create()` makes it (`ZYNMOD_NOTE_RING_SIZE` 1024 records, a memfd: clapjack gets
+  it with `--notes-fd` at its start or opens `/proc/PID/fd/N` at `notes attach`); `zynmod_expander_set_note_ring(slot, fd)` maps it as the expander's (its
   own mapping: the fd may be closed; < 0 none). The callback takes a new ring at its cycle's start (acked: the old
   mapping goes then) and runs the producer's watchdog on it once per cycle. The ring goes with the expander, at the
   garbage collection after the callback ran the table without it (its note offs are in the ring by then).

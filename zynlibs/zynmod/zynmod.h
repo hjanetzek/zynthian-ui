@@ -475,12 +475,11 @@ int zynmod_target_mpe(int expander, int dim, int cc, const zynmod_map* map, doub
    reader) each sounding voice's value goes to the note ring as PARAM records (the offset from the base, by the
    voice's note id); without one it renders nothing. One target per parameter, ZYNMOD_MPE_PARAMS per expander */
 int zynmod_target_mpe_param(int expander, uint32_t param_id, const zynmod_map* map, double base);
-/* Note rings (N3, the CLAP output mode): a zynring v2 of zynring_midi records (ZYNMOD_NOTE_RING_SIZE) in shared
-   memory for an out-of-process reader (clapjack's --notes-fd / "notes attach NAME"). Made: name NULL or "" a
-   memfd, else a POSIX shared memory object of that name ("/...", created new, mode 0600; unlink it once the
-   reader has it open). Returns its fd (the caller's: close it when done; mappings stay), < 0 on errors */
-int zynmod_note_ring_create(const char* name);
-int zynmod_note_ring_unlink(const char* name);
+/* Note rings (N3, the CLAP output mode): a zynring v2 of zynring_midi records (ZYNMOD_NOTE_RING_SIZE) in a memfd
+   for an out-of-process reader (clapjack's --notes-fd at its start, "notes attach /proc/PID/fd/N" at run time: keep
+   the fd open until the reader has it). Returns its fd (the caller's: close it when done; mappings stay), < 0 on
+   errors */
+int zynmod_note_ring_create(void);
 /* An expander's note ring (fd: zynmod_note_ring_create's, mapped here: the fd may be closed after; < 0 none). While
    a reader is live on it the expander writes its notes (copies: the port still gets them), its voices' expression
    (UMP records: pitch, pressure, timbre) and its per-voice parameter targets (PARAM records) there, by note id,

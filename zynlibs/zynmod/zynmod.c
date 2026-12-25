@@ -76,7 +76,6 @@
 #include <jack/metadata.h>
 #include <jack/midiport.h>
 #include <jack/transport.h>
-#include <fcntl.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -4505,9 +4504,8 @@ static size_t note_ring_bytes(void) {
     return sizeof(zynring) + (size_t)ZYNMOD_NOTE_RING_SIZE * sizeof(zynring_midi);
 }
 
-int zynmod_note_ring_create(const char* name) {
-    int shm = name && *name;
-    int fd = shm ? shm_open(name, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600) : memfd_create("zynmod-notes", MFD_CLOEXEC);
+int zynmod_note_ring_create(void) {
+    int fd = memfd_create("zynmod-notes", MFD_CLOEXEC);
     if (fd < 0)
         return -1;
     size_t size = note_ring_bytes();
@@ -4516,17 +4514,11 @@ int zynmod_note_ring_create(const char* name) {
         mem = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     if (mem == MAP_FAILED) {
         close(fd);
-        if (shm)
-            shm_unlink(name);
         return -2;
     }
     zynring_init((zynring*)mem, ZYNMOD_NOTE_RING_SIZE, sizeof(zynring_midi));
     munmap(mem, size);
     return fd;
-}
-
-int zynmod_note_ring_unlink(const char* name) {
-    return name && *name ? shm_unlink(name) : -1;
 }
 
 static void offline_wait_cycle(void);

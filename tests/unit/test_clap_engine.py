@@ -521,24 +521,28 @@ def test_choke_only_for_a_port_taking_clap_notes_alone(supported, choke):
 # --- The note ring (N3: CLAPJACK.md "The note ring"; docs/clap-engine.md "The note ring") ------------------
 
 class FakeRingRenderer(FakeExpanders):
-    """The renderer's note ring side: the rings it made (name, fd), the expanders' rings, the names unlinked"""
+    """The renderer's note ring side: the rings it made (their fds), the expanders' rings"""
 
     def __init__(self):
         super().__init__()
-        self.made, self.set, self.unlinked = [], [], []
+        self.made, self.set = [], []
 
-    def note_ring_create(self, name=None):
+    def note_ring_create(self):
         fd = os.open(os.devnull, os.O_RDONLY)
-        self.made.append((name, fd))
+        self.made.append(fd)
         return fd
 
     def set_expander_note_ring(self, slot, fd):
         self.set.append((slot, fd))
         return 0
 
-    def note_ring_unlink(self, name):
-        self.unlinked.append(name)
-        return 0
+
+def fd_open(fd):
+    try:
+        os.fstat(fd)
+        return True
+    except OSError:
+        return False
 
 
 def wait_for(cond):
@@ -558,22 +562,24 @@ def ring_engine(engine, monkeypatch):
     return engine
 
 
-def test_the_expander_gets_a_note_ring_clapjack_attaches_by_name(ring_engine):
-    """The expander's note end target also gets the note ring: zynmod makes it (a named shared memory object) and maps
-    it as the expander's, clapjack attaches it by name; the name goes once clapjack has it"""
+def test_the_expander_gets_a_note_ring_clapjack_attaches_through_proc(ring_engine):
+    """The expander's note end target also gets the note ring: zynmod makes it (a memfd) and maps it as the
+    expander's, clapjack attaches it through /proc/PID/fd/N; the fd stays open until clapjack has it"""
     r = FakeRingRenderer()
     ring_engine.set_note_end_target(r, 2)
-    (name, fd), = r.made
-    assert name.startswith(f"/zynthian-notes-{os.getpid()}-") and r.set == [(2, fd)]
-    assert ring_engine.fake.commands[-1] == f"notes attach {name}"
-    assert ring_engine.note_ring["attached"] is False and r.unlinked == []
+    fd, = r.made
+    assert r.set == [(2, fd)]
+    assert ring_engine.fake.commands[-1] == f"notes attach /proc/{os.getpid()}/fd/{fd}"
+    assert ring_engine.note_ring["attached"] is False and fd_open(fd)
     os.write(ring_engine.fake.wfd, b"#NOTE> ring attached 1024\n")
-    assert wait_for(lambda: r.unlinked == [name])
-    assert ring_engine.note_ring["attached"] is True and ring_engine.note_end_counts["bad"] == 0
+    assert wait_for(lambda: ring_engine.note_ring["attached"] is True)
+    assert wait_for(lambda: not fd_open(fd)) and "fd" not in ring_engine.note_ring
+    assert ring_engine.note_end_counts["bad"] == 0
     # stats
-    os.write(ring_engine.fake.wfd, b"#NOTE> ring stats attached=1 notes=4 late=0 resumed=0 other=9 far=0 full=0 "
-                                   b"ignored=4\n")
-    assert wait_for(lambda: ring_engine.note_ring_stats.get("other") == "9")
+    os.write(ring_engine.fake.wfd, b"#NOTE> ring stats attached=1 notes=4 late=0 resumed=0 exprs=9 mods=2 behind=0 "
+                                   b"unknown=0 far=0 full=0 ignored=4\n")
+    assert wait_for(lambda: ring_engine.note_ring_stats.get("exprs") == "9")
+    assert ring_engine.note_ring_stats["mods"] == "2" and ring_engine.note_ring_stats["unknown"] == "0"
     # the same target again: nothing new
     ring_engine.set_note_end_target(r, 2)
     assert len(r.made) == 1
@@ -585,20 +591,22 @@ def test_no_expander_any_more_detaches_later(ring_engine):
     r = FakeRingRenderer()
     ring_engine.set_note_end_target(r, 1)
     ring_engine.set_note_end_target(None, -1)
-    assert ring_engine.note_ring is None and r.unlinked == [r.made[0][0]], "the name goes at once"
+    assert ring_engine.note_ring is None and not fd_open(r.made[0]), "the fd goes at once"
     assert wait_for(lambda: "notes detach" in ring_engine.fake.commands)
     ring_engine.set_note_end_target(r, 1)
     ring_engine.set_note_end_target(r, 3)
     threading.Event().wait(0.15)
     assert ring_engine.fake.commands.count("notes detach") == 1
-    assert [c for c in ring_engine.fake.commands if c.startswith("notes attach")][-1] == f"notes attach {r.made[-1][0]}"
+    assert [c for c in ring_engine.fake.commands if c.startswith("notes attach")][-1] == \
+        f"notes attach /proc/{os.getpid()}/fd/{r.made[-1]}"
+    ring_engine.set_note_end_target(None, -1)
 
 
-def test_a_refused_ring_is_unlinked(ring_engine):
+def test_a_refused_ring_is_closed(ring_engine):
     r = FakeRingRenderer()
     ring_engine.set_note_end_target(r, 0)
-    os.write(ring_engine.fake.wfd, b"#NOTE> ring error all its cursors are taken\n")
-    assert wait_for(lambda: r.unlinked == [r.made[0][0]])
+    os.write(ring_engine.fake.wfd, b"#NOTE> ring error can't open /proc/1/fd/9: No such file or directory\n")
+    assert wait_for(lambda: not fd_open(r.made[0]))
     assert ring_engine.note_end_counts["bad"] == 0
 
 
@@ -620,8 +628,8 @@ def test_a_restart_passes_a_memfd_ring(ring_engine, monkeypatch):
     r = FakeRingRenderer()
     ring_engine.note_end_target = (r, 3)
     fds = ring_engine.timed_automation_prepare()
-    (name, fd), = r.made
-    assert name is None and fds == (fd,)
+    fd, = r.made
+    assert fds == (fd,)
     i = ring_engine.command.index("--notes-fd")
     assert ring_engine.command[i + 1] == str(fd) and ring_engine.command[-1] == ring_engine.plugin_url
     ring_engine.timed_automation_started("#NOTE> ring attached 1024\n")

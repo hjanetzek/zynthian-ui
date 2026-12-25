@@ -131,15 +131,20 @@ MPE.
 
 - `set_note_end_target(renderer, slot)` (the modulation manager's) also attaches the ring
   (`note_ring_attach`) when `note_ring_wanted()`: the note input takes CLAP notes (`notes.supported` has `clap`) and
-  clapjack has the option (`--help` names `--notes-fd`, probed once). zynmod makes the ring as a POSIX shared memory
-  object (`/zynthian-notes-PID-N`) and maps it as the expander's; the engine sends `notes attach NAME` and unlinks
-  the name at `#NOTE> ring attached N` (or `ring error WHY`: the expander has no reader and plays MPE).
+  clapjack has the option (`--help` names `--notes-fd`, probed once). zynmod makes the ring as a memfd and maps it as
+  the expander's; the engine sends `notes attach /proc/PID/fd/N` (zynthian's pid and the memfd: clapjack opens it as
+  a file) and closes the fd at `#NOTE> ring attached N` (or `ring error WHY`: the expander has no reader and plays
+  MPE), at a detach or before a restart. Every ring is a memfd: no named shared memory.
 - No more expander (`set_note_end_target(None)`): `notes detach` `NOTE_RING_DETACH_DELAY` (0.5 s) later, so the
   expander's last note offs (written at zynmod's table swap) are read first; a new ring meanwhile replaces it
   instead. zynmod unmaps its ring with the expander.
 - A clapjack (re)start while an expander plays it: a memfd ring passed with `--notes-fd` (Popen `pass_fds`, as the
   automation area); clapjack prints `#NOTE> ring attached` before its prompt and zynmod maps the new ring.
-- `#NOTE> ring stats ...` (`notes stats`) goes to `note_ring_stats`.
+- `#NOTE> ring stats ...` (`notes stats`) goes to `note_ring_stats`: `notes`, `ignored` (JACK notes skipped),
+  `exprs` and `mods` (expression and PARAM records applied), `unknown` (records for an id clapjack doesn't know, or
+  a parameter not modulatable per note: skipped), `other` (other record kinds), `behind` (cycles the write index
+  was behind clapjack's: a torn write; zynring_commit's one 32-bit store never makes one), `late`, `far`, `full`
+  (CLAPJACK.md).
 - While attached, clapjack takes the notes from the ring (by id) and skips the JACK note ons and offs (the
   expander's port keeps them, for the graph's order); the expander sends no per-voice pitch, pressure or CC74 on
   its port then. clapjack turns the ring's expression records into CLAP NOTE_EXPRESSION by the note's id (pitch

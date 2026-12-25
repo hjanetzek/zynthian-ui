@@ -531,8 +531,7 @@ def bind_lib(lib):
         "zynmod_zm_set_expander": (i32, [i32, i32]),
         "zynmod_target_mpe": (i32, [i32, i32, i32, ctypes.POINTER(Map), dbl]),
         "zynmod_target_mpe_param": (i32, [i32, u32, ctypes.POINTER(Map), dbl]),
-        "zynmod_note_ring_create": (i32, [ctypes.c_char_p]),
-        "zynmod_note_ring_unlink": (i32, [ctypes.c_char_p]),
+        "zynmod_note_ring_create": (i32, []),
         "zynmod_expander_set_note_ring": (i32, [i32, i32]),
         "zynmod_binding_reduce": (i32, [i32, i32]),
         "zynmod_offline_expander_midi": (i32, [i32, u32, ctypes.POINTER(ctypes.c_uint8), u32]),
@@ -997,13 +996,9 @@ class Renderer:
         PARAM records in the CLAP output mode): the slot, or < 0"""
         return self.lib.zynmod_target_mpe_param(expander, int(param_id) & 0xFFFFFFFF, ctypes.byref(zmap), float(base))
 
-    def note_ring_create(self, name=None):
-        """A note ring in shared memory (N3): a memfd (name None), else a POSIX shared memory object ("/..."). Its fd
-        (the caller's), < 0 on errors"""
-        return self.lib.zynmod_note_ring_create(name.encode() if name else None)
-
-    def note_ring_unlink(self, name):
-        return self.lib.zynmod_note_ring_unlink(name.encode())
+    def note_ring_create(self):
+        """A note ring in a memfd (N3): its fd (the caller's), < 0 on errors"""
+        return self.lib.zynmod_note_ring_create()
 
     def set_expander_note_ring(self, slot, fd):
         """An expander's note ring (the CLAP output mode; fd: note_ring_create's, mapped here, < 0 none): 0, -1"""

@@ -40,7 +40,7 @@ the preset commands are zynthian_engine_jalv_base's. What differs:
   ends");
 - the note ring (N3, docs/clap-engine.md "The note ring"): that expander's notes, per-note expression and
   per-note parameter modulation by note id, in a shared-memory zynring zynmod writes and clapjack reads
-  ("notes attach NAME" at run time, --notes-fd at a restart).
+  (a memfd: "notes attach /proc/PID/fd/N" at run time, --notes-fd at a (re)start).
 """
 
 import os
@@ -49,7 +49,6 @@ import json
 import shutil
 import logging
 import subprocess
-from itertools import count
 from time import sleep
 from threading import Event, Timer
 from urllib.parse import unquote
@@ -60,9 +59,6 @@ from zyngine.zynthian_engine import zynthian_engine
 from zyngine.zynthian_engine_jalv import zynthian_engine_jalv_base, zynthian_engine_jalv, set_plugin_qt_platform
 from zyngine.zynthian_controller import zynthian_controller
 from zyngine.zynthian_signal_manager import zynsigman
-
-
-_note_ring_ids = count(1)       # the note rings' shared memory names (zynthian_engine_clap.note_ring_attach)
 
 
 class zynthian_engine_clap(zynthian_engine_jalv_base):
@@ -122,8 +118,9 @@ class zynthian_engine_clap(zynthian_engine_jalv_base):
         self.reports_note_ends = False
         self.note_end_counts = {"plugin": 0, "timeout": 0, "lost": 0, "dropped": 0, "bad": 0}
         self.clap_notes = None          # the plugin's notes entry (zynthian_clap.get_notes: --describe's "notes")
-        # The note ring (N3): {"name", "attached", "renderer", "slot"} while the expander writes one clapjack reads
-        # (attached: its "#NOTE> ring attached"), None; the memfd a (re)start passes (--notes-fd) until it started
+        # The note ring (N3): {"fd", "attached", "renderer", "slot"} while the expander writes one clapjack reads
+        # (attached: its "#NOTE> ring attached"; fd: the memfd, open until clapjack has it), None; the memfd a
+        # (re)start passes (--notes-fd) until it started
         self.note_ring = None
         self.note_ring_stats = {}
         self.automation_stats = {}
@@ -316,29 +313,25 @@ class zynthian_engine_clap(zynthian_engine_jalv_base):
         return "clap" in (notes.get("supported") or []) and self.clapjack_has_note_ring()
 
     def note_ring_attach(self):
-        """The note end target's expander gets a new note ring (zynmod makes it: a POSIX shared memory object, mapped
-        there), clapjack attaches it by name ("notes attach NAME"); the name goes once clapjack has it (or failed)"""
+        """The note end target's expander gets a new note ring (zynmod makes it: a memfd, mapped there), clapjack
+        attaches it through /proc ("notes attach /proc/PID/fd/N"); the fd stays open until clapjack has it (or
+        failed)"""
         target = self.note_end_target
         if target is None or not getattr(self, "proc", None) or not self.note_ring_wanted():
             return
         renderer, slot = target
         if not hasattr(renderer, "set_expander_note_ring"):
             return
-        name = f"/zynthian-notes-{os.getpid()}-{next(_note_ring_ids)}"
-        fd = renderer.note_ring_create(name)
+        fd = renderer.note_ring_create()
         if fd < 0:
             logging.warning(f"clapjack {self.jackname}: can't make a note ring ({fd}) => per-note expression as MPE")
             return
-        try:
-            res = renderer.set_expander_note_ring(slot, fd)
-        finally:
+        if renderer.set_expander_note_ring(slot, fd) != 0:
             os.close(fd)
-        if res != 0:
-            renderer.note_ring_unlink(name)
             logging.warning(f"clapjack {self.jackname}: the expander can't write a note ring => MPE")
             return
-        self.note_ring = {"name": name, "attached": False, "renderer": renderer, "slot": slot}
-        self.proc_cmd(f"notes attach {name}")
+        self.note_ring = {"fd": fd, "attached": False, "renderer": renderer, "slot": slot}
+        self.proc_cmd(f"notes attach /proc/{os.getpid()}/fd/{fd}")
 
     def note_ring_detach(self):
         """No more expander: clapjack gives its cursor back, NOTE_RING_DETACH_DELAY later (the expander's last note
@@ -347,7 +340,7 @@ class zynthian_engine_clap(zynthian_engine_jalv_base):
         self.note_ring = None
         if ring is None:
             return
-        self._note_ring_unlink(ring)
+        self._note_ring_close(ring)
 
         def detach():
             if self.note_ring is None and getattr(self, "proc", None):
@@ -356,22 +349,25 @@ class zynthian_engine_clap(zynthian_engine_jalv_base):
         timer.daemon = True
         timer.start()
 
-    def _note_ring_unlink(self, ring):
-        if ring and ring.get("name"):
-            ring["renderer"].note_ring_unlink(ring["name"])
-            ring["name"] = None
+    @staticmethod
+    def _note_ring_close(ring):
+        """The ring's memfd closed (clapjack has its own, or refused it; the expander keeps its mapping); once: the
+        pop is atomic, the parser thread and a detach may both come"""
+        fd = ring.pop("fd", None) if ring else None
+        if fd is not None:
+            os.close(fd)
 
     def proc_parse_ring(self, text):
-        """clapjack's "#NOTE> ring ..." lines: attached N (the name goes: clapjack has it open), error WHY (the
+        """clapjack's "#NOTE> ring ..." lines: attached N (the fd goes: clapjack has it open), error WHY (the
         expander plays MPE: its ring has no reader), detached, stats ..."""
         ring = getattr(self, "note_ring", None)
         if text.startswith("ring attached"):
             if ring is not None:
                 ring["attached"] = True
-                self._note_ring_unlink(ring)
+                self._note_ring_close(ring)
             logging.info(f"clapjack {self.jackname}: note ring attached ({text[14:].strip()} records)")
         elif text.startswith("ring error"):
-            self._note_ring_unlink(ring)
+            self._note_ring_close(ring)
             logging.warning(f"clapjack {self.jackname}: note ring refused ({text[11:].strip()}) => the expander plays"
                             " MPE")
         elif text.startswith("ring stats"):
@@ -382,6 +378,8 @@ class zynthian_engine_clap(zynthian_engine_jalv_base):
     def timed_automation_prepare(self):
         """Before clapjack (re)starts: also a note ring (a memfd, --notes-fd) when an expander plays it"""
         fds = super().timed_automation_prepare()
+        # (an attach the old clapjack didn't answer: its memfd goes)
+        self._note_ring_close(getattr(self, "note_ring", None))
         if "--notes-fd" in self.command:
             i = self.command.index("--notes-fd")
             del self.command[i:i + 2]
@@ -389,7 +387,7 @@ class zynthian_engine_clap(zynthian_engine_jalv_base):
         target = self.note_end_target
         if target is None or not self.note_ring_wanted() or not hasattr(target[0], "note_ring_create"):
             return fds
-        fd = target[0].note_ring_create(None)
+        fd = target[0].note_ring_create()
         if fd < 0:
             return fds
         self.command[-1:-1] = ["--notes-fd", str(fd)]
@@ -409,7 +407,7 @@ class zynthian_engine_clap(zynthian_engine_jalv_base):
         try:
             attached = output is not None and re.search(r"^#NOTE> ring attached", output, re.MULTILINE)
             if target is not None and attached and target[0].set_expander_note_ring(target[1], fd) == 0:
-                self.note_ring = {"name": None, "attached": True, "renderer": target[0], "slot": target[1]}
+                self.note_ring = {"fd": None, "attached": True, "renderer": target[0], "slot": target[1]}
                 logging.info(f"clapjack {self.jackname}: note ring attached at the start")
         finally:
             os.close(fd)

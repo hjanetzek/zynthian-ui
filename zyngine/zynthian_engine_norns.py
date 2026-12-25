@@ -310,8 +310,8 @@ class zynthian_engine_norns(zynthian_engine):
         hi = p["max"] if p["max"] is not None else 1.0
         lo = lo if math.isfinite(lo) else -cls.FINITE
         hi = hi if math.isfinite(hi) else cls.FINITE
-        opts = {"name": p["name"], "short_name": p["name"], "group_symbol": p["group"] or "params",
-                "group_name": p["group"] or "Params"}
+        section = p.get("section") or p["group"] or "Params"
+        opts = {"name": p["name"], "short_name": p["name"], "group_symbol": section, "group_name": section}
         kind = p["type"]
         if kind == "option" and p["options"]:
             n = len(p["options"])
@@ -327,24 +327,62 @@ class zynthian_engine_norns(zynthian_engine):
             opts["value_default"] = p["default"]
         return opts
 
+    UNNAMED = ("", "separator", "group")        # what norns calls a separator / group given no name
+
+    def sections(self, params):
+        """Each parameter's section name: norns' separators and groups aren't records, so a gap in the
+        parameters' index is where one began. A section norns names (its separator's or group's name) keeps
+        it (numbered when it comes again); an unnamed one is named after its parameters' common prefix
+        ("1vol", "1pan" -> "<script> 1"), else the script's name (numbered from the second such section)"""
+        script = os.path.splitext(os.path.basename(self.script or ""))[0] or "norns"
+        runs, prev = [], None
+        for p in params:
+            if prev is None or p["group"] != prev["group"] or p["index"] != prev["index"] + 1:
+                runs.append([])
+            runs[-1].append(p)
+            prev = p
+        names, used, unnamed = {}, {}, 0
+        for run in runs:
+            group = run[0]["group"]
+            if group.strip().lower() not in self.UNNAMED:
+                name = group
+            else:
+                unnamed += 1
+                prefix = os.path.commonprefix([q["name"].lower() for q in run]) if len(run) > 1 else ""
+                prefix = prefix.rstrip(" _-:.").strip()
+                if len(prefix) >= 3 and any(c.isalpha() for c in prefix):
+                    name = prefix
+                elif prefix:
+                    name = f"{script} {prefix}"
+                else:
+                    name = script if unnamed == 1 else f"{script} {unnamed}"
+            used[name] = used.get(name, 0) + 1
+            if used[name] > 1:
+                name = f"{name} {used[name]}"
+            for q in run:
+                names[id(q)] = name
+        return names
+
     def set_layout(self, params):
         """A new layout: the script's parameters of the kinds zynthian can turn, as controllers, in pages
-        of their group (four a page)"""
+        of their section (four a page)"""
         records = {}
         shown = []
+        mine = [p for p in params if p["owner"] == "script"]
+        names = self.sections(mine)
         for i, p in enumerate(params):
             if p["owner"] != "script" or p["type"] not in self.SHOWN_TYPES or not p["id"]:
                 continue
             if p["id"] in records:
                 continue
             records[p["id"]] = i
-            shown.append(p)
+            shown.append(dict(p, section=names.get(id(p))))
         self.params, self.records, self.texts = shown, records, {}
         self.gens = []
         self._ctrls = [[p["id"], dict(self.ctrl_options(p), value_text_fn=self.value_text)] for p in shown]
         screens, groups = [], {}
         for p in shown:
-            groups.setdefault(p["group"] or "Params", []).append(p["id"])
+            groups.setdefault(p["section"] or "Params", []).append(p["id"])
         for gname, syms in groups.items():
             for c in range(0, len(syms), 4):
                 screens.append([self.get_ctrl_screen_name(gname, c // 4), syms[c:c + 4]])

@@ -87,6 +87,7 @@ engine2class = {
     "AT": zynthian_engine_anton,
     "MC": zynthian_engine_midi_control,
     "PD": zynthian_engine_puredata,
+    "NR": zynthian_engine_norns,
     "MD": zynthian_engine_modui,
     "IR": zynthian_engine_inet_radio,
     "MI": zynthian_engine_audio_mixer,
@@ -150,6 +151,7 @@ engine2program = {
     "CP": "clapjack",
     "AE": "aeolus",
     "SL": "sooperlooper",
+    "NR": "norns-run",
     "PD": "pd",
     "IR": "vlc"
 }
@@ -162,7 +164,7 @@ engine2program = {
 class zynthian_chain_manager:
 
     engine_info = None
-    single_processor_engines = ["BF", "MD", "PT", "AE", "SL", "IR"]
+    single_processor_engines = ["BF", "MD", "PT", "AE", "SL", "IR", "NR"]
 
     def __init__(self, state_manager):
         """ Create an instance of a chain manager

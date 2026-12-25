@@ -47,6 +47,7 @@ __all__ = [
     "zynthian_engine_audio2midi",
     "zynthian_engine_audioplayer",
     "zynthian_engine_sooperlooper",
+    "zynthian_engine_norns",
     "zynthian_engine_inet_radio",
     "zynthian_engine_clippy",
     "zynthian_engine_sysex",
@@ -79,6 +80,7 @@ from zyngine.zynthian_engine_tempo import *
 from zyngine.zynthian_engine_audio2midi import *
 from zyngine.zynthian_engine_audioplayer import *
 from zyngine.zynthian_engine_sooperlooper import *
+from zyngine.zynthian_engine_norns import *
 from zyngine.zynthian_engine_inet_radio import *
 from zyngine.zynthian_engine_clippy import *
 from zyngine.zynthian_engine_sysex import *

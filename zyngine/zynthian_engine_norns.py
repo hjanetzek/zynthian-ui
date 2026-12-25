@@ -53,7 +53,8 @@ class zynthian_engine_norns(zynthian_engine):
     WS_URL = "ws://127.0.0.1:5555/"  # matron's REPL (maiden), nng's bus protocol over websocket
     WS_PROTOCOL = "bus.sp.nanomsg.org"
     PROGRAM = "norns-run"
-    CRONE = "crone"                  # the chain's audio
+    CRONE = "crone:(input|output)_[12]"   # the chain's audio: crone's main pair (3-6 are softcut's, SuperCollider's)
+    audio_jackclient = "crone"       # (the JACK client of the audio, for tools: the engine's JACK name is the MIDI)
     MIDI = "matron-midi:virtual"     # the chain's MIDI: "virtual in" (and "virtual out")
 
     home_dir = zynthian_engine.my_data_dir + "/norns"

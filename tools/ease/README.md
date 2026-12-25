@@ -21,6 +21,7 @@ when uv is installed, else `python3`).
 | `refactor_report.py [RANGE] \| --lost-upstream OLD NEW BRANCH` | which definitions moved where in a series (per commit, AST-matched); after a rebase, upstream changes lost in code our commits moved. Read-only. Text, `--html -o FILE`, `--tui` (needs textual). |
 | `hashrows.py FILE` | resolves zdiff3 conflicts in a working-tree file where ours differs from base only by remapped commit hashes (living docs during a rebase): ours minus the lines the commit removed (hashes normalised) plus the lines it added. Edits FILE. |
 | `conflict_map.py OLD_BASE NEW_BASE [OUR_TIP]` | for an upstream range: which of our commits (strand, feature) touch each upstream hunk, the inverse per strand, a conflict forecast per commit (`git merge-tree`), where moved code went. Read-only. See below. |
+| `nura-test-build.sh [TARGET] [--ui REF] [--zyncoder REF] [--anton REF] [--clapjack REF]` | not a history tool: builds Nura packages of zynthian-ui, zyncoder, anton-ctrl and clapjack from pushed commits in nura-builds CI (`packages.yml`, testing names by default, nothing published), downloads the run's artifact and installs it on a Nura device or VM (`-H`, `--vm`, …), recording the versions before; `--rollback` reinstalls them, `--no-install`, `--run RUN_ID`. Needs `gh`. |
 
 ## refactor_report.py
 

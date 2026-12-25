@@ -28,6 +28,7 @@ docs, memory notes and other sessions use their paths. Shared shell helpers (`co
 - `restart_ui.py`: the UI restart behind `sync_ui.sh -R`
 - `switch_ui.sh`: switch a device or VM (Arch or Nura) between the zynthian-ui packages, zyncoder with them
 - `device_update.sh`: check Nura devices for updates and apply them
+- `ease/nura-test-build.sh`: build Nura packages of zynthian-ui, zyncoder, anton-ctrl, clapjack from pushed commits in CI and install them on a device (before merging)
 - `zynctl.sh`: drive a UI over its websocket (CUIAs, screen state as text)
 - `zyninject.sh`: run a Python script inside the running zynthian
 - `show_screen.py`: (zyninject) show a screen

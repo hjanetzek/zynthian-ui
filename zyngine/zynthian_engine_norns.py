@@ -102,6 +102,7 @@ class zynthian_engine_norns(zynthian_engine):
         # the script's parameters (norns' PRMV block) as controllers
         self.params = []                        # the layout's parameters shown (script's), parse_prmv_layout dicts
         self.records = {}                       # symbol -> the record's index
+        self.steps = {}                         # symbol -> the parameter's step (norns' quantum), where it has one
         self.texts = {}                         # symbol -> (value, text) as norns gave it last
         self.gens = []                          # each record's gen last taken
         self.layout_frame = None
@@ -378,6 +379,7 @@ class zynthian_engine_norns(zynthian_engine):
             records[p["id"]] = i
             shown.append(dict(p, section=names.get(id(p))))
         self.params, self.records, self.texts = shown, records, {}
+        self.steps = {p["id"]: p["step"] for p in shown if p["step"] and math.isfinite(p["step"]) and p["step"] > 0}
         self.gens = []
         self._ctrls = [[p["id"], dict(self.ctrl_options(p), value_text_fn=self.value_text)] for p in shown]
         screens, groups = [], {}
@@ -430,9 +432,14 @@ class zynthian_engine_norns(zynthian_engine):
     def send_controller_value(self, zctrl):
         if zctrl.symbol not in self.records or not self.osc_server:
             return
-        value = zctrl.value
+        value = float(zctrl.value)
         if zctrl.is_trigger:
-            value = 1
-        self.osc_server.send(self.osc_target, f"/param/{zctrl.symbol}", ("f", float(value)))
+            value = 1.0
+        else:
+            step = self.steps.get(zctrl.symbol)
+            if step:
+                value = round(value / step) * step     # (the parameter's own steps: no float noise in its text)
+            value = round(value, 9)
+        self.osc_server.send(self.osc_target, f"/param/{zctrl.symbol}", ("d", value))   # (a double: norns' numbers are)
 
 # ******************************************************************************

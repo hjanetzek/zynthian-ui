@@ -150,6 +150,7 @@ class ZynUI(QObject, zynthian_websocket_feedback):
     canGoBackChanged = Signal()     # (also with every currentScreenChanged)
     statusChanged = Signal()
     busyChanged = Signal()
+    loadingChanged = Signal()
     startedChanged = Signal()
     altModeChanged = Signal()
     keypadDockedChanged = Signal()
@@ -241,6 +242,7 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         self._busy_message = ""
         self._busy_progress = None
         self._busy_details = ""
+        self._loading = ""
         self._status = {}
         self._cuia_thread = None
         self._osc_server = None
@@ -467,6 +469,11 @@ class ZynUI(QObject, zynthian_websocket_feedback):
     def busy(self):
         return self._busy
 
+    @Property(str, notify=loadingChanged)
+    def loading(self):
+        """What engines still load after they started (engine.get_loading): "" when nothing"""
+        return self._loading
+
     @Property(str, notify=busyChanged)
     def busyMessage(self):
         return self._busy_message
@@ -489,6 +496,21 @@ class ZynUI(QObject, zynthian_websocket_feedback):
     def altMode(self):
         return self.alt_mode
 
+    def _engines_loading(self):
+        """The processors' engines still loading: "<name>: <what>", "+ n more" for the others"""
+        texts = []
+        try:
+            for proc in self.state_manager.chain_manager.get_processors():
+                eng = proc.engine
+                what = eng.get_loading(proc) if eng is not None else None
+                if what:
+                    texts.append(f"{proc.get_name()}: {what}")
+        except Exception as e:
+            logging.debug(f"engines' loading state => {e}")
+        if not texts:
+            return ""
+        return texts[0] + (f" (+{len(texts) - 1})" if len(texts) > 1 else "")
+
     def _poll_status(self):
         sm = self.state_manager
         busy = sm.is_busy()
@@ -500,6 +522,10 @@ class ZynUI(QObject, zynthian_websocket_feedback):
             # A task with counted steps (snapshot loading): its title instead of the messages of
             # the single steps (adding chain, processor, ...), which changed back and forth
             message = progress[0]
+        loading = self._engines_loading()
+        if loading != self._loading:
+            self._loading = loading
+            self.loadingChanged.emit()
         if busy != self._busy or message != self._busy_message or progress != self._busy_progress \
                 or details != self._busy_details:
             self._busy = busy
@@ -1738,8 +1764,8 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         called with (chain_id, processor) when done, instead of showing the processor"""
         if status is not None:
             self.chain_edit.start(status)
-        step, result = self.chain_edit.next_step()
-        self._modify_chain_step(step, result)
+        # (its work, starting engines and plugins, off the GUI thread: the busy overlay is drawn meanwhile)
+        self.run_background(self.chain_edit.next_step, lambda r: self._modify_chain_step(*r))
 
     def _modify_chain_step(self, step, result):
         if step == "confirm":

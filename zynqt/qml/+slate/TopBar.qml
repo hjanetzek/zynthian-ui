@@ -42,7 +42,7 @@ Rectangle {
     readonly property bool inverted: barState.inverted && Theme.titleInverted
     Rectangle {
         anchors.left: viewButton.right
-        anchors.right: mpeButton.left
+        anchors.right: loadingIndicator.left
         anchors.rightMargin: Math.floor(0.36 * root.height)   // Tk's title canvas
         height: parent.height
         visible: root.inverted
@@ -64,7 +64,7 @@ Rectangle {
         objectName: "topBarTitle"
         anchors.left: viewButton.right
         anchors.leftMargin: viewButton.shown ? Math.round(root.endPad / 2) : root.endPad
-        anchors.right: mpeButton.left
+        anchors.right: loadingIndicator.left
         // Tk's title canvas ends status_lpad (0.36 of the top bar's height) before the status area
         anchors.rightMargin: Math.floor(0.36 * root.height)
         anchors.top: parent.top
@@ -79,7 +79,16 @@ Rectangle {
         anchors.left: viewButton.right
         anchors.top: parent.top
         anchors.bottom: parent.bottom
+        anchors.right: loadingIndicator.left
+    }
+
+    // What engines still load after they started (shared): left of the MPE button, the title gives way
+    TopBarLoading {
+        id: loadingIndicator
         anchors.right: mpeButton.left
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        maxWidth: Math.round(0.3 * root.width)
     }
 
     // MPE input here (shared, zyn.mpeInput): the MPE keygrid to this chain only; none: no width

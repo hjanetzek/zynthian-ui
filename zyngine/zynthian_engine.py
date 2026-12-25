@@ -369,6 +369,12 @@ class zynthian_engine(zynthian_basic_engine):
     # Custom GUI widgets
     # ---------------------------------------------------------------------------
 
+    def get_loading(self, processor=None):
+        """What the engine is still loading after it started (a UI shows it without blocking): a short
+        text ("starting SuperCollider", "loading cranes"), or None when it is ready. Engines that load
+        in their start / add_processor (the busy overlay covers those) return None"""
+        return None
+
     def get_pref_key(self):
         """Key of this engine in the engine preferences (zynthian_engine_prefs), the same for all its instances"""
         return type(self).__name__

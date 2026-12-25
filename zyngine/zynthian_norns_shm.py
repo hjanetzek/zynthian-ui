@@ -43,11 +43,12 @@ VERSION = 1
 SIZE = 100456                   # the whole file, version 1's first blocks
 SIZE_PRMV = 280712              # with the parameters block (PRMV, features bit 6), added after them
 SIZE_SCRIPT = 281760            # with the running script's block (SCRP, features bit 7), after PRMV
+SIZE_DLIST = 543952             # with the screen as a display list (DLST, features bit 8), after SCRP
 ALIVE_MS = 2000                 # no heartbeat for this long: norns is gone (or hangs)
 SCREEN_W, SCREEN_H = 128, 64
 FOLLOWS = 24                    # 0-15 CC knobs 1-16, 16 X, 17 Y (0-16383), 18-23 X/Y slot amounts (0-100)
 
-F_SCREEN, F_GRID, F_ARC, F_FOLLOW, F_HOME, F_PARAMS, F_PRMV, F_SCRIPT = (1 << i for i in range(8))
+F_SCREEN, F_GRID, F_ARC, F_FOLLOW, F_HOME, F_PARAMS, F_PRMV, F_SCRIPT, F_DLIST = (1 << i for i in range(9))
 
 # header: magic version seq size features reader instance instance_id pid reserved0 heartbeat_ms
 HDR = struct.Struct("<10IQ")
@@ -73,6 +74,12 @@ PRMV_REC = struct.Struct("<IId32s")
 SCRIPT = (280712, 0x50524353)
 SCRIPT_SIZE = SIZE_SCRIPT - SCRIPT[0]
 SCRIPT_NONE, SCRIPT_LOADING, SCRIPT_RUNNING, SCRIPT_ERROR = range(4)
+# "DLST": norns' screen as a display list ("ND" format, norns' linux/display-list.md), double buffered with
+# its own seq: u32 seq @+16 (odd while the writer flips), which @+20, length[2] @+24, generation[2] @+32,
+# then buf[2][131072] @+48
+DLIST = (281760, 0x54534C44)
+DLIST_SEQ = DLIST[0] + 16
+DLIST_BUF, DLIST_BYTES = DLIST[0] + 48, 131072
 PRMV_TYPES = ("number", "option", "control", "taper", "binary", "trigger", "file", "text")
 
 SCREEN_PIX_OFF, SCREEN_PIX_SIZE = SCREEN[0] + 280, SCREEN_W * SCREEN_H * 4
@@ -207,7 +214,7 @@ class NornsShm:
             self.close()
             if st.st_size < SIZE:
                 return False, False
-            size = next(n for n in (SIZE_SCRIPT, SIZE_PRMV, SIZE) if st.st_size >= n)
+            size = next(n for n in (SIZE_DLIST, SIZE_SCRIPT, SIZE_PRMV, SIZE) if st.st_size >= n)
             try:
                 # read-write for the reader word only; never a link put in the file's place
                 fd = os.open(path, os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW)
@@ -372,6 +379,34 @@ class NornsShm:
             return data[off:off + 512].split(b"\0", 1)[0].decode("utf-8", "replace")
         return {"frame": BLOCK_HEAD.unpack_from(data, 0)[3], "state": struct.unpack_from("<I", data, 16)[0],
                 "path": text(24), "real_path": text(536)}
+
+    def dlist_generation(self):
+        """The newest display list's generation (no copy: to see whether it moved), or None"""
+        if self.mm is None or len(self.mm) < SIZE_DLIST or not self.has(F_DLIST):
+            return None
+        which = struct.unpack_from("<I", self.mm, DLIST_SEQ + 4)[0] & 1
+        return struct.unpack_from("<I", self.mm, DLIST_SEQ + 16 + 4 * which)[0]
+
+    def read_dlist(self):
+        """The newest display list: (generation, bytes), or None (none yet, no block)"""
+        if self.dlist_generation() is None:
+            return None
+        mm = self.mm
+        for _ in range(1000):
+            s1 = struct.unpack_from("<I", mm, DLIST_SEQ)[0]
+            if s1 & 1:
+                time.sleep(0)
+                continue
+            which, len0, len1, gen0, gen1 = struct.unpack_from("<5I", mm, DLIST_SEQ + 4)
+            which &= 1
+            length = (len0, len1)[which]
+            if length > DLIST_BYTES:
+                return None
+            start = DLIST_BUF + which * DLIST_BYTES
+            data = mm[start:start + length]
+            if struct.unpack_from("<I", mm, DLIST_SEQ)[0] == s1:
+                return ((gen0, gen1)[which], data) if length else None
+        return None
 
     def show(self):
         """This reader shows the screen: call it at least once a second while it does"""

@@ -54,21 +54,26 @@ def node(rt, sym):
     return next(n for n in rt.nodes if n.props.get("sym") == sym)
 
 
-def test_bgrx_to_rgb():
-    assert W.bgrx_to_rgb(bytes([1, 2, 3, 0xFF, 4, 5, 6, 0])) == bytes([3, 2, 1, 6, 5, 4])
+ND_FRAME = (struct.pack("<2sBBHHIHH", b"ND", 1, 16, 128, 64, 3, 0, 0)
+            + struct.pack("<HHI", 0x04, 0, 0)                                   # CLEAR
+            + struct.pack("<HHII", 0x05, 0, 4, 15)                              # LEVEL 15
+            + struct.pack("<HHI4f", 0x14, 0, 16, 0, 0, 64, 32) + struct.pack("<HHI", 0x21, 0, 0))   # RECT, FILL
 
 
-def test_screen_from_the_shared_memory(norns):
-    px = bytearray(ns.SCREEN_PIX_SIZE)
-    px[0:4] = bytes([0x10, 0x20, 0x30, 0])
-    norns.block(ns.SCREEN, 280, bytes(px))
+def test_screen_from_the_display_list(norns):
+    norns.block(ns.HOME, 16, b"/tmp/no-such-norns\0")
+    norns.dlist(ND_FRAME, 9)
     rt, host, eng = make()
     assert rt.w.alive
-    rgb, w, h, seq = rt.w.screen()
-    assert (w, h) == (128, 64) and rgb[:3] == bytes([0x30, 0x20, 0x10]) and len(rgb) == 128 * 64 * 3
-    assert rt.w.screen()[3] == seq                      # nothing new: the same picture
-    norns.block(ns.SCREEN, 280, bytes(ns.SCREEN_PIX_SIZE))
-    assert rt.w.screen()[3] == seq + 1
+    assert rt.w.screen() == (9, ND_FRAME)
+    assert rt.w.fonts == "/tmp/no-such-norns/norns/resources"
+    norns.dlist(ND_FRAME + b"", 10)
+    assert rt.w.screen()[0] == 10
+    host.clock.advance(0.2)
+    rt.poll()
+    rt.tick()
+    n = next(x for x in rt.nodes if x.kind == "displaylist")
+    assert any(it[0] == "polygon" for it in (rt.drawings.get(n.id) or []))
 
 
 def test_shown_bumps_the_reader_word(norns):

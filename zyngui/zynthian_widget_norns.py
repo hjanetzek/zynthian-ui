@@ -16,15 +16,15 @@
 # General Public License see the LICENSE.txt file.
 #
 # ******************************************************************************
-"""norns' face: its screen (128 x 64, from the shared memory norns publishes itself in), keys K1-K3
+"""norns' face: its screen (norns' display list from the shared memory it publishes itself in, drawn
+sharp at any size; uniwidgets API 0.11), keys K1-K3
 and encoders E1-E3, as a uniwidgets declaration (zynthian's Tk and Qt UIs from one file); and as
 the norns window on a desktop has them, a virtual grid (GRID) and arc (ARC).
 
 The keys and encoders are virtual controllers (zw.Virtual) that send norns' OSC through the engine
 (/remote/key, /remote/enc): a touch presses a key while the finger holds it, a drag turns an
 encoder, and zynthian's knobs turn E1-E3 (the encoder group). The screen is copied only when norns
-drew a new one, and norns copies it into the file at its full rate only while this widget shows it
-(the reader word).
+drew a new one.
 
 GRID: norns' virtual grid, plugged in while the tab shows (remote_protocol.h SN_GRID_PLUG, said
 again every second; norns lets go of it when that stops, e.g. while the widget is hidden), its lights from the shared memory's GRID block, every finger pressing its own
@@ -40,22 +40,13 @@ from zyngine import zynthian_norns_shm as nshm
 # remote_protocol.h's sn_control_t kinds (the engine sends them by UDP)
 SN_GRID_KEY, SN_GRID_PLUG, SN_ARC_ENC, SN_ARC_KEY, SN_ARC_PLUG = 8, 9, 10, 11, 12
 
-API = (0, 8)
+API = (0, 11)                   # (norns' "ND" display lists in zw.DisplayList)
 
 ENC_RANGE = 128                 # the encoders' virtual values wrap in 0..127: the change is the turn
 ARC_TICKS = 16                  # an arc ring's ticks a detent (1024 to the turn: one of its 64 lights)
 PLUG_S = 1.0                    # a plugged grid / arc is said again this often
 VIEWS = ["SCREEN", "GRID", "ARC"]
 GRID_SIZES = ["64", "128", "256"]
-
-
-def bgrx_to_rgb(px):
-    """norns' pixels (u32 0xXXrrggbb: bytes b, g, r, x) as RGB888"""
-    out = bytearray(len(px) // 4 * 3)
-    out[0::3] = px[2::4]
-    out[1::3] = px[1::4]
-    out[2::3] = px[0::4]
-    return bytes(out)
 
 
 class Norns(zw.Widget):
@@ -69,9 +60,8 @@ class Norns(zw.Widget):
     def __init__(self):
         self.shm = nshm.NornsShm()
         self.alive = False
-        self.frame = None           # the screen frame last converted
-        self.rgb = None
-        self.seq = 0                # moves with every new picture (zw.Image redraws on it)
+        self.dlist = None           # (generation, bytes) of the screen's display list last read
+        self.fonts = None           # the font folder registered (norns' resources)
         self.enc_last = [0, 0, 0]
         self.keys_down = set()
         self.arc_last = [0, 0, 0, 0]
@@ -174,17 +164,21 @@ class Norns(zw.Widget):
         self.plug(now)
 
     def screen(self):
-        """zw.Image's source: (rgb, 128, 64, seq), or None without a running norns"""
+        """zw.DisplayList's source: (generation, the screen's ND display list), or None without a running
+        norns; copied only when norns drew a new one"""
         if not self.alive:
             return None
-        fr = self.shm.frame(nshm.SCREEN)
-        if fr != self.frame or self.rgb is None:
-            got = self.shm.read_screen()
+        if self.fonts is None:
+            home = self.shm.read_home()
+            if home:
+                self.fonts = f"{home}/norns/resources"        # (NORNS_HOME/norns: norns' share folder)
+                zw.register_fonts(self.fonts)
+        gen = self.shm.dlist_generation()
+        if gen is not None and (self.dlist is None or self.dlist[0] != gen):
+            got = self.shm.read_dlist()
             if got is not None:
-                self.frame = fr
-                self.rgb = bgrx_to_rgb(got[1])
-                self.seq += 1
-        return (self.rgb, nshm.SCREEN_W, nshm.SCREEN_H, self.seq) if self.rgb else None
+                self.dlist = (got[0], bytes(got[1]))
+        return self.dlist
 
     def grid(self):
         """The GRID block (cols, rows, intensity, level), or None"""
@@ -298,7 +292,7 @@ class Norns(zw.Widget):
             return zw.Encoder(f"e{n}", label=f"E{n}", group="enc")
 
         return zw.Free(590, 400,
-                       zw.Place(zw.Image(self.screen, fps=30, label="norns is starting..."), 39, 0, 512, 256),
+                       zw.Place(zw.DisplayList(self.screen, fps=30, fit="aspect", bg="background"), 39, 0, 512, 256),
                        zw.Place(key(1), 24, 270, 80, 80),
                        zw.Place(enc(1), 120, 262, 100, 100),
                        zw.Place(key(2), 262, 300, 80, 80),

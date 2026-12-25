@@ -21,7 +21,7 @@ class FakeNorns:
         self.instance = instance
         self.prmv = prmv
         with open(self.path, "wb") as f:
-            f.write(b"\0" * (ns.SIZE_SCRIPT if prmv else ns.SIZE))
+            f.write(b"\0" * (ns.SIZE_DLIST if prmv else ns.SIZE))
         os.chmod(self.path, 0o600)
         self.f = open(self.path, "r+b")
         self.seq = 0
@@ -45,8 +45,8 @@ class FakeNorns:
     def start(self, instance_id, pid=None):
         self.instance_id = instance_id
         self.begin()
-        self.put(0, struct.pack("<6I", ns.MAGIC, ns.VERSION, self.seq, ns.SIZE_SCRIPT if self.prmv else ns.SIZE,
-                                0xFF if self.prmv else 0x3F, 0))
+        self.put(0, struct.pack("<6I", ns.MAGIC, ns.VERSION, self.seq, ns.SIZE_DLIST if self.prmv else ns.SIZE,
+                                0x1FF if self.prmv else 0x3F, 0))
         self.put(24, struct.pack("<4I", self.instance, instance_id, os.getpid() if pid is None else pid, 0))   # (state 0: starting)
         self.beat()
         for block, size in ((ns.SCREEN, 33048), (ns.GRID, ns.GRID_SIZE), (ns.ARC, ns.ARC_SIZE),
@@ -83,6 +83,21 @@ class FakeNorns:
         self.put(ns.SCRIPT[0] + 16, struct.pack("<II", state, 0) + path.encode().ljust(512, b"\0")
                  + real.encode().ljust(512, b"\0"))
         self.end()
+
+    def dlist(self, data, gen):
+        """A new screen display list into the other buffer, flipped between two seq increments"""
+        seq, which = struct.unpack("<2I", self.read(ns.DLIST_SEQ, 8))
+        w = 1 - (which & 1)
+        self.put(ns.DLIST_BUF + w * ns.DLIST_BYTES, data)
+        self.put(ns.DLIST_SEQ, struct.pack("<I", seq + 1))
+        self.put(ns.DLIST_SEQ + 4, struct.pack("<I", w))
+        self.put(ns.DLIST_SEQ + 8 + 4 * w, struct.pack("<I", len(data)))
+        self.put(ns.DLIST_SEQ + 16 + 4 * w, struct.pack("<I", gen))
+        self.put(ns.DLIST_SEQ, struct.pack("<I", seq + 2))
+
+    def read(self, off, n):
+        self.f.seek(off)
+        return self.f.read(n)
 
     def set_state(self, state):
         """The header's state word: 0 starting, 1 ready, 2 failed"""
@@ -156,6 +171,16 @@ def test_script_block(fake):
     fake.script(ns.SCRIPT_RUNNING, "/home/we/dust/code/x/x.lua", "/h/norns/dust/code/x/x.lua")
     s = r.read_script()
     assert s == {"frame": 1, "state": 2, "path": "/home/we/dust/code/x/x.lua", "real_path": "/h/norns/dust/code/x/x.lua"}
+
+
+def test_dlist_double_buffer(fake):
+    r = ns.NornsShm()
+    attach(r)
+    assert r.read_dlist() is None and r.dlist_generation() == 0
+    fake.dlist(b"ND-one", 5)
+    assert r.dlist_generation() == 5 and r.read_dlist() == (5, b"ND-one")
+    fake.dlist(b"ND-second", 6)
+    assert r.read_dlist() == (6, b"ND-second")
 
 
 def test_missing_and_short(tmp_path, monkeypatch):
@@ -291,7 +316,7 @@ def test_c_reader_agrees(fake, tmp_path):
     assert "home: /home/we" in out
     assert re.search(r"grid: 8x8 \(frame 1\)", out)
     assert re.search(r"knob list: %d bytes \(frame 1\)" % len(t), out)
-    assert "features 0xff" in out
+    assert "features 0x1ff" in out
     fake.layout(LAYOUT)
     fake.value(1, 1200.0, "1200.0 Hz", gen=7)
     out = subprocess.run([PEEK, "--params"], capture_output=True, text=True, timeout=10,

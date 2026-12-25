@@ -373,3 +373,79 @@ def test_bad_areas_are_refused(offline):
         assert r.add_tpi_target(5, 0, linear_map(0.0, 1.0), 0.0, 0) < 0   # no such area
     finally:
         os.close(fd)
+
+
+# ---------------------------------------------------------------------------
+# TPI_MOD (N3): a CLAP parameter marked modulatable gets offsets around its own value
+# ---------------------------------------------------------------------------
+
+MOD = 4
+
+
+def test_a_modulation_target_writes_offsets_around_the_base(offline, jalv):
+    """ZYNMOD_TPI_MOD (clapjack: PARAM_MOD for a parameter marked "modulatable"): per cycle a MOD of the offset at
+    the first frame and a MOD ramped to the last one (as SET and RAMP), the value minus the base (the parameter's own
+    value, which stays); a new base: the offsets follow it; removed: a RELEASE only (the offset back to 0, no SET)"""
+    r = offline
+    area, s, t, b = identity(r, jalv, edge=1, control=3, flags=zynmod.TPI_MOD)
+    r.set_base(t, 100.0)
+    x = np.arange(0, 256, dtype=np.float32) + 1000
+    recs = run(r, jalv, s, x, 256)
+    # (the value: base + the source through depth 1, clamped to the range; the offset: that minus the base)
+    assert [e["kind"] for e in recs] == [MOD, MOD]
+    assert recs[0]["value"] == np.float32(x[0] + 100.0 - 100.0) and recs[0]["dur_us"] == 0
+    assert recs[1]["value"] == np.float32(x[-1]) and recs[1]["dur_us"] == int(255 * 1e6 / RATE + 0.5)
+    assert all(e["target"] == 3 and e["flags"] == FRAMES for e in recs)
+    # no SET, RAMP or LOG ever
+    for k in range(1, 4):
+        x = np.arange(k * 256, k * 256 + 256, dtype=np.float32) + 1000
+        recs = run(r, jalv, s, x, 256)
+        assert recs and all(e["kind"] == MOD for e in recs)
+    r.remove_target(t)
+    r.commit()
+    recs = run(r, jalv, s, x, 256)
+    assert [(e["kind"], e["target"]) for e in recs] == [(RELEASE, 3)]
+
+
+def test_a_modulation_target_of_a_discrete_parameter(offline, jalv):
+    """A stepped modulatable parameter: MODs (no ramp) at the frames its offset changes"""
+    r = offline
+    area, s, t, b = identity(r, jalv, edge=1, control=0, flags=zynmod.TPI_MOD | zynmod.TPI_DISCRETE)
+    r.set_base(t, 10.0)
+    x = np.full(256, 5.0, dtype=np.float32)
+    x[100:] = 7.0
+    recs = run(r, jalv, s, x, 256)
+    assert [(e["kind"], e["t"], e["value"], e["dur_us"]) for e in recs] == [(MOD, 0, 5.0, 0), (MOD, 100, 7.0, 0)]
+
+
+def test_lv2_and_plain_clap_targets_keep_values(offline, jalv):
+    """Without the flag (an LV2 control, a CLAP parameter not marked modulatable): SET and RAMP values as before"""
+    r = offline
+    area, s, t, b = identity(r, jalv, edge=1, control=1)
+    r.set_base(t, 100.0)
+    x = np.arange(0, 256, dtype=np.float32) + 1000
+    recs = run(r, jalv, s, x, 256)
+    assert [e["kind"] for e in recs] == [SET, RAMP] and recs[0]["value"] == np.float32(x[0] + 100.0)
+
+
+class _Z:
+    """A controller as tpi_flags_of reads it"""
+
+    def __init__(self, clap_param=None, **kw):
+        self.is_toggle = self.is_integer = self.is_logarithmic = False
+        self.ticks = self.labels = None
+        self.value_min = 0.0
+        if clap_param is not None:
+            self.clap_param = clap_param
+        self.__dict__.update(kw)
+
+
+def test_the_flag_comes_from_the_parameters_modulatable_mark():
+    """TPI_MOD only for a CLAP parameter clapjack marks "modulatable" (its #PAR> / --describe line): not for one
+    without the mark, an LV2 controller (no clap_param), and with the other flags as they were"""
+    assert zynmod.tpi_flags_of(_Z({"modulatable": True})) == zynmod.TPI_MOD
+    assert zynmod.tpi_flags_of(_Z({"modulatable": True}, is_integer=True)) == zynmod.TPI_MOD | zynmod.TPI_DISCRETE
+    assert zynmod.tpi_flags_of(_Z({"modulatable": False})) == 0
+    assert zynmod.tpi_flags_of(_Z({})) == 0
+    assert zynmod.tpi_flags_of(_Z()) == 0
+    assert zynmod.tpi_flags_of(_Z(is_logarithmic=True, value_min=20.0)) == zynmod.TPI_LOG

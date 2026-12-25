@@ -51,7 +51,7 @@ extern "C" {
 #endif
 
 /* The ABI version the Python wrapper checks (zynmod.py ZYNMOD_VERSION) */
-#define ZYNMOD_VERSION 18
+#define ZYNMOD_VERSION 19
 
 /* Limits (all memory is allocated before the callback uses it) */
 #define ZYNMOD_MAX_SOURCES 128  /* source slots: 0..ZYNMOD_MAX_CV_IN-1 CV inputs, the others ZM outputs (96: eight
@@ -281,7 +281,10 @@ typedef struct {
 /* A ring target's flags (zynmod_target_tpi) */
 enum {
     ZYNMOD_TPI_LOG = 1,         /* ramps geometric (TPI_LOG: a logarithmic controller with min > 0) */
-    ZYNMOD_TPI_DISCRETE = 2     /* SETs at the frames the value changes, no ramps (toggles, ticks, integers) */
+    ZYNMOD_TPI_DISCRETE = 2,    /* SETs at the frames the value changes, no ramps (toggles, ticks, integers) */
+    ZYNMOD_TPI_MOD = 4          /* TPI_MOD records: the offset of the value from the base (a CLAP parameter marked
+                                   modulatable: PARAM_MOD around its own value, which stays), not SET / RAMP values;
+                                   a removed target gets a RELEASE only (the offset back to 0) */
 };
 
 /* A target's value mapping: the controller's range and kind (Python's zynmod.map_of) */

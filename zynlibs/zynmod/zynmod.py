@@ -33,7 +33,7 @@ import ctypes
 import logging
 
 # zynmod.h
-ZYNMOD_VERSION = 18
+ZYNMOD_VERSION = 19
 MAX_SOURCES = 128
 MAX_CV_IN = 32
 MAX_ZM = 32
@@ -48,6 +48,7 @@ TPI_STALL_MS = 100
 # Ring targets (zynmod_target_tpi)
 TPI_LOG = 1         # ramps geometric
 TPI_DISCRETE = 2    # SETs at the frames of change, no ramps
+TPI_MOD = 4         # TPI_MOD offsets from the base (a CLAP parameter marked modulatable: PARAM_MOD), not values
 # MPE expanders (docs/zynmod.md "MPE expander")
 MAX_EXPANDERS = 4
 MPE_MAX_VOICES = 15
@@ -541,6 +542,9 @@ def tpi_flags_of(zctrl):
     """A ring target's flags, as the modulation tick's records have them (ModulationManager._ring_records):
     discrete (toggles, ticks, labels, integers: SETs only), logarithmic with min > 0 (geometric ramps)"""
     flags = 0
+    # (a CLAP parameter the plugin marks modulatable, clapjack's "modulatable": its PARAM_MOD, TPI_MOD)
+    if (getattr(zctrl, "clap_param", None) or {}).get("modulatable"):
+        flags |= TPI_MOD
     if zctrl.is_toggle or zctrl.ticks or zctrl.labels or zctrl.is_integer:
         flags |= TPI_DISCRETE
     elif zctrl.is_logarithmic and zctrl.value_min is not None and zctrl.value_min > 0:

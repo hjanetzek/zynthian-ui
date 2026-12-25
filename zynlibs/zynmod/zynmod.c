@@ -386,6 +386,7 @@ typedef struct {
     /* ring targets: what the jalv has (held: the last record's end value), this cycle's values */
     double held;
     int held_valid;
+    double held_off;          /* ZYNMOD_TPI_MOD: the base the last offsets were taken from */
     int64_t settle;           /* frames left with records every cycle (a new target) */
     double c_first, c_last, prev;
     uint32_t n_steps;
@@ -1069,8 +1070,10 @@ static void release_removed(const table* old, const table* t, uint32_t f0, uint3
             const rt_tgt_state* st = &rt_tgt[tg->slot];
             if (kept || st->epoch != tg->epoch)
                 continue;
+            /* (a modulation target: its RELEASE ends the offset, the value was never changed) */
             double base = tg->n_set && st->have ? st->base : ad_load(&base_v[tg->slot]);
-            rec_add(&n, f, 0, TPI_SET, 0, tg->control, (float)base, 0);
+            if (!(tg->tflags & ZYNMOD_TPI_MOD))
+                rec_add(&n, f, 0, TPI_SET, 0, tg->control, (float)base, 0);
             rec_add(&n, f, 0, TPI_RELEASE, 0, tg->control, 0.0f, 0);
         }
         rec_flush(ar, n);
@@ -1123,18 +1126,24 @@ static void write_area(const table* t, const t_area* ar, uint32_t f0, uint32_t n
         if (tg->control >= ntg)
             continue;   /* not a control of this reader */
         int force = resend || st->settle > 0 || !st->held_valid;
+        /* a modulation target (ZYNMOD_TPI_MOD: CLAP's PARAM_MOD): the offsets from the parameter's own value (the
+           base), a MOD at the first frame and one ramped to the last (as SET and RAMP), the value left alone */
+        int mod = (tg->tflags & ZYNMOD_TPI_MOD) != 0;
+        uint16_t kset = mod ? TPI_MOD : TPI_SET;
+        double off = mod ? ad_load(&base_v[tg->slot]) : 0.0;
         if (tg->tflags & ZYNMOD_TPI_DISCRETE) {
             if (force)
-                rec_add(&n, f, 0, TPI_SET, 0, tg->control, (float)st->c_first, 0);
+                rec_add(&n, f, 0, kset, 0, tg->control, (float)(st->c_first - off), 0);
             for (uint32_t i = 0; i < st->n_steps; ++i)
                 if (!force || st->step_frame[i] > 0)
-                    rec_add(&n, f, (int32_t)st->step_frame[i], TPI_SET, 0, tg->control, (float)st->step_val[i], 0);
-        } else if (force || st->c_first != st->held || st->c_last != st->c_first) {
-            rec_add(&n, f, 0, TPI_SET, 0, tg->control, (float)st->c_first, 0);
+                    rec_add(&n, f, (int32_t)st->step_frame[i], kset, 0, tg->control, (float)(st->step_val[i] - off), 0);
+        } else if (force || st->c_first != st->held || st->c_last != st->c_first || (mod && off != st->held_off)) {
+            rec_add(&n, f, 0, kset, 0, tg->control, (float)(st->c_first - off), 0);
             if (st->c_last != st->c_first && dur_us)
-                rec_add(&n, f, 0, TPI_RAMP, (tg->tflags & ZYNMOD_TPI_LOG) ? TPI_LOG : 0, tg->control,
-                        (float)st->c_last, dur_us);
+                rec_add(&n, f, 0, mod ? TPI_MOD : TPI_RAMP, (!mod && (tg->tflags & ZYNMOD_TPI_LOG)) ? TPI_LOG : 0,
+                        tg->control, (float)(st->c_last - off), dur_us);
         }
+        st->held_off = off;
         st->held = st->c_last;
         st->held_valid = 1;
         if (st->settle > 0)
@@ -3161,7 +3170,8 @@ static void release_all_locked(void) {
             if (st->epoch != tg->epoch)
                 continue;
             double base = tg->n_set && st->have ? st->base : ad_load(&base_v[tg->slot]);
-            rec_add(&n, 0, 0, TPI_SET, 0, tg->control, (float)base, 0);
+            if (!(tg->tflags & ZYNMOD_TPI_MOD))
+                rec_add(&n, 0, 0, TPI_SET, 0, tg->control, (float)base, 0);
             rec_add(&n, 0, 0, TPI_RELEASE, 0, tg->control, 0.0f, 0);
         }
         for (int i = 0; i < n; ++i)

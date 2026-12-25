@@ -1,21 +1,20 @@
-title: The expander plays a CLAP synth through its note ring (N3) - notes, per-note expression and PARAMs by id
+title: The expander plays a CLAP synth through its note ring (N3) - per-note pitch and PARAM_MOD heard at the plugin
 description: |
-  Surge XT as a CLAP plugin (clapjack; its note port takes CLAP notes), per-note modulation with 4 voices
-  (docs/zynmod.md "The CLAP output mode", docs/clap-engine.md "The note ring"). The CLAP engine makes the
-  expander's note ring and clapjack attaches it ("notes attach NAME"): the expander writes its notes, its voices'
-  pitch, pressure and timbre (UMP records) and its per-voice parameter target (PARAM records: A Filter 1 Cutoff,
-  per-note modulatable) there by note id, each after its note on; its port keeps the notes (the graph's order) but
-  no per-voice expression. Per voice: an LFO (4 Hz, retriggered) on MPE pitch (+-3 semitones), the note's velocity
-  on MPE pressure and on the cutoff (+0.3 at velocity 127), the note's gate on MPE timbre.
-  Two overlapping notes (C4 0.5-1.5 s, E4 0.8-1.8 s) and two more (G4, C5) one after the other.
-  Expected: 4 notes on the expander's output, closed; the ring live; its records: 8 notes (on and off), at least 3
-  expression records per note (at its note on), PARAM records, none dropped; clapjack took its notes from the ring
-  (its JACK note ons and offs skipped: "ignored"), no per-voice bend, channel pressure or CC74 on the member
-  channels; the plugin's note ends still reach the expander (by the ring's ids). A modulation chain's LFO on Surge's
-  Global Volume (modulatable, not per note): TPI_MOD records through the automation ring, which clapjack applies as
-  PARAM_MOD (none refused: "invalid" 0).
-  clapjack decodes the expression and PARAM records: none skipped ("other" 0), so they reach Surge as
-  NOTE_EXPRESSION and per-note PARAM_MOD.
+  Surge XT as a CLAP plugin (clapjack; its note port takes CLAP notes), per-note modulation with 4 voices and MPE
+  input from the player's device (the lower zone; docs/zynmod.md "The CLAP output mode", docs/clap-engine.md "The
+  note ring"). The CLAP engine makes the expander's note ring (a memfd) and clapjack attaches it ("notes attach
+  /proc/PID/fd/N"): the expander writes its notes, its voices' expression (UMP records) and its per-voice parameter
+  target (PARAM records) there by note id; its port keeps the notes (the graph's order) but no per-voice expression.
+  Bindings: the note's gate on MPE timbre (timbre records from each note on); the note's incoming pressure on "A Osc
+  1 Volume" (per-note modulatable: PARAM records), depth -0.6; a modulation chain's LFO on Surge's Global Volume
+  (modulatable, not per note: TPI_MOD records through the automation ring, clapjack's PARAM_MOD).
+  Two notes held together: C4 (member channel 2) and E4 (channel 3); at 1.9 s C4's channel bends +2048 (+12
+  semitones at the zone's bend range 48: one UMP pitch record), E4's channel gets pressure 127 (its PARAM records).
+  Heard in Surge's audio (Hann window, 1 s before and after): C4 an octave up (C5 against C4 twice the frequency,
+  within 5 cents) and gone from C4, its level as before; E4 at its pitch (within 5 cents of 12-TET) and at least
+  6 dB quieter. clapjack applied expression and PARAM records (exprs, mods > 0), skipped none (unknown, other 0),
+  never saw the write index go back (behind 0); its JACK note ons and offs skipped ("ignored"); the plugin's note
+  ends still reach the expander; no per-voice bend, pressure or CC74 on the member channels.
 performance:
   tempo: 120
   active_chain: surge
@@ -24,9 +23,8 @@ performance:
       title: Surge CLAP
       channel: 1
       synth: CP/org.surge-synth-team.surge-xt
-      per_note: {voices: 4}
+      per_note: {voices: 4, mpe_input: true}
       modulators:
-        - {id: lfo, kind: LFO, controls: {rate: 4.0, retrigger: 1}}
         - {id: note, kind: Note}
     - id: shared
       title: Shared
@@ -34,56 +32,78 @@ performance:
       modulators:
         - {id: lfo2, kind: LFO, controls: {rate: 2.0}}
   bindings:
-    - {source: lfo/out, target: surge/mpe:pitch, depth: 0.125, expect: {path: renderer-mpe}}
-    - {source: note/velocity, target: surge/mpe:pressure, depth: 0.8, expect: {path: renderer-mpe}}
     - {source: note/gate, target: surge/mpe:timbre, depth: 0.3, expect: {path: renderer-mpe}}
-    # (A Filter 1 Cutoff: modulatable per note)
-    - {source: note/velocity, target: surge/4092842705, depth: 0.3, expect: {path: renderer-mpe}}
+    # (A Osc 1 Volume: modulatable per note)
+    - {source: note/pressure, target: surge/371918427, depth: -0.6, expect: {path: renderer-mpe}}
     # (Global Volume: modulatable, not per note: a mono ring target, TPI_MOD -> clapjack's PARAM_MOD)
-    - {source: lfo2/out, target: surge/3484083994, depth: 0.1, expect: {path: renderer-ring, latency: exact}}
+    - {source: lfo2/out, target: surge/3484083994, depth: 0.05, expect: {path: renderer-ring, latency: exact}}
 input:
   device: true
+  mpe_device: true
   active_chain: surge
+before:
+  - {op: mpe_input_here, chain: surge}
 play:
-  - {t: 0.50, note_on: C4, vel: 127}
-  - {t: 0.80, note_on: E4, vel: 64}
-  - {t: 1.50, note_off: C4}
-  - {t: 1.80, note_off: E4}
-  - {t: 2.20, note_on: G4, vel: 100}
-  - {t: 2.60, note_off: G4}
-  - {t: 3.00, note_on: C5, vel: 90}
-  - {t: 3.40, note_off: C5}
+  - {t: 0.30, note_on: C4, ch: 2, vel: 100}
+  - {t: 0.35, note_on: E4, ch: 3, vel: 100}
+  - {t: 1.90, bend: 2048, ch: 2}
+  - {t: 1.90, pressure: 127, ch: 3}
+  - {t: 3.40, note_off: C4, ch: 2}
+  - {t: 3.45, note_off: E4, ch: 3}
 capture:
   synth: {expander_out: surge}
+  sound: {audio_out: surge}
 tail: 3.0
 expect:
   - {check: player}
   - {check: ops_ok}
   - {check: same_process}
-  - {check: notes, capture: synth, eq: 4}
+  - {check: notes, capture: synth, eq: 2}
   - {check: notes_closed, capture: synth}
-  - {check: expander, chain: surge, field: notes_in, eq: 4}
+  - {check: expander, chain: surge, field: notes_in, eq: 2}
   - {check: expander, chain: surge, field: note_ring_live, delta: false, eq: 1}
-  - {check: expander, chain: surge, field: ring_notes_out, eq: 8}
-  - {check: expander, chain: surge, field: ring_expr_out, min: 100}
-  - {check: expander, chain: surge, field: ring_params_out, min: 4}
+  - {check: expander, chain: surge, field: ring_notes_out, eq: 4}
+  - {check: expander, chain: surge, field: ring_expr_out, min: 4}
+  - {check: expander, chain: surge, field: ring_params_out, min: 1}
   - {check: expander, chain: surge, field: ring_dropped, eq: 0}
   - {check: expander, chain: surge, field: clapjack_attached, delta: false, eq: 1}
-  - {check: expander, chain: surge, field: clapjack_notes, eq: 8}
-  - {check: expander, chain: surge, field: clapjack_ignored, eq: 8}
-  - {check: expander, chain: surge, field: ends_in, min: 4}
+  - {check: expander, chain: surge, field: clapjack_notes, eq: 4}
+  - {check: expander, chain: surge, field: clapjack_ignored, eq: 4}
+  - {check: expander, chain: surge, field: clapjack_exprs, min: 4}
+  - {check: expander, chain: surge, field: clapjack_mods, min: 1}
+  - {check: expander, chain: surge, field: clapjack_unknown, eq: 0}
   - {check: expander, chain: surge, field: clapjack_other, eq: 0}
+  - {check: expander, chain: surge, field: clapjack_behind, eq: 0}
+  - {check: expander, chain: surge, field: ends_in, min: 2}
   - {check: messages, capture: synth, kind: bend, chan: 2, eq: 0}
   - {check: messages, capture: synth, kind: bend, chan: 3, eq: 0}
   - {check: messages, capture: synth, kind: cp, chan: 2, eq: 0}
+  - {check: messages, capture: synth, kind: cp, chan: 3, eq: 0}
   - {check: messages, capture: synth, kind: cc, chan: 2, number: 74, eq: 0}
+  - {check: messages, capture: synth, kind: cc, chan: 3, number: 74, eq: 0}
+  - {check: tone, audio: sound, window: [2.2, 3.2], near: C5, ref: {window: [0.8, 1.8], near: C4}, eq: 0, tol: 5,
+     title: "C4's pitch record of +12: an octave up (cents off twice the frequency)"}
+  - {check: tone, audio: sound, window: [2.2, 3.2], near: C4, measure: db, ref: {window: [0.8, 1.8]}, max: -20,
+     title: "C4 bent: nothing left at C4 (dB against before)"}
+  - {check: tone, audio: sound, window: [2.2, 3.2], near: C5, measure: db, ref: {window: [0.8, 1.8], near: C4},
+     min: -2, max: 2, title: "C4 bent: its level as before (E4's PARAM_MOD not on it; dB)"}
+  - {check: tone, audio: sound, window: [2.2, 3.2], near: E4, eq: 0, tol: 5,
+     title: "E4 unbent: at its pitch (cents off 12-TET)"}
+  - {check: tone, audio: sound, window: [2.2, 3.2], near: E4, ref: {window: [0.8, 1.8]}, eq: 0, tol: 2,
+     title: "E4 unbent: its pitch as before (cents)"}
+  - {check: tone, audio: sound, window: [2.2, 3.2], near: E4, measure: db, ref: {window: [0.8, 1.8]}, max: -6,
+     title: "E4's PARAM_MOD of A Osc 1 Volume: quieter (dB against before)"}
   - {check: expander, chain: surge, field: clapjack_aut_applied, min: 50}
   - {check: expander, chain: surge, field: clapjack_aut_invalid, eq: 0}
   - {check: voices_idle, chain: surge}
 record:
   - {check: expander, chain: surge, field: clapjack_late}
+  - {check: expander, chain: surge, field: clapjack_exprs}
+  - {check: expander, chain: surge, field: clapjack_mods}
   - {check: expander, chain: surge, field: ring_expr_out}
   - {check: expander, chain: surge, field: ring_params_out}
   - {check: expander, chain: surge, field: expr_clamped}
   - {check: expander, chain: surge, field: end_timeouts}
   - {check: distinct_channels, capture: synth}
+  - {check: tone, audio: sound, window: [0.8, 1.8], near: C4, measure: db}
+  - {check: tone, audio: sound, window: [0.8, 1.8], near: E4, measure: db}

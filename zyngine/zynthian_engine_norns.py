@@ -98,7 +98,7 @@ class zynthian_engine_norns(zynthian_engine):
         """The shared sclang + scsynth, started with the first instance"""
         if cls.server is not None and cls.server.poll() is None:
             return
-        env = dict(env, NORNS_INSTANCES=str(cls.max_instances()))
+        env = dict(env, NORNS_INSTANCES=str(cls.max_instances()), NORNS_MAIDEN="0")   # (no maiden web editor)
         logging.info(f"Starting norns' SuperCollider server for {cls.max_instances()} chains")
         cls.server = subprocess.Popen([cls.PROGRAM, "--server"], env=env, stdout=subprocess.DEVNULL,
                                       stderr=subprocess.DEVNULL, start_new_session=True)

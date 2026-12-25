@@ -34,8 +34,10 @@ One norns per device: SuperCollider is too heavy for more, and norns-run refuses
 """
 
 import os
+import math
 import time
 import logging
+import threading
 
 from zyngine import zynthian_norns_shm
 from zyngine.zynthian_engine import zynthian_engine
@@ -86,6 +88,18 @@ class zynthian_engine_norns(zynthian_engine):
         self.script = None                      # the script loaded (its path), or None
         self.ws = None
 
+        # the script's parameters (norns' PRMV block) as controllers
+        self.params = []                        # the layout's parameters shown (script's), parse_prmv_layout dicts
+        self.records = {}                       # symbol -> the record's index
+        self.texts = {}                         # symbol -> (value, text) as norns gave it last
+        self.gens = []                          # each record's gen last taken
+        self.layout_frame = None
+        self.values_frame = None
+        self._ctrls = []
+        self._ctrl_screens = []
+        self.poll_stop = threading.Event()
+        self.poll_thread = None
+
         os.makedirs(f"{self.home_dir}/dust/code", exist_ok=True)
         self.start()
 
@@ -95,6 +109,10 @@ class zynthian_engine_norns(zynthian_engine):
 
     def start(self):
         out = super().start()
+        if self.poll_thread is None or not self.poll_thread.is_alive():
+            self.poll_stop.clear()
+            self.poll_thread = threading.Thread(target=self.poll_loop, name="norns params", daemon=True)
+            self.poll_thread.start()
         if self.proc is not None:
             time.sleep(0.5)
             if not self.proc.isalive():          # (exit 1: no JACK, no sclang, or a norns runs already)
@@ -102,6 +120,7 @@ class zynthian_engine_norns(zynthian_engine):
         return out
 
     def stop(self):
+        self.poll_stop.set()
         self.ws_close()
         super().stop()
 
@@ -204,13 +223,131 @@ class zynthian_engine_norns(zynthian_engine):
         return s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
 
     # ---------------------------------------------------------------------------
-    # Controllers: none yet (the script's parameters come with norns' parameter values block)
+    # Controllers: the script's parameters (norns' PRMV block in the shared memory)
     # ---------------------------------------------------------------------------
 
-    def get_controllers_dict(self, processor):
-        return processor.controllers_dict
+    SHOWN_TYPES = ("number", "option", "control", "taper", "binary", "trigger")
+    FINITE = 96.0                               # what -inf / inf (norns' dB controls) become
+
+    def poll_loop(self):
+        """10 times a second: a new layout makes new controllers, new values reach them"""
+        while not self.poll_stop.wait(0.1):
+            try:
+                self.poll()
+            except Exception as e:
+                logging.warning(f"norns parameters => {e}")
+
+    def poll(self):
+        alive, restarted = self.shm.attach()
+        if restarted:
+            self.layout_frame = self.values_frame = None
+        frames = self.shm.prmv_frames() if alive else None
+        if frames is None:
+            return
+        if frames[0] != self.layout_frame:
+            got = self.shm.read_prmv_layout()
+            if got is not None:
+                self.layout_frame = got[0]
+                self.set_layout(got[1])
+                self.values_frame = None
+        if frames[1] != self.values_frame:
+            got = self.shm.read_prmv_values()
+            if got is not None:
+                self.values_frame = got[0]
+                self.set_values(got[1])
+
+    @classmethod
+    def ctrl_options(cls, p):
+        """A parameter's zynthian controller options"""
+        lo = p["min"] if p["min"] is not None else 0.0
+        hi = p["max"] if p["max"] is not None else 1.0
+        lo = lo if math.isfinite(lo) else -cls.FINITE
+        hi = hi if math.isfinite(hi) else cls.FINITE
+        opts = {"name": p["name"], "short_name": p["name"], "group_symbol": p["group"] or "params",
+                "group_name": p["group"] or "Params"}
+        kind = p["type"]
+        if kind == "option" and p["options"]:
+            n = len(p["options"])
+            opts.update(labels=list(p["options"]), ticks=list(range(1, n + 1)), value_min=1, value_max=n,
+                        is_integer=True)
+        elif kind == "binary":
+            opts.update(value_min=0, value_max=1, is_toggle=True, is_integer=True, labels=["off", "on"])
+        elif kind == "trigger":
+            opts.update(value_min=0, value_max=1, is_trigger=True, is_integer=True)
+        else:
+            opts.update(value_min=lo, value_max=hi, is_integer=(kind == "number"))
+        if p["default"] is not None and math.isfinite(p["default"]):
+            opts["value_default"] = p["default"]
+        return opts
+
+    def set_layout(self, params):
+        """A new layout: the script's parameters of the kinds zynthian can turn, as controllers, in pages
+        of their group (four a page)"""
+        records = {}
+        shown = []
+        for i, p in enumerate(params):
+            if p["owner"] != "script" or p["type"] not in self.SHOWN_TYPES or not p["id"]:
+                continue
+            if p["id"] in records:
+                continue
+            records[p["id"]] = i
+            shown.append(p)
+        self.params, self.records, self.texts = shown, records, {}
+        self.gens = []
+        self._ctrls = [[p["id"], dict(self.ctrl_options(p), value_text_fn=self.value_text)] for p in shown]
+        screens, groups = [], {}
+        for p in shown:
+            groups.setdefault(p["group"] or "Params", []).append(p["id"])
+        for gname, syms in groups.items():
+            for c in range(0, len(syms), 4):
+                screens.append([self.get_ctrl_screen_name(gname, c // 4), syms[c:c + 4]])
+        self._ctrl_screens = screens
+        logging.info(f"norns: {len(shown)} parameters of the script as controllers, {len(screens)} pages")
+        for processor in self.processors:
+            processor.refresh_controllers()
+            try:
+                processor.init_ctrl_screens(force_refresh=True)
+            except Exception as e:
+                logging.debug(f"Can't signal new controller screens => {e}")
+
+    def set_values(self, values):
+        """New values: each record whose gen moved updates its controller (not sent back to norns)"""
+        if len(self.gens) != len(values):
+            self.gens = [None] * len(values)
+        changed = [i for i, v in enumerate(values) if v[0] != self.gens[i]]
+        for i in changed:
+            self.gens[i] = values[i][0]
+        if not changed:
+            return
+        by_record = {i: sym for sym, i in self.records.items()}
+        for i in changed:
+            sym = by_record.get(i)
+            if sym is None:
+                continue
+            _gen, value, text = values[i]
+            self.texts[sym] = (value, text)
+            for processor in self.processors:
+                zctrl = processor.controllers_dict.get(sym)
+                if zctrl is None:
+                    continue
+                if zctrl.value != value:
+                    zctrl.set_value(value, False)
+                else:
+                    zctrl.value_text_changed()  # (the same value, maybe another text: a unit)
+
+    def value_text(self, zctrl, value):
+        """norns' own text (params:string()) while the value is the one it gave it for"""
+        got = self.texts.get(zctrl.symbol)
+        if got is not None and abs(got[0] - value) < 1e-9:
+            return got[1]
+        return None
 
     def send_controller_value(self, zctrl):
-        pass
+        if zctrl.symbol not in self.records or not self.osc_server:
+            return
+        value = zctrl.value
+        if zctrl.is_trigger:
+            value = 1
+        self.osc_server.send(self.osc_target, f"/param/{zctrl.symbol}", ("f", float(value)))
 
 # ******************************************************************************

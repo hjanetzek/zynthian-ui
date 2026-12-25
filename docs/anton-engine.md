@@ -542,7 +542,13 @@ out`, `Port 1 out`, `Port 2 out`, `usbhost1`, `usbhost2`, `CTRL out`) beside the
   set; else every output: Chain -> `"to": "chain"`, label "Chain"; Off -> `null`, "Off"; a
   destination -> `"port"`, label its short name (the device's name, the chain's name; <= 10
   characters); an output the model leaves out -> the library's default route for it, no label. The
-  input the chain feeds (`usbdev1`, `Port 1 in`) is labelled "Chain In".
+  input the chain feeds (`usbdev1`, `Port 1 in`) is labelled "Chain In". When the source's chain takes MPE
+  controller input (`zynthian_chain.takes_mpe_input()`: its member channels reach the MIDI tools untouched) the
+  chain input also gets the chain's zones (`"mpe"`: lower, upper, both; the chain's "auto" is Anton's `"learn"`;
+  API 24), with a map sent even when no output is set (the outputs at the library's defaults): Anton learns zones
+  only from an MCM otherwise, which the router doesn't pass, and would take a member's bend as a plain channel's
+  (MPE Arp's notes then don't follow their held note). `zynthian_chain.apply_mpe_routes()` tells the chain's MIDI
+  tools (`engine.chain_mpe_changed()`), which re-apply the map when the zones change.
 - **Applying** (`_apply_ports`, on the runtime's worker, waited for): after every load and state
   restore (first back to the default to read its routes from `anton_stats` `sources[].ports`, then
   the map) and after each change. No source yet (and `ANTON_ENOSOURCE` during a reload): the map
@@ -603,8 +609,8 @@ library of API 23**.
   (waited for). Loads keep it (the slot's).
 - **Records** (Anton's audio thread, at each message's frame, only while a reader's cursor is live): origin 4 ids
   (`ZYNRING_ID_ANTON`), the parent (`midi.parent`), `ZYNRING_MIDI_REPLAY` for "from the parent's start" (Echo's
-  echoes), zmip/zmop `0xFF`, the source channel and key; a note's pressure as poly pressure; pitch and timbre not
-  yet (no expression record kind: N3). With a ring the outputs to the chain default to the "ids" encoding.
+  echoes), zmip/zmop `0xFF`, the source channel and key. With a ring the outputs to the chain default to the "ids"
+  encoding. A note's pitch, pressure and timbre: N3 below.
 - **A MIDI-only chain feeding others** (Anton its last MIDI tool, alone in its slot): the router's chain return
   of the chain's zmop reads the ring instead of its JACK port (`zmip_set_chain_ring`, autoconnect
   `update_tool_rings`, shared with ZM Arp): the destination's zmop ring has Anton's ids, parents and REPLAY (the
@@ -627,10 +633,22 @@ library of API 23**.
   (stand-ins inside Anton, parents zynthian doesn't know).
 - **The firmware's MIDI thru (API 25):** a note the firmware's router forwards (Port 1 in to MIDI 1 and USB HOST 1)
   keeps the input's id (the router's, from the input ring; else Anton's stand-in), no parent, one note on per id;
-  its poly pressure and note off the same id. Presets that play the notes themselves turn the thru off
-  (`midi.thru(false)`: Echo, MPE Arp), so the chain gets only their notes (Echo: 4 note ons for one input, all made
-  from it). **Known:** one input note forwarded to two outputs that both go to the chain (e.g. midi1 and usbhost1
-  with "merge") comes twice with the same id; the expander then gives it a second voice (same id, same key).
+  its pressure (a UMP record since API 28) and note off the same id. Presets that play the notes themselves turn the
+  thru off (`midi.thru(false)`: Echo, MPE Arp), so the chain gets only their notes (Echo: 4 note ons for one input,
+  all made from it). One input note forwarded to two outputs that both go to the chain (e.g. midi1 and usbhost1
+  with "merge") comes once since API 27 (one note on per id per stream; API 25/26 wrote it twice and the expander
+  gave the id a second voice).
+- **A note's expression (N3, API 28; anton-ctrl 444d61f, unreleased; zynring.h "Per-note expression"):** Anton
+  writes a note's pitch (+-48 semitones, clamped and counted), pressure and timbre as `ZYNRING_MIDI_UMP` records of
+  its id after its note on, frame-ordered, none after its off (Lua's `midi.sendExpression`, patterns, the per-note
+  `{expression}` targets, followed parents, the thru's forwarded expression); its JACK port stays MIDI 1.0 (a note's
+  pressure as poly pressure, no pitch or timbre). The expander (ring input) applies them to the voice of the id
+  (`expr_in`, `expr_unknown`) and takes the port's poly pressure as its pressure record's copy; a chain return
+  passes them on as records into the destination's ring only (zyncoder branch `anton-n3`: before it the stage took
+  the 8 bytes as a MIDI message). In: UMP records of the router's ring for the notes Anton read reach Lua
+  (`midi.onNoteExpression`), the follow table and the thru (zynthian's router writes none yet; an MPE device's
+  member channels decode in Anton with the chain's zones, above). Scenarios 103 (into AMYX Modal: the member
+  bend), 104 (into Surge XT CLAP: heard an octave up), 105 (MPE Arp's notes following the held note's bend).
 - **Not yet:** the expander doesn't implement REPLAY ("from the parent's start") yet; SysEx from Anton doesn't reach
   a chain return that reads the ring (records carry no SysEx).
 - **Tests:** `tests/unit/test_anton_note_ids.py` (fakes: the attach on the worker, no ring before Anton has it, the
@@ -641,7 +659,11 @@ library of API 23**.
   stand-ins; MPE Arp on a MIDI chain with two keys held: each arp note's parent the router id of its held note;
   MPE Arp in front of an expander: its voices' ids and router parents, no stand-ins, no port copies; Anton's
   "ringIn" figures; a thru-only preset: the forwarded note once with the input's router id, no parent; the same
-  note forwarded to two chain outputs in front of an expander); scenarios `100-anton-echo-midi-chain`, `101-anton-arp-per-note`, `102-anton-arp-follow-lanes`.
+  note forwarded to two chain outputs in front of an expander: once, one voice; N3: a preset's per-note expression
+  on Anton's ring, at the expander's voices and through a chain return; a synthetic router ring's records passed on
+  by the thru, followed by a child and by MPE Arp); scenarios `100-anton-echo-midi-chain`, `101-anton-arp-per-note`,
+  `102-anton-arp-follow-lanes`, `103-anton-per-note-pitch-lv2`, `104-anton-per-note-pitch-clap`,
+  `105-anton-mpe-arp-follows-pitch`.
 
 ## State
 

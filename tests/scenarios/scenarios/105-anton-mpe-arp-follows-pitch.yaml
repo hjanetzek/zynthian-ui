@@ -1,0 +1,61 @@
+title: Anton's MPE Arp - the arp notes follow their held note's pitch (API 27 follow, N3 UMP records)
+description: |
+  API 27's parents followed with N3's records (anton-ctrl API 28). An instrument chain "Modal" (AMYX Modal Synth,
+  per-note modulation, 4 voices, MPE input from the player's MPE device, its lower zone) whose MIDI tool is Anton's
+  shipped MPE Arp (8 steps a second, gate 50 %, up, 1 octave). The held E4 (member channel 2) bends +2048 at 1.0 s
+  (+12 semitones over the zone's bend range 48); the zmop passes the member channels to Anton untouched, and the
+  engine gives Anton's chain input the chain's zone (port map "inputs".usbdev1."mpe": "lower"; without it Anton
+  learns zones only from an MCM, which the router doesn't pass: the bend stayed a plain channel bend). Anton reads
+  it as the held note's pitch (its member channel's bend) and passes it on to the arp notes made from it (follow) as UMP pitch records of their own ids; the
+  expander (RING_INPUT, Anton's ring) gives each arp note's voice that pitch: on the expander's output the arp
+  notes before the bend have no bend up, those after it +12 semitones (8192 + 2048 = 10240 over the output's 48).
+  E4 held 1.6 s: 13 arp notes (12-14 with the phase); none with REPLAY; each record for a known voice.
+performance:
+  tempo: 120
+  active_chain: modal
+  chains:
+    - id: modal
+      title: Modal
+      channel: 1
+      synth: https://github.com/hjanetzek/amyx/dsp/modal_res_synth
+      controls: {polyphony: 2, note_mode: 1}
+      per_note: {voices: 4, mpe_input: true}
+      midi_tools:
+        - {id: arp1, plugin: AT/MPE Arp}
+input:
+  device: true
+  mpe_device: true
+  active_chain: modal
+before:
+  - {op: mpe_input_here, chain: modal}
+play:
+  - {t: 0.40, note_on: E4, ch: 2, vel: 100}
+  - {t: 1.00, bend: 2048, ch: 2}
+  - {t: 2.00, note_off: E4, ch: 2}
+capture:
+  synth: {expander_out: modal}
+  zmop: {zmop_out: modal}
+tail: 1.0
+expect:
+  - {check: player}
+  - {check: ops_ok}
+  - {check: notes, capture: synth, min: 12, max: 14, note_text: "8 a second for 1.6 s, no thru"}
+  - {check: notes_closed, capture: synth}
+  - {check: values, capture: synth, note: {key: E4, index: 1}, kind: bend, stat: max, max: 8200,
+     note_text: "an arp note before the bend: not bent up"}
+  - {check: values, capture: synth, note: {key: E4, index: 9}, kind: bend, stat: last, expect: {eq: 10240, tol: 3},
+     note_text: "an arp note after the bend: the held note's +12"}
+  - {check: values, capture: synth, note: {key: E4, index: 11}, kind: bend, stat: last, expect: {eq: 10240, tol: 3}}
+  - {check: messages, capture: zmop, kind: bend, chan: 2, eq: 1, note_text: "the member channel's bend into Anton"}
+  - {check: voices_idle, chain: modal}
+  - {check: expander, chain: modal, field: standins, eq: 0}
+  - {check: expander, chain: modal, field: replay_in, eq: 0}
+  - {check: expander, chain: modal, field: expr_in, min: 5, note_text: "the followed pitch as Anton's records"}
+  - {check: expander, chain: modal, field: expr_unknown, eq: 0}
+  - {check: expander, chain: modal, field: ring_mode, delta: false, eq: 1}
+record:
+  - {check: values, capture: synth, note: {key: E4, index: 5}, kind: bend, stat: last}
+  - {check: expander, chain: modal, field: notes_in}
+  - {check: expander, chain: modal, field: parents_in}
+  - {check: expander, chain: modal, field: expr_in}
+  - {check: expander, chain: modal, field: port_extra}

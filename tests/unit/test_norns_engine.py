@@ -92,7 +92,17 @@ def test_a_change_goes_to_norns(engine):
     zc = proc.controllers_dict["cutoff"]
     zc.value = 2000.0
     eng.send_controller_value(zc)
-    assert eng.sent == [("/param/cutoff", (("f", 2000.0),))]
+    assert eng.sent == [("/param/cutoff", (("d", 2000.0),))]
+
+
+def test_a_value_goes_as_a_double_on_its_step(engine):
+    eng, proc, fake = engine
+    fake.layout([(1, "hipass", "hipass", "", "control", "0", "100", "0", "0.5", "", "script")])
+    poll(eng)
+    zc = proc.controllers_dict["hipass"]
+    zc.value = 17.000001668930054                       # (what a float32 makes of 17)
+    eng.send_controller_value(zc)
+    assert eng.sent[-1] == ("/param/hipass", (("d", 17.0),))
 
 
 def test_a_new_script_replaces_the_controllers(engine):

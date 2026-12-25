@@ -26,9 +26,39 @@ def _chain(cm, cid):
     return cm.get_chain(int(cid))
 
 
+def clapjack_note_stats(sm, cid):
+    """The chain's clapjack note ring counters (N3: "notes stats" -> "#NOTE> ring stats ..."), {} without one"""
+    chain = _chain(sm.chain_manager, cid)
+    for slot in getattr(chain, "synth_slots", None) or []:
+        for proc in slot:
+            eng = getattr(proc, "engine", None)
+            if eng is None or not hasattr(eng, "note_ring_stats") or not getattr(eng, "proc", None):
+                continue
+            eng.note_ring_stats = {}
+            eng.proc_cmd("notes stats")
+            t0 = time.monotonic()
+            while not eng.note_ring_stats and time.monotonic() - t0 < 2:
+                time.sleep(0.02)
+            out = {}
+            for k, v in eng.note_ring_stats.items():
+                try:
+                    out[f"clapjack_{k}"] = int(v)
+                except ValueError:
+                    pass
+            return out
+    return {}
+
+
 def expander_infos(sm, chains):
+    """The chains' expanders (zynmod_expander_info) and their clapjacks' note ring counters (clapjack_*)"""
     m = sm.modulation
-    return {ref: m.expander_info(int(cid)) for ref, cid in chains.items()}
+    out = {}
+    for ref, cid in chains.items():
+        info = m.expander_info(int(cid))
+        if info is not None:
+            info = dict(info, **clapjack_note_stats(sm, cid))
+        out[ref] = info
+    return out
 
 
 def prepare(args):

@@ -1,0 +1,78 @@
+title: The expander plays a CLAP synth through its note ring (N3) - notes, per-note expression and PARAMs by id
+description: |
+  Surge XT as a CLAP plugin (clapjack; its note port takes CLAP notes), per-note modulation with 4 voices
+  (docs/zynmod.md "The CLAP output mode", docs/clap-engine.md "The note ring"). The CLAP engine makes the
+  expander's note ring and clapjack attaches it ("notes attach NAME"): the expander writes its notes, its voices'
+  pitch, pressure and timbre (UMP records) and its per-voice parameter target (PARAM records: A Filter 1 Cutoff,
+  per-note modulatable) there by note id, each after its note on; its port keeps the notes (the graph's order) but
+  no per-voice expression. Per voice: an LFO (4 Hz, retriggered) on MPE pitch (+-3 semitones), the note's velocity
+  on MPE pressure and on the cutoff (+0.3 at velocity 127), the note's gate on MPE timbre.
+  Two overlapping notes (C4 0.5-1.5 s, E4 0.8-1.8 s) and two more (G4, C5) one after the other.
+  Expected: 4 notes on the expander's output, closed; the ring live; its records: 8 notes (on and off), at least 3
+  expression records per note (at its note on), PARAM records, none dropped; clapjack took its notes from the ring
+  (its JACK note ons and offs skipped: "ignored"), no per-voice bend, channel pressure or CC74 on the member
+  channels; the plugin's note ends still reach the expander (by the ring's ids).
+  clapjack before its step 5 skips the expression and PARAM records ("other", recorded): that per-note pitch,
+  pressure, timbre and the PARAM_MOD reach Surge is its part (record: clapjack_other then 0).
+performance:
+  tempo: 120
+  active_chain: surge
+  chains:
+    - id: surge
+      title: Surge CLAP
+      channel: 1
+      synth: CP/org.surge-synth-team.surge-xt
+      per_note: {voices: 4}
+      modulators:
+        - {id: lfo, kind: LFO, controls: {rate: 4.0, retrigger: 1}}
+        - {id: note, kind: Note}
+bindings:
+  - {source: lfo/out, target: surge/mpe:pitch, depth: 0.125}
+  - {source: note/velocity, target: surge/mpe:pressure, depth: 0.8}
+  - {source: note/gate, target: surge/mpe:timbre, depth: 0.3}
+  # (A Filter 1 Cutoff: modulatable per note)
+  - {source: note/velocity, target: surge/4092842705, depth: 0.3}
+input:
+  device: true
+  active_chain: surge
+play:
+  - {t: 0.50, note_on: C4, vel: 127}
+  - {t: 0.80, note_on: E4, vel: 64}
+  - {t: 1.50, note_off: C4}
+  - {t: 1.80, note_off: E4}
+  - {t: 2.20, note_on: G4, vel: 100}
+  - {t: 2.60, note_off: G4}
+  - {t: 3.00, note_on: C5, vel: 90}
+  - {t: 3.40, note_off: C5}
+capture:
+  synth: {expander_out: surge}
+tail: 3.0
+expect:
+  - {check: player}
+  - {check: ops_ok}
+  - {check: same_process}
+  - {check: notes, capture: synth, eq: 4}
+  - {check: notes_closed, capture: synth}
+  - {check: expander, chain: surge, field: notes_in, eq: 4}
+  - {check: expander, chain: surge, field: note_ring_live, delta: false, eq: 1}
+  - {check: expander, chain: surge, field: ring_notes_out, eq: 8}
+  - {check: expander, chain: surge, field: ring_expr_out, min: 12}
+  - {check: expander, chain: surge, field: ring_params_out, min: 4}
+  - {check: expander, chain: surge, field: ring_dropped, eq: 0}
+  - {check: expander, chain: surge, field: clapjack_attached, delta: false, eq: 1}
+  - {check: expander, chain: surge, field: clapjack_notes, eq: 8}
+  - {check: expander, chain: surge, field: clapjack_ignored, eq: 8}
+  - {check: expander, chain: surge, field: ends_in, min: 4}
+  - {check: messages, capture: synth, kind: bend, chan: 2, eq: 0}
+  - {check: messages, capture: synth, kind: bend, chan: 3, eq: 0}
+  - {check: messages, capture: synth, kind: cp, chan: 2, eq: 0}
+  - {check: messages, capture: synth, kind: cc, chan: 2, number: 74, eq: 0}
+  - {check: voices_idle, chain: surge}
+record:
+  - {check: expander, chain: surge, field: clapjack_other}
+  - {check: expander, chain: surge, field: clapjack_late}
+  - {check: expander, chain: surge, field: ring_expr_out}
+  - {check: expander, chain: surge, field: ring_params_out}
+  - {check: expander, chain: surge, field: expr_clamped}
+  - {check: expander, chain: surge, field: end_timeouts}
+  - {check: distinct_channels, capture: synth}

@@ -270,3 +270,44 @@ def test_zm_arp_on_a_midi_chain_gives_each_note_its_exact_parent(router, chains)
         lib.zmip_set_chain_ring(SRC, None)
         arp.close()
         router.runner.run(1024)
+
+
+def test_a_notes_expression_records_go_on_as_records(router, chains):
+    """N3 (zynring.h "Per-note expression"): a source's UMP expression records (Anton's, through its note ring as the
+    chain ring) reach the destination's ring as records: the flag kept, the 8 bytes unchanged (no channel put into
+    UMP word 0: timbre's controller index 74 intact; the UMP's note number and src_key the sounding key, with the
+    destination's transpose), the note's id, after its note on; the destination's JACK port gets the note only (MIDI
+    1.0: the records are ring-only)"""
+    from zynlibs.zynmod import zynmod
+    lib, rec, readers = chains
+    ring = zynmod.MidiRing.new()
+    lib.zmop_set_transpose_octave(DST, 1)
+    assert lib.zmip_set_chain_ring(SRC, ctypes.addressof(ring)) == 0
+    try:
+        router.runner.run(1024)                  # (the stage claims its cursor)
+        readers[DST].drain_records()
+        rec.clear()
+        t = router.runner.frame_time + 512
+        nid = 4 << 28 | 7
+        pitch = zynmod.ump_expr(zynmod.EXPR_PITCH, 60, 7.0)
+        timbre = zynmod.ump_expr(zynmod.EXPR_TIMBRE, 60, 0.6)
+        pressure = zynmod.ump_expr(zynmod.EXPR_PRESSURE, 60, 0.4)
+        for frame, data, flags in ((t, on(60), 0), (t, pitch, zynmod.RING_MIDI_UMP),
+                                   (t + 64, timbre, zynmod.RING_MIDI_UMP), (t + 96, pressure, zynmod.RING_MIDI_UMP),
+                                   (t + 128, off(60), 0)):
+            assert ring.push(frame, data, id=nid, flags=flags)
+        router.runner.run(4096)
+        dst = readers[DST].drain_records()
+        # (the destination's transpose: the sounding key 72, the UMP's note number with it)
+        sounding = [zynmod.ump_expr(k, 72, v) for k, v in ((zynmod.EXPR_PITCH, 7.0), (zynmod.EXPR_TIMBRE, 0.6),
+                                                           (zynmod.EXPR_PRESSURE, 0.4))]
+        assert [(r.data, r.id, r.flags & zynmod.RING_MIDI_UMP) for r in dst] == [
+            (on(72, 3), nid, 0), (sounding[0], nid, zynmod.RING_MIDI_UMP), (sounding[1], nid, zynmod.RING_MIDI_UMP),
+            (sounding[2], nid, zynmod.RING_MIDI_UMP), (off(72, 3), nid, 0)]
+        assert [r.frame - t for r in dst] == [0, 0, 64, 96, 128], "at their frames"
+        assert all(r.src_key == 72 for r in dst[1:4]), "src_key: the sounding key"
+        assert zynmod.ump_expr_decode(dst[2].data) == (zynmod.EXPR_TIMBRE, 72, pytest.approx(0.6, abs=1e-9))
+        assert [d for _, d in rec.midi["dst"]] == [on(72, 3), off(72, 3)], "the port: MIDI 1.0 only"
+    finally:
+        lib.zmip_set_chain_ring(SRC, None)
+        router.runner.run(1024)

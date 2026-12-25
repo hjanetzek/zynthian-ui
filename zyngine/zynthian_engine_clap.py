@@ -395,6 +395,8 @@ class zynthian_engine_clap(zynthian_engine_jalv_base):
         return tuple(fds) + (fd,)
 
     def timed_automation_started(self, output):
+        # (before the base's: it asks for the controls' indices, whose answer's values are ignored for a moment)
+        self.initial_values(output)
         super().timed_automation_started(output)
         fd = self._notes_starting
         self._notes_starting = None
@@ -411,6 +413,23 @@ class zynthian_engine_clap(zynthian_engine_jalv_base):
                 logging.info(f"clapjack {self.jackname}: note ring attached at the start")
         finally:
             os.close(fd)
+
+    def initial_values(self, output):
+        """clapjack's #CTR> lines before its prompt: the parameters' values in the plugin become the controllers'. At
+        the first start (no state loaded yet) they are the plugin's own initial values: also the controllers'
+        defaults, which a processor's reset sends (--describe's defaults may differ: Surge XT reports 0 for each, its
+        Global Volume and oscillator volumes among them, so a reset silenced it)"""
+        first = not getattr(self, "_initial_values_taken", False)
+        for line in (output or "").splitlines():
+            if not line.startswith("#CTR> "):
+                continue
+            self.proc_parse_ctrl_value(line[6:].strip())
+            if first:
+                zctrl = self.lv2_zctrl_dict.get(line[6:].split("=", 1)[0].split("#", 1)[-1].strip())
+                if zctrl is not None and not zctrl.is_trigger:
+                    zctrl.value_default = zctrl.value
+        if output is not None:
+            self._initial_values_taken = True
 
     def chokes_voices(self):
         """True if a steal may choke the voice: all sound off (CC 120) on its member channel becomes a NOTE_CHOKE of

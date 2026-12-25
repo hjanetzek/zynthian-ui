@@ -46,7 +46,10 @@ as `clapjack -n NAME [--automation-fd FD --automation-order] PATH#ID` in `my-dat
 library's and clapjack's stamps. Per parameter: symbol = its CLAP id (decimal), range and default, `stepped` →
 integer, `toggle` → off/on, `labels` → value labels (dropped when they only print the numbers,
 as DPF's), `hidden` → not on the GUI, `bypass` → the processor's bypass (else the soft bypass for
-effects), `readonly` → monitors. Pages by the parameters' module path (`/A Filters/` → "A Filters
+effects), `readonly` → monitors. At each start the controllers take the plugin's values from clapjack's `#CTR>`
+lines before its prompt (`initial_values()`): its own initial values or the state it loaded. At the first start
+they are also the controllers' defaults (what a processor's reset sends): `--describe`'s defaults can differ
+(Surge XT's are 0 for every parameter, its Global Volume and oscillator volumes among them: a reset silenced it). Pages by the parameters' module path (`/A Filters/` → "A Filters
 1", "A Filters 2", ...). A synth gets jalv's default MIDI controllers page with the "Engine
 channel" controller.
 

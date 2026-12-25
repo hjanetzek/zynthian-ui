@@ -316,6 +316,24 @@ def test_ctr_echo_and_commands(engine, monkeypatch):
     assert engine.controller_cmd(cutoff) == "set 0 2500.000000"
 
 
+def test_the_start_takes_the_plugins_values(engine, monkeypatch):
+    """The #CTR> lines before clapjack's prompt are the plugin's values (Surge XT's --describe says 0 for each
+    default): the controllers take them, with their indices; at the first start also as their defaults"""
+    from zyngine.zynthian_engine_jalv import zynthian_engine_jalv_base
+    monkeypatch.setattr(zynthian_engine_jalv_base, "timed_automation_started", lambda self, output: None)
+    monkeypatch.setattr(zynthian_clap, "get_params", lambda *a, **kw: PARAMS)
+    engine.lv2_zctrl_dict = engine.get_lv2_controllers_dict()
+    cutoff = engine.lv2_zctrl_dict["100"]
+    engine.timed_automation_started("#AUT> ready v1 2\n#CTR> 0#100=1234.500000\n#CTR> 9#999=1.0\n>")
+    assert cutoff.value == 1234.5 and cutoff.graph_path == 0
+    assert cutoff.value_default == 1234.5, "the plugin's initial value: what a reset sends"
+    engine.timed_automation_started(None)
+    assert cutoff.value == 1234.5
+    # (a restart: the plugin's state, not its defaults)
+    engine.timed_automation_started("#CTR> 0#100=99.000000\n")
+    assert cutoff.value == 99 and cutoff.value_default == 1234.5
+
+
 def par_line(p):
     return "#PAR> " + json.dumps(p)
 

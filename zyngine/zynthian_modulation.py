@@ -3403,7 +3403,8 @@ class ModulationManager:
             timer.daemon = True
             timer.start()
 
-        self._r_owned = frozenset(self._r_rtargets) | frozenset(self._r_ptargets)
+        # (and the per-voice parameter targets: the tick must not also send their reduced value to the controller)
+        self._r_owned = frozenset(self._r_rtargets) | frozenset(self._r_ptargets) | frozenset(self._r_ntargets)
         self._resync_t = monotonic()
         self._r_x_missing = missing
         if missing:

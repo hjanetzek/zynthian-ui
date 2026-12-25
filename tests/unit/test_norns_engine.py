@@ -117,8 +117,30 @@ def test_scripts_as_banks_and_presets(engine, tmp_path):
     assert [p[2] for p in presets] == ["awake", "a_helper"]       # the main script first
     sent = []
     eng.lua = lambda code: sent.append(code) or True
+    fake.set_state(1)
+    poll(eng)
     assert eng.set_preset(proc, presets[0])
     assert sent == ['norns.script.load("/home/we/dust/code/awake/awake.lua")']    # (norns' own name for it)
+
+
+def test_a_script_waits_for_norns_ready_and_follows_a_restart(engine, tmp_path):
+    eng, proc, fake = engine
+    sent = []
+    eng.lua = lambda code: sent.append(code) or True
+    poll(eng)
+    eng.set_preset(proc, [str(tmp_path / "home/dust/code/x/x.lua"), 0, "x", "x.lua"])
+    poll(eng)
+    assert sent == []                                   # norns still starting: a load would be cleared
+    fake.set_state(1)
+    poll(eng)
+    poll(eng)
+    assert sent == ['norns.script.load("/home/we/dust/code/x/x.lua")']   # once
+    fake.start(0x4242)                                  # norns restarted (SYSTEM > RESTART): a new instance
+    poll(eng)
+    assert len(sent) == 1                               # (starting again)
+    fake.set_state(1)
+    poll(eng)
+    assert len(sent) == 2 and sent[1] == sent[0]
 
 
 def test_inf_ranges_become_finite():

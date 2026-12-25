@@ -86,7 +86,8 @@ class zynthian_engine_norns(zynthian_engine):
             "NORNS_HOME": self.home_dir,
         })
         self.shm = zynthian_norns_shm.NornsShm()
-        self.script = None                      # the script loaded (its path), or None
+        self.script = None                      # the script wanted (its path), or None
+        self.script_sent = None                 # (norns' instance_id, path) of the last load sent
         self.ws = None
 
         # the script's parameters (norns' PRMV block) as controllers
@@ -213,11 +214,19 @@ class zynthian_engine_norns(zynthian_engine):
         return path if rel.startswith("..") else f"/home/we/{rel}"
 
     def set_preset(self, processor, preset, preload=False):
-        path = preset[0]
-        if self.lua(f'norns.script.load("{self.lua_str(self.norns_path(path))}")'):
-            self.script = path
-            return True
-        return False
+        """The script to run: loaded at once when norns is ready, else as soon as it is (poll)"""
+        self.script = preset[0]
+        self.script_sent = None
+        self.load_script()
+        return True
+
+    def load_script(self):
+        """Loads the wanted script once per norns start, when norns is ready (a script loaded during
+        norns' startup is cleared by it)"""
+        if not self.script or self.script_sent == (self.shm.instance_id, self.script) or not self.shm.ready():
+            return
+        if self.lua(f'norns.script.load("{self.lua_str(self.norns_path(self.script))}")'):
+            self.script_sent = (self.shm.instance_id, self.script)
 
     def cmp_presets(self, preset1, preset2):
         try:
@@ -248,6 +257,8 @@ class zynthian_engine_norns(zynthian_engine):
         alive, restarted = self.shm.attach()
         if restarted:
             self.layout_frame = self.values_frame = None
+        if alive:
+            self.load_script()                  # (a new norns, or one that just got ready)
         frames = self.shm.prmv_frames() if alive else None
         if frames is None:
             return

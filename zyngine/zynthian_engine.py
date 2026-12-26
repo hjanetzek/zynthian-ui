@@ -420,6 +420,32 @@ class zynthian_engine(zynthian_basic_engine):
         return True
 
     # ---------------------------------------------------------------------------
+    # Surface sections (pads and encoders a control surface shows next to the parameter pages)
+    # ---------------------------------------------------------------------------
+
+    def get_surface_sections(self, processor=None):
+        """The pads and encoders a control surface shows for a processor of this engine, after its
+        parameter pages (DrivenByMoss's host pages, zyngine/ctrldev/dbm_zynthian/host_page.py): a
+        list of dicts, each with "id", "name", "kind" and "gen" (a section dict stays the same
+        object while its gen doesn't move; the consumers poll this at the surface's rate, so it
+        must be cheap), and by kind:
+
+        - "pads": "columns", "rows", "press": f(x, y, on) (momentary: both edges), and either
+          "levels" (0-15 per pad, row-major) with "hue" (an RGB tuple, "#rrggbb", or None: white)
+          or "colors" (an RGB per pad, row-major);
+        - "encoders": "items", each {"name", "value" (0..1), "leds" (optional: 64 levels, a ring),
+          "turn": f(delta, unit="detent"|"travel"), "push": f(on)}.
+
+        The callbacks are called from the surface driver's thread: they must not block. None by
+        default (an empty list)."""
+        return []
+
+    def surface_shown(self, processor, section_id, on):
+        """A surface shows a section of get_surface_sections (on) or no longer does (off: another
+        page, chain or section, the surface hidden or gone); nothing by default"""
+        pass
+
+    # ---------------------------------------------------------------------------
     # Refresh Management
     # ---------------------------------------------------------------------------
 

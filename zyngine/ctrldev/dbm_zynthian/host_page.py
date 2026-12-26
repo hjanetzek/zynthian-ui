@@ -240,10 +240,8 @@ def surface_of(value, pl):
 # An engine's surface sections (zynthian_engine.get_surface_sections)
 PADS, ENCODERS = "pads", "encoders"
 SECTION_KINDS = (PADS, ENCODERS)
-# DEV-COMPAT(drivenbymoss<11bcf6d): use M.HOST_CELL_LEVEL directly once the package has it
-HOST_CELL_LEVEL = getattr(M, "HOST_CELL_LEVEL", None)
-"""HostCellLevel (cell << 16 => i32: -1 the role's drawing, 0-15 an explicit brightness), None
-with a binding without it: then no level is reported"""
+HOST_CELL_LEVEL = M.HOST_CELL_LEVEL
+"""HostCellLevel (cell << 16 => i32: -1 the role's drawing, 0-15 an explicit brightness)"""
 NO_LEVEL = -1
 MAX_LEVEL = 15
 WHITE = (255, 255, 255)
@@ -697,8 +695,7 @@ class ZynHostPages:
         put(text, cell.value_text)
         put(on, cell.on)
         put(color, cell.color)
-        if HOST_CELL_LEVEL is not None:
-            put(HOST_CELL_LEVEL | cell.id << 16, cell.level)
+        put(HOST_CELL_LEVEL | cell.id << 16, cell.level)
 
     def collect_fast(self, put):
         """The values and texts of the cells that changed (the fast pass); also the colours and
@@ -1809,8 +1806,7 @@ class ZynHostPages:
             put(enabled, False)
             put(set_key, cell.set)
             put(color_key, EMPTY_COLOR)
-            if HOST_CELL_LEVEL is not None:
-                put(HOST_CELL_LEVEL | cell.id << 16, NO_LEVEL)
+            put(HOST_CELL_LEVEL | cell.id << 16, NO_LEVEL)
             return
         kind = cell.kind
         put(kind_key, KINDS.get(kind, 1))

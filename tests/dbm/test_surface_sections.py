@@ -38,10 +38,7 @@ import test_host_page as hpt  # noqa: E402
 M = hpt.M
 FULL, STRIPS, MK2, SHOW_OFF = hpt.FULL, hpt.STRIPS, hpt.MK2, hpt.SHOW_OFF
 show_line, pad, set_slots, cells = hpt.show_line, hpt.pad, hpt.set_slots, hpt.cells
-LEVEL = getattr(M, "HOST_CELL_LEVEL", None)
-FAKE_LEVEL = LEVEL is None
-if FAKE_LEVEL:
-    LEVEL = 0xFEED      # a HostCellLevel id of our own (a binding without it)
+LEVEL = M.HOST_CELL_LEVEL
 WHITE = (255, 255, 255)
 
 
@@ -96,11 +93,6 @@ class SurfaceSectionsTest(unittest.TestCase):
 
     def setUp(self):
         hpt.HostPagesTest.setUp(self)
-        from zyngine.ctrldev.dbm_zynthian import host_page
-        if FAKE_LEVEL:
-            self.assertNotIn(LEVEL, {v for v in vars(M).values() if isinstance(v, int)})
-        self.addCleanup(setattr, host_page, "HOST_CELL_LEVEL", host_page.HOST_CELL_LEVEL)
-        host_page.HOST_CELL_LEVEL = LEVEL
         self.engine = SectionsEngine()
         self.state.synth.engine = self.engine
         self.commands = hpt.handler(self.state)
@@ -351,15 +343,6 @@ class SurfaceSectionsTest(unittest.TestCase):
         self.report()
         self.assertEqual(self.seen[M.HOST_PAGE_COUNT], 6, "the sections gone")
         self.assertEqual(self.engine.shown, [("grid", True), ("grid", False)])
-
-    def test_without_the_level_report(self):
-        """A binding without HostCellLevel: no level reported"""
-        from zyngine.ctrldev.dbm_zynthian import host_page
-        host_page.HOST_CELL_LEVEL = None
-        self.run_commands(show_line(FULL))
-        self.report()
-        self.page("Helm GRID x1-8")
-        self.assertFalse(any(k & 0xFFFF == LEVEL for k in self.seen))
 
 
 if __name__ == "__main__":

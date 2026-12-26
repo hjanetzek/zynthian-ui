@@ -218,6 +218,8 @@ class Norns(zw.Widget):
         self.plug(now)
         if alive:
             self.follow_pad()
+            if self.view == V_GRID:
+                self.shm.read_labels()          # (a stat; read again only when the file changed)
             if self.view == V_XY:
                 if not self.asked_params:
                     self.asked_params = True
@@ -309,10 +311,19 @@ class Norns(zw.Widget):
     # ---- the grid ---------------------------------------------------------------------------------
 
     @staticmethod
-    def grid_geom(w, h, cols, rows):
-        """Square keys filling w x h: (x0, y0, pitch)"""
-        pitch = min(w / cols, h / rows)
-        return (w - pitch * cols) / 2, (h - pitch * rows) / 2, pitch
+    def grid_geom(w, h, cols, rows, top=0.0):
+        """Square keys filling w x h below a title band of ``top``: (x0, y0, pitch)"""
+        pitch = min(w / cols, (h - top) / rows)
+        return (w - pitch * cols) / 2, top + (h - top - pitch * rows) / 2, pitch
+
+    def grid_labels(self, cols, rows):
+        """The script's names of the keys (the grid_labels mod) for this grid's size, None"""
+        lb = self.shm.labels
+        return lb if lb is not None and lb["cols"] == cols and lb["rows"] == rows else None
+
+    def grid_top(self, h, labels):
+        """The title band's height: the labels' title (what the grid shows now), else none"""
+        return h * 0.09 if labels is not None and labels["title"] else 0.0
 
     def draw_grid(self, g, node):
         _, _, w, h = node.rect
@@ -322,7 +333,11 @@ class Norns(zw.Widget):
             g.text(w / 2, h / 2, "no grid yet" if self.alive else "norns isn't running", role="text_off", anchor="center")
             return
         cols, rows = min(grid["cols"], 16), min(grid["rows"], 16)
-        x0, y0, p = self.grid_geom(w, h, cols, rows)
+        labels = self.grid_labels(cols, rows)
+        top = self.grid_top(h, labels)
+        x0, y0, p = self.grid_geom(w, h, cols, rows, top)
+        if top:
+            g.text(w / 2, top / 2, labels["title"], role="label", anchor="center", px=top * 0.6)
         scale = (grid["intensity"] + 1) / 16 if 0 <= grid["intensity"] <= 15 else 1.0
         held = set(self.grid_touch.values())
         for y in range(rows):
@@ -334,13 +349,21 @@ class Norns(zw.Widget):
                 if (x, y) in held:
                     g.rect(x0 + x * p + p * 0.08, y0 + y * p + p * 0.08, p * 0.84, p * 0.84,
                            role="frame_active", radius=p * 0.12)
+                name = labels["names"][y][x] if labels is not None else ""
+                if name:
+                    # (dark on a lit key, light on a dark one; as small as a 7-letter name needs)
+                    ink = "#101010" if v > 140 else "#d8d8d0"
+                    px = min(p * 0.26, p * 0.8 / max(3, len(name)) * 1.7)
+                    g.text(x0 + x * p + p / 2, y0 + y * p + p / 2, name, color=zw.Color(ink, contrast=False),
+                           anchor="center", px=px)
 
     def grid_key_at(self, x, y):
         grid = self.grid()
         if not grid or grid["cols"] <= 0 or grid["rows"] <= 0:
             return None
         cols, rows = min(grid["cols"], 16), min(grid["rows"], 16)
-        x0, y0, p = self.grid_geom(self.grid_wh[0], self.grid_wh[1], cols, rows)
+        top = self.grid_top(self.grid_wh[1], self.grid_labels(cols, rows))
+        x0, y0, p = self.grid_geom(self.grid_wh[0], self.grid_wh[1], cols, rows, top)
         kx, ky = int((x - x0) // p), int((y - y0) // p)
         return (kx, ky) if 0 <= kx < cols and 0 <= ky < rows else None
 
@@ -454,7 +477,7 @@ class Norns(zw.Widget):
         if self.view == V_GRID:
             sizes = zw.TabBar(GRID_SIZES, bind="grid_size", weight=3)
             return zw.Column(zw.Row(tabs, sizes, weight=1),
-                             zw.Canvas(self.draw_grid, fps=30, gen=lambda: self.shm.frame(nshm.GRID),
+                             zw.Canvas(self.draw_grid, fps=30, gen=lambda: (self.shm.frame(nshm.GRID), self.shm.labels_seen),
                                        on_touch=self.grid_touched, key="grid", weight=9))
         if self.view == V_ARC:
             rings = zw.Row(*(zw.Column(zw.Encoder(f"a{r}", label=f"RING {r + 1}", group="arc", weight=3),

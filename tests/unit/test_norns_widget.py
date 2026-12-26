@@ -213,3 +213,18 @@ def test_xy_pad_and_slots(norns):
     rt.w.xy_touched("down", 100, 50, 0)                 # x 0.5, y 0.75 of a 192 px pad at 4, 4
     assert eng.sent[:2] == [("ctl", W.SN_XY_MAP, 4, 12), ("ctl", W.SN_XY_DEPTH, 4, 75)]
     assert ("ctl", W.SN_XY, 2, 7604) in eng.sent
+
+
+def test_grid_key_names_and_title(norns, tmp_path):
+    lv = bytearray(256)
+    lv[0] = 15
+    norns.block(ns.GRID, 16, struct.pack("<3iI", 4, 2, 15, 0) + bytes(lv))
+    (tmp_path / "0.labels").write_text("grid_labels 1 4 2\nscript\tx\tscript\ntitle\tREC\nREC\tCUT\t\t\nrec\t\t\t\n")
+    rt, host, eng = make()
+    show_view(rt, host, W.V_GRID)
+    host.clock.advance(0.2)
+    rt.tick()
+    n = next(x for x in rt.nodes if x.kind == "canvas")
+    texts = [it for it in (rt.drawings.get(n.id) or []) if it[0] == "text"]
+    words = [str(it) for it in texts]
+    assert any("'REC'" in w for w in words) and any("'CUT'" in w for w in words) and any("'rec'" in w for w in words)

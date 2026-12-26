@@ -111,6 +111,47 @@ def test_notes_pressed_on_one_chain_are_released_there_after_active_chain_change
     assert router.send(note_on(0)) == {"ch1": [bytes(note_on(1))]}
 
 
+def test_a_held_notes_note_off_passes_a_chain_channel_change(router, lib):
+    """A sequence on channel 1 plays into a chain on channel 1; the chain changes to channel 2 while the note
+    sounds: the note-off (still on channel 1) ends the note, on the channel the note-on went out on. Other
+    channel 1 events are dropped from then on, a note-off of a key not sounding too."""
+    router.listen("ch0")
+    lib.zmip_set_flag_active_chain(0, 0)
+    lib.zmop_set_midi_chan(0, 0)
+    assert router.send(note_on(0, 60), note_on(0, 64)) == {"ch0": [bytes(note_on(0, 60)), bytes(note_on(0, 64))]}
+    lib.zmop_set_midi_chan(0, 1)
+    assert router.send(note_off(0, 60)) == {"ch0": [bytes(note_off(0, 60))]}
+    assert router.send(note_on(0, 62), note_off(0, 61)) == {}
+    assert router.send(note_off(0, 64)) == {"ch0": [bytes(note_off(0, 64))]}
+    assert router.send(note_off(0, 64)) == {}, "ended: a second note-off is dropped"
+    assert router.send(note_on(1, 60)) == {"ch0": [bytes(note_on(1, 60))]}
+
+
+def test_a_note_off_ends_only_the_chain_where_its_note_sounds(router, lib):
+    """Two chains on channels 1 and 2 hold the same key; the second changes to channel 3: channel 1's note-off
+    ends the first chain's note only, channel 2's the second's (on channel 2, its note-on's)"""
+    router.listen("ch0", "ch1")
+    lib.zmip_set_flag_active_chain(0, 0)
+    lib.zmop_set_midi_chan(0, 0)
+    lib.zmop_set_midi_chan(1, 1)
+    router.send(note_on(0), note_on(1))
+    lib.zmop_set_midi_chan(1, 2)
+    assert router.send(note_off(0)) == {"ch0": [bytes(note_off(0))]}
+    assert router.send(note_off(1)) == {"ch1": [bytes(note_off(1))]}
+
+
+def test_active_chain_mode_a_held_notes_note_off_goes_out_on_its_note_ons_channel(router, lib):
+    """Keyboard input: the active chain changes its channel from 4 to 6 while a key is held: the note-off goes
+    out on channel 4 (a synth keying its voices by channel matches it), the next note on channel 6"""
+    router.listen("ch0")
+    lib.zmop_set_midi_chan(0, 3)
+    lib.set_active_chain(0)
+    assert router.send(note_on(9)) == {"ch0": [bytes(note_on(3))]}
+    lib.zmop_set_midi_chan(0, 5)
+    assert router.send(note_off(9)) == {"ch0": [bytes(note_off(3))]}
+    assert router.send(note_on(9)) == {"ch0": [bytes(note_on(5))]}
+
+
 # --- routing zmip => zmop -------------------------------------------------------------------------------
 def test_unrouting_an_input_stops_it_reaching_a_chain(router, lib):
     router.listen("ch0")

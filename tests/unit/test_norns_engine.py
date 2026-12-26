@@ -332,3 +332,31 @@ def test_listed_as_a_midi_synth():
     an audio input (picked in the chain options), not wired to the physical inputs as a Special chain"""
     from zyngine import zynthian_lv2
     assert zynthian_lv2.standalone_engine_info["NR"][2:4] == ["MIDI Synth", "Other"]
+
+
+def test_a_server_ending_right_after_its_start_isnt_restarted_at_once(engine, monkeypatch):
+    eng, proc, fake = engine
+    E = M.zynthian_engine_norns
+    calls = []
+    monkeypatch.setattr(E, "server", SimpleNamespace(poll=lambda: 1))
+    monkeypatch.setattr(E, "server_t", M.time.monotonic())                # (just started)
+    monkeypatch.setattr(E, "server_up", classmethod(lambda cls, env: calls.append("server")))
+    eng.proc = SimpleNamespace(pid=1)
+    eng.check_server()
+    assert calls == []
+    monkeypatch.setattr(E, "server_t", M.time.monotonic() - E.SERVER_RETRY_S - 1)
+    monkeypatch.setattr(M.zynthian_engine, "stop", lambda self: None)
+    monkeypatch.setattr(M.zynthian_engine, "start", lambda self: None)
+    eng.check_server()
+    assert calls == ["server"]
+    eng.proc = None
+
+
+def test_leftover_servers_are_stopped_before_a_new_one(monkeypatch):
+    E = M.zynthian_engine_norns
+    killed = []
+    monkeypatch.setattr(M.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout="4242\n4343\n"))
+    monkeypatch.setattr(M.os, "kill", lambda pid, sig: killed.append((pid, sig)))
+    monkeypatch.setattr(M.zynthian_norns_shm, "pid_runs", lambda pid: False)
+    E.stop_leftover_servers()
+    assert killed == [(4242, M.signal.SIGTERM), (4343, M.signal.SIGTERM)]

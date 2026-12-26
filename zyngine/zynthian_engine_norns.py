@@ -91,6 +91,8 @@ class zynthian_engine_norns(zynthian_engine):
     server = None                    # the norns-run --server process (subprocess.Popen)
     server_gen = 0                   # counts the server's starts: an instance started before the last one restarts
     server_lock = threading.Lock()
+    server_t = 0.0                   # when the server was started last (monotonic)
+    SERVER_RETRY_S = 10.0            # a server that ends sooner after its start isn't started again at once
 
     @classmethod
     def max_instances(cls):
@@ -114,11 +116,35 @@ class zynthian_engine_norns(zynthian_engine):
         with cls.server_lock:
             if cls.server is not None and cls.server.poll() is None:
                 return
+            if cls.server is None:
+                cls.stop_leftover_servers()
             env = dict(env, NORNS_INSTANCES=str(cls.max_instances()), NORNS_MAIDEN="0")   # (no maiden web editor)
             logging.info(f"Starting norns' SuperCollider server for {cls.max_instances()} chains")
             cls.server = subprocess.Popen([cls.PROGRAM, "--server"], env=env, stdout=subprocess.DEVNULL,
                                           stderr=subprocess.DEVNULL, start_new_session=True)
             cls.server_gen += 1
+            cls.server_t = time.monotonic()
+
+    @classmethod
+    def stop_leftover_servers(cls):
+        """A server of an earlier zynthian of this user (it runs in a session of its own: it outlives a
+        zynthian that ended without stopping it) holds the ports a new one needs: it goes first"""
+        try:
+            out = subprocess.run(["pgrep", "-u", str(os.getuid()), "-f", f"{cls.PROGRAM} --server"],
+                                 capture_output=True, text=True, timeout=5).stdout.split()
+        except (OSError, subprocess.SubprocessError):
+            return
+        pids = [int(p) for p in out if p.isdigit() and int(p) != os.getpid()]
+        for pid in pids:
+            logging.warning(f"norns: stopping a leftover SuperCollider server (norns-run --server, pid {pid})")
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+        for _ in range(50):
+            if not any(zynthian_norns_shm.pid_runs(pid) for pid in pids):
+                break
+            time.sleep(0.1)
 
     @classmethod
     def server_down(cls):
@@ -534,6 +560,8 @@ class zynthian_engine_norns(zynthian_engine):
         if self.instance is None or self.proc is None:
             return
         if server is None or server.poll() is not None:
+            if time.monotonic() - self.server_t < self.SERVER_RETRY_S:
+                return                          # (it ended right after its start: not again and again)
             logging.warning("norns' SuperCollider server ended: starting it again with the chains")
             self.server_up(self.command_env)
         if self.on_server != self.server_gen:

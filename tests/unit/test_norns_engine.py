@@ -301,3 +301,25 @@ def test_surface_sections_grid_and_arc(udp):
     assert eng.sent_udp == [(8, 19, 1), (10, 2, 32), (10, 2, 1024), (11, 1, 1)]
     eng.surface_shown(proc, "grid", False)
     assert (9, 1, 0) in eng.sent_udp
+
+
+def test_a_dead_server_restarts_with_the_chains(engine, monkeypatch):
+    eng, proc, fake = engine
+    calls = []
+    E = M.zynthian_engine_norns
+    monkeypatch.setattr(E, "server", SimpleNamespace(poll=lambda: 1))       # (exited)
+    monkeypatch.setattr(E, "server_gen", 1)
+
+    def up(cls, env):
+        calls.append("server")
+        cls.server = SimpleNamespace(poll=lambda: None)
+        cls.server_gen += 1
+    monkeypatch.setattr(E, "server_up", classmethod(up))
+    monkeypatch.setattr(M.zynthian_engine, "stop", lambda self: calls.append("stop"))
+    monkeypatch.setattr(M.zynthian_engine, "start", lambda self: calls.append("start"))
+    eng.proc, eng.on_server, eng.script_sent = SimpleNamespace(pid=1), 1, (1, "x")
+    eng.check_server()
+    assert calls == ["server", "stop", "start"] and eng.on_server == 2 and eng.script_sent is None
+    eng.check_server()                                  # (running: nothing more)
+    assert calls == ["server", "stop", "start"]
+    eng.proc = None

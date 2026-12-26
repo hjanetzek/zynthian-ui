@@ -107,6 +107,16 @@ def shm_path(instance=0):
     return f"{shm_dir()}/{int(instance)}.shm"
 
 
+def pid_runs(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True             # (another user's: it runs)
+    return True
+
+
 def now_ms():
     return time.clock_gettime_ns(time.CLOCK_MONOTONIC) // 1000000
 
@@ -196,10 +206,12 @@ class NornsShm:
                 "instance": v[6], "instance_id": v[7], "pid": v[8], "state": v[9], "heartbeat_ms": v[10]}
 
     def alive(self):
-        """A norns runs behind the file mapped: the right magic and version, a pid, a recent heartbeat"""
+        """A norns runs behind the file mapped: the right magic and version, a pid that runs, a recent
+        heartbeat (a restarted chain's old file still says what the dead process ran, until the new
+        one replaces it)"""
         h = self.header()
         return bool(h and h["magic"] == MAGIC and h["version"] == VERSION and h["pid"]
-                    and now_ms() - h["heartbeat_ms"] < ALIVE_MS)
+                    and now_ms() - h["heartbeat_ms"] < ALIVE_MS and pid_runs(h["pid"]))
 
     def attach(self):
         """(Re)maps the file of a running norns; call it before each look (cheap: the file is looked for

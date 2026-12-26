@@ -198,6 +198,13 @@ def test_crow_block(fake):
     assert c["modes"] == ["stream 0.1s", ""] and c["scope"][0][-1] == (-1.0, 2.5) and len(c["scope"][5]) == n
 
 
+def test_a_dead_process_is_not_alive(fake):
+    r = ns.NornsShm()
+    assert attach(r)[0]
+    fake.start(0x777, pid=2 ** 22 + 12345)              # (a pid no process has)
+    assert not r.alive()
+
+
 def test_missing_and_short(tmp_path, monkeypatch):
     monkeypatch.setenv("NOODLES_SHM_DIR", str(tmp_path))
     r = ns.NornsShm()

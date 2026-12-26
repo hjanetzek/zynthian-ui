@@ -89,6 +89,8 @@ class zynthian_engine_norns(zynthian_engine):
 
     instances = {}                   # instance number -> engine
     server = None                    # the norns-run --server process (subprocess.Popen)
+    server_gen = 0                   # counts the server's starts: an instance started before the last one restarts
+    server_lock = threading.Lock()
 
     @classmethod
     def max_instances(cls):
@@ -109,12 +111,14 @@ class zynthian_engine_norns(zynthian_engine):
     @classmethod
     def server_up(cls, env):
         """The shared sclang + scsynth, started with the first instance"""
-        if cls.server is not None and cls.server.poll() is None:
-            return
-        env = dict(env, NORNS_INSTANCES=str(cls.max_instances()), NORNS_MAIDEN="0")   # (no maiden web editor)
-        logging.info(f"Starting norns' SuperCollider server for {cls.max_instances()} chains")
-        cls.server = subprocess.Popen([cls.PROGRAM, "--server"], env=env, stdout=subprocess.DEVNULL,
-                                      stderr=subprocess.DEVNULL, start_new_session=True)
+        with cls.server_lock:
+            if cls.server is not None and cls.server.poll() is None:
+                return
+            env = dict(env, NORNS_INSTANCES=str(cls.max_instances()), NORNS_MAIDEN="0")   # (no maiden web editor)
+            logging.info(f"Starting norns' SuperCollider server for {cls.max_instances()} chains")
+            cls.server = subprocess.Popen([cls.PROGRAM, "--server"], env=env, stdout=subprocess.DEVNULL,
+                                          stderr=subprocess.DEVNULL, start_new_session=True)
+            cls.server_gen += 1
 
     @classmethod
     def server_down(cls):
@@ -147,6 +151,7 @@ class zynthian_engine_norns(zynthian_engine):
         self.nickname = "NR"
         self.type = "MIDI Synth"
         self.instance = self.take_instance(self)
+        self.on_server = None                   # the server_gen this instance's norns runs on
         n = self.instance or 0
         # the chain's MIDI: matron's virtual device ("virtual in" / "virtual out"); its audio: crone's main
         # pair (3-6 are softcut's, SuperCollider's)
@@ -213,6 +218,7 @@ class zynthian_engine_norns(zynthian_engine):
                           "(ZYNTHIAN_NORNS_MAX)")
             return None
         self.server_up(self.command_env)
+        self.on_server = self.server_gen
         out = super().start()
         if self.poll_thread is None or not self.poll_thread.is_alive():
             self.poll_stop.clear()
@@ -518,7 +524,26 @@ class zynthian_engine_norns(zynthian_engine):
             except Exception as e:
                 logging.warning(f"norns parameters => {e}")
 
+    def check_server(self):
+        """The shared server exited (scsynth died: norns-run --server ends then): started again, and every
+        instance started on the old one restarts its norns (its engine was the old server's), the chosen
+        script loaded again once it is ready"""
+        server = self.server
+        if self.instance is None or self.proc is None:
+            return
+        if server is None or server.poll() is not None:
+            logging.warning("norns' SuperCollider server ended: starting it again with the chains")
+            self.server_up(self.command_env)
+        if self.on_server != self.server_gen:
+            self.on_server = self.server_gen
+            logging.info(f"norns {self.instance}: restarting on the new SuperCollider server")
+            self.ws_close()
+            zynthian_engine.stop(self)          # (only its process: the instance and the server stay)
+            self.script_sent = None
+            zynthian_engine.start(self)
+
     def poll(self):
+        self.check_server()
         self.plug_devices()
         alive, restarted = self.shm.attach()
         if restarted:

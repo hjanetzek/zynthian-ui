@@ -214,6 +214,8 @@ def test_labels_file(fake, tmp_path):
     assert (p["cols"], p["rows"], p["script"], p["mode"], p["title"]) == (4, 2, "mlre", "script", "REC  track 1")
     assert p["names"] == [["REC", "CUT", "", "ALTERNA"], ["rec", "thresh", "", ""]]   # (7 letters at most)
     assert ns.parse_labels("something else\n") is None
+    g = ns.parse_labels(LABELS + "group\t1\t2\t2\t2\trec\ngroup\tx\n")
+    assert g["groups"] == [(0, 1, 1, 1, "rec")]          # (from 0, inclusive; a bad line left out)
     r = ns.NornsShm()
     attach(r)
     assert r.read_labels() is None                      # (no file: the lights only)

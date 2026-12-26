@@ -356,6 +356,17 @@ class Norns(zw.Widget):
                     px = min(p * 0.26, p * 0.8 / max(3, len(name)) * 1.7)
                     g.text(x0 + x * p + p / 2, y0 + y * p + p / 2, name, color=zw.Color(ink, contrast=False),
                            anchor="center", px=px)
+        for gx1, gy1, gx2, gy2, gname in (labels["groups"] if labels is not None else ()):
+            # (a thin frame around the group's keys, its name on the bottom edge, on the background)
+            fx, fy = x0 + gx1 * p + p * 0.03, y0 + gy1 * p + p * 0.03
+            fw, fh = (gx2 - gx1 + 1) * p - p * 0.06, (gy2 - gy1 + 1) * p - p * 0.06
+            g.rect(fx, fy, fw, fh, role=None, outline=zw.Color("#7a7a74", contrast=False),
+                   width=max(1.0, p * 0.025), radius=p * 0.1)
+            if gname:
+                px = p * 0.17
+                tw = len(gname) * px * 0.6 + px * 0.6
+                g.rect(fx + fw / 2 - tw / 2, fy + fh - px * 0.6, tw, px * 1.2, role="background")
+                g.text(fx + fw / 2, fy + fh, gname, color=zw.Color("#a8a8a0", contrast=False), anchor="center", px=px)
 
     def grid_key_at(self, x, y):
         grid = self.grid()

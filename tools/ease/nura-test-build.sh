@@ -30,8 +30,9 @@ Every REF must be on GitHub (pushed): CI checks them out. The build is nura-buil
 packages.yml (docs/packages-workflow.md there), ~6-10 minutes; its artifact packages-RUN holds
 signed .apk files (nura-builds'"'"' key, so a Nura device that uses its repositories installs them
 without --allow-untrusted). Installed: every .apk of the artifact except -dbg, -dev and
-zyncoder-hw-testing (kits only). The versions before the install are kept on the target in
-~/.cache/nura-test-build/before.txt for --rollback. Needs gh (logged in).'
+zyncoder-hw-testing (kits only). The versions before the first test install are kept on the
+target in ~/.cache/nura-test-build/before.txt for --rollback: a later test install keeps that
+record (it would only record the previous test build), --rollback removes it. Needs gh (logged in).'
 
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -102,6 +103,7 @@ while read -r n v; do
 done < $state
 [ -z "\$add" ] || sudo apk add \$add
 [ -z "\$del" ] || sudo apk del \$del
+rm -f $state
 EOF
 	exit 0
 fi
@@ -150,9 +152,16 @@ echo "== packages:"; for a in $apks; do echo "  ${a##*/}"; done
 [ -z "$no_install" ] || { echo "(--no-install: $dir)"; exit 0; }
 
 setup_target
-# Record the versions before (NAME VERSION, - for not installed) for --rollback
-dev "mkdir -p .cache/nura-test-build; for n in $pkgs; do v=\$(apk info -e -v \$n 2>/dev/null | sed \"s/^\$n-//\"); echo \"\$n \${v:--}\"; done > $state"
-echo "== before (on $target, for --rollback):"; dev "cat $state"
+# Record the versions before (NAME VERSION, - for not installed) for --rollback, unless a record of
+# an earlier test install is still there (then that one stays: it holds what came before the test
+# builds; --rollback removes it)
+if dev "test -s $state"; then
+	echo "== kept (on $target, a test build is installed; for --rollback):"
+else
+	dev "mkdir -p .cache/nura-test-build; for n in $pkgs; do v=\$(apk info -e -v \$n 2>/dev/null | sed \"s/^\$n-//\"); echo \"\$n \${v:--}\"; done > $state"
+	echo "== before (on $target, for --rollback):"
+fi
+dev "cat $state"
 tmp=nura-test-build-$run
 dev "rm -rf $tmp && mkdir -p $tmp"
 # shellcheck disable=SC2086 # $apks: the file list

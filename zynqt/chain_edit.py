@@ -54,6 +54,8 @@ class ChainEdit:
             chain = cm.get_chain(chain_id)
             # "None" in the engine list: an empty chain
             processor = cm.add_processor(chain_id, s["engine"]) if s["engine"] != "None" else None
+            if processor is not None and not getattr(processor.engine, "auto_audio_input", True):
+                chain.audio_in = []     # (the engine's: no physical inputs until the user picks one)
             if chain.synth_slots or s.get("audio_thru", False):
                 if s.get("mixbus", False):
                     am_proc = cm.add_processor(chain_id, "MR")

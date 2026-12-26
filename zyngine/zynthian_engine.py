@@ -369,6 +369,12 @@ class zynthian_engine(zynthian_basic_engine):
     # Custom GUI widgets
     # ---------------------------------------------------------------------------
 
+    # A new chain of this engine (the add-chain flow) starts wired to the physical inputs where its
+    # chain type does (an audio thru chain: Special, Audio Effect). False: no audio input until the
+    # user picks one in the chain options (an engine that passes its input to its output: on a
+    # laptop, the microphones would feed back from the speakers)
+    auto_audio_input = True
+
     def get_loading(self, processor=None):
         """What the engine is still loading after it started (a UI shows it without blocking): a short
         text ("starting SuperCollider", "loading cranes"), or None when it is ready. Engines that load

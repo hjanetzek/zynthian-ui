@@ -201,7 +201,7 @@ standalone_engine_info = {
     'AT': [ANTON_TITLE, ANTON_TITLE, "MIDI Tool", "Sequencer", True],
     'IR': ["InternetRadio", "Internet Radio", "Audio Generator", "Other", True],
     'PD': ["PureData", "PureData - Visual Programming", "Special", "Language", True],
-    'NR': ["norns", "norns - sound computer scripts (Lua, SuperCollider)", "MIDI Synth", "Other", True],
+    'NR': ["norns", "norns - sound computer scripts (Lua, SuperCollider)", "Special", "Language", True],
     'MD': ["MOD-UI", "MOD-UI - Plugin Host", "Special", "Language", True]
 }
 

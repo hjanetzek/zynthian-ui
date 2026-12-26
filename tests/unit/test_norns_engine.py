@@ -327,11 +327,12 @@ def test_a_dead_server_restarts_with_the_chains(engine, monkeypatch):
     eng.proc = None
 
 
-def test_listed_as_a_midi_synth():
-    """norns is a MIDI Synth (its scripts are synths, effects, sequencers): a chain of it starts without
-    an audio input (picked in the chain options), not wired to the physical inputs as a Special chain"""
+def test_special_without_the_physical_inputs():
+    """norns is Special (its scripts are synths, effects, sequencers); a new chain of it starts without
+    an audio input (auto_audio_input False: picked in the chain options), not on the microphones"""
     from zyngine import zynthian_lv2
-    assert zynthian_lv2.standalone_engine_info["NR"][2:4] == ["MIDI Synth", "Other"]
+    assert zynthian_lv2.standalone_engine_info["NR"][2:4] == ["Special", "Language"]
+    assert M.zynthian_engine_norns.auto_audio_input is False
 
 
 def test_a_server_ending_right_after_its_start_isnt_restarted_at_once(engine, monkeypatch):

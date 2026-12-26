@@ -117,6 +117,38 @@ def pid_runs(pid):
     return True
 
 
+def labels_path(instance=0):
+    """norns' grid labels of an instance (the grid_labels mod): <dir>/<instance>.labels, there only
+    while its script names its keys"""
+    return f"{shm_dir()}/{int(instance)}.labels"
+
+
+def parse_labels(text):
+    """A grid labels file: {'cols', 'rows', 'script', 'mode' (script / overlay), 'title', 'names': rows
+    of cols names ("" nothing)}, None if it isn't one (format 1)"""
+    lines = text.split("\n")
+    head = lines[0].split() if lines else []
+    if len(head) != 4 or head[0] != "grid_labels" or head[1] != "1":
+        return None
+    try:
+        cols, rows = max(0, min(16, int(head[2]))), max(0, min(16, int(head[3])))
+    except ValueError:
+        return None
+    out = {"cols": cols, "rows": rows, "script": "", "mode": "", "title": "", "names": []}
+    body = lines[1:]
+    while body and body[0].split("\t", 1)[0] in ("script", "title"):
+        f = body.pop(0).split("\t")
+        if f[0] == "script":
+            out["script"] = f[1] if len(f) > 1 else ""
+            out["mode"] = f[2] if len(f) > 2 else ""
+        else:
+            out["title"] = f[1] if len(f) > 1 else ""
+    for r in range(rows):
+        f = body[r].split("\t") if r < len(body) else []
+        out["names"].append([(f[c] if c < len(f) else "")[:7] for c in range(cols)])
+    return out
+
+
 def now_ms():
     return time.clock_gettime_ns(time.CLOCK_MONOTONIC) // 1000000
 
@@ -184,6 +216,8 @@ class NornsShm:
         self.t_check = 0            # when the file was last looked for (ms)
         self.shown = 0              # the value last put in the reader word
         self.frames = {}            # block offset -> the frame last copied
+        self.labels_seen = None     # (mtime_ns, size) of the labels file last read, and what it said
+        self.labels = None
 
     def get_path(self):
         return self.path or shm_path(self.instance)
@@ -440,6 +474,24 @@ class NornsShm:
             if struct.unpack_from("<I", mm, DLIST_SEQ)[0] == s1:
                 return ((gen0, gen1)[which], data) if length else None
         return None
+
+    def read_labels(self):
+        """What the script names its grid keys (the grid_labels mod's file), read again only when the
+        file changed; None without one (a script without labels: the lights only)"""
+        try:
+            st = os.stat(labels_path(self.instance))
+        except OSError:
+            self.labels_seen, self.labels = None, None
+            return None
+        key = (st.st_mtime_ns, st.st_size)
+        if key != self.labels_seen:
+            self.labels_seen = key
+            try:
+                with open(labels_path(self.instance)) as f:
+                    self.labels = parse_labels(f.read())
+            except OSError:
+                self.labels = None
+        return self.labels
 
     def show(self):
         """This reader shows the screen: call it at least once a second while it does"""

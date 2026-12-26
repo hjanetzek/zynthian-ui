@@ -205,6 +205,26 @@ def test_a_dead_process_is_not_alive(fake):
     assert not r.alive()
 
 
+LABELS = ("grid_labels 1 4 2\nscript\tmlre\tscript\ntitle\tREC  track 1\n"
+          "REC\tCUT\t\tALTERNATIVE\nrec\tthresh\n")
+
+
+def test_labels_file(fake, tmp_path):
+    p = ns.parse_labels(LABELS)
+    assert (p["cols"], p["rows"], p["script"], p["mode"], p["title"]) == (4, 2, "mlre", "script", "REC  track 1")
+    assert p["names"] == [["REC", "CUT", "", "ALTERNA"], ["rec", "thresh", "", ""]]   # (7 letters at most)
+    assert ns.parse_labels("something else\n") is None
+    r = ns.NornsShm()
+    attach(r)
+    assert r.read_labels() is None                      # (no file: the lights only)
+    (tmp_path / "0.labels").write_text(LABELS)
+    assert r.read_labels()["title"] == "REC  track 1"
+    seen = r.labels_seen
+    assert r.read_labels() is r.labels and r.labels_seen == seen   # (unchanged: not read again)
+    (tmp_path / "0.labels").unlink()
+    assert r.read_labels() is None
+
+
 def test_missing_and_short(tmp_path, monkeypatch):
     monkeypatch.setenv("NOODLES_SHM_DIR", str(tmp_path))
     r = ns.NornsShm()

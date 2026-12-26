@@ -82,6 +82,26 @@ them the host-page commands stay undeclared (commands.py).
   unless the core draws HostCellOn. While a detail page shows over a page, the places of its panel
   hold the detail page's cells (a Mini page: its 4 x 2 and its buttons), the others are disabled
   (a press there closes it, as do page and section commands).
+- **Surface sections** (zynthian_engine.get_surface_sections: pads and encoders an engine gives a
+  surface, e.g. a virtual grid and arc): host pages of the processor's section after its
+  parameter pages, built here only (not GridModel pages: the screen's Grid is unchanged, it has
+  the engine's own widget). A **pads** section: a page per window of the surface's pads (by rows,
+  then columns), the whole pad surface without navigation cells (a grid's rows stay together: a
+  16 x 8 grid on the JAM's 8 x 8 is two pages, "x1-8" / "x9-16" in their names, set names and
+  the mapping notice); none on a surface without pads. Its cells are momentary (trigger: a press
+  both edges → ``press(x, y, on)``, x, y in the whole section), coloured by the hue (white
+  without) and lit by **HostCellLevel** (0-15; a "colors" section's cells their colour, no level;
+  every other cell -1; reported only with a binding that has it). An **encoders** section: one
+  page, a set of up to ``encoders`` items a row (on the pads and in the navigation frame as other
+  pages), fader cells valued by the item; a turn → ``turn(delta, "detent" | "travel")`` (not the
+  value math), a touch (or a press on its pad) → ``push(on)``. The shown section page is the host
+  pages' own (``_section_page``), left once zynthian's selection moves from the place it was shown
+  at (the screen, a page or section command, another chain). The fast pass polls the shown
+  section: a moved ``gen`` reports only the cells that changed; another shape (columns, rows,
+  item names) or the section gone: a full pass, a new epoch. ``surface_shown(processor, id, on)``
+  says on while the shown host page holds a section, off when it no longer does (another page,
+  section or chain, show off, close). The engine's callbacks run on the tick thread, their
+  exceptions logged once, never failing a pass.
 - A widget cell without input (no knob or switch callback: a display, e.g. Euclid Drums' Ring)
   is reported disabled.
 - **Counted lists** (host pages, sections, sets): the core drops the items past a smaller count
@@ -217,14 +237,126 @@ def surface_of(value, pl):
         return pl.NO_SURFACE
 
 
+# An engine's surface sections (zynthian_engine.get_surface_sections)
+PADS, ENCODERS = "pads", "encoders"
+SECTION_KINDS = (PADS, ENCODERS)
+HOST_CELL_LEVEL = getattr(M, "HOST_CELL_LEVEL", None)
+"""HostCellLevel (cell << 16 => i32: -1 the role's drawing, 0-15 an explicit brightness), None
+with a binding without it: then no level is reported"""
+NO_LEVEL = -1
+MAX_LEVEL = 15
+WHITE = (255, 255, 255)
+_logged = set()             # the engine failures logged (once each)
+
+
+def _log_once(what, e):
+    key = (what, type(e).__name__, str(e))
+    if key not in _logged and len(_logged) < 256:
+        _logged.add(key)
+        logger.exception("host pages: %s: %s", what, e)
+
+
+def call_engine(what, f, *args):
+    """An engine's callback (the tick thread), its exception logged (once), never raised"""
+    if f is None:
+        return None
+    try:
+        return f(*args)
+    except Exception as e:
+        _log_once(what, e)
+        return None
+
+
+def section_rgb(color):
+    """An engine's colour (an RGB tuple, "#rrggbb") as (r, g, b); None, unreadable: white"""
+    if color is None:
+        return WHITE
+    if isinstance(color, str):
+        return hex_rgb(color) or WHITE
+    try:
+        return tuple(max(0, min(255, int(v))) for v in tuple(color)[:3]) if len(color) >= 3 else WHITE
+    except (TypeError, ValueError):
+        return WHITE
+
+
+def surface_sections(processor):
+    """A processor's surface sections (its engine's get_surface_sections: "pads", "encoders"),
+    [] without them"""
+    engine = getattr(processor, "engine", None)
+    sections = call_engine("get_surface_sections", getattr(engine, "get_surface_sections", None), processor)
+    if not isinstance(sections, (list, tuple)):
+        return []
+    return [s for s in sections if isinstance(s, dict) and s.get("kind") in SECTION_KINDS]
+
+
+def _int(value):
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return 0
+
+
+def section_shape(data):
+    """What a section's host pages are built from: id, kind, a pads section's columns and rows,
+    an encoders section's item names (another shape: a structure change)"""
+    if data.get("kind") == PADS:
+        return data.get("id"), PADS, _int(data.get("columns")), _int(data.get("rows"))
+    return data.get("id"), ENCODERS, tuple(str(item.get("name", "")) for item in data.get("items") or ())
+
+
+def window_label(x0, y0, w, h, columns, rows):
+    """The window of a pads section a host page shows, when it isn't all of it: "x9-16 y1-8"
+    (columns and rows counted from 1)"""
+    parts = []
+    if w < columns:
+        parts.append(f"x{x0 + 1}-{x0 + w}")
+    if h < rows:
+        parts.append(f"y{y0 + 1}-{y0 + h}")
+    return " ".join(parts)
+
+
+class SurfaceSection:
+    """A host page's surface section: the processor, the engine's section dict (``data``, the last
+    one applied, its ``gen``) and the part of it the page shows: a pads section's window (x0, y0,
+    w, h), an encoders section all its items. ``key``: the page while it is the shown one"""
+
+    def __init__(self, processor, data, window=(0, 0, 0, 0), label=""):
+        self.processor = processor
+        self.data = data
+        self.gen = data.get("gen")
+        self.id = data.get("id")
+        self.kind = data.get("kind")
+        self.name = str(data.get("name") or self.id or "")
+        self.window = window
+        self.label = label
+
+    @property
+    def key(self):
+        return id(self.processor), self.id, self.window
+
+    @property
+    def shown_key(self):
+        """(surface_shown): the processor's section"""
+        return id(self.processor), self.id
+
+    def item(self, index):
+        items = self.data.get("items") or ()
+        return items[index] if 0 <= index < len(items) else None
+
+    def __repr__(self):
+        return f"SurfaceSection({self.id} {self.kind} {self.window})"
+
+
 class HostPage:
     """A host page: a slot's control sets (zynthian_grid_placement.SetShape, ``page`` the slot's
-    model page index) as the placement put them together, mode MIRROR / PACK"""
+    model page index) as the placement put them together, mode MIRROR / PACK; a surface section's
+    page (``section``: SurfaceSection) has no model pages"""
 
-    def __init__(self, slot, sets, mode, pages=None):
+    def __init__(self, slot, sets, mode, pages=None, section=None):
         self.slot = slot
         self.sets = list(sets)
         self.mode = mode
+        self.section = section
         self.pages = sorted({s.page for s in self.sets}) if pages is None else list(pages)
         self.rows = [sorted({r for r, _c in s.model}) for s in self.sets]
 
@@ -282,7 +414,10 @@ class HostGridCell:
     (``button``, ``place`` -1 - k); a navigation cell (``nav``: ("page", host page) / ("section",
     slot), ``nav_on``, ``nav_color``); ``detail``: a place of a detail page's panel, ``dimmed``: a
     place under a detail page (disabled; a press closes it); ``base``: the colour of a cell
-    without its own; ``pad``: where the placement put it, None"""
+    without its own; ``pad``: where the placement put it, None; a surface section's cell
+    (``surface``: SurfaceSection): a pad of a pads section (``sx``, ``sy``: its place in the whole
+    section; ``level`` its brightness 0-15, -1 a "colors" section's), an item of an encoders
+    section (``item``), ``sec_color`` / ``sec_value`` as last applied"""
 
     def __init__(self, id_, gd):
         self.id = id_
@@ -305,6 +440,11 @@ class HostGridCell:
         self.nav_on = False
         self.nav_color = EMPTY_COLOR
         self.pad = None
+        self.surface = None
+        self.sx = self.sy = self.item = -1
+        self.level = NO_LEVEL
+        self.sec_color = None
+        self.sec_value = 0.0
 
     def clear(self):
         """The place without a cell (a detail page's panel over it)"""
@@ -322,10 +462,12 @@ class HostGridCell:
 
     @property
     def is_empty(self):
-        return self.cell is None and self.button is None and self.nav is None
+        return self.cell is None and self.button is None and self.nav is None and self.surface is None
 
     @property
     def kind(self):
+        if self.surface is not None:
+            return "trigger" if self.surface.kind == PADS else "float"
         if self.nav is not None:
             return "toggle"
         if self.is_button:
@@ -336,7 +478,7 @@ class HostGridCell:
 
     @property
     def enabled(self):
-        if self.nav is not None:
+        if self.nav is not None or self.surface is not None:
             return True
         if self.dimmed:
             return False
@@ -348,6 +490,8 @@ class HostGridCell:
 
     @property
     def fraction(self):
+        if self.surface is not None:
+            return self.sec_value
         if self.nav is not None:
             return 1.0 if self.nav_on else 0.0
         if self.is_widget or self.zctrl is None:
@@ -356,11 +500,16 @@ class HostGridCell:
 
     @property
     def value_text(self):
-        return "" if self.is_widget or self.nav is not None else self.gd.cell_value_text(self.zctrl)
+        if self.is_widget or self.nav is not None or self.surface is not None:
+            return ""
+        return self.gd.cell_value_text(self.zctrl)
 
     @property
     def own_color(self):
-        """The cell's own colour (an Anton source's control's: the page view's, live), None"""
+        """The cell's own colour (an Anton source's control's: the page view's, live; a surface
+        section's), None"""
+        if self.surface is not None:
+            return self.sec_color
         x = self.button if self.is_button else self.cell
         return hex_rgb(x.color) if x is not None and x.color else None
 
@@ -370,7 +519,9 @@ class HostGridCell:
         a context button: Tap, Clear, Close are actions) also when its page view colour isn't a
         grey: its script keeps its state there (Step Seq's steps: F49500 on, 03A598 picked,
         5A5A5A off, 262626 past the length; their value is only the press); a navigation cell:
-        the selected one"""
+        the selected one; a surface section's: never (a pad's level says how lit)"""
+        if self.surface is not None:
+            return False
         if self.nav is not None:
             return self.nav_on
         z = self.zctrl
@@ -457,6 +608,14 @@ class ZynHostPages:
             if pages is not None:
                 pages.view_changed(engine, what)
         self._view_listener = view_listener
+        # The surface sections (engines' get_surface_sections)
+        self._sections = {}         # slot index => its processor's sections (the last full pass's)
+        self._section_page = None   # the shown section page's SurfaceSection.key, None: a model page
+        self._section_at = None     # the model's (slot, page, row) it was shown from (moved: left)
+        self._section_chain = None  # ... and the chain
+        self._section_set = 0       # its active set (an encoders section of more items than encoders)
+        self._surface_shown = {}    # SurfaceSection.shown_key => (processor, section id): told on
+        self._section_touched = {}  # cell id => the section's HostGridCell touched (its release reaches it)
 
     # The model
 
@@ -497,6 +656,8 @@ class ZynHostPages:
             self.g_pages = []
             self.g_cells = self._empty_cells()
             self._structure = None
+            self._section_page = None
+            self._sync_shown()
             put(M.HOST_PAGE_EPOCH, self.epoch)
             put(M.HOST_PAGE_EXISTS, False)
             return
@@ -535,15 +696,18 @@ class ZynHostPages:
         put(text, cell.value_text)
         put(on, cell.on)
         put(color, cell.color)
+        if HOST_CELL_LEVEL is not None:
+            put(HOST_CELL_LEVEL | cell.id << 16, cell.level)
 
     def collect_fast(self, put):
         """The values and texts of the cells that changed (the fast pass); also the colours and
         on states of all of them after an Anton source's colours changed or a pad was pressed
-        (only the changes reach the core: the reporter's put)"""
+        (only the changes reach the core: the reporter's put); a shown surface section's cells
+        whose level, colour or value changed (its gen moved)"""
         if not self.shown:
             return
         self._take_view_events(full=False)
-        changed = self.watcher.changed(self.g_cells)
+        changed = self.watcher.changed(self.g_cells) + self._poll_section()
         if self._colors_dirty:
             self._colors_dirty = False
             changed = [c for c in self.g_cells if not c.is_empty]
@@ -563,6 +727,8 @@ class ZynHostPages:
         listeners = getattr(sys.modules.get(ANTON_ENGINE_MODULE), "view_listeners", None)
         if isinstance(listeners, list) and self._view_listener in listeners:
             listeners.remove(self._view_listener)
+        self._release_sections()
+        self._sync_shown(hidden=True)
 
     def view_changed(self, engine, what):
         """An Anton source's controls changed colour ("colors") or its detail page opened or
@@ -606,6 +772,8 @@ class ZynHostPages:
         self.shown = bool(on)
         if not on:
             self._release_all()
+            self._release_sections()
+            self._sync_shown()
             return False   # the screen stays where it is
         self._mapping_key = None
         self._signature = None
@@ -656,6 +824,9 @@ class ZynHostPages:
 
     def turn(self, cell, epoch, travel, fine, delta):
         c = self._cell(cell, epoch)
+        if c is not None and c.surface is not None:
+            self._section_turn(c, travel, delta)
+            return
         if c is None or c.is_button or c.dimmed or c.nav is not None:
             return
         if c.is_widget:
@@ -681,19 +852,28 @@ class ZynHostPages:
 
     def reset(self, cell, epoch):
         c = self._cell(cell, epoch)
-        if c is not None and not (c.is_button or c.dimmed or c.nav is not None or c.is_widget):
+        if c is not None and not (c.is_button or c.dimmed or c.nav is not None or c.is_widget
+                                  or c.surface is not None):
             self.math.set_default(c.zctrl)
 
     def touch(self, cell, epoch, on):
         """``hostpage cell/{cell}/touch``: a Lua widget's knob touched; another cell's value
         notified while it is held (a release reaches the cell its touch did, whatever the
-        epoch)"""
+        epoch); an encoders section's item pushed while touched"""
+        if not on and cell in self._section_touched:
+            self._section_push(self._section_touched.pop(cell), False)
+            return
         if not on and cell in self._touched:
             c, start = self._touched.pop(cell)
             self._notify_value(c, start, held=False, ms=notify.RELEASE_MS)
             if not c.is_widget:
                 return
         c = self._cell(cell, epoch)
+        if c is not None and c.surface is not None:
+            if on and c.surface.kind == ENCODERS:
+                self._section_touched[cell] = c
+                self._section_push(c, True)
+            return
         if c is not None and on and not c.is_widget and c.zctrl is not None and not c.dimmed \
                 and c.nav is None and not c.is_button:
             start = c.value_text
@@ -774,7 +954,8 @@ class ZynHostPages:
         (SS_GUI_CONTROL_GRID_ZCTRL_PAGES) brings the new pages"""
         c = self._cell(cell, epoch)
         selection = self.gd.shared_selection
-        if c is None or c.nav is not None or self.chain is None or not hasattr(selection, "request_zctrl_assign"):
+        if c is None or c.nav is not None or c.surface is not None or self.chain is None \
+                or not hasattr(selection, "request_zctrl_assign"):
             return False
         if not -1 <= slot < 8 or slot < 0 and c.zctrl is None:
             return False
@@ -817,6 +998,11 @@ class ZynHostPages:
         hp = self._host_page()
         if hp is None or not 0 <= index < len(hp.sets):
             return
+        if hp.section is not None:
+            if index != self._section_set:
+                self._section_set = index
+                self._changed()
+            return
         self._go_set(hp, index)
 
     def _go_set(self, hp, index, last_row=False):
@@ -847,6 +1033,10 @@ class ZynHostPages:
             return
         self.close_detail()
         hp = self.g_pages[window]
+        if hp.section is not None:
+            self._show_section(hp, len(hp.sets) - 1 if last else 0)
+            return
+        self._leave_section()
         if not hp.sets:
             if hp.pages:
                 self._grid_go(hp.slot, hp.pages[0], 0)
@@ -856,15 +1046,250 @@ class ZynHostPages:
     def select_section(self, section):
         if self.gm is not None and 0 <= section < len(self.gm.slots):
             self.close_detail()
+            self._leave_section()
             self._grid_go(section, 0, self._mini_row(section, 0))
+
+    # Surface sections (an engine's get_surface_sections: host pages after its processor's)
+
+    def _changed(self):
+        if self.on_change is not None:
+            self.on_change()
+
+    def _read_sections(self):
+        """The surface sections of the model's processor slots: slot index => [section dict]"""
+        out = {}
+        for s, slot in enumerate(self.gm.slots):
+            if slot.kind == self.em.SLOT_PROC and slot.processor is not None:
+                sections = surface_sections(slot.processor)
+                if sections:
+                    out[s] = sections
+        return out
+
+    def _section_shapes(self):
+        return tuple((s, section_shape(d)) for s in sorted(self._sections) for d in self._sections[s])
+
+    def _section_pages(self, s):
+        """The host pages of slot s's surface sections: a pads section a page per window of the
+        surface's pads (by rows, then columns; none without pads), an encoders section one page,
+        a set of up to ``encoders`` items a row"""
+        pl, surface = self.pl, self.surface
+        processor = self.gm.slots[s].processor
+        out = []
+        for data in self._sections.get(s, ()):
+            sid = data.get("id")
+            if data.get("kind") == PADS:
+                _, _, columns, rows = section_shape(data)
+                px, py = surface.pads_x, surface.pads_y
+                if px <= 0 or py <= 0 or columns <= 0 or rows <= 0:
+                    continue
+                for y0 in range(0, rows, py):
+                    for x0 in range(0, columns, px):
+                        w, h = min(px, columns - x0), min(py, rows - y0)
+                        places = [(x, y) for y in range(h) for x in range(w)]
+                        shape = pl.SetShape(("section", sid), places, [(y0 + y, x0 + x) for x, y in places])
+                        section = SurfaceSection(processor, data, (x0, y0, w, h),
+                                                 window_label(x0, y0, w, h, columns, rows))
+                        out.append(HostPage(s, [shape], pl.MIRROR, pages=[], section=section))
+                continue
+            items = data.get("items") or ()
+            if not items:
+                continue
+            per = max(1, surface.encoders)
+            sets = []
+            for n, first in enumerate(range(0, len(items), per)):
+                count = min(per, len(items) - first)
+                sets.append(pl.SetShape(("section", sid), [(k, 0) for k in range(count)],
+                                        [(n, first + k) for k in range(count)], origin=(0, n)))
+            out.append(HostPage(s, sets, pl.MIRROR, pages=[], section=SurfaceSection(processor, data)))
+        return out
+
+    def _fresh(self, hp):
+        """The latest dict of a host page's section (the last full pass's), None"""
+        sid = hp.section.id
+        return next((d for d in self._sections.get(hp.slot, ()) if d.get("id") == sid), None)
+
+    def _fill_section(self, hp):
+        """A surface section's cells: its sets' places (a pad of the window, an item), the
+        values of its latest dict; an encoders section's page the navigation cells too (a pads
+        section's window is all the pads)"""
+        sec = hp.section
+        cells = self.g_cells
+        base = self.slot_color(hp.slot)
+        n = 0
+        for s, shape in enumerate(hp.sets):
+            for i, (r, k) in enumerate(shape.model):
+                if n >= NAV_PAGES:
+                    break
+                c = cells[n]
+                n += 1
+                c.set, c.place, c.surface, c.base = s, i, sec, base
+                if sec.kind == PADS:
+                    c.sx, c.sy = k, r
+                    c.name = f"{k + 1}/{r + 1}"
+                else:
+                    c.item = k
+                    c.name = str((sec.item(k) or {}).get("name", ""))
+        self._apply_section(sec, self._fresh(hp) or sec.data, cells[:n])
+        if sec.kind == ENCODERS:
+            self._fill_nav(hp)
+
+    @staticmethod
+    def _apply_section(sec, data, cells):
+        """A section dict's levels, colours, values into its cells; the cells that changed"""
+        sec.data, sec.gen = data, data.get("gen")
+        changed = []
+        if sec.kind == PADS:
+            columns = _int(data.get("columns"))
+            levels = data.get("levels") or ()
+            colors = data.get("colors")
+            hue = section_rgb(data.get("hue"))
+            for c in cells:
+                i = c.sy * columns + c.sx
+                if colors is not None:
+                    color, level = (section_rgb(colors[i]) if i < len(colors) else EMPTY_COLOR), NO_LEVEL
+                else:
+                    color = hue
+                    try:
+                        level = max(0, min(MAX_LEVEL, int(levels[i]))) if i < len(levels) else 0
+                    except (TypeError, ValueError):
+                        level = 0
+                if (color, level) != (c.sec_color, c.level):
+                    c.sec_color, c.level = color, level
+                    changed.append(c)
+            return changed
+        for c in cells:
+            item = sec.item(c.item) or {}
+            try:
+                value = min(1.0, max(0.0, float(item.get("value", 0.0))))
+            except (TypeError, ValueError):
+                value = 0.0
+            if value != c.sec_value:
+                c.sec_value = value
+                changed.append(c)
+        return changed
+
+    def _shown_section(self):
+        hp = self._host_page()
+        return hp if hp is not None and hp.section is not None else None
+
+    def _refresh_section(self):
+        """(the full pass, the same structure) The shown section's latest dict into its cells"""
+        hp = self._shown_section()
+        data = self._fresh(hp) if hp is not None else None
+        if data is not None and data.get("gen") != hp.section.gen:
+            self._apply_section(hp.section, data, [c for c in self.g_cells if c.surface is hp.section])
+
+    def _poll_section(self):
+        """(the fast pass) The shown section's cells that changed since its last gen; another shape
+        or the section gone: a full pass (a structure change)"""
+        hp = self._shown_section()
+        if hp is None:
+            return []
+        sec = hp.section
+        data = next((d for d in surface_sections(sec.processor) if d.get("id") == sec.id), None)
+        if data is None:
+            self._changed()
+            return []
+        if data.get("gen") == sec.gen:
+            return []
+        if section_shape(data) != section_shape(sec.data):
+            self._changed()
+            return []
+        return self._apply_section(sec, data, [c for c in self.g_cells if c.surface is sec])
+
+    def _section_set_names(self, hp):
+        sec = hp.section
+        if sec.kind == PADS:
+            return [" ".join(t for t in (sec.name, sec.label) if t)]
+        if len(hp.sets) <= 1:
+            return [sec.name]
+        return [f"{sec.name} {shape.model[0][1] + 1}-{shape.model[-1][1] + 1}" for shape in hp.sets]
+
+    def _show_section(self, hp, index):
+        """A section's host page the shown one (another slot's: the model goes to that slot
+        first); left when zynthian's selection moves away from where it was shown"""
+        gm = self.gm
+        if gm is None or self.chain_id is None:
+            return
+        if hp.slot != gm.slot:
+            row = self._mini_row(hp.slot, 0)
+            at = (hp.slot, 0, row)
+            self._grid_go(hp.slot, 0, row)
+        else:
+            at = (gm.slot, gm.page, gm.row)
+            self._front()
+        self._section_page, self._section_at, self._section_chain = hp.section.key, at, self.chain_id
+        self._section_set = max(0, index)
+        self._changed()
+
+    def _leave_section(self):
+        if self._section_page is not None:
+            self._section_page = None
+            self._section_set = 0
+            self._changed()
+
+    def _section_turn(self, c, travel, delta):
+        """An encoders section's item turned: the delta and its unit (a detent, a strip's travel)"""
+        item = c.surface.item(c.item) if c.surface.kind == ENCODERS else None
+        if item is not None and delta:
+            call_engine(f"turning {c.name}", item.get("turn"), delta, "travel" if travel else "detent")
+
+    def _section_press(self, c, pressed):
+        """A pads section's pad (both edges: its x, y in the whole section), an item's pad (a push)"""
+        sec = c.surface
+        if sec.kind == PADS:
+            call_engine(f"a press on {sec.name}", sec.data.get("press"), c.sx, c.sy, bool(pressed))
+        else:
+            self._section_push(c, pressed)
+
+    @staticmethod
+    def _section_push(c, on):
+        item = c.surface.item(c.item)
+        if item is not None:
+            call_engine(f"pushing {c.name}", item.get("push"), bool(on))
+
+    def _release_sections(self):
+        """The host pages hidden or closed: the section pads held and the items touched let go (no
+        release follows)"""
+        for key, c in list(self._held.items()):
+            if c.surface is not None:
+                del self._held[key]
+                self._section_press(c, False)
+        touched, self._section_touched = list(self._section_touched.values()), {}
+        for c in touched:
+            self._section_push(c, False)
+
+    def _sync_shown(self, hidden=False):
+        """surface_shown to the engines: on for the section the shown host page holds, off for the
+        one it no longer does (another page, section or chain, hidden, closed)"""
+        want = {}
+        hp = self._shown_section() if self.shown and not hidden else None
+        if hp is not None:
+            want[hp.section.shown_key] = (hp.section.processor, hp.section.id)
+        for key in [k for k in self._surface_shown if k not in want]:
+            self._tell_shown(*self._surface_shown.pop(key), False)
+        for key, (processor, sid) in want.items():
+            if key not in self._surface_shown:
+                self._surface_shown[key] = (processor, sid)
+                self._tell_shown(processor, sid, True)
+
+    @staticmethod
+    def _tell_shown(processor, section_id, on):
+        engine = getattr(processor, "engine", None)
+        call_engine(f"surface_shown of {processor}", getattr(engine, "surface_shown", None), processor, section_id, on)
 
     # The host pages (the tick thread)
 
     def _host_index(self):
-        """The index of the host page showing the model's page and row, -1"""
+        """The index of the host page showing the model's page and row (a surface section's page
+        while it is the shown one), -1"""
         gm = self.gm
         if gm is None:
             return -1
+        if self._section_page is not None:
+            for i, hp in enumerate(self.g_pages):
+                if hp.section is not None and hp.section.key == self._section_page:
+                    return i
         found = -1
         for i, hp in enumerate(self.g_pages):
             if hp.slot != gm.slot or gm.page not in hp.pages:
@@ -883,6 +1308,8 @@ class ZynHostPages:
         hp = hp or self._host_page()
         if hp is None or self.gm is None:
             return -1
+        if hp.section is not None:
+            return min(self._section_set, len(hp.sets) - 1)
         return hp.set_of(self.gm.page, self.gm.row)
 
     def _mini_row(self, slot, page):
@@ -905,6 +1332,8 @@ class ZynHostPages:
         if chain is None:
             self._signature = None
             self.g_pages = []
+            self._sections = {}
+            self._section_page = None
             structure = (None, "grid")
         else:
             try:
@@ -938,10 +1367,18 @@ class ZynHostPages:
                             gm.follow(chain_page=arg[0])
                         else:
                             gm.follow(proc, arg if kind == "proc" else 0)
-            layout_key = (signature, self._detail_key(), gm.page_paging(), self.surface, paging.placement())
+            self._sections = self._read_sections()
+            if self._section_page is not None and \
+                    (chain.chain_id != self._section_chain or (gm.slot, gm.page, gm.row) != self._section_at):
+                self._section_page = None   # zynthian's selection moved: the surface follows
+            layout_key = (signature, self._detail_key(), gm.page_paging(), self.surface, paging.placement(),
+                          self._section_shapes())
             if layout_key != self._layout_key:
                 self._layout_key = layout_key
                 self._layout_pages()
+            if self._section_page is not None and not any(
+                    hp.section is not None and hp.section.key == self._section_page for hp in self.g_pages):
+                self._section_page = None   # (its window is gone: another surface)
             structure = (chain.chain_id, layout_key, self._host_index())
         if structure != self._structure:
             self._structure = structure
@@ -951,8 +1388,11 @@ class ZynHostPages:
         elif self.gm is not None and self.gm.detail is not self._filled_detail:
             # (the same detail page read again: new cells of the same controllers)
             self._grid_fill()
+        else:
+            self._refresh_section()
         if chain is not None and shared is None:
             self._grid_follow_cell(state)
+        self._sync_shown()
 
     def _grid_build(self, chain, processors):
         """The model of the chain's pages, as the screen's Grid layout builds it (GridModel
@@ -993,6 +1433,7 @@ class ZynHostPages:
                     continue
                 run.extend(sets)
             flush()
+            out.extend(self._section_pages(s))
         self.g_pages = out
 
     def _page_sets(self, slot, p, page, mode):
@@ -1064,9 +1505,10 @@ class ZynHostPages:
         """The detail page shown over the host page's page (an Anton source's, the model's
         GridDetail), None"""
         gm = self.gm
-        if gm is None or gm.detail is None or self._host_page() is None:
+        if gm is None or gm.detail is None:
             return None
-        return gm.detail
+        hp = self._host_page()
+        return gm.detail if hp is not None and hp.section is None else None
 
     def _detail_key(self):
         gm = self.gm
@@ -1112,6 +1554,9 @@ class ZynHostPages:
         self.g_cells = cells
         self.placement = None
         if hp is None:
+            return
+        if hp.section is not None:
+            self._fill_section(hp)
             return
         pages = gm.pages_of(hp.slot)
         d = self._detail()
@@ -1190,7 +1635,13 @@ class ZynHostPages:
         if hp is None:
             self.placement = None
             return None
-        placement = self.pl.place(hp.sets, self.surface, hp.mode, max(0, self._active_set(hp)))
+        if hp.section is not None and hp.section.kind == PADS:
+            # a pads section's window: the whole pad surface, no strips
+            pl = self.pl
+            placement = pl.Placement([list(hp.sets[0].places)], [[]], [[None] * self.surface.encoders],
+                                     pl.frame(self.surface))
+        else:
+            placement = self.pl.place(hp.sets, self.surface, hp.mode, max(0, self._active_set(hp)))
         self.placement = placement
         for c in self.g_cells:
             if c.nav is not None or c.place is None:
@@ -1258,13 +1709,18 @@ class ZynHostPages:
         return " / ".join(names) if names else page.name
 
     def host_page_name(self, hp):
-        """A host page's name: its slot's and its pages' (joined)"""
+        """A host page's name: its slot's and its pages' (joined); a surface section's: its slot's,
+        the section's and the window it shows"""
+        slot = self.gm.slots[hp.slot].name
+        if hp.section is not None:
+            return " ".join(t for t in (slot, hp.section.name, hp.section.label) if t)
         pages = self.gm.pages_of(hp.slot)
         name = "/".join(pages[p].name for p in hp.pages if pages[p].name)
-        slot = self.gm.slots[hp.slot].name
         return f"{slot} {name}" if name and name != slot else slot
 
     def _set_names(self, hp):
+        if hp.section is not None:
+            return self._section_set_names(hp)
         gm = self.gm
         pages = gm.pages_of(hp.slot)
         d = self._detail()
@@ -1352,6 +1808,8 @@ class ZynHostPages:
             put(enabled, False)
             put(set_key, cell.set)
             put(color_key, EMPTY_COLOR)
+            if HOST_CELL_LEVEL is not None:
+                put(HOST_CELL_LEVEL | cell.id << 16, NO_LEVEL)
             return
         kind = cell.kind
         put(kind_key, KINDS.get(kind, 1))
@@ -1434,6 +1892,9 @@ class ZynHostPages:
         momentary controller held while pressed; else on press its row becomes the active one,
         then by its kind"""
         gm = self.gm
+        if c.surface is not None:
+            self._section_press(c, pressed)
+            return
         if c.nav is not None:
             if pressed:
                 what, index = c.nav

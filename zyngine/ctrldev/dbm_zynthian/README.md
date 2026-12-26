@@ -96,6 +96,13 @@ a change on the screen moves the controller's highlight (`dbm_zynthian/host_page
 [doc/HOST_PAGE_PLAN.md §12](https://github.com/hjanetzek/drivenbymoss-rust/blob/main/doc/HOST_PAGE_PLAN.md)). Without that module (a stock zynthian)
 the host-page commands are not declared and the controller has no host source.
 
+An engine's surface sections (`zynthian_engine.get_surface_sections`: pads and encoders of its own,
+e.g. a virtual grid and arc) follow the processor's parameter pages as host pages of its own
+section: a pads section a page per window of the surface's pads (the JAM: 8 x 8 windows, a press
+goes to the engine with the pad's place in the whole section, the brightness as `HostCellLevel`),
+an encoders section fader cells on the strips (turns and touches go to the engine). The engine
+hears `surface_shown` while a surface shows one of them.
+
 ## Snapshots: the ZS3s on the pads
 
 The core's `snapshots` feature (area 0x0E / 0x8E; the Maschine JAM's snapshot view, Select +

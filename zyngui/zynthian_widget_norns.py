@@ -26,8 +26,9 @@ The keys and encoders are virtual controllers (zw.Virtual) that send norns' OSC 
 encoder, and zynthian's knobs turn E1-E3 (the encoder group). The screen is copied only when norns
 drew a new one.
 
-GRID: norns' virtual grid, plugged in while the tab shows (remote_protocol.h SN_GRID_PLUG, said
-again every second; norns lets go of it when that stops, e.g. while the widget is hidden), its lights from the shared memory's GRID block, every finger pressing its own
+GRID: norns' virtual grid, plugged in by the engine while the tab shows (engine.want_device, renewed on
+every tick: it lapses while the widget is hidden; a surface showing it keeps it), its lights from the
+shared memory's GRID block, every finger pressing its own
 key (SN_GRID_KEY; a finger moved onto another key lets go of the first). 64 / 128 / 256 pick its size.
 ARC: the virtual arc's four rings (the ARC block), turned by the encoders below them, which
 zynthian's four knobs turn too (SN_ARC_ENC, one ring light a detent), pushed by PUSH (SN_ARC_KEY).
@@ -79,8 +80,7 @@ class Norns(zw.Widget):
         self.arc_pushed = set()
         self.grid_touch = {}        # touch id -> the grid key it holds (x, y)
         self.grid_wh = (1, 1)       # the grid canvas's size, for mapping touches
-        self.plugged = None         # the view whose device norns was told is plugged, and when
-        self.plug_t = 0.0
+        self.plugged = None         # the device the shown tab wants ("grid", "arc", "crow"), None
         self.xy = [0.5, 0.5]        # the pad's dot, 0-1 (y from the bottom)
         self.xy_params = []         # [(index, name)] the pad's slots may move (the PARAMS block's P lines)
         self.params_frame = None
@@ -185,22 +185,20 @@ class Norns(zw.Widget):
             self.grid_press(tid, None)
 
     def plug(self, now):
-        """Tell norns which virtual device the shown tab wants (again every PLUG_S), and let go of the other"""
-        want = {V_GRID: SN_GRID_PLUG, V_ARC: SN_ARC_PLUG, V_CROW: SN_CROW_PLUG}.get(self.view) if self.alive else None
-        if want != self.plugged:
-            if self.plugged is not None:
-                self.control(self.plugged, 1, 0)
-            self.plugged, self.plug_t = want, 0.0
-            if want == SN_GRID_PLUG:
-                self.control(SN_GRID_PLUG, 2, self.grid_size + 1)
-        if want is not None and now - self.plug_t >= PLUG_S:
-            self.plug_t = now
-            self.control(want, 1, 1)
-
-    @zw.on_state("grid_size")
-    def grid_size_changed(self, name, value):
-        if self.plugged == SN_GRID_PLUG:
-            self.control(SN_GRID_PLUG, 2, value + 1)
+        """The engine plugs the virtual device the shown tab wants (renewed on every tick: it lapses
+        while the widget is hidden), and the other no more. The engine counts who wants a device (a
+        surface showing the grid keeps it plugged)"""
+        eng = self.engine()
+        if eng is None or not hasattr(eng, "want_device"):
+            return
+        want = {V_GRID: "grid", V_ARC: "arc", V_CROW: "crow"}.get(self.view) if self.alive else None
+        if want != self.plugged and self.plugged is not None:
+            eng.want_device(self.plugged, ("widget", id(self)), False)
+        self.plugged = want
+        if want is not None:
+            if want == "grid":
+                eng.set_grid_size(self.grid_size + 1)
+            eng.want_device(want, ("widget", id(self)), True, ttl=PLUG_S * 3)
 
     def tick(self, now):
         self.ensure_virtuals()

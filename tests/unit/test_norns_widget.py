@@ -31,6 +31,12 @@ class FakeEngine:
     def send_control(self, kind, n, value):
         self.sent.append(("ctl", kind, n, value))
 
+    def want_device(self, device, owner, on=True, ttl=None):
+        self.sent.append(("want", device, on))
+
+    def set_grid_size(self, size):
+        self.sent.append(("size", size))
+
 
 @pytest.fixture
 def norns(tmp_path, monkeypatch):
@@ -44,6 +50,7 @@ def make():
     p = T.processor_from_ports("norns", [])
     eng = FakeEngine()
     p.engine.send_key, p.engine.send_enc, p.engine.send_control = eng.send_key, eng.send_enc, eng.send_control
+    p.engine.want_device, p.engine.set_grid_size = eng.want_device, eng.set_grid_size
     rt, host = T.instance(W.Norns, p)
     rt.w.shm.t_check = 0
     rt.tick()
@@ -124,21 +131,16 @@ def show_view(rt, host, view):
     rt.tick()
 
 
-def test_grid_tab_plugs_a_grid_and_its_size(norns):
+def test_grid_tab_wants_the_grid_and_its_size(norns):
     rt, host, eng = make()
     show_view(rt, host, 1)
-    assert ("ctl", W.SN_GRID_PLUG, 2, 2) in eng.sent and eng.sent[-1] == ("ctl", W.SN_GRID_PLUG, 1, 1)
-    n = len(eng.sent)
-    host.clock.advance(0.5)
-    rt.tick()
-    assert len(eng.sent) == n                           # (said again only every second)
-    host.clock.advance(0.6)
-    rt.tick()
-    assert eng.sent[-1] == ("ctl", W.SN_GRID_PLUG, 1, 1)
+    assert ("size", 2) in eng.sent and eng.sent[-1] == ("want", "grid", True)
     rt.w.grid_size = 2
-    assert eng.sent[-1] == ("ctl", W.SN_GRID_PLUG, 2, 3)  # 256
-    show_view(rt, host, 2)                              # ARC: the grid goes, the arc comes
-    assert ("ctl", W.SN_GRID_PLUG, 1, 0) in eng.sent and eng.sent[-1] == ("ctl", W.SN_ARC_PLUG, 1, 1)
+    host.clock.advance(0.2)
+    rt.tick()
+    assert ("size", 3) in eng.sent                      # 256
+    show_view(rt, host, 2)                              # ARC: the grid no more, the arc wanted
+    assert ("want", "grid", False) in eng.sent and eng.sent[-1] == ("want", "arc", True)
 
 
 def test_grid_keys_by_touch(norns):
@@ -187,7 +189,7 @@ def test_views_draw(norns):
 def test_crow_tab_plugs_crow_and_sets_inputs(norns):
     rt, host, eng = make()
     show_view(rt, host, W.V_CROW)
-    assert eng.sent[-1] == ("ctl", W.SN_CROW_PLUG, 1, 1)
+    assert eng.sent[-1] == ("want", "crow", True)
     eng.sent.clear()
     rt.user_set("cin2", 2.5)
     rt.w.crow_zero(1)

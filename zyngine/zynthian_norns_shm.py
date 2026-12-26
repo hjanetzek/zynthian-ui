@@ -125,7 +125,8 @@ def labels_path(instance=0):
 
 def parse_labels(text):
     """A grid labels file: {'cols', 'rows', 'script', 'mode' (script / overlay), 'title', 'names': rows
-    of cols names ("" nothing)}, None if it isn't one (format 1)"""
+    of cols names ("" nothing), 'groups': [(x1, y1, x2, y2, name)] (keys counted from 0, inclusive: a
+    frame around them, its name on the frame)}, None if it isn't one (format 1)"""
     lines = text.split("\n")
     head = lines[0].split() if lines else []
     if len(head) != 4 or head[0] != "grid_labels" or head[1] != "1":
@@ -134,7 +135,7 @@ def parse_labels(text):
         cols, rows = max(0, min(16, int(head[2]))), max(0, min(16, int(head[3])))
     except ValueError:
         return None
-    out = {"cols": cols, "rows": rows, "script": "", "mode": "", "title": "", "names": []}
+    out = {"cols": cols, "rows": rows, "script": "", "mode": "", "title": "", "names": [], "groups": []}
     body = lines[1:]
     while body and body[0].split("\t", 1)[0] in ("script", "title"):
         f = body.pop(0).split("\t")
@@ -146,6 +147,17 @@ def parse_labels(text):
     for r in range(rows):
         f = body[r].split("\t") if r < len(body) else []
         out["names"].append([(f[c] if c < len(f) else "")[:7] for c in range(cols)])
+    for line in body[rows:]:
+        f = line.split("\t")
+        if len(f) < 5 or f[0] != "group":
+            continue
+        try:
+            x1, y1, x2, y2 = (int(v) - 1 for v in f[1:5])
+        except ValueError:
+            continue
+        x1, x2 = sorted((max(0, min(cols - 1, x1)), max(0, min(cols - 1, x2))))
+        y1, y2 = sorted((max(0, min(rows - 1, y1)), max(0, min(rows - 1, y2))))
+        out["groups"].append((x1, y1, x2, y2, f[5] if len(f) > 5 else ""))
     return out
 
 

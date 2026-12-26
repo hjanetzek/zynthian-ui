@@ -219,7 +219,8 @@ def test_grid_key_names_and_title(norns, tmp_path):
     lv = bytearray(256)
     lv[0] = 15
     norns.block(ns.GRID, 16, struct.pack("<3iI", 4, 2, 15, 0) + bytes(lv))
-    (tmp_path / "0.labels").write_text("grid_labels 1 4 2\nscript\tx\tscript\ntitle\tREC\nREC\tCUT\t\t\nrec\t\t\t\n")
+    (tmp_path / "0.labels").write_text("grid_labels 1 4 2\nscript\tx\tscript\ntitle\tREC\nREC\tCUT\t\t\nrec\t\t\t\n"
+                                         "group\t1\t2\t4\t2\tspeed\n")
     rt, host, eng = make()
     show_view(rt, host, W.V_GRID)
     host.clock.advance(0.2)
@@ -228,3 +229,4 @@ def test_grid_key_names_and_title(norns, tmp_path):
     texts = [it for it in (rt.drawings.get(n.id) or []) if it[0] == "text"]
     words = [str(it) for it in texts]
     assert any("'REC'" in w for w in words) and any("'CUT'" in w for w in words) and any("'rec'" in w for w in words)
+    assert any("'speed'" in w for w in words)          # (the group's name)

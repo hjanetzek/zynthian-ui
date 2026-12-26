@@ -220,6 +220,8 @@ def test_instances_ports_names_and_the_limit(engine, monkeypatch):
     assert eng1.osc_target_port == 10121 and eng1.ws_url == "ws://127.0.0.1:5565/"
     assert eng1.shm.instance == 1 and eng1.command_env["NORNS_INSTANCE"] == "1"
     assert eng1.command == "norns-run --instance"
+    assert eng1.command_env["NORNS_AUDIO_LINKS"] == (f"capture={M.zynthian_engine.my_data_dir}/capture:"
+                                                     f"files={M.zynthian_engine.my_data_dir}/files")
     assert M.zynthian_engine_norns(sm).instance is None      # (all 3 of the server's chains taken)
     eng1.proc = None
     eng1.stop()

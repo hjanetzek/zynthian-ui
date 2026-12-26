@@ -175,6 +175,8 @@ class zynthian_engine_norns(zynthian_engine):
             "NORNS_AUTOCONNECT": "0",
             "NORNS_HOME": self.home_dir,
             "NORNS_INSTANCE": str(n),
+            # zynthian's recordings and audio files in norns' dust/audio (its scripts' file pickers start there)
+            "NORNS_AUDIO_LINKS": f"capture={self.my_data_dir}/capture:files={self.my_data_dir}/files",
         })
         self.shm = zynthian_norns_shm.NornsShm(instance=n)
         self.remote = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)

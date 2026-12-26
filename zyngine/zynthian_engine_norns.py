@@ -82,6 +82,7 @@ class zynthian_engine_norns(zynthian_engine):
     PROGRAM = "norns-run"
 
     home_dir = zynthian_engine.my_data_dir + "/norns"
+    auto_audio_input = False        # (norns passes its input to its output: no mic feedback by default)
 
     # ---------------------------------------------------------------------------
     # The shared SuperCollider server and the instances
@@ -175,7 +176,7 @@ class zynthian_engine_norns(zynthian_engine):
         super().__init__(state_manager)
         self.name = "norns"
         self.nickname = "NR"
-        self.type = "MIDI Synth"
+        self.type = "Special"
         self.instance = self.take_instance(self)
         self.on_server = None                   # the server_gen this instance's norns runs on
         n = self.instance or 0

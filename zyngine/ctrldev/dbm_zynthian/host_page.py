@@ -240,6 +240,7 @@ def surface_of(value, pl):
 # An engine's surface sections (zynthian_engine.get_surface_sections)
 PADS, ENCODERS = "pads", "encoders"
 SECTION_KINDS = (PADS, ENCODERS)
+# DEV-COMPAT(drivenbymoss<11bcf6d): use M.HOST_CELL_LEVEL directly once the package has it
 HOST_CELL_LEVEL = getattr(M, "HOST_CELL_LEVEL", None)
 """HostCellLevel (cell << 16 => i32: -1 the role's drawing, 0-15 an explicit brightness), None
 with a binding without it: then no level is reported"""

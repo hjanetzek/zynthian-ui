@@ -20,6 +20,9 @@ Usage: vm_new.sh [options] --owner WHO --purpose TEXT [new] NAME
        vm_new.sh idle [HOURS]            running overlays without activity (serial console or disk
                                          written) for HOURS (default 12); stops nothing
        vm_new.sh ssh NAME [CMD...]       a shell (or CMD) in it
+       vm_new.sh usb NAME add|del VID:PID [--save] | list
+                                         Arch: pass a host USB device to a running VM (QMP hot-plug;
+                                         --save also stores it for the next start), or list them
        vm_new.sh port NAME [ssh|web|ws|kasm|osc]
                                          a forwarded port, default SSH (for scripts: ssh -p $(vm_new.sh port NAME) ...)
 
@@ -78,6 +81,10 @@ Both:
   -R WxH      screen size (default 800x480)
   -A AUDIO    run_qemu.sh -A (default silent: a sound card without host output)
   -g          a GTK window instead of headless
+  -U VID:PID  pass a host USB device through (repeatable; e.g. -U 17cc:1500). Arch: stored in the
+              VM, kept on later starts, -U none clears; a replugged device comes back by itself
+              (qemu re-checks every 2 s). Nura: for this start only. The device is gone from the
+              host while the VM holds it.
 
 The VM: user "user", key login, passwordless sudo; the kiosk session (zynthian) runs. The other
 tools reach it with --vm NAME (sync_ui.sh, zynctl.sh, ...). Remove it when done: vm_new.sh rm NAME.'
@@ -88,6 +95,7 @@ tools_dir=$(cd "$(dirname "$0")" && pwd)
 usage() { printf '%s\n' "$usage_text"; exit "${1:-0}"; }
 
 start=1 testing=0 test_plugins=0 factory=0 base_file= opt_ssh= opt_web= opt_ws= runopts=
+usb_save= usb_action= usb_id=
 cmd= name_arg= port_kind= distro=${ZYN_VM_DISTRO:-} arch_opts= idle_hours=
 # Options anywhere (before or after NAME); after "ssh NAME" the rest is the command
 while [ $# -gt 0 ]; do
@@ -104,6 +112,13 @@ while [ $# -gt 0 ]; do
 		# (Arch: -A none or wav; none is our silent, a sound card without host output)
 		-A) runopts="$runopts $1 $2" arch_opts="$arch_opts $1 $(echo "$2" | sed 's/^silent$/none/')"; shift ;;
 		-g) runopts="$runopts -D gtk" arch_opts="$arch_opts --gtk" ;;
+		-U)
+			[ $# -ge 2 ] || usage 1
+			case $2 in none | [0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]) ;;
+				*) die "-U $2: VID:PID as 4+4 hex digits (lsusb), or none" ;; esac
+			[ "$2" = none ] || runopts="$runopts -U $2"
+			arch_opts="$arch_opts -U $2"; shift ;;
+		--save) usb_save=--save ;;
 		--distro) [ $# -ge 2 ] || usage 1; distro=$2; shift ;;
 		--distro=*) distro=${1#--distro=} ;;
 		--owner) [ $# -ge 2 ] || usage 1; vm_owner=$2; shift ;;
@@ -115,7 +130,7 @@ while [ $# -gt 0 ]; do
 		*)
 			if [ -z "$cmd" ]; then
 				case $1 in
-					start | stop | rm | list | ssh | port | idle | new | testing) cmd=$1 ;;
+					start | stop | rm | list | ssh | port | idle | new | testing | usb) cmd=$1 ;;
 					test-plugins) cmd=$1 test_plugins=1 ;;
 					factory-content) cmd=$1 factory=1 ;;
 					ls) cmd=list ;;
@@ -131,6 +146,10 @@ while [ $# -gt 0 ]; do
 				[ "$cmd" != ssh ] || { shift; break; }
 			elif [ "$cmd" = port ] && [ -z "$port_kind" ]; then
 				case $1 in ssh | web | ws | kasm | osc) port_kind=$1 ;; *) usage 1 ;; esac
+			elif [ "$cmd" = usb ] && [ -z "$usb_action" ]; then
+				case $1 in add | del | list) usb_action=$1 ;; *) usage 1 ;; esac
+			elif [ "$cmd" = usb ] && [ -z "$usb_id" ] && [ "$usb_action" != list ]; then
+				usb_id=$1
 			else
 				usage 1
 			fi
@@ -242,6 +261,13 @@ arch_main() {
 	case $cmd in
 		port) arch_vm port "$name_arg" "${port_kind:-ssh}"; return ;;
 		ssh) arch_vm ssh "$name_arg" "$@"; return ;;
+		usb)
+			[ -n "$name_arg" ] && [ -n "$usb_action" ] || usage 1
+			[ "$usb_action" = list ] || [ -n "$usb_id" ] || usage 1
+			# shellcheck disable=SC2086 # usb_id/usb_save empty or one word
+			arch_vm usb "$name_arg" "$usb_action" $usb_id $usb_save
+			return
+			;;
 	esac
 	[ -n "$name_arg" ] || usage 1
 	case $cmd in
@@ -374,6 +400,15 @@ if [ -n "$name_arg" ] && [ "$cmd" != new ] && [ -f "$(vm_dir_of "$name_arg")/vm.
 	distro=$d
 fi
 distro=${distro:-$vm_default_distro}
+if [ "$distro" != arch ] && [ "$cmd" = usb ]; then
+	die "usb NAME: Arch overlays only (QMP hot-plug); a Nura VM takes -U VID:PID at its start"
+fi
+if [ "$distro" = zynthianos ] && case $runopts in *-U*) true ;; *) false ;; esac; then
+	die "-U: Arch and Nura overlays only (not ZynthianOS)"
+fi
+if [ "$distro" != arch ] && [ "$cmd" != usb ] && case $arch_opts in *"-U none"*) true ;; *) false ;; esac; then
+	die "-U none: Arch only (a Nura VM keeps no USB list)"
+fi
 if [ "$distro" != arch ] && { [ $testing = 1 ] || [ "$cmd" = testing ]; }; then
 	die "--testing / testing NAME: Arch overlays only (arch-builds' testing packages; this is $distro)"
 fi

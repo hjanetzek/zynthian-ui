@@ -327,6 +327,17 @@ Checked 2026-12-20 (base arch-zynthian-20261219-2, no group yet): `vm_new.sh --t
 `libzyntpi.so` in `/usr/lib/zynthian`, the Qt UI up; `sync_ui.sh --vm NAME -R` on top; `testing
 NAME` on a plain overlay 10 s.
 
+### USB devices: `-U VID:PID`
+
+A host USB device (a controller such as a Maschine JAM, `lsusb`'s VID:PID) goes into a VM with
+`vm_new.sh -U VID:PID` (repeatable) on `new` or `start`. Arch VMs store the list (later starts keep
+it, `-U none` clears it) and take hot-plugs while running: `vm_new.sh usb NAME add|del VID:PID
+[--save]`, `vm_new.sh usb NAME list` (attached / waiting (not on the host) / not in the VM). A
+replugged device comes back by itself within about 2 s (qemu re-checks). While the VM holds a
+device it is gone from the host. Nura VMs take `-U` for that start only (run_qemu.sh -U). Details:
+arch-builds docs/test-vm.md "USB passthrough"; the host needs qemu's usb-host module (Arch:
+qemu-hw-usb-host).
+
 ### Test plugins and factory content
 
 The demo and test performances (zynthian-stuff `performances/*.yaml`, built with

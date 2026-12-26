@@ -78,6 +78,23 @@ def test_the_chains_mpe_input_reaches_the_library(lib, tmp_path):
     assert calls(lib, "source_ports")[-1][1] is None, "back to the library's default"
 
 
+def test_the_chains_mpe_change_asks_for_connections_at_the_next_cycle(lib, tmp_path, monkeypatch):
+    """chain_mpe_changed runs inside midi_autoconnect, whose lock isn't reentrant: a fast request
+    (update_hw_midi_ports + midi_autoconnect, both taking the lock) would wait forever (a snapshot
+    load hung at "restoring 1#Lua Sources state"); it only marks a deferred connect"""
+    import zynautoconnect
+    engine, processor = loaded(lib, tmp_path)
+    requests = []
+    monkeypatch.setattr(zynautoconnect, "request_midi_connect", lambda fast=False: requests.append(fast))
+    chain = SimpleNamespace(mpe_input_zone="lower")
+    chain.takes_mpe_input = lambda: True
+    processor.chain = chain
+    engine.chain_mpe_changed()
+    drain_worker()
+    assert calls(lib, "source_ports")[-1][1]["inputs"]["usbdev1"]["mpe"] == "lower"
+    assert requests == [False]
+
+
 def test_merge_matters_only_for_two_interfaces_of_one_port_to_the_chain():
     assert el().port_map_doubles({"midi2": "chain", "usbdev2": "chain", "midi1": "chain"}) == [2]
     assert el().port_map_doubles({"midi1": "chain", "usbdev2": "chain", "ctrl": "chain"}) == []

@@ -1704,12 +1704,13 @@ class zynthian_engine_anton(zynthian_engine):
                 return {k: dict(v) for k, v in ((source.get("ports") or {}).get("outputs") or {}).items()}
         return {}
 
-    def _apply_ports(self, after_load=False):
+    def _apply_ports(self, after_load=False, fast_connect=True):
         """The model to the library (anton_source_ports, on the worker, waited for): after every
         load and restore (after_load: the library's default routes are read first, for the outputs
         the model leaves out) and after a change. No source (also ENOSOURCE during a reload): the
         map waits for the next load. A refusal keeps the old map in the library and its reason in
-        port_error (logged). Returns port_error."""
+        port_error (logged). Then the MIDI connections are asked for: at once (fast_connect), or at
+        autoconnect's next cycle (from inside autoconnect, which holds its lock). Returns port_error."""
         if not self.lib or not self.lib_loaded:
             return self.port_error
         slot = self.lib_slot
@@ -1745,13 +1746,13 @@ class zynthian_engine_anton(zynthian_engine):
                 self.port_routes = self.lib.run(self._read_port_routes)
             except Exception:
                 pass
-        self._request_midi_connect()
+        self._request_midi_connect(fast_connect)
         return self.port_error
 
-    def _request_midi_connect(self):
+    def _request_midi_connect(self, fast=True):
         try:
             from zynautoconnect import request_midi_connect
-            request_midi_connect(True)
+            request_midi_connect(fast)
         except Exception as e:
             logging.debug(f"Can't request the MIDI connections => {e}")
 
@@ -1782,9 +1783,11 @@ class zynthian_engine_anton(zynthian_engine):
 
     def chain_mpe_changed(self):
         """The chain's MPE input changed (zynthian_chain.apply_mpe_routes): the input's zones to the
-        library when they differ from the applied ones"""
+        library when they differ from the applied ones. Called by autoconnect with its lock held
+        (midi_autoconnect → apply_mpe_chain_routes; the lock isn't reentrant): the connections
+        are only asked for at its next cycle, a fast request here would wait for that lock forever."""
         if self.lib and self.lib_loaded and self.chain_input_mpe() != self.port_input_mpe:
-            self._apply_ports()
+            self._apply_ports(fast_connect=False)
 
     def set_port_merge(self, merge):
         self.port_merge = bool(merge)

@@ -200,6 +200,7 @@ class zynthian_engine_norns(zynthian_engine):
         self.script_sent = None                 # (norns' instance_id, path) of the last load sent
         self.script_failed = None               # the script block's frame of a failure logged
         self.clock_set = None                   # norns' instance_id whose clock source was set (host)
+        self.restore = None                     # (script, {param id: value}) of a snapshot, sent once it runs
         self.ws = None
 
         # the script's parameters (norns' PRMV block) as controllers
@@ -522,6 +523,8 @@ class zynthian_engine_norns(zynthian_engine):
             if got is not None:
                 self.values_frame = got[0]
                 self.set_values(got[1])
+        if self.restore is not None and self.records:
+            self.restore_params()
 
     @classmethod
     def ctrl_options(cls, p):
@@ -640,6 +643,52 @@ class zynthian_engine_norns(zynthian_engine):
                     zctrl.set_value(value, False)
                 else:
                     zctrl.value_text_changed()  # (the same value, maybe another text: a unit)
+
+    # A snapshot's parameter values: the script's parameters exist only once norns runs it (after the
+    # snapshot set the processor's controllers: "not restored"), so the engine keeps them itself
+
+    def get_processor_state(self, processor):
+        """The script's parameter values (processor.get_state's engine_state): its controllers'"""
+        if not self.script or not self.records:
+            return None
+        params = {}
+        for sym in self.records:
+            zctrl = processor.controllers_dict.get(sym)
+            if zctrl is not None and not zctrl.is_trigger:
+                params[sym] = zctrl.value
+        return {"script": self.norns_path(self.script), "params": params}
+
+    def set_processor_state(self, processor, state):
+        """A snapshot's values, sent to norns once its script runs with its parameters (restore_params)"""
+        params = state.get("params") if isinstance(state, dict) else None
+        self.restore = (state.get("script"), dict(params)) if params else None
+
+    def missing_controllers_hint(self, processor, symbols, state=None):
+        """Why a snapshot's controllers aren't there yet (the processor's log line)"""
+        if self.restore is not None:
+            return "the script's parameters, not published yet: set when the script runs"
+        return None
+
+    def restore_params(self):
+        """The snapshot's values to norns (/param/<id>), once: when the script they were saved with
+        runs (its parameters published); another script: dropped"""
+        script, params = self.restore
+        if not self.script or script != self.norns_path(self.script):
+            self.restore = None
+            return
+        running = self.shm.read_script()
+        mine = running is not None and (running["path"] == script or running["real_path"] == self.script)
+        if not mine or running["state"] != zynthian_norns_shm.SCRIPT_RUNNING or not self.osc_server:
+            return
+        self.restore = None
+        sent = 0
+        for sym, value in params.items():
+            if sym in self.records:
+                step = self.steps.get(sym)
+                value = round(float(value) / step) * step if step else float(value)
+                self.osc_server.send(self.osc_target, f"/param/{sym}", ("d", round(value, 9)))
+                sent += 1
+        logging.info(f"norns {self.instance}: {sent} parameters of the snapshot restored")
 
     def value_text(self, zctrl, value):
         """norns' own text (params:string()) while the value is the one it gave it for"""

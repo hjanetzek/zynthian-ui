@@ -225,17 +225,17 @@ class EaseView(QObject):
     # ---- a chain's modes -----------------------------------------------------------------------
 
     def modes(self, chain=None):
-        """The modes the chain's view offers: a norns chain its remote surface (its host there), a
-        chain that plays MIDI the MIDI modes; [] none"""
+        """The modes the chain's view offers: a chain that plays MIDI the MIDI modes, a norns chain its
+        remote surface first (its host there), then the MIDI modes (into norns' MIDI); [] none"""
         chain = chain if chain is not None else self.chain()
         if chain is None or not self.available:
             return []
+        modes = surface_modes()
+        midi = [m for m in modes if m["midi"]] if plays_midi(chain) else []
         n = norns_instance(chain)
-        if n is not None:
-            return [m for m in surface_modes() if m["id"] == GRID] if n in self.hosts else []
-        if plays_midi(chain):
-            return [m for m in surface_modes() if m["midi"]]
-        return []
+        if n is not None and n in self.hosts:
+            return [m for m in modes if m["id"] == GRID] + midi
+        return midi
 
     def offered(self, chain=None):
         return bool(self.modes(chain))
@@ -288,17 +288,18 @@ class EaseView(QObject):
         inst = self.instrument
         state = chain.ease.get("state")
         n = norns_instance(chain)
+        mode = self.mode(chain)
         try:
             if state:
                 inst.from_dict(state)
-            if n is not None:
+            if mode == GRID:
                 bridge.apply({"surface": GRID, "grid_client": f"norns-{n}"})
             else:
-                bridge.set("surface", self.mode(chain))
+                bridge.set("surface", mode)
                 inst.apply_channel_mode(self.chain_manager.mpe_input_mode(chain), send_config=False)
         except Exception as e:
             logging.warning(f"ease-mpe: showing the chain's view: {e}")
-        bridge.set_grid(self.hosts.get(n) if n is not None else None)
+        bridge.set_grid(self.hosts.get(n) if mode == GRID and n is not None else None)
         self._shown_chain = chain
 
     @Slot()
@@ -352,6 +353,6 @@ class EaseView(QObject):
         chain.ease["mode"] = mode
         self._modes_open = False
         self._overlay = True
-        if self._shown_chain is chain and self._bridge is not None:
-            self._bridge.set("surface", mode)
+        if self._shown_chain is chain:
+            self._hide()                # (shown again with the mode: grid or MIDI, its host or none)
         self.refresh()

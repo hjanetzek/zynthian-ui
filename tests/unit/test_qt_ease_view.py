@@ -227,7 +227,6 @@ def test_the_bar_toggle_stays_on_the_screen(view):
         ui.current_screen = screen
         [b] = v.view_button()
         assert b["id"] == "ease" and b["lit"] is False and b["title"] == "Show the ease-mpe surface"
-        assert b["hold"] is None                                # (a norns chain: one mode)
         b["tap"]()
         assert ui.current_screen == screen and v.shown          # (an overlay: the screen stays)
         [b] = v.view_button()
@@ -251,3 +250,16 @@ def test_a_long_press_lists_the_modes(view):
     bs[3]["tap"]()                                              # (Hands: chosen, the overlay on)
     assert chains[3].ease["mode"] == "hands" and ui.current_screen == "launcher" and v.shown
     assert v.bridge.settings["surface"] == "hands" and len(v.view_button()) == 1   # (the list closed)
+
+
+def test_a_norns_chain_offers_its_surface_then_the_midi_modes(view):
+    v, ui, cm, chains = view
+    assert [m["id"] for m in v.modes()] == ["grid", "keygrid", "drums", "hands"] and v.mode() == "grid"
+    v.toggle()
+    b = v.bridge
+    assert b.grid is v.hosts[0]
+    v.set_mode("keygrid")                                       # (keys into norns' MIDI: no host shown)
+    assert chains[1].ease["mode"] == "keygrid" and b.settings["surface"] == "keygrid" and b.grid is None
+    assert v.instrument.channel_modes[-1] == {"mode": "channel", "channel": 1}
+    v.set_mode("grid")
+    assert b.grid is v.hosts[0] and b.settings["surface"] == "grid"

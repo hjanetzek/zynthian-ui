@@ -36,14 +36,22 @@ import zynstubs
 zynstubs.install()
 
 from zyngine import zynthian_ctrldev_manager as manager_module  # noqa: E402
-from zyngine.ctrldev.dbm_zynthian import nihost  # noqa: E402
 from zyngine.ctrldev.zynthian_ctrldev_dbm_launchcontrol_xl import zynthian_ctrldev_dbm_launchcontrol_xl  # noqa: E402
 from zyngine.ctrldev.zynthian_ctrldev_dbm_maschine_jam import zynthian_ctrldev_dbm_maschine_jam  # noqa: E402
 from zyngine.ctrldev.zynthian_ctrldev_dbm_maschine_mk2 import zynthian_ctrldev_dbm_maschine_mk2  # noqa: E402
 
-from test_nihost_inprocess import FakeNihostLib  # noqa: E402
-
 JAM_UID = "HID:17cc:1500"
+
+
+def wait_for(condition, timeout=5.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if condition():
+            return True
+        time.sleep(0.02)
+    return False
+
+
 MK2_UID = "HID:17cc:1140"
 
 
@@ -57,15 +65,9 @@ class HidManagerTest(unittest.TestCase):
         os.makedirs(self.sysfs)
         self.old_config = os.environ.get("ZYNTHIAN_CONFIG_DIR")
         os.environ["ZYNTHIAN_CONFIG_DIR"] = self.temp.name
-        self.old_load = nihost.load_library
-        self.libs = []
-
-        def load():
-            lib = FakeNihostLib()
-            self.libs.append(lib)
-            return lib
-
-        nihost.load_library = load
+        self.jack_notes = zynstubs.jack_notes()
+        self.jack_notes.available = True
+        self.jack_notes.enabled.clear()
         self.state = zynstubs.project()
         # The manager without its __init__ (which imports the drivers of the installed zynthian)
         cls = manager_module.zynthian_ctrldev_manager
@@ -80,7 +82,7 @@ class HidManagerTest(unittest.TestCase):
 
     def tearDown(self):
         self.manager.unload_all_drivers()
-        nihost.load_library = self.old_load
+        self.jack_notes.available = False
         if self.old_config is None:
             os.environ.pop("ZYNTHIAN_CONFIG_DIR", None)
         else:
@@ -103,13 +105,12 @@ class HidManagerTest(unittest.TestCase):
         driver = self.manager.hid_drivers[JAM_UID]
         self.assertIsInstance(driver, zynthian_ctrldev_dbm_maschine_jam)
         self.assertTrue(driver.in_process)
-        self.assertIsNotNone(driver.nihost)
         self.assertEqual(self.manager.drivers, {}, "No zmip")
         # Once
         self.assertEqual(self.manager.update_hid_drivers(self.sysfs), [])
         self.plug("hidraw4", "0003:000017CC:00001140")
         self.assertEqual(self.manager.update_hid_drivers(self.sysfs), [MK2_UID])
-        # Unplugged: the driver stays (dormant until the library's hello)
+        # Unplugged: the driver stays (the core handles the device's absence)
         self.unplug("hidraw3")
         self.assertEqual(self.manager.update_hid_drivers(self.sysfs), [])
         self.assertIn(JAM_UID, self.manager.hid_drivers)
@@ -130,8 +131,7 @@ class HidManagerTest(unittest.TestCase):
         self.manager.update_hid_drivers(self.sysfs)
         driver = self.manager.hid_drivers[JAM_UID]
         self.assertTrue(self.manager.unload_hid_driver(JAM_UID, True))
-        self.assertIsNone(driver.nihost, "Closed")
-        self.assertTrue(self.libs[0].closed)
+        self.assertIsNone(driver.bridge, "The controller stopped")
         self.assertEqual(self.manager.update_hid_drivers(self.sysfs), [], "Disabled: not loaded again")
         self.assertTrue(self.manager.load_hid_driver(JAM_UID, zynthian_ctrldev_dbm_maschine_jam))
         self.assertNotIn(JAM_UID, self.manager.disabled_devices)
@@ -140,12 +140,42 @@ class HidManagerTest(unittest.TestCase):
         self.plug("hidraw3", "0003:000017CC:00001500")
         self.manager.update_hid_drivers(self.sysfs)
         driver = self.manager.hid_drivers[JAM_UID]
-        driver.document = {"a": 1}
-        self.assertEqual(self.manager.get_state_drivers(), {JAM_UID: {"dbm_document": {"a": 1}}})
+        driver.document = "a"
+        self.assertEqual(self.manager.get_state_drivers(), {JAM_UID: {"dbm_document": "a"}})
         received = []
         driver.set_state = received.append
-        self.manager.set_state_drivers({JAM_UID: {"dbm_document": {"b": 2}}, MK2_UID: {"dbm_document": {}}})
-        self.assertEqual(received, [{"dbm_document": {"b": 2}}])
+        self.manager.set_state_drivers({JAM_UID: {"dbm_document": "b"}, MK2_UID: {"dbm_document": ""}})
+        self.assertEqual(received, [{"dbm_document": "b"}])
+
+    def test_core_drives_the_device(self):
+        """In-process: the core drives the device (device_transport); its JACK note input runs
+        without a midiproc (no MIDI port), its out_1 is a MIDI input device of its own"""
+        self.plug("hidraw3", "0003:000017CC:00001500")
+        self.manager.update_hid_drivers(self.sysfs)
+        driver = self.manager.hid_drivers[JAM_UID]
+        self.assertTrue(wait_for(lambda: driver.bridge is not None))
+        self.assertTrue(driver.bridge.device_transport)
+        self.assertEqual(self.jack_notes.enabled, ["dbm_maschine_jam"])
+        self.assertIsNone(driver.midiproc, "No midiproc without a MIDI port")
+        self.assertEqual(driver.jack_note_port, "dbm_maschine_jam:out_1")
+        self.assertTrue(wait_for(lambda: driver.jack_notes_routed))
+        self.assertEqual(zynstubs.lib_zyncore().ui_sent, [], "The driver plays no note")
+
+    def test_note_port_midi_lights_the_pads(self):
+        """The ctrldev manager passes the MIDI of a HID driver's note output (its own MIDI input
+        device) to the driver (playing notes), and leaves it to zynthian"""
+        self.plug("hidraw3", "0003:000017CC:00001500")
+        self.manager.update_hid_drivers(self.sysfs)
+        driver = self.manager.hid_drivers[JAM_UID]
+        import zynautoconnect
+        zynautoconnect.devices[7] = (None, "dbm_maschine_jam:out_1")
+        try:
+            self.assertFalse(self.manager.midi_event(7, b"\x90\x24\x64"))
+            self.assertEqual(driver.model.playing_notes, {0x24: 0x64})
+            self.assertFalse(self.manager.midi_event(7, b"\x80\x24\x00"))
+            self.assertEqual(driver.model.playing_notes, {})
+        finally:
+            zynautoconnect.devices.pop(7, None)
 
     def test_sleep_and_unload_all(self):
         self.plug("hidraw3", "0003:000017CC:00001500")

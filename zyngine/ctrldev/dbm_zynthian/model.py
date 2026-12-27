@@ -315,6 +315,12 @@ class ChainTrack:
         return bool(self.chain.is_midi())
 
     @property
+    def midi_channel(self):
+        """The chain's MIDI channel (0..15), -1 for none (or all)"""
+        chan = getattr(self.chain, "midi_chan", None)
+        return chan if isinstance(chan, int) and 0 <= chan < 16 else -1
+
+    @property
     def can_hold_audio(self):
         return bool(self.chain.is_audio())
 
@@ -414,6 +420,7 @@ class AddChainTrack:
     arm = False
     can_hold_notes = False
     can_hold_audio = False
+    midi_channel = -1
     sends = []
 
     def __init__(self, model):

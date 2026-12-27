@@ -38,53 +38,12 @@ import zynstubs
 
 zynstubs.install()
 
-from zyngine.ctrldev.zynthian_ctrldev_base_dbm import NIHOST_GONE, NIHOST_QUERY  # noqa: E402
 from zyngine.ctrldev.zynthian_ctrldev_dbm_launchcontrol_xl import zynthian_ctrldev_dbm_launchcontrol_xl  # noqa: E402
 from zyngine.ctrldev.zynthian_ctrldev_dbm_maschine_jam import zynthian_ctrldev_dbm_maschine_jam  # noqa: E402
 from zyngine.ctrldev.zynthian_ctrldev_dbm_maschine_mk2 import zynthian_ctrldev_dbm_maschine_mk2  # noqa: E402
 
 TEMPLATE_SELECTION = bytes.fromhex("F000202902117708F7")
 IDEV_IN, IDEV_OUT = 3, 5
-MK2_HELLO = bytes.fromhex("F07D44424D1101F7")
-JAM_HELLO = bytes.fromhex("F000210915004D5000014601F7")
-
-
-class FakeNihost:
-    """dbm-nihost for a driver: answers the query (F0 7D 44 42 4D 11 F7) with the hello while the
-    device is there (synchronously, from the thread which sends), says hello when the device is
-    attached and "gone" when it is unplugged."""
-
-    def __init__(self, zyncore, hello, present=True):
-        self.zyncore = zyncore
-        self.hello = hello
-        self.present = present
-        self.driver = None
-        self.queries = 0
-        self.answered = 0
-        zyncore.dev_send_midi_event = self.dev_send_midi_event
-
-    def close(self):
-        del self.zyncore.dev_send_midi_event
-
-    def dev_send_midi_event(self, idev, data, size):
-        data = bytes(data[:size])
-        self.zyncore.sent.append((idev, data))
-        if data == NIHOST_QUERY:
-            self.queries += 1
-            if self.present and self.driver is not None:
-                self.answered += 1
-                self.driver.midi_event(self.hello)
-        return 1
-
-    def attach(self):
-        self.present = True
-        self.driver.midi_event(self.hello)
-
-    def detach(self):
-        self.present = False
-        self.driver.midi_event(NIHOST_GONE)
-
-
 def wait_for(condition, timeout=5.0):
     end = time.monotonic() + timeout
     while time.monotonic() < end:
@@ -247,15 +206,12 @@ class MaschineMk2DriverTest(unittest.TestCase):
         self.jack_notes = zynstubs.jack_notes()
         self.jack_notes.available = True
         self.jack_notes.enabled.clear()
-        self.nihost = FakeNihost(self.zyncore, MK2_HELLO)
         self.driver = zynthian_ctrldev_dbm_maschine_mk2(self.state, IDEV_IN, IDEV_OUT)
-        self.nihost.driver = self.driver
         self.driver.init()
         self.assertTrue(wait_for(lambda: self.driver.bridge is not None and self.driver.bridge.note_inputs))
 
     def tearDown(self):
         self.driver.end()
-        self.nihost.close()
         self.jack_notes.available = False
         if self.old_config is None:
             os.environ.pop("ZYNTHIAN_CONFIG_DIR", None)
@@ -289,13 +245,30 @@ class MaschineMk2DriverTest(unittest.TestCase):
         self.assertTrue(driver.has_external_midiproc())
         self.assertEqual(driver.midiproc_jackname, "dbm_maschine_mk2")
         self.assertTrue(driver.jack_notes_on)
+        self.assertTrue(wait_for(lambda: driver.jack_notes_routed), "Its ports are there")
         self.assertFalse(driver.unroute_from_chains, "The device's notes reach the chains")
+        self.assertEqual(self.zyncore.ui_chans[IDEV_IN], 0)
+
+    def test_client_gone_and_back(self):
+        """The client's ports go (a restart of the controller, the JACK server gone): the zmip only
+        to the driver (the device comes to it directly then); back: routed again"""
+        driver = self.driver
+        self.assertTrue(wait_for(lambda: driver.jack_notes_routed))
+        self.jack_notes.running = False
+        try:
+            self.assertTrue(wait_for(lambda: not driver.jack_notes_routed))
+            self.assertEqual(self.zyncore.ui_chans[IDEV_IN], 0xFFFF)
+            self.assertTrue(driver.midi_event(b"\xB0\x01\x40"), "The device's MIDI: the driver's")
+        finally:
+            self.jack_notes.running = True
+        self.assertTrue(wait_for(lambda: driver.jack_notes_routed))
         self.assertEqual(self.zyncore.ui_chans[IDEV_IN], 0)
 
     def test_pads_are_left_to_zynthian(self):
         """The zmip's notes (the note input's out_1): zynthian routes them (midi_event False), the
         driver only notes them as playing (the pad lights) and sends nothing"""
         bridge = self.driver.bridge
+        self.assertTrue(wait_for(lambda: self.driver.jack_notes_routed))
         self.assertEqual(bridge.note_inputs[0].filters, ["80????", "90????"], "The Mk2's note input: notes on channel 1")
         played = zynstubs.translate_note(bridge, b"\x90\x24\x50")
         self.assertIsNotNone(played, "The core lets the first pad through")
@@ -310,6 +283,7 @@ class MaschineMk2DriverTest(unittest.TestCase):
     def test_stopped_controller_takes_the_device_back(self):
         """Asleep (the core's client is gone): the zmip only to the driver again, the device's MIDI
         for the core; awake, routed again"""
+        self.assertTrue(wait_for(lambda: self.driver.jack_notes_routed))
         self.driver.midi_event(b"\x90\x26\x64")
         self.driver.sleep_on()
         self.assertTrue(wait_for(lambda: self.driver.bridge is None))
@@ -319,12 +293,13 @@ class MaschineMk2DriverTest(unittest.TestCase):
         self.assertEqual(self.driver.model.playing_notes, {}, "No playing notes left")
         self.assertTrue(self.driver.midi_event(b"\x90\x26\x64"), "The device's MIDI: the driver's")
         self.driver.sleep_off()
-        self.assertTrue(wait_for(lambda: self.driver.jack_notes_on))
+        self.assertTrue(wait_for(lambda: self.driver.jack_notes_routed))
         self.assertEqual(self.zyncore.ui_chans[IDEV_IN], 0)
 
     def test_end_leaves_the_zmip_to_the_manager(self):
         """The driver's end doesn't take the zmip from the chains (the ctrldev manager restores it)
         and forgets its external midiproc without terminating anything"""
+        self.assertTrue(wait_for(lambda: self.driver.jack_notes_routed))
         self.driver.end()
         self.assertEqual(self.zyncore.ui_chans[IDEV_IN], 0)
         self.assertIsNone(self.driver.midiproc)
@@ -335,6 +310,7 @@ class MaschineMk2DriverTest(unittest.TestCase):
     def test_cost_of_a_note(self):
         """The Python part of the note path (midi_event: the playing notes): reported, not asserted
         (machine dependent)."""
+        self.assertTrue(wait_for(lambda: self.driver.jack_notes_routed))
         n = 2000
         start = time.perf_counter()
         for i in range(n):
@@ -343,128 +319,6 @@ class MaschineMk2DriverTest(unittest.TestCase):
         per_note = (time.perf_counter() - start) / (2 * n) * 1e6
         print(f"\nmidi_event of a pad note: {per_note:.1f} µs", file=sys.stderr)
         self.assertLess(per_note, 1000)
-
-
-class NihostDeviceTest(unittest.TestCase):
-    """The Maschine drivers run their controller only while dbm-nihost's device is there
-    (doc/ZYNTHIAN_CPU.md option 1): dbm-nihost creates the ports of both Maschines at its start,
-    so zynthian loads both drivers also for a device which isn't connected."""
-
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix="dbm-zynthian-nihost-")
-        self.old_config = os.environ.get("ZYNTHIAN_CONFIG_DIR")
-        os.environ["ZYNTHIAN_CONFIG_DIR"] = self.temp.name
-        self.state = zynstubs.project()
-        self.zyncore = zynstubs.lib_zyncore()
-        self.zyncore.sent.clear()
-        self.zyncore.ui_sent.clear()
-        self.drivers = []
-
-    def tearDown(self):
-        for driver, nihost in self.drivers:
-            driver.end()
-            nihost.close()
-        if self.old_config is None:
-            os.environ.pop("ZYNTHIAN_CONFIG_DIR", None)
-        else:
-            os.environ["ZYNTHIAN_CONFIG_DIR"] = self.old_config
-        self.temp.cleanup()
-
-    def start(self, cls, hello, present):
-        nihost = FakeNihost(self.zyncore, hello, present)
-        driver = cls(self.state, IDEV_IN, IDEV_OUT)
-        nihost.driver = driver
-        self.drivers.append((driver, nihost))
-        driver.init()
-        return driver, nihost
-
-    def received(self, driver):
-        """Record the MIDI the controller gets (bridge.receive)."""
-        bridge = driver.bridge
-        received = []
-        receive = bridge.receive
-
-        def recording(data):
-            received.append(bytes(data))
-            receive(data)
-
-        bridge.receive = recording
-        return received
-
-    def test_dormant_without_the_device(self):
-        driver, nihost = self.start(zynthian_ctrldev_dbm_maschine_mk2, MK2_HELLO, present=False)
-        self.assertTrue(wait_for(lambda: nihost.queries == 1), "The driver asks once at its start")
-        driver.midi_event(b"\x90\x24\x64")
-        time.sleep(0.3)
-        self.assertIsNone(driver.bridge, "No controller without the device")
-        self.assertEqual(nihost.queries, 1)
-        self.assertEqual(self.zyncore.ui_sent, [], "No notes")
-        # The device is attached: dbm-nihost says hello
-        nihost.attach()
-        self.assertTrue(wait_for(lambda: driver.bridge is not None and driver.bridge.note_inputs), "The controller starts")
-
-    def test_mk2_connected_before(self):
-        """A device already connected answers the driver's query; the core's own query (whether
-        the Shift button is sent) gets its answer too, and the controller keeps running."""
-        driver, nihost = self.start(zynthian_ctrldev_dbm_maschine_mk2, MK2_HELLO, present=True)
-        self.assertTrue(wait_for(lambda: driver.bridge is not None))
-        bridge = driver.bridge
-        received = self.received(driver)
-        # The core asks after its startup delay, the hello reaches it
-        self.assertTrue(wait_for(lambda: nihost.answered == 2, 3.0), "The core's query")
-        self.assertTrue(wait_for(lambda: MK2_HELLO in received), "The answer goes to the core")
-        time.sleep(0.2)
-        self.assertIs(driver.bridge, bridge, "An answer doesn't restart the controller")
-        self.assertEqual(bridge.core_errors(), [])
-
-    def test_gone_and_back(self):
-        driver, nihost = self.start(zynthian_ctrldev_dbm_maschine_mk2, MK2_HELLO, present=True)
-        self.assertTrue(wait_for(lambda: driver.bridge is not None))
-        self.assertTrue(wait_for(lambda: nihost.answered == 2, 3.0))
-        received = self.received(driver)
-        driver.midi_event(b"\x90\x24\x64")
-        self.assertTrue(wait_for(lambda: b"\x90\x24\x64" in received))
-        nihost.detach()
-        self.assertTrue(wait_for(lambda: driver.bridge is None), "Dormant after gone")
-        self.assertNotIn(NIHOST_GONE, received, "Gone isn't for the core")
-        nihost.attach()
-        self.assertTrue(wait_for(lambda: driver.bridge is not None), "Back with the hello")
-
-    def test_hello_restarts_a_running_controller(self):
-        """A hello which answers no query: dbm-nihost was restarted (its device lost the LEDs and
-        displays) or the device was plugged in again: a fresh controller sends the whole state."""
-        driver, nihost = self.start(zynthian_ctrldev_dbm_maschine_mk2, MK2_HELLO, present=True)
-        self.assertTrue(wait_for(lambda: driver.bridge is not None))
-        self.assertTrue(wait_for(lambda: nihost.answered == 2, 3.0))
-        first = driver.bridge
-        received = self.received(driver)
-        self.zyncore.sent.clear()
-        driver.midi_event(MK2_HELLO)
-        self.assertTrue(wait_for(lambda: driver.bridge is not None and driver.bridge is not first), "Restarted")
-        self.assertNotIn(MK2_HELLO, received, "The old controller didn't get it")
-        # The new controller asks again and gets the answer; its LEDs and displays are sent
-        self.assertTrue(wait_for(lambda: nihost.answered == 3, 3.0))
-        second = driver.bridge
-        time.sleep(0.3)
-        self.assertIs(driver.bridge, second, "No restart for the answer")
-        self.assertGreater(len([data for idev, data in self.zyncore.sent if idev == IDEV_OUT and data != NIHOST_QUERY]), 10)
-
-    def test_jam(self):
-        """The JAM's hello is NI's "return from host" (its core refreshes the device with it)."""
-        driver, nihost = self.start(zynthian_ctrldev_dbm_maschine_jam, JAM_HELLO, present=False)
-        self.assertTrue(wait_for(lambda: nihost.queries == 1))
-        time.sleep(0.2)
-        self.assertIsNone(driver.bridge)
-        nihost.attach()
-        self.assertTrue(wait_for(lambda: driver.bridge is not None))
-        nihost.detach()
-        self.assertTrue(wait_for(lambda: driver.bridge is None))
-        self.assertEqual(nihost.queries, 1, "The JAM's core doesn't ask")
-
-    def test_other_controllers_unchanged(self):
-        self.assertIsNone(zynthian_ctrldev_dbm_launchcontrol_xl.nihost_hello)
-        driver = zynthian_ctrldev_dbm_launchcontrol_xl(self.state, IDEV_IN, IDEV_OUT)
-        self.assertTrue(driver.device_present)
 
 
 if __name__ == "__main__":

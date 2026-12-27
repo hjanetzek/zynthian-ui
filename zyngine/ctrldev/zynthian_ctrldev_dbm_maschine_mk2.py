@@ -24,7 +24,6 @@
 # ******************************************************************************
 
 from zyngine.ctrldev.zynthian_ctrldev_base_dbm import zynthian_ctrldev_base_dbm
-from zyngine.ctrldev.dbm_zynthian import nihost
 
 # ------------------------------------------------------------------------------------------------------------------
 # Native Instruments Maschine Mk2 (DrivenByMoss), in-process or through dbm-nihost
@@ -47,18 +46,14 @@ class zynthian_ctrldev_dbm_maschine_mk2(zynthian_ctrldev_base_dbm):
     autoload_flag = True  # zynthian has no other driver for this device
     # The strips / encoders page 8 controllers (two screens): zynthian's screens show that window
     ctrl_paging = 8
-    # In-process (zynthian's ctrldev manager with HID drivers): the driver drives the Mk2 itself
-    # over hidraw with libdbm_nihost, the same host as dbm-nihost's, without its ports; dbm-nihost
+    # In-process (zynthian's ctrldev manager with HID drivers): the core drives the Mk2 itself
+    # over hidraw with libdbm_nihost (device_transport), without dbm-nihost's ports; dbm-nihost
     # must not run then (only one process can drive the device)
     hid_ids = [(0x17CC, 0x1140)]
-    nihost_kind = nihost.KIND_MK2
     # The Mk2's own USB MIDI ports (its MIDI mode): zynthian must not connect them while this
-    # driver drives the device over hidraw, using them disturbs the HID connection (the device
+    # driver's core drives the device over hidraw, using them disturbs the HID connection (the device
     # drops out and re-enumerates)
     hid_claimed_midi_dev_ids = ["Maschine Controller MK2 IN 1", "Maschine Controller MK2 OUT 1"]
-    # dbm-nihost creates the ports also without the device: the controller runs only while the Mk2
-    # is there (its hello, which also says that dbm-nihost sends the Shift button)
-    nihost_hello = bytes.fromhex("F07D44424D1101F7")
     # The "+" group button enters the browse mode on zynthian's Add Chain view (the core's browse
     # mode follows the browser opened by the host)
     browse_add_chain = True

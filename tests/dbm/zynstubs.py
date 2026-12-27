@@ -106,17 +106,28 @@ class FakeZyncore:
 
 
 class FakeJackNotes:
-    """The core's JACK note input (dbm_zynthian/jack_notes.enable): no JACK client in the tests.
-    ``available`` False (the default) as if the core couldn't open it: the controller then runs
-    without notes; True: as if its client ran (the driver interposes it)."""
+    """The core's JACK note input (dbm_zynthian/jack_notes.enable, ports): no JACK client in the
+    tests. ``available`` False (the default) as if the core couldn't enable it: the controller
+    then gets its input from the driver, without notes; True: as if enabled, its client running
+    while ``running`` (its ports there)."""
 
     def __init__(self):
         self.available = False
+        self.running = True
         self.enabled = []       # the client names asked for
+        self.names = {}         # app -> name
 
     def enable(self, app, name):
         self.enabled.append(name)
+        if self.available:
+            self.names[id(app)] = name
         return self.available
+
+    def ports(self, app):
+        name = self.names.get(id(app))
+        if name is None or not self.running:
+            return {}
+        return {"client": name, "input": f"{name}:in_1", "output": f"{name}:out_1"}
 
 
 def translate_note(bridge, data):
@@ -183,6 +194,7 @@ def install():
     from zyngine.ctrldev.dbm_zynthian import jack_notes as jack_notes_module
     fake = FakeJackNotes()
     jack_notes_module.enable = fake.enable
+    jack_notes_module.ports = fake.ports
     jack_notes_module._fake = fake
 
 

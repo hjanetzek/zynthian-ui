@@ -24,7 +24,6 @@
 # ******************************************************************************
 
 from zyngine.ctrldev.zynthian_ctrldev_base_dbm import zynthian_ctrldev_base_dbm
-from zyngine.ctrldev.dbm_zynthian import nihost
 
 # ------------------------------------------------------------------------------------------------------------------
 # Native Instruments Maschine JAM (DrivenByMoss), in-process or through dbm-nihost
@@ -50,13 +49,9 @@ class zynthian_ctrldev_dbm_maschine_jam(zynthian_ctrldev_base_dbm):
     autoload_flag = True  # zynthian has no other driver for this device
     # The strips / encoders page 8 controllers (two screens): zynthian's screens show that window
     ctrl_paging = 8
-    # In-process (zynthian's ctrldev manager with HID drivers): the driver drives the JAM itself
-    # over hidraw with libdbm_nihost, the same host as dbm-nihost's, without its ports; dbm-nihost
+    # In-process (zynthian's ctrldev manager with HID drivers): the core drives the JAM itself
+    # over hidraw with libdbm_nihost (device_transport), without dbm-nihost's ports; dbm-nihost
     # must not run then (only one process can drive the device)
     hid_ids = [(0x17CC, 0x1500)]
-    nihost_kind = nihost.KIND_JAM
-    # dbm-nihost creates the ports also without the device: the controller runs only while the JAM
-    # is there (its hello: NI's "return from host")
-    nihost_hello = bytes.fromhex("F000210915004D5000014601F7")
 
 # ------------------------------------------------------------------------------------------------------------------

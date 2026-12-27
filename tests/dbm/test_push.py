@@ -67,7 +67,7 @@ class PushDriverTests(unittest.TestCase):
             self.assertEqual(cls.dev_ids, dev_ids)
             self.assertEqual(cls.dbm_controller_id, instance)
             self.assertTrue(cls.autoload_flag)
-            self.assertIsNone(cls.nihost_kind, "the Push is class compliant USB MIDI")
+            self.assertEqual(cls.hid_ids, [], "the Push is class compliant USB MIDI")
 
     def test_zynthian_bridge_sends_the_usb_writes(self):
         self.assertIs(ZynBridge.usb_bulk_out, Bridge.usb_bulk_out)

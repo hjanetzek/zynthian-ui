@@ -49,6 +49,7 @@ from dbm_host.bridge import DEVICE
 
 from zyngine.zynthian_signal_manager import zynsigman
 
+from zyngine.ctrldev.dbm_zynthian import jack_notes
 from zyngine.ctrldev.dbm_zynthian.commands import ZynCommandHandler
 from zyngine.ctrldev.dbm_zynthian.reporter import ALL_SUBTREES, ZynReporter
 
@@ -105,12 +106,28 @@ class ZynBridge(Bridge):
     reporter_class = ZynReporter
     command_handler_class = ZynCommandHandler
 
-    def __init__(self, daw, controller_id, config_path, app_version="zynthian", midi_sink=None):
-        """``midi_sink(data)`` sends the core's MIDI to the controller."""
+    def __init__(self, daw, controller_id, config_path, app_version="zynthian", midi_sink=None, jack_note_client=None):
+        """``midi_sink(data)`` sends the core's MIDI to the controller; ``jack_note_client``: the
+        name of the core's JACK note input (jack_notes.py), None for none."""
+        self.jack_note_client = jack_note_client
+        self.jack_notes_enabled = False
+        """True if the core enabled the JACK note input (start)."""
         super().__init__(daw, controller_id, config_path, app_version)
         self.midi_sink = midi_sink
         # Only the last errors of the core (``core_errors``)
         self.logs = deque(maxlen=50)
+
+    @property
+    def app(self):
+        return self._app
+
+    @app.setter
+    def app(self, app):
+        """The JACK note input is enabled between the creation of the controller and its start
+        (dbm_start_infrastructure), both in Bridge.start: here, when the controller is set."""
+        self._app = app
+        if app is not None and self.jack_note_client:
+            self.jack_notes_enabled = jack_notes.enable(app, self.jack_note_client)
 
     def start(self):
         # One callback per signal: it knows the subtrees of its signal

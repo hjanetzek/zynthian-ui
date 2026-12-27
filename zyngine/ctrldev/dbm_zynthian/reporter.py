@@ -63,6 +63,7 @@ from dbm_host import Reporter
 from dbm_host.reporter import NUM_DRUM_PADS, NUM_SIBLINGS, M, channel_key, grid_key
 from drivenbymoss.protocol import ChKind, Dev, PadKind
 
+from zyngine.ctrldev.dbm_zynthian import jack_notes
 from zyngine.ctrldev.dbm_zynthian.device import PARAMS_PER_PAGE
 from zyngine.ctrldev.dbm_zynthian.launcher import slot_states
 
@@ -284,6 +285,10 @@ class ZynReporter(Reporter):
         put(M.CHANNEL_REC_ARM | base, track.arm)
         put(M.CHANNEL_CAN_HOLD_NOTES | base, track.can_hold_notes)
         put(M.CHANNEL_CAN_HOLD_AUDIO | base, track.can_hold_audio)
+        # The MIDI channel the core's JACK note input plays the cursor track's notes on (MULTI)
+        midi_channel = jack_notes.midi_channel_msg(M)
+        if midi_channel is not None:
+            put(midi_channel | base, getattr(track, "midi_channel", -1))
 
     def collect_removed(self, bank, count):
         """Positions which no longer exist (a chain was removed) are reported as not existing."""

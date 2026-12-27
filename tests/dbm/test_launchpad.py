@@ -440,6 +440,9 @@ class LaunchpadXNoteViewTest(unittest.TestCase):
         expected = zynstubs.translate_note(bridge, b"\x90\x0b\x64")
         self.assertEqual(expected, (0x90, 36, 100), "The play view: the lowest pad is C1")
         self.assertEqual(self.driver.midiproc_jackname, "dbm_launchpad_x", "The core's note input is interposed")
+        end = time.monotonic() + 5
+        while time.monotonic() < end and not self.driver.jack_notes_routed:
+            time.sleep(0.02)
         # The zmip's notes are the note input's: zynthian routes them
         self.assertFalse(self.driver.midi_event(b"\x90\x24\x64"))
         self.assertFalse(self.driver.midi_event(b"\x80\x24\x00"))

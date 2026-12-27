@@ -36,21 +36,22 @@
 # tick thread keeps up to date; set_setting queues the value for the tick thread.
 #
 # In-process devices (hid_ids, the Maschines): zynthian's ctrldev manager loads the driver
-# without a MIDI port (idev_in None) when the HID device is there; the driver drives it itself
-# with libdbm_nihost (dbm_zynthian/nihost.py), with the same MIDI as dbm-nihost's ports. A
-# thread of the driver reads the library's MIDI and passes it to midi_event (in place of the
-# fast thread), send_midi goes to the library, and the tick thread writes the LEDs and displays
-# (flush_device).
+# without a MIDI port (idev_in None) when the HID device is there; the core drives it itself
+# (device_transport: libdbm_nihost, its own reading thread, hello and gone, the LEDs and displays
+# after each tick).
 #
 # The notes: the core plays them itself, in real time, through its JACK note input
-# (dbm_zynthian/jack_notes.py: the client dbm_<model>, opened when the controller starts). On a MIDI
-# device it is the driver's midiproc (set_external_midiproc): autoconnect connects the device to
-# its in_1 and its out_1 to the device's zmip, which then reaches the chains as any keyboard's (the
-# device's settings: active chain or MULTI, MPE, filters). The zmip's MIDI is the note input's then:
-# midi_event only notes the playing notes (the pads light from them) and leaves it to zynthian. While
-# the controller doesn't run (dormant, asleep) the client is gone: the device's MIDI comes to the
-# zmip directly, kept from the chains (unroute_from_chains), for the driver (dbm-nihost's hello).
-# In-process devices have no MIDI port: the out_1 of their client is a MIDI input device of its own.
+# (dbm_zynthian/jack_notes.py: the client dbm_<model>, opened when the controller starts). The
+# controller's input comes from its in_1 then (the tick thread polls it every few ms for the
+# LEDs). On a MIDI device the client is the driver's midiproc (set_external_midiproc): autoconnect
+# connects the device to its in_1 and its out_1 to the device's zmip; while the client's ports are
+# there the driver routes the zmip to the chains (sync_jack_notes), which get the notes as any
+# keyboard's (the device's settings: active chain or MULTI, MPE, filters). The zmip's MIDI is the
+# note input's then: midi_event only keeps the playing notes (the pads light from them) and leaves
+# it to zynthian. Without the client (the controller asleep, JACK gone) the device's MIDI comes to
+# the zmip directly, kept from the chains, and the driver gives it to the core. In-process devices
+# have no MIDI port: their client's out_1 is a MIDI input device of its own (the ctrldev manager
+# passes its MIDI to note_port_event).
 
 import os
 import logging
@@ -69,7 +70,6 @@ from zyngine.ctrldev.dbm_zynthian.add_chain import AddChainUI
 from zyngine.ctrldev.dbm_zynthian.browser import BrowserUI
 from zyngine.ctrldev.dbm_zynthian.model import ZynthianModel
 from zyngine.ctrldev.dbm_zynthian.views import ViewsUI
-from zyngine.ctrldev.dbm_zynthian import nihost
 from zyngine.ctrldev.dbm_zynthian import jack_notes
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -85,18 +85,13 @@ DOCUMENT_CACHE_SECONDS = 1.0
 # How often the settings are asked for while the core has none yet (its startup delay)
 SETTINGS_RETRY_SECONDS = 0.5
 
-# The messages of dbm-nihost (support/linux/ni_host/src/midi.h): the query whether the device is
-# there, and the message that it is gone (unplugged, dbm-nihost stops)
-NIHOST_QUERY = bytes.fromhex("F07D44424D11F7")
-NIHOST_GONE = bytes.fromhex("F07D44424D13F7")
+# How often the core reads the controller's input between the ticks (dbm_poll_devices: its JACK
+# note input's in_1, an in-process device) for snappy LEDs
+POLL_SECONDS = 0.004
 
 # The largest message dev_send_midi_event takes: the ring buffer of a zmop has 16384 bytes
 # (JACK_MIDI_BUFFER_SIZE in zynmidirouter.h), of which 16383 can be used
 MAX_MIDI_OUT_BYTES = 16383
-
-# How long the reading thread of an in-process device waits in the library per call (also how
-# long end() may wait for it)
-NIHOST_READ_TIMEOUT_MS = 100
 
 
 DEVICE_VAR_PREFIX = "ZYNTHIAN_DBM_DEVICE_"
@@ -134,16 +129,10 @@ class zynthian_ctrldev_base_dbm(zynthian_ctrldev_base):
     replaces_dev_ids = []       # The device IDs of the device's other ports whose drivers this one replaces
     with_vu = True              # Report the peak meters of the mixer strips
     browse_add_chain = False    # The "+" track also browses the Add Chain view (dbm_zynthian/add_chain.py)
-    # The devices of dbm-nihost (the Maschines), whose ports exist without the device: the
-    # driver is dormant (no controller) until dbm-nihost says hello (an answer to NIHOST_QUERY or
-    # a device attached), and again after NIHOST_GONE. None: the device is there with its ports.
-    nihost_hello = None
     # In-process (doc/ZYNTHIAN_INTEGRATION.md §10): the (vendor, product) USB ids of the HID
-    # device which the driver drives itself with libdbm_nihost, and its kind in the library
-    # (nihost.KIND_MK2, nihost.KIND_JAM). zynthian's ctrldev manager loads such a driver with
-    # idev_in None when the device is there.
+    # device which the core drives itself (device_transport). zynthian's ctrldev manager loads
+    # such a driver with idev_in None when the device is there.
     hid_ids = []
-    nihost_kind = None
     # Environment variables besides ZYNTHIAN_DBM_DEVICE_<MODEL> that override dev_ids
     # (device_ids_override)
     device_id_vars = ()
@@ -184,18 +173,14 @@ class zynthian_ctrldev_base_dbm(zynthian_ctrldev_base):
         self._settings_lock = Lock()
         self._settings_queue = []       # (ID, value) set by the UI, for the tick thread
         self._settings_asked = 0.0
-        # dbm-nihost's device (nihost_hello): there, a query waits for its answer, a hello which
-        # is no answer (attached, dbm-nihost restarted) restarts the controller
-        self.device_present = self.nihost_hello is None
-        self.query_pending = False
-        self.restart_requested = False
-        # In-process: the library's device and the thread which reads it
-        self.in_process = idev_in is None and self.nihost_kind is not None
-        self.nihost = None
-        self.nihost_thread = None
-        # The core's JACK note input (jack_notes.py): its client, and whether it runs
+        # In-process: the core drives the HID device
+        self.in_process = idev_in is None and bool(self.hid_ids)
+        # The core's JACK note input (jack_notes.py): its client, whether the core enabled it, and
+        # whether its ports are there (the zmip routed to the chains)
         self.jack_note_client = jack_notes.client_name(self.__class__.__name__)
+        self.jack_note_port = f"{self.jack_note_client}:{jack_notes.OUT_PORT}"
         self.jack_notes_on = False
+        self.jack_notes_routed = False
         # The core's browser shows zynthian's preset view (CUIAs)
         self.model.browser.ui = BrowserUI(state_manager)
         self.model.browser.add_chain.ui = AddChainUI(state_manager)
@@ -231,8 +216,6 @@ class zynthian_ctrldev_base_dbm(zynthian_ctrldev_base):
         if self.ctrl_paging:
             paging.announce(self, self.ctrl_paging)
         self.exit_flag = False
-        if self.in_process:
-            self.open_nihost()
         self.thread = Thread(target=self.run, args=())
         self.thread.name = f"dbm {self.get_driver_name()}"
         self.thread.daemon = True
@@ -244,56 +227,8 @@ class zynthian_ctrldev_base_dbm(zynthian_ctrldev_base):
         if self.thread and self.thread.is_alive():
             self.thread.join(5)
         self.thread = None
-        self.close_nihost()
         paging.withdraw(self)
         super().end()
-
-    # ---------------------------------------------------------------------------
-    # In-process devices: libdbm_nihost in place of dbm-nihost's MIDI ports
-    # ---------------------------------------------------------------------------
-
-    def open_nihost(self):
-        """Open the library's device and start the thread which reads its MIDI. Without the
-        library the driver stays dormant (logged)."""
-        try:
-            self.nihost = nihost.NihostDevice(self.nihost_kind)
-        except Exception as e:
-            logging.error(f"[{self.__class__.__name__}] Can't drive the device in-process (libdbm_nihost: {e})")
-            self.nihost = None
-            return
-        self.nihost_thread = Thread(target=self.read_nihost, args=(self.nihost,))
-        self.nihost_thread.name = f"dbm {self.get_driver_name()} HID"
-        self.nihost_thread.daemon = True
-        self.nihost_thread.start()
-
-    def read_nihost(self, device):
-        """The library's MIDI (the device's input, hello, gone, answers) to midi_event, as the
-        fast thread passes a MIDI port's."""
-        while not self.exit_flag:
-            try:
-                messages = device.read(NIHOST_READ_TIMEOUT_MS)
-            except Exception as e:
-                logging.error(f"[{self.__class__.__name__}] libdbm_nihost: {e}")
-                return
-            for data in messages:
-                self.midi_event(data)
-
-    def flush_device(self):
-        """Write the LEDs and displays the core (or the library) changed to the device."""
-        if self.nihost is not None:
-            try:
-                self.nihost.flush()
-            except Exception as e:
-                logging.error(f"[{self.__class__.__name__}] libdbm_nihost: {e}")
-
-    def close_nihost(self):
-        if self.nihost_thread is not None:
-            self.nihost_thread.join(2 * NIHOST_READ_TIMEOUT_MS / 1000.0 + 1.0)
-            self.nihost_thread = None
-        if self.nihost is not None:
-            self.flush_device()
-            self.nihost.close()
-            self.nihost = None
 
     def unload_replaced_drivers(self):
         """A device with ports for more than one driver (the Launchpads: zynthian's own driver
@@ -324,13 +259,11 @@ class zynthian_ctrldev_base_dbm(zynthian_ctrldev_base):
         self.wake.set()
 
     def midi_event(self, ev):
-        """MIDI of the device's zmip (fast thread) or of the library (in-process). While the core's
-        note input is interposed, the zmip's MIDI is its notes: only noted as playing (the pads
-        light from them), zynthian routes them (False). Else the device's: queued for the core
-        (tick thread)."""
-        if self.jack_notes_on and not self.in_process:
-            if len(ev) >= 3 and ev[0] & 0xE0 == 0x80:
-                self.model.note_played(ev[0], ev[1], ev[2])
+        """MIDI of the device's zmip (fast thread). While the core's note input is interposed, it is
+        the note input's: only kept as playing notes (the pads light), zynthian routes it (False).
+        Else the device's own: queued for the core (tick thread)."""
+        if self.jack_notes_routed:
+            self.note_port_event(ev)
             return False
         # Words of a SysEx which zynmidi_read takes for events have no status byte (§9 Z4)
         if ev and ev[0] >= 0x80:
@@ -342,18 +275,30 @@ class zynthian_ctrldev_base_dbm(zynthian_ctrldev_base):
     # The notes: the core's JACK note input (jack_notes.py)
     # ---------------------------------------------------------------------------
 
-    def start_jack_notes(self, app):
-        """Open the core's note input (the controller has started) and, on a MIDI device, route
-        the zmip to the chains: autoconnect interposes the client (its ports' registration)."""
-        self.jack_notes_on = jack_notes.enable(app, self.jack_note_client)
-        if self.jack_notes_on:
-            self.route_notes(True)
+    def note_port_event(self, ev):
+        """MIDI of the note input's out_1 (the zmip's, or for an in-process device its own device's,
+        from the ctrldev manager): the notes are kept as playing (the pads light from them)."""
+        if len(ev) >= 3 and ev[0] & 0xE0 == 0x80:
+            self.model.note_played(ev[0], ev[1], ev[2])
+
+    def sync_jack_notes(self, app):
+        """The tick thread: the zmip to the chains while the client's ports are there (it opens with
+        the controller's start, closes on a restart or when the JACK server goes), else to the
+        driver (the device's MIDI, connected to the zmip directly then)."""
+        running = self.jack_notes_on and bool(jack_notes.ports(app))
+        if running != self.jack_notes_routed:
+            self.jack_notes_routed = running
+            if not running:
+                self.model.playing_notes.clear()
+            if not self.exit_flag:
+                self.route_notes(running)
 
     def stop_jack_notes(self):
         """The controller stops (its client with it): the device's MIDI only to the driver again,
         unless the driver ends (the ctrldev manager restores the zmip)."""
-        if self.jack_notes_on:
-            self.jack_notes_on = False
+        self.jack_notes_on = False
+        if self.jack_notes_routed:
+            self.jack_notes_routed = False
             if not self.exit_flag:
                 self.route_notes(False)
         self.model.playing_notes.clear()
@@ -427,20 +372,14 @@ class zynthian_ctrldev_base_dbm(zynthian_ctrldev_base):
             logging.exception(f"[{self.__class__.__name__}] {e}")
         finally:
             self.stop_bridge()
-            self.flush_device()
 
     def loop(self):
         start = 0.0
         last_document = 0.0
-        self.query_device()
         while not self.exit_flag:
-            if self.sleeping or self.start_failed or not self.device_present:
+            if self.sleeping or self.start_failed:
                 self.stop_bridge()
-                self.flush_device()
-                # Only dbm-nihost's hello (or gone) counts while dormant
-                self.take_midi()
-                if self.device_present and not self.sleeping and not self.start_failed:
-                    continue
+                self.drain_midi()
                 self.wake.wait(1.0)
                 self.wake.clear()
                 continue
@@ -453,35 +392,51 @@ class zynthian_ctrldev_base_dbm(zynthian_ctrldev_base):
                 if not self.start_bridge():
                     continue
                 start = last_document = monotonic()
-            self.wake.wait(TICK_SECONDS)
-            self.wake.clear()
+            self.wait_tick()
             if self.is_zynthian_busy():
                 continue
             self.step((monotonic() - start) * 1000.0)
-            self.flush_device()
-            if self.restart_requested or not self.device_present:
-                # dbm-nihost's device is gone, or back (a replug or a restart of dbm-nihost, whose
-                # device has lost its LEDs and displays): a fresh controller sends everything
-                self.restart_requested = False
-                self.stop_bridge()
-                continue
             now = monotonic()
             if now - last_document >= DOCUMENT_CACHE_SECONDS:
                 last_document = now
                 self.document = self.bridge.app.get_formatted_document_settings()
+
+    def wait_tick(self):
+        """Until the next tick (or a wake-up): meanwhile the core reads the controller's input every
+        few ms when it reads it itself (its JACK note input, an in-process device)."""
+        if not (self.jack_notes_on or self.in_process):
+            self.wake.wait(TICK_SECONDS)
+            self.wake.clear()
+            return
+        end = monotonic() + TICK_SECONDS
+        while not self.exit_flag:
+            left = end - monotonic()
+            if left <= 0 or self.wake.wait(min(POLL_SECONDS, left)):
+                break
+            if self.is_zynthian_busy():
+                continue
+            try:
+                self.bridge.app.poll_devices()
+            except Exception as e:
+                logging.error(f"[{self.__class__.__name__}] dbm_poll_devices: {e}")
+                break
+        self.wake.clear()
 
     def start_bridge(self):
         """Create and start the controller; False if the core can't run it."""
         config_dir = self.get_config_dir()
         try:
             os.makedirs(config_dir, exist_ok=True)
-            bridge = ZynBridge(self.model, self.dbm_controller_id, config_dir, self.get_app_version(), midi_sink=self.send_midi)
+            bridge = ZynBridge(self.model, self.dbm_controller_id, config_dir, self.get_app_version(), midi_sink=self.send_midi,
+                               jack_note_client=self.jack_note_client)
+            # An in-process device: the core drives it
+            bridge.device_transport = self.in_process
             bridge.start()
         except Exception as e:
             logging.error(f"[{self.__class__.__name__}] Can't start DrivenByMoss controller {self.dbm_controller_id}: {e}")
             self.start_failed = True
             return False
-        self.start_jack_notes(bridge.app)
+        self.jack_notes_on = bridge.jack_notes_enabled
         self.bridge = bridge
         if self.pending_document is None and self.document:
             # After sleep: the settings the controller had
@@ -503,55 +458,6 @@ class zynthian_ctrldev_base_dbm(zynthian_ctrldev_base):
             self.bridge = None
         self.clear_settings()
 
-    def query_device(self):
-        """Ask dbm-nihost whether its device is there (it answers with the hello if it is). An
-        in-process driver without its library stays dormant."""
-        if self.nihost_hello is None:
-            return
-        if self.in_process:
-            # No query: the library opens the device after the driver's start and says hello
-            # then (and after every reattach), into the driver's own queue where it can't get
-            # lost (unlike through PipeWire's MIDI bridge, §9 Z16). A query besides would bring
-            # a second hello, which restarts the controller when it comes after the first.
-            return
-        if self.idev_out is None and not self.in_process:
-            # No way to ask: as if it was there
-            self.device_present = True
-            return
-        self.send_midi(NIHOST_QUERY)
-
-    def take_midi(self):
-        """The queued MIDI for the core. dbm-nihost's messages set the device state: a hello which
-        answers a query (the driver's or the core's: the Mk2's core asks whether the Shift button
-        is sent) goes to the core; one which answers none (the device attached, dbm-nihost
-        restarted) restarts a running controller; "gone" makes the driver dormant. Neither goes
-        to the core otherwise (the core doesn't know them)."""
-        messages = self.drain_midi()
-        if self.nihost_hello is None:
-            return messages
-        result = []
-        for data in messages:
-            if data[0] != 0xF0:
-                result.append(data)
-            elif data == NIHOST_GONE:
-                if self.device_present:
-                    logging.info(f"[{self.__class__.__name__}] dbm-nihost: the device is gone")
-                self.device_present = False
-                self.query_pending = False
-                result = []
-            elif data == self.nihost_hello:
-                if not self.device_present:
-                    logging.info(f"[{self.__class__.__name__}] dbm-nihost: the device is there")
-                self.device_present = True
-                if self.query_pending:
-                    self.query_pending = False
-                    result.append(data)
-                elif self.bridge is not None:
-                    self.restart_requested = True
-            else:
-                result.append(data)
-        return result
-
     def drain_midi(self):
         messages = []
         while True:
@@ -569,12 +475,13 @@ class zynthian_ctrldev_base_dbm(zynthian_ctrldev_base):
         if self.dump_requested:
             self.dump_requested = False
             bridge.reporter.request_dump()
-        for data in self.take_midi():
+        for data in self.drain_midi():
             bridge.receive(data)
         bridge.tick(now_ms)
         for message in bridge.take_notifications():
             zynsigman.send_queued(zynsigman.S_GUI, zynsigman.SS_GUI_SHOW_MESSAGE, message=message)
         self.sync_settings(bridge.app)
+        self.sync_jack_notes(bridge.app)
 
     # ---------------------------------------------------------------------------
     # The settings for zynthian's UI (zynthian-ui: docs/controller-settings.md). The UI looks for
@@ -656,13 +563,6 @@ class zynthian_ctrldev_base_dbm(zynthian_ctrldev_base):
 
     def send_midi(self, data):
         """MIDI from the core to the device."""
-        if self.nihost is not None:
-            data = bytes(data)
-            if data == NIHOST_QUERY and self.nihost_hello is not None:
-                # The library answers at once, the answer arrives through read_nihost
-                self.query_pending = True
-            self.nihost.send(data)
-            return
         if self.idev_out is None:
             return
         if len(data) > MAX_MIDI_OUT_BYTES:
@@ -671,9 +571,6 @@ class zynthian_ctrldev_base_dbm(zynthian_ctrldev_base):
                 logging.warning(f"[{self.__class__.__name__}] MIDI message of {len(data)} bytes dropped (max. {MAX_MIDI_OUT_BYTES})")
             return
         data = bytes(data)
-        if data == NIHOST_QUERY and self.nihost_hello is not None:
-            # dbm-nihost's answer is a hello which goes to the core (take_midi)
-            self.query_pending = True
         lib_zyncore.dev_send_midi_event(self.idev_out, data, len(data))
 
 # ------------------------------------------------------------------------------------------------------------------

@@ -604,6 +604,14 @@ class zynthian_ctrldev_manager():
         if idev in self.drivers:
             return self.drivers[idev].midi_event(ev)
 
+        # A HID driver's own MIDI input device (e.g. DrivenByMoss's note output: note_port_event,
+        # for the pads' lights): it sees it, zynthian handles it
+        if self.hid_drivers:
+            uid = zynautoconnect.get_midi_in_uid(idev)
+            for driver in list(self.hid_drivers.values()):
+                if uid is not None and getattr(driver, "jack_note_port", None) == uid:
+                    driver.note_port_event(ev)
+
         return False
 
 # -----------------------------------------------------------------------------------------

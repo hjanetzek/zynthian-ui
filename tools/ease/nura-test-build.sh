@@ -4,7 +4,7 @@ usage_text='Build Nura packages of zynthian-ui, zyncoder, anton-ctrl and clapjac
 (before they are merged or released) in nura-builds CI, and install them on a Nura device or VM.
 
 Usage: nura-test-build.sh [TARGET OPTIONS] [--ui REF] [--zyncoder REF] [--anton REF] [--clapjack REF]
-                          [--arch ARCH] [--release-names] [--no-install] [--run RUN_ID]
+                          [--arch ARCH] [--channel CH] [--release-names] [--no-install] [--run RUN_ID]
        nura-test-build.sh [TARGET OPTIONS] --rollback
 
   --ui REF        zynthian-ui: a branch or commit of hjanetzek/zynthian-ui (built as zynthian-ui-testing)
@@ -14,6 +14,9 @@ Usage: nura-test-build.sh [TARGET OPTIONS] [--ui REF] [--zyncoder REF] [--anton 
   --clapjack REF  clapjack: a commit or branch of hjanetzek/clapjack (recipe moved in the job)
                   (recipe-moved packages must not be older than nura-builds'"'"' pin: versions only go up)
   --arch ARCH     aarch64 (default), x86_64 or armv7
+  --channel CH    edge or v26.12 (the pmaports channel the packages are built for); default: the
+                  target'"'"'s, from a vYY.MM in its /etc/apk/repositories (else edge); with
+                  --no-install edge
   --release-names build zynthian-ui/zyncoder under their release names (target zynthian) instead
                   of the testing names (target zynthian-testing, what the Duet runs)
   --no-install    build and download only (into $NURA_TEST_BUILD_DIR, default ./nura-test-build/RUN)
@@ -37,7 +40,7 @@ record (it would only record the previous test build), --rollback removes it. Ne
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 R=hjanetzek/nura-builds
-ui='' zyncoder='' anton='' clapjack='' arch=aarch64 release_names='' no_install='' run='' rollback=''
+ui='' zyncoder='' anton='' clapjack='' arch=aarch64 channel='' release_names='' no_install='' run='' rollback=''
 tool_opts=
 tool_long_opt() {
 	case $1 in
@@ -46,6 +49,7 @@ tool_long_opt() {
 		anton=*) anton=${1#anton=} ;;
 		clapjack=*) clapjack=${1#clapjack=} ;;
 		arch=*) arch=${1#arch=} ;;
+		channel=*) channel=${1#channel=} ;;
 		run=*) run=${1#run=} ;;
 		release-names) release_names=1 ;;
 		no-install) no_install=1 ;;
@@ -57,7 +61,7 @@ tool_long_opt() {
 args=
 for a; do
 	case $a in
-		--ui|--zyncoder|--anton|--clapjack|--arch|--run) pending=${a#--}; continue ;;
+		--ui|--zyncoder|--anton|--clapjack|--arch|--channel|--run) pending=${a#--}; continue ;;
 	esac
 	if [ -n "${pending:-}" ]; then a=--$pending=$a; pending=; fi
 	args="$args $(printf '%s' "$a" | sed "s/'/'\\\\''/g; s/^/'/; s/\$/'/")"
@@ -125,9 +129,18 @@ if [ -z "$run" ]; then
 	if [ -n "$ui" ]; then check_ref zynthian-ui "$ui"; packages="$packages $zu=@zynthian-ui"; set -- "$@" -f "zynthian-ui-ref=$ui"; fi
 	[ -z "$anton" ] || { check_ref anton-ctrl "$anton"; recipes="anton-ctrl=$anton"; }
 	[ -z "$clapjack" ] || { check_ref clapjack "$clapjack"; recipes="${recipes:+$recipes }clapjack=$clapjack"; }
+	# The channel: the target's (a stable channel's repositories have its vYY.MM in their URL)
+	if [ -z "$channel" ]; then
+		channel=edge
+		if [ -z "$no_install" ]; then
+			setup_target
+			c=$(dev "grep -v '^#' /etc/apk/repositories | grep -o 'v[0-9][0-9]\.[0-9][0-9]' | head -n 1") || c=
+			[ -z "$c" ] || channel=$c
+		fi
+	fi
 	id=ntb-$(date +%s)-$$
-	echo "== packages.yml $arch $t: ${packages:-} ${recipes:-} ($id)"
-	gh workflow run packages.yml -R "$R" --ref main -f "arch=$arch" -f "target=$t" \
+	echo "== packages.yml $arch $channel $t: ${packages:-} ${recipes:-} ($id)"
+	gh workflow run packages.yml -R "$R" --ref main -f "arch=$arch" -f "channel=$channel" -f "target=$t" \
 		-f "packages=${packages# }" ${recipes:+-f "recipe-refs=$recipes"} -f "reason=$id" "$@"
 	# The run the dispatch started: its title carries the reason
 	i=0

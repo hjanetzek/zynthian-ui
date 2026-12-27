@@ -1530,7 +1530,7 @@ def route_zynseq_record_inputs():
     except Exception as e:
         logger.warning(f"Can't apply the repeated key overrides => {e}")
     # The notes played through the UI zmip too: ctrldev drivers which take the device's MIDI from
-    # the chains and play the notes themselves (ui_send_note_on, e.g. DrivenByMoss) and the
+    # the chains and play the notes themselves (ui_send_note_on, e.g. the APC mini mk2's) and the
     # websocket keyboard. init_zyncore routes ZMIP_FAKE_UI to the chain zmops only.
     lib_zyncore.zmop_set_route_from(izmop, state_manager.get_zmip_ui_index(), 1)
 

@@ -232,9 +232,9 @@ class DriverTest(unittest.TestCase):
 
 
 class MaschineMk2DriverTest(unittest.TestCase):
-    """The Maschine Mk2 driver: its note input plays the pads into the active chain at once, in
-    the thread which calls midi_event (the state manager's fast thread), through the core's key
-    and velocity tables."""
+    """The Maschine Mk2 driver on a MIDI port (dbm-nihost's): the core's JACK note input plays the
+    pads (jack_notes.py, here FakeJackNotes as if its client ran). The driver interposes it as its
+    midiproc and routes the device's zmip to the chains while it runs; it plays no notes itself."""
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="dbm-zynthian-mk2-")
@@ -242,7 +242,11 @@ class MaschineMk2DriverTest(unittest.TestCase):
         os.environ["ZYNTHIAN_CONFIG_DIR"] = self.temp.name
         self.state = zynstubs.project()
         self.zyncore = zynstubs.lib_zyncore()
-        self.zyncore.notes.clear()
+        self.zyncore.ui_sent.clear()
+        self.zyncore.ui_chans.clear()
+        self.jack_notes = zynstubs.jack_notes()
+        self.jack_notes.available = True
+        self.jack_notes.enabled.clear()
         self.nihost = FakeNihost(self.zyncore, MK2_HELLO)
         self.driver = zynthian_ctrldev_dbm_maschine_mk2(self.state, IDEV_IN, IDEV_OUT)
         self.nihost.driver = self.driver
@@ -252,6 +256,7 @@ class MaschineMk2DriverTest(unittest.TestCase):
     def tearDown(self):
         self.driver.end()
         self.nihost.close()
+        self.jack_notes.available = False
         if self.old_config is None:
             os.environ.pop("ZYNTHIAN_CONFIG_DIR", None)
         else:
@@ -276,40 +281,60 @@ class MaschineMk2DriverTest(unittest.TestCase):
         self.assertEqual(cls.dbm_controller_id, "015E4908-C049-4808-A645-A7A44BEFE36B")
         self.assertTrue(cls.get_autoload_flag())
 
-    def test_pads_play_the_active_chain(self):
+    def test_jack_note_input_interposed(self):
+        """The core's client dbm_maschine_mk2 is the driver's external midiproc (autoconnect: the
+        device => in_1, out_1 => its zmip); the zmip reaches the chains while it runs"""
+        driver = self.driver
+        self.assertEqual(self.jack_notes.enabled, ["dbm_maschine_mk2"])
+        self.assertTrue(driver.has_external_midiproc())
+        self.assertEqual(driver.midiproc_jackname, "dbm_maschine_mk2")
+        self.assertTrue(driver.jack_notes_on)
+        self.assertFalse(driver.unroute_from_chains, "The device's notes reach the chains")
+        self.assertEqual(self.zyncore.ui_chans[IDEV_IN], 0)
+
+    def test_pads_are_left_to_zynthian(self):
+        """The zmip's notes (the note input's out_1): zynthian routes them (midi_event False), the
+        driver only notes them as playing (the pad lights) and sends nothing"""
         bridge = self.driver.bridge
         self.assertEqual(bridge.note_inputs[0].filters, ["80????", "90????"], "The Mk2's note input: notes on channel 1")
-        expected = bridge.translate_note(b"\x90\x24\x64")
-        self.assertIsNotNone(expected, "The core lets the first pad through")
-        self.driver.midi_event(b"\x90\x24\x64")
-        # Played in the calling thread, before the tick
-        self.assertEqual(self.zyncore.notes, [("on", 0, expected[1], expected[2])], "Synth: MIDI channel 1")
-        self.assertEqual(self.state.chain_manager.active_chain.chain_id, 1)
-        # The active chain changes while the pad is held: the note-off still goes to the Synth
-        self.state.chain_manager.set_active_chain_by_id(2)
-        self.driver.midi_event(b"\x80\x24\x00")
-        self.assertEqual(self.zyncore.notes[-1], ("off", 0, expected[1], 0))
-        self.driver.midi_event(b"\x90\x25\x50")
-        self.assertEqual(self.zyncore.notes[-1][:2], ("on", 1), "Then Piano: MIDI channel 2")
-        # The core sees the pads too, and the pad lights from the playing notes
-        self.assertTrue(wait_for(lambda: bridge.reporter.last_values.get("/track/1/playingnotes", "").endswith(":80")))
+        played = zynstubs.translate_note(bridge, b"\x90\x24\x50")
+        self.assertIsNotNone(played, "The core lets the first pad through")
+        # (out_1 has the translated note)
+        self.assertFalse(self.driver.midi_event(bytes(played)))
+        self.assertTrue(wait_for(lambda: bridge.reporter.last_values.get("/track/0/playingnotes", "").endswith(":80")),
+                        "The pad lights (the cursor track's playing notes)")
+        self.assertFalse(self.driver.midi_event(bytes([0x80, played[1], 0])))
+        self.assertFalse(self.driver.midi_event(b"\xB0\x01\x40"), "Also the other MIDI (zynthian's MIDI learn)")
+        self.assertEqual(self.zyncore.ui_sent, [], "No note through the UI zmip")
 
-    def test_no_hanging_notes(self):
+    def test_stopped_controller_takes_the_device_back(self):
+        """Asleep (the core's client is gone): the zmip only to the driver again, the device's MIDI
+        for the core; awake, routed again"""
         self.driver.midi_event(b"\x90\x26\x64")
-        on = self.zyncore.notes[-1]
         self.driver.sleep_on()
         self.assertTrue(wait_for(lambda: self.driver.bridge is None))
-        self.assertEqual(self.zyncore.notes[-1], ("off", on[1], on[2], 0), "Stopping the controller ends the note")
+        self.assertFalse(self.driver.jack_notes_on)
+        self.assertEqual(self.zyncore.ui_chans[IDEV_IN], 0xFFFF)
+        self.assertTrue(self.driver.unroute_from_chains)
+        self.assertEqual(self.driver.model.playing_notes, {}, "No playing notes left")
+        self.assertTrue(self.driver.midi_event(b"\x90\x26\x64"), "The device's MIDI: the driver's")
+        self.driver.sleep_off()
+        self.assertTrue(wait_for(lambda: self.driver.jack_notes_on))
+        self.assertEqual(self.zyncore.ui_chans[IDEV_IN], 0)
 
-    def test_no_chain_no_note(self):
-        self.state.chain_manager.set_active_chain_by_id(3)  # Audio In: no MIDI channel
-        self.driver.midi_event(b"\x90\x24\x64")
-        self.driver.midi_event(b"\x80\x24\x00")
-        self.assertEqual(self.zyncore.notes, [])
+    def test_end_leaves_the_zmip_to_the_manager(self):
+        """The driver's end doesn't take the zmip from the chains (the ctrldev manager restores it)
+        and forgets its external midiproc without terminating anything"""
+        self.driver.end()
+        self.assertEqual(self.zyncore.ui_chans[IDEV_IN], 0)
+        self.assertIsNone(self.driver.midiproc)
+        self.assertIsNone(self.driver.midiproc_jackname)
+        self.driver.init()
+        self.assertTrue(wait_for(lambda: self.driver.bridge is not None))
 
     def test_cost_of_a_note(self):
-        """The Python part of the note path (midi_event: translate, send, queue): reported, not
-        asserted (machine dependent; the fast thread's 10 ms poll and the JACK period dominate)."""
+        """The Python part of the note path (midi_event: the playing notes): reported, not asserted
+        (machine dependent)."""
         n = 2000
         start = time.perf_counter()
         for i in range(n):
@@ -332,7 +357,7 @@ class NihostDeviceTest(unittest.TestCase):
         self.state = zynstubs.project()
         self.zyncore = zynstubs.lib_zyncore()
         self.zyncore.sent.clear()
-        self.zyncore.notes.clear()
+        self.zyncore.ui_sent.clear()
         self.drivers = []
 
     def tearDown(self):
@@ -373,7 +398,7 @@ class NihostDeviceTest(unittest.TestCase):
         time.sleep(0.3)
         self.assertIsNone(driver.bridge, "No controller without the device")
         self.assertEqual(nihost.queries, 1)
-        self.assertEqual(self.zyncore.notes, [], "No notes")
+        self.assertEqual(self.zyncore.ui_sent, [], "No notes")
         # The device is attached: dbm-nihost says hello
         nihost.attach()
         self.assertTrue(wait_for(lambda: driver.bridge is not None and driver.bridge.note_inputs), "The controller starts")
@@ -401,7 +426,6 @@ class NihostDeviceTest(unittest.TestCase):
         self.assertTrue(wait_for(lambda: b"\x90\x24\x64" in received))
         nihost.detach()
         self.assertTrue(wait_for(lambda: driver.bridge is None), "Dormant after gone")
-        self.assertEqual(self.zyncore.notes[-1][0], "off", "No hanging note")
         self.assertNotIn(NIHOST_GONE, received, "Gone isn't for the core")
         nihost.attach()
         self.assertTrue(wait_for(lambda: driver.bridge is not None), "Back with the hello")

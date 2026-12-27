@@ -145,7 +145,11 @@ class InProcessDriverTest(unittest.TestCase):
         self.state = zynstubs.project()
         self.zyncore = zynstubs.lib_zyncore()
         self.zyncore.sent.clear()
-        self.zyncore.notes.clear()
+        self.zyncore.ui_sent.clear()
+        self.zyncore.ui_chans.clear()
+        self.jack_notes = zynstubs.jack_notes()
+        self.jack_notes.available = True
+        self.jack_notes.enabled.clear()
         self.old_load = nihost.load_library
         self.lib = None
         self.drivers = []
@@ -154,6 +158,7 @@ class InProcessDriverTest(unittest.TestCase):
         for driver in self.drivers:
             driver.end()
         nihost.load_library = self.old_load
+        self.jack_notes.available = False
         if self.old_config is None:
             os.environ.pop("ZYNTHIAN_CONFIG_DIR", None)
         else:
@@ -200,17 +205,24 @@ class InProcessDriverTest(unittest.TestCase):
         self.assertEqual(bridge.core_errors(), [])
         self.assertEqual(self.zyncore.sent, [])
 
-    def test_pads_play_and_gone(self):
+    def test_pads_and_gone(self):
+        """The core's JACK note input plays the pads (its client's out_1 is a MIDI input device of
+        its own: no midiproc, no zmip to route); the pads go to the core and light while held"""
         driver = self.start(zynthian_ctrldev_dbm_maschine_mk2, present=True)
         self.assertTrue(wait_for(lambda: driver.bridge is not None and driver.bridge.note_inputs))
         self.assertTrue(wait_for(lambda: self.lib.queries == 1, 3.0))
-        chan = driver.active_midi_chan()
+        self.assertEqual(self.jack_notes.enabled, ["dbm_maschine_mk2"])
+        self.assertIsNone(driver.midiproc, "No midiproc without a MIDI port")
+        self.assertEqual(driver.jack_note_client, "dbm_maschine_mk2")
+        self.assertEqual(self.zyncore.ui_chans, {}, "No zmip")
+        played = zynstubs.translate_note(driver.bridge, b"\x90\x30\x64")
+        self.assertIsNotNone(played)
         self.lib.push(b"\x90\x30\x64")
-        self.assertTrue(wait_for(lambda: any(n[0] == "on" for n in self.zyncore.notes)), "The pad plays the active chain")
-        self.assertEqual(self.zyncore.notes[-1][1], chan)
+        self.assertTrue(wait_for(lambda: played[1] in driver.model.playing_notes), "The pad lights")
+        self.assertEqual(self.zyncore.ui_sent, [], "The driver plays no note")
         self.lib.detach()
         self.assertTrue(wait_for(lambda: driver.bridge is None), "Dormant after gone")
-        self.assertEqual(self.zyncore.notes[-1][0], "off", "No hanging note")
+        self.assertEqual(driver.model.playing_notes, {})
         self.lib.attach()
         self.assertTrue(wait_for(lambda: driver.bridge is not None), "Back with the hello")
 

@@ -41,6 +41,16 @@
 # thread of the driver reads the library's MIDI and passes it to midi_event (in place of the
 # fast thread), send_midi goes to the library, and the tick thread writes the LEDs and displays
 # (flush_device).
+#
+# The notes: the core plays them itself, in real time, through its JACK note input
+# (dbm_zynthian/jack_notes.py: the client dbm_<model>, opened when the controller starts). On a MIDI
+# device it is the driver's midiproc (set_external_midiproc): autoconnect connects the device to
+# its in_1 and its out_1 to the device's zmip, which then reaches the chains as any keyboard's (the
+# device's settings: active chain or MULTI, MPE, filters). The zmip's MIDI is the note input's then:
+# midi_event only notes the playing notes (the pads light from them) and leaves it to zynthian. While
+# the controller doesn't run (dormant, asleep) the client is gone: the device's MIDI comes to the
+# zmip directly, kept from the chains (unroute_from_chains), for the driver (dbm-nihost's hello).
+# In-process devices have no MIDI port: the out_1 of their client is a MIDI input device of its own.
 
 import os
 import logging
@@ -60,6 +70,7 @@ from zyngine.ctrldev.dbm_zynthian.browser import BrowserUI
 from zyngine.ctrldev.dbm_zynthian.model import ZynthianModel
 from zyngine.ctrldev.dbm_zynthian.views import ViewsUI
 from zyngine.ctrldev.dbm_zynthian import nihost
+from zyngine.ctrldev.dbm_zynthian import jack_notes
 
 # ------------------------------------------------------------------------------------------------------------------
 # DrivenByMoss control device base class
@@ -116,7 +127,9 @@ class zynthian_ctrldev_base_dbm(zynthian_ctrldev_base):
 
     dev_ids = []
     dbm_controller_id = None    # The UUID of the controller in the core (dbm_list_controllers)
-    unroute_from_chains = True  # The core owns all MIDI of the device
+    # The device's MIDI only to the driver while the controller doesn't run; the instance's flag
+    # is False while the core's note input is interposed (route_notes)
+    unroute_from_chains = True
     autoload_flag = False       # The subclasses decide
     replaces_dev_ids = []       # The device IDs of the device's other ports whose drivers this one replaces
     with_vu = True              # Report the peak meters of the mixer strips
@@ -180,10 +193,9 @@ class zynthian_ctrldev_base_dbm(zynthian_ctrldev_base):
         self.in_process = idev_in is None and self.nihost_kind is not None
         self.nihost = None
         self.nihost_thread = None
-        # The notes the driver sends to the chains: (source, key) -> (MIDI channel, key), source
-        # "in" for the device's keys (fast thread), "out" for the core's played notes
-        self.sounding = {}
-        self.model.note_sink = self.send_core_note
+        # The core's JACK note input (jack_notes.py): its client, and whether it runs
+        self.jack_note_client = jack_notes.client_name(self.__class__.__name__)
+        self.jack_notes_on = False
         # The core's browser shows zynthian's preset view (CUIAs)
         self.model.browser.ui = BrowserUI(state_manager)
         self.model.browser.add_chain.ui = AddChainUI(state_manager)
@@ -211,6 +223,9 @@ class zynthian_ctrldev_base_dbm(zynthian_ctrldev_base):
     def init(self):
         # Before the core talks to the device: no second driver on another port of it
         self.unload_replaced_drivers()
+        if self.idev is not None:
+            # The core's note input between the device and its zmip, while its client is there
+            self.set_external_midiproc(self.jack_note_client)
         # Registers the chain and snapshot signals, which call refresh
         super().init()
         if self.ctrl_paging:
@@ -309,71 +324,49 @@ class zynthian_ctrldev_base_dbm(zynthian_ctrldev_base):
         self.wake.set()
 
     def midi_event(self, ev):
-        """MIDI from the device (fast thread): notes of the note inputs are played at once
-        (play_note), everything is queued for the core (tick thread)."""
+        """MIDI of the device's zmip (fast thread) or of the library (in-process). While the core's
+        note input is interposed, the zmip's MIDI is its notes: only noted as playing (the pads
+        light from them), zynthian routes them (False). Else the device's: queued for the core
+        (tick thread)."""
+        if self.jack_notes_on and not self.in_process:
+            if len(ev) >= 3 and ev[0] & 0xE0 == 0x80:
+                self.model.note_played(ev[0], ev[1], ev[2])
+            return False
         # Words of a SysEx which zynmidi_read takes for events have no status byte (§9 Z4)
         if ev and ev[0] >= 0x80:
-            data = bytes(ev)
-            if len(data) >= 3 and data[0] & 0xE0 == 0x80:
-                self.play_note(data)
-            self.midi_queue.put(data)
+            self.midi_queue.put(bytes(ev))
             self.wake.set()
         return True
 
     # ---------------------------------------------------------------------------
-    # The note inputs: the notes into the active chain (doc/ZYNTHIAN_PLAN.md §3.4)
+    # The notes: the core's JACK note input (jack_notes.py)
     # ---------------------------------------------------------------------------
 
-    def active_midi_chan(self):
-        chain = self.chain_manager.get_active_chain()
-        chan = getattr(chain, "midi_chan", None)
-        return chan if isinstance(chan, int) and 0 <= chan < 16 else None
+    def start_jack_notes(self, app):
+        """Open the core's note input (the controller has started) and, on a MIDI device, route
+        the zmip to the chains: autoconnect interposes the client (its ports' registration)."""
+        self.jack_notes_on = jack_notes.enable(app, self.jack_note_client)
+        if self.jack_notes_on:
+            self.route_notes(True)
 
-    def play_note(self, data):
-        """A note of the device (fast thread): through the core's note inputs (filters, key and
-        velocity tables) to the active chain, without waiting for the tick. A note-off goes to
-        the channel and key of its note-on, also if the active chain or the tables changed."""
-        bridge = self.bridge
-        if bridge is None:
-            return
-        key = data[1]
-        on = data[0] & 0xF0 == 0x90 and data[2] > 0
-        if not on:
-            sounding = self.sounding.pop(("in", key), None)
-            if sounding is not None:
-                self.send_note(False, sounding[0], sounding[1], 0)
-            return
-        event = bridge.translate_note(data)
-        chan = self.active_midi_chan()
-        if event is None or chan is None:
-            return
-        _, out_key, velocity = event
-        previous = self.sounding.pop(("in", key), None)
-        if previous is not None:
-            self.send_note(False, previous[0], previous[1], 0)
-        self.sounding[("in", key)] = (chan, out_key)
-        self.send_note(True, chan, out_key, velocity)
+    def stop_jack_notes(self):
+        """The controller stops (its client with it): the device's MIDI only to the driver again,
+        unless the driver ends (the ctrldev manager restores the zmip)."""
+        if self.jack_notes_on:
+            self.jack_notes_on = False
+            if not self.exit_flag:
+                self.route_notes(False)
+        self.model.playing_notes.clear()
 
-    def send_core_note(self, status, key, velocity):
-        """A note the core plays (process_midi_arg: the further notes of a chord; tick thread)."""
-        on = status & 0xF0 == 0x90 and velocity > 0
-        if on:
-            chan = self.active_midi_chan()
-            if chan is None:
-                return
-            self.sounding[("out", key)] = (chan, key)
-            self.send_note(True, chan, key, velocity)
-        else:
-            sounding = self.sounding.pop(("out", key), None)
-            if sounding is not None:
-                self.send_note(False, sounding[0], sounding[1], 0)
-
-    def send_note(self, on, chan, key, velocity):
-        self.model.note_played(0x90 if on else 0x80, key, velocity)
-        if on:
-            lib_zyncore.ui_send_note_on(chan, key, velocity)
-        else:
-            lib_zyncore.ui_send_note_off(chan, key, velocity)
+    def route_notes(self, on):
+        """The zmip to the chains (on: it gets the note input's notes) or only to the driver (the
+        device's own MIDI). Nothing for an in-process device: its client's out_1 is a device of
+        its own."""
+        if self.idev is None:
+            return
+        self.unroute_from_chains = not on
+        lib_zyncore.zmip_set_ui_midi_chans(self.idev, 0 if on else 0xFFFF)
+        zynautoconnect.request_midi_connect()
 
     def light_off(self):
         """The core owns the LEDs; sleep_on stops the controller instead."""
@@ -483,13 +476,12 @@ class zynthian_ctrldev_base_dbm(zynthian_ctrldev_base):
         try:
             os.makedirs(config_dir, exist_ok=True)
             bridge = ZynBridge(self.model, self.dbm_controller_id, config_dir, self.get_app_version(), midi_sink=self.send_midi)
-            # The driver plays the notes of the note inputs itself, as they arrive (play_note)
-            bridge.play_note_inputs_in_step = False
             bridge.start()
         except Exception as e:
             logging.error(f"[{self.__class__.__name__}] Can't start DrivenByMoss controller {self.dbm_controller_id}: {e}")
             self.start_failed = True
             return False
+        self.start_jack_notes(bridge.app)
         self.bridge = bridge
         if self.pending_document is None and self.document:
             # After sleep: the settings the controller had
@@ -498,10 +490,7 @@ class zynthian_ctrldev_base_dbm(zynthian_ctrldev_base):
         return True
 
     def stop_bridge(self):
-        # No hanging notes
-        for (source, key), (chan, out_key) in list(self.sounding.items()):
-            self.send_note(False, chan, out_key, 0)
-        self.sounding.clear()
+        self.stop_jack_notes()
         if self.bridge is not None:
             try:
                 self.document = self.bridge.app.get_formatted_document_settings()

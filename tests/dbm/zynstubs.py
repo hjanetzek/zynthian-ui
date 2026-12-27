@@ -82,12 +82,14 @@ def missing():
 
 
 class FakeZyncore:
-    """lib_zyncore: records the MIDI sent to the devices."""
+    """lib_zyncore: records the MIDI sent to the devices. The drivers play no notes themselves
+    (the core's JACK note input does): ui_send_* records what would be one, for the tests to
+    say that there is none."""
 
     def __init__(self):
         self.sent = []          # (idev, bytes)
         self.ui_chans = {}
-        self.notes = []         # ("on"/"off", chan, note, velocity) into the chains
+        self.ui_sent = []       # (function, args) of the ui_send_* calls
 
     def dev_send_midi_event(self, idev, data, size):
         self.sent.append((idev, bytes(data[:size])))
@@ -96,15 +98,36 @@ class FakeZyncore:
     def zmip_set_ui_midi_chans(self, izmip, chans):
         self.ui_chans[izmip] = chans
 
-    def ui_send_note_on(self, chan, note, velocity):
-        self.notes.append(("on", chan, note, velocity))
-
-    def ui_send_note_off(self, chan, note, velocity):
-        self.notes.append(("off", chan, note, velocity))
-
     def __getattr__(self, name):
+        if name.startswith("ui_send"):
+            return lambda *args: self.ui_sent.append((name, args))
         # Any other function of the library: does nothing
         return lambda *args, **kwargs: 0
+
+
+class FakeJackNotes:
+    """The core's JACK note input (dbm_zynthian/jack_notes.enable): no JACK client in the tests.
+    ``available`` False (the default) as if the core couldn't open it: the controller then runs
+    without notes; True: as if its client ran (the driver interposes it)."""
+
+    def __init__(self):
+        self.available = False
+        self.enabled = []       # the client names asked for
+
+    def enable(self, app, name):
+        self.enabled.append(name)
+        return self.available
+
+
+def translate_note(bridge, data):
+    """The note the controller's note inputs make of a pad's (status, key, velocity), None if none
+    lets it through: their filters and the core's key and velocity tables, which the core's JACK
+    note input applies (dbm_host.NoteInput, the same tables)."""
+    for note_input in list(bridge.note_inputs.values()):
+        event = note_input.translate(bytes(data))
+        if event is not None:
+            return event
+    return None
 
 
 def _module(name, **attributes):
@@ -156,10 +179,22 @@ def install():
         {"rgb": "#0000FF"}, {"rgb": "#BBBB00"}, {"rgb": "#FF00FF"}, {"rgb": "#23C497"},
     ])
 
+    # No JACK client of the core in the tests (jack_notes())
+    from zyngine.ctrldev.dbm_zynthian import jack_notes as jack_notes_module
+    fake = FakeJackNotes()
+    jack_notes_module.enable = fake.enable
+    jack_notes_module._fake = fake
+
 
 def lib_zyncore():
     import zyncoder.zyncore
     return zyncoder.zyncore.lib_zyncore
+
+
+def jack_notes():
+    """The fake JACK note input (FakeJackNotes)"""
+    from zyngine.ctrldev.dbm_zynthian import jack_notes as jack_notes_module
+    return jack_notes_module._fake
 
 
 # --------------------------------------------------------------------------------------------

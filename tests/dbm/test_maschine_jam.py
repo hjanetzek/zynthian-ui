@@ -324,7 +324,7 @@ class PlayAndStepTest(unittest.TestCase):
         jam.send(0xB0, PAD_MODE, 127)
         jam.button(SCENE1)  # PAD MODE + scene 1: the note mode
         jam.send(0xB0, PAD_MODE, 0)
-        played = jam.bridge.translate_note(bytes([0x90, 36, 100]))
+        played = zynstubs.translate_note(jam.bridge, bytes([0x90, 36, 100]))
         self.assertIsNotNone(played, "The lower left pad plays a note")
         jam.send(0x90, 36, 100)
         jam.advance(100)

@@ -407,7 +407,7 @@ class LaunchpadMiniMk3SessionTest(LaunchpadXSessionTest):
 
 class LaunchpadXNoteViewTest(unittest.TestCase):
     """The driver of the Launchpad X as the ctrldev manager runs it: the note view (the start
-    view) plays the pads into the active chain, at once (§3.4)."""
+    view) translates the pads for the core's JACK note input (§3.4), which plays them."""
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="dbm-zynthian-lpx-driver-")
@@ -415,7 +415,9 @@ class LaunchpadXNoteViewTest(unittest.TestCase):
         os.environ["ZYNTHIAN_CONFIG_DIR"] = self.temp.name
         self.state = project()
         self.zyncore = zynstubs.lib_zyncore()
-        self.zyncore.notes.clear()
+        self.zyncore.ui_sent.clear()
+        self.jack_notes = zynstubs.jack_notes()
+        self.jack_notes.available = True
         self.driver = driver_class("launchpad_x")(self.state, 3, 5)
         self.driver.init()
         end = time.monotonic() + 5
@@ -423,6 +425,7 @@ class LaunchpadXNoteViewTest(unittest.TestCase):
             time.sleep(0.02)
 
     def tearDown(self):
+        self.jack_notes.available = False
         self.driver.end()
         if self.old_config is None:
             os.environ.pop("ZYNTHIAN_CONFIG_DIR", None)
@@ -430,21 +433,17 @@ class LaunchpadXNoteViewTest(unittest.TestCase):
             os.environ["ZYNTHIAN_CONFIG_DIR"] = self.old_config
         self.temp.cleanup()
 
-    def test_pads_play_the_active_chain(self):
+    def test_note_view_tables(self):
         bridge = self.driver.bridge
         self.assertIsNotNone(bridge)
         self.assertEqual(bridge.note_inputs[0].filters, ["80????", "90????"])
-        expected = bridge.translate_note(b"\x90\x0b\x64")
+        expected = zynstubs.translate_note(bridge, b"\x90\x0b\x64")
         self.assertEqual(expected, (0x90, 36, 100), "The play view: the lowest pad is C1")
-        self.driver.midi_event(b"\x90\x0b\x64")
-        self.assertEqual(self.zyncore.notes, [("on", 0, 36, 100)], "Synth: MIDI channel 1, at once")
-        self.driver.midi_event(b"\x90\x0b\x00")
-        self.assertEqual(self.zyncore.notes[-1], ("off", 0, 36, 0))
-        self.state.chain_manager.set_active_chain_by_id(2)
-        self.driver.midi_event(b"\x90\x0c\x64")
-        self.assertEqual(self.zyncore.notes[-1][:2], ("on", 1), "Then Piano")
-        self.driver.midi_event(b"\x80\x0c\x00")
-        self.assertEqual(self.zyncore.notes[-1][:2], ("off", 1))
+        self.assertEqual(self.driver.midiproc_jackname, "dbm_launchpad_x", "The core's note input is interposed")
+        # The zmip's notes are the note input's: zynthian routes them
+        self.assertFalse(self.driver.midi_event(b"\x90\x24\x64"))
+        self.assertFalse(self.driver.midi_event(b"\x80\x24\x00"))
+        self.assertEqual(self.zyncore.ui_sent, [])
 
 
 class LaunchpadXViewsTest(unittest.TestCase):
@@ -477,7 +476,7 @@ class LaunchpadXViewsTest(unittest.TestCase):
         lp = self.lp
         lp.select_note_view(61)
         self.assertIn("Drum", lp.notifications())
-        self.assertEqual(lp.bridge.translate_note(b"\x90\x0b\x64"), (0x90, 36, 100), "The lower left pad: drum note 36")
+        self.assertEqual(zynstubs.translate_note(lp.bridge, b"\x90\x0b\x64"), (0x90, 36, 100), "The lower left pad: drum note 36")
         # The upper half: the steps of the selected drum note
         before = set(lp.events())
         lp.pad(81)

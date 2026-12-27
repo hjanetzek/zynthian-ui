@@ -35,7 +35,9 @@ signed .apk files (nura-builds'"'"' key, so a Nura device that uses its reposito
 without --allow-untrusted). Installed: every .apk of the artifact except -dbg, -dev and
 zyncoder-hw-testing (kits only). The versions before the first test install are kept on the
 target in ~/.cache/nura-test-build/before.txt for --rollback: a later test install keeps that
-record (it would only record the previous test build), --rollback removes it. Needs gh (logged in).'
+record (it would only record the previous test build), --rollback removes it. Both add the
+packages by name again afterwards: installing from files (or NAME=VERSION) pins them in
+/etc/apk/world, and apk upgrade would skip them for good. Needs gh (logged in).'
 
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -106,6 +108,8 @@ while read -r n v; do
 	add="\$add \$n=\$repo"
 done < $state
 [ -z "\$add" ] || sudo apk add \$add
+# (NAME=VERSION pins it in /etc/apk/world: by name again, so apk upgrade takes newer builds)
+[ -z "\$add" ] || sudo apk add \$(for a in \$add; do echo "\${a%%=*}"; done)
 [ -z "\$del" ] || sudo apk del \$del
 rm -f $state
 EOF
@@ -179,7 +183,11 @@ tmp=nura-test-build-$run
 dev "rm -rf $tmp && mkdir -p $tmp"
 # shellcheck disable=SC2086 # $apks: the file list
 devcp $apks "$target:$tmp/"
-dev "cd $tmp && sudo apk add ./*.apk && cd && rm -rf $tmp"
+# Installed from files, apk pins each package to its file in /etc/apk/world (NAME><Q1...=), and
+# apk upgrade skips it for good (after a Python upgrade the test build stayed on the old Python and
+# zynthian didn't start): added by name again right after, which keeps the installed versions
+names=$(for a in $apks; do a=${a##*/}; echo "${a%-*-r*.apk}"; done | sort -u | tr '\n' ' ')
+dev "cd $tmp && sudo apk add ./*.apk && sudo apk add $names && cd && rm -rf $tmp"
 echo "== installed on $target:"
 dev "for n in $pkgs; do apk info -e -v \$n 2>/dev/null; done"
 echo "(restart zynthian to use it: tools/restart_ui.py or a session restart; --rollback to go back)"

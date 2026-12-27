@@ -43,6 +43,7 @@ def test_note_ports_are_recognised(name, expected):
 
 
 def test_client_name_of_a_driver():
+    pytest.importorskip("drivenbymoss")  # dbm_zynthian imports the binding (not in CI's default job)
     from zyngine.ctrldev.dbm_zynthian import jack_notes
     assert jack_notes.client_name("zynthian_ctrldev_dbm_maschine_jam") == "dbm_maschine_jam"
     assert jack_notes.client_name("zynthian_ctrldev_dbm_push2") == "dbm_push2"

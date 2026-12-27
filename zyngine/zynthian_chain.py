@@ -101,6 +101,9 @@ class zynthian_chain:
         # (zynthian_chain_manager.update_midi_mutes)
         self.midi_mute = False
         self.midi_solo = False
+        # The ease-mpe view of the chain (zynqt/ease_view.py): {"shown": bool, "instrument": its
+        # Instrument.to_dict()}, empty while never used; saved with the chain
+        self.ease = {}
         self._midi_dropping = False  # the zmop's drop-notes flag as set
         self._zmop_chan_trans = False  # the zmop translates the chain's channel to an engine channel
         self.midi_in = []
@@ -1354,5 +1357,8 @@ class zynthian_chain:
         if self.zctrl_pages.pages:
             state["zctrl_pages"] = self.zctrl_pages.get_state()
             state["zctrl_pages_current"] = self.zctrl_pages.current
+        # The ease-mpe view (only when used)
+        if self.ease:
+            state["ease"] = dict(self.ease)
 
         return state

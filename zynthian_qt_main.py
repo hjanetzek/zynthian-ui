@@ -312,6 +312,12 @@ class QmlFrontend:
         except Exception as e:
             logging.exception(f"AntonWidget: {e}")
             ctx.setContextProperty("zynAntonWidget", "python")
+        # ease-mpe's QML (the ease-mpe view, zynqt/ease_view.py), when it is installed
+        from zynqt import ease_view
+        try:
+            ease_view.setup_engine(engine)
+        except Exception as e:
+            logging.exception(f"ease-mpe QML: {e}")
         if selectors:
             engine.setExtraFileSelectors(selectors)
         url = QUrl.fromLocalFile(os.path.join(preview_qml_dir() or QML_DIR, "Main.qml"))

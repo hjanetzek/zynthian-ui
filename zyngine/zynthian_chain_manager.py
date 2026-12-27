@@ -2615,6 +2615,8 @@ class zynthian_chain_manager:
                                                              chain_state.get("zctrl_pages_current", 0))
             elif "zctrls" in chain_state:
                 self.chains[chain_id].set_zctrls_state(chain_state["zctrls"])
+            ease = chain_state.get("ease")
+            self.chains[chain_id].ease = dict(ease) if isinstance(ease, dict) else {}
         self.rebuild_optimisation_cache()
 
     def restore_presets(self):

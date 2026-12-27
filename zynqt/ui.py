@@ -46,6 +46,7 @@ from zynqt.models.launcher import Launcher
 from zynqt.models.note_view import NoteView
 from zynqt.bar_actions import BarActions
 from zynqt.mpe_input import MpeInput
+from zynqt.ease_view import EaseView
 from zynqt.keypad_leds import KeypadLeds, current_screen_switch, current_workflow
 from zynqt import layout as zynlayout
 from zynqt.hw_input import HwInput, list_step
@@ -320,6 +321,11 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         self.mpe_input = MpeInput(self, self)
         self.currentScreenChanged.connect(self.mpe_input.refresh)
         self.bridge.activeChainChanged.connect(self.mpe_input.refresh)
+        # The ease-mpe view of the active chain (zynqt/ease_view.py)
+        self.ease_view = EaseView(self, self)
+        self.currentScreenChanged.connect(self.ease_view.refresh)
+        self.bridge.activeChainChanged.connect(self.ease_view.refresh)
+        self.ease_view.changed.connect(self.bar_actions.refresh)
         self._status_timer = QTimer(self, interval=200)
         self._status_timer.timeout.connect(self._poll_status)
         self._status_timer.start()
@@ -432,6 +438,7 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         self.exit_flag = True
         # First: no zyncore callbacks into Python while shutting down
         self.hw_input.stop()
+        self.ease_view.close()      # (the norns surfaces' claims let go)
         # As the Tk admin's last_state_action, but on every exit (the kiosk session ends with
         # SIGTERM): the next start restores this state
         if save_state:
@@ -936,6 +943,11 @@ class ZynUI(QObject, zynthian_websocket_feedback):
     def mpeInput(self):
         """The top bar's "MPE input here" button (zynqt.mpe_input)"""
         return self.mpe_input
+
+    @Property(QObject, constant=True)
+    def ease(self):
+        """The ease-mpe view of the active chain (zynqt.ease_view)"""
+        return self.ease_view
 
     @Property(QObject, constant=True)
     def barActions(self):

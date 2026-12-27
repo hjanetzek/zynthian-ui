@@ -136,6 +136,26 @@ def test_scripts_as_banks_and_presets(engine, tmp_path):
     assert sent == ['norns.script.load("/home/we/dust/code/awake/awake.lua")']    # (norns' own name for it)
 
 
+def test_each_script_is_an_entry_and_its_chain_runs_only_it(engine, tmp_path):
+    eng, proc, fake = engine
+    code = tmp_path / "home" / "dust" / "code"
+    (code / "awake").mkdir(parents=True)
+    (code / "awake" / "awake.lua").write_text("-- awake: time changes\n-- 2.4.0 @tehn\n\nlocal x = 1\n")
+    (code / "awake" / "lib.lua").write_text("")
+    (code / "Bees").mkdir()
+    (code / "Bees" / "only.lua").write_text("-- bees\n")
+    (code / "many").mkdir()
+    for f in ("a.lua", "b.lua"):                        # (no main script: not an entry)
+        (code / "many" / f).write_text("")
+    entries = M.zynthian_engine_norns.get_script_entries()
+    assert [(k, t, d) for k, t, d, _p in entries] == [("NR/awake", "awake", "awake: time changes / 2.4.0 @tehn"),
+                                                      ("NR/Bees", "Bees", "bees")]
+    proc.eng_info = {"PRESET": entries[0][3]}
+    banks = eng.get_bank_list(proc)
+    assert [b[2] for b in banks] == ["awake"]
+    assert [p[2] for p in eng.get_preset_list(banks[0], proc)] == ["awake"]   # (not lib: no switching)
+
+
 def test_a_script_waits_for_norns_ready_and_follows_a_restart(engine, tmp_path):
     eng, proc, fake = engine
     sent = []

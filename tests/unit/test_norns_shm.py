@@ -49,7 +49,7 @@ class FakeNorns:
                                 0x3FF if self.prmv else 0x3F, 0))
         self.put(24, struct.pack("<4I", self.instance, instance_id, os.getpid() if pid is None else pid, 0))   # (state 0: starting)
         self.beat()
-        for block, size in ((ns.SCREEN, 33048), (ns.GRID, ns.GRID_SIZE), (ns.ARC, ns.ARC_SIZE),
+        for block, size in ((ns.SCREEN, 33048),
                             (ns.FOLLOW, ns.FOLLOW_SIZE), (ns.HOME, ns.HOME_SIZE), (ns.PARAMS, 65560)):
             self.put(block[0], struct.pack("<4I", block[1], 1, size, 0))
         if self.prmv:
@@ -205,27 +205,6 @@ def test_a_dead_process_is_not_alive(fake):
     assert not r.alive()
 
 
-LABELS = ("grid_labels 1 4 2\nscript\tmlre\tscript\ntitle\tREC  track 1\n"
-          "REC\tCUT\t\tALTERNATIVE\nrec\tthresh\n")
-
-
-def test_labels_file(fake, tmp_path):
-    p = ns.parse_labels(LABELS)
-    assert (p["cols"], p["rows"], p["script"], p["mode"], p["title"]) == (4, 2, "mlre", "script", "REC  track 1")
-    assert p["names"] == [["REC", "CUT", "", "ALTERNA"], ["rec", "thresh", "", ""]]   # (7 letters at most)
-    assert ns.parse_labels("something else\n") is None
-    g = ns.parse_labels(LABELS + "group\t1\t2\t2\t2\trec\ngroup\tx\n")
-    assert g["groups"] == [(0, 1, 1, 1, "rec")]          # (from 0, inclusive; a bad line left out)
-    r = ns.NornsShm()
-    attach(r)
-    assert r.read_labels() is None                      # (no file: the lights only)
-    (tmp_path / "0.labels").write_text(LABELS)
-    assert r.read_labels()["title"] == "REC  track 1"
-    seen = r.labels_seen
-    assert r.read_labels() is r.labels and r.labels_seen == seen   # (unchanged: not read again)
-    (tmp_path / "0.labels").unlink()
-    assert r.read_labels() is None
-
 
 def test_missing_and_short(tmp_path, monkeypatch):
     monkeypatch.setenv("NOODLES_SHM_DIR", str(tmp_path))
@@ -258,13 +237,7 @@ def test_screen(fake):
     assert r.changed(ns.SCREEN)
 
 
-def test_grid_arc_follow_home(fake):
-    lv = bytearray(256)
-    lv[3 * 16 + 7] = 15
-    fake.block(ns.GRID, 16, struct.pack("<3iI", 16, 8, 12, 0) + bytes(lv))
-    rings = bytearray(256)
-    rings[2 * 64 + 63] = 9
-    fake.block(ns.ARC, 16, struct.pack("<2i", 1, 15) + bytes(rings) + struct.pack("<4f", 0.25, 0, 0, -1.5))
+def test_follow_home(fake):
     seq = list(range(24))
     val = [0] * 24
     val[16] = 16383
@@ -272,10 +245,6 @@ def test_grid_arc_follow_home(fake):
     fake.block(ns.HOME, 16, "/home/we/ä".encode() + b"\0")
     r = ns.NornsShm()
     attach(r)
-    g = r.read_grid()
-    assert (g["cols"], g["rows"], g["intensity"]) == (16, 8, 12) and g["level"][3][7] == 15
-    a = r.read_arc()
-    assert a["plugged"] == 1 and a["level"][2][63] == 9 and a["turn"] == [0.25, 0.0, 0.0, -1.5]
     s, v = r.read_follow()
     assert s == seq and v[16] == 16383
     assert r.read_home() == "/home/we/ä"
@@ -350,15 +319,12 @@ PEEK = os.environ.get("NORNS_SHM_PEEK") or shutil.which("norns-shm-peek") or ""
 
 @pytest.mark.skipif(not os.access(PEEK, os.X_OK), reason="norns' shm-peek isn't here (NORNS_SHM_PEEK)")
 def test_c_reader_agrees(fake, tmp_path):
-    lv = bytearray(256)
-    fake.block(ns.GRID, 16, struct.pack("<3iI", 8, 8, 15, 0) + bytes(lv))
     fake.block(ns.HOME, 16, b"/home/we\0")
     t = b"N\t1\tcutoff\n"
     fake.block(ns.PARAMS, 16, struct.pack("<II", len(t), 0) + t)
     out = subprocess.run([PEEK], capture_output=True, text=True, timeout=10,
                          env=dict(os.environ, NOODLES_SHM_DIR=str(tmp_path))).stdout
     assert "home: /home/we" in out
-    assert re.search(r"grid: 8x8 \(frame 1\)", out)
     assert re.search(r"knob list: %d bytes \(frame 1\)" % len(t), out)
     assert "features 0x3ff" in out
     fake.layout(LAYOUT)

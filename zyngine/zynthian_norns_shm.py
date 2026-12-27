@@ -15,7 +15,7 @@
 # General Public License see the LICENSE.txt file.
 #
 # ******************************************************************************
-"""What a running norns shows of itself: its screen, the grid's and arc's lights, what a controller
+"""What a running norns shows of itself: its screen, what a controller
 moved, its home folder and the loaded script's knob list.
 
 The format is norns' (the Linux port's) plugin/noodles_shm.h, version 1: one file per instance,
@@ -59,8 +59,7 @@ BLOCK_HEAD = struct.Struct("<4I")   # magic, version, size, frame
 
 # the blocks: offset, magic (nshm_t in noodles_shm.h, pinned there by _Static_assert)
 SCREEN = (64, 0x4E524353)       # "SCRN": style i32 @+16, reserved, state[256] @+24, pixels u32[64][128] @+280
-GRID = (33112, 0x44495247)      # "GRID": cols rows intensity i32, reserved, level[16][16] ([y][x], 0-15)
-ARC = (33400, 0x20435241)       # "ARC ": plugged intensity i32, level[4][64], float turn[4]
+# (33112 .. 33696: the GRID and ARC blocks before norns' grid and arc moved to ease-mpe's surface, kept free)
 FOLLOW = (33696, 0x4C4C4F46)    # "FOLL": u32 seq[24], u16 value[24]
 HOME = (33856, 0x454D4F48)      # "HOME": char path[1024]
 PARAMS = (34896, 0x4D524150)    # "PARM": u32 length, reserved, char text[65536]
@@ -88,7 +87,7 @@ CROW_SIZE, CROW_SCOPE = SIZE_CROW - CROW[0], 160
 PRMV_TYPES = ("number", "option", "control", "taper", "binary", "trigger", "file", "text")
 
 SCREEN_PIX_OFF, SCREEN_PIX_SIZE = SCREEN[0] + 280, SCREEN_W * SCREEN_H * 4
-GRID_SIZE, ARC_SIZE, FOLLOW_SIZE, HOME_SIZE = 288, 296, 160, 1040
+FOLLOW_SIZE, HOME_SIZE = 160, 1040
 PARAMS_TEXT = 65536
 
 
@@ -115,50 +114,6 @@ def pid_runs(pid):
     except PermissionError:
         return True             # (another user's: it runs)
     return True
-
-
-def labels_path(instance=0):
-    """norns' grid labels of an instance (the grid_labels mod): <dir>/<instance>.labels, there only
-    while its script names its keys"""
-    return f"{shm_dir()}/{int(instance)}.labels"
-
-
-def parse_labels(text):
-    """A grid labels file: {'cols', 'rows', 'script', 'mode' (script / overlay), 'title', 'names': rows
-    of cols names ("" nothing), 'groups': [(x1, y1, x2, y2, name)] (keys counted from 0, inclusive: a
-    frame around them, its name on the frame)}, None if it isn't one (format 1)"""
-    lines = text.split("\n")
-    head = lines[0].split() if lines else []
-    if len(head) != 4 or head[0] != "grid_labels" or head[1] != "1":
-        return None
-    try:
-        cols, rows = max(0, min(16, int(head[2]))), max(0, min(16, int(head[3])))
-    except ValueError:
-        return None
-    out = {"cols": cols, "rows": rows, "script": "", "mode": "", "title": "", "names": [], "groups": []}
-    body = lines[1:]
-    while body and body[0].split("\t", 1)[0] in ("script", "title"):
-        f = body.pop(0).split("\t")
-        if f[0] == "script":
-            out["script"] = f[1] if len(f) > 1 else ""
-            out["mode"] = f[2] if len(f) > 2 else ""
-        else:
-            out["title"] = f[1] if len(f) > 1 else ""
-    for r in range(rows):
-        f = body[r].split("\t") if r < len(body) else []
-        out["names"].append([(f[c] if c < len(f) else "")[:7] for c in range(cols)])
-    for line in body[rows:]:
-        f = line.split("\t")
-        if len(f) < 5 or f[0] != "group":
-            continue
-        try:
-            x1, y1, x2, y2 = (int(v) - 1 for v in f[1:5])
-        except ValueError:
-            continue
-        x1, x2 = sorted((max(0, min(cols - 1, x1)), max(0, min(cols - 1, x2))))
-        y1, y2 = sorted((max(0, min(rows - 1, y1)), max(0, min(rows - 1, y2))))
-        out["groups"].append((x1, y1, x2, y2, f[5] if len(f) > 5 else ""))
-    return out
 
 
 def now_ms():
@@ -228,8 +183,6 @@ class NornsShm:
         self.t_check = 0            # when the file was last looked for (ms)
         self.shown = 0              # the value last put in the reader word
         self.frames = {}            # block offset -> the frame last copied
-        self.labels_seen = None     # (mtime_ns, size) of the labels file last read, and what it said
-        self.labels = None
 
     def get_path(self):
         return self.path or shm_path(self.instance)
@@ -355,27 +308,6 @@ class NornsShm:
             return None
         return struct.unpack_from("<i", data, 16)[0], data[280:]
 
-    def read_grid(self):
-        """{'cols', 'rows', 'intensity', 'level': 16 rows of 16 (0-15)}; cols 0: no grid"""
-        data = self._block(GRID, GRID_SIZE)
-        if data is None:
-            return None
-        cols, rows, intensity = struct.unpack_from("<3i", data, 16)
-        lv = data[32:32 + 256]
-        return {"cols": cols, "rows": rows, "intensity": intensity,
-                "level": [list(lv[y * 16:(y + 1) * 16]) for y in range(16)]}
-
-    def read_arc(self):
-        """{'plugged', 'intensity', 'level': 4 rings of 64 (0-15, led 0 at the top, clockwise), 'turn': 4 floats}"""
-        data = self._block(ARC, ARC_SIZE)
-        if data is None:
-            return None
-        plugged, intensity = struct.unpack_from("<2i", data, 16)
-        lv = data[24:24 + 256]
-        return {"plugged": plugged, "intensity": intensity,
-                "level": [list(lv[r * 64:(r + 1) * 64]) for r in range(4)],
-                "turn": list(struct.unpack_from("<4f", data, 280))}
-
     def read_follow(self):
         """(seq[24], value[24])"""
         data = self._block(FOLLOW, FOLLOW_SIZE)
@@ -486,24 +418,6 @@ class NornsShm:
             if struct.unpack_from("<I", mm, DLIST_SEQ)[0] == s1:
                 return ((gen0, gen1)[which], data) if length else None
         return None
-
-    def read_labels(self):
-        """What the script names its grid keys (the grid_labels mod's file), read again only when the
-        file changed; None without one (a script without labels: the lights only)"""
-        try:
-            st = os.stat(labels_path(self.instance))
-        except OSError:
-            self.labels_seen, self.labels = None, None
-            return None
-        key = (st.st_mtime_ns, st.st_size)
-        if key != self.labels_seen:
-            self.labels_seen = key
-            try:
-                with open(labels_path(self.instance)) as f:
-                    self.labels = parse_labels(f.read())
-            except OSError:
-                self.labels = None
-        return self.labels
 
     def show(self):
         """This reader shows the screen: call it at least once a second while it does"""

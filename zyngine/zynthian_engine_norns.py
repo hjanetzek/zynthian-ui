@@ -51,16 +51,6 @@ import threading
 from zyngine import zynthian_norns_shm
 from zyngine.zynthian_engine import zynthian_engine
 
-def arc_end(ring):
-    """Where an arc ring's lights point, in turns from the top: the clockwise end of the brightest run
-    (remote_protocol.h sn_arc_end); None: nowhere in particular (dark, all alike, several runs)"""
-    most = max(ring) if ring else 0
-    if not most:
-        return None
-    ends = [i for i in range(64) if ring[i] == most and ring[(i + 1) % 64] != most]
-    return ends[0] / 64 if len(ends) == 1 else None
-
-
 # ------------------------------------------------------------------------------
 # norns Engine Class
 # ------------------------------------------------------------------------------
@@ -72,12 +62,11 @@ class zynthian_engine_norns(zynthian_engine):
     WS_PORT = 5555                   # matron's REPL (maiden), nng's bus protocol over websocket, + 10 * instance
     REMOTE_PORT = 10204              # norns' controls for its window and plugin (remote_protocol.h), + 10 * instance
     # remote_protocol.h's sn_control_t kinds
-    SN_GRID_KEY, SN_GRID_PLUG, SN_ARC_ENC, SN_ARC_KEY, SN_ARC_PLUG = 8, 9, 10, 11, 12
     SN_XY, SN_XY_MAP, SN_XY_DEPTH = 16, 17, 19
     SN_PARAMS, SN_CROW_PLUG, SN_CROW_IN = 14, 20, 21
-    DEVICES = {"grid": 9, "arc": 12, "crow": 20}     # the virtual devices and their SN_*_PLUG
+    DEVICES = {"crow": 20}                           # the virtual devices and their SN_*_PLUG (norns' grid and
+                                                     # arc: ease-mpe's control surface)
     PLUG_S = 1.0                                     # a plugged device is said again this often (norns: 3 s)
-    GRID_SIZES = {1: (8, 8), 2: (16, 8), 3: (16, 16)}
     WS_PROTOCOL = "bus.sp.nanomsg.org"
     PROGRAM = "norns-run"
 
@@ -225,14 +214,12 @@ class zynthian_engine_norns(zynthian_engine):
         self.poll_stop = threading.Event()
         self.poll_thread = None
 
-        # norns' virtual devices (grid, arc, crow), plugged while someone wants them: the widget's tab
-        # (renewed on its ticks, lapsing when it stops) or a surface showing the section (until it says off)
+        # norns' virtual devices (the crow), plugged while someone wants them: the widget's tab (renewed on
+        # its ticks, lapsing when it stops)
         self.wants_lock = threading.Lock()
         self.wants = {d: {} for d in self.DEVICES}   # device -> {owner: expiry (monotonic) or None}
         self.plugged = set()
         self.plug_t = 0.0
-        self.grid_size = 2                           # SN_GRID_PLUG n=2: 1 8x8, 2 16x8, 3 16x16
-        self.surface_cache = {}                      # section id -> (gen, section dict)
 
         os.makedirs(f"{self.home_dir}/dust/code", exist_ok=True)
         self.start()
@@ -342,7 +329,7 @@ class zynthian_engine_norns(zynthian_engine):
     # ---------------------------------------------------------------------------
 
     def want_device(self, device, owner, on=True, ttl=None):
-        """owner wants norns' virtual device (grid, arc, crow) plugged (on) or no more; ttl: the want
+        """owner wants norns' virtual device (the crow) plugged (on) or no more; ttl: the want
         lapses after that many seconds unless renewed (the widget, which isn't told when it's hidden)"""
         if device not in self.DEVICES:
             return
@@ -352,13 +339,6 @@ class zynthian_engine_norns(zynthian_engine):
             else:
                 self.wants[device].pop(owner, None)
         self.plug_devices(force=on)
-
-    def set_grid_size(self, size):
-        """The virtual grid's size: 1 8x8, 2 16x8, 3 16x16 (a plugged one is plugged again at it)"""
-        if size in self.GRID_SIZES and size != self.grid_size:
-            self.grid_size = size
-            if "grid" in self.plugged:
-                self.send_control(self.DEVICES["grid"], 2, size)
 
     def plug_devices(self, force=False):
         """The wanted devices plugged (said again every PLUG_S), the others unplugged at once"""
@@ -379,77 +359,7 @@ class zynthian_engine_norns(zynthian_engine):
             return
         self.plug_t = now
         for device in wanted:
-            if device == "grid" and device in new:
-                self.send_control(self.DEVICES["grid"], 2, self.grid_size)
             self.send_control(self.DEVICES[device], 1, 1)
-
-    # ---------------------------------------------------------------------------
-    # Surface sections (a control surface's pads and encoders: the host pages of DrivenByMoss)
-    # ---------------------------------------------------------------------------
-
-    ARC_TICKS = 1024                                 # an arc ring's ticks a turn
-    ARC_DETENT = 16                                  # ticks an encoder detent (one of its 64 lights)
-    TRAVEL_UNITS = 127                               # a strip's travel units its length: a whole turn
-
-    def get_surface_sections(self, processor=None):
-        try:
-            return self._surface_sections()
-        except (ValueError, TypeError, IndexError):  # (the poll thread remapped the file meanwhile)
-            return [c[1] for c in self.surface_cache.values()]
-
-    def _surface_sections(self):
-        """norns' virtual grid ("pads": its levels 0-15, momentary keys) and arc ("encoders": four rings,
-        their value where the lights point) as sections a surface shows; cheap to call (each section is
-        built again only when its gen moved: the shared memory block's frame, the size)"""
-        out = []
-        grid = self.shm.read_grid() if self.shm.mm is not None and "grid" in self.plugged else None
-        cols, rows = (grid["cols"], grid["rows"]) if grid and grid["cols"] > 0 else self.GRID_SIZES[self.grid_size]
-        gen = (self.shm.frame(zynthian_norns_shm.GRID) if grid else -1, cols, rows)
-        cached = self.surface_cache.get("grid")
-        if cached is None or cached[0] != gen:
-            levels = [grid["level"][y][x] if grid and grid["cols"] > 0 else 0 for y in range(rows) for x in range(cols)]
-            cached = (gen, {"id": "grid", "name": "GRID", "kind": "pads", "columns": cols, "rows": rows,
-                            "levels": levels, "hue": None, "gen": hash(gen) & 0xFFFFFFFF,
-                            "press": self.surface_press})
-            self.surface_cache["grid"] = cached
-        out.append(cached[1])
-        arc = self.shm.read_arc() if self.shm.mm is not None and "arc" in self.plugged else None
-        gen = self.shm.frame(zynthian_norns_shm.ARC) if arc else -1
-        cached = self.surface_cache.get("arc")
-        if cached is None or cached[0] != gen:
-            items = []
-            for r in range(4):
-                leds = arc["level"][r] if arc else [0] * 64
-                end = arc_end(leds)
-                if end is None:
-                    end = (arc["turn"][r] % 1.0) if arc else 0.0
-                items.append({"name": f"RING {r + 1}", "value": end, "leds": list(leds),
-                              "turn": lambda delta, unit="detent", r=r: self.surface_turn(r, delta, unit),
-                              "push": lambda on, r=r: self.send_control(self.SN_ARC_KEY, r, 1 if on else 0)})
-            cached = (gen, {"id": "arc", "name": "ARC", "kind": "encoders", "items": items,
-                            "gen": gen & 0xFFFFFFFF})
-            self.surface_cache["arc"] = cached
-        out.append(cached[1])
-        return out
-
-    def surface_shown(self, processor, section, on):
-        """A surface shows a section (its virtual device plugged while it does) or no more"""
-        if section in ("grid", "arc"):
-            self.want_device(section, ("surface", id(processor)), on)
-
-    def surface_press(self, x, y, on):
-        """A pad of the grid section pressed / let go (the driver's thread: a UDP send, non-blocking)"""
-        self.send_control(self.SN_GRID_KEY, x + 16 * y, 1 if on else 0)
-
-    def surface_turn(self, ring, delta, unit="detent"):
-        """An arc ring turned by a surface: a strip's travel (1/127 of its length = a whole turn) or
-        encoder detents (one light each), in the ring's ticks"""
-        if unit == "travel":
-            ticks = round(delta * self.ARC_TICKS / self.TRAVEL_UNITS)
-        else:
-            ticks = round(delta * self.ARC_DETENT)
-        if ticks:
-            self.send_control(self.SN_ARC_ENC, ring, ticks)
 
     # ---------------------------------------------------------------------------
     # Processor Management

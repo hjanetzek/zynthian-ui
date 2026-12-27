@@ -201,6 +201,8 @@ class zynthian_engine_norns(zynthian_engine):
         self.script_failed = None               # the script block's frame of a failure logged
         self.clock_set = None                   # norns' instance_id whose clock source was set (host)
         self.restore = None                     # (script, {param id: value}) of a snapshot, sent once it runs
+        self.pset = None                        # the PSET number to read once the script runs (None: none)
+        self.pset_sent = None                   # (norns' instance_id, script, number) of the PSET read
         self.ws = None
 
         # the script's parameters (norns' PRMV block) as controllers
@@ -376,6 +378,7 @@ class zynthian_engine_norns(zynthian_engine):
         # The script of the chain's entry ("NR/<folder>", zynthian_lv2.add_norns_script_engines), at once
         fpath = (processor.eng_info or {}).get("PRESET")
         if fpath:
+            processor.auto_save_bank = True     # (its PSETs: no bank to pick when saving)
             processor.get_bank_list()
             if processor.bank_list:
                 processor.set_bank_by_info(processor.bank_list[0])
@@ -457,14 +460,52 @@ class zynthian_engine_norns(zynthian_engine):
         return True
 
     # ---------------------------------------------------------------------------
-    # Preset Management: a folder's scripts
+    # Preset Management: a script's chain, its PSETs (norns' parameter sets: dust/data/<script>/
+    # <script>-NN.pset, its first line "-- <name>"); the script itself first, with its defaults.
+    # Without an entry's script ("NR"): a folder's scripts
     # ---------------------------------------------------------------------------
+
+    PSET = ".pset"
+
+    def pset_dir(self, script):
+        """norns' data folder of a script (norns.state.data: dust/data/<script's name>/)"""
+        return f"{self.home_dir}/dust/data/{os.path.splitext(os.path.basename(script))[0]}"
+
+    def pset_files(self, script):
+        """[(number, name, path)] of a script's PSETs, by number"""
+        d = self.pset_dir(script)
+        short = os.path.splitext(os.path.basename(script))[0]
+        out = []
+        try:
+            files = os.listdir(d)
+        except OSError:
+            return out
+        for f in files:
+            if not (f.startswith(f"{short}-") and f.endswith(self.PSET)):
+                continue
+            try:
+                n = int(f[len(short) + 1:-len(self.PSET)])
+            except ValueError:
+                continue
+            name = ""
+            try:
+                with open(f"{d}/{f}", encoding="utf-8", errors="replace") as fh:
+                    first = fh.readline().strip()
+                if first.startswith("--"):
+                    name = first[2:].strip()
+            except OSError:
+                pass
+            out.append((n, name or f"pset {n:02d}", f"{d}/{f}"))
+        return sorted(out)
 
     def get_preset_list(self, bank, processor=None):
         fpath = ((processor.eng_info if processor is not None else None) or {}).get("PRESET")
-        if fpath:                               # (a script's own chain: only its script)
+        if fpath:                               # (a script's own chain: the script, then its PSETs)
             f = os.path.basename(fpath)
-            return [[fpath, 0, f[:-4], f]]
+            presets = [[fpath, 0, f[:-4], f]]
+            for i, (n, name, path) in enumerate(self.pset_files(fpath), 1):
+                presets.append([path, i, name, n])
+            return presets
         folder = bank[0]
         name = os.path.basename(folder)
         try:
@@ -481,11 +522,86 @@ class zynthian_engine_norns(zynthian_engine):
         return path if rel.startswith("..") else f"/home/we/{rel}"
 
     def set_preset(self, processor, preset, preload=False):
-        """The script to run: loaded at once when norns is ready, else as soon as it is (poll)"""
-        self.script = preset[0]
+        """The script itself (loaded again: its defaults) or one of its PSETs (params:read once it
+        runs), at once when norns is ready, else as soon as it is (poll)"""
+        path = preset[0]
+        if path.endswith(self.PSET):
+            script = (processor.eng_info or {}).get("PRESET") or self.script
+            if script != self.script:
+                self.script, self.script_sent = script, None
+            self.pset = preset[3] if isinstance(preset[3], int) else None
+            self.pset_sent = None               # (a pick reads it, also again)
+            self.load_script()
+            self.apply_pending()
+            return True
+        self.script = path
+        self.pset = None
         self.script_sent = None
+        running = self.shm.read_script() if self.shm.ready() else None
+        if running is not None and (running["path"] == self.norns_path(path) or running["real_path"] == path):
+            self.lua(f'norns.script.load("{self.lua_str(self.norns_path(path))}")')    # (again: its defaults)
+            self.script_sent = (self.shm.instance_id, path)
         self.load_script()
         return True
+
+    def is_preset_user(self, preset):
+        return isinstance(preset[0], str) and preset[0].endswith(self.PSET)
+
+    def preset_exists(self, bank_info, preset_name):
+        return self.script is not None and any(name == preset_name for _n, name, _p in self.pset_files(self.script))
+
+    def save_preset(self, bank, preset_name):
+        """A PSET of the running script (params:write: the file norns' menu lists too), over the one of
+        that name, else the next number; its path, None when norns didn't write it"""
+        if not self.script or not self.script_running():
+            logging.error("norns: no PSET saved, the script doesn't run")
+            return None
+        psets = self.pset_files(self.script)
+        n = next((n for n, name, _p in psets if name == preset_name), max((n for n, _x, _p in psets), default=0) + 1)
+        short = os.path.splitext(os.path.basename(self.script))[0]
+        path = f"{self.pset_dir(self.script)}/{short}-{n:02d}{self.PSET}"
+        before = os.stat(path).st_mtime_ns if os.path.exists(path) else None
+        if not self.lua(f'params:write({n}, "{self.lua_str(preset_name)}")'):
+            return None
+        for _ in range(30):
+            if os.path.exists(path) and os.stat(path).st_mtime_ns != before:
+                self.pset = n
+                self.pset_sent = (self.shm.instance_id, self.script, n)    # (norns has these values)
+                return path
+            time.sleep(0.1)
+        logging.error(f"norns: the PSET {path} wasn't written")
+        return None
+
+    def rename_preset(self, bank, preset, new_preset_name):
+        """A PSET's name: its first line"""
+        if not self.is_preset_user(preset):
+            return
+        try:
+            with open(preset[0], encoding="utf-8", errors="replace") as f:
+                lines = f.read().split("\n")
+            if lines and lines[0].startswith("--"):
+                lines[0] = f"-- {new_preset_name}"
+            else:
+                lines.insert(0, f"-- {new_preset_name}")
+            with open(preset[0], "w", encoding="utf-8") as f:
+                f.write("\n".join(lines))
+        except OSError as e:
+            logging.error(f"norns: can't rename the PSET {preset[0]}: {e}")
+
+    def delete_preset(self, bank, preset):
+        """A PSET's file removed; the presets left (the script's own entry stays)"""
+        if self.is_preset_user(preset):
+            try:
+                os.unlink(preset[0])
+            except OSError as e:
+                logging.error(f"norns: can't delete the PSET {preset[0]}: {e}")
+        return 1 + len(self.pset_files(self.script)) if self.script else 1
+
+    def script_running(self):
+        """The wanted script runs (norns' SCRP block)"""
+        running = self.shm.read_script() if self.shm.ready() else None
+        return (running is not None and running["state"] == zynthian_norns_shm.SCRIPT_RUNNING
+                and (running["path"] == self.norns_path(self.script) or running["real_path"] == self.script))
 
     def load_script(self):
         """Loads the wanted script when norns is ready (a script loaded during norns' startup is cleared
@@ -590,8 +706,8 @@ class zynthian_engine_norns(zynthian_engine):
             if got is not None:
                 self.values_frame = got[0]
                 self.set_values(got[1])
-        if self.restore is not None and self.records:
-            self.restore_params()
+        if self.records:
+            self.apply_pending()
 
     @classmethod
     def ctrl_options(cls, p):
@@ -726,7 +842,7 @@ class zynthian_engine_norns(zynthian_engine):
         return {"script": self.norns_path(self.script), "params": params}
 
     def set_processor_state(self, processor, state):
-        """A snapshot's values, sent to norns once its script runs with its parameters (restore_params)"""
+        """A snapshot's values, sent to norns once its script runs with its parameters (apply_pending)"""
         params = state.get("params") if isinstance(state, dict) else None
         self.restore = (state.get("script"), dict(params)) if params else None
 
@@ -736,26 +852,32 @@ class zynthian_engine_norns(zynthian_engine):
             return "the script's parameters, not published yet: set when the script runs"
         return None
 
-    def restore_params(self):
-        """The snapshot's values to norns (/param/<id>), once: when the script they were saved with
-        runs (its parameters published); another script: dropped"""
-        script, params = self.restore
-        if not self.script or script != self.norns_path(self.script):
+    def apply_pending(self):
+        """Once the wanted script runs with its parameters: its PSET (params:read), then a snapshot's
+        values over it (params:set; a snapshot saved with another script: dropped), as one Lua chunk
+        (in that order); the PSET once per norns start"""
+        if self.restore is not None and (not self.script or self.restore[0] != self.norns_path(self.script)):
             self.restore = None
+        want_pset = self.pset is not None and self.pset_sent != (self.shm.instance_id, self.script, self.pset)
+        if not (want_pset or self.restore is not None) or not self.records or not self.script_running():
             return
-        running = self.shm.read_script()
-        mine = running is not None and (running["path"] == script or running["real_path"] == self.script)
-        if not mine or running["state"] != zynthian_norns_shm.SCRIPT_RUNNING or not self.osc_server:
-            return
-        self.restore = None
-        sent = 0
-        for sym, value in params.items():
-            if sym in self.records:
-                step = self.steps.get(sym)
-                value = round(float(value) / step) * step if step else float(value)
-                self.osc_server.send(self.osc_target, f"/param/{sym}", ("d", round(value, 9)))
-                sent += 1
-        logging.info(f"norns {self.instance}: {sent} parameters of the snapshot restored")
+        lines = []
+        if want_pset:
+            lines.append(f"params:read({int(self.pset)})")
+        n = 0
+        if self.restore is not None:
+            for sym, value in self.restore[1].items():
+                if sym in self.records:
+                    step = self.steps.get(sym)
+                    value = round(float(value) / step) * step if step else float(value)
+                    lines.append(f'params:set("{self.lua_str(sym)}", {round(value, 9)!r})')
+                    n += 1
+        if self.lua("\n".join(lines)):
+            if want_pset:
+                self.pset_sent = (self.shm.instance_id, self.script, self.pset)
+            if self.restore is not None:
+                logging.info(f"norns {self.instance}: {n} parameters of the snapshot restored")
+            self.restore = None
 
     def value_text(self, zctrl, value):
         """norns' own text (params:string()) while the value is the one it gave it for"""

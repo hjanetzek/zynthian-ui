@@ -369,7 +369,8 @@ def test_the_clock_follows_zynthian_host_once_per_norns_start(engine):
 
 def test_a_snapshot_restores_the_scripts_parameters_once_it_runs(engine, tmp_path):
     eng, proc, fake = engine
-    eng.lua = lambda code: True
+    sent = []
+    eng.lua = lambda code: (sent.append(code) if not code.startswith("params:set(\"clock_source\"") else None) or True
     script = str(tmp_path / "home/dust/code/x/x.lua")
     eng.set_preset(proc, [script, 0, "x", "x.lua"])
     fake.layout(LAYOUT)
@@ -381,16 +382,58 @@ def test_a_snapshot_restores_the_scripts_parameters_once_it_runs(engine, tmp_pat
     proc.controllers_dict["cutoff"].value = 1500.0       # (a change norns hasn't reported yet: saved too)
     assert eng.get_processor_state(proc)["params"]["cutoff"] == 1500.0
     # (a new start: the snapshot's values kept until the script runs with its parameters)
-    eng.sent.clear()
+    sent.clear()
     eng.set_processor_state(proc, {"script": st["script"], "params": {"cutoff": 2400.0, "gone": 1.0}})
     fake.set_state(1)
     poll(eng)
-    assert eng.sent == []                               # (the script not running yet)
+    assert [c for c in sent if "params:set" in c] == []  # (the script not running yet)
     fake.script(2, "/home/we/dust/code/x/x.lua")
     poll(eng)
-    assert eng.sent == [("/param/cutoff", (("d", 2400.0),))] and eng.restore is None
+    assert sent[-1] == 'params:set("cutoff", 2400.0)' and eng.restore is None
+    n = len(sent)
     poll(eng)
-    assert len(eng.sent) == 1                           # (once)
+    assert len(sent) == n                               # (once)
     eng.set_processor_state(proc, {"script": "/home/we/dust/code/y/y.lua", "params": {"cutoff": 1.0}})
     poll(eng)
-    assert eng.restore is None and len(eng.sent) == 1   # (saved with another script: dropped)
+    assert eng.restore is None and len(sent) == n       # (saved with another script: dropped)
+
+
+def test_presets_are_the_scripts_psets(engine, tmp_path):
+    eng, proc, fake = engine
+    sent = []
+    eng.lua = lambda code: (sent.append(code) if not code.startswith("params:set(\"clock_source\"") else None) or True
+    code = tmp_path / "home" / "dust" / "code" / "x"
+    code.mkdir(parents=True)
+    script = str(code / "x.lua")
+    (code / "x.lua").write_text("")
+    data = tmp_path / "home" / "dust" / "data" / "x"
+    data.mkdir(parents=True)
+    (data / "x-02.pset").write_text("-- slow\n\"cutoff\": 300\n")
+    (data / "x-01.pset").write_text("\"cutoff\": 900\n")
+    (data / "other-01.pset").write_text("-- not x's\n")
+    proc.eng_info = {"PRESET": script}
+    presets = eng.get_preset_list([str(code), 0, "x", "_", "x"], proc)
+    assert [(p[2], p[3]) for p in presets] == [("x", "x.lua"), ("pset 01", 1), ("slow", 2)]
+    assert not eng.is_preset_user(presets[0]) and eng.is_preset_user(presets[2])
+    eng.set_preset(proc, presets[0])
+    eng.set_preset(proc, presets[2])                    # (read once the script runs)
+    fake.layout(LAYOUT)
+    fake.set_state(1)
+    poll(eng)
+    assert "params:read(2)" not in sent
+    fake.script(2, "/home/we/dust/code/x/x.lua")
+    poll(eng)
+    poll(eng)
+    assert sent.count("params:read(2)") == 1
+    eng.set_preset(proc, presets[1])                    # (running: read at once)
+    assert sent[-1] == "params:read(1)"
+    sent.append("-")
+    eng.set_preset(proc, presets[1])                    # (picked again: read again)
+    assert sent[-1] == "params:read(1)"
+    assert eng.preset_exists(None, "slow") and not eng.preset_exists(None, "fast")
+    eng.rename_preset(None, presets[2], "fast")
+    assert (data / "x-02.pset").read_text().startswith("-- fast\n") and eng.preset_exists(None, "fast")
+    assert eng.delete_preset(None, presets[1]) == 2 and not (data / "x-01.pset").exists()
+    eng.set_preset(proc, presets[0])                    # (the script itself again: loaded anew, its defaults)
+    assert sent[-1] == 'norns.script.load("/home/we/dust/code/x/x.lua")'
+

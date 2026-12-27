@@ -156,6 +156,12 @@ AUDIO2MIDI_UID = AUDIO2MIDI_UIDS[0]
 MPE_KEYGRID_CLIENT = "ease-mpe"
 MPE_KEYGRID_PORT = "mpe_out"
 MPE_KEYGRID_NAME = "MPE keygrid"
+# DrivenByMoss's note input (zyngine/ctrldev/dbm_zynthian/jack_notes.py): one JACK client per
+# controller, "dbm_<model>", with in_1 (the controller's MIDI) and out_1 (its notes). A driver on a
+# MIDI device interposes it as its midiproc; the out_1 of a device without a MIDI port (a HID driver:
+# the Maschines over libdbm_nihost) is a MIDI input device of its own (get_dbm_note_ports)
+DBM_NOTE_CLIENT_PREFIX = "dbm_"
+DBM_NOTE_PORT = "out_1"
 # List of hardware MIDI  source ports (including network, audio to MIDI, etc.)
 hw_midi_src_ports = []
 # List of hardware MIDI destination ports (including network, etc.)
@@ -768,6 +774,49 @@ def update_record_offset_loops():
         logger.info(f"MIDI inputs fed through zynthian (recording offset +1 period): {sorted(loops)}")
     record_offset_loops = loops
     apply_record_offsets()
+
+
+def is_dbm_note_port_name(name):
+    """True for a DrivenByMoss note input's output ("dbm_<model>:out_1")"""
+    try:
+        client, port = name.split(":", 1)
+    except (AttributeError, ValueError):
+        return False
+    return client.startswith(DBM_NOTE_CLIENT_PREFIX) and len(client) > len(DBM_NOTE_CLIENT_PREFIX) \
+        and port == DBM_NOTE_PORT
+
+
+def interposed_midiproc_clients():
+    """The JACK clients the loaded drivers interpose between their device and its zmip (midiproc)"""
+    try:
+        drivers = list(state_manager.ctrldev_manager.drivers.values())
+    except Exception:
+        return set()
+    return {d.midiproc_jackname for d in drivers if getattr(d, "midiproc", None) and getattr(d, "midiproc_jackname", None)}
+
+
+def get_dbm_note_ports():
+    """The DrivenByMoss note outputs which are MIDI input devices of their own (treated as hardware): those
+    of the controllers without a MIDI port. Not the ones a driver interposes as its midiproc: their notes
+    reach the zmip of the driver's device (one device, one uid)."""
+    try:
+        ports = _get_ports(f"^{DBM_NOTE_CLIENT_PREFIX}[^:]+:{DBM_NOTE_PORT}$", is_midi=True, is_output=True)
+    except Exception:
+        return []
+    interposed = interposed_midiproc_clients()
+    return [p for p in ports if is_dbm_note_port_name(p.name) and p.name.split(":", 1)[0] not in interposed]
+
+
+def dbm_note_port_friendly_name(name):
+    """The name of a DrivenByMoss note output: its driver's (the HID driver with that client), else the client's"""
+    client = name.split(":", 1)[0]
+    try:
+        for driver in list(state_manager.ctrldev_manager.hid_drivers.values()):
+            if getattr(driver, "jack_note_client", None) == client:
+                return driver.get_driver_name()
+    except Exception:
+        pass
+    return client
 
 
 def get_mpe_keygrid_ports():
@@ -1402,6 +1451,8 @@ def _update_hw_midi_ports(force):
             pass
     # The ease-mpe keygrids (an internal device, docs/modulation.md "Screens that send MPE")
     hw_midi_src_ports += [p for p in get_mpe_keygrid_ports() if p not in hw_midi_src_ports]
+    # DrivenByMoss's note outputs of the controllers without a MIDI port
+    hw_midi_src_ports += [p for p in get_dbm_note_ports() if p not in hw_midi_src_ports]
 
     update = False
     host_usb_connected = is_host_usb_connected()
@@ -2796,6 +2847,9 @@ def build_midi_port_name(port):
         return port.aliases[0], port.aliases[1]
     elif is_mpe_keygrid_port_name(port.name):
         return port.name, mpe_keygrid_name(port.name)
+    elif is_dbm_note_port_name(port.name):
+        # (the uid is the port's name: the client's name is the controller's model)
+        return port.name, dbm_note_port_friendly_name(port.name)
     elif zynthian_pipewire_ports.is_pipewire_midi_port(port.name):
         # PipeWire (pipewire-jack): no ALSA aliases, uid and device ID from the port name
         try:
@@ -3222,9 +3276,10 @@ class PromptPass:
 
 prompt_pass = PromptPass()
 
-# The virtual MIDI ports treated as hardware (_update_hw_midi_ports), by client
+# The virtual MIDI ports treated as hardware (_update_hw_midi_ports), by client (the DrivenByMoss note
+# clients also where a driver interposes them: the pass wires them)
 _HW_LIKE_MIDI_CLIENTS = ("QmidiNet", "jackrtpmidid", "jacknetumpd", "RtMidiIn Client", "RtMidiOut Client",
-                         AUDIO2MIDI_CLIENT, MPE_KEYGRID_CLIENT)
+                         AUDIO2MIDI_CLIENT, MPE_KEYGRID_CLIENT, DBM_NOTE_CLIENT_PREFIX)
 
 
 def prompt_pass_port(port):

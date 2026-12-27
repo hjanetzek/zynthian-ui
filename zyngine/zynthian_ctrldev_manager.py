@@ -348,6 +348,8 @@ class zynthian_ctrldev_manager():
         if driver_name is None:  # Autoload
             if izmip in self.drivers:
                 return False  # Don't autoload already loaded driver
+            if zynautoconnect.is_dbm_note_port_name(uid):
+                return False  # The notes of a DrivenByMoss controller (its driver runs on the device)
             if dev_id != "*":  # Never autoload a generic driver by device ID
                 for cls in self.available_drivers.get(dev_id, []):
                     if cls.get_autoload_flag():

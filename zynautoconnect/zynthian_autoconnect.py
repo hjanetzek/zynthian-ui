@@ -1979,12 +1979,15 @@ def _midi_autoconnect():
             if driver and driver.midiproc:
                 mpjn = driver.midiproc_jackname
                 logger.debug(f"Found a ctrldev MIDI processor for zmip {devnum} => {mpjn}")
-                try:
-                    required_routes[f"ZynMidiRouter:dev{devnum}_in"].add(f"{mpjn}:out_1")
-                    required_routes[f"{mpjn}:in_1"].add(hwsp.name)
+                # Only while its client is there (one starting later, e.g. an external one, see
+                # set_external_midiproc: its ports' registration brings a prompt pass), else the
+                # device to the zmip directly
+                zmip_port = f"ZynMidiRouter:dev{devnum}_in"
+                mp_in = f"{mpjn}:in_1"
+                if zmip_port in required_routes and mp_in in required_routes:
+                    required_routes[zmip_port].add(f"{mpjn}:out_1")
+                    required_routes[mp_in].add(hwsp.name)
                     continue
-                except:
-                    pass
             # else => Connect input device to zmip directly
             zmip_port = f"ZynMidiRouter:dev{devnum}_in"
             if zmip_port not in required_routes:

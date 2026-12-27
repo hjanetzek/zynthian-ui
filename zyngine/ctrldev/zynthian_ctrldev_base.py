@@ -49,6 +49,10 @@ SCROLL_MODE_GUI_VIEW = 3
 SCROLL_MODE_CTRLDEV = 4
 
 
+# The midiproc of a driver whose JACK client is owned by someone else (set_external_midiproc)
+EXTERNAL_MIDIPROC = "external"
+
+
 class zynthian_ctrldev_base:
 
     dev_ids = []			# String list that could identify the device
@@ -172,9 +176,25 @@ class zynthian_ctrldev_base:
         self.end_midiproc()
         self.enabled = False
 
-    def init_midiproc(self):
-        """Spawn midiproc task using multiprocessing API"""
+    def set_external_midiproc(self, jackname):
+        """Declare an externally owned midiproc: a JACK client the driver doesn't spawn (e.g. one a
+        library opens in the driver's process), with the ports in_1 and out_1. autoconnect connects it
+        between the input device and its zmip as a spawned one (hw => in_1, out_1 => zmip) while its
+        ports are there, else the device to the zmip directly; end_midiproc() doesn't terminate it.
+        Call it before init() (init_midiproc() then spawns nothing)."""
 
+        self.midiproc_jackname = jackname
+        self.midiproc = EXTERNAL_MIDIPROC
+
+    def has_external_midiproc(self):
+        return self.midiproc is EXTERNAL_MIDIPROC
+
+    def init_midiproc(self):
+        """Spawn midiproc task using multiprocessing API (an external midiproc: only connect it)"""
+
+        if self.has_external_midiproc():
+            zynautoconnect.request_midi_connect()
+            return
         midiproc_task = getattr(self, "midiproc_task", None)
         if callable(midiproc_task):
             try:
@@ -189,9 +209,13 @@ class zynthian_ctrldev_base:
                 #logging.error(e)
 
     def end_midiproc(self):
-        """Terminate middings process"""
+        """Terminate midiproc process (an external midiproc: only forget it, its owner closes it)"""
 
-        if self.midiproc:
+        if self.has_external_midiproc():
+            self.midiproc = None
+            self.midiproc_jackname = None
+            zynautoconnect.request_midi_connect()
+        elif self.midiproc:
             try:
                 # SIGTERM: midiproc_run() closes its JACK client (a few seconds at most)
                 self.midiproc.terminate()

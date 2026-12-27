@@ -17,6 +17,9 @@ import logging
 
 from PySide6.QtCore import QObject, QTimer, Property, Signal, Slot
 
+from zynqt.mpe_input import CHAIN_SCREENS
+
+GLYPH = "\uf00a"                # th: a grid of keys
 TICK_MS = 16
 HIDDEN_EVERY = 6                # a hidden host's tick: every 6th (~100 ms)
 SCAN_MS = 1000                  # the norns chains looked for again
@@ -162,6 +165,29 @@ class EaseView(QObject):
     def mode(self):
         """What the view shows: "surface" (a client's remote surface), "" none"""
         return "surface" if self.surface is not None else ""
+
+    def view_button(self):
+        """The top bar's toggle (zynqt.bar_actions: after the screen's own view buttons) on the
+        screens about a chain (zynqt.mpe_input.CHAIN_SCREENS: the active chain) with an ease-mpe
+        view; lit while the chain's view is the ease-mpe one. None: no button"""
+        if getattr(self.ui, "current_screen", None) not in CHAIN_SCREENS or not self.offered():
+            return None
+        shown = self.shown
+        return {"id": "ease", "glyph": GLYPH, "lit": shown,
+                "title": "Show the zynthian view" if shown else "Show the ease-mpe view", "tap": self.tap}
+
+    def tap(self):
+        """The toggle: on chain control the chain's view switches; on the other screens about the
+        chain, chain control opens with the ease-mpe view"""
+        chain = self.chain()
+        if not self.offered(chain):
+            return
+        if getattr(self.ui, "current_screen", None) != "chain_control":
+            chain.ease["shown"] = True
+            self.ui.show_screen("chain_control")
+        else:
+            chain.ease["shown"] = not chain.ease.get("shown", False)
+        self.refresh()
 
     @Slot()
     def toggle(self):

@@ -130,16 +130,26 @@ class BarActions(QObject):
     def screen_view_buttons(self):
         """The view buttons of the screen shown (normalized), [] for none (same conditions as
         screen_actions)"""
-        func = getattr(self._screen(), "view_button", None)
-        if not callable(func):
+        screen = self._screen()
+        if screen is None:
             return []
-        try:
-            views = func()
-        except Exception as e:
-            logging.exception(f"view button of {getattr(self.ui, 'current_screen', '?')}: {e}")
-            return []
+        func = getattr(screen, "view_button", None)
+        views = []
+        if callable(func):
+            try:
+                views = func()
+            except Exception as e:
+                logging.exception(f"view button of {getattr(self.ui, 'current_screen', '?')}: {e}")
+                views = []
         if not isinstance(views, (list, tuple)):
             views = [views]
+        # The chain's ease-mpe view toggle (zynqt.ease_view) on every screen about a chain
+        ease = getattr(self.ui, "ease_view", None)
+        if ease is not None:
+            try:
+                views = list(views) + [ease.view_button()]
+            except Exception as e:
+                logging.exception(f"ease-mpe view button: {e}")
         return [v for v in (normalize(x) for x in views) if v is not None]
 
     def screen_view_button(self):

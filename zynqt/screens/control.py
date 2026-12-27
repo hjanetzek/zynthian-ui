@@ -2295,7 +2295,6 @@ class ChainControl(QObject):
     GLYPH_CONTROLLERS = "\uf1de"    # sliders
     GLYPH_WIDGET = "\uf1fe"         # area-chart
     GLYPH_PANE = "\uf0db"           # columns
-    GLYPH_EASE = "\uf00a"           # th (a grid of keys)
 
     # The daw layout's chain pane: shown / hidden by its toggle
 
@@ -2330,14 +2329,8 @@ class ChainControl(QObject):
                             "title": "Hide the chain pane" if self._chain_pane else "Show the chain pane",
                             "tap": self.toggleChainPane})
         ease = getattr(getattr(self, "ui", None), "ease_view", None)
-        if self.isChain and ease is not None and ease.offered():
-            # (zynqt/ease_view.py: the chain's ease-mpe view or the zynthian view, remembered per chain)
-            shown = ease.shown
-            buttons.append({"id": "ease", "glyph": self.GLYPH_EASE, "lit": shown,
-                            "title": "Show the zynthian view" if shown else "Show the ease-mpe view",
-                            "tap": ease.toggle})
-            if shown:
-                return buttons
+        if self.isChain and ease is not None and ease.shown:
+            return buttons          # (the chain's ease-mpe view covers the widget: its toggle is the bar's)
         v = self.tk_view
         if v is None or self._widget_type != "tk" or not getattr(v, "active", False):
             return buttons

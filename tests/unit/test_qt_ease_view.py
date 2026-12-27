@@ -126,3 +126,23 @@ def test_without_ease_mpe_no_view(monkeypatch):
     v = EV.EaseView(ui)
     assert not v.available and not v.offered() and not v.shown
     v.close()
+
+
+def test_the_bar_toggle_on_every_screen_about_the_chain(view):
+    v, ui, cm, chains = view
+    shown_screens = []
+    ui.show_screen = lambda name: shown_screens.append(name) or setattr(ui, "current_screen", name)
+    ui.current_screen = "mixer"
+    b = v.view_button()
+    assert b["id"] == "ease" and b["lit"] is False and b["title"] == "Show the ease-mpe view"
+    b["tap"]()                                                  # (from the mixer: chain control, the ease-mpe view)
+    assert shown_screens == ["chain_control"] and v.shown and v.hosts[0].visible
+    b = v.view_button()
+    assert b["lit"] is True and b["title"] == "Show the zynthian view"
+    b["tap"]()                                                  # (on chain control: back to the zynthian view)
+    assert not v.shown and not chains[1].ease["shown"]
+    ui.current_screen = "pattern_editor"                        # (not about a chain)
+    assert v.view_button() is None
+    ui.current_screen = "chain_control"
+    cm.active = 3                                               # (no ease-mpe view for it yet)
+    assert v.view_button() is None

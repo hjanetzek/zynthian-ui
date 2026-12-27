@@ -282,9 +282,9 @@ Rectangle {
             id: easeArea
             objectName: "easeArea"
             anchors.fill: parent
-            active: root.touchPane && zyn.ease.available && zyn.ease.shown && zyn.ease.surface !== null
+            active: root.touchPane && zyn.ease.available && zyn.ease.shown && zyn.ease.bridge !== null
             visible: active
-            source: "EaseSurfaceView.qml"
+            source: "EaseChainView.qml"
         }
 
         ControlOverlays {

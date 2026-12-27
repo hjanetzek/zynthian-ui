@@ -1,18 +1,25 @@
-"""ease-mpe inside zynthian's Qt UI (ease-mpe's doc/EMBEDDING.md): the ease-mpe view of the active
-chain, switched with the zynthian view by the top bar's view button in the daw layout
-(ChainControl.view_button), remembered per chain (chain.ease["shown"], saved with the chain).
+"""ease-mpe inside zynthian's Qt UI (ease-mpe's doc/EMBEDDING.md "The ease-mpe view of zynthian's
+chains"): the ease-mpe view of the active chain, switched with the zynthian view by a toggle in the
+top bar (the daw layout's view buttons, zynqt.bar_actions) on every screen about the chain; its mode
+(ease-mpe's surface: keys, drums, handpan, hands, thunder for a chain that plays MIDI, a norns
+chain's remote surface) and the instrument's settings remembered per chain (chain.ease, saved with
+the chain). A long press on the toggle lists the chain's modes in the top bar.
 
-A norns chain's view is its remote surface (ease-mpe's RemoteSurface: norns' screen, K1-K3,
-E1-E3, its grid and arc), from the ease-mpe surface file norns writes (surface-norns-N.shm).
-zynthian is that file's one host while the chain runs: a GridHost pinned to the chain's norns
-(choice "norns-N") per norns chain, claimed from the chain's start (norns plugs its grid and arc
-while a host is there: the control surfaces' sections read the same host), shown (GRID_VISIBLE)
-only while the view shows it. One timer ticks them all, on the Qt thread (GridHost is
-single-threaded): the shown host every 16 ms (touches, drawing), the others every ~100 ms (the
-heartbeat, the client's restarts).
+- **One instrument** (ease_mpe.Instrument, its MIDI into zynthian's router as the UI's: zyncore's
+  ui_send_*, ZynCoreMidiOut) and **one EaseBridge** for the whole UI; the shown chain's state is in
+  it while its view is shown (from_dict when shown, to_dict when hidden), its MPE channels from the
+  chain (chain_manager.mpe_input_mode).
+- **A norns chain's remote surface**: zynthian is the one host of each norns' surface file
+  (surface-norns-N.shm): a GridHost pinned to norns-N per norns chain, claimed from the chain's start
+  (norns plugs its grid and arc while a host is there; a controller's sections read the same host
+  with snapshot() and post_*), shown by EaseView (it sets the shown surface's visible) through the
+  bridge (set_grid: the instrument's touches and the native engine follow the shown host).
+- **One timer** ticks every host on the Qt thread (GridHost is single-threaded but for snapshot()
+  and the posts): the shown host every 16 ms, the others every ~100 ms.
 
-Without the ease_mpe package there's no ease-mpe view (available false: no view button)."""
+Without the ease_mpe package there's no ease-mpe view (available false: no toggle)."""
 
+import ctypes
 import logging
 
 from PySide6.QtCore import QObject, QTimer, Property, Signal, Slot
@@ -23,6 +30,7 @@ GLYPH = "\uf00a"                # th: a grid of keys
 TICK_MS = 16
 HIDDEN_EVERY = 6                # a hidden host's tick: every 6th (~100 ms)
 SCAN_MS = 1000                  # the norns chains looked for again
+GRID = "grid"                   # ease-mpe's surface mode of a remote surface (a norns)
 
 _ease = None                    # the ease_mpe module, False: not installed
 
@@ -32,7 +40,7 @@ def ease_mpe():
     if _ease is None:
         try:
             import ease_mpe as m
-            from ease_mpe import qt_surface  # noqa: F401
+            from ease_mpe import qt_surface, qt_bridge  # noqa: F401
             _ease = m
         except Exception as e:
             logging.info(f"ease-mpe isn't there ({e}): no ease-mpe view")
@@ -61,6 +69,49 @@ def norns_instance(chain):
     return None
 
 
+def plays_midi(chain):
+    """A chain the MIDI modes play: one with MIDI input (an instrument, a MIDI chain), not Main"""
+    return (getattr(chain, "midi_chan", None) is not None and getattr(chain, "chain_id", 0) != 0
+            and bool(getattr(chain, "synth_slots", None) or getattr(chain, "midi_slots", None)))
+
+
+def surface_modes():
+    """ease-mpe's modes: [{id, label, midi, setup}] (ease_mpe.settings.SURFACE_MODES)"""
+    from ease_mpe import settings
+    return [dict(m) for m in settings.SURFACE_MODES]
+
+
+def zyncore_midi_out(lib):
+    """ease-mpe's MIDI into zynthian's router as the UI's (zynmidirouter's ZMIP_FAKE_UI), after
+    ease-mpe's examples/zyncore_midi_out.py; channels 0-based"""
+    from ease_mpe.output import MidiOut
+
+    class ZynCoreMidiOut(MidiOut):
+        def __init__(self, lib):
+            self.lib = lib
+
+        def note_on(self, chan, note, velocity):
+            self.lib.ui_send_note_on(chan, note, max(1, min(127, velocity)))
+
+        def note_off(self, chan, note, velocity=64):
+            self.lib.ui_send_note_off(chan, note, velocity)
+
+        def pitch_bend(self, chan, value):
+            self.lib.ui_send_pitchbend_change(chan, max(0, min(16383, value)))
+
+        def cc(self, chan, controller, value):
+            self.lib.ui_send_ccontrol_change(chan, controller, max(0, min(127, value)))
+
+        def channel_pressure(self, chan, value):
+            self.lib.ui_send_chan_press(chan, max(0, min(127, value)))
+
+        def raw(self, data):
+            buffer = (ctypes.c_uint8 * len(data)).from_buffer_copy(bytes(data))
+            self.lib.ui_send_midi_event(buffer, len(data))
+
+    return ZynCoreMidiOut(lib)
+
+
 class EaseView(QObject):
     changed = Signal()
 
@@ -68,7 +119,10 @@ class EaseView(QObject):
         super().__init__(parent)
         self.ui = ui
         self.hosts = {}             # norns instance -> ease_mpe.qt_surface.SurfaceBridge (its GridHost claimed)
-        self._shown_n = None        # the instance whose host is shown (GRID_VISIBLE)
+        self.instrument = None
+        self._bridge = None
+        self._shown_chain = None    # the chain whose view is shown (its state in the instrument)
+        self._modes_open = False    # the top bar lists the chain's modes (a long press on the toggle)
         self._ticks = 0
         self._tick_timer = QTimer(self, interval=TICK_MS)
         self._tick_timer.timeout.connect(self._tick)
@@ -91,6 +145,21 @@ class EaseView(QObject):
         except Exception:
             return None
 
+    def make_bridge(self):
+        """The instrument and the bridge (once, on the Qt thread), None without ease-mpe"""
+        if self._bridge is None and self.available:
+            from ease_mpe import Instrument
+            from ease_mpe.qt_bridge import EaseBridge
+            from zyncoder.zyncore import lib_zyncore
+            self.instrument = Instrument(zyncore_midi_out(lib_zyncore))
+            self._bridge = EaseBridge(self.instrument, self, own_grid=False)
+        return self._bridge
+
+    @Property(QObject, notify=changed)
+    def bridge(self):
+        """The EaseBridge (QML: EaseView's engine), None until a view was shown"""
+        return self._bridge
+
     # ---- the hosts: one per norns chain --------------------------------------------------------
 
     @Slot()
@@ -108,7 +177,8 @@ class EaseView(QObject):
             from ease_mpe.qt_surface import SurfaceBridge
             try:
                 bridge = SurfaceBridge(GridHost(choice=f"norns-{n}", name="zynthian"), parent=self)
-                bridge.set_options(True, f"norns-{n}", True, True, "auto")
+                bridge.set_options(True, f"norns-{n}", True, True, "auto",
+                                   self.instrument.settings if self.instrument is not None else None)
             except Exception as e:
                 logging.warning(f"ease-mpe: no host for norns {n}: {e}")
                 continue
@@ -116,8 +186,8 @@ class EaseView(QObject):
             logging.info(f"ease-mpe: hosting norns {n}'s surface")
         for n in sorted(set(self.hosts) - running):
             bridge = self.hosts.pop(n)
-            if self._shown_n == n:
-                self._shown_n = None
+            if self._bridge is not None and getattr(self._bridge, "grid", None) is bridge:
+                self._bridge.set_grid(None)
             bridge.close()
             bridge.deleteLater()
         if self.hosts and not self._tick_timer.isActive():
@@ -128,53 +198,126 @@ class EaseView(QObject):
 
     def _tick(self):
         self._ticks += 1
+        shown = getattr(self._bridge, "grid", None) if self._bridge is not None else None
         for n, bridge in list(self.hosts.items()):
-            if n == self._shown_n or self._ticks % HIDDEN_EVERY == 0:
+            if bridge is shown or self._ticks % HIDDEN_EVERY == 0:
                 try:
                     bridge.tick()
                 except Exception as e:
                     logging.debug(f"ease-mpe host {n}: {e}")
 
     def close(self):
+        self._hide()
         self._tick_timer.stop()
         self._scan_timer.stop()
         for bridge in self.hosts.values():
             bridge.close()
         self.hosts = {}
 
-    # ---- the active chain's view ---------------------------------------------------------------
+    # ---- a chain's modes -----------------------------------------------------------------------
+
+    def modes(self, chain=None):
+        """The modes the chain's view offers: a norns chain its remote surface (its host there), a
+        chain that plays MIDI the MIDI modes; [] none"""
+        chain = chain if chain is not None else self.chain()
+        if chain is None or not self.available:
+            return []
+        n = norns_instance(chain)
+        if n is not None:
+            return [m for m in surface_modes() if m["id"] == GRID] if n in self.hosts else []
+        if plays_midi(chain):
+            return [m for m in surface_modes() if m["midi"]]
+        return []
 
     def offered(self, chain=None):
-        """The chain has an ease-mpe view (a norns chain, its host there)"""
+        return bool(self.modes(chain))
+
+    def mode(self, chain=None):
+        """The chain's mode: its own choice, else its first"""
         chain = chain if chain is not None else self.chain()
-        return chain is not None and norns_instance(chain) in self.hosts
+        ids = [m["id"] for m in self.modes(chain)]
+        if not ids:
+            return ""
+        return chain.ease.get("mode") if chain.ease.get("mode") in ids else ids[0]
 
     @Property(bool, notify=changed)
     def shown(self):
         chain = self.chain()
         return self.offered(chain) and bool(chain.ease.get("shown"))
 
-    @Property(QObject, notify=changed)
-    def surface(self):
-        """The active chain's SurfaceBridge (a norns chain), else None"""
-        chain = self.chain()
-        n = norns_instance(chain) if chain is not None else None
-        return self.hosts.get(n) if n is not None else None
-
     @Property(str, notify=changed)
-    def mode(self):
-        """What the view shows: "surface" (a client's remote surface), "" none"""
-        return "surface" if self.surface is not None else ""
+    def modeName(self):
+        return self.mode()
+
+    # ---- showing a chain's view ----------------------------------------------------------------
+
+    def _target(self):
+        """The chain whose view shows now: the active chain's, shown, on chain control"""
+        if getattr(self.ui, "current_screen", None) != "chain_control":
+            return None
+        chain = self.chain()
+        return chain if chain is not None and self.shown else None
+
+    def _hide(self):
+        chain = self._shown_chain
+        if chain is None:
+            return
+        self._shown_chain = None
+        try:
+            self.instrument.release_all()
+            chain.ease["state"] = self.instrument.to_dict()
+        except Exception as e:
+            logging.warning(f"ease-mpe: the chain's state: {e}")
+        self._bridge.set_grid(None)
+
+    def _show(self, chain):
+        bridge = self.make_bridge()
+        inst = self.instrument
+        state = chain.ease.get("state")
+        n = norns_instance(chain)
+        try:
+            if state:
+                inst.from_dict(state)
+            if n is not None:
+                bridge.apply({"surface": GRID, "grid_client": f"norns-{n}"})
+            else:
+                bridge.set("surface", self.mode(chain))
+                inst.apply_channel_mode(self.chain_manager.mpe_input_mode(chain), send_config=False)
+        except Exception as e:
+            logging.warning(f"ease-mpe: showing the chain's view: {e}")
+        bridge.set_grid(self.hosts.get(n) if n is not None else None)
+        self._shown_chain = chain
+
+    @Slot()
+    def refresh(self):
+        """The shown chain's state in the instrument, its host the bridge's grid"""
+        target = self._target()
+        if target is not self._shown_chain:
+            self._hide()
+            if target is not None:
+                self._show(target)
+        self.changed.emit()
+
+    # ---- the top bar ---------------------------------------------------------------------------
 
     def view_button(self):
         """The top bar's toggle (zynqt.bar_actions: after the screen's own view buttons) on the
-        screens about a chain (zynqt.mpe_input.CHAIN_SCREENS: the active chain) with an ease-mpe
-        view; lit while the chain's view is the ease-mpe one. None: no button"""
+        screens about a chain with an ease-mpe view, lit while its view is shown; a long press lists
+        the chain's modes after it (with more than one: each a button, the chain's own lit). []: none"""
         if getattr(self.ui, "current_screen", None) not in CHAIN_SCREENS or not self.offered():
-            return None
+            self._modes_open = False
+            return []
         shown = self.shown
-        return {"id": "ease", "glyph": GLYPH, "lit": shown,
-                "title": "Show the zynthian view" if shown else "Show the ease-mpe view", "tap": self.tap}
+        modes = self.modes()
+        buttons = [{"id": "ease", "glyph": GLYPH, "lit": shown,
+                    "title": "Show the zynthian view" if shown else "Show the ease-mpe view",
+                    "tap": self.tap, "hold": self.toggle_modes if len(modes) > 1 else None}]
+        if self._modes_open and len(modes) > 1:
+            current = self.mode()
+            for m in modes:
+                buttons.append({"id": "ease_" + m["id"], "label": m["label"], "lit": m["id"] == current,
+                                "title": f"ease-mpe: {m['label']}", "tap": lambda i=m["id"]: self.set_mode(i)})
+        return buttons
 
     def tap(self):
         """The toggle: on chain control the chain's view switches; on the other screens about the
@@ -182,11 +325,32 @@ class EaseView(QObject):
         chain = self.chain()
         if not self.offered(chain):
             return
+        self._modes_open = False
         if getattr(self.ui, "current_screen", None) != "chain_control":
             chain.ease["shown"] = True
             self.ui.show_screen("chain_control")
         else:
             chain.ease["shown"] = not chain.ease.get("shown", False)
+        self.refresh()
+
+    def toggle_modes(self):
+        self._modes_open = not self._modes_open
+        self.changed.emit()
+
+    def set_mode(self, mode):
+        """The chain's mode, its view shown"""
+        chain = self.chain()
+        if chain is None or mode not in [m["id"] for m in self.modes(chain)]:
+            return
+        chain.ease["mode"] = mode
+        self._modes_open = False
+        if self._shown_chain is chain and self._bridge is not None:
+            self._bridge.set("surface", mode)
+            self.changed.emit()
+            return
+        chain.ease["shown"] = True
+        if getattr(self.ui, "current_screen", None) != "chain_control":
+            self.ui.show_screen("chain_control")
         self.refresh()
 
     @Slot()
@@ -196,20 +360,3 @@ class EaseView(QObject):
             return
         chain.ease["shown"] = not chain.ease.get("shown", False)
         self.refresh()
-
-    @Slot()
-    def refresh(self):
-        """The active chain's host shown (GRID_VISIBLE) while its view is, the others not"""
-        chain = self.chain()
-        on_screen = getattr(self.ui, "current_screen", None) == "chain_control"
-        n = norns_instance(chain) if chain is not None and self.shown and on_screen else None
-        if n != self._shown_n:
-            old = self.hosts.get(self._shown_n)
-            if old is not None:
-                old.visible = False
-            new = self.hosts.get(n)
-            if new is not None:
-                new.visible = True
-                new.tick()
-            self._shown_n = n
-        self.changed.emit()

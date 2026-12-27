@@ -30,7 +30,7 @@ Item {
     readonly property int count: buttons.length + (backShown ? 1 : 0)
     readonly property bool shown: count > 0
     // (a property set by a test or the playground: tapped, it calls this instead)
-    property var trigger: function (id) { zyn.barActions.triggerView(id) }
+    property var trigger: function (id, held) { zyn.barActions.triggerView(id, !!held) }
     readonly property real buttonWidth: Math.max(Theme.fingerMinPx, Math.min(Theme.fingerPx, Math.round(areaHeight * 1.25)))
     readonly property real gap: Math.max(2, Math.round(areaHeight * 0.08))
 
@@ -69,7 +69,9 @@ Item {
                 glyphScale: 0.55
                 lit: !!modelData.lit
                 active: modelData.active !== false
-                onTapped: vb.trigger(viewId)
+                onTapped: vb.trigger(viewId, false)
+                // (a long press: the button's hold, e.g. the ease-mpe toggle's modes)
+                onHeld: if (modelData.hold) vb.trigger(viewId, true)
             }
         }
     }

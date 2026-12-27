@@ -147,7 +147,7 @@ class BarActions(QObject):
         ease = getattr(self.ui, "ease_view", None)
         if ease is not None:
             try:
-                views = list(views) + [ease.view_button()]
+                views = list(views) + list(ease.view_button() or [])
             except Exception as e:
                 logging.exception(f"ease-mpe view button: {e}")
         return [v for v in (normalize(x) for x in views) if v is not None]
@@ -193,14 +193,15 @@ class BarActions(QObject):
 
     @Slot()
     @Slot(str)
-    def triggerView(self, view_id=""):
-        """A view button tapped (view_id; "": the first): its tap (a CUIA or callable)"""
+    @Slot(str, bool)
+    def triggerView(self, view_id="", held=False):
+        """A view button tapped (view_id; "": the first) or held: its tap / hold (a CUIA or callable)"""
         self.refresh()
         view = next((v for v in self._views if not view_id or v["id"] == view_id), None)
         if view is None:
             logging.warning(f"no view button {view_id!r} on {getattr(self.ui, 'current_screen', '?')}")
             return
-        self.run(view)
+        self.run(view, held)
 
     def find(self, action_id):
         return next((a for a in self._actions if a["id"] == action_id), None)

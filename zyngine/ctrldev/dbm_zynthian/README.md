@@ -26,8 +26,7 @@ here: [docs/dbm/](../../../docs/dbm/) (the CPU profile).
 `drivenbymoss` and `dbm_host`: on the Python path, else in `$DBM_PYTHON_DIR`, else in
 `/usr/share/drivenbymoss/python` (the drivenbymoss package). The binding loads the native library
 from `$DBM_LIBRARY`, which defaults to `/usr/lib/drivenbymoss/libdrivenbymoss.so` (the package).
-libdbm_nihost (the Maschines in-process) is `$DBM_NIHOST_LIBRARY`, else
-`/usr/lib/drivenbymoss/libdbm_nihost.so`.
+The core loads libdbm_nihost (the Maschines in-process) itself.
 
 - On a device: the drivenbymoss package; nothing to set.
 - For development: a drivenbymoss-rust checkout, built with `cargo build --lib`:
@@ -66,17 +65,12 @@ Knobs (relative changes) move stepped parameters (on/off switches, labels, integ
 steps: a short turn switches a toggle (right on, left off) or moves one label
 ([plan §7](https://github.com/hjanetzek/drivenbymoss-rust/blob/main/doc/ZYNTHIAN_PLAN.md)).
 
-The Maschine drivers drive the devices in zynthian's process with libdbm_nihost (the drivenbymoss
-package, `/usr/lib/drivenbymoss/libdbm_nihost.so`, or `$DBM_NIHOST_LIBRARY`): zynthian's ctrldev
-manager loads them without a MIDI port when the device is in `/sys/class/hidraw`
-([doc/ZYNTHIAN_INTEGRATION.md §10](https://github.com/hjanetzek/drivenbymoss-rust/blob/main/doc/ZYNTHIAN_INTEGRATION.md)). dbm-nihost (the daemon)
-must not run then. The same drivers still work on dbm-nihost's ports, as follows.
-
-The Maschine drivers run their controller only while dbm-nihost reports the device (its hello,
-and "gone" when it is unplugged): dbm-nihost creates the ports of both Maschines at its start, so
-zynthian loads both drivers also without the devices. After a restart of dbm-nihost or a replug,
-the controller starts again and sends all LEDs and displays. This needs a dbm-nihost of the
-same drivenbymoss version; with an older one the JAM driver waits for a replug of the JAM.
+The Maschines run in zynthian's process: zynthian's ctrldev manager loads their drivers without a
+MIDI port when the device is in `/sys/class/hidraw`
+([doc/ZYNTHIAN_INTEGRATION.md §10](https://github.com/hjanetzek/drivenbymoss-rust/blob/main/doc/ZYNTHIAN_INTEGRATION.md)), and the core drives the device itself
+(`device_transport`: libdbm_nihost, its reading thread, the device's hello and gone, the LEDs and
+displays after each tick). dbm-nihost (the daemon) must not run then. The same drivers still load
+on dbm-nihost's ports, as MIDI devices.
 
 The drivers read zynthian at two rates: the transport, the meters, the playing notes and steps on
 every tick, the rest at once after a change signal of zynthian or a command of the controller,
@@ -93,20 +87,27 @@ The core plays a controller's notes itself, in real time (`dbm_enable_jack_note_
 it opens the JACK client `dbm_<model>` (the driver module's name after `zynthian_ctrldev_dbm_`:
 `dbm_push2`, `dbm_maschine_jam`, `dbm_launchpad_x`) with `in_1` (the controller's MIDI) and `out_1`
 (the notes after the note inputs' filters and key and velocity tables, poly and channel pressure, MPE
-member channels, the core's own notes: chords, note repeat). The driver plays no notes.
+member channels with the MCM, the core's own notes: chords, note repeat, previews). Non-MPE notes go
+out on the cursor track's MIDI channel: the drivers report each chain's (`/track/{n}/midiChannel`).
+The driver plays no notes. While the note input is enabled the controller's input comes from `in_1`:
+the driver's tick thread lets the core read it every 4 ms (`dbm_poll_devices`). The client opens when
+the controller starts and closes (after note-offs) when it stops or restarts and when the JACK server
+goes; autoconnect connects it again by name.
 
 - **A controller on a MIDI port** (Push, Launchpads, Launch Control XL, the Maschines on dbm-nihost's
   ports): the client is the driver's midiproc, owned by the core (`set_external_midiproc` in
   `zynthian_ctrldev_base.py`). While it is there, autoconnect connects the controller's port to
-  `in_1` and `out_1` to the controller's zmip, and the driver routes the zmip to the chains: the notes
+  `in_1` and `out_1` to the controller's zmip, and the driver routes the zmip to the chains while the
+  client's ports are there (`jack_note_input_ports`): the notes
   reach them as any keyboard's, with the device's settings (active chain or MULTI, "MPE device" and its
   zone with "MPE input here" on a chain, filters, MIDI learn, pattern and step recording through the
   zmip's route to zynseq). The device keeps its uid. The driver only keeps the zmip's notes as the
-  playing notes (the pads light). While the controller doesn't run (dormant, asleep) the client is
-  gone: the controller's port goes to its zmip directly, kept from the chains, for the driver.
+  playing notes (the pads light). Without the client (the controller asleep, the JACK server gone) the
+  controller's port goes to its zmip directly, kept from the chains, and the driver gives its MIDI to
+  the core.
 - **A controller without a MIDI port** (the Maschines over libdbm_nihost): `out_1` is a MIDI input
   device of its own, named after the driver (uid `dbm_<model>:out_1`); no driver loads on it. Its
-  settings are a device's as above.
+  settings are a device's as above; the ctrldev manager shows its MIDI to the driver (playing notes).
 
 A new device without a stored state starts in active chain mode.
 

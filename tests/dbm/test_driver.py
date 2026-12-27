@@ -94,6 +94,20 @@ class DriverTest(unittest.TestCase):
         self.assertTrue(cls.unroute_from_chains)
         self.assertEqual(cls.get_driver_name(), "DrivenByMoss Launch Control XL")
 
+    def test_chains_midi_channels_reported(self):
+        """Each track's MIDI channel (the core's JACK note input plays the cursor track's notes on
+        it: MULTI), -1 for a chain without one"""
+        from dbm_host.reporter import M
+        if not hasattr(M, "CHANNEL_MIDI_CHANNEL"):
+            self.skipTest("a DrivenByMoss without the midiChannel report")
+        self.assertTrue(wait_for(lambda: self.driver.bridge is not None))
+        values = lambda: self.driver.bridge.reporter.last_values
+        self.assertTrue(wait_for(lambda: "/track/0/midiChannel" in values()))
+        chans = {chain.chain_id: chain.midi_chan for chain in self.state.chain_manager.chains.values()}
+        reported = {k: v for k, v in values().items() if k.endswith("/midiChannel")}
+        self.assertEqual(reported["/track/0/midiChannel"], str(chans[1]), reported)
+        self.assertEqual(reported["/track/1/midiChannel"], str(chans[2]), reported)
+
     def test_midi_from_another_thread(self):
         self.start_device()
         self.assertEqual(self.driver.thread.name, "dbm DrivenByMoss Launch Control XL")

@@ -31,6 +31,9 @@ TICK_MS = 16
 HIDDEN_EVERY = 6                # a hidden host's tick: every 6th (~100 ms)
 SCAN_MS = 1000                  # the norns chains looked for again
 GRID = "grid"                   # ease-mpe's surface mode of a remote surface (a norns)
+# The screens with the toggle: those about a chain (the active chain) and the ones about the active
+# chain's sequences (PADS: the selected pad's chain is the active one; STEP; the arranger)
+SCREENS = CHAIN_SCREENS + ("launcher", "pattern_editor", "arranger")
 
 _ease = None                    # the ease_mpe module, False: not installed
 
@@ -304,7 +307,7 @@ class EaseView(QObject):
         """The top bar's toggle (zynqt.bar_actions: after the screen's own view buttons) on the
         screens about a chain with an ease-mpe view, lit while its view is shown; a long press lists
         the chain's modes after it (with more than one: each a button, the chain's own lit). []: none"""
-        if getattr(self.ui, "current_screen", None) not in CHAIN_SCREENS or not self.offered():
+        if getattr(self.ui, "current_screen", None) not in SCREENS or not self.offered():
             self._modes_open = False
             return []
         shown = self.shown

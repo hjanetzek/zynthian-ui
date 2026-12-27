@@ -229,7 +229,10 @@ def test_the_bar_toggle_on_every_screen_about_the_chain(view):
     assert b["lit"] is True and b["title"] == "Show the zynthian view"
     b["tap"]()                                                  # (on chain control: back to the zynthian view)
     assert not v.shown and not chains[1].ease["shown"]
-    ui.current_screen = "pattern_editor"                        # (not about a chain)
+    for screen in ("launcher", "pattern_editor", "arranger"):  # (PADS, STEP, the arranger: the active chain)
+        ui.current_screen = screen
+        assert [b["id"] for b in v.view_button()] == ["ease"]
+    ui.current_screen = "admin"                                 # (not about a chain)
     assert v.view_button() == []
 
 

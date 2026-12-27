@@ -199,6 +199,7 @@ class zynthian_engine_norns(zynthian_engine):
         self.script = None                      # the script wanted (its path), or None
         self.script_sent = None                 # (norns' instance_id, path) of the last load sent
         self.script_failed = None               # the script block's frame of a failure logged
+        self.clock_set = None                   # norns' instance_id whose clock source was set (host)
         self.ws = None
 
         # the script's parameters (norns' PRMV block) as controllers
@@ -422,7 +423,10 @@ class zynthian_engine_norns(zynthian_engine):
         """Loads the wanted script when norns is ready (a script loaded during norns' startup is cleared
         by it) and runs another one (its own last script, or none): once per norns start, so a script
         that fails isn't loaded again and again"""
-        if not self.script or not self.shm.ready():
+        if not self.shm.ready():
+            return
+        self.set_clock_source()
+        if not self.script:
             return
         running = self.shm.read_script()
         if running is not None:
@@ -437,6 +441,18 @@ class zynthian_engine_norns(zynthian_engine):
             return
         if self.lua(f'norns.script.load("{self.lua_str(self.norns_path(self.script))}")'):
             self.script_sent = (self.shm.instance_id, self.script)
+
+    CLOCK_HOST = 5                  # norns' clock_source option "host": JACK transport (1 internal, 2 midi, 3 link, 4 crow)
+
+    def set_clock_source(self):
+        """norns' clock follows zynthian's: its clock source "host" (JACK transport, zynseq the timebase
+        master: tempo, position, start / stop to the script's clock.transport), set once per norns start
+        (a system parameter in norns' system.state, shared by the instances; set again to be sure).
+        zynthian sends no MIDI clock to norns' MIDI port (only to the clock outputs chosen)"""
+        if self.clock_set == self.shm.instance_id:
+            return
+        if self.lua(f"params:set(\"clock_source\", {self.CLOCK_HOST})"):
+            self.clock_set = self.shm.instance_id
 
     def cmp_presets(self, preset1, preset2):
         try:
@@ -481,6 +497,7 @@ class zynthian_engine_norns(zynthian_engine):
             self.ws_close()
             zynthian_engine.stop(self)          # (only its process: the instance and the server stay)
             self.script_sent = None
+            self.clock_set = None
             zynthian_engine.start(self)
 
     def poll(self):

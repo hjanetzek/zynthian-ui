@@ -129,7 +129,7 @@ def test_scripts_as_banks_and_presets(engine, tmp_path):
     presets = eng.get_preset_list(banks[0])
     assert [p[2] for p in presets] == ["awake", "a_helper"]       # the main script first
     sent = []
-    eng.lua = lambda code: sent.append(code) or True
+    eng.lua = lambda code: (sent.append(code) if not code.startswith("params:set(\"clock_source\"") else None) or True
     fake.set_state(1)
     poll(eng)
     assert eng.set_preset(proc, presets[0])
@@ -139,7 +139,7 @@ def test_scripts_as_banks_and_presets(engine, tmp_path):
 def test_a_script_waits_for_norns_ready_and_follows_a_restart(engine, tmp_path):
     eng, proc, fake = engine
     sent = []
-    eng.lua = lambda code: sent.append(code) or True
+    eng.lua = lambda code: (sent.append(code) if not code.startswith("params:set(\"clock_source\"") else None) or True
     poll(eng)
     eng.set_preset(proc, [str(tmp_path / "home/dust/code/x/x.lua"), 0, "x", "x.lua"])
     poll(eng)
@@ -164,7 +164,7 @@ def test_a_script_waits_for_norns_ready_and_follows_a_restart(engine, tmp_path):
 def test_another_running_script_is_replaced_a_failed_one_not_retried(engine, tmp_path, caplog):
     eng, proc, fake = engine
     sent = []
-    eng.lua = lambda code: sent.append(code) or True
+    eng.lua = lambda code: (sent.append(code) if not code.startswith("params:set(\"clock_source\"") else None) or True
     fake.set_state(1)
     fake.script(2, "/home/we/dust/code/y/y.lua")        # norns resumed its own last script
     poll(eng)
@@ -329,3 +329,19 @@ def test_leftover_servers_are_stopped_before_a_new_one(monkeypatch):
     monkeypatch.setattr(M.zynthian_norns_shm, "pid_runs", lambda pid: False)
     E.stop_leftover_servers()
     assert killed == [(4242, M.signal.SIGTERM), (4343, M.signal.SIGTERM)]
+
+
+def test_the_clock_follows_zynthian_host_once_per_norns_start(engine):
+    eng, proc, fake = engine
+    sent = []
+    eng.lua = lambda code: sent.append(code) or True
+    poll(eng)
+    assert sent == []                                   # (starting)
+    fake.set_state(1)
+    poll(eng)
+    poll(eng)
+    assert sent == ['params:set("clock_source", 5)']    # (host: JACK transport, once)
+    fake.start(0x4343)                                  # (norns restarted)
+    fake.set_state(1)
+    poll(eng)
+    assert sent == ['params:set("clock_source", 5)'] * 2

@@ -17,10 +17,13 @@
 #
 # Stopping: TERM, HUP (the kiosk session's end hangs up its terminal) or INT (Ctrl-C) ask
 # zynthian to stop (TERM: it saves its state and stops its engines), wait up to
-# ZYNTHIAN_STOP_TIMEOUT, then kill what is left of its process group: zynthian runs in its
-# own, with the engines it started. After every exit (a crash too) the group is killed, so no
-# engine outlives zynthian. A second launcher with the same configuration waits until the
-# first one has finished (a lock in ZYNTHIAN_CONFIG_DIR).
+# ZYNTHIAN_STOP_TIMEOUT, then kill what is left of it: its process group (zynthian runs in its
+# own) and the processes that carry this launcher's ZYNTHIAN_LAUNCHER_ID in their environment.
+# The engines zynthian drives through pexpect (Pure Data, jalv, fluidsynth, ...) run in sessions
+# of their own, on their own pty, outside the group; most end on that pty's hangup when zynthian
+# is gone, Pure Data doesn't (SIGHUP is its watchdog's nudge). After every exit (a crash too)
+# both are killed, so no engine outlives zynthian. A second launcher with the same configuration
+# waits until the first one has finished (a lock in ZYNTHIAN_CONFIG_DIR).
 #******************************************************************************
 
 source "$(dirname "${BASH_SOURCE[0]}")/zynthian_desktop_env.sh"
@@ -113,6 +116,10 @@ if command -v flock >/dev/null && exec 9>>"$ZYNTHIAN_CONFIG_DIR/.launcher.lock";
 	fi
 fi
 
+# Every process zynthian starts inherits this (engines: os.environ.copy()), also the ones in
+# sessions of their own; unique per launcher, so another launcher's zynthian isn't touched
+export ZYNTHIAN_LAUNCHER_ID="$$.${EPOCHREALTIME:-$SECONDS}.$RANDOM"
+
 zpid=
 stop_signal=
 on_signal() {
@@ -132,6 +139,25 @@ wait_gone() {
 		sleep 0.2
 	done
 	! kill -0 -- "$1" 2>/dev/null
+}
+
+# The processes left with this launcher's ZYNTHIAN_LAUNCHER_ID: one grep for all of /proc. The
+# launcher's own /proc environment is the one it started with (before the export), as its forked
+# subshells'. The list is taken before grep and sed start: they carry the variable too.
+launcher_pids() {
+	local files=(/proc/[0-9]*/environ)
+	grep -lsxzF "ZYNTHIAN_LAUNCHER_ID=$ZYNTHIAN_LAUNCHER_ID" "${files[@]}" |
+		sed -n 's|^/proc/\([0-9]*\)/environ$|\1|p'
+}
+
+# Wait until the processes $1 (a list) are gone, at most $2 seconds
+wait_pids_gone() {
+	local deadline=$((SECONDS + $2)) left=$1
+	while [ -n "$left" ] && [ $SECONDS -lt "$deadline" ]; do
+		sleep 0.2
+		left=$(for p in $left; do kill -0 "$p" 2>/dev/null && echo "$p"; done)
+	done
+	[ -z "$left" ]
 }
 
 # The UI the configuration asks for (in run_zynthian's subshell, after load_config_env).
@@ -175,11 +201,19 @@ run_zynthian() {
 	fi
 	wait "$zpid" 2>/dev/null
 	status=$?
-	# What is left of the group: engines of a zynthian that crashed or didn't stop in time
+	# What is left of the group and of the engines in sessions of their own: engines of a zynthian
+	# that crashed or didn't stop in time
 	if kill -0 -- "-$zpid" 2>/dev/null; then
 		echo "zynthian launcher: stopping what zynthian left behind (process group $zpid)"
 		kill -TERM -- "-$zpid" 2>/dev/null
 		wait_gone "-$zpid" 5 || kill -KILL -- "-$zpid" 2>/dev/null
+	fi
+	local left
+	left=$(launcher_pids)
+	if [ -n "$left" ]; then
+		echo "zynthian launcher: stopping the engines zynthian left behind:" $(ps -o comm= -p "${left//$'\n'/,}" 2>/dev/null)
+		kill -TERM $left 2>/dev/null
+		wait_pids_gone "$left" 5 || kill -KILL $left 2>/dev/null
 	fi
 	zpid=
 }

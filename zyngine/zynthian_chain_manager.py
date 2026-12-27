@@ -1717,6 +1717,9 @@ class zynthian_chain_manager:
             if eng_code.startswith("AT/"):
                 # an Anton preset's entry (zynthian_lv2.add_anton_preset_engines): its file is gone
                 logging.error(f"Engine '{eng_code}' not found: no Anton preset '{eng_code[3:]}'!")
+            elif eng_code.startswith("NR/"):
+                # a norns script's entry (zynthian_lv2.add_norns_script_engines): not installed
+                logging.error(f"Engine '{eng_code}' not found: no norns script '{eng_code[3:]}' in dust/code!")
             elif eng_code != 'None':
                 logging.error(f"Engine '{eng_code}' not found!")
             return None
@@ -2353,7 +2356,7 @@ class zynthian_chain_manager:
                     # one ZM engine per kind (its controllers and pages), shared by its processors
                     eng_key = eng_code
                     zyngine = zynthian_engine_class(self.state_manager, eng_code[3:])
-                elif eng_code in ("SF", "PD", "ZA", "NR") or eng_code[0:2] == "AT":
+                elif eng_code in ("SF", "PD", "ZA") or eng_code[0:2] in ("AT", "NR"):
                     # an Anton preset's entry "AT/<preset>" (zynthian_lv2.add_anton_preset_engines)
                     # too: one engine per processor, "AT/<n>"
                     eng_key = f"{eng_code[0:2]}/{self.zyngine_counter}"

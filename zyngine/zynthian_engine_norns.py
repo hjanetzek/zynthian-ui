@@ -373,12 +373,75 @@ class zynthian_engine_norns(zynthian_engine):
     def add_processor(self, processor):
         super().add_processor(processor)
         processor.jackname = self.crone         # (the audio: crone's ports; the MIDI is the engine's)
+        # The script of the chain's entry ("NR/<folder>", zynthian_lv2.add_norns_script_engines), at once
+        fpath = (processor.eng_info or {}).get("PRESET")
+        if fpath:
+            processor.get_bank_list()
+            if processor.bank_list:
+                processor.set_bank_by_info(processor.bank_list[0])
+            processor.load_preset_list()
+            if processor.preset_list and not processor.preset_info:
+                processor.set_preset(processor.preset_list[0])
+
+    # ---------------------------------------------------------------------------
+    # The scripts as engine entries: one chain, one script
+    # ---------------------------------------------------------------------------
+
+    @classmethod
+    def script_description(cls, fpath, lines=4):
+        """A script's leading comment lines ("-- name / -- what it does"), as norns shows them"""
+        out = []
+        try:
+            with open(fpath, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line.startswith("--"):
+                        if out or line:
+                            break
+                        continue
+                    text = line.lstrip("-").strip()
+                    if text and not text.startswith(("[[", "]]")):
+                        out.append(text)
+                    if len(out) >= lines:
+                        break
+        except OSError:
+            return ""
+        return " / ".join(out)
+
+    @classmethod
+    def get_script_entries(cls):
+        """One engine list entry per installed script, each folder's main one (<folder>.lua, else
+        its only script) in the norns home's dust/code: [(key "NR/<folder>", title, description,
+        path)], by name"""
+        code = f"{cls.home_dir}/dust/code"
+        out = []
+        try:
+            names = sorted(os.listdir(code), key=str.lower)
+        except OSError:
+            return out
+        for name in names:
+            folder = f"{code}/{name}"
+            try:
+                scripts = sorted(f for f in os.listdir(folder) if f.endswith(".lua"))
+            except OSError:
+                continue
+            main = f"{name}.lua" if f"{name}.lua" in scripts else (scripts[0] if len(scripts) == 1 else None)
+            if main is None:
+                continue
+            fpath = f"{folder}/{main}"
+            out.append((f"NR/{name}", name, cls.script_description(fpath), fpath))
+        return out
 
     # ---------------------------------------------------------------------------
     # Bank Management: the folders in dust/code
     # ---------------------------------------------------------------------------
 
     def get_bank_list(self, processor=None):
+        fpath = ((processor.eng_info if processor is not None else None) or {}).get("PRESET")
+        if fpath:                               # (a script's own chain: only its folder)
+            folder = os.path.dirname(fpath)
+            name = os.path.basename(folder)
+            return [[folder, 0, name, "_", name]]
         code = f"{self.home_dir}/dust/code"
         banks = []
         try:
@@ -398,6 +461,10 @@ class zynthian_engine_norns(zynthian_engine):
     # ---------------------------------------------------------------------------
 
     def get_preset_list(self, bank, processor=None):
+        fpath = ((processor.eng_info if processor is not None else None) or {}).get("PRESET")
+        if fpath:                               # (a script's own chain: only its script)
+            f = os.path.basename(fpath)
+            return [[fpath, 0, f[:-4], f]]
         folder = bank[0]
         name = os.path.basename(folder)
         try:

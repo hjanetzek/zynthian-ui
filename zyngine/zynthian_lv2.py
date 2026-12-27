@@ -121,6 +121,7 @@ engine_categories = {
         "Other"
     ),
     "Special": (
+        "norns",
         "Language",
         "Patchbay",
         "Sampler",
@@ -542,6 +543,8 @@ def load_engines():
     add_missing_standalone_engines()
     # The Anton presets as engines of their own
     add_anton_preset_engines()
+    # The norns scripts as engines of their own
+    add_norns_script_engines()
     # The ZM modulators (built in, modulation chains only)
     add_zm_engines()
     # The CLAP plugins (clapjack, zynthian_clap): cached, libraries scanned when they changed
@@ -699,6 +702,48 @@ def add_anton_preset_engines():
                     "PRESET": fpath
                 }
         if "PRESET" not in info:
+            result[key] = info
+    engines = result
+
+
+def add_norns_script_engines():
+    """An entry for each norns script in the norns home's dust/code (each folder's main script),
+    "NR/<folder>", category "norns" (Special), served by the norns engine ("NR") with the script
+    (info "PRESET") loaded at its start: a norns chain runs the script it was made for, there's no
+    switching scripts in it (its bank and preset lists hold only that one). The generic entry "NR"
+    isn't listed. Made at each load, in memory only (save_engines leaves them out)."""
+    global engines
+    if not engines or "NR" not in engines:
+        return
+    generic = engines["NR"]
+    try:
+        from zyngine.zynthian_engine_norns import zynthian_engine_norns
+        entries = zynthian_engine_norns.get_script_entries()
+    except Exception as e:
+        logging.warning(f"Can't list the norns scripts => {e}")
+        entries = []
+    result = {}
+    for key, info in engines.items():
+        if key == "NR":
+            for eng_code, title, descr, fpath in entries:
+                result[eng_code] = {
+                    'ID': hashlib.sha1(eng_code.encode()).hexdigest()[:10],
+                    'NAME': title,
+                    'TITLE': title,
+                    'TYPE': generic["TYPE"],
+                    'CAT': "norns",
+                    'ENABLED': True,
+                    'INDEX': generic.get("INDEX", 0),
+                    'URL': "",
+                    'UI': "",
+                    'DESCR': descr or "norns script",
+                    "QUALITY": 0,
+                    "COMPLEX": 0,
+                    "EDIT": 0,
+                    "PRESET": fpath
+                }
+            continue
+        if "PRESET" not in info or not key.startswith("NR/"):
             result[key] = info
     engines = result
 

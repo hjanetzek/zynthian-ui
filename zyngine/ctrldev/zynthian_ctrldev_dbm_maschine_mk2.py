@@ -26,29 +26,25 @@
 from zyngine.ctrldev.zynthian_ctrldev_base_dbm import zynthian_ctrldev_base_dbm
 
 # ------------------------------------------------------------------------------------------------------------------
-# Native Instruments Maschine Mk2 (DrivenByMoss), in-process or through dbm-nihost
+# Native Instruments Maschine Mk2 (DrivenByMoss), in-process
 # ------------------------------------------------------------------------------------------------------------------
 
 
 class zynthian_ctrldev_dbm_maschine_mk2(zynthian_ctrldev_base_dbm):
 
-    # The Mk2 has no MIDI driver on Linux: dbm-nihost (support/linux/ni_host of DrivenByMoss)
-    # reads it over hidraw and creates the ALSA sequencer client "Maschine MK2" with NI's port
-    # names "Maschine MK2 In" / "Maschine MK2 Out" (the core's Linux port names); PipeWire shows
-    # them as "Midi-Bridge:Maschine MK2: In (capture)" / "Out (playback)", the device ID is
-    # "Maschine MK2 IN 1". Not the device's own USB MIDI port ("Maschine Controller MK2 MIDI 1",
-    # its MIDI mode without displays), nor the Maschine JAM's ("Maschine Jam - 1 IN 1").
-    dev_ids = ["Maschine MK2 IN 1"]
+    # The Mk2 has no MIDI driver on Linux (its own USB MIDI port is its MIDI mode, without displays):
+    # only in-process (hid_ids). $ZYNTHIAN_DBM_DEVICE_MASCHINE_MK2 (comma-separated device IDs) loads
+    # the driver on MIDI ports, e.g. a simulator's
+    dev_ids = []
     dbm_controller_id = "015E4908-C049-4808-A645-A7A44BEFE36B"
     driver_name = "DrivenByMoss Maschine Mk2"
-    driver_description = ("Native Instruments Maschine Mk2 (in-process or through dbm-nihost), run by DrivenByMoss: the displays show "
+    driver_description = ("Native Instruments Maschine Mk2 (in-process), run by DrivenByMoss: the displays show "
                           "the chains, devices and parameters; the pads play the active chain")
     autoload_flag = True  # zynthian has no other driver for this device
     # The strips / encoders page 8 controllers (two screens): zynthian's screens show that window
     ctrl_paging = 8
     # In-process (zynthian's ctrldev manager with HID drivers): the core drives the Mk2 itself
-    # over hidraw with libdbm_nihost (device_transport), without dbm-nihost's ports; dbm-nihost
-    # must not run then (only one process can drive the device)
+    # over hidraw with libdbm_nihost (device_transport)
     hid_ids = [(0x17CC, 0x1140)]
     # The Mk2's own USB MIDI ports (its MIDI mode): zynthian must not connect them while this
     # driver's core drives the device over hidraw, using them disturbs the HID connection (the device

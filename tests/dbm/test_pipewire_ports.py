@@ -42,7 +42,7 @@ CAPTURE = [
     "Midi-Bridge:Midi Through: Port-0 (capture)",
     "Midi-Bridge:Launch Control XL: Launch Contro (capture)",
     "Midi-Bridge:Launch Control XL: HUI (capture)",
-    # dbm-nihost's clients (pw-link -o, 2026-11-06) and the Mk2's own USB MIDI port
+    # the dbm-nihost daemon's clients of then (pw-link -o, 2026-11-06) and the Mk2's own USB MIDI port
     "Midi-Bridge:Maschine MK2: In (capture)",
     "Midi-Bridge:Maschine Jam - 1: Input (capture)",
     "Midi-Bridge:Maschine Controller MK2: MIDI 1 (capture)",
@@ -71,15 +71,13 @@ class MaschineDeviceIdTest(unittest.TestCase):
         spec.loader.exec_module(ports)
         return ports
 
-    def test_dbm_nihost_port_not_the_jam_or_the_midi_mode(self):
+    def test_no_mk2_driver_on_a_midi_port(self):
+        """The Mk2 runs in-process only: its driver takes no MIDI port (neither the old daemon's nor
+        the Mk2's own USB MIDI port, its MIDI mode)"""
         ports = self.load()
         dev_ids = {name: ports.pipewire_midi_port_name(name, CAPTURE)[0].split("/", 1)[1] for name in CAPTURE[3:]}
-        self.assertEqual(dev_ids["Midi-Bridge:Maschine MK2: In (capture)"], "Maschine MK2 IN 1")
-        self.assertEqual(mk2.dev_ids, ["Maschine MK2 IN 1"])
-        self.assertNotIn(dev_ids["Midi-Bridge:Maschine Jam - 1: Input (capture)"], mk2.dev_ids)
-        self.assertNotIn(dev_ids["Midi-Bridge:Maschine Controller MK2: MIDI 1 (capture)"], mk2.dev_ids)
-        out_uid, _ = ports.pipewire_midi_port_name("Midi-Bridge:Maschine MK2: Out (playback)")
-        self.assertEqual(ports.dev_out_uid("PW:Maschine MK2/Maschine MK2 IN 1"), out_uid)
+        self.assertEqual(mk2.dev_ids, [])
+        self.assertTrue(dev_ids)
 
 
 if __name__ == "__main__":

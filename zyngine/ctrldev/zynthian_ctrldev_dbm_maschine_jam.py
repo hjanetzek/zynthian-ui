@@ -26,32 +26,24 @@
 from zyngine.ctrldev.zynthian_ctrldev_base_dbm import zynthian_ctrldev_base_dbm
 
 # ------------------------------------------------------------------------------------------------------------------
-# Native Instruments Maschine JAM (DrivenByMoss), in-process or through dbm-nihost
+# Native Instruments Maschine JAM (DrivenByMoss), in-process
 # ------------------------------------------------------------------------------------------------------------------
 
 
 class zynthian_ctrldev_dbm_maschine_jam(zynthian_ctrldev_base_dbm):
 
-    # The JAM has no MIDI driver on Linux: dbm-nihost (support/linux/ni_host of DrivenByMoss)
-    # reads it over hidraw and creates the ALSA sequencer client "Maschine Jam - 1" with NI's port
-    # names "Maschine Jam - 1 Input" / "Maschine Jam - 1 Output" (the core's Linux port names);
-    # PipeWire shows them as "Midi-Bridge:Maschine Jam - 1: Input (capture)" / "Output (playback)",
-    # the device ID is "Maschine Jam - 1 IN 1". Not the Maschine Mk2's ("Maschine MK2 IN 1").
-    # dbm-nihost bridges one JAM ("- 1").
-    # $ZYNTHIAN_DBM_DEVICE_MASCHINE_JAM or $ZYNTHIAN_DBM_JAM_DEVICE (comma-separated) replace it, e.g.
-    # for a simulator or a second dbm-nihost with a port suffix ("Maschine Jam - 1 (hp) IN 1")
-    dev_ids = ["Maschine Jam - 1 IN 1"]
-    device_id_vars = ("ZYNTHIAN_DBM_JAM_DEVICE",)
+    # The JAM has no MIDI driver on Linux: only in-process (hid_ids). $ZYNTHIAN_DBM_DEVICE_MASCHINE_JAM
+    # (comma-separated device IDs) loads the driver on MIDI ports, e.g. a simulator's
+    dev_ids = []
     dbm_controller_id = "72F32A83-A697-446B-9016-64AA3F9476E4"
     driver_name = "DrivenByMoss Maschine JAM"
-    driver_description = ("Native Instruments Maschine JAM (in-process or through dbm-nihost), run by DrivenByMoss: the clip launcher "
+    driver_description = ("Native Instruments Maschine JAM (in-process), run by DrivenByMoss: the clip launcher "
                           "on zynseq, the touch strips on the mixer and the parameters, the pads play the active chain")
     autoload_flag = True  # zynthian has no other driver for this device
     # The strips / encoders page 8 controllers (two screens): zynthian's screens show that window
     ctrl_paging = 8
     # In-process (zynthian's ctrldev manager with HID drivers): the core drives the JAM itself
-    # over hidraw with libdbm_nihost (device_transport), without dbm-nihost's ports; dbm-nihost
-    # must not run then (only one process can drive the device)
+    # over hidraw with libdbm_nihost (device_transport)
     hid_ids = [(0x17CC, 0x1500)]
 
 # ------------------------------------------------------------------------------------------------------------------

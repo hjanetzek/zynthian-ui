@@ -22,12 +22,11 @@
 #
 # ******************************************************************************
 
-"""The Maschine JAM driver (doc/ZYNTHIAN_PLAN.md §7c): its dev_id against dbm-nihost's port
-names under PipeWire and the other DrivenByMoss drivers (it takes the JAM's port only, the Mk2's
-driver not the JAM's), and the JAM with the core against the adapter on simulated time: the touch
+"""The Maschine JAM driver (doc/ZYNTHIAN_PLAN.md §7c): in-process only (no MIDI port of its own, no
+driver of the Maschines on any MIDI port), and the JAM with the core against the adapter on simulated time: the touch
 strips (the levels they show, the faders they move), the session grid on zynseq's launcher, the
 scene buttons, the play mode into the active chain, the step sequencer on the pattern. The
-device side is the MIDI dbm-nihost sends (the JAM's MIDI mode: buttons are CCs on channel 1,
+device side is the MIDI libdbm_nihost gives the core (the JAM's MIDI mode: buttons are CCs on channel 1,
 pads notes 36..99 from the lower left, Shift a sysex) and the MIDI the core sends."""
 
 import importlib
@@ -49,8 +48,9 @@ from zyngine.ctrldev.zynthian_ctrldev_dbm_maschine_jam import zynthian_ctrldev_d
 from zyngine.ctrldev.zynthian_ctrldev_dbm_maschine_mk2 import zynthian_ctrldev_dbm_maschine_mk2 as mk2  # noqa: E402
 
 PORTS = zynstubs.UI_DIR / "zynautoconnect" / "zynthian_pipewire_ports.py"
-# The MIDI bridge ports of this host (pw-link -o / -i, 2026-11-07): dbm-nihost's two clients (the
-# Mk2 and the JAM), the Mk2's own USB MIDI port and the Launch Control XL
+# The MIDI bridge ports of this host (pw-link -o / -i, 2026-11-07): the dbm-nihost daemon's two
+# clients of then (the Mk2 and the JAM; no driver takes them now), the Mk2's own USB MIDI port and the
+# Launch Control XL
 CAPTURE = [
     "Midi-Bridge:Midi Through: Port-0 (capture)",
     "Midi-Bridge:Maschine MK2: In (capture)",
@@ -95,53 +95,29 @@ class MatchingTest(unittest.TestCase):
         self.assertEqual(jam.get_driver_name(), "DrivenByMoss Maschine JAM")
         self.assertTrue(jam.get_autoload_flag(), "zynthian has no JAM driver")
         self.assertTrue(jam.unroute_from_chains)
-        # dbm-nihost's ALSA client "Maschine Jam - 1" with its ports "… Input" / "… Output": the
-        # core's Linux names, the PipeWire bridge's too
-        inputs = [name for pair in controller["discovery"]["linux"] for name in pair["inputs"]]
-        self.assertIn("Maschine Jam - 1 Input", inputs)
-        self.assertIn("Midi-Bridge:Maschine Jam - 1: Input (capture)", inputs)
-
-    def test_dev_id_of_dbm_nihost_port(self):
-        ports = self.ports()
-        dev_ids = {name: ports.pipewire_midi_port_name(name, CAPTURE)[0].split("/", 1)[1] for name in CAPTURE}
-        self.assertEqual(dev_ids["Midi-Bridge:Maschine Jam - 1: Input (capture)"], "Maschine Jam - 1 IN 1")
-        self.assertEqual(jam.dev_ids, ["Maschine Jam - 1 IN 1"])
-        out_uid, _ = ports.pipewire_midi_port_name("Midi-Bridge:Maschine Jam - 1: Output (playback)", PLAYBACK)
-        self.assertEqual(ports.dev_out_uid("PW:Maschine Jam - 1/Maschine Jam - 1 IN 1"), out_uid, "dev_in_2_dev_out finds the output")
+        self.assertEqual(jam.hid_ids, [(0x17CC, 0x1500)], "In-process")
 
     def test_device_ids_from_the_environment(self):
-        """$ZYNTHIAN_DBM_DEVICE_<MODEL> (or the JAM's $ZYNTHIAN_DBM_JAM_DEVICE) replaces dev_ids"""
+        """$ZYNTHIAN_DBM_DEVICE_<MODEL> sets dev_ids (e.g. a simulator's ports)"""
         import os
         from unittest import mock
-        names = ("ZYNTHIAN_DBM_DEVICE_MASCHINE_JAM", "ZYNTHIAN_DBM_JAM_DEVICE")
+        names = ("ZYNTHIAN_DBM_DEVICE_MASCHINE_JAM",)
         for name in names:
             env = {k: v for k, v in os.environ.items() if k not in names}
             env[name] = "Maschine Jam - 1 (hp) IN 1, Other IN 1"
             with mock.patch.dict(os.environ, env, clear=True):
                 cls = type("zynthian_ctrldev_dbm_maschine_jam", (jam,), {})
             self.assertEqual(cls.dev_ids, ["Maschine Jam - 1 (hp) IN 1", "Other IN 1"], name)
-        self.assertEqual(jam.dev_ids, ["Maschine Jam - 1 IN 1"], "the class of the module as loaded")
+        self.assertEqual(jam.dev_ids, [], "the class of the module as loaded")
 
-    def test_each_port_its_driver(self):
-        """zynthian_ctrldev_manager: per dev_id the first class with the autoload flag (exact
-        match): the JAM driver only on the JAM's port, the Mk2's not there."""
+    def test_no_maschine_driver_on_a_midi_port(self):
+        """zynthian_ctrldev_manager autoloads by dev_id: no Maschine driver on any port, also not the
+        old dbm-nihost daemon's nor the Mk2's own USB MIDI port (its MIDI mode)"""
         ports = self.ports()
-        available = {}
-        for cls in dbm_drivers():
-            for dev_id in cls.dev_ids:
-                available.setdefault(dev_id, []).append(cls)
-
-        def autoload(name):
-            dev_id = ports.pipewire_midi_port_name(name, CAPTURE)[0].split("/", 1)[1]
-            return next((cls for cls in available.get(dev_id, []) if cls.get_autoload_flag()), None)
-
-        self.assertIs(autoload("Midi-Bridge:Maschine Jam - 1: Input (capture)"), jam)
-        self.assertIs(autoload("Midi-Bridge:Maschine MK2: In (capture)"), mk2)
         for name in CAPTURE:
-            if "Maschine Jam" not in name:
-                self.assertIsNot(autoload(name), jam, name)
-        self.assertEqual(len(available["Maschine Jam - 1 IN 1"]), 1, "No other driver on the JAM's port")
-        self.assertNotIn("Maschine Jam - 1 IN 1", mk2.dev_ids)
+            dev_id = ports.pipewire_midi_port_name(name, CAPTURE)[0].split("/", 1)[1]
+            self.assertNotIn(dev_id, jam.dev_ids + mk2.dev_ids, name)
+        self.assertEqual((jam.dev_ids, mk2.dev_ids), ([], []))
 
 
 def project():

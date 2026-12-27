@@ -97,15 +97,13 @@ MAX_MIDI_OUT_BYTES = 16383
 DEVICE_VAR_PREFIX = "ZYNTHIAN_DBM_DEVICE_"
 
 
-def device_ids_override(model, aliases=()):
+def device_ids_override(model):
     """The device IDs of a driver from the environment, None if not set: $ZYNTHIAN_DBM_DEVICE_<MODEL>
-    (the driver module's model, upper-cased: ZYNTHIAN_DBM_DEVICE_MASCHINE_JAM), else the driver's
-    alias variables; a comma-separated list of zynthian device IDs (e.g. "Maschine Jam - 1 (hp)
-    IN 1"), for a simulator or a second dbm-nihost next to the device's own"""
-    for name in (DEVICE_VAR_PREFIX + model.upper(),) + tuple(aliases):
-        value = os.environ.get(name, "").strip()
-        if value:
-            return [part.strip() for part in value.split(",") if part.strip()]
+    (the driver module's model, upper-cased: ZYNTHIAN_DBM_DEVICE_MASCHINE_JAM), a comma-separated list
+    of zynthian device IDs, e.g. a simulator's ports"""
+    value = os.environ.get(DEVICE_VAR_PREFIX + model.upper(), "").strip()
+    if value:
+        return [part.strip() for part in value.split(",") if part.strip()]
     return None
 
 
@@ -133,9 +131,6 @@ class zynthian_ctrldev_base_dbm(zynthian_ctrldev_base):
     # device which the core drives itself (device_transport). zynthian's ctrldev manager loads
     # such a driver with idev_in None when the device is there.
     hid_ids = []
-    # Environment variables besides ZYNTHIAN_DBM_DEVICE_<MODEL> that override dev_ids
-    # (device_ids_override)
-    device_id_vars = ()
     # The controllers the device pages at once, announced while the driver runs
     # (zynthian_ctrl_paging.announce: zynthian's screens show the window of 8); None: zynthian's
     # own paging
@@ -146,7 +141,7 @@ class zynthian_ctrldev_base_dbm(zynthian_ctrldev_base):
         super().__init_subclass__(**kwargs)
         prefix = "zynthian_ctrldev_dbm_"
         if cls.__name__.startswith(prefix):
-            ids = device_ids_override(cls.__name__[len(prefix):], cls.device_id_vars)
+            ids = device_ids_override(cls.__name__[len(prefix):])
             if ids:
                 logging.info(f"[{cls.__name__}] device IDs from the environment: {ids}")
                 cls.dev_ids = ids

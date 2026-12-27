@@ -39,9 +39,8 @@ logs an error ("DrivenByMoss: the library … has protocol …: the dbm drivers 
 and raises `DbmProtocolError` (an `ImportError`): zynthian's ctrldev manager then skips the dbm
 driver modules and loads the others. Install a binding and a library of one build to fix it.
 
-Controllers: the Novation Launch Control XL; the Native Instruments Maschine Mk2, which needs
-dbm-nihost (`support/linux/ni_host`) for its MIDI ports, displays and Shift button; the Native
-Instruments Maschine JAM, also through dbm-nihost (`Maschine Jam - 1 IN 1`); the Novation
+Controllers: the Novation Launch Control XL; the Native Instruments Maschine Mk2 and Maschine JAM
+(in-process, below); the Novation
 Launchpad X, Mini MkIII, Pro Mk3, Pro and MkII on their MIDI ports. zynthian's own Launchpad
 drivers (on the DAW ports) autoload; pick "DrivenByMoss Launchpad …" in the MIDI device options
 of the MIDI port (`Launchpad X IN 2`), which then unloads zynthian's driver of that device
@@ -69,8 +68,7 @@ The Maschines run in zynthian's process: zynthian's ctrldev manager loads their 
 MIDI port when the device is in `/sys/class/hidraw`
 ([doc/ZYNTHIAN_INTEGRATION.md §10](https://github.com/hjanetzek/drivenbymoss-rust/blob/main/doc/ZYNTHIAN_INTEGRATION.md)), and the core drives the device itself
 (`device_transport`: libdbm_nihost, its reading thread, the device's hello and gone, the LEDs and
-displays after each tick). dbm-nihost (the daemon) must not run then. The same drivers still load
-on dbm-nihost's ports, as MIDI devices.
+displays after each tick). The dbm-nihost daemon and its MIDI ports are not used.
 
 The drivers read zynthian at two rates: the transport, the meters, the playing notes and steps on
 every tick, the rest at once after a change signal of zynthian or a command of the controller,
@@ -82,8 +80,9 @@ The drivers use zynthian-ui's PipeWire port names, the `dev_in_2_dev_out` fix an
 
 ## Notes: the core's JACK note input
 
-The core plays a controller's notes itself, in real time (`dbm_enable_jack_note_input`, Python
-`App.enable_jack_note_input`; `dbm_zynthian/jack_notes.py` has the names): when the controller starts,
+The core plays a controller's notes itself, in real time (`dbm_enable_jack_note_input`, which
+`dbm_host.Bridge.start` calls from `Bridge.jack_note_input_name`, and fails if refused;
+`dbm_zynthian/jack_notes.py` has the names): when the controller starts,
 it opens the JACK client `dbm_<model>` (the driver module's name after `zynthian_ctrldev_dbm_`:
 `dbm_push2`, `dbm_maschine_jam`, `dbm_launchpad_x`) with `in_1` (the controller's MIDI) and `out_1`
 (the notes after the note inputs' filters and key and velocity tables, poly and channel pressure, MPE
@@ -94,8 +93,7 @@ the driver's tick thread lets the core read it every 4 ms (`dbm_poll_devices`). 
 the controller starts and closes (after note-offs) when it stops or restarts and when the JACK server
 goes; autoconnect connects it again by name.
 
-- **A controller on a MIDI port** (Push, Launchpads, Launch Control XL, the Maschines on dbm-nihost's
-  ports): the client is the driver's midiproc, owned by the core (`set_external_midiproc` in
+- **A controller on a MIDI port** (Push, Launchpads, Launch Control XL): the client is the driver's midiproc, owned by the core (`set_external_midiproc` in
   `zynthian_ctrldev_base.py`). While it is there, autoconnect connects the controller's port to
   `in_1` and `out_1` to the controller's zmip, and the driver routes the zmip to the chains while the
   client's ports are there (`jack_note_input_ports`): the notes
@@ -151,10 +149,9 @@ is the ZS3 bound to program change i on any channel (`*/i`), the one program cha
 ## Device IDs from the environment
 
 `ZYNTHIAN_DBM_DEVICE_<MODEL>` (the driver module's model, upper-cased, e.g.
-`ZYNTHIAN_DBM_DEVICE_MASCHINE_JAM`; the JAM also reads `ZYNTHIAN_DBM_JAM_DEVICE`) replaces a
-driver's device IDs: a comma-separated list of zynthian device IDs, e.g. `Maschine Jam - 1 (hp)
-IN 1` for a simulator with a port suffix next to dbm-nihost's JAM. Read when the driver module is
-loaded. The in-process HID matching (`hid_ids`) stays.
+`ZYNTHIAN_DBM_DEVICE_MASCHINE_JAM`) replaces a driver's device IDs: a comma-separated list of
+zynthian device IDs, e.g. a simulator's ports (the Maschines have none of their own). Read when the
+driver module is loaded. The in-process HID matching (`hid_ids`) stays.
 
 ## Running zynthian against a DrivenByMoss checkout
 

@@ -205,7 +205,7 @@ class DriverTest(unittest.TestCase):
 
 
 class MaschineMk2DriverTest(unittest.TestCase):
-    """The Maschine Mk2 driver on a MIDI port (dbm-nihost's): the core's JACK note input plays the
+    """The Maschine Mk2 driver on a MIDI port (a simulator's, $ZYNTHIAN_DBM_DEVICE_MASCHINE_MK2): the core's JACK note input plays the
     pads (jack_notes.py, here FakeJackNotes as if its client ran). The driver interposes it as its
     midiproc and routes the device's zmip to the chains while it runs; it plays no notes itself."""
 
@@ -247,7 +247,7 @@ class MaschineMk2DriverTest(unittest.TestCase):
 
     def test_class(self):
         cls = zynthian_ctrldev_dbm_maschine_mk2
-        self.assertEqual(cls.dev_ids, ["Maschine MK2 IN 1"])
+        self.assertEqual(cls.dev_ids, [], "In-process only")
         self.assertEqual(cls.dbm_controller_id, "015E4908-C049-4808-A645-A7A44BEFE36B")
         self.assertTrue(cls.get_autoload_flag())
 

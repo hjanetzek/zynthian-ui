@@ -26,7 +26,8 @@
 
 The core opens one JACK client per controller, ``dbm_<model>`` (the driver module's name after
 ``zynthian_ctrldev_dbm_``: ``dbm_push2``, ``dbm_maschine_jam``), with exactly that name, when the
-controller starts (dbm_start_infrastructure; enabled before it), with the ports
+controller starts (dbm_start_infrastructure; enabled before it by dbm_host.Bridge.start, from
+Bridge.jack_note_input_name: ``use``), with the ports
 
 - ``in_1``: the controller's raw MIDI (zynthian's autoconnect connects the device's port to it:
   the driver's midiproc, zynthian_ctrldev_base.set_external_midiproc). While the note input is
@@ -64,24 +65,17 @@ def client_name(driver_class_name):
     return CLIENT_PREFIX + driver_class_name
 
 
-def enable(app, name):
-    """Enable the controller's JACK note input (dbm_enable_jack_note_input): after the controller is
-    created, before dbm_start_infrastructure. True if enabled; False (logged) if not: a library
-    without JACK (the controller then gets its input from the host, without notes)."""
-    method = getattr(app, "enable_jack_note_input", None)
-    if method is None:
+def use(bridge, name):
+    """Have the bridge's controller play its notes in the JACK client ``name``
+    (dbm_host.Bridge.jack_note_input_name: Bridge.start enables it between the controller's creation
+    and its start, and fails if the core refuses). True if set."""
+    if not hasattr(bridge, "jack_note_input_name"):
         # DEV-COMPAT(drivenbymoss 26.1.0_p20261220): remove once the package with the JACK note
-        # input (drivenbymoss-rust jack-note-input) is in the repos
+        # input (drivenbymoss-rust main, Bridge.jack_note_input_name) is in the repos
         logger.warning("This DrivenByMoss has no JACK note input: the controller plays no notes")
         return False
-    try:
-        enabled = bool(method(name))
-    except Exception as e:
-        logger.error(f"Can't enable the JACK note input {name}: {e}")
-        return False
-    if not enabled:
-        logger.error(f"The JACK note input {name} can't be enabled (a DrivenByMoss without JACK?)")
-    return enabled
+    bridge.jack_note_input_name = name
+    return True
 
 
 def ports(app):

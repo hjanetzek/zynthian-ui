@@ -1,5 +1,5 @@
-"""zynqt/ease_view: the ease-mpe view of a chain (a norns chain's remote surface), against a fake
-ease_mpe: a claimed host per norns chain, the view per chain, shown only on chain control"""
+"""zynqt/ease_view: the active chain's ease-mpe surface as an overlay (a norns chain's remote surface,
+a synth chain's keys / pads), against a fake ease_mpe: a claimed host per norns chain, the mode per chain"""
 
 import sys
 import types
@@ -157,26 +157,32 @@ def test_a_claimed_host_per_norns_chain(view):
     assert sorted(v.hosts) == [0] and FakeBridge.made[1].host.closed
 
 
-def test_the_view_per_chain_shown_only_on_chain_control(view):
+def test_the_overlay_follows_the_active_chain_on_its_screens(view):
     v, ui, cm, chains = view
     assert v.offered() and not v.shown and v.mode() == "grid" and v.bridge is None
     v.toggle()
     b = v.bridge
-    assert v.shown and chains[1].ease["shown"] and b.grid is v.hosts[0]
+    assert v.shown and b.grid is v.hosts[0] and not v.lowerHalf
     assert b.settings == {"surface": "grid", "grid_client": "norns-0"}
     cm.active = 2
-    v.refresh()                                                 # (another norns chain, its view not shown)
-    assert not v.shown and b.grid is None and chains[1].ease["state"]["surface"] == "grid"
-    cm.active = 1
+    v.refresh()                                                 # (the overlay follows the active chain)
+    assert v.shown and b.grid is v.hosts[1] and b.settings["grid_client"] == "norns-1"
+    assert chains[1].ease["state"]["surface"] == "grid"         # (the chain before: its state kept)
+    ui.current_screen = "pattern_editor"                        # (STEP: over its lower half)
     v.refresh()
-    assert v.shown and b.grid is v.hosts[0]                     # (remembered for its chain)
+    assert v.shown and v.lowerHalf and b.grid is v.hosts[1]
+    ui.current_screen = "admin"                                 # (no toggle there: no overlay)
+    v.refresh()
+    assert not v.shown and b.grid is None
     ui.current_screen = "mixer"
     v.refresh()
-    assert b.grid is None and chains[1].ease["shown"]
+    assert v.shown                                              # (still on)
     cm.active = 4
-    assert not v.offered() and v.mode() == ""                   # (an audio chain: no view)
+    v.refresh()
+    assert not v.offered() and not v.shown and v.mode() == ""   # (an audio chain: none)
+    cm.active = 1
     v.toggle()
-    assert chains[4].ease == {}
+    assert not v.shown and b.grid is None
 
 
 def test_a_synth_chain_plays_its_mode_on_its_channels(view):
@@ -215,38 +221,33 @@ def test_without_ease_mpe_no_view(monkeypatch):
     v.close()
 
 
-def test_the_bar_toggle_on_every_screen_about_the_chain(view):
+def test_the_bar_toggle_stays_on_the_screen(view):
     v, ui, cm, chains = view
-    shown_screens = []
-    ui.show_screen = lambda name: shown_screens.append(name) or setattr(ui, "current_screen", name)
-    ui.current_screen = "mixer"
-    [b] = v.view_button()
-    assert b["id"] == "ease" and b["lit"] is False and b["title"] == "Show the ease-mpe view"
-    assert b["hold"] is None                                    # (a norns chain: one mode)
-    b["tap"]()                                                  # (from the mixer: chain control, the ease-mpe view)
-    assert shown_screens == ["chain_control"] and v.shown and v.bridge.grid is v.hosts[0]
-    [b] = v.view_button()
-    assert b["lit"] is True and b["title"] == "Show the zynthian view"
-    b["tap"]()                                                  # (on chain control: back to the zynthian view)
-    assert not v.shown and not chains[1].ease["shown"]
-    for screen in ("launcher", "pattern_editor", "arranger"):  # (PADS, STEP, the arranger: the active chain)
+    for screen in ("mixer", "chain_control", "launcher", "pattern_editor", "arranger"):
         ui.current_screen = screen
-        assert [b["id"] for b in v.view_button()] == ["ease"]
-    ui.current_screen = "admin"                                 # (not about a chain)
+        [b] = v.view_button()
+        assert b["id"] == "ease" and b["lit"] is False and b["title"] == "Show the ease-mpe surface"
+        assert b["hold"] is None                                # (a norns chain: one mode)
+        b["tap"]()
+        assert ui.current_screen == screen and v.shown          # (an overlay: the screen stays)
+        [b] = v.view_button()
+        assert b["lit"] is True and b["title"] == "Hide the ease-mpe surface"
+        b["tap"]()
+        assert not v.shown
+    ui.current_screen = "admin"
     assert v.view_button() == []
 
 
 def test_a_long_press_lists_the_modes(view):
     v, ui, cm, chains = view
-    ui.show_screen = lambda name: setattr(ui, "current_screen", name)
     cm.active = 3
-    ui.current_screen = "mixer"
+    ui.current_screen = "launcher"
     [b] = v.view_button()
     b["hold"]()
     bs = v.view_button()
     assert [(x["id"], x["label"], x["lit"]) for x in bs[1:]] == [("ease_keygrid", "Keys", True),
                                                                ("ease_drums", "Drums", False),
                                                                ("ease_hands", "Hands", False)]
-    bs[3]["tap"]()                                              # (Hands: chosen, its view shown)
-    assert chains[3].ease["mode"] == "hands" and ui.current_screen == "chain_control" and v.shown
+    bs[3]["tap"]()                                              # (Hands: chosen, the overlay on)
+    assert chains[3].ease["mode"] == "hands" and ui.current_screen == "launcher" and v.shown
     assert v.bridge.settings["surface"] == "hands" and len(v.view_button()) == 1   # (the list closed)

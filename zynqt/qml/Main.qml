@@ -258,6 +258,24 @@ Window {
             }
         }
 
+        // The active chain's ease-mpe surface (zyn.ease, zynqt/ease_view.py; the top bar's toggle):
+        // an overlay over the screen, under the bars (the screen's top bar, the transport and
+        // recording stay); on the sequencer screens its lower half, the pattern above. Daw layout,
+        // with ease-mpe installed
+        Loader {
+            id: easeOverlay
+            objectName: "easeOverlay"
+            readonly property real areaTop: screens.y + (zyn.ease.lowerHalf ? Math.round(screens.height / 2) : 0)
+            x: screens.x
+            y: areaTop
+            width: screens.width
+            height: screens.y + screens.height - areaTop
+            active: root.layoutMode === "daw" && zyn.ease.available && zyn.ease.shown && zyn.ease.bridge !== null
+            visible: active
+            enabled: !root.sheetShown
+            source: "EaseChainView.qml"
+        }
+
         // The current screen as a side sheet over the screen that opened it (layouts with sheets:
         // the options list). Its scrim, close button and swipe are BACK
         Sheet {

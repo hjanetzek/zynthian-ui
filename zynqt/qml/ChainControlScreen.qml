@@ -276,17 +276,6 @@ Rectangle {
             onLoaded: item.view = root.tkView
         }
 
-        // The chain's ease-mpe view (zyn.ease, zynqt/ease_view.py; the top bar's view button): over
-        // the controllers and the widget, in the daw layout
-        Loader {
-            id: easeArea
-            objectName: "easeArea"
-            anchors.fill: parent
-            active: root.touchPane && zyn.ease.available && zyn.ease.shown && zyn.ease.bridge !== null
-            visible: active
-            source: "EaseChainView.qml"
-        }
-
         ControlOverlays {
             anchors.fill: parent
             cc: root.cc

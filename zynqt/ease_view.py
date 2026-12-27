@@ -1,9 +1,12 @@
 """ease-mpe inside zynthian's Qt UI (ease-mpe's doc/EMBEDDING.md "The ease-mpe view of zynthian's
-chains"): the ease-mpe view of the active chain, switched with the zynthian view by a toggle in the
-top bar (the daw layout's view buttons, zynqt.bar_actions) on every screen about the chain; its mode
-(ease-mpe's surface: keys, drums, handpan, hands, thunder for a chain that plays MIDI, a norns
-chain's remote surface) and the instrument's settings remembered per chain (chain.ease, saved with
-the chain). A long press on the toggle lists the chain's modes in the top bar.
+chains"): the active chain's ease-mpe surface as an **overlay** over the screen shown (Main.qml,
+EaseOverlay.qml: under the bars, so the screen's top bar, its transport and recording stay; on the
+sequencer screens, STEP and the arranger, its lower half, the pattern above), switched on and off by
+a toggle in the top bar (the daw layout's view buttons, zynqt.bar_actions) on the screens about the
+active chain and its sequences; it follows the active chain. Its mode (ease-mpe's surface: keys,
+drums, handpan, hands, thunder for a chain that plays MIDI, a norns chain's remote surface) and the
+instrument's settings are remembered per chain (chain.ease, saved with the chain). A long press on
+the toggle lists the chain's modes in the top bar.
 
 - **One instrument** (ease_mpe.Instrument, its MIDI into zynthian's router as the UI's: zyncore's
   ui_send_*, ZynCoreMidiOut) and **one EaseBridge** for the whole UI; the shown chain's state is in
@@ -34,6 +37,7 @@ GRID = "grid"                   # ease-mpe's surface mode of a remote surface (a
 # The screens with the toggle: those about a chain (the active chain) and the ones about the active
 # chain's sequences (PADS: the selected pad's chain is the active one; STEP; the arranger)
 SCREENS = CHAIN_SCREENS + ("launcher", "pattern_editor", "arranger")
+HALF_SCREENS = ("pattern_editor", "arranger")
 
 _ease = None                    # the ease_mpe module, False: not installed
 
@@ -126,6 +130,7 @@ class EaseView(QObject):
         self._bridge = None
         self._shown_chain = None    # the chain whose view is shown (its state in the instrument)
         self._modes_open = False    # the top bar lists the chain's modes (a long press on the toggle)
+        self._overlay = False       # the overlay is on (the toggle)
         self._ticks = 0
         self._tick_timer = QTimer(self, interval=TICK_MS)
         self._tick_timer.timeout.connect(self._tick)
@@ -243,10 +248,18 @@ class EaseView(QObject):
             return ""
         return chain.ease.get("mode") if chain.ease.get("mode") in ids else ids[0]
 
+    def on_screen(self):
+        return getattr(self.ui, "current_screen", None) in SCREENS
+
     @Property(bool, notify=changed)
     def shown(self):
-        chain = self.chain()
-        return self.offered(chain) and bool(chain.ease.get("shown"))
+        """The overlay shows: on, on a screen with the toggle, for an active chain with a view"""
+        return self._overlay and self.on_screen() and self.offered()
+
+    @Property(bool, notify=changed)
+    def lowerHalf(self):
+        """The overlay takes the screen's lower half (the sequencer screens: the pattern above)"""
+        return getattr(self.ui, "current_screen", None) in HALF_SCREENS
 
     @Property(str, notify=changed)
     def modeName(self):
@@ -255,11 +268,8 @@ class EaseView(QObject):
     # ---- showing a chain's view ----------------------------------------------------------------
 
     def _target(self):
-        """The chain whose view shows now: the active chain's, shown, on chain control"""
-        if getattr(self.ui, "current_screen", None) != "chain_control":
-            return None
-        chain = self.chain()
-        return chain if chain is not None and self.shown else None
+        """The chain whose view shows now: the active chain, while the overlay shows"""
+        return self.chain() if self.shown else None
 
     def _hide(self):
         chain = self._shown_chain
@@ -305,16 +315,17 @@ class EaseView(QObject):
 
     def view_button(self):
         """The top bar's toggle (zynqt.bar_actions: after the screen's own view buttons) on the
-        screens about a chain with an ease-mpe view, lit while its view is shown; a long press lists
-        the chain's modes after it (with more than one: each a button, the chain's own lit). []: none"""
-        if getattr(self.ui, "current_screen", None) not in SCREENS or not self.offered():
+        screens about the active chain with an ease-mpe view, lit while the overlay shows; a long
+        press lists the chain's modes after it (with more than one: each a button, the chain's own
+        lit). []: none"""
+        if not self.on_screen() or not self.offered():
             self._modes_open = False
             return []
         shown = self.shown
         modes = self.modes()
         buttons = [{"id": "ease", "glyph": GLYPH, "lit": shown,
-                    "title": "Show the zynthian view" if shown else "Show the ease-mpe view",
-                    "tap": self.tap, "hold": self.toggle_modes if len(modes) > 1 else None}]
+                    "title": "Hide the ease-mpe surface" if shown else "Show the ease-mpe surface",
+                    "tap": self.toggle, "hold": self.toggle_modes if len(modes) > 1 else None}]
         if self._modes_open and len(modes) > 1:
             current = self.mode()
             for m in modes:
@@ -322,18 +333,11 @@ class EaseView(QObject):
                                 "title": f"ease-mpe: {m['label']}", "tap": lambda i=m["id"]: self.set_mode(i)})
         return buttons
 
-    def tap(self):
-        """The toggle: on chain control the chain's view switches; on the other screens about the
-        chain, chain control opens with the ease-mpe view"""
-        chain = self.chain()
-        if not self.offered(chain):
-            return
+    @Slot()
+    def toggle(self):
+        """The overlay on or off"""
         self._modes_open = False
-        if getattr(self.ui, "current_screen", None) != "chain_control":
-            chain.ease["shown"] = True
-            self.ui.show_screen("chain_control")
-        else:
-            chain.ease["shown"] = not chain.ease.get("shown", False)
+        self._overlay = not self._overlay
         self.refresh()
 
     def toggle_modes(self):
@@ -341,25 +345,13 @@ class EaseView(QObject):
         self.changed.emit()
 
     def set_mode(self, mode):
-        """The chain's mode, its view shown"""
+        """The chain's mode, the overlay on"""
         chain = self.chain()
         if chain is None or mode not in [m["id"] for m in self.modes(chain)]:
             return
         chain.ease["mode"] = mode
         self._modes_open = False
+        self._overlay = True
         if self._shown_chain is chain and self._bridge is not None:
             self._bridge.set("surface", mode)
-            self.changed.emit()
-            return
-        chain.ease["shown"] = True
-        if getattr(self.ui, "current_screen", None) != "chain_control":
-            self.ui.show_screen("chain_control")
-        self.refresh()
-
-    @Slot()
-    def toggle(self):
-        chain = self.chain()
-        if not self.offered(chain):
-            return
-        chain.ease["shown"] = not chain.ease.get("shown", False)
         self.refresh()

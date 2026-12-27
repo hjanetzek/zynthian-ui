@@ -1978,6 +1978,7 @@ def _midi_autoconnect():
     global zyn_routed_midi, ext_clock_zmip
 
     new_idev = []  # List of newly detected input ports
+    reused_idev = []  # Those of them not in their own former slot (its input mode may be another device's)
 
     # Chain-to-chain MIDI through the router: the return stages (their clients' ports before the graph is
     # read), the chains' inputs
@@ -2010,6 +2011,8 @@ def _midi_autoconnect():
             uid = hwsp.aliases[0] if hwsp.aliases else hwsp.name
             devnum = take_free_zmip(uid)
             if devnum is not None:
+                if last_zmip_by_uid.get(uid) != devnum:
+                    reused_idev.append(devnum)
                 devices_in[devnum] = hwsp
                 devices_in_uid[devnum] = uid
                 last_zmip_by_uid.pop(uid, None)
@@ -2315,6 +2318,11 @@ def _midi_autoconnect():
                 pass # Only load last state if it exists, else use zs3-0
             midi_capture_state[uid] = state
         except:
+            if i in reused_idev:
+                # A device without a stored state starts in active chain mode (the MPE devices in MULTI,
+                # below), not in the mode of the device the slot had; its own slot keeps its mode
+                lib_zyncore.zmip_set_flag_active_chain(i, 1)
+                update_midi_in_dev_mode(i)
             state_manager.ctrldev_manager.load_driver(i)
     if midi_capture_state:
         state_manager.set_midi_capture_state(midi_capture_state)

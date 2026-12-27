@@ -34,9 +34,6 @@ class FakeEngine:
     def want_device(self, device, owner, on=True, ttl=None):
         self.sent.append(("want", device, on))
 
-    def set_grid_size(self, size):
-        self.sent.append(("size", size))
-
 
 @pytest.fixture
 def norns(tmp_path, monkeypatch):
@@ -50,7 +47,7 @@ def make():
     p = T.processor_from_ports("norns", [])
     eng = FakeEngine()
     p.engine.send_key, p.engine.send_enc, p.engine.send_control = eng.send_key, eng.send_enc, eng.send_control
-    p.engine.want_device, p.engine.set_grid_size = eng.want_device, eng.set_grid_size
+    p.engine.want_device = eng.want_device
     rt, host = T.instance(W.Norns, p)
     rt.w.shm.t_check = 0
     rt.tick()
@@ -131,61 +128,6 @@ def show_view(rt, host, view):
     rt.tick()
 
 
-def test_grid_tab_wants_the_grid_and_its_size(norns):
-    rt, host, eng = make()
-    show_view(rt, host, 1)
-    assert ("size", 2) in eng.sent and eng.sent[-1] == ("want", "grid", True)
-    rt.w.grid_size = 2
-    host.clock.advance(0.2)
-    rt.tick()
-    assert ("size", 3) in eng.sent                      # 256
-    show_view(rt, host, 2)                              # ARC: the grid no more, the arc wanted
-    assert ("want", "grid", False) in eng.sent and eng.sent[-1] == ("want", "arc", True)
-
-
-def test_grid_keys_by_touch(norns):
-    lv = bytearray(256)
-    norns.block(ns.GRID, 16, struct.pack("<3iI", 16, 8, 15, 0) + bytes(lv))
-    rt, host, eng = make()
-    show_view(rt, host, 1)
-    rt.w.grid_wh = (320, 160)                           # 16 x 8 keys of 20 px
-    eng.sent.clear()
-    rt.w.grid_touched("down", 45, 25, 0)                # key (2, 1)
-    rt.w.grid_touched("down", 5, 5, 1)                  # a second finger: (0, 0)
-    rt.w.grid_touched("move", 65, 25, 0)                # the first onto (3, 1)
-    rt.w.grid_touched("up", 0, 0, 0)
-    rt.w.grid_touched("up", 0, 0, 1)
-    k = W.SN_GRID_KEY
-    assert eng.sent == [("ctl", k, 18, 1), ("ctl", k, 0, 1), ("ctl", k, 18, 0), ("ctl", k, 19, 1),
-                        ("ctl", k, 19, 0), ("ctl", k, 0, 0)]
-
-
-def test_arc_rings_turn_and_push(norns):
-    rt, host, eng = make()
-    show_view(rt, host, 2)
-    eng.sent.clear()
-    a2 = node(rt, "a2")
-    rt.turn(a2.id, 2)
-    rt.turn(a2.id, -1)
-    rt.w.arc_push(0, 1)
-    rt.w.arc_push(0, 0)
-    assert eng.sent == [("ctl", W.SN_ARC_ENC, 2, 2 * W.ARC_TICKS), ("ctl", W.SN_ARC_ENC, 2, -W.ARC_TICKS),
-                        ("ctl", W.SN_ARC_KEY, 0, 1), ("ctl", W.SN_ARC_KEY, 0, 0)]
-
-
-def test_views_draw(norns):
-    lv = bytearray(256)
-    lv[0] = 15
-    norns.block(ns.GRID, 16, struct.pack("<3iI", 8, 8, 15, 0) + bytes(lv))
-    norns.block(ns.ARC, 16, struct.pack("<2i", 1, 15) + bytes(256) + struct.pack("<4f", 0, 0, 0, 0))
-    rt, host, eng = make()
-    for view in (1, 2, 0):
-        show_view(rt, host, view)
-        host.clock.advance(0.2)
-        rt.tick()
-        assert rt.nodes
-
-
 def test_crow_tab_plugs_crow_and_sets_inputs(norns):
     rt, host, eng = make()
     show_view(rt, host, W.V_CROW)
@@ -215,18 +157,3 @@ def test_xy_pad_and_slots(norns):
     assert ("ctl", W.SN_XY, 2, 7604) in eng.sent
 
 
-def test_grid_key_names_and_title(norns, tmp_path):
-    lv = bytearray(256)
-    lv[0] = 15
-    norns.block(ns.GRID, 16, struct.pack("<3iI", 4, 2, 15, 0) + bytes(lv))
-    (tmp_path / "0.labels").write_text("grid_labels 1 4 2\nscript\tx\tscript\ntitle\tREC\nREC\tCUT\t\t\nrec\t\t\t\n"
-                                         "group\t1\t2\t4\t2\tspeed\n")
-    rt, host, eng = make()
-    show_view(rt, host, W.V_GRID)
-    host.clock.advance(0.2)
-    rt.tick()
-    n = next(x for x in rt.nodes if x.kind == "canvas")
-    texts = [it for it in (rt.drawings.get(n.id) or []) if it[0] == "text"]
-    words = [str(it) for it in texts]
-    assert any("'REC'" in w for w in words) and any("'CUT'" in w for w in words) and any("'rec'" in w for w in words)
-    assert any("'speed'" in w for w in words)          # (the group's name)

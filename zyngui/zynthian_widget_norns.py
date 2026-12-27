@@ -19,20 +19,16 @@
 """norns' face: its screen (norns' display list from the shared memory it publishes itself in, replayed
 into a canvas by zynthian_norns_dlist: sharp at any size), keys K1-K3
 and encoders E1-E3, as a uniwidgets declaration (zynthian's Tk and Qt UIs from one file); and as
-the norns window on a desktop has them, a virtual grid (GRID) and arc (ARC).
+the norns window on a desktop has them, a virtual crow (CROW) and the X/Y pad. norns' grid and arc
+are ease-mpe's control surface (norns writes its surface file; ease-mpe draws it).
 
 The keys and encoders are virtual controllers (zw.Virtual) that send norns' OSC through the engine
 (/remote/key, /remote/enc): a touch presses a key while the finger holds it, a drag turns an
 encoder, and zynthian's knobs turn E1-E3 (the encoder group). The screen is copied only when norns
 drew a new one.
 
-GRID: norns' virtual grid, plugged in by the engine while the tab shows (engine.want_device, renewed on
-every tick: it lapses while the widget is hidden; a surface showing it keeps it), its lights from the
-shared memory's GRID block, every finger pressing its own
-key (SN_GRID_KEY; a finger moved onto another key lets go of the first). 64 / 128 / 256 pick its size.
-ARC: the virtual arc's four rings (the ARC block), turned by the encoders below them, which
-zynthian's four knobs turn too (SN_ARC_ENC, one ring light a detent), pushed by PUSH (SN_ARC_KEY).
-CROW: norns' virtual crow, plugged in while the tab shows (SN_CROW_PLUG): its inputs' and outputs'
+CROW: norns' virtual crow, plugged in by the engine while the tab shows (engine.want_device, renewed on
+every tick: it lapses while the widget is hidden): its inputs' and outputs'
 voltages over the last 2 s and now (the CROW block), the inputs set by IN 1 / IN 2 (SN_CROW_IN,
 volts kept across unplugs) and 0 V.
 X/Y: the pad that turns up to three of the script's parameters with X (slots X1-X3) and three with
@@ -46,19 +42,16 @@ from zyngine import zynthian_norns_shm as nshm
 from zyngui import zynthian_norns_dlist as ndl
 
 # remote_protocol.h's sn_control_t kinds (the engine sends them by UDP)
-SN_GRID_KEY, SN_GRID_PLUG, SN_ARC_ENC, SN_ARC_KEY, SN_ARC_PLUG = 8, 9, 10, 11, 12
 SN_PARAMS, SN_XY, SN_XY_MAP, SN_XY_DEPTH, SN_CROW_PLUG, SN_CROW_IN = 14, 16, 17, 19, 20, 21
 
 API = (0, 8)
 
 ENC_RANGE = 128                 # the encoders' virtual values wrap in 0..127: the change is the turn
-ARC_TICKS = 16                  # an arc ring's ticks a detent (1024 to the turn: one of its 64 lights)
-PLUG_S = 1.0                    # a plugged grid / arc is said again this often
-VIEWS = ["SCREEN", "GRID", "ARC", "CROW", "X/Y"]
-V_SCREEN, V_GRID, V_ARC, V_CROW, V_XY = range(5)
+PLUG_S = 1.0                    # the crow's want is renewed this often (it lapses after 3 times that)
+VIEWS = ["SCREEN", "CROW", "X/Y"]
+V_SCREEN, V_CROW, V_XY = range(3)
 CROW_LO, CROW_HI = -5.0, 10.0           # crow's range, volts
 CROW_ROWS = ["IN 1", "IN 2", "OUT 1", "OUT 2", "OUT 3", "OUT 4"]
-GRID_SIZES = ["64", "128", "256"]
 
 
 class Norns(zw.Widget):
@@ -66,7 +59,6 @@ class Norns(zw.Widget):
     sidebar = False
     tick_hz = 10
     view = zw.state(0)
-    grid_size = zw.state(1)         # index into GRID_SIZES (128 by default)
     nav = zw.Nav(updown="view", leftright="group")
 
     def __init__(self):
@@ -76,11 +68,7 @@ class Norns(zw.Widget):
         self.fonts = None           # the font folder registered (norns' resources)
         self.enc_last = [0, 0, 0]
         self.keys_down = set()
-        self.arc_last = [0, 0, 0, 0]
-        self.arc_pushed = set()
-        self.grid_touch = {}        # touch id -> the grid key it holds (x, y)
-        self.grid_wh = (1, 1)       # the grid canvas's size, for mapping touches
-        self.plugged = None         # the device the shown tab wants ("grid", "arc", "crow"), None
+        self.plugged = None         # the device the shown tab wants ("crow"), None
         self.xy = [0.5, 0.5]        # the pad's dot, 0-1 (y from the bottom)
         self.xy_params = []         # [(index, name)] the pad's slots may move (the PARAMS block's P lines)
         self.params_frame = None
@@ -88,8 +76,9 @@ class Norns(zw.Widget):
         self.asked_params = False
         self.fixed = None           # the virtuals that don't depend on the script
         self.slot_virtuals = []
+
     def ensure_virtuals(self):
-        """K1-K3, E1-E3, the arc's, crow's and the pad's controls as virtual controllers (once: the runtime
+        """K1-K3, E1-E3, the crow's and the pad's controls as virtual controllers (once: the runtime
         is there after __init__); the pad's slots follow the script's parameters (xy_slots)"""
         if self.virtuals:
             return
@@ -98,10 +87,6 @@ class Norns(zw.Widget):
                         on_set=lambda v, n=n: self.key(n, v)) for n in (1, 2, 3)] +
             [zw.Virtual(f"e{n}", value=0, lo=0, hi=ENC_RANGE - 1, integer=True, step=1, label=f"E{n}",
                         on_set=lambda v, n=n: self.enc(n, v)) for n in (1, 2, 3)] +
-            [zw.Virtual(f"a{r}", value=0, lo=0, hi=ENC_RANGE - 1, integer=True, step=1, label=f"RING {r + 1}",
-                        on_set=lambda v, r=r: self.arc_enc(r, v)) for r in range(4)] +
-            [zw.Virtual(f"ap{r}", value=0, lo=0, hi=1, integer=True, label=f"PUSH {r + 1}",
-                        on_set=lambda v, r=r: self.arc_push(r, v)) for r in range(4)] +
             [zw.Virtual(f"cin{i}", value=0.0, lo=CROW_LO, hi=CROW_HI, step=0.05, label=f"IN {i}",
                         text=lambda v: f"{v:+.2f} V", on_set=lambda v, i=i: self.crow_in(i, v)) for i in (1, 2)] +
             [zw.Virtual("xy_x", value=0.5, label="X", on_set=lambda v: self.pad(0, v)),
@@ -163,41 +148,21 @@ class Norns(zw.Widget):
         k = int(round(v))
         self.control(SN_XY_MAP, slot, self.xy_params[k - 1][0] if 0 < k <= len(self.xy_params) else 0)
 
-    def arc_enc(self, r, v):
-        d = (int(v) - self.arc_last[r] + ENC_RANGE // 2) % ENC_RANGE - ENC_RANGE // 2
-        self.arc_last[r] = int(v)
-        if d:
-            self.control(SN_ARC_ENC, r, d * ARC_TICKS)
-
-    def arc_push(self, r, v):
-        z = 1 if v >= 0.5 else 0
-        if (r in self.arc_pushed) == bool(z):
-            return
-        self.arc_pushed.add(r) if z else self.arc_pushed.discard(r)
-        self.control(SN_ARC_KEY, r, z)
-
     def release_keys(self):
         for n in list(self.keys_down):
             self.key(n, 0)
-        for r in list(self.arc_pushed):
-            self.arc_push(r, 0)
-        for tid in list(self.grid_touch):
-            self.grid_press(tid, None)
 
     def plug(self, now):
         """The engine plugs the virtual device the shown tab wants (renewed on every tick: it lapses
-        while the widget is hidden), and the other no more. The engine counts who wants a device (a
-        surface showing the grid keeps it plugged)"""
+        while the widget is hidden), and no more when another tab shows"""
         eng = self.engine()
         if eng is None or not hasattr(eng, "want_device"):
             return
-        want = {V_GRID: "grid", V_ARC: "arc", V_CROW: "crow"}.get(self.view) if self.alive else None
+        want = "crow" if self.alive and self.view == V_CROW else None
         if want != self.plugged and self.plugged is not None:
             eng.want_device(self.plugged, ("widget", id(self)), False)
         self.plugged = want
         if want is not None:
-            if want == "grid":
-                eng.set_grid_size(self.grid_size + 1)
             eng.want_device(want, ("widget", id(self)), True, ttl=PLUG_S * 3)
 
     def tick(self, now):
@@ -218,8 +183,6 @@ class Norns(zw.Widget):
         self.plug(now)
         if alive:
             self.follow_pad()
-            if self.view == V_GRID:
-                self.shm.read_labels()          # (a stat; read again only when the file changed)
             if self.view == V_XY:
                 if not self.asked_params:
                     self.asked_params = True
@@ -301,123 +264,6 @@ class Norns(zw.Widget):
             return
         ndl.render(dl, g, w, h, fit="aspect")
 
-    def grid(self):
-        """The GRID block (cols, rows, intensity, level), or None"""
-        return self.shm.read_grid() if self.alive else None
-
-    def arc(self):
-        return self.shm.read_arc() if self.alive else None
-
-    # ---- the grid ---------------------------------------------------------------------------------
-
-    @staticmethod
-    def grid_geom(w, h, cols, rows, top=0.0):
-        """Square keys filling w x h below a title band of ``top``: (x0, y0, pitch)"""
-        pitch = min(w / cols, (h - top) / rows)
-        return (w - pitch * cols) / 2, top + (h - top - pitch * rows) / 2, pitch
-
-    def grid_labels(self, cols, rows):
-        """The script's names of the keys (the grid_labels mod) for this grid's size, None"""
-        lb = self.shm.labels
-        return lb if lb is not None and lb["cols"] == cols and lb["rows"] == rows else None
-
-    def grid_top(self, h, labels):
-        """The title band's height: the labels' title (what the grid shows now), else none"""
-        return h * 0.09 if labels is not None and labels["title"] else 0.0
-
-    def draw_grid(self, g, node):
-        _, _, w, h = node.rect
-        self.grid_wh = (w, h)
-        grid = self.grid()
-        if not grid or grid["cols"] <= 0 or grid["rows"] <= 0:
-            g.text(w / 2, h / 2, "no grid yet" if self.alive else "norns isn't running", role="text_off", anchor="center")
-            return
-        cols, rows = min(grid["cols"], 16), min(grid["rows"], 16)
-        labels = self.grid_labels(cols, rows)
-        top = self.grid_top(h, labels)
-        x0, y0, p = self.grid_geom(w, h, cols, rows, top)
-        if top:
-            g.text(w / 2, top / 2, labels["title"], role="label", anchor="center", px=top * 0.6)
-        scale = (grid["intensity"] + 1) / 16 if 0 <= grid["intensity"] <= 15 else 1.0
-        held = set(self.grid_touch.values())
-        for y in range(rows):
-            for x in range(cols):
-                lv = grid["level"][y][x]
-                v = int(28 + (255 - 28) * lv / 15 * scale) if lv else 28
-                g.rect(x0 + x * p + p * 0.08, y0 + y * p + p * 0.08, p * 0.84, p * 0.84,
-                       color=zw.Color(f"#{v:02x}{v:02x}{int(v * 0.86):02x}", contrast=False), radius=p * 0.12)
-                if (x, y) in held:
-                    g.rect(x0 + x * p + p * 0.08, y0 + y * p + p * 0.08, p * 0.84, p * 0.84,
-                           role="frame_active", radius=p * 0.12)
-                name = labels["names"][y][x] if labels is not None else ""
-                if name:
-                    # (dark on a lit key, light on a dark one; as small as a 7-letter name needs)
-                    ink = "#101010" if v > 140 else "#d8d8d0"
-                    px = min(p * 0.26, p * 0.8 / max(3, len(name)) * 1.7)
-                    g.text(x0 + x * p + p / 2, y0 + y * p + p / 2, name, color=zw.Color(ink, contrast=False),
-                           anchor="center", px=px)
-        for gx1, gy1, gx2, gy2, gname in (labels["groups"] if labels is not None else ()):
-            # (a thin frame around the group's keys, its name on the bottom edge, on the background)
-            fx, fy = x0 + gx1 * p + p * 0.03, y0 + gy1 * p + p * 0.03
-            fw, fh = (gx2 - gx1 + 1) * p - p * 0.06, (gy2 - gy1 + 1) * p - p * 0.06
-            g.rect(fx, fy, fw, fh, role=None, outline=zw.Color("#7a7a74", contrast=False),
-                   width=max(1.0, p * 0.025), radius=p * 0.1)
-            if gname:
-                px = p * 0.17
-                tw = len(gname) * px * 0.6 + px * 0.6
-                g.rect(fx + fw / 2 - tw / 2, fy + fh - px * 0.6, tw, px * 1.2, role="background")
-                g.text(fx + fw / 2, fy + fh, gname, color=zw.Color("#a8a8a0", contrast=False), anchor="center", px=px)
-
-    def grid_key_at(self, x, y):
-        grid = self.grid()
-        if not grid or grid["cols"] <= 0 or grid["rows"] <= 0:
-            return None
-        cols, rows = min(grid["cols"], 16), min(grid["rows"], 16)
-        top = self.grid_top(self.grid_wh[1], self.grid_labels(cols, rows))
-        x0, y0, p = self.grid_geom(self.grid_wh[0], self.grid_wh[1], cols, rows, top)
-        kx, ky = int((x - x0) // p), int((y - y0) // p)
-        return (kx, ky) if 0 <= kx < cols and 0 <= ky < rows else None
-
-    def grid_press(self, tid, key):
-        """Finger tid now holds key (None: lets go): the key it held goes up, the new one down"""
-        old = self.grid_touch.get(tid)
-        if old == key:
-            return
-        if old is not None:
-            del self.grid_touch[tid]
-            if old not in self.grid_touch.values():
-                self.control(SN_GRID_KEY, old[0] + old[1] * 16, 0)
-        if key is not None:
-            if key not in self.grid_touch.values():
-                self.control(SN_GRID_KEY, key[0] + key[1] * 16, 1)
-            self.grid_touch[tid] = key
-        self.invalidate("grid")
-
-    def grid_touched(self, ev, x, y, tid):
-        if ev in ("down", "move"):
-            self.grid_press(tid, self.grid_key_at(x, y))
-        elif ev == "up":
-            self.grid_press(tid, None)
-
-    # ---- the arc ----------------------------------------------------------------------------------
-
-    def draw_arc(self, g, node):
-        _, _, w, h = node.rect
-        arc = self.arc()
-        if not arc or not arc["plugged"]:
-            g.text(w / 2, h / 2, "no arc yet" if self.alive else "norns isn't running", role="text_off", anchor="center")
-            return
-        cell = w / 4
-        r = min(cell, h) * 0.38
-        for ring in range(4):
-            cx, cy = cell * ring + cell / 2, h / 2
-            for led in range(64):
-                lv = arc["level"][ring][led]
-                v = int(36 + (255 - 36) * lv / 15) if lv else 36
-                start = 90 - led * 360 / 64            # (led 0 at the top, clockwise; degrees counter-clockwise)
-                g.arc(cx, cy, r, start - 360 / 64 * 0.8, 360 / 64 * 0.8,
-                      color=zw.Color(f"#{v:02x}{v:02x}{int(v * 0.86):02x}", contrast=False), width=max(3, r * 0.16))
-
     # ---- crow ---------------------------------------------------------------------------------------
 
     crow_now = None
@@ -485,18 +331,6 @@ class Norns(zw.Widget):
     def build(self):
         self.ensure_virtuals()
         tabs = zw.TabBar(VIEWS, bind="view", weight=6)
-        if self.view == V_GRID:
-            sizes = zw.TabBar(GRID_SIZES, bind="grid_size", weight=3)
-            return zw.Column(zw.Row(tabs, sizes, weight=1),
-                             zw.Canvas(self.draw_grid, fps=30, gen=lambda: (self.shm.frame(nshm.GRID), self.shm.labels_seen),
-                                       on_touch=self.grid_touched, key="grid", weight=9))
-        if self.view == V_ARC:
-            rings = zw.Row(*(zw.Column(zw.Encoder(f"a{r}", label=f"RING {r + 1}", group="arc", weight=3),
-                                       zw.Momentary(f"ap{r}", label="PUSH", latch=False, weight=1))
-                             for r in range(4)), weight=4)
-            return zw.Column(zw.Row(tabs, weight=1),
-                             zw.Canvas(self.draw_arc, fps=30, gen=lambda: self.shm.frame(nshm.ARC), key="arc", weight=5),
-                             rings)
         if self.view == V_CROW:
             ins = zw.Row(*(zw.Column(zw.Fader(f"cin{i}", label=f"IN {i}", group="crow", weight=4),
                                      zw.Button("0 V", on_tap=lambda i=i: self.crow_zero(i), weight=1))

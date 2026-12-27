@@ -6,13 +6,9 @@ texts), changes back as OSC /param/<id>, and scripts as banks and presets. norns
 import sys
 from types import SimpleNamespace
 
-import struct
-
 import pytest
 
 import zyngine.zynthian_engine_norns  # noqa: F401 (the module: zyngine star-imports the classes)
-
-from zyngine import zynthian_norns_shm as ns           # noqa: E402
 
 try:
     from tests.unit.test_norns_shm import FakeNorns, LAYOUT
@@ -258,51 +254,23 @@ def udp(engine):
     return engine
 
 
-def test_devices_plugged_while_wanted_by_anyone(udp, monkeypatch):
+def test_devices_plugged_while_wanted(udp, monkeypatch):
     eng, proc, fake = udp
     t = [100.0]
     monkeypatch.setattr(M.time, "monotonic", lambda: t[0])
-    eng.want_device("grid", "widget", True, ttl=3)
-    assert eng.sent_udp == [(9, 2, 2), (9, 1, 1)]         # (the size, then the plug)
-    eng.want_device("grid", "jam", True)                # a surface too
-    eng.want_device("grid", "widget", False)            # the widget's tab left: still the surface's
-    assert (9, 1, 0) not in eng.sent_udp
+    eng.want_device("crow", "widget", True, ttl=3)
+    assert eng.sent_udp == [(20, 1, 1)]
     t[0] += 1.5
     eng.plug_devices()
-    assert eng.sent_udp[-1] == (9, 1, 1)                # (said again)
-    eng.want_device("grid", "jam", False)
-    assert eng.sent_udp[-1] == (9, 1, 0)                # nobody: unplugged at once
-    eng.want_device("arc", "widget", True, ttl=3)
-    t[0] += 4                                           # the widget hidden: its want lapses
+    assert eng.sent_udp[-1] == (20, 1, 1)                # (said again)
+    eng.want_device("crow", "widget", False)
+    assert eng.sent_udp[-1] == (20, 1, 0)                # nobody: unplugged at once
+    eng.want_device("crow", "widget", True, ttl=3)
+    t[0] += 4                                            # the widget hidden: its want lapses
     eng.plug_devices()
-    assert eng.sent_udp[-1] == (12, 1, 0)
-
-
-def test_surface_sections_grid_and_arc(udp):
-    eng, proc, fake = udp
-    poll(eng)
-    eng.surface_shown(proc, "grid", True)
-    eng.surface_shown(proc, "arc", True)
-    lv = bytearray(256)
-    lv[1 * 16 + 3] = 9
-    fake.block(ns.GRID, 16, struct.pack("<3iI", 16, 8, 15, 0) + bytes(lv))
-    rings = bytearray(256)
-    for i in range(10, 17):
-        rings[0 * 64 + i] = 15                          # ring 1 lit from 10 to 16: points at 16/64
-    fake.block(ns.ARC, 16, struct.pack("<2i", 1, 15) + bytes(rings) + struct.pack("<4f", 0, 0, 0, 0))
-    grid, arc = eng.get_surface_sections(proc)
-    assert grid["kind"] == "pads" and (grid["columns"], grid["rows"]) == (16, 8)
-    assert grid["levels"][1 * 16 + 3] == 9 and len(grid["levels"]) == 128
-    assert eng.get_surface_sections(proc)[0] is grid     # (unchanged: the same, cheap)
-    assert arc["kind"] == "encoders" and arc["items"][0]["value"] == 0.25
-    eng.sent_udp.clear()
-    grid["press"](3, 1, True)
-    arc["items"][2]["turn"](2)                          # 2 detents
-    arc["items"][2]["turn"](127, "travel")              # a strip's length: a whole turn
-    arc["items"][1]["push"](True)
-    assert eng.sent_udp == [(8, 19, 1), (10, 2, 32), (10, 2, 1024), (11, 1, 1)]
-    eng.surface_shown(proc, "grid", False)
-    assert (9, 1, 0) in eng.sent_udp
+    assert eng.sent_udp[-1] == (20, 1, 0)
+    eng.want_device("grid", "widget", True)              # (grid and arc: ease-mpe's surface, not plugged here)
+    assert eng.sent_udp[-1] == (20, 1, 0)
 
 
 def test_a_dead_server_restarts_with_the_chains(engine, monkeypatch):

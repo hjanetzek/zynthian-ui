@@ -68,12 +68,7 @@ def client_name(driver_class_name):
 def use(bridge, name):
     """Have the bridge's controller play its notes in the JACK client ``name``
     (dbm_host.Bridge.jack_note_input_name: Bridge.start enables it between the controller's creation
-    and its start, and fails if the core refuses). True if set."""
-    if not hasattr(bridge, "jack_note_input_name"):
-        # DEV-COMPAT(drivenbymoss 26.1.0_p20261220): remove once the package with the JACK note
-        # input (drivenbymoss-rust main, Bridge.jack_note_input_name) is in the repos
-        logger.warning("This DrivenByMoss has no JACK note input: the controller plays no notes")
-        return False
+    and its start, and fails if the core refuses). True: set."""
     bridge.jack_note_input_name = name
     return True
 
@@ -87,8 +82,5 @@ def ports(app):
 
 
 def midi_channel_msg(messages):
-    """The report of a track's MIDI channel (Msg CHANNEL_MIDI_CHANNEL, /track/{n}/midiChannel), None
-    without it"""
-    # DEV-COMPAT(drivenbymoss 26.1.0_p20261220): remove the None case once the package with it is in
-    # the repos (getattr -> messages.CHANNEL_MIDI_CHANNEL)
-    return getattr(messages, "CHANNEL_MIDI_CHANNEL", None)
+    """The report of a track's MIDI channel (Msg CHANNEL_MIDI_CHANNEL, /track/{n}/midiChannel)"""
+    return messages.CHANNEL_MIDI_CHANNEL

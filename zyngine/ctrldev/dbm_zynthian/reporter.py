@@ -286,9 +286,7 @@ class ZynReporter(Reporter):
         put(M.CHANNEL_CAN_HOLD_NOTES | base, track.can_hold_notes)
         put(M.CHANNEL_CAN_HOLD_AUDIO | base, track.can_hold_audio)
         # The MIDI channel the core's JACK note input plays the cursor track's notes on (MULTI)
-        midi_channel = jack_notes.midi_channel_msg(M)
-        if midi_channel is not None:
-            put(midi_channel | base, getattr(track, "midi_channel", -1))
+        put(jack_notes.midi_channel_msg(M) | base, getattr(track, "midi_channel", -1))
 
     def collect_removed(self, bank, count):
         """Positions which no longer exist (a chain was removed) are reported as not existing."""

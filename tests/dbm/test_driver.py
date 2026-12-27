@@ -97,9 +97,6 @@ class DriverTest(unittest.TestCase):
     def test_chains_midi_channels_reported(self):
         """Each track's MIDI channel (the core's JACK note input plays the cursor track's notes on
         it: MULTI), -1 for a chain without one"""
-        from dbm_host.reporter import M
-        if not hasattr(M, "CHANNEL_MIDI_CHANNEL"):
-            self.skipTest("a DrivenByMoss without the midiChannel report")
         self.assertTrue(wait_for(lambda: self.driver.bridge is not None))
         values = lambda: self.driver.bridge.reporter.last_values
         self.assertTrue(wait_for(lambda: "/track/0/midiChannel" in values()))

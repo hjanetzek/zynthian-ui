@@ -345,3 +345,32 @@ def test_the_clock_follows_zynthian_host_once_per_norns_start(engine):
     fake.set_state(1)
     poll(eng)
     assert sent == ['params:set("clock_source", 5)'] * 2
+
+
+def test_a_snapshot_restores_the_scripts_parameters_once_it_runs(engine, tmp_path):
+    eng, proc, fake = engine
+    eng.lua = lambda code: True
+    script = str(tmp_path / "home/dust/code/x/x.lua")
+    eng.set_preset(proc, [script, 0, "x", "x.lua"])
+    fake.layout(LAYOUT)
+    poll(eng)
+    fake.value(1, 1200.0, "1200.0 Hz", gen=3)
+    poll(eng)
+    st = eng.get_processor_state(proc)
+    assert st["script"] == "/home/we/dust/code/x/x.lua" and st["params"]["cutoff"] == 1200.0
+    proc.controllers_dict["cutoff"].value = 1500.0       # (a change norns hasn't reported yet: saved too)
+    assert eng.get_processor_state(proc)["params"]["cutoff"] == 1500.0
+    # (a new start: the snapshot's values kept until the script runs with its parameters)
+    eng.sent.clear()
+    eng.set_processor_state(proc, {"script": st["script"], "params": {"cutoff": 2400.0, "gone": 1.0}})
+    fake.set_state(1)
+    poll(eng)
+    assert eng.sent == []                               # (the script not running yet)
+    fake.script(2, "/home/we/dust/code/x/x.lua")
+    poll(eng)
+    assert eng.sent == [("/param/cutoff", (("d", 2400.0),))] and eng.restore is None
+    poll(eng)
+    assert len(eng.sent) == 1                           # (once)
+    eng.set_processor_state(proc, {"script": "/home/we/dust/code/y/y.lua", "params": {"cutoff": 1.0}})
+    poll(eng)
+    assert eng.restore is None and len(eng.sent) == 1   # (saved with another script: dropped)

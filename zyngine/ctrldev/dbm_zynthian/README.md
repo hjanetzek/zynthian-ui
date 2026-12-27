@@ -86,6 +86,30 @@ zynthian's UI therefore reach the controller within 250 ms.
 The drivers use zynthian-ui's PipeWire port names, the `dev_in_2_dev_out` fix and
 `getTransportState` in `zynseq.h` (all in this repository).
 
+## Notes: the core's JACK note input
+
+The core plays a controller's notes itself, in real time (`dbm_enable_jack_note_input`, Python
+`App.enable_jack_note_input`; `dbm_zynthian/jack_notes.py` has the names): when the controller starts,
+it opens the JACK client `dbm_<model>` (the driver module's name after `zynthian_ctrldev_dbm_`:
+`dbm_push2`, `dbm_maschine_jam`, `dbm_launchpad_x`) with `in_1` (the controller's MIDI) and `out_1`
+(the notes after the note inputs' filters and key and velocity tables, poly and channel pressure, MPE
+member channels, the core's own notes: chords, note repeat). The driver plays no notes.
+
+- **A controller on a MIDI port** (Push, Launchpads, Launch Control XL, the Maschines on dbm-nihost's
+  ports): the client is the driver's midiproc, owned by the core (`set_external_midiproc` in
+  `zynthian_ctrldev_base.py`). While it is there, autoconnect connects the controller's port to
+  `in_1` and `out_1` to the controller's zmip, and the driver routes the zmip to the chains: the notes
+  reach them as any keyboard's, with the device's settings (active chain or MULTI, "MPE device" and its
+  zone with "MPE input here" on a chain, filters, MIDI learn, pattern and step recording through the
+  zmip's route to zynseq). The device keeps its uid. The driver only keeps the zmip's notes as the
+  playing notes (the pads light). While the controller doesn't run (dormant, asleep) the client is
+  gone: the controller's port goes to its zmip directly, kept from the chains, for the driver.
+- **A controller without a MIDI port** (the Maschines over libdbm_nihost): `out_1` is a MIDI input
+  device of its own, named after the driver (uid `dbm_<model>:out_1`); no driver loads on it. Its
+  settings are a device's as above.
+
+A new device without a stored state starts in active chain mode.
+
 ## The host's pages (chain control's grid)
 
 With zynthian-ui's grid module (`zyngui/zynthian_control_grid_data.py` with `chain_pages` and

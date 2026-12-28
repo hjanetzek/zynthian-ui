@@ -224,7 +224,7 @@ def test_record_entries_never_fail():
 
 
 KNOWN = {"notes", "note_count", "notes_closed", "keys", "distinct_channels", "durations", "values", "messages",
-         "expander", "voices_idle", "ops_ok", "player", "same_process", "contains", "recorded", "graph", "tone"}
+         "expander", "voices_idle", "ops_ok", "player", "same_process", "contains", "recorded", "graph", "tone", "pattern_notes"}
 
 
 @pytest.mark.parametrize("path", sorted((REPO / "tests/scenarios/scenarios").glob("*.yaml")), ids=lambda p: p.stem)
@@ -239,3 +239,11 @@ def test_scenario_files(path):
     mp = load("make_performance", REPO / "tools/performance/make_performance.py")
     spec = dict(sc["performance"], name=f"scenario-{path.stem}")
     assert mp.validate_spec(spec)[0] == []
+
+
+def test_pattern_notes():
+    ctx = {"patterns": {"0": {"events": [{"command": 0x90, "key": 36, "step": 1, "offset": 0.2},
+                                         {"command": 0xB0, "key": 20, "step": 2, "offset": 0},
+                                         {"command": 0x90, "key": 37, "step": 3, "offset": 0}]}}}
+    r = ck.check_entry({"check": "pattern_notes", "sequence": 0, "min": 2}, ctx)
+    assert r["ok"] and r["measured"] == 2

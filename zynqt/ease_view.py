@@ -76,6 +76,16 @@ def norns_instance(chain):
     return None
 
 
+def norns_engine(chain):
+    """The norns engine of a norns chain, else None"""
+    for slot in getattr(chain, "synth_slots", []) or []:
+        for proc in slot:
+            eng = getattr(proc, "engine", None)
+            if getattr(eng, "nickname", None) == "NR":
+                return eng
+    return None
+
+
 def plays_midi(chain):
     """A chain the MIDI modes play: one with MIDI input (an instrument, a MIDI chain), not Main"""
     return (getattr(chain, "midi_chan", None) is not None and getattr(chain, "chain_id", 0) != 0
@@ -180,6 +190,7 @@ class EaseView(QObject):
         except Exception:
             return
         running = {n for n in (norns_instance(c) for c in chains) if n is not None}
+        engines = {norns_instance(c): norns_engine(c) for c in chains if norns_instance(c) is not None}
         for n in sorted(running - set(self.hosts)):
             from ease_mpe.grid_host import GridHost
             from ease_mpe.qt_surface import SurfaceBridge
@@ -198,6 +209,11 @@ class EaseView(QObject):
                 self._bridge.set_grid(None)
             bridge.close()
             bridge.deleteLater()
+        # Each norns engine reads its host (a controller's pad mode: snapshot() and post_key from its thread)
+        for n, eng in engines.items():
+            bridge = self.hosts.get(n)
+            if eng is not None and getattr(eng, "surface_host", None) is not (bridge.host if bridge else None):
+                eng.surface_host = bridge.host if bridge else None
         if self.hosts and not self._tick_timer.isActive():
             self._tick_timer.start()
         elif not self.hosts:

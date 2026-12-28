@@ -44,6 +44,7 @@ def engine(tmp_path, monkeypatch):
     monkeypatch.setattr(M.zynthian_engine_norns, "server_up", classmethod(lambda cls, env: None))
     monkeypatch.setattr(M.zynthian_engine_norns, "server_down", classmethod(lambda cls: None))
     monkeypatch.setattr(M.zynthian_engine_norns, "instances", {})
+    monkeypatch.setattr(M.zynthian_engine_norns, "SETTLE_S", 0.0)      # (test_a_restore_waits_for_the_script_to_settle)
     sm = SimpleNamespace(chain_manager=SimpleNamespace(clear_midi_binding=lambda *a: None))
     eng = M.zynthian_engine_norns(sm)
     sent = []
@@ -478,3 +479,32 @@ def test_the_grid_as_a_pads_section_from_the_surface_host(engine, monkeypatch):
     assert eng.get_midi_port_routes() == [(r"^dbm_[^:]+:host_out$", "port", f"matron-midi-{n}:grid in")]
     eng.surface_shown(proc, "grid", False)
     assert eng.get_midi_port_routes() == [] and requested == [True, True]
+
+
+def test_a_restore_waits_for_the_script_to_settle_and_sends_only_changes(engine, tmp_path, monkeypatch):
+    """A script's init may still set its parameters from a clock (amenbreak loading its samples): the
+    snapshot's values wait until norns' values stay unchanged for SETTLE_S, and only those that differ
+    from norns' are set"""
+    eng, proc, fake = engine
+    monkeypatch.setattr(M.zynthian_engine_norns, "SETTLE_S", 1.0)
+    t = [1000.0]
+    monkeypatch.setattr(M.time, "monotonic", lambda: t[0])
+    sent = []
+    eng.lua = lambda code: (sent.append(code) if not code.startswith("params:set(\"clock_source\"") else None) or True
+    eng.set_preset(proc, [str(tmp_path / "home/dust/code/x/x.lua"), 0, "x", "x.lua"])
+    fake.layout(LAYOUT)
+    fake.set_state(1)
+    fake.script(2, "/home/we/dust/code/x/x.lua")
+    fake.value(1, 1200.0, "1200.0 Hz", gen=3)
+    eng.set_processor_state(proc, {"script": "/home/we/dust/code/x/x.lua", "params": {"cutoff": 1200.0, "steps": 12}})
+    poll(eng)
+    assert [c for c in sent if "params:set" in c] == []          # (values just changed: not settled)
+    t[0] += 0.5
+    fake.value(1, 1200.0, "1200.0 Hz", gen=4)                    # (still changing)
+    poll(eng)
+    t[0] += 0.8
+    poll(eng)
+    assert [c for c in sent if "params:set" in c] == []
+    t[0] += 0.5
+    poll(eng)
+    assert [c for c in sent if "params:set" in c] == ['params:set("steps", 12.0)']   # (cutoff: norns has it)

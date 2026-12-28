@@ -202,6 +202,7 @@ class zynthian_engine_norns(zynthian_engine):
         self.clock_set = None                   # norns' instance_id whose clock source was set (host)
         self.restore = None                     # (script, {param id: value}) of a snapshot, sent once it runs
         self.pset = None                        # the PSET number to read once the script runs (None: none)
+        self.values_t = 0.0                     # when norns' parameter values last changed (monotonic)
         # The grid as a control surface's pads (a controller's pad mode): from the ease-mpe surface host
         # zynthian keeps of this norns (zynqt/ease_view.py sets it; snapshot() / post_key from any thread)
         self.surface_host = None
@@ -887,6 +888,7 @@ class zynthian_engine_norns(zynthian_engine):
             self.gens[i] = values[i][0]
         if not changed:
             return
+        self.values_t = time.monotonic()
         by_record = {i: sym for sym, i in self.records.items()}
         for i in changed:
             sym = by_record.get(i)
@@ -928,14 +930,20 @@ class zynthian_engine_norns(zynthian_engine):
             return "the script's parameters, not published yet: set when the script runs"
         return None
 
+    SETTLE_S = 1.0          # norns' values unchanged this long: the script's init is done
+
     def apply_pending(self):
-        """Once the wanted script runs with its parameters: its PSET (params:read), then a snapshot's
-        values over it (params:set; a snapshot saved with another script: dropped), as one Lua chunk
-        (in that order); the PSET once per norns start"""
+        """Once the wanted script runs with its parameters and has settled (its values unchanged for
+        SETTLE_S: a script's init may still load things, setting its parameters, from a clock: amenbreak
+        its samples, and its parameters' actions set in the middle of it stopped its loading): its PSET
+        (params:read), then a snapshot's values that differ from norns' (params:set; a snapshot saved
+        with another script: dropped), as one Lua chunk (in that order); the PSET once per norns start"""
         if self.restore is not None and (not self.script or self.restore[0] != self.norns_path(self.script)):
             self.restore = None
         want_pset = self.pset is not None and self.pset_sent != (self.shm.instance_id, self.script, self.pset)
         if not (want_pset or self.restore is not None) or not self.records or not self.script_running():
+            return
+        if time.monotonic() - self.values_t < self.SETTLE_S:
             return
         lines = []
         if want_pset:
@@ -946,8 +954,14 @@ class zynthian_engine_norns(zynthian_engine):
                 if sym in self.records:
                     step = self.steps.get(sym)
                     value = round(float(value) / step) * step if step else float(value)
+                    now = self.texts.get(sym)
+                    if not want_pset and now is not None and abs(now[0] - value) < 1e-6:
+                        continue            # (norns has it already: not set again)
                     lines.append(f'params:set("{self.lua_str(sym)}", {round(value, 9)!r})')
                     n += 1
+        if not lines:
+            self.restore = None
+            return
         if self.lua("\n".join(lines)):
             if want_pset:
                 self.pset_sent = (self.shm.instance_id, self.script, self.pset)

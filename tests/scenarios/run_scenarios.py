@@ -183,6 +183,10 @@ def run_scenario(t, sc, outdir, args):
     (outdir / "scenario.yaml").write_text(yaml.safe_dump(sc, sort_keys=False))
     res = {"name": sc["name"], "title": sc.get("title", sc["name"]), "started": time.strftime("%H:%M:%S")}
     t.sh(f"rm -rf {REMOTE}; mkdir -p {REMOTE}")
+    # (norns scripts the performance uses, "NR/<name>": from norns-test-scripts into the norns home)
+    nr = [str(c.get("synth"))[3:] for c in sc["performance"].get("chains", []) if str(c.get("synth", "")).startswith("NR/")]
+    if nr:
+        res["norns_scripts"] = t.inject("norns_scripts", {"names": nr}, outdir)
     chains = {k: int(v) for k, v in build_performance(t, sc, outdir, args)["chains"].items()}
     res["chains"] = chains
     time.sleep(float(sc.get("settle", 1.0)))

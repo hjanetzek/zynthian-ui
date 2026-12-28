@@ -1,23 +1,24 @@
 title: norns' grid played from a controller's pad mode, recorded into a pattern and played back
 description: |
-  A norns chain running amenbreak (its entry "NR/amenbreak"; norns with "grid in" / "record out", amenbreak's
-  MIDI map: its grid actions as MIDI on the "record" device). The player stands in for DrivenByMoss's norns pad
-  mode: its own output "dbm_scenario:host_out" (not a physical port: no input device of zynthian's) plays raw
-  grid keys (note x + 16 y, channel 1); once the pad mode "shows" (surface_shown, as the controller's driver
-  does) the engine routes it into the norns' "grid in" (autoconnect's port route).
+  A norns chain running zyntest_grid (norns-ease linux/tests/scripts/zyntest_grid, in dust/code: no engine, its
+  grid keys send note (x-1) + 16 (y-1) on channel 1 on norns' "record" device, its MIDI in on port 1 is logged as
+  "ZYNTEST in <note> <vel>"). The player stands in for DrivenByMoss's norns pad mode: its own output
+  "dbm_scenario:host_out" (not a physical port: no input device of zynthian's) plays raw grid keys (note x + 16 y,
+  channel 1); once the pad mode "shows" (surface_shown, as the controller's driver does) the engine routes it
+  into the norns' "grid in" (autoconnect's port route).
   Recording as the pattern editor does (pattern selected, MIDI record on, the sequence playing twice); the player
-  presses four of amenbreak's slice keys (row 1, columns 1-4: x 0-3, y 0). amenbreak plays them and sends its MIDI
-  map's notes on "record out", the internal device "norns N record" that only zynseq takes. Expected: the pattern
-  gets notes; played back (the sequence once more), zynseq plays them into the norns chain and amenbreak takes
-  them without Lua errors.
+  presses four keys (x 0-3, y 0: notes 0-3). zyntest_grid sends them on "record out", the internal device "norns
+  N record" that only zynseq takes. Expected: the pattern gets the 4 notes; played back (the sequence once
+  more) zynseq plays them into the norns chain, whose script logs them ("ZYNTEST in", note-ons and note-offs),
+  and no Lua error.
 performance:
   tempo: 120
-  active_chain: amen
+  active_chain: test
   chains:
-    - id: amen
-      title: Amen
+    - id: test
+      title: Grid test
       channel: 1
-      synth: NR/amenbreak
+      synth: NR/zyntest_grid
       pattern:
         name: Grid
         beats: 4
@@ -29,15 +30,17 @@ input:
   port: host_out
   controller: true
 before:
-  - {op: norns_ready, chain: amen, timeout: 150, grid: true}
-  - {op: surface_shown, chain: amen, section: grid, on: true, port: "dbm_scenario:host_out"}
+  - {op: norns_ready, chain: test, timeout: 120, grid: true}
+  - {op: surface_shown, chain: test, section: grid, shown: true, port: "dbm_scenario:host_out"}
 ops:
   - {at: 0.1, op: record_start, sequence: 0, repeat: 2}
   - {at: 4.6, op: record_stop, sequence: 0}
-  - {at: 5.0, op: seq_play, sequence: 0, repeat: 1}
-  - {at: 7.4, op: seq_stop, sequence: 0}
-  - {at: 7.6, op: norns_errors, chain: amen}
-  - {at: 7.7, op: surface_shown, chain: amen, section: grid, on: false, port: "dbm_scenario:host_out"}
+  - {at: 4.8, op: norns_log, chain: test, match: "ZYNTEST grid", min: 8}
+  - {at: 6.5, op: seq_play, sequence: 0, repeat: 1}
+  - {at: 9.4, op: seq_stop, sequence: 0}
+  - {at: 9.6, op: norns_log, chain: test, match: "ZYNTEST in", min: 8}
+  - {at: 9.7, op: norns_errors, chain: test}
+  - {at: 9.8, op: surface_shown, chain: test, section: grid, shown: false, port: "dbm_scenario:host_out"}
 play:
   - {t: 0.80, note_on: 0, ch: 1, vel: 127}
   - {t: 0.95, note_off: 0, ch: 1}
@@ -51,11 +54,15 @@ capture:
   seq: zynseq:output
 inspect:
   patterns: [0]
-tail: 1.0
+tail: 8.0             # (recording on until the ops end: the last played event is at 2.45 s)
 expect:
   - {check: player}
   - {check: ops_ok}
-  - {check: pattern_notes, sequence: 0, min: 4, note_text: "amenbreak's slices from its record output"}
-  - {check: notes, capture: seq, from: 5.0, min: 4, note_text: "played back into the norns chain"}
+  - {check: pattern_notes, sequence: 0, eq: 4, note_text: "the grid's notes from norns' record output"}
+  - {check: notes, capture: seq, from: 6.4, eq: 4, note_text: "played back into the norns chain"}
+  - {check: notes, capture: seq, from: 6.4, key: 0, eq: 1}
+  - {check: notes, capture: seq, from: 6.4, key: 3, eq: 1}
+  - {check: notes_closed, capture: seq}
 record:
+  - {check: keys, capture: seq, from: 6.4, note_text: "the order: from where the recording started in the pattern"}
   - {check: notes, capture: seq, to: 4.6, note_text: "zynseq's output while recording"}

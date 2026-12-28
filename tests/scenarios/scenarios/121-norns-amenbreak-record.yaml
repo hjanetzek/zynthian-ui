@@ -1,0 +1,60 @@
+title: amenbreak's grid from a controller's pad mode, recorded through its MIDI map and played back
+description: |
+  As 120 with amenbreak (norns-ease's fork in dust/code: its MIDI map sends its grid actions on norns' "record"
+  device, its default MIDI out; norns pins "record" to MIDI port 2, norns-ease c955e4bc). The player presses four
+  of amenbreak's slice keys (row 1, columns 2-5: x 1-4, y 0); amenbreak plays them and its map sends slice notes
+  (36-67), which zynseq records. Played back into the chain, amenbreak's MIDI map takes them as the same slice
+  presses, without Lua errors (its ggrid crash on MIDI input: fixed in the fork 5f75f5e).
+performance:
+  tempo: 120
+  active_chain: amen
+  chains:
+    - id: amen
+      title: Amen
+      channel: 1
+      synth: NR/amenbreak
+      pattern:
+        name: Grid
+        beats: 4
+        steps_per_beat: 4
+        notes: []
+settle: 2.0
+input:
+  client: dbm_scenario
+  port: host_out
+  controller: true
+before:
+  - {op: norns_ready, chain: amen, timeout: 180, grid: true}
+  - {op: surface_shown, chain: amen, section: grid, shown: true, port: "dbm_scenario:host_out"}
+ops:
+  - {at: 0.1, op: record_start, sequence: 0, repeat: 2}
+  - {at: 4.6, op: record_stop, sequence: 0}
+  - {at: 6.5, op: seq_play, sequence: 0, repeat: 1}
+  - {at: 9.4, op: seq_stop, sequence: 0}
+  - {at: 9.7, op: norns_errors, chain: amen}
+  - {at: 9.8, op: surface_shown, chain: amen, section: grid, shown: false, port: "dbm_scenario:host_out"}
+play:
+  - {t: 0.80, note_on: 1, ch: 1, vel: 127}
+  - {t: 0.95, note_off: 1, ch: 1}
+  - {t: 1.30, note_on: 2, ch: 1, vel: 127}
+  - {t: 1.45, note_off: 2, ch: 1}
+  - {t: 1.80, note_on: 3, ch: 1, vel: 127}
+  - {t: 1.95, note_off: 3, ch: 1}
+  - {t: 2.30, note_on: 4, ch: 1, vel: 127}
+  - {t: 2.45, note_off: 4, ch: 1}
+capture:
+  seq: zynseq:output
+inspect:
+  patterns: [0]
+tail: 8.0             # (recording on until the ops end: the last played event is at 2.45 s)
+expect:
+  - {check: player}
+  - {check: ops_ok}
+  - {check: pattern_notes, sequence: 0, eq: 4, note_text: "amenbreak's slice notes from its record output"}
+  - {check: notes, capture: seq, from: 6.4, eq: 4, note_text: "played back into the norns chain"}
+  - {check: notes, capture: seq, from: 6.4, key: C2, eq: 1, note_text: "slice 1"}
+  - {check: notes, capture: seq, from: 6.4, key: D#2, eq: 1, note_text: "slice 4"}
+  - {check: notes_closed, capture: seq}
+record:
+  - {check: keys, capture: seq, from: 6.4, note_text: "the order: from where the recording started in the pattern"}
+  - {check: notes, capture: seq, to: 4.6, note_text: "zynseq's output while recording"}

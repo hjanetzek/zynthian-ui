@@ -80,7 +80,9 @@ def prepare(args):
             from zynautoconnect import zynthian_autoconnect as zac
             ports = zac._get_ports(synth.get_jackname(True), is_midi=True, is_input=True)
             synth_in = ports[0].name if ports else None
-            synth_audio = [p.name for p in zac._get_ports(synth.get_jackname(True), is_audio=True, is_output=True)]
+            # (an engine whose JACK name is its MIDI port names its audio client: norns' crone-N)
+            audio_client = getattr(synth.engine, "audio_jackclient", None) or synth.get_jackname(True)
+            synth_audio = [p.name for p in zac._get_ports(audio_client, is_audio=True, is_output=True)]
         xin, xout = routes.get(int(cid), (None, None))
         from zynautoconnect import zynthian_autoconnect as zac
         xin_sources = []
@@ -90,7 +92,10 @@ def prepare(args):
             "chain_id": int(cid), "zmop": chain.zmop_index, "midi_chan": chain.midi_chan,
             "midi_out": [o for o in chain.midi_out], "per_note": m.per_note_status(chain),
             "expander_in": xin, "expander_in_sources": xin_sources, "expander_out": xout, "synth": synth.eng_code if synth else None,
-            "synth_in": synth_in, "synth_audio_out": synth_audio, "midi_tools": [p.eng_code for slot in chain.midi_slots for p in slot]}
+            "synth_in": synth_in, "synth_audio_out": synth_audio, "midi_tools": [p.eng_code for slot in chain.midi_slots for p in slot],
+            # (what the UI's loading indicator shows for the synth now: engine.get_loading, None: loaded)
+            "loading": (synth.engine.get_loading(synth) if synth is not None and callable(getattr(synth.engine, "get_loading", None))
+                        else None)}
     return out
 
 
@@ -208,8 +213,9 @@ def _norns_log_errors(engine):
 
 
 def norns_op(cm, op, chains):
-    """norns_ready {chain, timeout}: the script runs with its parameters (and its grid surface host, if
-    grid: true); surface_shown {chain, section, shown, port}: a controller shows (or no more) the engine's surface
+    """norns_ready {chain, timeout, settle}: the script runs with its parameters, its values unchanged for
+    settle seconds (default 1: a script's init may still load from a clock, amenbreak its samples, before its
+    grid works) (and its grid surface host, if grid: true); surface_shown {chain, section, shown, port}: a controller shows (or no more) the engine's surface
     section (its pad mode), waiting until autoconnect connected port to the norns' "grid in" (or disconnected);
     norns_param {chain, id, value}: a script parameter (/param); norns_errors {chain}: raises if the norns' log
     got Lua errors since norns_ready; norns_log {chain, match, min}: the log's lines since norns_ready holding
@@ -219,15 +225,24 @@ def norns_op(cm, op, chains):
     timeout = float(op.get("timeout", 120))
     t0 = time.monotonic()
     if kind == "norns_ready":
+        # (the loading states the UI shows, engine.get_loading: in the order seen; loaded: none left)
+        seen = []
         while time.monotonic() - t0 < timeout:
             eng.shm.t_check = 0
-            if eng.script_running() and eng.records and (not op.get("grid") or eng.get_surface_sections(proc)):
+            state = eng.get_loading(proc)
+            if state is not None and (not seen or seen[-1] != state):
+                seen.append(state)
+            settled = time.monotonic() - getattr(eng, "values_t", 0.0) >= float(op.get("settle", 1.0))
+            if eng.script_running() and eng.records and settled and (not op.get("grid") or eng.get_surface_sections(proc)):
                 NORNS_ERRORS[op["chain"]] = len(_norns_log_errors(eng))
                 NORNS_LINES[op["chain"]] = len(_norns_log(eng))
+                left = eng.get_loading(proc)
+                if op.get("loaded", True) and left is not None:
+                    raise AssertionError(f"norns {eng.instance}: the script runs, but loading says {left!r}")
                 return {"instance": eng.instance, "seconds": round(time.monotonic() - t0, 1),
-                        "params": len(eng.records)}
+                        "params": len(eng.records), "loading_seen": seen}
             time.sleep(0.2)
-        raise TimeoutError(f"norns {eng.instance}: the script isn't running after {timeout} s")
+        raise TimeoutError(f"norns {eng.instance}: the script isn't running after {timeout} s (loading seen {seen})")
     if kind == "surface_shown":
         on = bool(op.get("shown", True))
         eng.surface_shown(proc, op.get("section", "grid"), on)

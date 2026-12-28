@@ -187,7 +187,27 @@ def run_scenario(t, sc, outdir, args):
     res["chains"] = chains
     time.sleep(float(sc.get("settle", 1.0)))
     ports = t.inject("prepare", {"chains": chains}, outdir)
+    # (an engine that makes its JACK clients late, e.g. norns after its SuperCollider: the audio captures' ports
+    # looked for again, up to ports_timeout seconds)
+    wanted = [srcs["audio_out"] for srcs in (sc.get("capture") or {}).values()
+              if isinstance(srcs, dict) and "audio_out" in srcs]
+    t_ports = time.monotonic()
+    loading = {}            # chain ref => the loading states seen meanwhile (engine.get_loading), in order
+
+    def note_loading(p):
+        for ref, c in (p.get("chains") or {}).items():
+            state = (c or {}).get("loading")
+            seen = loading.setdefault(ref, [])
+            if state is not None and (not seen or seen[-1] != state):
+                seen.append(state)
+    note_loading(ports)
+    while any(not (ports["chains"].get(c) or {}).get("synth_audio_out") for c in wanted) and \
+            time.monotonic() - t_ports < float(sc.get("ports_timeout", 0)):
+        time.sleep(1.0)
+        ports = t.inject("prepare", {"chains": chains}, outdir)
+        note_loading(ports)
     res["ports"] = ports
+    res["loading_seen"] = {ref: seen for ref, seen in loading.items() if seen}
     inp = sc.get("input") or {}
     use_device = inp.get("device", True)
     # (a controller's own output instead of a keyboard: {client, port, controller: true}, e.g. DrivenByMoss's

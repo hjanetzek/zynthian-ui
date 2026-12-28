@@ -39,7 +39,7 @@ M = hpt.M
 FULL, STRIPS, MK2, SHOW_OFF = hpt.FULL, hpt.STRIPS, hpt.MK2, hpt.SHOW_OFF
 show_line, pad, set_slots, cells = hpt.show_line, hpt.pad, hpt.set_slots, hpt.cells
 LEVEL = M.HOST_CELL_LEVEL
-NOTE = getattr(M, "HOST_CELL_NOTE", None)
+NOTE = M.HOST_CELL_NOTE
 WHITE = (255, 255, 255)
 
 
@@ -358,7 +358,6 @@ class SurfaceSectionsTest(unittest.TestCase):
     def note(self, cell):
         return self.seen.get(NOTE | cell << 16)
 
-    @unittest.skipUnless(NOTE is not None, "drivenbymoss without HostCellNote")
     def test_pad_mode_shows_only_the_chains_pad_section(self):
         """The pad mode: the pad section's windows only (no other host pages, no navigation), the
         first shown at once and told to the engine; each pad's note; zynthian's selection moving
@@ -379,7 +378,6 @@ class SurfaceSectionsTest(unittest.TestCase):
         self.assertIn("Helm S0/S1/S2/S3", self.names())
         self.assertEqual(self.engine.shown[-1], ("grid", False))
 
-    @unittest.skipUnless(NOTE is not None, "drivenbymoss without the pad mode")
     def test_a_chain_without_a_pad_section_has_none(self):
         self.run_commands(show_line(self.PADS_SURFACE))
         self.report()

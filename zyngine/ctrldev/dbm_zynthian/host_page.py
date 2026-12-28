@@ -102,6 +102,14 @@ them the host-page commands stay undeclared (commands.py).
   says on while the shown host page holds a section, off when it no longer does (another page,
   section or chain, show off, close). The engine's callbacks run on the tick thread, their
   exceptions logged once, never failing a pass.
+- **The pad mode** (``HostPageSurface``'s mode ``pads``, e.g. norns' grid next to the JAM's Play
+  and Drum modes): the pads show only the active chain's pad section (a pads section flagged
+  ``"pads"``, its name the mode's: ``ChannelPadSurface`` per track, reporter.py), its windows as
+  host pages (the host-page navigation moves them), no navigation cells; it stays shown while
+  zynthian's selection moves within the chain. A pad with a note (the section's ``"notes"``,
+  ``channel << 8 | note``) reports **HostCellNote**: the core plays it on ``<client>:host_out``
+  itself (no press command; the engine routes host_out, e.g. into norns' "grid in"); a pad without
+  one presses as before.
 - A widget cell without input (no knob or switch callback: a display, e.g. Euclid Drums' Ring)
   is reported disabled.
 - **Counted lists** (host pages, sections, sets): the core drops the items past a smaller count
@@ -242,6 +250,12 @@ PADS, ENCODERS = "pads", "encoders"
 SECTION_KINDS = (PADS, ENCODERS)
 HOST_CELL_LEVEL = M.HOST_CELL_LEVEL
 """HostCellLevel (cell << 16 => i32: -1 the role's drawing, 0-15 an explicit brightness)"""
+# DEV-COMPAT(drivenbymoss<host-pad-mode cfa8055): use M.HOST_CELL_NOTE directly once the package has it
+HOST_CELL_NOTE = getattr(M, "HOST_CELL_NOTE", None)
+"""HostCellNote (cell << 16 => i32: channel << 8 | note the core plays on host_out for a press of
+the cell's pad, -1 none), None with a binding without it: no notes reported"""
+NO_NOTE = -1
+SURFACE_PADS = 1            # HostPageSurface's mode: 0 controls (the host pages), 1 pads (a chain's pad section)
 NO_LEVEL = -1
 MAX_LEVEL = 15
 WHITE = (255, 255, 255)
@@ -276,6 +290,20 @@ def section_rgb(color):
         return tuple(max(0, min(255, int(v))) for v in tuple(color)[:3]) if len(color) >= 3 else WHITE
     except (TypeError, ValueError):
         return WHITE
+
+
+def pad_surface_name(chain):
+    """The name of a chain's pad section (a pads section flagged "pads": a controller's pad mode,
+    e.g. "norns mlre"), "" none (ChannelPadSurface)"""
+    try:
+        processors = chain.get_processors() if chain is not None else []
+    except Exception:
+        return ""
+    for processor in processors:
+        for data in surface_sections(processor):
+            if data.get("kind") == PADS and data.get("pads"):
+                return str(data.get("pads"))
+    return ""
 
 
 def surface_sections(processor):
@@ -442,6 +470,7 @@ class HostGridCell:
         self.surface = None
         self.sx = self.sy = self.item = -1
         self.level = NO_LEVEL
+        self.note = NO_NOTE
         self.sec_color = None
         self.sec_value = 0.0
 
@@ -615,6 +644,9 @@ class ZynHostPages:
         self._section_set = 0       # its active set (an encoders section of more items than encoders)
         self._surface_shown = {}    # SurfaceSection.shown_key => (processor, section id): told on
         self._section_touched = {}  # cell id => the section's HostGridCell touched (its release reaches it)
+        # The pad mode (HostPageSurface's mode pads): the pads show the selected chain's pad section
+        # (a pads section flagged "pads": a controller's pad mode, e.g. norns' grid) and nothing else
+        self.pad_mode = False
 
     # The model
 
@@ -696,6 +728,8 @@ class ZynHostPages:
         put(on, cell.on)
         put(color, cell.color)
         put(HOST_CELL_LEVEL | cell.id << 16, cell.level)
+        if HOST_CELL_NOTE is not None:
+            put(HOST_CELL_NOTE | cell.id << 16, cell.note)
 
     def collect_fast(self, put):
         """The values and texts of the cells that changed (the fast pass); also the colours and
@@ -786,9 +820,12 @@ class ZynHostPages:
         """``hostpage surface`` (after every show on): the surface the host pages are placed on;
         True: the reports start again (a dump)"""
         surface = surface_of(value, self.pl)
-        if surface != self.surface:
+        pad_mode = _int(getattr(value, "mode", 0)) == SURFACE_PADS
+        if surface != self.surface or pad_mode != self.pad_mode:
             self.surface = surface
+            self.pad_mode = pad_mode
             self._structure = None
+            self._section_page = None
             self.watcher.reset()
         self._mapping_key = None    # (a surface switch: show off, show on, the surface)
         return True
@@ -1140,9 +1177,15 @@ class ZynHostPages:
             columns = _int(data.get("columns"))
             levels = data.get("levels") or ()
             colors = data.get("colors")
+            notes = data.get("notes") or ()
             hue = section_rgb(data.get("hue"))
             for c in cells:
                 i = c.sy * columns + c.sx
+                note = _int(notes[i]) if i < len(notes) and notes[i] is not None else NO_NOTE
+                if note != c.note:
+                    c.note = note
+                    if c not in changed:
+                        changed.append(c)
                 if colors is not None:
                     color, level = (section_rgb(colors[i]) if i < len(colors) else EMPTY_COLOR), NO_LEVEL
                 else:
@@ -1366,17 +1409,22 @@ class ZynHostPages:
                         else:
                             gm.follow(proc, arg if kind == "proc" else 0)
             self._sections = self._read_sections()
-            if self._section_page is not None and \
+            if self._section_page is not None and not self.pad_mode and \
                     (chain.chain_id != self._section_chain or (gm.slot, gm.page, gm.row) != self._section_at):
                 self._section_page = None   # zynthian's selection moved: the surface follows
             layout_key = (signature, self._detail_key(), gm.page_paging(), self.surface, paging.placement(),
-                          self._section_shapes())
+                          self._section_shapes(), self.pad_mode)
             if layout_key != self._layout_key:
                 self._layout_key = layout_key
                 self._layout_pages()
             if self._section_page is not None and not any(
                     hp.section is not None and hp.section.key == self._section_page for hp in self.g_pages):
                 self._section_page = None   # (its window is gone: another surface)
+            if self.pad_mode and self._section_page is None and self.g_pages:
+                # (the pad mode shows the pad section: its first window)
+                first = self.g_pages[0].section
+                self._section_page, self._section_chain, self._section_set = first.key, chain.chain_id, 0
+                self._section_at = (gm.slot, gm.page, gm.row)
             structure = (chain.chain_id, layout_key, self._host_index())
         if structure != self._structure:
             self._structure = structure
@@ -1432,6 +1480,10 @@ class ZynHostPages:
                 run.extend(sets)
             flush()
             out.extend(self._section_pages(s))
+        if self.pad_mode:
+            # (the pad mode: only the pad section's windows; the host-page navigation moves them)
+            out = [hp for hp in out if hp.section is not None and hp.section.kind == PADS
+                   and hp.section.data.get("pads")]
         self.g_pages = out
 
     def _page_sets(self, slot, p, page, mode):
@@ -1807,6 +1859,8 @@ class ZynHostPages:
             put(set_key, cell.set)
             put(color_key, EMPTY_COLOR)
             put(HOST_CELL_LEVEL | cell.id << 16, NO_LEVEL)
+            if HOST_CELL_NOTE is not None:
+                put(HOST_CELL_NOTE | cell.id << 16, NO_NOTE)
             return
         kind = cell.kind
         put(kind_key, KINDS.get(kind, 1))

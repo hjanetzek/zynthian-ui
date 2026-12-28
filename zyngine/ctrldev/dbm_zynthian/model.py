@@ -242,6 +242,12 @@ class ChainTrack:
     def chain_id(self):
         return self.chain.chain_id
 
+    @property
+    def pad_surface(self):
+        """The name of the chain's pad section (a controller's pad mode), "" none"""
+        from zyngine.ctrldev.dbm_zynthian.host_page import pad_surface_name
+        return pad_surface_name(self.chain)
+
     def controller(self, symbol):
         """The zctrl of the chain's mixer strip, None without strip or zctrl."""
         proc = self.chain.zynmixer_proc
@@ -410,6 +416,7 @@ class AddChainTrack:
     is_effect = False
     has_mixer = False
     chain = None
+    pad_surface = ""
     chain_id = None
     name = "+"
     type_name = "AUDIO"

@@ -212,3 +212,8 @@ Checked 2026-11-21 against zynthian-ui on upstream tomita 3dbab929 (main 84de173
 - Possible later use: if a DBM-driven MIDI controller should also show a binding the user made by
   MIDI learn (an LED ring on a learned knob), registering with a `value` function that gives that
   device's representation is the built-in way to do it.
+- **DEV-COMPAT(drivenbymoss<host-pad-mode cfa8055)** in `host_page.py` (`HOST_CELL_NOTE`) and
+  `reporter.py` (`CHANNEL_PAD_SURFACE`): `getattr(M, ..., None)` and their `is not None` checks
+  are for the drivenbymoss package before drivenbymoss-rust's host-pad-mode (HostCellNote,
+  ChannelPadSurface, HostPageSurface's mode). Once the package has them, use the keys directly and
+  drop the checks.

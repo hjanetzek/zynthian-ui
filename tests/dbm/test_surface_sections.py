@@ -39,6 +39,7 @@ M = hpt.M
 FULL, STRIPS, MK2, SHOW_OFF = hpt.FULL, hpt.STRIPS, hpt.MK2, hpt.SHOW_OFF
 show_line, pad, set_slots, cells = hpt.show_line, hpt.pad, hpt.set_slots, hpt.cells
 LEVEL = M.HOST_CELL_LEVEL
+NOTE = getattr(M, "HOST_CELL_NOTE", None)
 WHITE = (255, 255, 255)
 
 
@@ -47,6 +48,8 @@ class SectionsEngine:
     section ("arc": 4 rings), each a new dict when its gen moves; its callbacks recorded"""
 
     name = "SN/Sections"
+
+    pads = None
 
     def __init__(self, columns=16, rows=8):
         self.columns, self.rows = columns, rows
@@ -62,6 +65,9 @@ class SectionsEngine:
         self.grid = {"id": "grid", "name": "GRID", "kind": "pads", "columns": self.columns, "rows": self.rows,
                      "levels": list(self.levels), "hue": None, "gen": self.gen,
                      "press": lambda x, y, on: self.presses.append((x, y, on))}
+        if self.pads:
+            # (a pad mode: its name, a note per pad as norns' grid: x + 16 y)
+            self.grid.update(pads=self.pads, notes=[x + 16 * y for y in range(self.rows) for x in range(self.columns)])
         self.arc = {"id": "arc", "name": "ARC", "kind": "encoders", "gen": self.gen, "items": [
             {"name": f"RING {i + 1}", "value": self.values[i],
              "turn": lambda delta, unit="detent", i=i: self.turns.append((i, delta, unit)),
@@ -343,6 +349,51 @@ class SurfaceSectionsTest(unittest.TestCase):
         self.report()
         self.assertEqual(self.seen[M.HOST_PAGE_COUNT], 6, "the sections gone")
         self.assertEqual(self.engine.shown, [("grid", True), ("grid", False)])
+
+
+    # The pad mode (HostPageSurface's mode pads: a controller's pad mode, norns' grid)
+
+    PADS_SURFACE = "8 8 0 palette 1 1 0 pads"    # the JAM's pads in the pad mode
+
+    def note(self, cell):
+        return self.seen.get(NOTE | cell << 16)
+
+    @unittest.skipUnless(NOTE is not None, "drivenbymoss without HostCellNote")
+    def test_pad_mode_shows_only_the_chains_pad_section(self):
+        """The pad mode: the pad section's windows only (no other host pages, no navigation), the
+        first shown at once and told to the engine; each pad's note; zynthian's selection moving
+        within the chain keeps it; the controls mode again: the usual pages"""
+        self.engine.pads = "norns test"
+        self.engine.changed()
+        self.run_commands(show_line(self.PADS_SURFACE))
+        self.report()
+        self.assertEqual(self.names(), ["Helm GRID x1-8", "Helm GRID x9-16"])
+        self.assertEqual(self.seen[M.HOST_PAGE_SELECTED], 0)
+        self.assertEqual(self.engine.shown, [("grid", True)])
+        self.assertEqual([self.note(c) for c in (0, 9, 63)], [0, 17, 7 + 16 * 7])
+        self.assertEqual(cells(self.seen, M.HOST_CELL_KIND, 112, 16), [0] * 16, "no navigation cells")
+        self.page("Helm GRID x9-16")
+        self.assertEqual(self.note(9), 9 + 16 * 1)
+        self.run_commands(SHOW_OFF, show_line(FULL))
+        self.report()
+        self.assertIn("Helm S0/S1/S2/S3", self.names())
+        self.assertEqual(self.engine.shown[-1], ("grid", False))
+
+    @unittest.skipUnless(NOTE is not None, "drivenbymoss without the pad mode")
+    def test_a_chain_without_a_pad_section_has_none(self):
+        self.run_commands(show_line(self.PADS_SURFACE))
+        self.report()
+        self.assertEqual(self.seen.get(M.HOST_PAGE_COUNT, 0), 0)
+
+    def test_the_pad_surface_name_of_a_chain(self):
+        from zyngine.ctrldev.dbm_zynthian.host_page import pad_surface_name
+        engine = SectionsEngine()
+        proc = type("P", (), {"engine": engine})()
+        chain = type("C", (), {"get_processors": lambda self: [proc]})()
+        self.assertEqual(pad_surface_name(chain), "")
+        engine.pads = "norns mlre"
+        engine.changed()
+        self.assertEqual(pad_surface_name(chain), "norns mlre")
 
 
 if __name__ == "__main__":

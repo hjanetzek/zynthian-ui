@@ -437,3 +437,44 @@ def test_presets_are_the_scripts_psets(engine, tmp_path):
     eng.set_preset(proc, presets[0])                    # (the script itself again: loaded anew, its defaults)
     assert sent[-1] == 'norns.script.load("/home/we/dust/code/x/x.lua")'
 
+
+
+class FakeSurfaceHost:
+    def __init__(self, cols=16, rows=8):
+        self.seq = 1
+        self.levels = [[0] * cols for _ in range(rows)]
+        self.cols, self.rows = cols, rows
+        self.posted = []
+
+    def snapshot(self, since=None):
+        return {"grid": {"seq": self.seq, "cols": self.cols, "rows": self.rows, "levels": self.levels},
+                "labels": {"seq": 0, "script": "mlre"}}
+
+    def post_key(self, x, y, down):
+        self.posted.append((x, y, down))
+
+
+def test_the_grid_as_a_pads_section_from_the_surface_host(engine, monkeypatch):
+    eng, proc, fake = engine
+    assert eng.get_surface_sections(proc) == []         # (no host: no section)
+    host = eng.surface_host = FakeSurfaceHost(16, 16)
+    host.levels[0][3] = 15
+    host.levels[9][2] = 7
+    [s] = eng.get_surface_sections(proc)
+    assert (s["id"], s["kind"], s["pads"], s["columns"], s["rows"]) == ("grid", "pads", "norns mlre", 16, 16)
+    assert s["levels"][3] == 15 and s["levels"][9 * 16 + 2] == 7
+    assert s["notes"][0] == 0 and s["notes"][3 + 16 * 1] == 19            # (x + 16 y)
+    assert s["notes"][2 + 16 * 9] == (1 << 8) | (2 + 16 * 1)              # (rows 9-16: channel 2)
+    assert eng.get_surface_sections(proc)[0] is s                          # (unchanged: the same dict)
+    host.seq = 2
+    assert eng.get_surface_sections(proc)[0] is not s
+    s["press"](4, 1, True)
+    assert host.posted == [(4, 1, True)]
+    requested = []
+    monkeypatch.setitem(sys.modules, "zynautoconnect", SimpleNamespace(request_midi_connect=lambda fast: requested.append(fast)))
+    assert eng.get_midi_port_routes() == []
+    eng.surface_shown(proc, "grid", True)
+    n = eng.instance
+    assert eng.get_midi_port_routes() == [(r"^dbm_[^:]+:host_out$", "port", f"matron-midi-{n}:grid in")]
+    eng.surface_shown(proc, "grid", False)
+    assert eng.get_midi_port_routes() == [] and requested == [True, True]

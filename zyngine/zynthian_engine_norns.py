@@ -202,6 +202,12 @@ class zynthian_engine_norns(zynthian_engine):
         self.clock_set = None                   # norns' instance_id whose clock source was set (host)
         self.restore = None                     # (script, {param id: value}) of a snapshot, sent once it runs
         self.pset = None                        # the PSET number to read once the script runs (None: none)
+        # The grid as a control surface's pads (a controller's pad mode): from the ease-mpe surface host
+        # zynthian keeps of this norns (zynqt/ease_view.py sets it; snapshot() / post_key from any thread)
+        self.surface_host = None
+        self.surface_snap = None                # the host's last snapshot (snapshot(since=...))
+        self.surface_cache = None               # (gen, section dict)
+        self.grid_shown = False                 # a controller shows the grid section (its notes routed in)
         self.pset_sent = None                   # (norns' instance_id, script, number) of the PSET read
         self.ws = None
 
@@ -368,6 +374,76 @@ class zynthian_engine_norns(zynthian_engine):
     # ---------------------------------------------------------------------------
     # Processor Management
     # ---------------------------------------------------------------------------
+
+    # ---------------------------------------------------------------------------
+    # The grid as a controller's pad mode (zyngine/ctrldev/dbm_zynthian/host_page.py)
+    # ---------------------------------------------------------------------------
+
+    GRID_IN = "grid in"                         # norns' raw grid keys in (note = x + 16 * y, rows 9-16 on channel 2)
+    HOST_OUT = r"^dbm_[^:]+:host_out$"          # DrivenByMoss's notes of the pads with a note (HostCellNote)
+
+    @staticmethod
+    def grid_note(x, y):
+        """A grid key's note on "grid in": channel << 8 | note (x + 16 * y; rows 9-16: channel 2)"""
+        return ((y // 8) << 8) | (x + 16 * (y % 8))
+
+    def get_surface_sections(self, processor=None):
+        """norns' grid (its ease-mpe surface, as zynthian hosts it) as a "pads" section, usable as a
+        controller's pad mode: its levels, each pad's note (played into "grid in" by the controller
+        itself), a press (a pad without a note) as the host's post_key. Cheap: rebuilt only when the
+        grid's or its labels' seq moved"""
+        host = self.surface_host
+        if host is None:
+            return []
+        try:
+            snap = host.snapshot(self.surface_snap)
+        except Exception as e:
+            logging.debug(f"norns {self.instance} surface => {e}")
+            return [self.surface_cache[1]] if self.surface_cache else []
+        self.surface_snap = snap
+        grid = snap.get("grid") or {}
+        cols, rows = int(grid.get("cols") or 0), int(grid.get("rows") or 0)
+        if cols <= 0 or rows <= 0:
+            self.surface_cache = None
+            return []
+        labels = snap.get("labels") or {}
+        gen = (grid.get("seq"), labels.get("seq"), cols, rows)
+        if self.surface_cache is None or self.surface_cache[0] != gen:
+            levels = [int(grid["levels"][y][x]) for y in range(rows) for x in range(cols)]
+            script = labels.get("script") or os.path.splitext(os.path.basename(self.script or ""))[0] or "norns"
+            section = {"id": "grid", "name": "GRID", "kind": "pads", "pads": f"norns {script}",
+                       "columns": cols, "rows": rows, "levels": levels, "hue": None,
+                       "notes": [self.grid_note(x, y) for y in range(rows) for x in range(cols)],
+                       "gen": hash(gen) & 0xFFFFFFFF, "press": self.surface_press}
+            self.surface_cache = (gen, section)
+        return [self.surface_cache[1]]
+
+    def surface_press(self, x, y, on):
+        """A pad without a note (the controller's driver thread): the host's key, at once"""
+        host = self.surface_host
+        if host is not None:
+            try:
+                host.post_key(x, y, bool(on))
+            except Exception as e:
+                logging.debug(f"norns {self.instance} key {x},{y} => {e}")
+
+    def surface_shown(self, processor, section_id, on):
+        """A controller shows the grid section (its pad mode) or no more: its notes routed to its "grid in" port"""
+        if section_id != "grid" or bool(on) == self.grid_shown:
+            return
+        self.grid_shown = bool(on)
+        try:
+            import zynautoconnect
+            zynautoconnect.request_midi_connect(True)
+        except Exception as e:
+            logging.debug(f"norns: autoconnect => {e}")
+
+    def get_midi_port_routes(self):
+        """For zynautoconnect: the controllers' pad notes (host_out) into this norns' "grid in" while one
+        shows the grid section"""
+        if not self.grid_shown or self.instance is None:
+            return []
+        return [(self.HOST_OUT, "port", f"{self.instance_name('matron-midi', self.instance)}:{self.GRID_IN}")]
 
     def has_audio_inputs(self):
         return True                             # (crone's inputs: scripts process the chain's audio too)

@@ -93,7 +93,10 @@ def main(plan_path, out_path):
         plan = json.load(f)
     client = jack.Client(plan.get("client", "zyn-scenario"), no_start_server=True)
     dev = plan.get("device")
-    out = client.midi_outports.register(dev, is_physical=True, is_terminal=True) if dev else None
+    # (a keyboard: a physical port zynthian takes as an input device; a controller's own output (device_physical
+    # false, e.g. dbm_<model>:host_out): a plain port an engine routes)
+    physical = plan.get("device_physical", True)
+    out = (client.midi_outports.register(dev, is_physical=physical, is_terminal=physical) if dev else None)
     # (a capture of own ports: {"port": NAME} is an input of this client others connect to, e.g. an external MPE
     # device a MIDI-out chain sends to: "<client>:NAME"; the rest record their sources' outputs)
     caps = {name: client.midi_inports.register(f"cap_{name}") for name in plan.get("captures", {})}
@@ -243,7 +246,7 @@ def main(plan_path, out_path):
         if aclient is not None:
             audio_on.set()
         connected = []
-        if out is not None:
+        if out is not None and physical:
             t0 = time.monotonic()
             while time.monotonic() - t0 < float(plan.get("connect_timeout", 20)):
                 connected = [p.name for p in client.get_all_connections(out)]
@@ -263,6 +266,7 @@ def main(plan_path, out_path):
             ops_thread = threading.Thread(target=run_ops, name="scenario-player-ops", daemon=True)
             ops_thread.start()
         done.wait(float(plan.get("max_seconds", 120)))
+        played_to = [p.name for p in client.get_all_connections(out)] if out is not None else []
         if ops_thread is not None:
             ops_thread.join(float(plan.get("max_seconds", 120)))
         time.sleep(float(plan.get("tail", 1.0)))
@@ -305,6 +309,9 @@ def main(plan_path, out_path):
                 with open(os.path.join(os.path.dirname(os.path.abspath(out_path)), fname), "wb") as f:
                     f.write(data)
                 audio[name].append(fname)
+        if out is not None and not physical:
+            # (a controller's output: what the engine connected it to while it played)
+            connected = played_to
         res = {"rate": rate, "period": period, "audio": audio, "connected": connected, "start": state["start"],
                "late": state["late"], "xruns": state["xruns"], "captures": got, "ops": ops_log, "graph": graph,
                "connections": connections}

@@ -45,6 +45,10 @@ def engine(tmp_path, monkeypatch):
     monkeypatch.setattr(M.zynthian_engine_norns, "server_down", classmethod(lambda cls: None))
     monkeypatch.setattr(M.zynthian_engine_norns, "instances", {})
     monkeypatch.setattr(M.zynthian_engine_norns, "SETTLE_S", 0.0)      # (test_a_restore_waits_for_the_script_to_settle)
+    # (no process of norns-run: its restart on a new server, check_server, calls the base engine's start;
+    # a runner without norns-run (CI) would fail it and drop proc)
+    monkeypatch.setattr(M.zynthian_engine, "start", lambda self: None)
+    monkeypatch.setattr(M.zynthian_engine, "stop", lambda self: None)
     sm = SimpleNamespace(chain_manager=SimpleNamespace(clear_midi_binding=lambda *a: None))
     eng = M.zynthian_engine_norns(sm)
     sent = []

@@ -87,8 +87,6 @@ SLOT_VALUES = (M.SLOT_EXISTS, M.SLOT_HAS_CONTENT, M.SLOT_NAME, M.SLOT_COLOR, M.S
 PARAM_VALUES = (M.PARAM_NAME, M.PARAM_VALUE, M.PARAM_VALUE_STR, M.PARAM_STEPS, M.PARAM_MODULATED)
 
 # The banks of channel_base and collect_removed: the channel kind (None: the scenes)
-# DEV-COMPAT(drivenbymoss<host-pad-mode cfa8055): use M.CHANNEL_PAD_SURFACE directly once the package has it
-CHANNEL_PAD_SURFACE = getattr(M, "CHANNEL_PAD_SURFACE", None)
 BANKS = {"track": ChKind.TRACK, "fxtrack": ChKind.EFFECT, "scene": None}
 
 
@@ -326,9 +324,8 @@ class ZynReporter(Reporter):
                 self.collect_track_flags(base, track)
             self.collect_vu(base, track)
             self.collect_channel(base, track, mixer)
-            if CHANNEL_PAD_SURFACE is not None:
-                # (the name of the chain's pad section: the controller offers its pad mode)
-                put(CHANNEL_PAD_SURFACE | base, getattr(track, "pad_surface", ""))
+            # (the name of the chain's pad section: the controller offers its pad mode)
+            put(M.CHANNEL_PAD_SURFACE | base, track.pad_surface)
             if mixer:
                 self.collect_sends(base, track, with_color=True)
             if not slots:

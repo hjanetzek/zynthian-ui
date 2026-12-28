@@ -250,10 +250,9 @@ PADS, ENCODERS = "pads", "encoders"
 SECTION_KINDS = (PADS, ENCODERS)
 HOST_CELL_LEVEL = M.HOST_CELL_LEVEL
 """HostCellLevel (cell << 16 => i32: -1 the role's drawing, 0-15 an explicit brightness)"""
-# DEV-COMPAT(drivenbymoss<host-pad-mode cfa8055): use M.HOST_CELL_NOTE directly once the package has it
-HOST_CELL_NOTE = getattr(M, "HOST_CELL_NOTE", None)
+HOST_CELL_NOTE = M.HOST_CELL_NOTE
 """HostCellNote (cell << 16 => i32: channel << 8 | note the core plays on host_out for a press of
-the cell's pad, -1 none), None with a binding without it: no notes reported"""
+the cell's pad, -1 none)"""
 NO_NOTE = -1
 SURFACE_PADS = 1            # HostPageSurface's mode: 0 controls (the host pages), 1 pads (a chain's pad section)
 NO_LEVEL = -1
@@ -728,8 +727,7 @@ class ZynHostPages:
         put(on, cell.on)
         put(color, cell.color)
         put(HOST_CELL_LEVEL | cell.id << 16, cell.level)
-        if HOST_CELL_NOTE is not None:
-            put(HOST_CELL_NOTE | cell.id << 16, cell.note)
+        put(HOST_CELL_NOTE | cell.id << 16, cell.note)
 
     def collect_fast(self, put):
         """The values and texts of the cells that changed (the fast pass); also the colours and
@@ -820,7 +818,7 @@ class ZynHostPages:
         """``hostpage surface`` (after every show on): the surface the host pages are placed on;
         True: the reports start again (a dump)"""
         surface = surface_of(value, self.pl)
-        pad_mode = _int(getattr(value, "mode", 0)) == SURFACE_PADS
+        pad_mode = _int(value.mode) == SURFACE_PADS
         if surface != self.surface or pad_mode != self.pad_mode:
             self.surface = surface
             self.pad_mode = pad_mode
@@ -1859,8 +1857,7 @@ class ZynHostPages:
             put(set_key, cell.set)
             put(color_key, EMPTY_COLOR)
             put(HOST_CELL_LEVEL | cell.id << 16, NO_LEVEL)
-            if HOST_CELL_NOTE is not None:
-                put(HOST_CELL_NOTE | cell.id << 16, NO_NOTE)
+            put(HOST_CELL_NOTE | cell.id << 16, NO_NOTE)
             return
         kind = cell.kind
         put(kind_key, KINDS.get(kind, 1))

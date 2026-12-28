@@ -24,7 +24,7 @@ input:
   port: host_out
   controller: true
 before:
-  - {op: norns_ready, chain: amen, timeout: 180, grid: true}
+  - {op: norns_ready, chain: amen, timeout: 180, grid: true, settle: 2.0}
   - {op: surface_shown, chain: amen, section: grid, shown: true, port: "dbm_scenario:host_out"}
 ops:
   - {at: 0.1, op: record_start, sequence: 0, repeat: 2}

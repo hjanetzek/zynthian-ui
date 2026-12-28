@@ -1,0 +1,38 @@
+title: A norns chain from fresh starts (its loading states to loaded) and sounds
+description: |
+  The real start of a norns chain (what the unit tests fake): "NR/molly_the_poly" (norns-run --server and
+  --instance, SuperCollider, the script's MollyThePoly engine) from a fresh performance. norns_ready waits until the
+  script runs with its parameters and records the loading states the UI showed (engine.get_loading: "starting",
+  "starting SuperCollider", "loading molly_the_poly"); none may be left once it runs ("loaded"). Then the player's
+  keyboard plays A3 for 1 s into the chain (the active chain: norns' "virtual in", molly's MIDI device 1): its
+  audio (crone's main pair) holds a tone at A3, in tune within 25 cents and above the floor (-80 dB), and no Lua
+  error.
+performance:
+  tempo: 120
+  active_chain: molly
+  chains:
+    - id: molly
+      title: Molly
+      channel: 1
+      synth: NR/molly_the_poly
+settle: 2.0
+ports_timeout: 120        # (crone's outputs: once norns' instance runs)
+input:
+  device: true
+  active_chain: molly
+before:
+  - {op: norns_ready, chain: molly, timeout: 150}
+ops:
+  - {at: 2.5, op: norns_errors, chain: molly}
+play:
+  - {t: 0.50, note_on: A3, ch: 1, vel: 110}
+  - {t: 1.50, note_off: A3, ch: 1}
+capture:
+  sound: {audio_out: molly}
+tail: 1.0
+expect:
+  - {check: player}
+  - {check: ops_ok}
+  - {check: tone, audio: sound, window: [0.8, 1.4], near: A3, eq: 0, tol: 25, note_text: "molly's A3 on crone's outputs"}
+record:
+  - {check: tone, audio: sound, window: [0.8, 1.4], near: A3, measure: db}

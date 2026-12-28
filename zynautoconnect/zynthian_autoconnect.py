@@ -157,6 +157,10 @@ AUDIO2MIDI_UID = AUDIO2MIDI_UIDS[0]
 MPE_KEYGRID_CLIENT = "ease-mpe"
 MPE_KEYGRID_PORT = "mpe_out"
 MPE_KEYGRID_NAME = "MPE keygrid"
+# A norns' record output (matron-midi-N:"record out": what its script plays, translated to notes, for zynseq to
+# record): an internal MIDI input device "norns N record", routed to zynseq only, never to chains (the script's
+# chain would play it back into itself)
+NORNS_RECORD_RE = re.compile(r"^matron-midi-(\d+):record out$")
 # DrivenByMoss's note input (zyngine/ctrldev/dbm_zynthian/jack_notes.py): one JACK client per
 # controller, "dbm_<model>", with in_1 (the controller's MIDI) and out_1 (its notes). A driver on a
 # MIDI device interposes it as its midiproc; the out_1 of a device without a MIDI port (a HID driver:
@@ -453,6 +457,33 @@ def mpe_keygrid_name(name):
     suffix appended for further instances ("ease-mpe-2" => "MPE keygrid 2")"""
     suffix = name.split(":", 1)[0][len(MPE_KEYGRID_CLIENT):].lstrip("-_ .")
     return f"{MPE_KEYGRID_NAME} {suffix}" if suffix else MPE_KEYGRID_NAME
+
+
+def is_norns_record_port_name(name):
+    """True for a norns' record output (matron-midi-N:"record out")"""
+    return bool(NORNS_RECORD_RE.match(name or ""))
+
+
+def norns_record_name(name):
+    """The device name of a norns' record output: "norns N record" (N: the norns instance)"""
+    m = NORNS_RECORD_RE.match(name)
+    return f"norns {m.group(1)} record" if m else name
+
+
+def get_norns_record_ports():
+    try:
+        ports = _get_ports(r"^matron-midi-[0-9]+:record out$", is_midi=True, is_output=True)
+    except Exception:
+        return []
+    return [p for p in ports if is_norns_record_port_name(p.name)]
+
+
+def is_norns_record_zmip(zmip):
+    """True if a MIDI input device (zmip) is a norns' record output (not routed to chains)"""
+    try:
+        return is_norns_record_port_name(devices_in[zmip].aliases[0])
+    except Exception:
+        return False
 
 
 def is_mpe_keygrid_zmip(zmip):
@@ -1032,7 +1063,7 @@ def reset_midi_in_dev_all():
             _apply_mpe_zones(zmip, mpe)
         lib_zyncore.zmip_set_flag_sysex(zmip, 0)
         devices_in_mode[zmip] = mode
-        route = 0 if is_audio2midi_zmip(zmip) else 1
+        route = 0 if is_audio2midi_zmip(zmip) or is_norns_record_zmip(zmip) else 1
         for zmop in range(16):
             lib_zyncore.zmop_set_route_from(zmop, zmip, route)
 
@@ -1453,6 +1484,8 @@ def _update_hw_midi_ports(force):
             pass
     # The ease-mpe keygrids (an internal device, docs/modulation.md "Screens that send MPE")
     hw_midi_src_ports += [p for p in get_mpe_keygrid_ports() if p not in hw_midi_src_ports]
+    # The norns' record outputs (internal devices for zynseq only)
+    hw_midi_src_ports += [p for p in get_norns_record_ports() if p not in hw_midi_src_ports]
     # DrivenByMoss's note outputs of the controllers without a MIDI port
     hw_midi_src_ports += [p for p in get_dbm_note_ports() if p not in hw_midi_src_ports]
 
@@ -1772,7 +1805,9 @@ def chain_zmop_procs(chain):
 def add_processor_port_routes(required_routes):
     """Routes from processors' own MIDI outputs to destinations (engines with
     get_midi_port_routes(): Anton's port map, docs/anton-engine.md "Port map"): a MIDI output
-    device by its uid (hardware outs, USB devices, the USB gadget) or another chain's input"""
+    device by its uid (hardware outs, USB devices, the USB gadget) or another chain's input; and
+    "port": any MIDI output (a regex, e.g. a controller's) to the engine's own input port arg (norns:
+    a controller's pad notes into its "grid in")"""
     for proc in list(chain_manager.processors.values()):
         get_routes = getattr(getattr(proc, "engine", None), "get_midi_port_routes", None)
         if not callable(get_routes):
@@ -1789,6 +1824,11 @@ def add_processor_port_routes(required_routes):
                 dst_chain = chain_manager.get_chain(arg)
                 ret = chain_return_port(dst_chain, chain_manager.get_chain(getattr(proc, "chain_id", None)))
                 dsts = [ret] if ret else chain_midi_input_ports(dst_chain)
+            elif kind == "port":
+                if arg in required_routes:
+                    for port in _get_ports(src, is_midi=True, is_output=True):
+                        required_routes[arg].add(port.name)
+                continue
             else:
                 dsts = []
             for dst in dsts:
@@ -2060,6 +2100,12 @@ def _midi_autoconnect():
             logger.debug(f"Disconnected MIDI-in device {i}: {_port_name(devices_in[i])}")
             if is_audio2midi_zmip(i):
                 state_manager.forget_audio2midi_port(i, devices_in[i].aliases[0])
+            elif is_norns_record_zmip(i):
+                # (the next device in the slot: the defaults, routed to all chains)
+                lib_zyncore.zmip_set_flag_active_chain(i, 1)
+                update_midi_in_dev_mode(i)
+                for zmop in range(16):
+                    lib_zyncore.zmop_set_route_from(zmop, i, 1)
             uid = devices_in_uid.pop(i, None)
             if uid is not None and not isinstance(devices_in[i], fake_port):
                 last_zmip_by_uid[uid] = i
@@ -2335,6 +2381,13 @@ def _midi_autoconnect():
         if is_audio2midi_zmip(i):
             uid = devices_in[i].aliases[0]
             state_manager.restore_audio2midi_port(i, uid, uid in midi_capture_state)
+    # A norns' record output: zynseq only (MULTI mode: the channels as the script plays them), no chain
+    for i in new_idev:
+        if is_norns_record_zmip(i):
+            lib_zyncore.zmip_set_flag_active_chain(i, 0)
+            update_midi_in_dev_mode(i)
+            for zmop in range(16):
+                lib_zyncore.zmop_set_route_from(zmop, i, 0)
     # The ease-mpe keygrids: their settings again when they come back
     for i in new_idev:
         if is_mpe_keygrid_zmip(i):
@@ -2860,6 +2913,8 @@ def build_midi_port_name(port):
         return port.aliases[0], port.aliases[1]
     elif is_mpe_keygrid_port_name(port.name):
         return port.name, mpe_keygrid_name(port.name)
+    elif is_norns_record_port_name(port.name):
+        return port.name, norns_record_name(port.name)
     elif is_dbm_note_port_name(port.name):
         # (the uid is the port's name: the client's name is the controller's model)
         return port.name, dbm_note_port_friendly_name(port.name)

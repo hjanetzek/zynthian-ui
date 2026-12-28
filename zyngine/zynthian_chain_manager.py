@@ -724,7 +724,7 @@ class zynthian_chain_manager:
         # and an MPE input device (the keygrid) only while it plays all chains (not narrowed to some by
         # "MPE input here", docs/modulation.md)
         for zmip in range(MAX_NUM_MIDI_DEVS):
-            route = not zynautoconnect.is_audio2midi_zmip(zmip)
+            route = not zynautoconnect.is_audio2midi_zmip(zmip) and not zynautoconnect.is_norns_record_zmip(zmip)
             if route and zynautoconnect.is_mpe_input_zmip(zmip):
                 route = not self._mpe_input_narrowed(zmip, chain.zmop_index)
             lib_zyncore.zmop_set_route_from(chain.zmop_index, zmip, route)

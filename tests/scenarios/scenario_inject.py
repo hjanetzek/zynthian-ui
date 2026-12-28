@@ -164,6 +164,8 @@ def run_op(sm, op, chains):
         kw = {k: op[k] for k in ("voices", "legato", "mpe_input", "bend_range", "master_bend_range", "retrigger",
                                  "follow_tool_notes", "mpe_zone") if k in op}
         return {"ok": cm.set_chain_per_note(int(chains[op["chain"]]), on=op.get("on", True), **kw)}
+    if kind in ("norns_ready", "surface_shown", "norns_errors", "norns_param"):
+        return norns_op(cm, op, chains)
     if kind == "sleep":
         time.sleep(float(op["seconds"]))
         return {}
@@ -171,6 +173,72 @@ def run_op(sm, op, chains):
         lib_zyncore.ui_send_all_notes_off()
         return {}
     raise ValueError(f"unknown op {kind!r}")
+
+
+# norns (zyngine/zynthian_engine_norns.py): its chain's engine, the script's start, a controller's pad mode
+
+NORNS_ERRORS = {}   # chain ref => the norns log's Lua errors counted at norns_ready
+
+
+def _norns(cm, ref, chains):
+    chain = _chain(cm, chains[ref])
+    for slot in chain.synth_slots:
+        for proc in slot:
+            if getattr(proc.engine, "nickname", None) == "NR":
+                return proc, proc.engine
+    raise ValueError(f"chain {ref}: no norns")
+
+
+def _norns_log_errors(engine):
+    """The Lua errors in the norns' log so far ("lua: ..." lines)"""
+    try:
+        with open(f"{engine.home_dir}/norns-{engine.instance}.log", errors="replace") as f:
+            return [line.rstrip() for line in f if line.startswith("lua: ")]
+    except OSError:
+        return []
+
+
+def norns_op(cm, op, chains):
+    """norns_ready {chain, timeout}: the script runs with its parameters (and its grid surface host, if
+    grid: true); surface_shown {chain, section, on, port}: a controller shows (or no more) the engine's surface
+    section (its pad mode), waiting until autoconnect connected port to the norns' "grid in" (or disconnected);
+    norns_param {chain, id, value}: a script parameter (/param); norns_errors {chain}: raises if the norns' log
+    got Lua errors since norns_ready"""
+    kind = op["op"]
+    proc, eng = _norns(cm, op["chain"], chains)
+    timeout = float(op.get("timeout", 120))
+    t0 = time.monotonic()
+    if kind == "norns_ready":
+        while time.monotonic() - t0 < timeout:
+            eng.shm.t_check = 0
+            if eng.script_running() and eng.records and (not op.get("grid") or eng.get_surface_sections(proc)):
+                NORNS_ERRORS[op["chain"]] = len(_norns_log_errors(eng))
+                return {"instance": eng.instance, "seconds": round(time.monotonic() - t0, 1),
+                        "params": len(eng.records)}
+            time.sleep(0.2)
+        raise TimeoutError(f"norns {eng.instance}: the script isn't running after {timeout} s")
+    if kind == "surface_shown":
+        on = bool(op.get("on", True))
+        eng.surface_shown(proc, op.get("section", "grid"), on)
+        dst = f"matron-midi-{eng.instance}:grid in"
+        from zynautoconnect import zynthian_autoconnect as zac
+        while time.monotonic() - t0 < float(op.get("timeout", 10)):
+            conns = [p.name for p in zac.jclient.get_all_connections(dst)]
+            if (op.get("port") in conns) == on if op.get("port") else bool(conns) == on:
+                return {"grid_in": conns}
+            time.sleep(0.05)
+        raise TimeoutError(f"{dst}: not {'connected' if on else 'disconnected'} ({conns})")
+    if kind == "norns_param":
+        sym = op["id"]
+        zctrl = proc.controllers_dict[sym]
+        zctrl.set_value(op["value"])
+        return {sym: zctrl.value}
+    if kind == "norns_errors":
+        errors = _norns_log_errors(eng)[NORNS_ERRORS.get(op["chain"], 0):]
+        if errors:
+            raise AssertionError(f"{len(errors)} Lua errors: " + " | ".join(errors[:3]))
+        return {"errors": 0}
+    raise ValueError(kind)
 
 
 def timeline(args):

@@ -190,6 +190,10 @@ def run_scenario(t, sc, outdir, args):
     res["ports"] = ports
     inp = sc.get("input") or {}
     use_device = inp.get("device", True)
+    # (a controller's own output instead of a keyboard: {client, port, controller: true}, e.g. DrivenByMoss's
+    # dbm_<model>:host_out: not a physical port, so no input device of zynthian's; an engine routes it)
+    controller = bool(inp.get("controller"))
+    client_name, device_name = inp.get("client", CLIENT), inp.get("port", DEVICE)
     tempo = float(sc["performance"].get("tempo") or 120)
     events = checks.play_events(sc.get("play"), tempo)
     caps, own, dev_ports, audio = {}, {}, {}, {}
@@ -209,7 +213,8 @@ def run_scenario(t, sc, outdir, args):
             caps[name] = [p for s in (srcs if isinstance(srcs, list) else [srcs]) for p in resolve_capture(s, ports)]
     player_ops = sc.get("player_ops") or []
     last = max([e[0] for e in events] + [float(o.get("at", 0)) for o in (sc.get("ops") or []) + player_ops] + [0])
-    plan = {"client": CLIENT, "device": DEVICE if use_device else None, "events": events, "captures": caps, "ports": own,
+    plan = {"client": client_name, "device": device_name if use_device else None, "device_physical": not controller,
+            "events": events, "captures": caps, "ports": own,
             "audio": audio, "clients": sc.get("devices") or {}, "device_ports": dev_ports, "ops": player_ops,
             "ready": f"{REMOTE}/ready", "go": f"{REMOTE}/go", "tail": float(sc.get("tail", 1.0)),
             "max_seconds": last + 30}
@@ -232,19 +237,19 @@ def run_scenario(t, sc, outdir, args):
                 raise RuntimeError("the player isn't ready (JACK?)")
             time.sleep(0.3)
         ready = json.loads(t.sh(f"cat {REMOTE}/ready"))
-        if use_device and not ready["connected"]:
-            raise RuntimeError(f"zynthian didn't connect the player's device {CLIENT}:{DEVICE}")
+        if use_device and not controller and not ready["connected"]:
+            raise RuntimeError(f"zynthian didn't connect the player's device {client_name}:{device_name}")
         # (the router's device slot, its aliases: autoconnect sets them a moment after the connection)
         time.sleep(float(inp.get("connect_settle", 1.0)))
         start_args = {"chains": chains, "go": f"{REMOTE}/go", "ops": sc.get("ops") or [],
                       "before": sc.get("before") or [], "active_chain": inp.get("active_chain"),
-                      "device_port": f"{CLIENT}:{DEVICE}" if use_device else None,
+                      "device_port": f"{client_name}:{device_name}" if use_device and not controller else None,
                       "mpe_device": bool(inp.get("mpe_device")), "mpe_zone": inp.get("mpe_zone"),
                       "repeat_key": inp.get("repeat_key")}
         started = t.inject("start", start_args, outdir)
         res["start"] = {k: v for k, v in started.items() if k != "expanders_before"}
-        if use_device and started.get("zmip") is None:
-            raise RuntimeError(f"the device {CLIENT}:{DEVICE} has no zmip in zynthian")
+        if use_device and not controller and started.get("zmip") is None:
+            raise RuntimeError(f"the device {client_name}:{device_name} has no zmip in zynthian")
         out, _ = player.communicate(timeout=last + 90)
         (outdir / "player.log").write_text(out or "")
         if player.returncode:

@@ -1,0 +1,61 @@
+title: norns' grid played from a controller's pad mode, recorded into a pattern and played back
+description: |
+  A norns chain running amenbreak (its entry "NR/amenbreak"; norns with "grid in" / "record out", amenbreak's
+  MIDI map: its grid actions as MIDI on the "record" device). The player stands in for DrivenByMoss's norns pad
+  mode: its own output "dbm_scenario:host_out" (not a physical port: no input device of zynthian's) plays raw
+  grid keys (note x + 16 y, channel 1); once the pad mode "shows" (surface_shown, as the controller's driver
+  does) the engine routes it into the norns' "grid in" (autoconnect's port route).
+  Recording as the pattern editor does (pattern selected, MIDI record on, the sequence playing twice); the player
+  presses four of amenbreak's slice keys (row 1, columns 1-4: x 0-3, y 0). amenbreak plays them and sends its MIDI
+  map's notes on "record out", the internal device "norns N record" that only zynseq takes. Expected: the pattern
+  gets notes; played back (the sequence once more), zynseq plays them into the norns chain and amenbreak takes
+  them without Lua errors.
+performance:
+  tempo: 120
+  active_chain: amen
+  chains:
+    - id: amen
+      title: Amen
+      channel: 1
+      synth: NR/amenbreak
+      pattern:
+        name: Grid
+        beats: 4
+        steps_per_beat: 4
+        notes: []
+settle: 2.0
+input:
+  client: dbm_scenario
+  port: host_out
+  controller: true
+before:
+  - {op: norns_ready, chain: amen, timeout: 150, grid: true}
+  - {op: surface_shown, chain: amen, section: grid, on: true, port: "dbm_scenario:host_out"}
+ops:
+  - {at: 0.1, op: record_start, sequence: 0, repeat: 2}
+  - {at: 4.6, op: record_stop, sequence: 0}
+  - {at: 5.0, op: seq_play, sequence: 0, repeat: 1}
+  - {at: 7.4, op: seq_stop, sequence: 0}
+  - {at: 7.6, op: norns_errors, chain: amen}
+  - {at: 7.7, op: surface_shown, chain: amen, section: grid, on: false, port: "dbm_scenario:host_out"}
+play:
+  - {t: 0.80, note_on: 0, ch: 1, vel: 127}
+  - {t: 0.95, note_off: 0, ch: 1}
+  - {t: 1.30, note_on: 1, ch: 1, vel: 127}
+  - {t: 1.45, note_off: 1, ch: 1}
+  - {t: 1.80, note_on: 2, ch: 1, vel: 127}
+  - {t: 1.95, note_off: 2, ch: 1}
+  - {t: 2.30, note_on: 3, ch: 1, vel: 127}
+  - {t: 2.45, note_off: 3, ch: 1}
+capture:
+  seq: zynseq:output
+inspect:
+  patterns: [0]
+tail: 1.0
+expect:
+  - {check: player}
+  - {check: ops_ok}
+  - {check: pattern_notes, sequence: 0, min: 4, note_text: "amenbreak's slices from its record output"}
+  - {check: notes, capture: seq, from: 5.0, min: 4, note_text: "played back into the norns chain"}
+record:
+  - {check: notes, capture: seq, to: 4.6, note_text: "zynseq's output while recording"}

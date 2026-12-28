@@ -380,6 +380,13 @@ def check_entry(e, ctx):
             detail = "; ".join(f"{g[0] / rate:.3f}s {' '.join(str(n) for n in g[2])}" for g in evs[:6])
         elif kind == "recorded":
             measured, exp, detail = check_recorded(e, ctx, rate)
+        elif kind == "pattern_notes":
+            # the notes (note-ons) a pattern has after the scenario (inspect: {patterns: [SEQ]}), e.g. recorded
+            # from an engine's own MIDI (norns' "record" device)
+            pat = (ctx.get("patterns") or {}).get(str(e["sequence"])) or {}
+            evs = [ev for ev in pat.get("events", []) if ev["command"] == 0x90]
+            measured = len(evs)
+            detail = ", ".join(f"{note_name(ev['key'])}@{ev['step'] + ev['offset']:.2f}" for ev in evs[:12])
         elif kind == "tone":
             measured, detail = check_tone(e, ctx, rate)
         elif kind == "same_process":

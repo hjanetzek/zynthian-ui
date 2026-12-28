@@ -100,6 +100,13 @@ Why not `tools/test_vm.sh run scenarios`: the test VM stops the kiosk session (g
 scenarios need the running UI. They run against any running zynthian instead: a testing VM
 (`tools/vm_new.sh --testing --test-plugins`), the desktop's, a device.
 
+**norns scripts:** a scenario whose performance uses norns script entries (`synth: NR/<name>`) gets them from the
+`norns-test-scripts` package (pulled by zynthian-test-plugins): before the build the runner links each missing
+`/usr/share/norns-test-scripts/<name>` into the norns home's `dust/code`, copies `<name>-audio` / `<name>-data` into
+`dust/audio/<name>` / `dust/data/<name>` when missing (amenbreak's samples; scripts write there), and has zynthian read
+its engine list again (scenario_inject.py `norns_scripts`). Without the package (and the scripts not in the home) the
+scenario is NOT RUN (`not installed: NR/<name>`).
+
 ## A scenario
 
 `scenarios/NNN-name.yaml` (the number orders them: 01x arp, 02x zynseq, 03x live input, 04x MPE input, 05x clip

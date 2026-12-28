@@ -64,6 +64,38 @@ def expander_infos(sm, chains):
     return out
 
 
+NORNS_TEST_SCRIPTS = "/usr/share/norns-test-scripts"   # norns-test-scripts: <name>/ and amenbreak-audio/, -data/
+
+
+def norns_scripts(args):
+    """The norns scripts a scenario needs ("NR/<name>" engines, args names) in the norns home: each missing
+    dust/code/<name> a link to norns-test-scripts' <name>; its <name>-audio / <name>-data copied into
+    dust/audio/<name> and dust/data/<name> when missing (scripts write there: amenbreak); then zynthian's
+    engine list read again (the NR/<name> entries are made at its load). {name: what was done}"""
+    import shutil
+    from zyngine import zynthian_lv2
+    from zyngine.zynthian_engine_norns import zynthian_engine_norns as E
+    dust = f"{E.home_dir}/dust"
+    out = {}
+    for name in args.get("names", []):
+        done = []
+        code, src = f"{dust}/code/{name}", f"{NORNS_TEST_SCRIPTS}/{name}"
+        if not os.path.exists(code) and os.path.isdir(src):
+            os.makedirs(f"{dust}/code", exist_ok=True)
+            os.symlink(src, code)
+            done.append("code linked")
+        for kind in ("audio", "data"):
+            dst, src = f"{dust}/{kind}/{name}", f"{NORNS_TEST_SCRIPTS}/{name}-{kind}"
+            if not os.path.exists(dst) and os.path.isdir(src):
+                shutil.copytree(src, dst)
+                done.append(f"{kind} copied")
+        out[name] = done or ("there" if os.path.exists(code) else "missing")
+    if any(v not in ("there", "missing") for v in out.values()):
+        zynthian_lv2.load_engines()
+        _sm().chain_manager.get_engine_info()
+    return out
+
+
 def prepare(args):
     sm = _sm()
     cm, m = sm.chain_manager, sm.modulation
@@ -371,7 +403,7 @@ def run():
     try:
         with open(ARGS) as f:
             args = json.load(f)
-        res["result"] = {"prepare": prepare, "start": start, "stats": stats}[ACTION](args)
+        res["result"] = {"prepare": prepare, "start": start, "stats": stats, "norns_scripts": norns_scripts}[ACTION](args)
         res["ok"] = True
     except Exception:
         res["error"] = traceback.format_exc()

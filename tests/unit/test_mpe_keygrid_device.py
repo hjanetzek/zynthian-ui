@@ -322,3 +322,37 @@ def test_the_keygrid_is_an_mpe_device_for_zynseqs_step_ring(graph, zyncore):
     assert (zmip, 15, 0) in zyncore.calls_to("zmip_set_mpe_zones")
     assert ("zynseq:output", "ZynMidiRouter:step_in") in graph.jack.connections
     assert not [c for c in graph.jack.connections if c[0] == "ZynMidiRouter:step_out"]
+
+
+# ---------------------------------------------------------------------------
+# A norns' record output: an internal device for zynseq only (never routed to chains)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("name, expected", [
+    ("matron-midi-0:record out", "norns 0 record"),
+    ("matron-midi-12:record out", "norns 12 record"),
+])
+def test_norns_record_ports(name, expected):
+    assert zac.is_norns_record_port_name(name) and zac.norns_record_name(name) == expected
+    assert not zac.is_norns_record_port_name("matron-midi-0:virtual out")
+
+
+def test_a_norns_record_output_feeds_zynseq_only(graph):
+    port = graph.jack.add("matron-midi-1:record out")
+    graph.run()
+    zmip = zmip_of("matron-midi-1:record out")
+    assert zmip is not None and port.aliases == ["matron-midi-1:record out", "norns 1 record"]
+    assert all(graph.routes[(zmop, zmip)] == 0 for zmop in range(16))    # (no chain)
+    assert graph.flags[(zmip, "acti")] == 0                               # (MULTI: its channels as played)
+    graph.jack.remove("matron-midi-1:record out")
+    graph.run()
+    assert all(graph.routes[(zmop, zmip)] == 1 for zmop in range(16))    # (the slot's defaults again)
+
+
+def test_an_engines_port_route(graph):
+    graph.jack.add("dbm_jam:host_out")
+    graph.jack.ports.append(FakePort("matron-midi-0:grid in", False))
+    eng = SimpleNamespace(get_midi_port_routes=lambda: [(r"^dbm_[^:]+:host_out$", "port", "matron-midi-0:grid in")])
+    zac.chain_manager.processors = {1: SimpleNamespace(engine=eng, get_jackname=lambda *a: "matron-midi-0:virtual")}
+    graph.run()
+    assert ("dbm_jam:host_out", "matron-midi-0:grid in") in graph.jack.connections

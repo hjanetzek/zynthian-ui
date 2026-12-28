@@ -47,9 +47,12 @@ GRID_MODULE = "zyngui.zynthian_control_grid_data"
 M = protocol.Msg
 JAM = "72F32A83-A697-446B-9016-64AA3F9476E4"
 # The surfaces (HostPageSurface: pads x, y, encoders, colour, value LEDs, touch, display columns)
-STRIPS = "0 0 8 palette 1 1 0"      # the JAM's host page strips
-FULL = "8 8 8 palette 1 1 0"        # the JAM's full surface
-MK2 = "4 4 8 palette 0 1 8"         # the Maschine Mk2's parameters mode
+# DEV-COMPAT(drivenbymoss<host-pad-mode cfa8055): the surface's mode token ("controls" / "pads") with
+# the bindings that have it (HostSurfaceMode); once the package has it, always
+MODE = " controls" if hasattr(protocol, "HostSurfaceMode") else ""
+STRIPS = "0 0 8 palette 1 1 0" + MODE      # the JAM's host page strips
+FULL = "8 8 8 palette 1 1 0" + MODE        # the JAM's full surface
+MK2 = "4 4 8 palette 0 1 8" + MODE         # the Maschine Mk2's parameters mode
 SHOW_OFF = "int\thostpage\tshow\t0"
 
 

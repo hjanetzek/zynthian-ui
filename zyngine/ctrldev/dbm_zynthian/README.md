@@ -216,4 +216,5 @@ Checked 2026-11-21 against zynthian-ui on upstream tomita 3dbab929 (main 84de173
   `reporter.py` (`CHANNEL_PAD_SURFACE`): `getattr(M, ..., None)` and their `is not None` checks
   are for the drivenbymoss package before drivenbymoss-rust's host-pad-mode (HostCellNote,
   ChannelPadSurface, HostPageSurface's mode). Once the package has them, use the keys directly and
-  drop the checks.
+  drop the checks; in `tests/dbm/test_host_page.py` the surface strings' `MODE` (" controls" only
+  with bindings that have `HostSurfaceMode`) becomes part of the strings.

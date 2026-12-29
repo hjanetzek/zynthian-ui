@@ -29,7 +29,7 @@ ALT, sw0–sw2 Tk's switches (V5: sw0 = OPT, sw1 = BACK, sw2 = the knob 3 key).
 | **add chain** | K3 push (launcher: ALT F3) | main menu only | **ADD** |
 | **move chain** | bold K3 (launcher: bold ALT F3) | chain options → Move | **MOVE** |
 | **chain manager** | bold BACK, bold sw0 | none (← is hidden: the mixer has no history) | **CHAINS** |
-| **ALSA mixer** | bold MIX | main menu only | **ALSA** |
+| ALSA mixer | bold MIX | main menu only (Audio Levels) | – (not on the bar, 2026-12-30) |
 | launcher | BACK, PAD | PADS | – |
 | main menu | bold sw1 | ≡ | – |
 
@@ -420,7 +420,7 @@ The keypad layout keeps Tk's lists and the V5's CTRL cycle.
 ## Decisions and what is left out
 
 - **Kit parity first**: where the kit's knob push or key does it, the button sends that CUIA (ADD,
-  MOVE, CHAINS, ALSA, CC/NOTES, CUT, select all); callables only where the kit uses a mode with
+  MOVE, CHAINS, CC/NOTES, CUT, select all); callables only where the kit uses a mode with
   knob turns (undo / redo instead of the history mode, the parameter editor's knobs, the select
   toggle as the classic toolbar's).
 - **Launcher clipboard ported** (Qt had none): COPY / PASTE CUIAs on the launcher, ALT F1 / F2 / F3

@@ -250,11 +250,10 @@ def test_mixer_actions():
     chain = SimpleNamespace(chain_id=1)
     ui = SimpleNamespace(chain_manager=SimpleNamespace(get_active_chain=lambda: chain))
     a = MixerNav(ui).bar_actions()
-    assert ids(a) == ["add", "move", "chains", "alsa"]
+    assert ids(a) == ["add", "move", "chains"]
     taps = {k: v["tap"] for k, v in by_id(a).items()}
-    # what the kit sends: knob 3 push / bold, BACK bold, the MIX key's bold press
-    assert taps == {"add": "V5_ZYNPOT_SWITCH 2,S", "move": "V5_ZYNPOT_SWITCH 2,B", "chains": "BACK B",
-                    "alsa": "SCREEN_ALSA_MIXER"}
+    # what the kit sends: knob 3 push / bold, BACK bold
+    assert taps == {"add": "V5_ZYNPOT_SWITCH 2,S", "move": "V5_ZYNPOT_SWITCH 2,B", "chains": "BACK B"}
     assert all(bar_actions.normalize(x) for x in a)
 
 

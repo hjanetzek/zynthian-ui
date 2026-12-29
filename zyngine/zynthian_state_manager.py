@@ -58,6 +58,7 @@ from zyngine.zynthian_audio_recorder import zynthian_audio_recorder
 from zyngine.zynthian_modulation import ModulationManager, mpe_device_chain_id, mpe_device_id
 from zyngine.zynthian_legacy_snapshot import zynthian_legacy_snapshot, SNAPSHOT_SCHEMA_VERSION
 from zyngine import zynthian_midi_filter
+from zyngine.zynthian_autosave import zynthian_autosave
 
 from zyngui import zynthian_gui_config
 
@@ -122,6 +123,9 @@ class zynthian_state_manager:
         self.snapshot_dir = zynthian_paths.my_data_dir + "/snapshots"
         self.default_snapshot_fpath = join(self.snapshot_dir, "default.zss")
         self.last_state_snapshot_fpath = join(self.snapshot_dir, "last_state.zss")
+        # Autosave and recovery after an unclean exit (zynthian_autosave): the UIs begin, start and
+        # end its session
+        self.autosave = zynthian_autosave(self, zynthian_gui_config.autosave_seconds)
         # Increments each time a snapshot is loaded - modules may use to update if required
         self.last_snapshot_count = 0
         self.last_snapshot_fpath = ""
@@ -1106,12 +1110,16 @@ class zynthian_state_manager:
     def get_schema(self):
         return SNAPSHOT_SCHEMA_VERSION
 
-    def get_state(self):
-        """Get a dictionary describing the full state model"""
+    def get_state(self, busy_details=True):
+        """Get a dictionary describing the full state model
+
+        busy_details : show the plugin state saves as busy details (not for the autosave, which
+                       runs while zynthian isn't busy)
+        """
 
         self.save_zs3("zs3-0", "Last state")
         self.purge_zs3()
-        self.add_plugin_states(self.zs3["zs3-0"])
+        self.add_plugin_states(self.zs3["zs3-0"], busy_details)
         state = {
             'schema_version': SNAPSHOT_SCHEMA_VERSION,
             'last_snapshot_fpath': self.last_snapshot_fpath,
@@ -1138,7 +1146,7 @@ class zynthian_state_manager:
 
         return state
 
-    def add_plugin_states(self, zs3_state):
+    def add_plugin_states(self, zs3_state, busy_details=True):
         """Add the plugins' own state (LV2 state of jalv processors whose plugin has one) to a
         ZS3's processor states, as "lv2_state" (docs/snapshot-plugin-state.md). Only for the
         snapshot's initial state (zs3-0): ZS3s are recalled live, and restoring a plugin state
@@ -1151,7 +1159,8 @@ class zynthian_state_manager:
             get_plugin_state = getattr(getattr(processor, "engine", None), "get_plugin_state", None)
             if not get_plugin_state:
                 continue
-            self.set_busy_details(f"saving {processor.get_basepath()} plugin state")
+            if busy_details:
+                self.set_busy_details(f"saving {processor.get_basepath()} plugin state")
             lv2_state = get_plugin_state(processor)
             if lv2_state:
                 proc_state["lv2_state"] = lv2_state
@@ -1263,8 +1272,9 @@ class zynthian_state_manager:
             self.end_busy("save snapshot")
             return False
 
-        if basename(fpath) != "last_state.zss":
+        if not self.is_session_snapshot(fpath):
             self.last_snapshot_fpath = fpath
+        self.autosave.note_saved(fpath)
 
         self.end_busy("save snapshot")
         return True
@@ -1298,6 +1308,11 @@ class zynthian_state_manager:
         except OSError:
             pass
 
+    def is_session_snapshot(self, fpath):
+        """The last state, autosave and recovered autosave: the session's state, not a snapshot
+        of the user's (not the loaded snapshot's name, the title)"""
+        return basename(fpath) == "last_state.zss" or self.autosave.is_session_file(fpath)
+
     def load_snapshot(self, fpath, load_chains=True, load_sequences=True, merge=False):
         """Loads a snapshot from file
 
@@ -1309,7 +1324,11 @@ class zynthian_state_manager:
 
         self.start_busy("load snapshot", "loading snapshot")
         try:
-            return self._load_snapshot(fpath, load_chains, load_sequences, merge)
+            state = self._load_snapshot(fpath, load_chains, load_sequences, merge)
+            # A whole snapshot: the state is that file's (a merge or partial load is a change)
+            if state is not None and load_chains and load_sequences and not merge:
+                self.autosave.note_loaded(fpath)
+            return state
         finally:
             # Also when loading raises: the busy screen would stay up
             self.end_busy("load snapshot")
@@ -1500,7 +1519,7 @@ class zynthian_state_manager:
 
             # Save last snapshot info and get snapshot's program number
             self.last_snapshot_count += 1
-            if basename(fpath) != "last_state.zss":
+            if not self.is_session_snapshot(fpath):
                 self.last_snapshot_fpath = fpath
                 program = self.get_program_from_snapshot_fpath(fpath)
             elif "last_snapshot_fpath" in state:
@@ -1601,7 +1620,7 @@ class zynthian_state_manager:
     def save_last_state_snapshot(self, reason=None):
         """Save the state for the next start; reason: why, for the log"""
         logging.info(f"last state: saving {self.last_state_snapshot_fpath} ({reason or 'no reason given'})")
-        self.save_snapshot(self.last_state_snapshot_fpath)
+        return self.save_snapshot(self.last_state_snapshot_fpath)
 
     def load_last_state_snapshot(self):
         if isfile(self.last_state_snapshot_fpath):

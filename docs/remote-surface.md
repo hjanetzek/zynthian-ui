@@ -20,8 +20,9 @@ On the kit's zynthian (the Pi):
 - `ZYNTHIAN_REMOTE_HOST=172.16.46.2` (`host` or `host:port`; the port is 8370 by default).
 - Custom switches (the V4 kit's S1-S4: zynswitches 4-7), their short push's UI action:
   - S1 `REMOTE_TOGGLE`: remote mode on and off;
-  - S2 `REMOTE_CHAIN_MODE`: the active chain's special mode on and off (in remote mode);
-  - S3 `REMOTE_SHIFT`: a modifier, held (with select it cycles the pages).
+  - S2 `CHAIN_MODE`: the active chain's special mode on and off (this zynthian's, or in remote mode
+    the other one's);
+  - S3 `MODE_SHIFT`: the mode's modifier, held (with select it cycles the pages).
 - Python's `websocket-client` (the norns engine needs it too).
 - The faces display lists name in `/usr/share/norns/resources` (norns' fonts, the norns package);
   without them a default face.
@@ -32,18 +33,20 @@ On the kit's zynthian (the Pi):
   the display); the kit controls its own zynthian again.
 - The encoders go to the other zynthian as `ZYNPOT i,d`, the four standard switches as
   `ZYNSWITCH i,S|B|L`, a custom switch as the CUIA it is configured to (its push action on the push,
-  else its short / bold / long one, the ALT ones in ALT mode). The `REMOTE_*` actions stay on the kit,
-  so remote mode can always be left.
+  else its short / bold / long one, the ALT ones in ALT mode). `REMOTE_TOGGLE`, `CHAIN_MODE` and
+  `MODE_SHIFT` stay on the kit, so remote mode can always be left.
 - The display mirrors the other zynthian's screen: its list and selection, a bar with "REMOTE", its
   host name and its title.
 
 ## A chain's special mode (S2)
 
 For an active chain whose engine has a remote mode (`zynthian_engine.has_remote_mode`; the norns
-engine has one), in remote mode:
+engine has one): without remote mode this zynthian's active chain (its screen and arc read here; the
+arc needs ease-mpe installed: the engine's grid host), in remote mode the other zynthian's:
 
-- The other zynthian shows the chain's ease-mpe grid over its whole window, grid only, until the mode
-  ends (S2 again, remote mode off, the connection dropped, or the active chain there without one).
+- In remote mode the other zynthian shows the chain's ease-mpe grid over its whole window, grid only,
+  until the mode ends (S2 again, remote mode off, the connection dropped, or the active chain there
+  without one). A local chain's mode ends when the active chain has none.
 - The encoders (V4 kit: layer top left, back bottom left, learn/shot top right, select bottom right):
   back, learn and select are the engine's encoders and keys 1-3 (`CHAIN_ENC n,d`, `CHAIN_KEY n,z`, the
   keys pushed and let go, not timed; norns: E1-E3, K1-K3); layer does nothing (yet).

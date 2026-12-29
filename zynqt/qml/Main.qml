@@ -518,11 +518,12 @@ Window {
         }
 
         // Remote mode (zyn.remote, zynqt/remote.py): this kit controls another zynthian; what that one
-        // shows of its active chain covers the local screens (under the power save black)
+        // shows covers the local screens (under the power save black). Also a local chain's special
+        // mode (CHAIN_MODE): its screen and arc pages
         Loader {
             anchors.fill: parent
             z: 99
-            active: zyn.remote.on
+            active: zyn.remote.on || zyn.remote.chainMode
             visible: active
             source: "RemoteSurface.qml"
         }

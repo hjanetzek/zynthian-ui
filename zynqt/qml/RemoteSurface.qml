@@ -22,13 +22,14 @@ Rectangle {
         id: bar
         width: parent.width
         height: surface.barH
-        color: link.connected ? "#1f4d7a" : "#5a3a10"
+        color: link.local ? "#2d4d2d" : link.connected ? "#1f4d7a" : "#5a3a10"
         Text {
             id: barMode
             anchors.left: parent.left; anchors.leftMargin: 6
             anchors.verticalCenter: parent.verticalCenter
-            text: (link.connected ? (link.chainMode ? "MODE · " + link.page.toUpperCase() : "REMOTE")
-                                  : "CONNECTING") + " · " + link.peer
+            text: link.local ? "MODE · " + link.page.toUpperCase() + " · local"
+                  : (link.connected ? (link.chainMode ? "MODE · " + link.page.toUpperCase() : "REMOTE")
+                                    : "CONNECTING") + " · " + link.peer
             color: "white"; font.pixelSize: Math.round(surface.barH * 0.6); font.bold: true
         }
         Text {
@@ -37,7 +38,7 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             horizontalAlignment: Text.AlignRight
             elide: Text.ElideLeft
-            text: link.title
+            text: link.local ? "" : link.title
             color: "white"; font.pixelSize: Math.round(surface.barH * 0.55)
         }
     }

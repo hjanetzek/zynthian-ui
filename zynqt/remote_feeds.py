@@ -20,6 +20,8 @@ import socket
 
 from PySide6.QtCore import QObject, QTimer
 
+from zynqt.remote import arc_message as arc_payload
+
 FAST_MS = 33
 SLOW_MS = 500
 STREAMS = ("chain_screen", "arc_state")
@@ -32,16 +34,6 @@ def remote_processor(chain):
             if getattr(getattr(proc, "engine", None), "has_remote_mode", False):
                 return proc
     return None
-
-
-def arc_payload(chain_id, arc):
-    """The arc_state message of an ease-mpe Arc (levels: bytes, ring by ring, 64 a ring)"""
-    if arc is None or not arc.rings:
-        return {"chain_id": None}
-    n = min(4, arc.rings)
-    level = bytes(arc.level)
-    return {"chain_id": chain_id, "rings": n,
-            "levels": ["".join("%x" % (v & 15) for v in level[r * 64:(r + 1) * 64]) for r in range(n)]}
 
 
 class RemoteFeeds(QObject):

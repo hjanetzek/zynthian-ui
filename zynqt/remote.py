@@ -21,7 +21,7 @@ import logging
 import os
 import threading
 
-from PySide6.QtCore import QObject, QPointF, QRectF, Property, Qt, Signal, Slot
+from PySide6.QtCore import QObject, QPointF, QRectF, QTimer, Property, Qt, Signal, Slot
 from PySide6.QtGui import QBrush, QColor, QFont, QImage, QPainter, QPen, QPolygonF
 from PySide6.QtQuick import QQuickPaintedItem
 
@@ -34,8 +34,9 @@ PAGES = ("screen", "arc")       # a chain mode's pages (S3 + select cycles them)
 # the faces display lists name ("ND" format: norns' fonts, where the norns package puts them)
 DLIST_FONTS = "/usr/share/norns/resources"
 TOGGLE = "remote_toggle"
-CHAIN_MODE = "remote_chain_mode"    # the active chain's special mode there (its screen and pages here, the grid there)
-SHIFT = "remote_shift"              # a modifier held (S3): with select it cycles the pages
+CHAIN_MODE = "chain_mode"           # the active chain's special mode (here, or in remote mode there)
+SHIFT = "mode_shift"                # its modifier held (S3): with select it cycles the pages
+LOCAL_CUIAS = (TOGGLE, CHAIN_MODE, SHIFT)   # never forwarded: remote mode can always be left
 
 
 def remote_url(value=None):
@@ -68,6 +69,16 @@ def arc_levels(msg):
         except ValueError:
             out.append([0] * 64)
     return out
+
+
+def arc_message(chain_id, arc):
+    """An ease-mpe Arc as the arc_state message (levels: bytes, ring by ring, 64 a ring)"""
+    if arc is None or not arc.rings:
+        return {"chain_id": None}
+    n = min(4, arc.rings)
+    level = bytes(arc.level)
+    return {"chain_id": chain_id, "rings": n,
+            "levels": ["".join("%x" % (v & 15) for v in level[r * 64:(r + 1) * 64]) for r in range(n)]}
 
 
 def list_lines(state):
@@ -110,6 +121,10 @@ class RemoteLink(QObject):
         self.levels = []
         self.mode_chain = None      # the active chain there with a special mode, None: none
         self._chain_mode = False    # in its special mode (its encoders, keys and pages here)
+        # a local chain's special mode (not in remote mode): its screen and arc read here
+        self._local = False
+        self._local_timer = QTimer(self, interval=33)
+        self._local_timer.timeout.connect(self._local_tick)
         self._page = 0
         self.shift = False          # the modifier switch held (written by the CUIA thread)
         self._ws = None
@@ -165,7 +180,12 @@ class RemoteLink(QObject):
 
     @Property(bool, notify=changed)
     def chainMode(self):
-        return self._chain_mode
+        return self._chain_mode or self._local
+
+    @Property(bool, notify=changed)
+    def local(self):
+        """The chain mode is a local chain's"""
+        return self._local
 
     @Property(str, notify=changed)
     def page(self):
@@ -173,12 +193,15 @@ class RemoteLink(QObject):
 
     @property
     def chain_mode(self):
-        return self._chain_mode
+        return self._chain_mode or self._local
 
     def set_chain_mode(self, on):
-        """The chain's special mode on (only with such a chain active there) or off: subscribed to "remote_surface"
-        meanwhile, so the other one shows its grid fullscreen"""
-        on = bool(on) and self._on and self.mode_chain is not None
+        """The active chain's special mode on (only with such a chain active) or off. In remote mode the
+        other zynthian's (subscribed to "remote_surface" meanwhile: it shows its grid fullscreen), else
+        this one's (set_local_mode). True: on"""
+        if not self._on:
+            return self.set_local_mode(on)
+        on = bool(on) and self.mode_chain is not None
         if on == self._chain_mode:
             return on
         self._chain_mode = on
@@ -186,6 +209,56 @@ class RemoteLink(QObject):
         self.send_text(("/subscribe " if on else "/unsubscribe ") + "remote_surface")
         self.changed.emit()
         return on
+
+    # ---- a local chain's special mode ----------------------------------------------------------------
+
+    def _local_engine(self):
+        feeds = getattr(self.ui, "remote_feeds", None) if self.ui is not None else None
+        if feeds is None:
+            return None, None
+        chain_id, proc = feeds.active()
+        return chain_id, (getattr(proc, "engine", None) if proc is not None else None)
+
+    def set_local_mode(self, on):
+        """This zynthian's active chain's special mode (its engine has a remote mode): its screen and its
+        grid host's arc read here, shown and played as in remote mode. True: on"""
+        on = bool(on) and not self._on and self._local_engine()[1] is not None
+        if on == self._local:
+            return on
+        self._local = on
+        self._page, self.shift = 0, False
+        self.dlist, self.dlist_gen, self.levels = None, None, []
+        if on:
+            self._local_tick()
+            self._local_timer.start()
+        else:
+            self._local_timer.stop()
+        self.screenChanged.emit()
+        self.arcChanged.emit()
+        self.changed.emit()
+        return on
+
+    def _local_tick(self):
+        chain_id, eng = self._local_engine()
+        if eng is None:
+            self.set_local_mode(False)          # (the active chain has no special mode any more)
+            return
+        self.mode_chain = chain_id
+        try:
+            gen = eng.remote_screen_generation()
+            if gen is not None and (gen != self.dlist_gen or self.dlist is None):
+                got = eng.remote_screen()
+                if got is not None:
+                    self.dlist, self.dlist_gen = ndl.decode(got[1]), got[0]
+                    self.screenChanged.emit()
+            host = getattr(eng, "surface_host", None)
+            arc = getattr(host, "arc", None)
+            levels = arc_levels(arc_message(chain_id, arc))
+            if levels != self.levels:
+                self.levels = levels
+                self.arcChanged.emit()
+        except (ValueError, ndl.NdListError) as e:
+            logging.debug(f"Chain mode: the chain's screen: {e}")
 
     def cycle_page(self, step):
         self._page = (self._page + (1 if step > 0 else -1)) % len(PAGES)
@@ -205,6 +278,8 @@ class RemoteLink(QObject):
         on = bool(on) and bool(self.url)
         if on == self._on:
             return
+        if on:
+            self.set_local_mode(False)
         self._on = on
         if on:
             self._stop.clear()

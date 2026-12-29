@@ -147,6 +147,25 @@ class zynthian_ctrldev_manager():
         sys.modules[pkg_name] = pkg
         setattr(sys.modules["zyngine"], "ctrldev_user", pkg)
 
+    # The packages of the optional DrivenByMoss drivers (zynthian_ctrldev_dbm_*)
+    DBM_PACKAGES = ("drivenbymoss", "dbm_host")
+
+    @classmethod
+    def log_driver_import_error(cls, module_name, e, reported):
+        """Log why a driver module couldn't be imported. A missing DrivenByMoss package (optional) is
+        one INFO line for all dbm drivers; a DrivenByMoss protocol mismatch is logged once by
+        dbm_zynthian itself. Other errors, also those inside an installed DrivenByMoss, are errors."""
+
+        if isinstance(e, ModuleNotFoundError) and e.name in cls.DBM_PACKAGES:
+            if "dbm_missing" not in reported:
+                reported.add("dbm_missing")
+                logging.info("DrivenByMoss drivers not loaded: drivenbymoss not installed")
+            logging.debug(f"Skipped ctrldev driver module '{module_name}' => {e}")
+        elif type(e).__name__ == "DbmProtocolError":
+            logging.debug(f"Skipped ctrldev driver module '{module_name}' => {e}")
+        else:
+            logging.error(f"Can't load ctrldev driver module '{module_name}' => {e}")
+
     def update_available_drivers(self, reload_modules=False):
         """Update map of available driver names"""
 
@@ -156,6 +175,7 @@ class zynthian_ctrldev_manager():
             self.driver_classes = {}
 
         self.setup_user_package()
+        reported = set()
 
         # Find and load new driver modules
         for dirname in self.ctrldev_dirnames:
@@ -177,7 +197,7 @@ class zynthian_ctrldev_manager():
                         if reload_modules:
                             module = importlib.reload(module)
                     except Exception as e:
-                        logging.error(f"Can't load ctrldev driver module '{module_name}' => {e}")
+                        self.log_driver_import_error(module_name, e, reported)
                         continue
                     try:
                         self.driver_classes[module_name] = getattr(module, module_name)

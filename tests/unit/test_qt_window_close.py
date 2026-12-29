@@ -1,0 +1,145 @@
+"""Closing the Qt UI's window exits as Admin > Exit (WindowCloseFilter: ZynUI.exit(101), so
+shutdown saves the last state); QGuiApplication.quit then closes the window and ends the event
+loop. The last state: shutdown saves it with the exit code as the reason, a start only loads it
+(ZynUI._start_task never saves)."""
+
+import os
+import subprocess
+import sys
+import textwrap
+from types import SimpleNamespace
+from unittest import mock
+
+import pytest
+
+pytest.importorskip("PySide6.QtCore")
+ui_mod = pytest.importorskip("zynqt.ui")
+
+ZynUI = ui_mod.ZynUI
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+# In a process of its own: a QGuiApplication (offscreen) with a window and the filter
+WINDOW_SCRIPT = textwrap.dedent("""
+    import tests.bootstrap  # noqa: F401  (first: the fakes of zyncore and the libraries)
+    import sys
+    from PySide6.QtCore import QTimer
+    from PySide6.QtGui import QGuiApplication, QWindow
+    from zynqt.ui import WindowCloseFilter
+
+    app = QGuiApplication(sys.argv)
+    app.setQuitOnLastWindowClosed(False)   # as zynthian_qt_main.main
+
+    class FakeUI:
+        exit_flag = False
+        codes = []
+
+        def exit(self, code):
+            self.codes.append(code)
+            self.exit_flag = True
+            QTimer.singleShot(0, QGuiApplication.quit)   # as ZynUI._do_exit after shutdown
+
+    ui = FakeUI()
+    win = QWindow()
+    win.installEventFilter(WindowCloseFilter(ui, win))
+    win.show()
+    closed = []
+    # The window manager's close (a spontaneous QCloseEvent): refused, zynthian exits
+    QTimer.singleShot(0, lambda: closed.append(win.close()))
+    QTimer.singleShot(5000, lambda: (print("TIMEOUT"), app.exit(3)))
+    code = app.exec()
+    print("first close", closed[0], "codes", ui.codes, "exec", code, "visible", win.isVisible())
+""")
+
+
+def test_window_close_exits_101_and_quit_ends_the_loop():
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen", PYTHONPATH=ROOT)
+    out = subprocess.run([sys.executable, "-c", WINDOW_SCRIPT], cwd=ROOT, env=env,
+                         capture_output=True, text=True, timeout=60)
+    assert "TIMEOUT" not in out.stdout, out.stdout + out.stderr
+    # Refused (the window stays until the quit), one exit with 101, and quit() closed the window
+    # (exit_flag set: the filter lets it through) and ended exec with 0
+    assert "first close False codes [101] exec 0 visible False" in out.stdout, out.stdout + out.stderr
+
+
+def _event(kind):
+    ev = mock.Mock()
+    ev.type.return_value = kind
+    return ev
+
+
+def test_filter_lets_the_close_through_while_exiting():
+    from PySide6.QtCore import QEvent
+    from PySide6.QtGui import QWindow
+    ui = mock.Mock(exit_flag=True)
+    f = ui_mod.WindowCloseFilter(ui)
+    window = mock.Mock(spec=QWindow)
+    ev = _event(QEvent.Close)
+    assert f.eventFilter(window, ev) is False
+    ev.ignore.assert_not_called()
+    ui.exit.assert_not_called()
+
+
+def test_filter_ignores_other_events():
+    from PySide6.QtCore import QEvent
+    from PySide6.QtGui import QWindow
+    ui = mock.Mock(exit_flag=False)
+    f = ui_mod.WindowCloseFilter(ui)
+    assert f.eventFilter(mock.Mock(spec=QWindow), _event(QEvent.KeyPress)) is False
+    ui.exit.assert_not_called()
+
+
+def test_shutdown_saves_the_last_state_with_the_exit_code(monkeypatch):
+    ui = mock.MagicMock(_shut_down=False, exit_code=101, _osc_server=None, _cuia_thread=None)
+    action = mock.Mock()
+    monkeypatch.setattr(ui_mod.zynthian_admin_settings, "last_state_action", action)
+    monkeypatch.setattr(ui_mod.zynsigman, "stop", lambda: None)
+    ZynUI.shutdown(ui, save_state=True)
+    action.assert_called_once_with(ui.state_manager, "exit code 101")
+    ui.state_manager.stop.assert_called_once()
+
+
+def test_shutdown_after_an_error_keeps_the_last_state(monkeypatch):
+    ui = mock.MagicMock(_shut_down=False, exit_code=1, _osc_server=None, _cuia_thread=None)
+    action = mock.Mock()
+    monkeypatch.setattr(ui_mod.zynthian_admin_settings, "last_state_action", action)
+    monkeypatch.setattr(ui_mod.zynsigman, "stop", lambda: None)
+    ZynUI.shutdown(ui, save_state=False)
+    action.assert_not_called()
+
+
+@pytest.mark.parametrize("restore, last, default, expect", [
+    (True, True, None, "start: loaded the last state"),
+    (True, False, True, "start: loaded the default snapshot"),
+    (False, None, True, "start: loaded the default snapshot"),
+    (True, False, False, "start: no snapshot loaded"),
+])
+def test_start_loads_never_saves(monkeypatch, caplog, restore, last, default, expect):
+    from zyngui import zynthian_gui_config
+    monkeypatch.setattr(zynthian_gui_config, "restore_last_state", restore)
+    monkeypatch.setattr(ui_mod.zynautoconnect, "request_audio_connect", lambda: None)
+    monkeypatch.setattr(ui_mod.zynautoconnect, "request_midi_connect", lambda: None)
+    monkeypatch.setattr(ui_mod.zynthian_lv2, "preload_world", lambda busy=None: None)
+    sm = mock.Mock(busy=False, last_state_snapshot_fpath="/s/last_state.zss",
+                   default_snapshot_fpath="/s/default.zss")
+    sm.load_last_state_snapshot.return_value = last
+    sm.load_default_snapshot.return_value = default
+    ui = SimpleNamespace(state_manager=sm, _startFinished=mock.Mock())
+    with caplog.at_level("INFO"):
+        ZynUI._start_task(ui)
+    assert expect in caplog.text
+    sm.save_last_state_snapshot.assert_not_called()
+    sm.delete_last_state_snapshot.assert_not_called()
+    assert sm.load_last_state_snapshot.called == restore
+    ui._startFinished.emit.assert_called_once_with(bool(last or default))
+
+
+def test_last_state_action_reasons(monkeypatch):
+    from zyngui import zynthian_admin_settings, zynthian_gui_config
+    sm = mock.Mock()
+    monkeypatch.setattr(zynthian_gui_config, "restore_last_state", True)
+    zynthian_admin_settings.last_state_action(sm, "exit code 101")
+    sm.save_last_state_snapshot.assert_called_once_with("exit code 101")
+    monkeypatch.setattr(zynthian_gui_config, "restore_last_state", False)
+    zynthian_admin_settings.last_state_action(sm, "exit code 0")
+    sm.delete_last_state_snapshot.assert_called_once()
+    assert "exit code 0" in sm.delete_last_state_snapshot.call_args[0][0]

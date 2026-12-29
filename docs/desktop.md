@@ -49,8 +49,11 @@ desktop/run_checkout.sh --native checkout    # the libraries this checkout built
 desktop/run_checkout.sh --help
 ```
 
-Stop it with Ctrl+C or the UI's Power > Exit: zynthian saves its state (last_state) and stops its
-engines.
+Stop it with Ctrl+C, the UI's Power > Exit or by closing its window (Qt UI: as Exit, status 101):
+zynthian saves its state (last_state) and stops its engines. The log (ZYNTHIAN_LOG_LEVEL=20) has a
+`last state:` line for every save or delete, with the reason (exit code, before clean all, before
+loading a snapshot), and a `start:` line saying what a start loaded (the last state, the default
+snapshot or none). A crash (status 1) keeps the last state as recovery.zss instead.
 
 **Screen scaling keys** (Qt UI): Ctrl+Plus (or Ctrl+=, the keypad's +) and Ctrl+Minus make the
 whole UI a step larger or smaller, laid out again as on a screen with larger or smaller pixels;

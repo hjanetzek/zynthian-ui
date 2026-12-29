@@ -3399,6 +3399,27 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         self.show_help(str(params[0]) if params else None)
 
 
+class WindowCloseFilter(QObject):
+    """On the window: closing it (the window manager's close button or Alt+F4: X11
+    WM_DELETE_WINDOW, Wayland xdg_toplevel close) exits zynthian as Admin > Exit does (101: the last state saved, the engines
+    stopped). Qt's quit on the last window closed ended the event loop without ZynUI.shutdown
+    (exit status 0, the last state of the previous exit loaded at the next start). The window
+    stays open until the application quits: QGuiApplication.quit asks the windows to close and
+    stops quitting if one refuses, so once zynthian exits (exit_flag) the close goes through."""
+
+    def __init__(self, ui, parent=None):
+        super().__init__(parent)
+        self.ui = ui
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Close and isinstance(obj, QWindow) and not self.ui.exit_flag:
+            event.ignore()
+            logging.info("The window was closed: exiting zynthian (101)")
+            self.ui.exit(101)
+            return True
+        return False
+
+
 class UserActivityFilter(QObject):
     """On the window: touches, clicks, wheel and keys count as user activity (power save); while
     the screen is blank, a touch only wakes it"""

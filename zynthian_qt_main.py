@@ -113,7 +113,7 @@ LAUNCH_THEME = os.environ.get("ZYNTHIAN_QT_THEME")
 zynthian_gui_config.init_zyncore()
 
 from zynqt.keyboard import KeyBindingFilter, load_bindings
-from zynqt.ui import UserActivityFilter, ZynUI
+from zynqt.ui import UserActivityFilter, WindowCloseFilter, ZynUI
 from zynqt.models.mixer import MixerModel, MixerMeters
 from zynqt.models.organelle import OledDisplay
 from zynqt import theme as zyntheme
@@ -335,7 +335,10 @@ class QmlFrontend:
         # Installed last, so it sees the keys first: user activity for power save
         activity_filter = UserActivityFilter(self.ui, root)
         root.installEventFilter(activity_filter)
-        self.filters = [key_filter, activity_filter]
+        # Closing the window exits as Admin > Exit (101), the last state saved
+        close_filter = WindowCloseFilter(self.ui, root)
+        root.installEventFilter(close_filter)
+        self.filters = [key_filter, activity_filter, close_filter]
         if os.environ.get("ZYNTHIAN_QT_TIMING") == "1":
             self.timing = add_switch_timing(self.ui, root)
         if os.environ.get("ZYNTHIAN_QT_SCALE_AUDIT"):
@@ -378,16 +381,11 @@ class QmlFrontend:
         """Replace the QML UI with one in theme_name, then call done(); on a QML error the UI
         restarts (RESTART_UI: the setting is saved by then, a start loads it)"""
         logging.info(f"Switching the Qt theme: {self.ui.theme_name} -> {theme_name or zyntheme.DEFAULT}")
-        app = QGuiApplication.instance()
-        # No window for a moment: that mustn't end the application
-        quit_on_close = app.quitOnLastWindowClosed()
-        app.setQuitOnLastWindowClosed(False)
+        # No window for a moment: that doesn't end the application (quitOnLastWindowClosed is off,
+        # main())
 
         def load():
-            try:
-                root = self.load(theme_name)
-            finally:
-                app.setQuitOnLastWindowClosed(quit_on_close)
+            root = self.load(theme_name)
             if root is None:
                 logging.error(f"Can't load the QML UI in theme {theme_name}: restarting the UI")
                 self.ui.exit(102)
@@ -407,6 +405,10 @@ def main():
         QQmlDebuggingEnabler.enableDebugging(True)
         logging.warning("QML debugging enabled (ZYNTHIAN_QT_QMLPREVIEW=1)")
     app = QGuiApplication(sys.argv)
+    # Only ZynUI.exit ends the event loop (after ZynUI.shutdown: the last state saved, the engines
+    # stopped), not the last window closed: closing the window goes through ZynUI.exit
+    # (WindowCloseFilter), and a theme switch has no window for a moment
+    app.setQuitOnLastWindowClosed(False)
     # Qt sets the C locale from the environment (setlocale(LC_ALL, "")). C libraries in this process
     # then format and parse numbers in it: with LC_NUMERIC=de_DE printf writes 0,5, and JSON from
     # libanton's anton_stats (the Anton engine's port routes) became invalid. Numbers in C: "C".

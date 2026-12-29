@@ -454,3 +454,17 @@ def test_a_lane_restart_holds_then_follows_the_new_curve_in_the_ring(world, mana
     manager.tick(100.01)
     (rec,) = e.take()
     assert rec[5] == pytest.approx(z.get_modulated_value(0.5))  # the new curve's value, not a mix
+
+
+def test_the_lead_covers_the_engines_period(monkeypatch):
+    """A record must be in the ring before the cycle holding its time starts: the lead is TIMED_LEAD, or one
+    period plus a tick when that's longer (256 frames at 48 kHz: 15.3 ms, 512: 20.7 ms)"""
+    import types
+    m = mod()
+    for frames, want in ((128, m.TIMED_LEAD), (256, 256 / 48000 + 0.01), (512, 512 / 48000 + 0.01), (1024, 1024 / 48000 + 0.01)):
+        monkeypatch.setattr(m, "_autoconnect", types.SimpleNamespace(get_jackd_blocksize=lambda f=frames: f,
+                                                                     get_jackd_samplerate=lambda: 48000))
+        assert m.timed_lead() == pytest.approx(want)
+    monkeypatch.setattr(m, "_autoconnect", types.SimpleNamespace(get_jackd_blocksize=lambda: None,
+                                                                 get_jackd_samplerate=lambda: 48000))
+    assert m.timed_lead() == m.TIMED_LEAD                          # (no JACK client: the fixed lead)

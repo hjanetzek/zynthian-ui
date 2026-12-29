@@ -45,6 +45,28 @@ TICK_RATE = 100
 # needs to arrive before it starts (one tick plus the delivery jitter). Other sources (MIDI CC) go
 # as soon as possible.
 TIMED_LEAD = 0.015
+# The lead also covers the engine's period: an engine reads its ring at a cycle's start for the whole
+# cycle, so a record must be in the ring before the cycle holding its time starts: at least one period
+# plus a tick (the tick's own delay and jitter) ahead. 15 ms covers periods up to 256 frames at 48 kHz;
+# at 512 frames (the longest tested) the lead is 20.7 ms, at 1024 31.3 ms (docs/oscairn.md "Modulation":
+# records late at 512 and 1024 frames with a fixed 15 ms).
+TIMED_LEAD_MARGIN = 1.0 / TICK_RATE
+
+
+_autoconnect = None
+
+
+def timed_lead():
+    """The timed engines' lead now: TIMED_LEAD, or one JACK period plus TIMED_LEAD_MARGIN when longer"""
+    global _autoconnect
+    try:
+        if _autoconnect is None:
+            import zynautoconnect
+            _autoconnect = zynautoconnect
+        period = _autoconnect.get_jackd_blocksize() / _autoconnect.get_jackd_samplerate()
+    except Exception:
+        return TIMED_LEAD
+    return max(TIMED_LEAD, period + TIMED_LEAD_MARGIN)
 
 MODES = ("modulate", "set")
 CURVES = ("linear", "exp", "log")
@@ -3611,7 +3633,7 @@ class ModulationManager:
         self.stats["ticks"] += 1
         sources = self.sources
         owned = self._r_owned      # the renderer writes these through their rings: one writer
-        ahead = now + TIMED_LEAD    # timed engines: when this tick's values take effect
+        ahead = now + timed_lead()  # timed engines: when this tick's values take effect
         offsets = {}    # key => [zctrl, offset, lo, hi, timed (all its sources known for ahead)]
         scales = {}     # source id => its modulation chain's amount, None: held (once per tick)
         for b in self.bindings:

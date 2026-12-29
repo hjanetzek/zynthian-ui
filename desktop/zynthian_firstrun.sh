@@ -9,6 +9,11 @@
 # configuration and may start first: zynthian-webconf, a kiosk session's first-run service.
 #
 #   desktop/zynthian_firstrun.sh     (installed: zynthian --setup-dirs)
+#   desktop/zynthian_firstrun.sh --kit KIT [-n] [--envars FILE]
+#       then a zynthian kit's hardware settings (zynthian-sys' config/zynthian_envars_<KIT>.sh, or
+#       that file's path) into the user's zynthian_envars.sh: zynthian_kit_envars.sh, under the
+#       first run's lock. With --envars FILE only into FILE (no first run of the user's
+#       directories); -n: dry run of the merge. For a distribution's kit tool (Arch's zynthian-kit)
 #
 # Idempotent and safe to call concurrently: one caller at a time (a lock in
 # ZYNTHIAN_CONFIG_DIR), the others wait and then find the directories made. zynthian_envars.sh is
@@ -19,7 +24,30 @@
 #   ZYNTHIAN_FIRSTRUN_LOCK_TIMEOUT  seconds to wait for another first run (default 120)
 #******************************************************************************
 
-source "$(dirname "${BASH_SOURCE[0]}")/zynthian_desktop_env.sh"
+kit='' kit_args=() envars_only=0
+while (($#)); do
+	case $1 in
+	--kit) [ -n "${2:-}" ] || { echo "zynthian first run: --kit needs a kit" >&2; exit 2; }; kit=$2; shift ;;
+	--kit=*) kit=${1#--kit=} ;;
+	--envars) [ -n "${2:-}" ] || { echo "zynthian first run: --envars needs a file" >&2; exit 2; }
+		kit_args+=(--envars "$2"); envars_only=1; shift ;;
+	--envars=*) kit_args+=("$1"); envars_only=1 ;;
+	-n | --dry-run) kit_args+=(-n) ;;
+	*) echo "zynthian first run: unknown argument '$1' (--kit KIT [-n] [--envars FILE])" >&2; exit 2 ;;
+	esac
+	shift
+done
+if [ -z "$kit" ] && ((${#kit_args[@]})); then
+	echo "zynthian first run: --envars and -n go with --kit KIT" >&2
+	exit 2
+fi
+desktop_dir=$(dirname "${BASH_SOURCE[0]}")
+# Only a file: no first run
+if [ $envars_only = 1 ]; then
+	exec "$desktop_dir/zynthian_kit_envars.sh" "${kit_args[@]}" "$kit"
+fi
+
+source "$desktop_dir/zynthian_desktop_env.sh"
 
 mkdir -p "$ZYNTHIAN_CONFIG_DIR" || exit 1
 
@@ -38,3 +66,8 @@ fi
 # Every setup, older ones too: the LV2 plugin info and presets caches (jalv/), user and
 # external zynthian widgets (LV2 bundles, on LV2_PATH)
 mkdir -p "$ZYNTHIAN_CONFIG_DIR/jalv" "$ZYNTHIAN_PLUGINS_DIR/lv2-widgets"
+
+# The kit's hardware settings, while this first run still holds the lock
+if [ -n "$kit" ]; then
+	"$desktop_dir/zynthian_kit_envars.sh" "${kit_args[@]}" "$kit" || exit
+fi

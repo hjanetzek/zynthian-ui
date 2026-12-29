@@ -2384,9 +2384,7 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         i, ticks = int(params[0]), int(params[1])
         if not (0 <= i < 4 and ticks):
             return
-        # (GridHost.turn checks the ring is on its view; the parts' queue doesn't need the view)
-        host.parts.turn("ring", i, ticks, False, None)
-        host.flush()
+        host.post_ring(i, ticks)            # (not checked against the view: the arc may be hidden here)
 
     # (a chain's special mode: back, learn and select are its encoders / keys 1-3; on the arc page the
     # four turn the rings)

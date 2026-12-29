@@ -369,9 +369,16 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         try:
             if zynthian_gui_config.restore_last_state:
                 loaded = sm.load_last_state_snapshot()
+                if loaded:
+                    logging.info(f"start: loaded the last state ({sm.last_state_snapshot_fpath})")
             if not loaded:
                 loaded = sm.load_default_snapshot()
+                if loaded:
+                    logging.info(f"start: loaded the default snapshot ({sm.default_snapshot_fpath})")
             if not loaded:
+                logging.info("start: no snapshot loaded (restore last state "
+                             f"{'on' if zynthian_gui_config.restore_last_state else 'off'}, "
+                             "no last state / default snapshot or it failed)")
                 sm.init_midi()
                 sm.init_midi_services()
             zynautoconnect.request_audio_connect()
@@ -443,7 +450,7 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         # SIGTERM): the next start restores this state
         if save_state:
             try:
-                zynthian_admin_settings.last_state_action(self.state_manager)
+                zynthian_admin_settings.last_state_action(self.state_manager, f"exit code {self.exit_code}")
             except Exception as e:
                 logging.warning(f"last state: {e}")
         self.bridge.stop()
@@ -3027,7 +3034,7 @@ class ZynUI(QObject, zynthian_websocket_feedback):
 
     def cuia_last_state_action(self, params=None):
         """Save the state for the next start, or delete it (admin: restore last state)"""
-        zynthian_admin_settings.last_state_action(self.state_manager)
+        zynthian_admin_settings.last_state_action(self.state_manager, "CUIA LAST_STATE_ACTION")
 
     def cuia_zs3_next(self, params=None):
         """The next ZS3; params[0] true: from the last back to the first"""
@@ -3041,7 +3048,7 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         def clean_all():
             sm = self.state_manager
             if self.chain_manager.get_chain_count() > 1:
-                sm.save_last_state_snapshot()
+                sm.save_last_state_snapshot("before clean all")
             sm.clean_all()
             self.show_screen_reset("mixer")
         if params and str(params[0]).upper() == "CONFIRM":
@@ -3172,7 +3179,7 @@ class ZynUI(QObject, zynthian_websocket_feedback):
             sm.start_busy("power", f"{verb}...")
 
             def task():
-                zynthian_admin_settings.last_state_action(sm)
+                zynthian_admin_settings.last_state_action(sm, action)
                 return pc.logind_power(action)
 
             def done(error):

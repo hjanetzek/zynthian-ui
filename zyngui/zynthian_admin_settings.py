@@ -25,12 +25,13 @@ from zyngine import zynthian_ctrl_paging
 from zyngui import zynthian_gui_config, zynthian_ui_scale
 
 
-def last_state_action(state_manager):
-    """Save the state for the next start (restore last state enabled), else delete the saved one"""
+def last_state_action(state_manager, reason=None):
+    """Save the state for the next start (restore last state enabled), else delete the saved one;
+    reason: why, for the log"""
     if zynthian_gui_config.restore_last_state:
-        state_manager.save_last_state_snapshot()
+        state_manager.save_last_state_snapshot(reason)
     else:
-        state_manager.delete_last_state_snapshot()
+        state_manager.delete_last_state_snapshot(f"restore last state off; {reason or 'no reason given'}")
 
 
 def toggle_prog_change_zs3():

@@ -54,7 +54,7 @@ class MainMenu(SelectorScreen):
         def clean_chains():
             sm = self.state_manager
             if self.chain_manager.get_chain_count() > 1:
-                sm.save_last_state_snapshot()
+                sm.save_last_state_snapshot("before clean chains")
             sm.clean_chains()
             self.ui.show_screen_reset("mixer")
         self.ui.confirm("Remove all chains?", clean_chains)

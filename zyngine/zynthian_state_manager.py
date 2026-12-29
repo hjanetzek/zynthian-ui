@@ -1577,14 +1577,18 @@ class zynthian_state_manager:
         if isfile(self.default_snapshot_fpath):
             return self.load_snapshot(self.default_snapshot_fpath)
 
-    def save_last_state_snapshot(self):
+    def save_last_state_snapshot(self, reason=None):
+        """Save the state for the next start; reason: why, for the log"""
+        logging.info(f"last state: saving {self.last_state_snapshot_fpath} ({reason or 'no reason given'})")
         self.save_snapshot(self.last_state_snapshot_fpath)
 
     def load_last_state_snapshot(self):
         if isfile(self.last_state_snapshot_fpath):
             return self.load_snapshot(self.last_state_snapshot_fpath)
 
-    def delete_last_state_snapshot(self):
+    def delete_last_state_snapshot(self, reason=None):
+        if isfile(self.last_state_snapshot_fpath):
+            logging.info(f"last state: deleting {self.last_state_snapshot_fpath} ({reason or 'no reason given'})")
         try:
             os.remove(self.last_state_snapshot_fpath)
         except:
@@ -2955,7 +2959,7 @@ class zynthian_state_manager:
         if not zynconf.is_service_active("vncserver1"):
             # Save state and stop engines
             if self.chain_manager.get_chain_count() > 1:
-                self.save_last_state_snapshot()
+                self.save_last_state_snapshot("VNC engines on")
                 restore_state = True
             else:
                 restore_state = False
@@ -3003,7 +3007,7 @@ class zynthian_state_manager:
         if zynconf.is_service_active("vncserver1"):
             # Save state and stop engines
             if len(self.chain_manager.processors) > 0:
-                self.save_last_state_snapshot()
+                self.save_last_state_snapshot("VNC engines off")
                 restore_state = True
             else:
                 restore_state = False

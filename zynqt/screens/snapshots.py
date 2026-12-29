@@ -224,7 +224,7 @@ class Snapshots(SelectorScreen):
 
     def _save_last_state(self, fpath):
         if self.files.is_not_empty_snapshot() and fpath != self.state_manager.last_state_snapshot_fpath:
-            self.state_manager.save_last_state_snapshot()
+            self.state_manager.save_last_state_snapshot(f"before loading {os.path.basename(fpath)}")
 
     def load(self, fpath, load_sequences=True, merge=False, load_chains=True):
         sm = self.state_manager

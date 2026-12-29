@@ -51,8 +51,9 @@ arc needs ease-mpe installed: the engine's grid host), in remote mode the other 
   back, learn and select are the engine's encoders and keys 1-3 (`CHAIN_ENC n,d`, `CHAIN_KEY n,z`, the
   keys pushed and let go, not timed; norns: E1-E3, K1-K3); layer does nothing (yet).
 - Pages, S3 held + select cycles them:
-  - "screen": the engine's screen (a display list, drawn sharp at any size), the arc's rings in the
-    corners, ring n by encoder n (0 top left, 1 bottom left, 2 top right, 3 bottom right);
+  - "screen": the engine's screen maximized (a display list, drawn sharp at any size);
+  - "screen+arc": the screen with the arc's rings in the corners, ring n by encoder n (0 top left,
+    1 bottom left, 2 top right, 3 bottom right); the encoders as on "screen";
   - "arc": the four rings 2 x 2, large; the four encoders turn them (`ARC_RING i,ticks`, 16 ticks a
     detent, 1024 a turn).
 

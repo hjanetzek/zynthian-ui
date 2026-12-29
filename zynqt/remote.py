@@ -30,7 +30,9 @@ from zyngui import zynthian_norns_dlist as ndl
 ENV = "ZYNTHIAN_REMOTE_HOST"
 DEFAULT_PORT = 8370
 STREAMS = ("screen_state", "chain_screen", "arc_state")
-PAGES = ("screen", "arc")       # a chain mode's pages (S3 + select cycles them)
+# a chain mode's pages (S3 + select cycles them): its screen maximized, the screen with the arc's rings
+# around it, the rings large
+PAGES = ("screen", "screen+arc", "arc")
 # the faces display lists name ("ND" format: norns' fonts, where the norns package puts them)
 DLIST_FONTS = "/usr/share/norns/resources"
 TOGGLE = "remote_toggle"

@@ -2,9 +2,10 @@ import QtQuick
 import ZynRemote 1.0
 
 // Remote mode (zynqt/remote.py): this kit controls another zynthian; its screen's list, a bar on top.
-// A chain's special mode (S2, e.g. a norns chain active there): the "screen" page its screen with the arc's rings in
-// the corners beside the encoders (ring n by encoder n: 0 top left (layer), 1 bottom left (back), 2 top
-// right (learn), 3 bottom right (select), as the V4 kit's), the "arc" page the rings 2 x 2, large
+// A chain's special mode (S2, e.g. a norns chain): the "screen" page its screen maximized, "screen+arc"
+// the screen with the arc's rings in the corners beside the encoders (ring n by encoder n: 0 top left
+// (layer), 1 bottom left (back), 2 top right (learn), 3 bottom right (select), as the V4 kit's), "arc"
+// the rings 2 x 2, large
 Rectangle {
     id: surface
     color: "black"
@@ -13,7 +14,7 @@ Rectangle {
     readonly property real ringSize: Math.min(width * 0.24, (height - barH) * 0.48)
     readonly property bool modeScreen: link.chainMode && link.screenShown
     readonly property bool arcPage: link.chainMode && link.page === "arc"
-    readonly property bool arcShown: modeScreen && link.rings > 0 && !arcPage
+    readonly property bool arcShown: modeScreen && link.page === "screen+arc"
 
     // (taps don't fall through to the local screens)
     MouseArea { anchors.fill: parent }

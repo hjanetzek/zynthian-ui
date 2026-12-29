@@ -141,6 +141,10 @@ class EaseView(QObject):
         self._shown_chain = None    # the chain whose view is shown (its state in the instrument)
         self._modes_open = False    # the top bar lists the chain's modes (a long press on the toggle)
         self._overlay = False       # the overlay is on (the toggle)
+        # a remote surface controls this zynthian (REMOTE_SURFACE, docs/remote-surface.md): the overlay
+        # fills the whole window, on every screen
+        self._fullscreen = False
+        self._parts_saved = None    # the grid's other parts' settings before fullscreen hid them
         self._ticks = 0
         self._tick_timer = QTimer(self, interval=TICK_MS)
         self._tick_timer.timeout.connect(self._tick)
@@ -269,13 +273,27 @@ class EaseView(QObject):
 
     @Property(bool, notify=changed)
     def shown(self):
-        """The overlay shows: on, on a screen with the toggle, for an active chain with a view"""
-        return self._overlay and self.on_screen() and self.offered()
+        """The overlay shows: on, on a screen with the toggle, for an active chain with a view; with a
+        remote surface on every screen (fullscreen)"""
+        return (self._fullscreen or (self._overlay and self.on_screen())) and self.offered()
+
+    @Property(bool, notify=changed)
+    def fullscreen(self):
+        """The overlay fills the window (a remote surface controls this zynthian)"""
+        return self._fullscreen
+
+    def set_fullscreen(self, on):
+        """A remote surface came (on) or went: the active chain's view over the whole window"""
+        on = bool(on)
+        if on != self._fullscreen:
+            self._fullscreen = on
+            self._hide()                # (shown again: with or without the grid's other parts)
+            self.refresh()
 
     @Property(bool, notify=changed)
     def lowerHalf(self):
         """The overlay takes the screen's lower half (the sequencer screens: the pattern above)"""
-        return getattr(self.ui, "current_screen", None) in HALF_SCREENS
+        return not self._fullscreen and getattr(self.ui, "current_screen", None) in HALF_SCREENS
 
     @Property(str, notify=changed)
     def modeName(self):
@@ -310,13 +328,35 @@ class EaseView(QObject):
                 inst.from_dict(state)
             if mode == GRID:
                 bridge.apply({"surface": GRID, "grid_client": f"norns-{n}"})
+                self._grid_parts(bridge, inst)
             else:
                 bridge.set("surface", mode)
                 inst.apply_channel_mode(self.chain_manager.mpe_input_mode(chain), send_config=False)
         except Exception as e:
             logging.warning(f"ease-mpe: showing the chain's view: {e}")
-        bridge.set_grid(self.hosts.get(n) if mode == GRID and n is not None else None)
+        surface = self.hosts.get(n) if mode == GRID and n is not None else None
+        bridge.set_grid(surface)
+        if surface is not None:
+            # (the host shows the parts as the settings say: an attached host doesn't read them again)
+            s = getattr(inst, "settings", None)
+            show = getattr(surface.host, "set_show", None)
+            if s is not None and callable(show):
+                show(*(getattr(s, k, True) for k in self.GRID_PARTS))
         self._shown_chain = chain
+
+    GRID_PARTS = ("grid_screen", "grid_controls", "grid_arc")
+
+    def _grid_parts(self, bridge, inst):
+        """Fullscreen (a remote surface shows norns' screen, keys and arc): only the grid; after it the
+        parts as they were"""
+        settings = getattr(inst, "settings", None)
+        if self._fullscreen:
+            if self._parts_saved is None:
+                self._parts_saved = {k: getattr(settings, k, True) for k in self.GRID_PARTS}
+            bridge.apply({k: False for k in self.GRID_PARTS})
+        elif self._parts_saved is not None:
+            bridge.apply(self._parts_saved)
+            self._parts_saved = None
 
     @Slot()
     def refresh(self):

@@ -18,6 +18,10 @@ class FakeHost:
         self.visible = False
         self.ticks = 0
         self.closed = False
+        self.show = (True, True, True)
+
+    def set_show(self, display, controls, arc):
+        self.show = (display, controls, arc)
 
 
 class FakeBridge:
@@ -81,8 +85,8 @@ class FakeEaseBridge:
 
     def set(self, key, value):
         self.settings[key] = value
-        if key == "surface":
-            self.instrument.settings.surface = value
+        if key == "surface" or key.startswith("grid_"):
+            setattr(self.instrument.settings, key, value)
         return True
 
     def apply(self, values):
@@ -263,3 +267,24 @@ def test_a_norns_chain_offers_its_surface_then_the_midi_modes(view):
     assert v.instrument.channel_modes[-1] == {"mode": "channel", "channel": 1}
     v.set_mode("grid")
     assert b.grid is v.hosts[0] and b.settings["surface"] == "grid"
+
+
+def test_a_remote_surface_shows_the_grid_fullscreen_on_every_screen(view):
+    """REMOTE_SURFACE (a kit controlling this zynthian, zynqt/remote_feeds.py): the overlay fills the
+    window on every screen, never a half; it ends with the subscription"""
+    v, ui, cm, chains = view
+    ui.current_screen = "admin"                                 # (no toggle there)
+    v.set_fullscreen(True)
+    assert v.shown and v.fullscreen and v.bridge.grid is v.hosts[0]
+    parts = ("grid_screen", "grid_controls", "grid_arc")
+    assert [v.bridge.settings[k] for k in parts] == [False] * 3     # (only the grid: the kit shows the rest)
+    assert v.hosts[0].host.show == (False, False, False)
+    ui.current_screen = "pattern_editor"
+    v.refresh()
+    assert v.shown and not v.lowerHalf
+    v.set_fullscreen(False)
+    assert not v.shown and not v.fullscreen
+    v.toggle()                                                  # (the overlay again: its parts as before)
+    ui.current_screen = "chain_control"
+    v.refresh()
+    assert v.shown and [v.bridge.settings[k] for k in parts] == [True] * 3

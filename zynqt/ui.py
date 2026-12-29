@@ -48,6 +48,8 @@ from zynqt.models.note_view import NoteView
 from zynqt.bar_actions import BarActions
 from zynqt.mpe_input import MpeInput
 from zynqt.ease_view import EaseView
+from zynqt.remote_feeds import RemoteFeeds
+from zynqt.remote import RemoteLink, TOGGLE as REMOTE_TOGGLE
 from zynqt.keypad_leds import KeypadLeds, current_screen_switch, current_workflow
 from zynqt import layout as zynlayout
 from zynqt.hw_input import HwInput, list_step
@@ -345,6 +347,10 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         self._zynpotPending.connect(self._take_zynpots)
         # The websocket API (zyngui.zynthian_websocket): started with start()
         self.websocket_setup()
+        # What a remote surface draws (norns screen, arc), and its fullscreen grid (zynqt/remote_feeds.py)
+        self.remote_feeds = RemoteFeeds(self, self)
+        # Remote mode: this kit controls another zynthian (ZYNTHIAN_REMOTE_HOST, zynqt/remote.py)
+        self.remote_link = RemoteLink(self, self)
         self._ws_watch = ScreenStateWatch(self, self.cb_screen_state_full)
         self._ws_keys = WebsocketKeys(self)
 
@@ -477,6 +483,8 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         # First: no zyncore callbacks into Python while shutting down
         self.hw_input.stop()
         self.ease_view.close()      # (the norns surfaces' claims let go)
+        self.remote_feeds.stop()
+        self.remote_link.stop()
         # No autosave while stopping (it would race the last state's save and the engines' stop)
         self.state_manager.autosave.stop()
         # As the Tk admin's last_state_action, but on every exit (the kiosk session ends with
@@ -995,6 +1003,11 @@ class ZynUI(QObject, zynthian_websocket_feedback):
     def ease(self):
         """The ease-mpe view of the active chain (zynqt.ease_view)"""
         return self.ease_view
+
+    @Property(QObject, constant=True)
+    def remote(self):
+        """Remote mode: the link to the zynthian this kit controls (zynqt.remote)"""
+        return self.remote_link
 
     @Property(QObject, constant=True)
     def barActions(self):
@@ -2162,7 +2175,13 @@ class ZynUI(QObject, zynthian_websocket_feedback):
 
     @Slot()
     def _take_zynpots(self):
-        """The kit's encoders (HwInput): the deltas since the last call, to the current screen"""
+        """The kit's encoders (HwInput): the deltas since the last call, to the current screen; in
+        remote mode to the other zynthian"""
+        link = getattr(self, "remote_link", None)     # (None: screens' tests drive this alone)
+        if link is not None and link.on:
+            for i, d in self.hw_input.take_pot_deltas():
+                link.send_cuia("ZYNPOT", [i, d])
+            return
         for i, d in self.hw_input.take_pot_deltas():
             try:
                 self.cuia__zynpot([i, d])
@@ -2244,6 +2263,9 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         """Switch i pressed for t (S/B/L): the standard four switches, else the custom switch
         actions of the wiring configuration (as zynthian_gui.custom_switch_ui_action)"""
         i, t = int(params[0]), str(params[1]).upper()
+        link = getattr(self, "remote_link", None)
+        if link is not None and link.on and self.remote_switch(i, t):
+            return
         taken = getattr(self, "_pushes_taken", {})
         if i in taken and t in ("S", "B", "L"):
             # a V5 knob's push held a momentary controller: no switch action
@@ -2293,6 +2315,40 @@ class ZynUI(QObject, zynthian_websocket_feedback):
             parts = cuia.split(" ", 1)
             params = self.state_manager.parse_cuia_params(parts[1]) if len(parts) > 1 else []
             self._run_cuia(parts[0], list(params or []))
+
+    def remote_switch(self, i, t):
+        """Remote mode (zynqt/remote.py): switch i's event to the other zynthian. The four standard
+        switches as ZYNSWITCH i,t (short, bold, long); a custom switch as the CUIA it is configured
+        to (its push action, or its S / B / L one), except REMOTE_TOGGLE, which stays here (False:
+        run it here)"""
+        if i < 4:
+            if t in ("S", "B", "L"):
+                self.remote_link.send_cuia("ZYNSWITCH", [i, t])
+            return True
+        cuia = None
+        push = self._push_action(i)
+        if push:                        # (each push, the held one's repeats too; the release nothing)
+            cuia = push if t == "P" else None
+        else:
+            try:
+                config = zynthian_gui_config.custom_switch_ui_actions[i - 4] or {}
+            except IndexError:
+                config = {}
+            if t in ("S", "B", "L"):
+                cuia = (self.alt_mode and config.get("A" + t)) or config.get(t)
+        if not cuia:
+            return True
+        parts = str(cuia).split(" ", 1)
+        if parts[0].lower() == REMOTE_TOGGLE:
+            return False
+        params = self.state_manager.parse_cuia_params(parts[1]) if len(parts) > 1 else []
+        self.remote_link.send_cuia(parts[0], list(params or []))
+        return True
+
+    def cuia_remote_toggle(self, params=None):
+        """Remote mode on / off: this kit controls the zynthian of ZYNTHIAN_REMOTE_HOST (zynqt/remote.py)"""
+        if not self.remote_link.toggle():
+            self.show_info("Remote mode: no other zynthian set (ZYNTHIAN_REMOTE_HOST)")
 
     def zynswitch_disable_autolong(self):
         self.zynswitch_autolong_disabled = True

@@ -261,15 +261,17 @@ Window {
         // The active chain's ease-mpe surface (zyn.ease, zynqt/ease_view.py; the top bar's toggle):
         // an overlay over the screen, under the bars (the screen's top bar, the transport and
         // recording stay); on the sequencer screens its lower half, the pattern above. Daw layout,
-        // with ease-mpe installed
+        // with ease-mpe installed. With a remote surface (REMOTE_SURFACE) the whole window, over the bars
         Loader {
             id: easeOverlay
             objectName: "easeOverlay"
-            readonly property real areaTop: screens.y + (zyn.ease.lowerHalf ? Math.round(screens.height / 2) : 0)
-            x: screens.x
+            readonly property bool full: zyn.ease.fullscreen
+            readonly property real areaTop: full ? 0 : screens.y + (zyn.ease.lowerHalf ? Math.round(screens.height / 2) : 0)
+            x: full ? 0 : screens.x
             y: areaTop
-            width: screens.width
-            height: screens.y + screens.height - areaTop
+            z: full ? 100 : 0
+            width: full ? ui.width : screens.width
+            height: full ? ui.height - areaTop : screens.y + screens.height - areaTop
             // (kept loaded once the bridge exists, only hidden: creating ease-mpe's EaseView costs
             // 200-300 ms on the Duet; hidden, EaseChainView's EaseView is inactive: no play, no input)
             active: root.layoutMode === "daw" && zyn.ease.available && zyn.ease.bridge !== null
@@ -513,6 +515,16 @@ Window {
             visible: !!zyn.status.powerSave
             color: "black"
             MouseArea { anchors.fill: parent; onWheel: (wheel) => wheel.accepted = true }
+        }
+
+        // Remote mode (zyn.remote, zynqt/remote.py): this kit controls another zynthian; what that one
+        // shows of its active chain covers the local screens (under the power save black)
+        Loader {
+            anchors.fill: parent
+            z: 99
+            active: zyn.remote.on
+            visible: active
+            source: "RemoteSurface.qml"
         }
     }
 

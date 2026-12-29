@@ -447,6 +447,8 @@ def main():
     # The Python fallback for Electra presets' Lua widgets (zynqt/anton_widget.py)
     from zynqt import anton_widget
     anton_widget.register_qml()
+    from zynqt import remote as zyn_remote      # (remote mode's norns screen and arc rings)
+    zyn_remote.register_qml()
     # Rotation of the whole UI in QML (Main.qml), for displays nobody rotates (eglfs on KMS)
     try:
         ui_rotation = int(os.environ.get("ZYNTHIAN_UI_ROTATION", "0") or 0) % 360

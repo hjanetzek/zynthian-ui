@@ -1215,12 +1215,8 @@ class zynthian_state_manager:
 
             # JSON Encode
             json = JSONEncoder().encode(state)
-            with open(fpath, "w") as fh:
-                logging.info(f"Saving snapshot {fpath} ...")
-                # logging.debug(f"Snapshot JSON Data =>\n{json}")
-                fh.write(json)
-                fh.flush()
-                os.fsync(fh.fileno())
+            logging.info(f"Saving snapshot {fpath} ...")
+            self.write_snapshot_file(fpath, json)
         except Exception as e:
             logging.exception(traceback.format_exc())
             logging.error("Can't export chain file '%s': %s" % (fpath, e))
@@ -1257,12 +1253,8 @@ class zynthian_state_manager:
                 state = {**state, **extra_data}
             # JSON Encode
             json = JSONEncoder().encode(state)
-            with open(fpath, "w") as fh:
-                logging.info(f"Saving snapshot {fpath} ...")
-                # logging.debug(f"Snapshot JSON Data =>\n{json}")
-                fh.write(json)
-                fh.flush()
-                os.fsync(fh.fileno())
+            logging.info(f"Saving snapshot {fpath} ...")
+            self.write_snapshot_file(fpath, json)
         except Exception as e:
             logging.exception(traceback.format_exc())
             logging.error("Can't save snapshot file '%s': %s" % (fpath, e))
@@ -1276,6 +1268,35 @@ class zynthian_state_manager:
 
         self.end_busy("save snapshot")
         return True
+
+    @staticmethod
+    def write_snapshot_file(fpath, data):
+        """Write a snapshot file atomically: a temporary file in the same directory, synced, then
+        renamed over fpath. A crash or power loss while writing leaves the previous file whole
+        (writing in place truncates it first)."""
+        dpath = dirname(fpath) or "."
+        tmp_fpath = join(dpath, f".{basename(fpath)}.tmp")
+        try:
+            with open(tmp_fpath, "w") as fh:
+                fh.write(data)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_fpath, fpath)
+        except BaseException:
+            try:
+                os.remove(tmp_fpath)
+            except OSError:
+                pass
+            raise
+        # The rename itself on disk
+        try:
+            dfd = os.open(dpath, os.O_RDONLY)
+            try:
+                os.fsync(dfd)
+            finally:
+                os.close(dfd)
+        except OSError:
+            pass
 
     def load_snapshot(self, fpath, load_chains=True, load_sequences=True, merge=False):
         """Loads a snapshot from file

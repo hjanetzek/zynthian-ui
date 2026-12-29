@@ -239,6 +239,7 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         self.exit_flag = False
         self._shut_down = False
         self._started = False
+        self._recovery_fpath = None   # the autosave of an unclean exit, offered once started
         self._busy = False
         self._busy_message = ""
         self._busy_progress = None
@@ -366,7 +367,10 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         sm = self.state_manager
         sm.start_busy("ui startup")
         loaded = False
+        recovery = None
         try:
+            # Before the load: after an unclean exit, its autosave kept to offer (_start_finished)
+            recovery = sm.autosave.begin_session()
             if zynthian_gui_config.restore_last_state:
                 loaded = sm.load_last_state_snapshot()
                 if loaded:
@@ -391,6 +395,8 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         # background once zynthian is idle (a snapshot load builds it itself), so the first
         # plugin added doesn't wait for it (zynthian_lv2.get_world)
         zynthian_lv2.preload_world(busy=lambda: bool(sm.busy))
+        self._recovery_fpath = recovery
+        sm.autosave.start()
         self._startFinished.emit(bool(loaded))
 
     @Slot(bool)
@@ -408,6 +414,27 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         # As zynthian_gui: without a snapshot, start by adding a chain
         if not snapshot_loaded:
             self.cuia_add_chain()
+        recovery = self._recovery_fpath
+        if recovery:
+            self._recovery_fpath = None
+            self.offer_recovery(recovery)
+
+    def offer_recovery(self, fpath):
+        """After an unclean exit with unsaved changes: offer its autosave (not loaded unasked: it
+        may be what crashed)"""
+        autosave = self.state_manager.autosave
+        text = autosave.recovery_text(fpath)
+        logging.info(f"recovery: offering {fpath} ({text})")
+
+        def done(state):
+            if state is None:
+                self.show_info("Failed to load the autosave")
+            self.show_screen_reset("mixer")
+
+        def yes():
+            self.run_background(lambda: autosave.recover(fpath), done)
+
+        self.confirm(text, yes, lambda: autosave.decline(fpath))
 
     @gui_thread
     def exit(self, code=0):
@@ -446,11 +473,16 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         # First: no zyncore callbacks into Python while shutting down
         self.hw_input.stop()
         self.ease_view.close()      # (the norns surfaces' claims let go)
+        # No autosave while stopping (it would race the last state's save and the engines' stop)
+        self.state_manager.autosave.stop()
         # As the Tk admin's last_state_action, but on every exit (the kiosk session ends with
-        # SIGTERM): the next start restores this state
+        # SIGTERM): the next start restores this state. Saved: a clean exit, no autosave to recover
+        # (save_state False, the UI failed: the session counts as ended uncleanly, its autosave
+        # offered at the next start)
         if save_state:
             try:
-                zynthian_admin_settings.last_state_action(self.state_manager, f"exit code {self.exit_code}")
+                if zynthian_admin_settings.last_state_action(self.state_manager, f"exit code {self.exit_code}") is not False:
+                    self.state_manager.autosave.end_session()
             except Exception as e:
                 logging.warning(f"last state: {e}")
         self.bridge.stop()

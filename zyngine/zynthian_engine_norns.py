@@ -39,6 +39,7 @@ The most chains (the server's outputs) is fixed when the server starts: ZYNTHIAN
 """
 
 import os
+import re
 import math
 import signal
 import subprocess
@@ -194,6 +195,15 @@ class zynthian_engine_norns(zynthian_engine):
             # zynthian's recordings and audio files in norns' dust/audio (its scripts' file pickers start there)
             "NORNS_AUDIO_LINKS": f"capture={self.my_data_dir}/capture:files={self.my_data_dir}/files",
         })
+        # The chain's mods (NORNS_MODS: norns-ease b202f8f9): its own list, the home's shared one to begin
+        # with; SYSTEM > MODS in this norns saves to system.mods.<N> (read back: mods_changed), they load at
+        # its start (restart_norns)
+        self.mods = self.read_mods(self.mods_path())
+        self.mods_loaded = list(self.mods)      # the list the running norns started with
+        self.mods_seen = None                   # the mtime of system.mods.<N> last read
+        self.mods_restart = False               # norns' own list differs from what it started with
+        self.command_env["NORNS_MODS"] = ",".join(self.mods)
+        self.forget_own_mods()
         self.shm = zynthian_norns_shm.NornsShm(instance=n)
         self.remote = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.script = None                      # the script wanted (its path), or None
@@ -761,9 +771,88 @@ class zynthian_engine_norns(zynthian_engine):
             self.clock_set = None
             zynthian_engine.start(self)
 
+    # ---------------------------------------------------------------------------
+    # The chain's mods
+    # ---------------------------------------------------------------------------
+
+    def mods_path(self, own=False):
+        """dust/data/system.mods: the home's shared list, own: this norns' (system.mods.<N>)"""
+        path = f"{self.home_dir}/dust/data/system.mods"
+        return f"{path}.{self.instance or 0}" if own else path
+
+    @staticmethod
+    def read_mods(path):
+        """A mods file's names (norns' tabutil.save of a list), [] without one"""
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                return re.findall(r'"([^"]+)"', f.read())
+        except OSError:
+            return []
+
+    def forget_own_mods(self):
+        """A system.mods.<N> of an earlier chain on this instance isn't this chain's"""
+        try:
+            os.unlink(self.mods_path(own=True))
+        except OSError:
+            pass
+        self.mods_seen = None
+
+    def current_mods(self):
+        """The chain's mods: norns' own list as SYSTEM > MODS saved it, else the list it started with"""
+        path = self.mods_path(own=True)
+        return self.read_mods(path) if os.path.exists(path) else list(self.mods)
+
+    def mods_changed(self):
+        """SYSTEM > MODS saved another list (system.mods.<N> changed): the chain's from now on, loaded at
+        norns' next start (mods_restart: the processor's options offer it)"""
+        path = self.mods_path(own=True)
+        try:
+            mtime = os.stat(path).st_mtime_ns
+        except OSError:
+            return
+        if mtime == self.mods_seen:
+            return
+        self.mods_seen = mtime
+        self.mods = self.read_mods(path)
+        restart = self.mods != self.mods_loaded
+        if restart != self.mods_restart:
+            self.mods_restart = restart
+            logging.info(f"norns {self.instance}: mods {self.mods} (loaded at its next start)")
+
+    def restart_norns(self, mods=None):
+        """norns again with the chain's mods (or these): its process restarts on the same server; the
+        chosen script loads again once it is ready"""
+        if mods is not None:
+            self.mods = list(mods)
+        self.command_env["NORNS_MODS"] = ",".join(self.mods)
+        if self.proc is None or self.instance is None:
+            self.mods_loaded = list(self.mods)
+            return
+        logging.info(f"norns {self.instance}: restarting with the mods {self.mods}")
+        self.ws_close()
+        zynthian_engine.stop(self)
+        self.forget_own_mods()
+        self.script_sent = None
+        self.clock_set = None
+        self.mods_loaded = list(self.mods)
+        self.mods_restart = False
+        zynthian_engine.start(self)
+
+    def get_menu_entries(self, processor):
+        """Entries of the processor's options (zynqt/screens/processor_options.py): (title, callback, info)"""
+        mods = ", ".join(self.mods) or "none"
+        out = [(f"Mods: {mods}", None, "The mods of this chain's norns, saved with the chain. Change them in "
+                                      "norns' SYSTEM > MODS; they load when norns starts.")]
+        if self.mods_restart:
+            out.append(("Restart norns (load the mods)", self.restart_norns,
+                        "The mods changed in norns' menu: they load when norns starts again. The script loads "
+                        "again too."))
+        return out
+
     def poll(self):
         self.check_server()
         self.plug_devices()
+        self.mods_changed()
         alive, restarted = self.shm.attach()
         if restarted:
             self.layout_frame = self.values_frame = None
@@ -909,20 +998,28 @@ class zynthian_engine_norns(zynthian_engine):
     # snapshot set the processor's controllers: "not restored"), so the engine keeps them itself
 
     def get_processor_state(self, processor):
-        """The script's parameter values (processor.get_state's engine_state): its controllers'"""
+        """The script's parameter values (processor.get_state's engine_state): its controllers'; and the
+        chain's mods"""
+        state = {"mods": self.current_mods()}
         if not self.script or not self.records:
-            return None
+            return state
         params = {}
         for sym in self.records:
             zctrl = processor.controllers_dict.get(sym)
             if zctrl is not None and not zctrl.is_trigger:
                 params[sym] = zctrl.value
-        return {"script": self.norns_path(self.script), "params": params}
+        return dict(state, script=self.norns_path(self.script), params=params)
 
     def set_processor_state(self, processor, state):
-        """A snapshot's values, sent to norns once its script runs with its parameters (apply_pending)"""
-        params = state.get("params") if isinstance(state, dict) else None
+        """A snapshot's values, sent to norns once its script runs with its parameters (apply_pending);
+        its mods: norns restarts with them when they aren't the ones it started with"""
+        if not isinstance(state, dict):
+            return
+        params = state.get("params")
         self.restore = (state.get("script"), dict(params)) if params else None
+        mods = state.get("mods")
+        if isinstance(mods, list) and [str(m) for m in mods] != self.mods_loaded:
+            self.restart_norns([str(m) for m in mods])
 
     def missing_controllers_hint(self, processor, symbols, state=None):
         """Why a snapshot's controllers aren't there yet (the processor's log line)"""

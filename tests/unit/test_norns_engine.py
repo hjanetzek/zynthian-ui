@@ -512,3 +512,43 @@ def test_a_restore_waits_for_the_script_to_settle_and_sends_only_changes(engine,
     t[0] += 0.5
     poll(eng)
     assert [c for c in sent if "params:set" in c] == ['params:set("steps", 12.0)']   # (cutoff: norns has it)
+
+
+def mods_file(path, names):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("return {\n-- Table: {1}\n{\n" + "".join(f'   "{n}",\n' for n in names) + "},\n}\n")
+
+
+def test_the_chains_mods_saved_restored_and_changed_in_norns(engine, tmp_path, monkeypatch):
+    """The chain's own mod list (NORNS_MODS): the home's shared list to begin with, saved with the chain; a
+    snapshot's other list restarts norns with it; SYSTEM > MODS saving another (system.mods.<N>) becomes the
+    chain's and offers a restart"""
+    eng, proc, fake = engine
+    data = tmp_path / "home" / "dust" / "data"
+    mods_file(data / "system.mods", ["nb_mxsynths", "grid_labels"])
+    calls = []
+    monkeypatch.setattr(M.zynthian_engine, "stop", lambda self: calls.append("stop"))
+    monkeypatch.setattr(M.zynthian_engine, "start", lambda self: calls.append(("start", self.command_env["NORNS_MODS"])))
+    eng.mods = eng.read_mods(eng.mods_path())
+    eng.mods_loaded = list(eng.mods)
+    eng.command_env["NORNS_MODS"] = ",".join(eng.mods)
+    assert eng.get_processor_state(proc) == {"mods": ["nb_mxsynths", "grid_labels"]}
+    titles = [t for t, _cb, _i in eng.get_menu_entries(proc)]
+    assert titles == ["Mods: nb_mxsynths, grid_labels"]
+    # a snapshot's list: norns restarts with it
+    eng.proc = SimpleNamespace(pid=1)
+    eng.set_processor_state(proc, {"mods": ["grid_labels"]})
+    assert calls == ["stop", ("start", "grid_labels")] and eng.mods_loaded == ["grid_labels"]
+    eng.set_processor_state(proc, {"mods": ["grid_labels"]})          # (the same: no restart)
+    assert len(calls) == 2
+    # SYSTEM > MODS in this norns saves its own list: the chain's, a restart offered
+    mods_file(data / f"system.mods.{eng.instance}", ["grid_labels", "nb_rudiments"])
+    eng.mods_changed()
+    assert eng.mods == ["grid_labels", "nb_rudiments"] and eng.mods_restart
+    assert eng.get_processor_state(proc)["mods"] == ["grid_labels", "nb_rudiments"]
+    entries = eng.get_menu_entries(proc)
+    assert entries[1][0] == "Restart norns (load the mods)"
+    entries[1][1]()
+    assert calls[-1] == ("start", "grid_labels,nb_rudiments") and not eng.mods_restart
+    assert not (data / f"system.mods.{eng.instance}").exists()        # (norns starts from NORNS_MODS)
+    eng.proc = None

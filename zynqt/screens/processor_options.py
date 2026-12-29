@@ -65,6 +65,11 @@ class ProcessorOptions(SelectorScreen):
                                 "the Mini's 4x2 grid with its four buttons. Auto: the mk2's when the preset has one, "
                                 "the Mini's in the Grid Mini 4x2 layout. "
                                 "A change loads the preset again."))
+        if engine is not None and callable(getattr(engine, "get_menu_entries", None)):
+            # An engine's own entries (title, callback or None: shown only, info), e.g. norns' mods
+            for title, cb, info in engine.get_menu_entries(p):
+                e.append(entry(title, (lambda x, cb=cb: self.run_engine_entry(cb)) if cb else (lambda x: None),
+                               icon="reload.png" if cb else "settings.png", info=info))
         if p.type not in ("MIDI Synth", "Audio Generator") and p.chain is not None \
                 and p.chain.get_processor_count(p.type) > 1:
             e.append(entry("Move", lambda x: self.ui.start_move_processor(p), icon="move_up_down.png",
@@ -180,6 +185,10 @@ class ProcessorOptions(SelectorScreen):
     def toggle_bypass(self):
         self.processor.toggle_bypass()
         self.fill()
+
+    def run_engine_entry(self, cb):
+        """An engine's entry (get_menu_entries) in the background (e.g. norns restarting), then the list again"""
+        self.ui.run_background(cb, lambda *a: self.fill())
 
     def toggle_native_gui(self):
         self.processor.engine.show_native_gui()

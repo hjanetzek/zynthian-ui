@@ -14,6 +14,7 @@
 #
 # ******************************************************************************
 
+import faulthandler
 import logging
 import glob
 import locale
@@ -486,6 +487,9 @@ def main():
     tick.start()
     for signo, code in EXIT_CODES.items():
         signal.signal(signo, lambda s, f, code=code: ui.exit(code))
+    # SIGUSR1: every thread's Python stack to stderr (the log), also while the GUI thread hangs
+    # (faulthandler answers from its C handler): `pkill -USR1 -f zynthian_qt_main`, no debugger, no sudo
+    faulthandler.register(signal.SIGUSR1, all_threads=True)
 
     ui.start()
     app.exec()

@@ -104,3 +104,16 @@ def test_a_failed_reload_that_removed_the_processor_leaves_its_options():
     assert screen.processor is None
     assert ui.calls == [("info", "Can't reload Reverb"), ("current", None), ("purge", "processor_options"),
                         ("chain_control", 3, None)]
+
+
+def test_replace_opens_the_engines_picker_view():
+    """Replace starts the engine picker in the engine's picker_type (norns: its scripts' "norns"), else in
+    the processor's type"""
+    started = []
+    for engine_attrs, want in (({}, "Audio Effect"), ({"picker_type": "norns"}, "norns")):
+        proc = processor(ptype="Audio Effect" if not engine_attrs else "Special")
+        for k, v in engine_attrs.items():
+            setattr(proc.engine, k, v)
+        screen = SimpleNamespace(processor=proc, ui=SimpleNamespace(modify_chain=started.append))
+        ProcessorOptions.replace(screen)
+        assert started[-1]["type"] == want and started[-1]["processor"] is proc

@@ -196,7 +196,9 @@ class ProcessorOptions(SelectorScreen):
 
     def replace(self):
         p = self.processor
-        self.ui.modify_chain({"chain_id": p.chain.chain_id, "processor": p, "type": p.type})
+        # (the engine picker's view for it: an engine's picker_type, e.g. norns' scripts, else its type)
+        ptype = getattr(p.engine, "picker_type", None) or p.type
+        self.ui.modify_chain({"chain_id": p.chain.chain_id, "processor": p, "type": ptype})
 
     def reload(self):
         """zynthian_gui_processor_options.reload: chain_manager.reload_processor() (it shows the busy

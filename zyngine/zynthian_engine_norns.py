@@ -74,6 +74,7 @@ class zynthian_engine_norns(zynthian_engine):
 
     home_dir = zynthian_engine.my_data_dir + "/norns"
     auto_audio_input = False        # (norns passes its input to its output: no mic feedback by default)
+    picker_type = "norns"           # (Replace: Add chain's norns scripts, not Special)
 
     # ---------------------------------------------------------------------------
     # The shared SuperCollider server and the instances

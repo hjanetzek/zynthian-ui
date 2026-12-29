@@ -375,6 +375,10 @@ class zynthian_engine(zynthian_basic_engine):
     # laptop, the microphones would feed back from the speakers)
     auto_audio_input = True
 
+    # The engine picker's view for replacing a processor of this engine (Add chain's section of its
+    # entries, e.g. "norns"); None: the processor's type
+    picker_type = None
+
     def get_loading(self, processor=None):
         """What the engine is still loading after it started (a UI shows it without blocking): a short
         text ("starting SuperCollider", "loading cranes"), or None when it is ready. Engines that load

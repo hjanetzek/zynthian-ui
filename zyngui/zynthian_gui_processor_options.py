@@ -363,7 +363,8 @@ class zynthian_gui_processor_options(zynthian_gui_selector_info):
         self.zyngui.modify_chain({
             "chain_id": self.processor.chain.chain_id,
             "processor": self.processor,
-            "type": self.processor.type
+            # (the engine picker's view for it: an engine's picker_type, e.g. norns' scripts, else its type)
+            "type": getattr(self.processor.engine, "picker_type", None) or self.processor.type
         })
 
     def start_move(self, proc=None):

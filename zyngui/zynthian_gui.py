@@ -600,6 +600,8 @@ class zynthian_gui(zynthian_websocket_feedback):
     def start_task(self):
         self.state_manager.start_busy("ui startup")
 
+        # Before the load: after an unclean exit, its autosave kept to offer (below)
+        recovery = self.state_manager.autosave.begin_session()
         snapshot_loaded = False
         if zynthian_gui_config.control_test_enabled:
             init_screen = "control_test"
@@ -632,6 +634,22 @@ class zynthian_gui(zynthian_websocket_feedback):
         # Show initial screen
         self.show_screen(init_screen, zynthian_gui.SCREEN_HMODE_RESET)
         self.startup_done = True
+        self.state_manager.autosave.start()
+        if recovery:
+            self.offer_recovery(recovery)
+
+    def offer_recovery(self, fpath):
+        """After an unclean exit with unsaved changes: offer its autosave (not loaded unasked: it
+        may be what crashed). NO keeps it (snapshot browser: "Recovered Autosave")."""
+        autosave = self.state_manager.autosave
+        text = autosave.recovery_text(fpath)
+        logging.info(f"recovery: offering {fpath} ({text})")
+
+        def yes(params=None):
+            if autosave.recover(fpath) is not None:
+                self.show_screen_reset("audio_mixer")
+
+        self.show_confirm(text, yes)
 
     def hide_screens(self, exclude=None):
         if not exclude:
@@ -4194,6 +4212,9 @@ class zynthian_gui(zynthian_websocket_feedback):
 
         # Stop Multitouch driver
         self.multitouch.stop()
+
+        # A clean exit: no autosave to recover (the admin's exits saved the last state)
+        self.state_manager.autosave.end_session()
 
         # Stop State manager
         self.state_manager.stop()

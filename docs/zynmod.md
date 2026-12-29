@@ -379,7 +379,7 @@ Python configures; no value passes through Python.
   (the design's phase 6) and keep a segment going when the renderer stops.
 - **Hand-over and recovery.**
   - A new target sends its records every cycle for `ZYNMOD_TPI_SETTLE_MS` (50 ms): records of
-    another writer still due (the modulation tick's, at most `TIMED_LEAD` = 15 ms ahead) can't
+    another writer still due (the modulation tick's, at most the lead ahead: 15 ms, 31.3 ms at 1024 frames) can't
     leave a stale value behind.
   - A reader that isn't attached (`n_targets` 0) or whose `reader_alive` doesn't move for
     `ZYNMOD_TPI_STALL_MS` (100 ms: jalv paused, e.g. during a state restore) isn't written to; when

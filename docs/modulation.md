@@ -1050,10 +1050,12 @@ seconds). jalvs with **`--automation-fd`** (our fork, branch `automation`: `src/
 - **The tick** (`ModulationManager`, for targets on an engine with a ring,
   `engine.timed_target_ok(zctrl)`: not paths, triggers, MIDI CC controllers, dynamic ranges, value
   followers, nor before jalv told the control index):
-  - The values take effect `TIMED_LEAD` (15 ms) after the tick. LFOs (`source.computed`) are
+  - The values take effect `timed_lead()` after the tick: `TIMED_LEAD` (15 ms), or one JACK period plus
+    a tick (10 ms) when longer (20.7 ms at 512 frames, 31.3 ms at 1024): an engine reads its ring at a
+    cycle's start, so a record must be there before the cycle holding its time starts. LFOs (`source.computed`) are
     computed for that time: no added latency. Timed sources (`source.timed`, `value_at()`: Anton's
     lanes, `SampledSource`, "Timed sources") are read at now − `SAMPLE_DELAY` (20 ms) as for other
-    engines, and play `SAMPLE_DELAY` + `TIMED_LEAD` = 35 ms after their samples' time, without
+    engines, and play `SAMPLE_DELAY` + the lead (35 ms up to 256 frames) after their samples' time, without
     jitter: the segments follow the lane's curve, its samples interpolated at the ticks.
   - Each tick sends a target whose value changed a `RAMP` from where its last segment ended (or
     held) to the new value at tick + lead: a continuous piecewise-linear curve with 10 ms corners.

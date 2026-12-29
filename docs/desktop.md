@@ -205,6 +205,41 @@ its presence means the directories are complete. Exit status 0 when they are the
 `sidechain.json` or a factory snapshot the user changed stays as it is, one that is missing (deleted,
 or new in zynthian-sys) is copied.
 
+### A zynthian kit's hardware: `--kit`
+
+On a zynthian kit (a Pi with the kit's sound card, display and controls) the envars need the kit's
+hardware settings instead of the desktop's (DUMMIES wiring, a 1024x600 window, no sound card).
+zynthian-sys has them per kit in `config/zynthian_envars_<KIT>.sh` (V4, V5, V5_pi5, Z2, MINI_V2,
+...), but such a file is ZynthianOS' whole envars: merged whole it sets `ZYNTHIAN_DIR=/zynthian`,
+`ZYNTHIAN_CONFIG_DIR`, `ZYNTHIAN_SCRIPT_MIDI_PROFILE=/zynthian/...` and breaks zynthian
+(`zynconf.load_config`: no `/zynthian/config/zynthian_envars.sh`). So only the hardware is taken:
+
+    zynthian_firstrun.sh --kit KIT [-n] [--envars FILE]   # the first run, then the kit (under its lock)
+    zynthian_kit_envars.sh [-n] [--envars FILE] KIT|KITFILE
+    zynthian_kit_envars.sh --list                         # the kits zynthian-sys has
+
+(installed in `/usr/share/zynthian/zynthian-ui/desktop/`). A distribution's kit tool calls them
+(Arch's `zynthian-kit`, arch-builds' zynthian-hw), so the list of hardware keys lives here:
+
+- `ZYNTHIAN_KIT_VERSION`; every `ZYNTHIAN_WIRING_*` (layout, encoder and switch pins, MCP23017
+  address and INT pins, the custom switches, Zynaptik, ZynTOF, the layout's custom profile);
+- `SOUNDCARD_NAME`, `SOUNDCARD_CONFIG`, `SOUNDCARD_MIXER`;
+- `DISPLAY_NAME`, `_CONFIG`, `_WIDTH`, `_HEIGHT`, `_ROTATION`, `_KERNEL_OPTIONS`, `FRAMEBUFFER`;
+- the UI settings that follow the display and controls: `ZYNTHIAN_UI_GRAPHIC_LAYOUT`, `_FONT_SIZE`,
+  `_ENABLE_CURSOR`, `_TOUCH_NAVIGATION`, `_VISIBLE_MIXER_STRIPS`.
+
+Never: the paths (`*_DIR`, `*_PATH`, `ZYNTHIAN_SCRIPT_*`, `LV2_PATH`), `JACKD_OPTIONS` (ZynthianOS'
+jackd command line; here JACK is the session's), the boot and board settings (overclocking, USB,
+onboard audio, `ZYNTHIAN_CUSTOM_*`), the preferences (colours, font family, timings), and no value
+with `/zynthian`, `/media` or a `$` reference in it, whatever its key. Each kit setting replaces the
+envars' line of its key (or is added at the end); a hardware setting the envars has and the kit
+hasn't (the previous kit's switches, a graphic layout) is removed; all other lines stay. It prints
+what it set, removed and skipped; writes only on a change (idempotent), after a copy to
+`zynthian_envars.sh.bak-<date>-<time>`. `-n` shows the changes without writing. An unknown kit is an
+error that lists the known ones. `--envars FILE` merges into FILE only (no first run of the user's
+directories); `zynthian_kit_envars.sh` alone needs the envars to exist. The boot side (the overlays
+in config.txt, the kernel options, the user's groups) is the kit tool's.
+
 ## Plugin GUIs
 
 Processor options > **Plugin GUI** shows or hides the plugin's own window, in a session that shows plugin

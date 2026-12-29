@@ -40,6 +40,7 @@ def engine(tmp_path, monkeypatch):
     monkeypatch.setenv("NOODLES_SHM_DIR", str(tmp_path / "shm"))
     (tmp_path / "shm").mkdir()
     monkeypatch.setattr(M.zynthian_engine_norns, "home_dir", str(tmp_path / "home"))
+    monkeypatch.setattr(M.zynthian_engine_norns, "SHARE_DIRS", ())      # (not the machine's packaged scripts)
     monkeypatch.setattr(M.zynthian_engine_norns, "start", lambda self: None)
     monkeypatch.setattr(M.zynthian_engine_norns, "server_up", classmethod(lambda cls, env: None))
     monkeypatch.setattr(M.zynthian_engine_norns, "server_down", classmethod(lambda cls: None))
@@ -599,3 +600,29 @@ def test_add_chains_norns_view_by_category(monkeypatch):
     assert list(by) == ["All", "synth", "sequencer"]                    # (drum: no script)
     assert list(by["All"]) == ["NR/a", "NR/b", "NR/t"] and list(by["synth"]) == ["NR/a", "NR/b"]
     assert list(by["sequencer"]) == ["NR/b"]
+
+
+def test_the_packaged_scripts_are_listed_before_any_norns_ran(engine, tmp_path, monkeypatch):
+    """A fresh install (no dust yet): the packaged scripts and mods linked into dust/code as norns-run
+    does; a mod without a script of its own isn't an entry; a folder of the user's name wins; a link
+    whose package went is removed"""
+    share = tmp_path / "share"
+    for sub, name, lua in (("scripts", "awake", "awake.lua"), ("scripts", "mine", "mine.lua"),
+                           ("mods", "grid_labels", None)):
+        (share / sub / name / "lib").mkdir(parents=True)
+        if lua:
+            (share / sub / name / lua).write_text("-- packaged\n")
+    monkeypatch.setattr(M.zynthian_engine_norns, "SHARE_DIRS", (str(share / "mods"), str(share / "scripts")))
+    monkeypatch.setattr(M.zynthian_engine_norns, "CATALOG_PATHS", (str(tmp_path / "none.json"),))
+    home = tmp_path / "home"
+    monkeypatch.setattr(M.zynthian_engine_norns, "home_dir", str(home))
+    (home / "dust" / "code" / "mine").mkdir(parents=True)
+    (home / "dust" / "code" / "mine" / "mine.lua").write_text("-- my own\n")
+    import os
+    os.symlink(str(share / "scripts" / "gone"), str(home / "dust" / "code" / "gone"))
+    entries = {k: d for k, _t, d, _p, _c in M.zynthian_engine_norns.get_script_entries()}
+    assert sorted(entries) == ["NR/awake", "NR/mine"] and entries["NR/mine"] == "my own"
+    code = home / "dust" / "code"
+    assert os.readlink(code / "awake") == str(share / "scripts" / "awake")
+    assert os.path.islink(code / "grid_labels") and not os.path.lexists(code / "gone")
+    assert (home / "dust" / "data").is_dir() and (home / "dust" / "audio").is_dir()

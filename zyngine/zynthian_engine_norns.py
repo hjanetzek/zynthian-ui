@@ -567,11 +567,42 @@ class zynthian_engine_norns(zynthian_engine):
             lines.append("Tags: " + ", ".join(tags))
         return "\n".join(line for line in lines if line), [str(c) for c in p.get("categories") or []]
 
+    # The scripts and mods packages install (norns-community-scripts / -mods, grid_labels): norns-run links
+    # them into dust/code when a norns starts; the engine list needs them before any norns ran
+    SHARE_DIRS = ("/usr/share/norns/mods", "/usr/share/norns/scripts")
+
+    @classmethod
+    def link_packaged(cls):
+        """As norns-run does at its start: the packaged mods and scripts linked into the home's dust/code
+        unless something of that name is there; links into them whose package went removed"""
+        code = f"{cls.home_dir}/dust/code"
+        try:
+            for sub in ("code", "data", "audio"):
+                os.makedirs(f"{cls.home_dir}/dust/{sub}", exist_ok=True)
+            for name in os.listdir(code):
+                link = f"{code}/{name}"
+                if os.path.islink(link) and not os.path.exists(link) and \
+                        any(os.readlink(link).startswith(d + "/") for d in cls.SHARE_DIRS):
+                    os.remove(link)
+            for share in cls.SHARE_DIRS:
+                try:
+                    names = os.listdir(share)
+                except OSError:
+                    continue
+                for name in names:
+                    target, link = f"{share}/{name}", f"{code}/{name}"
+                    if os.path.isdir(target) and not os.path.lexists(link):
+                        os.symlink(target, link)
+        except OSError as e:
+            logging.warning(f"norns: linking the packaged scripts into {code}: {e}")
+
     @classmethod
     def get_script_entries(cls):
         """One engine list entry per installed script, each folder's main one (<folder>.lua, else
         its only script) in the norns home's dust/code: [(key "NR/<folder>", title, description,
-        path, tags)], by name; description and tags from the catalog (script_info)"""
+        path, tags)], by name; description and tags from the catalog (script_info). The packaged scripts
+        first linked in (link_packaged)"""
+        cls.link_packaged()
         code = f"{cls.home_dir}/dust/code"
         out = []
         try:

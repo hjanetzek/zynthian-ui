@@ -55,6 +55,21 @@ zynthian saves its state (last_state) and stops its engines. The log (ZYNTHIAN_L
 loading a snapshot), and a `start:` line saying what a start loaded (the last state, the default
 snapshot or none). A crash (status 1) keeps the last state as recovery.zss instead.
 
+**Autosave and recovery** (both UIs): while the state differs from the last snapshot saved or
+loaded, zynthian writes it to `snapshots/autosave.zss` every 90 s (`ZYNTHIAN_UI_AUTOSAVE_SECONDS`,
+0 = off), only while it isn't busy (a snapshot load, an engine start, the exit). A clean exit
+(Exit, closing the window, RESTART_UI, SIGTERM) saves the last state and removes the autosave; a
+snapshot save removes it too (the state is in a file then). What a clean exit can't cover — a
+crash, `kill -9`, the launcher's stop timeout, a power loss — leaves the session marker
+`snapshots/.running` behind: the next start keeps the autosave as `recovery-autosave.zss`, loads
+the last state (or the default snapshot) as always and then asks **"Recover unsaved session
+(autosave from HH:MM)?"**. YES loads it; NO keeps it, listed in the snapshot browser as
+"Recovered Autosave" (the launcher's recovery.zss as "Recovery") until the next unclean exit with an
+autosave replaces it. It is offered, never loaded unasked: after a crash it may be the cause. The
+log has `recovery:` lines (INFO) for the offer and the answer, `autosave:` lines (DEBUG) for every
+tick. Snapshot files are written atomically (a temporary file renamed over the old one), so a kill
+while saving leaves the previous file whole.
+
 **Screen scaling keys** (Qt UI): Ctrl+Plus (or Ctrl+=, the keypad's +) and Ctrl+Minus make the
 whole UI a step larger or smaller, laid out again as on a screen with larger or smaller pixels;
 Ctrl+0 goes back to Admin > Screen > Screen Scaling's value. Use it to see how a change looks on

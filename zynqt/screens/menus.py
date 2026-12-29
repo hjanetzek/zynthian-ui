@@ -88,6 +88,8 @@ class AddChain(SelectorScreen):
             ("Audio Generator", "audio_generator.png",
              {"type": "Audio Generator", "midi_thru": False, "audio_thru": False}),
             ("Special", "special_chain.png", {"type": "Special", "midi_thru": True, "audio_thru": True}),
+            # norns' scripts (zyngine/zynthian_engine_norns.py: Special engines), by the catalog's tags
+            ("norns", "special_chain.png", {"type": "norns", "midi_thru": True, "audio_thru": True}),
             ("Mixbus", "effects_loop.png",
              {"type": "Audio Effect", "midi_thru": False, "audio_thru": True, "mixbus": True}),
             # A modulation chain (docs/modulation.md "Modulation chains"): modulators (LFOs,

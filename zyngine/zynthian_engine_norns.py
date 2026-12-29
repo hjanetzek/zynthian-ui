@@ -46,6 +46,7 @@ import subprocess
 import time
 import socket
 import struct
+import json
 import logging
 import threading
 
@@ -498,11 +499,78 @@ class zynthian_engine_norns(zynthian_engine):
             return ""
         return " / ".join(out)
 
+    # norns-ease's catalog of the community's scripts (linux/community/catalog.json, installed by the norns
+    # package, format 1: fields only added): "categories" (curated, in order: the sidebar), projects [{folder,
+    # description, author, tags, categories (the tags merged), kind ("script", "mod", "nb voice"), needs
+    # {projects (required), optional (used if installed), hardware}}]: the entries' categories and info
+    CATALOG_PATHS = ("/usr/share/norns/catalog.json",)
+    MOD_KINDS = ("mod", "nb voice")
+    _catalog = (None, {}, [])                   # (path and mtime read, {folder: project}, the categories)
+
+    @classmethod
+    def _read_catalog(cls):
+        for path in cls.CATALOG_PATHS:
+            try:
+                mtime = os.stat(path).st_mtime_ns
+            except OSError:
+                continue
+            if cls._catalog[0] != (path, mtime):
+                try:
+                    with open(path, encoding="utf-8") as f:
+                        data = json.load(f)
+                    projects = {p["folder"]: p for p in data.get("projects") or [] if p.get("folder") and p.get("kind")}
+                    cls._catalog = ((path, mtime), projects, [str(c) for c in data.get("categories") or []])
+                except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+                    logging.warning(f"norns catalog {path}: {e}")
+                    cls._catalog = ((path, mtime), {}, [])
+            return cls._catalog
+        return (None, {}, [])
+
+    @classmethod
+    def catalog(cls):
+        """{folder: project} of the catalog ({} without one; the gone repositories, without a kind, left
+        out), read again when the file changed"""
+        return cls._read_catalog()[1]
+
+    @classmethod
+    def catalog_categories(cls):
+        """The catalog's categories, in its order (the sidebar's)"""
+        return cls._read_catalog()[2]
+
+    @classmethod
+    def script_info(cls, name, fallback=""):
+        """A script's catalog entry as an engine's info: (description, categories). The description: the
+        catalog's text and author, the mods it needs and can use (its needs whose project is a mod or an
+        nb voice), the hardware it wants, its tags; without an entry the script's own comment lines
+        (fallback) and no categories (only "All")"""
+        catalog = cls.catalog()
+        p = catalog.get(name)
+        if p is None:
+            return fallback, []
+        needs = p.get("needs") or {}
+
+        def mods(key):
+            return [n for n in needs.get(key) or [] if (catalog.get(n) or {}).get("kind") in cls.MOD_KINDS]
+        lines = [p.get("description") or fallback]
+        if p.get("author"):
+            lines[0] += f" (by {p['author']})"
+        required, optional = mods("projects"), mods("optional")
+        if required:
+            lines.append("Requires the mods: " + ", ".join(required))
+        if optional:
+            lines.append("Can use the mods: " + ", ".join(optional))
+        if needs.get("hardware"):
+            lines.append("Hardware: " + ", ".join(needs["hardware"]))
+        tags = [str(t) for t in p.get("tags") or []]
+        if tags:
+            lines.append("Tags: " + ", ".join(tags))
+        return "\n".join(line for line in lines if line), [str(c) for c in p.get("categories") or []]
+
     @classmethod
     def get_script_entries(cls):
         """One engine list entry per installed script, each folder's main one (<folder>.lua, else
         its only script) in the norns home's dust/code: [(key "NR/<folder>", title, description,
-        path)], by name"""
+        path, tags)], by name; description and tags from the catalog (script_info)"""
         code = f"{cls.home_dir}/dust/code"
         out = []
         try:
@@ -519,7 +587,10 @@ class zynthian_engine_norns(zynthian_engine):
             if main is None:
                 continue
             fpath = f"{folder}/{main}"
-            out.append((f"NR/{name}", name, cls.script_description(fpath), fpath))
+            if (cls.catalog().get(name) or {}).get("kind") in cls.MOD_KINDS:
+                continue                        # (a mod or an nb voice: not a script of its own)
+            descr, tags = cls.script_info(name, cls.script_description(fpath))
+            out.append((f"NR/{name}", name, descr, fpath, tags))
         return out
 
     # ---------------------------------------------------------------------------

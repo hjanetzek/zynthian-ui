@@ -141,7 +141,7 @@ def test_scripts_as_banks_and_presets(engine, tmp_path):
     assert sent == ['norns.script.load("/home/we/dust/code/awake/awake.lua")']    # (norns' own name for it)
 
 
-def test_each_script_is_an_entry_and_its_chain_runs_only_it(engine, tmp_path):
+def test_each_script_is_an_entry_and_its_chain_runs_only_it(engine, tmp_path, monkeypatch):
     eng, proc, fake = engine
     code = tmp_path / "home" / "dust" / "code"
     (code / "awake").mkdir(parents=True)
@@ -152,9 +152,10 @@ def test_each_script_is_an_entry_and_its_chain_runs_only_it(engine, tmp_path):
     (code / "many").mkdir()
     for f in ("a.lua", "b.lua"):                        # (no main script: not an entry)
         (code / "many" / f).write_text("")
+    monkeypatch.setattr(M.zynthian_engine_norns, "CATALOG_PATHS", (str(tmp_path / "none.json"),))
     entries = M.zynthian_engine_norns.get_script_entries()
-    assert [(k, t, d) for k, t, d, _p in entries] == [("NR/awake", "awake", "awake: time changes / 2.4.0 @tehn"),
-                                                      ("NR/Bees", "Bees", "bees")]
+    assert [(k, t, d, c) for k, t, d, _p, c in entries] == [("NR/awake", "awake", "awake: time changes / 2.4.0 @tehn", []),
+                                                            ("NR/Bees", "Bees", "bees", [])]
     proc.eng_info = {"PRESET": entries[0][3]}
     banks = eng.get_bank_list(proc)
     assert [b[2] for b in banks] == ["awake"]
@@ -552,3 +553,49 @@ def test_the_chains_mods_saved_restored_and_changed_in_norns(engine, tmp_path, m
     assert calls[-1] == ("start", "grid_labels,nb_rudiments") and not eng.mods_restart
     assert not (data / f"system.mods.{eng.instance}").exists()        # (norns starts from NORNS_MODS)
     eng.proc = None
+
+
+def test_the_catalog_gives_categories_and_the_mods_a_script_needs(engine, tmp_path, monkeypatch):
+    """norns-ease's catalog (/usr/share/norns/catalog.json): an entry's description (with its author, the
+    mods it requires / can use: needs whose project is a mod or an nb voice, its hardware, its tags) and its
+    categories; mods and nb voices aren't entries of their own; a script without an entry keeps its comments"""
+    import json
+    eng, proc, fake = engine
+    cat = tmp_path / "catalog.json"
+    cat.write_text(json.dumps({"format": 1, "categories": ["synth", "sequencer", "mod"], "projects": [
+        {"folder": "seq", "description": "a sequencer", "author": "x", "tags": ["sequencer", "nb"],
+         "categories": ["sequencer"], "kind": "script",
+         "needs": {"projects": ["nb_core", "lib_only"], "optional": ["nb_mxsynths", "midigrid"], "hardware": ["crow"]}},
+        {"folder": "nb_core", "kind": "mod", "categories": ["mod"]},
+        {"folder": "nb_mxsynths", "kind": "nb voice", "categories": ["mod"]},
+        {"folder": "midigrid", "kind": "mod"},
+        {"folder": "lib_only", "kind": "script"},
+        {"folder": "gone", "description": "a repository that's gone"}]}))
+    monkeypatch.setattr(M.zynthian_engine_norns, "CATALOG_PATHS", (str(cat),))
+    code = tmp_path / "home" / "dust" / "code"
+    for name in ("seq", "nb_mxsynths", "own"):
+        (code / name).mkdir(parents=True)
+        (code / name / f"{name}.lua").write_text(f"-- {name}'s own words\n")
+    entries = {k: (d, c) for k, _t, d, _p, c in M.zynthian_engine_norns.get_script_entries()}
+    assert sorted(entries) == ["NR/own", "NR/seq"]                    # (an nb voice: no entry)
+    descr, cats = entries["NR/seq"]
+    assert cats == ["sequencer"]
+    assert descr.split("\n") == ["a sequencer (by x)", "Requires the mods: nb_core", "Can use the mods: nb_mxsynths, midigrid",
+                                  "Hardware: crow", "Tags: sequencer, nb"]
+    assert entries["NR/own"] == ("own's own words", [])
+    assert M.zynthian_engine_norns.catalog_categories() == ["synth", "sequencer", "mod"]
+
+
+def test_add_chains_norns_view_by_category(monkeypatch):
+    """Add chain's "norns": All (by name), then the catalog's categories in its order that a script has, a
+    script in each of its categories; Special doesn't list norns' scripts"""
+    from zyngine import zynthian_lv2 as L
+    nr = {"NR/b": {"TITLE": "b", "TYPE": "Special", "CAT": "norns", "ENABLED": True, "CATEGORIES": ["sequencer", "synth"]},
+          "NR/a": {"TITLE": "a", "TYPE": "Special", "CAT": "norns", "ENABLED": True, "CATEGORIES": ["synth"]},
+          "NR/t": {"TITLE": "t", "TYPE": "Special", "CAT": "norns", "ENABLED": True, "CATEGORIES": []}}
+    monkeypatch.setattr(L, "engines", dict(nr, PD={"TITLE": "PureData", "TYPE": "Special", "CAT": "Language", "ENABLED": True}))
+    monkeypatch.setattr(M.zynthian_engine_norns, "catalog_categories", classmethod(lambda cls: ["synth", "drum", "sequencer"]))
+    by = L.norns_engines_by_cat()
+    assert list(by) == ["All", "synth", "sequencer"]                    # (drum: no script)
+    assert list(by["All"]) == ["NR/a", "NR/b", "NR/t"] and list(by["synth"]) == ["NR/a", "NR/b"]
+    assert list(by["sequencer"]) == ["NR/b"]

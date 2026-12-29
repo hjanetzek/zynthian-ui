@@ -2433,6 +2433,11 @@ class zynthian_chain_manager:
             all: include "disabled" engine too
         """
         result = {}
+        if etype == "norns":
+            # (a view of the norns script entries by tag: zynthian_lv2.norns_engines_by_cat)
+            by_cat = zynthian_lv2.norns_engines_by_cat(all)
+            return {cat: {k: i for k, i in es.items() if i.get("ENGINE", True) is not None}
+                    for cat, es in by_cat.items() if es}
         if etype in zynthian_lv2.engines_by_type:
             # Add categories in right order
             for eng_cat in zynthian_lv2.engine_categories[etype]:
@@ -2444,6 +2449,8 @@ class zynthian_chain_manager:
                 by_type = zynthian_lv2.engines_by_type[etype]
             # Add engines to each category
             for eng_code, info in by_type.items():
+                if eng_code.startswith("NR/"):
+                    continue                # (norns' scripts: Add chain's own "norns", not Special's)
                 eng_cat = info["CAT"]
                 if eng_cat in result:
                     hide_if_single_proc = eng_code not in self.single_processor_engines or eng_code not in self.zyngines

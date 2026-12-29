@@ -61,6 +61,9 @@ class EngineType(Enum):
     # Processors of a modulation chain (docs/modulation.md "Modulation chains"): a view of other
     # types' engines (get_modulator_engines), never an engine's own TYPE (but the strip's, MM)
     MODULATOR = "Modulator"
+    # norns' scripts (the entries "NR/<folder>", their own TYPE Special): a view by the catalog's tags
+    # (norns_engines_by_cat), Add chain's "norns"
+    NORNS = "norns"
     # UNKNOWN = "Unknown"
 
 
@@ -70,7 +73,8 @@ engine_type_title = {
     "MIDI Tool": "MIDI tool",
     "Audio Generator": "Audio Generator",
     "Special": "Special",
-    "Modulator": "Modulator"
+    "Modulator": "Modulator",
+    "norns": "norns"
 }
 
 lv2_plugin_classes = {
@@ -121,7 +125,6 @@ engine_categories = {
         "Other"
     ),
     "Special": (
-        "norns",
         "Language",
         "Patchbay",
         "Sampler",
@@ -725,7 +728,7 @@ def add_norns_script_engines():
     result = {}
     for key, info in engines.items():
         if key == "NR":
-            for eng_code, title, descr, fpath in entries:
+            for eng_code, title, descr, fpath, cats in entries:
                 result[eng_code] = {
                     'ID': hashlib.sha1(eng_code.encode()).hexdigest()[:10],
                     'NAME': title,
@@ -740,12 +743,30 @@ def add_norns_script_engines():
                     "QUALITY": 0,
                     "COMPLEX": 0,
                     "EDIT": 0,
-                    "PRESET": fpath
+                    "PRESET": fpath,
+                    "CATEGORIES": list(cats)
                 }
             continue
         if "PRESET" not in info or not key.startswith("NR/"):
             result[key] = info
     engines = result
+
+
+ALL = "All"
+
+
+def norns_engines_by_cat(all=False):
+    """norns' script entries by category (Add chain's "norns"): "All", then the catalog's categories in its
+    order (zynthian_engine_norns.catalog_categories), those of no script left out, a script in each of
+    its categories (its catalog entry's; none: only All). all: the disabled too"""
+    from zyngine.zynthian_engine_norns import zynthian_engine_norns
+    entries = {k: i for k, i in engines.items() if k.startswith("NR/") and (all or i.get("ENABLED", True))}
+    out = {ALL: dict(sorted(entries.items(), key=lambda e: e[1]["TITLE"].lower()))}
+    order = zynthian_engine_norns.catalog_categories()
+    used = {c for i in entries.values() for c in i.get("CATEGORIES") or []}
+    for cat in [c for c in order if c in used] + sorted(used - set(order), key=str.lower):
+        out[cat] = {k: i for k, i in out[ALL].items() if cat in (i.get("CATEGORIES") or [])}
+    return out
 
 
 def zm_engine_entries():

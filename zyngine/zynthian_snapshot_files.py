@@ -62,7 +62,7 @@ class zynthian_snapshot_files:
             return None
 
     def get_snapshot_fpath(self, f):
-        if f in ["last_state.zss", "default.zss"]:
+        if f in ["last_state.zss", "default.zss", "recovery-autosave.zss", "recovery.zss"]:
             return join(self.sm.snapshot_dir, f)
         return join(self.sm.snapshot_dir, self.sm.snapshot_bank, f)
 
@@ -119,14 +119,27 @@ class zynthian_snapshot_files:
 
     # Lists, as rows [value, index, title, (info, icon)] (zynthian_gui_selector's list_data)
 
+    def session_snapshots(self):
+        """The snapshot directory's own files, as (path, title, info): the default snapshot, the
+        last state, the autosave of a session that ended uncleanly (zynthian_autosave) and the
+        last state the launcher kept after a crash (status 1, desktop/zynthian_desktop.sh)"""
+        return [(self.sm.default_snapshot_fpath, "Default", "Default snapshot"),
+                (self.sm.last_state_snapshot_fpath, "Last State", "Last state snapshot"),
+                (self.sm.autosave.recovery_fpath, "Recovered Autosave",
+                 "Autosave of the session that ended uncleanly"),
+                (join(self.sm.snapshot_dir, "recovery.zss"), "Recovery",
+                 "Last state before the crash")]
+
+    def add_session_rows(self, rows):
+        for fpath, title, info in self.session_snapshots():
+            if isfile(fpath):
+                rows.append([fpath, len(rows), title, [info, "snapshot_default.png"]])
+
     def bank_list(self, index=0):
         """Banks, with Default, Last State and New Bank first. Returns (rows, index of the
         current bank or the given index, number of rows before the banks)."""
         rows = []
-        if isfile(self.sm.default_snapshot_fpath):
-            rows.append([self.sm.default_snapshot_fpath, len(rows), "Default", ["Default snapshot", "snapshot_default.png"]])
-        if isfile(self.sm.last_state_snapshot_fpath):
-            rows.append([self.sm.last_state_snapshot_fpath, len(rows), "Last State", ["Last state snapshot", "snapshot_default.png"]])
+        self.add_session_rows(rows)
         rows.append(["NEW_BANK", len(rows), "New Bank", ["Create an empty bank", "folder_new.png"]])
         offset = len(rows)
         for dpath in sorted(glob(f"{self.sm.snapshot_dir}/[0-9][0-9][0-9]*")):
@@ -154,10 +167,7 @@ class zynthian_snapshot_files:
         if self.bankless_mode:
             rows.append(["NEW_BANK", len(rows), "New Bank", ["Create an empty bank", "folder_new.png"]])
             rows.append([None, None, "> Saved snapshots:"])
-            if isfile(self.sm.default_snapshot_fpath):
-                rows.append([self.sm.default_snapshot_fpath, len(rows), "Default", ["Default snapshot", "snapshot_default.png"]])
-            if isfile(self.sm.last_state_snapshot_fpath):
-                rows.append([self.sm.last_state_snapshot_fpath, len(rows), "Last State", ["Last state snapshot", "snapshot_default.png"]])
+            self.add_session_rows(rows)
         offset = len(rows)
         for fpath in sorted(glob(f"{self.sm.snapshot_dir}/{self.sm.snapshot_bank}/*.zss")):
             if isfile(fpath):

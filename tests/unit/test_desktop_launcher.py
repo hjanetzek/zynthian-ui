@@ -78,3 +78,63 @@ def test_engine_in_own_session_is_stopped_after_exit(launcher):
         other.wait()
         if pidfile.exists() and alive(int(pidfile.read_text())):
             os.kill(int(pidfile.read_text()), 9)
+
+
+# jack_lsp lists a killed zynthian's ZynMidiRouter until jackd has noticed it is gone; meanwhile the
+# new zynthian couldn't open it (exit 202). The fake jack_lsp lists it for the first $1 calls.
+FAKE_JACK_LSP = """#!/bin/bash
+n=$(cat "$FAKE_LSP_COUNT")
+echo $((n - 1)) > "$FAKE_LSP_COUNT"
+echo system:capture_1
+echo ZynMidiRouterX:dev0_in
+[ "$n" -gt 0 ] && echo ZynMidiRouter:dev0_in && echo ZynMidiRouter:seq_in
+exit 0
+"""
+
+FAKE_MAIN_LSP = """
+import os
+with open(os.environ["FAKE_STARTED"], "w") as f:
+    f.write(open(os.environ["FAKE_LSP_COUNT"]).read())
+os._exit(0)
+"""
+
+
+def run_with_jack_lsp(launcher, stale_calls, timeout=None):
+    ui, env, _ = launcher
+    tmp = ui.parent
+    (ui / "zynthian_qt_main.py").write_text(FAKE_MAIN_LSP)
+    bindir = tmp / "bin"
+    bindir.mkdir()
+    (bindir / "jack_lsp").write_text(FAKE_JACK_LSP)
+    (bindir / "jack_lsp").chmod(0o755)
+    (tmp / "lsp_count").write_text(str(stale_calls))
+    env = dict(env, PATH=f"{bindir}:{env['PATH']}", FAKE_LSP_COUNT=str(tmp / "lsp_count"),
+               FAKE_STARTED=str(tmp / "started"))
+    if timeout is not None:
+        env["ZYNTHIAN_JACK_CLIENT_TIMEOUT"] = str(timeout)
+    proc = subprocess.run(["bash", str(ui / "desktop" / "zynthian_desktop.sh")], env=env,
+                          capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    # The lsp count when zynthian started: <= 0 = ZynMidiRouter no longer listed
+    return proc.stdout, int((tmp / "started").read_text())
+
+
+def test_start_waits_for_stale_zynmidirouter(launcher):
+    out, count = run_with_jack_lsp(launcher, 3)
+    assert "waiting until JACK drops the clients of the last zynthian: ZynMidiRouter\n" in out
+    assert "starting anyway" not in out
+    assert count <= 0
+
+
+def test_start_without_stale_clients_does_not_wait(launcher):
+    out, count = run_with_jack_lsp(launcher, 0)
+    assert "waiting until JACK drops" not in out
+    assert count == -1  # one jack_lsp call
+
+
+def test_start_waits_bounded(launcher):
+    t0 = time.monotonic()
+    out, count = run_with_jack_lsp(launcher, 10000, timeout=1)
+    assert "JACK clients still registered after 1s, starting anyway: ZynMidiRouter" in out
+    assert count > 0
+    assert time.monotonic() - t0 < 10

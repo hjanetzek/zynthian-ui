@@ -14,6 +14,8 @@
 #   ZYNTHIAN_DEBUG=1     same as ZYNTHIAN_LOG_LEVEL=10 plus Python fault handler
 #   ZYNTHIAN_FULLSCREEN=1  use the whole screen (kiosk), ignoring DISPLAY_WIDTH/HEIGHT
 #   ZYNTHIAN_STOP_TIMEOUT  seconds zynthian gets to stop on TERM/HUP/INT (default 30)
+#   ZYNTHIAN_JACK_CLIENT_TIMEOUT  seconds a start waits for the JACK clients of a killed zynthian
+#                        (ZynMidiRouter, ...) to go (default 5)
 #
 # Stopping: TERM, HUP (the kiosk session's end hangs up its terminal) or INT (Ctrl-C) ask
 # zynthian to stop (TERM: it saves its state and stops its engines), wait up to
@@ -218,8 +220,47 @@ run_zynthian() {
 	zpid=
 }
 
+# The JACK clients zynthian opens under fixed names. A killed zynthian's clients stay listed until
+# jackd has noticed that it is gone, and meanwhile the new zynthian can't open them (ZynMidiRouter:
+# "conflicts with another running client", exit 202).
+zynthian_jack_clients="ZynMidiRouter zynmixer_bus zynmixer_chan"
+jack_client_timeout=${ZYNTHIAN_JACK_CLIENT_TIMEOUT:-5}
+case $jack_client_timeout in '' | *[!0-9]*) jack_client_timeout=5 ;; esac
+
+# The clients of zynthian_jack_clients that have ports in JACK (none without a server). jack_lsp
+# if installed (Arch: jack-example-tools, not jack2), else the jack module zynthian uses.
+stale_jack_clients() {
+	local run=()
+	command -v timeout >/dev/null && run=(timeout 3)
+	if command -v jack_lsp >/dev/null; then
+		"${run[@]}" jack_lsp 2>/dev/null
+	else
+		"${run[@]}" python3 -c '
+import jack
+for port in jack.Client("zynthian_launcher", no_start_server=True).get_ports():
+    print(port.name)' 2>/dev/null
+	fi | awk -F: -v names="$zynthian_jack_clients" '
+		BEGIN { n = split(names, a, " "); for (i = 1; i <= n; i++) want[a[i]] = 1 }
+		($1 in want) && !seen[$1]++ { print $1 }'
+}
+
+# Wait until none of zynthian_jack_clients is registered, at most $1 seconds
+wait_jack_clients_gone() {
+	local deadline=$((SECONDS + $1)) stale
+	stale=$(stale_jack_clients)
+	[ -z "$stale" ] && return 0
+	echo "zynthian launcher: waiting until JACK drops the clients of the last zynthian:" $stale
+	while [ -n "$stale" ] && [ -z "$stop_signal" ] && [ $SECONDS -lt "$deadline" ]; do
+		sleep 0.2
+		stale=$(stale_jack_clients)
+	done
+	[ -z "$stale" ] || echo "zynthian launcher: JACK clients still registered after ${1}s, starting anyway:" $stale
+}
+
 error_counter=0
 while [ -z "$stop_signal" ]; do
+	wait_jack_clients_gone "$jack_client_timeout"
+	[ -n "$stop_signal" ] && break
 	run_zynthian start_ui
 	echo "zynthian exit status: $status"
 	[ -n "$stop_signal" ] && break

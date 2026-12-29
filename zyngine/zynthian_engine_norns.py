@@ -75,6 +75,7 @@ class zynthian_engine_norns(zynthian_engine):
     home_dir = zynthian_engine.my_data_dir + "/norns"
     auto_audio_input = False        # (norns passes its input to its output: no mic feedback by default)
     picker_type = "norns"           # (Replace: Add chain's norns scripts, not Special)
+    has_remote_mode = True          # (a remote surface: norns' screen, E1-E3 / K1-K3, the arc)
 
     # ---------------------------------------------------------------------------
     # The shared SuperCollider server and the instances
@@ -273,6 +274,9 @@ class zynthian_engine_norns(zynthian_engine):
         return out
 
     def stop(self):
+        if getattr(self, "_remote_shm", None) is not None:
+            self._remote_shm.close()
+            self._remote_shm = None
         self.poll_stop.set()
         self.ws_close()
         super().stop()
@@ -349,6 +353,39 @@ class zynthian_engine_norns(zynthian_engine):
         """E1..E3 turned by delta detents"""
         if self.osc_server and delta:
             self.osc_server.send(self.osc_target, "/remote/enc", ("i", int(n)), ("i", int(delta)))
+
+    # A remote surface (zynthian_engine's remote mode): norns' screen, its keys and encoders
+
+    def _remote_reader(self):
+        """The remote surface's own reader of norns' shared memory (the GUI thread's; the poll thread
+        keeps its own), attached and showing (norns publishes its screen only while a reader shows it)"""
+        n = self.instance
+        if n is None:
+            return None
+        shm = getattr(self, "_remote_shm", None)
+        if shm is None or shm.instance != n:
+            if shm is not None:
+                shm.close()
+            shm = self._remote_shm = zynthian_norns_shm.NornsShm(instance=n)
+        shm.attach()
+        shm.show()
+        return shm
+
+    def remote_screen_generation(self):
+        shm = self._remote_reader()
+        return shm.dlist_generation() if shm is not None else None
+
+    def remote_screen(self):
+        """norns' screen as its display list (generation, bytes); None: none yet"""
+        shm = self._remote_reader()
+        got = shm.read_dlist() if shm is not None else None
+        return (got[0], bytes(got[1])) if got else None
+
+    def remote_enc(self, n, delta):
+        self.send_enc(n, delta)
+
+    def remote_key(self, n, z):
+        self.send_key(n, z)
 
     # ---------------------------------------------------------------------------
     # norns' virtual devices: plugged while wanted

@@ -11,44 +11,61 @@ box-zynthian mode, both on a wired link (Pi 172.16.46.1, Duet 172.16.46.2).
 
 On the controlled zynthian (the Duet):
 
-- `ZYNTHIAN_UI_WS_BIND=172.16.46.2`: its UI websocket (port 8370) on the wired link (by default it
-  listens on localhost only). No password: the link is a dedicated cable or switch.
+- `ZYNTHIAN_UI_WS_BIND=0.0.0.0`: its UI websocket (port 8370) beyond localhost (one address only:
+  the box link's alone would lock out local clients, zynctl and webconf's bridge). No password: the
+  box link is a dedicated cable or switch, without a firewall.
 
 On the kit's zynthian (the Pi):
 
 - `ZYNTHIAN_REMOTE_HOST=172.16.46.2` (`host` or `host:port`; the port is 8370 by default).
-- A custom switch with the UI action `REMOTE_TOGGLE`, e.g. S1 (the V4 kit's first custom switch):
-  its short push turns remote mode on and off.
+- Custom switches (the V4 kit's S1-S4: zynswitches 4-7), their short push's UI action:
+  - S1 `REMOTE_TOGGLE`: remote mode on and off;
+  - S2 `REMOTE_CHAIN_MODE`: the active chain's special mode on and off (in remote mode);
+  - S3 `REMOTE_SHIFT`: a modifier, held (with select it cycles the pages).
 - Python's `websocket-client` (the norns engine needs it too).
-- norns' fonts in `/usr/share/norns/resources` (the norns package) for norns' screen text in its own
-  faces; without them a default face.
+- The faces display lists name in `/usr/share/norns/resources` (norns' fonts, the norns package);
+  without them a default face.
 
-## Remote mode
+## Remote mode (S1)
 
 - `REMOTE_TOGGLE` connects to the other zynthian. A lost connection ends remote mode (with a note on
   the display); the kit controls its own zynthian again.
 - The encoders go to the other zynthian as `ZYNPOT i,d`, the four standard switches as
   `ZYNSWITCH i,S|B|L`, a custom switch as the CUIA it is configured to (its push action on the push,
-  else its short / bold / long one, the ALT ones in ALT mode). `REMOTE_TOGGLE` never goes, so remote
-  mode can always be left. A norns chain there turns its E1-E3 and pushes K1-K3 as with its own kit.
-- The display shows what the other zynthian shows of its active chain:
-  - its norns screen (the display list, drawn sharp at any size), else its screen's list and selection;
-  - the arc's rings, 2 x 2 beside the encoders: ring n by encoder n (0 top left, 1 bottom left,
-    2 top right, 3 bottom right, as the V4 kit's encoders);
-  - a bar with "REMOTE", the other zynthian's host name and its title.
-- The other zynthian shows the active chain's ease-mpe grid over its whole window, on every screen,
-  only the grid (the kit shows norns' screen and the arc), until the kit leaves remote mode or the
-  connection drops.
+  else its short / bold / long one, the ALT ones in ALT mode). The `REMOTE_*` actions stay on the kit,
+  so remote mode can always be left.
+- The display mirrors the other zynthian's screen: its list and selection, a bar with "REMOTE", its
+  host name and its title.
+
+## A chain's special mode (S2)
+
+For an active chain whose engine has a remote mode (`zynthian_engine.has_remote_mode`; the norns
+engine has one), in remote mode:
+
+- The other zynthian shows the chain's ease-mpe grid over its whole window, grid only, until the mode
+  ends (S2 again, remote mode off, the connection dropped, or the active chain there without one).
+- The encoders (V4 kit: layer top left, back bottom left, learn/shot top right, select bottom right):
+  back, learn and select are the engine's encoders and keys 1-3 (`CHAIN_ENC n,d`, `CHAIN_KEY n,z`, the
+  keys pushed and let go, not timed; norns: E1-E3, K1-K3); layer does nothing (yet).
+- Pages, S3 held + select cycles them:
+  - "screen": the engine's screen (a display list, drawn sharp at any size), the arc's rings in the
+    corners, ring n by encoder n (0 top left, 1 bottom left, 2 top right, 3 bottom right);
+  - "arc": the four rings 2 x 2, large; the four encoders turn them (`ARC_RING i,ticks`, 16 ticks a
+    detent, 1024 a turn).
+
+Engine hooks (zynthian_engine, defaults: none): `has_remote_mode`, `remote_screen_generation()`,
+`remote_screen()` ((generation, display list bytes)), `remote_enc(n, d)`, `remote_key(n, z)`; the
+arc comes from the engine's grid host (`surface_host`, ease-mpe's GridHost).
 
 ## Websocket streams
 
 The controlled zynthian's feeds (zynqt/remote_feeds.py), read only while someone is subscribed:
 
-- `remote_surface`: subscribed while a kit controls it; its value is the host name. The ease-mpe
-  overlay is fullscreen meanwhile.
-- `norns_screen`: `{"chain_id", "gen", "dlist"}`, the active norns chain's display list (base64, "ND"
+- `remote_surface`: subscribed while a kit is in a chain's special mode; its value is the host name.
+  The ease-mpe overlay is fullscreen meanwhile.
+- `chain_screen`: `{"chain_id", "gen", "dlist"}`, the active chain's screen (base64, "ND" display list
   format, zyngui/zynthian_norns_dlist.py), when its generation moves; `{"chain_id": null}` without a
-  norns chain.
+  chain with a special mode.
 - `arc_state`: `{"chain_id", "rings", "levels"}`, each ring's 64 LED levels as 64 hex digits;
   `{"chain_id": null}` without an arc.
 
@@ -57,5 +74,5 @@ The kit (zynqt/remote.py) also subscribes to `screen_state`, and sends CUIAs as 
 ## Not yet
 
 - Transport sync between the two zynthians (tempo, start / stop, position).
-- Encoders turning the arc's rings (the rings are shown only).
-- More modes on the other custom switches.
+- The crow and X/Y pages.
+- A use for layer in the special mode.

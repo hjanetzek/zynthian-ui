@@ -1,6 +1,6 @@
 """Remote mode (docs/remote-surface.md): this zynthian's kit controls another zynthian over its UI
-websocket, and shows what that one shows of the active chain: its norns screen, its arc rings (2 x 2,
-beside the encoders) and its screen state.
+websocket, and shows what that one shows: its screen state; in the active chain's special mode (S2: an
+engine with a remote mode, e.g. norns) the engine's screen and the arc's rings (2 x 2, beside the encoders).
 
 - The other zynthian: ZYNTHIAN_REMOTE_HOST (host[:port], the port 8370 by default), e.g. the Duet
   on the box link (it binds its websocket there: ZYNTHIAN_UI_WS_BIND).
@@ -8,12 +8,12 @@ beside the encoders) and its screen state.
   forwarded, so remote mode can always be left.
 - In remote mode the encoders (ZYNPOT i,d) and switches (ZYNSWITCH i,S|B|L; the custom switches as
   their configured CUIAs) go to the other zynthian (ZynUI.remote_switch / _take_zynpots).
-- The link subscribes to "remote_surface" (the other one's ease-mpe grid fills its window meanwhile),
-  "screen_state", "norns_screen" and "arc_state" (zynqt/remote_feeds.py there). A lost connection ends
+- The link subscribes to  "screen_state", "chain_screen" and "arc_state" (zynqt/remote_feeds.py there); in a chain's special
+  mode also "remote_surface" (the other one's grid fills its window meanwhile). A lost connection ends
   remote mode (the kit is local again).
 
 RemoteLink runs the websocket in a thread of its own; what arrives goes to the GUI thread by queued
-signals. NornsScreenItem and ArcRingItem are QML items that paint it."""
+signals. ChainScreenItem and ArcRingItem are QML items that paint it."""
 
 import base64
 import json
@@ -29,9 +29,13 @@ from zyngui import zynthian_norns_dlist as ndl
 
 ENV = "ZYNTHIAN_REMOTE_HOST"
 DEFAULT_PORT = 8370
-STREAMS = ("remote_surface", "screen_state", "norns_screen", "arc_state")
-NORNS_FONTS = "/usr/share/norns/resources"      # (norns' fonts, where the norns package puts them)
+STREAMS = ("screen_state", "chain_screen", "arc_state")
+PAGES = ("screen", "arc")       # a chain mode's pages (S3 + select cycles them)
+# the faces display lists name ("ND" format: norns' fonts, where the norns package puts them)
+DLIST_FONTS = "/usr/share/norns/resources"
 TOGGLE = "remote_toggle"
+CHAIN_MODE = "remote_chain_mode"    # the active chain's special mode there (its screen and pages here, the grid there)
+SHIFT = "remote_shift"              # a modifier held (S3): with select it cycles the pages
 
 
 def remote_url(value=None):
@@ -101,17 +105,21 @@ class RemoteLink(QObject):
         self._connected = False
         self._peer = ""
         self.state = {}
-        self.dlist = None           # the norns screen's decoded display list, None: no norns
+        self.dlist = None           # the chain mode's screen, its decoded display list; None: none
         self.dlist_gen = None
         self.levels = []
+        self.mode_chain = None      # the active chain there with a special mode, None: none
+        self._chain_mode = False    # in its special mode (its encoders, keys and pages here)
+        self._page = 0
+        self.shift = False          # the modifier switch held (written by the CUIA thread)
         self._ws = None
         self._lock = threading.Lock()
         self._thread = None
         self._stop = threading.Event()
         self._received.connect(self._on_message, Qt.QueuedConnection)
         self._ended.connect(self._on_ended, Qt.QueuedConnection)
-        if os.path.isdir(NORNS_FONTS):
-            ndl.register_fonts(NORNS_FONTS)
+        if os.path.isdir(DLIST_FONTS):
+            ndl.register_fonts(DLIST_FONTS)
 
     # ---- for QML -----------------------------------------------------------------------------------
 
@@ -140,7 +148,7 @@ class RemoteLink(QObject):
         return str(self.state.get("screen", "") or "")
 
     @Property(bool, notify=screenChanged)
-    def norns(self):
+    def screenShown(self):
         return self.dlist is not None
 
     @Property("QVariantList", notify=screenChanged)
@@ -154,6 +162,42 @@ class RemoteLink(QObject):
     @Property(int, notify=arcChanged)
     def rings(self):
         return len(self.levels)
+
+    @Property(bool, notify=changed)
+    def chainMode(self):
+        return self._chain_mode
+
+    @Property(str, notify=changed)
+    def page(self):
+        return PAGES[self._page]
+
+    @property
+    def chain_mode(self):
+        return self._chain_mode
+
+    def set_chain_mode(self, on):
+        """The chain's special mode on (only with such a chain active there) or off: subscribed to "remote_surface"
+        meanwhile, so the other one shows its grid fullscreen"""
+        on = bool(on) and self._on and self.mode_chain is not None
+        if on == self._chain_mode:
+            return on
+        self._chain_mode = on
+        self._page = 0
+        self.send_text(("/subscribe " if on else "/unsubscribe ") + "remote_surface")
+        self.changed.emit()
+        return on
+
+    def cycle_page(self, step):
+        self._page = (self._page + (1 if step > 0 else -1)) % len(PAGES)
+        self.changed.emit()
+
+    def send_text(self, text):
+        with self._lock:
+            if self._ws is not None:
+                try:
+                    self._ws.send(text)
+                except Exception as e:
+                    logging.warning(f"Remote mode: sending {text}: {e}")
 
     # ---- on / off ----------------------------------------------------------------------------------
 
@@ -169,7 +213,9 @@ class RemoteLink(QObject):
         else:
             self._close()
             self._connected = False
+            self._chain_mode, self._page, self.shift = False, 0, False
             self.state, self.dlist, self.dlist_gen, self.levels = {}, None, None, []
+            self.mode_chain = None
             self.screenChanged.emit()
             self.arcChanged.emit()
         self.changed.emit()
@@ -266,13 +312,16 @@ class RemoteLink(QObject):
         if "screen_state" in msg and isinstance(msg["screen_state"], dict):
             self.state = merge_state(self.state, msg["screen_state"])
             self.screenChanged.emit()
-        if "norns_screen" in msg:
-            self.take_screen(msg["norns_screen"] or {})
+        if "chain_screen" in msg:
+            self.take_screen(msg["chain_screen"] or {})
         if "arc_state" in msg:
             self.levels = arc_levels(msg["arc_state"])
             self.arcChanged.emit()
 
     def take_screen(self, m):
+        self.mode_chain = m.get("chain_id")
+        if self.mode_chain is None and self._chain_mode:
+            self.set_chain_mode(False)          # (the active chain there has no special mode any more)
         if m.get("chain_id") is None or not m.get("dlist"):
             if self.dlist is not None:
                 self.dlist, self.dlist_gen = None, None
@@ -284,7 +333,7 @@ class RemoteLink(QObject):
             self.dlist = ndl.decode(base64.b64decode(m["dlist"]))
             self.dlist_gen = m.get("gen")
         except (ValueError, ndl.NdListError) as e:
-            logging.debug(f"Remote mode: norns screen: {e}")
+            logging.debug(f"Remote mode: the chain's screen: {e}")
             return
         self.screenChanged.emit()
 
@@ -341,8 +390,8 @@ class QtG:
         self.p.drawImage(QRectF(x, y, w, h), img)
 
 
-class NornsScreenItem(QQuickPaintedItem):
-    """The remote norns screen (QML: NornsScreenItem { link: zyn.remote })"""
+class ChainScreenItem(QQuickPaintedItem):
+    """The remote chain's screen, a display list (QML: ChainScreenItem { link: zyn.remote })"""
     linkChanged = Signal()
 
     def __init__(self, parent=None):
@@ -431,5 +480,5 @@ class ArcRingItem(QQuickPaintedItem):
 
 def register_qml():
     from PySide6.QtQml import qmlRegisterType
-    qmlRegisterType(NornsScreenItem, "ZynRemote", 1, 0, "NornsScreenItem")
+    qmlRegisterType(ChainScreenItem, "ZynRemote", 1, 0, "ChainScreenItem")
     qmlRegisterType(ArcRingItem, "ZynRemote", 1, 0, "ArcRingItem")

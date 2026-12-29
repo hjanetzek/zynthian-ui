@@ -1,18 +1,18 @@
-"""The websocket feeds a remote surface draws (docs/remote-surface.md): the active chain's norns screen
-and its arc rings, for a zynthian kit that controls this zynthian (zynqt/remote.py on its side).
+"""The websocket feeds a remote surface draws (docs/remote-surface.md): the active chain's special mode
+(an engine with has_remote_mode: its screen, its grid host's arc), for a zynthian kit that controls
+this zynthian (zynqt/remote.py on its side).
 
-  "norns_screen"  {"chain_id": id, "gen": n, "dlist": base64}: norns' screen as its display list ("ND"
-                  format, zyngui/zynthian_norns_dlist.py decodes and draws it), sent when its generation
-                  moves; {"chain_id": null} while the active chain runs no norns
-  "arc_state"     {"chain_id": id, "rings": n, "levels": [hex]}: each ring's 64 LED levels (0-15) as 64
-                  hex digits, sent when they change; {"chain_id": null} without an arc
+  "chain_screen"   {"chain_id": id, "gen": n, "dlist": base64}: the engine's screen as a display list
+                   ("ND" format, zyngui/zynthian_norns_dlist.py decodes and draws it), sent when its
+                   generation moves; {"chain_id": null} while the active chain has no special mode
+  "arc_state"      {"chain_id": id, "rings": n, "levels": [hex]}: its grid host's arc, each ring's 64
+                   LED levels (0-15) as 64 hex digits, sent when they change; {"chain_id": null} without
+  "remote_surface" a client in a chain's special mode subscribes to it meanwhile (its value: this
+                   zynthian's host name): the ease-mpe overlay fills the window, grid only
+                   (EaseView.set_fullscreen); a dropped connection ends it
 
-  "remote_surface" a client that controls this zynthian subscribes to it while it does (its value: this
-                  zynthian's host name): the ease-mpe overlay fills the window meanwhile
-                  (EaseView.set_fullscreen); a dropped connection ends it
-
-The first two are read only while a client is subscribed: one GUI thread timer, at the screen's rate while someone
-is, else a slow check (the subscriptions come from the websocket thread)."""
+The first two are read only while a client is subscribed: one GUI thread timer, at the screen's rate
+while someone is, else a slow check (the subscriptions come from the websocket thread)."""
 
 import base64
 import logging
@@ -20,18 +20,16 @@ import socket
 
 from PySide6.QtCore import QObject, QTimer
 
-from zyngine import zynthian_norns_shm as nshm
-
-FAST_MS = 33            # (norns draws at 15-30 fps)
+FAST_MS = 33
 SLOW_MS = 500
-STREAMS = ("norns_screen", "arc_state")
+STREAMS = ("chain_screen", "arc_state")
 
 
-def norns_processor(chain):
-    """The chain's norns processor, or None"""
+def remote_processor(chain):
+    """The chain's processor with a special mode for remote surfaces (its engine's has_remote_mode)"""
     for slot in getattr(chain, "synth_slots", None) or []:
         for proc in slot:
-            if getattr(getattr(proc, "engine", None), "nickname", "") == "NR":
+            if getattr(getattr(proc, "engine", None), "has_remote_mode", False):
                 return proc
     return None
 
@@ -52,9 +50,7 @@ class RemoteFeeds(QObject):
     def __init__(self, ui, parent=None):
         super().__init__(parent)
         self.ui = ui
-        self.shm = None             # this feed's own reader of the active norns' shared memory
         self.sent = {s: None for s in STREAMS}
-        self.shown_t = 0
         streams = getattr(ui, "websocket_feedback_streams", None)
         if streams is not None:
             for s in STREAMS:
@@ -66,21 +62,18 @@ class RemoteFeeds(QObject):
 
     def stop(self):
         self.timer.stop()
-        if self.shm is not None:
-            self.shm.close()
-            self.shm = None
 
     def subscribed(self):
         has = getattr(self.ui, "websocket_has_subscribers", None)
         return [s for s in STREAMS if has is not None and has(s)]
 
     def active(self):
-        """(chain_id, norns processor or None) of the active chain"""
+        """(chain_id, processor with a special mode or None) of the active chain"""
         cm = getattr(self.ui, "chain_manager", None)
         chain = cm.get_active_chain() if cm is not None else None
         if chain is None:
             return None, None
-        return chain.chain_id, norns_processor(chain)
+        return chain.chain_id, remote_processor(chain)
 
     def tick(self):
         has = getattr(self.ui, "websocket_has_subscribers", None)
@@ -97,10 +90,11 @@ class RemoteFeeds(QObject):
             return
         try:
             chain_id, proc = self.active()
-            if "norns_screen" in subs:
-                self.send("norns_screen", self.screen(chain_id, proc))
+            eng = getattr(proc, "engine", None) if proc is not None else None
+            if "chain_screen" in subs:
+                self.send("chain_screen", self.screen(chain_id, eng))
             if "arc_state" in subs:
-                host = getattr(getattr(proc, "engine", None), "surface_host", None) if proc else None
+                host = getattr(eng, "surface_host", None) if eng is not None else None
                 self.send("arc_state", arc_payload(chain_id, getattr(host, "arc", None)))
         except Exception as e:
             logging.exception(f"remote feeds: {e}")
@@ -111,25 +105,17 @@ class RemoteFeeds(QObject):
         self.sent[stream] = value
         self.ui.websocket_broadcast(stream, value)
 
-    def screen(self, chain_id, proc):
-        """The norns_screen message: the display list when its generation moved, else the last one
-        (None: nothing new)"""
-        n = getattr(getattr(proc, "engine", None), "instance", None) if proc else None
-        if n is None:
+    def screen(self, chain_id, eng):
+        """The chain_screen message: the display list when its generation moved (None: nothing new)"""
+        if eng is None:
             return {"chain_id": None}
-        if self.shm is None or self.shm.instance != n:
-            if self.shm is not None:
-                self.shm.close()
-            self.shm = nshm.NornsShm(instance=n)
-        self.shm.attach()
-        self.shm.show()             # (norns publishes its screen at its rate only while a reader shows it)
-        last = self.sent["norns_screen"]
-        gen = self.shm.dlist_generation()
+        gen = eng.remote_screen_generation()
         if gen is None:
             return None
+        last = self.sent["chain_screen"]
         if last and last.get("chain_id") == chain_id and last.get("gen") == gen:
             return None
-        got = self.shm.read_dlist()
+        got = eng.remote_screen()
         if got is None:
             return None
-        return {"chain_id": chain_id, "gen": got[0], "dlist": base64.b64encode(bytes(got[1])).decode("ascii")}
+        return {"chain_id": chain_id, "gen": got[0], "dlist": base64.b64encode(got[1]).decode("ascii")}

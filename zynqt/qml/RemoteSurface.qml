@@ -1,16 +1,19 @@
 import QtQuick
 import ZynRemote 1.0
 
-// Remote mode (zynqt/remote.py): this kit controls another zynthian. Its active chain's norns screen
-// (else its screen's list) in the middle, the arc's rings in the corners beside the encoders (ring n by
-// encoder n: 0 top left, 1 bottom left, 2 top right, 3 bottom right, as the V4 kit's), a bar on top
+// Remote mode (zynqt/remote.py): this kit controls another zynthian; its screen's list, a bar on top.
+// A chain's special mode (S2, e.g. a norns chain active there): the "screen" page its screen with the arc's rings in
+// the corners beside the encoders (ring n by encoder n: 0 top left (layer), 1 bottom left (back), 2 top
+// right (learn), 3 bottom right (select), as the V4 kit's), the "arc" page the rings 2 x 2, large
 Rectangle {
     id: surface
     color: "black"
     readonly property var link: zyn.remote
     readonly property real barH: Math.max(18, Math.round(height * 0.09))
     readonly property real ringSize: Math.min(width * 0.24, (height - barH) * 0.48)
-    readonly property bool arcShown: link.rings > 0
+    readonly property bool modeScreen: link.chainMode && link.screenShown
+    readonly property bool arcPage: link.chainMode && link.page === "arc"
+    readonly property bool arcShown: modeScreen && link.rings > 0 && !arcPage
 
     // (taps don't fall through to the local screens)
     MouseArea { anchors.fill: parent }
@@ -21,15 +24,17 @@ Rectangle {
         height: surface.barH
         color: link.connected ? "#1f4d7a" : "#5a3a10"
         Text {
+            id: barMode
             anchors.left: parent.left; anchors.leftMargin: 6
             anchors.verticalCenter: parent.verticalCenter
-            text: (link.connected ? "REMOTE · " : "CONNECTING · ") + link.peer
+            text: (link.connected ? (link.chainMode ? "MODE · " + link.page.toUpperCase() : "REMOTE")
+                                  : "CONNECTING") + " · " + link.peer
             color: "white"; font.pixelSize: Math.round(surface.barH * 0.6); font.bold: true
         }
         Text {
+            anchors.left: barMode.right; anchors.leftMargin: 12
             anchors.right: parent.right; anchors.rightMargin: 6
             anchors.verticalCenter: parent.verticalCenter
-            width: parent.width * 0.55
             horizontalAlignment: Text.AlignRight
             elide: Text.ElideLeft
             text: link.title
@@ -55,23 +60,43 @@ Rectangle {
             }
         }
 
+        // the arc page: the rings 2 x 2, each in its encoder's quarter
+        Grid {
+            anchors.fill: parent
+            anchors.margins: 4
+            visible: surface.arcPage
+            rows: 2
+            flow: Grid.TopToBottom      // (ring 0 top left, 1 bottom left, 2 top right, 3 bottom right)
+            spacing: 4
+            Repeater {
+                model: 4
+                ArcRingItem {
+                    link: surface.link
+                    ring: index
+                    width: (body.width - 12) / 2
+                    height: (body.height - 12) / 2
+                }
+            }
+        }
+
         Item {
             id: middle
+            visible: !surface.arcPage
             anchors.fill: parent
             anchors.leftMargin: surface.arcShown ? surface.ringSize + 8 : 6
             anchors.rightMargin: surface.arcShown ? surface.ringSize + 8 : 6
             anchors.topMargin: 4; anchors.bottomMargin: 4
 
-            NornsScreenItem {
+            ChainScreenItem {
                 anchors.fill: parent
-                visible: surface.link.norns
+                visible: surface.modeScreen && !surface.arcPage
                 link: surface.link
             }
 
             ListView {
                 id: list
                 anchors.fill: parent
-                visible: !surface.link.norns
+                visible: !surface.link.chainMode
                 clip: true
                 model: surface.link.lines
                 currentIndex: surface.link.selected
@@ -99,7 +124,7 @@ Rectangle {
 
             Text {
                 anchors.centerIn: parent
-                visible: !surface.link.norns && surface.link.lines.length === 0
+                visible: !surface.link.chainMode && surface.link.lines.length === 0
                 text: surface.link.connected ? surface.link.screen : "connecting..."
                 color: "#aaa"
                 font.pixelSize: Math.round(surface.height * 0.07)

@@ -49,7 +49,7 @@ from zynqt.bar_actions import BarActions
 from zynqt.mpe_input import MpeInput
 from zynqt.ease_view import EaseView
 from zynqt.remote_feeds import RemoteFeeds
-from zynqt.remote import RemoteLink, TOGGLE as REMOTE_TOGGLE
+from zynqt.remote import RemoteLink, SHIFT as REMOTE_SHIFT
 from zynqt.keypad_leds import KeypadLeds, current_screen_switch, current_workflow
 from zynqt import layout as zynlayout
 from zynqt.hw_input import HwInput, list_step
@@ -347,7 +347,7 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         self._zynpotPending.connect(self._take_zynpots)
         # The websocket API (zyngui.zynthian_websocket): started with start()
         self.websocket_setup()
-        # What a remote surface draws (norns screen, arc), and its fullscreen grid (zynqt/remote_feeds.py)
+        # What a remote surface draws (a chain's special mode: its screen, the arc), and its fullscreen grid (zynqt/remote_feeds.py)
         self.remote_feeds = RemoteFeeds(self, self)
         # Remote mode: this kit controls another zynthian (ZYNTHIAN_REMOTE_HOST, zynqt/remote.py)
         self.remote_link = RemoteLink(self, self)
@@ -2022,6 +2022,9 @@ class ZynUI(QObject, zynthian_websocket_feedback):
                     if sw is None:
                         continue    # logged; bad parameters must not end this thread
                     i, t, dtus = sw
+                    # Remote mode: a chain's special mode's keys and the modifier as pushed and let go, not timed
+                    if getattr(self, "remote_link", None) is not None and self._remote_raw_switch(i, t):
+                        continue
                     # A switch pressed in power save wakes the UI: its push and short actions are
                     # ignored, bold and long still act (zynthian_gui, upstream #1687)
                     if getattr(self.state_manager, "power_save_mode", False) or i in waking:
@@ -2180,7 +2183,10 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         link = getattr(self, "remote_link", None)     # (None: screens' tests drive this alone)
         if link is not None and link.on:
             for i, d in self.hw_input.take_pot_deltas():
-                link.send_cuia("ZYNPOT", [i, d])
+                if link.chain_mode:
+                    self._remote_mode_pot(link, i, d)
+                else:
+                    link.send_cuia("ZYNPOT", [i, d])
             return
         for i, d in self.hw_input.take_pot_deltas():
             try:
@@ -2322,7 +2328,8 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         to (its push action, or its S / B / L one), except REMOTE_TOGGLE, which stays here (False:
         run it here)"""
         if i < 4:
-            if t in ("S", "B", "L"):
+            # (a chain's special mode: keys 1-3 went pushed and let go, _remote_raw_switch; layer nothing)
+            if t in ("S", "B", "L") and not self.remote_link.chain_mode:
                 self.remote_link.send_cuia("ZYNSWITCH", [i, t])
             return True
         cuia = None
@@ -2339,11 +2346,95 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         if not cuia:
             return True
         parts = str(cuia).split(" ", 1)
-        if parts[0].lower() == REMOTE_TOGGLE:
-            return False
+        if parts[0].lower().startswith("remote_"):
+            return False                # (remote mode's own: here)
         params = self.state_manager.parse_cuia_params(parts[1]) if len(parts) > 1 else []
         self.remote_link.send_cuia(parts[0], list(params or []))
         return True
+
+    # ---- what a remote surface plays in the active chain's special mode (docs/remote-surface.md) ---
+
+    def _active_remote_engine(self):
+        _cid, proc = self.remote_feeds.active()
+        return getattr(proc, "engine", None) if proc is not None else None
+
+    def cuia_chain_enc(self, params=None):
+        """CHAIN_ENC n,delta: the active chain's special mode: its encoder n (1-3) turned
+        (zynthian_engine.remote_enc)"""
+        eng = self._active_remote_engine()
+        if eng is not None and params and len(params) > 1:
+            eng.remote_enc(int(params[0]), int(params[1]))
+
+    def cuia_chain_key(self, params=None):
+        """CHAIN_KEY n,z: the active chain's special mode: its key n (1-3) down (1) or up (0)
+        (zynthian_engine.remote_key)"""
+        eng = self._active_remote_engine()
+        if eng is not None and params and len(params) > 1:
+            eng.remote_key(int(params[0]), 1 if int(params[1]) else 0)
+
+    def cuia_arc_ring(self, params=None):
+        """ARC_RING i,ticks: the active chain's grid host's arc ring i (0-3) turned (1024 ticks a turn),
+        also while the arc isn't shown here (a remote surface shows it)"""
+        eng = self._active_remote_engine()
+        host = getattr(eng, "surface_host", None) if eng is not None else None
+        if host is None or not params or len(params) < 2:
+            return
+        i, ticks = int(params[0]), int(params[1])
+        if not (0 <= i < 4 and ticks):
+            return
+        # (GridHost.turn checks the ring is on its view; the parts' queue doesn't need the view)
+        host.parts.turn("ring", i, ticks, False, None)
+        host.flush()
+
+    # (a chain's special mode: back, learn and select are its encoders / keys 1-3; on the arc page the
+    # four turn the rings)
+    MODE_ENCODERS = {1: 1, 2: 2, 3: 3}
+    ARC_TICKS = 16                      # a detent's ticks of a ring (1024 a turn)
+
+    def _remote_mode_pot(self, link, i, d):
+        if link.shift and i == 3:
+            link.cycle_page(d)          # (S3 held + select: the pages)
+        elif link.page == "arc":
+            link.send_cuia("ARC_RING", [i, d * self.ARC_TICKS])
+        elif i in self.MODE_ENCODERS:
+            link.send_cuia("CHAIN_ENC", [self.MODE_ENCODERS[i], d])
+
+    def _is_shift_switch(self, i):
+        try:
+            config = zynthian_gui_config.custom_switch_ui_actions[i - 4] if i >= 4 else None
+        except IndexError:
+            config = None
+        return bool(config) and any(str(v).split(" ", 1)[0].lower() == REMOTE_SHIFT for v in config.values() if v)
+
+    def _remote_raw_switch(self, i, t):
+        """The CUIA thread, remote mode: a switch pushed (P) or let go (R) before the timing. The
+        modifier (REMOTE_SHIFT) held; in a chain's special mode back, learn, select are its keys 1-3
+        (CHAIN_KEY down / up) and layer nothing. True: taken"""
+        link = getattr(self, "remote_link", None)
+        if link is None or not link.on or t not in ("P", "R"):
+            return False
+        if self._is_shift_switch(i):
+            link.shift = t == "P"
+            return True
+        if link.chain_mode and i < 4:
+            if i in self.MODE_ENCODERS:
+                link.send_cuia("CHAIN_KEY", [self.MODE_ENCODERS[i], 1 if t == "P" else 0])
+            return True
+        return False
+
+    def cuia_remote_chain_mode(self, params=None):
+        """Remote mode: the active chain's special mode there on / off (its screen, encoders and keys
+        here, its pages; its grid fullscreen there)"""
+        link = self.remote_link
+        if not link.on:
+            self.show_info("Remote mode is off")
+        elif link.chain_mode:
+            link.set_chain_mode(False)
+        elif not link.set_chain_mode(True):
+            self.show_info("The active chain there has no special mode")
+
+    def cuia_remote_shift(self, params=None):
+        """The modifier of remote mode (held: _remote_raw_switch)"""
 
     def cuia_remote_toggle(self, params=None):
         """Remote mode on / off: this kit controls the zynthian of ZYNTHIAN_REMOTE_HOST (zynqt/remote.py)"""

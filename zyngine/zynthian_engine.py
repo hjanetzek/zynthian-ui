@@ -379,6 +379,27 @@ class zynthian_engine(zynthian_basic_engine):
     # entries, e.g. "norns"); None: the processor's type
     picker_type = None
 
+    # ---- A chain's special mode on a remote surface (docs/remote-surface.md) -----------------------
+    # An engine with one (has_remote_mode) shows its own screen there as a display list ("ND" format,
+    # zyngui/zynthian_norns_dlist.py) and takes the surface's encoders and keys; its grid surface host
+    # (surface_host, ease-mpe's GridHost) gives the arc
+
+    has_remote_mode = False
+
+    def remote_screen_generation(self):
+        """The generation of the engine's screen (cheap: to see whether it moved), None: none (yet)"""
+        return None
+
+    def remote_screen(self):
+        """The engine's screen as a display list: (generation, bytes), None: none (yet)"""
+        return None
+
+    def remote_enc(self, n, delta):
+        """The remote surface's encoder n (1-3) turned by delta detents"""
+
+    def remote_key(self, n, z):
+        """The remote surface's key n (1-3) down (z 1) or up (0)"""
+
     def get_loading(self, processor=None):
         """What the engine is still loading after it started (a UI shows it without blocking): a short
         text ("starting SuperCollider", "loading cranes"), or None when it is ready. Engines that load

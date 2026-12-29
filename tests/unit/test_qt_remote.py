@@ -38,18 +38,25 @@ def test_arc_levels_round_trip():
     assert F.arc_payload(7, SimpleNamespace(rings=0, level=b"")) == {"chain_id": None}
 
 
-def test_the_norns_processor_of_a_chain():
-    nr = SimpleNamespace(engine=SimpleNamespace(nickname="NR"))
-    zy = SimpleNamespace(engine=SimpleNamespace(nickname="ZY"))
-    assert F.norns_processor(SimpleNamespace(synth_slots=[[zy], [nr]])) is nr
-    assert F.norns_processor(SimpleNamespace(synth_slots=[[zy]])) is None
+def test_the_processor_with_a_special_mode():
+    nr = SimpleNamespace(engine=SimpleNamespace(has_remote_mode=True))
+    zy = SimpleNamespace(engine=SimpleNamespace(has_remote_mode=False))
+    assert F.remote_processor(SimpleNamespace(synth_slots=[[zy], [nr]])) is nr
+    assert F.remote_processor(SimpleNamespace(synth_slots=[[zy]])) is None
 
 
 class FakeLink:
     on = True
+    chain_mode = False
+    page = "screen"
+    shift = False
 
     def __init__(self):
         self.sent = []
+        self.pages = []
+
+    def cycle_page(self, step):
+        self.pages.append(step)
 
     def send_cuia(self, cuia, args=()):
         self.sent.append((cuia, list(args)))
@@ -61,11 +68,15 @@ def ui(monkeypatch):
     from zynqt import ui as U
     monkeypatch.setattr(U.zynthian_gui_config, "custom_switch_ui_actions",
                         [{"S": "REMOTE_TOGGLE"}, {"S": "SCREEN_MIXER", "B": "ZS3_SHOT 2", "AS": "SCREEN_ADMIN"},
-                         {"P": "ARROW_UP"}, {}], raising=False)
+                         {"P": "ARROW_UP"}, {}, {"S": "REMOTE_SHIFT"}], raising=False)
     fake = SimpleNamespace(remote_link=FakeLink(), alt_mode=False,
                            state_manager=SimpleNamespace(parse_cuia_params=lambda s: [int(v) if v.isdigit() else v for v in s.split(",")]))
     fake._push_action = lambda i: U.ZynUI._push_action(fake, i)
     fake.remote_switch = lambda i, t: U.ZynUI.remote_switch(fake, i, t)
+    fake.MODE_ENCODERS, fake.ARC_TICKS = U.ZynUI.MODE_ENCODERS, U.ZynUI.ARC_TICKS
+    fake._is_shift_switch = lambda i: U.ZynUI._is_shift_switch(fake, i)
+    fake._remote_raw_switch = lambda i, t: U.ZynUI._remote_raw_switch(fake, i, t)
+    fake._remote_mode_pot = lambda link, i, d: U.ZynUI._remote_mode_pot(fake, link, i, d)
     return fake
 
 
@@ -86,3 +97,30 @@ def test_remote_mode_forwards_the_switches_but_its_toggle(ui):
     assert ui.remote_switch(7, "S") and len(sent) == n + 3              # (nothing configured: nothing)
     assert ui.remote_switch(6, "P") and sent[-1] == ("ARROW_UP", [])    # (a push action: on the push)
     assert ui.remote_switch(6, "S") and len(sent) == n + 4
+
+
+def test_a_chain_mode_plays_its_keys_encoders_and_the_arc(ui):
+    """A chain's special mode: back / learn / select turn its encoders 1-3 and push its keys 1-3 (pushed
+    and let go, not timed),
+    layer nothing; the modifier (REMOTE_SHIFT, S3) held + select cycles the pages; on the arc page the
+    four encoders turn the rings"""
+    link = ui.remote_link
+    sent = link.sent
+    assert ui._remote_raw_switch(8, "P") and link.shift                 # (S3: the modifier)
+    assert ui._remote_raw_switch(8, "R") and not link.shift
+    assert not ui._remote_raw_switch(2, "P")                            # (no chain mode: timed as ever)
+    link.chain_mode = True
+    assert ui._remote_raw_switch(2, "P") and sent[-1] == ("CHAIN_KEY", [2, 1])
+    assert ui._remote_raw_switch(2, "R") and sent[-1] == ("CHAIN_KEY", [2, 0])
+    n = len(sent)
+    assert ui._remote_raw_switch(0, "P") and len(sent) == n             # (layer: nothing)
+    assert ui.remote_switch(2, "S") and len(sent) == n                  # (its timed short: nothing)
+    for i, d in ((0, 1), (1, -2), (3, 1)):
+        ui._remote_mode_pot(link, i, d)
+    assert sent[n:] == [("CHAIN_ENC", [1, -2]), ("CHAIN_ENC", [3, 1])]
+    link.shift = True
+    ui._remote_mode_pot(link, 3, 1)
+    assert link.pages == [1] and len(sent) == n + 2
+    link.shift, link.page = False, "arc"
+    ui._remote_mode_pot(link, 0, -1)
+    assert sent[-1] == ("ARC_RING", [0, -ui.ARC_TICKS])

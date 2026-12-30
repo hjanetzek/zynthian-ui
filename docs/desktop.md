@@ -80,7 +80,21 @@ watchdog thread compares the main mixbus' process cycles with JACK's frame time 
 cycle for 10 s (`ZYNTHIAN_JACK_STALL_SECONDS`, 0 = off) while the frame time ran on is a stall; a
 stopped server (frame time stands still) is none. A second stall within 5 minutes of a restart for
 one is only logged (`$XDG_RUNTIME_DIR/zynthian-jack-stall-UID`): no restart loop when the server
-itself is broken. Log lines: `JACK stall:` (ERROR). The exit, too, is bounded: stopping the state
+itself is broken. The same exit when a thread hangs in JACK calls: seen on the Duet after the
+Pi master's reboot, the UI hung while the Autoconnect thread sat in `jack_port_get_all_connections`
+(jack2 sleeps a period in each graph query while a graph change is pending, here for good), and a
+request whose answer never comes (a client that doesn't answer its notifications puts the request
+channel out of step) hangs for good. zynthian times python-jack's calls that may wait for the
+server (requests: connect, port register, client open/close, metadata, ...; graph queries:
+`get_ports`, `get_all_connections`, ...), for every python-jack client of the process (the
+autoconnect's, the controller drivers'): a thread inside them for 3/4 of the last 20 s
+(`ZYNTHIAN_JACK_REQUEST_STALL_SECONDS`, 0 = off) while the server's frame time ran on is a stall.
+A long autoconnect pass or snapshot load isn't (its time goes to Python and to the autoconnect
+lock's waits), nor a burst of waiting queries at a NetJACK2 reconnect, nor a server that doesn't run
+its cycles (a slave waiting for its master). The log names the thread, its autoconnect pass and the
+call, then the stacks of all threads. The last state's save sends no JACK request (the routes as the
+chains keep them, the MIDI devices as zynautoconnect found them) and doesn't take the autoconnect
+lock; it is bounded all the same. Log lines: `JACK stall:` (ERROR). The exit, too, is bounded: stopping the state
 manager (its engines and JACK clients) may take 25 s (`ZYNTHIAN_SHUTDOWN_TIMEOUT`, 0 = no limit,
 below the launcher's `ZYNTHIAN_STOP_TIMEOUT` of 30 s); past that zynthian logs the stacks of its
 threads and leaves with the exit code asked for (RESTART_UI restarts, Exit ends).

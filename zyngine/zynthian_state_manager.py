@@ -28,6 +28,7 @@ from zynconf import zynthian_paths
 import ctypes
 import logging
 import traceback
+import faulthandler
 from copy import deepcopy
 from glob import glob
 from threading import Thread
@@ -333,10 +334,20 @@ class zynthian_state_manager:
 
     def start_jack_watchdog(self):
         """The JACK stall watchdog (zyngine/zynthian_jack_watchdog.py) on the main mixbus' client (the
-        audio of every chain goes through it)"""
+        audio of every chain goes through it), and on the JACK calls of the process' python-jack
+        clients (the autoconnect's passes, the controller drivers')"""
         self.stop_jack_watchdog()
-        seconds = zynthian_jack_watchdog.env_seconds("ZYNTHIAN_JACK_STALL_SECONDS", zynthian_jack_watchdog.STALL_SECONDS)
-        if not seconds:
+        jw = zynthian_jack_watchdog
+        seconds = jw.env_seconds("ZYNTHIAN_JACK_STALL_SECONDS", jw.STALL_SECONDS)
+        request_seconds = jw.env_seconds("ZYNTHIAN_JACK_REQUEST_STALL_SECONDS", jw.REQUEST_STALL_SECONDS)
+        if request_seconds:
+            try:
+                import jack
+            except ImportError:
+                jack = None
+            if not jw.install_jack_call_tracking(jack):
+                request_seconds = 0
+        if not seconds and not request_seconds:
             return
         try:
             samplerate = self.get_jackd_samplerate()
@@ -344,8 +355,8 @@ class zynthian_state_manager:
         except Exception as e:
             logging.warning(f"JACK watchdog: not started ({e})")
             return
-        self.jack_watchdog = zynthian_jack_watchdog.JackWatchdog(self.zynmixer_bus.jack_progress, samplerate,
-                                                                 self.on_jack_stall, seconds)
+        self.jack_watchdog = jw.JackWatchdog(self.zynmixer_bus.jack_progress, samplerate, self.on_jack_stall,
+                                             seconds, calls=jw.JACK_CALLS, request_stall_seconds=request_seconds)
         self.jack_watchdog.start()
 
     def stop_jack_watchdog(self):
@@ -354,12 +365,15 @@ class zynthian_state_manager:
         if watchdog:
             watchdog.stop()
 
-    def on_jack_stall(self, seconds):
-        """The watchdog's thread: zynthian's JACK clients haven't run for seconds while the server
-        runs its cycles. Their closes would block: save the last state (bounded) and restart
-        zynthian (RESTART_UI's exit code) without closing them"""
-        logging.error(f"JACK stall: zynthian's JACK clients haven't run for {seconds:.0f} s while the JACK "
-                      f"server runs its cycles (a NetJACK2 master restart?)")
+    def on_jack_stall(self, reason):
+        """The watchdog's thread: zynthian's JACK clients haven't run for a while, or a thread is stuck
+        in JACK calls, while the server runs its cycles (reason says which). Their closes would block:
+        save the last state (bounded) and restart zynthian (RESTART_UI's exit code) without closing them"""
+        logging.error(f"JACK stall: {reason}")
+        try:
+            faulthandler.dump_traceback(all_threads=True)
+        except Exception:
+            pass
         if zynthian_jack_watchdog.restarted_recently():
             logging.error("JACK stall: again within "
                           f"{zynthian_jack_watchdog.REPEAT_SECONDS} s of the last restart for one: not "
@@ -368,6 +382,9 @@ class zynthian_state_manager:
         logging.error("JACK stall: saving the last state and restarting zynthian without closing its JACK clients")
 
         def save():
+            # No JACK request in it: get_state() reads zynthian's own state (the routes as the chains
+            # keep them, the MIDI devices as zynautoconnect found them, their aliases from JACK's shared
+            # memory) and doesn't take the autoconnect lock, which a stuck pass holds. Bounded all the same
             from zyngui import zynthian_admin_settings
             self.autosave.stop()
             if zynthian_admin_settings.last_state_action(self, "JACK stall") is not False:

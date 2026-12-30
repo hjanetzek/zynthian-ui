@@ -1,6 +1,7 @@
 """The JACK stall watchdog and the shutdown deadline (zyngine.zynthian_jack_watchdog): the stall
-decision on (time, process cycles, frame time) samples, the watchdog thread on a fake probe, the
-once-per-REPEAT_SECONDS guard, ShutdownDeadline with a fake exit. The state manager's part runs in
+decision on (time, process cycles, frame time) samples, the JACK call tracker and the stuck-call
+decision on fake clocks, the watchdog thread on a fake probe, the once-per-REPEAT_SECONDS guard,
+ShutdownDeadline with a fake exit. The state manager's part runs in
 the native/integration suites with a real jackd (the watchdog starts with every state manager)."""
 
 import threading
@@ -84,8 +85,8 @@ def test_watchdog_thread_calls_on_stall_once():
         clock.t += 1            # one "second" per sample
         return 42, int(clock.t * RATE) % jw.U32
 
-    def on_stall(seconds):
-        calls.append(seconds)
+    def on_stall(reason):
+        calls.append(reason)
         fired.set()
 
     wd = jw.JackWatchdog(probe, RATE, on_stall, stall_seconds=3, interval=0.005, clock=clock)
@@ -93,7 +94,7 @@ def test_watchdog_thread_calls_on_stall_once():
     assert fired.wait(5)
     wd.thread.join(2)           # the thread ends after a stall
     assert not wd.thread.is_alive()
-    assert calls == [3]
+    assert len(calls) == 1 and "haven't run for 3 s" in calls[0]
     wd.stop()
 
 
@@ -167,3 +168,194 @@ def test_run_bounded():
     block = threading.Event()
     assert not jw.run_bounded(block.wait, 0.05, "blocked")
     block.set()
+
+
+# ---- JACK calls: the tracker, the stuck-call decision ----
+
+def test_tracker_times_calls_per_thread():
+    clock = FakeClock()
+    tr = jw.JackCallTracker(clock)
+
+    def slow(x):
+        clock.t += 2
+        return x * 2
+
+    def outer(x):
+        clock.t += 1
+        return tracked_slow(x)
+
+    tracked_slow = tr.wrap("jack_get_ports", slow)
+    assert tracked_slow(3) == 6
+    assert tr.wrap("jack_connect", outer)(1) == 2     # a call within a call: the outer counts once
+    me = threading.get_ident()
+    assert tr.busy() == {me: (5.0, None, None)}
+    assert tr.calls == {}
+
+
+def test_tracker_call_in_progress_and_section():
+    clock = FakeClock()
+    tr = jw.JackCallTracker(clock)
+    entered, release = threading.Event(), threading.Event()
+
+    def blocking():
+        entered.set()
+        release.wait(5)
+
+    def worker():
+        with tr.section("MIDI autoconnect pass"):
+            with tr.section("inner"):
+                tr.call("jack_port_get_all_connections", blocking)
+
+    t = threading.Thread(target=worker)
+    t.start()
+    assert entered.wait(5)
+    clock.t = 7
+    busy = tr.busy()
+    assert busy[t.ident] == (7.0, "jack_port_get_all_connections", "MIDI autoconnect pass")
+    release.set()
+    t.join(5)
+    assert tr.sections == {} and tr.calls == {}
+
+
+def feed(det, samples):
+    """samples: (seconds, {ident: seconds in JACK}, frame_time); the results"""
+    return [det.sample(t, {i: (s, None, None) for i, s in busy.items()}, f) for t, busy, f in samples]
+
+
+def test_stuck_call_while_server_runs():
+    det = jw.RequestStallDetector(20, RATE)
+    # Thread 1 enters a call at 5 s that doesn't return; thread 2 works normally
+    res = feed(det, [(t, {1: max(0, t - 5), 2: t * 0.01}, t * RATE) for t in range(40)])
+    first = next(i for i, r in enumerate(res) if r is not None)
+    assert res[first] == 1
+    assert 20 <= first <= 21      # 3/4 of a 20 s window in JACK: 15 s after the call began, once a window is full
+
+
+def test_waiting_queries_back_to_back_are_a_stall():
+    """WaitGraphChange for good: every query sleeps a period, the thread spends 98 % of its time in JACK"""
+    det = jw.RequestStallDetector(20, RATE)
+    res = feed(det, [(t, {1: t * 0.98}, t * RATE) for t in range(30)])
+    assert res[20] == 1 and not any(res[:20])
+
+
+def test_slow_but_progressing_pass_no_stall():
+    """A long pass (Python's work, waits for the autoconnect lock, a slow first scan with many
+    connects): far less than 3/4 of the time in JACK"""
+    det = jw.RequestStallDetector(20, RATE)
+    assert not any(feed(det, [(t, {1: t * 0.5}, t * RATE) for t in range(120)]))
+
+
+def test_short_waits_no_stall():
+    """A burst of waiting queries (a reconnect's graph change, ~1 s) now and then: no stall"""
+    det = jw.RequestStallDetector(20, RATE)
+    samples, jack_s = [], 0.0
+    for t in range(120):
+        if t % 5 == 0:
+            jack_s += 0.9
+        samples.append((t, {1: jack_s}, t * RATE))
+    assert not any(feed(det, samples))
+
+
+def test_stuck_call_server_stopped_no_stall():
+    """The server doesn't run its cycles (stopped, a NetJACK2 slave waiting for its master): a
+    request waits for it, a restart of zynthian wouldn't help"""
+    det = jw.RequestStallDetector(20, RATE)
+    assert not any(feed(det, [(t, {1: t}, 123456) for t in range(60)]))
+    det = jw.RequestStallDetector(20, RATE)
+    assert not any(feed(det, [(t, {1: t}, t * RATE // 3) for t in range(60)]))  # a third of the time
+
+
+def test_stuck_call_frame_time_unknown():
+    """No mixbus probe: the call's time alone decides"""
+    det = jw.RequestStallDetector(10, RATE)
+    res = feed(det, [(t, {1: t}, None) for t in range(15)])
+    assert res.index(1) == 10
+
+
+class FakeLib:
+    JackPortIsInput = 1
+
+    def __init__(self):
+        self.calls = []
+
+    def jack_connect(self, client, a, b):
+        self.calls.append((a, b))
+        return 0
+
+    def jack_port_get_buffer(self, port, n):
+        return n
+
+
+class FakeJackModule:
+    def __init__(self):
+        self._lib = FakeLib()
+
+
+def test_install_jack_call_tracking():
+    clock = FakeClock()
+    tr = jw.JackCallTracker(clock)
+    mod = FakeJackModule()
+    real = mod._lib
+    assert jw.install_jack_call_tracking(mod, tr)
+    assert jw.install_jack_call_tracking(mod, tr)           # once
+    assert mod._lib._lib is real
+    assert mod._lib.jack_connect(None, "a", "b") == 0
+    assert real.calls == [("a", "b")]
+    assert threading.get_ident() in tr.totals               # tracked
+    assert mod._lib.jack_port_get_buffer.__func__ is FakeLib.jack_port_get_buffer   # real time: as it is
+    assert mod._lib.JackPortIsInput == 1
+    assert not jw.install_jack_call_tracking(object(), tr)
+    assert not jw.install_jack_call_tracking(None, tr)
+
+
+def test_watchdog_thread_stuck_call():
+    """The watchdog with the cycle check off: a thread stuck in a tracked call -> on_stall once,
+    naming the thread and the call"""
+    clock = FakeClock()
+    tr = jw.JackCallTracker(clock)
+    entered, release = threading.Event(), threading.Event()
+    reasons = []
+    fired = threading.Event()
+
+    def probe():
+        clock.t += 1
+        return 42, int(clock.t * RATE) % jw.U32
+
+    def on_stall(reason):
+        reasons.append(reason)
+        fired.set()
+
+    def worker():
+        with tr.section("audio autoconnect pass"):
+            tr.call("jack_port_get_all_connections", lambda: (entered.set(), release.wait(10)))
+
+    t = threading.Thread(target=worker, name="Autoconnect")
+    t.start()
+    assert entered.wait(5)
+    wd = jw.JackWatchdog(probe, RATE, on_stall, stall_seconds=0, interval=0.002, clock=clock,
+                         calls=tr, request_stall_seconds=5)
+    wd.start()
+    try:
+        assert fired.wait(5)
+        wd.thread.join(2)
+        assert len(reasons) == 1
+        assert "'Autoconnect'" in reasons[0] and "audio autoconnect pass" in reasons[0]
+        assert "jack_port_get_all_connections" in reasons[0]
+    finally:
+        release.set()
+        t.join(5)
+        wd.stop()
+
+
+def test_watchdog_request_watch_off():
+    """request_stall_seconds 0: calls not looked at"""
+    clock = FakeClock()
+    tr = jw.JackCallTracker(clock)
+    tr.calls[1] = ("jack_connect", -1000.0)
+
+    def probe():
+        clock.t += 1
+        return clock.t, int(clock.t * RATE)
+
+    wd = jw.JackWatchdog(probe, RATE, lambda r: None, stall_seconds=10, interval=0.001, clock=clock, calls=tr)
+    assert all(wd.check() is None for _ in range(50))

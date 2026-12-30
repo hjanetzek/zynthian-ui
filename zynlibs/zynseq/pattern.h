@@ -651,6 +651,43 @@ class Pattern {
     */
     uint32_t getBeatsInPattern();
 
+    /** @brief  Set the loop region: the steps the pattern plays (non-destructive: notes outside it are kept)
+        @param  start First step of the region
+        @param  end Step after the region's last one; 0 or not after start: the whole pattern (no region)
+        @note   Clamped into the pattern. A region ending at the pattern's end follows the end (stored as 0).
+                While the loop is on, the pattern plays [start, end) where it's placed (its block is that long),
+                notes are cut at the region's end. Off: the whole pattern plays, the region is kept.
+    */
+    void setLoop(uint32_t start, uint32_t end);
+
+    /** @brief  Switch the loop region on or off (on by default: with the default region that's the whole pattern)
+    */
+    void setLoopOn(bool on);
+
+    /** @brief  Get the loop region's first step */
+    uint32_t getLoopStart();
+
+    /** @brief  Get the step after the loop region (the pattern's steps without a region) */
+    uint32_t getLoopEnd();
+
+    /** @brief  Get whether the loop region is on */
+    bool getLoopOn();
+
+    /** @brief  True if the pattern plays a part of itself only (the loop on, a region shorter than the pattern) */
+    bool isLooping();
+
+    /** @brief  The first step played (the loop start while looping, else 0) */
+    uint32_t getPlayStart();
+
+    /** @brief  The step after the last one played (the loop end while looping, else the pattern's steps) */
+    uint32_t getPlayEnd();
+
+    /** @brief  Quantity of steps played (getPlayEnd() - getPlayStart()) */
+    uint32_t getPlaySteps();
+
+    /** @brief  Length played in clock cycles: the length of the pattern's block in a track */
+    uint32_t getPlayLength();
+
     /** @brief  Set map / scale used by pattern editor for this pattern
         @param  map Index of map / scale
     */
@@ -897,4 +934,8 @@ class Pattern {
     NoteLaneDef m_aLaneDefs[NOTE_LANES];   // Note lane definitions (display metadata)
     bool m_bLanePolyPressure = true;       // Send lane 1 as polyphonic key pressure
     uint8_t m_nLaneRecordMode = NOTE_LANE_RECORD_NEWEST; // Lane recording: the newest held note or all (B5)
+    uint32_t m_nLoopStart = 0;     // Loop region: first step
+    uint32_t m_nLoopEnd = 0;       // Loop region: the step after it, 0 = the pattern's end
+    bool m_bLoopOn = true;         // Loop region on (off: the whole pattern plays)
+    void clampLoop();              // Keep the region within the pattern
 };

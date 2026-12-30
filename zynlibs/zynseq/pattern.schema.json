@@ -93,6 +93,16 @@
       "items": { "$ref": "#/$defs/event" },
       "default": []
     },
+    "loop": {
+      "description": "The loop region (setPatternLoop / setPatternLoopOn, non-destructive): while on, the pattern plays the steps [start, end) wherever it is placed (its block, e.g. a launcher pad, is that long) and its notes are cut at the end; off: the whole pattern plays. Written only when it isn't the default (no region, on); absent: no region, on. Clamped into the pattern when read.",
+      "type": "object",
+      "properties": {
+        "start": { "description": "First step of the region.", "type": "integer", "minimum": 0, "default": 0 },
+        "end": { "description": "The step after the region's last one (the pattern's steps: up to its end).", "type": "integer", "minimum": 0 },
+        "on": { "description": "The loop on.", "type": "boolean", "default": true }
+      },
+      "additionalProperties": false
+    },
     "noteLanes": {
       "description": "Note lanes (clip lanes, notelanes.h): per-note automation curves. Written when a note has a curve set or the lane definitions are not the defaults; absent: no curves, default definitions. Sets are shared: notes with the same curves (a group edit, copies) refer to one set by its id (event entry 15).",
       "type": "object",

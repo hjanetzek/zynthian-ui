@@ -458,7 +458,21 @@ static bool setSceneLocked(uint8_t scene);
     come a cycle later). Floored to the tick, and wrapped into the sequence (its loop while it plays the loop),
     so an event just before the loop point lands at the end and not at a huge position (an uint32 underflow)
 */
+static uint32_t recordPositionInSequence(Sequence* pSequence, double dTicks);
+
+/*  The pattern clock of a recorded event (the lane recorder's position: step x clocks per step): the edit sequence
+    plays the pattern from its loop region's start, so its position 0 is that step
+*/
 static uint32_t recordPosition(Sequence* pSequence, double dTicks) {
+    uint32_t nPos = recordPositionInSequence(pSequence, dTicks);
+    return g_pPattern ? nPos + g_pPattern->getPlayStart() * g_pPattern->getClocksPerStep() : nPos;
+}
+
+static uint32_t recordPatternClock(uint32_t nSeqPos) {
+    return g_pPattern ? nSeqPos + g_pPattern->getPlayStart() * g_pPattern->getClocksPerStep() : nSeqPos;
+}
+
+static uint32_t recordPositionInSequence(Sequence* pSequence, double dTicks) {
     int64_t nP0 = pSequence->getPlayPosition();
     // (a frame's tolerance: the ticks' frames are truncated, so an event at a tick's frame, e.g. zynseq's own
     // note played back to it, can be a fraction of a frame before the tick and would floor to the tick before)
@@ -685,10 +699,10 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
             uint32_t nOffset = g_anRecordOffset[pRec->zmip].load(std::memory_order_relaxed);
             int64_t nEvFrame = int64_t(nNow) + nRecFrame - int64_t(nOffset);
             if (bRecStarting)
-                laneCtx.pos = pRecSequence->getPlayPosition();
+                laneCtx.pos = recordPatternClock(pRecSequence->getPlayPosition());
             else if (s_bRecStarted && nEvFrame < s_nRecStartFrame) {
                 nEvFrame = s_nRecStartFrame;
-                laneCtx.pos = s_nRecStartPos;
+                laneCtx.pos = recordPatternClock(s_nRecStartPos);
             } else
                 laneCtx.pos = recordPosition(pRecSequence, (double(nEvFrame - int64_t(nNow)) - dFirstTickFrame) / g_dFramesPerTick);
             laneCtx.frame = uint32_t(nEvFrame);
@@ -825,9 +839,10 @@ int onJackProcess(jack_nframes_t nFrames, void* /*pArgs*/) {
                 }
                 // Advance step
                 if (bAdvance && g_nTransportState != PLAYING) {
-                    if (++nStep >= g_pPattern->getSteps())
-                        nStep = 0;
-                    g_seqMan.getSequence(g_nScene, g_nPhrase, g_nSequence)->setPlayPosition(nStep * g_pPattern->getClocksPerStep());
+                    // (within the loop region: the edit sequence's position 0 is its start)
+                    if (++nStep >= g_pPattern->getPlayEnd() || nStep < g_pPattern->getPlayStart())
+                        nStep = g_pPattern->getPlayStart();
+                    g_seqMan.getSequence(g_nScene, g_nPhrase, g_nSequence)->setPlayPosition((nStep - g_pPattern->getPlayStart()) * g_pPattern->getClocksPerStep());
                     // printf("libzynseq advancing to step %d\n", nStep);
                 }
             }
@@ -1902,6 +1917,15 @@ static void patternFromJson(Pattern* pPattern, json& jPattern) {
     pPattern->setHumanTime(jPattern.value("humanTime", 0.0));
     pPattern->setHumanVelo(jPattern.value("humanVel", 0.0));
     pPattern->setPlayChance(float(jPattern.value("chance", 100)) / 100);
+    // Loop region: steps (absent: none, on)
+    if (jPattern.contains("loop") && jPattern["loop"].is_object()) {
+        json& jLoop = jPattern["loop"];
+        pPattern->setLoop(jLoop.value("start", 0), jLoop.value("end", 0));
+        pPattern->setLoopOn(jLoop.value("on", true));
+    } else {
+        pPattern->setLoop(0, 0);
+        pPattern->setLoopOn(true);
+    }
     // Note lanes: the pattern's sets by their ids in the file, added to the store (event entry 16 refers to them)
     std::map<std::string, uint32_t> mLaneIds;
     pPattern->resetLaneDefs();
@@ -1969,6 +1993,9 @@ static json patternToJson(Pattern* pPattern) {
     jPatn["humanTime"] = pPattern->getHumanTime();
     jPatn["humanVel"] = pPattern->getHumanVelo();
     jPatn["chance"] = int(pPattern->getPlayChance() * 100);
+    // Loop region: only when it isn't the default (none, on)
+    if (pPattern->getLoopStart() || pPattern->getLoopEnd() != pPattern->getSteps() || !pPattern->getLoopOn())
+        jPatn["loop"] = {{"start", pPattern->getLoopStart()}, {"end", pPattern->getLoopEnd()}, {"on", pPattern->getLoopOn()}};
     jPatn["events"] = json::array();
     // Note lanes: the sets of the pattern's notes numbered 1.. in the order of their first use
     std::map<uint32_t, uint32_t> mLaneIds; // store id => file id
@@ -2613,6 +2640,44 @@ void setBeatsInPattern(uint32_t pattern, uint32_t beats) {
         setPatternModified(pPattern, true, true);
         g_bDirty = true;
     }
+}
+
+static void setPatternLoopLocked(Pattern* pPattern, uint32_t start, uint32_t end, int on) {
+    lockSeq(std::chrono::microseconds(10));
+    pPattern->setLoop(start, end);
+    if (on >= 0)
+        pPattern->setLoopOn(on);
+    unlockSeq();
+    g_seqMan.updateAllSequenceLengths(); // the pattern's blocks are as long as the region
+    setPatternModified(pPattern, true, true);
+    g_bDirty = true;
+}
+
+void setPatternLoop(uint32_t pattern, uint32_t start, uint32_t end) {
+    Pattern* pPattern = g_seqMan.getPattern(pattern);
+    if (pPattern)
+        setPatternLoopLocked(pPattern, start, end, -1);
+}
+
+uint32_t getPatternLoopStart(uint32_t pattern) {
+    Pattern* pPattern = g_seqMan.getPattern(pattern);
+    return pPattern ? pPattern->getLoopStart() : 0;
+}
+
+uint32_t getPatternLoopEnd(uint32_t pattern) {
+    Pattern* pPattern = g_seqMan.getPattern(pattern);
+    return pPattern ? pPattern->getLoopEnd() : 0;
+}
+
+void setPatternLoopOn(uint32_t pattern, bool on) {
+    Pattern* pPattern = g_seqMan.getPattern(pattern);
+    if (pPattern)
+        setPatternLoopLocked(pPattern, pPattern->getLoopStart(), pPattern->getLoopEnd(), on ? 1 : 0);
+}
+
+bool getPatternLoopOn(uint32_t pattern) {
+    Pattern* pPattern = g_seqMan.getPattern(pattern);
+    return pPattern ? pPattern->getLoopOn() : true;
 }
 
 uint32_t getClocksPerStep(uint32_t pattern) {
@@ -3476,7 +3541,7 @@ uint32_t getLastStep() {
 
 uint32_t getPatternPlayhead() {
     if (g_pPattern)
-        return g_seqMan.getSequence(g_nScene, g_nPhrase, g_nSequence)->getPlayPosition() / g_pPattern->getClocksPerStep();
+        return g_pPattern->getPlayStart() + g_seqMan.getSequence(g_nScene, g_nPhrase, g_nSequence)->getPlayPosition() / g_pPattern->getClocksPerStep();
     return 0;
 }
 

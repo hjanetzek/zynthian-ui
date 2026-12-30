@@ -131,7 +131,8 @@ static LaneCapture capRecord(uint8_t type, const LaneRecordCtx& ctx) {
 }
 
 static inline uint32_t patternClocks(const LaneRecordCtx& ctx) {
-    return ctx.pattern ? ctx.pattern->getSteps() * ctx.pattern->getClocksPerStep() : 0;
+    // (the part it plays: the loop region; a note held across its end wraps to its start)
+    return ctx.pattern ? ctx.pattern->getPlaySteps() * ctx.pattern->getClocksPerStep() : 0;
 }
 
 // Steps from a tracker's start to ctx's position (across the loop point)
@@ -329,7 +330,7 @@ static bool finishTracker(const LaneRecordCtx& ctx, LaneTracker& t) {
     float fDuration = double(int64_t(ctx.pos) - int64_t(t.start)) / nClocksPerStep;
     // Constrain duration
     if (fDuration < 0.0)
-        fDuration += p->getSteps();
+        fDuration += p->getPlaySteps();
     if (fDuration < 1.0)
         fDuration = 1.0;
     // (two overlapping notes of a key are both kept, also at one step; else a note replaces one of its key there)

@@ -910,6 +910,40 @@ uint32_t getBeatsInPattern(uint32_t pattern);
 */
 void setBeatsInPattern(uint32_t pattern, uint32_t beats);
 
+/** @brief  Set the loop region of a pattern (non-destructive: the notes outside it are kept)
+    @param  pattern Index of pattern
+    @param  start First step of the region
+    @param  end The step after the region's last one; 0 or not after start: the whole pattern
+    @note   Clamped into the pattern; a region ending at the pattern's end follows a change of its length. While
+            the loop is on, a block of the pattern (a launcher pad, a sequence's track) plays [start, end) and is
+            that long; its notes are cut at the end. The loop's on / off state is kept (setPatternLoopOn)
+*/
+void setPatternLoop(uint32_t pattern, uint32_t start, uint32_t end);
+
+/** @brief  Get the loop region's first step
+    @param  pattern Index of pattern
+    @retval uint32_t Step (0 without a region)
+*/
+uint32_t getPatternLoopStart(uint32_t pattern);
+
+/** @brief  Get the step after the loop region
+    @param  pattern Index of pattern
+    @retval uint32_t Step (the pattern's steps without a region)
+*/
+uint32_t getPatternLoopEnd(uint32_t pattern);
+
+/** @brief  Switch a pattern's loop region on or off (off: the whole pattern plays, the region is kept)
+    @param  pattern Index of pattern
+    @param  on True for on (the default)
+*/
+void setPatternLoopOn(uint32_t pattern, bool on);
+
+/** @brief  Get whether a pattern's loop region is on
+    @param  pattern Index of pattern
+    @retval bool True if on
+*/
+bool getPatternLoopOn(uint32_t pattern);
+
 /** @brief  Get pattern length in clock cycles
     @param  pattern Index of pattern
     @retval Length in clock cycles

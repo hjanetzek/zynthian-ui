@@ -59,8 +59,9 @@ bool Track::addPattern(uint32_t position, Pattern* pattern, bool force) {
         }
     }
     m_mPatterns[position] = pattern;
-    if (m_nTrackLength < position + pattern->getLength())
-        m_nTrackLength = position + pattern->getLength(); //!@todo Does this shrink and stretch scene?
+    // (the overlap check above uses the whole pattern: its loop region may grow back to it)
+    if (m_nTrackLength < position + pattern->getPlayLength())
+        m_nTrackLength = position + pattern->getPlayLength(); //!@todo Does this shrink and stretch scene?
     m_bChanged = true;
     return true;
 }
@@ -113,17 +114,19 @@ uint8_t Track::clock(uint32_t nTime, uint32_t nPosition, bool bSync) {
     if (m_mPatterns.find(nPosition) != m_mPatterns.end()) {
         // Playhead at start of pattern
         // fprintf(stderr, "Start of pattern\n");
+        // (from its loop region's start)
+        Pattern* pPattern = m_mPatterns[nPosition];
         m_nCurrentPatternPos = nPosition;
-        m_nNextStep = 0;
-        m_nNextEvent = 0;
-        m_nClkPerStep = m_mPatterns[m_nCurrentPatternPos]->getClocksPerStep();
+        m_nNextStep = pPattern->getPlayStart();
+        m_nNextEvent = m_nNextStep ? pPattern->getFirstEventAtStep(m_nNextStep) : 0;
+        m_nClkPerStep = pPattern->getClocksPerStep();
         if (m_nClkPerStep == 0)
             m_nClkPerStep = 1;
         m_nEventValue = -1;
         m_nDivCount = 0; // Trigger first step immediately
         m_nLastClockTime = nTime;
         // fprintf(stderr, "m_nCurrentPatternPos: %u m_nClkPerStep: %u\n", m_nCurrentPatternPos, m_nClkPerStep);
-    } else if (m_nCurrentPatternPos >= 0 && nPosition >= m_nCurrentPatternPos + m_mPatterns[m_nCurrentPatternPos]->getLength()) {
+    } else if (m_nCurrentPatternPos >= 0 && nPosition >= m_nCurrentPatternPos + m_mPatterns[m_nCurrentPatternPos]->getPlayLength()) {
         // At end of pattern
         // fprintf(stderr, "End of pattern\n");
         m_nCurrentPatternPos = -1;
@@ -299,6 +302,12 @@ SEQ_EVENT* Track::getEvent(uint32_t nCount) {
             // Calculate note-off event scheduled time
             // -1 to send note-off one tick before next step
             nEventEndTime = seqEvent.time + pEvent->getDuration() * pPattern->getClocksPerStep() - 1;
+            // A loop region cuts its notes at its end (the region starts again there)
+            if (pPattern->isLooping() && m_nNextStep < pPattern->getPlayEnd()) {
+                uint32_t nRegionEnd = m_nLastClockTime + (pPattern->getPlayEnd() - m_nNextStep) * pPattern->getClocksPerStep() - 1;
+                if (nRegionEnd > seqEvent.time && nEventEndTime > nRegionEnd)
+                    nEventEndTime = nRegionEnd;
+            }
             // Note lanes: lane 1 as poly pressure from the note-on up to the note-off
             pLanes = nullptr;
             if (nCommand == MIDI_NOTE_ON && pEvent->getLanes() && pPattern->getLanePolyPressure()) {
@@ -480,8 +489,8 @@ uint32_t Track::updateLength() {
     m_nTrackLength = 0;
     m_bEmpty = true;
     for (auto it = m_mPatterns.begin(); it != m_mPatterns.end(); ++it) {
-        if (it->first + it->second->getLength() > m_nTrackLength)
-            m_nTrackLength = it->first + it->second->getLength();
+        if (it->first + it->second->getPlayLength() > m_nTrackLength)
+            m_nTrackLength = it->first + it->second->getPlayLength();
         if (it->second->getLastStep() != -1)
             m_bEmpty = false;
     }
@@ -513,14 +522,14 @@ void Track::setPosition(uint32_t position) {
     m_nDivCount = 0;
     for (auto it = m_mPatterns.begin(); it != m_mPatterns.end(); ++it) {
         // A pattern starting at position is started by clock() itself
-        if (it->first < position && it->first + it->second->getLength() > position) {
+        if (it->first < position && it->first + it->second->getPlayLength() > position) {
             // Found pattern that spans position
             m_nCurrentPatternPos = it->first;
             m_nClkPerStep = it->second->getClocksPerStep();
             if (m_nClkPerStep == 0)
                 m_nClkPerStep = 1;
             uint32_t nPrevious = position - it->first - 1;
-            m_nNextStep = nPrevious / m_nClkPerStep;
+            m_nNextStep = it->second->getPlayStart() + nPrevious / m_nClkPerStep;
             m_nDivCount = nPrevious % m_nClkPerStep;
             break;
         }

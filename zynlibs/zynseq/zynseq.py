@@ -282,6 +282,15 @@ class zynseq(zynthian_engine):
             self.libseq.getSequenceHold.argtypes = seq3
             self.libseq.getSequenceHold.restype = ctypes.c_uint32
             self.libseq.setSequenceLoop.argtypes = seq3 + [ctypes.c_uint32, ctypes.c_uint32]
+            # A pattern's loop region (steps): set / get, on / off
+            self.libseq.setPatternLoop.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32]
+            self.libseq.getPatternLoopStart.argtypes = [ctypes.c_uint32]
+            self.libseq.getPatternLoopStart.restype = ctypes.c_uint32
+            self.libseq.getPatternLoopEnd.argtypes = [ctypes.c_uint32]
+            self.libseq.getPatternLoopEnd.restype = ctypes.c_uint32
+            self.libseq.setPatternLoopOn.argtypes = [ctypes.c_uint32, ctypes.c_bool]
+            self.libseq.getPatternLoopOn.argtypes = [ctypes.c_uint32]
+            self.libseq.getPatternLoopOn.restype = ctypes.c_bool
             self.libseq.getSequencePlayPosition.restype = ctypes.c_uint32
             self.libseq.transportStart.argtypes = [ctypes.c_uint8]
             self.libseq.transportStop.argtypes = [ctypes.c_uint8]
@@ -707,6 +716,26 @@ class zynseq(zynthian_engine):
         """Pattern content as a JSON string (format: pattern.schema.json), read from the library (self.state
         misses the pattern editor's edits and empty patterns)."""
         return take_string(self.libseq, self.libseq.getPatternState(patnum))
+
+    def get_pattern_loop(self, patnum):
+        """A pattern's loop region: (start, end, on), steps; end is the step after it. Without a region (0, the
+        pattern's steps). On: the pattern plays [start, end) wherever it is placed; off: all of it"""
+        if not self.libseq:
+            return 0, 0, True
+        return (int(self.libseq.getPatternLoopStart(patnum)), int(self.libseq.getPatternLoopEnd(patnum)),
+                bool(self.libseq.getPatternLoopOn(patnum)))
+
+    def set_pattern_loop(self, patnum, start=None, end=None, on=None):
+        """Set a pattern's loop region (steps, end: the step after it; end <= start: the whole pattern) and / or
+        switch it on or off (None: as it is). Non-destructive: notes outside the region are kept"""
+        if not self.libseq:
+            return
+        if start is not None or end is not None:
+            cur_start, cur_end, _ = self.get_pattern_loop(patnum)
+            self.libseq.setPatternLoop(patnum, max(0, int(cur_start if start is None else start)),
+                                       max(0, int(cur_end if end is None else end)))
+        if on is not None:
+            self.libseq.setPatternLoopOn(patnum, bool(on))
 
     # Check if pattern is empty
     # Returns: True is pattern is empty

@@ -73,6 +73,9 @@ Pattern& Pattern::operator=(Pattern& p) {
         m_aLaneDefs[i] = p.m_aLaneDefs[i];
     m_bLanePolyPressure = p.m_bLanePolyPressure;
     m_nLaneRecordMode = p.m_nLaneRecordMode;
+    m_nLoopStart = p.m_nLoopStart;
+    m_nLoopEnd = p.m_nLoopEnd;
+    m_bLoopOn = p.m_bLoopOn;
     // Copy flags array
     for (int i = 0; i<128; i++) m_bInterpolateCC[i] = p.m_bInterpolateCC[i];
     // Copy Events
@@ -790,6 +793,10 @@ bool Pattern::setStepsPerBeat(uint32_t value) {
         ev->setPosition(ev->getPosition() * fScale);
         ev->setDuration(ev->getDuration() * fScale);
     }
+    // The loop region keeps its time in beats
+    m_nLoopStart = uint32_t(m_nLoopStart * fScale + 0.5f);
+    m_nLoopEnd = uint32_t(m_nLoopEnd * fScale + 0.5f);
+    clampLoop();
     // The curves keep their time in beats too
     if (fScale != 1.0f)
         scaleNoteLanes(fScale);
@@ -808,7 +815,47 @@ void Pattern::setBeatsInPattern(uint32_t beats) {
         if (m_vEvents[nIndex]->getPosition() >= (m_nBeats * m_nStepsPerBeat))
             break;
     m_vEvents.resize(nIndex);
+    clampLoop();
 }
+
+void Pattern::clampLoop() {
+    uint32_t nSteps = getSteps();
+    if (m_nLoopEnd >= nSteps)
+        m_nLoopEnd = 0;
+    if (m_nLoopStart >= (m_nLoopEnd ? m_nLoopEnd : nSteps)) {
+        m_nLoopStart = 0;
+        m_nLoopEnd = 0;
+    }
+}
+
+void Pattern::setLoop(uint32_t start, uint32_t end) {
+    if (end <= start) {
+        m_nLoopStart = 0;
+        m_nLoopEnd = 0;
+        return;
+    }
+    m_nLoopStart = start;
+    m_nLoopEnd = end;
+    clampLoop();
+}
+
+void Pattern::setLoopOn(bool on) { m_bLoopOn = on; }
+
+uint32_t Pattern::getLoopStart() { return m_nLoopStart; }
+
+uint32_t Pattern::getLoopEnd() { return m_nLoopEnd ? m_nLoopEnd : getSteps(); }
+
+bool Pattern::getLoopOn() { return m_bLoopOn; }
+
+bool Pattern::isLooping() { return m_bLoopOn && (m_nLoopStart > 0 || (m_nLoopEnd && m_nLoopEnd < getSteps())); }
+
+uint32_t Pattern::getPlayStart() { return isLooping() ? m_nLoopStart : 0; }
+
+uint32_t Pattern::getPlayEnd() { return isLooping() ? getLoopEnd() : getSteps(); }
+
+uint32_t Pattern::getPlaySteps() { return getPlayEnd() - getPlayStart(); }
+
+uint32_t Pattern::getPlayLength() { return isLooping() ? getPlaySteps() * getClocksPerStep() : getLength(); }
 
 uint32_t Pattern::getBeatsInPattern() { return m_nBeats; }
 

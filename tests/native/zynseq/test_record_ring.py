@@ -194,6 +194,57 @@ def test_step_entry_from_the_ring(rr, router):
     assert seq.getPatternPlayhead() == (step + 1) % 16
 
 
+def test_recording_into_a_loop_region(rr, router):
+    """The pattern's loop region (steps 4..12): the sequence plays it from its start, a note lands at its
+    pattern step (the region's start + the position), a note held across the region's end wraps by the region's
+    length; the notes outside the region are kept"""
+    lib, seq, rec = rr
+    seq.setPatternLoop(PATTERN, 4, 12)
+    region = 8 * STEP
+    assert seq.addNote(4, REF, 100, 1.0, 0.0)            # the reference note at the region's start
+    assert seq.addNote(0, 41, 100, 1.0, 0.0)             # outside the region: never plays, kept
+    seq.setSequenceRepeat(*SEQ0, REPEAT_ENDLESS)
+    seq.enableMidiRecord(True)
+    rec.clear()
+    seq.setPlayState(*SEQ0, STARTING)
+    router.runner.run(8 * 1024)
+    refs = note_ons(rec.midi["seq"], REF)
+    assert refs, rec.midi["seq"]
+    f0 = refs[0]
+    lap = f0 + region * (1 + (router.runner.frame_time + 4096 - f0) // region)
+    notes = [(70, 2 * STEP + 1234, 2 * STEP + 1234 + 9000),     # step 4 + 2 + a fraction
+             (73, region - 100, region - 100 + 9000)]            # across the region's end
+    events = []
+    for n, on, off in notes:
+        events += [(lap + on, bytes([0x90 | CHAN, n, 90])), (lap + off, bytes([0x80 | CHAN, n, 0]))]
+    router.src.schedule(sorted(events))
+    router.runner.run_until(lap + region + 2 * STEP)
+    for n, on, off in notes:
+        got = recorded(seq, n)
+        assert len(got) == 1, (n, got)
+        start, duration, _ = got[0]
+        assert abs(start - (4 * STEP_TICKS + on / TICK)) <= TOL, (n, start)
+        assert abs(duration - (off - on) / STEP) <= 2.0 / STEP_TICKS, (n, duration)
+    assert recorded(seq, 41) == [(0, 1.0, 100)]
+    assert note_ons(rec.midi["seq"], 41) == []
+
+
+def test_step_entry_in_a_loop_region(rr, router):
+    """Stopped, recording on: the playhead is at the region's start, step entry advances within the region and
+    wraps to its start"""
+    lib, seq, rec = rr
+    seq.setPatternLoop(PATTERN, 4, 6)
+    seq.enableMidiRecord(True)
+    router.runner.run(1024)
+    assert seq.getPatternPlayhead() == 4
+    for note in (66, 67):
+        t = router.runner.frame_time
+        router.src.schedule([(t + 2048, bytes([0x90 | CHAN, note, 77])), (t + 2148, bytes([0x80 | CHAN, note, 0]))])
+        router.runner.run(8 * 1024)
+    assert recorded(seq, 66) == [(4 * STEP_TICKS, 1.0, 77)] and recorded(seq, 67) == [(5 * STEP_TICKS, 1.0, 77)]
+    assert seq.getPatternPlayhead() == 4                 # wrapped to the region's start
+
+
 def test_song_select_from_the_ring(rr, router):
     lib, seq, rec = rr
     lib.zmip_set_flag_system(0, 1)

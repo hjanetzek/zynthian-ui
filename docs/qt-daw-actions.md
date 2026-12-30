@@ -155,8 +155,9 @@ values, Select, Copy Cut Del, Menu):
 - No ▶ ● (the bar's transport), no undo / redo (the bar's ↺ ↻, below).
 - Buttons at least `Theme.fingerPx` wide, `fingerMinPx` (at least 40 px) high, themed (Panel,
   `keyBackground`, `buttonOn`, pill buttons where the theme has them).
-- **The bar's context** (no duplicates with the toolbar): **↺ ↻** undo / redo (held: undo all /
-  redo all); in the kit's note parameter modes (bold SELECT) their ◀ ▶ − + first, then ↺ ↻; without
+- **The bar's context** (no duplicates with the toolbar): **LOOP** (the pattern's loop region on /
+  off, lit while it loops; held: the whole pattern; docs/qt-pattern-loop.md), **↺ ↻** undo / redo
+  (held: undo all / redo all); in the kit's note parameter modes (bold SELECT) their ◀ ▶ − + first, then ↺ ↻; without
   multitouch zoom out / in after them. Empty while the note edit panel is open (its own buttons).
 - Round 1 moved undo / redo, CC / NOTES, CC#, SELECT, COPY, CUT, DEL, EDIT from the bar to the
   toolbar; round 2 (same day) moved undo / redo back to the bar as icons.

@@ -378,10 +378,10 @@ def test_the_knobs_on_the_overlay(pe):
 
 def test_the_bar_leaves_the_toolbars_tools_out(pe, monkeypatch):
     monkeypatch.setattr(pem.multitouch, "current", lambda: True)
-    assert [a["id"] for a in pe.bar_actions()] == ["undo", "redo"]
+    assert [a["id"] for a in pe.bar_actions()] == ["loop", "undo", "redo"]
     monkeypatch.setattr(pem.multitouch, "current", lambda: False)
-    assert [a["id"] for a in pe.bar_actions()] == ["undo", "redo", "zoom_out", "zoom_in"]
-    undo = pe.bar_actions()[0]
+    assert [a["id"] for a in pe.bar_actions()] == ["loop", "undo", "redo", "zoom_out", "zoom_in"]
+    undo = pe.bar_actions()[1]
     assert undo["glyph"] == "\uf0e2" and undo["hold"] == pe.undo_all
     pe.selectRect(0, 60, 0, 60, False)
     pe.editSelection()
@@ -442,8 +442,8 @@ def test_the_editors_menu_keeps_its_own_entries(pe, monkeypatch):
     pe.lib.getProgramChange = lambda step: 0xFF
     pe.lib.getBeatsInPattern = lambda pattern: 16
     labels = [o[0] for o in pe.pattern_menu().options()]
-    assert labels[:5] == ["Edit CC", "Note lanes (per-note curves)", "Length (4 bars)", "Steps/Beat (4)",
-                          "Quantization (DISABLED)"]
+    assert labels[:6] == ["Edit CC", "Note lanes (per-note curves)", "Length (4 bars)", "Steps/Beat (4)",
+                          "\u2610 Loop region (whole pattern)", "Quantization (DISABLED)"]
     for entry in ("Scale (Custom - None)", "Transpose pattern", "Grid zoom", "Clear pattern ALL", "Load pattern",
                   "Export to SMF", "New note values", "Undo all"):
         assert entry in labels

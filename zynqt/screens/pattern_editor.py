@@ -81,6 +81,7 @@ class PatternEditor(QObject):
     windowChanged = Signal()        # the controller's window to show (show_window)
     noteEditChanged = Signal()      # the note edit overlay: shown, its values
     lanesChanged = Signal()         # the note lanes mode on / off
+    loopChanged = Signal()          # the pattern's loop region (docs/qt-pattern-loop.md)
 
     def __init__(self, ui, parent=None):
         super().__init__(parent)
@@ -105,6 +106,9 @@ class PatternEditor(QObject):
         self._play_len = 16.0
         self._play_ticks = -1
         self._play_still = 0         # polls without a position change while playing
+        # The pattern's loop region (libzynseq, steps): (start, end, on); the pattern plays [start, end)
+        # while it is on and shorter than the pattern
+        self._loop = (0, 0, True)
         self.cursor = [0, 60]      # step, keymap row
         self.velocity = 100
         self.duration = 1.0
@@ -280,6 +284,7 @@ class PatternEditor(QObject):
         self.keymap_name, self.keymap = load_keymap(self.ui.chain_manager, self.channel, self.libseq.getScale(),
                                                     self.libseq.getTonic())
         self._events = note_events(self.libseq)
+        self._read_loop()
         # The cursor as zynthian_gui_pated_notes.load_pattern: the step kept (within the
         # pattern), the row in the middle of the view from the pattern's reference note (the
         # bottom row shown, libseq's RefNote; clamped with the rows shown before the pattern's
@@ -389,7 +394,9 @@ class PatternEditor(QObject):
         playing = state != zynseq.SEQ_STOPPED
         ticks = self.libseq.getSequencePlayPosition(zs.scene, self.phrase, self.sequence)
         cps = max(1, self.libseq.getClocksPerStep(self.pattern))
-        step = ticks // cps
+        # (the sequence plays the pattern from its loop region's start: getPatternPlayhead)
+        start = self.loop_play_start()
+        step = start + ticks // cps
         moved = ticks != self._play_ticks
         self._play_still = 0 if moved else self._play_still + 1
         self._play_ticks = ticks
@@ -403,7 +410,7 @@ class PatternEditor(QObject):
                 or length != self._play_len:
             self._playhead = step
             self._playing = playing
-            self._play_pos = ticks / cps
+            self._play_pos = start + ticks / cps
             self._step_rate = rate
             self._play_len = length or float(self.steps)
             self.playheadChanged.emit()
@@ -413,6 +420,85 @@ class PatternEditor(QObject):
             self._events = note_events(self.libseq)
             self.eventsChanged.emit()
             self.ccChanged.emit()
+            self._read_loop()   # (a controller sets the region too: DrivenByMoss' clip loop)
+
+    # The loop region (non-destructive: the notes outside it are kept; docs/qt-pattern-loop.md)
+
+    def _read_loop(self):
+        ls = self.libseq
+        loop = (int(ls.getPatternLoopStart(self.pattern)), int(ls.getPatternLoopEnd(self.pattern)),
+                bool(ls.getPatternLoopOn(self.pattern)))
+        if loop != self._loop:
+            self._loop = loop
+            self.loopChanged.emit()
+
+    def loop_play_start(self):
+        """The first step played: the region's start while it loops, else 0"""
+        return self._loop[0] if self.is_looping() else 0
+
+    def is_looping(self):
+        start, end, on = self._loop
+        return on and (start > 0 or 0 < end < self.steps)
+
+    @Slot(int, int)
+    def setLoop(self, start, end):
+        """The loop region [start, end) in steps (snapped by the view), the loop on; end <= start or the
+        whole pattern: no region"""
+        steps = self.steps
+        start = max(0, min(steps - 1, int(start)))
+        end = max(start + 1, min(steps, int(end)))
+        if start == 0 and end == steps:
+            end = 0
+        self.libseq.setPatternLoop(self.pattern, start, end)
+        self.libseq.setPatternLoopOn(self.pattern, True)
+        self._read_loop()
+
+    @Slot()
+    def toggleLoop(self):
+        """LOOP: on / off; without a region: the bar at the cursor (whole beats, within the pattern) as one"""
+        start, end, on = self._loop
+        if start == 0 and not 0 < end < self.steps:
+            spb = max(1, self.stepsPerBeat)
+            bar = max(1, self.bpb) * spb
+            first = (self.cursor[0] // bar) * bar
+            if bar < self.steps:
+                self.setLoop(first, min(self.steps, first + bar))
+                return
+        self.libseq.setPatternLoopOn(self.pattern, not on)
+        self._read_loop()
+
+    @Slot()
+    def clearLoop(self):
+        """No region: the whole pattern plays (the loop stays on)"""
+        self.libseq.setPatternLoop(self.pattern, 0, 0)
+        self.libseq.setPatternLoopOn(self.pattern, True)
+        self._read_loop()
+
+    @Property(int, notify=loopChanged)
+    def loopStart(self):
+        return self._loop[0]
+
+    @Property(int, notify=loopChanged)
+    def loopEnd(self):
+        return self._loop[1]
+
+    @Property(bool, notify=loopChanged)
+    def loopOn(self):
+        return self._loop[2]
+
+    @Property(bool, notify=loopChanged)
+    def looping(self):
+        """The loop on and a region shorter than the pattern: the pattern plays only that"""
+        return self.is_looping()
+
+    @Property(int, notify=loopChanged)
+    def playStart(self):
+        """The first step played (the playhead wraps from playStart + playLength back to it)"""
+        return self.loop_play_start()
+
+    @Property(bool, notify=loopChanged)
+    def hasLoopRegion(self):
+        return self._loop[0] > 0 or 0 < self._loop[1] < self.steps
 
     # For QML
 
@@ -2227,7 +2313,8 @@ class PatternEditor(QObject):
         """The daw bar's context buttons (docs/qt-daw-actions.md): what the pattern editor's
         toolbar (PatternTools.qml, every theme's in the daw layout) doesn't have. The toolbar has
         SELECT and the selection's tools, the new notes' values (the CC lane), CC / NOTES and
-        PATTERN (the menu, as OPT). Here: undo / redo (held: all), the parameter knobs of the edit
+        PATTERN (the menu, as OPT). Here: LOOP (the loop region, docs/qt-pattern-loop.md), undo / redo
+        (held: all), the parameter knobs of the edit
         modes the kit enters (bold SELECT; first, so they stay together in the slots) and, without
         multitouch, the zoom. Nothing while the note edit overlay is open (its own buttons)"""
         if self._nedit is not None:
@@ -2248,7 +2335,10 @@ class PatternEditor(QObject):
                 {"id": "dec", "glyph": "\uf068", "title": "Decrease the value", "tap": lambda: self.zynpot(ctrl(2), -1)},
                 {"id": "inc", "glyph": "\uf067", "title": "Increase the value", "tap": lambda: self.zynpot(ctrl(2), 1)},
             ] + history
-        actions = history
+        loop = {"id": "loop", "label": "LOOP", "lit": self.is_looping(),
+                "title": "Loop region on / off (none: the cursor's bar); hold: the whole pattern",
+                "tap": self.toggleLoop, "hold": self.clearLoop}
+        actions = [loop] + history
         if not multitouch.current():
             # no pinch (a mouse, a single-touch screen): the zoom on the bar, as the arranger's
             actions += [

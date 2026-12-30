@@ -249,6 +249,7 @@ def pattern_editor():
     pe.ui = SimpleNamespace()
     pe._ctrl = lambda n: n
     pe.zoom, pe._zoom_limits, pe._grid_height, pe._shown = 0, (-20, 40), 320, False
+    pe._loop = (0, 0, True)
     pe.zoomChanged = SimpleNamespace(emit=lambda: None)
     return pe
 
@@ -256,10 +257,10 @@ def pattern_editor():
 def test_pattern_editor_zoom_buttons_only_without_multitouch():
     pe = pattern_editor()
     # (CC, SELECT: the toolbar's, PatternTools.qml)
-    assert [a["id"] for a in pe.bar_actions()] == ["undo", "redo"]
+    assert [a["id"] for a in pe.bar_actions()] == ["loop", "undo", "redo"]
     multitouch.set_current(False)
     a = {x["id"]: x for x in pe.bar_actions()}
-    assert list(a) == ["undo", "redo", "zoom_out", "zoom_in"]
+    assert list(a) == ["loop", "undo", "redo", "zoom_out", "zoom_in"]
     a["zoom_in"]["tap"]()                       # rows of 20 px (320 / 16): 25
     assert pe.zoom == 5
     a["zoom_out"]["tap"]()

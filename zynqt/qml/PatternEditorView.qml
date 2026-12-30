@@ -187,6 +187,8 @@ Rectangle {
         id: clock
         readonly property bool moving: root.visible && root.pe.playing && root.pe.stepRate > 0
         readonly property real len: Math.max(1, root.pe.playLength)
+        // the first step played: the loop region's start while it loops (the wrap goes back there)
+        readonly property real start: root.pe.playStart
         readonly property real tau: 150
         readonly property real maxAhead: 120
         property real pos: root.pe.playPosition
@@ -196,7 +198,7 @@ Rectangle {
         property real offset: 0
         property bool settling: false       // a fading offset while not moving
 
-        function wrap(p) { p = p % len; return p < 0 ? p + len : p }
+        function wrap(p) { p = (p - start) % len; return start + (p < 0 ? p + len : p) }
         function unwrapped(t) {
             const dt = Math.max(0, Math.min(t - baseTime, maxAhead)) / 1000
             return basePos + baseRate * dt + offset * Math.exp(-(t - baseTime) / tau)
@@ -572,6 +574,33 @@ Rectangle {
                     onCanceled: { held = false; velocityMode = false; durationMode = false; root.pe.editDone() }
                 }
             }
+            // The loop region (docs/qt-pattern-loop.md): while it loops the steps outside it dimmed
+            // (they don't play), its edges in the loop colour; off: the edges faint
+            Item {
+                id: loopShade
+                readonly property real sx: loopRuler.shownStart * root.stepWidth
+                readonly property real ex: loopRuler.shownEnd * root.stepWidth
+                visible: loopRuler.shownRegion
+                anchors.fill: parent
+                Rectangle {
+                    visible: loopRuler.shownLooping
+                    width: loopShade.sx; height: parent.height
+                    color: Theme.background; opacity: 0.55
+                }
+                Rectangle {
+                    visible: loopRuler.shownLooping
+                    x: loopShade.ex; width: parent.width - loopShade.ex; height: parent.height
+                    color: Theme.background; opacity: 0.55
+                }
+                Rectangle {
+                    x: Math.round(loopShade.sx) - 1; width: 2; height: parent.height
+                    color: Theme.widgetLoop; opacity: loopRuler.shownLooping ? 0.9 : 0.35
+                }
+                Rectangle {
+                    x: Math.round(loopShade.ex) - 1; width: 2; height: parent.height
+                    color: Theme.widgetLoop; opacity: loopRuler.shownLooping ? 0.9 : 0.35
+                }
+            }
             PatternPlayhead {
                 visible: Theme.playheadLineOnTop && shown
                 height: content.height
@@ -640,6 +669,111 @@ Rectangle {
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.tkPx(root.playheadHeight - 2)
                     }
+                }
+            }
+        }
+    }
+
+    // The loop region on the play ruler (docs/qt-pattern-loop.md): a band in the loop colour (faint
+    // while the loop is off); a drag along the ruler draws a new region, the grips at its edges (a
+    // finger high, over the grid's bottom) move its start and end. Snapped to beats, to steps when a
+    // step is at least 0.4 finger wide. Shown while dragging, set (libzynseq) on release
+    Item {
+        id: loopRuler
+        objectName: "patternLoopRuler"
+        readonly property int grip: Math.max(2 * root.playheadHeight, Math.round(Theme.fingerPx * 0.6))
+        readonly property int snap: root.stepWidth >= Theme.fingerPx * 0.4 ? 1 : Math.max(1, root.pe.stepsPerBeat)
+        // the drag's preview (-1: none)
+        property int dragStart: -1
+        property int dragEnd: -1
+        readonly property bool dragging: dragStart >= 0
+        readonly property int shownStart: dragging ? dragStart : root.pe.loopStart
+        readonly property int shownEnd: dragging ? dragEnd : root.pe.loopEnd
+        readonly property bool shownRegion: dragging || root.pe.hasLoopRegion
+        readonly property bool shownLooping: dragging || root.pe.looping
+        readonly property real sx: shownStart * root.stepWidth - grid.contentX
+        readonly property real ex: shownEnd * root.stepWidth - grid.contentX
+        x: root.keyWidth
+        y: root.gridHeight + root.playheadHeight - grip
+        width: root.gridWidth
+        height: grip
+        z: 2
+        clip: true
+
+        function stepAt(x) {
+            const s = (x + grid.contentX) / root.stepWidth
+            return Math.max(0, Math.min(root.steps, Math.round(s / snap) * snap))
+        }
+        function commit() {
+            if (dragging && dragEnd > dragStart)
+                root.pe.setLoop(dragStart, dragEnd)
+            dragStart = -1
+            dragEnd = -1
+        }
+
+        // the band on the ruler
+        Rectangle {
+            visible: loopRuler.shownRegion
+            x: loopRuler.sx
+            y: loopRuler.grip - root.playheadHeight
+            width: Math.max(2, loopRuler.ex - loopRuler.sx)
+            height: root.playheadHeight
+            color: Theme.widgetLoop
+            opacity: loopRuler.shownLooping ? 0.5 : 0.18
+        }
+        // drawing a region: a drag along the ruler (its height only: the grid keeps its touches)
+        MouseArea {
+            objectName: "patternLoopDraw"
+            y: loopRuler.grip - root.playheadHeight
+            width: parent.width
+            height: root.playheadHeight
+            preventStealing: true
+            property int anchor: 0
+            onPressed: (mouse) => anchor = loopRuler.stepAt(mouse.x)
+            onPositionChanged: (mouse) => {
+                const s = loopRuler.stepAt(mouse.x)
+                if (s === anchor && !loopRuler.dragging)
+                    return
+                loopRuler.dragStart = Math.min(anchor, s)
+                loopRuler.dragEnd = Math.max(anchor, s)
+            }
+            onReleased: loopRuler.commit()
+            onCanceled: { loopRuler.dragStart = -1; loopRuler.dragEnd = -1 }
+        }
+        // the grips: a tab at each edge, a finger high
+        Repeater {
+            model: loopRuler.shownRegion ? ["start", "end"] : []
+            Item {
+                id: gripItem
+                required property string modelData
+                readonly property bool isStart: modelData === "start"
+                objectName: "patternLoopGrip_" + modelData
+                width: loopRuler.grip
+                height: loopRuler.grip
+                x: (isStart ? loopRuler.sx : loopRuler.ex) - width / 2
+                Rectangle {
+                    // a tab inside the region, on top of the ruler
+                    x: gripItem.isStart ? parent.width / 2 : parent.width / 2 - width
+                    y: parent.height - root.playheadHeight - height
+                    width: Math.max(6, Math.round(loopRuler.grip * 0.3))
+                    height: Math.max(6, Math.round((loopRuler.grip - root.playheadHeight) * 0.6))
+                    radius: 2
+                    color: Theme.widgetLoop
+                    opacity: loopRuler.shownLooping ? 0.9 : 0.4
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    preventStealing: true
+                    onPressed: { loopRuler.dragStart = root.pe.loopStart; loopRuler.dragEnd = root.pe.loopEnd }
+                    onPositionChanged: (mouse) => {
+                        const s = loopRuler.stepAt(gripItem.x + mouse.x)
+                        if (gripItem.isStart)
+                            loopRuler.dragStart = Math.max(0, Math.min(loopRuler.dragEnd - 1, s))
+                        else
+                            loopRuler.dragEnd = Math.min(root.steps, Math.max(loopRuler.dragStart + 1, s))
+                    }
+                    onReleased: loopRuler.commit()
+                    onCanceled: { loopRuler.dragStart = -1; loopRuler.dragEnd = -1 }
                 }
             }
         }

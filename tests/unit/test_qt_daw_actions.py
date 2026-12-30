@@ -532,7 +532,7 @@ def test_a_long_press_opens_the_pads_sheet_in_the_daw_layout(app, monkeypatch):
                       "Rename (seq0.1)", "Sequence options", "Show in arranger", "Show as notes",
                       # the pattern's options (shared with the pattern editor's menu)
                       "> PATTERN", "Program Change (None)", "Length (4 bars)", "Steps/Beat (4)",
-                      "Quantization (DISABLED)", "Swing Amount (0%)", "Swing Divisor (0)", "Time Humanization (0)",
+                      "\u2610 Loop region (whole pattern)", "Quantization (DISABLED)", "Swing Amount (0%)", "Swing Divisor (0)", "Time Humanization (0)",
                       "Velocity Humanization (0)", "Note Play Chance (0%)", "Scale (Custom - None)", "Tonic (C)",
                       "Transpose pattern", "> FILES", "Load pattern", "Save pattern", "Import from SMF",
                       "Export to SMF"]
@@ -659,13 +659,14 @@ def pattern_editor(mode, cc=False, copied=None, block=None):
     pe.knobs = []
     pe.zynpot = lambda i, d: pe.knobs.append((i, d))
     pe._ctrl = lambda n: n
+    pe._loop, pe._shown = (0, 0, True), False      # no loop region
     return pe, pem
 
 
 def test_pattern_editor_actions_by_mode(monkeypatch):
     """The toolbar (PatternTools.qml) has SELECT and the selection's tools, the new notes / CC#,
-    CC / NOTES and PATTERN: the bar has undo / redo, the edit modes' knobs and, without multitouch,
-    the zoom"""
+    CC / NOTES and PATTERN: the bar has LOOP (the loop region), undo / redo, the edit modes' knobs and,
+    without multitouch, the zoom"""
     pe, pem = pattern_editor(0)
     pe._nedit = None
     monkeypatch.setattr(pem.multitouch, "current", lambda: True)
@@ -673,11 +674,11 @@ def test_pattern_editor_actions_by_mode(monkeypatch):
                                     (pem.EDIT_MODE_BLOCK, False, None, [0, 0, 3, 2]),
                                     (pem.EDIT_MODE_BLOCK, False, [0, 0, 1, 1], None)):
         pe.edit_mode, pe.cc_mode, pe.copied, pe._block = mode, cc, copied, block
-        assert ids(pe.bar_actions()) == ["undo", "redo"]
+        assert ids(pe.bar_actions()) == ["loop", "undo", "redo"]
         assert all(a["hold"] is not None for a in pe.bar_actions())      # held: all
     monkeypatch.setattr(pem.multitouch, "current", lambda: False)
     pe.edit_mode = 0
-    assert ids(pe.bar_actions()) == ["undo", "redo", "zoom_out", "zoom_in"]
+    assert ids(pe.bar_actions()) == ["loop", "undo", "redo", "zoom_out", "zoom_in"]
     for mode in (pem.EDIT_MODE_SINGLE, pem.EDIT_MODE_MULTI):
         pe, _ = pattern_editor(mode)
         pe._nedit = None

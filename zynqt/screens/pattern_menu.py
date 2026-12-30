@@ -200,6 +200,7 @@ class PatternMenu:
         return [
             (f"Length ({length_text(ls.getBeatsInPattern(self.pattern))})", self.pick_length, None, None),
             (f"Steps/Beat ({ls.getStepsPerBeat()})", self.pick_steps_per_beat, None, None),
+            self.loop_entry(),
             (f"Quantization ({qval})", self.pick_quantization, None, None),
             (f"Swing Amount ({swing}%)", lambda: self.ui.edit_value(
                 "Swing Amount", swing, 0, 100, lambda v: self._sel().setSwingAmount(v / 100.0)), None, None),
@@ -209,6 +210,19 @@ class PatternMenu:
             (f"Time Humanization ({human})", lambda: self.ui.edit_value(
                 "Time Humanization", human, 0, 100, lambda v: self._sel().setHumanTime(v / 100.0)), None, None),
         ]
+
+    def loop_entry(self):
+        """The loop region (non-destructive, docs/qt-pattern-loop.md): on / off, its beats; a tap toggles it
+        (without a region: the cursor's bar)"""
+        ls = self._sel()
+        start, end, on = (ls.getPatternLoopStart(self.pattern), ls.getPatternLoopEnd(self.pattern),
+                          ls.getPatternLoopOn(self.pattern))
+        spb = max(1, ls.getStepsPerBeat())
+        whole = start == 0 and (end == 0 or end >= ls.getSteps())
+        span = "whole pattern" if whole else f"beat {start / spb + 1:g} to {end / spb + 1:g}"
+        return (("\u2612" if on and not whole else "\u2610") + f" Loop region ({span})",
+                self.ed.toggleLoop if self.ed is not None
+                else lambda: self._sel().setPatternLoopOn(self.pattern, not on), None, None)
 
     def note_entries(self):
         ls = self._sel()

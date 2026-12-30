@@ -39,7 +39,19 @@ def power_method():
     """How to power off / reboot here:
     "desktop": not at all (a desktop computer's session, ZYNTHIAN_DESKTOP=1);
     "logind": `systemctl poweroff|reboot` (Nura kiosk session with systemd);
-    "exit_code": exit the UI with EXIT_CODES (ZynthianOS's zynthian.sh does the rest)."""
+    "exit_code": exit the UI with EXIT_CODES (ZynthianOS's zynthian.sh does the rest).
+    ZYNTHIAN_POWER_METHOD (logind|exit_code|desktop) overrides the guess, e.g. on an Arch device
+    (ZYNTHIAN_DESKTOP=1 for the Arch paths, but a kit that should power off: a polkit rule lets
+    its user ask logind); logind still needs systemd."""
+    forced = os.environ.get("ZYNTHIAN_POWER_METHOD", "").strip().lower()
+    if forced:
+        if forced not in ("logind", "exit_code", "desktop"):
+            logging.warning(f"ZYNTHIAN_POWER_METHOD={forced}: not logind, exit_code or desktop; ignored")
+        elif forced == "logind" and not (os.path.isdir("/run/systemd/system") and shutil.which("systemctl")):
+            logging.warning("ZYNTHIAN_POWER_METHOD=logind without systemd: not powering off")
+            return "desktop"
+        else:
+            return forced
     if zynconf.desktop_mode:
         return "desktop"
     if os.path.exists(NURA_SESSION_SCRIPT):

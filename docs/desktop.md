@@ -269,6 +269,15 @@ error that lists the known ones. `--envars FILE` merges into FILE only (no first
 directories); `zynthian_kit_envars.sh` alone needs the envars to exist. The boot side (the overlays
 in config.txt, the kernel options, the user's groups) is the kit tool's.
 
+### Power off and reboot on an Arch device
+
+With `ZYNTHIAN_DESKTOP=1` (the Arch paths) Admin's Power Off and Reboot do nothing, as on a
+desktop computer. A device that should power off (a kit) sets `ZYNTHIAN_POWER_METHOD=logind` in
+zynthian's environment (its unit or kiosk `device.d`): zynthian then runs `systemctl
+--no-ask-password poweroff|reboot`, which needs systemd and a polkit rule for the user without a
+logind session (arch-builds' device-zynthian-rpi4 ships one). `exit_code` and `desktop` force the
+other two ways; unset, zynthian guesses as before.
+
 ## Plugin GUIs
 
 Processor options > **Plugin GUI** shows or hides the plugin's own window, in a session that shows plugin

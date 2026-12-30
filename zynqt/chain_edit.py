@@ -58,7 +58,11 @@ class ChainEdit:
                 return ("failed", "Failed to create chain")
             chain = cm.get_chain(chain_id)
             # "None" in the engine list: an empty chain
+            cm.engine_error = ""
             processor = cm.add_processor(chain_id, s["engine"]) if s["engine"] != "None" else None
+            if processor is None and s["engine"] != "None":
+                cm.remove_chain(chain_id)       # (not an empty chain left behind)
+                return ("failed", f"Can't add {s['engine']}: {cm.engine_error or 'the engine did not start'}")
             if processor is not None and not getattr(processor.engine, "auto_audio_input", True):
                 chain.audio_in = []     # (the engine's: no physical inputs until the user picks one)
             if chain.synth_slots or s.get("audio_thru", False):
@@ -110,6 +114,7 @@ class ChainEdit:
         chain = cm.get_chain(chain_id)
         if chain is None:
             return ("failed", f"No chain {chain_id}")
+        cm.engine_error = ""
         old_processor = s.get("processor")
         if s["engine"] == "None":
             return ("done", (chain_id, None))
@@ -137,7 +142,7 @@ class ChainEdit:
             else:
                 processor = cm.add_processor(chain_id, s["engine"], s.get("slot"), as_modulator=as_modulator)
             if not processor:
-                return ("failed", "Failed to create processor")
+                return ("failed", f"Failed to create processor: {cm.engine_error or 'the engine did not start'}")
             zynautoconnect.autoconnect()
             if processor.type == "MIDI Synth":
                 chain.init_MPE()

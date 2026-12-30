@@ -170,6 +170,9 @@ class zynthian_engine_norns(zynthian_engine):
         self.nickname = "NR"
         self.type = "Special"
         self.instance = self.take_instance(self)
+        if self.instance is None:
+            # (no free norns: without one the chain would play and show another chain's norns)
+            raise RuntimeError(f"all {self.max_instances()} norns instances are in use (ZYNTHIAN_NORNS_MAX)")
         self.on_server = None                   # the server_gen this instance's norns runs on
         n = self.instance or 0
         # the chain's MIDI: matron's virtual device ("virtual in" / "virtual out"); its audio: crone's main

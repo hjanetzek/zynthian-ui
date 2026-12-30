@@ -247,7 +247,8 @@ def test_instances_ports_names_and_the_limit(engine, monkeypatch):
     assert eng1.command == "norns-run --instance"
     assert eng1.command_env["NORNS_AUDIO_LINKS"] == (f"capture={M.zynthian_engine.my_data_dir}/capture:"
                                                      f"files={M.zynthian_engine.my_data_dir}/files")
-    assert M.zynthian_engine_norns(sm).instance is None      # (all 3 of the server's chains taken)
+    with pytest.raises(RuntimeError):                       # (all 3 of the server's chains taken)
+        M.zynthian_engine_norns(sm)
     eng1.proc = None
     eng1.stop()
     assert M.zynthian_engine_norns(sm).instance == 1        # (freed: the lowest free one again)
@@ -646,3 +647,12 @@ def test_the_first_script_section_doesnt_take_norns_last_group(engine):
     poll(eng)
     assert [t for t, _syms in proc.screens] == ["molly_the_poly", "molly_the_poly 2", "norns · clock"]
     assert "clock_crow_out" not in proc.controllers_dict
+
+
+def test_no_norns_chain_beyond_the_limit(engine, monkeypatch):
+    """Without a free norns instance (ZYNTHIAN_NORNS_MAX) the engine doesn't start: before, such a chain
+    played and showed instance 0's norns (its MIDI port, its screen)"""
+    eng, proc, fake = engine
+    monkeypatch.setenv("ZYNTHIAN_NORNS_MAX", "1")
+    with pytest.raises(RuntimeError, match="all 1 norns instances are in use"):
+        M.zynthian_engine_norns(None)

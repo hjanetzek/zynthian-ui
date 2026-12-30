@@ -181,7 +181,8 @@ class zynthian_chain_manager:
         self.state_manager = state_manager
 
         self.chains = {}  # Map of chain objects indexed by chain id
-        self.zyngine_counter = 0  # Appended to engine names for uniqueness
+        self.zyngine_counter = 0
+        self.engine_error = ""          # why the last engine couldn't start (start_engine)  # Appended to engine names for uniqueness
         self.jackname_lock = Lock()  # get_next_jackname: one allocation at a time
         self.jacknames_reserved = {}  # Names given by get_next_jackname, not yet held by an engine: name => (thread id, time)
         self.zyngines = {}  # Map of instantiated engines, indexed by engine code
@@ -2367,6 +2368,7 @@ class zynthian_chain_manager:
             except Exception as e:
                 self.release_jacknames()
                 logging.error(f"Can't start engine '{eng_code}' => {e}")
+                self.engine_error = str(e)      # (the UI's message: ChainEdit)
                 return None
 
             self.zyngines[eng_key] = zyngine

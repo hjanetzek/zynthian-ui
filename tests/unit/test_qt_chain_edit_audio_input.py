@@ -53,3 +53,23 @@ def test_a_new_special_chain_and_its_engines_audio_input(monkeypatch, auto, audi
     ce.start({"type": "Special", "engine": "NR", "midi_chan": 0, "midi_thru": True, "audio_thru": True})
     step, result = ce.next_step()
     assert step == "done" and cm.chain.audio_in == audio_in
+
+
+def test_an_engine_that_doesnt_start_leaves_no_chain_and_says_why(monkeypatch):
+    """The engine doesn't start (e.g. no free norns): the new chain goes again, the message has the
+    engine's reason (chain_manager.engine_error)"""
+    monkeypatch.setattr(chain_edit.zynautoconnect, "request_audio_connect", lambda *a: None)
+    monkeypatch.setattr(chain_edit.zynautoconnect, "request_midi_connect", lambda *a: None)
+    cm = FakeChainManager(None)
+    removed = []
+
+    def no_processor(chain_id, eng_code):
+        cm.engine_error = "all 4 norns instances are in use (ZYNTHIAN_NORNS_MAX)"
+        return None
+    cm.add_processor = no_processor
+    cm.remove_chain = removed.append
+    sm = SimpleNamespace(chain_manager=cm, start_busy=lambda *a, **k: None, end_busy=lambda *a: None)
+    ce = chain_edit.ChainEdit(sm)
+    ce.start({"type": "norns", "engine": "NR/molly_the_poly", "midi_chan": 4, "midi_thru": True, "audio_thru": True})
+    step, msg = ce.next_step()
+    assert step == "failed" and removed == [5] and "all 4 norns instances are in use" in msg

@@ -40,6 +40,7 @@ from zyncoder.zyncore import lib_zyncore
 from zynlibs.zynsmf import zynsmf
 from zyngui import zynthian_gui_config
 from zyngine.zynthian_mainloop_lock import MainLoopLock
+from zyngine.zynthian_jack_watchdog import JACK_CALLS
 from zynautoconnect import zynthian_pipewire_ports
 
 # -------------------------------------------------------------------------------
@@ -1410,7 +1411,8 @@ def update_hw_midi_ports(force=False):
     if not acquire_lock():
         return
     try:
-        return _update_hw_midi_ports(force)
+        with JACK_CALLS.section("hardware MIDI ports"):
+            return _update_hw_midi_ports(force)
     finally:
         release_lock()
 
@@ -1956,7 +1958,9 @@ def midi_autoconnect():
     if not acquire_lock():
         return
     try:
-        _midi_autoconnect()
+        # The time in JACK calls of a pass: the JACK watchdog's (zynthian_jack_watchdog.py)
+        with JACK_CALLS.section("MIDI autoconnect pass"):
+            _midi_autoconnect()
     except Exception as e:
         deferred_midi_connect = True
         _pass_result("MIDI", e)
@@ -2350,7 +2354,8 @@ def audio_autoconnect():
     if not acquire_lock():
         return
     try:
-        _audio_autoconnect()
+        with JACK_CALLS.section("audio autoconnect pass"):
+            _audio_autoconnect()
     except Exception as e:
         deferred_audio_connect = True
         _pass_result("audio", e)
@@ -3013,50 +3018,53 @@ def auto_connect_thread():
 
     while not exit_flag:
         if not paused_flag:
-            try:
-                prompt = prompt_pass.take(monotonic())
-                if prompt:
-                    # A port that matters registered (cb_jack_port_registration): the MIDI pass now
-                    update_hw_midi_ports()
-                    do_midi = True
-                if monotonic() >= next_check:
-                    next_check = monotonic() + deferred_timeout
-                    # Check if hardware MIDI ports changed, e.g. USB inserted/removed
-                    if update_hw_midi_ports():
+            # One section per round (its passes, the port and device checks): the time the thread spends
+            # in JACK calls, for the JACK watchdog (zynthian_jack_watchdog.py); not its waits for the lock
+            with JACK_CALLS.section("autoconnect round"):
+                try:
+                    prompt = prompt_pass.take(monotonic())
+                    if prompt:
+                        # A port that matters registered (cb_jack_port_registration): the MIDI pass now
+                        update_hw_midi_ports()
                         do_midi = True
-                    # Load the drivers of HID devices which were plugged in
-                    update_hid_drivers()
-                    # Check if requested to run midi connect (slow)
-                    if deferred_midi_connect:
-                        do_midi = True
-                    # Check if dynamic (hot-plug) audio changed
-                    if update_hw_audio_ports():
-                        do_audio = True
-                    # Check if requested to run audio connect (slow)
-                    if deferred_audio_connect:
-                        do_audio = True
+                    if monotonic() >= next_check:
+                        next_check = monotonic() + deferred_timeout
+                        # Check if hardware MIDI ports changed, e.g. USB inserted/removed
+                        if update_hw_midi_ports():
+                            do_midi = True
+                        # Load the drivers of HID devices which were plugged in
+                        update_hid_drivers()
+                        # Check if requested to run midi connect (slow)
+                        if deferred_midi_connect:
+                            do_midi = True
+                        # Check if dynamic (hot-plug) audio changed
+                        if update_hw_audio_ports():
+                            do_audio = True
+                        # Check if requested to run audio connect (slow)
+                        if deferred_audio_connect:
+                            do_audio = True
 
-                if do_midi:
-                    try:
-                        midi_autoconnect()
-                    finally:
-                        if prompt:
-                            prompt_pass.done(monotonic())
-                    do_midi = False
-                elif record_offset_check and acquire_lock():
-                    # A connection or the buffer size changed (not by a pass): the loops again
-                    try:
-                        update_record_offset_loops()
-                    finally:
-                        release_lock()
+                    if do_midi:
+                        try:
+                            midi_autoconnect()
+                        finally:
+                            if prompt:
+                                prompt_pass.done(monotonic())
+                        do_midi = False
+                    elif record_offset_check and acquire_lock():
+                        # A connection or the buffer size changed (not by a pass): the loops again
+                        try:
+                            update_record_offset_loops()
+                        finally:
+                            release_lock()
 
-                if do_audio:
-                    audio_autoconnect()
-                    do_audio = False
+                    if do_audio:
+                        audio_autoconnect()
+                        do_audio = False
 
-            except Exception as err:
-                #logger.error(err)
-                logging.exception(traceback.format_exc())
+                except Exception as err:
+                    #logger.error(err)
+                    logging.exception(traceback.format_exc())
 
         # Sleep until the next port check instead of polling (stop() wakes the thread)
         # (or a prompt pass is due: cb_jack_port_registration wakes the thread, PromptPass says when)

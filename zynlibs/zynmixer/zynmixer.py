@@ -138,6 +138,9 @@ class ZynMixer():
 
         self.lib_zynmixer.getMaxChannels.restype = ctypes.c_uint8
 
+        self.lib_zynmixer.getProcessCycles.restype = ctypes.c_uint32
+        self.lib_zynmixer.getLastFrameTime.restype = ctypes.c_uint32
+
         self.MAX_NUM_CHANNELS = self.lib_zynmixer.getMaxChannels()
         self.dpm = (DPM * self.MAX_NUM_CHANNELS)()
 
@@ -944,5 +947,11 @@ class ZynMixer():
     def reset(self):
         for channel in range(self.MAX_NUM_CHANNELS):
             self.lib_zynmixer.reset(channel)
+
+    def jack_progress(self):
+        """(process cycles of this mixer's JACK client, JACK's frame time of the current cycle), both
+        uint32 that wrap: for the JACK stall watchdog (zyngine/zynthian_jack_watchdog.py). Reads
+        two values the library keeps, no call into the JACK server: safe while JACK stalls"""
+        return self.lib_zynmixer.getProcessCycles(), self.lib_zynmixer.getLastFrameTime()
 
 # -------------------------------------------------------------------------------

@@ -51,6 +51,18 @@ int init() __attribute__((constructor));
  */
 void end();
 
+/** @brief  Process cycles of this mixer's JACK client since it started (wraps): a JACK stall
+ *          watchdog sees whether the client still runs (zyngine/zynthian_jack_watchdog.py)
+ *   @retval uint32_t Count, incremented at the start of every process callback
+ */
+uint32_t getProcessCycles();
+
+/** @brief  JACK's frame time of the current cycle (jack_last_frame_time): advances while the
+ *          server runs its cycles, also when this client is left out of them
+ *   @retval uint32_t Frame time (wraps), 0 without a JACK client
+ */
+uint32_t getLastFrameTime();
+
 /** @brief  Set channel gain
  *   @param  channel Index of channel
  *   @param  level Channel gain (Normalised: 0=-inf, 1.0=0dB, 2.0=+6dB, etc.)

@@ -127,6 +127,7 @@ struct fx_send {
 };
 
 jack_client_t* g_jackClient;
+static volatile uint32_t g_processCycles = 0; // getProcessCycles(): the JACK stall watchdog
 struct channel_strip* g_channelStrips[MAX_CHANNELS];
 int g_stripToDelete = -1;
 #ifndef MIXBUS
@@ -213,6 +214,7 @@ static void silenceOutputs(jack_nframes_t frames) {
 }
 
 static int onJackProcess(jack_nframes_t frames, void* args) {
+    g_processCycles = g_processCycles + 1; // only this thread writes it
     if (!g_running)
         return 0;
     if (frames > MAX_PERIOD_FRAMES) {
@@ -746,6 +748,15 @@ int init() {
 
     fprintf(stderr, "Started %s\n", g_jackname);
     return 1;
+}
+
+uint32_t getProcessCycles() {
+    return g_processCycles;
+}
+
+uint32_t getLastFrameTime() {
+    // Not jack_frame_time(): jack2 extrapolates it from the system clock, it advances without a server
+    return g_jackClient ? jack_last_frame_time(g_jackClient) : 0;
 }
 
 void end() {

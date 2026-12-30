@@ -72,9 +72,11 @@ def test_layout_makes_controllers_in_group_pages(engine):
     eng, proc, fake = engine
     fake.layout(LAYOUT)
     poll(eng)
-    # the system's parameters and those zynthian can't turn (file) are left out
-    assert list(proc.controllers_dict) == ["cutoff", "shape", "steps", "hold"]
-    assert proc.screens == [["filter", ["cutoff"]], ["osc", ["shape"]], ["seq", ["steps", "hold"]]]
+    # norns' own parameters (of SYSTEM_GROUPS) after the script's, "norns · <group>"; those zynthian
+    # can't turn (file) are left out
+    assert list(proc.controllers_dict) == ["cutoff", "shape", "steps", "hold", "output_level"]
+    assert proc.screens == [["filter", ["cutoff"]], ["osc", ["shape"]], ["seq", ["steps", "hold"]],
+                            ["norns · levels", ["output_level"]]]
     cut, shape, steps, hold = (proc.controllers_dict[s] for s in ("cutoff", "shape", "steps", "hold"))
     assert (cut.value_min, cut.value_max) == (50, 5000) and not cut.is_integer
     assert shape.labels == ["sine", "saw", "square"] and shape.ticks == [1, 2, 3]
@@ -626,3 +628,21 @@ def test_the_packaged_scripts_are_listed_before_any_norns_ran(engine, tmp_path, 
     assert os.readlink(code / "awake") == str(share / "scripts" / "awake")
     assert os.path.islink(code / "grid_labels") and not os.path.lexists(code / "gone")
     assert (home / "dust" / "data").is_dir() and (home / "dust" / "audio").is_dir()
+
+
+def test_the_first_script_section_doesnt_take_norns_last_group(engine):
+    """norns' layout gives a script's first parameters, right after its own, the last own group's name
+    (molly_the_poly's MIDI settings came as "crow"): such a section is the script's; norns' own outside
+    SYSTEM_GROUPS (crow's clock) aren't shown"""
+    eng, proc, fake = engine
+    eng.script = "/x/dust/code/molly_the_poly/molly_the_poly.lua"
+    fake.layout([
+        (37, "clock_source", "source", "CLOCK", "option", "", "", "1", "", "internal\x1fmidi", "system"),
+        (63, "clock_crow_out", "crow out", "crow", "option", "", "", "1", "", "off\x1fon", "system"),
+        (66, "midi_device", "MIDI Device", "crow", "number", "1", "16", "1", "1", "", "script"),
+        (67, "bend_range", "Pitch Bend Range", "crow", "number", "1", "48", "2", "1", "", "script"),
+        (71, "glide", "Glide", "separator", "control", "0", "5", "0", "", "", "script"),
+    ])
+    poll(eng)
+    assert [t for t, _syms in proc.screens] == ["molly_the_poly", "molly_the_poly 2", "norns · clock"]
+    assert "clock_crow_out" not in proc.controllers_dict

@@ -1003,12 +1003,18 @@ class zynthian_engine_norns(zynthian_engine):
         return opts
 
     UNNAMED = ("", "separator", "group")        # what norns calls a separator / group given no name
+    # norns' own parameters every norns has, shown after the script's (their groups, as norns names them;
+    # not the MIDI clock ports, link, crow's clock, monitoring), each page "norns · <group>"
+    SYSTEM_GROUPS = ("LEVELS", "REVERB", "COMPRESSOR", "SOFTCUT", "CLOCK")
+    SYSTEM_PREFIX = "norns · "
 
-    def sections(self, params):
+    def sections(self, params, system_groups=()):
         """Each parameter's section name: norns' separators and groups aren't records, so a gap in the
         parameters' index is where one began. A section norns names (its separator's or group's name) keeps
         it (numbered when it comes again); an unnamed one is named after its parameters' common prefix
-        ("1vol", "1pan" -> "<script> 1"), else the script's name (numbered from the second such section)"""
+        ("1vol", "1pan" -> "<script> 1"), else the script's name (numbered from the second such section).
+        A group named as one of norns' own (system_groups) is unnamed: a script section right after
+        norns' parameters gets the last one's group in the layout (molly_the_poly's first: "crow")"""
         script = os.path.splitext(os.path.basename(self.script or ""))[0] or "norns"
         runs, prev = [], None
         for p in params:
@@ -1019,7 +1025,7 @@ class zynthian_engine_norns(zynthian_engine):
         names, used, unnamed = {}, {}, 0
         for run in runs:
             group = run[0]["group"]
-            if group.strip().lower() not in self.UNNAMED:
+            if group.strip().lower() not in self.UNNAMED and group not in system_groups:
                 name = group
             else:
                 unnamed += 1
@@ -1040,18 +1046,20 @@ class zynthian_engine_norns(zynthian_engine):
 
     def set_layout(self, params):
         """A new layout: the script's parameters of the kinds zynthian can turn, as controllers, in pages
-        of their section (four a page)"""
+        of their section (four a page); after them norns' own of SYSTEM_GROUPS ("norns · levels", ...)"""
         records = {}
         shown = []
         mine = [p for p in params if p["owner"] == "script"]
-        names = self.sections(mine)
-        for i, p in enumerate(params):
-            if p["owner"] != "script" or p["type"] not in self.SHOWN_TYPES or not p["id"]:
+        names = self.sections(mine, {p["group"] for p in params if p["owner"] != "script"})
+        system = [(i, p) for i, p in enumerate(params) if p["owner"] != "script" and p["group"] in self.SYSTEM_GROUPS]
+        for i, p in [(i, p) for i, p in enumerate(params) if p["owner"] == "script"] + system:
+            if p["type"] not in self.SHOWN_TYPES or not p["id"]:
                 continue
             if p["id"] in records:
                 continue
             records[p["id"]] = i
-            shown.append(dict(p, section=names.get(id(p))))
+            section = names.get(id(p)) if p["owner"] == "script" else self.SYSTEM_PREFIX + p["group"].lower()
+            shown.append(dict(p, section=section))
         self.params, self.records, self.texts = shown, records, {}
         self.steps = {p["id"]: p["step"] for p in shown if p["step"] and math.isfinite(p["step"]) and p["step"] > 0}
         self.gens = []
@@ -1063,7 +1071,7 @@ class zynthian_engine_norns(zynthian_engine):
             for c in range(0, len(syms), 4):
                 screens.append([self.get_ctrl_screen_name(gname, c // 4), syms[c:c + 4]])
         self._ctrl_screens = screens
-        logging.info(f"norns: {len(shown)} parameters of the script as controllers, {len(screens)} pages")
+        logging.info(f"norns: {len(shown)} parameters (the script's, then norns' own) as controllers, {len(screens)} pages")
         for processor in self.processors:
             processor.refresh_controllers()
             try:

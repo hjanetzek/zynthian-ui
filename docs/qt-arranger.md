@@ -79,6 +79,38 @@ zoom in. Play / stop are the bar's ▶ ■ (`TOGGLE_PLAY`, `STOP`: the arranger'
 the blocks' taps and long presses and do nothing yet. Move / copy / split would go through
 libzynseq's `addPattern` / `removePattern` (as Tk's arranger did).
 
+## Loop (draft, not built)
+
+A DAW-style loop region over the song. Not built yet: the pattern's own loop region came first
+(docs/qt-pattern-loop.md, a block of a looping pattern is as long as its region). libzynseq
+already has the engine side: `setSequenceLoop(scene, phrase, sequence, start, end)` (clocks; at
+`end` it goes on at `start` as a locate; end 0: none), runtime only (not in the state), no getter,
+nothing in the UI.
+
+- **Markers**: on the ruler, a band in the loop colour (`Theme.widgetLoop`, faint while off) with
+  grips at both ends; the tracks shaded outside it while on. The ruler isn't part of the tracks'
+  `Flickable`, so a **drag along the ruler draws a region** (no long press needed), a drag of a
+  grip moves its edge, a tap still locates.
+- **LOOP** on the daw bar (lit while on); without a region: the 4 bars from the bar at the
+  playhead. A `cuia_toggle_loop` on the screen (not in the CUIA list: Tk has none).
+- **Snapping**: bar lines; beats when a beat is at least 0.6 finger wide.
+- **▶ outside the region**: before it, it plays into it (a lead-in, useful for practice); at or
+  after its end, at its start (libzynseq's rule: a position at or past the end goes to the start;
+  nothing to loop after it).
+- **■**: back to the loop start while the loop is on, a second ■ there to the song start. Why:
+  the region is the working area, replaying it is the common next step; the second stop as in
+  DAWs.
+- **Tempo factor (trainer)**: the loop is in clocks, the factor only changes the speed. **Tempo
+  map**: the jump replays the timebase up to the loop start (its tempo and time signature again).
+- **Recording**: the arranger doesn't record; pattern recording (the pattern editor) is unaffected.
+- **Notes across the jump**: their note-offs are scheduled with their note-on, so they end at their
+  time; notes at the loop start play again (the locate positions the tracks).
+- **Persistence**: in libzynseq's state per sequence (`"loop": {"start", "end", "on"}` in clocks),
+  so a snapshot keeps it and libzynseq stays the source of truth while it plays (song_info would
+  need the UI to apply it again after every load). Needs `setSequenceLoopOn`, the getters and a fix:
+  a loop ending at the sequence's end ends the song instead of looping (the end-of-sequence check
+  comes before the loop check).
+
 ## The model
 
 `zynqt/models/arranger.py`, `Arranger` (screen object and QML model, `zyn.arrangerModel`):

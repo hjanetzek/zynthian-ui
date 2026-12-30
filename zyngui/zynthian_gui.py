@@ -49,6 +49,7 @@ from zyngine import zynthian_lv2
 from zyngine.zynthian_signal_manager import zynsigman
 from zyngine.zynthian_engine_prefs import engine_prefs
 from zyngine.zynthian_state_manager import zynthian_state_manager
+from zyngine.zynthian_jack_watchdog import ShutdownDeadline
 
 from zyngui import zynthian_gui_config
 from zyngui import zynthian_gui_keybinding
@@ -4216,8 +4217,10 @@ class zynthian_gui(zynthian_websocket_feedback):
         # A clean exit: no autosave to recover (the admin's exits saved the last state)
         self.state_manager.autosave.end_session()
 
-        # Stop State manager
-        self.state_manager.stop()
+        # Stop State manager. Bounded: a JACK client's close can block for good (a stalled JACK server,
+        # zyngine/zynthian_jack_watchdog.py)
+        with ShutdownDeadline(self.exit_code, what="stopping the state manager"):
+            self.state_manager.stop()
 
         # Signal cuia thread so it can unlock and finish normally
         self.cuia_queue.put_nowait("__EXIT__")

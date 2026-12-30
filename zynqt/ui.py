@@ -25,6 +25,7 @@ import zynconf
 from zyngine import zynthian_lv2
 from zyngine.zynthian_signal_manager import zynsigman
 from zyngine.zynthian_state_manager import zynthian_state_manager
+from zyngine.zynthian_jack_watchdog import ShutdownDeadline
 from zyngui import zynthian_gui_config, zynthian_admin_settings, zynthian_help, zynthian_power_control, zynthian_wiring
 from zyngui import zynthian_ui_scale
 from zyngui.zynthian_websocket import zynthian_websocket_feedback
@@ -491,10 +492,14 @@ class ZynUI(QObject, zynthian_websocket_feedback):
             self._osc_server = None
         self.websocket_stop()
         zynsigman.stop()
-        try:
-            self.state_manager.stop()
-        except Exception as e:
-            logging.exception(f"stopping the state manager: {e}")
+        # Bounded: a JACK client's close can block for good (a stalled JACK server, docs/desktop.md
+        # "JACK stall watchdog"); past the deadline the process leaves with its exit code (2 after a
+        # failure: restart, the last state kept)
+        with ShutdownDeadline(self.exit_code if save_state else 2, what="stopping the state manager"):
+            try:
+                self.state_manager.stop()
+            except Exception as e:
+                logging.exception(f"stopping the state manager: {e}")
         self.cuia_queue.put_nowait("__EXIT__")
         if self._cuia_thread:
             self._cuia_thread.join(2)

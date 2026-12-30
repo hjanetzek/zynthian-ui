@@ -70,6 +70,21 @@ log has `recovery:` lines (INFO) for the offer and the answer, `autosave:` lines
 tick. Snapshot files are written atomically (a temporary file renamed over the old one), so a kill
 while saving leaves the previous file whole.
 
+**JACK stall watchdog** (both UIs, `zyngine/zynthian_jack_watchdog.py`): when zynthian's JACK
+clients stop running while the JACK server goes on with its cycles — seen on a jack2 1.9.22
+NetJACK2 slave after its master's jackd restarted: every cycle "client = ZynMidiRouter was not
+finished, state = Triggered", and every `jack_client_close` blocked for good — zynthian saves the
+last state (at most 15 s) and leaves with RESTART_UI's exit code (102) without closing a JACK
+client; the launcher starts it again, and the server drops the old clients with the process. The
+watchdog thread compares the main mixbus' process cycles with JACK's frame time once a second: no
+cycle for 10 s (`ZYNTHIAN_JACK_STALL_SECONDS`, 0 = off) while the frame time ran on is a stall; a
+stopped server (frame time stands still) is none. A second stall within 5 minutes of a restart for
+one is only logged (`$XDG_RUNTIME_DIR/zynthian-jack-stall-UID`): no restart loop when the server
+itself is broken. Log lines: `JACK stall:` (ERROR). The exit, too, is bounded: stopping the state
+manager (its engines and JACK clients) may take 25 s (`ZYNTHIAN_SHUTDOWN_TIMEOUT`, 0 = no limit,
+below the launcher's `ZYNTHIAN_STOP_TIMEOUT` of 30 s); past that zynthian logs the stacks of its
+threads and leaves with the exit code asked for (RESTART_UI restarts, Exit ends).
+
 **Screen scaling keys** (Qt UI): Ctrl+Plus (or Ctrl+=, the keypad's +) and Ctrl+Minus make the
 whole UI a step larger or smaller, laid out again as on a screen with larger or smaller pixels;
 Ctrl+0 goes back to Admin > Screen > Screen Scaling's value. Use it to see how a change looks on

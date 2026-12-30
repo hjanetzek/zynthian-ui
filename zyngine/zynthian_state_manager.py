@@ -59,6 +59,7 @@ from zyngine.zynthian_modulation import ModulationManager, mpe_device_chain_id, 
 from zyngine.zynthian_legacy_snapshot import zynthian_legacy_snapshot, SNAPSHOT_SCHEMA_VERSION
 from zyngine import zynthian_midi_filter
 from zyngine.zynthian_autosave import zynthian_autosave
+from zyngine import zynthian_jack_watchdog
 
 from zyngui import zynthian_gui_config
 
@@ -218,6 +219,7 @@ class zynthian_state_manager:
         self.exit_flag = False
         self.slow_thread = None
         self.fast_thread = None
+        self.jack_watchdog = None
         self.start()
         self.set_power_save_mode(False)
 
@@ -281,6 +283,8 @@ class zynthian_state_manager:
         self.fast_thread.daemon = True  # thread dies with the program
         self.fast_thread.start()
 
+        self.start_jack_watchdog()
+
         zynsigman.register(zynsigman.S_AUDIO_PLAYER, zynsigman.SS_AUDIO_PLAYER_STATE, self.cb_status_audio_player)
 
         self.end_busy("start state")
@@ -291,6 +295,9 @@ class zynthian_state_manager:
         self.start_busy("stop state")
 
         zynsigman.unregister(zynsigman.S_AUDIO_PLAYER, zynsigman.SS_AUDIO_PLAYER_STATE, self.cb_status_audio_player)
+
+        # First: the clients' closes below stop the mixer's cycles, no stall
+        self.stop_jack_watchdog()
 
         self.exit_flag = True
         if self.fast_thread and self.fast_thread.is_alive():
@@ -323,6 +330,51 @@ class zynthian_state_manager:
             self.get_throttled_file = None
 
         self.end_busy("stop state")
+
+    def start_jack_watchdog(self):
+        """The JACK stall watchdog (zyngine/zynthian_jack_watchdog.py) on the main mixbus' client (the
+        audio of every chain goes through it)"""
+        self.stop_jack_watchdog()
+        seconds = zynthian_jack_watchdog.env_seconds("ZYNTHIAN_JACK_STALL_SECONDS", zynthian_jack_watchdog.STALL_SECONDS)
+        if not seconds:
+            return
+        try:
+            samplerate = self.get_jackd_samplerate()
+            self.zynmixer_bus.jack_progress()
+        except Exception as e:
+            logging.warning(f"JACK watchdog: not started ({e})")
+            return
+        self.jack_watchdog = zynthian_jack_watchdog.JackWatchdog(self.zynmixer_bus.jack_progress, samplerate,
+                                                                 self.on_jack_stall, seconds)
+        self.jack_watchdog.start()
+
+    def stop_jack_watchdog(self):
+        watchdog = self.jack_watchdog
+        self.jack_watchdog = None
+        if watchdog:
+            watchdog.stop()
+
+    def on_jack_stall(self, seconds):
+        """The watchdog's thread: zynthian's JACK clients haven't run for seconds while the server
+        runs its cycles. Their closes would block: save the last state (bounded) and restart
+        zynthian (RESTART_UI's exit code) without closing them"""
+        logging.error(f"JACK stall: zynthian's JACK clients haven't run for {seconds:.0f} s while the JACK "
+                      f"server runs its cycles (a NetJACK2 master restart?)")
+        if zynthian_jack_watchdog.restarted_recently():
+            logging.error("JACK stall: again within "
+                          f"{zynthian_jack_watchdog.REPEAT_SECONDS} s of the last restart for one: not "
+                          "restarting again (restart the JACK server, then zynthian)")
+            return
+        logging.error("JACK stall: saving the last state and restarting zynthian without closing its JACK clients")
+
+        def save():
+            from zyngui import zynthian_admin_settings
+            self.autosave.stop()
+            if zynthian_admin_settings.last_state_action(self, "JACK stall") is not False:
+                self.autosave.end_session()
+
+        zynthian_jack_watchdog.run_bounded(save, zynthian_jack_watchdog.SAVE_SECONDS, "JACK stall: last state")
+        zynthian_jack_watchdog.hard_exit(zynthian_jack_watchdog.RESTART_EXIT_CODE)
 
     def reset(self):
         """Reset state manager to clean initial start-up state"""

@@ -565,29 +565,38 @@ class ZynCommandHandler(CommandHandler):
         return self.grid_command(grid, view, cmd)
 
     def _clip(self, view, cmd):
-        """``clip …`` on the cursor clip (clip.py): ``loopLength``/``end`` (the pattern's beats,
-        ``/inc`` relative), ``start`` and ``loopStart`` only 0, ``loop`` only on, ``clear``,
-        ``duplicateContent``, ``transpose``. A zynseq pattern starts at 0: a range with another
-        start (the Launchpad's Clip Length view sends ``loopStart``, ``loopLength``, ``end``,
-        ``start`` for it) is not applied, also not its length and end, until the next report.
-        Not handled: ``name``, ``color``, ``shuffle``, ``accent``, ``pinned``."""
+        """``clip …`` on the cursor clip (clip.py): ``loopStart``, ``loopLength`` (``/inc`` relative) and
+        ``loop`` set the pattern's loop region (non-destructive; a length past the pattern's end grows it;
+        moving the start keeps the length, within the pattern); ``end`` the pattern's beats, but while the loop is on only
+        longer (the Launchpad's Clip Length view sends ``loopStart``, ``loopLength``, ``end``, ``start``
+        for a range: its end must not cut the pattern); ``start`` only 0, or anything while the loop is
+        on (the pattern then plays from the region's start); ``clear``, ``duplicateContent``,
+        ``transpose``. A non-zero ``start`` with the loop off is not applied, also not the ``end`` after
+        it, until the next report. Not handled: ``name``, ``color``, ``shuffle``, ``accent``,
+        ``pinned``."""
         id_ = view.h[0]
         if cmd.op in OP_SUBS:
             return False  # No touch or indication of the clip range
         clip = self.daw.cursor_clip()
         if clip is None:
             return True
-        if id_ in (Cmd.CLIP_LOOP_LENGTH, Cmd.CLIP_END):
+        if id_ == Cmd.CLIP_LOOP_LENGTH:
+            clip.set_loop(length=clip.loop_length + cmd.number if cmd.increment else cmd.number)
+        elif id_ == Cmd.CLIP_LOOP_START:
+            clip.set_loop(start=clip.loop_start + cmd.number if cmd.increment else cmd.number)
+        elif id_ == Cmd.CLIP_LOOP:
+            clip.set_loop(on=cmd.flag)
+        elif id_ == Cmd.CLIP_END:
             if self.daw.clip_start_request is not None:
                 return False
-            clip.set_length(clip.beats + cmd.number if cmd.increment else cmd.number)
-        elif id_ in (Cmd.CLIP_START, Cmd.CLIP_LOOP_START):
-            if cmd.number == 0 and not cmd.increment:
+            beats = clip.beats + cmd.number if cmd.increment else cmd.number
+            if not clip.loop or beats > clip.beats:
+                clip.set_length(beats)
+        elif id_ == Cmd.CLIP_START:
+            if (cmd.number == 0 and not cmd.increment) or clip.loop:
                 return True
             self.daw.clip_start_request = cmd.number
             return False
-        elif id_ == Cmd.CLIP_LOOP:
-            return cmd.flag
         elif id_ == Cmd.CLIP_CLEAR:
             clip.notes.clear()
         elif id_ == Cmd.CLIP_DUPLICATE_CONTENT:

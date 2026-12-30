@@ -493,32 +493,35 @@ class LaunchpadXViewsTest(unittest.TestCase):
         self.assertEqual(lp.errors(), [])
 
     def test_clip_length(self):
-        """The clip length view: a range from the first pad is the pattern's length; zynseq's
-        patterns start at 0, so a range from another pad changes nothing (before the fix the
-        end of that range became the length: 228 beats)."""
+        """The clip length view: a range of pads is the pattern's loop region (non-destructive: the
+        pattern keeps its length, a range past its end grows it); before the loop region the range's
+        end became the pattern's length, cutting its notes (and a range from bar 57: 228 beats)."""
         lp = self.lp
         lp.select_note_view(21)
         self.assertIn("Clip Length", lp.notifications())
-        pattern = lp.libseq.getPattern(0, 0, 0, 0, 0)
+        lib = lp.libseq
+        pattern = lib.getPattern(0, 0, 0, 0, 0)
+        spb = lib.patterns[pattern]["spb"]
         # Pads 1 and 2 held together: 2 bars
         lp.bridge.send([0x90, 81, 127])
         lp.pad(82)
         lp.bridge.send([0x90, 81, 0], 200)
-        self.assertEqual(lp.libseq.getBeatsInPattern(pattern), 8)
+        self.assertEqual(lib.getBeatsInPattern(pattern), 8)
+        self.assertEqual((lib.getPatternLoopStart(pattern), lib.getPatternLoopEnd(pattern)), (0, 8 * spb))
         lp.pad(81)
-        self.assertEqual(lp.libseq.getBeatsInPattern(pattern), 4)
-        lp.pad(11)
-        self.assertEqual(lp.libseq.getBeatsInPattern(pattern), 4, "A range from bar 57: not applied")
-        self.assertEqual(sorted(lp.unhandled("clip")), ["clip end", "clip loopLength", "clip loopStart", "clip start"],
-                         "The range is logged as not handled")
+        self.assertEqual(lib.getBeatsInPattern(pattern), 8, "Bar 1 alone: the loop, the pattern stays")
+        self.assertEqual((lib.getPatternLoopStart(pattern), lib.getPatternLoopEnd(pattern)), (0, 4 * spb))
         lp.pad(82)
-        self.assertEqual(lp.libseq.getBeatsInPattern(pattern), 4, "Bar 2 alone: not applied either")
-        lp.pad(81)
-        self.assertEqual(lp.libseq.getBeatsInPattern(pattern), 4)
+        self.assertEqual(lib.getBeatsInPattern(pattern), 8)
+        self.assertEqual((lib.getPatternLoopStart(pattern), lib.getPatternLoopEnd(pattern)), (4 * spb, 8 * spb),
+                         "Bar 2 alone: a loop from bar 2")
+        self.assertEqual(lp.unhandled("clip"), [])
         lp.bridge.send([0x90, 81, 127])
         lp.pad(83)
         lp.bridge.send([0x90, 81, 0], 200)
-        self.assertEqual(lp.libseq.getBeatsInPattern(pattern), 12, "The next range from the first pad applies again")
+        self.assertEqual(lib.getBeatsInPattern(pattern), 12, "A range past the end grows the pattern")
+        self.assertEqual((lib.getPatternLoopStart(pattern), lib.getPatternLoopEnd(pattern)), (0, 12 * spb))
+        self.assertEqual(lp.errors(), [])
 
     def test_mix_view(self):
         lp = self.lp

@@ -567,9 +567,9 @@ class ZynReporter(Reporter):
             put(k, False)
 
     def collect_clip(self):
-        """The cursor clip (clip.py): a pattern starts at 0 and loops over its beats; no
-        shuffle, no accent, no pinning. Reporting loopStart/loopLength switches the core to the
-        host's step grids."""
+        """The cursor clip (clip.py): a pattern starts at 0 and ends after its beats, its loop is the
+        pattern's loop region (on by default: the whole pattern); no shuffle, no accent, no pinning.
+        Reporting loopStart/loopLength switches the core to the host's step grids."""
         launcher = self.launcher()
         if launcher is None:
             return
@@ -581,10 +581,10 @@ class ZynReporter(Reporter):
         if exists:
             put(M.CLIP_START, 0.0)
         put(M.CLIP_END, float(clip.beats) if exists else 0.0)
-        put(M.CLIP_LOOP, exists)
+        put(M.CLIP_LOOP, exists and clip.loop)
         if exists:
-            put(M.CLIP_LOOP_START, 0.0)
-        put(M.CLIP_LOOP_LENGTH, float(clip.beats) if exists else 0.0)
+            put(M.CLIP_LOOP_START, float(clip.loop_start))
+        put(M.CLIP_LOOP_LENGTH, float(clip.loop_length) if exists else 0.0)
         put(M.CLIP_SHUFFLE, False)
         put(M.CLIP_PINNED, False)
         color = (0, 0, 0)

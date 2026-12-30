@@ -522,7 +522,39 @@ class FakeLibseq:
         return True
 
     def setBeatsInPattern(self, pattern, beats):
-        self.patterns[_value(pattern)]["beats"] = _value(beats)
+        p = self.patterns[_value(pattern)]
+        p["beats"] = _value(beats)
+        self._clamp_loop(p)
+
+    # The loop region (steps, libzynseq's Pattern::setLoop: end 0 = the pattern's end, clamped into it)
+    @staticmethod
+    def _clamp_loop(p):
+        steps = p["beats"] * p["spb"]
+        start, end = p.get("loop_start", 0), p.get("loop_end", 0)
+        if end >= steps:
+            end = 0
+        if start >= (end or steps):
+            start, end = 0, 0
+        p["loop_start"], p["loop_end"] = start, end
+
+    def setPatternLoop(self, pattern, start, end):
+        p = self.patterns[_value(pattern)]
+        start, end = _value(start), _value(end)
+        p["loop_start"], p["loop_end"] = (0, 0) if end <= start else (start, end)
+        self._clamp_loop(p)
+
+    def getPatternLoopStart(self, pattern):
+        return self.patterns[_value(pattern)].get("loop_start", 0)
+
+    def getPatternLoopEnd(self, pattern):
+        p = self.patterns[_value(pattern)]
+        return p.get("loop_end", 0) or p["beats"] * p["spb"]
+
+    def setPatternLoopOn(self, pattern, on):
+        self.patterns[_value(pattern)]["loop_on"] = bool(_value(on))
+
+    def getPatternLoopOn(self, pattern):
+        return self.patterns[_value(pattern)].get("loop_on", True)
 
     def getBeatsInPattern(self, pattern):
         return self.patterns[_value(pattern)]["beats"]

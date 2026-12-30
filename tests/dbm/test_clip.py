@@ -193,10 +193,17 @@ class ClipTest(unittest.TestCase):
         host = Host()
         host.command(f"grid/{GRID}/step/0/1/60/toggle", 100)
         host.command("loopLength", 8.0)
-        self.assertEqual(host.libseq.patterns[host.state.pattern]["beats"], 8)
+        self.assertEqual(host.libseq.patterns[host.state.pattern]["beats"], 8, "A loop past the end grows the pattern")
+        host.command("end", 2.0)
+        self.assertEqual(host.libseq.patterns[host.state.pattern]["beats"], 8, "The loop on: the end doesn't cut it")
         host.command("loopLength/inc", -6.0)
-        self.assertEqual(host.libseq.patterns[host.state.pattern]["beats"], 2)
+        self.assertEqual(host.libseq.patterns[host.state.pattern]["beats"], 8, "Shortening the loop keeps the pattern")
+        self.assertEqual(host.libseq.getPatternLoopEnd(host.state.pattern), 8)
         self.assertEqual(host.report()["/clip/loopLength"], "2")
+        host.command("loop", 0)
+        host.command("end", 2.0)
+        self.assertEqual(host.libseq.patterns[host.state.pattern]["beats"], 2, "The loop off: the end is the length")
+        host.command("loop", 1)
         host.command("duplicateContent")
         self.assertEqual(host.libseq.patterns[host.state.pattern]["beats"], 4)
         self.assertEqual([e[0] for e in host.events()], [1, 9], "The notes again after the old length")
@@ -206,10 +213,36 @@ class ClipTest(unittest.TestCase):
         self.assertEqual(host.events(), [])
         host.command("start", 0.0)
         host.command("loop", 1)
+        host.command("start", 1.0)          # the loop on: the pattern plays from the region's start
         self.assertEqual(host.commands.unhandled, [])
+        host.command("loop", 0)
         host.command("start", 1.0)
         host.command("name", "x")
         self.assertEqual(host.commands.unhandled, ["clip start", "clip name"])
+
+    def test_the_clip_loop_is_the_patterns_loop_region(self):
+        """loopStart / loopLength / loop set the pattern's loop region (steps, non-destructive), reported back"""
+        host = Host()
+        host.command(f"grid/{GRID}/step/0/1/60/toggle", 100)
+        pattern = host.state.pattern
+        host.libseq.setBeatsInPattern(pattern, 16)
+        host.command("loopStart", 4.0)          # moving the start keeps the length, within the pattern
+        host.command("loopLength", 4.0)
+        lib = host.libseq
+        self.assertEqual((lib.getPatternLoopStart(pattern), lib.getPatternLoopEnd(pattern)), (16, 32))
+        self.assertEqual(lib.patterns[pattern]["beats"], 16)
+        self.assertEqual([e[0] for e in host.events()], [1], "The note outside the region is kept")
+        report = host.report()
+        self.assertEqual((report["/clip/loop"], report["/clip/loopStart"], report["/clip/loopLength"]), ("1", "4", "4"))
+        self.assertEqual((report["/clip/start"], report["/clip/end"]), ("0", "16"))
+        host.command("loopStart/inc", 1.3)      # beats to the nearest step: 5.25
+        self.assertEqual((lib.getPatternLoopStart(pattern), lib.getPatternLoopEnd(pattern)), (21, 37))
+        host.command("loopLength", 0.01)        # at least a step
+        self.assertEqual(lib.getPatternLoopEnd(pattern) - lib.getPatternLoopStart(pattern), 1)
+        host.command("loop", 0)
+        self.assertEqual(host.report()["/clip/loop"], "0")
+        self.assertFalse(lib.getPatternLoopOn(pattern))
+        self.assertEqual(host.commands.unhandled, [])
 
     def test_playing_step(self):
         host = Host()

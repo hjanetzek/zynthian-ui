@@ -58,6 +58,13 @@ selects the previous one again (``selected_pattern``). Usually they are the same
 editor and the launcher edit the selected sequence's pattern. The C functions mark the pattern as
 modified, which the pattern editor polls (``isPatternModified``, read and cleared by it; the
 adapter never calls it) and redraws.
+
+The clip loop is the pattern's loop region (libzynseq ``setPatternLoop`` / ``setPatternLoopOn``,
+steps, non-destructive: the notes outside it are kept): ``loop_start`` / ``loop_length`` in beats
+(the region's steps / S), ``loop`` its on state (on by default: the whole pattern). The core sends
+beats; they are rounded to the nearest step (a region is at least one step). A region past the
+pattern's end grows the pattern (empty beats, nothing is lost); shortening the loop never shortens
+the pattern. While the loop is on, the pattern plays only its region (also on the launcher's pad).
 """
 
 import ctypes
@@ -166,9 +173,12 @@ class ZynseqClip(Clip):
         self.notes = ZynNoteList(self, notes)
         self.play_start = 0.0
         self.play_stop = float(self.beats)
-        self.loop = True
-        self.loop_start = 0.0
-        self.loop_length = float(self.beats)
+        pattern = ctypes.c_uint32(self.pattern)
+        start = int(self.libseq.getPatternLoopStart(pattern)) & 0xFFFFFFFF
+        end = int(self.libseq.getPatternLoopEnd(pattern)) & 0xFFFFFFFF
+        self.loop = bool(self.libseq.getPatternLoopOn(pattern))
+        self.loop_start = start / self.steps_per_beat
+        self.loop_length = max(0, end - start) / self.steps_per_beat
         self.shuffle = False
         selected = self.model.selected_notes.get(self.pattern, set())
         for note in self.notes:
@@ -256,6 +266,30 @@ class ZynseqClip(Clip):
                 libseq.addNote(ctypes.c_uint32(note.position + shift), ctypes.c_uint8(note.key),
                                ctypes.c_uint8(max(1, min(127, round(note.velocity * 127)))),
                                ctypes.c_float(note.duration * self.steps_per_beat), ctypes.c_float(note.offset))
+        self.changed()
+        self.read()
+
+    def set_loop(self, start=None, length=None, on=None):
+        """The loop region: start and length in beats (None: as it is), rounded to the nearest step, at
+        least one step; a length past the pattern's end grows the pattern to whole beats, a moved start
+        keeps the length within the pattern. on: the loop on / off (None: as it is). Non-destructive
+        (the notes outside the region are kept)."""
+        spb = self.steps_per_beat
+        if start is not None or length is not None:
+            grow = length is not None
+            start = self.loop_start if start is None else max(0.0, float(start))
+            length = self.loop_length if length is None else float(length)
+            first = int(round(start * spb))
+            end = max(first + 1, int(round((start + length) * spb)))
+            beats = -(-end // spb)
+            if not grow:
+                end = max(first + 1, min(end, self.beats * spb))
+                beats = -(-end // spb)
+            if beats > self.beats:
+                self.libseq.setBeatsInPattern(ctypes.c_uint32(self.pattern), ctypes.c_uint32(beats))
+            self.libseq.setPatternLoop(ctypes.c_uint32(self.pattern), ctypes.c_uint32(first), ctypes.c_uint32(end))
+        if on is not None:
+            self.libseq.setPatternLoopOn(ctypes.c_uint32(self.pattern), bool(on))
         self.changed()
         self.read()
 

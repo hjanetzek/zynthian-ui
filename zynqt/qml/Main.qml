@@ -270,8 +270,10 @@ Window {
             y: areaTop
             width: screens.width
             height: screens.y + screens.height - areaTop
-            active: root.layoutMode === "daw" && zyn.ease.available && zyn.ease.shown && zyn.ease.bridge !== null
-            visible: active
+            // (kept loaded once the bridge exists, only hidden: creating ease-mpe's EaseView costs
+            // 200-300 ms on the Duet; hidden, EaseChainView's EaseView is inactive: no play, no input)
+            active: root.layoutMode === "daw" && zyn.ease.available && zyn.ease.bridge !== null
+            visible: active && zyn.ease.shown
             enabled: !root.sheetShown
             source: "EaseChainView.qml"
         }

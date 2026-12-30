@@ -90,9 +90,9 @@ class zynthian_engine_norns(zynthian_engine):
     @classmethod
     def max_instances(cls):
         try:
-            return max(1, min(16, int(os.environ.get("ZYNTHIAN_NORNS_MAX", "4"))))
+            return max(1, min(16, int(os.environ.get("ZYNTHIAN_NORNS_MAX", "16"))))
         except ValueError:
-            return 4
+            return 16           # (an unused slot of norns' server costs next to nothing: norns-ease 6e1d2bfa)
 
     @classmethod
     def take_instance(cls, engine):

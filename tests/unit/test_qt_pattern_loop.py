@@ -186,16 +186,41 @@ def following(editor, monkeypatch):
     return editor, events, seen
 
 
-def test_notes_added_elsewhere_bring_the_view_there(following):
+def test_the_view_covers_the_loop_and_the_notes(following):
+    """The covered range: the loop region (8..16) and the notes; a note added elsewhere outside it grows the
+    view to include it (also above the rows shown)"""
     editor, events, seen = following
-    events.append(Event(24, 64))              # a controller's note, right of the view
+    editor.setLoop(8, 16)
+    editor.setVisibleCells(8, 8, 60, 12)      # exactly the region
+    editor.coverView()
+    assert seen == []                         # covered: nothing moves
+    events.append(Event(20, 64))              # a controller's note after the region
     editor.libseq.modified = True
     editor._poll()
-    assert seen == [(10, 16, 60, 12, False)]
-    events.append(Event(26, 90))              # above the rows shown
+    assert seen == [(7, 15, 60, 12, False)]   # zoomed out to 8..21 and a step either side
+    events.append(Event(12, 90))              # above the rows shown
     editor.libseq.modified = True
     editor._poll()
-    assert seen[-1] == (12, 16, 80, 12, False)
+    assert seen[-1] == (7, 15, 63, 29, False)   # the rows 64..90 and a row either side
+
+
+def test_the_controllers_page_is_covered_without_jumps(following):
+    """The controller's page (show_window) is a rectangle: inside the covered range the view stays, a page
+    outside it grows the view"""
+    editor, events, seen = following
+    editor.setLoop(8, 16)
+    events.append(Event(20, 64))
+    editor.libseq.modified = True
+    editor._poll()
+    assert seen[-1] == (6, 16, 60, 12, False)  # the view (0..15) moved to the note at 20
+    windows = []
+    editor.windowChanged.connect(lambda: windows.append(editor.viewWindow))
+    editor.show_window(3.0, 1.0, 62, 66)       # steps 12..15: inside
+    assert windows == [[12, 4, 62, 66]] and len(seen) == 1
+    editor.show_window(4.0, 1.0, 62, 66)       # a d-pad move, still inside: no jump
+    assert len(seen) == 1
+    editor.show_window(6.0, 1.0, 62, 66)       # steps 24..27: past the range
+    assert seen[-1] == (7, 22, 60, 12, False)  # 8..28 and a step either side
 
 
 def test_not_while_the_user_scrolls_or_zooms(following):
@@ -248,3 +273,15 @@ def test_a_length_changed_elsewhere_updates_the_grid(following):
     editor.libseq.modified = True
     editor._poll()
     assert shapes[-1] == 32 and editor.cursor[0] == 31
+
+
+def test_beyond_the_smallest_zoom_the_controllers_page_wins():
+    plan = pated_mod.plan_view
+    # notes on rows 36..72 and a page on rows 96..107: 73 rows, the grid shows at most 37
+    view = (0, 45, 36, 37)
+    targets = [(0, 40, 36), (0, 40, 72), (24, 32, 96), (24, 32, 107)]
+    assert plan(view, targets, 48, 128, limits=(64, 37), prio=(24, 32, 96, 107)) == (0, 45, 72, 37)
+    # without a page: the range's start
+    assert plan(view, targets, 48, 128, limits=(64, 37)) is None
+    # the page in view already: no jump
+    assert plan((0, 45, 72, 37), targets, 48, 128, limits=(64, 37), prio=(24, 32, 98, 105)) is None

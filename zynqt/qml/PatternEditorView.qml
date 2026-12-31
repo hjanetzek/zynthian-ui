@@ -61,8 +61,11 @@ Rectangle {
         return Qt.rgba(c, c, c, 1)
     }
 
-    // Keep the cursor in view (select_cell: set_step_offset / set_keymap_offset)
+    // Keep the cursor in view (select_cell: set_step_offset / set_keymap_offset); not while the view
+    // goes where the model asked (followTimer: it shows the cursor's window)
     function showCursor() {
+        if (followTimer.running)
+            return
         const y = rowY(cursor[1])
         if (y < grid.contentY)
             grid.contentY = Math.max(0, y)
@@ -107,40 +110,23 @@ Rectangle {
     }
     Connections {
         target: root.pe
-        function onPatternChanged() { Qt.callLater(root.showRefRow) }
-        function onWindowChanged() { root.applyWindow() }
+        function onPatternChanged() { Qt.callLater(root.showRefRow); coverTimer.restart() }
     }
-    // A controller's window (pe.viewWindow: first step, steps, lowest and highest row; DBM's
-    // ClipEditWindow, docs/controller-view-sync.md): the zoom that fits its steps and rows (within
-    // the zoom limits), then (windowTimer: after the zoom's own placing) the first step at the
-    // left, the rows centred if they fit, else the lowest at the bottom
-    function applyWindow() {
-        const w = pe.viewWindow
-        if (w.length < 4)
-            return
-        if (gridWidth > 0)
-            pe.setZoom(windowZoom(w))
-        windowTimer.tries = 0
-        windowTimer.restart()
-    }
-    // The zoom which shows all steps and rows of the window (the closer of the two: one zoom
-    // for the step width and the row height)
-    function windowZoom(w) {
-        const steps = Math.floor(gridWidth / Math.max(1, w[1])) - baseStepWidth
-        const rows = Math.floor(gridHeight / Math.max(1, w[3] - w[2] + 1)) - baseRowHeight
-        return Math.min(steps, rows)
-    }
-    function scrollToWindow() {
-        const w = pe.viewWindow
-        if (w.length < 4)
-            return
-        grid.contentX = Math.max(0, Math.min(grid.contentWidth - grid.width, w[0] * stepWidth))
-        const shown = grid.height / rowHeight
-        const count = w[3] - w[2] + 1
-        const bottom = Math.max(0, count < shown ? w[2] - Math.floor((shown - count) / 2) : w[2])
-        grid.contentY = Math.max(0, Math.min(grid.contentHeight - grid.height,
-                                             grid.contentHeight - grid.height - bottom * rowHeight))
-        pe.setRefNote(Math.max(0, Math.round((grid.contentHeight - grid.contentY - grid.height) / rowHeight)))
+    // A pattern loaded (or the screen created): once the grid has its size and showed the reference
+    // row, the view covers the loop region, the notes and a controller's window (pe.coverView)
+    Timer {
+        id: coverTimer
+        property int tries: 0
+        interval: 60
+        onTriggered: {
+            if ((root.gridWidth <= 0 || grid.height <= 0) && ++tries < 20) {
+                restart()
+                return
+            }
+            tries = 0
+            root.reportView()
+            root.pe.coverView()
+        }
     }
     // The view the model asks for (pe.viewRequested, docs/qt-pattern-loop.md "The view follows"): fit
     // (the loop region: the zoom that shows its steps) or follow (notes or the playhead outside the
@@ -176,25 +162,10 @@ Rectangle {
     function reportView() {
         if (stepWidth <= 0 || rowHeight <= 0 || grid.width <= 0)
             return
+        pe.setViewLimits(Math.floor(grid.width / Math.max(1, minStepWidth)), Math.floor(grid.height / Math.max(1, minRowHeight)))
         pe.setVisibleCells(Math.floor(grid.contentX / stepWidth + 0.01), Math.max(1, Math.floor(grid.width / stepWidth)),
                            Math.max(0, Math.round((grid.contentHeight - grid.contentY - grid.height) / rowHeight)),
                            Math.max(1, Math.floor(grid.height / rowHeight)))
-    }
-    Timer {
-        id: windowTimer
-        property int tries: 0
-        interval: 30
-        onTriggered: {
-            // The screen just created: wait for its size (a few tries)
-            if ((root.gridWidth <= 0 || grid.height <= 0) && ++tries < 20) {
-                restart()
-                return
-            }
-            if (tries > 0 && root.gridWidth > 0 && root.pe.viewWindow.length >= 4)
-                root.pe.setZoom(root.windowZoom(root.pe.viewWindow))
-            tries = 0
-            root.scrollToWindow()
-        }
     }
     // Tk (load_pattern, set_keymap_offset): the pattern's reference note as the bottom row, the
     // cursor in the middle of the view rows above it. Also when this screen is created: the
@@ -211,7 +182,7 @@ Rectangle {
                 pe.setGridHeight(gridHeight)
         }
         Qt.callLater(showRefRow)
-        applyWindow()
+        coverTimer.restart()
     }
 
     color: Theme.background
@@ -619,6 +590,21 @@ Rectangle {
                     }
                     onCanceled: { held = false; velocityMode = false; durationMode = false; root.pe.editDone() }
                 }
+            }
+            // A controller's page (pe.viewWindow: first step, steps, lowest and highest row; DBM's
+            // ClipEditWindow, docs/controller-view-sync.md): a frame in the selection colour
+            Rectangle {
+                objectName: "patternControllerWindow"
+                readonly property var w: root.pe.viewWindow
+                visible: w.length >= 4
+                x: visible ? w[0] * root.stepWidth : 0
+                y: visible ? content.height - (w[3] + 1) * root.rowHeight : 0
+                width: visible ? w[1] * root.stepWidth : 0
+                height: visible ? (w[3] - w[2] + 1) * root.rowHeight : 0
+                color: "transparent"
+                border.color: Theme.selectionFrame
+                border.width: Math.max(2, root.selectThickness + 1)
+                radius: 2
             }
             // The loop region (docs/qt-pattern-loop.md): while it loops the steps outside it dimmed
             // (they don't play), its edges in the loop colour; off: the edges faint

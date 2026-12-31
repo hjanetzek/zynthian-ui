@@ -85,14 +85,21 @@ The editor shows what other code changes, without reopening it:
   flag `isPatternModified`), which the editor polls (40 ms). Then it reads the notes, the region and
   the pattern's shape again (`shapeChanged`: the grid's and the ruler's steps; the cursor kept
   within the pattern).
-- **Notes added elsewhere** (a controller, the websocket, step entry, live recording) outside the
-  view bring it there; **while recording** the playhead stays in view too (a page on when it leaves,
-  its next steps at the left).
+- **The covered range**: the view always covers the part played (the loop region; the whole
+  pattern without one), the existing notes (their steps and pitch rows) and a controller's page
+  (DrivenByMoss' edit window, `show_window`: drawn as a rectangle in the selection frame colour,
+  not zoomed to). It is applied when a pattern loads, when notes, the length or the region change
+  elsewhere (a controller, the websocket, step entry, live recording) and when the controller's
+  page moves: a d-pad move inside the covered range only moves the rectangle, a page outside it
+  (in time or pitch) grows or moves the view. **While recording** the playhead stays in view too (a
+  page on when it leaves, its next steps at the left).
+- **Fitted** to the loop (LOOP held, a double tap on the ruler): the covered range is the region
+  and the controller's page only (not the notes), until the user scrolls or zooms.
 - **The rule** (`plan_view` in `zynqt/screens/pattern_editor.py`, tested on its own): only after the
   user left the view alone for 2.5 s (`FOLLOW_IDLE`: no drag, flick, pinch, zoom button or knob);
-  per axis (steps; keymap rows, the pitch) the view stays if it shows the new notes, else it
-  scrolls as little as needed to show them with a step / row of margin, else (they don't fit) it
-  zooms out to them. It never zooms in (only a fit does). The grid reports what it shows
+  per axis (steps; keymap rows, the pitch) the view stays if it shows the covered range, else it
+  scrolls as little as needed to show it with a step / row of margin, else (it doesn't fit) it
+  zooms out to it (a pattern longer than the grid's smallest zoom: its start in view). It never zooms in (only a fit does). The grid reports what it shows
   (`setVisibleCells`), the model asks for a view (`viewRequested`: first step, steps, bottom row,
   rows, fit), the grid zooms (fit: to the steps; follow: out only) and scrolls.
 

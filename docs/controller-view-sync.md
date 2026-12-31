@@ -68,13 +68,13 @@ the adapter doesn't send it there). The pattern editor:
 
 - converts beats to steps with the pattern's steps per beat (zynseq's resolution; never changed):
   first step `round(start * spb)`, steps `max(1, round(length * spb))`;
-- zooms so the steps and the rows fit (one zoom for the step width and the row height, so the
-  closer of the two; within the grid's limits: at most 8 steps or 6 rows fill the grid; the zoom
-  is kept with the pattern as the knob's zoom is), scrolls the first step to the left edge (8 JAM
-  steps over 13 rows of a scale: the 8 steps and 6 more after them);
 - maps the notes to its rows (the chain's keymap: chromatic or the drum map): the lowest row with
-  a note >= `low` to the highest with a note <= `high`; centred if they fit, else the lowest at the
-  bottom (the bottom row is stored as the pattern's reference note, as the user's scrolling);
+  a note >= `low` to the highest with a note <= `high`;
+- draws the window as a **rectangle** over the grid (the controller's page, in the selection
+  frame colour) and doesn't zoom to it: the view covers the loop region, the notes and the window
+  (docs/qt-pattern-loop.md "The view follows"), so a d-pad move only moves the rectangle; the view
+  grows or moves (as little as needed) only when the page leaves that range. Changed 2026-12-31
+  (before: the view zoomed to exactly the page, jumping on every move);
 - moves the cursor into the window if it was outside (the knobs then edit there).
 
 A window for a pattern the editor doesn't show is kept and applied when the editor loads that
@@ -109,8 +109,8 @@ host request (`ClipEditWindowRequest {start, low}`) that the core snaps to its p
   does (the editor's own handling). No cursor slot (audio chain, main chain): no switch, the window
   is ignored.
 - **Empty sequence:** shown as any pattern; the window applies (the JAM's grid is empty too).
-- **Pattern longer than the JAM's page:** the editor zooms to the page and scrolls to its start;
-  the rest stays reachable by scrolling. A page beyond the pattern's end (the JAM pages past the
+- **Pattern longer than the JAM's page:** the page is a rectangle within the view, which covers
+  the loop region and the notes. A page beyond the pattern's end (the JAM pages past the
   clip length) scrolls to the end: the editor's grid ends with the pattern.
 - **Scale mode on the JAM vs the editor's chromatic rows:** the JAM's 8 rows of a scale span more
   than 8 semitones; the editor shows the whole span low..high chromatically, zoomed out until it
@@ -134,7 +134,7 @@ without switching screens.
 ## Implementation
 
 - zynthian-ui: `zynqt/screens/pattern_editor.py` (`show_window`, the stored window, `viewWindow`
-  for QML), `zynqt/qml/PatternEditorView.qml` (`applyWindow`), `zynqt/ui.py`
+  for QML), `zynqt/qml/PatternEditorView.qml` (the page rectangle, `viewRequested`), `zynqt/ui.py`
   (`cuia_pattern_editor_window`).
 - Adapter (`zyngine/ctrldev/dbm_zynthian/`): `views.py` (`ZynViews`:
   the kinds to CUIAs, the window), `commands.py` (the handlers, registered only with the UI),

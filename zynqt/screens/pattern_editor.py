@@ -29,10 +29,12 @@ FOLLOW_MARGIN_STEPS = 1
 FOLLOW_MARGIN_ROWS = 1
 
 
-def _span_plan(first, count, lo, hi, total, margin):
+def _span_plan(first, count, lo, hi, total, margin, max_count=None, prio=None):
     """One axis of plan_view: the view [first, first + count) and a span [lo, hi) to show, within
     [0, total): the view unchanged if it shows the span, else moved as little as needed (the span and a
-    margin inside), else as large as the span and its margins (to zoom out)"""
+    margin inside), else as large as the span and its margins (to zoom out). More than max_count (the
+    grid's smallest zoom): max_count, showing prio (lo, hi: the part that matters most) if given, else
+    the span's start"""
     if lo >= first and hi <= first + count:
         return first, count
     want = (hi - lo) + 2 * margin
@@ -41,24 +43,40 @@ def _span_plan(first, count, lo, hi, total, margin):
     else:
         count = want
         new_first = lo - margin
+        if max_count and count > max_count:
+            count = max_count
+            if prio is None:
+                new_first = first if first <= lo < first + count else lo - margin
+            else:
+                p_lo, p_hi = prio
+                if p_lo >= first and p_hi <= first + count:
+                    new_first = first
+                else:
+                    new_first = p_lo - margin if p_lo < first else p_hi + margin - count
     new_first = max(0, min(new_first, max(0, total - count)))
     return int(new_first), int(min(count, max(total, 1)))
 
 
-def plan_view(view, targets, steps, rows, margin_steps=FOLLOW_MARGIN_STEPS, margin_rows=FOLLOW_MARGIN_ROWS):
+def plan_view(view, targets, steps, rows, margin_steps=FOLLOW_MARGIN_STEPS, margin_rows=FOLLOW_MARGIN_ROWS,
+              limits=None, prio=None):
     """The view (first step, steps shown, bottom row, rows shown) that shows targets, [(first step, end step,
     row or None)] (notes: their steps and keymap row; the playhead: no row), changed as little as possible:
-    scrolled if they fit, else as large as needed (the grid zooms out to it). None: the view shows them"""
+    scrolled if they fit, else as large as needed (the grid zooms out to it). limits: (steps, rows) the grid
+    shows at most (its smallest zoom); beyond them the view shows prio, (first step, end step, low row, high
+    row) (the controller's page), else the start. None: the view shows them"""
     if not view or not targets:
         return None
     first, count, low, nrows = view
+    max_steps, max_rows = limits or (None, None)
     s_lo = min(t[0] for t in targets)
     s_hi = max(t[1] for t in targets)
-    new_first, new_count = _span_plan(first, count, int(s_lo), int(-(-s_hi // 1)), steps, margin_steps)
+    new_first, new_count = _span_plan(first, count, int(s_lo), int(-(-s_hi // 1)), steps, margin_steps, max_steps,
+                                      (int(prio[0]), int(-(-prio[1] // 1))) if prio else None)
     new_low, new_rows = low, nrows
     trows = [t[2] for t in targets if t[2] is not None]
     if trows:
-        new_low, new_rows = _span_plan(low, nrows, min(trows), max(trows) + 1, rows, margin_rows)
+        new_low, new_rows = _span_plan(low, nrows, min(trows), max(trows) + 1, rows, margin_rows, max_rows,
+                                       (prio[2], prio[3] + 1) if prio else None)
     plan = (new_first, new_count, new_low, new_rows)
     return None if plan == tuple(view) else plan
 
@@ -162,6 +180,7 @@ class PatternEditor(QObject):
         self._touched = 0.0
         self._fitted = False
         self._shape = None
+        self._limits = None
         self.cursor = [0, 60]      # step, keymap row
         self.velocity = 100
         self.duration = 1.0
@@ -389,10 +408,10 @@ class PatternEditor(QObject):
 
     def show_window(self, start, length, low, high, pattern=None):
         """Show the steps from start for length (beats) and the notes low..high (MIDI notes,
-        inclusive): the window of a controller's step sequencer on this pattern. Kept for the
-        pattern (the shown one if None) and shown when it is (now or when it is loaded next); the
-        cursor moves into the window. The pattern itself doesn't change (its zoom and reference
-        note as the user's zooming and scrolling)."""
+        inclusive): the window of a controller's step sequencer on this pattern, drawn as a
+        rectangle over the grid. Kept for the pattern (the shown one if None) and shown when it is
+        (now or when it is loaded next); the cursor moves into the window; the view covers it with
+        the loop region and the notes (coverView). The pattern itself doesn't change."""
         if pattern is None:
             if not self._shown:
                 return
@@ -402,8 +421,9 @@ class PatternEditor(QObject):
         self._window = (int(pattern), float(start), float(length), int(low), int(high))
         if self._shown and int(pattern) == self.pattern and self._window_cells() is not None:
             self._cursor_into_window()
-            self.cursorChanged.emit()
             self.windowChanged.emit()
+            self.coverView()
+            self.cursorChanged.emit()
 
     def _window_cells(self):
         """The window of the shown pattern as [first step, steps, lowest row, highest row], None
@@ -439,7 +459,7 @@ class PatternEditor(QObject):
     @Property("QVariantList", notify=windowChanged)
     def viewWindow(self):
         """The controller's window on the shown pattern for the grid (PatternEditorView.qml's
-        applyWindow): [first step, steps, lowest row, highest row], [] without one"""
+        controller page rectangle): [first step, steps, lowest row, highest row], [] without one"""
         return self._window_cells() or []
 
     def _poll(self):
@@ -517,6 +537,11 @@ class PatternEditor(QObject):
         """What the grid shows (QML, after a scroll or zoom): first step, steps, bottom row, rows"""
         self._view = (int(first), max(1, int(count)), int(low), max(1, int(rows)))
 
+    @Slot(int, int)
+    def setViewLimits(self, steps, rows):
+        """The most steps and rows the grid shows (its smallest zoom; QML)"""
+        self._limits = (max(1, int(steps)), max(1, int(rows)))
+
     @Slot()
     def viewTouched(self):
         """The user scrolled or zoomed (QML: a drag, flick, pinch; the zoom buttons and knob here): the view
@@ -532,17 +557,15 @@ class PatternEditor(QObject):
         self.viewRequested.emit(int(first), int(count), int(low), int(rows), bool(fit))
 
     def _follow_notes(self, old_events):
-        """Notes added elsewhere (a controller, recording, step entry, the websocket) outside the view: it
-        scrolls to them, or zooms out to them, when the user left it alone"""
+        """Notes, the length or the region changed elsewhere (a controller, recording, step entry, the
+        websocket): the view covers the loop region, the notes and the controller's window again (while
+        recording the playhead too), when the user left it alone"""
         if self._view is None or not self._idle():
             return
-        old = {e.get_key() for e in old_events}
-        row_of = {k["note"]: i for i, k in enumerate(self.keymap)}
-        targets = [(e.position + e.offset, e.position + e.offset + max(e.duration, 1.0), row_of[e.val1_start])
-                   for e in self._events if e.get_key() not in old and e.val1_start in row_of]
+        targets = self.cover_targets()
         if self._playing and self.recording and self._playhead >= 0:
             targets.append((self._playhead, self._playhead + 1, None))
-        plan = plan_view(self._view, targets, self.steps, len(self.keymap))
+        plan = plan_view(self._view, targets, self.steps, len(self.keymap), limits=self._limits, prio=self._prio())
         if plan:
             self._view = plan
             self._request(plan, False)
@@ -562,6 +585,39 @@ class PatternEditor(QObject):
             self._view = plan
             self._request(plan, False)
 
+    def cover_targets(self):
+        """What the view covers (docs/qt-pattern-loop.md "The view follows"): the part played (the loop
+        region, the whole pattern without one), the notes (their steps and rows) and the controller's
+        window (its steps and rows), as plan_view targets. Fitted to the loop (fitLoop): not the notes
+        (the view stays on the region until the user scrolls or zooms)"""
+        targets = [(self.loop_play_start(), self._loop[1] if self.is_looping() else self.steps, None)]
+        row_of = {k["note"]: i for i, k in enumerate(self.keymap)}
+        for e in ([] if self._fitted else self._events):
+            if e.val1_start in row_of:
+                start = e.position + e.offset
+                targets.append((start, start + max(e.duration, 1.0), row_of[e.val1_start]))
+        w = self._window_cells()
+        if w is not None:
+            targets += [(w[0], w[0] + w[1], w[2]), (w[0], w[0] + w[1], w[3])]
+        return targets
+
+    def _prio(self):
+        """What the view shows first when the covered range doesn't fit: the controller's page"""
+        w = self._window_cells()
+        return (w[0], w[0] + w[1], w[2], w[3]) if w is not None else None
+
+    @Slot()
+    def coverView(self):
+        """The view grown or moved (as little as needed) to cover the loop region, the notes and the
+        controller's window, unless the user scrolled or zoomed in the last FOLLOW_IDLE"""
+        if self._view is None or not self._idle():
+            return
+        plan = plan_view(self._view, self.cover_targets(), self.steps, len(self.keymap), limits=self._limits,
+                         prio=self._prio())
+        if plan:
+            self._view = plan
+            self._request(plan, False)
+
     @Slot()
     def fitLoop(self):
         """The view zoomed and scrolled to the loop region (the whole pattern without one), a step of
@@ -575,7 +631,8 @@ class PatternEditor(QObject):
         count = min(self.steps, end + margin) - first
         v = self._view or (0, count, 0, 16)
         self._fitted = True
-        self._request((first, count, v[2], v[3]), True)
+        self._view = (first, count, v[2], v[3])
+        self._request(self._view, True)
 
     def loop_play_start(self):
         """The first step played: the region's start while it loops, else 0"""

@@ -7,6 +7,8 @@ the note at the cursor. The keymap, events and new note defaults are shared with
 (zyngui.zynthian_pated_data)."""
 
 
+import time
+
 from PySide6.QtCore import QObject, QTimer, Property, Signal, Slot
 
 from zyngui.zynthian_pated_data import (CHORD_MODES, CHORDS, NOTE_NAMES, NOTE_PARAM_DEFAULTS, NOTE_PARAMS,
@@ -20,6 +22,47 @@ from zynqt.screens.pattern_lanes import PatternLanes
 from zynqt.screens.pattern_menu import PatternMenu
 
 # Edit modes (zynthian_gui_pated_base): what the knobs and SELECT do
+# The view follows what changes outside it (docs/qt-pattern-loop.md "The view follows"): only after the
+# user left the view alone (scroll, zoom, pinch) for this long
+FOLLOW_IDLE = 2.5          # seconds
+FOLLOW_MARGIN_STEPS = 1
+FOLLOW_MARGIN_ROWS = 1
+
+
+def _span_plan(first, count, lo, hi, total, margin):
+    """One axis of plan_view: the view [first, first + count) and a span [lo, hi) to show, within
+    [0, total): the view unchanged if it shows the span, else moved as little as needed (the span and a
+    margin inside), else as large as the span and its margins (to zoom out)"""
+    if lo >= first and hi <= first + count:
+        return first, count
+    want = (hi - lo) + 2 * margin
+    if want <= count:
+        new_first = lo - margin if lo < first else hi + margin - count
+    else:
+        count = want
+        new_first = lo - margin
+    new_first = max(0, min(new_first, max(0, total - count)))
+    return int(new_first), int(min(count, max(total, 1)))
+
+
+def plan_view(view, targets, steps, rows, margin_steps=FOLLOW_MARGIN_STEPS, margin_rows=FOLLOW_MARGIN_ROWS):
+    """The view (first step, steps shown, bottom row, rows shown) that shows targets, [(first step, end step,
+    row or None)] (notes: their steps and keymap row; the playhead: no row), changed as little as possible:
+    scrolled if they fit, else as large as needed (the grid zooms out to it). None: the view shows them"""
+    if not view or not targets:
+        return None
+    first, count, low, nrows = view
+    s_lo = min(t[0] for t in targets)
+    s_hi = max(t[1] for t in targets)
+    new_first, new_count = _span_plan(first, count, int(s_lo), int(-(-s_hi // 1)), steps, margin_steps)
+    new_low, new_rows = low, nrows
+    trows = [t[2] for t in targets if t[2] is not None]
+    if trows:
+        new_low, new_rows = _span_plan(low, nrows, min(trows), max(trows) + 1, rows, margin_rows)
+    plan = (new_first, new_count, new_low, new_rows)
+    return None if plan == tuple(view) else plan
+
+
 EDIT_MODE_NONE = 0      # move the cursor, SELECT toggles the note
 EDIT_MODE_BLOCK = 1     # select a block (knobs), copy it, move the copy, paste it
 EDIT_MODE_SINGLE = 2    # the note's (or the new notes') parameters
@@ -82,6 +125,10 @@ class PatternEditor(QObject):
     noteEditChanged = Signal()      # the note edit overlay: shown, its values
     lanesChanged = Signal()         # the note lanes mode on / off
     loopChanged = Signal()          # the pattern's loop region (docs/qt-pattern-loop.md)
+    shapeChanged = Signal()         # the pattern's steps or steps per beat (also changed elsewhere)
+    # The view to show: first step, steps, bottom row, rows, fit (zoom to exactly that) or follow (zoom
+    # out only if it doesn't fit); docs/qt-pattern-loop.md "The view follows"
+    viewRequested = Signal(int, int, int, int, bool)
 
     def __init__(self, ui, parent=None):
         super().__init__(parent)
@@ -109,6 +156,12 @@ class PatternEditor(QObject):
         # The pattern's loop region (libzynseq, steps): (start, end, on); the pattern plays [start, end)
         # while it is on and shorter than the pattern
         self._loop = (0, 0, True)
+        # What the grid shows (QML: setVisibleCells), when the user last scrolled or zoomed, and whether
+        # the view was fitted to the loop region (then it follows the region)
+        self._view = None
+        self._touched = 0.0
+        self._fitted = False
+        self._shape = None
         self.cursor = [0, 60]      # step, keymap row
         self.velocity = 100
         self.duration = 1.0
@@ -319,7 +372,10 @@ class PatternEditor(QObject):
         window = self._window_cells() is not None
         if window:
             self._cursor_into_window()
+        self._shape = (self.steps, self.stepsPerBeat)
+        self._fitted = False
         self.zoomChanged.emit()
+        self.shapeChanged.emit()
         self.patternChanged.emit()
         self.eventsChanged.emit()
         self.cursorChanged.emit()
@@ -417,20 +473,109 @@ class PatternEditor(QObject):
         if self.libseq.isPatternModified():
             # Changed elsewhere (MIDI recording): an undo step before the next change
             self._pending = True
+            old_events = self._events
             self._events = note_events(self.libseq)
+            self._sync_shape()  # a controller grows the pattern (DrivenByMoss)
             self.eventsChanged.emit()
             self.ccChanged.emit()
-            self._read_loop()   # (a controller sets the region too: DrivenByMoss' clip loop)
+            self._read_loop(external=True)   # (a controller sets the region too: DrivenByMoss' clip loop)
+            self._follow_notes(old_events)
+        self._follow_playhead()
 
     # The loop region (non-destructive: the notes outside it are kept; docs/qt-pattern-loop.md)
 
-    def _read_loop(self):
+    def _read_loop(self, external=False):
         ls = self.libseq
         loop = (int(ls.getPatternLoopStart(self.pattern)), int(ls.getPatternLoopEnd(self.pattern)),
                 bool(ls.getPatternLoopOn(self.pattern)))
         if loop != self._loop:
+            old = self._loop
             self._loop = loop
             self.loopChanged.emit()
+            # Set elsewhere: the view follows the region if it was fitted to it or showed all of it
+            if external and self.is_looping():
+                v = self._view
+                old_end = old[1] or self.steps
+                shown = v is not None and old[0] >= v[0] and old_end <= v[0] + v[1]
+                if self._fitted or shown:
+                    self.fitLoop()
+
+    def _sync_shape(self):
+        """The pattern's steps or steps per beat changed elsewhere: the grid and the ruler again"""
+        shape = (self.steps, self.stepsPerBeat)
+        if shape != self._shape:
+            self._shape = shape
+            if self.cursor[0] >= shape[0]:
+                self.cursor[0] = max(0, shape[0] - 1)
+                self.cursorChanged.emit()
+            self.shapeChanged.emit()
+
+    # The view follows (docs/qt-pattern-loop.md "The view follows")
+
+    @Slot(int, int, int, int)
+    def setVisibleCells(self, first, count, low, rows):
+        """What the grid shows (QML, after a scroll or zoom): first step, steps, bottom row, rows"""
+        self._view = (int(first), max(1, int(count)), int(low), max(1, int(rows)))
+
+    @Slot()
+    def viewTouched(self):
+        """The user scrolled or zoomed (QML: a drag, flick, pinch; the zoom buttons and knob here): the view
+        doesn't follow for FOLLOW_IDLE, and no longer follows the loop region"""
+        self._touched = time.monotonic()
+        self._fitted = False
+
+    def _idle(self):
+        return time.monotonic() - self._touched >= FOLLOW_IDLE
+
+    def _request(self, plan, fit):
+        first, count, low, rows = plan
+        self.viewRequested.emit(int(first), int(count), int(low), int(rows), bool(fit))
+
+    def _follow_notes(self, old_events):
+        """Notes added elsewhere (a controller, recording, step entry, the websocket) outside the view: it
+        scrolls to them, or zooms out to them, when the user left it alone"""
+        if self._view is None or not self._idle():
+            return
+        old = {e.get_key() for e in old_events}
+        row_of = {k["note"]: i for i, k in enumerate(self.keymap)}
+        targets = [(e.position + e.offset, e.position + e.offset + max(e.duration, 1.0), row_of[e.val1_start])
+                   for e in self._events if e.get_key() not in old and e.val1_start in row_of]
+        if self._playing and self.recording and self._playhead >= 0:
+            targets.append((self._playhead, self._playhead + 1, None))
+        plan = plan_view(self._view, targets, self.steps, len(self.keymap))
+        if plan:
+            self._view = plan
+            self._request(plan, False)
+
+    def _follow_playhead(self):
+        """While recording: the playhead stays in view (a page on, its next quarter at the left), when the
+        user left the view alone"""
+        if self._view is None or not self._playing or self._playhead < 0 or not self._idle():
+            return
+        first, count = self._view[:2]
+        if first <= self._playhead < first + count or not self.recording:
+            return
+        page = max(1, (count * 3) // 4)
+        plan = plan_view(self._view, [(self._playhead, min(self.steps, self._playhead + page), None)],
+                         self.steps, len(self.keymap))
+        if plan:
+            self._view = plan
+            self._request(plan, False)
+
+    @Slot()
+    def fitLoop(self):
+        """The view zoomed and scrolled to the loop region (the whole pattern without one), a step of
+        margin around it; the view then follows the region until the user scrolls or zooms"""
+        start, end, _ = self._loop
+        end = end or self.steps
+        if not self.hasLoopRegion:
+            start, end = 0, self.steps
+        margin = 1 if end - start < self.steps else 0
+        first = max(0, start - margin)
+        count = min(self.steps, end + margin) - first
+        v = self._view or (0, count, 0, 16)
+        self._fitted = True
+        self._request((first, count, v[2], v[3]), True)
 
     def loop_play_start(self):
         """The first step played: the region's start while it loops, else 0"""
@@ -502,11 +647,11 @@ class PatternEditor(QObject):
 
     # For QML
 
-    @Property(int, notify=patternChanged)
+    @Property(int, notify=shapeChanged)
     def steps(self):
         return self.libseq.getSteps() if self._shown else 16
 
-    @Property(int, notify=patternChanged)
+    @Property(int, notify=shapeChanged)
     def stepsPerBeat(self):
         return self.libseq.getStepsPerBeat() if self._shown else 4
 
@@ -749,6 +894,7 @@ class PatternEditor(QObject):
             if m == EDIT_MODE_NONE:
                 self.nudge_cc_num(d)
         elif i == self._ctrl(1):
+            self.viewTouched()
             self.setZoom(self.zoom + d)
         elif i == self._ctrl(2):
             if m == EDIT_MODE_NONE:
@@ -1708,6 +1854,7 @@ class PatternEditor(QObject):
     def zoomBy(self, factor):
         """The rows factor times as high (the bar's zoom buttons without multitouch: no pinch),
         at least a pixel"""
+        self.viewTouched()
         base = self._grid_height // 16 if self._grid_height > 0 else 16
         rows = max(1, base + self.zoom)
         target = int(round(rows * factor))
@@ -2336,8 +2483,8 @@ class PatternEditor(QObject):
                 {"id": "inc", "glyph": "\uf067", "title": "Increase the value", "tap": lambda: self.zynpot(ctrl(2), 1)},
             ] + history
         loop = {"id": "loop", "label": "LOOP", "lit": self.is_looping(),
-                "title": "Loop region on / off (none: the cursor's bar); hold: the whole pattern",
-                "tap": self.toggleLoop, "hold": self.clearLoop}
+                "title": "Loop region on / off (none: the cursor's bar); hold: fit the view to it",
+                "tap": self.toggleLoop, "hold": self.fitLoop}
         actions = [loop] + history
         if not multitouch.current():
             # no pinch (a mouse, a single-touch screen): the zoom on the bar, as the arranger's

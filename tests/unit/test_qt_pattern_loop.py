@@ -58,6 +58,11 @@ class Libseq:
     def getSequenceLength(self, *seq):
         return ((self.end or self.steps) - self.start if self.on else self.steps) * 480
 
+    record = False
+
+    def isMidiRecord(self):
+        return self.record
+
     def isPatternModified(self):
         m, self.modified = self.modified, False
         return m
@@ -126,8 +131,10 @@ def test_loop_on_the_daw_bar_lit_while_looping(editor, monkeypatch):
     assert loop["label"] == "LOOP" and not loop["lit"]
     loop["tap"]()
     assert next(a for a in editor.bar_actions() if a["id"] == "loop")["lit"]
-    loop["hold"]()
-    assert not editor.hasLoopRegion
+    seen = []
+    editor.viewRequested.connect(lambda *a: seen.append(a))
+    loop["hold"]()                            # held: the view fitted to the region
+    assert seen and seen[-1][4] is True and editor.hasLoopRegion
 
 
 def test_the_pattern_menus_loop_entry(editor):
@@ -141,3 +148,103 @@ def test_the_pattern_menus_loop_entry(editor):
     action()
     assert not editor.loopOn
     assert menu.loop_entry()[0].startswith("\u2610")
+
+
+# --- the view follows (docs/qt-pattern-loop.md "The view follows") ----------------------------------------------
+
+def test_plan_view_scrolls_as_little_as_needed_or_zooms_out():
+    plan = pated_mod.plan_view
+    view = (0, 16, 60, 12)                    # steps 0..15, rows 60..71
+    assert plan(view, [(4, 5, 62)], 64, 128) is None                         # in view: nothing
+    assert plan(view, [(20, 21, 62)], 64, 128) == (6, 16, 60, 12)           # right: just enough (+1 margin)
+    assert plan((30, 16, 60, 12), [(4, 6, 62)], 64, 128) == (3, 16, 60, 12)  # left
+    assert plan(view, [(2, 40, 62)], 64, 128) == (1, 40, 60, 12)            # wider than the view: zoom out
+    assert plan(view, [(4, 5, 80)], 64, 128) == (0, 16, 70, 12)             # above: rows up
+    assert plan(view, [(4, 5, 50)], 64, 128) == (0, 16, 49, 12)             # below
+    assert plan(view, [(4, 5, 40), (4, 5, 70)], 64, 128) == (0, 16, 39, 33)  # both: more rows
+    assert plan(view, [(62, 64, None)], 64, 128) == (48, 16, 60, 12)        # the playhead: no row, clamped
+
+
+class Event:
+    def __init__(self, step, note, duration=1.0):
+        self.position, self.offset, self.duration, self.val1_start = step, 0.0, duration, note
+
+    def get_key(self):
+        return self.val1_start * 10000 + self.position
+
+
+@pytest.fixture
+def following(editor, monkeypatch):
+    seen = []
+    editor.viewRequested.connect(lambda *a: seen.append(a))
+    editor.keymap = [{"note": n} for n in range(128)]
+    editor.setVisibleCells(0, 16, 60, 12)
+    editor._touched = 0.0
+    events = []
+    monkeypatch.setattr(pated_mod, "note_events", lambda ls: list(events))
+    editor._events = []
+    return editor, events, seen
+
+
+def test_notes_added_elsewhere_bring_the_view_there(following):
+    editor, events, seen = following
+    events.append(Event(24, 64))              # a controller's note, right of the view
+    editor.libseq.modified = True
+    editor._poll()
+    assert seen == [(10, 16, 60, 12, False)]
+    events.append(Event(26, 90))              # above the rows shown
+    editor.libseq.modified = True
+    editor._poll()
+    assert seen[-1] == (12, 16, 80, 12, False)
+
+
+def test_not_while_the_user_scrolls_or_zooms(following):
+    editor, events, seen = following
+    editor.viewTouched()
+    events.append(Event(24, 64))
+    editor.libseq.modified = True
+    editor._poll()
+    assert seen == []
+
+
+def test_recording_keeps_the_playhead_in_view(following):
+    editor, events, seen = following
+    editor.libseq.position = 20 * 480         # step 20: right of the view
+    editor._poll()
+    assert seen == []                         # not recording: the user's view stays
+    editor.libseq.record = True
+    editor._poll()
+    assert seen == [(16, 16, 60, 12, False)]  # a page on (clamped to the 32 steps): the playhead in view
+
+
+def test_fit_loop_and_following_a_region_set_elsewhere(following):
+    editor, events, seen = following
+    editor.setLoop(8, 16)
+    editor.fitLoop()
+    assert seen[-1] == (7, 10, 60, 12, True)  # the region and a step either side
+    editor.libseq.setPatternLoop(7, 20, 28)   # DrivenByMoss moves it: fitted, so the view follows
+    editor.libseq.modified = True
+    editor._poll()
+    assert seen[-1] == (19, 10, 60, 12, True)
+    editor.viewTouched()                      # the user scrolled: no longer fitted
+    editor.setVisibleCells(40, 16, 60, 12)
+    editor.libseq.setPatternLoop(7, 4, 8)
+    editor.libseq.modified = True
+    editor._poll()
+    assert seen[-1] == (19, 10, 60, 12, True)
+
+
+def test_a_length_changed_elsewhere_updates_the_grid(following):
+    editor, events, seen = following
+    shapes = []
+    editor.shapeChanged.connect(lambda: shapes.append(editor.steps))
+    editor._sync_shape()
+    editor.libseq.steps = 64                  # DrivenByMoss grows the pattern
+    editor.libseq.modified = True
+    editor._poll()
+    assert shapes[-1] == 64
+    editor.cursor = [60, 60]
+    editor.libseq.steps = 32
+    editor.libseq.modified = True
+    editor._poll()
+    assert shapes[-1] == 32 and editor.cursor[0] == 31

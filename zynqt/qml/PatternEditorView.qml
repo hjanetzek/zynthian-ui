@@ -79,6 +79,7 @@ Rectangle {
     property real lastRowHeight: rowHeight
     property real lastStepWidth: stepWidth
     onRowHeightChanged: {
+        Qt.callLater(reportView)
         // Not while the screen gets its size (the bindings start from 0): showRefRow places it;
         // a pinch places the grid itself (under the fingers)
         if (lastRowHeight <= 0 || grid.height <= 0 || pinch.active) {
@@ -94,6 +95,7 @@ Rectangle {
         })
     }
     onStepWidthChanged: {
+        Qt.callLater(reportView)
         const left = grid.contentX / lastStepWidth
         lastStepWidth = stepWidth
         if (pinch.active)
@@ -139,6 +141,44 @@ Rectangle {
         grid.contentY = Math.max(0, Math.min(grid.contentHeight - grid.height,
                                              grid.contentHeight - grid.height - bottom * rowHeight))
         pe.setRefNote(Math.max(0, Math.round((grid.contentHeight - grid.contentY - grid.height) / rowHeight)))
+    }
+    // The view the model asks for (pe.viewRequested, docs/qt-pattern-loop.md "The view follows"): fit
+    // (the loop region: the zoom that shows its steps) or follow (notes or the playhead outside the
+    // view: zoomed out only if they don't fit), then scrolled there (followTimer: after the zoom's
+    // own placing)
+    Connections {
+        target: root.pe
+        function onViewRequested(first, count, low, rows, fit) {
+            const stepsZoom = Math.floor(root.gridWidth / Math.max(1, count)) - root.baseStepWidth
+            const rowsZoom = Math.floor(root.gridHeight / Math.max(1, rows)) - root.baseRowHeight
+            if (fit)
+                root.pe.setZoom(stepsZoom)
+            else
+                root.pe.setZoom(Math.min(root.pe.zoomValue, stepsZoom, rowsZoom))
+            followTimer.first = first
+            followTimer.low = low
+            followTimer.restart()
+        }
+    }
+    Timer {
+        id: followTimer
+        property int first: 0
+        property int low: 0
+        interval: 40
+        onTriggered: {
+            grid.contentX = Math.max(0, Math.min(grid.contentWidth - grid.width, first * root.stepWidth))
+            grid.contentY = Math.max(0, Math.min(grid.contentHeight - grid.height,
+                                                 grid.contentHeight - grid.height - low * root.rowHeight))
+            root.reportView()
+        }
+    }
+    // What the grid shows, for the model's following (pe.setVisibleCells)
+    function reportView() {
+        if (stepWidth <= 0 || rowHeight <= 0 || grid.width <= 0)
+            return
+        pe.setVisibleCells(Math.floor(grid.contentX / stepWidth + 0.01), Math.max(1, Math.floor(grid.width / stepWidth)),
+                           Math.max(0, Math.round((grid.contentHeight - grid.contentY - grid.height) / rowHeight)),
+                           Math.max(1, Math.floor(grid.height / rowHeight)))
     }
     Timer {
         id: windowTimer
@@ -307,6 +347,12 @@ Rectangle {
         // The bottom row shown is the pattern's reference note (Tk's keymap_offset): kept
         // (only after the user scrolled: the programmatic centring would drift by rounding)
         onMovementEnded: refNoteTimer.restart()
+        // the user's own scrolling: the view doesn't follow for a while
+        onMovementStarted: root.pe.viewTouched()
+        onContentXChanged: Qt.callLater(root.reportView)
+        onContentYChanged: Qt.callLater(root.reportView)
+        onWidthChanged: Qt.callLater(root.reportView)
+        onHeightChanged: Qt.callLater(root.reportView)
         Timer {
             id: refNoteTimer
             interval: 300
@@ -316,8 +362,8 @@ Rectangle {
             id: pinch
             grid: grid
             view: root
-            // the bottom row kept as the reference note (as after a scroll)
-            onActiveChanged: if (!active) refNoteTimer.restart()
+            // the bottom row kept as the reference note (as after a scroll); the user's zoom
+            onActiveChanged: { root.pe.viewTouched(); if (!active) refNoteTimer.restart() }
         }
 
         Item {
@@ -739,6 +785,8 @@ Rectangle {
             }
             onReleased: loopRuler.commit()
             onCanceled: { loopRuler.dragStart = -1; loopRuler.dragEnd = -1 }
+            // a double tap: the view fitted to the loop region (the whole pattern without one)
+            onDoubleClicked: root.pe.fitLoop()
         }
         // the grips: a tab at each edge, a finger high
         Repeater {

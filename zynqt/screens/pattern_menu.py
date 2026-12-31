@@ -201,6 +201,7 @@ class PatternMenu:
             (f"Length ({length_text(ls.getBeatsInPattern(self.pattern))})", self.pick_length, None, None),
             (f"Steps/Beat ({ls.getStepsPerBeat()})", self.pick_steps_per_beat, None, None),
             self.loop_entry(),
+        ] + self.loop_region_entries() + [
             (f"Quantization ({qval})", self.pick_quantization, None, None),
             (f"Swing Amount ({swing}%)", lambda: self.ui.edit_value(
                 "Swing Amount", swing, 0, 100, lambda v: self._sel().setSwingAmount(v / 100.0)), None, None),
@@ -223,6 +224,22 @@ class PatternMenu:
         return (("\u2612" if on and not whole else "\u2610") + f" Loop region ({span})",
                 self.ed.toggleLoop if self.ed is not None
                 else lambda: self._sel().setPatternLoopOn(self.pattern, not on), None, None)
+
+    def loop_region_entries(self):
+        """With a region: the view fitted to it (the editor), the whole pattern again"""
+        ls = self._sel()
+        if ls.getPatternLoopStart(self.pattern) == 0 and ls.getPatternLoopEnd(self.pattern) in (0, ls.getSteps()):
+            return []
+        out = []
+        if self.ed is not None:
+            out.append(("Fit view to the loop region", self.ed.fitLoop, None, None))
+
+        def whole():
+            self._sel().setPatternLoop(self.pattern, 0, 0)
+            if self.ed is not None:
+                self.ed._read_loop()
+        out.append(("Loop region: the whole pattern", whole, None, None))
+        return out
 
     def note_entries(self):
         ls = self._sel()

@@ -66,9 +66,35 @@ Python (`zynseq.py`): `get_pattern_loop(pattern)` → `(start, end, on)`;
 - Over the grid: while it loops, the steps outside the region are dimmed, its edges are lines in
   the loop colour.
 - **LOOP** on the daw bar: on / off, lit while the pattern loops; without a region it makes the
-  bar at the cursor the region; held: no region (the whole pattern). The pattern menu (OPT / the
-  keypad layout) has the same toggle: "Loop region (beat 3 to 5)".
+  bar at the cursor the region; **held: the view fitted to the region**. The pattern menu (OPT /
+  the keypad layout) has the same toggle: "Loop region (beat 3 to 5)", and with a region "Fit view
+  to the loop region" and "Loop region: the whole pattern" (no region).
+- **Fit**: LOOP held, a **double tap on the ruler**, or the menu entry zoom and scroll so the region
+  (the whole pattern without one) fills the view with a step of margin on either side (the zoom
+  for its steps; the rows stay). Fitted, the view **follows the region** when it is changed
+  elsewhere (DrivenByMoss), until the user scrolls or zooms. Not fitted, it follows a region
+  changed elsewhere if the view showed all of the old one.
 - The playhead counts from the region's start and wraps there.
+
+## The view follows
+
+The editor shows what other code changes, without reopening it:
+
+- **Length, steps per beat** (a controller grows the pattern), **notes** and the **loop region**:
+  zynseq marks a pattern modified for every change (`setPatternModified`, any pattern: the global
+  flag `isPatternModified`), which the editor polls (40 ms). Then it reads the notes, the region and
+  the pattern's shape again (`shapeChanged`: the grid's and the ruler's steps; the cursor kept
+  within the pattern).
+- **Notes added elsewhere** (a controller, the websocket, step entry, live recording) outside the
+  view bring it there; **while recording** the playhead stays in view too (a page on when it leaves,
+  its next steps at the left).
+- **The rule** (`plan_view` in `zynqt/screens/pattern_editor.py`, tested on its own): only after the
+  user left the view alone for 2.5 s (`FOLLOW_IDLE`: no drag, flick, pinch, zoom button or knob);
+  per axis (steps; keymap rows, the pitch) the view stays if it shows the new notes, else it
+  scrolls as little as needed to show them with a step / row of margin, else (they don't fit) it
+  zooms out to them. It never zooms in (only a fit does). The grid reports what it shows
+  (`setVisibleCells`), the model asks for a view (`viewRequested`: first step, steps, bottom row,
+  rows, fit), the grid zooms (fit: to the steps; follow: out only) and scrolls.
 
 Model: `PatternEditor.loopStart / loopEnd / loopOn / looping / hasLoopRegion / playStart`,
 `setLoop(start, end)`, `toggleLoop()`, `clearLoop()`; a change from elsewhere (DrivenByMoss) is

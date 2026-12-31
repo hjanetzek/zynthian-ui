@@ -1146,6 +1146,13 @@ class zynthian_gui(zynthian_websocket_feedback):
                         # Created empty chain
                         self.chain_control(chain_id)
                 else:
+                    if zynthian_gui_config.auto_midi_chan:
+                        # Lowest free MIDI channel, without asking (asks when all are used)
+                        midi_chan = self.chain_manager.get_auto_midi_chan()
+                        if midi_chan is not None:
+                            self.modify_chain_status["midi_chan"] = midi_chan
+                            self.modify_chain()
+                            return
                     # Select MIDI channel
                     logging.debug(self.modify_chain_status)
                     #if self.modify_chain_status["type"] == "MIDI Tool":

@@ -3200,6 +3200,19 @@ class zynthian_chain_manager:
                 return i
         raise Exception("No available free MIDI channels!")
 
+    def get_auto_midi_chan(self):
+        """Get the MIDI channel for a new chain when it is chosen automatically
+
+        Returns : Lowest MIDI channel (0-15) not used by any chain and not the master channel,
+        None if there is none
+        """
+
+        free_chans = self.get_free_midi_chans()
+        for chan in range(16):
+            if chan in free_chans:
+                return chan
+        return None
+
     def get_num_chains_midi_chan(self, chan):
         """Get num of chains with MIDI channel
 

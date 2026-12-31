@@ -144,6 +144,12 @@ class zynthian_gui_admin(zynthian_gui_selector_info):
         else:
             self.list_data.append((self.toggle_active_midi_channel, 0, "\u2610 Active MIDI channel", [info_txt, "midi_settings.png"]))
 
+        info_txt = "A new chain takes the lowest free MIDI channel instead of asking for one. When all channels are used, it asks."
+        if zynthian_gui_config.auto_midi_chan:
+            self.list_data.append((self.toggle_auto_midi_chan, 0, "\u2612 Auto MIDI channel", [info_txt, "midi_settings.png"]))
+        else:
+            self.list_data.append((self.toggle_auto_midi_chan, 0, "\u2610 Auto MIDI channel", [info_txt, "midi_settings.png"]))
+
         if zynthian_gui_config.midi_usb_by_port:
             self.list_data.append((self.toggle_usbmidi_by_port, 0, "\u2612 MIDI-USB mapped by port",
                                    ["MIDI ports are indexed by their device name and the physical USB port to which they are plugged", "midi_settings.png"]))
@@ -589,6 +595,10 @@ class zynthian_gui_admin(zynthian_gui_selector_info):
 
     def toggle_active_midi_channel(self):
         zynthian_admin_settings.toggle_active_midi_channel()
+        self.update_list()
+
+    def toggle_auto_midi_chan(self):
+        zynthian_admin_settings.toggle_auto_midi_chan()
         self.update_list()
 
     def toggle_usbmidi_by_port(self):

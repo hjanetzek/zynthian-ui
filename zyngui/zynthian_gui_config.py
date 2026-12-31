@@ -657,6 +657,8 @@ control_test_enabled = get_env_int('ZYNTHIAN_UI_CONTROL_TEST_ENABLED', 0)
 power_save_secs = 60 * get_env_int('ZYNTHIAN_UI_POWER_SAVE_MINUTES', 60)
 audio_power_threshold = get_env_int('ZYNTHIAN_UI_AUDIO_POWER_THRESHOLD', -40)
 preset_preload = get_env_int('ZYNTHIAN_UI_PRESET_PRELOAD', 1)
+# A new chain that needs a MIDI channel takes the lowest free one instead of asking
+auto_midi_chan = get_env_int('ZYNTHIAN_UI_AUTO_MIDI_CHAN', 0)
 mixer_toggle = os.environ.get('ZYNTHIAN_UI_MIXER_TOGGLE', "record")
 main_menu_columns = get_env_int('ZYNTHIAN_UI_MAIN_MENU_COLUMNS', 0)
 # Controllers a control surface pages at once (ZYNTHIAN_UI_CTRL_PAGE_SIZE): zyngine.zynthian_ctrl_paging

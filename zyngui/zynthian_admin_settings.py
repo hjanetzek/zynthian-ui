@@ -125,6 +125,14 @@ def toggle_preset_preload():
     zynconf.save_config({"ZYNTHIAN_UI_PRESET_PRELOAD": str(int(zynthian_gui_config.preset_preload))})
 
 
+def toggle_auto_midi_chan():
+    zynthian_gui_config.auto_midi_chan = not zynthian_gui_config.auto_midi_chan
+    logging.info(f"Auto MIDI channel {'ON' if zynthian_gui_config.auto_midi_chan else 'OFF'}")
+
+    # Save config
+    zynconf.save_config({"ZYNTHIAN_UI_AUTO_MIDI_CHAN": str(int(zynthian_gui_config.auto_midi_chan))})
+
+
 # Settings with a value. Each saves the config; the UI redraws what depends on it.
 
 MIXER_TOGGLES = ["solo", "pfl", "mono", "phase", "ms", "record"]

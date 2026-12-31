@@ -8,6 +8,7 @@ processor once everything is known, and returns the processor to show (None for 
 import logging
 
 import zynautoconnect
+from zyngui import zynthian_gui_config
 from zyngui import zynthian_modulator_replace as mrep
 
 ZMOP_MOD_INDEX = 16   # Dedicated zmop for MOD-UI (zynthian_gui)
@@ -35,7 +36,11 @@ class ChainEdit:
         if "chain_id" in s:
             return self._modify_chain()
         if "midi_chan" not in s:
-            return ("midi_chan", None)
+            # (Admin "Auto MIDI channel": the lowest free one; the screen asks when none is free)
+            chan = self.chain_manager.get_auto_midi_chan() if zynthian_gui_config.auto_midi_chan else None
+            if chan is None:
+                return ("midi_chan", None)
+            s["midi_chan"] = chan
         return self._add_chain()
 
     def _add_chain(self):

@@ -100,6 +100,10 @@ class Admin(SelectorScreen):
                        toggle(s.toggle_active_midi_channel), icon="midi_settings.png",
                        info="Send active MIDI channel messages to all chains with the same MIDI channel. When disabled, only "
                             "active chain receives."))
+        e.append(entry(_check(cfg.auto_midi_chan) + "Auto MIDI channel", toggle(s.toggle_auto_midi_chan),
+                       icon="midi_settings.png",
+                       info="A new chain takes the lowest free MIDI channel instead of asking for one. When all "
+                            "channels are used, it asks."))
         e.append(entry(_check(cfg.midi_usb_by_port) + "MIDI-USB mapped by port", toggle(s.toggle_usbmidi_by_port),
                        icon="midi_settings.png", info=("MIDI ports are indexed by their device name and the physical USB port to which they are plugged"
                              if cfg.midi_usb_by_port else "MIDI ports are indexed by their device name only.")))

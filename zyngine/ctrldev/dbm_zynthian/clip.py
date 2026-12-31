@@ -336,7 +336,9 @@ class ZynseqClip(Clip):
     # The play position
 
     def playing_step(self, grid, phrase, chan):
-        """The grid step of the pattern's play position, -1 if the sequence does not play."""
+        """The grid step of the pattern's play position, counted from the clip's start (not from the
+        grid's scroll position: the core's ``CursorClip::current_step`` gives the playing page, the bar
+        LEDs, and compares it with its edit page), -1 if the sequence does not play."""
         launcher = self.model.launcher
         if launcher.play_state(phrase, chan) not in (1, 3) or grid.step_size <= 0:
             return -1
@@ -345,4 +347,4 @@ class ZynseqClip(Clip):
         with self.selected_pattern():
             playhead = int(libseq.getPatternPlayhead()) & 0xFFFFFFFF
         beats = playhead / self.steps_per_beat
-        return int(beats // grid.step_size + EPSILON) - grid.scroll
+        return int(beats // grid.step_size + EPSILON)

@@ -261,7 +261,10 @@ class ClipTest(unittest.TestCase):
         host.command(f"grid/{GRID}/stepSize", 0.5)
         self.assertEqual(host.report()[f"/clip/grid/{GRID}/playingStep"], "3")
         host.command(f"grid/{GRID}/scroll", 2)
-        self.assertEqual(host.report()[f"/clip/grid/{GRID}/playingStep"], "1", "Relative to the scroll position")
+        self.assertNotIn(f"/clip/grid/{GRID}/playingStep", host.report(),
+                         "From the clip's start, not the scroll position: unchanged (3)")
+        libseq.playheads[(0, 0, 0)] = 40  # beat 10: step 20 of 0.5 beats, the third page of 8
+        self.assertEqual(host.report()[f"/clip/grid/{GRID}/playingStep"], "20")
 
     def test_the_pattern_editors_selection_is_kept(self):
         """zynseq's functions work on the selected pattern, which the pattern editor uses: the

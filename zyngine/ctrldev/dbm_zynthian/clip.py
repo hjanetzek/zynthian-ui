@@ -269,6 +269,40 @@ class ZynseqClip(Clip):
         self.changed()
         self.read()
 
+    def copy_range(self, src_start, src_length, dst_start):
+        """The notes starting in [src_start, src_start + src_length) copied to start at dst_start (beats,
+        rounded to the nearest step), the notes starting in the destination range removed first; the
+        source is read before anything changes (overlapping ranges). A destination past the pattern's
+        end grows the pattern to whole beats; the loop region stays as it was (also one that covered
+        the whole pattern). The core's ``clip copyRange`` (Duplicate + a bar pad)."""
+        spb = self.steps_per_beat
+        first = int(round(max(0.0, float(src_start)) * spb))
+        length = max(1, int(round(float(src_length) * spb)))
+        dst = int(round(max(0.0, float(dst_start)) * spb))
+        if dst == first:
+            return
+        copies = [(note.position - first + dst, note.key, note.velocity, note.duration, note.offset)
+                  for note in self.notes if first <= note.position < first + length]
+        gone = [note for note in self.notes if dst <= note.position < dst + length]
+        pattern = ctypes.c_uint32(self.pattern)
+        libseq = self.libseq
+        beats = -(-(dst + length) // spb)
+        if beats > self.beats:
+            loop = (libseq.getPatternLoopStart(pattern), libseq.getPatternLoopEnd(pattern))
+            libseq.setBeatsInPattern(pattern, ctypes.c_uint32(beats))
+            # (a region that ended at the pattern's end would follow it: kept where it was)
+            libseq.setPatternLoop(pattern, ctypes.c_uint32(loop[0]), ctypes.c_uint32(loop[1]))
+        with self.selected_pattern() as libseq:
+            for note in gone:
+                libseq.removeNote(ctypes.c_uint32(note.position), ctypes.c_uint8(note.key))
+            for position, key, velocity, duration, offset in copies:
+                libseq.addNote(ctypes.c_uint32(position), ctypes.c_uint8(key),
+                               ctypes.c_uint8(max(1, min(127, round(velocity * 127)))),
+                               ctypes.c_float(duration * spb), ctypes.c_float(offset))
+        self.model.selected_notes[self.pattern] = set()
+        self.changed()
+        self.read()
+
     def set_loop(self, start=None, length=None, on=None):
         """The loop region: start and length in beats (None: as it is), rounded to the nearest step, at
         least one step; a length past the pattern's end grows the pattern to whole beats, a moved start

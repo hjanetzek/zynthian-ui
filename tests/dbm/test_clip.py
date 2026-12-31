@@ -38,6 +38,7 @@ from dbm_host.coverage import run_command  # noqa: E402
 from dbm_host import Banks  # noqa: E402
 from zyngine.ctrldev.dbm_zynthian.bridge import ZynBridge  # noqa: E402
 from zyngine.ctrldev.dbm_zynthian.commands import ZynCommandHandler  # noqa: E402
+from zyngine.ctrldev.dbm_zynthian import commands  # noqa: E402
 from zyngine.ctrldev.dbm_zynthian.model import ZynthianModel  # noqa: E402
 from zyngine.ctrldev.dbm_zynthian.reporter import ZynReporter  # noqa: E402
 from zyngine.ctrldev.zynthian_ctrldev_dbm_maschine_mk2 import zynthian_ctrldev_dbm_maschine_mk2 as mk2  # noqa: E402
@@ -227,6 +228,32 @@ class ClipTest(unittest.TestCase):
         host.command("start", 1.0)
         host.command("name", "x")
         self.assertEqual(host.commands.unhandled, ["clip start", "clip name"])
+
+    def test_copy_range(self):
+        """A range of the pattern copied to a destination (Duplicate + a bar pad): the destination's notes
+        replaced, the source kept, the pattern grown past its end, the loop region as it was"""
+        host = Host()
+        for x, key in ((1, 60), (5, 62), (9, 64)):
+            host.command(f"grid/{GRID}/step/0/{x}/{key}/toggle", 100)
+        pattern = host.state.pattern
+        clip = host.model.cursor_clip()
+        clip.copy_range(0.0, 2.0, 2.0)          # steps 0..7 to 8: the note at 9 replaced
+        self.assertEqual([(e[0], e[2]) for e in host.events()], [(1, 60), (5, 62), (9, 60), (13, 62)])
+        self.assertEqual(host.libseq.patterns[pattern]["beats"], 4)
+        host.libseq.setPatternLoop(pattern, 0, 8)
+        clip.copy_range(0.0, 2.0, 3.0)          # past the end (beat 5): grown to 5 beats, the loop kept
+        self.assertEqual(host.libseq.patterns[pattern]["beats"], 5)
+        self.assertEqual((host.libseq.getPatternLoopStart(pattern), host.libseq.getPatternLoopEnd(pattern)), (0, 8))
+        self.assertEqual([(e[0], e[2]) for e in host.events()], [(1, 60), (5, 62), (9, 60), (13, 60), (17, 62)],
+                         "the destination's note at 13 replaced, the one at 9 (before it) kept")
+        host.libseq.setPatternLoop(pattern, 0, 0)  # the whole pattern: kept at its old end when it grows
+        clip.copy_range(0.0, 5.0, 5.0)
+        self.assertEqual(host.libseq.patterns[pattern]["beats"], 10)
+        self.assertEqual(host.libseq.getPatternLoopEnd(pattern), 20)
+        if commands.CLIP_COPY_RANGE is not None:   # the core's binding has the command
+            host.command("copyRange", "0 1 9")
+            self.assertEqual([e[0] for e in host.events() if e[0] >= 36], [37])
+        self.assertEqual(host.commands.unhandled, [])
 
     def test_the_clip_loop_is_the_patterns_loop_region(self):
         """loopStart / loopLength / loop set the pattern's loop region (steps, non-destructive), reported back"""

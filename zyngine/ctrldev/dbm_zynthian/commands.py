@@ -566,10 +566,11 @@ class ZynCommandHandler(CommandHandler):
 
     def _clip(self, view, cmd):
         """``clip …`` on the cursor clip (clip.py): ``loopStart``, ``loopLength`` (``/inc`` relative) and
-        ``loop`` set the pattern's loop region (non-destructive; a length past the pattern's end grows it;
-        moving the start keeps the length, within the pattern); ``end`` the pattern's beats, but while the loop is on only
-        longer (the Launchpad's Clip Length view sends ``loopStart``, ``loopLength``, ``end``, ``start``
-        for a range: its end must not cut the pattern); ``start`` only 0, or anything while the loop is
+        ``loop`` set the pattern's loop region (non-destructive; a start or length turns the loop on; a length past the pattern's end grows it;
+        moving the start keeps the length, within the pattern); ``end`` only grows the pattern, never cuts
+        it, loop on or off (a Bitwig clip's play range is non-destructive; the sequencers' loop pads and the
+        Launchpad's Clip Length view send ``loopStart``, ``loopLength``, then ``start`` and ``end`` for a
+        range: the Maschine JAM's double press on a bar cut the pattern to it); ``start`` only 0, or anything while the loop is
         on (the pattern then plays from the region's start); ``clear``, ``duplicateContent``,
         ``transpose``. A non-zero ``start`` with the loop off is not applied, also not the ``end`` after
         it, until the next report. Not handled: ``name``, ``color``, ``shuffle``, ``accent``,
@@ -580,18 +581,20 @@ class ZynCommandHandler(CommandHandler):
         clip = self.daw.cursor_clip()
         if clip is None:
             return True
+        # (a range set from the controller turns the loop on: the sequencers' loop pads have no loop toggle)
         if id_ == Cmd.CLIP_LOOP_LENGTH:
-            clip.set_loop(length=clip.loop_length + cmd.number if cmd.increment else cmd.number)
+            clip.set_loop(length=clip.loop_length + cmd.number if cmd.increment else cmd.number, on=True)
         elif id_ == Cmd.CLIP_LOOP_START:
-            clip.set_loop(start=clip.loop_start + cmd.number if cmd.increment else cmd.number)
+            clip.set_loop(start=clip.loop_start + cmd.number if cmd.increment else cmd.number, on=True)
         elif id_ == Cmd.CLIP_LOOP:
             clip.set_loop(on=cmd.flag)
         elif id_ == Cmd.CLIP_END:
             if self.daw.clip_start_request is not None:
                 return False
             beats = clip.beats + cmd.number if cmd.increment else cmd.number
-            if not clip.loop or beats > clip.beats:
-                clip.set_length(beats)
+            if beats <= clip.beats:
+                return True  # Never cuts the pattern (handled: the report after the command gives the core the end again)
+            clip.set_length(beats)
         elif id_ == Cmd.CLIP_START:
             if (cmd.number == 0 and not cmd.increment) or clip.loop:
                 return True

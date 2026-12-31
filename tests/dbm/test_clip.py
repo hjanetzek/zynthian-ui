@@ -202,11 +202,19 @@ class ClipTest(unittest.TestCase):
         self.assertEqual(host.report()["/clip/loopLength"], "2")
         host.command("loop", 0)
         host.command("end", 2.0)
-        self.assertEqual(host.libseq.patterns[host.state.pattern]["beats"], 2, "The loop off: the end is the length")
-        host.command("loop", 1)
+        self.assertEqual(host.libseq.patterns[host.state.pattern]["beats"], 8, "The loop off: the end doesn't cut it either")
+        host.command("end", 12.0)
+        self.assertEqual(host.libseq.patterns[host.state.pattern]["beats"], 12, "A longer end grows the pattern")
+        # A bar's loop pads (the JAM's double press on bar 1): loopStart, loopLength, start, end
+        for name, value in (("loopStart", 0.0), ("loopLength", 4.0), ("start", 0.0), ("end", 4.0)):
+            host.command(name, value)
+        self.assertEqual(host.libseq.patterns[host.state.pattern]["beats"], 12, "The bar's range doesn't cut it")
+        pattern = host.state.pattern
+        self.assertTrue(host.libseq.getPatternLoopOn(pattern), "A range from the controller turns the loop on")
+        self.assertEqual((host.libseq.getPatternLoopStart(pattern), host.libseq.getPatternLoopEnd(pattern)), (0, 16))
         host.command("duplicateContent")
-        self.assertEqual(host.libseq.patterns[host.state.pattern]["beats"], 4)
-        self.assertEqual([e[0] for e in host.events()], [1, 9], "The notes again after the old length")
+        self.assertEqual(host.libseq.patterns[host.state.pattern]["beats"], 24)
+        self.assertEqual([e[0] for e in host.events()], [1, 49], "The notes again after the old length")
         host.command("transpose", 2)
         self.assertEqual({e[2] for e in host.events()}, {62})
         host.command("clear")

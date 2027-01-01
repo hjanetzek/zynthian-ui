@@ -292,6 +292,8 @@ class zynseq(zynthian_engine):
             self.libseq.getPatternLoopOn.argtypes = [ctypes.c_uint32]
             self.libseq.getPatternLoopOn.restype = ctypes.c_bool
             self.libseq.getSequencePlayPosition.restype = ctypes.c_uint32
+            self.libseq.getSequenceElapsed.argtypes = seq3
+            self.libseq.getSequenceElapsed.restype = ctypes.c_uint32
             self.libseq.transportStart.argtypes = [ctypes.c_uint8]
             self.libseq.transportStop.argtypes = [ctypes.c_uint8]
             self.libseq.transportToggle.argtypes = [ctypes.c_uint8]

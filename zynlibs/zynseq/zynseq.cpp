@@ -2646,14 +2646,15 @@ static void setPatternLoopLocked(Pattern* pPattern, uint32_t start, uint32_t end
     lockSeq(std::chrono::microseconds(10));
     uint32_t nOldStart = pPattern->getPlayStart();
     uint32_t nOldLength = pPattern->getPlayLength();
+    bool bOldLooping = pPattern->isLooping();
     pPattern->setLoop(start, end);
     if (on >= 0)
         pPattern->setLoopOn(on);
     g_seqMan.updateAllSequenceLengths(); // the pattern's blocks are as long as the region
-    // Playing: the position stays in pattern time (growing goes on past the old end, a position outside the
-    // new region goes to its start at once)
-    if (nOldStart != pPattern->getPlayStart() || nOldLength != pPattern->getPlayLength())
-        g_seqMan.keepPatternTime(pPattern, nOldStart, nOldLength);
+    // Playing: the global position (where the unlooped pattern is now, in sync with the transport)
+    if (nOldStart != pPattern->getPlayStart() || nOldLength != pPattern->getPlayLength()
+            || bOldLooping != pPattern->isLooping())
+        g_seqMan.syncPatternTime(pPattern, nOldLength);
     unlockSeq();
     setPatternModified(pPattern, true, true);
     g_bDirty = true;
@@ -3816,6 +3817,11 @@ void stop() {
     lockSeq(std::chrono::microseconds(10));
     stopLocked();
     unlockSeq();
+}
+
+uint32_t getSequenceElapsed(uint8_t scene, uint8_t phrase, uint8_t sequence) {
+    Sequence* pSequence = g_seqMan.getSequence(scene, phrase, sequence);
+    return pSequence ? pSequence->getElapsed() : 0;
 }
 
 uint32_t getSequencePlayPosition(uint8_t scene, uint8_t phrase, uint8_t sequence) {

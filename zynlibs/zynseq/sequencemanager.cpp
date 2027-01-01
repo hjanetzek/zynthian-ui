@@ -185,10 +185,13 @@ void SequenceManager::removePattern(Sequence* pSequence, uint32_t track, uint32_
     pSequence->updateLength();
 }
 
-void SequenceManager::keepPatternTime(Pattern* pPattern, uint32_t nOldStart, uint32_t nOldLength) {
+void SequenceManager::syncPatternTime(Pattern* pPattern, uint32_t nOldLength) {
     uint32_t nClocksPerStep = pPattern->getClocksPerStep();
     uint32_t nNewStart = pPattern->getPlayStart() * nClocksPerStep;
     uint32_t nNewEnd = pPattern->getPlayEnd() * nClocksPerStep;
+    uint32_t nWhole = pPattern->getLength();
+    if (nNewEnd <= nNewStart || nWhole == 0)
+        return;
     for (auto scene: m_vScenes) {
         for (auto phrase: scene) {
             for (uint8_t nSeq = 0; nSeq < 16; ++nSeq) {
@@ -199,6 +202,7 @@ void SequenceManager::keepPatternTime(Pattern* pPattern, uint32_t nOldStart, uin
                 if (nState != PLAYING && nState != STOPPING && nState != STOPPING_SYNC)
                     continue;
                 uint32_t nPos = pSequence->getPlayPosition();
+                uint32_t nElapsed = pSequence->getElapsed();
                 bool bDone = false;
                 for (size_t nTrack = 0; nTrack < pSequence->getTracks() && !bDone; ++nTrack) {
                     Track* pTrack = pSequence->getTrack(nTrack);
@@ -206,14 +210,16 @@ void SequenceManager::keepPatternTime(Pattern* pPattern, uint32_t nOldStart, uin
                         if (pTrack->getPatternByIndex(nIndex) != pPattern)
                             continue;
                         uint32_t nBlock = pTrack->getPatternPositionByIndex(nIndex);
-                        if (nPos < nBlock || nPos >= nBlock + nOldLength)
+                        if (nPos < nBlock || nPos >= nBlock + nOldLength || nElapsed < nBlock)
                             continue;
-                        // The pattern clock playing now, where it is in the new region
-                        uint32_t nClock = nOldStart * nClocksPerStep + (nPos - nBlock);
-                        if (nClock >= nNewStart && nClock < nNewEnd)
-                            pSequence->locate(nBlock + nClock - nNewStart);
+                        // Where the unlooped pattern is now (the global position), in the new region or the
+                        // region phase-aligned to the block's start
+                        uint32_t nSince = nElapsed - nBlock;
+                        uint32_t nGlobal = nSince % nWhole;
+                        if (nGlobal >= nNewStart && nGlobal < nNewEnd)
+                            pSequence->locate(nBlock + nGlobal - nNewStart, true);
                         else
-                            pSequence->locate(nBlock);
+                            pSequence->locate(nBlock + nSince % (nNewEnd - nNewStart), true);
                         bDone = true;
                         break;
                     }

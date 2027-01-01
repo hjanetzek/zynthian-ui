@@ -118,6 +118,7 @@ SIGNATURES = {
     "getTimeSigAt": (u8, SEQ + [u16]),
     "setSequencePlayPosition": (None, SEQ + [u32]),
     "getSequencePlayPosition": (u32, SEQ),
+    "getSequenceElapsed": (u32, SEQ),
     "setSequenceGroup": (None, SEQ + [u8]),
     "getSequenceGroup": (u8, SEQ),
     "setSequenceFollowAction": (None, SEQ + [u8]),

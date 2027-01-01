@@ -187,28 +187,34 @@ def play_region_then(pad, rig, change, before=1.3, after=4.2):
     return beats_of(rig, t)
 
 
-def test_growing_the_region_while_playing_goes_on_past_the_old_end(pad, rig):
-    """Bar 3 looping, the region grown to the whole pattern in its third beat: bar 4 follows (beats 11..15),
-    then the pattern's start; not bar 1 at the old region's end, nor silence"""
+# The global position G: where the unlooped pattern is, in sync with the transport (the sequence's elapsed clocks
+# since its start, modulo the pattern's 16 beats). Bar 3 (beats 8..11) loops from the start; the change comes
+# 2.6 beats in: G = beat 2.6
+
+def test_growing_the_region_goes_to_the_global_position(pad, rig):
+    """Bar 3 looping, grown to the whole pattern: it plays from where the unlooped pattern is (beat 2.6: 3, 4,
+    5 ...), not on into bar 4, not from the pattern's start"""
     got = play_region_then(pad, rig, lambda: pad.setPatternLoop(PATTERN, 0, 0))
-    assert got[:7] == [11, 12, 13, 14, 15, 0, 1]
+    assert got[:5] == [3, 4, 5, 6, 7]
 
 
-def test_loop_off_while_playing_goes_on_to_the_patterns_end(pad, rig):
+def test_loop_off_goes_to_the_global_position(pad, rig):
     got = play_region_then(pad, rig, lambda: pad.setPatternLoopOn(PATTERN, False))
-    assert got[:7] == [11, 12, 13, 14, 15, 0, 1]
+    assert got[:5] == [3, 4, 5, 6, 7]
 
 
-def test_a_region_moved_over_the_play_position_goes_on_there(pad, rig):
-    """Moved to beats 10..13 while at beat 10.6: inside, so it goes on (11, 12, 13) and wraps at the new end"""
-    got = play_region_then(pad, rig, lambda: pad.setPatternLoop(PATTERN, 40, 56))
-    assert got[:6] == [11, 12, 13, 10, 11, 12]
+def test_a_region_over_the_global_position_plays_from_it(pad, rig):
+    """Moved to beats 0..3: G (2.6) is inside, so 3, then the region again"""
+    got = play_region_then(pad, rig, lambda: pad.setPatternLoop(PATTERN, 0, 16))
+    assert got[:5] == [3, 0, 1, 2, 3]
 
 
-@pytest.mark.parametrize("start, end, expect", [(32, 40, [8, 9, 8, 9]), (48, 64, [12, 13, 14, 15, 12])])
-def test_a_region_away_from_the_play_position_starts_at_once(pad, rig, start, end, expect):
-    """Shrunk (beats 8, 9) or moved (bar 4) so that the play position (beat 10.6) is outside: the new region's
-    start plays at once, not at the old region's end"""
+@pytest.mark.parametrize("start, end, expect", [(40, 56, [13, 10, 11, 12, 13]),   # moved: beats 10..13
+                                                (32, 40, [9, 8, 9, 8]),           # shrunk: beats 8, 9
+                                                (48, 64, [15, 12, 13, 14])])      # bar 4
+def test_a_region_away_from_the_global_position_loops_phase_aligned(pad, rig, start, end, expect):
+    """G outside the new region: the region loops with its start on multiples of its length from the start
+    (2.6 beats in: 2.6 into a 4-beat region, 0.6 into a 2-beat one), at once"""
     t = []
 
     def change():
@@ -217,11 +223,13 @@ def test_a_region_away_from_the_play_position_starts_at_once(pad, rig, start, en
     got = play_region_then(pad, rig, change)
     assert got[:len(expect)] == expect
     first = next(f for f, n in ons(rig) if f >= t[0])
-    assert first - t[0] < 2 * 256 + 20                     # the next JACK period or so
+    assert first - t[0] < 24000                            # within the beat it is in
 
 
-def test_loop_on_while_playing_outside_the_region_starts_it_at_once(pad, rig):
-    pad.setPatternLoop(PATTERN, 32, 48)
+@pytest.mark.parametrize("start, end, expect", [(32, 48, [11, 8, 9, 10]),   # bar 3: G (2.6) outside, aligned
+                                                (0, 16, [3, 0, 1, 2])])     # bar 1: G inside
+def test_loop_on_while_playing(pad, rig, start, end, expect):
+    pad.setPatternLoop(PATTERN, start, end)
     pad.setPatternLoopOn(PATTERN, False)
     pad.setPlayState(*SEQ0, STARTING)
     rig.run(1.3)                                          # beat 2.6
@@ -230,4 +238,15 @@ def test_loop_on_while_playing_outside_the_region_starts_it_at_once(pad, rig):
     rig.run(2.2)
     pad.setPlayState(*SEQ0, STOPPED)
     rig.run(0.2)
-    assert beats_of(rig, t)[:4] == [8, 9, 10, 11]
+    assert beats_of(rig, t)[:len(expect)] == expect
+
+
+def test_the_elapsed_clocks_run_on_across_the_region_and_a_locate_starts_them_again(pad, rig):
+    pad.setPatternLoop(PATTERN, 32, 40)                   # 2 beats
+    pad.setPlayState(*SEQ0, STARTING)
+    rig.run(2.5)                                          # 5 beats
+    elapsed = pad.getSequenceElapsed(*SEQ0)
+    assert abs(elapsed - 5 * PPQN) < PPQN // 4 and pad.getSequencePlayPosition(*SEQ0) < 2 * PPQN
+    pad.setSequencePlayPosition(*SEQ0, PPQN)
+    rig.run(0.05)
+    assert pad.getSequenceElapsed(*SEQ0) < PPQN + PPQN // 2

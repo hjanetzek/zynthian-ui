@@ -181,9 +181,17 @@ class Sequence {
 
     /** @brief  Move the play position, also within patterns, and apply the timebase from there on
         @param  position Postion in clock cycles from start of sequence
+        @param  keepElapsed False (default): the global position starts again there (a user's locate); true: it
+                runs on (a loop region changed: SequenceManager::syncPatternTime)
         @note   The tracks and the timebase follow at the next clock (in the audio thread)
     */
-    void locate(uint32_t position);
+    void locate(uint32_t position, bool keepElapsed = false);
+
+    /** @brief  Get the clock cycles played since the sequence started (its position then included; a locate
+                starts it again), in sync with the transport: the global position of its patterns, had they
+                played unlooped (docs/qt-pattern-loop.md)
+    */
+    uint32_t getElapsed();
 
     /** @brief  Set a hold point: the sequence stops advancing when it reaches it (the transport runs on)
         @param  position Clock cycle at which to hold (0xFFFFFFFF: none). Releasing it (another value) goes on
@@ -371,6 +379,7 @@ class Sequence {
     bool m_bSeek = false;                       // True to position tracks and timebase at m_nPosition on the next clock
     size_t m_nCurrentTrack = 0;                 // Index of track currently being queried for events
     uint32_t m_nPosition = 0;                   // Play position in clock cycles
+    uint32_t m_nElapsed = 0;                    // Clock cycles played since the start (getElapsed)
     uint32_t m_nLength = 0;                     // Length of sequence/phrase in clock cycles => longest track or longest child sequence
     float m_fTempo = 0.0;                       // Tempo (0.0 for none) - Only used by phrases
     uint8_t m_nTimeSig = 0;                     // Time signature in ticks per bar (0 for none, PPQN_INTERNAL ticks per beat) - Only used by phrases

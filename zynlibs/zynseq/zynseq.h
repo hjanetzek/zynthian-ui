@@ -1255,6 +1255,15 @@ void stop();
 */
 uint32_t getSequencePlayPosition(uint8_t scene, uint8_t phrase, uint8_t sequence);
 
+/** @brief  Get the clock cycles a sequence played since it started (its start position included; a locate starts
+            it again): the global position of its patterns had they played unlooped, in sync with the transport
+    @param  scene Index of scene containing sequence
+    @param  phrase Index of phrase containing sequence
+    @param  sequence Index of sequence within phrase
+    @retval uint32_t Clock cycles (modulo a pattern's length: where the unlooped pattern is; docs/qt-pattern-loop.md)
+*/
+uint32_t getSequenceElapsed(uint8_t scene, uint8_t phrase, uint8_t sequence);
+
 /** @brief  Set the currently playing clock cycle
     @param  scene Index of scene containing sequence
     @param  phrase Index of phrase containing sequence

@@ -190,10 +190,14 @@ void Sequence::setLoop(uint32_t start, uint32_t end) {
     m_nLoopEnd = end > start ? end : 0;
 }
 
-void Sequence::locate(uint32_t position) {
+void Sequence::locate(uint32_t position, bool keepElapsed) {
     m_nPosition = position;
+    if (!keepElapsed)
+        m_nElapsed = position;
     m_bSeek = true;
 }
+
+uint32_t Sequence::getElapsed() { return m_nElapsed; }
 
 uint8_t Sequence::getPlayMode() {
     return m_nMode;
@@ -228,8 +232,10 @@ void Sequence::setPlayState(uint8_t state, bool updatePhrase) {
     m_nState = state;
     if (m_nState == STOPPED)
         m_nPosition = 0;
-    else if (m_nState == PLAYING && (nState == STOPPED || nState == STARTING))
+    else if (m_nState == PLAYING && (nState == STOPPED || nState == STARTING)) {
         m_bSeek = true; // Tracks and timebase start from the play position
+        m_nElapsed = m_nPosition; // the global position's anchor: the start
+    }
 
     if (updatePhrase)
         updatePhraseState();
@@ -382,6 +388,7 @@ uint8_t Sequence::clock(uint32_t nTime, bool bSync, uint8_t nTimeSig) {
                 if (trig)
                     nReturn |= CLOCK_TRIG_MIDI;
                 ++m_nPosition;
+                ++m_nElapsed;
             }
         }
         // End of sequence

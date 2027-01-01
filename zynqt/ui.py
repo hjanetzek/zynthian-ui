@@ -438,13 +438,16 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         self.confirm(text, yes, lambda: autosave.decline(fpath))
 
     @gui_thread
-    def exit(self, code=0):
-        """Called from signal handlers and CUIAs: stop in the GUI thread"""
+    def exit(self, code=0, reason=None):
+        """Called from signal handlers and CUIAs: stop in the GUI thread; reason: who asked, for
+        the log. A warning: with the default log level (WARNING) the journal says why zynthian
+        ended (2027-01-01: a RESTART_UI from tools/sync_ui.sh -R left only the launcher's
+        "zynthian exit status: 102")"""
         if self.exit_flag:
             return
         self.exit_code = code
         self.exit_flag = True
-        logging.info(f"STOPPING ZYNTHIAN-UI (Qt), exit code {code} ...")
+        logging.warning(f"STOPPING ZYNTHIAN-UI (Qt), exit code {code}: {reason or 'no reason given'}")
         QTimer.singleShot(0, self._do_exit)
 
     @gui_thread
@@ -455,7 +458,7 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         may have called this). Under qmlpreview (hot reload) the UI restarts instead: the preview
         service is attached to the first engine."""
         if self.frontend is None or os.environ.get("ZYNTHIAN_QT_EXIT_FILE"):
-            self.exit(102)
+            self.exit(102, reason=f"theme {name or 'default'}: restart (no QML frontend, or qmlpreview)")
             return
         QTimer.singleShot(0, lambda: self.frontend.switch_theme(name, done))
 
@@ -3047,10 +3050,10 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         self.altModeChanged.emit()
 
     def cuia_exit_ui(self, params=None):
-        self.exit(101)
+        self.exit(101, reason="CUIA EXIT_UI")
 
     def cuia_restart_ui(self, params=None):
-        self.exit(102)
+        self.exit(102, reason="CUIA RESTART_UI")
 
     def cuia_all_notes_off(self, params=None):
         self.state_manager.all_notes_off()
@@ -3210,7 +3213,7 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         elif method == "exit_code":
             # zynthian.sh: exit code 0 powers off, 100 reboots; _do_exit saves the state
             self.show_info(f"{verb}...")
-            self.exit(pc.EXIT_CODES[action])
+            self.exit(pc.EXIT_CODES[action], reason=f"{action} ({method})")
         else:
             sm = self.state_manager
             sm.start_busy("power", f"{verb}...")
@@ -3451,8 +3454,7 @@ class WindowCloseFilter(QObject):
     def eventFilter(self, obj, event):
         if event.type() == QEvent.Close and isinstance(obj, QWindow) and not self.ui.exit_flag:
             event.ignore()
-            logging.info("The window was closed: exiting zynthian (101)")
-            self.ui.exit(101)
+            self.ui.exit(101, reason="the window was closed")
             return True
         return False
 

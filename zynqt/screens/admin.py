@@ -246,9 +246,9 @@ class Admin(SelectorScreen):
 
         e.append(separator("> SYSTEM"))
         e.append(entry("Restart UI", lambda x: self.ui.confirm("Restart the user interface?",
-                                                                 lambda: self.ui.exit(102)),
+                                                                 lambda: self.ui.exit(102, reason="admin: Restart UI")),
                        icon="settings.png", info="Save the state and restart zynthian."))
-        e.append(entry("Exit", lambda x: self.ui.confirm("Exit zynthian?", lambda: self.ui.exit(101)),
+        e.append(entry("Exit", lambda x: self.ui.confirm("Exit zynthian?", lambda: self.ui.exit(101, reason="admin: Exit")),
                        icon="poweroff.png", info="Stop zynthian UI but do not reboot."))
         # The selection stays where it was (Tk's selector keeps its index)
         self.set_entries(e, self._index if 0 < self._index < len(e) else None)
@@ -268,7 +268,7 @@ class Admin(SelectorScreen):
             if value != cfg.touch_navigation:
                 def do():
                     zynconf.save_config({"ZYNTHIAN_UI_TOUCH_NAVIGATION": value})
-                    self.ui.exit(102)
+                    self.ui.exit(102, reason="admin: touch navigation changed")
                 self.ui.confirm("Restart UI to apply touch-navigation settings?", do)
         self.pick("Touch Navigation", [("None", ""), ("V5 keypad at left", "v5_keypad_left"),
                                        ("V5 keypad at right", "v5_keypad_right")], cfg.touch_navigation, apply)

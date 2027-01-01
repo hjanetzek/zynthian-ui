@@ -389,7 +389,7 @@ class QmlFrontend:
             root = self.load(theme_name)
             if root is None:
                 logging.error(f"Can't load the QML UI in theme {theme_name}: restarting the UI")
-                self.ui.exit(102)
+                self.ui.exit(102, reason=f"theme {theme_name}: the QML UI didn't load")
             elif done:
                 done()
 
@@ -486,7 +486,7 @@ def main():
     tick.timeout.connect(lambda: None)
     tick.start()
     for signo, code in EXIT_CODES.items():
-        signal.signal(signo, lambda s, f, code=code: ui.exit(code))
+        signal.signal(signo, lambda s, f, code=code: ui.exit(code, reason=f"signal {signal.Signals(s).name}"))
     # SIGUSR1: every thread's Python stack to stderr (the log), also while the GUI thread hangs
     # (faulthandler answers from its C handler): `pkill -USR1 -f zynthian_qt_main`, no debugger, no sudo
     faulthandler.register(signal.SIGUSR1, all_threads=True)

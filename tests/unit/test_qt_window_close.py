@@ -33,7 +33,7 @@ WINDOW_SCRIPT = textwrap.dedent("""
         exit_flag = False
         codes = []
 
-        def exit(self, code):
+        def exit(self, code, reason=None):
             self.codes.append(code)
             self.exit_flag = True
             QTimer.singleShot(0, QGuiApplication.quit)   # as ZynUI._do_exit after shutdown
@@ -65,6 +65,15 @@ def _event(kind):
     ev = mock.Mock()
     ev.type.return_value = kind
     return ev
+
+
+def test_filter_gives_the_reason():
+    from PySide6.QtCore import QEvent
+    from PySide6.QtGui import QWindow
+    ui = mock.Mock(exit_flag=False)
+    f = ui_mod.WindowCloseFilter(ui)
+    assert f.eventFilter(mock.Mock(spec=QWindow), _event(QEvent.Close)) is True
+    ui.exit.assert_called_once_with(101, reason="the window was closed")
 
 
 def test_filter_lets_the_close_through_while_exiting():
@@ -143,3 +152,36 @@ def test_last_state_action_reasons(monkeypatch):
     zynthian_admin_settings.last_state_action(sm, "exit code 0")
     sm.delete_last_state_snapshot.assert_called_once()
     assert "exit code 0" in sm.delete_last_state_snapshot.call_args[0][0]
+
+
+def _exiting_ui():
+    """A ZynUI stand-in for ZynUI.exit in the GUI thread (no QTimer: _do_exit isn't run)"""
+    return SimpleNamespace(exit_flag=False, exit_code=0, _do_exit=lambda: None,
+                           _gui=SimpleNamespace(in_gui_thread=lambda: True))
+
+
+def test_exit_logs_code_and_reason_at_the_default_level(monkeypatch, caplog):
+    """The default log level is WARNING: the reason of every exit reaches the journal (2027-01-01
+    on the Duet a RESTART_UI left only the launcher's "zynthian exit status: 102")"""
+    monkeypatch.setattr(ui_mod.QTimer, "singleShot", mock.Mock())
+    ui = _exiting_ui()
+    with caplog.at_level("WARNING"):
+        ZynUI.exit(ui, 102, reason="CUIA RESTART_UI")
+        ZynUI.exit(ui, 101, reason="a second request")   # already exiting: ignored
+    assert ui.exit_code == 102 and ui.exit_flag
+    msgs = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert msgs == ["STOPPING ZYNTHIAN-UI (Qt), exit code 102: CUIA RESTART_UI"]
+
+
+def test_exit_without_a_reason_says_so(monkeypatch, caplog):
+    monkeypatch.setattr(ui_mod.QTimer, "singleShot", mock.Mock())
+    with caplog.at_level("WARNING"):
+        ZynUI.exit(_exiting_ui(), 101)
+    assert "exit code 101: no reason given" in caplog.text
+
+
+@pytest.mark.parametrize("cuia, code", [("cuia_restart_ui", 102), ("cuia_exit_ui", 101)])
+def test_exit_cuias_name_themselves(cuia, code):
+    ui = mock.Mock()
+    getattr(ZynUI, cuia)(ui)
+    ui.exit.assert_called_once_with(code, reason=f"CUIA {cuia[5:].upper()}")

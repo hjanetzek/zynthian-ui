@@ -38,25 +38,33 @@ Decided (each with its reason; the issues log of seq-loop has them too):
 
 ## Changing the region while it plays
 
-The play position stays in **pattern time**: a block of the pattern plays from the region's start,
-so the sequence's position is relative to it; a change of the region relocates each playing
-sequence that plays the pattern (`SequenceManager::keepPatternTime`, under the sequencer's lock,
-after the lengths are updated):
+A playing pattern has a **global position**: where the whole pattern would be had it played unlooped
+from its start, in sync with the transport. libzynseq counts the clocks a sequence played since it
+started (`Sequence::getElapsed`, `getSequenceElapsed()`: from its start position; a locate by the
+user starts it again); the global position of a block is that count less the block's start, modulo
+the pattern's whole length. Decided by the user (2027-01-02, "global sync"): the region repeats as
+before, and a change while playing (`SequenceManager::syncPatternTime`, under the lock, after the
+lengths) goes by the global position G:
 
-| change | the play position (e.g. beat 10.6 of a looping bar 3, beats 8..11) |
-|---|---|
-| grown (e.g. to the whole pattern) | goes on past the old end (bar 4, ...), wraps at the new end |
-| loop off | the same: on to the pattern's end, then its start |
-| moved, the position still inside (e.g. to beats 10..13) | goes on (11, 12, 13), wraps at the new end |
-| shrunk or moved so the position is outside (e.g. to beats 8, 9, or bar 4) | the new region's start at once (the next JACK period) |
-| loop on while playing outside the region | the region's start at once |
+| change while playing | goes to | e.g. bar 3 (beats 8..11) looping, the change 2.6 beats after the start: G = beat 2.6 |
+|---|---|---|
+| region grown, G inside | G | to the whole pattern: 3, 4, 5, ... |
+| loop off | G (the whole pattern plays) | 3, 4, 5, ... |
+| moved or shrunk, G inside the new region | G | to beats 0..3: 3, 0, 1, 2 |
+| moved or shrunk, G outside it | the new region, phase-aligned: its start on multiples of its length from the block's start | beats 10..13: 2.6 into it, 13, 10, 11 ...; beats 8, 9: 0.6 into it, 9, 8 ... |
+| loop on, G inside the region | G | bar 1 on: 3, 0, 1, 2 |
+| loop on, G outside it | the region, phase-aligned | bar 3 on: 11, 8, 9, 10 |
 
-Why "at once" for a position outside: it can't go on there (a block only plays its region, a
-position before the region's start doesn't exist in it), and waiting for the old region's end
-would play a part the user just excluded. Before (found on the desktop, 2027-01-01): the position
-was kept relative to the old start, so a region grown from bar 3 played bar 4, then silence up to
-the new length, and the editor's playhead jumped to bar 1 at the change.
+Why phase-aligned for G outside: the region then wraps on the transport's grid as if it had looped
+from the start, so a pad stays in step with the other pads; going to its start would shift it. The
+change takes effect at once (the next JACK period). A sequence that started after a block's start
+(the arranger's later blocks) has no global position for it: the position stays.
 
+The **ghost playhead** in the pattern editor shows G while a region loops (a dimmer line in the
+playhead colour, when it is more than a quarter step away from the real one), so it is visible in
+advance where growing the loop or turning it off lands.
+
+## API
 
 libzynseq (`zynseq.h`), pattern by id, steps:
 
@@ -67,6 +75,7 @@ libzynseq (`zynseq.h`), pattern by id, steps:
 | `uint32_t getPatternLoopEnd(uint32_t pattern)` | the step after it (the pattern's steps without a region) |
 | `void setPatternLoopOn(uint32_t pattern, bool on)` | on / off |
 | `bool getPatternLoopOn(uint32_t pattern)` | |
+| `uint32_t getSequenceElapsed(uint8_t scene, uint8_t phrase, uint8_t sequence)` | clocks played since the sequence started (the global position: modulo a pattern's length) |
 
 Both setters update the lengths of the sequences that play the pattern
 (`updateAllSequenceLengths`) and mark it modified (the pattern editor polls that). Inside:
@@ -89,9 +98,13 @@ Python (`zynseq.py`): `get_pattern_loop(pattern)` → `(start, end, on)`;
   bar at the cursor the region; **held: the view fitted to the region**. The pattern menu (OPT /
   the keypad layout) has the same toggle: "Loop region (beat 3 to 5)", and with a region "Fit view
   to the loop region" and "Loop region: the whole pattern" (no region).
-- **Fit**: LOOP held, a **double tap on the ruler**, or the menu entry zoom and scroll so the region
-  (the whole pattern without one) fills the view with a step of margin on either side (the zoom
-  for its steps; the rows stay). Fitted, the view **follows the region** when it is changed
+- **Fit**: LOOP held, a **double tap on the ruler**, or the menu entry zoom and scroll to the region
+  (the whole pattern without one) with a step of margin on either side, showing **at least 4 bars**
+  (`ZYNTHIAN_QT_PATTERN_FIT_BARS`, default 4, lower for small screens, 0: no context): a shorter
+  region shows its block of the 4-bar grid (bars 1-4, 5-8, ...), or centred if it straddles two; a
+  pattern shorter than that: all of it (the zoom for the steps; the rows stay). The covered range
+  below includes this context too: the view shows no less unless the user zooms in (until the next
+  change from elsewhere, after the idle time). Fitted, the view **follows the region** when it is changed
   elsewhere (DrivenByMoss), until the user scrolls or zooms. Not fitted, it follows a region
   changed elsewhere if the view showed all of the old one.
 - The playhead counts from the region's start and wraps there.

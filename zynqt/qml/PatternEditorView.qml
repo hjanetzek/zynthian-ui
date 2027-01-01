@@ -633,6 +633,26 @@ Rectangle {
                     color: Theme.widgetLoop; opacity: loopRuler.shownLooping ? 0.9 : 0.35
                 }
             }
+            // The ghost playhead (pe.ghostElapsed): where the pattern would be unlooped, in sync with the
+            // transport, where growing the loop or turning it off lands; a dimmer line while a region loops
+            // and it is elsewhere
+            PlayClock {
+                id: ghostClock
+                polled: root.pe.ghostElapsed
+                rate: root.pe.stepRate
+                active: root.visible && root.pe.ghostShown
+            }
+            Rectangle {
+                objectName: "patternGhostPlayhead"
+                readonly property real gpos: ((ghostClock.pos % root.steps) + root.steps) % root.steps
+                readonly property real diff: Math.abs(gpos - clock.pos)
+                visible: root.pe.ghostShown && Math.min(diff, root.steps - diff) > 0.25
+                x: Math.round(gpos * root.stepWidth) - Math.floor(width / 2)
+                width: Math.max(2, Math.round(Theme.playheadLineWidth))
+                height: content.height
+                color: Theme.playheadColor
+                opacity: 0.4
+            }
             PatternPlayhead {
                 visible: Theme.playheadLineOnTop && shown
                 height: content.height

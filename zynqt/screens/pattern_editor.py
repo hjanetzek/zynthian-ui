@@ -7,6 +7,7 @@ the note at the cursor. The keymap, events and new note defaults are shared with
 (zyngui.zynthian_pated_data)."""
 
 
+import os
 import time
 
 from PySide6.QtCore import QObject, QTimer, Property, Signal, Slot
@@ -27,6 +28,35 @@ from zynqt.screens.pattern_menu import PatternMenu
 FOLLOW_IDLE = 2.5          # seconds
 FOLLOW_MARGIN_STEPS = 1
 FOLLOW_MARGIN_ROWS = 1
+
+
+def _fit_context_bars():
+    try:
+        return max(0, int(os.environ.get("ZYNTHIAN_QT_PATTERN_FIT_BARS", "4")))
+    except ValueError:
+        return 4
+
+
+# Fitting the loop region shows at least this many bars (a short region in its bar grid's block of them), also
+# the least the covered range shows around it: ZYNTHIAN_QT_PATTERN_FIT_BARS, lower for small screens (0: none,
+# the region and a step of margin)
+FIT_CONTEXT_BARS = _fit_context_bars()
+
+
+def context_span(start, end, steps, context, margin=1):
+    """The steps to show for a region [start, end) of a pattern of steps: the region and a step of margin, at
+    least context steps: the block of the grid of context-step blocks that holds the region, else (it
+    straddles two) the region centred; within the pattern. (first step, steps)"""
+    length = end - start
+    if 0 < context and context >= steps:
+        return 0, steps
+    if length + 2 * margin >= context:
+        first = max(0, start - margin)
+        return first, min(steps, end + margin) - first
+    block = (start // context) * context
+    first = block if end <= block + context else start - (context - length) // 2
+    first = max(0, min(first, steps - context))
+    return first, context
 
 
 def _span_plan(first, count, lo, hi, total, margin, max_count=None, prio=None):
@@ -169,6 +199,7 @@ class PatternEditor(QObject):
         self._play_pos = -1.0
         self._step_rate = 0.0
         self._play_len = 16.0
+        self._ghost = -1.0           # the global position (steps, not wrapped): where the unlooped pattern is
         self._play_ticks = -1
         self._play_still = 0         # polls without a position change while playing
         # The pattern's loop region (libzynseq, steps): (start, end, on); the pattern plays [start, end)
@@ -487,6 +518,7 @@ class PatternEditor(QObject):
             self._playhead = step
             self._playing = playing
             self._play_pos = start + ticks / cps
+            self._ghost = self.libseq.getSequenceElapsed(zs.scene, self.phrase, self.sequence) / cps
             self._step_rate = rate
             self._play_len = length or float(self.steps)
             self.playheadChanged.emit()
@@ -591,6 +623,9 @@ class PatternEditor(QObject):
         window (its steps and rows), as plan_view targets. Fitted to the loop (fitLoop): not the notes
         (the view stays on the region until the user scrolls or zooms)"""
         targets = [(self.loop_play_start(), self._loop[1] if self.is_looping() else self.steps, None)]
+        if self.context_steps() > 0:
+            first, count = self.loop_context()
+            targets.append((first, first + count, None))
         row_of = {k["note"]: i for i, k in enumerate(self.keymap)}
         for e in ([] if self._fitted else self._events):
             if e.val1_start in row_of:
@@ -622,17 +657,21 @@ class PatternEditor(QObject):
     def fitLoop(self):
         """The view zoomed and scrolled to the loop region (the whole pattern without one), a step of
         margin around it; the view then follows the region until the user scrolls or zooms"""
-        start, end, _ = self._loop
-        end = end or self.steps
-        if not self.hasLoopRegion:
-            start, end = 0, self.steps
-        margin = 1 if end - start < self.steps else 0
-        first = max(0, start - margin)
-        count = min(self.steps, end + margin) - first
+        first, count = self.loop_context()
         v = self._view or (0, count, 0, 16)
         self._fitted = True
         self._view = (first, count, v[2], v[3])
         self._request(self._view, True)
+
+    def context_steps(self):
+        """The least the fitted / covered view shows: FIT_CONTEXT_BARS bars"""
+        return FIT_CONTEXT_BARS * max(1, self.bpb) * max(1, self.stepsPerBeat)   # (0: none)
+
+    def loop_context(self):
+        """(first step, steps) a fit shows: the loop region (the whole pattern without one) in its context"""
+        if not self.hasLoopRegion:
+            return 0, self.steps
+        return context_span(self._loop[0], self._loop[1] or self.steps, self.steps, self.context_steps())
 
     def loop_play_start(self):
         """The first step played: the region's start while it loops, else 0"""
@@ -756,6 +795,18 @@ class PatternEditor(QObject):
     def stepRate(self):
         """Steps per second while the playhead moves, else 0"""
         return self._step_rate
+
+    @Property(float, notify=playheadChanged)
+    def ghostElapsed(self):
+        """The global position in steps, not wrapped (wrap it at the pattern's steps): where the pattern
+        would be had it played unlooped from its start, in sync with the transport; where expanding the loop
+        or turning it off lands (docs/qt-pattern-loop.md)"""
+        return self._ghost
+
+    @Property(bool, notify=playheadChanged)
+    def ghostShown(self):
+        """The ghost playhead: while playing a loop region"""
+        return self._playing and self.is_looping() and self._ghost >= 0
 
     @Property(float, notify=playheadChanged)
     def playLength(self):

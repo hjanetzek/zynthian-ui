@@ -55,6 +55,11 @@ class Libseq:
     def getTempo(self):
         return 120.0
 
+    elapsed = 0
+
+    def getSequenceElapsed(self, *seq):
+        return self.elapsed
+
     def getSequenceLength(self, *seq):
         return ((self.end or self.steps) - self.start if self.on else self.steps) * 480
 
@@ -182,6 +187,7 @@ def following(editor, monkeypatch):
     editor._touched = 0.0
     events = []
     monkeypatch.setattr(pated_mod, "note_events", lambda ls: list(events))
+    monkeypatch.setattr(pated_mod, "FIT_CONTEXT_BARS", 0)     # (the covered range without the fit context)
     editor._events = []
     return editor, events, seen
 
@@ -246,7 +252,7 @@ def test_fit_loop_and_following_a_region_set_elsewhere(following):
     editor, events, seen = following
     editor.setLoop(8, 16)
     editor.fitLoop()
-    assert seen[-1] == (7, 10, 60, 12, True)  # the region and a step either side
+    assert seen[-1] == (7, 10, 60, 12, True)  # the region and a step either side (no context here)
     editor.libseq.setPatternLoop(7, 20, 28)   # DrivenByMoss moves it: fitted, so the view follows
     editor.libseq.modified = True
     editor._poll()
@@ -285,3 +291,46 @@ def test_beyond_the_smallest_zoom_the_controllers_page_wins():
     assert plan(view, targets, 48, 128, limits=(64, 37)) is None
     # the page in view already: no jump
     assert plan((0, 45, 72, 37), targets, 48, 128, limits=(64, 37), prio=(24, 32, 98, 105)) is None
+
+
+def test_fit_keeps_four_bars_of_context():
+    span = pated_mod.context_span
+    ctx = 64                                  # 4 bars of 4/4 at 4 steps per beat
+    assert span(32, 48, 256, ctx) == (0, 64)        # bar 3: its 4-bar block (bars 1-4)
+    assert span(80, 96, 256, ctx) == (64, 64)       # bar 6: bars 5-8
+    assert span(56, 72, 256, ctx) == (32, 64)       # bars 4-5 straddle two blocks: centred
+    assert span(8, 16, 256, 0) == (7, 10)           # no context (0): the region and a step of margin
+    assert span(16, 112, 256, ctx) == (15, 98)      # longer than the context: the region and a step of margin
+    assert span(8, 16, 32, ctx) == (0, 32)          # a pattern shorter than the context: all of it
+    assert span(240, 256, 256, ctx) == (192, 64)    # the last bar: the last block
+
+
+def test_the_ghost_playhead_is_the_unlooped_position(following):
+    editor, events, seen = following
+    editor.setLoop(8, 16)
+    editor.libseq.position = 2 * 480          # 2 steps into the region: the playhead at step 10
+    editor.libseq.elapsed = 21 * 480          # 21 steps since the start: unlooped at step 21
+    editor._poll()
+    assert editor.playPosition == 10 and editor.ghostElapsed == 21 and editor.ghostShown
+    editor.toggleLoop()                       # loop off: no ghost (the real playhead is where it would be)
+    assert not editor.ghostShown
+
+
+def test_fit_and_cover_with_four_bars_of_context(editor):
+    """4 bars (the default) of a 16-bar pattern: a one-bar loop fits to its 4-bar block, the covered range
+    never shows less"""
+    seen = []
+    editor.viewRequested.connect(lambda *a: seen.append(a))
+    editor.libseq.steps = 256
+    editor.bpb = 4
+    editor.keymap = [{"note": n} for n in range(128)]
+    editor.setVisibleCells(32, 16, 60, 12)
+    editor._touched = 0.0
+    editor.setLoop(80, 96)                    # bar 6
+    editor.fitLoop()
+    assert seen[-1] == (64, 64, 60, 12, True)  # bars 5-8
+    editor.viewTouched()
+    editor._touched = 0.0
+    editor.setVisibleCells(80, 16, 60, 12)    # zoomed in on the bar
+    editor.coverView()
+    assert seen[-1][:2] == (63, 66)           # grown to the 4-bar block (and its margin)

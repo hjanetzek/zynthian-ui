@@ -6,10 +6,12 @@
 #   e.g. tools/zynctl.sh --host localhost --port 8390 chains   (compare VM 2242's websocket)
 #        tools/zynctl.sh --vm NAME chains   (an overlay VM, tools/vm_new.sh, Nura or Arch: its websocket
 #        port from NAME/vm.env, WS_PORT: Nura 8600+N, Arch 9000+N)
-#        tools/zynctl.sh --url ws://kick-duet.local:8080/zynws "CUIA BACK"   (a device: webconf's bridge)
+#        tools/zynctl.sh --url ws://kick-duet.local:8080/zynws BACK   (a device: webconf's bridge)
 # The UI websocket listens on localhost only (upstream d108c4a4a): --port reaches it on this machine and
 # in our VMs (ZYNTHIAN_UI_WS_BIND=0.0.0.0 there, docs/qemu-testing.md); a device through webconf's
 # /zynws bridge (Nura's webconf: port 8080; without --url/--port the client tries ws://HOST/zynws).
+# A step is the bare CUIA name (BACK, SCREEN_ADMIN, REBOOT:CONFIRM), not "CUIA BACK": a space makes it one
+# unknown CUIA name, which the Qt UI shows as "…: not in the Qt UI yet".
 # Steps and options: .claude/skills/zynthian-operator/SKILL.md, or tools/zynctl.sh -h.
 here=$(cd "$(dirname "$0")" && pwd)
 # "cuias" reads the CUIA list from this checkout (zynagent/zynagent_tools.py, upstream 314e5a050), not

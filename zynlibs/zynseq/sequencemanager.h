@@ -143,6 +143,17 @@ class SequenceManager {
     */
     void updateAllSequenceLengths();
 
+    /** @brief  A pattern's play region (its loop region) changed: each playing sequence that plays it keeps its
+                position in pattern time (docs/qt-pattern-loop.md "Changing the region while it plays")
+        @param  pattern The pattern (its new region already set, the sequences' lengths updated)
+        @param  oldStart The first step played before the change
+        @param  oldLength The length played before the change (clock cycles)
+        @note   The block of the pattern that holds a sequence's play position: a position still in the new region
+                goes on there (relocated for the region's new start); a position outside it goes to the region's
+                start at once. Call with the sequencer locked
+    */
+    void keepPatternTime(Pattern* pattern, uint32_t oldStart, uint32_t oldLength);
+
     /** @brief  Handle clock
         @param  nTime Offset since sequence tick epoch for this tick
         @param  pSchedule Pointer to the schedule to populate with events

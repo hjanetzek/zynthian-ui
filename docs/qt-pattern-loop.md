@@ -36,7 +36,27 @@ Decided (each with its reason; the issues log of seq-loop has them too):
 | the pattern shortened | the region's end is cut there; a start past the new end drops the region | the region stays within the pattern |
 | the length grown | a region up to the end grows with it, another stays | "to the end" is the common case |
 
-## API
+## Changing the region while it plays
+
+The play position stays in **pattern time**: a block of the pattern plays from the region's start,
+so the sequence's position is relative to it; a change of the region relocates each playing
+sequence that plays the pattern (`SequenceManager::keepPatternTime`, under the sequencer's lock,
+after the lengths are updated):
+
+| change | the play position (e.g. beat 10.6 of a looping bar 3, beats 8..11) |
+|---|---|
+| grown (e.g. to the whole pattern) | goes on past the old end (bar 4, ...), wraps at the new end |
+| loop off | the same: on to the pattern's end, then its start |
+| moved, the position still inside (e.g. to beats 10..13) | goes on (11, 12, 13), wraps at the new end |
+| shrunk or moved so the position is outside (e.g. to beats 8, 9, or bar 4) | the new region's start at once (the next JACK period) |
+| loop on while playing outside the region | the region's start at once |
+
+Why "at once" for a position outside: it can't go on there (a block only plays its region, a
+position before the region's start doesn't exist in it), and waiting for the old region's end
+would play a part the user just excluded. Before (found on the desktop, 2027-01-01): the position
+was kept relative to the old start, so a region grown from bar 3 played bar 4, then silence up to
+the new length, and the editor's playhead jumped to bar 1 at the change.
+
 
 libzynseq (`zynseq.h`), pattern by id, steps:
 
@@ -126,6 +146,6 @@ read back when the pattern is marked modified.
 ## Tests
 
 `tests/native/zynseq/test_pattern_loop.py` (playback, no stuck notes, loop off, locate, clamping,
-state), `tests/native/zynseq/test_record_ring.py` (recording and step entry into a region),
+state, the region changed while it plays), `tests/native/zynseq/test_record_ring.py` (recording and step entry into a region),
 `tests/unit/test_qt_pattern_loop.py` (the editor's model), `tests/dbm/test_clip.py`,
 `tests/dbm/test_launchpad.py` (the clip loop, the Clip Length view).

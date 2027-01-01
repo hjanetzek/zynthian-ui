@@ -185,6 +185,44 @@ void SequenceManager::removePattern(Sequence* pSequence, uint32_t track, uint32_
     pSequence->updateLength();
 }
 
+void SequenceManager::keepPatternTime(Pattern* pPattern, uint32_t nOldStart, uint32_t nOldLength) {
+    uint32_t nClocksPerStep = pPattern->getClocksPerStep();
+    uint32_t nNewStart = pPattern->getPlayStart() * nClocksPerStep;
+    uint32_t nNewEnd = pPattern->getPlayEnd() * nClocksPerStep;
+    for (auto scene: m_vScenes) {
+        for (auto phrase: scene) {
+            for (uint8_t nSeq = 0; nSeq < 16; ++nSeq) {
+                Sequence* pSequence = phrase->m_aChildSequences[nSeq];
+                if (!pSequence)
+                    continue;
+                uint8_t nState = pSequence->getPlayState();
+                if (nState != PLAYING && nState != STOPPING && nState != STOPPING_SYNC)
+                    continue;
+                uint32_t nPos = pSequence->getPlayPosition();
+                bool bDone = false;
+                for (size_t nTrack = 0; nTrack < pSequence->getTracks() && !bDone; ++nTrack) {
+                    Track* pTrack = pSequence->getTrack(nTrack);
+                    for (size_t nIndex = 0; pTrack && nIndex < pTrack->getPatterns(); ++nIndex) {
+                        if (pTrack->getPatternByIndex(nIndex) != pPattern)
+                            continue;
+                        uint32_t nBlock = pTrack->getPatternPositionByIndex(nIndex);
+                        if (nPos < nBlock || nPos >= nBlock + nOldLength)
+                            continue;
+                        // The pattern clock playing now, where it is in the new region
+                        uint32_t nClock = nOldStart * nClocksPerStep + (nPos - nBlock);
+                        if (nClock >= nNewStart && nClock < nNewEnd)
+                            pSequence->locate(nBlock + nClock - nNewStart);
+                        else
+                            pSequence->locate(nBlock);
+                        bDone = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
 void SequenceManager::updateAllSequenceLengths() {
     for (auto scene: m_vScenes) {
         for (auto phrase: scene) {

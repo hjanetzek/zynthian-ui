@@ -164,3 +164,70 @@ def test_a_sequence_block_is_as_long_as_the_region(pad, rig):
     got = ons(rig)
     assert [n for _, n in got] == [62, 63, 64, 65] * 2
     assert got[4][0] - got[0][0] == 16 * BEAT
+
+
+# --- a region changed while the pattern plays: the play position is kept in pattern time ---------------------
+
+def beats_of(rig, start_frame):
+    """The notes played from start_frame on, as beats of the pattern (note 60 + beat)"""
+    return [n - 60 for f, n in ons(rig) if f >= start_frame]
+
+
+def play_region_then(pad, rig, change, before=1.3, after=4.2):
+    """Play bar 3 (beats 8..11) as the loop region, change the region `before` seconds in (beat 8 + 2.6),
+    play `after` seconds more: the beats played after the change"""
+    pad.setPatternLoop(PATTERN, 32, 48)
+    pad.setPlayState(*SEQ0, STARTING)
+    rig.run(before)
+    t = rig.runner.frame_time
+    change()
+    rig.run(after)
+    pad.setPlayState(*SEQ0, STOPPED)
+    rig.run(0.2)
+    return beats_of(rig, t)
+
+
+def test_growing_the_region_while_playing_goes_on_past_the_old_end(pad, rig):
+    """Bar 3 looping, the region grown to the whole pattern in its third beat: bar 4 follows (beats 11..15),
+    then the pattern's start; not bar 1 at the old region's end, nor silence"""
+    got = play_region_then(pad, rig, lambda: pad.setPatternLoop(PATTERN, 0, 0))
+    assert got[:7] == [11, 12, 13, 14, 15, 0, 1]
+
+
+def test_loop_off_while_playing_goes_on_to_the_patterns_end(pad, rig):
+    got = play_region_then(pad, rig, lambda: pad.setPatternLoopOn(PATTERN, False))
+    assert got[:7] == [11, 12, 13, 14, 15, 0, 1]
+
+
+def test_a_region_moved_over_the_play_position_goes_on_there(pad, rig):
+    """Moved to beats 10..13 while at beat 10.6: inside, so it goes on (11, 12, 13) and wraps at the new end"""
+    got = play_region_then(pad, rig, lambda: pad.setPatternLoop(PATTERN, 40, 56))
+    assert got[:6] == [11, 12, 13, 10, 11, 12]
+
+
+@pytest.mark.parametrize("start, end, expect", [(32, 40, [8, 9, 8, 9]), (48, 64, [12, 13, 14, 15, 12])])
+def test_a_region_away_from_the_play_position_starts_at_once(pad, rig, start, end, expect):
+    """Shrunk (beats 8, 9) or moved (bar 4) so that the play position (beat 10.6) is outside: the new region's
+    start plays at once, not at the old region's end"""
+    t = []
+
+    def change():
+        t.append(rig.runner.frame_time)
+        pad.setPatternLoop(PATTERN, start, end)
+    got = play_region_then(pad, rig, change)
+    assert got[:len(expect)] == expect
+    first = next(f for f, n in ons(rig) if f >= t[0])
+    assert first - t[0] < 2 * 256 + 20                     # the next JACK period or so
+
+
+def test_loop_on_while_playing_outside_the_region_starts_it_at_once(pad, rig):
+    pad.setPatternLoop(PATTERN, 32, 48)
+    pad.setPatternLoopOn(PATTERN, False)
+    pad.setPlayState(*SEQ0, STARTING)
+    rig.run(1.3)                                          # beat 2.6
+    t = rig.runner.frame_time
+    pad.setPatternLoopOn(PATTERN, True)
+    rig.run(2.2)
+    pad.setPlayState(*SEQ0, STOPPED)
+    rig.run(0.2)
+    assert beats_of(rig, t)[:4] == [8, 9, 10, 11]

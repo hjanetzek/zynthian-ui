@@ -2644,11 +2644,17 @@ void setBeatsInPattern(uint32_t pattern, uint32_t beats) {
 
 static void setPatternLoopLocked(Pattern* pPattern, uint32_t start, uint32_t end, int on) {
     lockSeq(std::chrono::microseconds(10));
+    uint32_t nOldStart = pPattern->getPlayStart();
+    uint32_t nOldLength = pPattern->getPlayLength();
     pPattern->setLoop(start, end);
     if (on >= 0)
         pPattern->setLoopOn(on);
-    unlockSeq();
     g_seqMan.updateAllSequenceLengths(); // the pattern's blocks are as long as the region
+    // Playing: the position stays in pattern time (growing goes on past the old end, a position outside the
+    // new region goes to its start at once)
+    if (nOldStart != pPattern->getPlayStart() || nOldLength != pPattern->getPlayLength())
+        g_seqMan.keepPatternTime(pPattern, nOldStart, nOldLength);
+    unlockSeq();
     setPatternModified(pPattern, true, true);
     g_bDirty = true;
 }

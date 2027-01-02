@@ -701,3 +701,14 @@ def test_the_widget_is_off_unless_asked_for(engine, monkeypatch):
         assert eng.custom_gui_fpath.endswith("zyngui/zynthian_widget_norns.py")
     finally:
         eng.stop()
+
+
+def test_unit_tests_start_no_norns(tmp_path, monkeypatch):
+    """tests/conftest.py: without the engine fixture, starting norns fails in every test (as in CI, which
+    has no norns-run), also where norns is installed"""
+    monkeypatch.setattr(M.zynthian_engine_norns, "home_dir", str(tmp_path / "home"))
+    monkeypatch.setattr(M.zynthian_engine_norns, "instances", {})
+    with pytest.raises(RuntimeError, match="unit tests start no norns"):
+        M.zynthian_engine_norns(None)                   # (the engine starts norns when it's made)
+    with pytest.raises(RuntimeError, match="unit tests start no norns"):
+        M.zynthian_engine_norns.server_up({})

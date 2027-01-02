@@ -57,6 +57,30 @@ def _write_guard():
                     + "\n".join(f"  {event}: {path}" for event, path in new), pytrace=False)
 
 
+# --- No norns: unit tests start no norns-run (CI has none) -----------------------------
+NO_NORNS = ("unit tests start no norns (CI has no norns-run): build the engine through "
+            "tests/unit/test_norns_engine.py's engine fixture, which stubs its start")
+
+
+@pytest.fixture(autouse=True)
+def _no_norns(monkeypatch):
+    """The norns engine's process starts (its shared server, an instance) fail in every test, with or
+    without norns installed: a test that would start norns fails on a developer's machine as in CI.
+    The engine fixture replaces these stubs with its no-ops."""
+    try:
+        import importlib
+        nr = importlib.import_module("zyngine.zynthian_engine_norns")   # (the module: zyngine exports the class)
+    except Exception:
+        yield
+        return
+
+    def refuse(*_a, **_k):
+        raise RuntimeError(NO_NORNS)
+    monkeypatch.setattr(nr.zynthian_engine_norns, "server_up", classmethod(refuse))
+    monkeypatch.setattr(nr.zynthian_engine_norns, "start", refuse)
+    yield
+
+
 def pytest_sessionfinish(session, exitstatus):
     # Violations outside any test (collection, module import, session fixtures) fail the run too.
     if write_guard.VIOLATIONS and session.exitstatus == 0:

@@ -32,8 +32,9 @@ from zyngui import zynthian_cuia_list  # noqa: E402
 QT_PRIVATE = {"_ZYNSWITCH": "ZYNSWITCH", "_ZYNPOT": "ZYNPOT",
               "_ZYNPOT_PUSH": "ZYNSWITCH"}   # (a V5 knob's push down / up: part of ZYNSWITCH)
 # CUIAs only the Qt UI has (its screens Tk doesn't have: the arranger, off in Tk on tomita; "MPE
-# input here", docs/modulation.md)
-QT_ONLY = {"SCREEN_ARRANGER", "MPE_INPUT_HERE"}
+# input here", docs/modulation.md; the remote surface's chain mode, docs/remote-surface.md)
+QT_ONLY = {"SCREEN_ARRANGER", "MPE_INPUT_HERE", "CHAIN_MODE", "MODE_SHIFT", "CHAIN_ENC", "CHAIN_KEY", "ARC_RING",
+           "REMOTE_TOGGLE"}
 
 
 def class_cuia_methods(path, class_name):

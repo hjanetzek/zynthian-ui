@@ -422,10 +422,11 @@ class zynthian_ctrldev_base_dbm(zynthian_ctrldev_base):
         config_dir = self.get_config_dir()
         try:
             os.makedirs(config_dir, exist_ok=True)
-            bridge = ZynBridge(self.model, self.dbm_controller_id, config_dir, self.get_app_version(), midi_sink=self.send_midi,
-                               jack_note_client=self.jack_note_client)
+            bridge = self.bridge_class()(self.model, self.dbm_controller_id, config_dir, self.get_app_version(),
+                                         midi_sink=self.send_midi, jack_note_client=self.jack_note_client)
             # An in-process device: the core drives it
             bridge.device_transport = self.in_process
+            self.configure_bridge(bridge)
             bridge.start()
         except Exception as e:
             logging.error(f"[{self.__class__.__name__}] Can't start DrivenByMoss controller {self.dbm_controller_id}: {e}")
@@ -438,6 +439,13 @@ class zynthian_ctrldev_base_dbm(zynthian_ctrldev_base):
             self.pending_document = self.document
         logging.info(f"[{self.__class__.__name__}] Started DrivenByMoss controller {self.dbm_controller_id}")
         return True
+
+    def bridge_class(self):
+        """The bridge's class: ZynBridge (a virtual device's driver: one with its surface's callbacks)"""
+        return ZynBridge
+
+    def configure_bridge(self, bridge):
+        """The bridge before its start (a virtual device's driver: its device, a virtual note input)"""
 
     def stop_bridge(self):
         self.stop_jack_notes()

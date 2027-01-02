@@ -280,6 +280,18 @@ Window {
             source: "EaseChainView.qml"
         }
 
+        // A DrivenByMoss touch controller (zyn.touch, zynqt/touch_controllers.py): over the whole window,
+        // the bars included (the ease overlay hides meanwhile: one engine on the touchscreen)
+        Loader {
+            id: touchController
+            objectName: "touchController"
+            anchors.fill: parent
+            z: 110
+            active: zyn.touch.available && zyn.touch.shown
+            visible: active
+            source: "TouchControllerView.qml"
+        }
+
         // The current screen as a side sheet over the screen that opened it (layouts with sheets:
         // the options list). Its scrim, close button and swipe are BACK
         Sheet {

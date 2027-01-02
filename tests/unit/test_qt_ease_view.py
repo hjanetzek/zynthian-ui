@@ -288,3 +288,23 @@ def test_a_remote_surface_shows_the_grid_fullscreen_on_every_screen(view):
     ui.current_screen = "chain_control"
     v.refresh()
     assert v.shown and [v.bridge.settings[k] for k in parts] == [True] * 3
+
+
+def test_the_touch_controllers_are_in_the_ease_list_and_hide_the_overlay(view):
+    """A DrivenByMoss touch controller (zynqt/touch_controllers.py): an entry after the chain's modes in
+    the toggle's list; while it shows, the ease overlay doesn't (one engine on the touchscreen)"""
+    v, ui, cm, chains = view
+    toggled = []
+    ui.touch_controllers = SimpleNamespace(available=True, device=None, toggle=lambda: toggled.append(1))
+    cm.active = 1
+    v.toggle()
+    assert v.shown
+    ease = v.view_button()[0]
+    assert ease["hold"] is not None
+    ease["hold"]()
+    buttons = v.view_button()
+    assert buttons[0]["id"] == "ease" and buttons[-1]["id"] == "touch_push3"   # (after the chain's modes)
+    buttons[-1]["tap"]()
+    assert toggled == [1]
+    ui.touch_controllers.device = object()                      # (it shows)
+    assert not v.shown

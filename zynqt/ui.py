@@ -49,6 +49,7 @@ from zynqt.bar_actions import BarActions
 from zynqt.mpe_input import MpeInput
 from zynqt.ease_view import EaseView
 from zynqt.remote_feeds import RemoteFeeds
+from zynqt.touch_controllers import TouchControllers
 from zynqt.remote import RemoteLink, SHIFT as MODE_SHIFT, LOCAL_CUIAS as REMOTE_LOCAL_CUIAS
 from zynqt.keypad_leds import KeypadLeds, current_screen_switch, current_workflow
 from zynqt import layout as zynlayout
@@ -330,6 +331,9 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         self.currentScreenChanged.connect(self.ease_view.refresh)
         self.bridge.activeChainChanged.connect(self.ease_view.refresh)
         self.ease_view.changed.connect(self.bar_actions.refresh)
+        # DrivenByMoss touch controllers (zynqt/touch_controllers.py): offered in the ease toggle's list
+        self.touch_controllers = TouchControllers(self, self)
+        self.touch_controllers.changed.connect(self.ease_view.refresh)
         self._status_timer = QTimer(self, interval=200)
         self._status_timer.timeout.connect(self._poll_status)
         self._status_timer.start()
@@ -490,6 +494,7 @@ class ZynUI(QObject, zynthian_websocket_feedback):
         self.exit_flag = True
         # First: no zyncore callbacks into Python while shutting down
         self.hw_input.stop()
+        self.touch_controllers.stop()   # (its pads, then its driver)
         self.ease_view.close()      # (the norns surfaces' claims let go)
         self.remote_feeds.stop()
         self.remote_link.stop()
@@ -1011,6 +1016,11 @@ class ZynUI(QObject, zynthian_websocket_feedback):
     def ease(self):
         """The ease-mpe view of the active chain (zynqt.ease_view)"""
         return self.ease_view
+
+    @Property(QObject, constant=True)
+    def touch(self):
+        """The DrivenByMoss touch controllers (zynqt.touch_controllers)"""
+        return self.touch_controllers
 
     @Property(QObject, constant=True)
     def remote(self):

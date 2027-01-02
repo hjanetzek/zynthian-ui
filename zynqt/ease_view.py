@@ -275,6 +275,9 @@ class EaseView(QObject):
     def shown(self):
         """The overlay shows: on, on a screen with the toggle, for an active chain with a view; with a
         remote surface on every screen (fullscreen)"""
+        touch = getattr(self.ui, "touch_controllers", None)
+        if touch is not None and touch.device is not None:
+            return False            # (a touch controller shows: one engine on the touchscreen)
         return (self._fullscreen or (self._overlay and self.on_screen())) and self.offered()
 
     @Property(bool, notify=changed)
@@ -380,14 +383,22 @@ class EaseView(QObject):
             return []
         shown = self.shown
         modes = self.modes()
+        # (the DrivenByMoss touch controllers: controller views after the chain's modes)
+        touch = getattr(self.ui, "touch_controllers", None)
+        extra = []
+        if touch is not None and touch.available:
+            extra.append({"id": "touch_push3", "label": "Push 3", "lit": touch.device is not None,
+                          "title": "The touch Push 3 (DrivenByMoss)", "tap": touch.toggle})
+        listed = len(modes) > 1 or extra
         buttons = [{"id": "ease", "glyph": GLYPH, "lit": shown,
                     "title": "Hide the ease-mpe surface" if shown else "Show the ease-mpe surface",
-                    "tap": self.toggle, "hold": self.toggle_modes if len(modes) > 1 else None}]
-        if self._modes_open and len(modes) > 1:
+                    "tap": self.toggle, "hold": self.toggle_modes if listed else None}]
+        if self._modes_open and listed:
             current = self.mode()
-            for m in modes:
+            for m in (modes if len(modes) > 1 else []):
                 buttons.append({"id": "ease_" + m["id"], "label": m["label"], "lit": m["id"] == current,
                                 "title": f"ease-mpe: {m['label']}", "tap": lambda i=m["id"]: self.set_mode(i)})
+            buttons += extra
         return buttons
 
     @Slot()

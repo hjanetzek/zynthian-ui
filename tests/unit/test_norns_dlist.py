@@ -216,3 +216,42 @@ def test_image_at_its_place_in_user_coordinates_with_alpha():
     g = FitGraphics(384, 192)
     ND.render(ND.decode(data), g, 384, 192, fit="integer")
     assert g.argb == [(42, 66, 6, 6, 2, 2)]
+
+
+def test_text_info_overrides_pixel_font_text_but_not_rotated_text():
+    """A TEXT in one of norns' pixel fonts (norns.ttf: face 1) counts as a bitmap font; rotated text (a matrix
+    that turns) is drawn as norns drew it"""
+    glyphs = struct.pack("<Iff", 5, 2.0, 10.0)
+    text, fname = b"b", b"norns.ttf"
+    ttf = op(ND.OP_TEXT, struct.pack("<fIIII", 8.0, 0, 1, len(text), len(fname)) + glyphs + text + fname)
+    data = nd(op(ND.OP_LEVEL, u(15)), op(ND.OP_TEXT_INFO, text_info(2, 10, 8, 0, ND.OP_TEXT, 4, 6, "b")), ttf)
+    g = FitGraphics(384, 192)
+    ND.render(ND.decode(data), g, 384, 192, fit="integer", text_font="Theme Sans")
+    assert [t[2] for t in g.fitted] == ["b"] and len([it for it in g.items if it[0] == "text"]) == 1
+    mask = struct.pack("<4f2I", 10, 13, 1, 2, 1, 2) + bytes([255, 255]) + bytes(2)
+    turned = nd(op(ND.OP_MATRIX, f(0, -1, 1, 0, 0, 64)),
+                op(ND.OP_TEXT_INFO, text_info(10, 20, 8, 0, ND.OP_MASK, 6, 7, "ov")), op(ND.OP_MASK, mask))
+    g2 = FitGraphics(384, 192)
+    ND.render(ND.decode(turned), g2, 384, 192, fit="integer", text_font="Theme Sans")
+    assert g2.fitted == [] and "rect" in kinds(g2)
+
+
+def test_rotated_text_turns_its_glyphs_for_a_g_that_can():
+    """screen.rotate (a turning matrix): each glyph with the matrix's angle (supports_angle)"""
+    class TurnGraphics(Graphics):
+        supports_angle = True
+
+        def __init__(self, *a):
+            super().__init__(*a)
+            self.angles = []
+
+        def text(self, x, y, s, angle=0.0, **kw):
+            self.angles.append(round(angle))
+            return super().text(x, y, s, **kw)
+    glyphs = struct.pack("<Iff", 5, 0.0, 0.0)
+    text, fname = b"o", b"norns.ttf"
+    data = nd(op(ND.OP_MATRIX, f(0, 1, -1, 0, 123, 12)),
+              op(ND.OP_TEXT, struct.pack("<fIIII", 8.0, 0, 1, len(text), len(fname)) + glyphs + text + fname))
+    g = TurnGraphics(384, 192)
+    ND.render(ND.decode(data), g, 384, 192, fit="integer")
+    assert g.angles == [90]

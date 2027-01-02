@@ -420,6 +420,7 @@ class QtG:
     supports_aa = True              # (norns' screen.aa(0): no antialiasing on text and paths)
     supports_argb = True            # (IMAGEs with their alpha)
     supports_fit_width = True       # (text in another font, stretched to norns' measured width)
+    supports_angle = True           # (rotated text: screen.rotate)
 
     def __init__(self, p):
         self.p = p
@@ -461,7 +462,8 @@ class QtG:
         self.p.setBrush(Qt.NoBrush)
         self.p.drawPolyline(self._poly(points))
 
-    def text(self, x, y, s, color=None, anchor="baseline", px=None, family=None, aa=True, fit_width=None, **_):
+    def text(self, x, y, s, color=None, anchor="baseline", px=None, family=None, aa=True, fit_width=None, angle=0.0,
+             **_):
         self.items.append(None)
         f = QFont(family) if family else QFont()
         f.setPixelSize(max(1, int(round(px or 8))))
@@ -470,6 +472,13 @@ class QtG:
             f.setStyleStrategy(QFont.NoAntialias)
         self.p.setFont(f)
         self.p.setPen(self.colour(color))
+        if angle:
+            self.p.save()
+            self.p.translate(x, y)
+            self.p.rotate(angle)
+            self.p.drawText(QPointF(0, 0), str(s))
+            self.p.restore()
+            return
         if fit_width:
             # (another font than norns drew it with: stretched to the width norns measured, so layouts that
             # place by pixel still fit)

@@ -287,8 +287,9 @@ def render(dl, g, w, h, levels=None, fit="stretch", text_font=None):
     """Draws dl into Graphics g (node pixels, w x h). Returns the number of items added. norns' antialiasing
     (screen.aa: OP_ANTIALIAS, cairo's NONE off) goes to a g that says it takes it (supports_aa: aa=False on its
     text, polygon and polyline calls); others antialias as they do. text_font: a family for text norns drew
-    with a bitmap font (a MASK its TEXT_INFO describes): drawn from the info in that family, stretched to
-    norns' measured width (fit_width, for a g with supports_fit_width), the MASK skipped. IMAGEs (user
+    with a bitmap font (a MASK its TEXT_INFO describes, or a TEXT in one of its PIXEL_FONTS), upright: drawn
+    from the info in that family, stretched to norns' measured width (fit_width, for a g with
+    supports_fit_width), the MASK / TEXT skipped; rotated text as norns drew it. IMAGEs (user
     coordinates, with their alpha for a g with supports_argb: image_argb) at their place"""
     n0 = len(g.items)
     skip_next = False
@@ -327,7 +328,8 @@ def render(dl, g, w, h, levels=None, fit="stretch", text_font=None):
         else:
             subpaths[-1][0].append(p)
 
-    for op, f in dl.ops:
+    ops = dl.ops
+    for i, (op, f) in enumerate(ops):
         if skip_next:
             skip_next = False
             if op in (OP_TEXT, OP_MASK):
@@ -412,6 +414,10 @@ def render(dl, g, w, h, levels=None, fit="stretch", text_font=None):
             c = colour()
             pixel = aa_ok and fit == "integer" and os.path.basename(font or "") in PIXEL_FONTS
             text_aa = {"aa": False} if aa_ok and (pixel or not st["aa"]) else {}
+            # (rotated text, screen.rotate: each glyph turned with the matrix, for a g that turns text)
+            turn = math.degrees(math.atan2(st["m"][1], st["m"][0]))
+            if abs(turn) > 0.01 and getattr(g, "supports_angle", False):
+                text_aa = dict(text_aa, angle=turn)
             chars = [ch for ch in text if not ch.isspace()] if len(text) != len(glyphs) else list(text)
             if len(chars) == len(glyphs):
                 for (_idx, gx, gy), ch in zip(glyphs, chars):
@@ -445,7 +451,11 @@ def render(dl, g, w, h, levels=None, fit="stretch", text_font=None):
                     i = j
         elif op == OP_TEXT_INFO:
             x, y, size, _face, describes, _xb, _yb, tw, th, _adv, text = f
-            if (text_font and describes == OP_MASK and text.strip() and getattr(g, "supports_fit_width", False)
+            nxt = ops[i + 1] if i + 1 < len(ops) else (None, None)
+            # (bitmap fonts: a MASK, or a TEXT in one of norns' pixel fonts; not rotated or skewed text)
+            bitmap = describes == OP_MASK or (nxt[0] == OP_TEXT and os.path.basename(nxt[1][4] or "") in PIXEL_FONTS)
+            upright = abs(st["m"][1]) < 1e-6 and abs(st["m"][2]) < 1e-6
+            if (text_font and bitmap and upright and text.strip() and getattr(g, "supports_fit_width", False)
                     and tw > 0):
                 px = max(th, size * 0.8) * scale() * sy
                 dx, dy = dev((x, y))

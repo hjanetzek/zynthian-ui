@@ -29,6 +29,8 @@
 #include <string.h>  // provides memset
 #include <unistd.h>  // provides sleep
 #include <pthread.h> // multi-threading
+#include <semaphore.h> // routing thread wake-up
+#include <time.h>      // provides clock_gettime
 
 #include "mixer.h"
 #include <arpa/inet.h> // provides inet_pton
@@ -577,12 +579,8 @@ void print_dpm_info(uint8_t chan) {
         );
 }
 
-// Routing flags out of date: a connect callback came while removeStrip / removeSend held the lock
-volatile uint8_t g_routingStale = 0;
-
 // Update the strips' routed flags; call with the lock held
 static void updateRouting() {
-    g_routingStale = 0;
     for (uint8_t chan = 0; chan < MAX_CHANNELS; chan++) {
         if (g_channelStrips[chan] == NULL)
             continue;
@@ -597,27 +595,52 @@ static void updateRouting() {
     }
 }
 
-// Don't block here: pipewire-jack calls this with the client's process lock held (jack.locked-
-// process), so the process callback that removeStrip / removeSend wait for (holding the lock)
-// would never run. If the lock is taken, they update the routing after releasing it.
-void onJackConnect(jack_port_id_t source, jack_port_id_t dest, int connect, void* args) {
-    if (!g_running)
-        return;
-    if (pthread_mutex_trylock(&lock) != 0) {
-        g_routingStale = 1;
-        return;
+// Routing thread: updates the routed flags after connection changes, outside the JACK callbacks
+static pthread_t g_routingThread;
+static uint8_t g_routingThreadRunning = 0;
+static sem_t g_routingSem;
+
+// The update after a connection change may read the graph before the change: jack2 notifies before the
+// next cycle applies it (its graph queries wait for one period at most). So the flags are updated again once
+// no notification came for a few periods.
+static void* routingThread(void* args) {
+    uint8_t recheck = 0;
+    while (1) {
+        if (recheck) {
+            struct timespec ts;
+            clock_gettime(CLOCK_REALTIME, &ts);
+            long ns = 4 * 1000000000LL * g_buffersize / g_samplerate; // 4 periods
+            if (ns < 50000000)
+                ns = 50000000;
+            else if (ns > 500000000)
+                ns = 500000000;
+            ts.tv_sec += (ts.tv_nsec + ns) / 1000000000;
+            ts.tv_nsec = (ts.tv_nsec + ns) % 1000000000;
+            recheck = (sem_timedwait(&g_routingSem, &ts) == 0);
+        } else {
+            sem_wait(&g_routingSem);
+            recheck = 1;
+        }
+        if (!g_running)
+            break;
+        // One update for a burst of connection changes
+        while (sem_trywait(&g_routingSem) == 0)
+            ;
+        pthread_mutex_lock(&lock);
+        updateRouting();
+        pthread_mutex_unlock(&lock);
     }
-    updateRouting();
-    pthread_mutex_unlock(&lock);
+    return NULL;
 }
 
-// After removeStrip / removeSend released the lock
-static void updateStaleRouting() {
-    if (!g_routingStale)
-        return;
-    pthread_mutex_lock(&lock);
-    updateRouting();
-    pthread_mutex_unlock(&lock);
+// No graph queries or waits here: jack2 (1.9.22) graph queries (jack_port_connected, ...) sleep for a period
+// while a graph change is pending, so this notification thread stopped reading the server's notifications
+// (jackd blocked writing to it, the change never landed: deadlock, e.g. when many clients close at once),
+// and pipewire-jack calls this with the client's process lock held (jack.locked-process), so the process
+// callback that removeStrip / removeSend wait for (holding the lock) would never run.
+void onJackConnect(jack_port_id_t source, jack_port_id_t dest, int connect, void* args) {
+    if (g_running)
+        sem_post(&g_routingSem);
 }
 
 int onJackSamplerate(jack_nframes_t nSamplerate, void* arg) {
@@ -732,6 +755,11 @@ int init() {
 
     // Register the callbacks
     jack_set_process_callback(g_jackClient, onJackProcess, NULL);
+    sem_init(&g_routingSem, 0, 0);
+    if (pthread_create(&g_routingThread, NULL, routingThread, NULL) == 0)
+        g_routingThreadRunning = 1;
+    else
+        fprintf(stderr, "libzynmixer: Cannot start routing thread\n");
     jack_set_port_connect_callback(g_jackClient, onJackConnect, NULL);
     jack_set_sample_rate_callback(g_jackClient, onJackSamplerate, NULL);
     jack_set_buffer_size_callback(g_jackClient, onJackBuffersize, NULL);
@@ -768,6 +796,11 @@ void end() {
         usleep(1000);
 #endif
     g_running = 0;
+    if (g_routingThreadRunning) {
+        sem_post(&g_routingSem);
+        pthread_join(g_routingThread, NULL);
+        g_routingThreadRunning = 0;
+    }
 
     // Close links with jack server
     if (g_jackClient) {
@@ -1291,7 +1324,6 @@ int8_t removeStrip(uint8_t chan) {
     jack_port_unregister(g_jackClient, pstrip->outPortA);
     jack_port_unregister(g_jackClient, pstrip->outPortB);
     free(pstrip);
-    updateStaleRouting();
 
     return chan;
 }
@@ -1358,7 +1390,6 @@ uint8_t removeSend(uint8_t send) {
     jack_port_unregister(g_jackClient, pstrip->outPortA);
     jack_port_unregister(g_jackClient, pstrip->outPortB);
     free(pstrip);
-    updateStaleRouting();
     return 0;
 #endif
 }

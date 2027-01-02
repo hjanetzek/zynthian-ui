@@ -29,7 +29,8 @@ as polygons in the level's colour; levels 0-15 are norns' greys, or the colours 
 or {level: colour}). Text (TTF faces) is drawn glyph by glyph at norns' pens in the font file's
 family (register_fonts(): norns' resources; the Qt UI loads the files, Tk draws installed faces);
 MASKs (norns' bitmap fonts) as runs of their pixels, so they stay sharp at any size; BITMAPs as
-images. Blend modes other than over / source are drawn as over; antialiasing is the backend's."""
+images. Blend modes other than over / source are drawn as over; antialiasing is the backend's, norns'
+screen.aa(0) passed to one that takes it (supports_aa). fit="integer": a whole-number scale."""
 
 import math
 import os
@@ -40,6 +41,9 @@ FLAG_BITMAP = 1
 
 OP_SAVE, OP_RESTORE, OP_MATRIX, OP_CLEAR, OP_LEVEL = 0x01, 0x02, 0x03, 0x04, 0x05
 OP_LINE_WIDTH, OP_LINE_CAP, OP_LINE_JOIN, OP_MITER_LIMIT, OP_ANTIALIAS = 0x06, 0x07, 0x08, 0x09, 0x0A
+CAIRO_ANTIALIAS_NONE = 1            # (OP_ANTIALIAS: cairo's antialias mode; screen.aa(0) sets NONE)
+# norns' pixel fonts (drawn for whole pixels): at a whole-number scale (fit="integer") without antialiasing
+PIXEL_FONTS = ("norns.ttf", "basis33.ttf", "liquid.ttf", "Particle.ttf")
 OP_OPERATOR, OP_FONT = 0x0B, 0x0C
 OP_MOVE, OP_LINE, OP_CURVE, OP_ARC, OP_RECT, OP_CLOSE = 0x10, 0x11, 0x12, 0x13, 0x14, 0x15
 OP_STROKE, OP_FILL = 0x20, 0x21
@@ -234,10 +238,16 @@ def level_colours(levels=None):
 
 
 def fit_rect(dl, w, h, fit="stretch"):
+    """(x offset, y offset, x scale, y scale) of the list's canvas in w x h: "stretch" fills it, "aspect" keeps
+    the aspect, "integer" a whole-number scale on whole pixels (a canvas pixel n x n node pixels: pixel fonts
+    and lines land on the grid; "aspect" below 1)"""
     if dl.width <= 0 or dl.height <= 0:
         return 0.0, 0.0, 1.0, 1.0
     sx, sy = w / dl.width, h / dl.height
-    if fit == "aspect":
+    if fit == "integer" and min(sx, sy) >= 1:
+        s = float(math.floor(min(sx, sy)))
+        return float((w - dl.width * s) // 2), float((h - dl.height * s) // 2), s, s
+    if fit in ("aspect", "integer"):
         s = min(sx, sy)
         return (w - dl.width * s) / 2, (h - dl.height * s) / 2, s, s
     return 0.0, 0.0, sx, sy
@@ -264,14 +274,20 @@ def _premul_to_rgb(px, pw, ph):
 
 
 def render(dl, g, w, h, levels=None, fit="stretch"):
-    """Draws dl into Graphics g (node pixels, w x h). Returns the number of items added"""
+    """Draws dl into Graphics g (node pixels, w x h). Returns the number of items added. norns' antialiasing
+    (screen.aa: OP_ANTIALIAS, cairo's NONE off) goes to a g that says it takes it (supports_aa: aa=False on its
+    text, polygon and polyline calls); others antialias as they do"""
     n0 = len(g.items)
+    aa_ok = getattr(g, "supports_aa", False)
     cols = level_colours(levels)
     ox, oy, sx, sy = fit_rect(dl, w, h, fit)
     s = (sx * sy) ** 0.5
     full = (ox, oy, dl.width * sx, dl.height * sy)
     g.clip(*full)
-    st = {"level": 15, "lw": 1.0, "op": 2, "m": (1.0, 0.0, 0.0, 1.0, 0.0, 0.0), "face": 1, "size": 8.0}
+    st = {"level": 15, "lw": 1.0, "op": 2, "m": (1.0, 0.0, 0.0, 1.0, 0.0, 0.0), "face": 1, "size": 8.0, "aa": True}
+
+    def aa():
+        return {"aa": False} if aa_ok and not st["aa"] else {}
     stack = []
     subpaths = []                   # [[points], closed] in user coordinates
     cur = None                      # the current point (user)
@@ -343,11 +359,11 @@ def render(dl, g, w, h, levels=None, fit="stretch"):
                 if op == OP_FILL:
                     if len(pts) >= 3:
                         flat = [v for p in pts for v in dev(p)]
-                        g.polygon(flat, color=c, outline=None)
+                        g.polygon(flat, color=c, outline=None, **aa())
                 elif len(pts) >= 2:
                     seq = pts + [pts[0]] if closed else pts
                     flat = [v for p in seq for v in dev(p)]
-                    g.polyline(flat, color=c, width=max(1.0, st["lw"] * scale() * s))
+                    g.polyline(flat, color=c, width=max(1.0, st["lw"] * scale() * s), **aa())
             subpaths, cur = [], None
         elif op == OP_LEVEL:
             st["level"] = f[0]
@@ -359,6 +375,8 @@ def render(dl, g, w, h, levels=None, fit="stretch"):
             st["m"] = f
         elif op == OP_FONT:
             st["face"], st["size"] = f
+        elif op == OP_ANTIALIAS:
+            st["aa"] = f[0] != CAIRO_ANTIALIAS_NONE
         elif op == OP_CLEAR:
             g.rect(full[0], full[1], full[2], full[3], color=cols[0])
             st["op"] = 2
@@ -374,21 +392,29 @@ def render(dl, g, w, h, levels=None, fit="stretch"):
                 continue
             family = font_family(font)
             c = colour()
+            pixel = aa_ok and fit == "integer" and os.path.basename(font or "") in PIXEL_FONTS
+
+            def aa():
+                return {"aa": False} if aa_ok and (pixel or not st["aa"]) else {}
             chars = [ch for ch in text if not ch.isspace()] if len(text) != len(glyphs) else list(text)
             if len(chars) == len(glyphs):
                 for (_idx, gx, gy), ch in zip(glyphs, chars):
                     if not ch.isspace():
                         x, y = dev((gx, gy))
-                        g.text(x, y, ch, color=c, anchor="baseline", px=px, family=family)
+                        g.text(x, y, ch, color=c, anchor="baseline", px=px, family=family, **aa())
             else:                   # (glyphs and characters don't pair: the text from the first pen)
                 x, y = dev((glyphs[0][1], glyphs[0][2]))
-                g.text(x, y, text, color=c, anchor="baseline", px=px, family=family)
+                g.text(x, y, text, color=c, anchor="baseline", px=px, family=family, **aa())
         elif op == OP_MASK:
             x, y, ww, hh, pw, ph, alpha = f
             if pw <= 0 or ph <= 0 or pw > 1024 or ph > 1024:
                 continue
             c = colour()
             cw, ch = ww / pw * sx, hh / ph * sy
+            # (a whole-number scale: the glyph on whole node pixels; norns places glyphs at half pixels,
+            # which between node pixels blend into soft edges)
+            snap = round if fit == "integer" else (lambda v: v)
+            x0, y0 = snap(ox + x * sx), snap(oy + y * sy)
             for row in range(ph):
                 line = alpha[row * pw:(row + 1) * pw]
                 i = 0
@@ -399,14 +425,14 @@ def render(dl, g, w, h, levels=None, fit="stretch"):
                     j = i + 1
                     while j < pw and line[j] >= 96:
                         j += 1
-                    g.rect(ox + x * sx + i * cw, oy + y * sy + row * ch, (j - i) * cw, ch, color=c)
+                    g.rect(x0 + i * cw, y0 + row * ch, (j - i) * cw, ch, color=c)
                     i = j
         elif op == OP_BITMAP:
             x, y, ww, hh, pw, ph, fmt, px = f
             if fmt != 1 or pw <= 0 or ph <= 0 or pw > 4096 or ph > 4096:
                 continue
             g.image_rgb(ox + x * sx, oy + y * sy, ww * sx, hh * sy, _premul_to_rgb(px, pw, ph), pw, ph)
-        # LINE_CAP, LINE_JOIN, MITER_LIMIT, ANTIALIAS: the backend's
+        # LINE_CAP, LINE_JOIN, MITER_LIMIT: the backend's
     g.clip()
     return len(g.items) - n0
 

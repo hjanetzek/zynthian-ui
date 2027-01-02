@@ -30,9 +30,8 @@ from zyngui import zynthian_norns_dlist as ndl
 ENV = "ZYNTHIAN_REMOTE_HOST"
 DEFAULT_PORT = 8370
 STREAMS = ("screen_state", "chain_screen", "arc_state")
-# a chain mode's pages (S3 + select cycles them): its screen maximized, the screen with the arc's rings
-# around it, the rings large
-PAGES = ("screen", "screen+arc", "arc")
+# a chain mode's pages (S3 + select cycles them): its screen maximized, the arc's rings large
+PAGES = ("screen", "arc")
 # the faces display lists name ("ND" format: norns' fonts, where the norns package puts them)
 DLIST_FONTS = "/usr/share/norns/resources"
 TOGGLE = "remote_toggle"
@@ -418,6 +417,8 @@ class RemoteLink(QObject):
 class QtG:
     """The drawing calls zynthian_norns_dlist.render makes (uniwidgets' Graphics subset) on a QPainter"""
 
+    supports_aa = True              # (norns' screen.aa(0): no antialiasing on text and paths)
+
     def __init__(self, p):
         self.p = p
         self.items = []             # (render counts what it drew by this list's length: one entry a call)
@@ -441,29 +442,39 @@ class QtG:
         pts = [float(v) for v in points]
         return QPolygonF([QPointF(pts[i], pts[i + 1]) for i in range(0, len(pts) - 1, 2)])
 
-    def polygon(self, points, color=None, outline=None, **_):
+    def _aa(self, on):
+        self.p.setRenderHint(QPainter.Antialiasing, on)
+
+    def polygon(self, points, color=None, outline=None, aa=True, **_):
         self.items.append(None)
+        self._aa(aa)
         self.p.setPen(Qt.NoPen)
         self.p.setBrush(QBrush(self.colour(color)))
         self.p.drawPolygon(self._poly(points))
 
-    def polyline(self, points, color=None, width=1, **_):
+    def polyline(self, points, color=None, width=1, aa=True, **_):
         self.items.append(None)
+        self._aa(aa)
         self.p.setPen(QPen(self.colour(color), float(width)))
         self.p.setBrush(Qt.NoBrush)
         self.p.drawPolyline(self._poly(points))
 
-    def text(self, x, y, s, color=None, anchor="baseline", px=None, family=None, **_):
+    def text(self, x, y, s, color=None, anchor="baseline", px=None, family=None, aa=True, **_):
         self.items.append(None)
         f = QFont(family) if family else QFont()
         f.setPixelSize(max(1, int(round(px or 8))))
+        f.setHintingPreference(QFont.PreferFullHinting)
+        if not aa:
+            f.setStyleStrategy(QFont.NoAntialias)
         self.p.setFont(f)
         self.p.setPen(self.colour(color))
         self.p.drawText(QPointF(x, y), str(s))
 
     def image_rgb(self, x, y, w, h, data, pw, ph):
+        """(nearest neighbour: norns' pixels as blocks, not smoothed; a screen that comes as a bitmap too)"""
         self.items.append(None)
         img = QImage(bytes(data), int(pw), int(ph), int(pw) * 3, QImage.Format_RGB888)
+        self.p.setRenderHint(QPainter.SmoothPixmapTransform, False)
         self.p.drawImage(QRectF(x, y, w, h), img)
 
 
@@ -497,7 +508,8 @@ class ChainScreenItem(QQuickPaintedItem):
         if dl is None:
             return
         p.setRenderHint(QPainter.Antialiasing, True)
-        ndl.render(dl, QtG(p), w, h, fit="aspect")
+        # (a whole-number scale: norns' pixels n x n display pixels, its pixel fonts on the grid)
+        ndl.render(dl, QtG(p), w, h, fit="integer")
 
 
 class ArcRingItem(QQuickPaintedItem):

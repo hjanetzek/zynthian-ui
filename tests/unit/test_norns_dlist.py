@@ -122,3 +122,48 @@ def test_text_per_glyph_with_the_font_files_family(tmp_path, monkeypatch):
     assert len(texts) == 2
     assert all(style(t).get("family") == fam for t in texts)
     assert ND.font_family("test.ttf") == fam
+
+
+def test_integer_fit_puts_canvas_pixels_on_the_grid():
+    """fit="integer": the largest whole-number scale, offsets on whole pixels (a norns pixel n x n node pixels:
+    pixel fonts land on the grid); below 1 as "aspect\""""
+    dl = ND.decode(nd())
+    assert ND.fit_rect(dl, 470, 290, "integer") == (43.0, 49.0, 3.0, 3.0)      # (3.67 / 4.53 -> 3)
+    assert ND.fit_rect(dl, 470, 290, "aspect")[2] == pytest.approx(470 / 128)
+    assert ND.fit_rect(dl, 100, 40, "integer")[2] == pytest.approx(40 / 64)    # (below 1: as aspect)
+
+
+class AaGraphics(Graphics):
+    """A Graphics that takes norns' antialiasing (as zynqt.remote's QtG): records the aa it got"""
+    supports_aa = True
+
+    def __init__(self, *a):
+        super().__init__(*a)
+        self.aa = []
+
+    def polygon(self, points, aa=True, **kw):
+        self.aa.append(aa)
+        return super().polygon(points, **kw)
+
+
+def test_screen_aa_off_reaches_a_graphics_that_takes_it():
+    """screen.aa(0) (OP_ANTIALIAS: cairo's NONE) -> aa=False on the following drawing calls of a g with
+    supports_aa; a plain g gets no aa argument"""
+    data = nd(op(ND.OP_LEVEL, u(15)), op(ND.OP_RECT, f(1, 1, 4, 4)), op(ND.OP_FILL),
+              op(ND.OP_ANTIALIAS, u(ND.CAIRO_ANTIALIAS_NONE)), op(ND.OP_RECT, f(10, 1, 4, 4)), op(ND.OP_FILL))
+    g = AaGraphics(256, 128)
+    ND.render(ND.decode(data), g, 256, 128)
+    assert g.aa == [True, False]
+    plain = Graphics(256, 128)
+    ND.render(ND.decode(data), plain, 256, 128)           # (no aa argument: no TypeError)
+    assert kinds(plain).count("polygon") == 2
+
+
+def test_integer_fit_snaps_masks_to_whole_pixels():
+    """A glyph mask at a half pixel (as norns places them): at a whole-number scale on whole node pixels"""
+    mask = struct.pack("<4f2I", 10.5, 20.5, 2, 1, 2, 1) + bytes([255, 255]) + bytes(2)
+    data = nd(op(ND.OP_LEVEL, u(15)), op(ND.OP_MASK, mask))
+    g = Graphics(384, 192)
+    ND.render(ND.decode(data), g, 384, 192, fit="integer")
+    [r] = [it for it in g.items if it[0] == "rect"]
+    assert all(float(v).is_integer() for v in r[1])

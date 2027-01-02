@@ -684,3 +684,19 @@ def test_a_state_restore_keeps_the_running_script(engine, tmp_path):
     proc.set_state_flag = False
     assert eng.set_preset(proc, preset)                 # (picked again by hand: loads, its defaults)
     assert sent[-1] == 'norns.script.load("/home/we/dust/code/awake/awake.lua")'
+
+
+def test_the_widget_is_off_unless_asked_for(monkeypatch):
+    """ease-mpe's norns surface shows norns: the widget (chain control) only with ZYNTHIAN_NORNS_WIDGET=1"""
+    monkeypatch.delenv("ZYNTHIAN_NORNS_WIDGET", raising=False)
+    eng = M.zynthian_engine_norns(None)
+    try:
+        assert not getattr(eng, "custom_gui_fpath", None)
+    finally:
+        eng.stop()
+    monkeypatch.setenv("ZYNTHIAN_NORNS_WIDGET", "1")
+    eng = M.zynthian_engine_norns(None)
+    try:
+        assert eng.custom_gui_fpath.endswith("zyngui/zynthian_widget_norns.py")
+    finally:
+        eng.stop()

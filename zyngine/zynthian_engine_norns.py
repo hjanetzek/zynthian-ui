@@ -16,7 +16,8 @@
 #
 # ******************************************************************************
 """norns as an engine: norns-run (norns' Linux port, its launcher) started headless, its scripts as
-presets, its screen, keys and encoders in the widget (zyngui/zynthian_widget_norns.py).
+presets, its screen, keys and encoders in ease-mpe's norns surface (the widget, zyngui/zynthian_widget_norns.py,
+only with ZYNTHIAN_NORNS_WIDGET=1).
 
 norns-run runs in the foreground until it gets SIGTERM; it needs the running JACK server and doesn't
 connect anything itself (NORNS_AUTOCONNECT=0): the chain's audio is its instance's crone
@@ -189,7 +190,10 @@ class zynthian_engine_norns(zynthian_engine):
         self.show_favs_bank = False
 
         self.osc_target_port = self.OSC_PORT + 10 * n
-        self.custom_gui_fpath = f"{self.ui_dir}/zyngui/zynthian_widget_norns.py"
+        # The norns widget (its screen, keys and encoders in chain control) is off: ease-mpe's norns
+        # surface shows and plays it (the top bar's ease toggle); ZYNTHIAN_NORNS_WIDGET=1 turns it on again
+        if os.environ.get("ZYNTHIAN_NORNS_WIDGET", "") == "1":
+            self.custom_gui_fpath = f"{self.ui_dir}/zyngui/zynthian_widget_norns.py"
 
         self.command = f"{self.PROGRAM} --instance"
         self.command_env.update({

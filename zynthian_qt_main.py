@@ -264,6 +264,11 @@ def mark_first_frame(window):
         if done:
             return
         done.append(True)
+        # Once: a Python slot on every frame makes the render thread wait for the GIL each time
+        try:
+            window.frameSwapped.disconnect(swapped)
+        except (RuntimeError, TypeError):
+            pass
         if os.environ.get("ZYNTHIAN_QT_TIMING") == "1":
             logging.warning(f"QML TIMING first frame at process +{since_start():.2f} s")
         try:
@@ -396,13 +401,20 @@ class QmlFrontend:
             self.audit = None
         self.filters = []
         engine.destroyed.connect(lambda *_: QTimer.singleShot(0, then))
+        self.disconnect_render_slots(engine)
         for root in engine.rootObjects():
-            try:
-                root.frameSwapped.disconnect()   # the Python slots (mark_first_frame, timing)
-            except (RuntimeError, TypeError):
-                pass
             root.deleteLater()
         engine.deleteLater()
+
+    def disconnect_render_slots(self, engine=None):
+        """Disconnect the Python slots the render thread calls (frameSwapped: mark_first_frame,
+        timing), before this thread waits for it while holding the GIL"""
+        engine = engine or self.engine
+        for root in engine.rootObjects() if engine is not None else []:
+            try:
+                root.frameSwapped.disconnect()
+            except (RuntimeError, TypeError):
+                pass
 
     def switch_theme(self, theme_name, done=None):
         """Replace the QML UI with one in theme_name, then call done(); on a QML error the UI

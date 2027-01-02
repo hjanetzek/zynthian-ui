@@ -470,7 +470,13 @@ class ZynUI(QObject, zynthian_websocket_feedback):
 
     def _do_exit(self):
         self.shutdown(save_state=True)
-        QGuiApplication.quit()
+        if self.frontend is not None:
+            self.frontend.disconnect_render_slots()
+        # exit(), not quit(): quit() first closes the windows, and hiding a QQuickWindow waits for
+        # its render thread while this thread holds the GIL (PySide keeps it in quit()); a render
+        # thread waiting for the GIL for a Python slot hung it for good (2027-01-02, RESTART_UI with
+        # a norns chain). The windows go with the process (zynthian_qt_main.py: os._exit).
+        QGuiApplication.exit(self.exit_code)
 
     def shutdown(self, save_state=True):
         """Stop the backend: hardware input, OSC, the state manager (its engines and JACK
@@ -3598,8 +3604,8 @@ class WindowCloseFilter(QObject):
     WM_DELETE_WINDOW, Wayland xdg_toplevel close) exits zynthian as Admin > Exit does (101: the last state saved, the engines
     stopped). Qt's quit on the last window closed ended the event loop without ZynUI.shutdown
     (exit status 0, the last state of the previous exit loaded at the next start). The window
-    stays open until the application quits: QGuiApplication.quit asks the windows to close and
-    stops quitting if one refuses, so once zynthian exits (exit_flag) the close goes through."""
+    stays open until the process ends (ZynUI._do_exit ends the event loop with exit(), which closes
+    no window); once zynthian exits (exit_flag) a close goes through."""
 
     def __init__(self, ui, parent=None):
         super().__init__(parent)

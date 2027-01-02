@@ -100,7 +100,10 @@ chains keep them, the MIDI devices as zynautoconnect found them) and doesn't tak
 lock; it is bounded all the same. Log lines: `JACK stall:` (ERROR). The exit, too, is bounded: stopping the state
 manager (its engines and JACK clients) may take 25 s (`ZYNTHIAN_SHUTDOWN_TIMEOUT`, 0 = no limit,
 below the launcher's `ZYNTHIAN_STOP_TIMEOUT` of 30 s); past that zynthian logs the stacks of its
-threads and leaves with the exit code asked for (RESTART_UI restarts, Exit ends).
+threads and leaves with the exit code asked for (RESTART_UI restarts, Exit ends). The Qt UI ends
+its event loop with `QGuiApplication.exit()`, not `quit()`: quit() closes the windows first, and hiding a
+QQuickWindow waits for its render thread, which may wait for the GIL for a Python slot
+(frameSwapped, painted items): RESTART_UI hung for good (2027-01-02, with a norns chain).
 
 **Screen scaling keys** (Qt UI): Ctrl+Plus (or Ctrl+=, the keypad's +) and Ctrl+Minus make the
 whole UI a step larger or smaller, laid out again as on a screen with larger or smaller pixels;

@@ -1,6 +1,7 @@
 """Closing the Qt UI's window exits as Admin > Exit (WindowCloseFilter: ZynUI.exit(101), so
-shutdown saves the last state); QGuiApplication.quit then closes the window and ends the event
-loop. The last state: shutdown saves it with the exit code as the reason, a start only loads it
+shutdown saves the last state); QGuiApplication.exit then ends the event loop and leaves the
+window as it is (quit() would close it first: hiding it waits for the render thread, with the GIL
+held). The last state: shutdown saves it with the exit code as the reason, a start only loads it
 (ZynUI._start_task never saves)."""
 
 import os
@@ -36,7 +37,7 @@ WINDOW_SCRIPT = textwrap.dedent("""
         def exit(self, code, reason=None):
             self.codes.append(code)
             self.exit_flag = True
-            QTimer.singleShot(0, QGuiApplication.quit)   # as ZynUI._do_exit after shutdown
+            QTimer.singleShot(0, lambda: QGuiApplication.exit(0))   # as ZynUI._do_exit after shutdown
 
     ui = FakeUI()
     win = QWindow()
@@ -51,14 +52,13 @@ WINDOW_SCRIPT = textwrap.dedent("""
 """)
 
 
-def test_window_close_exits_101_and_quit_ends_the_loop():
+def test_window_close_exits_101_and_exit_ends_the_loop():
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen", PYTHONPATH=ROOT)
     out = subprocess.run([sys.executable, "-c", WINDOW_SCRIPT], cwd=ROOT, env=env,
                          capture_output=True, text=True, timeout=60)
     assert "TIMEOUT" not in out.stdout, out.stdout + out.stderr
-    # Refused (the window stays until the quit), one exit with 101, and quit() closed the window
-    # (exit_flag set: the filter lets it through) and ended exec with 0
-    assert "first close False codes [101] exec 0 visible False" in out.stdout, out.stdout + out.stderr
+    # Refused (the window stays), one exit with 101, exec ended with 0 and no window closed
+    assert "first close False codes [101] exec 0 visible True" in out.stdout, out.stdout + out.stderr
 
 
 def _event(kind):

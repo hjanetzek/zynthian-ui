@@ -751,12 +751,26 @@ class zynthian_engine_norns(zynthian_engine):
         rel = os.path.relpath(path, self.home_dir)
         return path if rel.startswith("..") else f"/home/we/{rel}"
 
+    def script_runs(self, path):
+        """norns runs this script now (its SCRP block: any state but none)"""
+        running = self.shm.read_script() if self.shm.ready() else None
+        return running is not None and (running["path"] == self.norns_path(path) or running["real_path"] == path)
+
     def set_preset(self, processor, preset, preload=False):
         """The script itself (loaded again: its defaults) or one of its PSETs (params:read once it
-        runs), at once when norns is ready, else as soon as it is (poll)"""
+        runs), at once when norns is ready, else as soon as it is (poll). In a state restore (a ZS3 or a
+        snapshot: processor.set_state_flag) of the script that runs already: nothing loaded nor read, the
+        restore's own values follow (set_processor_state, the controllers): a ZS3 switches values, it
+        doesn't start the script again"""
         path = preset[0]
+        script = (getattr(processor, "eng_info", None) or {}).get("PRESET") or self.script
+        target = script if path.endswith(self.PSET) else path
+        if getattr(processor, "set_state_flag", False) and target and target == self.script and self.script_runs(target):
+            if path.endswith(self.PSET):
+                self.pset = preset[3] if isinstance(preset[3], int) else None
+                self.pset_sent = (self.shm.instance_id, self.script, self.pset)   # (its values come with the restore)
+            return True
         if path.endswith(self.PSET):
-            script = (processor.eng_info or {}).get("PRESET") or self.script
             if script != self.script:
                 self.script, self.script_sent = script, None
             self.pset = preset[3] if isinstance(preset[3], int) else None
@@ -767,8 +781,7 @@ class zynthian_engine_norns(zynthian_engine):
         self.script = path
         self.pset = None
         self.script_sent = None
-        running = self.shm.read_script() if self.shm.ready() else None
-        if running is not None and (running["path"] == self.norns_path(path) or running["real_path"] == path):
+        if self.script_runs(path):
             self.lua(f'norns.script.load("{self.lua_str(self.norns_path(path))}")')    # (again: its defaults)
             self.script_sent = (self.shm.instance_id, path)
         self.load_script()

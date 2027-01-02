@@ -656,3 +656,31 @@ def test_no_norns_chain_beyond_the_limit(engine, monkeypatch):
     monkeypatch.setenv("ZYNTHIAN_NORNS_MAX", "1")
     with pytest.raises(RuntimeError, match="all 1 norns instances are in use"):
         M.zynthian_engine_norns(None)
+
+
+def test_a_state_restore_keeps_the_running_script(engine, tmp_path):
+    """A ZS3 (or snapshot) restores the processor with set_preset(its preset) first: for the script that
+    runs already nothing is loaded (norns.script.load would start it again, its defaults) nor read (a
+    PSET: params:read); its values come with the restore. Picked by hand it loads again as before"""
+    eng, proc, fake = engine
+    code = tmp_path / "home" / "dust" / "code"
+    (code / "awake").mkdir(parents=True)
+    (code / "awake" / "awake.lua").write_text("")
+    path = str(code / "awake" / "awake.lua")
+    sent = []
+    eng.lua = lambda c: (sent.append(c) if not c.startswith("params:set(\"clock_source\"") else None) or True
+    fake.set_state(1)
+    poll(eng)
+    preset = [path, 0, "awake", "awake.lua"]
+    assert eng.set_preset(proc, preset)                  # (a pick: loads it)
+    fake.script(2, "/home/we/dust/code/awake/awake.lua")
+    poll(eng)
+    n = len(sent)
+    proc.set_state_flag = True                          # (processor.set_state: a ZS3)
+    assert eng.set_preset(proc, preset)
+    assert eng.set_preset(proc, [path.replace("awake.lua", "awake-01.pset"), 0, "one", 1])
+    poll(eng)
+    assert len(sent) == n                               # (no load, no params:read)
+    proc.set_state_flag = False
+    assert eng.set_preset(proc, preset)                 # (picked again by hand: loads, its defaults)
+    assert sent[-1] == 'norns.script.load("/home/we/dust/code/awake/awake.lua")'

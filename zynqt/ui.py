@@ -25,7 +25,7 @@ import zynconf
 from zyngine import zynthian_lv2
 from zyngine.zynthian_signal_manager import zynsigman
 from zyngine.zynthian_state_manager import zynthian_state_manager
-from zyngine.zynthian_jack_watchdog import ShutdownDeadline
+from zyngine.zynthian_jack_watchdog import ShutdownDeadline, exit_backstop
 from zyngui import zynthian_gui_config, zynthian_admin_settings, zynthian_help, zynthian_power_control, zynthian_wiring
 from zyngui import zynthian_ui_scale
 from zyngui.zynthian_websocket import zynthian_websocket_feedback
@@ -470,6 +470,8 @@ class ZynUI(QObject, zynthian_websocket_feedback):
 
     def _do_exit(self):
         self.shutdown(save_state=True)
+        # Bounded: the exit code once the state is saved, also if the event loop doesn't end
+        exit_backstop(self.exit_code)
         if self.frontend is not None:
             self.frontend.disconnect_render_slots()
         # exit(), not quit(): quit() first closes the windows, and hiding a QQuickWindow waits for

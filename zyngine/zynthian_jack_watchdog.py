@@ -47,11 +47,14 @@ zynthian against the same server ran fine.
   goes to Python and to the autoconnect lock's waits, not into JACK.
 - ShutdownDeadline: the stop of the state manager (its JACK clients) in a bounded time; past it,
   the stacks to the log and os._exit with the exit code asked for.
+- exit_backstop: the end of the Qt event loop after the shutdown in a bounded time, also while the
+  GUI thread holds the GIL in a Qt call that doesn't return (no Python thread runs then).
 """
 
 import os
 import sys
 import time
+import ctypes
 import logging
 import threading
 import faulthandler
@@ -72,6 +75,8 @@ REPEAT_SECONDS = 300
 SAVE_SECONDS = 15
 # RESTART_UI's exit code: the launcher starts zynthian again (desktop/zynthian_desktop.sh)
 RESTART_EXIT_CODE = 102
+# Seconds the Qt event loop may take to end after the shutdown (ZYNTHIAN_QUIT_TIMEOUT, 0 = no limit)
+QUIT_SECONDS = 5
 
 U32 = 1 << 32
 
@@ -439,3 +444,83 @@ class ShutdownDeadline:
         except Exception:
             pass
         self.exit_func(self.code)
+
+
+class _Sigval(ctypes.Union):
+    _fields_ = [("sival_int", ctypes.c_int), ("sival_ptr", ctypes.c_void_p)]
+
+
+class _Sigevent(ctypes.Structure):
+    """struct sigevent for SIGEV_THREAD (glibc and musl), padded beyond its 64 bytes"""
+    _fields_ = [("sigev_value", _Sigval), ("sigev_signo", ctypes.c_int), ("sigev_notify", ctypes.c_int),
+                ("sigev_notify_function", ctypes.c_void_p), ("sigev_notify_attributes", ctypes.c_void_p),
+                ("_pad", ctypes.c_byte * 64)]
+
+
+class _Timespec(ctypes.Structure):
+    _fields_ = [("tv_sec", ctypes.c_long), ("tv_nsec", ctypes.c_long)]
+
+
+class _Itimerspec(ctypes.Structure):
+    _fields_ = [("it_interval", _Timespec), ("it_value", _Timespec)]
+
+
+_SIGEV_THREAD = 2
+_CLOCK_MONOTONIC = 1
+_backstop_timers = []   # the timer_t of each armed timer (never deleted: the process ends)
+
+
+def native_exit_after(seconds, code):
+    """_exit(code) after seconds from a POSIX timer's own thread (timer_create with SIGEV_THREAD and
+    libc's _exit as the notify function, code as its argument): no Python, no GIL; it fires even
+    while the thread holding the GIL hangs in C++. Nothing is flushed."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    sev = _Sigevent()
+    sev.sigev_notify = _SIGEV_THREAD
+    sev.sigev_value.sival_int = code
+    sev.sigev_notify_function = ctypes.cast(libc._exit, ctypes.c_void_p).value
+    timer = ctypes.c_void_p()
+    if libc.timer_create(_CLOCK_MONOTONIC, ctypes.byref(sev), ctypes.byref(timer)) != 0:
+        raise OSError(ctypes.get_errno(), "timer_create")
+    spec = _Itimerspec()
+    spec.it_value.tv_sec = int(seconds)
+    spec.it_value.tv_nsec = int((seconds - int(seconds)) * 1e9)
+    if libc.timer_settime(timer, 0, ctypes.byref(spec), None) != 0:
+        raise OSError(ctypes.get_errno(), "timer_settime")
+    _backstop_timers.append(timer)
+
+
+def exit_backstop(code, seconds=None, what="ending the Qt event loop"):
+    """Arm a deadline for the rest of the exit (the state saved, the engines stopped): if the
+    process is still there after seconds (default ZYNTHIAN_QUIT_TIMEOUT or QUIT_SECONDS; 0 = none),
+    every thread's stack to stderr, then exit with code. Both from outside Python (faulthandler's
+    watchdog thread, a POSIX timer: native_exit_after), so they work while the GUI thread holds the
+    GIL in a Qt call that doesn't return: QGuiApplication.quit() waiting for the render thread,
+    which waits for the GIL for a Python slot (2027-01-02, RESTART_UI with a norns chain). The code
+    for zynthian_qt_main.py's qmlpreview parent is written now, as hard_exit does."""
+    seconds = env_seconds("ZYNTHIAN_QUIT_TIMEOUT", QUIT_SECONDS) if seconds is None else seconds
+    if seconds <= 0:
+        return False
+    exit_file = os.environ.get("ZYNTHIAN_QT_EXIT_FILE")
+    if exit_file:
+        try:
+            with open(exit_file, "w") as f:
+                f.write(str(code))
+        except OSError:
+            pass
+    logging.info(f"{what}: leaving with exit code {code} if not done within {seconds:.0f} s")
+    for f in (sys.stdout, sys.stderr):
+        try:
+            f.flush()
+        except Exception:
+            pass
+    faulthandler.dump_traceback_later(seconds, exit=False)
+    try:
+        native_exit_after(seconds + 0.5, code)
+    except (OSError, AttributeError) as e:
+        # Without timer_create: a Python thread, which only runs while the GIL is free
+        logging.warning(f"{what}: no native exit timer ({e}), a Python one")
+        timer = threading.Timer(seconds + 0.5, hard_exit, (code,))
+        timer.daemon = True
+        timer.start()
+    return True

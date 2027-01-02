@@ -2,12 +2,14 @@
 waits for the GIL for a Python slot. QGuiApplication.quit() closed the windows first, and hiding a
 QQuickWindow waits for its render thread while the GUI thread holds the GIL (PySide keeps it in
 quit()): RESTART_UI hung for good (2027-01-02, fm1player's VM with a norns chain). _do_exit ends
-the event loop with exit() instead."""
+the event loop with exit() instead, and exit_backstop leaves with the exit code if the process is
+still there after ZYNTHIAN_QUIT_TIMEOUT, from outside Python."""
 
 import os
 import subprocess
 import sys
 import textwrap
+import time
 
 import pytest
 
@@ -66,9 +68,39 @@ EXIT_SCRIPT = textwrap.dedent("""
 
 def test_do_exit_ends_while_the_render_thread_waits_for_the_gil():
     pytest.importorskip("PySide6.QtQml")
-    env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QSG_RENDER_LOOP="threaded", PYTHONPATH=ROOT)
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QSG_RENDER_LOOP="threaded", PYTHONPATH=ROOT,
+               ZYNTHIAN_QUIT_TIMEOUT="0")
     out = subprocess.run([sys.executable, "-c", EXIT_SCRIPT], cwd=ROOT, env=env,
                          capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stdout + out.stderr
     # The slot ran in the render thread (else the test proves nothing), exec ended with the code
     assert "exec 102 render thread [True]" in out.stdout, out.stdout + out.stderr
+
+
+# The GUI thread hangs in a C call while holding the GIL (PyDLL: ctypes keeps the GIL), as in
+# quit(): no Python thread runs, the backstop still dumps the stacks and exits with the code
+BACKSTOP_SCRIPT = textwrap.dedent("""
+    import tests.bootstrap  # noqa: F401
+    import ctypes, sys
+    from zyngine.zynthian_jack_watchdog import exit_backstop
+    assert exit_backstop(int(sys.argv[1]), seconds=1)
+    ctypes.PyDLL(None).sleep(30)
+    print("not reached", flush=True)
+""")
+
+
+@pytest.mark.parametrize("code", [102, 101])
+def test_backstop_exits_with_the_code_while_the_gil_is_held(code):
+    t0 = time.monotonic()
+    out = subprocess.run([sys.executable, "-c", BACKSTOP_SCRIPT, str(code)], cwd=ROOT,
+                         env=dict(os.environ, PYTHONPATH=ROOT), capture_output=True, text=True, timeout=30)
+    assert out.returncode == code, out.stdout + out.stderr
+    assert time.monotonic() - t0 < 10
+    assert "not reached" not in out.stdout
+    # faulthandler's dump: the main thread in the C call
+    assert "Timeout (0:00:01)!" in out.stderr and "<module>" in out.stderr, out.stderr
+
+
+def test_backstop_off_with_zero():
+    from zyngine.zynthian_jack_watchdog import exit_backstop
+    assert exit_backstop(102, seconds=0) is False

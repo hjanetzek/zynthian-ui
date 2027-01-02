@@ -283,9 +283,13 @@ while [ -z "$stop_signal" ]; do
 			sleep 1
 			;;
 		*)
-			# Error; 1 => the last state may be the cause, keep it as recovery.zss
+			# Error; 1 => the last state may be the cause, keep it as recovery.zss. 204: zynthian
+			# couldn't start before reading it (START_FAILED_EXIT_CODE, zynthian_qt_main.py: a broken
+			# installation, e.g. zynthian-ui newer than its native libraries), the state stays.
 			error_counter=$((error_counter + 1))
 			[ $status -eq 1 ] && del_last_state
+			[ $status -eq 204 ] && echo "zynthian can't start: its installation looks broken" \
+				"(a native library, symbol or module missing; the log above); the last state is kept"
 			if [ $error_counter -ge 3 ]; then
 				echo "zynthian failed $error_counter times, giving up"
 				exit $status

@@ -90,35 +90,61 @@ def report_exit(code):
     return code
 
 
+# zynthian couldn't start, and the last state isn't the cause: the failure came before it was read
+# (a broken installation: a native library or one of its symbols missing, a module that doesn't
+# import, e.g. zynthian-ui newer than its libzynseq). The launchers keep the last state (only 1
+# drops it: desktop/zynthian_desktop.sh, zynthian.sh). As zynthian_main.py.
+START_FAILED_EXIT_CODE = 204
+
+
+def start_failed(what, stop=None):
+    """Leave with START_FAILED_EXIT_CODE after an exception (logged with its traceback) before the
+    last state is loaded, after stop() (what was started); at once (os._exit): JACK clients of the
+    native libraries may be open"""
+    logging.exception(f"zynthian (Qt) can't start ({what}), before loading the last state: the installation "
+                      f"looks broken (a native library, symbol or module missing?); exit code "
+                      f"{START_FAILED_EXIT_CODE}, the last state is kept")
+    if stop:
+        stop()
+    logging.shutdown()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(report_exit(START_FAILED_EXIT_CODE))
+
+
 run_under_qmlpreview()
 
-from PySide6.QtCore import Qt, QTimer, QUrl
-from PySide6.QtGui import QFontDatabase, QGuiApplication
-from PySide6.QtQml import QQmlApplicationEngine, qmlRegisterType
+try:
+    from PySide6.QtCore import Qt, QTimer, QUrl
+    from PySide6.QtGui import QFontDatabase, QGuiApplication
+    from PySide6.QtQml import QQmlApplicationEngine, qmlRegisterType
 
-# zynthian's settings; Tk is only set up there for zynthian_main.py
-from zyngui import zynthian_gui_config
-# Tk's sizing settings as the launcher gave them (zynthian_custom_config.sh included), read now as
-# Tk does at its start: the state manager's load_config() later sets the environment again from
-# zynthian_envars.sh alone
-TK_SIZING = {
-    "fontSize": zynthian_gui_config.get_env_int("ZYNTHIAN_UI_FONT_SIZE", 16),
-    "uiScale": os.environ.get("ZYNTHIAN_UI_SCALE", "").strip(),
-    "mainMenuColumns": zynthian_gui_config.get_env_int("ZYNTHIAN_UI_MAIN_MENU_COLUMNS", 0),
-}
-# The Qt theme as the launcher gave it, read now for the same reason: zynthian_custom_config.sh
-# (sourced last, it wins over zynthian_envars.sh) or run_checkout.sh --theme would be overwritten
-# by zynthian_envars.sh's value before the QML is loaded
-LAUNCH_THEME = os.environ.get("ZYNTHIAN_QT_THEME")
-# Before the engine modules are imported: zynthian_chain_manager queries zyncore at import
-zynthian_gui_config.init_zyncore()
+    # zynthian's settings; Tk is only set up there for zynthian_main.py
+    from zyngui import zynthian_gui_config
+    # Tk's sizing settings as the launcher gave them (zynthian_custom_config.sh included), read now as
+    # Tk does at its start: the state manager's load_config() later sets the environment again from
+    # zynthian_envars.sh alone
+    TK_SIZING = {
+        "fontSize": zynthian_gui_config.get_env_int("ZYNTHIAN_UI_FONT_SIZE", 16),
+        "uiScale": os.environ.get("ZYNTHIAN_UI_SCALE", "").strip(),
+        "mainMenuColumns": zynthian_gui_config.get_env_int("ZYNTHIAN_UI_MAIN_MENU_COLUMNS", 0),
+    }
+    # The Qt theme as the launcher gave it, read now for the same reason: zynthian_custom_config.sh
+    # (sourced last, it wins over zynthian_envars.sh) or run_checkout.sh --theme would be overwritten
+    # by zynthian_envars.sh's value before the QML is loaded
+    LAUNCH_THEME = os.environ.get("ZYNTHIAN_QT_THEME")
+    # Before the engine modules are imported: zynthian_chain_manager queries zyncore at import
+    zynthian_gui_config.init_zyncore()
 
-from zynqt.keyboard import KeyBindingFilter, load_bindings
-from zynqt.ui import UserActivityFilter, WindowCloseFilter, ZynUI
-from zynqt.models.mixer import MixerModel, MixerMeters
-from zynqt.models.organelle import OledDisplay
-from zynqt import theme as zyntheme
-from zynqt import gui_gc
+    from zynqt.keyboard import KeyBindingFilter, load_bindings
+    from zynqt.ui import UserActivityFilter, WindowCloseFilter, ZynUI
+    from zynqt.models.mixer import MixerModel, MixerMeters
+    from zynqt.models.organelle import OledDisplay
+    from zynqt import theme as zyntheme
+    from zynqt import gui_gc
+except Exception:
+    # (SystemExit passes: init_zyncore's 200-203, zyncore couldn't set up the hardware)
+    start_failed("loading its modules")
 
 QML_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "zynqt", "qml")
 
@@ -493,10 +519,17 @@ def main():
     # (faulthandler answers from its C handler): `pkill -USR1 -f zynthian_qt_main`, no debugger, no sudo
     faulthandler.register(signal.SIGUSR1, all_threads=True)
 
+    # From here on the last state is read (ZynUI._start_task): a failure may be its fault (exit 1)
+    global loading_state
+    loading_state = True
     ui.start()
     app.exec()
     logging.info(f"EXITING ZYNTHIAN-UI (Qt) => {ui.exit_code}")
     return report_exit(ui.exit_code)
+
+
+# Set when the last state's load starts (main): an exception before it is START_FAILED_EXIT_CODE
+loading_state = False
 
 
 def stop_after_error():
@@ -517,6 +550,9 @@ if __name__ == "__main__":
         stop_after_error()
         exit_code = report_exit(e.code if isinstance(e.code, int) else int(e.code is not None))
     except BaseException:
+        if not loading_state:
+            # e.g. a native library without a symbol its Python wrapper declares (zynseq)
+            start_failed("setting up the UI", stop_after_error)
         logging.exception("zynthian (Qt) failed")
         stop_after_error()
         exit_code = report_exit(1)  # as an uncaught exception: the launcher keeps the last state as recovery.zss

@@ -53,7 +53,10 @@ Stop it with Ctrl+C, the UI's Power > Exit or by closing its window (Qt UI: as E
 zynthian saves its state (last_state) and stops its engines. The log (ZYNTHIAN_LOG_LEVEL=20) has a
 `last state:` line for every save or delete, with the reason (exit code, before clean all, before
 loading a snapshot), and a `start:` line saying what a start loaded (the last state, the default
-snapshot or none). A crash (status 1) keeps the last state as recovery.zss instead.
+snapshot or none). A crash (status 1) keeps the last state as recovery.zss instead. A failure
+before the last state is read — a broken installation: a native library, one of its symbols or a
+module missing, e.g. zynthian-ui newer than its libzynseq — exits with 204 instead: the launcher
+says the installation looks broken, tries twice more and keeps the last state where it is.
 
 **Autosave and recovery** (both UIs): while the state differs from the last snapshot saved or
 loaded, zynthian writes it to `snapshots/autosave.zss` every 90 s (`ZYNTHIAN_UI_AUTOSAVE_SECONDS`,

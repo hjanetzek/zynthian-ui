@@ -138,3 +138,53 @@ def test_start_waits_bounded(launcher):
     assert "JACK clients still registered after 1s, starting anyway: ZynMidiRouter" in out
     assert count > 0
     assert time.monotonic() - t0 < 10
+
+
+# Exit 204 (START_FAILED_EXIT_CODE, zynthian_qt_main.py): zynthian couldn't start before reading the
+# last state (a broken installation: on the Duet zynthian-ui was newer than its libzynseq), the
+# launcher keeps it; exit 1 (a crash, maybe the state's fault) keeps it as recovery.zss. The fake UI
+# exits with the codes of FAKE_CODES in turn and notes whether last_state.zss was there at its start.
+FAKE_MAIN_CODES = """
+import os
+n = len(open(os.environ["FAKE_RUNS"]).read().split())
+snapshots = os.path.join(os.environ["ZYNTHIAN_MY_DATA_DIR"], "snapshots")
+with open(os.environ["FAKE_RUNS"], "a") as f:
+    f.write(("last" if os.path.exists(os.path.join(snapshots, "last_state.zss")) else "none") + "\\n")
+os._exit(int(os.environ["FAKE_CODES"].split()[n]))
+"""
+
+
+def test_start_failure_keeps_last_state(launcher):
+    ui, env, _ = launcher
+    tmp = ui.parent
+    (ui / "zynthian_qt_main.py").write_text(FAKE_MAIN_CODES)
+    snapshots = tmp / "my-data" / "snapshots"
+    snapshots.mkdir(parents=True)
+    (snapshots / "last_state.zss").write_text("{}")
+    (tmp / "runs").write_text("")
+    env = dict(env, ZYNTHIAN_MY_DATA_DIR=str(tmp / "my-data"), FAKE_RUNS=str(tmp / "runs"),
+               FAKE_CODES="204 1 0")
+    proc = subprocess.run(["bash", str(ui / "desktop" / "zynthian_desktop.sh")], env=env,
+                          capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "zynthian can't start: its installation looks broken" in proc.stdout
+    # 204 kept the last state for the next start, 1 set it aside as recovery.zss
+    assert (tmp / "runs").read_text().split() == ["last", "last", "none"], proc.stdout
+    assert (snapshots / "recovery.zss").exists()
+
+
+def test_start_failures_give_up_with_status(launcher):
+    ui, env, _ = launcher
+    tmp = ui.parent
+    (ui / "zynthian_qt_main.py").write_text(FAKE_MAIN_CODES)
+    (tmp / "my-data" / "snapshots").mkdir(parents=True)
+    (tmp / "my-data" / "snapshots" / "last_state.zss").write_text("{}")
+    (tmp / "runs").write_text("")
+    env = dict(env, ZYNTHIAN_MY_DATA_DIR=str(tmp / "my-data"), FAKE_RUNS=str(tmp / "runs"),
+               FAKE_CODES="204 204 204")
+    proc = subprocess.run(["bash", str(ui / "desktop" / "zynthian_desktop.sh")], env=env,
+                          capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 204, proc.stdout + proc.stderr
+    assert "zynthian failed 3 times, giving up" in proc.stdout
+    assert (tmp / "my-data" / "snapshots" / "last_state.zss").exists()
+    assert not (tmp / "my-data" / "snapshots" / "recovery.zss").exists()

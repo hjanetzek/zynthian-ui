@@ -44,22 +44,38 @@ if os.environ.get("ZYNTHIAN_DEBUGPY"):
     except Exception as e:
         logging.error(f"Can't start debugpy: {e}")
 
-# Zynthian specific modules
-from zyngui import zynthian_gui_config
-from zyngine.zynthian_chain import *
-from zyncoder.zyncore import lib_zyncore
-from zyngui.zynthian_gui import zynthian_gui
-from zyngui import zynthian_gui_keybinding
+# zynthian couldn't start, and the last state isn't the cause: the failure came before it was read
+# (a broken installation: a native library or one of its symbols missing, a module that doesn't
+# import). The launchers keep the last state (only 1 drops it). As zynthian_qt_main.py.
+START_FAILED_EXIT_CODE = 204
 
-# ******************************************************************************
-# ------------------------------------------------------------------------------
-# Start Zynthian!
-# ------------------------------------------------------------------------------
-# ******************************************************************************
+try:
+    # Zynthian specific modules
+    from zyngui import zynthian_gui_config
+    from zyngine.zynthian_chain import *
+    from zyncoder.zyncore import lib_zyncore
+    from zyngui.zynthian_gui import zynthian_gui
+    from zyngui import zynthian_gui_keybinding
 
-logging.info("STARTING ZYNTHIAN-UI ...")
-zynthian_gui_config.zyngui = zyngui = zynthian_gui()
-zyngui.create_screens()
+    # ******************************************************************************
+    # ------------------------------------------------------------------------------
+    # Start Zynthian!
+    # ------------------------------------------------------------------------------
+    # ******************************************************************************
+
+    logging.info("STARTING ZYNTHIAN-UI ...")
+    zynthian_gui_config.zyngui = zyngui = zynthian_gui()
+    zyngui.create_screens()
+except Exception:
+    # (SystemExit passes: zynthian_gui_config.init_zyncore's 200-203)
+    logging.exception("zynthian can't start, before loading the last state: the installation looks broken "
+                      f"(a native library, symbol or module missing?); exit code {START_FAILED_EXIT_CODE}, "
+                      "the last state is kept")
+    logging.shutdown()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(START_FAILED_EXIT_CODE)
+# From here on the last state is read: a failure may be its fault (exit 1)
 zyngui.run_start_thread()
 
 # ------------------------------------------------------------------------------

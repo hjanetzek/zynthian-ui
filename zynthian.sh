@@ -172,6 +172,9 @@ function splash_zynthian_error_exit_ip() {
 		203)
 			message="CV/Gate"
 		;;
+		204)
+			message="Installation"
+		;;
 		*)
 			message="ErrCode $zynthian_error"
 		;;

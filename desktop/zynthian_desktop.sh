@@ -30,6 +30,13 @@
 
 source "$(dirname "${BASH_SOURCE[0]}")/zynthian_desktop_env.sh"
 
+# Under zynthian_session.sh (a kiosk's compositor): it stops zynthian through this launcher (TERM)
+# before the compositor. First thing: until the signal traps below, TERM ends the launcher at once
+# (nothing of zynthian runs yet), not the compositor under a launcher that goes on starting zynthian.
+if [ -n "$ZYNTHIAN_SESSION_PIDFILE" ] && [ "$1" != "--setup-dirs" ]; then
+	echo $$ >"$ZYNTHIAN_SESSION_PIDFILE"
+fi
+
 # zynthian --setup-dirs: only the first run (the user's directories), see zynthian_firstrun.sh
 if [ "$1" == "--setup-dirs" ]; then
 	exec "$ZYNTHIAN_UI_DIR/desktop/zynthian_firstrun.sh"

@@ -455,10 +455,14 @@ class QtG:
         self.p.setBrush(QBrush(self.colour(color)))
         self.p.drawPolygon(self._poly(points))
 
-    def polyline(self, points, color=None, width=1, aa=True, **_):
+    CAPS = {"butt": Qt.FlatCap, "round": Qt.RoundCap, "projecting": Qt.SquareCap}
+
+    def polyline(self, points, color=None, width=1, aa=True, cap="butt", **_):
         self.items.append(None)
         self._aa(aa)
-        self.p.setPen(QPen(self.colour(color), float(width)))
+        # (joins as cairo's: a miter past the limit a bevel, Qt's SvgMiterJoin)
+        self.p.setPen(QPen(self.colour(color), float(width), Qt.SolidLine, self.CAPS.get(cap, Qt.FlatCap),
+                           Qt.SvgMiterJoin))
         self.p.setBrush(Qt.NoBrush)
         self.p.drawPolyline(self._poly(points))
 

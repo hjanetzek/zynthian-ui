@@ -42,6 +42,7 @@ FLAG_BITMAP = 1
 OP_SAVE, OP_RESTORE, OP_MATRIX, OP_CLEAR, OP_LEVEL = 0x01, 0x02, 0x03, 0x04, 0x05
 OP_LINE_WIDTH, OP_LINE_CAP, OP_LINE_JOIN, OP_MITER_LIMIT, OP_ANTIALIAS = 0x06, 0x07, 0x08, 0x09, 0x0A
 CAIRO_ANTIALIAS_NONE = 1            # (OP_ANTIALIAS: cairo's antialias mode; screen.aa(0) sets NONE)
+CAPS = {0: "butt", 1: "round", 2: "projecting"}     # cairo's line caps as Tk's capstyle (uniwidgets' cap)
 # norns' pixel fonts (drawn for whole pixels): at a whole-number scale (fit="integer") without antialiasing
 PIXEL_FONTS = ("norns.ttf", "basis33.ttf", "liquid.ttf", "Particle.ttf")
 OP_OPERATOR, OP_FONT = 0x0B, 0x0C
@@ -299,7 +300,14 @@ def render(dl, g, w, h, levels=None, fit="stretch", text_font=None):
     s = (sx * sy) ** 0.5
     full = (ox, oy, dl.width * sx, dl.height * sy)
     g.clip(*full)
-    st = {"level": 15, "lw": 1.0, "op": 2, "m": (1.0, 0.0, 0.0, 1.0, 0.0, 0.0), "face": 1, "size": 8.0, "aa": True}
+    st = {"level": 15, "lw": 1.0, "op": 2, "m": (1.0, 0.0, 0.0, 1.0, 0.0, 0.0), "face": 1, "size": 8.0, "aa": True,
+          "cap": 0}
+    # (a g whose text takes an angle: rotated text turned; uniwidgets' Graphics from its API with angle)
+    try:
+        import inspect
+        angle_ok = getattr(g, "supports_angle", False) or "angle" in inspect.signature(g.text).parameters
+    except (TypeError, ValueError):
+        angle_ok = False
 
     def aa():
         return {"aa": False} if aa_ok and not st["aa"] else {}
@@ -381,14 +389,22 @@ def render(dl, g, w, h, levels=None, fit="stretch", text_font=None):
                         flat = [v for p in pts for v in dev(p)]
                         g.polygon(flat, color=c, outline=None, **aa())
                 elif len(pts) >= 2:
-                    seq = pts + [pts[0]] if closed else pts
+                    distinct = [p for k, p in enumerate(pts) if k == 0 or p != pts[k - 1]]
+                    if closed and len(distinct) == 2:
+                        # (a closed line of two points, bline's step bars: cairo turns at its ends with a
+                        # bevel (miter past the limit), flat; round or miter joins overshoot: an open line)
+                        seq, cap = distinct, CAPS[0]
+                    else:
+                        seq, cap = (pts + [pts[0]] if closed else pts), CAPS.get(st["cap"], "butt")
                     flat = [v for p in seq for v in dev(p)]
-                    g.polyline(flat, color=c, width=max(1.0, st["lw"] * scale() * s), **aa())
+                    g.polyline(flat, color=c, width=max(1.0, st["lw"] * scale() * s), cap=cap, **aa())
             subpaths, cur = [], None
         elif op == OP_LEVEL:
             st["level"] = f[0]
         elif op == OP_LINE_WIDTH:
             st["lw"] = f[0]
+        elif op == OP_LINE_CAP:
+            st["cap"] = f[0]
         elif op == OP_OPERATOR:
             st["op"] = f[0]
         elif op == OP_MATRIX:
@@ -416,7 +432,7 @@ def render(dl, g, w, h, levels=None, fit="stretch", text_font=None):
             text_aa = {"aa": False} if aa_ok and (pixel or not st["aa"]) else {}
             # (rotated text, screen.rotate: each glyph turned with the matrix, for a g that turns text)
             turn = math.degrees(math.atan2(st["m"][1], st["m"][0]))
-            if abs(turn) > 0.01 and getattr(g, "supports_angle", False):
+            if abs(turn) > 0.01 and angle_ok:
                 text_aa = dict(text_aa, angle=turn)
             chars = [ch for ch in text if not ch.isspace()] if len(text) != len(glyphs) else list(text)
             if len(chars) == len(glyphs):
@@ -478,7 +494,7 @@ def render(dl, g, w, h, levels=None, fit="stretch", text_font=None):
             if fmt != 1 or pw <= 0 or ph <= 0 or pw > 4096 or ph > 4096:
                 continue
             g.image_rgb(ox + x * sx, oy + y * sy, ww * sx, hh * sy, _premul_to_rgb(px, pw, ph), pw, ph)
-        # LINE_CAP, LINE_JOIN, MITER_LIMIT: the backend's
+        # LINE_JOIN, MITER_LIMIT: the backend's
     g.clip()
     return len(g.items) - n0
 

@@ -255,3 +255,14 @@ def test_rotated_text_turns_its_glyphs_for_a_g_that_can():
     g = TurnGraphics(384, 192)
     ND.render(ND.decode(data), g, 384, 192, fit="integer")
     assert g.angles == [90]
+
+
+def test_a_closed_two_point_line_is_an_open_line_with_flat_ends():
+    """bline's step bars: move, line, close, stroke (width 3): cairo's ends are flat (a bevel at the turn); drawn
+    as an open line with butt caps, not a closed polyline whose joins overshoot or round"""
+    data = nd(op(ND.OP_LEVEL, u(15)), op(ND.OP_LINE_WIDTH, f(3)), op(ND.OP_MOVE, f(10, 40)), op(ND.OP_LINE, f(10, 20)),
+              op(ND.OP_CLOSE), op(ND.OP_STROKE))
+    g = Graphics(384, 192)
+    ND.render(ND.decode(data), g, 384, 192, fit="integer")
+    [line] = [it for it in g.items if it[0] == "line"]
+    assert line[1] == (30.0, 120.0, 30.0, 60.0) and style(line)["cap"] == "butt"

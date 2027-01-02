@@ -401,7 +401,9 @@ int64_t onExtClock(double dFrame, double dTickPos) {
 void onJackConnect(jack_port_id_t source, jack_port_id_t dest, int connect, void* /*args*/) {
     if (jack_port_by_id(g_pJackClient, dest) == g_pClockInputPort) {
         setTempo(g_dTempo);
-        DPRINTF("%u connections to MIDI clock port\n", jack_port_connected(g_pClockInputPort));
+        // No graph queries here (jack_port_connected, ...): in jack2 they sleep for a period while a graph change is
+        // pending, and this notification thread must keep reading the server's notifications
+        DPRINTF("MIDI clock port %s\n", connect ? "connected" : "disconnected");
     }
     DPRINTF("Connection from port %u to port %u => %d\n", source, dest, connect);
 }

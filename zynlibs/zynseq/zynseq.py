@@ -377,8 +377,10 @@ class zynseq(zynthian_engine):
             self.libseq.init(bytes("zynseq", "utf-8"))
 
         except Exception as e:
+            # Not on without it (the next line needs it): the library's error, not a later
+            # AttributeError on None (e.g. zynthian-ui newer than its libzynseq: an undefined symbol)
             self.libseq = None
-            logging.error("Can't initialise zynseq library: %s" % str(e))
+            raise RuntimeError(f"Can't initialise zynseq library: {e}") from e
 
         self.zctrl_tempo = zynthian_controller(self, 'bpm', {
             'name': 'BPM',

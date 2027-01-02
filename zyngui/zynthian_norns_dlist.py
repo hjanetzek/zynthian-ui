@@ -47,7 +47,7 @@ PIXEL_FONTS = ("norns.ttf", "basis33.ttf", "liquid.ttf", "Particle.ttf")
 OP_OPERATOR, OP_FONT = 0x0B, 0x0C
 OP_MOVE, OP_LINE, OP_CURVE, OP_ARC, OP_RECT, OP_CLOSE = 0x10, 0x11, 0x12, 0x13, 0x14, 0x15
 OP_STROKE, OP_FILL = 0x20, 0x21
-OP_TEXT, OP_MASK, OP_BITMAP = 0x30, 0x31, 0x40
+OP_TEXT, OP_MASK, OP_TEXT_INFO, OP_BITMAP, OP_IMAGE = 0x30, 0x31, 0x32, 0x40, 0x41
 
 OPERATOR_CLEAR = 0
 
@@ -62,6 +62,10 @@ _MASK_HEAD = "<4f2I"
 _MASK_SIZE = struct.calcsize(_MASK_HEAD)
 _BITMAP_HEAD = "<4f3I"
 _BITMAP_SIZE = struct.calcsize(_BITMAP_HEAD)
+# TEXT_INFO (norns-ease display-list.md "Text"), right before each TEXT and text MASK: pen x, y, size, face
+# (0-based), the op it describes, cairo's extents (x/y bearing, width, height, x advance), the text
+_TEXT_INFO_HEAD = "<3f2I5fI"
+_TEXT_INFO_SIZE = struct.calcsize(_TEXT_INFO_HEAD)
 
 
 class NdListError(ValueError):
@@ -132,7 +136,13 @@ def decode(data):
             pw, ph = head[4], head[5]
             if pw * ph <= length - _MASK_SIZE:
                 add((op, head + (bytes(mv[at + _MASK_SIZE:at + _MASK_SIZE + pw * ph]),)))
-        elif op == OP_BITMAP and length >= _BITMAP_SIZE:
+        elif op == OP_TEXT_INFO and length >= _TEXT_INFO_SIZE:
+            head = unpack(_TEXT_INFO_HEAD, mv, at)
+            tlen = head[10]
+            if tlen <= length - _TEXT_INFO_SIZE:
+                text = bytes(mv[at + _TEXT_INFO_SIZE:at + _TEXT_INFO_SIZE + tlen]).decode("utf-8", "replace")
+                add((op, _finite(head[:3]) + head[3:5] + _finite(head[5:10]) + (text,)))
+        elif op in (OP_BITMAP, OP_IMAGE) and length >= _BITMAP_SIZE:
             head = _read(_BITMAP_HEAD, _BITMAP_SIZE, mv, at, length)
             pw, ph = head[4], head[5]
             if pw * ph * 4 <= length - _BITMAP_SIZE:
@@ -273,11 +283,15 @@ def _premul_to_rgb(px, pw, ph):
     return bytes(rgb)
 
 
-def render(dl, g, w, h, levels=None, fit="stretch"):
+def render(dl, g, w, h, levels=None, fit="stretch", text_font=None):
     """Draws dl into Graphics g (node pixels, w x h). Returns the number of items added. norns' antialiasing
     (screen.aa: OP_ANTIALIAS, cairo's NONE off) goes to a g that says it takes it (supports_aa: aa=False on its
-    text, polygon and polyline calls); others antialias as they do"""
+    text, polygon and polyline calls); others antialias as they do. text_font: a family for text norns drew
+    with a bitmap font (a MASK its TEXT_INFO describes): drawn from the info in that family, stretched to
+    norns' measured width (fit_width, for a g with supports_fit_width), the MASK skipped. IMAGEs (user
+    coordinates, with their alpha for a g with supports_argb: image_argb) at their place"""
     n0 = len(g.items)
+    skip_next = False
     aa_ok = getattr(g, "supports_aa", False)
     cols = level_colours(levels)
     ox, oy, sx, sy = fit_rect(dl, w, h, fit)
@@ -314,6 +328,10 @@ def render(dl, g, w, h, levels=None, fit="stretch"):
             subpaths[-1][0].append(p)
 
     for op, f in dl.ops:
+        if skip_next:
+            skip_next = False
+            if op in (OP_TEXT, OP_MASK):
+                continue
         if op == OP_MOVE:
             cur = (f[0], f[1])
             start(cur)
@@ -393,18 +411,16 @@ def render(dl, g, w, h, levels=None, fit="stretch"):
             family = font_family(font)
             c = colour()
             pixel = aa_ok and fit == "integer" and os.path.basename(font or "") in PIXEL_FONTS
-
-            def aa():
-                return {"aa": False} if aa_ok and (pixel or not st["aa"]) else {}
+            text_aa = {"aa": False} if aa_ok and (pixel or not st["aa"]) else {}
             chars = [ch for ch in text if not ch.isspace()] if len(text) != len(glyphs) else list(text)
             if len(chars) == len(glyphs):
                 for (_idx, gx, gy), ch in zip(glyphs, chars):
                     if not ch.isspace():
                         x, y = dev((gx, gy))
-                        g.text(x, y, ch, color=c, anchor="baseline", px=px, family=family, **aa())
+                        g.text(x, y, ch, color=c, anchor="baseline", px=px, family=family, **text_aa)
             else:                   # (glyphs and characters don't pair: the text from the first pen)
                 x, y = dev((glyphs[0][1], glyphs[0][2]))
-                g.text(x, y, text, color=c, anchor="baseline", px=px, family=family, **aa())
+                g.text(x, y, text, color=c, anchor="baseline", px=px, family=family, **text_aa)
         elif op == OP_MASK:
             x, y, ww, hh, pw, ph, alpha = f
             if pw <= 0 or ph <= 0 or pw > 1024 or ph > 1024:
@@ -427,6 +443,26 @@ def render(dl, g, w, h, levels=None, fit="stretch"):
                         j += 1
                     g.rect(x0 + i * cw, y0 + row * ch, (j - i) * cw, ch, color=c)
                     i = j
+        elif op == OP_TEXT_INFO:
+            x, y, size, _face, describes, _xb, _yb, tw, th, _adv, text = f
+            if (text_font and describes == OP_MASK and text.strip() and getattr(g, "supports_fit_width", False)
+                    and tw > 0):
+                px = max(th, size * 0.8) * scale() * sy
+                dx, dy = dev((x, y))
+                g.text(dx, dy, text, color=colour(), anchor="baseline", px=px, family=text_font,
+                       fit_width=tw * scale() * sx, **aa())
+                skip_next = True
+        elif op == OP_IMAGE:
+            x, y, ww, hh, pw, ph, fmt, px = f
+            if fmt != 1 or pw <= 0 or ph <= 0 or pw > 4096 or ph > 4096:
+                continue
+            (x0, y0), (x1, y1) = dev((x, y)), dev((x + ww, y + hh))
+            if fit == "integer":
+                x0, y0, x1, y1 = round(x0), round(y0), round(x1), round(y1)
+            if getattr(g, "supports_argb", False):
+                g.image_argb(min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0), bytes(px[:pw * ph * 4]), pw, ph)
+            else:
+                g.image_rgb(min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0), _premul_to_rgb(px, pw, ph), pw, ph)
         elif op == OP_BITMAP:
             x, y, ww, hh, pw, ph, fmt, px = f
             if fmt != 1 or pw <= 0 or ph <= 0 or pw > 4096 or ph > 4096:

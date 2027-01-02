@@ -167,3 +167,52 @@ def test_integer_fit_snaps_masks_to_whole_pixels():
     ND.render(ND.decode(data), g, 384, 192, fit="integer")
     [r] = [it for it in g.items if it[0] == "rect"]
     assert all(float(v).is_integer() for v in r[1])
+
+
+def text_info(x, y, size, face, describes, width, height, text):
+    t = text.encode()
+    return struct.pack("<3f2I5fI", x, y, size, face, describes, 0.0, -height, width, height, width, len(t)) + t
+
+
+class FitGraphics(Graphics):
+    """A Graphics that takes fitted text and ARGB images (as zynqt.remote's QtG)"""
+    supports_fit_width = True
+    supports_argb = True
+
+    def __init__(self, *a):
+        super().__init__(*a)
+        self.fitted, self.argb = [], []
+
+    def text(self, x, y, s, fit_width=None, **kw):
+        if fit_width:
+            self.fitted.append((x, y, s, fit_width, kw.get("family")))
+        return super().text(x, y, s, **kw)
+
+    def image_argb(self, x, y, w, h, data, pw, ph):
+        self.argb.append((x, y, w, h, pw, ph))
+
+
+def test_text_info_draws_bitmap_font_text_in_the_given_family():
+    """TEXT_INFO before a text MASK: with text_font the text is drawn from the info in that family, fitted to
+    norns' measured width, and the MASK skipped; without text_font the MASK is drawn as before"""
+    mask = struct.pack("<4f2I", 10, 13, 2, 1, 2, 1) + bytes([255, 255]) + bytes(2)
+    data = nd(op(ND.OP_LEVEL, u(15)), op(ND.OP_TEXT_INFO, text_info(10, 20, 8, 0, ND.OP_MASK, 17, 7, "bLINE")),
+              op(ND.OP_MASK, mask))
+    dl = ND.decode(data)
+    info = [f for o, f in dl.ops if o == ND.OP_TEXT_INFO][0]
+    assert info[-1] == "bLINE" and info[4] == ND.OP_MASK
+    g = FitGraphics(384, 192)
+    ND.render(dl, g, 384, 192, fit="integer", text_font="Theme Sans")
+    assert g.fitted == [(30.0, 60.0, "bLINE", 51.0, "Theme Sans")] and "rect" not in kinds(g)
+    g2 = FitGraphics(384, 192)
+    ND.render(dl, g2, 384, 192, fit="integer")
+    assert g2.fitted == [] and "rect" in kinds(g2)
+
+
+def test_image_at_its_place_in_user_coordinates_with_alpha():
+    """IMAGE (display_png): user coordinates through the matrix, ARGB kept for a g that takes it"""
+    img = struct.pack("<4f3I", 4, 2, 2, 2, 2, 2, 1) + bytes(16)
+    data = nd(op(ND.OP_MATRIX, f(1, 0, 0, 1, 10, 20)), op(ND.OP_IMAGE, img))
+    g = FitGraphics(384, 192)
+    ND.render(ND.decode(data), g, 384, 192, fit="integer")
+    assert g.argb == [(42, 66, 6, 6, 2, 2)]

@@ -76,6 +76,7 @@ Rectangle {
 
             ChainScreenItem {
                 anchors.fill: parent
+                textFamily: Theme.textFamily       // (norns' bitmap-font text in the theme's face)
                 visible: surface.modeScreen && !surface.arcPage
                 link: surface.link
             }

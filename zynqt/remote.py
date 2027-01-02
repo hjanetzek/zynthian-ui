@@ -22,7 +22,7 @@ import os
 import threading
 
 from PySide6.QtCore import QObject, QPointF, QRectF, QTimer, Property, Qt, Signal, Slot
-from PySide6.QtGui import QBrush, QColor, QFont, QImage, QPainter, QPen, QPolygonF
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QImage, QPainter, QPen, QPolygonF
 from PySide6.QtQuick import QQuickPaintedItem
 
 from zyngui import zynthian_norns_dlist as ndl
@@ -418,6 +418,8 @@ class QtG:
     """The drawing calls zynthian_norns_dlist.render makes (uniwidgets' Graphics subset) on a QPainter"""
 
     supports_aa = True              # (norns' screen.aa(0): no antialiasing on text and paths)
+    supports_argb = True            # (IMAGEs with their alpha)
+    supports_fit_width = True       # (text in another font, stretched to norns' measured width)
 
     def __init__(self, p):
         self.p = p
@@ -459,7 +461,7 @@ class QtG:
         self.p.setBrush(Qt.NoBrush)
         self.p.drawPolyline(self._poly(points))
 
-    def text(self, x, y, s, color=None, anchor="baseline", px=None, family=None, aa=True, **_):
+    def text(self, x, y, s, color=None, anchor="baseline", px=None, family=None, aa=True, fit_width=None, **_):
         self.items.append(None)
         f = QFont(family) if family else QFont()
         f.setPixelSize(max(1, int(round(px or 8))))
@@ -468,7 +470,25 @@ class QtG:
             f.setStyleStrategy(QFont.NoAntialias)
         self.p.setFont(f)
         self.p.setPen(self.colour(color))
+        if fit_width:
+            # (another font than norns drew it with: stretched to the width norns measured, so layouts that
+            # place by pixel still fit)
+            natural = QFontMetricsF(f).horizontalAdvance(str(s))
+            if natural > 0:
+                self.p.save()
+                self.p.translate(x, y)
+                self.p.scale(fit_width / natural, 1.0)
+                self.p.drawText(QPointF(0, 0), str(s))
+                self.p.restore()
+                return
         self.p.drawText(QPointF(x, y), str(s))
+
+    def image_argb(self, x, y, w, h, data, pw, ph):
+        """cairo's ARGB32 (premultiplied, little endian), nearest neighbour, over what is there"""
+        self.items.append(None)
+        img = QImage(bytes(data), int(pw), int(ph), int(pw) * 4, QImage.Format_ARGB32_Premultiplied)
+        self.p.setRenderHint(QPainter.SmoothPixmapTransform, False)
+        self.p.drawImage(QRectF(x, y, w, h), img)
 
     def image_rgb(self, x, y, w, h, data, pw, ph):
         """(nearest neighbour: norns' pixels as blocks, not smoothed; a screen that comes as a bitmap too)"""
@@ -501,6 +521,18 @@ class ChainScreenItem(QQuickPaintedItem):
 
     link = Property(QObject, getLink, setLink, notify=linkChanged)
 
+    def getTextFamily(self):
+        return getattr(self, "_text_family", "")
+
+    def setTextFamily(self, family):
+        if family != self.getTextFamily():
+            self._text_family = family
+            self.linkChanged.emit()
+            self.update()
+
+    # the theme's family for text norns drew with a bitmap font (its TEXT_INFO); "": norns' own pixels
+    textFamily = Property(str, getTextFamily, setTextFamily, notify=linkChanged)
+
     def paint(self, p):
         w, h = self.width(), self.height()
         p.fillRect(QRectF(0, 0, w, h), QColor(0, 0, 0))
@@ -509,7 +541,7 @@ class ChainScreenItem(QQuickPaintedItem):
             return
         p.setRenderHint(QPainter.Antialiasing, True)
         # (a whole-number scale: norns' pixels n x n display pixels, its pixel fonts on the grid)
-        ndl.render(dl, QtG(p), w, h, fit="integer")
+        ndl.render(dl, QtG(p), w, h, fit="integer", text_font=self.getTextFamily() or None)
 
 
 class ArcRingItem(QQuickPaintedItem):

@@ -14,6 +14,11 @@ list` shows them; see [docs/test-vm.md](../docs/test-vm.md)). The commands below
 ./run_tests.sh dbm             # the DrivenByMoss drivers' tests (tests/dbm, own runner, not pytest): need DBM_PYTHON_DIR/DBM_LIBRARY or the drivenbymoss package
 ```
 
+CI (`.github/workflows/tests.yml`): the job `tests` runs `pytest` (the default suite and tests/native); the job
+`dbm` runs `./run_tests.sh dbm` in an `archlinux` container with the fork's drivenbymoss package from
+[arch-builds](https://github.com/hjanetzek/arch-builds) (its key and `[arch-builds]` section as its README says).
+The package dispatches of `testing` and `main` need both.
+
 Setup once: `pip install -r requirements-dev.txt` (inside the project `venv`). For the native layer:
 `tests/native/build_native.sh` (needs cmake, gcc, the JACK/liblo/sndfile/samplerate/rubberband/nlohmann-json dev
 packages and `jackd`).

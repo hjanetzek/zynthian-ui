@@ -73,6 +73,29 @@ jobs:
       - name: Tests
         run: xvfb-run -a python -m pytest -ra
 
+  # The DrivenByMoss drivers' tests (tests/dbm: own runner with zynstubs' stand-ins, not pytest)
+  # against the real binding and library: Arch with the fork's [arch-builds] repository (key and
+  # pacman.conf section as arch-builds' README), its drivenbymoss package (the one the packages
+  # use). Exit 77 (no binding found) fails the job too. python-psutil / python-pexpect: imported
+  # by zynconf and zyngine. The package dispatches below need it, like `tests`.
+  dbm:
+    runs-on: ubuntu-24.04
+    container: archlinux:latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - name: arch-builds repository, drivenbymoss
+        run: |
+          curl -fsSL -o /tmp/arch-builds.asc https://raw.githubusercontent.com/hjanetzek/arch-builds/main/keys/arch-builds.asc
+          pacman-key --init
+          pacman-key --add /tmp/arch-builds.asc
+          pacman-key --lsign-key 42B659DCF79126CDDCA7F28A78B1BEB69719E799
+          sed -i '0,/^\[core\]/s//[arch-builds]\nServer = https:\/\/github.com\/hjanetzek\/arch-builds\/releases\/download\/$arch\n\n[core]/' /etc/pacman.conf
+          pacman -Syu --noconfirm --needed drivenbymoss python python-psutil python-pexpect
+          pacman -Q drivenbymoss | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: DrivenByMoss tests
+        run: ./run_tests.sh dbm
+
   # The fork's history checks, informational (never fails the build; tools/ease/README.md): the
   # strand stack (strand-check.sh against main's tomita base) and the conflict forecast of the
   # next rebase onto upstream's current tomita (conflict_map.py), both as an artifact and in the
@@ -122,7 +145,7 @@ jobs:
   # testing: the zynthian-ui-testing package; a newer push cancels the build of the older one.
   nura-builds-testing:
     if: github.event_name == 'push' && github.ref == 'refs/heads/testing' && github.repository == 'hjanetzek/zynthian-ui'
-    needs: tests
+    needs: [tests, dbm]
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     concurrency:
@@ -144,7 +167,7 @@ jobs:
   # https://hjanetzek.github.io/zynthian-ease/releases/).
   nura-builds-release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'hjanetzek/zynthian-ui'
-    needs: tests
+    needs: [tests, dbm]
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     permissions:
@@ -167,7 +190,7 @@ jobs:
   # parallel to nura-builds and independent of it; secret ZYNTHIAN_ARCH_DISPATCH_TOKEN.
   arch-builds-testing:
     if: github.event_name == 'push' && github.ref == 'refs/heads/testing' && github.repository == 'hjanetzek/zynthian-ui'
-    needs: tests
+    needs: [tests, dbm]
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     concurrency:
@@ -185,7 +208,7 @@ jobs:
   # main: arch-builds' zynthian-ui package from this commit (no release either, see above).
   arch-builds-release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'hjanetzek/zynthian-ui'
-    needs: tests
+    needs: [tests, dbm]
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     permissions:

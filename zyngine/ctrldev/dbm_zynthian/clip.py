@@ -73,8 +73,14 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 
 from dbm_host.clip import EPSILON, Clip, Note
+from dbm_host.parameter import BITWIG_5_3, Preferences
 
 logger = logging.getLogger("dbm_zynthian")
+
+# The reference host's preferences a clip's commands go by: Bitwig 5.3's step toggle (dbm_host.clip
+# NoteGrid.toggle), whose new note is selected, as zynthian's clips did before the reference host took the
+# version (6.1's toggle deselects every note)
+PREFERENCES = Preferences(bitwig_version=BITWIG_5_3)
 
 MIDI_NOTE_ON = 0x90
 NO_PATTERN = 0xFFFFFFFF
@@ -139,7 +145,7 @@ class ZynseqClip(Clip):
         self.libseq = model.launcher.libseq
         self.pattern = pattern
         self.channel = channel
-        super().__init__(None, length=0.0)
+        super().__init__(PREFERENCES, length=0.0)
         self.read()
 
     # The selected pattern

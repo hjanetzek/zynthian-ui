@@ -99,11 +99,9 @@ SLOT_ACTIONS = {protocol.SlotAction.LAUNCH: "launch", protocol.SlotAction.LAUNCH
 TEMPO_STEPS = {protocol.TempoStep.PLUS: "+", protocol.TempoStep.MINUS: "-", protocol.TempoStep.PLUS_PLUS: "++", protocol.TempoStep.MINUS_MINUS: "--"}
 DEVICE_COMMANDS = (Cmd.DEVICE_STEP, Cmd.DEVICE_PAGE_STEP, Cmd.DEVICE_SELECTED, Cmd.DEVICE_PARAMETER_PAGE, Cmd.DEVICE_WINDOW,
                    Cmd.DEVICE_EXPAND, Cmd.DEVICE_ACTION, *DEVICE_TOGGLES, Cmd.DEVICE_SIBLING, Cmd.DEVICE_INDEX_BYPASS, *PARAM_SUBS)
-# A range of the clip copied (Duplicate + a bar pad in the sequencers; a DBM feature, not Bitwig's)
-# DEV-COMPAT(drivenbymoss without ClipCopyRange): Cmd.CLIP_COPY_RANGE directly once the package has it
-CLIP_COPY_RANGE = getattr(Cmd, "CLIP_COPY_RANGE", None)
+# (CLIP_COPY_RANGE: a range of the clip copied, Duplicate + a bar pad in the sequencers; a DBM feature, not Bitwig's)
 CLIP_COMMANDS = (Cmd.CLIP_START, Cmd.CLIP_END, Cmd.CLIP_LOOP_START, Cmd.CLIP_LOOP_LENGTH, Cmd.CLIP_LOOP, Cmd.CLIP_CLEAR,
-                 Cmd.CLIP_DUPLICATE_CONTENT, Cmd.CLIP_TRANSPOSE) + ((CLIP_COPY_RANGE,) if CLIP_COPY_RANGE is not None else ())
+                 Cmd.CLIP_DUPLICATE_CONTENT, Cmd.CLIP_TRANSPOSE, Cmd.CLIP_COPY_RANGE)
 GRID_COMMANDS = (Cmd.GRID_STEP_TOGGLE, Cmd.GRID_STEP_SET, Cmd.GRID_STEP_SET_FROM, Cmd.GRID_STEP_UPDATE, Cmd.GRID_STEP_CLEAR,
                  Cmd.GRID_STEP_MOVE_Y, Cmd.GRID_STEP_ATTRIBUTE, Cmd.GRID_STEP_SIZE, Cmd.GRID_CLEAR_ALL, Cmd.GRID_CLEAR_ROW,
                  Cmd.GRID_CLEAR_COLUMN, Cmd.GRID_SCROLL, Cmd.GRID_PAGE)
@@ -608,7 +606,7 @@ class ZynCommandHandler(CommandHandler):
             clip.notes.clear()
         elif id_ == Cmd.CLIP_DUPLICATE_CONTENT:
             clip.duplicate_content()
-        elif id_ == CLIP_COPY_RANGE:
+        elif id_ == Cmd.CLIP_COPY_RANGE:
             r = view.value
             clip.copy_range(r.src_start, r.src_length, r.dst_start)
         else:

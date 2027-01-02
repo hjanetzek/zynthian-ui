@@ -38,7 +38,6 @@ from dbm_host.coverage import run_command  # noqa: E402
 from dbm_host import Banks  # noqa: E402
 from zyngine.ctrldev.dbm_zynthian.bridge import ZynBridge  # noqa: E402
 from zyngine.ctrldev.dbm_zynthian.commands import ZynCommandHandler  # noqa: E402
-from zyngine.ctrldev.dbm_zynthian import commands  # noqa: E402
 from zyngine.ctrldev.dbm_zynthian.model import ZynthianModel  # noqa: E402
 from zyngine.ctrldev.dbm_zynthian.reporter import ZynReporter  # noqa: E402
 from zyngine.ctrldev.zynthian_ctrldev_dbm_maschine_mk2 import zynthian_ctrldev_dbm_maschine_mk2 as mk2  # noqa: E402
@@ -250,9 +249,8 @@ class ClipTest(unittest.TestCase):
         clip.copy_range(0.0, 5.0, 5.0)
         self.assertEqual(host.libseq.patterns[pattern]["beats"], 10)
         self.assertEqual(host.libseq.getPatternLoopEnd(pattern), 20)
-        if commands.CLIP_COPY_RANGE is not None:   # the core's binding has the command
-            host.command("copyRange", "0 1 9")
-            self.assertEqual([e[0] for e in host.events() if e[0] >= 36], [37])
+        host.command("copyRange", "0 1 9")
+        self.assertEqual([e[0] for e in host.events() if e[0] >= 36], [37])
         self.assertEqual(host.commands.unhandled, [])
 
     def test_the_clip_loop_is_the_patterns_loop_region(self):

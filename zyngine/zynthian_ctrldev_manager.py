@@ -531,6 +531,42 @@ class zynthian_ctrldev_manager():
     def is_hid_uid(self, uid):
         return isinstance(uid, str) and uid.startswith("HID:")
 
+    # Virtual devices: a driver whose device is drawn on zynthian's screen (the DBM touch controllers,
+    # dbm_sim): no zmip, no USB device; loaded on demand (the UI), under the uid "VIRT:<name>", kept
+    # with the HID drivers (their state in the snapshots as theirs)
+
+    @staticmethod
+    def virtual_uid(name):
+        return f"VIRT:{name}"
+
+    def is_virtual_uid(self, uid):
+        return isinstance(uid, str) and uid.startswith("VIRT:")
+
+    def load_virtual_driver(self, name, driver_class, **kwargs):
+        """Loads the driver of a virtual device (kwargs to its constructor, e.g. its surface)
+
+        returns : the driver, or None if it couldn't load (or runs already: the running one)
+        """
+        uid = self.virtual_uid(name)
+        if uid in self.hid_drivers:
+            return self.hid_drivers[uid]
+        try:
+            driver = driver_class(self.state_manager, None, None, **kwargs)
+            self.hid_drivers[uid] = driver
+            driver.init()
+            if uid in self.disabled_devices:
+                self.disabled_devices.remove(uid)
+            logging.info(f"Loaded ctrldev driver '{driver_class.get_driver_name()}' for '{uid}'.")
+            return driver
+        except Exception as e:
+            self.hid_drivers.pop(uid, None)
+            logging.error(f"Can't load ctrldev driver '{driver_class.get_driver_name()}' for '{uid}' => {e}")
+            logging.exception(traceback.format_exc())
+            return None
+
+    def unload_virtual_driver(self, name):
+        return self.unload_hid_driver(self.virtual_uid(name))
+
     def get_disabled_driver(self, uid):
         return uid in self.disabled_devices
 
@@ -575,7 +611,7 @@ class zynthian_ctrldev_manager():
                 except Exception as e:
                     logging.error(f"Driver error while restoring state for '{uid}' => {e}")
                 continue
-            if self.is_hid_uid(uid):
+            if self.is_hid_uid(uid) or self.is_virtual_uid(uid):
                 logging.warning(f"Can't restore state for '{uid}'. Device not connected or driver not loaded.")
                 continue
             izmip = zynautoconnect.get_midi_in_devid_by_uid(uid, zynthian_gui_config.midi_usb_by_port)

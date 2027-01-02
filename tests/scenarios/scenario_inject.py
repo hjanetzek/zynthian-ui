@@ -96,6 +96,24 @@ def norns_scripts(args):
     return out
 
 
+# What a scenario's "needs" names, as Python modules zynthian imports (else the name itself as a module)
+NEEDS_MODULES = {"ease-mpe": "ease_mpe"}
+
+
+def needs(args):
+    """The scenario's needs (args names: "ease-mpe", ...) that this zynthian lacks: {"missing": [...]}"""
+    import importlib.util
+    missing = []
+    for name in args.get("names", []):
+        try:
+            found = importlib.util.find_spec(NEEDS_MODULES.get(name, name)) is not None
+        except (ImportError, ValueError):
+            found = False
+        if not found:
+            missing.append(name)
+    return {"missing": missing}
+
+
 def prepare(args):
     sm = _sm()
     cm, m = sm.chain_manager, sm.modulation
@@ -403,7 +421,8 @@ def run():
     try:
         with open(ARGS) as f:
             args = json.load(f)
-        res["result"] = {"prepare": prepare, "start": start, "stats": stats, "norns_scripts": norns_scripts}[ACTION](args)
+        res["result"] = {"prepare": prepare, "start": start, "stats": stats, "norns_scripts": norns_scripts,
+                         "needs": needs}[ACTION](args)
         res["ok"] = True
     except Exception:
         res["error"] = traceback.format_exc()

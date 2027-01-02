@@ -1,4 +1,6 @@
 title: amenbreak's grid from a controller's pad mode, recorded through its MIDI map and played back
+# (its grid comes from ease-mpe's surface host: without ease-mpe it doesn't run)
+needs: [ease-mpe]
 description: |
   As 120 with amenbreak (norns-ease's fork in dust/code: its MIDI map sends its grid actions on norns' "record"
   device, its default MIDI out; norns pins "record" to MIDI port 2, norns-ease c955e4bc). The player presses four

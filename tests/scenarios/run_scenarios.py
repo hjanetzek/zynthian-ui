@@ -183,6 +183,12 @@ def run_scenario(t, sc, outdir, args):
     (outdir / "scenario.yaml").write_text(yaml.safe_dump(sc, sort_keys=False))
     res = {"name": sc["name"], "title": sc.get("title", sc["name"]), "started": time.strftime("%H:%M:%S")}
     t.sh(f"rm -rf {REMOTE}; mkdir -p {REMOTE}")
+    # (what the scenario needs besides its plugins, "needs: [ease-mpe]": not there => it didn't run, as for a
+    # plugin that isn't installed)
+    if sc.get("needs"):
+        missing = t.inject("needs", {"names": list(sc["needs"])}, outdir).get("missing") or []
+        if missing:
+            raise NotRun(missing)
     # (norns scripts the performance uses, "NR/<name>": from norns-test-scripts into the norns home)
     nr = [str(c.get("synth"))[3:] for c in sc["performance"].get("chains", []) if str(c.get("synth", "")).startswith("NR/")]
     if nr:

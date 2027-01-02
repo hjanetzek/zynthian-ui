@@ -1,4 +1,6 @@
 title: norns' grid played from a controller's pad mode, recorded into a pattern and played back
+# (its grid comes from ease-mpe's surface host: without ease-mpe it doesn't run)
+needs: [ease-mpe]
 description: |
   A norns chain running zyntest_grid (norns-ease linux/tests/scripts/zyntest_grid, in dust/code: no engine, its
   grid keys send note (x-1) + 16 (y-1) on channel 1 on norns' "record" device, its MIDI in on port 1 is logged as

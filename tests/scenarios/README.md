@@ -117,6 +117,8 @@ MPE presets, `AT/Echo` and `AT/MPE Arp`; without them they don't run):
 title: one line
 description: |
   What it builds, plays and expects, with the arithmetic (16 sixteenths in 2 s at 120 BPM)
+needs: [ease-mpe]     # what it needs besides its plugins (Python modules zynthian imports; "ease-mpe"): without
+                      # it the scenario doesn't run (counted apart, as for a plugin that isn't installed)
 performance:          # a make_performance spec (tools/performance/README.md), name: scenario-<file>
   tempo: 120
   chains:

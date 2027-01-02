@@ -29,7 +29,8 @@
 
 - ``zyngine`` becomes a bare package with the real path: its ``__init__`` (all engines) is
   not run, its modules import normally.
-- ``zyncoder.zyncore.lib_zyncore`` is a ``FakeZyncore`` that records what the drivers send.
+- ``zyncoder.zyncore.lib_zyncore`` is a ``FakeZyncore`` that records what the drivers send (a
+  bare ``zyncoder.zyncore`` if there is no zyncoder, as in a clean clone).
 - ``zynautoconnect``, ``zynlibs.zynseq.zynseq``, ``pyliblo3`` and ``zyngui.zynthian_gui_config``
   are small modules with what the imports need.
 
@@ -167,6 +168,13 @@ def install():
     # don't use (and the host may lack)
     _module("zyngine.zynthian_jack_process", zynthian_jack_process=None)
 
+    try:
+        import zyncoder.zyncore
+    except ModuleNotFoundError:
+        # A clean clone (CI): the zyncoder symlink dangles; the drivers only need lib_zyncore
+        zyncoder_pkg = _module("zyncoder")
+        zyncoder_pkg.__path__ = []
+        zyncoder_pkg.zyncore = _module("zyncoder.zyncore")
     import zyncoder.zyncore
     zyncoder.zyncore.lib_zyncore = FakeZyncore()
 
